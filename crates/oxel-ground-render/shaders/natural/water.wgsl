@@ -78,6 +78,16 @@ fn style_water(w:Water) -> vec3f {
     // Match the bilinear footprint to the depth test. Exclude the sky,
     // off-screen clamps (which stretch the last row), and foreground occluders.
     let lookup=clamp(q.xy,vec2f(0.),vec2f(1.));
+    // Compute refracted bed and lookup derivatives before divergent branches (WGSL uniformity).
+    let hit_bed=w.p+ray*path;
+    let bed_dx=dpdx(hit_bed);
+    let bed_dy=dpdy(hit_bed);
+    let var_uc=ripples.hidden_uc+vec2f(0.5*geo_var);
+    let view_var=water_view_variance(v,var_uc);
+    let cone_tot=var_uc+ripples.cone_var_uc;
+    // Snell refraction spread across the underwater bed (1 - 1/n_water ≈ 0.25).
+    let bed_cone=0.25*path*sqrt(max(cone_tot.x+cone_tot.y,0.));
+    let refr_px=max(length(dpdx(lookup)*frame.viewport.xy),length(dpdy(lookup)*frame.viewport.xy));
     let z=behind_depth(lookup);
     let z0=behind_depth(uv);
     var base=behind_at(uv);
@@ -110,15 +120,17 @@ fn style_water(w:Water) -> vec3f {
         bottom=mix(bottom,hit,valid);
     }
     // Close to the eye the ray lands beside the picture. There the bed itself
-    // answers in Full, unless something else stands in the way.
+    // answers in Full, filtered at the true refracted footprint so wave bending
+    // never point-samples sub-pixel gravel into 1-pixel speckles.
+    var bed_share=0.;
     if level>=3u && within<1. && w.pixel<0.10 {
-        let hit=w.p+ray*path;
-        let clear=1.-smoothstep(0.08,0.2,abs(dot(unproject(uv,max(z0,1e-9))-hit,w.bed)));
+        let clear=1.-smoothstep(0.08,0.2,abs(dot(unproject(uv,max(z0,1e-9))-hit_bed,w.bed)));
         let share=select(0.,(1.-within)*clear,reach==path);
+        bed_share=share;
         if share>0. {
-            under=mix(under,bed_at(hit),share);
+            under=mix(under,bed_at_wide(hit_bed,bed_dx,bed_dy,max(w.pixel,bed_cone)),share);
             l=mix(l,path,share);
-            bottom=mix(bottom,hit,share);
+            bottom=mix(bottom,hit_bed,share);
         }
     }
     // Geometric particle cross section per unit liquid volume, 3φ/(2D).
@@ -137,20 +149,24 @@ fn style_water(w:Water) -> vec3f {
     let bubbly=0.232*air/max(body.turn,1e-6);
     let deep=mix(d_eff,min(d_eff,BUBBLES_DEEP_M),bubbly);
     let cloud=water_cloud(body.turn*d_eff,lake.absorb*deep+(body.absorb-lake.absorb)*d_eff);
-    // Light that a cloud takes from the picture of the bed still comes through it,
-    // from anywhere near.
+    // Light that a cloud or a curved wavy lens takes from the picture of the bed
+    // still comes through it from nearby; filter refracted `behind` samples when
+    // waves minify the bed beyond one pixel so underwater stones never speckle.
     let veiled=1.-exp(-body.veil*l_eff);
-    let wide=0.5*l_eff/w.pixel;
-    if veiled>0.02 && wide>2. {
+    let refr_blur=select(0.,smoothstep(1.3,3.5,max(refr_px,bed_cone/max(w.pixel,1e-4))),level>=3u && bed_share<0.95);
+    let blur_share=max(veiled,0.85*refr_blur);
+    let wide=max(select(0.,0.5*l_eff/w.pixel,veiled>0.02),min(0.6*max(refr_px,bed_cone/max(w.pixel,1e-4)),5.));
+    if blur_share>0.02 && wide>1.2 {
+        let sample_uv=mix(uv,lookup,within);
         var sum=under;
         var taps=1.;
         for(var i=1;i<=6;i++) {
             let turn=2.39996*f32(i);
-            let at=lookup+wide*sqrt(f32(i)*(1./6.))*vec2f(cos(turn),sin(turn))*frame.viewport.zw;
+            let at=sample_uv+wide*sqrt(f32(i)*(1./6.))*vec2f(cos(turn),sin(turn))*frame.viewport.zw;
             let there=behind_depth(at);
             if there>0. && there<w.z { sum+=behind_at(at); taps+=1.; }
         }
-        under=mix(under,sum/taps,veiled);
+        under=mix(under,sum/taps,blur_share);
     }
     // On the way down to the bed, and from there to the eye.
     let trans=exp(-body.absorb*l_eff);
@@ -164,8 +180,6 @@ fn style_water(w:Water) -> vec3f {
     let inside=sky+frame.sun.w*frame.insolation.xyz*(max(frame.sun.y,0.)*water_sunlit(w,ray,l,thin))+local_w.diffuse;
     let clouds=water_clouds(w,n);
     let through=(under+water_out(body.shine*(1.-trans)*(1.-cloud.sent)+cloud.sent)*inside*0.31831)*clouds.a+clouds.rgb;
-    let var_uc=ripples.hidden_uc+vec2f(0.5*geo_var);
-    let view_var=water_view_variance(v,var_uc);
     let reflected=water_reflect_aniso(w.p,n,reflect(-v,n),v,var_uc,ripples.cone_var_uc,w.pixel,w.uv*frame.viewport.xy);
     let sandy=w.soil*(1.-w.paved);
     let thin_fade=smoothstep(0.,max(1e-5,max(0.024*sandy,w.edge*1.25)),d_eff);

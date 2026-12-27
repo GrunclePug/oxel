@@ -87,7 +87,10 @@ impl SeaState {
         let x_tilde = g * f / (u * u);
         let e_tilde = (KC_ENERGY_COEFF * x_tilde.powf(KC_ENERGY_EXP)).min(PM_ENERGY);
         let fp_tilde = (KC_FP_COEFF * x_tilde.powf(KC_FP_EXP)).max(PM_FP);
-        let m0 = e_tilde * (u * u / g).powi(2);
+        // Viscous capillary-wave wind-onset threshold (~0.5–1.3 m/s; Munk 1947, Kahma &
+        // Donelan 1988): light air below ~0.5 m/s leaves a calm lake mirror-flat.
+        let onset = smoothstep(0.45, 1.35, u);
+        let m0 = onset * e_tilde * (u * u / g).powi(2);
         let fp = fp_tilde * g / u;
         let peak_omega = TAU * fp;
         let peak_period_s = 1. / fp;
@@ -114,19 +117,20 @@ impl SeaState {
 /// Clean-surface anisotropic slope variance `[along_wind, cross_wind]` after
 /// Cox & Munk (1954, *J. Opt. Soc. Am.* 44, 838–850).
 ///
-/// The empirical cross-wind regression intercept (`0.003`) is smoothly tapered to zero
-/// below `1.5 m/s` so calm water (`0 m/s`) is a true mirror, and scaled by the fetch
-/// build-up factor so confined puddles remain calm.
+/// Below the viscous capillary-wave onset (~0.45–1.35 m/s; Munk 1947, Kahma & Donelan 1988),
+/// wind energy cannot overcome surface-tension/viscous damping, so light air (`0.4 m/s`)
+/// leaves calm water a true mirror instead of smearing reflections.
 pub fn cox_munk_variance(wind_mps: f64, fetch_m: f64) -> [f64; 2] {
     let u = wind_mps.max(0.);
     if u <= 1e-4 || fetch_m <= 0.05 {
         return [0.; 2];
     }
     let ramp = 1. - (-fetch_m.max(0.) / COX_MUNK_FETCH_M).exp();
-    let var_u = 3.16e-3 * u * ramp;
-    // Taper the empirical 0.003 intercept over 0..3.5 m/s so calm water is a true mirror
-    // and along-wind slope variance stays >= cross-wind variance at every wind speed.
-    let var_c = (0.003 * smoothstep(0., 3.5, u) + 1.92e-3 * u) * ramp;
+    let onset = smoothstep(0.45, 1.35, u);
+    let var_u = 3.16e-3 * u * ramp * onset;
+    // Taper the empirical 0.003 intercept over 0..3.5 m/s and apply capillary onset
+    // so calm air (<= 0.45 m/s) has zero slope variance and along >= cross everywhere.
+    let var_c = (0.003 * smoothstep(0., 3.5, u) + 1.92e-3 * u) * ramp * onset;
     [var_u, var_c]
 }
 
@@ -821,6 +825,12 @@ mod tests {
         assert!(calm.is_calm());
         assert_eq!(calm.eval(Location::ZERO, 10., 5., 1.), Wave::default());
         assert_eq!(cox_munk_variance(0., 320.), [0.; 2]);
+        // Below the ~0.45 m/s viscous capillary-wave onset, a calm lake stays a glass mirror.
+        let breath = cox_munk_variance(0.4, 320.);
+        assert!(
+            breath[0] < 1e-6 && breath[1] < 1e-6,
+            "0.4 m/s calm air should be near-zero mirror variance: {breath:?}"
+        );
 
         let rough = WindSea::new(15., 0.4, 200_000., GRAVITY);
         for depth in [0.005, 0.02, 0.1, 0.5] {

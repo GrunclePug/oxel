@@ -638,20 +638,23 @@ var<private> wet_steps:array<vec3f,2>;
 /// Light that leaves the bed at a point near the one below this pixel, also
 /// where the picture does not reach. What the ground is made of comes from
 /// straight below, the patterns on it from the point itself. No plants stand in water.
-fn bed_at(p:vec3f)->vec3f {
+fn bed_at_wide(p:vec3f, dx:vec3f, dy:vec3f, min_pixel:f32)->vec3f {
     let s=wet_here;
     let shift=p-vec3f(s.p.x,s.p.y-s.p.w,s.p.z);
     var g=ground_of(Land(s.clip,vec4f(p,s.cover.x),vec4f(s.bed.xyz,s.cover.y),s.mineral,s.label+vec4f(shift,0.),
         vec4f(0.,1.,0.,s.p.w),s.snow+vec4f(shift.xz,0.,0.),s.state,s.cover.z,vec4f(0.),0.,vec4f(0.)));
-    g.dx=wet_steps[0];
-    g.dy=wet_steps[1];
-    g.pixel=max(1e-5,sqrt(length(cross(g.dx,g.dy))));
+    g.dx=dx;
+    g.dy=dy;
+    g.pixel=max(max(1e-5,sqrt(length(cross(g.dx,g.dy)))),min_pixel);
     g.label_fit=s.cover.w;
     g.snow_fit=1.;
     // The caller only estimates the point. It may lie a little under the ground, where a ray would
     // meet the other side of that, so the shadow maps say what the sun does.
     let m=ground_material(g);
     return light_with(m,p,visibility_at(p,m.outer));
+}
+fn bed_at(p:vec3f)->vec3f {
+    return bed_at_wide(p,wet_steps[0],wet_steps[1],0.);
 }
 /// One map of the foam that lies on the water, at a place in cells of the first.
 /// `smoothly` takes a cubic spline through its cells.
