@@ -31,12 +31,18 @@ fn equal(a: &Domain, b: &Domain, tick: usize) {
 #[test]
 fn running_water_after_120_ticks_is_identical() {
     let mut a = pool();
+    let mut params = a.soil_flow_params();
+    params.film_lodged = 7.5;
+    params.trickles_mps = 0.035;
+    params.creeps_mps = 0.00025;
+    a.set_soil_flow_params(params);
     a.set_weather(1.0e-5, -3., false);
     for _ in 0..9 {
         a.step_empty(1. / 60., Location::ZERO);
     }
     let mut b = pool();
     b.restore(&a.checkpoint().unwrap()).unwrap();
+    assert_eq!(b.soil_flow_params(), params);
     for i in 0..=120 {
         equal(&a, &b, i);
         if i == 120 {
@@ -106,7 +112,16 @@ fn pickup_contacts_refinement_and_ejecta_continue() {
             w.step(1. / 60., drive);
         }
         assert_eq!(a.inventory(), b.inventory(), "tick {i}");
-        assert_eq!(a.pickup(), b.pickup(), "tick {i}");
+        // Build and Power compare engine and transmission Arcs by address.
+        // A fresh process owns different allocations. Compare every saved bit.
+        let rig = |world: &Domain| {
+            oxel_vehicle::state::encode(
+                world.pickup().expect("pickup"),
+                &oxel_vehicle::rigid::Parking::default(),
+            )
+            .expect("valid vehicle state")
+        };
+        assert!(rig(&a) == rig(&b), "different vehicle bytes at tick {i}");
         assert_eq!(a.graph().now(), b.graph().now());
     }
     equal(&a, &b, 120);

@@ -5,7 +5,7 @@ use crate::checkpoint::invalid;
 use oxel_chunks::{Address, Edit, WorldStore};
 use std::{io, path::Path, sync::mpsc, thread};
 mod bands;
-pub use bands::GroundQuantity;
+pub use bands::{GroundQuantity, SheetBands};
 
 #[derive(Clone)]
 struct Tile {

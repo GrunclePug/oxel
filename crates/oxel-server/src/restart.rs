@@ -104,16 +104,35 @@ struct World {
     things: Option<Things>,
 }
 
-fn lane() -> Result<Track> {
+// Keep the excavation clear of the wheel paths.
+const PIT: [f64; 2] = [2.2, 1.];
+
+fn lane(dig: bool) -> Result<Track> {
     // Straight, independent strips of the same mud. The second point
     // reserves enough forward travel for the driving measurement.
-    let world = Domain::new_empty(strip::bed());
+    let mut world = Domain::new_empty(strip::bed());
+    // A brush refines the contact sheets. Grade the flat reference at
+    // the same pitch so only the excavated columns differ from it.
+    world.brush(
+        Location::new(PIT[0], 0., PIT[1]),
+        oxel_ground::Brush {
+            tool: if dig {
+                oxel_ground::Tool::Excavate
+            } else {
+                oxel_ground::Tool::Grade
+            },
+            radius: 0.42,
+            strength: 1.,
+            ..Default::default()
+        },
+        DT,
+    );
     Track::capture(&world, &[Car::new(0, 0., 0.), Car::new(1, 0., 46.)])
 }
 
 impl World {
     fn driving(count: usize) -> Result<Self> {
-        let generated = lane()?;
+        let generated = lane(false)?;
         let mut rigs = Vec::new();
         for id in 0..count {
             let mut rig = Rig::new(id);
@@ -191,7 +210,7 @@ impl World {
         let row = |kind, id| read(db, at, kind, id);
         let clock: Clock = state::decode(*b"TIME", 1, &row(CLOCK, 0)?)?;
         ensure!(clock.muddy <= clock.vehicles, "missing vehicles");
-        let generated = lane()?;
+        let generated = lane(false)?;
         let mut rigs = vec![];
         let mut lanes = vec![];
         let mut things = (clock.things > 0).then(Things::new);
@@ -233,6 +252,13 @@ impl World {
             self.rigs.len() == 8 && self.rigs[7].park.asleep() && crossing.freight_kg == PAYLOAD_KG
         );
         ensure!(self.things.as_ref().context("missing crate")?.awake() == 1);
+        let [x, z] = PIT;
+        let original = self.generated.road::<true>(Location::ZERO).height(x, z);
+        let dug = self.lanes[0].road::<true>(Location::ZERO).height(x, z);
+        ensure!(
+            dug < original - 0.005,
+            "missing excavation: {original} -> {dug}"
+        );
         let start = (
             self.rigs[0].body.position,
             crossing.boat.at(),
@@ -271,6 +297,7 @@ pub fn proof(shared: bool) -> Result<()> {
     let root = tempfile::tempdir()?;
     let file = root.path().join("world");
     let mut world = World::driving(7)?;
+    world.lanes[0] = lane(true)?;
     if shared {
         world.clock.keys = Keys::SharedWhenParked;
     }
@@ -330,7 +357,7 @@ pub fn proof(shared: bool) -> Result<()> {
         ensure!(a == b, "different state at tick +{i}");
     }
     println!(
-        "restart: commit {}, 8 pickups (1 asleep), {PAYLOAD_KG} kg aboard, 1 walker, 1 falling crate, soil and ruts, cut and {AFTER} ticks byte-identical, {written:?}",
+        "restart: commit {}, 8 pickups (1 asleep), {PAYLOAD_KG} kg aboard, 1 walker, 1 falling crate, soil, ruts and a dug hole, cut and {AFTER} ticks byte-identical, {written:?}",
         head.version
     );
     Ok(())

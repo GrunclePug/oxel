@@ -12,7 +12,7 @@ use oxel_systems::GRAVITY;
 
 oxel_systems::params! {
     /// Rest-arrest thresholds for sliding soil films and rubble creeps.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct SoilFlowParams {
         /// Film thickness cutoff in multiples of lodged bed depth.
         pub film_lodged: f64 = 4., "film arrest multiple" [1.0..=15.0, "", 0.5];
@@ -24,15 +24,20 @@ oxel_systems::params! {
 }
 
 /// Everything here goes by the busy sheets of the alert, but for `ends`.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Solver {
     pub(crate) params: SoilFlowParams,
+    #[serde(skip)]
     work: Vec<Sheet>,
+    #[serde(skip)]
     held: Vec<Held>,
     /// By cell the share of its outflow that a donor can give.
+    #[serde(skip)]
     shares: Vec<Vec<f64>>,
+    #[serde(skip)]
     alert: Alert,
     /// By sheet, whether it takes part or only comes to rest.
+    #[serde(skip)]
     ends: Vec<End>,
 }
 

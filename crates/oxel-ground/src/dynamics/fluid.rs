@@ -428,7 +428,7 @@ impl Fluid {
             block.relief = t
                 .shapes
                 .last()
-                .filter(|s| held.is_none_or(|h| !Arc::ptr_eq(h, s)))
+                .filter(|s| held.is_none_or(|h| !Arc::ptr_eq(h, s) && h != *s))
                 .cloned();
             for (i, c) in t.data.iter().enumerate() {
                 if !whole && !stirred.contains(i) || walls.is_some_and(|walls| !within(walls, t, i))
@@ -822,6 +822,45 @@ mod tests {
         assert!(donor.water.depth > 0.02);
         for (a, b) in before.into_iter().zip(total(&map)) {
             assert!((a - b).abs() < 1e-14, "{a} to {b}");
+        }
+    }
+
+    #[test]
+    fn an_unchanged_coarse_bed_does_not_wake_restored_water() {
+        let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column {
+            water_level: Some(0.1),
+            ..Default::default()
+        }));
+        let mut map = Atlas::new(site);
+        map.ensure([0, 0], 1);
+        map.ensure([0, 1], 1);
+        map.restless = true;
+        let mut network = Network::default();
+        network.build(&mut map);
+        let mut water = Fluid::new(Time(0));
+        water.settle(&mut map, &network);
+        water.enter(&map);
+        water.give(&mut map, 1. / 60.);
+        assert!(water.flow.awake() > 0);
+        for _ in 0..120 {
+            water
+                .flow
+                .advance(water.ladder.after(water.flow.now(), 1), &Pool);
+            if water.flow.awake() == 0 {
+                break;
+            }
+        }
+        assert_eq!(water.flow.awake(), 0);
+        let mut restored: Fluid =
+            postcard::from_bytes(&postcard::to_allocvec(&water).unwrap()).unwrap();
+        for f in [&mut water, &mut restored] {
+            map.patches[0].pace.stirred = CellMask::ALL;
+            f.settle(&mut map, &network);
+            f.enter(&map);
+            assert!(f.blocks[0].runs && !f.blocks[0].joins);
+            assert!(!map.patches[0].shapes.is_empty());
+            f.give(&mut map, 1. / 60.);
+            assert_eq!(f.flow.awake(), 0);
         }
     }
 

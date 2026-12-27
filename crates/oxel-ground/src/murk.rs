@@ -1289,7 +1289,8 @@ mod tests {
     fn restart_keeps_both_rising_bubbles_and_air_waiting_to_leave() {
         let mut live = pool();
         let mut back = pool();
-        for dt in [BEAT_S, BEAT_S / 2.] {
+        let beat = live.bed.murk.params.beat_s;
+        for dt in [beat, beat / 2.] {
             live.bed
                 .murk
                 .breathe(Location::ZERO, [0., 1., 0.], [0.; 3], 1e-4, 0.002);
@@ -1302,7 +1303,7 @@ mod tests {
             world
                 .bed
                 .murk
-                .step(&mut world.bed.map, BEAT_S / 2., &mut Vec::new());
+                .step(&mut world.bed.map, beat / 2., &mut Vec::new());
         }
         assert!(back.bed.murk.breathed > 1e-4);
         assert!(

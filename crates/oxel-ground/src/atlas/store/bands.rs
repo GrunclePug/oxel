@@ -118,21 +118,88 @@ fn cells() -> &'static [(usize, u32); N] {
     })
 }
 
-pub(super) fn encode(site: &Site, key: Key, saved: &Tile) -> io::Result<Bands> {
-    let exact = saved
-        .archive
-        .exact
-        .as_ref()
-        .ok_or_else(|| invalid("expected exact ground"))?;
-    let base = site.tile(key);
-    let rubble = Rubble::new(N);
-    let mut bands = Bands::new();
-    for (index, &(i, step)) in cells().iter().enumerate() {
-        let old = values(&base[i], &rubble, i);
-        for (q, word) in values(&exact.data[i], &exact.rubble, i)
+/// Ground owned by a prediction sheet. The transport can page these bands
+/// alongside its other rows. The prediction has no independent rubble layer.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct SheetBands {
+    side: usize,
+    pitch: f64,
+    amounts: crate::Inventory,
+    bands: Vec<(u16, u32, Vec<u8>)>,
+}
+
+impl SheetBands {
+    /// Save a square sheet of up to 16 × 16 cells against its own generator.
+    pub fn between(base: &[GroundCell], data: &[GroundCell], pitch: f64) -> io::Result<Self> {
+        let side = sheet_side(base.len())?;
+        if data.len() != base.len() || !pitch.is_finite() || pitch <= 0. {
+            return Err(invalid("wrong ground sheet dimensions"));
+        }
+        let bands = encode_columns(base, data, &Rubble::new(data.len()), side)
             .into_iter()
-            .enumerate()
-        {
+            .map(|(band, bytes)| (band.quantity, band.step, bytes))
+            .collect();
+        Ok(Self {
+            side,
+            pitch,
+            amounts: crate::Inventory::from_cells(data, pitch * pitch),
+            bands,
+        })
+    }
+
+    pub fn unchanged(&self) -> bool {
+        self.bands.is_empty()
+    }
+
+    pub fn apply(self, base: &[GroundCell], pitch: f64) -> io::Result<Arc<[GroundCell]>> {
+        if sheet_side(base.len())? != self.side || pitch != self.pitch {
+            return Err(invalid("different ground sheet"));
+        }
+        let mut data = base.to_vec();
+        let mut bands = Bands::new();
+        for (quantity, step, bytes) in self.bands {
+            let band = Band { quantity, step };
+            if bands.insert(band, bytes).is_some()
+                || quantity == GroundQuantity::SlopeAndRest as u16
+                || quantity == GroundQuantity::BrokenDepthAndLoose as u16
+                || quantity >= GroundQuantity::Loose as u16
+            {
+                return Err(invalid("duplicate or unsupported sheet quantity"));
+            }
+        }
+        decode_columns(&mut data, &mut Rubble::new(base.len()), bands, self.side)?;
+        if crate::Inventory::from_cells(&data, pitch * pitch) != self.amounts {
+            return Err(invalid("wrong ground sheet amounts"));
+        }
+        Ok(data.into())
+    }
+}
+
+fn sheet_side(len: usize) -> io::Result<usize> {
+    let side = len.isqrt();
+    if side > SIDE || !side.is_power_of_two() || len != side * side {
+        return Err(invalid("invalid ground sheet size"));
+    }
+    Ok(side)
+}
+
+// The prefix for a smaller square has the same indices, in units of its pitch.
+fn sample(index: usize, side: usize) -> (usize, u32) {
+    let stride = SIDE / side;
+    let (i, step) = cells()[index];
+    (
+        (i / SIDE / stride) * side + i % SIDE / stride,
+        step / stride as u32,
+    )
+}
+
+fn encode_columns(base: &[GroundCell], data: &[GroundCell], loose: &Rubble, side: usize) -> Bands {
+    let rubble = Rubble::new(data.len());
+    let mut bands = Bands::new();
+    for index in 0..data.len() {
+        let (i, step) = sample(index, side);
+        let old = values(&base[i], &rubble, i);
+        for (q, word) in values(&data[i], loose, i).into_iter().enumerate() {
             if word == old[q] {
                 continue;
             }
@@ -146,6 +213,56 @@ pub(super) fn encode(site: &Site, key: Key, saved: &Tile) -> io::Result<Bands> {
             bytes.extend(word.to_le_bytes());
         }
     }
+    bands
+}
+
+fn decode_columns(
+    data: &mut [GroundCell],
+    rubble: &mut Rubble,
+    bands: Bands,
+    side: usize,
+) -> io::Result<()> {
+    let mut rows: Vec<_> = data
+        .iter()
+        .enumerate()
+        .map(|(i, c)| values(c, rubble, i))
+        .collect();
+    for (band, bytes) in bands {
+        if !(1..=COUNT as u16).contains(&band.quantity)
+            || bytes.is_empty()
+            || !bytes.len().is_multiple_of(9)
+        {
+            return Err(invalid("invalid ground band"));
+        }
+        let mut previous = None;
+        for chunk in bytes.as_chunks::<9>().0 {
+            let index = chunk[0];
+            if usize::from(index) >= data.len() {
+                return Err(invalid("ground sample outside sheet"));
+            }
+            let (i, step) = sample(usize::from(index), side);
+            if step != band.step || previous.is_some_and(|p| index <= p) {
+                return Err(invalid("ground sample in wrong order or band"));
+            }
+            previous = Some(index);
+            rows[i][band.quantity as usize - 1] =
+                u64::from_le_bytes(chunk[1..].try_into().expect("eight bytes"));
+        }
+    }
+    for (i, row) in rows.into_iter().enumerate() {
+        restore(&mut data[i], rubble, i, row)?;
+    }
+    Ok(())
+}
+
+pub(super) fn encode(site: &Site, key: Key, saved: &Tile) -> io::Result<Bands> {
+    let exact = saved
+        .archive
+        .exact
+        .as_ref()
+        .ok_or_else(|| invalid("expected exact ground"))?;
+    let base = site.tile(key);
+    let mut bands = encode_columns(&base, &exact.data, &exact.rubble, SIDE);
     let meta = postcard::to_allocvec(&(
         saved.archive.stamp,
         &saved.archive.sky,
@@ -176,34 +293,7 @@ pub(super) fn decode(site: &Site, key: Key, mut bands: Bands) -> io::Result<Tile
     if let Some(f) = &fine {
         t.baseline = f.baseline;
     }
-    let mut rows: Vec<_> = t
-        .data
-        .iter()
-        .enumerate()
-        .map(|(i, c)| values(c, &t.rubble, i))
-        .collect();
-    for (band, bytes) in bands {
-        if !(1..=COUNT as u16).contains(&band.quantity)
-            || bytes.is_empty()
-            || !bytes.len().is_multiple_of(9)
-        {
-            return Err(invalid("invalid ground band"));
-        }
-        let mut previous = None;
-        for chunk in bytes.as_chunks::<9>().0 {
-            let index = chunk[0];
-            let (i, step) = cells()[usize::from(index)];
-            if step != band.step || previous.is_some_and(|p| index <= p) {
-                return Err(invalid("ground sample in wrong order or band"));
-            }
-            previous = Some(index);
-            rows[i][band.quantity as usize - 1] =
-                u64::from_le_bytes(chunk[1..].try_into().expect("eight bytes"));
-        }
-    }
-    for (i, row) in rows.into_iter().enumerate() {
-        restore(&mut t.data[i], &mut t.rubble, i, row)?;
-    }
+    decode_columns(&mut t.data, &mut t.rubble, bands, SIDE)?;
     t.stamp = stamp;
     let mut archive = Archive::exact(&mut t);
     Arc::get_mut(&mut archive).expect("new archive").sky = sky;
@@ -222,6 +312,32 @@ pub(super) fn decode(site: &Site, key: Key, mut bands: Bands) -> io::Result<Tile
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prediction_sheets_use_the_same_nested_bands() -> io::Result<()> {
+        for n in [1, 2, 4, 8, 16] {
+            let base = vec![GroundCell::default(); n * n];
+            let mut data = base.clone();
+            for (i, c) in data.iter_mut().enumerate() {
+                c.layer.rut = -(i as f64);
+                c.env.water.depth = (i + 1) as f64 / 512.;
+            }
+            let encode = || SheetBands::between(&base, &data, 0.2);
+            let bands = encode()?;
+            assert!(!bands.unchanged());
+            let restored = bands.apply(&base, 0.2)?;
+            assert_eq!(&*restored, data);
+            assert!(restored[0].layer.rut.is_sign_negative());
+            assert!(encode()?.apply(&base, 0.1).is_err());
+            let mut damaged = encode()?;
+            damaged.amounts.water_m3 = 0.;
+            assert!(damaged.apply(&base, 0.2).is_err());
+            let mut damaged = encode()?;
+            damaged.bands[0].1 = 32;
+            assert!(damaged.apply(&base, 0.2).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn signed_tile_preserves_all_columns_and_amounts() -> io::Result<()> {

@@ -4,7 +4,7 @@
 use crate::rig::Car;
 use anyhow::{Result, ensure};
 use oxel_ground::{
-    CELL, Contact, Domain, Ground, GroundCell, Location, Road,
+    CELL, Contact, Domain, Ground, GroundCell, Location, Road, SheetBands,
     systems::ground::{Strength, Surface},
 };
 use oxel_soil::Load;
@@ -124,25 +124,34 @@ impl Track {
                 && self.sheets.len() == generated.sheets.len(),
             "different road layout"
         );
-        let changed: Vec<_> = self
+        let mut changed = vec![];
+        for (i, (s, g)) in self
             .sheets
             .iter()
             .zip(&generated.sheets)
             .enumerate()
             .filter(|(_, (s, g))| !Arc::ptr_eq(&s.cells, &g.cells))
-            .map(|(i, (s, _))| (i, &s.cells))
-            .collect();
+        {
+            ensure!(
+                s.first == g.first && s.pitch == g.pitch,
+                "different road geometry"
+            );
+            let bands = SheetBands::between(&g.cells, &s.cells, s.pitch)?;
+            if !bands.unchanged() {
+                changed.push((i, bands));
+            }
+        }
         Ok(oxel_ground::systems::state::encode(
             *b"SOIL",
-            1,
+            2,
             &(self.displaced, changed),
         )?)
     }
 
     pub fn decode(bytes: &[u8], generated: &Self) -> Result<Self> {
-        type Sheets = Vec<(usize, Arc<[GroundCell]>)>;
+        type Sheets = Vec<(usize, SheetBands)>;
         let (displaced, changed): ([f64; 4], Sheets) =
-            oxel_ground::systems::state::decode(*b"SOIL", 1, bytes)?;
+            oxel_ground::systems::state::decode(*b"SOIL", 2, bytes)?;
         let mut track = generated.clone();
         track.displaced = displaced;
         let mut last = None;
@@ -151,11 +160,8 @@ impl Track {
                 last.is_none_or(|j| j < i) && i < track.sheets.len(),
                 "unknown or repeated sheet"
             );
-            ensure!(
-                cells.len() == track.sheets[i].cells.len(),
-                "wrong road pitch"
-            );
-            track.sheets[i].cells = cells;
+            let s = &mut track.sheets[i];
+            s.cells = cells.apply(&s.cells, s.pitch)?;
             last = Some(i);
         }
         Ok(track)

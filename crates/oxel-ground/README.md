@@ -47,11 +47,20 @@ Use `Domain::checkpoint()` between ticks to move a simulation to another process
 Create the same site, walls, pickup build and graph systems there, then call
 `restore(&bytes)`. The versioned record contains the full solver cells and
 residuals, clocks, fluxes, weather forcing, reference pickup, contact history,
-particles, imprints and sleeping terrain. Restore checks the shared state envelope and checksum before
-decoding. Only load records from a trusted producer with the same build.
+particles, imprints and sleeping terrain. Restore checks the shared
+`oxel_systems::state` envelope and checksum before decoding. The reference
+pickup uses the same `oxel_vehicle::state` codec as a server rig. Only load records from a trusted producer with the same build.
 Save each external driver's state yourself. A live sky, retained sky stations
 or a sea boundary owned by a closure currently prevents a checkpoint.
 Release graph read guards before saving.
+
+The server's predictor saves changed road sheets with `SheetBands::between`.
+It pages that row and its displaced mineral stock alongside the clock,
+pickups, boat, walker and loose bodies. Read every row at the chosen commit,
+regenerate the same sheet geometry, then use `SheetBands::apply`. A new
+brush can refine a sheet, so the reference must cover the same contact grid.
+Run `cargo run --locked --profile play -p oxel-server -- --restart` to check
+the cut and the next 120 ticks in a second process.
 
 For persistent terrain, enable the `store` feature and call
 `open_store(path, world, seed, generator)` before the first tick. Increment the generator revision whenever the authored site

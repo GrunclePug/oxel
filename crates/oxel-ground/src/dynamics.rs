@@ -954,7 +954,6 @@ pub struct Dynamics {
     paused: oxel_systems::Time,
     #[serde(skip)]
     totals: Vec<Totals>,
-    #[serde(skip)]
     soil: soil_flow::Solver,
     bank: bank::Bank,
     #[serde(skip)]
