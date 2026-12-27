@@ -64,9 +64,8 @@ impl Vehicle {
             normal,
             centre,
             weight,
-            overturn,
             mut carrier,
-            mut bend,
+            bend,
         } = self.axles(road, hands, braking, h, gravity)?;
         let momentum = self.linear_momentum();
         self.gravity = gravity;
@@ -103,11 +102,10 @@ impl Vehicle {
         };
         let dt = h / steps as f64;
         let mut moving = speed;
-        let mut rim = carrier.omega / carrier.inv_radius;
         let mut thrust = 0.;
         for _ in 0..steps {
             self.power.step(hands.controls, around, dt);
-            let pull;
+            let (rim, pull);
             [moving, rim, pull] = carrier.advance(moving, mass, force, self.power.pull, dt);
             thrust += pull;
             carrier.mismatch = 0.;
@@ -122,8 +120,7 @@ impl Vehicle {
         thrust /= steps as f64;
         let lateral = dot(self.velocity, rotate(self.orientation, X));
         let spin = dot(self.angular_velocity, was);
-        bend.zz += overturn / weight * mass * moving.abs() * moving;
-        let yaw_inertia = build.body.inertia[1] + self.body_coat.inertia()[1][1];
+        let yaw_inertia = build.body.inertia[1] + self.body_coat.inertia()[1][1] + bend.orbital;
         let [side, rate_y] = bend.advance(
             [lateral, spin],
             moving,
@@ -174,13 +171,9 @@ impl Vehicle {
                 side,
                 rate_y,
                 up,
-                excess: rim - moving,
+                shaft: around.wheels,
                 thrust: thrust / carrier.count,
-                torque: self
-                    .power
-                    .pull
-                    .torque(rim * carrier.inv_radius / carrier.count)
-                    / carrier.count,
+                torque: self.power.pull.torque(around.wheels) / carrier.count,
             },
         );
         self.sync_wheels();
@@ -223,33 +216,40 @@ impl Vehicle {
         let mut normal = [0.; 3];
         let mut centre = 0.;
         let mut weight = 0.;
-        let mut overturn = 0.;
+        let yaw = dot(self.angular_velocity, self.up());
+        // During a slide yaw alone overstates the sideways reaction.
+        // Transfer load with the last tyre forces in the vehicle frame.
+        let lateral = self
+            .wheels
+            .iter()
+            .map(|w| w.lateral_force + w.steer * w.tractive_force)
+            .sum::<f64>();
+        let roll = height * (lateral / self.mass()).abs();
         let mut carrier = Carrier::default();
         let mut bend = Bend::default();
-        let [front, rear] = build.end_axles().map(|a| build.mounts[a.first].at[2]);
-        // Force at road level pitches the car about the sprung centre.
+        // The rear axles share the pitch reaction. Their mean arm
+        // supports both the body coat and the shift under power.
+        let [front_axle, rear_axle] = build.end_axles();
+        if front_axle.first == rear_axle.first {
+            return None;
+        }
+        let front = build.mounts[front_axle.first].at[2];
+        let rear_count = (self.wheels.len() - front_axle.wheels) as f64;
+        let aft = build
+            .axles
+            .iter()
+            .filter(|a| a.first != front_axle.first)
+            .map(|a| build.mounts[a.first].at[2] * a.wheels as f64)
+            .sum::<f64>()
+            / rear_count;
+        let base = (front - aft).max(f64::EPSILON);
         let reaction = self.wheels.iter().map(|w| w.tractive_force).sum::<f64>();
-        let transfer = height * reaction / (front - rear).max(f64::EPSILON);
-        let rear_count = (self.wheels.len() - build.end_axles()[0].wheels) as f64;
-        // Split the body's coat between the supporting groups by its
-        // first moment. The rear support of a tandem is their mean arm.
-        let front_axle = build.end_axles()[0];
+        let transfer = height * reaction / base;
         let coat = self.body_coat;
-        let coat_front = if coat.kg > 0. {
-            let aft = build
-                .axles
-                .iter()
-                .filter(|a| a.first != front_axle.first)
-                .map(|a| build.mounts[a.first].at[2] * a.wheels as f64)
-                .sum::<f64>()
-                / rear_count;
-            (coat.first[2] - aft * coat.kg) / (front - aft)
-        } else {
-            0.
-        };
+        let coat_front = (coat.first[2] - aft * coat.kg) / base;
         for (a, p) in build.axles.iter().zip(&mut patches) {
-            let w = &self.wheels[a.first];
-            let mount = &w.mount;
+            let wheels = &self.wheels[a.all()];
+            let mount = &wheels[0].mount;
             let tyre = &mount.tyre;
             let span = a.wheels as f64;
             let arm = mount.at[2];
@@ -271,16 +271,11 @@ impl Vehicle {
             } else {
                 (coat.kg - coat_front) / rear_count
             };
-            let fill = self.wheels[a.all()].iter().map(|w| w.coverage).sum::<f64>() / span;
-            let kg = mount.load() / STANDARD_GRAVITY
-                + body
-                + self.wheels[a.all()]
-                    .iter()
-                    .map(|w| w.coating_kg)
-                    .sum::<f64>()
-                    / span;
+            let mean = |f: fn(&Wheel) -> f64| wheels.iter().map(f).sum::<f64>() / span;
+            let fill = mean(|w| w.coverage);
+            let kg = mount.load() / STANDARD_GRAVITY + body + mean(|w| w.coating_kg);
             let static_load = kg * gravity * s.normal[1];
-            let shift = if a.first == build.end_axles()[0].first {
+            let shift = if a.first == front_axle.first {
                 -transfer / span
             } else {
                 transfer / rear_count
@@ -296,9 +291,11 @@ impl Vehicle {
             } else {
                 0.
             };
+            let longitudinal = mean(|w| w.slip);
             let mut target = None;
             if let Some(bed) = soil {
-                let [grip, drag, depth, give] = bed.axle(tyre, load, speed, w.slip.clamp(-1., 1.));
+                let [grip, drag, depth, give] =
+                    bed.axle(tyre, load, speed, longitudinal.clamp(-1., 1.));
                 mu = grip * contact::bite(&build.grips, input.tyre, &s, fill);
                 rolling = drag + tyre.loss;
                 slip = give / mu.max(f64::EPSILON);
@@ -316,25 +313,28 @@ impl Vehicle {
             }
             let radius = (tyre.radius - load / tyre.stiffness).max(tyre.core);
             let pulls = a.pulls(input.four_wheel_drive);
-            let rear = input.handbrake && a.first == build.end_axles()[1].first;
+            let rear = input.handbrake && a.first == rear_axle.first;
             let brake = if rear { 1. } else { braking };
             let grip = mu * load;
             let stop = (mount.brake * brake / radius).min(grip);
-            let wanted = build.steering.turns(hands.angle, &build.mounts[0], mount);
-            let steer = w.steer + (wanted - w.steer).clamp(-rate, rate);
+            let mut centre_mount = *mount;
+            centre_mount.at[0] = 0.;
+            let wanted = build
+                .steering
+                .turns(hands.angle, &build.mounts[0], &centre_mount);
+            let was = mean(|w| w.steer);
+            let steer = was + (wanted - was).clamp(-rate, rate);
             let axle = load * span;
             let local = loaded - arm * forward[1];
             centre += local * axle;
             normal = add(normal, scale(s.normal, axle));
             weight += axle;
-            // A turn loads the outside wheels. Their extra rolling drag
-            // opposes yaw with a moment equal to the roll moment times
-            // the coefficient of resistance.
-            overturn += height * rolling * axle;
             carrier.drag += span * (load * rolling + stop);
             carrier.brakes += span * stop;
             carrier.grip += span * grip;
-            for wheel in &self.wheels[a.all()] {
+            for wheel in wheels {
+                let [x, _, z] = wheel.local_position();
+                bend.orbital += wheel.mass() * (x * x + z * z);
                 let inertia = wheel.inertia() / radius.powi(2);
                 if pulls {
                     carrier.driven += inertia;
@@ -360,47 +360,56 @@ impl Vehicle {
                     carrier.free += inertia;
                 }
             }
+            let across = mean(|w| w.patch_speed.lateral);
+            let mut resisted = rolling;
             let corners = if soil.is_some() {
                 // In a combined slip the shear acts along the resultant
                 // tread velocity. The secant stiffness falls as it spins.
                 let shear = slip * mu;
-                let pace = w
-                    .patch_speed
-                    .hub
+                let pace = mean(|w| w.patch_speed.hub)
                     .abs()
-                    .max((w.omega * radius).abs())
+                    .max((mean(|w| w.omega) * radius).abs())
                     .max(contact::REST);
-                let r = w.slip.hypot(w.patch_speed.lateral / pace).max(f64::EPSILON);
-                mu * -(-r / shear).exp_m1() / r
+                let r = longitudinal.hypot(across / pace).max(f64::EPSILON);
+                let held = -(-r / shear).exp_m1();
+                // An open differential shares the pull equally until the
+                // inside tyre runs out of grip. Its unused shear can absorb
+                // that much of the load transfer before the outside tyre
+                // starts pulling harder and helping the turn.
+                if pulls && roll > 0. && mount.at[0] != 0. {
+                    let shift = (roll / (gravity * mount.at[0].abs())).min(1.);
+                    let share = (1. - (1. - held) / shift).max(0.);
+                    resisted -= mu * share * longitudinal / r * speed.signum();
+                }
+                mu * held / r * speed.abs().max(contact::REST) / pace
             } else if s.material != 0 || !build.grips.compliant {
                 // Rigid contact sticks at rest. Once sliding, shear acts
                 // against the combined tread velocity. A spinning tyre
                 // can only carry the lateral share of that reaction.
-                mu * speed.abs().max(contact::REST)
-                    / w.patch_speed
-                        .slip
-                        .hypot(w.patch_speed.lateral)
-                        .max(contact::REST)
+                let pace = speed.abs().max(contact::REST);
+                let along = mean(|w| w.patch_speed.slip);
+                // Fixed axles on either side of the steering pivot
+                // scrub in opposite directions. They share the drive,
+                // even when the carrier would otherwise stick.
+                if pulls && mount.steers == 0. && build.axles.len() > 2 {
+                    carrier.scrub = carrier
+                        .scrub
+                        .max((yaw * (arm - build.steering.about)).abs());
+                }
+                mu * pace / along.hypot(across).max(contact::REST)
             } else {
                 tyre.corners
             };
-            // Sticking tandem axles cannot both pivot without scrubbing.
-            // Their common instantaneous centre is the one the linkage
-            // is laid out for. A yielding bed resolves their slips separately.
-            let pivot = if soil.is_none() && s.material != 0 && mount.steers == 0. {
-                build.steering.about
-            } else {
-                arm
-            };
+            bend.trail += height * resisted * axle;
             // A longitudinal reaction acts in the steered wheel frame.
             // Its transverse component adds to the cornering force.
             let drive = if speed.abs() > contact::REST {
-                w.tractive_force * speed.signum()
+                mean(|w| w.tractive_force) * speed.signum()
             } else {
                 0.
             };
             bend.add(
-                pivot,
+                arm,
                 axle * corners,
                 steer * (1. + drive / (load * corners).max(f64::EPSILON)),
             );
@@ -414,6 +423,7 @@ impl Vehicle {
                 pulls,
                 locked: rear,
                 resistance: stop + rolling * load,
+                corners,
                 arm,
                 grip,
             };
@@ -422,19 +432,18 @@ impl Vehicle {
             return None;
         }
 
+        bend.trail /= weight;
         Some(Axles {
             patches,
             normal,
             centre,
             weight,
-            overturn,
             carrier,
             bend,
         })
     }
     fn roll_axles(&mut self, patches: &[Support], motion: RollingStep) {
         let build = &self.build;
-        let gravity = self.gravity;
         let braking = self.braking;
         let RollingStep {
             input,
@@ -445,11 +454,16 @@ impl Vehicle {
             side,
             rate_y,
             up,
-            excess,
+            shaft,
             thrust,
             torque,
         } = motion;
         for (a, p) in build.axles.iter().zip(patches.iter().copied()) {
+            let middle = self.wheels[a.all()]
+                .iter()
+                .map(|w| w.mount.at[0])
+                .sum::<f64>()
+                / a.wheels as f64;
             for i in a.all() {
                 let w = &mut self.wheels[i];
                 let m = &w.mount;
@@ -475,7 +489,14 @@ impl Vehicle {
                         now + (hub - now).clamp(dw * excess, -dw * excess)
                     }
                 } else if p.pulls {
-                    hub + excess
+                    // The differential permits different wheel speeds
+                    // in a bend but every driven axle shares its mean.
+                    let split = if input.diff_lock {
+                        0.
+                    } else {
+                        rate_y * (m.at[0] - middle)
+                    };
+                    shaft * p.radius - split
                 } else {
                     hub
                 };
@@ -506,7 +527,9 @@ impl Vehicle {
                     } else {
                         next.signum() * p.resistance
                     };
-                w.lateral_force = (next * rate_y * p.load / gravity).clamp(-p.grip, p.grip);
+                let lateral_force =
+                    -p.corners * p.load * w.patch_speed.lateral / next.abs().max(contact::REST);
+                w.lateral_force = lateral_force.clamp(-p.grip, p.grip);
                 w.torque = if p.pulls { torque } else { 0. };
                 w.bent = if p.material == 0 && build.grips.compliant {
                     let k = -m.tyre.relaxes / p.load;
@@ -569,7 +592,7 @@ impl Vehicle {
                 pressure: w.pressure,
                 length: w.length,
                 width: w.width,
-                slip_speed: -w.patch_speed.slip,
+                slip_speed: w.patch_speed.slip,
                 lateral_speed: w.patch_speed.lateral,
                 hub_speed: w.patch_speed.hub,
                 sinkage: w.sinkage,
@@ -594,7 +617,6 @@ struct Axles {
     normal: Vec3,
     centre: f64,
     weight: f64,
-    overturn: f64,
     carrier: Carrier,
     bend: Bend,
 }
@@ -607,7 +629,7 @@ struct RollingStep {
     side: f64,
     rate_y: f64,
     up: Vec3,
-    excess: f64,
+    shaft: f64,
     thrust: f64,
     torque: f64,
 }
@@ -623,6 +645,7 @@ struct Support {
     pulls: bool,
     locked: bool,
     resistance: f64,
+    corners: f64,
     arm: f64,
     grip: f64,
 }
@@ -644,6 +667,7 @@ struct Carrier {
     limit: f64,
     give: f64,
     mineral: bool,
+    scrub: f64,
     loose: bool,
     capacity: f64,
     load: f64,
@@ -670,19 +694,31 @@ impl Carrier {
         let tentative = coast + h / m * required.clamp(-limit, limit);
         let resistance = (tentative * (m / h + 1. / k)).clamp(-self.drag, self.drag);
         let relative = free - coast + h * resistance / m;
-        let thrust = if self.mineral && limit > 0. && give > 0. {
-            // On soil the shear builds up exponentially over the distance
-            // that a lug moves in the patch. Solve for excess rim speed,
-            // since the driven slip denominator is the rim speed itself.
+        let soil = self.mineral && give > 0.;
+        let thrust = if limit > 0. && (soil || self.scrub > 0.) {
+            // Solve for excess rim speed on the shared shaft.
             let response = h / inertia + h / m;
-            let width = give * limit / v.abs();
+            let width = self.give / self.load / self.load * limit;
             let pace = v.abs().max(contact::REST);
             let mut excess = (relative.abs() - limit * response).max(0.);
             for _ in 0..5 {
-                let roll = pace + excess;
-                let left = (-excess / (width * roll)).exp();
-                let pull = limit * (1. - left);
-                let slope = limit * left * pace / (width * roll * roll);
+                let (pull, slope) = if soil {
+                    // Shear builds up exponentially with displacement.
+                    let roll = pace + excess;
+                    let left = (-excess / (width * roll)).exp();
+                    (
+                        limit * (1. - left),
+                        limit * left * pace / (width * roll * roll),
+                    )
+                } else {
+                    // On a rigid bed a scrubbing tandem can only deliver
+                    // the longitudinal component of its sliding friction.
+                    let slip = excess.hypot(self.scrub);
+                    (
+                        limit * excess / slip,
+                        limit * (self.scrub / slip).powi(2) / slip,
+                    )
+                };
                 excess += (relative.abs() - excess - response * pull) / (1. + response * slope);
             }
             ((relative.abs() - excess) / response)
@@ -706,6 +742,8 @@ struct Bend {
     zz: f64,
     steer: f64,
     turn: f64,
+    trail: f64,
+    orbital: f64,
 }
 impl Bend {
     fn add(&mut self, z: f64, k: f64, angle: f64) {
@@ -726,10 +764,14 @@ impl Bend {
         let step = h / v.abs().max(contact::REST);
         let a = mass + self.k * step;
         let b = self.z * step + mass * v * h;
-        let c = self.z * step;
-        let d = inertia + self.zz * step;
+        // Load transfer makes the outside tyres drag harder. That yaw
+        // moment follows the actual lateral force, including during a
+        // slide when the vehicle's path turns more slowly than its nose.
+        let trail = self.trail * v.signum();
+        let c = (self.z - trail * self.k) * step;
+        let d = inertia + (self.zz - trail * self.z) * step;
         let x = mass * side + self.steer * v * step;
-        let y = inertia * yaw + self.turn * v * step;
+        let y = inertia * yaw + (self.turn - trail * self.steer) * v * step;
         let det = (a * d - b * c).max(mass * inertia);
         let rate = (a * y - c * x) / det;
         let limit = grip / mass / v.abs().max(contact::REST);

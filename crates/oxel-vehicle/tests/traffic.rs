@@ -7,6 +7,7 @@ use oxel_systems::{
     ground::{Ground, Surface},
     math::{norm, sub},
 };
+use oxel_vehicle::build::MOST_WHEELS;
 use oxel_vehicle::rigid::PLATE_PRESSURES;
 use oxel_vehicle::{Controls, Detail, Road, Vehicle, fleet, rigid::bed::Bed};
 
@@ -16,6 +17,7 @@ struct Lane {
     bed: Option<Bed>,
     loaded: f64,
     work: f64,
+    tracks: [(f64, f64); MOST_WHEELS],
 }
 impl Ground for Lane {
     fn sample(&self, _: f64, _: f64) -> Surface {
@@ -26,6 +28,10 @@ impl Ground for Lane {
     }
 }
 impl Road for Lane {
+    fn track(&mut self, c: oxel_systems::ground::Contact) {
+        self.tracks[c.wheel.expect("tyre track")] = (c.slip_speed, c.work);
+    }
+
     fn loading(&self, _: f64, _: f64, _: f64, _: f64) -> f64 {
         self.work
     }
@@ -88,6 +94,7 @@ fn lane_with(material: u32, v: &Vehicle, soil: &SoilParams) -> Lane {
         bed,
         loaded,
         work,
+        tracks: [(0., 0.); MOST_WHEELS],
     }
 }
 
@@ -215,6 +222,21 @@ fn compare_detail() {
     });
 }
 
+fn compare_powered(v: Vehicle, road: Lane) {
+    let full = drive(v.clone(), road, Run::Full, Start::Power);
+    assert!(full[2] > 10.);
+    for run in [Run::Far, Run::Changes] {
+        let values = drive(v.clone(), road, run, Start::Power);
+        for (a, b) in full.into_iter().zip(values) {
+            assert!(
+                (a - b).abs() <= a.abs() * 0.1,
+                "{} {run:?}: {a} vs {b}",
+                v.build.name
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore = "60 s powered bend from rest, also with a different snow law"]
 fn powered_snow_turn() {
@@ -223,16 +245,53 @@ fn powered_snow_turn() {
         soil.snow_press.packs_pa = pressure;
         let v = Vehicle::new(fleet::sedan());
         let road = lane_with(5, &v, &soil);
-        let full = drive(v.clone(), road, Run::Full, Start::Power);
-        assert!(full[2] > 10.);
-        for run in [Run::Far, Run::Changes] {
-            let values = drive(v.clone(), road, run, Start::Power);
-            for (a, b) in full.into_iter().zip(values) {
-                assert!(
-                    (a - b).abs() <= a.abs() * 0.1,
-                    "{pressure} Pa {run:?}: {a} vs {b}"
-                );
-            }
+        compare_powered(v, road);
+    }
+}
+
+#[test]
+#[ignore = "60 s powered bend from rest with linked driven axles"]
+fn powered_mud_turn() {
+    let v = Vehicle::new(fleet::pickup());
+    let road = lane(4, &v);
+    compare_powered(v, road);
+}
+
+#[test]
+#[ignore = "60 s powered bend from rest with a driven tandem"]
+fn powered_tandem_turn() {
+    let v = Vehicle::new(fleet::sixwheeler());
+    let road = lane(5, &v);
+    compare_powered(v, road);
+}
+
+#[test]
+fn linked_axles_keep_one_shaft_speed_and_leave_slip_work_in_a_turn() {
+    for (build, material) in [(fleet::sixwheeler(), 5), (fleet::pickup(), 4)] {
+        let v = Vehicle::new(build);
+        let mut road = lane(material, &v);
+        let mut v = v.put(0., 0., 0., &road);
+        // Four seconds into the powered bend, the tandem is scrubbing
+        // sideways but its drive is well short of spinning on the spot.
+        for i in 0..240 {
+            let input = Controls {
+                throttle: 0.5,
+                steer: if i < 60 { 0. } else { 0.1 },
+                ..Default::default()
+            };
+            let dt = [0.014, 0.021, 0.015][i % 3];
+            v.step_at(Detail::Far, dt, input, &mut road);
+        }
+        assert_eq!(v.detail(), Detail::Far);
+        let shaft = (v.wheels[0].omega + v.wheels[1].omega) * 0.5;
+        for [left, right] in v.wheels.as_chunks::<2>().0 {
+            let mean = (left.omega + right.omega) * 0.5;
+            assert!((mean - shaft).abs() < 1e-9, "{mean} vs {shaft}");
+        }
+        for (w, &(slip, work)) in v.wheels.iter().zip(&road.tracks) {
+            let rim = w.omega * (w.mount.tyre.radius - w.deflection);
+            assert!((slip - (rim - w.patch_speed.hub)).abs() < 1e-9);
+            assert!(slip > 0.01 && work > 0., "slip {slip}, work {work}");
         }
     }
 }
