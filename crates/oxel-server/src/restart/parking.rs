@@ -6,7 +6,11 @@ use oxel_ground::{
     Ground, Location, Worn,
     systems::{Push, ground::Surface, state},
 };
-use oxel_vehicle::{Controls, Road, Vehicle, rigid::Parking};
+use oxel_vehicle::{
+    Controls, Detail, Road, Vehicle,
+    rigid::{Lent, Parking},
+    traffic::Candidate,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
@@ -30,6 +34,9 @@ pub struct Rig {
     pub body: Vehicle,
     pub coats: Vec<Worn>,
     pub park: Parking,
+    // The requested solver for this tick. Vehicle carries the one that
+    // actually ran, including fallback, across both ticks and saves.
+    detail: Detail,
     // Only the saved copy owns this. Live pushes belong to the graph.
     pub(super) pending: Push,
     // Rebuilt once from the saved build. The solver recognises its
@@ -67,6 +74,7 @@ impl Rig {
             },
             coats: vec![],
             park: Parking::default(),
+            detail: Detail::Full,
             pending: Push::default(),
             solid: None,
             left: false,
@@ -82,6 +90,7 @@ impl Rig {
             "no key for this vehicle"
         );
         self.seat.driver = Some(player);
+        self.detail = Detail::Full;
         self.park.wake();
         Ok(())
     }
@@ -191,6 +200,7 @@ impl Rig {
             body,
             coats,
             pending,
+            detail: Detail::Full,
             sleeping: park.asleep(),
             park,
             solid: None,
@@ -276,8 +286,20 @@ impl Rig {
         rig
     }
 
+    pub fn candidate(&mut self) -> Option<Candidate<'_>> {
+        if self.seat.driver.is_some() {
+            return None;
+        }
+        Some(Candidate {
+            at: self.seat.origin.translated(self.body.position),
+            vehicle: &self.body,
+            asleep: self.park.asleep(),
+            next: &mut self.detail,
+        })
+    }
+
     pub fn wears(&self) -> bool {
-        !self.park.asleep()
+        !self.park.asleep() && self.body.detail() == Detail::Full
     }
 
     pub fn wear(&mut self, world: &mut oxel_ground::Domain) {
@@ -306,7 +328,9 @@ impl oxel_bodies::bumps::Mover for Rig {
     }
 
     fn shove(&mut self, _: usize, push: oxel_ground::systems::Push) {
-        oxel_bodies::bumps::shove_vehicle(&mut self.body, &mut self.park, push);
+        if oxel_bodies::bumps::shove_vehicle(&mut self.body, &mut self.park, push) {
+            self.detail = Detail::Full;
+        }
     }
 }
 
@@ -315,6 +339,9 @@ impl oxel_ground::Guest for Rig {
         self.seat.origin.translated(self.body.position)
     }
     fn supports(&self, hold: &mut dyn FnMut(Location)) {
+        if self.detail == Detail::Far {
+            return;
+        }
         for wheel in &self.body.wheels {
             hold(self.seat.origin.translated(wheel.position));
         }
@@ -327,14 +354,32 @@ impl oxel_ground::Guest for Rig {
         if self.seat.driver.is_some() {
             return false;
         }
+        let slept = self.park.asleep();
         if !self.park.rests(&self.body, road) {
+            if slept {
+                self.detail = Detail::Full;
+            }
             self.park.settle(&mut self.body, road, DT);
         }
         self.park.asleep()
     }
     fn vehicle(&mut self, origin: Location) -> Option<(&mut Vehicle, Controls)> {
         self.centre(origin);
-        Some((&mut self.body, self.seat.controls))
+        // Keep the concrete road and parallel wheel searches for full contact.
+        (self.detail == Detail::Full).then_some((&mut self.body, self.seat.controls))
+    }
+    fn drive(&mut self, road: &mut dyn Road, origin: Location, dt: f64) {
+        self.centre(origin);
+        let was = self.body.detail();
+        self.body
+            .step_at(self.detail, dt, self.seat.controls, &mut Lent(road));
+        if was == Detail::Full && self.body.detail() == Detail::Far {
+            // Keep every gram of tread load. With no fine exchanges on
+            // coarse cells, the next dip must start at the returning axle.
+            for w in &mut self.coats {
+                w.moved();
+            }
+        }
     }
 }
 #[test]

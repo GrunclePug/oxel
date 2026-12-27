@@ -31,6 +31,7 @@ macro_rules! fleet {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
         pub enum Kind { $($name,)+ Boat, Skiff, Person, Wood }
         impl Kind {
+            pub(crate) const ROAD_BUILDS: usize = [$(Self::$name,)+].len();
             pub fn boat(self)->bool{matches!(self,Self::Boat|Self::Skiff)}
             pub fn key(self) -> &'static str {
                 match self { $(Self::$name => stringify!($build),)+ Self::Boat => "boat", Self::Skiff => "skiff", Self::Person => "person", Self::Wood => "wood" }

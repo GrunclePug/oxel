@@ -1,5 +1,7 @@
 //! A row keeps its number across parking, changing craft and reconnecting.
 //! Solver slots and connections only mean something in the current process.
+#[cfg(test)]
+mod distance;
 pub mod impact;
 mod timber;
 use super::*;
@@ -11,6 +13,7 @@ use oxel_bodies::{
     bumps::{Bumps, Met, Mover},
 };
 use oxel_ground::systems::{Push, Span, Time, state};
+use oxel_vehicle::traffic::Traffic;
 use oxel_walker::{Intent, Person};
 use serde::{Deserialize, Serialize};
 use timber::Wood;
@@ -125,6 +128,7 @@ pub(super) struct Roster {
     bodies: Bodies,
     collisions: Bumps<usize>,
     dirty: bool,
+    traffic: Traffic,
 }
 
 impl Roster {
@@ -135,6 +139,7 @@ impl Roster {
             bodies: Bodies::join(world),
             collisions: Bumps::default(),
             dirty: true,
+            traffic: Traffic::default(),
         }
     }
 
@@ -319,7 +324,40 @@ impl Roster {
         );
     }
 
+    // Plan before Domain asks for wheel supports. A player is always
+    // served at full detail, even when every other driver is far away.
+    fn plan(&mut self) -> Option<Location> {
+        let mut players = [(Location::ZERO, [0.; 3]); SEATS];
+        let mut n = 0;
+        for entry in &self.entries {
+            if entry.driver.is_none() {
+                continue;
+            }
+            players[n] = match &entry.actor {
+                Actor::Rig(r) => (r.at(), r.body.velocity),
+                Actor::Feet(p) => (p.at(), p.velocity()),
+                Actor::Boat(b) => {
+                    let pose = b.pose();
+                    (pose.at, pose.velocity.to_array())
+                }
+                Actor::Wood(_) => continue,
+            };
+            n += 1;
+        }
+        let mut candidates = self.entries.iter_mut().filter_map(|e| match &mut e.actor {
+            Actor::Rig(r) => r.candidate(),
+            _ => None,
+        });
+        // The list has at most one of each road build per seat. Use a
+        // small stack buffer to avoid a new allocation every tick.
+        let mut candidates: [_; SEATS * Kind::ROAD_BUILDS] =
+            std::array::from_fn(|_| candidates.next());
+        self.traffic.choose(&players[..n], &mut candidates);
+        players[..n].first().map(|&(at, _)| at)
+    }
+
     pub fn step(&mut self, world: &mut Domain) {
+        let focus = self.plan();
         self.register(world);
         // Keep registration, contact and road order identical even
         // when somebody gets out and switches to a different vehicle.
@@ -345,7 +383,6 @@ impl Roster {
                 Active::Other(guest) => &mut **guest,
             })
             .collect();
-        let focus = guests.first().map(|g| g.at());
         world.step_among(DT, Default::default(), focus, &mut guests);
     }
 
