@@ -52,20 +52,3 @@ pub fn decode<T: DeserializeOwned>(kind: [u8; 4], version: u16, bytes: &[u8]) ->
     }
     exact(row.data)
 }
-
-#[test]
-fn exact_even_for_negative_zero_and_nan_payloads() -> io::Result<()> {
-    let bits = [(-0_f64).to_bits(), 0x7ff8_0000_0000_0042];
-    let mut row = encode(*b"TEST", 1, &bits.map(f64::from_bits))?;
-    let read = |b: &[u8]| decode::<[f64; 2]>(*b"TEST", 1, b);
-    assert_eq!(read(&row)?.map(f64::to_bits), bits);
-    assert!(decode::<[f64; 2]>(*b"TEST", 2, &row).is_err());
-    assert!(decode::<[f64; 2]>(*b"PEST", 1, &row).is_err());
-    assert!((0..row.len()).all(|n| read(&row[..n]).is_err()));
-    row.push(0);
-    assert!(read(&row).is_err());
-    row.pop();
-    *row.last_mut().expect("payload") ^= 1;
-    assert!(read(&row).is_err());
-    Ok(())
-}

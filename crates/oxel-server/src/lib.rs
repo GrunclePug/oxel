@@ -1,5 +1,7 @@
 //! Shared by the standalone host, its two-process proof and the lab.
 pub mod grounds;
+#[cfg(test)]
+mod portable;
 use anyhow::{Result, ensure};
 use oxel_ground::{GroundCell, Location, systems::state};
 use oxel_net::transport::local::Link;

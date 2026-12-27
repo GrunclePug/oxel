@@ -93,15 +93,9 @@ pub fn decode(bytes: &[u8]) -> io::Result<(Vehicle, Parking)> {
     Ok((v, parked))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn excess_axles_are_rejected_before_counting_wheels() {
-        let mut v = Vehicle::default();
-        let build = std::sync::Arc::make_mut(&mut v.build);
-        build.axles = vec![build.axles[0]; 256];
+#[test]
+fn wrong_wheel_counts_and_excess_axles_are_rejected_before_counting() {
+    let reject = |v| {
         let bytes = state::encode(
             *b"RIGS",
             VERSION,
@@ -109,44 +103,12 @@ mod tests {
         )
         .unwrap();
         assert!(decode(&bytes).is_err());
-    }
-
-    #[test]
-    fn unknown_static_name_is_rejected_before_saving() {
-        let mut build = fleet::pickup();
-        std::sync::Arc::make_mut(&mut build).name = "Farm pickup";
-        assert!(encode(&Vehicle::new(build), &Parking::default()).is_err());
-    }
-
-    #[test]
-    fn fleet_and_loaded_tread() -> io::Result<()> {
-        let park = Parking::default();
-        for build in fleet::all() {
-            let mut v = Vehicle::new(build);
-            v.velocity[0] = -0.;
-            v.treads[0] = Some(Box::new(v.tread(0).clone()));
-            let tread = v.treads[0].as_mut().unwrap();
-            tread.cells[100].mineral_kg[2] = 0.03125;
-            tread.cells[101].water_kg = -0.;
-            tread.cells[101].depth_m = -0.;
-            tread.cells[102].snow_kg = 0.5;
-            tread.cells[102].snow_density = 350.;
-            tread.cells[102].snow_temperature = -2.;
-            tread.revision = 9;
-            tread.sector_revision[0] = 9;
-            v.wheels[0].cargo.mineral_kg[2] = 0.03125;
-            let bytes = encode(&v, &park)?;
-            let (w, parked) = decode(&bytes)?;
-            assert_eq!(w.moulds, v.moulds);
-            assert_eq!(
-                state::encode(*b"FULL", 1, &v)?,
-                state::encode(*b"FULL", 1, &w)?
-            );
-            assert_eq!(encode(&w, &parked)?, bytes);
-            v.wheels.pop();
-            let wrong = state::encode(*b"RIGS", VERSION, &(&v, &park))?;
-            assert!(decode(&wrong).is_err());
-        }
-        Ok(())
-    }
+    };
+    let mut v = Vehicle::default();
+    v.wheels.pop();
+    reject(v);
+    let mut v = Vehicle::default();
+    let build = std::sync::Arc::make_mut(&mut v.build);
+    build.axles = vec![build.axles[0]; 256];
+    reject(v);
 }

@@ -28,7 +28,6 @@ mod pressure;
 #[cfg(test)]
 mod profile;
 mod projection;
-mod replica;
 mod shared;
 mod site;
 mod view;

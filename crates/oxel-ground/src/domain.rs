@@ -1,9 +1,9 @@
 //! The live simulation. Body addresses are independent of both the render
 //! mesh and the moving rigid frame. Only the rig integrates in a local chart.
 use crate::{
-    Brush, Controls, Diagnostics, Geology, Location, Material, Particle, TerrainSample, TruckPose,
-    TyreKind, WheelPose,
-    atlas::{Atlas, leaf::Split, tile},
+    Brush, Controls, Diagnostics, Geology, GroundCell, Location, Material, Particle, TerrainSample,
+    TruckPose, TyreKind, WheelPose,
+    atlas::{Atlas, Key, SIDE, leaf::Split, local, tile},
     contact::Coupling,
     dynamics::Dynamics,
     site::Site,
@@ -590,6 +590,64 @@ impl Domain {
     /// One base-resolution physics cell, including dormant or generated ground.
     pub fn physics_cell(&self, cell: [i128; 2]) -> crate::GroundCell {
         self.bed.map.full(cell)
+    }
+    /// The base cell at generation, before edits.
+    pub fn generated_cell(&self, cell: Key) -> GroundCell {
+        self.bed.map.site.initial(cell)
+    }
+    /// Visit changed tiles between steps. A caller compares the cells against
+    /// its previous view. The return value is the cursor for the next call.
+    pub fn visit_edits(&self, since: u64, mut visit: impl FnMut(Key, GroundCell)) -> u64 {
+        let map = &self.bed.map;
+        for t in &map.patches {
+            if t.altered && t.stamp > since {
+                for i in 0..SIDE * SIDE {
+                    let key = [
+                        t.key[0] * SIDE as i128 + (i % SIDE) as i128,
+                        t.key[1] * SIDE as i128 + (i / SIDE) as i128,
+                    ];
+                    visit(key, t.fine(i));
+                }
+            }
+        }
+        map.serial
+    }
+
+    /// Validate the entire batch before exposing either side of a rut.
+    pub fn replace_cells(&mut self, changes: &[(Key, GroundCell)]) -> bool {
+        if !changes.iter().all(|(_, c)| c.is_sound()) {
+            return false;
+        }
+        if changes.is_empty() {
+            return true;
+        }
+        let map = &mut self.bed.map;
+        map.serial += 1;
+        for &(key, cell) in changes {
+            let id = map.ensure(tile(key), 0);
+            let t = &mut map.patches[id];
+            let i = local(key);
+            t.data[i] = cell;
+            t.wet |= cell.env.water.depth > 0.;
+            t.soil_active = true;
+            // The solver may put still soil to rest immediately. Its stored
+            // load must keep fading even when nothing moves in this tile.
+            if cell.layer.confinement > 0. {
+                t.loads.mark(i);
+                t.fading = true;
+            }
+            t.touch_cell(map.serial, i);
+        }
+        map.hand_all_down();
+        true
+    }
+
+    /// Keep wheel coordinates in the same chart while reconciling a prediction.
+    pub fn correct_pickup(&mut self, correct: impl FnOnce(Location, &mut Vehicle)) {
+        if self.has_pickup() {
+            correct(self.bed.origin, &mut self.truck);
+            self.show_pickup();
+        }
     }
     /// Finest resident sheet under a contact, from its first cell centre.
     /// Rows run along +X. Borrow it only between solver steps.
