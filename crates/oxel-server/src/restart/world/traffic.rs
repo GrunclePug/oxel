@@ -24,7 +24,19 @@ fn driver(at: SocketAddrV4, i: usize) -> Result<()> {
         let mut edits = 0;
         for k in 0..count {
             let drive = name == "drive";
+            // A server-only run has no wardrobe. Budget a changing, poorly
+            // compressible picture of every moving guest at the maximum rate.
+            let finish = drive.then(|| {
+                let mut f = crate::Finish::default();
+                let mut seed = (1 + i + SEATS * (k / (HZ_NET / 2))) as u32;
+                for cell in f.0.as_flattened_mut() {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    *cell = (seed >> 24) as u8 % 192;
+                }
+                f
+            });
             let input = Input {
+                finish: finish.map(|f| (crate::Kind::Pickup, f)),
                 seat: Some(i as u8),
                 drive: oxel_vehicle::Controls {
                     throttle: if drive { 0.65 } else { 0. },
@@ -84,6 +96,7 @@ fn traffic(n: usize) -> Result<()> {
         .map(|i| thread::spawn(move || driver(at, i)))
         .collect();
     let mut seen = vec![None; n];
+    let mut finishes: Vec<_> = (0..n).map(|_| Finishes::default()).collect();
     for (name, count) in PHASES {
         let mut costs = vec![];
         for _ in 0..count {
@@ -106,7 +119,8 @@ fn traffic(n: usize) -> Result<()> {
             }
             game.advance(3)?;
             for (i, _, call) in requests {
-                let frame = game.view(i, seen[i])?;
+                let mut frame = game.view(i, seen[i])?;
+                finishes[i].delta(&mut frame);
                 seen[i] = Some(game.land.receipt(game.focus(i as u8)));
                 call.pages(frame.pages());
             }

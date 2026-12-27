@@ -187,9 +187,11 @@ impl Frame {
         (0..pages).map(move |_| {
             self.cells.clear();
             self.cells.extend(cells.by_ref().take(PAGE_CELLS));
+            // Run on the per-connection worker. The longer match search
+            // pays for repeated ground values in large driving batches.
             Ok(miniz_oxide::deflate::compress_to_vec_zlib(
                 &state::encode(*b"VIEW", 6, &self)?,
-                1,
+                6,
             ))
         })
     }

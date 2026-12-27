@@ -695,9 +695,35 @@ restore in contact groups with fresh solver slots. A board held at the
 last save is released on restart. Remote controls are never restored.
 The server takes the input of the connection assigned to each seat in
 seat order and steps all the guests in one Domain. Vehicle-to-vehicle
-body contacts and remote animations of hands, oars and tyre coats are
-outside this demonstration. The remote meshes follow the body poses.
-Only the driver predicts, and the driver gets gradual corrections in play.
+body contacts and remote hand and oar animation are outside this
+demonstration. Only the driver predicts and gets gradual corrections.
+
+### What the other window draws
+
+The pickup in each window uses the same meshes, finishes, lamps, glass,
+shadows and driver. Paint follows the seat on both screens. Only painted
+panels change colour. Each truck has its own pose buffers and motion
+history. Wheel travel and compression use millimetres. The remote
+tyre uses an upright contact normal and the build's radius. The driver
+looks into the turn and disappears from the cab on getting out.
+
+A lab window samples the visible coat of its current guest every half
+second of world time. The picture has 256 boxes in the parts' local axes,
+one byte per box for the dominant material and coverage. The pickup gives
+128 boxes to the shell and 32 to each tyre. The driver keeps the full
+coat while switching craft. A clean picture removes the marks. When getting
+out, the driver sends one last sample tagged with the outgoing craft.
+Only changed pictures cross the link. The host accepts pictures of the
+guest the seat controls before or after a switch. It limits each nearby
+observer to one change per 30 ticks per guest. A new observer gets the
+latest picture right away. The receiving window reuses unchanged layers
+and moves them with their parts.
+
+This picture approximates the pattern a visitor sees. It cannot change
+the server's tyre loads, terrain or saved quantities. A process restart
+discards cosmetic pictures. The server saves the physical tyre coats.
+These controls and views use version 6 of PLAY and VIEW. Rebuild both
+ends together.
 
 ### Film two pickups on Grounds
 
@@ -751,12 +777,15 @@ request acknowledges the last complete view. `WorldStore::changes` skips
 equal hashes and distant branches. Within a changed band the host sends
 only samples that differ. Entering a new area also asks for the newly
 visible strip even if its root is unchanged. Each compressed page has
-at most 8,192 changes. Both poses and edits belong to the same tick.
+at most 8,192 changes. The connection worker uses zlib level 6. Both
+poses and edits belong to the same tick.
 
 Wheel centres use millimetre offsets from their exact chassis position.
 Wheel orientations use four signed 16-bit components, normalised on
 receipt. The durable rows stay unrounded. The trace records guest ID,
 kind, driver (−1 if unoccupied) and board length in `joined.guests`.
+With another player present, `joined.drivers` counts visible seated
+drivers and `joined.coated` counts guests with remote coat layers.
 `joined.tick` counts host ticks and `joined.correction_m` measures the
 translation applied during one local update. Unavailable positions are
 omitted. The local seat number determines who can drive a parked vehicle.
@@ -788,35 +817,40 @@ strip in pairs 8 m apart. Every client uses the real Quinn link. Each run
 starts with half a second of settling, one second with the brake held,
 one second with 20 digs per person and three seconds at 65% throttle.
 The harness checks every acknowledged tick and dig and rejects a stationary
-drive. Rates count compressed application payloads per simulated second,
+drive. It has no game renderer. During driving it changes all 256 cosmetic
+bytes per guest twice a second with deterministic, poorly compressible
+data to exercise the full coat budget. The game replays below use real
+mud. Rates count compressed application payloads per simulated second,
 excluding QUIC, TLS, UDP, IP and admission. Each of 20 batches per second
 covers three 60 Hz steps. Timing runs from receipt of a complete batch
 through the handoff of all replies, including preparation of the ground
 checkpoint. Compression, network transit and disk sync run separately.
 A batch over 50 ms is late. Costs below are batch times divided by three.
 
-One run on the shared Linux worker with a Xeon E5-2680, play profile and six Rayon threads.
-The ranges cover all seats. Times are milliseconds per simulation step.
+This run used a shared Linux worker with a Xeon E5-2680, the play profile
+and six Rayon threads. The ranges cover all seats. Times are milliseconds
+per simulation step.
 
 | Seats | Activity | Down B/s each | Up B/s each | Median | p95 | Worst | Late batches |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2 | idle | 6,933–6,940 | 2,140 | 13.07 | 15.70 | 108.30 | 1/20 |
-| 2 | dig | 11,090–11,119 | 2,460 | 19.80 | 22.86 | 123.83 | 16/20 |
-| 2 | drive | 31,049–31,057 | 2,140 | 69.88 | 94.72 | 231.05 | 60/60 |
-| 4 | idle | 11,558–11,570 | 2,140 | 26.02 | 29.49 | 126.05 | 20/20 |
-| 4 | dig | 18,945–18,955 | 2,460 | 41.65 | 52.57 | 232.28 | 20/20 |
-| 4 | drive | 57,650–59,929 | 2,140 | 110.40 | 149.52 | 310.68 | 60/60 |
-| 8 | idle | 20,445–20,541 | 2,140 | 44.55 | 52.57 | 207.72 | 20/20 |
-| 8 | dig | 27,889–31,195 | 2,460 | 67.76 | 79.80 | 353.89 | 20/20 |
-| 8 | drive | 68,896–93,757 | 2,140 | 222.62 | 263.93 | 527.92 | 60/60 |
+| 2 | idle | 7,339–7,340 | 2,160 | 14.97 | 18.88 | 128.54 | 3/20 |
+| 2 | dig | 11,031–11,034 | 2,480 | 18.67 | 22.48 | 137.61 | 14/20 |
+| 2 | drive | 27,351–27,358 | 2,676 | 71.15 | 99.80 | 244.57 | 60/60 |
+| 4 | idle | 12,074–12,088 | 2,160 | 23.42 | 29.56 | 217.19 | 20/20 |
+| 4 | dig | 18,176–18,186 | 2,480 | 38.42 | 46.51 | 198.70 | 20/20 |
+| 4 | drive | 50,109–51,891 | 2,676 | 120.68 | 159.32 | 361.71 | 60/60 |
+| 8 | idle | 21,075–21,172 | 2,160 | 48.61 | 56.42 | 149.39 | 20/20 |
+| 8 | dig | 27,344–29,841 | 2,480 | 75.66 | 98.51 | 259.93 | 20/20 |
+| 8 | drive | 61,838–81,028 | 2,676 | 203.72 | 282.02 | 427.33 | 60/60 |
 
 The eight drivers travelled 6.76 to 7.36 m. Each completed all 20 digs.
-The busiest seat was within the 100 kB/s driving and 300 kB/s digging
-budgets. The worker missed real time in every driving batch. Ground
-checkpoint creation still runs on the host thread. Across this short
-run the three hosts handed 34.1, 48.0 and 75.6 MB of compressed rows
-and bands to storage, including startup and drain. These totals include
-the complete checkpoint and are separate from client traffic.
+Adding both directions, the busiest seat used 83,704 B/s driving and
+32,321 B/s digging, within the 100 and 300 kB/s budgets respectively.
+The worker missed real time in every driving batch. Ground checkpoint
+creation still runs on the host thread. Across this short run the three
+hosts handed 34.1, 48.0 and 75.6 MB of compressed rows and bands to
+storage, including startup and drain. These totals include the complete
+checkpoint and are separate from client traffic.
 
 For live corrections start a fresh host with `--serve` as above, then run
 
@@ -833,20 +867,30 @@ so its traces answer a different question.
 
 | Interactive run | Seat | Pictures in 8 s | Host distance | Median m/s | Worst m/s |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 1 | 0 | 235 | 2.97 m | 0.276 | 0.487 |
-| 1 | 1 | 235 | 2.94 m | 0.244 | 0.577 |
-| 2 | 0 | 254 | 4.38 m | 0.369 | 0.756 |
-| 2 | 1 | 254 | 3.99 m | 0.395 | 0.631 |
+| 1 | 0 | 240 | 3.99 m | 0.380 | 0.599 |
+| 1 | 1 | 240 | 3.51 m | 0.328 | 0.552 |
+| 2 | 0 | 250 | 4.04 m | 0.365 | 0.585 |
+| 2 | 1 | 250 | 3.67 m | 0.347 | 0.519 |
 
 Both predictors share a thread in this measurement. Neither run kept
-up with 60 Hz. The median over all 32 driver-seconds was about 0.32 m
-of cumulative correction, the worst 0.76 m. This measures many small
+up with 60 Hz. The median over all 32 driver-seconds was about 0.34 m
+of cumulative correction, the worst 0.60 m. This measures many small
 moves, including vertical motion. A single snap would be a separate measure.
 
-The 241-picture CPU film checked both views at every tick from 0 to 240.
-The positions shown by each remote camera matched the other driver's
-host position on all 241 frames. The two players each dug 15 times.
-Their view payloads were 204,272 and 204,269 B in four simulated seconds.
-A separate `--grounds` run compared 52 shared pictures, a 142 mm hole and
-889 rut cells. The host restarted at tick 489 with both parked pickups
-and all 5,288 nearby samples identical.
+The two CPU-only games agreed on both positions and all 15 digs per seat
+at every tick from 0 to 240. Both traces had a seated driver throughout
+and mud from tick 31. The games received 192,665 and 192,786 B in four
+simulated seconds. In a separate 75-frame run a driver got out at tick
+30 and returned at 52. The other window kept the marks on the parked
+pickup while its cab was empty.
+
+With `grounds-cruise.json` and 541 pictures the pickups drove 49.72 and
+44.43 m. The two games still agreed on every tick. They received 518,199
+and 519,427 B over nine simulated seconds and kept at most 5,678 changed
+cells in view. These checks use game traces and do not compare pixels.
+
+The independent `--grounds` run compared 52 shared pictures, a 138 mm
+hole and 868 rut cells. The host restarted at tick 501 with both parked
+pickups asleep and all 5,576 nearby samples identical. It also checked
+the saved hole directly, since a pickup can coast out of sight of it
+before parking.
