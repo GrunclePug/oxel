@@ -457,17 +457,16 @@
  114 games/lab/src/hud/parameters.rs
   74 games/lab/src/maps/bay.rs
   41 games/lab/src/maps/firs.rs
- 241 games/lab/src/maps/grounds.rs
+ 208 games/lab/src/maps/grounds.rs
  380 games/lab/src/maps/lake.rs
  132 games/lab/src/maps/lakeside.rs
  147 games/lab/src/maps/mod.rs
-   6 games/lab/src/maps/noise.rs
  149 games/lab/src/maps/ray_probe/bounds.rs
   20 games/lab/src/maps/ray_probe/stream.rs
   15 games/lab/src/maps/ray_probe/world.rs
  147 games/lab/src/maps/shore.rs
  232 games/lab/src/maps/snow.rs
-  43 games/lab/src/maps/strips.rs
+  17 games/lab/src/maps/strips.rs
  121 games/lab/src/maps/valley.rs
   20 games/lab/src/options.rs
   10 games/lab/src/pilot.rs

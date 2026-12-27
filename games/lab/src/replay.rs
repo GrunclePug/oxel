@@ -106,6 +106,9 @@ fn note(
     tick: u32,
 ) -> Result<()> {
     let mut row = trace::row(game, &field.world, mesh, tick);
+    if let (Some(link), Some(car)) = (&field.link, field.report.remote) {
+        row["joined"] = link.trace(car);
+    }
     if opts
         .inventory_every
         .is_some_and(|n| tick.is_multiple_of(n) || tick + 1 == opts.frames)

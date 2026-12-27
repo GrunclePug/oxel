@@ -7,6 +7,7 @@ mod field;
 mod film;
 mod game;
 mod hud;
+mod join;
 mod lookout;
 mod looks;
 mod making;
@@ -28,7 +29,14 @@ mod weather;
 
 use clap::Parser;
 fn main() -> anyhow::Result<()> {
-    let opts = options::Options::parse();
+    let mut opts = options::Options::parse();
+    if opts.join.is_some() {
+        opts.map = maps::find("grounds")?;
+        anyhow::ensure!(
+            opts.craft.is_none_or(|card| card.is_pickup()),
+            "join as a pickup"
+        );
+    }
     if opts.credits {
         let own = [
             truck::pickup::CREDIT,

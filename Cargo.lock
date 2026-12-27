@@ -2926,6 +2926,7 @@ dependencies = [
  "oxel-props-render",
  "oxel-replay",
  "oxel-roads-render",
+ "oxel-server",
  "oxel-space",
  "oxel-validation-scenes",
  "oxel-vehicle",

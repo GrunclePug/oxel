@@ -81,6 +81,12 @@ fn parse_ticks(value: &str) -> Result<f64> {
 #[derive(Clone, Parser, Debug)]
 #[command(version = stamp::VERSION, about)]
 pub struct Options {
+    /// Join a local Grounds server at 127.0.0.1:PORT.
+    #[arg(long)]
+    pub join: Option<std::net::SocketAddrV4>,
+    /// Local parking space. Omit to take the first available space.
+    #[arg(long, requires="join",value_parser=clap::value_parser!(u8).range(0..=1))]
+    pub seat: Option<u8>,
     /// divide, lake, grounds, snow, planet, hall
     #[arg(long,default_value=maps::MAPS[0].key,value_parser=parse_map)]
     pub map: &'static Map,

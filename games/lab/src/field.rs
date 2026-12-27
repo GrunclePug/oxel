@@ -190,6 +190,7 @@ pub enum Command {
 /// What a frame needs to know of a tick besides the world.
 #[derive(Clone)]
 pub struct Report {
+    pub remote: Option<oxel_server::Pickup>,
     pub features: Features,
     pub epoch: u64,
     pub map: &'static Map,
@@ -287,6 +288,7 @@ fn pull(world: &Domain) -> Pull {
 }
 
 pub struct Field {
+    pub link: Option<crate::join::Game>,
     features: Tuned<Features>,
     pub world: Domain,
     pull: Pull,
@@ -370,10 +372,12 @@ impl Field {
         places::cover(*planet);
         let (world, crafts, woods) = begin(map, site, seed);
         let mut field = Self {
+            link: None,
             pull: pull(&world),
             world,
             features: Tuned::default(),
             report: Report {
+                remote: None,
                 features: Features::default(),
                 epoch: 0,
                 map,
@@ -453,6 +457,8 @@ impl Field {
     }
     /// Start over somewhere.
     fn reset(&mut self, map: &'static Map, site: &'static Site) {
+        self.link = None;
+        self.report.remote = None;
         let craft = stays(self.crafts[self.helm].0, site);
         let _ = Order::Load(self.tuned.resolved(map.scope(site)))
             .obey(&mut PlanetRef(&mut self.planet));
@@ -983,6 +989,7 @@ impl Field {
     /// Do it at once. Only an order that turns a parameter can fail.
     pub fn take(&mut self, command: Command) -> Vec<Fault> {
         match command {
+            Command::Enter(_) | Command::Rescue if self.link.is_some() => {}
             Command::Orders(orders) => self.orders = Some(orders),
             Command::Sound(feed) => {
                 self.sound.feed = feed;
@@ -1197,6 +1204,9 @@ impl Simulation for Field {
         let single = self.steps > 0;
         self.steps = self.steps.saturating_sub(1);
         if orders.paused && !single {
+            if let Some(link) = &mut self.link {
+                self.report.remote = Some(link.pause(&mut self.world, dt));
+            }
             self.taps.0.clear();
             return false;
         }
@@ -1232,7 +1242,11 @@ impl Simulation for Field {
                 }
                 continue;
             }
-            self.world.brush(at, brush, time);
+            if let Some(link) = &mut self.link {
+                link.stroke(at, brush.tool);
+            } else {
+                self.world.brush(at, brush, time);
+            }
             self.sound.stroke(at, brush);
             // Roots notice a hole that is dug beside them.
             if let Some(woods) = &self.woods {
@@ -1330,6 +1344,9 @@ impl Simulation for Field {
         let mut met = self.bumps.guests(&mut self.crafts);
         let mut guests: Vec<&mut (dyn Guest + Send)> = met.iter_mut().map(|m| m as _).collect();
         self.world.step_among(dt, drive, focus, &mut guests);
+        if let Some(link) = &mut self.link {
+            self.report.remote = Some(link.step(&mut self.world, drive, dt));
+        }
         // Refresh bench grips after the step so rendered hands never lag moving tools by one tick.
         if self.crafts[self.helm].0.bench {
             let fresh = self.crafts[self.helm].1.bench_worker(&self.world);

@@ -6,7 +6,7 @@ mod firs;
 mod grounds;
 pub mod lake;
 mod lakeside;
-mod noise;
+use oxel_server::grounds::noise;
 mod shore;
 mod snow;
 mod strips;

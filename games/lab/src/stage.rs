@@ -40,6 +40,7 @@ fn joined<T>(thread: ScopedJoinHandle<'_, T>) -> T {
 /// All that the lab puts into the picture: the pickup with its own model, and
 /// everything else as coloured shapes.
 struct Cast {
+    remote: crate::join::Model,
     truck: Truck,
     solids: Solids,
     people: Figure,
@@ -82,6 +83,7 @@ impl Cast {
             truck,
             people,
             solids: Solids::default(),
+            remote: Default::default(),
             first: [None; FLEET.len()],
             fitted: [0; FLEET.len()],
             hall: Default::default(),
@@ -184,7 +186,14 @@ impl Layers {
     }
 }
 impl Cast {
-    fn show(&mut self, gpu: &Gpu, crafts: &[Shown], poles: &[poles::Seen], desk: &Desk) {
+    fn show(
+        &mut self,
+        gpu: &Gpu,
+        crafts: &[Shown],
+        poles: &[poles::Seen],
+        desk: &Desk,
+        remote: Option<oxel_server::Pickup>,
+    ) {
         let mut parts = self.poles.parts(gpu, &mut self.solids, poles);
         for (ci, craft) in crafts.iter().enumerate() {
             if let Some(i) = FLEET.iter().position(|card| card == craft.card) {
@@ -207,6 +216,9 @@ impl Cast {
             } else {
                 parts.extend(self.hall.parts(gpu, &mut self.solids, craft, &desk.hall));
             }
+        }
+        if let Some(car) = remote {
+            parts.extend(self.remote.parts(gpu, &mut self.solids, car));
         }
         self.solids.show(parts);
         self.lights.clear();
@@ -757,7 +769,8 @@ impl Stage {
             self.place = (report.map, site);
             self.renderer.mark(gpu, &(report.map.marks)(report.site));
         }
-        self.cast.show(gpu, crafts, &report.poles, desk);
+        self.cast
+            .show(gpu, crafts, &report.poles, desk, report.remote);
         self.renderer.meter.lap("crafts");
         if let Some(layers) = &mut self.cast.layers {
             layers.coat(gpu, crafts);

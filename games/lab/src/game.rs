@@ -174,6 +174,9 @@ impl Game {
             ),
             None => Field::new(opts.map, site, opts.seed, opts.craft),
         };
+        if let Some(at) = opts.join {
+            field.link = Some(crate::join::Game::connect(at, opts.seat, &mut field.world)?);
+        }
         field.patient = habits.is_none();
         let mut game = Self::new(opts, site, &mut field);
         if let Some(habits) = habits {

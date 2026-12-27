@@ -57,6 +57,7 @@ oxel-props-render.workspace = true
 oxel-roads-render.workspace = true
 oxel-planet.workspace = true
 oxel-vehicle.workspace = true
+oxel-server.workspace = true
 wgpu = { workspace = true, features = ["metal", "dx12", "noop"] }
 winit = { workspace = true, features = ["wayland-csd-adwaita"] }
 
