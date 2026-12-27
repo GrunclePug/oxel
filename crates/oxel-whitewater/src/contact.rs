@@ -8,7 +8,8 @@ pub struct HullContact {
     pub length: f64,
     /// Duration of the world tick, s.
     pub dt: f64,
-    /// From transom to bow. Join roots of consecutive stations on the same side.
+    /// Strictly increasing by `(side, station)`: starboard (-1) then port (+1),
+    /// each from transom to bow. Break the line at side changes and station gaps.
     pub strips: Vec<Strip>,
     /// Total impulse received by the water from the hull, N s, in world axes.
     /// Includes buoyancy, sides, skin friction and transom as well as the strips.

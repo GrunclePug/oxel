@@ -98,8 +98,12 @@ impl Contact {
         contact.total = self.total.to_array();
         contact.other = self.other.to_array();
         contact.strips.clear();
-        for (station, pair) in self.rows.iter().enumerate() {
-            for (side, row) in [1, -1].into_iter().zip(pair).filter(|(_, r)| r.touched) {
+        for side in [-1, 1] {
+            for (station, pair) in self.rows.iter().enumerate() {
+                let row = &pair[usize::from(side < 0)];
+                if !row.touched {
+                    continue;
+                }
                 let velocity = if row.volume > 0. {
                     row.carried / row.volume
                 } else {
@@ -164,7 +168,12 @@ mod tests {
             contact.read(v, h);
         }
         contact.finish(&boat.pose(), 8. * h, 0., 0.4);
-        let s = &contact.picture.strips[0];
+        let s = contact
+            .picture
+            .strips
+            .iter()
+            .find(|s| (s.side, s.station) == (1, 0))
+            .expect("port transom strip");
         assert_eq!(s.root, s.inner);
         assert_eq!(contact.source(s), source);
         assert!((s.flow - 0.002 / 8.).abs() < 1e-12);

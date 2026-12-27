@@ -70,6 +70,8 @@ fn the_pressure_rows_balance_the_solver_and_the_sheets_that_leave_the_chines() {
             ));
             assert_eq!(c.dt, dt);
             assert_eq!(c.length, boat.vessel.wet.keel);
+            let keys = c.strips.iter().map(|s| (s.side, s.station));
+            assert!(keys.is_sorted_by(|a, b| a < b));
             let pose = boat.pose();
             let mut water = DVec3::from(c.other);
             for s in &c.strips {
