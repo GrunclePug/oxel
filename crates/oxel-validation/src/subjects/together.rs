@@ -36,6 +36,12 @@ pub const RIGS: &[Rig] = &[
     )
     .slow(),
     Rig::new(
+        "together/breach-width",
+        "Notched control derived from B-1. Widening by bank failure as in Rifai et al. (2017), doi:10.1002/2016WR020053. No measured width assumed.",
+        dike::breach_width,
+    )
+    .slow(),
+    Rig::new(
         "together/run-ashore",
         "Archimedes; US Navy Salvage Manual, freeing force on sand",
         shore::run_ashore,
