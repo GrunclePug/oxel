@@ -10,8 +10,8 @@
     "dyno_hold_step_rad_s": 10.4719755,
     "throttle_gamma": 2.0,
     "hf_gain": 0.002,
-    "noise": 0.12,
-    "jitter": 0.08,
+    "noise": 0.0,
+    "jitter": 0.0,
     "simulation_frequency_hz": 20000.0
   },
   "fuel": {
@@ -174,11 +174,12 @@
       0.0,
       1.0
     ],
-    "loop_seconds": 1.05,
+    "loop_seconds": 3.2,
     "cycles": 0
   },
   "kernel": {
-    "decay_s": 0.003,
+    "decay_s": 0.000001,
+    "reflection_spacing_s": 0.012,
     "seed": 12345,
     "volume": 1.0
   }
