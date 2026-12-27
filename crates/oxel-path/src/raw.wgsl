@@ -5,7 +5,8 @@ fn unpack_normal(g:vec4f)->vec3f { return g.xyz; }
     let guide = textureLoad(normals,pixel,0);
     let normal = guide.xyz;
     let resolved=edge(pixel,z,guide.w);
-    let share = select(1.,select(guide.w,-1.-guide.w,guide.w<0.),INDIRECT_ONLY);
+    var share = select(1.,select(guide.w,-1.-guide.w,guide.w<0.),INDIRECT_ONLY);
+    if FULL {share=shares(guide.w).y;}
     if share <= 0. || z <= 0. || dot(normal,normal) < 0.5 {
         clear_sample(pixel);
         if INDIRECT_ONLY { return resolved; }
@@ -18,7 +19,7 @@ fn unpack_normal(g:vec4f)->vec3f { return g.xyz; }
         discard;
     }
     let n = normalize(normal);
-    let light=collect(pixel,p,n,integrate(pixel,p,n,view.seed,0u));
+    let light=collect(pixel,p,n,integrate(pixel,p,n,view.seed,0u,shares(guide.w).z));
     // Every eligible writer contributes to history, even beside a seam.
     let bounce_light=textureLoad(albedo,pixel,0).rgb * light * share;
     return resolved+vec4f((1.-resolved.a)*bounce_light,0.);

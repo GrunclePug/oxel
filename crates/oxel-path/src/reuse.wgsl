@@ -1,3 +1,5 @@
+@group(0) @binding(12) var<storage,read> was: array<vec4u>;
+@group(0) @binding(13) var<storage,read_write> next_samples: array<vec4u>;
 // Reprojection and neighbour selection after Bevy Solari 0.20. See NOTICE.
 // Diffuse samples here share the same cosine distribution. Carry their
 // mean and effective count, before multiplying by the receiving albedo.

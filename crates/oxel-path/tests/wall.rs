@@ -457,7 +457,12 @@ fn only_the_near_side_picks_up_strong_red_light() {
             )],
             ..Default::default()
         }));
-        let mut pass = filtered.filter().unwrap().begin(&mut cmd, None);
+        let colour = output.create_view(&Default::default());
+        drop(cmd.begin_render_pass(&RenderPassDescriptor {
+            color_attachments: &[clear(&colour, Color::BLACK)],
+            ..Default::default()
+        }));
+        let mut pass = filtered.filter().unwrap().begin(&mut cmd, &colour, None);
         let mut sky = view;
         sky.reach = reach;
         sky.diffuse = [strength * std::f32::consts::PI; 3];
@@ -472,13 +477,8 @@ fn only_the_near_side_picks_up_strong_red_light() {
             },
         );
         drop(pass);
-        let colour = output.create_view(&Default::default());
         for step in filtered.filter().unwrap().stages(&colour) {
-            let mut pass = cmd.begin_render_pass(&RenderPassDescriptor {
-                color_attachments: &[clear(step.target, Color::BLACK)],
-                ..Default::default()
-            });
-            step.draw(&mut pass);
+            step.draw(&mut cmd, None);
         }
         read(&device, &queue, cmd, &output)
     };
@@ -517,4 +517,125 @@ fn only_the_near_side_picks_up_strong_red_light() {
             .iter()
             .all(|p| *p == [0.; 3])
     );
+    // Bring the red wall back. It cannot return green light. A lamp
+    // behind it casts no green, while the wall beyond a lamp is irrelevant.
+    tlas[0].as_mut().expect("wall").transform[3] = 0.;
+    let mut cmd = device.create_command_encoder(&Default::default());
+    cmd.build_acceleration_structures([], [&tlas]);
+    queue.submit([cmd.finish()]);
+    let mut combined = Bounce::combined(
+        &device,
+        Scene {
+            instances: &tlas,
+            materials: &materials,
+            depth: &depth,
+            normals: &normals,
+            albedo: &albedo,
+        },
+        MATERIAL,
+        oxel_path::Guides {
+            motion: Some((&motion, [SIZE.width, SIZE.height])),
+            paint: &paint,
+            colour: &covered(TextureFormat::Rgba16Float),
+            depth: &covered(TextureFormat::Depth32Float),
+        },
+        Some(&spare),
+    );
+    let mut light = |lamps: &[oxel_path::Emitter], sun: f32| {
+        let mut cmd = device.create_command_encoder(&Default::default());
+        let colour = output.create_view(&Default::default());
+        let guide = combined.filter().unwrap().geometry();
+        let tag = half::f16::from_bits(1024 + 2047).to_f64();
+        let clear = [
+            (&colour, Color::BLACK),
+            (
+                guide,
+                Color {
+                    r: 0.,
+                    g: 1.,
+                    b: 0.5,
+                    a: tag,
+                },
+            ),
+        ]
+        .map(|(view, c)| {
+            Some(RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(c),
+                    store: StoreOp::Store,
+                },
+            })
+        });
+        drop(cmd.begin_render_pass(&RenderPassDescriptor {
+            color_attachments: &clear,
+            ..Default::default()
+        }));
+        let mut sources = oxel_path::Sources {
+            count: lamps.len() as u32,
+            clear: 1.,
+            ..Default::default()
+        };
+        sources.lights[..lamps.len()].copy_from_slice(lamps);
+        combined.illuminate(sources);
+        let mut pass = combined.filter().unwrap().begin(&mut cmd, &colour, None);
+        combined.frame(
+            &queue,
+            &mut pass,
+            View {
+                samples: 1,
+                sun: [0., 1., 0.],
+                direct: [sun; 3],
+                diffuse: [0.; 3],
+                ..view
+            },
+            oxel_path::Motion {
+                previous: same,
+                jitter: [0.; 2],
+                render_per_output: [1.; 2],
+            },
+        );
+        drop(pass);
+        for step in combined.filter().unwrap().stages(&colour) {
+            step.draw(&mut cmd, None);
+        }
+        read(&device, &queue, cmd, &output)
+    };
+    let mut lamp = oxel_path::Emitter {
+        position: [2., 1., 0., 8.],
+        intensity: [0., std::f32::consts::PI, 0., 0.01],
+        aim: [0., 0., 0., -2.],
+    };
+    assert!(light(&[lamp], 0.).iter().all(|p| p[1] == 0.));
+    lamp.position[0] = 0.;
+    let one = light(&[lamp], 0.);
+    assert!((one[16][1] - 1.).abs() < 0.01);
+    for _ in 0..8 {
+        let two = light(&[lamp, lamp], 0.);
+        for (a, b) in one.iter().zip(two) {
+            assert!((a[1] * 2. - b[1]).abs() < 0.003, "{a:?} vs {b:?}");
+        }
+    }
+    // Nearby bright lobes on opposite sides of a blocker cannot be
+    // represented by just one visibility sample. The second is hidden.
+    let mut broad = lamp;
+    broad.intensity[3] = 0.25;
+    let mut hidden = broad;
+    hidden.position[0] = 2.;
+    let visible = light(&[broad], 0.);
+    for _ in 0..4 {
+        for (a, b) in visible.iter().zip(light(&[broad, hidden], 0.)) {
+            assert!((a[1] - b[1]).abs() < 0.002, "blocked lobe: {a:?} vs {b:?}");
+        }
+    }
+    lamp.aim = [0., 1., 0., 0.9];
+    assert!(light(&[lamp], 0.).iter().all(|p| p[1] == 0.));
+    assert!(
+        light(&[], std::f32::consts::PI)
+            .iter()
+            .all(|p| (p[1] - 1.).abs() < 0.001)
+    );
+    assert!(light(&[], 0.).iter().all(|p| *p == [0.; 3]));
 }

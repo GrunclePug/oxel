@@ -1,76 +1,105 @@
 # oxel-path
 
-Trace one diffuse bounce into the renderer’s linear HDR image. The renderer
-owns the acceleration structures, primary lighting, sky, glass and water.
+Trace direct diffuse light and one bounce into a linear HDR image. The
+renderer supplies the ray scene, materials and motion for the same draw.
 
 ## In the lab
 
-Enable **drawing / ray traced light** and set **picture / bounce samples**
-to 1. Both default to off. The live path filters incident light before
-multiplying by albedo. Turn **picture / filter bounce** off for the smaller
-history or **picture / reuse bounce** off to see the raw sample. Higher
-sample counts always integrate a single frozen pose
-without reuse. For example, use this replay with a headless capture on a
-ray-query adapter.
+**Drawing / ray traced light** defaults to off. On a ray-query adapter it
+enables the scene, one live sample, reuse and filtering together. The lab
+keeps diagnostic overrides available to replays. For a frozen reference
+after 24 live draws, use
 
 ```json
-[{"tick":0,"set":{"drawing/ray traced light":true,"picture/bounce samples":1}},
+[{"tick":0,"set":{"drawing/ray traced light":true}},
  {"tick":24,"set":{"picture/bounce samples":256}}]
 ```
 
-A sample follows one cosine-weighted direction. At a hit it checks the
-sun and the sky, including holes in leaf textures. Sky radiance is uniform
-above the horizon. The bounce replaces the near diffuse ambient term.
-It omits glossy reflections, local lights and participating media.
+Higher sample counts integrate one pose independently, without the cache,
+filter or history. They enumerate the local lights. Set **picture / reuse
+bounce** to false for a raw sample or **picture / filter bounce** to false
+for the smaller history. Zero samples selects the older ray shadows alone.
 
-At a narrow seam in an opaque actor, one centre sample can see through
-a crack that none of the four raster samples see. Resolve mixed coverage
-from those samples at the same pixel. Elsewhere start the ray on the
-shaded side of a local plane, avoiding depth discontinuities.
+The natural material reserves the diffuse part of near, opaque receivers.
+Shiny reflections, light through leaves, skin, water and distant surfaces
+keep their own shading. The sky is uniform above the horizon. The sun has
+a disc. Local lights include both vehicle beams and flame clusters, with
+the same positions, intensities, spread and range as the forward shader.
+Visibility stops at a local source. The ray scene leaves out glass, wave
+surfaces and grass blades.
+
+## How the samples travel
+
+The solar disc, sky and local emitters have separate sampling domains.
+The live pass rechecks the visible lamps selected by reprojected and
+neighbouring reservoirs. It draws a fresh lamp from the remaining sources
+in proportion to incident luminance. The next reservoir selects among these
+contributions after visibility, without double counting a shared lamp. Uniform
+disc and cosine hemisphere parameters travel with the same reservoirs.
+A rotating writer stores one record per 4×4 group. Every receiver tests
+visibility in the current scene. Mixed visibility on the solar disc raises the budget from two rays to
+eight on the next draw. Within sixteen radii of an
+emitter the shader tests each local source separately to resolve nearby
+blockers. Direct light bypasses the diffuse filter.
+
+A cosine-weighted continuation checks sun, sky and local sources at a hit.
+A world-space cache averages sun and sky over up to four observations.
+It keys cells by position, scale and normal. The previous table is immutable.
+One writer claims a slot per draw. A collision, origin change, missed draw
+or old stamp falls back to fresh light. Local lights are evaluated at their
+new positions. See [NOTICE](NOTICE) for the Bevy Solari sources.
+
+The filter works on incident radiance before albedo, with luminance moments
+and three wavelet scales after [Schied et al. (2017)](https://doi.org/10.1145/3105762.3105770).
+On stationary, unjittered surfaces one observation per 4×4 group repeats
+the previous path to detect changing illumination, following
+[Schied et al. (2018)](https://momentsingraphics.de/HPG2018.html).
+At narrow actor seams it resolves mixed coverage from four raster samples
+within one pixel. Elsewhere rays start on the shaded side of a local plane.
 
 ## In another renderer
 
-Build the TLAS after deforming meshes, before drawing. Give each instance
-a material key. Supply the lookup and mask functions documented on
-`Bounce::new`. Use `Lighting::Diffuse` for direct and indirect light, or
-`Lighting::Indirect` to add just the indirect term. In the latter mode
-normal.w holds the share to add, including material and air transmission.
+Build the TLAS after deformation, before drawing. Give each instance a
+material key. Supply the lookup and mask functions documented on
+`Bounce::new`. Use `Lighting::Diffuse` for a standalone sun and sky
+reference, or `Lighting::Indirect` to add just the indirect term.
+`Bounce::guided` adds mesh materials and coverage. A negative normal.w
+encodes a solid actor with share `-1 - normal.w`. With filtering off, one
+pixel per 2×2 tile stores radiance each frame. The writer rotates.
 
-`Bounce::guided` adds packed mesh materials and coverage. A negative
-normal.w encodes a solid actor with share `-1 - normal.w`. When supplied,
-motion must be current minus previous position in unjittered output pixels
-from consecutive draws, including deformation. Call `frame` with the
-previous camera, jitter in render pixels and the render to output ratio.
-Use no previous camera on a cut, and call `forget` after a skipped draw.
+For the full mode call `Bounce::combined` and update `illuminate` before
+recording each frame. Supply unattenuated sunlight in `View::direct` and
+mean cloud transmission for bounced sunlight in `Sources::clear`. Supply
+at most eight emitters. The shader uses the absolute half-float bits of
+the guide's w component as follows, reserving zero for sky.
 
-With filtering off, one pixel per 2×2 tile stores incident radiance each
-frame. The writer
-rotates. Reuse up to seven previous samples and four neighbouring means
-where depth, normal, albedo and roughness agree. Neighbours never feed
-back into history. See NOTICE for the parts inspired by Bevy Solari.
+```text
+1024 + ((actor - 1) << 11) + (sun << 6) + share
+```
 
-For filtered reuse, check `Filter::fits` before creating `Bounce::filtered`.
-Supply motion and a spare RGBA16F render target with texture binding.
-Write `Filter::geometry()` in place of the opaque normal. Store octahedral
-world normal in xy, reverse depth of the previous vertex in z (zero if
-unknown), and actor slot 1–15 plus half the retained light share in w.
-Negate w for actors with coverage, and write zero for sky. Assign different
-slots to adjacent moving actors where possible.
+Actor slots are 1–15. Use different slots for adjacent moving actors where
+possible. Sun is local attenuation in 0–31. Share is material and air
+transmission in 0–63. Negate the resulting float for four-sample coverage.
+Raw draws carry world normals in xyz. For `Bounce::filtered` without
+direct light, w keeps the simpler signed `actor + share / 2` convention,
+where share is a fraction.
 
-Record `Bounce::frame` with one sample in `Filter::begin`. It restores
-the normal target with last depth in w. Draw `Filter::stages` in order,
-one pass each, loading the existing colour on the last pass. Skip all
-of this when disabled. Two full histories and two temporary images use
-48 bytes per render pixel. The spare target is available again afterwards.
+For filtered draws check `Filter::fits` and supply a spare RGBA16F texture
+with render and sampling usage. Write octahedral normal in xy and the
+previous vertex's reverse depth in z of `Filter::geometry()`. Zero depth
+means unknown. Motion is current minus previous position in unjittered
+output pixels including deformation. Call `frame` with the previous camera,
+jitter in render pixels and ratio of render to output sizes. Use no previous
+camera on a cut. Call `forget` after a skipped draw.
 
-The filter uses luminance moments and a three-scale wavelet transform
-after [Schied et al. (2017)](https://doi.org/10.1145/3105762.3105770).
-On stationary, unjittered surfaces, one observation per 4×4 group repeats
-the previous random sequence to detect changing light, following
-[Schied et al. (2018)](https://momentsingraphics.de/HPG2018.html).
+Record `frame` in `Filter::begin` with the existing colour target loaded.
+Draw the stages in order. The normal target serves as scratch until the
+last stage restores world normals and previous depth. The spare target
+is available again afterwards. Two histories of 12 bytes per pixel, one
+private image, two 16-byte reservoirs per 4×4 group and two 2 MiB cache
+tables total 123.53 MiB at 2560×1440.
 
-Keep one pass per view and submit before writing the next view uniform.
-Drop the pass when disabled. Recreate it on a change to bound resources.
+Keep one pass per view. Submit before writing the next view uniform.
+Drop the pass when disabled and recreate it when bound resources change.
 Use `Budget` for independent dirty patches and `Builds` for actor meshes.
-Keep deferred edits dirty. Use raster lighting until the whole scene is
-ready, with transforms from the current draw.
+Keep deferred edits dirty. Use raster lighting until the scene is complete.

@@ -9,6 +9,7 @@ struct View {
     sun: vec3f, seed: u32,
     direct: vec3f, samples: u32,
     diffuse: vec3f, bias: f32,
+    sources: Sources,
 }
 struct Surface { n: vec3f, colour: vec3f }
 @group(0) @binding(0) var<uniform> view: View;
@@ -83,8 +84,11 @@ fn hemisphere(n: vec3f, uv: vec2f) -> vec3f {
 // Opaque triangles commit in hardware. A cutout only commits on the
 // painted part of a leaf, for the continuation and both light rays.
 fn trace_ray(p:vec3f,way:vec3f,what:u32,flags:u32)->RayIntersection {
+    return trace_to(p,way,what,flags,view.reach);
+}
+fn trace_to(p:vec3f,way:vec3f,what:u32,flags:u32,end:f32)->RayIntersection {
     var q:ray_query;
-    rayQueryInitialize(&q,scene,RayDesc(flags,what,0.,view.reach,p,way));
+    rayQueryInitialize(&q,scene,RayDesc(flags,what,0.,end,p,way));
     for (var i=0u; i<MOST_CANDIDATES; i++) {
         if !rayQueryProceed(&q) { return rayQueryGetCommittedIntersection(&q); }
         if accept(rayQueryGetCandidateIntersection(&q)) { rayQueryConfirmIntersection(&q); }
@@ -101,16 +105,21 @@ const INV_PI = 0.318309886;
 fn sunlight(p: vec3f, n: vec3f, what: u32) -> vec3f {
     let cosine = dot(n,view.sun);
     if cosine > 0. && view.sun.y > 0. && open(p,view.sun,what) {
-        return view.direct * (cosine * INV_PI);
+        return view.direct * (cosine * INV_PI * select(1.,view.sources.clear,FULL));
     }
     return vec3f(0.);
 }
+
+// The gradient test compares only repeatable observations. Reservoir
+// selection and cache averaging both vary even in an unchanged scene.
+var<private> observation:vec3f;
 
 fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3f {
     let hit = trace_ray(p,way,what,0u);
     // A miss below the horizon is never a light source.
     if hit.kind == RAY_QUERY_INTERSECTION_NONE {
-        return select(vec3f(0.),view.diffuse*INV_PI,way.y>0.);
+        observation=select(vec3f(0.),view.diffuse*INV_PI,way.y>0.);
+        return observation*select(1.,0.75,FULL && FILTERED);
     }
     let point = p + way*hit.t;
     let material = surface(hit,point,way);
@@ -119,10 +128,13 @@ fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3
     var light = sunlight(start,n,mask(dice(key ^ 0x75d9543bu)));
     let up = hemisphere(n,sky);
     if up.y > 0. && open(start,up,mask(dice(key ^ 0xcc312e91u))) { light += view.diffuse*INV_PI; }
-    return material.colour * light;
+    observation=material.colour*light;
+    light=cached(point,n,light);
+    if FULL { light+=local_sum(start,n,what); }
+    return material.colour*light;
 }
 
-fn integrate(pixel:vec2i,p:vec3f,n:vec3f,seed:u32,first:u32)->vec3f {
+fn integrate(pixel:vec2i,p:vec3f,n:vec3f,seed:u32,first:u32,shade:f32)->vec3f {
     let origin = p + (view.bias + 2e-4*distance(p,view.eye))*geometric(pixel,p,n);
     let index = u32(pixel.y)*textureDimensions(depth).x + u32(pixel.x) + seed;
     let shift = vec2f(dice(index),dice(index ^ 0x8da6b343u));
@@ -135,6 +147,9 @@ fn integrate(pixel:vec2i,p:vec3f,n:vec3f,seed:u32,first:u32)->vec3f {
         // One cosine-weighted continuation. Its pdf cancels the Lambertian
         // cosine / pi. The sun and sky use separate visibility queries.
         if !INDIRECT_ONLY { total += sunlight(origin,n,what); }
+        if FULL {
+            total+=solar(origin,n,shade,sky,what)+local_sum(origin,n,what);
+        }
         total += incoming_light(origin,hemisphere(n,uv),what,key,sky);
     }
     return total/f32(min(view.samples,MOST_SAMPLES));

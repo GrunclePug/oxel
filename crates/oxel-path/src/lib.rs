@@ -1,6 +1,8 @@
 //! A diffuse reference for a renderer with a ray scene and a G-buffer.
 //! The caller owns the meshes and builds the TLAS once for all lighting.
 //! Submit one draw per view before changing its inputs.
+mod sources;
+pub use sources::{Emitter, Sources};
 mod filter;
 pub use filter::Filter;
 mod history;
@@ -101,6 +103,8 @@ pub enum Lighting {
     /// The renderer has already shaded direct light. Add indirect radiance
     /// scaled by the fraction of ambient light it withheld in normal.w.
     Indirect,
+    /// The renderer has withheld diffuse sun, local and ambient light.
+    Combined,
 }
 
 /// Geometry for a renderer that also supplies four coverage samples
@@ -117,6 +121,7 @@ pub struct Guides<'a> {
 pub struct Bounce {
     pipeline: RenderPipeline,
     uniform: Buffer,
+    sources: Sources,
     groups: Vec<BindGroup>,
     history: Option<History>,
     filter: Option<Filter>,
@@ -178,7 +183,7 @@ impl Bounce {
         spare: &TextureView,
     ) -> Self {
         let (_, size) = guides.motion.expect("filtered bounce requires motion");
-        let filter = Filter::new(device, &scene, spare, size);
+        let filter = Filter::new(device, &scene, spare, size, false);
         Self::create(
             device,
             scene,
@@ -188,6 +193,38 @@ impl Bounce {
             Some(filter),
         )
     }
+    /// Add diffuse direct and indirect light. Use the packed shares described
+    /// in the README. Pass a spare target for filtered one-sample draws.
+    pub fn combined(
+        device: &Device,
+        scene: Scene<'_>,
+        material_shader: &str,
+        guides: Guides<'_>,
+        spare: Option<&TextureView>,
+    ) -> Self {
+        let filter = spare.map(|target| {
+            let (_, size) = guides.motion.expect("filtered lighting requires motion");
+            Filter::new(device, &scene, target, size, true)
+        });
+        Self::create(
+            device,
+            scene,
+            material_shader,
+            Lighting::Combined,
+            Some(guides),
+            filter,
+        )
+    }
+
+    /// Reevaluate lamp positions on every draw. Small movements, including
+    /// the suspension of an idling truck, should not reset the entire view.
+    pub fn illuminate(&mut self, sources: Sources) {
+        if self.sources.discontinuous(&sources) {
+            self.forget();
+        }
+        self.sources = sources;
+    }
+
     pub fn filter(&self) -> Option<&Filter> {
         self.filter.as_ref()
     }
@@ -203,13 +240,21 @@ impl Bounce {
         let tracking = guides.as_ref().and_then(|g| g.motion);
         let history = tracking
             .map(|(_, size)| History::new(device, size, if filter.is_some() { 1 } else { 2 }));
-        let indirect = lighting == Lighting::Indirect;
+        let indirect = lighting != Lighting::Diffuse;
+        let full = if lighting == Lighting::Combined {
+            "const FULL=true;"
+        } else {
+            "const FULL=false;"
+        };
         let label = Some("Diffuse bounce");
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label,
             source: ShaderSource::Wgsl(
                 [
                     include_str!("bounce.wgsl"),
+                    include_str!("sources.wgsl"),
+                    include_str!("guide.wgsl"),
+                    full,
                     material_shader,
                     if history.is_some() {
                         include_str!("previous.wgsl")
@@ -217,9 +262,9 @@ impl Bounce {
                         ""
                     },
                     if filter.is_some() {
-                        include_str!("temporal.wgsl")
+                        concat!("const FILTERED=true;\n",include_str!("estimate.wgsl"),include_str!("reservoir.wgsl"),include_str!("temporal.wgsl"))
                     } else {
-                        include_str!("raw.wgsl")
+                        concat!("const FILTERED=false; fn cached(p:vec3f,n:vec3f,light:vec3f)->vec3f{return light;}\n",include_str!("raw.wgsl"))
                     },
                     if filter.is_some() {
                         ""
@@ -246,7 +291,10 @@ impl Bounce {
             ),
         });
         let targets = if filter.is_some() {
-            vec![Some(TextureFormat::Rgba16Float.into()); 2]
+            vec![
+                Some(TextureFormat::Rgba16Float.into()),
+                Some(composite(true)),
+            ]
         } else {
             vec![Some(composite(indirect))]
         };
@@ -273,7 +321,7 @@ impl Bounce {
         });
         let uniform = device.create_buffer(&BufferDescriptor {
             label,
-            size: size_of::<View>() as u64,
+            size: (size_of::<View>() + size_of::<Sources>()) as u64,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -315,7 +363,13 @@ impl Bounce {
                 h.tiles[0].as_entire_binding(),
                 h.tiles[1].as_entire_binding(),
             ]);
+            if let Some(world) = &h.world {
+                resources.extend(world.iter().map(Buffer::as_entire_binding));
+            }
             let first = make(&resources);
+            if h.world.is_some() {
+                resources.swap(14, 15);
+            }
             resources.swap(12, 13);
             vec![first, make(&resources)]
         } else {
@@ -324,6 +378,7 @@ impl Bounce {
         Self {
             pipeline,
             uniform,
+            sources: Sources::default(),
             groups,
             history,
             filter,
@@ -369,6 +424,11 @@ impl Bounce {
             return;
         }
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(view));
+        queue.write_buffer(
+            &self.uniform,
+            size_of::<View>() as u64,
+            bytemuck::bytes_of(&self.sources),
+        );
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.groups[index], &[]);
         pass.draw(0..3, 0..1);

@@ -23,6 +23,7 @@ struct Previous {
 pub(super) struct History {
     pub params: Buffer,
     pub tiles: [Buffer; 2],
+    pub world: Option<[Buffer; 2]>,
     frame: u32,
     last: Option<([f32; 2], View)>,
 }
@@ -52,12 +53,20 @@ impl History {
                 mapped_at_creation: false,
             })
         };
+        let filtered = stride == 1;
+        let bytes = if filtered { 12 } else { 16 };
+        let world = filtered.then(|| {
+            // One cache entry per hash slot and a reservoir per 4x4 tile.
+            let entries = 131_072 + width.div_ceil(4) * height.div_ceil(4);
+            std::array::from_fn(|_| make(entries * 16, BufferUsages::STORAGE))
+        });
         Self {
+            world,
             params: make(
                 size_of::<Previous>() as u64,
                 BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             ),
-            tiles: std::array::from_fn(|_| make(width * height * 16, BufferUsages::STORAGE)),
+            tiles: std::array::from_fn(|_| make(width * height * bytes, BufferUsages::STORAGE)),
             frame: 0,
             last: None,
         }

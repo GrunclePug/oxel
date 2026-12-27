@@ -1,6 +1,7 @@
-Temporal reprojection, rejection of dissimilar surfaces and spatial sample
-selection in src/reuse.wgsl are adapted from ideas in Bevy Solari 0.20.0
-(src/realtime/restir.wesl and gbuffer_utils.wesl), by the Bevy contributors.
+Temporal reprojection, surface rejection, reservoir resampling and the world
+cache in src/reuse.wgsl and src/reservoir.wgsl follow ideas from Bevy
+Solari 0.20.0 by the Bevy contributors (src/realtime/restir.wesl,
+gbuffer_utils.wesl, world_cache_query.wesl and world_cache_update.wesl).
 https://github.com/bevyengine/bevy/tree/v0.20.0/crates/bevy_solari
 Used under the MIT option. The diffuse estimator, storage and shading code
 are specific to oxel.
