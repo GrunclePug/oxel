@@ -1,0 +1,185 @@
+{
+  "format_version": 1,
+  "provenance": {
+    "author": "Oxel contributors",
+    "license": "MIT",
+    "origin": "Oxel fleet with generic fuel, cam and flow parameters adapted from engine-sim (see NOTICES.md)."
+  },
+  "engine": {
+    "starter_speed_rad_s": -42.0,
+    "dyno_hold_step_rad_s": 10.4719755,
+    "throttle_gamma": 2.0,
+    "hf_gain": 0.002,
+    "noise": 0.12,
+    "jitter": 0.08,
+    "simulation_frequency_hz": 20000.0
+  },
+  "fuel": {
+    "name": "Gasoline",
+    "molecular_mass_kg_per_mol": 0.1,
+    "energy_density_j_per_kg": 48100000.0,
+    "density_kg_per_m3": 755.0,
+    "molecular_afr": 12.5,
+    "max_burning_efficiency": 0.75,
+    "burning_efficiency_randomness": 0.5,
+    "low_efficiency_attenuation": 0.6,
+    "max_turbulence_effect": 2.5,
+    "max_dilution_effect": 10.0,
+    "turbulence_filter": 5.0,
+    "turbulence_curve": [
+      {
+        "turbulence": 0.0,
+        "flame_speed_ratio": 3.0
+      },
+      {
+        "turbulence": 5.0,
+        "flame_speed_ratio": 7.5
+      },
+      {
+        "turbulence": 10.0,
+        "flame_speed_ratio": 15.0
+      },
+      {
+        "turbulence": 15.0,
+        "flame_speed_ratio": 22.5
+      },
+      {
+        "turbulence": 20.0,
+        "flame_speed_ratio": 30.0
+      },
+      {
+        "turbulence": 25.0,
+        "flame_speed_ratio": 37.5
+      },
+      {
+        "turbulence": 30.0,
+        "flame_speed_ratio": 45.0
+      },
+      {
+        "turbulence": 35.0,
+        "flame_speed_ratio": 52.5
+      },
+      {
+        "turbulence": 40.0,
+        "flame_speed_ratio": 60.0
+      },
+      {
+        "turbulence": 45.0,
+        "flame_speed_ratio": 67.5
+      }
+    ]
+  },
+  "crankshaft": {
+    "flywheel_mass_kg": 4.5359237,
+    "mass_kg": 16.102529135,
+    "friction_torque_nm": 1.3558179483314,
+    "position_x_m": 0.0,
+    "position_y_m": 0.0,
+    "tdc_rad": 1.5707963267948966
+  },
+  "piston": {
+    "mass_kg": 0.3035,
+    "compression_height_m": 0.0254,
+    "wrist_pin_position_m": 0.0,
+    "displacement_m3": 0.0,
+    "blowby_scfm": 0.001
+  },
+  "connecting_rod": {
+    "mass_kg": 0.395837,
+    "moment_of_inertia_kg_m2": 0.0015884918028487504,
+    "center_of_mass_m": 0.0,
+    "slave_throw_m": 0.0
+  },
+  "cylinder_bank": {
+    "angle_rad": 0.0,
+    "position_x_m": 0.0,
+    "position_y_m": 0.0,
+    "display_depth": 0.6
+  },
+  "intakes": [
+    {
+      "plenum_cross_section_area_m2": 0.002,
+      "input_flow_scfm": 800.0,
+      "idle_flow_scfm": 0.0,
+      "runner_flow_scfm": 250.0,
+      "runner_length_m": 0.1778,
+      "molecular_afr": 12.5,
+      "idle_throttle_plate_position": 0.9989,
+      "velocity_decay": 0.5
+    }
+  ],
+  "exhausts": [
+    {
+      "collector_cross_section_area_m2": 0.008107,
+      "outlet_flow_scfm": 1000.0,
+      "primary_tube_length_m": 0.254,
+      "primary_flow_scfm": 200.0,
+      "velocity_decay": 1.0,
+      "audio_volume": 6.0,
+      "impulse_volume": 1.0
+    }
+  ],
+  "cylinder_head": {
+    "intake_runner_volume_m3": 0.0001496,
+    "intake_runner_cross_section_area_m2": 0.0011758041,
+    "exhaust_runner_volume_m3": 5e-05,
+    "exhaust_runner_cross_section_area_m2": 0.0010080625
+  },
+  "camshaft": {
+    "advance_rad": 0.0,
+    "base_radius_m": 0.0127,
+    "intake_lobe": {
+      "duration_at_50_thou_rad": 3.66519142918809,
+      "gamma": 1.0,
+      "lift_m": 0.0069,
+      "steps": 100
+    },
+    "exhaust_lobe": {
+      "duration_at_50_thou_rad": 3.3161255787896264,
+      "gamma": 1.0,
+      "lift_m": 0.0065,
+      "steps": 100
+    },
+    "intake_lobe_center_rad": 2.024581932313,
+    "exhaust_lobe_center_rad": 2.024581932313
+  },
+  "ignition": {
+    "timing_filter_rad_s": 104.719755,
+    "timing_curve": [
+      {
+        "speed_rad_s": 0.0,
+        "advance_rad": -0.4363323129985824
+      },
+      {
+        "speed_rad_s": 104.719755,
+        "advance_rad": -0.4363323129985824
+      },
+      {
+        "speed_rad_s": 209.43951,
+        "advance_rad": -0.5235987755982988
+      },
+      {
+        "speed_rad_s": 314.159265,
+        "advance_rad": -0.6981317007977318
+      },
+      {
+        "speed_rad_s": 418.87902,
+        "advance_rad": -0.6981317007977318
+      }
+    ],
+    "limiter_duration_s": 0.05
+  },
+  "bands": {
+    "throttle": [
+      0.0,
+      1.0
+    ],
+    "loop_seconds": 1.05,
+    "cycles": 0
+  },
+  "kernel": {
+    "decay_s": 0.003,
+    "seed": 12345,
+    "volume": 1.0
+  }
+}
