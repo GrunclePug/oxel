@@ -2,7 +2,7 @@
 //! and a wheel that had rolled over the snow gets stuck in the mud. Heat, water
 //! and strength each have to arrive in the next part.
 use crate::{
-    scene::{Body, Form, Graph, Scene, Stand, View},
+    scene::{Body, Form, Graph, Meadow, Scene, Stand, View},
     soil_bin::{Bed, SoilBin},
 };
 use oxel_ground::{CELL, Column, Controls, Geology, Location};
@@ -186,7 +186,8 @@ pub fn from_snow_to_mud() -> Scene {
     .cite("VTI 911A / WSDOT (snow strip)")
     .legend("measured (snow)", "wheel pull")
     .x_bounds(Some(0.), Some(RUN))
-    .y_bounds(Some(0.), Some(0.6));
+    .y_bounds(Some(0.), Some(0.6))
+    .meadow(Meadow::around(corners, -0.4).winter());
     scene.play.seen.bodies = axle(hub);
     scene.play.seen.outlines = dividers;
     scene

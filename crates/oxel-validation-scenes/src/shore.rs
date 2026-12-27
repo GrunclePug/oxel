@@ -1,7 +1,7 @@
 //! A landing craft runs onto a beach with its engines on. The water lets go of
 //! it while the sand takes over, and a cable pulls it down again.
 use crate::{
-    scene::{Body, Corner, Form, Graph, Scene, Skin, Stand, Triangles, View},
+    scene::{Body, Corner, Form, Graph, Meadow, Scene, Skin, Stand, Triangles, View},
     tick, ticks,
 };
 use glam::DVec3 as V;
@@ -194,7 +194,8 @@ pub fn landing() -> Scene {
     .legend("water let go", "sand took")
     .cite("Archimedes balance (3.2 t craft)")
     .x_bounds(Some(0.), Some(18.))
-    .y_bounds(Some(0.), Some(1.05));
+    .y_bounds(Some(0.), Some(1.05))
+    .meadow(Meadow::around(CORNERS, -3.));
     scene.play.seen.bodies = first;
     scene
 }

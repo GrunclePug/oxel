@@ -3,7 +3,7 @@
 //! the water, and the raft goes as fast as both let it.
 use crate::{
     Lengths,
-    scene::{Body, Form, Graph, Scene, Stand, View},
+    scene::{Body, Form, Graph, Meadow, Scene, Stand, View},
     skin,
     tarp::{faces, hem, rope},
 };
@@ -273,7 +273,8 @@ pub fn across_the_pond() -> Scene {
     .cite("Hoerner 1965 (flat plate vs box)")
     .legend("plate-box law", "raft speed")
     .x_bounds(Some(0.), Some(DROPS + 6.))
-    .y_bounds(Some(0.), Some(1.1));
+    .y_bounds(Some(0.), Some(1.1))
+    .meadow(Meadow::around([POND.map(|p| -p), POND], -DEEP - 0.1));
     scene.play.seen.bodies = first;
     scene
 }

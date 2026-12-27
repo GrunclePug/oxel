@@ -4,7 +4,7 @@
 use crate::{
     Lengths,
     pace::cut,
-    scene::{Body, Form, Graph, Scene, View},
+    scene::{Body, Form, Graph, Meadow, Scene, View, meadow_column},
     skin, tick, ticks,
 };
 use glam::{DQuat, DVec3 as V};
@@ -88,8 +88,8 @@ impl Cargo {
     }
     /// Parked for two seconds on a proving-ground runway, with the crate put on.
     fn on_runway() -> (Domain, Self) {
-        Self::on(|[x, _]: [f64; 2]| {
-            let ax = x.abs();
+        Self::on(|at: [f64; 2]| {
+            let ax = at[0].abs();
             if ax <= 4.5 {
                 Column {
                     hardness: 1.,
@@ -109,16 +109,7 @@ impl Cargo {
                     ..Column::default()
                 }
             } else {
-                Column {
-                    soil: [0.05, 0.05, 0.3, 0.],
-                    turf: [0.68, 0.24, 0.08, 0.],
-                    compaction: 0.5,
-                    moisture: 0.2,
-                    hardness: 0.7,
-                    joints: 0.2,
-                    steepest: 0.,
-                    ..Column::default()
-                }
+                meadow_column(at, 0., ax - 5.8, false)
             }
         })
     }
@@ -305,7 +296,12 @@ pub fn hard_brakes() -> Scene {
     .cite("EN 12195-1 / MariTerm 2008")
     .legend("EN 12195-1 (no slip)", "crate slide")
     .x_bounds(Some(0.), Some(LASTS))
-    .y_bounds(Some(-0.15), Some(0.75));
+    .y_bounds(Some(-0.15), Some(0.75))
+    .meadow(Meadow {
+        clear: [[-5.8, -200.], [5.8, 200.]],
+        floor: 0.,
+        winter: false,
+    });
     scene.play.seen.bodies = first;
     scene
 }

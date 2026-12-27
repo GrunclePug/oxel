@@ -511,6 +511,7 @@ impl Stage {
         }
         self.cast.show(gpu, crafts, &report.poles, desk);
         if let Some(seen) = woods {
+            self.cast.hall.clear_meadow(&mut self.cast.carpet.floor);
             let cold = winter(report.map);
             let moment = Moment {
                 epoch: report.epoch,
@@ -525,6 +526,9 @@ impl Stage {
         } else {
             self.cast.grown.clear();
             self.cast.carpet.clear();
+            self.cast
+                .hall
+                .meadow(gpu, &mut self.cast.carpet.floor, crafts, report.epoch, desk);
         }
         self.cast.truck.update(
             gpu,

@@ -3,7 +3,7 @@
 //! they throw up runs away as fast as shallow water lets it.
 use crate::skin;
 use crate::{
-    scene::{Body, Form, Graph, Scene, Stand, View},
+    scene::{Body, Form, Graph, Meadow, Scene, Stand, View},
     tick, ticks,
 };
 use glam::DVec3 as V;
@@ -190,7 +190,8 @@ pub fn two_splashes() -> Scene {
     .legend("sqrt(g h) arrival", "wave at pole")
     .cite("Shallow-water wave speed sqrt(g h)")
     .x_bounds(Some(0.), Some(8.))
-    .y_bounds(Some(-35.), Some(35.));
+    .y_bounds(Some(-35.), Some(35.))
+    .meadow(Meadow::around(CORNERS, -0.8));
     scene.play.seen.bodies = first;
     scene.play.seen.outlines = vec![collar];
     scene

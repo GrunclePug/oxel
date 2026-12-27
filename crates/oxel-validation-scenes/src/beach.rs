@@ -3,7 +3,7 @@
 //! spacing of the laboratory tank. Their beach was smooth. On sand, where the bed
 //! takes more from them, waves stand highest 1.4 m of theirs further up.
 use crate::{
-    scene::{Body, Graph, Scene, Stand, View},
+    scene::{Body, Graph, Meadow, Scene, Stand, View},
     skin,
 };
 use glam::DVec3;
@@ -207,7 +207,14 @@ pub fn surf() -> Scene {
     )
     .cite("Ting & Kirby 1994 (2.81× Froude)")
     .x_bounds(Some(0.), Some(36.5))
-    .y_bounds(Some(0.), Some(0.45));
+    .y_bounds(Some(0.), Some(0.45))
+    .meadow(Meadow::around(
+        [
+            [-0.5 * (WIDE * SIDE) as f64 * CELL, 0.],
+            [0.5 * (WIDE * SIDE) as f64 * CELL, LONG as f64 * CELL],
+        ],
+        -DEEP - 0.6,
+    ));
     scene.play.seen.bodies = first;
     scene.play.seen.outlines = first_outlines;
     scene

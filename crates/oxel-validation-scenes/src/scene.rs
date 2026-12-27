@@ -2,6 +2,7 @@
 //! of its own that starts at zero, and beside it what was measured. The lab
 //! shows every rig that has one, see [`SHOWS`](crate::SHOWS).
 use oxel_ground::{CELL, Column, Domain, Geology, Location};
+use oxel_plants::floor::{Crowns, Kind, Lay, SIDE, Season, Site, lay, tile_corner, tile_of, turf};
 use std::sync::Arc;
 
 /// How to begin a rig for someone who watches.
@@ -57,10 +58,187 @@ pub struct Seen {
     /// Optional fixed `[low, high]` bounds for X and Y on the board.
     pub bounds: [[Option<f64>; 2]; 2],
     pub view: View,
+    /// Surrounding outdoor meadow where real grass tufts grow outside the testing pad.
+    pub meadow: Option<Meadow>,
     pub bodies: Vec<Body>,
     /// Lines through what was measured, where it lies in this world now.
     pub outlines: Vec<Vec<Location>>,
     pub graph: Graph,
+}
+
+/// Surrounding proving-ground meadow outside an exhibit's paved apron and gravel curb.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Meadow {
+    /// World-space `[low, high]` `[x, z]` rectangle kept clear of tufts (exhibit, pad, curb).
+    pub clear: [[f64; 2]; 2],
+    /// Elevation of the surrounding meadow, m.
+    pub floor: f64,
+    /// Cold winter exhibits draw dry winter grass instead of summer turf.
+    pub winter: bool,
+}
+impl Meadow {
+    /// Meadow outside a `Stand` whose inner corners are `corners` at elevation `floor`.
+    pub fn around(corners: [[f64; 2]; 2], floor: f64) -> Self {
+        let apron = 19.5 * CELL;
+        Self {
+            clear: [
+                [corners[0][0] - apron, corners[0][1] - apron],
+                [corners[1][0] + apron, corners[1][1] + apron],
+            ],
+            floor,
+            winter: false,
+        }
+    }
+    pub const fn winter(mut self) -> Self {
+        self.winter = true;
+        self
+    }
+    /// Distance in metres outside the clear rectangle, or `0.` inside it.
+    pub fn edge(&self, [x, z]: [f64; 2]) -> f64 {
+        let dx = (self.clear[0][0] - x).max(x - self.clear[1][0]).max(0.);
+        let dz = (self.clear[0][1] - z).max(z - self.clear[1][1]).max(0.);
+        dx.max(dz)
+    }
+    /// Site for `oxel_plants::floor::lay` at `at`, returning paved ground inside `clear`.
+    pub fn site(&self, at: Location) -> Site {
+        let [x, _, z] = at.relative_to(Location::ZERO);
+        let edge = self.edge([x, z]);
+        if edge <= 0. {
+            return Site {
+                height: self.floor,
+                soil: [0.; 4],
+                moisture: 0.,
+                above: f64::INFINITY,
+                slope: 0.,
+                paved: 1.,
+                trodden: 1.,
+                grown: None,
+            };
+        }
+        let col = meadow_column([x, z], self.floor, edge, self.winter);
+        Site {
+            trodden: meadow_trodden([x, z], edge),
+            ..Site::of(&col)
+        }
+    }
+    /// Pack nearby grass, clover, moss and stone tufts within ~42 m of `around` for GPU drawing.
+    pub fn lay_tiles(&self, around: Location) -> Vec<([i128; 2], Vec<[u32; 3]>)> {
+        let here = tile_of(around);
+        let wide = SIDE as f64 * CELL;
+        let season = if self.winter {
+            Season::Winter
+        } else {
+            Season::Summer
+        };
+        let mut out = Vec::new();
+        for dz in -4..=4 {
+            for dx in -4..=4 {
+                let tile = [here[0] + dx, here[1] + dz];
+                let corner = tile_corner(tile).translated([0.5 * wide, 0., 0.5 * wide]);
+                let [rx, _, rz] = corner.relative_to(around);
+                let far = (rx.hypot(rz) - 0.7 * wide).max(0.);
+                if far >= 42. {
+                    continue;
+                }
+                let plants = lay(
+                    tile,
+                    &Lay {
+                        seed: 11,
+                        site: &|at| self.site(at),
+                        stems: &[],
+                        season,
+                        keep: &|kind| meadow_keep(kind, far),
+                    },
+                );
+                if !plants.is_empty() {
+                    out.push((tile, plants.iter().map(|p| p.packed()).collect()));
+                }
+            }
+        }
+        out
+    }
+}
+
+fn meadow_keep(kind: Kind, far: f64) -> f64 {
+    use Kind::*;
+    let base = match kind {
+        GrassTall | GrassShort | GrassDry => 0.72,
+        Dandelion => 0.85,
+        MossA | MossB => 0.45,
+        StoneA | StoneB | StoneC => 0.40,
+        _ => return 0.,
+    };
+    if far >= 42. {
+        return 0.;
+    }
+    base * (18. / far.max(18.)).powf(1.5)
+}
+
+/// Smooth hash value noise in `[0, 1]` at scale `size` m, rotated by `angle` so no grid shows.
+fn patch([x, z]: [f64; 2], size: f64, salt: u64, angle: f64) -> f64 {
+    let (s, c) = angle.sin_cos();
+    let [u, v] = [(x * c - z * s) / size, (x * s + z * c) / size];
+    let (ix, fx) = (u.floor() as i64, u - u.floor());
+    let (iz, fz) = (v.floor() as i64, v - v.floor());
+    let sx = fx * fx * (3. - 2. * fx);
+    let sz = fz * fz * (3. - 2. * fz);
+    let post = |a: i64, b: i64| {
+        let mut h = (a as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            ^ (b as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f)
+            ^ salt.wrapping_mul(0xd6e8_feb8_6659_fd93);
+        h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (h ^ (h >> 31)) as f64 / u64::MAX as f64
+    };
+    let row = |b| post(ix, b) + (post(ix + 1, b) - post(ix, b)) * sx;
+    row(iz) + (row(iz + 1) - row(iz)) * sz
+}
+
+fn meadow_trodden(at: [f64; 2], edge_m: f64) -> f64 {
+    let curb = (1. - (edge_m / 3.2).clamp(0., 1.)) * 0.45;
+    let bare = ((patch(at, 13., 5, 0.9) - 0.68) / 0.32).clamp(0., 1.) * 0.35;
+    (curb + bare).clamp(0., 0.85)
+}
+
+/// Varied proving-ground meadow column with broad dry/lush/mossy colour patches from `oxel-plants`.
+pub fn meadow_column(at: [f64; 2], floor: f64, edge_m: f64, winter: bool) -> Column {
+    // Broad landscape patches (24 m and 54 m) keep far horizons from repeating.
+    let dry_macro = 0.6 * patch(at, 24., 1, 0.37) + 0.4 * patch(at, 54., 2, 1.13);
+    let damp_hollow = patch(at, 34., 3, 0.71);
+    let stony = patch(at, 17., 4, 1.48);
+
+    let sand = 0.03 + 0.24 * dry_macro * dry_macro;
+    let gravel = 0.02 + 0.14 * stony * stony + 0.08 * (1. - (edge_m / 2.5).clamp(0., 1.));
+    let dirt = 0.16 + 0.24 * (1. - dry_macro) + 0.08 * damp_hollow;
+    let moisture = (0.10 + 0.34 * (1. - dry_macro) + 0.12 * damp_hollow).clamp(0.08, 0.56);
+
+    let mut col = Column {
+        height: floor,
+        soil: [gravel, sand, dirt, 0.],
+        compaction: 0.5,
+        moisture,
+        hardness: 0.7,
+        joints: 0.2,
+        steepest: 0.,
+        ..Column::default()
+    };
+    let site = Site {
+        trodden: meadow_trodden(at, edge_m),
+        ..Site::of(&col)
+    };
+    let season = if winter {
+        Season::Winter
+    } else {
+        Season::Summer
+    };
+    col.turf = turf(
+        Location::new(at[0], floor, at[1]),
+        &site,
+        &Crowns::default(),
+        season,
+        0.,
+    );
+    col
 }
 
 /// From where it shows best. The camera goes along when `middle` moves.
@@ -230,18 +408,10 @@ impl<G: Geology> Geology for Stand<G> {
                 ..Column::default()
             };
         }
-        // Sunlit outdoor proving-ground meadow beyond the yard.
-        Column {
-            height: self.floor,
-            soil: [0.05, 0.05, 0.3, 0.],
-            turf: [0.68, 0.24, 0.08, 0.],
-            compaction: 0.5,
-            moisture: 0.2,
-            hardness: 0.7,
-            joints: 0.2,
-            steepest: 0.,
-            ..Column::default()
-        }
+        // Sunlit outdoor proving-ground meadow beyond the yard, broken into broad ecological patches.
+        let at = [(cell[0] as f64 + 0.5) * CELL, (cell[1] as f64 + 0.5) * CELL];
+        let edge_m = (dist - 19) as f64 * CELL;
+        meadow_column(at, self.floor, edge_m, self.ground.temperature() < 1.)
     }
     fn temperature(&self) -> f64 {
         self.ground.temperature()
@@ -270,6 +440,7 @@ impl Scene {
             legend: ["measured", "simulated"],
             bounds: [[None; 2]; 2],
             view,
+            meadow: None,
             bodies: vec![],
             outlines: vec![],
             graph,
@@ -279,6 +450,11 @@ impl Scene {
             world,
             play: Play { seen, act },
         }
+    }
+    /// Attach outdoor meadow tufts outside the exhibit's paved apron.
+    pub fn meadow(mut self, meadow: Meadow) -> Self {
+        self.play.seen.meadow = Some(meadow);
+        self
     }
     /// Published source and any scaling factor shown on the board.
     pub fn cite(mut self, cite: &'static str) -> Self {
@@ -314,5 +490,35 @@ impl Play {
             (self.act)(world, &mut self.seen, dt);
         }
         goes_on
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meadow_varies_far_and_keeps_pad_clear_of_tufts() {
+        let corners = [[-2., -2.], [2., 2.]];
+        let meadow = Meadow::around(corners, 0.);
+        // Far meadow must vary in turf mix rather than repeating one constant colour.
+        let greens: Vec<f64> = (0..12)
+            .map(|i| {
+                let p = [10. + f64::from(i) * 9.3, -15. + f64::from(i) * 7.1];
+                meadow_column(p, 0., 20., false).turf[0]
+            })
+            .collect();
+        let low = greens.iter().copied().fold(f64::INFINITY, f64::min);
+        let high = greens.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            high - low > 0.12,
+            "far meadow turf must vary noticeably, got range {low:.3}..{high:.3}"
+        );
+        // Inside the clear apron, site is paved and lays no plants.
+        assert_eq!(meadow.site(Location::ZERO).paved, 1.);
+        let tiles = meadow.lay_tiles(Location::ZERO);
+        assert!(!tiles.is_empty(), "expected nearby meadow tuft tiles");
+        let total: usize = tiles.iter().map(|(_, p)| p.len()).sum();
+        assert!(total > 100, "expected real nearby tufts, got {total}");
     }
 }

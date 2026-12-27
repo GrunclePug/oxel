@@ -2,7 +2,7 @@
 use crate::{
     Lengths,
     pace::cut,
-    scene::{self, Graph, Scene, Stand, View},
+    scene::{self, Graph, Meadow, Scene, Stand, View},
     skin, tick, ticks,
 };
 use glam::{DQuat, DVec3, Vec3A};
@@ -439,7 +439,8 @@ pub fn scene() -> Scene {
     .cite("120 N worn-eyelet threshold")
     .legend("eyelet limit", "peak load")
     .x_bounds(Some(0.), Some(PASSED + LEFT))
-    .y_bounds(Some(0.), Some(160.));
+    .y_bounds(Some(0.), Some(160.))
+    .meadow(Meadow::around([[-4.5; 2], [4.5; 2]], -0.3));
     scene.play.seen.bodies = first;
     scene
 }

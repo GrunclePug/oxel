@@ -3,7 +3,7 @@
 //! apart, and each reading names the part that it is about.
 use crate::{
     pace::cut,
-    scene::{Body, Form, Graph, Scene, Stand, View},
+    scene::{Body, Form, Graph, Meadow, Scene, Stand, View},
     skin, tick, ticks,
 };
 use glam::{DQuat as Q, DVec3 as V};
@@ -488,7 +488,8 @@ pub fn two_joints() -> Scene {
     .cite("VDI 2230 / Junker 1969 (10× scale)")
     .legend("VDI 2230 target", "bolt pull")
     .x_bounds(Some(0.), Some(LASTS))
-    .y_bounds(Some(0.), Some(24.));
+    .y_bounds(Some(0.), Some(24.))
+    .meadow(Meadow::around(corners, -0.1));
     scene.play.seen.bodies = bodies;
     scene.play.seen.outlines = vec![collar(-ASIDE)];
     scene

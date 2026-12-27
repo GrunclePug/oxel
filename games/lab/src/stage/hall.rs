@@ -1,10 +1,22 @@
 //! What an experiment shows besides its ground: the bodies that take part, and
 //! the lines through what was measured.
-use crate::craft::{Shape, Shown};
+use crate::{
+    craft::{Shape, Shown},
+    drive::Desk,
+};
+use anyhow::Result;
 use glam::DVec3;
 use oxel_ground::{Location, systems::params};
-use oxel_ground_render::{Gpu, Part, SolidVertex, Solids};
-use oxel_validation_scenes::scene::{Form, Seen};
+use oxel_ground_render::{
+    Floor, Gpu, Part, SolidVertex, Solids,
+    crowd::{Picture, Pictures},
+    crowd_floor::{Cut, Kind as FloorKind, Stands},
+};
+use oxel_plants::{
+    floor::{self, Kind as PlantKind, Models, SIDE},
+    shape::pictures::FLOOR,
+};
+use oxel_validation_scenes::scene::{Form, Meadow, Seen};
 use std::{f64::consts::TAU, sync::Arc};
 
 const STEEL: [f32; 3] = [0.42, 0.44, 0.46];
@@ -26,6 +38,10 @@ params! {
         pub steel_metal: f64 = 0.82, "steel metallic" [0. ..=1., "", 0.05];
         /// Surface roughness of painted balls.
         pub paint_rough: f64 = 0.45, "paint roughness" [0.1..=0.9, "", 0.02];
+        /// Share of nearby proving-ground meadow tufts drawn around outdoor exhibits.
+        pub meadow_dense: f64 = 0.65, "meadow tufts" [0. ..=1., "", 0.05];
+        /// Distance factor for Fixture Hall meadow tufts.
+        pub meadow_reach: f64 = 0.55, "meadow reach" [0.2..=1.5, "", 0.05];
     }
 }
 
@@ -40,6 +56,10 @@ pub struct Hall {
     /// What they show now.
     shown: Option<Arc<Seen>>,
     look: Look,
+    /// Epoch and meadow specification currently loaded into the shared `Floor` renderer.
+    meadow: Option<(u64, Meadow)>,
+    /// Whether `Hall` has loaded the embedded `FLOOR` pictures into the shared `Floor` renderer.
+    dressed: bool,
 }
 impl Hall {
     /// Everything but the experiment's own ground.
@@ -116,6 +136,154 @@ impl Hall {
         });
         [lines].into_iter().chain(bodies).collect()
     }
+    /// Clear any Fixture Hall meadow tufts before another map's `Carpet` uses `floor`.
+    pub fn clear_meadow(&mut self, floor: &mut Floor) {
+        if self.meadow.take().is_some() {
+            floor.clear();
+        }
+    }
+    /// Populate the shared GPU undergrowth `Floor` with nearby grass tufts around an exhibit.
+    pub fn meadow(
+        &mut self,
+        gpu: &Gpu,
+        floor: &mut Floor,
+        crafts: &[Shown],
+        epoch: u64,
+        desk: &Desk,
+    ) {
+        let active = crafts
+            .iter()
+            .find_map(|c| c.exhibit.as_ref())
+            .and_then(|seen| seen.meadow.map(|m| (seen, m)));
+        let Some((seen, spec)) = active else {
+            self.clear_meadow(floor);
+            return;
+        };
+        let tuned = desk.picture.undergrowth;
+        floor.dense = (desk.hall.meadow_dense * tuned.dense) as f32;
+        floor.reach = (desk.hall.meadow_reach * tuned.reach) as f32;
+        floor.wind = [0.5, 0.25];
+        let key = (epoch, spec);
+        if self.meadow == Some(key) {
+            return;
+        }
+        floor.clear();
+        let models = Models::get();
+        floor.side = SIDE;
+        floor.shapes(
+            gpu,
+            models.corners,
+            &models.indices,
+            &meadow_looks(spec.winter),
+        );
+        if !self.dressed
+            && let Ok(pics) = meadow_pictures(gpu)
+        {
+            floor.wear(pics);
+            self.dressed = true;
+        }
+        for (tile, plants) in spec.lay_tiles(seen.view.middle) {
+            if !floor.lay(gpu, tile, &plants) {
+                break;
+            }
+        }
+        self.meadow = Some(key);
+    }
+}
+
+fn pct(n: u16) -> f32 {
+    f32::from(n) / 100.
+}
+
+fn meadow_looks(winter: bool) -> Vec<FloorKind> {
+    use PlantKind::*;
+    let models = Models::get();
+    let shows = [f32::from(20_u8), f32::from(45_u8)];
+    let whole = [f32::from(16_u8), f32::from(32_u8)];
+    PlantKind::ALL
+        .iter()
+        .copied()
+        .map(|kind| {
+            let look = models.look(kind);
+            let leafy = match kind {
+                GrassTall | GrassShort => pct(90),
+                GrassDry => pct(60),
+                Dandelion => pct(30),
+                _ => 0.,
+            };
+            let stands = match look.stands {
+                floor::Stands::Plant => Stands::Plant,
+                floor::Stands::Cloth => Stands::Cloth,
+                floor::Stands::Solid => Stands::Solid,
+            };
+            let (dyes, lush) = match kind {
+                GrassTall | GrassShort if winter => (
+                    [[pct(150), pct(110), pct(80)], [pct(190), pct(135), 1.]],
+                    [pct(90); 3],
+                ),
+                GrassTall | GrassShort => (
+                    [[pct(62), pct(88), pct(90)], [pct(108), pct(112), pct(95)]],
+                    [pct(80), 1., pct(85)],
+                ),
+                GrassDry => (
+                    [[pct(80), pct(80), pct(80)], [pct(130), pct(125), pct(120)]],
+                    [pct(75); 3],
+                ),
+                MossA | MossB => (
+                    [[pct(60), pct(80), 1.], [pct(115), pct(120), pct(160)]],
+                    [pct(75), pct(95), pct(90)],
+                ),
+                StoneA | StoneB | StoneC => (
+                    [[pct(80), pct(80), pct(80)], [pct(150), pct(150), pct(155)]],
+                    [pct(70), pct(80), pct(60)],
+                ),
+                _ => (
+                    [[pct(80), pct(85), pct(85)], [pct(120), pct(115), pct(105)]],
+                    [pct(85), pct(90), pct(85)],
+                ),
+            };
+            FloorKind {
+                radius: look.radius,
+                high: look.high,
+                stands,
+                cuts: look
+                    .cuts
+                    .iter()
+                    .map(|c| Cut {
+                        first: c.first,
+                        count: c.count,
+                        base: c.base,
+                        until: c.until,
+                    })
+                    .collect(),
+                shows,
+                whole,
+                rough: if leafy > 0. { pct(65) } else { pct(92) },
+                through: leafy,
+                shades: false,
+                grows: match stands {
+                    Stands::Plant | Stands::Cloth => f32::from(3_u8),
+                    Stands::Solid => 1.,
+                },
+                dyes,
+                lush,
+            }
+        })
+        .collect()
+}
+
+fn meadow_pictures(gpu: &Gpu) -> Result<Pictures> {
+    let read = |bytes| image::load_from_memory(bytes).map(|i| i.into_rgb8());
+    let pages = FLOOR
+        .iter()
+        .map(|(page, _)| {
+            Ok(Picture {
+                colour: read(page.colour)?,
+                relief: read(page.relief)?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Pictures::new(&gpu.device, &gpu.queue, &[], &pages)
 }
 /// Lines are kept relative to a place near them.
 fn middle(seen: &Seen) -> Location {
