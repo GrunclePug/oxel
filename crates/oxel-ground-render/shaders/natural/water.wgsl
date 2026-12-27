@@ -73,8 +73,10 @@ fn style_water(w:Water) -> vec3f {
         }
     }
     let q=water_project(w.p+ray*reach);
-    // Match the bilinear footprint to the depth test. Exclude the sky
-    // and foreground occluders even if they cover only one colour tap.
+    let rim=min(q.xy,1.-q.xy);
+    let within=smoothstep(0.,0.05,min(rim.x,rim.y));
+    // Match the bilinear footprint to the depth test. Exclude the sky,
+    // off-screen clamps (which stretch the last row), and foreground occluders.
     let lookup=clamp(q.xy,vec2f(0.),vec2f(1.));
     let z=behind_depth(lookup);
     let z0=behind_depth(uv);
@@ -88,7 +90,7 @@ fn style_water(w:Water) -> vec3f {
     if z0>0. { bottom=unproject(uv,z0); }
     // An intervening wheel or bank in front of this water sample has
     // greater reversed depth even on a steep facet. Sky has depth zero.
-    if q.z>frame.phase.w && z>0. && z<w.z {
+    if q.z>frame.phase.w && z>0. && z<w.z && within>0. {
         let hit=unproject(lookup,z);
         let below=dot(w.p-hit,n);
         let front=dot(hit-w.p,ray);
@@ -101,17 +103,15 @@ fn style_water(w:Water) -> vec3f {
             behind_depth((corner+vec2f(1.5,0.5))*frame.viewport.zw),
             behind_depth((corner+vec2f(1.5,1.5))*frame.viewport.zw));
         let ok=all(taps>vec4f(0.)) && all(taps<vec4f(w.z));
-        let valid=select(0.,1.,ok)*smoothstep(0.,max(0.001,0.05*reach),min(min(below,front),dz))*
+        let valid=select(0.,1.,ok)*within*smoothstep(0.,max(0.001,0.05*reach),min(min(below,front),dz))*
             (1.-smoothstep(0.,margin,miss));
         under=mix(base,water_radiance(lookup,hit),valid);
         l=mix(path,min(path*1.5,max(0.,front)),valid);
         bottom=mix(bottom,hit,valid);
     }
     // Close to the eye the ray lands beside the picture. There the bed itself
-    // answers, unless something else stands in the way.
-    let rim=min(q.xy,1.-q.xy);
-    let within=smoothstep(0.,0.05,min(rim.x,rim.y));
-    if within<1. && w.pixel<0.05 {
+    // answers in Full, unless something else stands in the way.
+    if level>=3u && within<1. && w.pixel<0.10 {
         let hit=w.p+ray*path;
         let clear=1.-smoothstep(0.08,0.2,abs(dot(unproject(uv,max(z0,1e-9))-hit,w.bed)));
         let share=select(0.,(1.-within)*clear,reach==path);
@@ -170,7 +170,7 @@ fn style_water(w:Water) -> vec3f {
     let sandy=w.soil*(1.-w.paved);
     let thin_fade=smoothstep(0.,max(1e-5,max(0.024*sandy,w.edge*1.25)),d_eff);
     let coverage=smoothstep(1e-5,1e-5+max(1e-5,w.edge*0.75),d)*stand*mix(1.,thin_fade,sandy);
-    var whole=mix(through,reflected,water_mirrors(nv,view_var.x))+water_glint_aniso(w,n,var_uc)+local_w.glint;
+    var whole=mix(through,reflected,water_mirrors(nv,view_var.x))+water_glint_aniso(w,n,var_uc+ripples.cone_var_uc)+local_w.glint;
     if foam.x>0.001 {
         // Light meets some 4 mm of the water in its films before it comes back, by
         // assumption, and takes the colour of the silt in there.
