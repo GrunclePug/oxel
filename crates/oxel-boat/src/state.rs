@@ -10,8 +10,12 @@ pub(crate) fn plans() -> [Arc<dyn Fft<f32>>; 2] {
 }
 
 const VERSION: u16 = 1;
+const WITH_CREW: u16 = 2;
 
 fn check(v: &Vessel) -> io::Result<()> {
+    if let Some(s) = &v.skiff {
+        s.check(v)?;
+    }
     let b = &v.body;
     if !b.at.is_finite()
         || !b.turn.is_finite()
@@ -43,18 +47,29 @@ fn rebuild(v: &mut Vessel) -> io::Result<()> {
 
 pub fn encode_vessel(v: &Vessel) -> io::Result<Vec<u8>> {
     check(v)?;
-    state::encode(*b"HULL", VERSION, v)
+    match &v.skiff {
+        Some(s) => state::encode(*b"HULL", WITH_CREW, &(v, s)),
+        None => state::encode(*b"HULL", VERSION, v),
+    }
 }
 
 pub fn decode_vessel(bytes: &[u8]) -> io::Result<Vessel> {
-    let mut v = state::decode(*b"HULL", VERSION, bytes)?;
+    let mut v = match state::decode(*b"HULL", VERSION, bytes) {
+        Ok(v) => v,
+        Err(_) => {
+            let (mut v, s): (Vessel, _) = state::decode(*b"HULL", WITH_CREW, bytes)?;
+            v.skiff = Some(s);
+            v
+        }
+    };
     rebuild(&mut v)?;
     Ok(v)
 }
 
 fn check_guest(b: &Boat) -> io::Result<()> {
     let n = b.vessel.drives.len();
-    if n == 0
+    if b.skiff().is_some() && b.cruising.is_some()
+        || n == 0
         || n > MOST
         || b.shafts.len() != n
         || b.vessel.patch.as_ref().is_some_and(|p| p.n != SIDE)
@@ -72,11 +87,21 @@ fn check_guest(b: &Boat) -> io::Result<()> {
 pub fn encode(b: &Boat) -> io::Result<Vec<u8>> {
     check_guest(b)?;
     check(&b.vessel)?;
-    state::encode(*b"BOAT", VERSION, b)
+    match &b.vessel.skiff {
+        Some(s) => state::encode(*b"BOAT", WITH_CREW, &(b, s)),
+        None => state::encode(*b"BOAT", VERSION, b),
+    }
 }
 
 pub fn decode(bytes: &[u8]) -> io::Result<Boat> {
-    let mut b: Boat = state::decode(*b"BOAT", VERSION, bytes)?;
+    let mut b = match state::decode(*b"BOAT", VERSION, bytes) {
+        Ok(b) => b,
+        Err(_) => {
+            let (mut b, s): (Boat, _) = state::decode(*b"BOAT", WITH_CREW, bytes)?;
+            b.vessel.skiff = Some(s);
+            b
+        }
+    };
     check_guest(&b)?;
     rebuild(&mut b.vessel)?;
     b.skins = limbs::skins(&b.vessel);

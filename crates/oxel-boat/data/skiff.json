@@ -1,0 +1,19 @@
+{
+  "lines": {
+    "length": 4.1, "beam": 1.38, "stern": 0.86, "shoulder": 0.46,
+    "full": 0.04, "deadrise": [8, 10, 23], "forefoot": 0.55,
+    "stem": 0.36, "depth": 0.54, "flare": 0.095
+  },
+  "mass": 92, "centre": [0.25, 1.96], "gyration": [1.12, 0.55],
+  "floor": 0.15, "drains": 0.002,
+  "seats": [[0.68, 0.36], [2.06, 0.35], [3.0, 0.39]],
+  "rowing_seat": 1, "rower": 82,
+  "engine": {
+    "mass": 26, "watts": 4400, "ratio": 2.15,
+    "diameter": 0.21, "pitch": 0.18, "below": 0.01
+  },
+  "oars": {
+    "lock": [0.785, 0.58, 1.74], "inboard": 0.68, "outboard": 1.73,
+    "blade": [0.55, 0.16], "strokes": 28, "sweep": 31, "dip": 23
+  }
+}

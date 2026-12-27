@@ -364,7 +364,7 @@ impl Engine {
         self.total / self.count() as f64
     }
     /// How many times as strong one is as the one it is scaled from.
-    fn strength(&self) -> f64 {
+    pub(crate) fn strength(&self) -> f64 {
         self.each() / MADE
     }
     /// `like` is the engine that has 110 kW.

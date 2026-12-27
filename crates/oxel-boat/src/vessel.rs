@@ -146,6 +146,9 @@ impl Well {
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Vessel {
+    // Stored alongside the solver in revision 2 of the HULL and BOAT rows.
+    #[serde(skip)]
+    pub(crate) skiff: Option<Box<crate::skiff::Skiff>>,
     pub body: Body,
     pub hull: Hull,
     /// Centre of mass in axes of the hull.
@@ -454,6 +457,12 @@ impl Drive {
     }
 }
 
+// Signed roll continues past the rail when a skiff capsizes.
+fn roll(body: &Body) -> f64 {
+    let up = body.turn.inverse() * DVec3::Y;
+    up.x.atan2(up.y)
+}
+
 impl Vessel {
     pub fn momentum(&self) -> Six {
         let b = &self.body;
@@ -462,6 +471,7 @@ impl Vessel {
     }
     pub fn new(body: Body, hull: Hull, centre: DVec3) -> Self {
         Self {
+            skiff: None,
             body,
             hull,
             centre,
@@ -503,6 +513,9 @@ impl Vessel {
     }
     /// Degrees, port side up.
     pub fn heel(&self) -> f64 {
+        if self.skiff.is_some() {
+            return roll(&self.body).to_degrees();
+        }
         (self.body.turn * DVec3::X).y.asin().to_degrees()
     }
     /// What the ground does to the hull through a leg, about its centre of mass. A
@@ -523,6 +536,18 @@ impl Vessel {
         all
     }
     pub fn step(&mut self, sea: &dyn Water, h: f64) {
+        self.step_with_oars(sea, h, &|p| Some((sea.level(p.x, p.z), sea.velocity(p))));
+    }
+
+    pub(crate) fn step_with_oars(
+        &mut self,
+        sea: &dyn Water,
+        h: f64,
+        sample: &dyn Fn(DVec3) -> Option<(f64, DVec3)>,
+    ) {
+        if let Some(s) = &mut self.skiff {
+            s.move_crew(&mut self.body, &mut self.centre, h);
+        }
         let body = &self.body;
         let gravity = body.gravity;
         if let Some(p) = &mut self.patch
@@ -543,6 +568,28 @@ impl Vessel {
         };
         // Everything but the hull: explicit, in newtons.
         let mut out = [0.; 6];
+        if let Some(s) = &mut self.skiff {
+            let blade = |p: DVec3| {
+                let (surface, flow) = sample(p)?;
+                Some((
+                    surface + self.patch.as_ref().map_or(0., |w| w.surface(p.x, p.z)),
+                    flow,
+                ))
+            };
+            out = s.pull(body, self.centre, blade, &mut self.exchange, h);
+            if s.orders.right {
+                let heel = roll(body);
+                let axis = turn * DVec3::Z;
+                // Pull across the beam with at most the rower's weight.
+                // Ease off and brake the roll on the way upright.
+                let torque = s.righting(body, heel, axis);
+                add(&mut out, 1., &[0., 0., 0., torque.x, torque.y, torque.z]);
+                if heel.abs() < 0.35 {
+                    let well = &mut self.wells[0];
+                    well.volume = (well.volume - 0.005 * h).max(0.);
+                }
+            }
+        }
         let mut jets: Vec<(DVec3, DVec3, f64, usize)> = vec![];
         let given = &mut self.exchange.race;
         for (i, d) in self.drives.iter_mut().enumerate() {

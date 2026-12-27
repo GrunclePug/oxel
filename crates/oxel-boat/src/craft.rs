@@ -282,12 +282,16 @@ impl Boat {
     /// It floats with its middle here, `at.local[1]` being the level of the
     /// water, with the bow along `heading` (0 is +Z, a quarter turn is +X).
     pub fn landing_craft(at: Location, heading: f64) -> Self {
-        let vessel = designs::first(false);
+        let tuning = Tuning::default();
+        Self::launch(Self::refitted(&tuning), tuning, at, heading)
+    }
+
+    pub(crate) fn launch(vessel: Vessel, tuning: Tuning, at: Location, heading: f64) -> Self {
         let skins = limbs::skins(&vessel);
         let mut boat = Self {
             controls: Controls::default(),
             vessel,
-            tuning: Tuned::default(),
+            tuning: Tuned::new(tuning),
             detail: Tuned::default(),
             distance: 0.,
             cruising: None,
@@ -322,27 +326,41 @@ impl Boat {
             name: NAMES.fetch_add(1, Relaxed),
             near: false,
         };
-        boat.place(at, heading);
+        boat.afloat(at, heading);
         boat
     }
     /// Puts it somewhere else, afloat, at rest and dry.
     pub fn place(&mut self, at: Location, heading: f64) {
         let v = &mut self.vessel;
-        self.distance = 0.;
-        self.cruising = None;
-        self.soundings = None;
         let gravity = v.body.gravity;
-        *v = designs::first(false);
+        *v = match &v.skiff {
+            Some(s) => s.design.vessel(),
+            None => Self::refitted(&self.tuning),
+        };
         v.body.gravity = gravity;
+        self.afloat(at, heading);
+    }
+
+    fn refitted(tuning: &Tuning) -> Vessel {
+        let mut vessel = designs::first(false);
+        let v = &mut vessel;
         let made = (v.body.mass, v.centre);
-        designs::first_hull(v, &self.tuning);
+        designs::first_hull(v, tuning);
         if (v.body.mass, v.centre) != made {
             // Afloat with the weight that it has now.
-            let Hull { pitches, rolls, .. } = self.tuning.hull;
+            let Hull { pitches, rolls, .. } = tuning.hull;
             let rest = designs::float(&v.hull, v.body.mass, v.centre, [pitches, rolls]);
             (v.body.at, v.body.turn) = (rest.at, rest.turn);
         }
-        v.drives = designs::first_drives(&self.tuning);
+        v.drives = designs::first_drives(tuning);
+        vessel
+    }
+
+    fn afloat(&mut self, at: Location, heading: f64) {
+        self.distance = 0.;
+        self.cruising = None;
+        self.soundings = None;
+        let v = &mut self.vessel;
         self.origin = Location {
             chart: at.chart,
             cell: at.cell.map(|c| c.div_euclid(LATTICE) * LATTICE),
@@ -372,7 +390,7 @@ impl Boat {
     }
     /// Puts other engines and propellers in while it runs, if somebody turned them.
     fn refit(&mut self) {
-        if !self.tuning.news(&mut self.seen) {
+        if self.skiff().is_some() || !self.tuning.news(&mut self.seen) {
             return;
         }
         let new = designs::first_drives(&self.tuning);
@@ -831,12 +849,13 @@ impl Boat {
     fn pay(&mut self, ground: &mut dyn Ground, sheet: &Sheet, shift: DVec3, dt: f64) {
         let exchange = std::mem::take(&mut self.vessel.exchange);
         for (at, impulse) in exchange.water {
-            self.deep += stir(
-                ground,
-                at + shift,
-                impulse,
-                shallow(sheet.at(at.x, at.z, |s| s.depth), &self.tuning.steps),
-            );
+            let p = at + shift;
+            let depth = if self.skiff().is_some() {
+                ground.sample(p.x, p.z).water_depth
+            } else {
+                sheet.at(at.x, at.z, |s| s.depth)
+            };
+            self.deep += stir(ground, p, impulse, shallow(depth, &self.tuning.steps));
         }
         self.race = exchange
             .race
@@ -1041,7 +1060,9 @@ fn clearance(v: &Vessel, bed: impl Fn(DVec3) -> f64) -> f64 {
 
 impl Params for Boat {
     fn params(&mut self, to: &mut Walk<'_>) {
-        self.tuning.params(to);
+        if self.skiff().is_none() {
+            self.tuning.params(to);
+        }
         to.group("distance", |to| self.detail.params(to));
     }
 }
@@ -1072,6 +1093,9 @@ impl Guest for Boat {
             self.vessel.body.gravity = gravity;
         }
         self.refit();
+        if self.skiff().is_some_and(crate::skiff::Skiff::active) {
+            self.still = 0.;
+        }
         let shift = DVec3::from(self.origin.relative_to(origin));
         self.followed = self.span > 0. && self.race.is_empty();
         for (at, impulse) in self.take_race() {
@@ -1146,9 +1170,19 @@ impl Guest for Boat {
         }
         self.breath.clear();
         self.breath.resize(self.shafts.len(), 0.);
+        let centre = self.vessel.centre;
         for _ in 0..n as usize {
             self.tuning.steer(&mut self.vessel, self.controls, h);
-            self.vessel.step(&sheet, h);
+            // Oars reach well beyond the hull's sheet. A blade over the
+            // bank must not see the water beside the boat.
+            self.vessel.step_with_oars(&sheet, h, &|at| {
+                let p = at + shift;
+                let s = ground.sample(p.x, p.z);
+                (s.water_depth > 0. && p.y >= s.height).then(|| {
+                    let [x, z] = s.water_velocity;
+                    (s.height + s.water_depth, DVec3::new(x, 0., z))
+                })
+            });
             self.tear(h);
             self.contact.read(&self.vessel, h);
             let v = &self.vessel;
@@ -1166,6 +1200,9 @@ impl Guest for Boat {
             self.fuel += v.drives.iter().map(|d| d.made.fuel).sum::<f64>() * h;
         }
         let v = &self.vessel;
+        if centre != v.centre {
+            self.skins = limbs::skins(v);
+        }
         self.clearance = clearance(v, |p| sheet.at(p.x, p.z, |s| s.bed));
         // A freshly rebuilt wave patch starts with the depression of a
         // stationary hull. Blend the gauge until the travelling wave takes

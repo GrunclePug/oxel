@@ -17,6 +17,7 @@ pub mod look;
 pub mod prop;
 pub mod race;
 pub mod shapes;
+pub mod skiff;
 pub mod tow;
 pub mod tuning;
 pub mod vessel;

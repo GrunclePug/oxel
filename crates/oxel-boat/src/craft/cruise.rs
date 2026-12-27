@@ -117,7 +117,8 @@ impl Boat {
     /// full detail by continually running into its own spray.
     pub fn can_cruise(&self) -> bool {
         let v = &self.vessel;
-        self.outside()
+        v.skiff.is_none()
+            && self.outside()
             && self.controls.tilt == 0.
             && self.controls.throttle >= 0.
             && v.aground == 0.

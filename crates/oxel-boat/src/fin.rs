@@ -48,6 +48,25 @@ impl Fin {
         level: f64,
         flow: impl Fn(DVec3) -> DVec3,
     ) -> Six {
+        self.strips(
+            body,
+            centre,
+            steer,
+            |p| (p.y < level).then(|| (level, flow(p))),
+            |_, _| {},
+        )
+    }
+
+    /// A long moving blade may cross a shore or a wave between root and tip.
+    /// Sample each strip and return its load at the point where it acts.
+    pub(crate) fn strips(
+        &self,
+        body: &Body,
+        centre: DVec3,
+        steer: glam::DQuat,
+        water: impl Fn(DVec3) -> Option<(f64, DVec3)>,
+        mut loaded: impl FnMut(DVec3, DVec3),
+    ) -> Six {
         const STRIPS: usize = 6;
         let turn = body.turn;
         let along = turn * steer * self.chord;
@@ -59,12 +78,15 @@ impl Fin {
         for i in 0..STRIPS {
             let arm = turn * (self.root - centre) + down * ((i as f64 + 0.5) / STRIPS as f64);
             let place = body.at + arm;
+            let Some((level, flow)) = water(place) else {
+                continue;
+            };
             let depth = level - place.y;
             if depth <= 0. {
                 continue;
             }
             // Water past the strip, without what runs along the span.
-            let past = flow(place) - body.point(arm);
+            let past = flow - body.point(arm);
             let (s, c) = (past.dot(across), past.dot(tail));
             let speed = s.hypot(c);
             if speed < 1e-6 {
@@ -86,6 +108,7 @@ impl Fin {
             let f = foil.force(s / speed, c / speed, sigma, f64::INFINITY);
             let area = chord * down.length() / STRIPS as f64;
             let force = (across * f.normal + tail * f.along) * (q * area);
+            loaded(place, force);
             let k = wrench(arm, force);
             add(&mut sum, 1., &k);
         }
