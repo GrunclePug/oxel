@@ -25,6 +25,7 @@
   14 crates/oxel-bodies/src/water.rs
   27 crates/oxel-bolts/src/assembly.rs
    1 crates/oxel-bolts/src/bed.rs
+   2 crates/oxel-bolts/src/carry.rs
    9 crates/oxel-bolts/src/clamp.rs
    1 crates/oxel-bolts/src/cluster.rs
    4 crates/oxel-bolts/src/contact.rs
@@ -38,7 +39,7 @@
  406 crates/oxel-bolts/src/shapes.rs
    1 crates/oxel-bolts/src/stand.rs
   43 crates/oxel-bolts/src/thread.rs
-  46 crates/oxel-bolts/src/tool.rs
+  48 crates/oxel-bolts/src/tool.rs
    9 crates/oxel-burn/src/blast.rs
   31 crates/oxel-burn/src/cool.rs
   28 crates/oxel-burn/src/engine.rs
@@ -423,7 +424,7 @@
   41 games/lab/src/maps/firs.rs
   33 games/lab/src/maps/grounds.rs
  211 games/lab/src/maps/lake.rs
- 130 games/lab/src/maps/mod.rs
+ 132 games/lab/src/maps/mod.rs
    6 games/lab/src/maps/noise.rs
  141 games/lab/src/maps/shore.rs
  223 games/lab/src/maps/snow.rs
