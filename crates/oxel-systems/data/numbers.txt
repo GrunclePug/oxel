@@ -138,7 +138,7 @@
    2 crates/oxel-ground/src/cargo.rs
    5 crates/oxel-ground/src/census.rs
    3 crates/oxel-ground/src/coats.rs
-  11 crates/oxel-ground/src/contact.rs
+  13 crates/oxel-ground/src/contact.rs
   16 crates/oxel-ground/src/debris.rs
    9 crates/oxel-ground/src/debris/blown.rs
   27 crates/oxel-ground/src/debris/film.rs
@@ -149,7 +149,7 @@
    4 crates/oxel-ground/src/domain.rs
   19 crates/oxel-ground/src/dynamics.rs
    8 crates/oxel-ground/src/dynamics/bank.rs
-   4 crates/oxel-ground/src/dynamics/fluid.rs
+   5 crates/oxel-ground/src/dynamics/fluid.rs
    2 crates/oxel-ground/src/dynamics/seepage.rs
    2 crates/oxel-ground/src/dynamics/snow.rs
    3 crates/oxel-ground/src/dynamics/soil_flow.rs
@@ -183,7 +183,7 @@
    5 crates/oxel-ground/src/view.rs
   35 crates/oxel-hydro/src/bubble.rs
   11 crates/oxel-hydro/src/cell.rs
-  42 crates/oxel-hydro/src/column.rs
+  47 crates/oxel-hydro/src/column.rs
    2 crates/oxel-hydro/src/contact.rs
    2 crates/oxel-hydro/src/contact/groove.rs
   27 crates/oxel-hydro/src/contact/launch.rs
@@ -280,7 +280,7 @@
   39 crates/oxel-sky/src/billows.rs
    5 crates/oxel-sky/src/billows/bricks.rs
    2 crates/oxel-sky/src/billows/carry.rs
-  11 crates/oxel-sky/src/billows/fields.rs
+  18 crates/oxel-sky/src/billows/fields.rs
   12 crates/oxel-sky/src/billows/flock.rs
   29 crates/oxel-sky/src/billows/order.rs
    2 crates/oxel-sky/src/billows/shape.rs
@@ -294,14 +294,14 @@
  104 crates/oxel-sky/src/light.rs
   31 crates/oxel-sky/src/look.rs
   20 crates/oxel-sky/src/near.rs
-  18 crates/oxel-sky/src/outlook.rs
+  20 crates/oxel-sky/src/outlook.rs
    9 crates/oxel-sky/src/passing.rs
    4 crates/oxel-sky/src/past.rs
   38 crates/oxel-sky/src/pattern.rs
   58 crates/oxel-sky/src/place.rs
  123 crates/oxel-sky/src/planet.rs
    7 crates/oxel-sky/src/plot.rs
-  28 crates/oxel-sky/src/shroud.rs
+  33 crates/oxel-sky/src/shroud.rs
   36 crates/oxel-sky/src/stations.rs
   17 crates/oxel-sky/src/weather.rs
   96 crates/oxel-sky/src/weather/climate.rs
@@ -361,27 +361,27 @@
    4 crates/oxel-systems/src/skin/meet.rs
   24 crates/oxel-vehicle/src/build.rs
  149 crates/oxel-vehicle/src/fleet/buggy.rs
- 163 crates/oxel-vehicle/src/fleet/motorcycle.rs
+ 164 crates/oxel-vehicle/src/fleet/motorcycle.rs
  113 crates/oxel-vehicle/src/fleet/pickup.rs
  150 crates/oxel-vehicle/src/fleet/rally.rs
+ 143 crates/oxel-vehicle/src/fleet/sedan.rs
  145 crates/oxel-vehicle/src/fleet/sixwheeler.rs
   60 crates/oxel-vehicle/src/rigid/adhesion.rs
-  28 crates/oxel-vehicle/src/rigid/bed.rs
+  33 crates/oxel-vehicle/src/rigid/bed.rs
   10 crates/oxel-vehicle/src/rigid/contact.rs
    1 crates/oxel-vehicle/src/rigid/dynamics.rs
   43 crates/oxel-vehicle/src/rigid/geometry.rs
  183 crates/oxel-vehicle/src/rigid/hull.rs
   18 crates/oxel-vehicle/src/rigid/mod.rs
    7 crates/oxel-vehicle/src/rigid/planing.rs
-   1 crates/oxel-vehicle/src/rigid/power.rs
-  15 crates/oxel-vehicle/src/rigid/rider.rs
+  12 crates/oxel-vehicle/src/rigid/rider.rs
    2 crates/oxel-vehicle/src/rigid/road.rs
    4 crates/oxel-vehicle/src/rigid/rubber.rs
    1 crates/oxel-vehicle/src/rigid/step.rs
    3 crates/oxel-vehicle/src/rigid/tread.rs
   15 crates/oxel-vehicle/src/rigid/tread/stock.rs
   12 crates/oxel-vehicle/src/rigid/water.rs
-   7 crates/oxel-vehicle/src/tuning.rs
+  17 crates/oxel-vehicle/src/tuning.rs
    1 crates/oxel-walker/src/deck.rs
   11 crates/oxel-walker/src/draw/asset.rs
   23 crates/oxel-walker/src/draw/coat.rs
@@ -413,7 +413,7 @@
    5 crates/oxel-whitewater/src/spinner.rs
    6 crates/oxel-whitewater/src/world.rs
    5 games/lab/src/chase.rs
-  24 games/lab/src/craft/boat.rs
+  27 games/lab/src/craft/boat.rs
    4 games/lab/src/craft/bolts.rs
    5 games/lab/src/craft/bumps.rs
   99 games/lab/src/craft/cargo.rs
@@ -457,6 +457,9 @@
  132 games/lab/src/maps/lakeside.rs
  147 games/lab/src/maps/mod.rs
    6 games/lab/src/maps/noise.rs
+ 149 games/lab/src/maps/ray_probe/bounds.rs
+  20 games/lab/src/maps/ray_probe/stream.rs
+  15 games/lab/src/maps/ray_probe/world.rs
  147 games/lab/src/maps/shore.rs
  232 games/lab/src/maps/snow.rs
   43 games/lab/src/maps/strips.rs
