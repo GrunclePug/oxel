@@ -699,6 +699,14 @@ seat order and steps all the guests in one Domain. The server solves vehicle
 contacts once. Only the driver predicts and gets gradual corrections.
 Remote hand and oar animation are outside this demonstration.
 
+A person on foot keeps the WALK row. For a person aboard a skiff, the
+[passenger row](src/restart/world/guests/passenger.rs) wraps that same
+walker and the stable boat id and seat number in PASS 1. The hull holds
+the physical loads. Only the people identify the occupants. Restore checks
+the places after all guests exist, so it accepts a person saved before
+the boat and rejects a duplicate place or a missing skiff. A change of
+place must mark the roster dirty so the hull and people save together.
+
 ### Two pickups collide
 
 ```sh

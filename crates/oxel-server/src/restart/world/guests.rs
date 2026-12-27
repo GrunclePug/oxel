@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod distance;
 pub mod impact;
+mod passenger;
 mod timber;
 use super::*;
 use crate::{GuestRow, Kind, Map, Pose, SEATS};
@@ -28,6 +29,7 @@ struct Entry {
     tag: Tag,
     driver: Option<u8>,
     actor: Actor,
+    aboard: Option<passenger::Place>,
     finish: Option<crate::Finish>,
     asleep: bool,
 }
@@ -148,6 +150,7 @@ impl Roster {
         self.entries.push(Entry {
             tag,
             driver: None,
+            aboard: None,
             finish: None,
             actor,
             asleep: false,
@@ -261,6 +264,7 @@ impl Roster {
             // A passenger's inactive pedestrian row is parked off the
             // solver. On dismount reuse the row beside the current vehicle.
             if kind == Kind::Person
+                && self.entries[id].aboard.is_none()
                 && let Some(was) = previous
             {
                 let origin = self.entries[was].actor.pose(&self.bodies, world);
@@ -451,6 +455,9 @@ impl Roster {
         let now = millis(tick);
         let changed = std::mem::take(&mut self.dirty);
         let force = stop || changed;
+        if force || moving {
+            self.check_places()?;
+        }
         let mut props = force;
         let mut captured = force;
         for (id, e) in self.entries.iter_mut().enumerate() {
@@ -481,8 +488,9 @@ impl Roster {
                 }
                 Actor::Feet(p) => {
                     let p = p.clone();
+                    let place = e.aboard;
                     saves.row(now, (PERSON, id), size_of_val(&*p), move || {
-                        Ok(oxel_walker::state::encode(&p)?)
+                        passenger::encode(&p, place)
                     });
                 }
                 Actor::Boat(b) => {
@@ -533,9 +541,11 @@ impl Roster {
                             .any(|e| e.tag.owner == owner && e.tag.kind == tag.kind)),
                 "bad guest owner"
             );
+            let mut aboard = None;
             let mut actor = match tag.kind {
                 Kind::Person => {
-                    let p = oxel_walker::state::decode(&read(db, head, PERSON, i)?)?;
+                    let (p, place) = passenger::decode(&read(db, head, PERSON, i)?)?;
+                    aboard = place;
                     ensure!(p.prints == first(i), "wrong footprint identity");
                     Actor::Feet(Box::new(p))
                 }
@@ -565,8 +575,10 @@ impl Roster {
                 }
             };
             actor.brake();
-            self.add(tag, actor);
+            let id = self.add(tag, actor);
+            self.entries[id].aboard = aboard;
         }
+        self.check_places()?;
         ensure!(wood.is_empty(), "unexpected timber");
         // Register only after the old timeline and every loose body
         // have been restored. Remap pending blows to the fresh slots.
