@@ -242,20 +242,21 @@ mod tests {
     }
 }
 
-/// Disk coverage at a join barrier. The store defines Address and Slice.
+/// A bounded fetch from the currently authorised world. No client inventory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Coverage<Address, Slice> {
-    pub address: Address,
-    pub quantity: u16,
-    pub slice: Slice,
-    pub version: u64,
+pub struct Fetch<'a> {
+    pub objects: &'a [[u8; 32]],
+    pub levels: u8,
 }
 
-/// A group digest narrows the detailed inventory exchange.
+/// An ordered stream starts a batch with this header. Publish only when
+/// every slice has arrived and the parent is the current visible root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Inventory {
-    pub group: u32,
-    pub digest: u64,
+pub struct Publication {
+    pub version: u64,
+    pub parent: [u8; 32],
+    pub root: [u8; 32],
+    pub slices: u32,
 }
 
 /// A seat may propose changes, never assign their committed version.

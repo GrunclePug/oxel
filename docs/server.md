@@ -72,46 +72,56 @@ Water, obscuring smoke, heat and wind that affect play stay authoritative.
 
 ### What the server needs from oxel-chunks
 
-**Join.** Keep the same region store on both disks. Index the client's cubes by
-world, generator and epoch with version and coverage (quantity, half-open box,
-step on each axis). Compare hashes of sorted groups inside server-approved
-interest, then exchange details only for differing groups. Subscribe at the
-same commit frontier as the comparison and buffer newer changes until caught
-up. Check content on read. A bad cache starts from generated data.
+**One world commit.** If water crosses a border, publish the debit and credit
+together. A commit names its parent, the new root and the changed slices.
+The host stages every edit against one parent. For each conserved quantity,
+sum signed integer changes across **all** affected cells, including borders,
+in a wider checked accumulator. Require equality to the net named sources
+and sinks (rain, bucket, outlet). Reject an imbalance or negative stock.
+Only the server can grant sources. Chunks verifies totals again, writes
+immutable objects and atomically advances the head if the parent still
+matches. On conflict, revalidate. Every reader pins one root for a whole step.
 
-**One diff.** Keep the [OXCB envelope](../crates/oxel-chunks/README.md).
-The header supplies world, address, generator, time and version after. Each
-DIFF brick adds quantity, slice, version before, merge rule and values. Pass
-the same bytes to log, network and upload decoder. A single writer assigns
-increasing versions in address order. Apply a cube's bricks atomically against
-the exact predecessor. On a gap request the missing chain. Acknowledge only
-after installation. For partial coverage advance only the slices proved current.
-At step 16 retain the known samples, fetch intervening index ranges from the
-one hierarchically ordered full-size array on approach. No coarse disk copy.
+**Join.** Borrow the object model from [Scion](https://www.anthropic.com/engineering/redesigning-source-control)
+and its [independent specification](https://github.com/CarterT27/scion/blob/main/SPEC.md#10-fetch-protocol-and-daemon-cache).
+The root binds world, seed and generator. Missing cubes are generated.
+Both disks hold the same hashed octree. A client starts at the announced
+root, stops at verified local subtrees and requests missing objects by hash.
+Batch siblings and prefetch several levels per round trip. Neither side needs
+to replay a chain. The server keeps interest and permissions, no cache list.
+Verify objects before import. Switch roots only once needed coverage is ready.
 
-**Propose.** Predict on a private overlay. Submit an action ID and a bounded
-group of changes against known versions. The host checks identity, reach,
-rights, amounts and registry rules, then orders concurrent actions by server
-step, player ID and action ID. Merge signed integer transfers against remaining
-stock. Two digs of 3 kg and 2 kg remove exactly 5 kg and credit 5 kg elsewhere.
-Never let a client choose the merge law. Recompute compaction from contacts,
-take the maximum for a new high-water mark and reject stale replacements.
-Decline the whole group on any conflict or shortage. Deduplicate retries.
-Commit the new states and diffs together, publish to all holders and retire or
-undo each local guess. Use a transaction boundary across cubes.
+**Bands.** Split each quantity's single hierarchically ordered array into
+disjoint bands. Step 64 first, then only samples added by 32, 16 and so on.
+One object per band. A distant client can prove its coarse view and request
+only finer bands later. Per-axis distance tables, local overrides, all
+observers and awake contacts decide physics. Pixels select drawing only.
+Tier flux and visible seams still need the physical and drawing adapters.
 
-**Keep history short.** Batch physics into at most 10 commits/s nearby, 2/s
-at medium range and 0.5/s far away, none asleep. At 60 steps/s that is 6, 30
-or 120 steps per commit. Fold a chain once its bytes exceed the state. On
-a gap beyond retention, install the current state as a new baseline. Serve
-contact first, then nearest and newest with an age allowance. Bound each peer
-to 256 KiB/s and records to 1 MiB. Use pooled buffers. Combine all observers,
-velocity, local per-axis resolution tables and awake islands for physics.
-Screen feedback selects drawing bricks only.
+**Live edits.** A player predicts privately and proposes a numbered group
+against a known parent. Check seat, reach, rights, amounts and schema. Order
+concurrent proposals by step, player and action. Two shovels can debit 3 kg
+and 2 kg from the same cell and credit 5 kg to its neighbour. Reject a whole
+proposal on shortage. Deduplicate retries. The registry selects addition,
+maximum for high-water marks or replacement for recomputed compaction.
+Reject stale replacements. Publish the committed [OXCB](../crates/oxel-chunks/README.md)
+diffs to nearby holders. Each gives world, cube, quantity, half-open box,
+step, before and after versions, rule and values. The same slice feeds log,
+wire and upload decoder. Stage every part before switching. On a missed parent
+pause that view and fetch the target tree. Retire or undo the local guess.
+
+**History.** Batch at 20 commits/s for contacts, 10 nearby, 2 medium, 0.5
+far, none asleep (3, 6, 30 or 120 steps at 60 Hz). Publish interacting tiers
+together. Prioritise contact, distance then recency. Cap each peer at
+256 KiB/s and each record at 1 MiB. Keep 10 s of roots, one per minute for
+an hour, named saves and active readers. Branch by pinning a root. Trace these
+roots before background reclamation. At 20 Hz and 10 new 512 B bands per
+commit the uncollected payload alone is 368.64 MB/h before deduplication,
+tree nodes and metadata. [Measure the actual store](../crates/oxel-server).
 
 **Leave and return.** Release the seat, brake unattended vehicles and save
 player, entities, joints, world clock, generator, game schema and allocator
-with the cube frontier. Flush in the background every 2 s and drain on stop.
+with the world root. Flush in the background every 2 s and drain on stop.
 Publish a synced manifest last, retain the previous generation, check records
 on read. Stop accepting edits if the writer falls behind or runs out of space.
 After rollback start a fresh epoch and invalidate caches. Rejoin by stable
@@ -169,12 +179,12 @@ Keep the ground log in chunks. Borrow two ideas from SpacetimeDB. Its
 in one transaction and its [log](https://github.com/clockworklabs/SpacetimeDB/tree/v2.19.0/crates/commitlog)
 gives commits an order. Its [subscription protocol](https://github.com/clockworklabs/SpacetimeDB/blob/v2.19.0/crates/client-api-messages/src/websocket/v2.rs)
 can register a batch at a single offset, then deliver later changes without a
-gap. That is the join barrier above.
+gap. Subscribe at the announced root and buffer newer commits during a join.
 
 The same protocol starts with matching rows and sends row inserts and deletes.
 The [Rust SDK](https://spacetimedb.com/docs/clients/rust/) can keep a live
 cache across a transient disconnect. I found no subscribe field for resuming
-an on-disk cube list at independent slice versions. Packing a cube into a row
+an on-disk cube list from a stored root. Packing a cube into a row
 would resend the row. Splitting it into many rows still leaves us to implement
 coverage, refinement and history. Rust reducers run under a
 [WebAssembly fuel budget](https://github.com/clockworklabs/SpacetimeDB/blob/v2.19.0/crates/core/src/host/wasmtime/wasmtime_module.rs).
