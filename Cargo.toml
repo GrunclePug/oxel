@@ -68,6 +68,7 @@ oxel-props = { path = "crates/oxel-props" }
 oxel-props-render = { path = "crates/oxel-props-render" }
 oxel-roads-render = { path = "crates/oxel-roads-render" }
 oxel-space = { path = "crates/oxel-space" }
+oxel-space-render = { path = "crates/oxel-space-render" }
 oxel-divide = { path = "crates/oxel-divide" }
 oxel-path = { path = "crates/oxel-path" }
 oxel-ground-render = { path = "crates/oxel-ground-render" }

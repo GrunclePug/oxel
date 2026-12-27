@@ -2938,6 +2938,7 @@ dependencies = [
  "oxel-roads-render",
  "oxel-server",
  "oxel-space",
+ "oxel-space-render",
  "oxel-validation-scenes",
  "oxel-vehicle",
  "oxel-vehicle-render",
@@ -3244,6 +3245,16 @@ dependencies = [
  "oxel-ground",
  "oxel-sky",
  "oxel-systems",
+]
+
+[[package]]
+name = "oxel-space-render"
+version = "0.164.2"
+dependencies = [
+ "glam 0.33.12",
+ "oxel-burn",
+ "oxel-mesh",
+ "oxel-space",
 ]
 
 [[package]]

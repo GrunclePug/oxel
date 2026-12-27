@@ -2,9 +2,25 @@
 //! design and goes where that part goes: when a leg gives way, a stage drops or
 //! a tank tears off, the picture follows by itself. Metres from the middle on
 //! the ground below it, Y up through the nose, Z ahead, X left.
+//!
+//! Build the shapes once per design. On each frame, use the indices from
+//! [`places`] to look up the visible shapes, then apply the ship's own pose.
+//!
+//! ```
+//! use oxel_space::{Design, Ship};
+//! use oxel_space_render::{pieces, places};
+//!
+//! let ship = Ship::new(Design::lander().into());
+//! let model = pieces(&ship.design);
+//! for (index, offset, turn) in places(&model, &ship) {
+//!     assert!(offset.is_finite() && turn.is_finite());
+//!     let shape = &model[index].shape;
+//!     assert!(!shape.triangles.is_empty());
+//! }
+//! ```
 use glam::{DQuat, DVec3, Vec3, dvec3};
-use oxel_boat::look::{Corner, Paint, Shape};
-use oxel_ground::burn::flame::glow;
+use oxel_burn::flame::glow;
+pub use oxel_mesh::{Corner, Paint, Shape};
 use oxel_space::{Design, Form, Kind, Motor, Set, Ship};
 use std::f64::consts::{PI, TAU};
 
@@ -69,8 +85,10 @@ fn skirt_band(temp_k: f64) -> usize {
 }
 
 /// One rigid piece of the picture, in the axes of the ship.
+#[derive(Clone, Debug)]
 pub struct Piece {
-    pub(super) part: usize,
+    /// Index of the part in the ship design.
+    pub part: usize,
     moves: Moves,
     /// For radiative engine bells: `(motor_index, band_index)` selected in `places`.
     glow: Option<(usize, usize)>,
@@ -78,6 +96,7 @@ pub struct Piece {
 }
 
 /// One local lamp mounted on the ship, in the ship's own axes.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lamp {
     pub at: DVec3,
     pub way: DVec3,
@@ -132,7 +151,7 @@ pub fn lamps(ship: &Ship, height_m: f64, away: bool) -> Vec<Lamp> {
     out
 }
 
-/// All pieces of a design. Their order is that of the shapes on its card.
+/// All shapes of one design, in the order used by [`places`].
 pub fn pieces(d: &Design) -> Vec<Piece> {
     let mut all = vec![];
     let (mut motor, mut leg) = (0, 0);
@@ -232,7 +251,8 @@ pub fn pieces(d: &Design) -> Vec<Piece> {
     all
 }
 /// Where the pieces of a ship are now, in its own axes: the place that their
-/// origin goes to, and the turn. `None` for what it has lost.
+/// origin goes to, and the turn. Use the same design as [`pieces`].
+/// Missing parts and inactive glow bands are skipped.
 pub fn places<'a>(
     pieces: &'a [Piece],
     ship: &'a Ship,

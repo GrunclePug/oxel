@@ -5,7 +5,6 @@ mod aloft;
 mod ground;
 pub mod home;
 mod hull;
-mod look;
 
 use super::{
     Camera, Card, Craft, Helm, Shape, Shown,
@@ -18,7 +17,6 @@ pub use ground::Move;
 use ground::{Below, Firm};
 use home::Home;
 pub use home::prepare;
-use look::{Piece, lamps, pieces, places};
 use oxel_bodies::Bodies;
 use oxel_ground::{
     Domain, Ground, Guest, Location,
@@ -34,6 +32,7 @@ use oxel_space::{
     Auto, Bubble, CREEP, Controls, Design, Flight, Free, Instruments, Jet, Kind, Motion, News,
     Nose, PartsParams, Pose, Power, Set, Ship, SpaceParams, VACUUM, compass,
 };
+use oxel_space_render::{Piece, lamps, pieces, places};
 use std::{
     collections::VecDeque,
     sync::{Arc, LazyLock},
@@ -146,7 +145,7 @@ static ORBITER_MADE: LazyLock<Made> = LazyLock::new(|| Made {
 static ROCKET_MADE: LazyLock<Made> = LazyLock::new(|| Made::new("rocket", Design::on_booster()));
 
 fn shapes(made: &Made) -> Vec<Shape> {
-    let vertex = |c: &oxel_boat::look::Corner| SolidVertex {
+    let vertex = |c: &oxel_space_render::Corner| SolidVertex {
         position: c.position,
         normal: c.normal,
         colour: c.colour,

@@ -51,6 +51,7 @@ oxel-whitewater.workspace = true
 oxel-ground-render.workspace = true
 oxel-validation-scenes.workspace = true
 oxel-space.workspace = true
+oxel-space-render.workspace = true
 oxel-walker = { workspace = true, features = ["draw"] }
 oxel-props.workspace = true
 oxel-props-render.workspace = true
