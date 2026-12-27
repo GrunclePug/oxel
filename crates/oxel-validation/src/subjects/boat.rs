@@ -119,7 +119,8 @@ rigs! {
     "hull-that-drifts" "Brown and Klosinski 1994, R-2614; IIHR; MARIN 2011" hulls::drift;
     "waves-of-a-thin-hull" "Kajitani et al. 1983; Michell 1898" water::wigley, slow;
     "angle-of-a-wake" "Kelvin 1887" water::angle, slow;
-    "wake-on-a-river" "Maynord 2001, ADA398623, tables 3 and 4" water::wake, slow;
+    "wake-on-a-river" "Maynord 2001, ADA398623, tables 3 and 4" water::wake_fast, slow;
+    "wake-on-a-river-slow" "Maynord 2001, ADA398623, tables 3 and 4" water::wake_slow, slow;
     "tanker-that-turns" "Quadvlieg and Brouwer 2011, in Lotovskyi et al. 2025" boats::ship, slow;
     "outboard-at-sea" "Yamaha 2019, Warrior V198 with F225; Maynord 2001" boats::outboard, slow;
     "first-boat" "design targets of the first boat" boats::first_boat, slow;

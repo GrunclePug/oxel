@@ -98,88 +98,84 @@ pub fn shoal(cell: f64) -> Rows {
     ]
 }
 
-/// Half of the basin with the round island, cut through its middle.
-pub fn island(cell: f64) -> Rows {
+/// Half of the basin with the round island, cut through its middle, for one wave height.
+pub fn island_case(cell: f64, name: &str, high: f64) -> Rows {
     let mut out = vec![];
-    for (name, high) in [("a", 0.045), ("b", 0.096), ("c", 0.181)] {
-        let d = 0.32;
-        let middle = 11.;
-        let n = [(21. / cell) as usize, (9. / cell) as usize];
-        let mut t = Surf::new(n, cell, |x, z| {
-            let r = (x - middle).hypot(z);
-            -d + (0.25 * (3.6 - r)).clamp(0., 0.625)
-        });
-        t.rough = 0.01;
-        let h = high * d;
-        let g = (0.75 * h / d.powi(3)).sqrt();
-        let c = (G * (d + h)).sqrt();
-        t.fill(|x, _| {
-            let e = h / (g * (x - 4.)).cosh().powi(2);
-            [e, c * e / (d + e), 0.]
-        });
-        let mut top = vec![0f64; n[0] * n[1]];
-        run(&mut t, 11., &|_, _, _| [0.; 3], |t| {
-            for (i, top) in top.iter_mut().enumerate() {
-                if t.depth[i] > 1e-3 && t.bed[i] > -d {
-                    *top = top.max(t.level(i));
-                }
+    let d = 0.32;
+    let middle = 11.;
+    let n = [(21. / cell) as usize, (9. / cell) as usize];
+    let mut t = Surf::new(n, cell, |x, z| {
+        let r = (x - middle).hypot(z);
+        -d + (0.25 * (3.6 - r)).clamp(0., 0.625)
+    });
+    t.rough = 0.01;
+    let h = high * d;
+    let g = (0.75 * h / d.powi(3)).sqrt();
+    let c = (G * (d + h)).sqrt();
+    t.fill(|x, _| {
+        let e = h / (g * (x - 4.)).cosh().powi(2);
+        [e, c * e / (d + e), 0.]
+    });
+    let mut top = vec![0f64; n[0] * n[1]];
+    run(&mut t, 11., &|_, _, _| [0.; 3], |t| {
+        for (i, top) in top.iter_mut().enumerate() {
+            if t.depth[i] > 1e-3 && t.bed[i] > -d {
+                *top = top.max(t.level(i));
             }
-        });
-        for (side, angle) in [("front", 180f64), ("side", 90.), ("lee", 0.)] {
-            let best = (0..top.len())
-                .filter(|&i| {
-                    let [x, z] = t.at(i);
-                    let a = z.atan2(x - middle).to_degrees();
-                    (a - angle).abs() < 4. && (x - middle).hypot(z) < 3.
-                })
-                .map(|i| top[i])
-                .fold(0., f64::max);
-            out.push((format!("island.{name}.{side}"), 100. * best));
         }
+    });
+    for (side, angle) in [("front", 180f64), ("side", 90.), ("lee", 0.)] {
+        let best = (0..top.len())
+            .filter(|&i| {
+                let [x, z] = t.at(i);
+                let a = z.atan2(x - middle).to_degrees();
+                (a - angle).abs() < 4. && (x - middle).hypot(z) < 3.
+            })
+            .map(|i| top[i])
+            .fold(0., f64::max);
+        out.push((format!("island.{name}.{side}"), 100. * best));
     }
     out
 }
 
-/// The current that oblique waves drive along a beach without ends.
-pub fn along(cell: f64) -> Rows {
+/// The current that oblique waves drive along a beach without ends, for one bed roughness.
+pub fn along_case(cell: f64, name: &str, rough: f64) -> Rows {
     let (depth, slope, period, height) = (0.35, 0.05, 1.02, 0.078);
     let mut out = vec![];
-    for (name, rough) in [("smooth", 0.01), ("rough", 0.007f64.powf(1. / 6.) / 21.)] {
-        let k = airy::number_in(TAU / period, depth);
-        let across = TAU / k / 15.4f64.to_radians().sin();
-        let n = [(12. / cell) as usize, (across / cell).round() as usize];
-        let way = (TAU / k / (n[1] as f64 * cell)).asin();
-        let foot = 4.;
-        let mut t = Surf::new(n, cell, |x, _| -depth + (x - foot).max(0.) * slope).endless();
-        t.rough = rough;
-        t.fill(|_, _| [0.; 3]);
-        t.edge(2.5, 8., [true, false, false, false]);
-        let wave = low(period, depth, height, way);
-        let (from, end) = (120., 140.);
-        let mut sum = vec![[0f64; 2]; n[0]];
-        run(&mut t, end, &wave, |t| {
-            if t.time > from {
-                for i in 0..t.depth.len() {
-                    if t.depth[i] > 1e-3 {
-                        let s = &mut sum[i % n[0]];
-                        *s = [s[0] + t.velocity(i)[1], s[1] + 1.];
-                    }
+    let k = airy::number_in(TAU / period, depth);
+    let across = TAU / k / 15.4f64.to_radians().sin();
+    let n = [(12. / cell) as usize, (across / cell).round() as usize];
+    let way = (TAU / k / (n[1] as f64 * cell)).asin();
+    let foot = 4.;
+    let mut t = Surf::new(n, cell, |x, _| -depth + (x - foot).max(0.) * slope).endless();
+    t.rough = rough;
+    t.fill(|_, _| [0.; 3]);
+    t.edge(2.5, 8., [true, false, false, false]);
+    let wave = low(period, depth, height, way);
+    let (from, end) = (120., 140.);
+    let mut sum = vec![[0f64; 2]; n[0]];
+    run(&mut t, end, &wave, |t| {
+        if t.time > from {
+            for i in 0..t.depth.len() {
+                if t.depth[i] > 1e-3 {
+                    let s = &mut sum[i % n[0]];
+                    *s = [s[0] + t.velocity(i)[1], s[1] + 1.];
                 }
             }
-        });
-        let v: Vec<f64> = sum.iter().map(|s| s[0] / s[1].max(1.)).collect();
-        // Where water comes only at times the gauge of the tests saw little.
-        let most = (0..n[0])
-            .filter(|&i| sum[i][1] > 0.8 * sum[60][1])
-            .max_by(|&a, &b| v[a].total_cmp(&v[b]))
-            .expect("cell 60 is always wet");
-        out.push((format!("along.{name}"), v[most]));
-        if name == "smooth" {
-            out.push((
-                "along.smooth.place".into(),
-                foot + depth / slope - (most as f64 + 0.5) * cell,
-            ));
         }
+    });
+    let v: Vec<f64> = sum.iter().map(|s| s[0] / s[1].max(1.)).collect();
+    // Where water comes only at times the gauge of the tests saw little.
+    let most = (0..n[0])
+        .filter(|&i| sum[i][1] > 0.8 * sum[60][1])
+        .max_by(|&a, &b| v[a].total_cmp(&v[b]))
+        .expect("cell 60 is always wet");
+    out.push((format!("along.{name}"), v[most]));
+    if name == "smooth" {
+        out.push((
+            "along.smooth.place".into(),
+            foot + depth / slope - (most as f64 + 0.5) * cell,
+        ));
     }
     out
 }
@@ -251,9 +247,12 @@ fn back(
     let [a, b] = split(&parts[range], k, cell);
     b.min(a) / a.max(b)
 }
-pub fn sent_back() -> Rows {
+pub fn sent_back_cliff() -> Rows {
     let cliff = back(1., 5., 8., 0.4, 0.02, 0.5, &|_| 0.);
-    vec![("cliff".into(), cliff), ("beach.back".into(), beach(0.02))]
+    vec![("cliff".into(), cliff)]
+}
+pub fn sent_back_beach() -> Rows {
+    vec![("beach.back".into(), beach(0.02))]
 }
 /// A plunging wave on one in ten.
 pub fn beach(cell: f64) -> f64 {

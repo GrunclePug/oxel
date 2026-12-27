@@ -200,16 +200,15 @@ fn passing(mass: f64, power: f64, speed: f64, places: &[f64]) -> Vec<[f64; 2]> {
         })
         .collect()
 }
-pub fn wake() -> Rows {
-    let got = all(vec![
-        Box::new(|| passing(1438., 50., 11.2, &[9.14, 24.08]))
-            as Box<dyn FnOnce() -> Vec<[f64; 2]> + Send>,
-        Box::new(|| passing(1438., 35., 6.5, &[9.14, 24.08])),
-    ]);
+pub fn wake_fast() -> Rows {
+    let got = passing(1438., 50., 11.2, &[9.14, 24.08]);
     vec![
-        ("wake.near".into(), got[0][0][0]),
-        ("wake.far".into(), got[0][1][0]),
-        ("wake.period".into(), got[0][0][1]),
-        ("wake.slow".into(), got[1][0][0]),
+        ("wake.near".into(), got[0][0]),
+        ("wake.far".into(), got[1][0]),
+        ("wake.period".into(), got[0][1]),
     ]
+}
+pub fn wake_slow() -> Rows {
+    let got = passing(1438., 35., 6.5, &[9.14, 24.08]);
+    vec![("wake.slow".into(), got[0][0])]
 }

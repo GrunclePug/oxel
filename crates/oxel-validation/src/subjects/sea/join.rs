@@ -105,14 +105,15 @@ fn returned(period: f64, way: f64) -> f64 {
     let [a, b] = basin::split(&parts, kx, cell);
     b.min(a) / a.max(b)
 }
-const PERIODS: [f64; 6] = [5., 7., 9., 12., 15., 20.];
-pub fn back() -> Rows {
-    let got: Vec<f64> = PERIODS.iter().map(|&p| returned(p, 0.)).collect();
+pub fn back_periods(periods: &[f64]) -> Rows {
+    use rayon::prelude::*;
+    let got: Vec<f64> = periods.par_iter().map(|&p| returned(p, 0.)).collect();
     vec![("join.back".into(), got.iter().copied().fold(0., f64::max))]
 }
-pub fn back_45() -> Rows {
-    let got: Vec<f64> = PERIODS
-        .iter()
+pub fn back_45_periods(periods: &[f64]) -> Rows {
+    use rayon::prelude::*;
+    let got: Vec<f64> = periods
+        .par_iter()
         .map(|&p| returned(p, 45f64.to_radians()))
         .collect();
     vec![(
@@ -232,20 +233,36 @@ fn beach(waves: &[Wave], from: f64, cell: f64, end: f64) -> (Surf, Vec<f64>) {
     let heights = (0..t.depth.len()).map(|i| seen.height(i)).collect();
     (t, heights)
 }
-pub fn near() -> Rows {
+pub fn near_depth() -> Rows {
+    use rayon::prelude::*;
     let waves = storm(20., 2., 0., 1e9);
     let end = 2600.;
-    let runs: Vec<_> = {
-        use rayon::prelude::*;
-        [(10., 2.), (20., 2.), (10., 1.), (3., 1.), (3., 0.5)]
-            .par_iter()
-            .map(|&(from, cell)| beach(&waves, from, cell, end))
-            .collect()
-    };
+    let runs: Vec<_> = [(10., 2.), (20., 2.)]
+        .par_iter()
+        .map(|&(from, cell)| beach(&waves, from, cell, end))
+        .collect();
     let at = |(t, heights): &(Surf, Vec<f64>), depth: f64| {
         heights[(((25. - depth) * 50. - t.origin[0]) / t.dx) as usize]
     };
     let depths: Vec<f64> = (0..17).map(|i| 1. + 0.25 * i as f64).collect();
+    let ratio = depths
+        .iter()
+        .map(|&d| at(&runs[0], d) / at(&runs[1], d))
+        .sum::<f64>()
+        / depths.len() as f64;
+    vec![("join.near".into(), ratio)]
+}
+pub fn near_cells() -> Rows {
+    use rayon::prelude::*;
+    let waves = storm(20., 2., 0., 1e9);
+    let end = 2600.;
+    let runs: Vec<_> = [(10., 2.), (10., 1.), (3., 1.), (3., 0.5)]
+        .par_iter()
+        .map(|&(from, cell)| beach(&waves, from, cell, end))
+        .collect();
+    let at = |(t, heights): &(Surf, Vec<f64>), depth: f64| {
+        heights[(((25. - depth) * 50. - t.origin[0]) / t.dx) as usize]
+    };
     let ratio = |a: usize, b: usize, depths: &[f64]| {
         depths
             .iter()
@@ -256,13 +273,10 @@ pub fn near() -> Rows {
     let outer: Vec<f64> = (0..15).map(|i| 1.5 + 0.25 * i as f64).collect();
     let inner: Vec<f64> = (0..8).map(|i| 0.5 + 0.25 * i as f64).collect();
     let coarse = [
-        (ratio(0, 2, &outer) - 1.).abs(),
-        (ratio(3, 4, &inner) - 1.).abs(),
+        (ratio(0, 1, &outer) - 1.).abs(),
+        (ratio(2, 3, &inner) - 1.).abs(),
     ];
-    vec![
-        ("join.near".into(), ratio(0, 1, &depths)),
-        ("cells.surf".into(), coarse[0].max(coarse[1])),
-    ]
+    vec![("cells.surf".into(), coarse[0].max(coarse[1]))]
 }
 /// The storm with waves from many sides on one in fifty. The tiles follow a
 /// body along the shore at `speed`. Heights in 1 to 5 m of water in the

@@ -90,18 +90,29 @@ fn read(bench: &mut Bench, rows: Rows) {
     }
 }
 
+fn read_plain(bench: &mut Bench, rows: Rows) {
+    for (id, got) in rows {
+        bench.target(&TARGETS, &id, got);
+    }
+}
+
 const FOAM: Rig = Rig::new(
     "sea/foam-lifetime",
     "Monahan and Zietlow 1969, J. Geophys. Res. 74, 6961; Callaghan et al. 2013, J. Phys. Oceanogr. 43, 1114",
     foam::lifetime,
 );
 
+const OBLIQUE_SHORT: Rig = Rig::new("sea/what-the-rim-sends-back-at-45-short", "ours", |bench| {
+    read_plain(bench, join::back_45_periods(&[5., 7., 9.]))
+})
+.slow();
+
 macro_rules! rigs {
     ($($name:ident $slow:ident $rig:literal $source:literal $rows:expr;)*) => {
         $(const $name: Rig = rigs!($slow Rig::new($rig, $source, |bench| read(bench, $rows)));)*
         const BEACH: Rig = Rig::new("sea/waves-on-a-beach", "Ting and Kirby 1994", beach::waves)
             .slow();
-        pub const RIGS: &[Rig] = &[BEACH, FOAM, $($name),*];
+        pub const RIGS: &[Rig] = &[BEACH, FOAM, OBLIQUE_SHORT, $($name),*];
     };
     (quick $rig:expr) => { $rig };
     (slow $rig:expr) => { $rig.slow() };
@@ -112,21 +123,30 @@ rigs! {
     BREAKERS slow "sea/spilling-and-plunging" "Ting and Kirby 1994" tank::ting_kirby(0.05);
     HANSEN slow "sea/shoaling-to-the-break" "Hansen and Svendsen 1979" tank::hansen_svendsen(0.05);
     BAR slow "sea/over-a-bar" "Dingemans 1994, case A" tank::bar(0.1);
-    INDEX slow "sea/how-high-waves-break" "Goda 2010" tank::index();
+    INDEX_STEEP slow "sea/how-high-waves-break-steep" "Goda 2010" tank::index_cases(&[(0.05, 0.01), (0.05, 0.04)]);
+    INDEX_MILD slow "sea/how-high-waves-break-mild" "Goda 2010" tank::index_cases(&[(0.02, 0.01), (0.02, 0.04)]);
+    INDEX_FLAT_SHORT slow "sea/how-high-waves-break-flat-short" "Goda 2010" tank::index_cases(&[(0.01, 0.04)]);
+    INDEX_FLAT_LONG slow "sea/how-high-waves-break-flat-long" "Goda 2010" tank::index_cases(&[(0.01, 0.01)]);
     RANDOM slow "sea/random-waves-on-a-beach" "Mase and Kirby 1992" tank::random(0.025);
     SHOAL slow "sea/round-a-shoal" "Berkhoff, Booij and Radder 1982" basin::shoal(0.04);
-    ISLAND slow "sea/lone-wave-round-an-island" "Briggs et al. 1995, NTHMP benchmark 6" basin::island(0.05);
-    ALONG slow "sea/current-along-a-beach" "Visser 1991" basin::along(0.05);
-    BACK slow "sea/what-a-shore-sends-back" "Battjes 1974" basin::sent_back();
+    ISLAND_A slow "sea/lone-wave-round-an-island-a" "Briggs et al. 1995, NTHMP benchmark 6" basin::island_case(0.05, "a", 0.045);
+    ISLAND_B slow "sea/lone-wave-round-an-island-b" "Briggs et al. 1995, NTHMP benchmark 6" basin::island_case(0.05, "b", 0.096);
+    ISLAND_C slow "sea/lone-wave-round-an-island-c" "Briggs et al. 1995, NTHMP benchmark 6" basin::island_case(0.05, "c", 0.181);
+    ALONG_SMOOTH slow "sea/current-along-a-beach-smooth" "Visser 1991" basin::along_case(0.05, "smooth", 0.01);
+    ALONG_ROUGH slow "sea/current-along-a-beach-rough" "Visser 1991" basin::along_case(0.05, "rough", 0.007f64.powf(1. / 6.) / 21.);
+    BACK_CLIFF slow "sea/what-a-cliff-sends-back" "Battjes 1974" basin::sent_back_cliff();
+    BACK_BEACH slow "sea/what-a-beach-sends-back" "Battjes 1974" basin::sent_back_beach();
     LIPS slow "sea/which-crests-throw-a-lip" "Ting and Kirby 1994, Feddersen 2023" lips::lips();
     BEND quick "sea/far-waves-turn-to-the-shore" "Snell's law, and Berkhoff 1972" far::bend();
     LEE quick "sea/far-waves-behind-a-wall" "Penney and Price 1952, Silvester and Lim 1968" far::lee();
     SURF quick "sea/far-waves-over-two-bars" "Boers 1996" far::surf();
     REPEAT quick "sea/far-waves-never-repeat" "ours" far::repeat();
-    JOIN slow "sea/what-the-rim-sends-back" "ours" join::back();
-    OBLIQUE slow "sea/what-the-rim-sends-back-at-45" "ours" join::back_45();
+    JOIN_SHORT slow "sea/what-the-rim-sends-back-short" "ours" join::back_periods(&[5., 7., 9.]);
+    JOIN_LONG slow "sea/what-the-rim-sends-back-long" "ours" join::back_periods(&[12., 15., 20.]);
+    OBLIQUE_LONG slow "sea/what-the-rim-sends-back-at-45-long" "ours" join::back_45_periods(&[12., 15., 20.]);
     THROUGH slow "sea/a-storm-goes-through-the-rim" "ours" join::through();
-    NEAR slow "sea/a-storm-on-a-beach" "ours" join::near();
+    NEAR slow "sea/a-storm-on-a-beach" "ours" join::near_depth();
+    SURF_CELLS slow "sea/surf-cell-convergence" "ours" join::near_cells();
     MOVES slow "sea/a-window-that-moves-along" "ours" join::moves();
     WIND slow "sea/wind-makes-waves" "Kahma and Calkoen 1992, Young and Verhagen 1996" wind::wind();
     WAKE quick "sea/a-wake-enters-the-window" "ours" books::wake();

@@ -27,8 +27,14 @@ pub const RIGS: &[Rig] = &[
     Rig::new("world/mountain", SURVEYS, |b| site(b, "mountain")).slow(),
     Rig::new("world/desert", SURVEYS, |b| site(b, "desert")).slow(),
     Rig::new("world/mouth", SURVEYS, |b| site(b, "mouth")).slow(),
-    Rig::new("world/same-from-everywhere", STUDY, same).slow(),
-    Rig::new("world/rivers-arrive", STUDY, rivers).slow(),
+    Rig::new("world/same-order", STUDY, same_order).slow(),
+    Rig::new("world/same-window", STUDY, same_window).slow(),
+    Rig::new("world/same-seam", STUDY, same_seam).slow(),
+    Rig::new("world/same-zoom", STUDY, same_zoom).slow(),
+    Rig::new("world/rivers-no-uphill", STUDY, rivers_uphill).slow(),
+    Rig::new("world/rivers-arrive-12", STUDY, |b| rivers_level(b, 12, 40)).slow(),
+    Rig::new("world/rivers-arrive-14", STUDY, |b| rivers_level(b, 14, 40)).slow(),
+    Rig::new("world/rivers-arrive-16", STUDY, |b| rivers_level(b, 16, 12)).slow(),
     Rig::new("world/places", STUDY, starts).slow(),
 ];
 
@@ -187,39 +193,52 @@ fn places() -> [V3; 3] {
             .at(g.level, 0, f64::from(n) - 1e-4, f64::from(edge.j) + 0.5),
     ]
 }
-fn same(bench: &mut Bench) {
+fn same_order(bench: &mut Bench) {
     let places = places();
     all(
         bench,
-        [
-            (
-                "proof/order".into(),
-                check::order(&WORLD.globe, &places[..2]) as f64,
-            ),
-            (
-                "proof/window".into(),
-                check::windows(&WORLD, &places[..2]) as f64,
-            ),
-            ("proof/seam".into(), check::seams(&WORLD, &places)),
-            ("proof/zoom".into(), check::zoom(&WORLD, places[0], 18)[0]),
-        ],
+        [(
+            "proof/order".into(),
+            check::order(&WORLD.globe, &places[..2]) as f64,
+        )],
     );
 }
-fn rivers(bench: &mut Bench) {
-    let lost: usize = [(12, 40), (14, 40), (16, 12)]
-        .iter()
-        .map(|&(level, many)| check::ends(&WORLD, level, many).0)
-        .sum();
+fn same_window(bench: &mut Bench) {
+    let places = places();
     all(
         bench,
-        [
-            (
-                "proof/uphill".into(),
-                check::uphill(&WORLD, &places()).0 as f64,
-            ),
-            ("proof/ends".into(), lost as f64),
-        ],
+        [(
+            "proof/window".into(),
+            check::windows(&WORLD, &places[..2]) as f64,
+        )],
     );
+}
+fn same_seam(bench: &mut Bench) {
+    let places = places();
+    all(
+        bench,
+        [("proof/seam".into(), check::seams(&WORLD, &places))],
+    );
+}
+fn same_zoom(bench: &mut Bench) {
+    let places = places();
+    all(
+        bench,
+        [("proof/zoom".into(), check::zoom(&WORLD, places[0], 18)[0])],
+    );
+}
+fn rivers_uphill(bench: &mut Bench) {
+    all(
+        bench,
+        [(
+            "proof/uphill".into(),
+            check::uphill(&WORLD, &places()).0 as f64,
+        )],
+    );
+}
+fn rivers_level(bench: &mut Bench, level: u8, many: u64) {
+    let lost = check::ends(&WORLD, level, many).0;
+    all(bench, [("proof/ends".into(), lost as f64)]);
 }
 fn starts(bench: &mut Bench) {
     let land = planet().expect("a planet");

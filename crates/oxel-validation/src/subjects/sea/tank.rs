@@ -377,11 +377,12 @@ pub fn bar(cell: f64) -> Rows {
         .map(|k| (format!("bar.{}", places[k]), error(best, k)))
         .collect()
 }
-/// Goda's index: height over depth where waves break, on three slopes.
-pub fn index() -> Rows {
-    let mut errors = vec![];
-    for slope in [0.05, 0.02, 0.01f64] {
-        for wanted in [0.01, 0.04] {
+/// Goda's index: height over depth where waves break, for a subset of `(slope, steepness)` cases.
+pub fn index_cases(cases: &[(f64, f64)]) -> Rows {
+    use rayon::prelude::*;
+    let errors: Vec<f64> = cases
+        .par_iter()
+        .map(|&(slope, wanted)| {
             // Offshore depth 1 m. The period follows from the depth where it breaks.
             let height = if slope > 0.03 { 0.2 } else { 0.25 };
             let mut period: f64 = (0.4 * TAU / (G * wanted)).sqrt();
@@ -403,9 +404,9 @@ pub fn index() -> Rows {
                 * (1.
                     - (-1.5 * std::f64::consts::PI * got[1] * (1. + 11. * slope.powf(4. / 3.)))
                         .exp());
-            errors.push(got[0] / goda - 1.);
-        }
-    }
+            got[0] / goda - 1.
+        })
+        .collect();
     vec![(
         "breaker.index".into(),
         (errors.iter().map(|e| e * e).sum::<f64>() / errors.len() as f64).sqrt(),

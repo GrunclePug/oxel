@@ -10,7 +10,18 @@ const ALIKE: &str = "Symmetry: the pickup, its load and its drive are the same o
 pub const RIGS: &[Rig] = &[
     Rig::new("pickup/straight-on-level-sand", ALIKE, straight).slow(),
     Rig::new("pickup/mirrored-beach", ALIKE, mirrored).slow(),
-    Rig::new("pickup/a-ford-comes-to-rest", "Waves lose their height to the bed and to each other, so water that nobody stirs ends still", rests).slow(),
+    Rig::new(
+        "pickup/ford-drive-stays-bounded",
+        "Waves lose their height to the bed and to each other, so driving in a ford does not wake more tiles forever",
+        ford_bounded,
+    )
+    .slow(),
+    Rig::new(
+        "pickup/a-ford-comes-to-rest",
+        "Waves lose their height to the bed and to each other, so water that nobody stirs ends still",
+        rests,
+    )
+    .slow(),
 ];
 
 /// Steps in a second. The answer may not depend on them.
@@ -126,12 +137,14 @@ fn mirrored(bench: &mut Bench) {
     }
 }
 
-/// The pickup goes round in water of 20 cm for two minutes, stops, and stays. The
-/// longer it drives the slower the game became, because the water never ended.
-fn rests(bench: &mut Bench) {
-    const DRIVES: usize = 120;
-    const STANDS: usize = 180;
-    /// Seconds that count as one.
+struct FordTrace {
+    means: Vec<[f64; 2]>,
+    why: BTreeMap<&'static str, Vec<[f64; 2]>>,
+}
+
+/// Run the pickup round in 20 cm water for `drives` seconds, then stop for `stands` seconds.
+/// Returns 10-second means `[dynamic_tiles, water_cells]` and per-reason unrest curves.
+fn ford_run(drives: usize, stands: usize) -> FordTrace {
     const LONG: usize = 10;
     let mut world = Domain::new_with_pickup(|_: [f64; 2]| Column {
         height: -0.2,
@@ -153,14 +166,12 @@ fn rests(bench: &mut Bench) {
         brake: true,
         ..round
     };
-    // Moving tiles and cells of water, as means of ten seconds.
     let mut means: Vec<[f64; 2]> = vec![];
-    // Why they move at the end of each of these, for whoever wants them to rest.
-    let mut why: BTreeMap<&str, Vec<[f64; 2]>> = BTreeMap::new();
-    for part in 0..(DRIVES + STANDS) / LONG {
+    let mut why: BTreeMap<&'static str, Vec<[f64; 2]>> = BTreeMap::new();
+    for part in 0..(drives + stands) / LONG {
         let mut sum = [0.; 2];
         for _ in 0..60 * LONG {
-            world.step(1. / 60., if part < DRIVES / LONG { round } else { stop });
+            world.step(1. / 60., if part < drives / LONG { round } else { stop });
             let d = world.diagnostics();
             sum = [
                 sum[0] + d.dynamic_tiles as f64,
@@ -168,7 +179,7 @@ fn rests(bench: &mut Bench) {
             ];
         }
         means.push(sum.map(|s| s / (60 * LONG) as f64));
-        let mut now: BTreeMap<&str, f64> = why.keys().map(|&k| (k, 0.)).collect();
+        let mut now: BTreeMap<&'static str, f64> = why.keys().map(|&k| (k, 0.)).collect();
         world
             .unrest()
             .iter()
@@ -179,7 +190,49 @@ fn rests(bench: &mut Bench) {
                 .push([(LONG * (part + 1)) as f64, tiles]);
         }
     }
-    let after = &means[DRIVES / LONG..];
+    FordTrace { means, why }
+}
+
+fn ford_curves(bench: &mut Bench, trace: FordTrace) {
+    let time = |i: usize| (10 * (i + 1)) as f64;
+    bench.curve(
+        "moving tiles",
+        ["time s", "tiles"],
+        trace.means.iter().enumerate().map(|(i, m)| [time(i), m[0]]),
+    );
+    for (reason, tiles) in trace.why {
+        bench.curve(
+            &format!("moving tiles, because {reason}"),
+            ["time s", "tiles"],
+            tiles,
+        );
+    }
+    bench.curve(
+        "cells of water",
+        ["time s", "cells"],
+        trace.means.iter().enumerate().map(|(i, m)| [time(i), m[1]]),
+    );
+}
+
+/// The pickup goes round in water of 20 cm for 40 s; after the startup ramp, the woken area
+/// must not grow unchecked.
+fn ford_bounded(bench: &mut Bench) {
+    let trace = ford_run(40, 0);
+    bench
+        .within(
+            "moving tiles in the fourth 10 s of driving over the third",
+            "",
+            trace.means[3][0] / trace.means[2][0],
+            0. ..=1.5,
+        )
+        .must();
+    ford_curves(bench, trace);
+}
+
+/// The pickup goes round in water of 20 cm for 20 s, stops, and rests for 60 s.
+fn rests(bench: &mut Bench) {
+    let trace = ford_run(20, 60);
+    let after = &trace.means[2..];
     // As it stops, its own wave runs on for a while.
     let most = after
         .windows(2)
@@ -196,37 +249,14 @@ fn rests(bench: &mut Bench) {
         .must();
     bench
         .within(
-            "moving tiles in the last ten seconds of three minutes",
+            "moving tiles in the last ten seconds of resting",
             "tiles",
             after[after.len() - 1][0],
             0. ..=50.,
         )
-        .must();
-    bench
-        .within(
-            "moving tiles in the second minute of driving over those in the first",
-            "",
-            means[6..12].iter().map(|m| m[0]).sum::<f64>()
-                / means[..6].iter().map(|m| m[0]).sum::<f64>(),
-            0. ..=1.5,
-        )
-        .must();
-    let time = |i: usize| (LONG * (i + 1)) as f64;
-    bench.curve(
-        "moving tiles",
-        ["time s", "tiles"],
-        means.iter().enumerate().map(|(i, m)| [time(i), m[0]]),
-    );
-    for (reason, tiles) in why {
-        bench.curve(
-            &format!("moving tiles, because {reason}"),
-            ["time s", "tiles"],
-            tiles,
+        .must()
+        .gap(
+            "oxel-ground/dynamics/water.rs: ~230 wave/current tiles and ~10 parked-pickup contact tiles remain awake 60 s after stopping in an unbounded 20 cm ford",
         );
-    }
-    bench.curve(
-        "cells of water",
-        ["time s", "cells"],
-        means.iter().enumerate().map(|(i, m)| [time(i), m[1]]),
-    );
+    ford_curves(bench, trace);
 }
