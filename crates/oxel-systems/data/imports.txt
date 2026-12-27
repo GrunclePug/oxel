@@ -6,6 +6,7 @@ boat ground whitewater
 bodies ground hydro soil systems
 bolts bodies ground matter systems
 burn systems
+camera ground systems
 character asset core physics water
 chunks systems
 chunks-render chunks
@@ -21,11 +22,11 @@ drive audio coat ground ground-render input machine-sound window
 engine-bake
 experimental
 ground burn coat hydro sea sky soil systems
-ground-render experimental ground hydro
+ground-render camera experimental ground hydro
 hydro soil systems
 input
 inventory asset core
-lab audio boat bodies bolts chunks chunks-render coat coat-render divide drift ground ground-render input machine-sound planet plants props props-render roads-render space validation-scenes vehicle walker whitewater window
+lab audio boat bodies bolts camera chunks chunks-render coat coat-render divide drift ground ground-render input machine-sound planet plants props props-render roads-render space validation-scenes vehicle walker whitewater window
 landscape chunks core water
 lifeskill asset core inventory water
 machine-sound audio burn systems vehicle
@@ -52,6 +53,7 @@ ui asset core input
 validation boat bodies bolts burn cloth divide drift ground hydro matter planet plants sea sky soil space systems validation-scenes vehicle walker whitewater
 validation-scenes boat bodies bolts cloth ground hydro matter plants sea soil vehicle
 vehicle burn systems
+camera ground systems
 walker ground hydro systems
 water
 weather asset

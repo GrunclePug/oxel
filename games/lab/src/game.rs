@@ -329,7 +329,7 @@ impl Game {
                 let went = d.camera.target.relative_to(before)[1];
                 d.camera.target = d.camera.target.translated([0., gap - late - went, 0.]);
             }
-            self.chase.go(&mut d.camera, &subject, like, elapsed);
+            self.chase.go(&mut d.camera, &subject.into(), like, elapsed);
         }
         // Weather by hand is that of the season of the map.
         let season = 86_400. * d.map.climate.day + self.time;

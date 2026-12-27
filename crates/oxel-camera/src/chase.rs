@@ -1,10 +1,8 @@
 //! How the view behind a craft moves by itself: it turns behind the way the craft goes,
 //! also backwards, and looks along a slope and not into it. The hand of the player always
 //! goes first, and what they turned stays turned.
-use crate::tuning::Follow;
+use crate::{Follow, Orbit, Subject};
 use glam::{DQuat, DVec3};
-use oxel_ground::TruckPose;
-use oxel_ground_render::camera::Orbit;
 use std::f64::consts::PI;
 
 /// How much of its speed a view has that turns by itself beside a craft this fast, m/s.
@@ -34,7 +32,7 @@ pub struct Chase {
 }
 impl Chase {
     /// Moves a view that follows and stays behind. `dt` is in seconds of the player.
-    pub fn go(&mut self, camera: &mut Orbit, pose: &TruckPose, like: &Follow, dt: f64) {
+    pub fn go(&mut self, camera: &mut Orbit, pose: &Subject, like: &Follow, dt: f64) {
         let front = DQuat::from_array(pose.orientation) * DVec3::Z;
         let speed = DVec3::from_array(pose.velocity).dot(front);
         let flat = front.x.hypot(front.z);
@@ -85,21 +83,21 @@ impl Chase {
 mod tests {
     use super::*;
 
-    fn going(speed: f64, slope: f64, heading: f64) -> TruckPose {
+    fn going(speed: f64, slope: f64, heading: f64) -> Subject {
         let turn = DQuat::from_rotation_y(heading) * DQuat::from_rotation_x(-slope);
-        TruckPose {
+        Subject {
             orientation: turn.to_array(),
             velocity: (turn * DVec3::Z * speed).to_array(),
-            ..TruckPose::default()
+            ..Subject::default()
         }
     }
-    fn view(pose: &TruckPose) -> Orbit {
+    fn view(pose: &Subject) -> Orbit {
         let mut camera = Orbit::chase(*pose);
         camera.yaw = 0.;
         camera
     }
     /// The same drive at 30, 60 and 240 frames a second.
-    fn after(pose: TruckPose, seconds: f64) -> [(f64, f64); 3] {
+    fn after(pose: Subject, seconds: f64) -> [(f64, f64); 3] {
         [30., 60., 240.].map(|rate: f64| {
             let (mut chase, mut camera) = (Chase::default(), view(&pose));
             for _ in 0..(seconds * rate).round() as u32 {

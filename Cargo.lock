@@ -2607,6 +2607,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxel-camera"
+version = "0.164.2"
+dependencies = [
+ "glam 0.33.12",
+ "oxel-ground",
+ "oxel-systems",
+]
+
+[[package]]
 name = "oxel-character"
 version = "0.164.2"
 dependencies = [
@@ -2823,6 +2832,7 @@ dependencies = [
  "glam 0.33.12",
  "half",
  "image",
+ "oxel-camera",
  "oxel-divide",
  "oxel-experimental",
  "oxel-ground",
@@ -2884,6 +2894,7 @@ dependencies = [
  "oxel-boat",
  "oxel-bodies",
  "oxel-bolts",
+ "oxel-camera",
  "oxel-chunks",
  "oxel-chunks-render",
  "oxel-coat",

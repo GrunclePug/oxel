@@ -373,7 +373,7 @@ mod tests {
         let crafts = [ship(0), ship(40_000)];
         for (helm, craft) in crafts.iter().enumerate() {
             let mut aloft = Aloft::default();
-            aloft.follow(&crafts, helm, &mut Orbit::chase(Default::default()), None);
+            aloft.follow(&crafts, helm, &mut Orbit::default(), None);
             let time = craft.flight.as_ref().map(|f| f.time);
             assert_eq!(aloft.here.map(|h| h.1), time, "in ship {helm}");
         }
@@ -385,7 +385,7 @@ mod tests {
     fn the_camera_stays_when_the_real_planet_comes() {
         oxel_planet::places::planet().unwrap();
         let mut aloft = Aloft::default();
-        let mut camera = Orbit::chase(Default::default());
+        let mut camera = Orbit::default();
         camera.target = Location::ZERO.translated([200., 5., -80.]);
         let before = (camera.target, camera.yaw);
         for home in [&*ROUGH, home()] {
@@ -412,7 +412,7 @@ mod tests {
         let crafts = [Shown::new(&ORBITER, Location::ZERO)];
         let mut aloft = Aloft::default();
         for (height, away) in [(300., false), (2e4, true), (300., false)] {
-            let mut camera = Orbit::chase(Default::default());
+            let mut camera = Orbit::default();
             camera.target = Location::ZERO.translated([0., height, 0.]);
             aloft.follow(&crafts, 0, &mut camera, Some(place));
             aloft.settle(&camera, 0., None, false);

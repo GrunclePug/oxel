@@ -1,7 +1,73 @@
 //! Camera motion lives in a local frame. The lens never changes physical state.
 use glam::{DMat4, DQuat, DVec2, DVec3, Mat4, Vec3};
-use oxel_ground::{Location, TruckPose};
+use oxel_systems::{Location, params, params::unit};
 use std::f64::consts::TAU;
+
+pub mod chase;
+pub mod sight;
+
+/// The part of a moving object the camera follows, in metres, local-to-world
+/// rotation (x, y, z, w) and metres per second in the world.
+#[derive(Clone, Copy, Debug)]
+pub struct Subject {
+    pub position: Location,
+    pub orientation: [f64; 4],
+    pub velocity: [f64; 3],
+}
+
+impl Default for Subject {
+    fn default() -> Self {
+        Self {
+            position: Location::ZERO,
+            orientation: DQuat::IDENTITY.to_array(),
+            velocity: [0.; 3],
+        }
+    }
+}
+
+#[cfg(feature = "ground")]
+impl From<oxel_ground::TruckPose> for Subject {
+    fn from(pose: oxel_ground::TruckPose) -> Self {
+        Self {
+            position: pose.position,
+            orientation: pose.orientation,
+            velocity: pose.velocity,
+        }
+    }
+}
+params! {
+    #[derive(Clone, Debug)]
+    pub struct Follow {
+        /// Share of a slope that the view goes along with. All of it would hide that there
+        /// is one.
+        pub slope: f64 = 0.6, "along a slope" [0.0..=1., unit::PERCENT, 0.05];
+        /// How long the view takes for about two thirds of a slope.
+        pub settles: f64 = 0.6, "time for a slope" [0.05..=5., "s", 0.05];
+        /// How quickly the view comes round behind the craft.
+        pub turns: f64 = 3.2, "turn behind" [0.2..=20., "1/s", 0.1];
+        /// Faster backwards than this, and the view goes round to look there.
+        pub reverse: f64 = 2.2, "reverse speed" [0.5..=50., unit::KMH];
+        /// How long the craft has to go backwards until then.
+        pub patience: f64 = 0.8, "reverse time" [0.0..=10., "s", 0.1];
+        /// How quickly the view takes up the steps of somebody who walks.
+        pub steps: f64 = 5., "steps of a walk" [1.0..=60., "1/s", 0.5];
+        /// The view is never farther than this below or above where it should be.
+        pub lags: f64 = 0.3, "late on a walk" [0.0..=2., "m", 0.05];
+    }
+}
+params! {
+    #[derive(Clone, Debug)]
+    pub struct Clear {
+        /// Room between the eye and a wall behind it.
+        pub room: f64 = 0.35, "room" [0.05..=2., "m", 0.05];
+        /// Half the width of a post or a trunk that may stand in the way.
+        pub slim: f64 = 0.35, "slim" [0.0..=5., "m", 0.05];
+        /// How quickly the view comes nearer when something is in the way.
+        pub nears: f64 = 14., "nearer" [1.0..=60., "1/s", 0.5];
+        /// How quickly it goes back once the way is free.
+        pub backs: f64 = 2.5, "and back" [0.2..=60., "1/s", 0.1];
+    }
+}
 
 /// Metres to the nearest thing that is drawn. Well inside the glass in front of
 /// the eye, see `depths.rs`: water that crosses it must not be cut away. Depth is
@@ -30,12 +96,13 @@ pub struct Orbit {
 
 impl Default for Orbit {
     fn default() -> Self {
-        Self::chase(TruckPose::default())
+        Self::chase(Subject::default())
     }
 }
 
 impl Orbit {
-    pub fn chase(pose: TruckPose) -> Self {
+    pub fn chase(pose: impl Into<Subject>) -> Self {
+        let pose = pose.into();
         let front = DQuat::from_array(pose.orientation) * DVec3::Z;
         Self {
             target: pose.position.translated([0., 0.38, 0.]),
@@ -82,7 +149,8 @@ impl Orbit {
         self.following = false;
     }
 
-    pub fn follow(&mut self, pose: TruckPose, dt: f64) {
+    pub fn follow(&mut self, pose: impl Into<Subject>, dt: f64) {
+        let pose = pose.into();
         if !self.following {
             return;
         }
@@ -244,7 +312,7 @@ mod tests {
         for cell in [-1_i128 << 90, -1, 0, 1_i128 << 90] {
             let origin = Location::at_cell(cell, -cell);
             let target = origin.translated([-0.97, 0., 1.62]);
-            let mut camera = Orbit::chase(TruckPose::default());
+            let mut camera = Orbit::chase(Subject::default());
             camera.target = target;
             let lens = camera.lens(origin, [1920, 1080], 0.);
             let hit = lens.intersect([960., 540.], |_| 0.).unwrap();
@@ -312,7 +380,7 @@ mod tests {
     }
     #[test]
     fn flipping_does_not_invert_camera() {
-        let mut pose = TruckPose {
+        let mut pose = Subject {
             orientation: DQuat::IDENTITY.to_array(),
             ..Default::default()
         };
@@ -331,7 +399,7 @@ mod tests {
     #[test]
     fn the_view_swings_behind_a_moving_truck_but_not_against_the_player() {
         let heading = DQuat::from_rotation_y(1.2);
-        let driving = |speed: f64| TruckPose {
+        let driving = |speed: f64| Subject {
             orientation: heading.to_array(),
             velocity: (heading * DVec3::Z * speed).to_array(),
             ..Default::default()
@@ -357,7 +425,7 @@ mod tests {
 
     #[test]
     fn millimetre_water_film_retains_depth_at_one_kilometre() {
-        let mut camera = Orbit::chase(TruckPose::default());
+        let mut camera = Orbit::chase(Subject::default());
         camera.yaw = 0.;
         camera.pitch = 0.;
         camera.range = 1000.;
@@ -380,7 +448,7 @@ mod tests {
         let mut camera = Orbit {
             target: Location::new(0., -1., 20.),
             range: 6.,
-            ..Orbit::chase(TruckPose::default())
+            ..Orbit::chase(Subject::default())
         };
         (camera.yaw, camera.pitch) = (0., -0.2);
         let mut before = f64::NAN;
@@ -405,7 +473,7 @@ mod tests {
         let camera = Orbit {
             yaw: 0.7,
             pitch: 0.4,
-            ..Orbit::chase(TruckPose::default())
+            ..Orbit::chase(Subject::default())
         };
         let placed = camera.with_eye_at(-0.5);
         let ([x, _, z], [a, y, b]) = (camera.eye().local, placed.eye().local);

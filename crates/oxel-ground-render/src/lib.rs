@@ -7,7 +7,7 @@
 mod access;
 mod actors;
 mod bodies;
-pub mod camera;
+pub use oxel_camera as camera;
 mod churn;
 mod column;
 pub mod crowd;

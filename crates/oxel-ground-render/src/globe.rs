@@ -921,7 +921,7 @@ mod tests {
                 yaw: 0.,
                 pitch: 0.6,
                 range: height / 0.6f64.sin(),
-                ..crate::camera::Orbit::chase(Default::default())
+                ..crate::camera::Orbit::default()
             };
             let globe = Globe {
                 skin: &self.skin,
@@ -1143,7 +1143,7 @@ mod tests {
             yaw: 0.,
             pitch: 0.3,
             range: height / 0.3f64.sin(),
-            ..crate::camera::Orbit::chase(Default::default())
+            ..crate::camera::Orbit::default()
         };
         let globe = Globe {
             skin: &skin,

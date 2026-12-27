@@ -1,4 +1,4 @@
-mod chase;
+use oxel_camera::chase;
 mod craft;
 mod desktop;
 mod display;
@@ -17,7 +17,7 @@ mod options;
 mod pad;
 mod pilot;
 mod replay;
-mod sight;
+use oxel_camera::sight;
 mod sound;
 mod stage;
 mod stamp;

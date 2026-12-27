@@ -1,13 +1,12 @@
 //! Keeps the view behind a craft out of whatever is solid: other crafts, crates, walls. The
 //! world has all of these in one list, so none has a line of its own here. Trees are not in
 //! it, nor is the ground, see `Orbit::floor`.
-use crate::tuning::Clear;
+use crate::{Clear, Orbit};
 use glam::{DQuat, DVec3};
-use oxel_ground::{
+use oxel_systems::{
     Location,
-    systems::pieces::{Piece, Pieces, Shape},
+    pieces::{Piece, Pieces, Shape},
 };
-use oxel_ground_render::camera::Orbit;
 
 /// Something solid near the player, and where it is.
 #[derive(Clone, Debug)]
@@ -206,7 +205,6 @@ fn slim(shape: &Shape) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxel_ground::TruckPose;
 
     fn wall(z: f64) -> Obstacle {
         Obstacle {
@@ -223,7 +221,7 @@ mod tests {
             yaw: 0.,
             pitch: 0.,
             range: 8.,
-            ..Orbit::chase(TruckPose::default())
+            ..Orbit::default()
         }
     }
     const STILL: Along = Along {
