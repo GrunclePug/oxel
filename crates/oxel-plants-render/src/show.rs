@@ -4,6 +4,7 @@
 use crate::{
     bits::Bits,
     class::{Class, Drawing, Levels, pictures},
+    floor::FloorAhead,
     torn,
 };
 use oxel_ground::{CELL, Location, systems::Time};
@@ -420,6 +421,8 @@ pub struct Ahead {
     dresses: bool,
     /// Those that frames of another world have taken.
     tiles: Vec<Done>,
+    /// Foreground grass and ferns warmed alongside the trees.
+    floor: Option<FloorAhead>,
 }
 impl Ahead {
     /// What the first picture of this wood shows from an eye, for so many metres.
@@ -430,6 +433,7 @@ impl Ahead {
         let hands = Hands::new(seen.plan, grows, nursery, (count, true));
         let (here, reach) = (tile_of(eye), reach(far));
         hands.tiles(around(here, reach));
+        let floor = Some(FloorAhead::new(seen, winter, eye));
         Self {
             plan: seen.plan,
             grows,
@@ -438,13 +442,21 @@ impl Ahead {
             hands,
             dresses: false,
             tiles: vec![],
+            floor,
         }
     }
-    /// Has this card get the pictures of bark and leaves too.
+    /// Has this card get the pictures of bark, leaves and floor plants too.
     pub fn dress(&mut self, gpu: &Gpu) {
         if !std::mem::replace(&mut self.dresses, true) {
             self.hands.pictures(gpu);
+            if let Some(floor) = &mut self.floor {
+                floor.dress(gpu);
+            }
         }
+    }
+    /// Takes the warmed foreground floor to hand to [`crate::Carpet`].
+    pub fn take_floor(&mut self) -> Option<FloorAhead> {
+        self.floor.take()
     }
     /// Whether its first picture lacks nothing, and has to take no more than any other.
     fn stands(&self) -> bool {

@@ -443,7 +443,7 @@ impl Play {
         let world = world.take().unwrap_or_else(|panic| resume_unwind(panic));
         anyhow::ensure!(!steps.are_over(), "nobody waits for this world");
         let (mut stage, (mut game, live, since)) = (stage?, world?);
-        stage.grown().stand(gpu, since + PATIENCE);
+        stage.stand(gpu, since + PATIENCE);
         game.desk.traces = gpu.rays;
         let mut play = Self {
             sound: Default::default(),
@@ -496,9 +496,9 @@ impl Play {
     fn travel(&mut self, gpu: &Gpu) {
         self.travels.set_out(&mut self.game.desk, &self.orders);
         if let Some(wood) = self.travels.wood() {
-            self.stage.grown().sow(gpu, wood);
+            self.stage.sow(gpu, wood);
         }
-        let stands = self.stage.grown().tend(gpu);
+        let stands = self.stage.tend(gpu);
         let Some(new) = self.travels.arrive(&mut self.game.desk, stands) else {
             return;
         };

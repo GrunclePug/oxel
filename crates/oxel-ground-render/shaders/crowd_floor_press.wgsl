@@ -58,7 +58,12 @@ fn around(texel:vec2i, layer:i32)->vec2f {
     if layer==1 { return vec2f(own); }
     let n=vec4f(gap_at(texel+vec2i(1,0),0),gap_at(texel-vec2i(1,0),0),
                 gap_at(texel+vec2i(0,1),0),gap_at(texel-vec2i(0,1),0));
-    let low=min(min(n.x,n.y),min(n.z,n.w));
+    var low=min(min(n.x,n.y),min(n.z,n.w));
+    // Round and angled rims (lander footpads, fallen logs, hulls) also press diagonal neighbours.
+    let d=vec4f(gap_at(texel+vec2i(1,1),0),gap_at(texel+vec2i(-1,1),0),
+                gap_at(texel+vec2i(1,-1),0),gap_at(texel+vec2i(-1,-1),0));
+    let diag=min(min(d.x,d.y),min(d.z,d.w));
+    if diag<BESIDE { low=min(low,diag); }
     return vec2f(min(own,min(low+BESIDE,FREE)),max(max(n.x,n.y),max(n.z,n.w)));
 }
 /// What the fine map had there in the last picture, for a texel of the wide one. That one cannot

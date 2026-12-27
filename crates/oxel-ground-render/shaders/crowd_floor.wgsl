@@ -96,11 +96,19 @@ fn floor_press_in(at:vec2f, layer:i32, tex:texture_2d_array<f32>)->vec4f {
     let low=floor(at);
     let t=at-low;
     let i=vec2i(low);
-    let a=floor_press_of(i,layer,tex);
-    let b=floor_press_of(i+vec2i(1,0),layer,tex);
-    let c=floor_press_of(i+vec2i(0,1),layer,tex);
-    let d=floor_press_of(i+vec2i(1,1),layer,tex);
-    return mix(mix(a,b,t.x),mix(c,d,t.x),t.y);
+    let ra=textureLoad(tex,i,layer,0);
+    let rb=textureLoad(tex,i+vec2i(1,0),layer,0);
+    let rc=textureLoad(tex,i+vec2i(0,1),layer,0);
+    let rd=textureLoad(tex,i+vec2i(1,1),layer,0);
+    let touched=max(max(ra.w,rb.w),max(rc.w,rd.w))>=2.;
+    let a=vec4f(ra.xyz,ra.w-2.*floor(0.5*ra.w));
+    let b=vec4f(rb.xyz,rb.w-2.*floor(0.5*rb.w));
+    let c=vec4f(rc.xyz,rc.w-2.*floor(0.5*rc.w));
+    let d=vec4f(rd.xyz,rd.w-2.*floor(0.5*rd.w));
+    var s=mix(mix(a,b,t.x),mix(c,d,t.x),t.y);
+    // Do not smear FREE (1 m) across the sharp rim of a body currently resting on the grass.
+    if touched { s.x=min(s.x,min(min(a.x,b.x),min(c.x,d.x))); }
+    return s;
 }
 /// What presses there: how high something may stand, which way it lies, and the share that lies.
 fn floor_press_at(p:vec2f, maps:FloorMaps, tex:texture_2d_array<f32>)->vec4f {
@@ -391,7 +399,7 @@ fn floor_place_at(a:FloorIn, own:Picked, maps:FloorMaps, ground_map:texture_2d_a
     var press=vec4f(1.,0.,0.,0.);
     if !free { press=floor_press_at(own.at.xz+foot,maps,pressure); }
     let tall=max(kind.size.y*own.more.y,0.01);
-    let stands=clamp(floor_stands(press,tall)/tall,0.03,1.);
+    let stands=clamp(floor_stands(press,tall)/tall,0.,1.);
     var lying=vec2f(0.);
     if plant {
         let laid=sqrt(1.-stands*stands);
@@ -429,17 +437,23 @@ fn floor_place_at(a:FloorIn, own:Picked, maps:FloorMaps, ground_map:texture_2d_a
             up-=0.5*out*out/tall;
         }
         up*=stands;
-        // Blades of tufts beside a track that hang over it were pressed down there too.
+        // Blades of tufts beside a body or track that hang over it were pressed down there too.
         var over=press;
-        if !free { over=floor_press_at(own.at.xz+flat,maps,pressure); }
-        let low=max(floor_stands(over,tall),0.02);
-        if up>low {
-            // They lie along the track then as well.
-            let more=1.-low/up;
-            flat+=over.yz*((up-low)*0.7);
+        var ceiling_ground=ground;
+        if !free {
+            over=floor_press_at(own.at.xz+flat,maps,pressure);
+            let over_lies=floor_lies_on(own.at.xz+flat,maps,ground_map);
+            if over_lies.w<0. { ceiling_ground=over_lies.x; }
+        }
+        let low=floor_stands(over,tall);
+        let cap=max(ceiling_ground+low-ground,-0.5);
+        if up>cap {
+            // They lie along the body or track then as well.
+            let more=saturate(1.-max(low,0.)/max(up,1e-4));
+            flat+=over.yz*(max(up-cap,0.)*0.7);
             lying=mix(lying,over.yz,more);
             n=normalize(mix(n,vec3f(-0.25*over.y,1.,-0.25*over.z),0.8*more));
-            up=low;
+            up=cap;
         }
     } else {
         up*=mix(1.,stands,step(0.03,tall));

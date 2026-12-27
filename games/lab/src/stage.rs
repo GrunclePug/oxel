@@ -328,10 +328,8 @@ impl Actors for Cast {
         self.truck.touch(pass, far);
         self.people.touch(pass, far);
         self.solids.touch(pass, far);
-        // Those that fell press where they lie, and it is enough to see that near by.
-        if !far {
-            self.grown.crowd.shadow(pass, 0);
-        }
+        // Fallen and moved trunks press grass flat wherever they lie.
+        self.grown.crowd.touch(pass, far);
     }
     fn grow(
         &mut self,
@@ -570,12 +568,28 @@ impl Stage {
         });
         let mut stage = stage?;
         stage.cast.grown.share(nursery);
-        stage.cast.grown.sow(gpu, wood);
+        stage.sow(gpu, wood);
         Ok(stage)
     }
-    /// The wood of the next world, which goes on beside the old one.
-    pub fn grown(&mut self) -> &mut Grown {
-        &mut self.cast.grown
+    /// Hand over the warmed wood and floor of the next world.
+    pub fn sow(&mut self, gpu: &Gpu, mut wood: Option<Ahead>) {
+        if let Some(carpet) = &mut self.cast.carpet {
+            carpet.sow(gpu, wood.as_mut().and_then(Ahead::take_floor));
+        }
+        self.cast.grown.sow(gpu, wood);
+    }
+    /// Take ready work from the next world's wood and floor. True when both stand.
+    pub fn tend(&mut self, gpu: &Gpu) -> bool {
+        let trees = self.cast.grown.tend(gpu);
+        let floor = self.cast.carpet.as_deref_mut().is_none_or(Carpet::tend);
+        trees && floor
+    }
+    /// Wait until both the wood and foreground grass/ferns stand, or until `until`.
+    pub fn stand(&mut self, gpu: &Gpu, until: std::time::Instant) {
+        self.cast.grown.stand(gpu, until);
+        if let Some(carpet) = &mut self.cast.carpet {
+            carpet.stand(until);
+        }
     }
     pub fn in_style(
         gpu: &Gpu,

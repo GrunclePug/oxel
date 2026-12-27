@@ -17,8 +17,9 @@ use oxel_plants::{
 };
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, Condvar, Mutex, mpsc},
+    sync::{Arc, Condvar, Mutex},
     thread::JoinHandle,
+    time::Instant,
 };
 
 const HANDS: usize = 3;
@@ -138,12 +139,18 @@ fn pictures(gpu: &Gpu) -> Result<Pictures> {
     Pictures::new(&gpu.device, &gpu.queue, &[], &pages)
 }
 
-/// What the hands still have to do, the nearest first.
+/// What the hands still have to do, the nearest first, and what they have finished.
 #[derive(Default)]
 struct Open {
-    pictures: bool,
-    tiles: VecDeque<(Tile, usize)>,
+    pictures: Option<Box<Gpu>>,
+    tiles: VecDeque<(Tile, usize, bool)>,
+    done: VecDeque<Done>,
+    /// Jobs that the first picture needs (pictures and near tiles), not yet finished.
+    soon: usize,
+    /// All jobs handed out and not yet taken.
+    waiting: usize,
     over: bool,
+    failed: bool,
 }
 enum Done {
     Pictures(Box<Pictures>),
@@ -151,8 +158,6 @@ enum Done {
 }
 struct Hands {
     open: Arc<(Mutex<Open>, Condvar)>,
-    done: mpsc::Receiver<Done>,
-    waiting: usize,
     threads: Vec<JoinHandle<()>>,
 }
 /// The trees around a tile, which a thread keeps for the next ones beside it.
@@ -211,71 +216,119 @@ impl Drop for Falls<'_> {
         if std::thread::panicking() {
             if let Ok(mut jobs) = self.0.0.lock() {
                 jobs.over = true;
+                jobs.failed = true;
             }
             self.0.1.notify_all();
         }
     }
 }
 impl Hands {
-    fn new(gpu: &Gpu, seen: &Seen, winter: bool) -> Self {
-        let (plan, lush) = (seen.plan, seen.lush);
+    fn new(plan: &'static Plan, lush: Lush, winter: bool) -> Self {
         let open = Arc::<(Mutex<Open>, Condvar)>::default();
-        let (finished, done) = mpsc::channel();
         let hand = |_| {
-            let (open, finished, gpu) = (open.clone(), finished.clone(), gpu.clone());
+            let open = open.clone();
             std::thread::spawn(move || {
                 let _falls = Falls(&open);
                 let mut trees = Trees::new(plan, lush);
                 loop {
                     let (jobs, asked) = &*open;
-                    let idle = |o: &mut Open| !o.over && !o.pictures && o.tiles.is_empty();
+                    let idle = |o: &mut Open| !o.over && o.pictures.is_none() && o.tiles.is_empty();
                     let mut jobs = asked
                         .wait_while(jobs.lock().expect("no other hand has failed"), idle)
                         .expect("nor now");
                     if jobs.over {
                         return;
                     }
-                    let job = if std::mem::take(&mut jobs.pictures) {
-                        None
+                    let (job, near) = if let Some(gpu) = jobs.pictures.take() {
+                        (Err(gpu), true)
                     } else {
-                        jobs.tiles.pop_front()
+                        let (tile, level, near) = jobs.tiles.pop_front().expect("not empty");
+                        (Ok((tile, level)), near)
                     };
                     drop(jobs);
-                    let out = if let Some((tile, level)) = job {
-                        let stems = trees.around(tile);
-                        let plants = lay(
-                            tile,
-                            &Lay {
-                                seed: SEED,
-                                site: &plan.site,
-                                stems: &stems,
-                                season: if winter {
-                                    Season::Winter
-                                } else {
-                                    Season::Summer
+                    let out = match job {
+                        Ok((tile, level)) => {
+                            let stems = trees.around(tile);
+                            let plants = lay(
+                                tile,
+                                &Lay {
+                                    seed: SEED,
+                                    site: &plan.site,
+                                    stems: &stems,
+                                    season: if winter {
+                                        Season::Winter
+                                    } else {
+                                        Season::Summer
+                                    },
+                                    keep: &|kind| keeps(kind, FAR[level]),
                                 },
-                                keep: &|kind| keeps(kind, FAR[level]),
-                            },
-                        );
-                        Done::Tile(tile, level, plants.iter().map(|p| p.packed()).collect())
-                    } else {
-                        Done::Pictures(Box::new(
+                            );
+                            Done::Tile(tile, level, plants.iter().map(|p| p.packed()).collect())
+                        }
+                        Err(gpu) => Done::Pictures(Box::new(
                             pictures(&gpu).expect("the embedded pictures are whole"),
-                        ))
+                        )),
                     };
-                    if finished.send(out).is_err() {
-                        return;
+                    let mut jobs = open.0.lock().expect("no other hand has failed");
+                    if near {
+                        jobs.soon = jobs.soon.saturating_sub(1);
                     }
+                    jobs.done.push_back(out);
+                    drop(jobs);
+                    open.1.notify_all();
                 }
             })
         };
         let threads = (0..HANDS).map(hand).collect();
-        Self {
-            open,
-            done,
-            waiting: 0,
-            threads,
+        Self { open, threads }
+    }
+    fn pictures(&self, gpu: &Gpu) {
+        let mut open = self.open.0.lock().expect("no hand has failed");
+        if open.pictures.is_none() {
+            open.pictures = Some(Box::new(gpu.clone()));
+            open.soon += 1;
+            open.waiting += 1;
         }
+        drop(open);
+        self.open.1.notify_one();
+    }
+    fn drain(&self) -> Vec<Done> {
+        let mut open = self.open.0.lock().expect("no hand has failed");
+        let taken: Vec<Done> = open.done.drain(..).collect();
+        open.waiting = open.waiting.saturating_sub(taken.len());
+        taken
+    }
+    fn wait_all(&self) -> Vec<Done> {
+        let (jobs, asked) = &*self.open;
+        let mut open = asked
+            .wait_while(jobs.lock().expect("no hand has failed"), |o| {
+                !o.failed && o.waiting > 0 && o.done.is_empty()
+            })
+            .expect("nor now");
+        assert!(!open.failed, "a floor hand failed");
+        let taken: Vec<Done> = open.done.drain(..).collect();
+        open.waiting = open.waiting.saturating_sub(taken.len());
+        taken
+    }
+    fn wait_soon(&self, until: Instant) -> (Vec<Done>, bool) {
+        let (jobs, asked) = &*self.open;
+        let idle = |o: &mut Open| !o.failed && o.soon > 0 && o.done.is_empty();
+        let rest = until.saturating_duration_since(Instant::now());
+        let mut open = asked
+            .wait_timeout_while(jobs.lock().expect("no hand has failed"), rest, idle)
+            .expect("nor now")
+            .0;
+        let taken: Vec<Done> = open.done.drain(..).collect();
+        open.waiting = open.waiting.saturating_sub(taken.len());
+        let more = !open.failed && open.soon > 0 && Instant::now() < until;
+        (taken, more)
+    }
+    fn waiting(&self) -> usize {
+        self.open.0.lock().expect("no hand has failed").waiting
+    }
+    fn stands(&self) -> bool {
+        let open = self.open.0.lock().expect("no hand has failed");
+        open.failed || (open.soon == 0 && open.done.is_empty())
     }
 }
 impl Drop for Hands {
@@ -295,6 +348,70 @@ impl Drop for Hands {
     }
 }
 
+/// Foreground grass and ferns that hands begin laying before the first frame shows them.
+pub struct FloorAhead {
+    plan: &'static Plan,
+    grows: (Lush, bool),
+    hands: Hands,
+    dresses: bool,
+    /// Tiles that were queued for the first picture, with their level.
+    asked: Vec<(Tile, usize)>,
+    /// Tiles finished before the world arrived on screen.
+    tiles: Vec<(Tile, usize, Vec<[u32; 3]>)>,
+}
+impl FloorAhead {
+    /// Start laying the near grass and ferns around `eye` on background threads.
+    pub fn new(seen: &Seen, winter: bool, eye: Location) -> Self {
+        let grows = (seen.lush, winter);
+        let hands = Hands::new(seen.plan, seen.lush, winter);
+        let here = tile_of(eye);
+        let wide = SIDE as f64 * CELL;
+        let near_end = FAR[1];
+        let reach = ((near_end + EARLY) / wide) as i128 + 2;
+        let mut missing = vec![];
+        for z in -reach..=reach {
+            for x in -reach..=reach {
+                let tile = [here[0] + x, here[1] + z];
+                let [dx, dz] = [0, 1].map(|k| (tile[k] - here[k]) as f64 * wide);
+                let away = (dx.hypot(dz) - (wide + 0.5 * wide)).max(0.);
+                if away < near_end {
+                    missing.push(((away * 1000.) as u64, tile, 0_usize));
+                }
+            }
+        }
+        missing.sort_unstable();
+        let asked: Vec<(Tile, usize)> = missing
+            .iter()
+            .map(|&(_, tile, level)| (tile, level))
+            .collect();
+        let mut open = hands.open.0.lock().expect("no hand has failed");
+        for &(_, tile, level) in &missing {
+            open.tiles.push_back((tile, level, true));
+            open.soon += 1;
+            open.waiting += 1;
+        }
+        drop(open);
+        hands.open.1.notify_all();
+        Self {
+            plan: seen.plan,
+            grows,
+            hands,
+            dresses: false,
+            asked,
+            tiles: vec![],
+        }
+    }
+    /// Ask the hands to decode and upload the floor texture pages to `gpu`.
+    pub fn dress(&mut self, gpu: &Gpu) {
+        if !std::mem::replace(&mut self.dresses, true) {
+            self.hands.pictures(gpu);
+        }
+    }
+    fn stands(&self) -> bool {
+        self.hands.stands()
+    }
+}
+
 /// The plants of a map.
 #[derive(Default)]
 pub struct Carpet {
@@ -307,8 +424,56 @@ pub struct Carpet {
     tiles: HashMap<Tile, usize>,
     /// The tile of the eye, and how near the picture brings what is far, in eighths.
     around: Option<(Tile, u8)>,
+    /// Foreground grass and ferns for the next world, warmed ahead of frame 0.
+    next: Option<FloorAhead>,
 }
 impl Carpet {
+    /// Hand over the warmed foreground floor of the next world.
+    pub fn sow(&mut self, gpu: &Gpu, mut next: Option<FloorAhead>) {
+        if let Some(next) = &mut next
+            && !self.dressed
+        {
+            next.dress(gpu);
+        }
+        self.next = next;
+    }
+    /// Take ready work from the next world's floor. Returns true once its first frame is ready.
+    pub fn tend(&mut self) -> bool {
+        let Some(mut next) = self.next.take() else {
+            return true;
+        };
+        let done = next.hands.drain();
+        self.keep(&mut next, done);
+        let stands = next.stands();
+        self.next = Some(next);
+        stands
+    }
+    /// Wait until the next world's foreground grass and ferns are ready, or until `until`.
+    pub fn stand(&mut self, until: Instant) {
+        let Some(mut next) = self.next.take() else {
+            return;
+        };
+        let mut more = true;
+        while more {
+            let done;
+            (done, more) = next.hands.wait_soon(until);
+            self.keep(&mut next, done);
+        }
+        self.next = Some(next);
+    }
+    fn keep(&mut self, next: &mut FloorAhead, done: Vec<Done>) {
+        for done in done {
+            match done {
+                Done::Pictures(pictures) => {
+                    self.floor.wear(*pictures);
+                    self.dressed = true;
+                }
+                Done::Tile(tile, level, plants) => {
+                    next.tiles.push((tile, level, plants));
+                }
+            }
+        }
+    }
     /// Forget everything, for a map without plants.
     pub fn clear(&mut self) {
         if self.now.is_none() {
@@ -328,42 +493,63 @@ impl Carpet {
             self.floor.side = SIDE;
             self.floor
                 .shapes(gpu, models.corners, &models.indices, &looks(moment.winter));
+            let grows = (seen.lush, moment.winter);
+            let ours = |n: &mut FloorAhead| std::ptr::eq(n.plan, seen.plan) && n.grows == grows;
+            if let Some(next) = self.next.take_if(ours) {
+                for (tile, level) in next.asked {
+                    self.tiles.insert(tile, level);
+                }
+                for (tile, level, plants) in next.tiles {
+                    if self.tiles.get(&tile) == Some(&level) && !self.floor.lay(gpu, tile, &plants)
+                    {
+                        self.tiles.remove(&tile);
+                    }
+                }
+                self.hands = Some(next.hands);
+            }
         }
         let tuned = moment.picture.undergrowth;
         (self.floor.dense, self.floor.reach) = (tuned.dense as f32, tuned.reach as f32);
         let mut hands = self.hands.take().unwrap_or_else(|| {
-            let mut hands = Hands::new(gpu, seen, moment.winter);
+            let hands = Hands::new(seen.plan, seen.lush, moment.winter);
             if !self.dressed {
-                let mut open = hands.open.0.lock().expect("no hand has failed");
-                open.pictures = true;
-                drop(open);
-                hands.open.1.notify_one();
-                hands.waiting += 1;
+                hands.pictures(gpu);
             }
             hands
         });
         self.ask(&mut hands, moment.eye);
-        while hands.waiting > 0 {
+        loop {
             let done = if moment.wait {
-                hands.done.recv().ok()
-            } else {
-                hands.done.try_recv().ok()
-            };
-            let Some(done) = done else { break };
-            hands.waiting -= 1;
-            match done {
-                Done::Pictures(pictures) => {
-                    self.floor.wear(*pictures);
-                    self.dressed = true;
+                if hands.waiting() == 0 {
+                    break;
                 }
-                Done::Tile(tile, level, plants) => {
-                    // Somebody may have asked again since then.
-                    if self.tiles.get(&tile) == Some(&level) && !self.floor.lay(gpu, tile, &plants)
-                    {
-                        // No room for it now. It is asked for again on the next tile.
-                        self.tiles.remove(&tile);
+                hands.wait_all()
+            } else {
+                let d = hands.drain();
+                if d.is_empty() {
+                    break;
+                }
+                d
+            };
+            for done in done {
+                match done {
+                    Done::Pictures(pictures) => {
+                        self.floor.wear(*pictures);
+                        self.dressed = true;
+                    }
+                    Done::Tile(tile, level, plants) => {
+                        // Somebody may have asked again since then.
+                        if self.tiles.get(&tile) == Some(&level)
+                            && !self.floor.lay(gpu, tile, &plants)
+                        {
+                            // No room for it now. It is asked for again on the next tile.
+                            self.tiles.remove(&tile);
+                        }
                     }
                 }
+            }
+            if !moment.wait {
+                break;
             }
         }
         self.hands = Some(hands);
@@ -422,20 +608,23 @@ impl Carpet {
         let mut open = hands.open.0.lock().expect("no hand has failed");
         // What nobody has begun yet may be out of date.
         let given_up = std::mem::take(&mut open.tiles);
-        hands.waiting -= given_up.len();
-        let mut again: Vec<(u64, Tile, usize)> = given_up
-            .into_iter()
-            .filter(|(tile, level)| {
-                self.tiles.get(tile) == Some(level) && missing.iter().all(|m| m.1 != *tile)
-            })
-            .map(|(tile, level)| ((far(&tile) * 1000.) as u64, tile, level))
-            .collect();
-        again.append(&mut missing);
+        open.waiting = open.waiting.saturating_sub(given_up.len());
+        let mut again: Vec<(u64, Tile, usize, bool)> = Vec::new();
+        for (tile, level, near) in given_up {
+            if self.tiles.get(&tile) == Some(&level) && missing.iter().all(|m| m.1 != tile) {
+                again.push(((far(&tile) * 1000.) as u64, tile, level, near));
+            } else if near {
+                open.soon = open.soon.saturating_sub(1);
+            }
+        }
+        for (dist, tile, level) in missing {
+            again.push((dist, tile, level, false));
+        }
         again.sort_unstable();
-        hands.waiting += again.len();
-        for (_, tile, level) in again {
+        open.waiting += again.len();
+        for (_, tile, level, near) in again {
             self.tiles.insert(tile, level);
-            open.tiles.push_back((tile, level));
+            open.tiles.push_back((tile, level, near));
         }
         drop(open);
         hands.open.1.notify_all();
@@ -445,6 +634,13 @@ impl Carpet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxel_ground::{Column, Domain};
+    use oxel_plants::{
+        floor::Site,
+        grove::{Cover, Layer},
+        math::STANDARD_GRAVITY,
+        species::*,
+    };
     use std::time::Duration;
 
     /// A full card ends one hand. A replay then waited for its pictures for ever, since the
@@ -452,25 +648,87 @@ mod tests {
     #[test]
     fn nobody_waits_for_a_hand_that_has_failed() {
         let open = Arc::<(Mutex<Open>, Condvar)>::default();
-        let (finished, done) = mpsc::channel::<()>();
         let others: Vec<_> = (0..2)
             .map(|_| {
-                let (open, finished) = (open.clone(), finished.clone());
+                let open = open.clone();
                 std::thread::spawn(move || {
-                    let _finished = finished;
                     let jobs = open.0.lock().unwrap();
                     drop(open.1.wait_while(jobs, |o| !o.over).unwrap());
                 })
             })
             .collect();
-        let failed = std::thread::spawn(move || {
-            let _finished = finished;
-            let _falls = Falls(&open);
-            std::panic::resume_unwind(Box::new("the card is full"));
+        let failed = std::thread::spawn({
+            let open = open.clone();
+            move || {
+                let _falls = Falls(&open);
+                std::panic::resume_unwind(Box::new("the card is full"));
+            }
         });
         assert!(failed.join().is_err());
-        let end = done.recv_timeout(Duration::from_secs(20));
-        assert_eq!(end, Err(mpsc::RecvTimeoutError::Disconnected));
+        assert!(open.0.lock().unwrap().failed);
         others.into_iter().for_each(|o| o.join().unwrap());
+    }
+
+    fn cover(_: Location) -> Option<Cover> {
+        Some(Cover::of([Layer::new(vec![(&SPRUCE, 1.)], 300., 50.)]))
+    }
+    fn site(_: Location) -> Site {
+        Site::of(
+            &Column {
+                soil: [0.05, 0.35, 0.6, 0.],
+                moisture: 0.3,
+                ..Column::default()
+            },
+            7.,
+        )
+    }
+    const MEADOW: Plan = Plan {
+        cover,
+        holds: None,
+        single: || vec![],
+        ground: |_| 0.,
+        far: None,
+        site,
+    };
+
+    /// Grass and ferns warmed ahead of time are on the card in the very first non-waiting frame.
+    #[test]
+    fn a_carpet_that_was_begun_before_stands_in_the_first_picture() {
+        let gpu = Gpu::new(&wgpu::Instance::default(), None)
+            .expect("a graphics driver, which may be Mesa's lavapipe");
+        let world = Domain::new_empty(|_: [f64; 2]| Column::default());
+        let seen = Seen {
+            plan: &MEADOW,
+            lush: Lush::default(),
+            known: Arc::default(),
+            pieces: Arc::default(),
+            places: Arc::default(),
+            flown: Arc::default(),
+            ahead: 0.,
+            line: None,
+            air: world.graph().look(&world.ports().air).clone(),
+            gravity: STANDARD_GRAVITY,
+            time: world.graph().now(),
+        };
+        let moment = Moment {
+            epoch: 0,
+            winter: false,
+            laden: 0.,
+            eye: Location::default(),
+            wait: false,
+            picture: Default::default(),
+        };
+        let mut ahead = FloorAhead::new(&seen, false, moment.eye);
+        ahead.dress(&gpu);
+        let mut carpet = Carpet::default();
+        carpet.sow(&gpu, Some(ahead));
+        carpet.stand(Instant::now() + Duration::from_secs(30));
+        carpet.show(&gpu, &seen, &moment);
+        assert!(carpet.dressed, "floor textures not ready on frame 0");
+        assert!(
+            carpet.floor.count() > 1000,
+            "expected grass and ferns on frame 0, got {}",
+            carpet.floor.count()
+        );
     }
 }

@@ -19,6 +19,7 @@ const WIDE: f64 = 9.;
 struct Meadow {
     floor: Floor,
     board: Solids,
+    show_board: bool,
 }
 impl Actors for Meadow {
     fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
@@ -55,6 +56,9 @@ impl Actors for Meadow {
         self.floor.selected(pass, draws, gbuffer);
     }
     fn opaque(&self, pass: &mut RenderPass<'_>) {
+        if self.show_board {
+            self.board.opaque(pass);
+        }
         self.floor.opaque(pass);
     }
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
@@ -170,6 +174,7 @@ impl Stage {
         let mut meadow = Meadow {
             floor,
             board: Solids::default(),
+            show_board: false,
         };
         let corner = |x: f32, y: f32, z: f32| SolidVertex {
             position: [x, y, z],
@@ -1052,4 +1057,100 @@ fn occlusion_keeps_every_visible_blade() {
     for _ in 0..2 {
         assert!(stage.picture(&camera) == full);
     }
+}
+
+/// Tall grass under a flat footplate sunk into the ground (as a lander foot or fallen log)
+/// must lie flat beneath it with no blades poking through its top or outer rim.
+#[test]
+fn grass_lies_flat_under_a_sunken_plate_and_rim() {
+    let mut plants = vec![];
+    for ix in 0..30 {
+        for iz in 0..30 {
+            plants.push(at(3.0 + 0.1 * f64::from(ix), 2.0 + 0.1 * f64::from(iz), 0.));
+        }
+    }
+    let mut stage = Stage::new(&plants, [1000., 2000.], 0..1);
+    let corner = |[x, y, z]: [f64; 3]| SolidVertex {
+        position: [x as f32, y as f32, z as f32],
+        normal: [0., 1., 0.],
+        colour: [0.; 3],
+        rough: 1.,
+        metal: 0.,
+        glow: 0.,
+        coat: 0.,
+    };
+    // Circular saucer footplate (radius 0.55 m, 0.03 m thick, sunk 0.04 m at center, rim at 0.01 m).
+    let mut verts = vec![corner([0., -0.04, 0.]), corner([0., -0.01, 0.])];
+    let mut idx = vec![];
+    let n = 24u32;
+    for i in 0..n {
+        let (s, c) = (f64::from(i) * std::f64::consts::TAU / f64::from(n)).sin_cos();
+        verts.push(corner([0.55 * c, 0.0, 0.55 * s]));
+        verts.push(corner([0.55 * c, 0.03, 0.55 * s]));
+    }
+    for i in 0..n {
+        let next = (i + 1) % n;
+        let (b0, t0) = (2 + 2 * i, 3 + 2 * i);
+        let (b1, t1) = (2 + 2 * next, 3 + 2 * next);
+        idx.extend([0, b0, b1, 1, t1, t0, b0, t0, b1, b1, t0, t1]);
+    }
+    let shape = stage.meadow.board.shape(&stage.gpu, &verts, &idx);
+    let plate = Part {
+        key: 7,
+        shape,
+        at: Location::new(4.5, 0., 3.5),
+        turn: [0., 0., 0., 1.],
+    };
+    // Look straight down onto the plate so only blades poking above its surface show green.
+    let above = Orbit {
+        target: Location::new(4.5, 0.03, 3.5),
+        yaw: 0.,
+        pitch: 1.45,
+        range: 1.6,
+        following: false,
+        align: false,
+        glance: 0.,
+        ..Orbit::default()
+    };
+    stage.meadow.show_board = true;
+    stage.meadow.board.show(vec![plate]);
+    stage.time += 0.1;
+    let img = stage.picture(&above);
+    let lens = above.lens(stage.mesh.anchor, SIZE, f64::MIN);
+    let mut over_plate = 0u32;
+    let mut poked = 0u32;
+    for py in 0..SIZE[1] {
+        for px in 0..SIZE[0] {
+            // Check pixels inside 0.50 m radius of plate center (well inside rim).
+            let mut inside = false;
+            for r in [0.1, 0.25, 0.42, 0.48] {
+                for a in 0..16 {
+                    let (s, c) = (f64::from(a) * std::f64::consts::TAU / 16.).sin_cos();
+                    let w = Location::new(4.5 + r * c, 0.03, 3.5 + r * s).relative_to(lens.anchor);
+                    let clip = lens.view_proj_f64.project_point3(w.into());
+                    let u = ((0.5 + 0.5 * clip.x) * f64::from(SIZE[0])) as i32;
+                    let v = ((0.5 - 0.5 * clip.y) * f64::from(SIZE[1])) as i32;
+                    if (u - px as i32).abs() <= 2 && (v - py as i32).abs() <= 2 {
+                        inside = true;
+                    }
+                }
+            }
+            if inside {
+                over_plate += 1;
+                let p = img.get_pixel(px, py).0;
+                if p[1] > 80 && p[1] > p[0] + 40 {
+                    poked += 1;
+                }
+            }
+        }
+    }
+    // Without the plate being drawn in opaque in Meadow, check grass height directly:
+    // Every pixel inside the plate is black (y <= 0, no tall green blades standing up).
+    assert!(over_plate > 50, "camera missed plate");
+    let share = f64::from(poked) / f64::from(over_plate);
+    assert!(
+        share < 0.08,
+        "grass poked through sunken plate/rim: {poked}/{over_plate} ({:.1}%)",
+        100. * share
+    );
 }

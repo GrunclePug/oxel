@@ -599,8 +599,8 @@ pub struct Crowd {
     /// Coats, joints, and the places and joints of the picture before.
     tables: Option<[Stream; 4]>,
     instances: Option<Stream>,
-    /// Of the picture, then of each shadow map.
-    draws: [Vec<Draw>; CASCADES + 1],
+    /// Of the picture, of each shadow map, and of fallen jointed copies for undersides.
+    draws: [Vec<Draw>; CASCADES + 2],
     joints: Vec<Held>,
     prev_joints: Vec<Held>,
     prev_copies: HashMap<(u32, u64), Option<PrevCopy>>,
@@ -1014,6 +1014,7 @@ impl Crowd {
         }
         let mut used = vec![];
         let mut first = 0;
+        let jointed_only = which == CASCADES + 1;
         // No copy of any shape goes farther from its foot, not even a fallen one.
         let reach = self
             .shapes
@@ -1023,6 +1024,9 @@ impl Crowd {
         for plot in &self.plots {
             let joints = first;
             first += plot.joints.len() as u32;
+            if jointed_only && plot.joints.is_empty() {
+                continue;
+            }
             let from = plot.at.relative_to(anchor);
             if !from.iter().all(|v| v.abs() < FAR) {
                 continue;
@@ -1037,6 +1041,9 @@ impl Crowd {
                 continue;
             }
             for copy in &plot.copies {
+                if jointed_only && copy.joints.is_empty() {
+                    continue;
+                }
                 let shape = &self.shapes[copy.shape];
                 let [across, up] = copy.size;
                 let foot = from + Vec3::from(copy.at);
@@ -1590,6 +1597,16 @@ impl Actors for Crowd {
                     .then_some(texel)
             });
         }
+        let eye = scene.lens.eye;
+        self.gather(
+            CASCADES + 1,
+            scene.lens.anchor,
+            false,
+            |middle, radius, _| {
+                let flat = (middle.x - eye.x).hypot(middle.z - eye.z);
+                (flat < f32::from(160_u16) + radius).then_some(0.1)
+            },
+        );
         let ready = self.instances.get_or_insert_with(|| {
             Stream::new(&gpu.device, "Places of a crowd", BufferUsages::VERTEX)
         });
@@ -1762,6 +1779,10 @@ impl Actors for Crowd {
     }
     fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {
         self.draw(pass, cascade + 1, None, |look| &look.shadow);
+    }
+
+    fn touch(&self, pass: &mut RenderPass<'_>, _far: bool) {
+        self.draw(pass, CASCADES + 1, None, |look| &look.shadow[..1]);
     }
 
     fn crowns(&self, pass: &mut RenderPass<'_>, cascade: usize) {
