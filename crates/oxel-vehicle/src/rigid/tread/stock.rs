@@ -77,6 +77,14 @@ struct Attachment {
     last: [u16; 2],
 }
 impl Attachment {
+    /// A bonded patch cannot fly off while part of it is under the tyre.
+    fn touches(&self, phase: f64, half: f64) -> bool {
+        let start = f64::from(self.first[0]) * DTHETA;
+        let end = (f64::from(self.last[0]) + 1.) * DTHETA;
+        let arc = ((start + end) * 0.5 - phase).rem_euclid(TAU);
+        arc.min(TAU - arc) < half + (end - start) * 0.5
+    }
+
     fn accumulate(&mut self, k: usize, mass: f64, area: f64, bin_area: f64) {
         if mass == 0. {
             return;
@@ -722,6 +730,12 @@ impl Passage {
                 } else {
                     // In free fall the gravitational and frame accelerations
                     // cancel. On a loaded wheel the bottom releases first.
+                    // Releasing by the centre alone lets the same lug
+                    // refill and shed once per step as its trailing edge
+                    // rolls out. Wait for the last occupied bin to clear.
+                    if self.contact && area.touches(self.phase, self.half) {
+                        continue;
+                    }
                     if radial <= 0. || demand <= bond(s, t.bulk) * s.area {
                         continue;
                     }

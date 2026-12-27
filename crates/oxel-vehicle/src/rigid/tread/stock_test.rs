@@ -397,3 +397,17 @@ fn rejected_phase_stays_at_its_own_centre_when_the_other_phase_detaches() {
         (kinetic(&v) + 0.5 * snow.snow_kg * dot(snow.velocity, snow.velocity) - e).abs() < 1e-8
     );
 }
+
+#[test]
+fn the_last_bin_of_a_lug_must_clear_the_contact() {
+    let mut patch = Attachment::default();
+    patch.accumulate(0, 1., 1., 1.);
+    patch.accumulate(3 * ACROSS, 1., 1., 1.);
+    let half = 2. * DTHETA;
+    for phase in [-1., 5., AROUND as f64 - 1.] {
+        assert!(patch.touches(phase * DTHETA, half));
+    }
+    for phase in [-3., 7., AROUND as f64 - 3.] {
+        assert!(!patch.touches(phase * DTHETA, half));
+    }
+}

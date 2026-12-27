@@ -30,13 +30,16 @@ use std::collections::BTreeMap;
 fn take_snow(
     cell: &mut crate::ground::GroundCell,
     depth: f64,
-    [pressure, covered]: [f64; 2],
+    [pressure, covered, before]: [f64; 3],
     area: f64,
     now: f64,
 ) -> rig::Cargo {
     let density = cell.density();
     let snow = cell.env.snow(now);
-    let loose = (1. - snow.carries(covered) / pressure).max(0.);
+    // The lugs shear while the tyre packs the snow. Using only its final
+    // strength misses more of the loose snow the longer the step lasts.
+    let loose_at = |strength: f64| (1. - strength / pressure).max(0.);
+    let loose = 0.5 * (loose_at(before) + loose_at(snow.carries(covered)));
     let ice = cell.lift_snow(depth * loose / cell.env.snow_depth);
     if ice <= 0. {
         return Default::default();
@@ -59,6 +62,8 @@ struct Bearing {
     key: Key,
     share: f64,
     area: f64,
+    /// Pressure the snow could carry before the wheel pressed, Pa.
+    carried: f64,
 }
 
 oxel_systems::params! {
@@ -805,6 +810,7 @@ impl Coupling {
             key,
             share,
             area: patch,
+            carried,
         } in &footprint
         {
             let Some(Spot { sheet: t, cell: i }) = self.spot(key) else {
@@ -852,7 +858,7 @@ impl Coupling {
                 (
                     [0.; 4],
                     [0.; 4],
-                    take_snow(cell, depth, [lugs, covered / area], area, now),
+                    take_snow(cell, depth, [lugs, covered / area, carried], area, now),
                 )
             } else {
                 (
@@ -1595,13 +1601,14 @@ impl Road for Coupling {
         let (serial, now) = (self.map.serial, self.map.now + self.elapsed);
         let marks = self.marks;
         let mut shoves = std::mem::take(&mut self.shoves);
-        let footprint = std::mem::take(&mut self.footprint);
-        for &Bearing {
-            key,
-            share: w,
-            area: patch,
-        } in &footprint
-        {
+        let mut footprint = std::mem::take(&mut self.footprint);
+        for bearing in &mut footprint {
+            let Bearing {
+                key,
+                share: w,
+                area: patch,
+                ..
+            } = *bearing;
             if w <= 0. || patch <= 0. {
                 continue;
             }
@@ -1639,6 +1646,7 @@ impl Road for Coupling {
                     passes,
                     dt: c.dt,
                 };
+                bearing.carried = s.env.snow(now).carries(fraction);
                 s.env.press_snow(load, now);
                 // What is left lies under all of the tyre, whose mean pressure squeezes it
                 // out. A single lug only presses its own shape into it.
@@ -2103,6 +2111,7 @@ mod tests {
                 key: k,
                 share: a,
                 area,
+                ..
             } in &b.footprint
             {
                 patch_area += area;
