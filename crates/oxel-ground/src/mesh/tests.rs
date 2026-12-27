@@ -1181,7 +1181,7 @@ mod banks {
             }
         }
         assert!(
-            worst_case < 0.3 && bias < 0.35,
+            worst_case < 0.3 && bias < 0.05,
             "{worst_case} cells around a line off by {bias}"
         );
     }

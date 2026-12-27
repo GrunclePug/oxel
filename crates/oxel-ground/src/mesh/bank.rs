@@ -296,7 +296,7 @@ impl Level {
         let bed = self.samples[here].height;
         // A separable [1, 2, 1] filter gives both diagonals equal weight.
         let mut samples = [[0.; 3]; 9];
-        let (mut water, mut square, mut weight) = (0., 0., 0.);
+        let (mut water, mut full, mut weight) = (0., 0_f64, 0.);
         for (i, sample) in samples.iter_mut().enumerate() {
             let [dx, dz] = [i as i32 % 3 - 1, i as i32 / 3 - 1];
             let Some([x, z]) = self.beside(tx, tz, [dx, dz]) else {
@@ -308,16 +308,17 @@ impl Level {
             let w = f64::from((2 - dx.abs()) * (2 - dz.abs()));
             *sample = [h, rise, w];
             water += w * h;
-            square += w * h * h;
+            full = full.max(h);
             weight += w;
         }
         if water <= 0. {
             return shows;
         }
-        let mean = square / water;
+        // A partly covered cell contributes to the area, but must not
+        // lower the estimate of full depth and push the edge outwards.
         let (mut covers, mut ground, mut level) = (0., 0., 0.);
         for [h, rise, w] in samples {
-            covers += w * (2. * (h / mean).min(1.) - 1.);
+            covers += w * (2. * (h / full) - 1.);
             ground += w * h * rise;
             level += w * h * (rise + h);
         }
@@ -332,11 +333,11 @@ impl Level {
         let bend = (0..4)
             .map(|i| (samples[i][1] + samples[8 - i][1]).abs())
             .fold(0., f64::max);
-        let ratio = follows / (rises + water * (0.25 * mean * mean + bend * bend));
+        let ratio = follows / (rises + water * (0.25 * full * full + bend * bend));
         let share = ease(ratio, RUNS);
         // At a concave corner the neighbours alone can cover half the
         // filter. Never show more than has arrived in the middle.
-        let margin = (mean * covers / weight).min(own);
+        let margin = (full * covers / weight).min(own);
         shows + edge * share * (margin - shows)
     }
 
