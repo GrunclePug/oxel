@@ -267,19 +267,43 @@ fn a_thin_cover_of_gravel_on_rock_stays_level() {
     ];
     assert!(deep[0] > 0.005 && deep[1] > 0.002, "{deep:?}");
 }
-#[test]
-#[ignore = "known failure: the depth of a locked wheel goes by the law of a driving one"]
-fn a_nearly_locked_wheel_digs_itself_into_sand() {
-    // Smith and Turnage 1975, as in the rig `tyre/braked-to-a-stop-on-dry-sand`: 0.117 of
-    // the diameter, and another run a tenth more.
-    let bed = Column {
+/// The bed of the rig `tyre/braked-to-a-stop-on-dry-sand`.
+fn dry_sand() -> Column {
+    Column {
         soil: [0., 0.6, 0., 0.],
         compaction: 0.2,
         moisture: 0.01,
         ..Column::default()
-    };
-    let depth = sits(bed, 1. / 60., [1.5, -0.94], 9205.) / (2. * RADIUS);
+    }
+}
+#[test]
+fn a_nearly_locked_wheel_digs_itself_into_sand() {
+    // Smith and Turnage 1975, as in that rig: 0.117 of the diameter, and another run a tenth
+    // more.
+    let depth = sits(dry_sand(), 1. / 60., [1.5, -0.94], 9205.) / (2. * RADIUS);
     assert!((0.0975..0.134).contains(&depth), "{depth} of the diameter");
+}
+#[test]
+fn a_brake_digs_little_until_the_wheel_nearly_locks() {
+    // What skid adds to the depth of a rolling wheel, over what it adds at 94 %. The least and
+    // the most in the eight runs on dry sand that went so far (Smith and Turnage 1975, table II).
+    let depth = |skid: f64| sits(dry_sand(), 1. / 60., [1.5, -skid], 9205.);
+    let rolling = depth(0.);
+    let whole = depth(0.94) - rolling;
+    for (skid, least, most, sinkage) in [
+        (0.2, 0., 0.043, 0.0064),
+        (0.45, 0.103, 0.28, 0.029),
+        (0.71, 0.601, 0.744, 0.0763),
+    ] {
+        let share = (depth(skid) - rolling) / whole;
+        // The rig leaves 0.005 of the diameter and a tenth of the depth as room. Here two
+        // depths are compared, and at 94 % skid had added 0.114 of the diameter.
+        let room = 0.005_f64.hypot(0.005 + 0.1 * sinkage) / 0.114;
+        assert!(
+            (least - room..most + room).contains(&share),
+            "{share} at skid {skid}, measured {least} to {most}"
+        );
+    }
 }
 #[test]
 fn a_rut_is_as_deep_at_any_tick() {

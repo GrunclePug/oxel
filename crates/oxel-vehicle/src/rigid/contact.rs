@@ -328,8 +328,9 @@ impl<const W: usize> Patch<W> {
         let hub = self.hub.speed(m);
         if let Some(track) = &mut self.track {
             let slip = [self.long.speed(m), self.side.speed(m)];
-            let [digs, _] = slipping(hub, slip);
-            self.footing = track.footing((j + self.beside) * self.dry / h, digs);
+            let [digs, _, braked] = slipping(hub, slip);
+            let load = (j + self.beside) * self.dry / h;
+            self.footing = track.partly_braked(load, digs, braked);
             let drives = hub.abs() < (hub - slip[0]).abs();
             let drag = self.footing.resistance(self.hole, drives);
             self.resist(drag * self.dry, loss);
@@ -350,8 +351,8 @@ impl<const W: usize> Patch<W> {
         let track = &mut self.track;
         let mut cap = |impulse: [f64; 2], slip: [f64; 2]| match track {
             Some(track) => {
-                let slip = slipping(hub + hub_term * impulse[0], slip)[1];
-                track.footing(whole, slip).grip * tread * borne
+                let [_, slip, braked] = slipping(hub + hub_term * impulse[0], slip);
+                track.partly_braked(whole, slip, braked).grip * tread * borne
             }
             None => grip * borne,
         };
@@ -662,16 +663,26 @@ pub(super) const REST: f64 = 0.01;
 
 /// Slip of a wheel whose hub moves along the bed at this speed and its tread over
 /// the bed at `over`, in m/s: what digs and holds the wheel back, and what the bed
-/// grips it with. Below `REST` the ratio of the two speeds turns into the noise of
-/// a wheel at rest. That one digs no more and has the full strength of the bed.
-fn slipping(hub: f64, over: [f64; 2]) -> [f64; 2] {
+/// grips it with, and the share of it that is a brake's. Below `REST` the ratio of
+/// the two speeds turns into the noise of a wheel at rest. That one digs no more and
+/// has the full strength of the bed.
+fn slipping(hub: f64, over: [f64; 2]) -> [f64; 3] {
     let pace = hub.abs().max((hub - over[0]).abs());
     let slip = over[0].hypot(over[1]) / pace.max(f64::MIN_POSITIVE);
     let moving = (pace / REST).min(1.);
     let going = (pace.max(over[1].abs()) / REST).min(1.);
     // It is a share of the way: sideways too, a wheel digs no more than one that
     // spins on the spot.
-    [slip.min(1.) * going * going, slip.max(1. - moving)]
+    let digs = slip.min(1.) * going * going;
+    // A free wheel that slides sideways turns about as fast as it rolls, now a hair slower
+    // and now faster, so nothing may jump between the two. A wheel at rest has no brake's
+    // share at all, and gets all of it at twice that speed.
+    let braked = if (hub - over[0]).abs() < hub.abs() {
+        (pace / REST - 1.).clamp(0., 1.) * (over[0] / over[0].hypot(over[1])).powi(2)
+    } else {
+        0.
+    };
+    [digs, slip.max(1. - moving), braked]
 }
 
 /// Share of the load that already pushes the hub back because the tyre leans on

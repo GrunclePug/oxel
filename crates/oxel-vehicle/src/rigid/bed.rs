@@ -30,11 +30,21 @@ const STATIONS: [(f64, f64); 5] = [
     (0.953089922969332, 0.118463442528095),
 ];
 
-/// How many times deeper than at rest a wheel sits that slips. The form is that
-/// of Lyasko (2010), from memory. It meets a pickup tyre on tilled sandy loam from
+/// How many times deeper than at rest a wheel sits whose tread drives or slides
+/// sideways. The form is that of Lyasko (2010), from memory. It meets a pickup tyre on tilled sandy loam from
 /// 10 to 75 % slip within 0.02 of the diameter (Naranjo 2013), unfitted.
 fn dug(slip: f64) -> f64 {
     (1. + slip) / (1. - 0.5 * slip)
+}
+
+/// The same for a wheel that is braked, by its skid. It drags the soil forward under a share
+/// of its arc that grows about as the skid does, and over a way that does so too. So what it
+/// digs goes with the square, as in nine runs of two tyres braked on dry sand (Smith and
+/// Turnage 1975, AFWL-TR-74-315, table II). The factor is fitted to the angles at which a
+/// braked rigid wheel met loose dry sand at 5 to 74 % of skid (AD0451678, 1964, figures 27 to
+/// 37). They are read to some 1.5 degrees, which gives 4 to 5. Other soils were not measured.
+fn shoved(skid: f64) -> f64 {
+    1. + 4.5 * skid * skid
 }
 
 /// Dry sand carries a wheel better at speed. The sand number of the same pull at
@@ -164,7 +174,8 @@ pub struct Track {
     stiffness: f64,
     /// Pressure at each station over that at the greatest depth.
     share: [[f64; STATIONS.len()]; SLIPS.len()],
-    rows: [(i32, Row); 2],
+    /// Those of a tread that drives, then those of a braked one.
+    rows: [[(i32, Row); 2]; 2],
 }
 
 fn peak(slip: f64) -> f64 {
@@ -187,7 +198,7 @@ impl Track {
             width: tyre.width,
             stiffness: tyre.stiffness,
             share,
-            rows: [(i32::MIN, Row::default()); 2],
+            rows: [[(i32::MIN, Row::default()); 2]; 2],
         }
     }
     /// Half the chord that the wheel cuts off at this depth.
@@ -199,29 +210,46 @@ impl Track {
         &self.bed
     }
 
-    /// Loads outside 60 N to 8 MN count as the nearest.
+    /// Slip is negative where the wheel is braked. Loads outside 60 N to 8 MN count as the
+    /// nearest.
     pub fn footing(&mut self, load: f64, slip: f64) -> Footing {
         let load = load.clamp(64., 8e6);
         let octave = load.log2().floor() as i32;
-        if self.rows[0].0 != octave {
-            self.rows = if self.rows[1].0 == octave {
-                [self.rows[1], (octave + 1, self.row(octave + 1))]
-            } else if self.rows[0].0 == octave + 1 {
-                [(octave, self.row(octave)), self.rows[0]]
+        let braked = slip < 0.;
+        let side = usize::from(braked);
+        let kept = self.rows[side];
+        if kept[0].0 != octave {
+            self.rows[side] = if kept[1].0 == octave {
+                [kept[1], (octave + 1, self.row(octave + 1, braked))]
+            } else if kept[0].0 == octave + 1 {
+                [(octave, self.row(octave, braked)), kept[0]]
             } else {
-                [octave, octave + 1].map(|o| (o, self.row(o)))
+                [octave, octave + 1].map(|o| (o, self.row(o, braked)))
             };
         }
+        let rows = &self.rows[side];
         let slip = slip.abs().min(1.);
         let k = SLIPS
             .partition_point(|&s| s < slip)
             .clamp(1, SLIPS.len() - 1);
         let t = (slip - SLIPS[k - 1]) / (SLIPS[k] - SLIPS[k - 1]);
-        let [low, high] = [&self.rows[0].1, &self.rows[1].1].map(|r| r[k - 1].towards(r[k], t));
+        let [low, high] = [&rows[0].1, &rows[1].1].map(|r| r[k - 1].towards(r[k], t));
         low.towards(high, load / f64::from(octave).exp2() - 1.)
     }
 
-    fn row(&self, octave: i32) -> Row {
+    /// The same where only this share of the slip is a brake's.
+    pub(super) fn partly_braked(&mut self, load: f64, slip: f64, share: f64) -> Footing {
+        if share <= 0. {
+            self.footing(load, slip)
+        } else if share >= 1. {
+            self.footing(load, -slip)
+        } else {
+            let braked = self.footing(load, -slip);
+            self.footing(load, slip).towards(braked, share)
+        }
+    }
+
+    fn row(&self, octave: i32, braked: bool) -> Row {
         let load = f64::from(octave).exp2();
         let Self { radius, width, .. } = *self;
         let Bed {
@@ -280,7 +308,8 @@ impl Track {
                 }
                 [grip, drag].map(|f| f * width / load)
             };
-            let depth = (z * dug(slip)).min(radius);
+            let digs = if braked { shoved(slip) } else { dug(slip) };
+            let depth = (z * digs).min(radius);
             let [grip, deep] = forces(depth);
             let pressed = lerp(z, depth, ASIDE);
             let drag = forces(pressed)[1];

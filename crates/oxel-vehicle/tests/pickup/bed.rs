@@ -75,6 +75,13 @@ fn load_and_slip_change_a_wheel_without_steps() {
             assert!(pair[1].grip >= pair[0].grip, "slip never costs grip");
             assert!(far(pair[0], pair[1]) < 0.12, "{load} N: {pair:?}");
         }
+        // From a locked wheel over one that rolls to one that spins on the spot.
+        let row: Vec<_> = (-200..=200)
+            .map(|i| track.footing(load, f64::from(i) / 200.))
+            .collect();
+        for pair in row.windows(2) {
+            assert!(far(pair[0], pair[1]) < 0.12, "{load} N: {pair:?}");
+        }
         if let Some(last) = &last {
             for (a, b) in last.iter().zip(&row) {
                 assert!(far(*a, *b) < 0.02, "{load} N: {a:?} {b:?}");
