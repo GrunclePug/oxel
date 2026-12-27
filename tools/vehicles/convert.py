@@ -37,9 +37,6 @@ import urllib.request
 from pathlib import Path
 
 import numpy as np
-from embreex import rtcore_scene
-from embreex.mesh_construction import TriangleMesh
-from PIL import Image
 
 ROOT = Path(__file__).parents[2]
 KINDS = {5120: "i1", 5121: "u1", 5122: "<i2", 5123: "<u2", 5125: "<u4", 5126: "<f4"}
@@ -92,6 +89,8 @@ class Source:
 
     def picture(self, texture):
         """Linear colours of a picture."""
+        from PIL import Image
+
         source = self.json["textures"][texture["index"]]["source"]
         if source not in self.pictures:
             view = self.json["bufferViews"][self.json["images"][source]["bufferView"]]
@@ -561,6 +560,9 @@ def seen(scene, places, normals):
 
 
 def scene_of(pieces):
+    from embreex import rtcore_scene
+    from embreex.mesh_construction import TriangleMesh
+
     scene = rtcore_scene.EmbreeScene()
     faces = np.concatenate([p.places[p.faces] for p in pieces]).astype("f4")
     TriangleMesh(scene, faces)
@@ -583,7 +585,7 @@ def shaded(parts):
         scene = scene_of(part.pieces) if key in wheels else whole
         kept = []
         for piece in part.pieces:
-            open_, out = seen(scene, piece.places, piece.normals)
+            open_, _ = seen(scene, piece.places, piece.normals)
             corners = piece.places[piece.faces]
             flat = np.cross(
                 corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]
@@ -627,12 +629,11 @@ def plain(value):
     return round(float(value), 5) if isinstance(value, (float, np.floating)) else value
 
 
-def write(path, title, parts):
+def write(path, title, parts, *, generator="tools/vehicles/convert.py"):
     out = {
         "asset": {
             "version": "2.0",
-            "generator": "tools/vehicles/convert.py",
-            "copyright": f'"{title}" by {CREDIT}, cut into parts, colours in corners',
+            "generator": generator,
         },
         "extensionsUsed": ["KHR_mesh_quantization"],
         "extensionsRequired": ["KHR_mesh_quantization"],
@@ -644,6 +645,8 @@ def write(path, title, parts):
         "accessors": [],
         "bufferViews": [],
     }
+    if title is not None:
+        out["asset"]["copyright"] = f'"{title}" by {CREDIT}, cut into parts, colours in corners'
     data, materials, meshes, count = bytearray(), {}, [], 0
 
     def put(array, kind, width, target, **more):
