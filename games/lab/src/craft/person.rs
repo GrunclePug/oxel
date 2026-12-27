@@ -57,8 +57,9 @@ pub const CARD: Card = Card {
             tool_tuning: Tuned::default(),
             attending: None,
             tool_pose: None,
-            saw_cutting: false,
+            saw_job: None,
             saw_timer: 0.,
+            saw_watch_yaw: None,
             dig_click: None,
             rigging: None,
             floors: vec![],
@@ -133,6 +134,16 @@ fn tool_shapes() -> Vec<DrawShape> {
 /// Carried vehicle winch hook: `(vehicle_slot, local_hook_offset)`.
 type Rigging = (Slot, [f64; 3]);
 
+/// Pending chainsaw cut: walk up to the bark, feed the bar through the trunk, then sever.
+#[derive(Clone, Copy, Debug)]
+struct SawJob {
+    at: Location,
+    radius: f64,
+    depth: f64,
+    reached: f64,
+    cutting: bool,
+}
+
 struct Walk {
     who: Person,
     hands: Hands,
@@ -143,10 +154,11 @@ struct Walk {
     attending: Option<Worker>,
     /// Latest world-relative tool pose for drawing chainsaw / hook / rope.
     tool_pose: Option<Placed>,
-    /// Whether a chainsaw cut stroke is currently in progress.
-    saw_cutting: bool,
-    /// Seconds to keep the chainsaw out after a cut completes.
+    /// Active chainsaw approach and bar-in-wood cut job.
+    saw_job: Option<SawJob>,
+    /// Seconds to keep the chainsaw out after a cut completes, and yaw to keep facing.
     saw_timer: f64,
+    saw_watch_yaw: Option<f64>,
     /// Single-click shovel stroke waiting for the blade to bite.
     dig_click: Option<(Location, Brush)>,
     /// Vehicle winch hook currently carried in both hands.
@@ -169,8 +181,9 @@ impl Craft for Walk {
         self.wield.clear();
         self.attending = None;
         self.tool_pose = None;
-        self.saw_cutting = false;
+        self.saw_job = None;
         self.saw_timer = 0.;
+        self.saw_watch_yaw = None;
         self.dig_click = None;
         self.rigging = None;
         self.placed += 1;
@@ -204,6 +217,46 @@ impl Craft for Walk {
                 ..Intent::from_view(c.throttle, c.steer, [yaw, -down])
             }
         });
+        let player_moves = wants.go != [0.; 2] || wants.jump || wants.crouch;
+        if let Some(job) = self.saw_job {
+            if player_moves {
+                // Player movement cancels walk-up or cutting immediately.
+                self.saw_job = None;
+                self.wield.set_saw_cut(None);
+                self.wield.clear();
+                self.tool_pose = None;
+            } else {
+                let rel = job.at.relative_to(self.who.at());
+                let dist = rel[0].hypot(rel[2]);
+                let yaw = rel[0].atan2(rel[2]);
+                let want = job.radius + self.tool_tuning.saw_standoff;
+                let err = dist - want;
+                let go = if !job.cutting && err.abs() > self.tool_tuning.bench_close && dist > 1e-3
+                {
+                    let step_dir = err.signum();
+                    let pace = (err.abs() / self.tool_tuning.saw_pace_span)
+                        .min(self.tool_tuning.saw_pace_max);
+                    [
+                        rel[0] / dist * step_dir * pace,
+                        rel[2] / dist * step_dir * pace,
+                    ]
+                } else {
+                    [0.; 2]
+                };
+                self.who.intent = Intent {
+                    go,
+                    face: Some(yaw),
+                    ..Intent::default()
+                };
+                return;
+            }
+        } else if self.saw_timer > 0. && !player_moves && self.saw_watch_yaw.is_some() {
+            self.who.intent = Intent {
+                face: self.saw_watch_yaw,
+                ..wants
+            };
+            return;
+        }
         self.who.intent = self.hands.steer(helm, &self.who, wants, dt);
     }
     fn act(&mut self, world: &mut Domain, dt: f64) {
@@ -226,8 +279,9 @@ impl Craft for Walk {
         if worker.is_some() {
             self.wield.clear();
             self.tool_pose = None;
-            self.saw_cutting = false;
+            self.saw_job = None;
             self.saw_timer = 0.;
+            self.saw_watch_yaw = None;
             self.dig_click = None;
             self.rigging = None;
         }
@@ -240,13 +294,20 @@ impl Craft for Walk {
     }
     fn tree_tool(&mut self, action: TreeTool) {
         match action {
-            TreeTool::Saw(at) => {
+            TreeTool::Saw { at, radius } => {
                 self.rigging = None;
                 self.wield.set_anchor(None);
                 self.wield.equip(Some(ToolSpec::chainsaw()));
-                self.wield.trigger(at);
-                self.saw_cutting = true;
+                self.wield.set_saw_cut(None);
+                self.saw_job = Some(SawJob {
+                    at,
+                    radius,
+                    depth: 0.,
+                    reached: 0.,
+                    cutting: false,
+                });
                 self.saw_timer = 0.;
+                self.saw_watch_yaw = None;
                 if self.who.intent.go == [0.; 2] {
                     let rel = at.relative_to(self.who.at());
                     if rel[0].hypot(rel[2]) > self.tool_tuning.face_min {
@@ -256,8 +317,10 @@ impl Craft for Walk {
             }
             TreeTool::PickHook(slot, local) => {
                 self.rigging = Some((slot, local));
-                self.saw_cutting = false;
+                self.saw_job = None;
                 self.saw_timer = 0.;
+                self.saw_watch_yaw = None;
+                self.wield.set_saw_cut(None);
                 self.wield.equip(Some(ToolSpec::hook()));
             }
             TreeTool::DropHook => {
@@ -296,31 +359,102 @@ impl Craft for Walk {
             self.tool_pose = bite.filter(|b| b.visible).map(|b| b.pose);
             return ToolOut::default();
         }
-        if self.saw_cutting || self.saw_timer > 0. {
-            // Face the tree trunk while cutting so the guide bar enters the wood.
-            if self.saw_cutting
-                && self.who.intent.go == [0.; 2]
-                && let Some(at) = self.wield.target()
+        if let Some(mut job) = self.saw_job {
+            let rel = job.at.relative_to(self.who.at());
+            let dist = rel[0].hypot(rel[2]);
+            let yaw = rel[0].atan2(rel[2]);
+            let want = job.radius + self.tool_tuning.saw_standoff;
+            let yaw_err = (yaw - self.who.yaw())
+                .sin()
+                .atan2((yaw - self.who.yaw()).cos())
+                .abs();
+            // Begin cutting only once walked up to the bark and facing the trunk.
+            if !job.cutting
+                && (dist - want).abs() <= self.tool_tuning.saw_near_band
+                && yaw_err <= self.tool_tuning.saw_yaw_tol
             {
-                let rel = at.relative_to(self.who.at());
-                if rel[0].hypot(rel[2]) > self.tool_tuning.face_min {
-                    self.who.intent.face = Some(rel[0].atan2(rel[2]));
-                }
+                job.cutting = true;
+                self.wield.trigger(job.at);
             }
-            let bite = self.wield.step(&mut self.who, None, false, dt);
+            // Abort without cutting if forced out of cutting range while sawing.
+            if job.cutting && dist > want + self.tool_tuning.saw_abort_far {
+                self.saw_job = None;
+                self.wield.stop_stroke();
+                self.wield.clear();
+                self.tool_pose = None;
+                return ToolOut {
+                    saw_cancelled: true,
+                    ..ToolOut::default()
+                };
+            }
+            self.wield.equip(Some(ToolSpec::chainsaw()));
+            self.wield
+                .set_saw_cut(job.cutting.then_some((job.radius, job.depth)));
+            let bite = self.wield.step(&mut self.who, Some(job.at), false, dt);
             self.tool_pose = bite.filter(|b| b.visible).map(|b| b.pose);
-            let sawed = bite.is_some_and(|b| b.finished);
-            if sawed {
-                self.saw_cutting = false;
-                self.saw_timer = self.tool_tuning.saw_linger;
-            } else if !self.saw_cutting {
-                self.saw_timer = (self.saw_timer - dt).max(0.);
-                if self.saw_timer <= 0. {
+            let dir = if dist > 1e-6 {
+                [rel[0] / dist, rel[2] / dist]
+            } else {
+                [yaw.sin(), yaw.cos()]
+            };
+            if job.cutting
+                && let Some([b0, b1]) = bite.and_then(|b| b.bar)
+                && let Some(pen) = bar_penetration(
+                    b0,
+                    b1,
+                    job.at,
+                    job.radius,
+                    self.tool_tuning.saw_pad,
+                    dir,
+                    self.tool_tuning.saw_vert_band,
+                )
+            {
+                job.reached = job.reached.max(pen);
+                let cut_time = (self.tool_tuning.saw_cut_base
+                    + self.tool_tuning.saw_cut_per_m * 2. * job.radius)
+                    .max(self.tool_tuning.min_cycle);
+                job.depth = (job.depth + dt / cut_time).min(1.);
+                if job.depth >= 1. {
+                    let need = 1.
+                        - self.tool_tuning.saw_pad
+                            / (2. * job.radius).max(self.tool_tuning.saw_pad);
+                    if job.reached >= need {
+                        let span = b1.relative_to(b0);
+                        let bar_mid = b0.translated([0.5 * span[0], 0.5 * span[1], 0.5 * span[2]]);
+                        self.saw_job = None;
+                        self.saw_timer = self.tool_tuning.saw_linger;
+                        self.saw_watch_yaw = Some(yaw);
+                        self.wield.stop_stroke();
+                        return ToolOut {
+                            bite: None,
+                            sawed: Some(bar_mid),
+                            saw_cancelled: false,
+                        };
+                    }
+                    // Bar finished feeding without crossing a too-thick trunk; abort without severing.
+                    self.saw_job = None;
+                    self.wield.stop_stroke();
                     self.wield.clear();
                     self.tool_pose = None;
+                    return ToolOut {
+                        saw_cancelled: true,
+                        ..ToolOut::default()
+                    };
                 }
             }
-            return ToolOut { bite: None, sawed };
+            self.saw_job = Some(job);
+            return ToolOut::default();
+        }
+        if self.saw_timer > 0. {
+            let bite = self.wield.step(&mut self.who, None, false, dt);
+            self.tool_pose = bite.filter(|b| b.visible).map(|b| b.pose);
+            self.saw_timer = (self.saw_timer - dt).max(0.);
+            if self.saw_timer <= 0. {
+                self.wield.clear();
+                self.tool_pose = None;
+                self.saw_watch_yaw = None;
+            }
+            return ToolOut::default();
         }
 
         let shovel_tool = matches!(
@@ -466,6 +600,52 @@ impl Craft for Walk {
         shown
     }
 }
+/// How far (0 at near bark to 1 at far bark) the rendered chainsaw bar segment `[b0, b1]`
+/// penetrates across the trunk cylinder at `trunk` along approach direction `dir`.
+fn bar_penetration(
+    b0: Location,
+    b1: Location,
+    trunk: Location,
+    radius: f64,
+    pad: f64,
+    dir: [f64; 2],
+    vert: f64,
+) -> Option<f64> {
+    let p0 = b0.relative_to(trunk);
+    let p1 = b1.relative_to(trunk);
+    let reach = radius + pad;
+    let dx = p1[0] - p0[0];
+    let dz = p1[2] - p0[2];
+    let a = dx * dx + dz * dz;
+    let b = p0[0] * dx + p0[2] * dz;
+    let c = p0[0] * p0[0] + p0[2] * p0[2] - reach * reach;
+    let (t0, t1) = if a > 1e-9 {
+        let disc = b * b - a * c;
+        if disc < 0. {
+            return None;
+        }
+        let s = disc.sqrt();
+        let r0 = (-b - s) / a;
+        let r1 = (-b + s) / a;
+        if r1 < 0. || r0 > 1. {
+            return None;
+        }
+        (r0.max(0.), r1.min(1.))
+    } else if c <= 0. {
+        (0., 1.)
+    } else {
+        return None;
+    };
+    let y0 = p0[1] + (p1[1] - p0[1]) * t0;
+    let y1 = p0[1] + (p1[1] - p0[1]) * t1;
+    if y0.abs().min(y1.abs()) > vert && y0.signum() == y1.signum() {
+        return None;
+    }
+    let along = |t: f64| (p0[0] + dx * t) * dir[0] + (p0[2] + dz * t) * dir[1];
+    let deepest = along(t0).max(along(t1));
+    Some(((deepest + radius) / (2. * radius).max(pad)).clamp(0., 1.))
+}
+
 impl Walk {
     fn apply_worker_hands(&mut self, worker: Worker) {
         let hips = self.who.hips();
@@ -831,5 +1011,62 @@ mod tests {
                 assert!(free, "{name} at {rate} Hz: they stay at {at:.2?}");
             }
         }
+    }
+
+    #[test]
+    fn bar_penetration_rejects_disjoint_bars_and_tracks_depth() {
+        let trunk = Location::new(0., 1., 0.);
+        let dir = [0., 1.];
+        let (r, pad, vert) = (0.2, 0.02, 0.5);
+        // Entirely before the near bark: must not register contact.
+        assert_eq!(
+            bar_penetration(
+                Location::new(0., 1., -0.7),
+                Location::new(0., 1., -0.3),
+                trunk,
+                r,
+                pad,
+                dir,
+                vert
+            ),
+            None
+        );
+        // Entirely beyond the far bark: must not register contact.
+        assert_eq!(
+            bar_penetration(
+                Location::new(0., 1., 0.3),
+                Location::new(0., 1., 0.7),
+                trunk,
+                r,
+                pad,
+                dir,
+                vert
+            ),
+            None
+        );
+        // Halfway into the trunk (tip at centre): ~0.5.
+        let half = bar_penetration(
+            Location::new(0., 1., -0.4),
+            Location::new(0., 1., 0.0),
+            trunk,
+            r,
+            pad,
+            dir,
+            vert,
+        )
+        .expect("bar inside trunk");
+        assert!((half - 0.5).abs() < 1e-6, "got {half}");
+        // Crosses completely through the far bark: 1.0.
+        let full = bar_penetration(
+            Location::new(0., 1., -0.3),
+            Location::new(0., 1., 0.3),
+            trunk,
+            r,
+            pad,
+            dir,
+            vert,
+        )
+        .expect("bar crosses trunk");
+        assert!((full - 1.0).abs() < 1e-6, "got {full}");
     }
 }

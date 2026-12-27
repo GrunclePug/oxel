@@ -275,15 +275,17 @@ pub struct ToolOrder {
 pub struct ToolOut {
     /// Shovel blade bite: where the cutting edge is, which brush, and effective time.
     pub bite: Option<(Location, oxel_ground::Brush, f64)>,
-    /// Chainsaw finished sweeping through the trunk this tick.
-    pub sawed: bool,
+    /// Chainsaw finished cutting through the trunk with the guide bar at this world point.
+    pub sawed: Option<Location>,
+    /// Active saw job was cancelled (walked away or out of reach).
+    pub saw_cancelled: bool,
 }
 
 /// A tree or winch action requested on foot via G.
 #[derive(Clone, Copy, Debug)]
 pub enum TreeTool {
-    /// Swing the chainsaw through the trunk at this world location.
-    Saw(Location),
+    /// Walk up to the trunk at `at` (radius `radius` m) and saw where the guide bar meets the bark.
+    Saw { at: Location, radius: f64 },
     /// Pick up the winch hook from this vehicle body and its local hook offset.
     PickHook(oxel_ground::systems::Slot, [f64; 3]),
     /// Release the carried winch hook (after tying to a tree or dropping it).

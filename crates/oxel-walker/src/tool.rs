@@ -26,6 +26,28 @@ params! {
         pub saw_cycle: f64 = 0.85, "chainsaw cut" [0.25..=3.0, "s", 0.05];
         /// How long the chainsaw stays raised after finishing a cut.
         pub saw_linger: f64 = 1.6, "chainsaw hold" [0.4..=4.0, "s", 0.1];
+        /// Comfortable standoff from the near bark when sawing a trunk.
+        pub saw_standoff: f64 = 0.72, "saw bark standoff" [0.45..=1.0, "m", 0.02];
+        /// Base duration of a chainsaw cut before diameter scaling.
+        pub saw_cut_base: f64 = 0.45, "saw cut base time" [0.1..=2.0, "s", 0.05];
+        /// Extra cut time per metre of trunk diameter.
+        pub saw_cut_per_m: f64 = 3.5, "saw cut time per metre" [0.5..=10.0, "s/m", 0.2];
+        /// Contact tolerance around the trunk bark for the guide bar.
+        pub saw_pad: f64 = 0.03, "saw bar contact margin" [0.005..=0.1, "m", 0.005];
+        /// Walk-up deceleration distance while stepping to a tree trunk.
+        pub saw_pace_span: f64 = 0.35, "saw step brake span" [0.1..=1.0, "m", 0.05];
+        /// Maximum walk-up speed share when approaching a tree to saw.
+        pub saw_pace_max: f64 = 0.65, "saw approach pace" [0.2..=1.0, "", 0.05];
+        /// Distance tolerance around the bark standoff before starting the cut.
+        pub saw_near_band: f64 = 0.12, "saw start standoff band" [0.04..=0.3, "m", 0.02];
+        /// Facing tolerance before starting the chainsaw cut.
+        pub saw_yaw_tol: f64 = 0.25, "saw facing tolerance" [0.05..=0.6, "rad", 0.02];
+        /// Extra distance beyond standoff that cancels an active cut without severing.
+        pub saw_abort_far: f64 = 0.45, "saw abort distance" [0.2..=1.0, "m", 0.05];
+        /// Vertical tolerance between guide bar height and target cut spot.
+        pub saw_vert_band: f64 = 0.4, "saw vertical contact band" [0.1..=0.8, "m", 0.05];
+        /// Lowest height above ground for a sawn stump.
+        pub saw_min_height: f64 = 0.15, "minimum stump height" [0.05..=0.5, "m", 0.02];
         /// How long it takes to raise a tool into the hands or put it away.
         pub draw_time: f64 = 0.22, "tool draw time" [0.05..=1.0, "s", 0.02];
         /// Exponential smoothing time constant for tool pose tracking.
@@ -226,6 +248,12 @@ params! {
         p_sever: f64 = 0.72, "sever phase" [0.5..=0.9, "", 0.02];
         /// Phase where saw withdraws.
         p_exit: f64 = 0.82, "exit phase" [0.6..=0.95, "", 0.02];
+        /// Extra bar feed past the far bark at cut completion (fraction of bar setback).
+        cut_feed: f64 = 0.4, "cut through feed" [0.1..=0.8, "", 0.05];
+        /// Lateral kerf sweep share during a bark-contact cut.
+        cut_sweep: f64 = 0.35, "cut sweep share" [0.0..=1.0, "", 0.05];
+        /// Yaw sweep share during a bark-contact cut.
+        cut_yaw: f64 = 0.4, "cut yaw share" [0.0..=1.0, "", 0.05];
     }
 }
 
@@ -559,6 +587,8 @@ pub struct Bite {
     pub pose: Placed,
     /// Progress along the current stroke, 0 to 1.
     pub phase: f64,
+    /// World endpoints `[base, tip]` of the chainsaw guide bar when held.
+    pub bar: Option<[Location; 2]>,
 }
 
 /// Holds and swings one tool in a person's hands.
@@ -583,6 +613,8 @@ pub struct Wield {
     clock: f64,
     /// Ensures a discrete cut triggers once per stroke.
     cut_done: bool,
+    /// When set, drives the chainsaw bar directly into a trunk of this radius and cut depth (0..=1).
+    saw_cut: Option<(f64, f64)>,
 }
 
 impl Wield {
@@ -616,6 +648,10 @@ impl Wield {
         self.target
     }
 
+    pub fn set_saw_cut(&mut self, cut: Option<(f64, f64)>) {
+        self.saw_cut = cut;
+    }
+
     pub fn clear(&mut self) {
         self.spec = None;
         self.phase = 0.;
@@ -624,6 +660,7 @@ impl Wield {
         self.target = None;
         self.anchor = None;
         self.cut_done = false;
+        self.saw_cut = None;
     }
 
     /// Start a single stroke toward `target` (for discrete actions like sawing a tree).
@@ -634,6 +671,14 @@ impl Wield {
             self.phase = 0.;
             self.cut_done = false;
         }
+    }
+
+    /// End the active tool stroke cleanly so linger returns to carry pose without replaying a swing.
+    pub fn stop_stroke(&mut self) {
+        self.swinging = false;
+        self.phase = 0.;
+        self.saw_cut = None;
+        self.cut_done = true;
     }
 
     /// Advance the tool by `dt`, locking `person.hands` and `person.shovel` to it.
@@ -676,7 +721,7 @@ impl Wield {
         let mut finished = false;
         let phase_before = self.phase;
         let mut bite_dt = 0.;
-        if self.swinging {
+        if self.swinging && !(spec.style == ActionStyle::Saw && self.saw_cut.is_some()) {
             let phase_end = self.phase + dt / cycle;
             if spec.style == ActionStyle::Dig {
                 let r = ShovelRig::default();
@@ -766,6 +811,16 @@ impl Wield {
         person.shovel = (spec.kind == ToolKind::Shovel && visible).then_some(pose);
 
         let tip_world = hips.translated(add(world_at, rotate(world_rot, spec.tip)));
+        let bar = (spec.kind == ToolKind::Chainsaw && visible).then(|| {
+            let m = MeshDims::default();
+            let r = SawRig::default();
+            let base_local = [m.bar_x, r.rear_y, m.bar_cz - m.bar_hl];
+            let tip_local = [m.bar_x, r.rear_y, m.bar_cz + m.bar_hl];
+            [
+                hips.translated(add(world_at, rotate(world_rot, base_local))),
+                hips.translated(add(world_at, rotate(world_rot, tip_local))),
+            ]
+        });
         Some(Bite {
             at: tip_world,
             active: biting || bite_dt > 0.,
@@ -774,6 +829,7 @@ impl Wield {
             finished,
             pose,
             phase: self.phase,
+            bar,
         })
     }
 
@@ -886,11 +942,32 @@ impl Wield {
             .map(|t| rotate(inv_yaw, t.relative_to(hips)))
             .unwrap_or([0., r.fallback_y, r.fallback_z]);
         let ty = local_target[1].clamp(r.min_y, r.max_y);
-        let tz = (local_target[2] - r.bar_back).clamp(r.min_z, r.max_z);
         let tx = local_target[0].clamp(-r.max_x, r.max_x);
-
-        let p = self.phase;
         let buzz = r.buzz_amp * (self.clock * r.buzz_hz * TAU).sin();
+
+        if let Some((radius, depth)) = self.saw_cut {
+            // Place the guide bar directly on the near bark at depth 0 and feed it straight
+            // through the trunk diameter as depth approaches 1.
+            let m = MeshDims::default();
+            let bar_reach = m.bar_cz + m.bar_hl;
+            let bark_z = local_target[2] - radius;
+            let depth = depth.clamp(0., 1.);
+            let z_start = (bark_z - bar_reach + r.bar_back * 0.25).clamp(r.min_z, r.max_z);
+            let z_end = (bark_z + 2. * radius - bar_reach + r.bar_back * r.cut_feed)
+                .clamp(z_start, r.max_z);
+            let z = z_start + (z_end - z_start) * depth;
+            let sweep = r.ready_x * r.cut_sweep + (r.through_x - r.ready_x) * r.cut_sweep * depth;
+            let at = [tx - m.bar_x + sweep, ty + buzz, z];
+            let rot = slerp(
+                euler([r.ready_rx, r.ready_ry * r.cut_yaw, r.ready_rz]),
+                euler([r.through_rx, r.through_ry * r.cut_yaw, r.through_rz]),
+                depth,
+            );
+            return (at, rot, true, depth >= 1.);
+        }
+
+        let tz = (local_target[2] - r.bar_back).clamp(r.min_z, r.max_z);
+        let p = self.phase;
         let ready_at = [tx + r.ready_x, ty + r.ready_y, tz + r.ready_z];
         let ready_rot = euler([r.ready_rx, r.ready_ry, r.ready_rz]);
         let through_at = [tx + r.through_x, ty + buzz, tz + 0.1];
@@ -1305,6 +1382,49 @@ mod tests {
         assert!(
             worst_hand_err < 0.15,
             "hand drifted {worst_hand_err:.3} m from chainsaw handle"
+        );
+    }
+
+    #[test]
+    fn chainsaw_bar_meets_bark_and_deepens_through_trunk() {
+        let mut who = Person::new(Location::ZERO, 0.);
+        let mut wield = Wield::default();
+        wield.equip(Some(ToolSpec::chainsaw()));
+        let radius = 0.08;
+        let bark_z = wield.tuning.saw_standoff;
+        let trunk = Location::new(0., 0.75, bark_z + radius);
+        wield.trigger(trunk);
+
+        let step_at = |wield: &mut Wield, who: &mut Person, depth: f64| -> [Location; 2] {
+            wield.set_saw_cut(Some((radius, depth)));
+            let mut bar = [Location::ZERO; 2];
+            for _ in 0..30 {
+                let b = wield.step(who, Some(trunk), false, 1. / 60.).unwrap();
+                who.grasp(1. / 60.);
+                if let Some(seg) = b.bar {
+                    bar = seg;
+                }
+            }
+            bar
+        };
+
+        let start = step_at(&mut wield, &mut who, 0.);
+        let end = step_at(&mut wield, &mut who, 1.);
+        // At depth 0 the bar reaches the near bark; at depth 1 it advances through the trunk.
+        let z0 = start[1].relative_to(Location::ZERO)[2];
+        let z1 = end[1].relative_to(Location::ZERO)[2];
+        assert!(
+            z0 >= bark_z - 0.03 && z0 <= bark_z + radius + 0.08,
+            "bar tip at depth 0 should rest on near bark {bark_z:.2}: got {z0:.3}"
+        );
+        assert!(
+            z1 > z0 + radius,
+            "bar should deepen into trunk from {z0:.3} to {z1:.3}"
+        );
+        assert!(
+            z1 >= bark_z + radius,
+            "bar tip at depth 1 should pass trunk centre {:.2}: got {z1:.3}",
+            bark_z + radius
         );
     }
 

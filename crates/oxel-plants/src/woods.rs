@@ -7,7 +7,7 @@ use crate::{
     Tree,
     bits::{Bit, Bits, Flies, Under},
     floor::Site,
-    forest::{BlastWave, Drawn, Exhaust, Forest, Found, Meet},
+    forest::{BlastWave, Drawn, Exhaust, Forest, Meet},
     grove::{Cover, Grove, Lush, Name, Stem, Tile},
     math::DVec3,
 };
@@ -254,8 +254,19 @@ impl Params for Woods {
         to.group("rocket exhaust", |to| self.exhaust.params(to));
     }
 }
-const SAW_ARMS: f64 = 1.55;
+/// Horizontal reach within which a person walks up to saw a tree, m.
+const SAW_ARMS: f64 = 2.6;
+/// Vertical window for finding a stem to saw, m.
 const SAW_HIGH: f64 = 2.2;
+
+/// A tree stem found near the person for sawing.
+#[derive(Clone, Copy, Debug)]
+pub struct SawTarget {
+    pub at: Location,
+    pub which: crate::forest::Which,
+    pub radius: f64,
+    pub dbh: f64,
+}
 
 impl Woods {
     pub fn new(world: &mut Domain, plan: &'static Plan) -> Self {
@@ -326,14 +337,14 @@ impl Woods {
             }
         }
     }
-    /// Find the nearest tree stem within arm's reach to saw, returning the cut spot in world
-    /// coordinates along with the stem handle, cut height, and stem diameter (dbh).
+    /// Find the nearest tree stem within walk-up reach to saw, returning the trunk axis
+    /// at cut height along with its handle, bark radius, and dbh.
     pub fn find_saw(
         &self,
         world: &Domain,
         from: Location,
         aim: Option<(Location, [f64; 3])>,
-    ) -> Option<(Location, crate::forest::Which, f64, f64)> {
+    ) -> Option<SawTarget> {
         let near = |at: Location| {
             let [x, y, z] = at.relative_to(from);
             (x.hypot(z) < SAW_ARMS && (-0.5..SAW_HIGH).contains(&y)).then_some(())
@@ -342,22 +353,15 @@ impl Woods {
             .and_then(|(eye, way)| winch::pointed(world, &self.forest, eye, way, 0.))
             .filter(|(at, _)| near(*at).is_some());
         const MIN_CUT: f64 = 0.15;
-        if let Some((
-            at,
-            Found {
-                which,
-                height,
-                tree,
-                ..
-            },
-        )) = seen
-        {
-            return Some((at, which, height.max(MIN_CUT), tree.dbh));
-        }
-        let mut knee = from;
-        knee.local[1] = world.sample(from).height + 0.6;
-        let found = self.forest.find(world, knee, SAW_ARMS)?;
+        let (hint, found) = if let Some((at, found)) = seen {
+            (Some(at), found)
+        } else {
+            let mut knee = from;
+            knee.local[1] = world.sample(from).height + 0.6;
+            (None, self.forest.find(world, knee, SAW_ARMS)?)
+        };
         let cut_h = found.height.max(MIN_CUT);
+        let radius = 0.5 * found.tree.diameter(cut_h);
         let at = match found.which {
             crate::forest::Which::Stem(name) => {
                 let mut p = self
@@ -365,22 +369,68 @@ impl Woods {
                     .standing(world, name.tile)
                     .into_iter()
                     .find(|s| s.name == name)
-                    .map_or(from, |s| s.at);
+                    .map_or(hint.unwrap_or(from), |s| s.at);
                 p.local[1] = world.sample(p).height + cut_h;
                 p
             }
-            crate::forest::Which::Piece(slot) => world
-                .graph()
-                .look(&world.ports().bodies)
-                .last(slot)
-                .map_or(knee, |b| b[0].at),
+            crate::forest::Which::Piece(slot) => self
+                .forest
+                .moved(world)
+                .into_iter()
+                .find(|d| d.slot == slot)
+                .and_then(|d| {
+                    let link = d
+                        .links
+                        .iter()
+                        .find(|l| cut_h >= l.span[0] && cut_h <= l.span[1])
+                        .or_else(|| d.links.first())?;
+                    let axis = link.body.1 * DVec3::Y;
+                    let off = link.body.0 + axis * (cut_h - link.span[0]);
+                    Some(d.origin.translated(off.to_array()))
+                })
+                .unwrap_or_else(|| hint.unwrap_or(from)),
         };
-        Some((at, found.which, cut_h, found.tree.dbh))
+        Some(SawTarget {
+            at,
+            which: found.which,
+            radius,
+            dbh: found.tree.dbh,
+        })
     }
-    /// Whether `at` is still within chainsaw reach of `from`.
-    pub fn in_reach(&self, from: Location, at: Location) -> bool {
-        let [x, y, z] = at.relative_to(from);
-        x.hypot(z) < SAW_ARMS && y.abs() < SAW_HIGH
+    /// Stem coordinate (m from root) corresponding to a world-space saw bar position.
+    pub fn stem_height(
+        &self,
+        world: &Domain,
+        which: crate::forest::Which,
+        cut_at: Location,
+        bar_at: Location,
+        min_height: f64,
+    ) -> f64 {
+        match which {
+            crate::forest::Which::Stem(_) => {
+                (bar_at.local[1] - world.sample(cut_at).height).max(min_height)
+            }
+            crate::forest::Which::Piece(slot) => self
+                .forest
+                .moved(world)
+                .into_iter()
+                .find(|d| d.slot == slot)
+                .and_then(|d| {
+                    let p = glam::DVec3::from_array(bar_at.relative_to(d.origin));
+                    d.links
+                        .iter()
+                        .map(|l| {
+                            let axis = l.body.1 * glam::DVec3::Y;
+                            let len = (l.span[1] - l.span[0]).max(0.);
+                            let t = (p - l.body.0).dot(axis).clamp(0., len);
+                            let dist_sq = (p - (l.body.0 + axis * t)).length_squared();
+                            (dist_sq, l.span[0] + t)
+                        })
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .map(|(_, h)| h)
+                })
+                .unwrap_or(min_height),
+        }
     }
     /// Finish a chainsaw cut on a previously found stem.
     pub fn cut(&self, world: &mut Domain, which: crate::forest::Which, height: f64, heading: f64) {
