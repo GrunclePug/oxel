@@ -28,6 +28,24 @@ OXCB v1 is little endian. Its 84-byte header holds magic, major, minor, face (25
 
 ### Saving during play
 
+The lab and host use `WORLD_FILE_VERSION = 2`. Key 0 of the redb
+`oxel-world` table holds a little-endian u32 version and the 32-byte digest
+of the generated root. It binds the world, seed, generator and ordered
+quantity rules even after collecting old commits. The earlier unmarked
+files, a new version or a different generator fail a strict open. This
+change leaves OXO objects, OXCB frames and commit records untouched.
+
+For a local slot, `open_slot` holds a stable path lock and probes the file
+read-only. If the last writer crashed, a private overlay lets redb recover
+enough to check identity before making any repair on disk. A replacement
+is initialized beside the slot, then installed after securing a unique
+`.previous-N` link to the old file. Busy slots and I/O failures are errors.
+The volume must support hard links for backups. For an explicit fresh
+start, close the world before calling `put_aside_store`. The ceiling applies
+to the active file, including free pages and temporary space for commits.
+Read the current cube through `read_head_cube` to keep head lookup and
+data in one transaction across collection.
+
 With the `disk` feature, `WorldStore::memory(world, seed, generator, schema)` runs the live tree entirely in RAM. It checks the same balances and produces the same roots as a file. Its commits last only for this session. Use a separate file-backed `Writer` for durable acknowledgements. Tests can pass a redb backend with delayed or failing syncs to `WorldStore::open_with_backend(backend, world, seed, generator, schema)`.
 
 Play never pauses for disk. The host keeps one merged dirty state per band touched since the last durable commit. Submit a pooled snapshot to `Writer` at most once a second initially. On a durable acknowledgement, clear only the changes that snapshot covered. Keep newer edits to the same band.

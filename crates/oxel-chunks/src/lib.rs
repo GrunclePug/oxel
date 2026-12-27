@@ -28,7 +28,7 @@ mod tree;
 #[cfg(feature = "disk")]
 mod world;
 #[cfg(feature = "disk")]
-pub use world::{Prepared, WorldStore};
+pub use world::{Prepared, WORLD_FILE_VERSION, WorldStore, put_aside_store};
 #[cfg(feature = "disk")]
 mod writer;
 #[cfg(feature = "disk")]

@@ -14,6 +14,9 @@ use std::{
     path::Path,
 };
 
+mod slot;
+pub use slot::{WORLD_FILE_VERSION, put_aside_store};
+
 const OBJECTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("objects-v1");
 const ROOTS: TableDefinition<u64, &[u8]> = TableDefinition::new("roots-v1");
 
@@ -68,6 +71,7 @@ fn header(c: Commit) -> Vec<u8> {
 pub struct WorldStore {
     db: Database,
     identity: Object,
+    capacity: Option<std::sync::Arc<slot::Capacity>>,
 }
 /// Staged work contains only the paths and values touched by this step.
 /// Recheck its parent in the write transaction before making any of it visible.
@@ -113,7 +117,7 @@ impl WorldStore {
         generator: u32,
         schema: &[Quantity],
     ) -> io::Result<Self> {
-        Self::connect(world, seed, generator, schema, false, || {
+        Self::connect(world, seed, generator, schema, false, |_| {
             let empty = backend.len()? == 0;
             let db = Database::builder()
                 .create_with_backend(backend)
@@ -172,7 +176,7 @@ impl WorldStore {
         check: bool,
         cache_bytes: Option<usize>,
     ) -> io::Result<Self> {
-        Self::connect(world, seed, generator, schema, check, || {
+        Self::connect(world, seed, generator, schema, check, |_| {
             let mut builder = Database::builder();
             if let Some(bytes) = cache_bytes {
                 builder.set_cache_size(bytes);
@@ -198,7 +202,7 @@ impl WorldStore {
         generator: u32,
         schema: &[Quantity],
         check: bool,
-        open: impl FnOnce() -> io::Result<(Database, bool)>,
+        open: impl FnOnce(Digest) -> io::Result<(Database, bool)>,
     ) -> io::Result<Self> {
         let mut schema = schema.to_vec();
         schema.sort_by_key(|q| q.id);
@@ -210,11 +214,19 @@ impl WorldStore {
             trees: BTreeMap::new(),
         };
         let encoded = identity.encode()?;
-        let (db, empty) = open()?;
+        let root = digest(&encoded);
+        let (db, empty) = open(root)?;
         if empty {
             Self::initialise(&db, &encoded)?;
         }
-        let store = Self { db, identity };
+        if !slot::matches(&db, root)? {
+            return Err(invalid("world file version or identity mismatch"));
+        }
+        let store = Self {
+            db,
+            identity,
+            capacity: None,
+        };
         let tx = store.db.begin_read().map_err(io::Error::other)?;
         let roots = tx.open_table(ROOTS).map_err(io::Error::other)?;
         let table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
@@ -238,6 +250,10 @@ impl WorldStore {
         };
         let mut tx = db.begin_write().map_err(io::Error::other)?;
         tx.set_two_phase_commit(true);
+        tx.open_table(slot::FORMAT)
+            .map_err(io::Error::other)?
+            .insert(0, slot::marker(c.root).as_slice())
+            .map_err(io::Error::other)?;
         tx.open_table(OBJECTS)
             .map_err(io::Error::other)?
             .insert(c.root.as_slice(), encoded)
@@ -315,11 +331,27 @@ impl WorldStore {
         address: Address,
         step: u32,
     ) -> io::Result<BTreeMap<Band, Vec<u8>>> {
+        self.prefix(Some(root), address, step)
+    }
+    /// Pin the head and the cube in one transaction across history collection.
+    pub fn read_head_cube(&self, address: Address) -> io::Result<BTreeMap<Band, Vec<u8>>> {
+        self.prefix(None, address, 1)
+    }
+    fn prefix(
+        &self,
+        root: Option<Digest>,
+        address: Address,
+        step: u32,
+    ) -> io::Result<BTreeMap<Band, Vec<u8>>> {
         if !step.is_power_of_two() {
             return Err(invalid("invalid prefix step"));
         }
         let tx = self.db.begin_read().map_err(io::Error::other)?;
         let table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
+        let root = match root {
+            Some(r) => r,
+            None => head(&tx.open_table(ROOTS).map_err(io::Error::other)?)?.root,
+        };
         let bands = tree::bands(|id| load(&table, id), &self.root(&table, root)?, address)?;
         bands
             .unwrap_or_default()

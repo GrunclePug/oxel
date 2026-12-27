@@ -9,9 +9,10 @@ publish.workspace = true
 repository.workspace = true
 
 [features]
-disk = ["dep:blake3", "dep:redb"]
+disk = ["dep:blake3", "dep:redb", "dep:tempfile"]
 
 [dependencies]
+tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
 blake3 = { workspace = true, optional = true }
 redb = { workspace = true, optional = true }
