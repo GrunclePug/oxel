@@ -26,6 +26,7 @@ mod gpu;
 mod ground;
 mod haze;
 mod irradiance;
+mod landscape;
 mod lights;
 mod marks;
 mod meter;
@@ -67,6 +68,7 @@ pub use gpu::{
     Compiling, DEPTH, GBUFFER, GBUFFER_TARGETS, Gpu, HDR, MOTION, MOTION_UNKNOWN, SAMPLES, checked,
     motion_known, texture,
 };
+pub use landscape::Landscape;
 pub use lights::{LIGHTS, Light};
 pub use marks::{Coat, Form, Mark};
 pub use meter::Meter;

@@ -1,23 +1,18 @@
+//! A pickup made of coloured blocks, with the four spinning wheels of the simulation.
 use super::{Drive, SIZE};
 use anyhow::Result;
 use glam::Vec3;
 use oxel_coat::shapes::Mesh as Shape;
-use oxel_ground::{Mesh, TruckPose};
-use oxel_ground_render::{
-    Actors, Day, Gpu, Part, Renderer, Scene, Settings, Skylight, SolidVertex, Solids, Style, Sun,
-};
+use oxel_ground_render::{Gpu, Landscape, Part, SolidVertex, Solids};
 use wgpu::{Texture, TextureFormat};
 
 pub struct Picture {
-    pub gpu: Gpu,
-    renderer: Renderer,
-    mesh: Mesh,
+    pub view: Landscape,
     solids: Solids,
     body: usize,
     wheel: usize,
 }
 
-// A few coloured solids in the pickup's own axes. The wheels turn with the axles.
 fn shape(
     gpu: &Gpu,
     solids: &mut Solids,
@@ -43,9 +38,7 @@ fn shape(
 
 impl Picture {
     pub fn new(gpu: Gpu, format: TextureFormat) -> Result<Self> {
-        let renderer = Renderer::new(&gpu, SIZE, format, Style::natural(), Sun::default(), None)?;
         let mut solids = Solids::default();
-        solids.restyle(&renderer.kit(&gpu))?;
         let block = |size| Shape::block(size, 5.);
         let paint = [0.82, 0.16, 0.035];
         let dark = [0.026, 0.036, 0.046];
@@ -89,17 +82,12 @@ impl Picture {
                 (block([0.36, 0.08, 0.4]), [0.; 3], dark),
             ],
         );
-        Ok(Self {
-            gpu,
-            renderer,
-            mesh: Mesh::default(),
-            solids,
-            body,
-            wheel,
-        })
+        let view = Landscape::new(gpu, SIZE, format, &mut solids)?;
+        Ok(Self {view, solids, body, wheel})
     }
 
-    fn place(&mut self, pose: TruckPose) {
+    pub fn draw(&mut self, drive: &Drive, target: &Texture) {
+        let pose = drive.world.pose();
         let body = Part {
             key: 1,
             shape: self.body,
@@ -113,53 +101,6 @@ impl Picture {
             turn: w.orientation,
         });
         self.solids.show(std::iter::once(body).chain(wheels));
-    }
-
-    pub fn draw(&mut self, Drive { world, camera }: &Drive, target: &Texture) {
-        self.place(world.pose());
-        world.mesh(camera.target, 1200., 2, &mut self.mesh);
-        let floor = camera.floor(|at| world.sample(at).height);
-        let lens = camera.lens(self.mesh.anchor, [target.width(), target.height()], floor);
-        let eye = camera.eye();
-        let time = world.graph().now().seconds();
-        let sky = world.sky().map(|now| Skylight {
-            day: Some(Day {
-                veil: now.veil,
-                sun: oxel_ground::sky::Site::default().axes(now.light.sun),
-            }),
-            clouds: world.clouds(),
-            pace: 1.,
-            blows: Vec::new(),
-            changes: None,
-            habit: Default::default(),
-            look: Default::default(),
-            snow: world.white(eye),
-            shroud: None,
-            eye,
-            time,
-        });
-        self.renderer.follow(&self.gpu, sky.as_ref(), true);
-        let scene = Scene {
-            mesh: &self.mesh,
-            particles: world.particles(),
-            imprints: Some(world.imprints()),
-            foam: &[],
-            swell: None,
-            wakes: &[],
-            churns: &[],
-            flames: &[],
-            globe: None,
-            lens: &lens,
-            settings: Settings {
-                time,
-                falling: world.falling(),
-                ..Settings::default()
-            },
-        };
-        let view = target.create_view(&Default::default());
-        let mut cmd = self.gpu.device.create_command_encoder(&Default::default());
-        self.renderer
-            .draw(&self.gpu, &mut cmd, &view, scene, &mut self.solids);
-        self.gpu.queue.submit([cmd.finish()]);
+        self.view.draw(&drive.world, &drive.camera, &mut self.solids, target);
     }
 }

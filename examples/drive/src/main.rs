@@ -154,6 +154,7 @@ fn main() -> Result<()> {
         {
             picture.draw(&drive, target);
             picture
+                .view
                 .gpu
                 .screenshot(target)?
                 .save(dir.join(format!("frame-{frame:06}.png")))?;
