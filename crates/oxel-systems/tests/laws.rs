@@ -22,6 +22,11 @@ const FINE: &[(&str, &str, &str)] = &[
         "marks which step a motion was read in, and is only compared for being the same",
     ),
     (
+        "oxel-boat/src/craft.rs",
+        "self.step = self.step.wrapping_add(1)",
+        "numbers the sheets a hull has let go of, whose strips join into one by it",
+    ),
+    (
         "oxel-sky/src/billows/fields.rs",
         "age.rem_euclid(300.)",
         "seconds since a map five minutes old",
