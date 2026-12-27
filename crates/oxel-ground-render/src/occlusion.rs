@@ -164,14 +164,17 @@ impl Pyramid {
             &[&format!("const SAMPLES={samples};"), code, bins],
         );
         let pipeline = |name| {
-            device.create_compute_pipeline(&ComputePipelineDescriptor {
-                label: Some(name),
-                layout: None,
-                module: &shader,
-                entry_point: Some(name),
-                compilation_options: Default::default(),
-                cache: None,
-            })
+            Gpu::compute_pipeline(
+                device,
+                &ComputePipelineDescriptor {
+                    label: Some(name),
+                    layout: None,
+                    module: &shader,
+                    entry_point: Some(name),
+                    compilation_options: Default::default(),
+                    cache: None,
+                },
+            )
         };
         let make = |label, usage, size| {
             device.create_buffer(&BufferDescriptor {

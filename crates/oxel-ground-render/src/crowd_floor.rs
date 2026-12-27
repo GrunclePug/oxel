@@ -1039,52 +1039,55 @@ impl Actors for Floor {
                     compare: CompareFunction,
                     writes| {
             let lowers = compare == CompareFunction::LessEqual;
-            device.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            Gpu::render_pipeline(
+                device,
+                &RenderPipelineDescriptor {
                     label: Some(label),
-                    bind_group_layouts: &[Some(group), Some(&layouts[0]), Some(&layouts[2])],
-                    immediate_size: 0,
-                })),
-                vertex: VertexState {
-                    module: &module,
-                    entry_point: Some(vertex),
-                    buffers: &[Some(VertexBufferLayout {
-                        array_stride: CORNER,
-                        step_mode: VertexStepMode::Vertex,
-                        attributes: &vertex_attr_array![0=>Sint16x4,1=>Sint16x2,2=>Unorm16x2,3=>Snorm8x4,4=>Uint8x4],
-                    })],
-                    compilation_options: Default::default(),
-                },
-                primitive: PrimitiveState::default(),
-                depth_stencil: Some(DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: Some(writes),
-                    depth_compare: Some(compare),
-                    stencil: Default::default(),
-                    bias: if lowers {
-                        DepthBiasState {
-                            constant: 2,
-                            slope_scale: 1.6,
-                            clamp: 0.,
-                        }
-                    } else {
-                        DepthBiasState::default()
+                    layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                        label: Some(label),
+                        bind_group_layouts: &[Some(group), Some(&layouts[0]), Some(&layouts[2])],
+                        immediate_size: 0,
+                    })),
+                    vertex: VertexState {
+                        module: &module,
+                        entry_point: Some(vertex),
+                        buffers: &[Some(VertexBufferLayout {
+                            array_stride: CORNER,
+                            step_mode: VertexStepMode::Vertex,
+                            attributes: &vertex_attr_array![0=>Sint16x4,1=>Sint16x2,2=>Unorm16x2,3=>Snorm8x4,4=>Uint8x4],
+                        })],
+                        compilation_options: Default::default(),
                     },
-                }),
-                multisample: MultisampleState {
-                    count: samples,
-                    ..Default::default()
+                    primitive: PrimitiveState::default(),
+                    depth_stencil: Some(DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(writes),
+                        depth_compare: Some(compare),
+                        stencil: Default::default(),
+                        bias: if lowers {
+                            DepthBiasState {
+                                constant: 2,
+                                slope_scale: 1.6,
+                                clamp: 0.,
+                            }
+                        } else {
+                            DepthBiasState::default()
+                        },
+                    }),
+                    multisample: MultisampleState {
+                        count: samples,
+                        ..Default::default()
+                    },
+                    fragment: Some(FragmentState {
+                        module: &module,
+                        entry_point: Some(fragment),
+                        targets,
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                fragment: Some(FragmentState {
-                    module: &module,
-                    entry_point: Some(fragment),
-                    targets,
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            )
         };
         let target = |write_mask| {
             [Some(ColorTargetState {

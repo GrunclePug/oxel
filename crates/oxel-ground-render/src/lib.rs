@@ -204,31 +204,49 @@ struct Pipelines {
     flames: RenderPipeline,
     jet_motion: RenderPipeline,
     falls: [RenderPipeline; 2],
-    globe: globe::Pipelines,
+    globe: globe::Distant,
     murk: murk::Pipelines,
     /// The ground for rays.
     laid: Option<(ComputePipeline, BindGroupLayout)>,
 }
 
-/// Makes each field on a thread of its own. The first error of a shader is the result.
+/// Take the longest jobs first, even when a later thread gets a core first.
+/// The same core budget also covers actors compiling beside this batch.
+fn compile_all<const N: usize>(compiling: &Compiling, jobs: [Box<dyn FnOnce() + Send + '_>; N]) {
+    use std::sync::{Mutex, PoisonError};
+    compiling.expect(N as u32);
+    let queue = Mutex::new(jobs.into_iter());
+    std::thread::scope(|s| {
+        for _ in 0..N {
+            std::thread::Builder::new()
+                .name("shaders".into())
+                .stack_size(8 << 20)
+                .spawn_scoped(s, || {
+                    compiling.one(|| {
+                        let job = queue
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .next()
+                            .expect("one shader per worker");
+                        job();
+                    })
+                })
+                .expect("the system refused a thread");
+        }
+    });
+}
+
+/// Each worker checks its own error scope. Report errors in declaration order.
 macro_rules! side_by_side {
-    ($gpu:expr, $name:expr, Self { $($field:ident: $make:expr),* $(,)? }) => {
-        std::thread::scope(|s| {
-            $gpu.compiling.expect([$(stringify!($field)),*].len() as u32);
-            let ($($field,)*) = ($(
-                std::thread::Builder::new()
-                    .name("shaders".into())
-                    // As much room as the main thread has.
-                    .stack_size(8 << 20)
-                    // An error reaches only the scope of its own thread.
-                    .spawn_scoped(s, || $gpu.compiling.one(|| checked($gpu, $name, || $make)))
-                    .expect("the system refused a thread"),
-            )*);
-            Ok(Self {
-                $($field: $field.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))?),*
-            })
+    ($gpu:expr, $name:expr, Self { $($field:ident: $make:expr),* $(,)? }) => {{
+        $(let mut $field = None;)*
+        compile_all(&$gpu.compiling, [$(Box::new(|| {
+            $field = Some(checked($gpu, $name, || $make));
+        })),*]);
+        Ok(Self {
+            $($field: $field.expect("each worker has returned")?),*
         })
-    };
+    }};
 }
 
 impl Pipelines {
@@ -242,12 +260,12 @@ impl Pipelines {
     ) -> Result<Self> {
         let device = &gpu.device;
         let vbo = Some(ground::placed_layout());
-        let ground = Some(&at.ground);
+        let posts = Some(&at.ground);
         let hazy = [Some(&at.scene), Some(&at.behind), Some(&at.air)];
         let spec = Pipeline {
             label: "Ground",
             shader: module,
-            layouts: &[Some(&at.scene), None, None, ground],
+            layouts: &[Some(&at.scene), None, None, posts],
             buffers: &[vbo],
             vertex: "land_vs",
             fragment: Some("land_fs"),
@@ -257,7 +275,7 @@ impl Pipelines {
             cull: Some(Face::Back),
             samples: SAMPLES,
         };
-        let past = [Some(&at.scene), Some(&at.past), None, ground];
+        let past = [Some(&at.scene), Some(&at.past), None, posts];
         let gbuf_formats = [
             (HDR, None),
             (MOTION, None),
@@ -268,6 +286,25 @@ impl Pipelines {
             gpu,
             name,
             Self {
+                // Reflections and refraction are by far the longest compiles.
+                water: Pipeline {
+                    label: "Water",
+                    depth: Some(CompareFunction::Greater),
+                    layouts: &[Some(&at.scene), Some(&at.behind), Some(&at.air), posts],
+                    vertex: "wet_vs",
+                    fragment: Some("wet_fs"),
+                    samples: 1,
+                    ..spec
+                }
+                .create(device),
+                depths: depths::Pipelines::new(
+                    device,
+                    module,
+                    [
+                        &at.scene, &at.behind, &at.air, &at.chart, &at.prints, &at.ground,
+                    ],
+                    format,
+                ),
                 ground: spec.create(device),
                 ground_gbuf: Pipeline {
                     label: "Ground (G-buffer)",
@@ -388,7 +425,7 @@ impl Pipelines {
                 .create_for(device, &gbuf_formats),
                 track: Pipeline {
                     label: "Drawn ground under a vehicle",
-                    layouts: &[Some(&at.cascade), None, None, ground],
+                    layouts: &[Some(&at.cascade), None, None, posts],
                     vertex: "track_vs",
                     fragment: Some("track_fs"),
                     format: TextureFormat::Rg32Float,
@@ -401,7 +438,7 @@ impl Pipelines {
                 shadow: Pipeline {
                     label: "Terrain shadows",
                     depth: Some(CompareFunction::LessEqual),
-                    layouts: &[Some(&at.cascade), None, None, ground],
+                    layouts: &[Some(&at.cascade), None, None, posts],
                     vertex: "ground_shadow",
                     fragment: None,
                     cull: None,
@@ -414,7 +451,7 @@ impl Pipelines {
                     module,
                     "Snapshot terrain",
                     "save_surface",
-                    &[Some(&at.scene), Some(&at.save), None, ground]
+                    &[Some(&at.scene), Some(&at.save), None, posts]
                 ),
                 wet_motion: Pipeline {
                     label: "Water motion",
@@ -424,16 +461,6 @@ impl Pipelines {
                     format: MOTION,
                     samples: 1,
                     cull: None,
-                    ..spec
-                }
-                .create(device),
-                water: Pipeline {
-                    label: "Water",
-                    depth: Some(CompareFunction::Greater),
-                    layouts: &[Some(&at.scene), Some(&at.behind), Some(&at.air), ground],
-                    vertex: "wet_vs",
-                    fragment: Some("wet_fs"),
-                    samples: 1,
                     ..spec
                 }
                 .create(device),
@@ -476,15 +503,7 @@ impl Pipelines {
                 jet_motion: flames::pipeline(device, module, &hazy, true),
                 falls: [false, true]
                     .map(|coverage| falls::pipeline(device, module, &at.scene, coverage)),
-                globe: globe::Pipelines::new(device, module, &at.scene),
-                depths: depths::Pipelines::new(
-                    device,
-                    module,
-                    [
-                        &at.scene, &at.behind, &at.air, &at.chart, &at.prints, &at.ground,
-                    ],
-                    format,
-                ),
+                globe: globe::Distant::new(gpu, module, &at.scene),
                 murk: murk::Pipelines::new(
                     device,
                     module,
@@ -497,7 +516,7 @@ impl Pipelines {
                         module,
                         "Ground for rays",
                         "laid_cs",
-                        &[Some(&at.scene), Some(&layout), None, ground],
+                        &[Some(&at.scene), Some(&layout), None, posts],
                     );
                     (pipeline, layout)
                 }),
@@ -814,6 +833,40 @@ impl Renderer {
         access: Option<&[u8]>,
         detail: haze::Detail,
     ) -> Result<Self> {
+        Self::build(gpu, size, format, style, sun, (access, detail), |_| Ok(()))
+            .map(|(renderer, ())| renderer)
+    }
+
+    /// Make the actors' pipelines beside those of the ground. Both use exactly
+    /// the same layouts, support texture and style, all ready before either batch.
+    pub fn with_actors<A>(
+        gpu: &Gpu,
+        size: [u32; 2],
+        format: TextureFormat,
+        style: Style,
+        sun: Sun,
+        access: Option<&[u8]>,
+        actors: impl FnOnce(&Kit<'_>) -> Result<A>,
+    ) -> Result<(Self, A)> {
+        Self::build(
+            gpu,
+            size,
+            format,
+            style,
+            sun,
+            (access, haze::DETAIL),
+            actors,
+        )
+    }
+    fn build<A>(
+        gpu: &Gpu,
+        size: [u32; 2],
+        format: TextureFormat,
+        style: Style,
+        sun: Sun,
+        (access, detail): (Option<&[u8]>, haze::Detail),
+        actors: impl FnOnce(&Kit<'_>) -> Result<A>,
+    ) -> Result<(Self, A)> {
         let device = &gpu.device;
         let shown = picture::Shown::new();
         let uniform = device.create_buffer(&BufferDescriptor {
@@ -945,57 +998,78 @@ impl Renderer {
             TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
         )
         .create_view(&Default::default());
-        Ok(Self {
-            format,
-            lit: plain.clone(),
-            plain,
-            pipelines: compile(gpu, &style, false, &layouts, format)?,
-            prelude: style.prelude(false),
-            screen: Screen::new(device, &layouts, size.map(|s| s.max(1))),
-            uniform,
-            shown,
-            tables,
-            shadows,
-            style,
-            survey,
-            standing,
-            moving: None,
-            falls: Default::default(),
-            weathered,
-            deck: None,
-            shroud: shroud::Shroud::new(),
-            resolve,
-            debug,
-            ground: ground::Ground::new(gpu, &layouts.ground),
-            history: None,
-            rays: None,
-            bounce: None,
-            shelter: None,
-            carrier: None,
-            layouts,
-            prev_camera: None,
-            temporal: None,
-            phase: 0,
-            targets_ready: false,
-            track_view,
-            bodies: bodies::Bodies::new(device),
-            thrown: thrown::Thrown::new(device),
-            haze,
-            prints,
-            water: None,
-            dry_water,
-            sea_state: None,
-            flames: flames::Flames::new(device),
-            lights: vec![],
-            planet: globe::Planet::new(device),
-            port: Default::default(),
-            under: None,
-            meter: Meter::default(),
-            visibility: Visibility::default(),
-            totals: None,
-            pyramid: None,
-            over: Default::default(),
-        })
+        let prelude = style.prelude(false);
+        let (pipelines, actors) = std::thread::scope(|scope| {
+            let terrain = scope.spawn(|| compile(gpu, &style, false, &layouts, format));
+            let cast = actors(&Kit {
+                gpu,
+                prelude: &prelude,
+                scene: &layouts.scene,
+                cascade: &layouts.cascade,
+                support: &track_view,
+                rays: false,
+            });
+            (
+                terrain
+                    .join()
+                    .unwrap_or_else(|p| std::panic::resume_unwind(p)),
+                cast,
+            )
+        });
+        Ok((
+            Self {
+                format,
+                lit: plain.clone(),
+                plain,
+                pipelines: pipelines?,
+                prelude,
+                screen: Screen::new(device, &layouts, size.map(|s| s.max(1))),
+                uniform,
+                shown,
+                tables,
+                shadows,
+                style,
+                survey,
+                standing,
+                moving: None,
+                falls: Default::default(),
+                weathered,
+                deck: None,
+                shroud: shroud::Shroud::new(),
+                resolve,
+                debug,
+                ground: ground::Ground::new(gpu, &layouts.ground),
+                history: None,
+                rays: None,
+                bounce: None,
+                shelter: None,
+                carrier: None,
+                layouts,
+                prev_camera: None,
+                temporal: None,
+                phase: 0,
+                targets_ready: false,
+                track_view,
+                bodies: bodies::Bodies::new(device),
+                thrown: thrown::Thrown::new(device),
+                haze,
+                prints,
+                water: None,
+                dry_water,
+                sea_state: None,
+                flames: flames::Flames::new(device),
+                lights: vec![],
+                planet: globe::Planet::new(device),
+                port: Default::default(),
+                under: None,
+                meter: Meter::default(),
+                visibility: Visibility::default(),
+                totals: None,
+                pyramid: None,
+                over: Default::default(),
+            },
+            actors?,
+        ))
     }
 
     pub fn style(&self) -> &Style {
@@ -1349,6 +1423,11 @@ impl Renderer {
             // Before actors prepare, since new shaders take away what those have so far.
             self.restyle(gpu, self.style.clone(), traced, actors)
                 .expect("a look that compiles with either lighting method");
+        }
+        if let Some(globe) = s.globe {
+            self.pipelines
+                .globe
+                .visit(gpu, &self.layouts.scene, globe.wait);
         }
         actors.prepare(gpu, &s);
         // Only the dedicated sun-ray path consults four extra crown maps.
@@ -2095,7 +2174,9 @@ impl Renderer {
                 );
                 draw_opaque(&mut p, self.pyramid.as_ref(), false);
                 self.bodies.opaque_gbuffer(&mut p, &look.bodies, &air);
-                self.planet.land_gbuffer(&mut p, &look.globe);
+                if let Some(planet) = look.globe.get() {
+                    self.planet.land_gbuffer(&mut p, planet);
+                }
                 if cloud_step.is_none() && !enabled {
                     p.set_pipeline(&look.sky_gbuf);
                     p.set_bind_group(1, billowed, &[]);
@@ -2186,7 +2267,9 @@ impl Renderer {
                 );
                 draw_opaque(&mut p, self.pyramid.as_ref(), false);
                 self.bodies.opaque(&mut p, &look.bodies, &air);
-                self.planet.land(&mut p, &look.globe);
+                if let Some(planet) = look.globe.get() {
+                    self.planet.land(&mut p, planet);
+                }
                 if cloud_step.is_none() && !enabled {
                     p.set_pipeline(&look.sky);
                     p.set_bind_group(1, billowed, &[]);
@@ -2437,7 +2520,9 @@ impl Renderer {
                 p.set_pipeline(&look.water);
                 ground.draw(&mut p, seen);
             }
-            self.planet.over(&mut p, &look.globe);
+            if let Some(planet) = look.globe.get() {
+                self.planet.over(&mut p, planet);
+            }
             // Somebody up there has them before the land, and whoever sees rain far away.
             if let Some(clouds) = clouds.filter(|_| cloud_over_land) {
                 drop(p);

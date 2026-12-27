@@ -357,10 +357,7 @@ impl Actors for Solids {
         ]
         .join("\n");
         let module = checked(kit.gpu, "Solids", || {
-            device.create_shader_module(ShaderModuleDescriptor {
-                label: Some("Solids"),
-                source: ShaderSource::Wgsl(code.into()),
-            })
+            Gpu::shader(device, "Solids", &[&code])
         })?;
         let make = |label,
                     group,
@@ -427,40 +424,43 @@ impl Actors for Solids {
                     attributes: &vertex_attr_array![7=>Float32x4,8=>Float32x4],
                 }),
             ];
-            device.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            Gpu::render_pipeline(
+                device,
+                &RenderPipelineDescriptor {
                     label: Some(label),
-                    bind_group_layouts: &[Some(group)],
-                    immediate_size: 0,
-                })),
-                vertex: VertexState {
-                    module: &module,
-                    entry_point: Some(vertex),
-                    buffers: if gbuf { &gbuf_buffers } else { &base_buffers },
-                    compilation_options: Default::default(),
+                    layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                        label: Some(label),
+                        bind_group_layouts: &[Some(group)],
+                        immediate_size: 0,
+                    })),
+                    vertex: VertexState {
+                        module: &module,
+                        entry_point: Some(vertex),
+                        buffers: if gbuf { &gbuf_buffers } else { &base_buffers },
+                        compilation_options: Default::default(),
+                    },
+                    primitive: PrimitiveState::default(),
+                    depth_stencil: Some(DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(!glass),
+                        depth_compare: Some(compare),
+                        stencil: Default::default(),
+                        bias,
+                    }),
+                    multisample: MultisampleState {
+                        count: samples,
+                        ..Default::default()
+                    },
+                    fragment: fragment.map(|entry| FragmentState {
+                        module: &module,
+                        entry_point: Some(entry),
+                        targets: if gbuf && !motion { &four } else { &one },
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                primitive: PrimitiveState::default(),
-                depth_stencil: Some(DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: Some(!glass),
-                    depth_compare: Some(compare),
-                    stencil: Default::default(),
-                    bias,
-                }),
-                multisample: MultisampleState {
-                    count: samples,
-                    ..Default::default()
-                },
-                fragment: fragment.map(|entry| FragmentState {
-                    module: &module,
-                    entry_point: Some(entry),
-                    targets: if gbuf && !motion { &four } else { &one },
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            )
         };
         let raised = DepthBiasState {
             constant: 2,

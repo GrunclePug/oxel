@@ -1,9 +1,8 @@
-//! The Oxel engine's one opt-in to wgpu's experimental features.
-//!
-//! wgpu gates its ray queries (`Features::EXPERIMENTAL_RAY_QUERY`, used by
-//! the renderer's ray-traced tier) behind a token only an `unsafe` call
-//! makes. The workspace forbids unsafe code, so the call lives here, alone,
-//! and every other crate keeps `forbid`.
+//! The renderer's two unsafe wgpu calls live here, behind the ray query
+//! opt-in and the checks on stored pipeline data.
+
+mod cache;
+pub use cache::PipelineCaches;
 
 /// The token that lets a device request wgpu's experimental features. Only
 /// the renderer's ray-traced tier asks for it, and only to request

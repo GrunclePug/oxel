@@ -494,12 +494,7 @@ impl Actors for Coats {
             include_str!("coat.wgsl"),
         ]
         .join("\n");
-        let module = checked(kit.gpu, "Coats", || {
-            device.create_shader_module(ShaderModuleDescriptor {
-                label: Some("Coats"),
-                source: ShaderSource::Wgsl(code.into()),
-            })
-        })?;
+        let module = checked(kit.gpu, "Coats", || Gpu::shader(device, "Coats", &[&code]))?;
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("Coat"),
             entries: &[
@@ -546,48 +541,54 @@ impl Actors for Coats {
                     bias,
                     writes,
                     targets: &[Option<ColorTargetState>]| {
-            device.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            Gpu::render_pipeline(
+                device,
+                &RenderPipelineDescriptor {
                     label: Some(label),
-                    bind_group_layouts: &[Some(group), Some(&layout)],
-                    immediate_size: 0,
-                })),
-                vertex: VertexState {
-                    module: &module,
-                    entry_point: Some(vertex),
-                    buffers: &[
-                        Some(VertexBufferLayout {
-                            array_stride: size_of::<Corner>() as u64,
-                            step_mode: VertexStepMode::Vertex,
-                            attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Float32x2,4=>Float32x2],
-                        }),
-                        Some(VertexBufferLayout {
-                            array_stride: size_of::<Place>() as u64,
-                            step_mode: VertexStepMode::Instance,
-                            attributes: &vertex_attr_array![5=>Float32x4,6=>Float32x3,7=>Float32x4,8=>Float32x4],
-                        }),
-                    ],
-                    compilation_options: Default::default(),
+                    layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                        label: Some(label),
+                        bind_group_layouts: &[Some(group), Some(&layout)],
+                        immediate_size: 0,
+                    })),
+                    vertex: VertexState {
+                        module: &module,
+                        entry_point: Some(vertex),
+                        buffers: &[
+                            Some(VertexBufferLayout {
+                                array_stride: size_of::<Corner>() as u64,
+                                step_mode: VertexStepMode::Vertex,
+                                attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Float32x2,4=>Float32x2],
+                            }),
+                            Some(VertexBufferLayout {
+                                array_stride: size_of::<Place>() as u64,
+                                step_mode: VertexStepMode::Instance,
+                                attributes: &vertex_attr_array![5=>Float32x4,6=>Float32x3,7=>Float32x4,8=>Float32x4],
+                            }),
+                        ],
+                        compilation_options: Default::default(),
+                    },
+                    primitive: PrimitiveState::default(),
+                    depth_stencil: Some(DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(writes),
+                        depth_compare: Some(compare),
+                        stencil: Default::default(),
+                        bias,
+                    }),
+                    multisample: MultisampleState {
+                        count: samples,
+                        ..Default::default()
+                    },
+                    fragment: fragment.map(|entry| FragmentState {
+                        module: &module,
+                        entry_point: Some(entry),
+                        targets,
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                primitive: PrimitiveState::default(),
-                depth_stencil: Some(DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: Some(writes),
-                    depth_compare: Some(compare),
-                    stencil: Default::default(),
-                    bias,
-                }),
-                multisample: MultisampleState { count: samples, ..Default::default() },
-                fragment: fragment.map(|entry| FragmentState {
-                    module: &module,
-                    entry_point: Some(entry),
-                    targets,
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            )
         };
         let raised = DepthBiasState {
             constant: 2,

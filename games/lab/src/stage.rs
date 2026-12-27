@@ -711,20 +711,28 @@ impl Stage {
         gpu.compiling.expect(COMPILE as u32);
         let (renderer, cast) = thread::scope(|s| {
             let cast = s.spawn(|| Cast::new(gpu));
-            let renderer = Renderer::new(gpu, size, format, style, map.sun, Some(truck::ACCESS));
-            steps.done(Step::Light);
-            (renderer, joined(cast))
-        });
-        let (renderer, mut cast) = (renderer?, cast?);
-        let [coats, undergrowth] = features.get().copied().unwrap_or_default();
-        gpu.compiling
-            .expect(u32::from(coats) + u32::from(undergrowth));
-        cast.layers = coats.then(Box::default);
-        cast.carpet = undergrowth.then(Box::default);
-        // The driver would go on for seconds after the window is gone.
-        anyhow::ensure!(!steps.are_over(), "nobody waits for this picture");
-        cast.restyle(&renderer.kit(gpu))?;
-        steps.done(Step::Crafts);
+            Renderer::with_actors(
+                gpu,
+                size,
+                format,
+                style,
+                map.sun,
+                Some(truck::ACCESS),
+                |kit| {
+                    let mut cast = joined(cast)?;
+                    let [coats, undergrowth] = features.get().copied().unwrap_or_default();
+                    gpu.compiling
+                        .expect(u32::from(coats) + u32::from(undergrowth));
+                    cast.layers = coats.then(Box::default);
+                    cast.carpet = undergrowth.then(Box::default);
+                    anyhow::ensure!(!steps.are_over(), "nobody waits for this picture");
+                    cast.restyle(kit)?;
+                    steps.done(Step::Crafts);
+                    Ok(cast)
+                },
+            )
+        })?;
+        steps.done(Step::Light);
         Ok(Self {
             renderer,
             cast,

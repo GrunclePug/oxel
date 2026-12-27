@@ -11,6 +11,8 @@ use std::{
 };
 use wgpu::*;
 
+mod cache;
+
 pub const HDR: TextureFormat = TextureFormat::Rgba16Float;
 pub const DEPTH: TextureFormat = TextureFormat::Depth32Float;
 /// Screen motion in pixels per frame, or [`MOTION_UNKNOWN`].
@@ -57,6 +59,8 @@ pub struct Gpu {
     pub device: Device,
     pub queue: Queue,
     pub adapter: Adapter,
+    /// A window can keep playing while the distant planet is prepared.
+    pub(crate) window: bool,
     /// Whether the card follows rays through the scene by itself.
     pub rays: bool,
     /// Shared by the game and the renderer that prepares ray tracing.
@@ -64,6 +68,7 @@ pub struct Gpu {
     pub compiling: Arc<Compiling>,
     /// The same for [`Gpu::beside`].
     aside: Arc<Compiling>,
+    cache: Arc<cache::Binding>,
     /// Drop last so shutdown waits for the cached texture as well.
     users: Arc<()>,
 }
@@ -149,7 +154,7 @@ impl Gpu {
             let mut wanted = Features::TIMESTAMP_QUERY
                 | Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
                 | Features::SHADER_EARLY_DEPTH_TEST;
-            wanted |= Features::INDIRECT_FIRST_INSTANCE;
+            wanted |= Features::INDIRECT_FIRST_INSTANCE | Features::PIPELINE_CACHE;
             wanted.set(Features::EXPERIMENTAL_RAY_QUERY, rays);
             pollster::block_on(adapter.request_device(&DeviceDescriptor {
                 label: Some("Terrain"),
@@ -180,6 +185,8 @@ impl Gpu {
         let rays = traced.is_some();
         let (device, queue) = traced.map_or_else(|| open(false), Ok)?;
         Ok(Self {
+            cache: cache::Binding::register(&device),
+            window: surface.is_some(),
             device,
             queue,
             adapter,
@@ -427,33 +434,36 @@ impl Pipeline<'_> {
                 Default::default()
             },
         });
-        device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some(self.label),
-            layout: Some(&layout),
-            vertex: VertexState {
-                module: self.shader,
-                entry_point: Some(self.vertex),
-                buffers: self.buffers,
-                compilation_options: Default::default(),
+        Gpu::render_pipeline(
+            device,
+            &RenderPipelineDescriptor {
+                label: Some(self.label),
+                layout: Some(&layout),
+                vertex: VertexState {
+                    module: self.shader,
+                    entry_point: Some(self.vertex),
+                    buffers: self.buffers,
+                    compilation_options: Default::default(),
+                },
+                primitive: PrimitiveState {
+                    cull_mode: self.cull,
+                    ..Default::default()
+                },
+                depth_stencil,
+                multisample: MultisampleState {
+                    count: self.samples,
+                    ..Default::default()
+                },
+                fragment: self.fragment.map(|entry| FragmentState {
+                    module: self.shader,
+                    entry_point: Some(entry),
+                    targets: &targets,
+                    compilation_options: Default::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
             },
-            primitive: PrimitiveState {
-                cull_mode: self.cull,
-                ..Default::default()
-            },
-            depth_stencil,
-            multisample: MultisampleState {
-                count: self.samples,
-                ..Default::default()
-            },
-            fragment: self.fragment.map(|entry| FragmentState {
-                module: self.shader,
-                entry_point: Some(entry),
-                targets: &targets,
-                compilation_options: Default::default(),
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
+        )
     }
 }
 
@@ -469,21 +479,33 @@ pub fn compute(
         bind_group_layouts: layouts,
         immediate_size: 0,
     });
-    device.create_compute_pipeline(&ComputePipelineDescriptor {
-        label: Some(label),
-        layout: Some(&layout),
-        module,
-        entry_point: Some(entry),
-        compilation_options: Default::default(),
-        cache: None,
-    })
+    Gpu::compute_pipeline(
+        device,
+        &ComputePipelineDescriptor {
+            label: Some(label),
+            layout: Some(&layout),
+            module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            cache: None,
+        },
+    )
 }
 
 pub fn shader(device: &Device, label: &str, code: &[&str]) -> ShaderModule {
-    device.create_shader_module(ShaderModuleDescriptor {
+    let joined;
+    let source = if let [source] = code {
+        *source
+    } else {
+        joined = code.join("\n");
+        &joined
+    };
+    let module = device.create_shader_module(ShaderModuleDescriptor {
         label: Some(label),
-        source: ShaderSource::Wgsl(code.join("\n").into()),
-    })
+        source: ShaderSource::Wgsl(source.into()),
+    });
+    cache::Binding::remember(device, &module, source);
+    module
 }
 
 pub struct Stream {

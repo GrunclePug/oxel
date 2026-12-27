@@ -738,12 +738,7 @@ impl Actors for Props {
         let occluders = format!("const OCCLUDERS={}u;", oxel_ground_render::OCCLUDERS);
         let own = include_str!("../shaders/things.wgsl");
         let code = [kit.prelude, &occluders, own].join("\n");
-        let module = checked(kit.gpu, "Things", || {
-            d.create_shader_module(ShaderModuleDescriptor {
-                label: Some("Things"),
-                source: ShaderSource::Wgsl(code.into()),
-            })
-        })?;
+        let module = checked(kit.gpu, "Things", || Gpu::shader(d, "Things", &[&code]))?;
         let one = [Some(ColorTargetState {
             format: HDR,
             blend: None,
@@ -752,63 +747,66 @@ impl Actors for Props {
         let make = |label, scene, vertex, fragment: Option<&str>, samples, gbuffer: bool| {
             let shadow = fragment.is_none();
             let layouts = [Some(scene), Some(&shared.layout)];
-            d.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&d.create_pipeline_layout(&PipelineLayoutDescriptor {
+            Gpu::render_pipeline(
+                d,
+                &RenderPipelineDescriptor {
                     label: Some(label),
-                    bind_group_layouts: &layouts,
-                    immediate_size: 0,
-                })),
-                vertex: VertexState {
-                    module: &module,
-                    entry_point: Some(vertex),
-                    buffers: &[
-                        Some(VertexBufferLayout {
-                            array_stride: size_of::<Corner>() as u64,
-                            step_mode: VertexStepMode::Vertex,
-                            attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Unorm8x4],
-                        }),
-                        Some(VertexBufferLayout {
-                            array_stride: 4,
-                            step_mode: VertexStepMode::Instance,
-                            attributes: &vertex_attr_array![4=>Uint32],
-                        }),
-                    ],
-                    compilation_options: Default::default(),
-                },
-                primitive: PrimitiveState::default(),
-                depth_stencil: Some(DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(if shadow {
-                        CompareFunction::LessEqual
-                    } else {
-                        CompareFunction::GreaterEqual
-                    }),
-                    stencil: Default::default(),
-                    bias: if shadow {
-                        DepthBiasState {
-                            constant: 2,
-                            slope_scale: 1.6,
-                            clamp: 0.,
-                        }
-                    } else {
-                        DepthBiasState::default()
+                    layout: Some(&d.create_pipeline_layout(&PipelineLayoutDescriptor {
+                        label: Some(label),
+                        bind_group_layouts: &layouts,
+                        immediate_size: 0,
+                    })),
+                    vertex: VertexState {
+                        module: &module,
+                        entry_point: Some(vertex),
+                        buffers: &[
+                            Some(VertexBufferLayout {
+                                array_stride: size_of::<Corner>() as u64,
+                                step_mode: VertexStepMode::Vertex,
+                                attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Unorm8x4],
+                            }),
+                            Some(VertexBufferLayout {
+                                array_stride: 4,
+                                step_mode: VertexStepMode::Instance,
+                                attributes: &vertex_attr_array![4=>Uint32],
+                            }),
+                        ],
+                        compilation_options: Default::default(),
                     },
-                }),
-                multisample: MultisampleState {
-                    count: samples,
-                    ..Default::default()
+                    primitive: PrimitiveState::default(),
+                    depth_stencil: Some(DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(if shadow {
+                            CompareFunction::LessEqual
+                        } else {
+                            CompareFunction::GreaterEqual
+                        }),
+                        stencil: Default::default(),
+                        bias: if shadow {
+                            DepthBiasState {
+                                constant: 2,
+                                slope_scale: 1.6,
+                                clamp: 0.,
+                            }
+                        } else {
+                            DepthBiasState::default()
+                        },
+                    }),
+                    multisample: MultisampleState {
+                        count: samples,
+                        ..Default::default()
+                    },
+                    fragment: fragment.map(|entry| FragmentState {
+                        module: &module,
+                        entry_point: Some(entry),
+                        targets: if gbuffer { &GBUFFER_TARGETS } else { &one },
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                fragment: fragment.map(|entry| FragmentState {
-                    module: &module,
-                    entry_point: Some(entry),
-                    targets: if gbuffer { &GBUFFER_TARGETS } else { &one },
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            )
         };
         let (scene, whole) = (kit.scene, Some("thing_fs"));
         self.look = Some(checked(kit.gpu, "Things", || Pipelines {

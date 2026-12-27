@@ -744,12 +744,7 @@ impl Actors for Truck {
             }));
         }
         let code = [kit.prelude, include_str!("../../shaders/truck.wgsl")].join("\n");
-        let module = checked(kit.gpu, "Pickup", || {
-            d.create_shader_module(ShaderModuleDescriptor {
-                label: Some("Pickup"),
-                source: ShaderSource::Wgsl(code.into()),
-            })
-        })?;
+        let module = checked(kit.gpu, "Pickup", || Gpu::shader(d, "Pickup", &[&code]))?;
         let make = |label,
                     scene,
                     vertex,
@@ -762,67 +757,74 @@ impl Actors for Truck {
             let constants = [("has_holes", f64::from(u8::from(holes)))];
             let layouts_2 = [Some(scene), Some(&self.layout)];
             let layouts_3 = [Some(scene), Some(&self.layout), Some(&self.prev_layout)];
-            d.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&d.create_pipeline_layout(&PipelineLayoutDescriptor {
+            Gpu::render_pipeline(
+                d,
+                &RenderPipelineDescriptor {
                     label: Some(label),
-                    bind_group_layouts: if gbuf { &layouts_3 } else { &layouts_2 },
-                    immediate_size: 0,
-                })),
-                vertex: VertexState {
-                    module: &module,
-                    entry_point: Some(vertex),
-                    buffers: &[
-                        Some(VertexBufferLayout {
-                            array_stride: size_of::<Point>() as u64,
-                            step_mode: VertexStepMode::Vertex,
-                            attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32x4,4=>Float32x4,11=>Float32x2],
-                        }),
-                        Some(VertexBufferLayout {
-                            array_stride: size_of::<InstanceData>() as u64,
-                            step_mode: VertexStepMode::Instance,
-                            attributes: &vertex_attr_array![5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4],
-                        }),
-                    ],
-                    compilation_options: Default::default(),
-                },
-                primitive: PrimitiveState {
-                    cull_mode: if glass { Some(Face::Back) } else { None },
-                    ..Default::default()
-                },
-                depth_stencil: Some(depth),
-                multisample: MultisampleState {
-                    count: samples,
-                    ..Default::default()
-                },
-                fragment: fragment.map(|entry| FragmentState {
-                    module: &module,
-                    entry_point: Some(entry),
-                    targets: if entry=="model_motion_fs" {
-                        &GBUFFER_TARGETS[1..2]
-                    } else if gbuf {
-                        &GBUFFER_TARGETS
-                    } else if glass {
-                        const { &[Some(ColorTargetState {
-                            format: HDR,
-                            blend: Some(BlendState::ALPHA_BLENDING),
-                            write_mask: ColorWrites::ALL,
-                        })] }
-                    } else {
-                        const { &[Some(ColorTargetState {
-                            format: HDR,
-                            blend: None,
-                            write_mask: ColorWrites::ALL,
-                        })] }
+                    layout: Some(&d.create_pipeline_layout(&PipelineLayoutDescriptor {
+                        label: Some(label),
+                        bind_group_layouts: if gbuf { &layouts_3 } else { &layouts_2 },
+                        immediate_size: 0,
+                    })),
+                    vertex: VertexState {
+                        module: &module,
+                        entry_point: Some(vertex),
+                        buffers: &[
+                            Some(VertexBufferLayout {
+                                array_stride: size_of::<Point>() as u64,
+                                step_mode: VertexStepMode::Vertex,
+                                attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32x4,4=>Float32x4,11=>Float32x2],
+                            }),
+                            Some(VertexBufferLayout {
+                                array_stride: size_of::<InstanceData>() as u64,
+                                step_mode: VertexStepMode::Instance,
+                                attributes: &vertex_attr_array![5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4],
+                            }),
+                        ],
+                        compilation_options: Default::default(),
                     },
-                    compilation_options: PipelineCompilationOptions {
-                        constants: &constants,
+                    primitive: PrimitiveState {
+                        cull_mode: if glass { Some(Face::Back) } else { None },
                         ..Default::default()
                     },
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+                    depth_stencil: Some(depth),
+                    multisample: MultisampleState {
+                        count: samples,
+                        ..Default::default()
+                    },
+                    fragment: fragment.map(|entry| FragmentState {
+                        module: &module,
+                        entry_point: Some(entry),
+                        targets: if entry == "model_motion_fs" {
+                            &GBUFFER_TARGETS[1..2]
+                        } else if gbuf {
+                            &GBUFFER_TARGETS
+                        } else if glass {
+                            const {
+                                &[Some(ColorTargetState {
+                                    format: HDR,
+                                    blend: Some(BlendState::ALPHA_BLENDING),
+                                    write_mask: ColorWrites::ALL,
+                                })]
+                            }
+                        } else {
+                            const {
+                                &[Some(ColorTargetState {
+                                    format: HDR,
+                                    blend: None,
+                                    write_mask: ColorWrites::ALL,
+                                })]
+                            }
+                        },
+                        compilation_options: PipelineCompilationOptions {
+                            constants: &constants,
+                            ..Default::default()
+                        },
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                },
+            )
         };
         let depth = |write, compare, bias| DepthStencilState {
             format: DEPTH,

@@ -1,6 +1,6 @@
 [package]
 name = "oxel-experimental"
-description = "The Oxel engine's one opt-in to wgpu's experimental features (ray queries), kept apart so every other crate forbids unsafe code"
+description = "Oxel's opt-ins to wgpu ray queries and persistent pipeline caches"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,10 +9,14 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
+blake3.workspace = true
+getrandom = "0.4.3"
+pollster.workspace = true
+tempfile.workspace = true
 wgpu.workspace = true
 
 # The workspace forbids unsafe code, which no item can override; this crate
-# denies it instead, so its single opt-in can be marked where it stands.
+# denies it instead, so each opt-in can be marked where it stands.
 [lints.rust]
 unsafe_code = "deny"
 

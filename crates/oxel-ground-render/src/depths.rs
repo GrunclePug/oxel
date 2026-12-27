@@ -258,41 +258,44 @@ fn net_pipeline(device: &Device, module: &ShaderModule) -> RenderPipeline {
         dst_factor: BlendFactor::One,
         operation: BlendOperation::Add,
     };
-    device.create_render_pipeline(&RenderPipelineDescriptor {
-        label: Some("Net of sunlight"),
-        layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
+    Gpu::render_pipeline(
+        device,
+        &RenderPipelineDescriptor {
             label: Some("Net of sunlight"),
-            bind_group_layouts: &[Some(&net_layout(device))],
-            immediate_size: 0,
-        })),
-        vertex: VertexState {
-            module,
-            entry_point: Some("net_vs"),
-            buffers: &[],
-            compilation_options: Default::default(),
+            layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some("Net of sunlight"),
+                bind_group_layouts: &[Some(&net_layout(device))],
+                immediate_size: 0,
+            })),
+            vertex: VertexState {
+                module,
+                entry_point: Some("net_vs"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(FragmentState {
+                module,
+                entry_point: Some("net_fs"),
+                targets: &[Some(ColorTargetState {
+                    format: TextureFormat::R16Float,
+                    blend: Some(BlendState {
+                        color: add,
+                        alpha: add,
+                    }),
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
         },
-        primitive: PrimitiveState {
-            topology: PrimitiveTopology::TriangleStrip,
-            ..Default::default()
-        },
-        depth_stencil: None,
-        multisample: Default::default(),
-        fragment: Some(FragmentState {
-            module,
-            entry_point: Some("net_fs"),
-            targets: &[Some(ColorTargetState {
-                format: TextureFormat::R16Float,
-                blend: Some(BlendState {
-                    color: add,
-                    alpha: add,
-                }),
-                write_mask: ColorWrites::ALL,
-            })],
-            compilation_options: Default::default(),
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
+    )
 }
 
 fn swash_layout(device: &Device) -> BindGroupLayout {

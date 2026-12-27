@@ -578,12 +578,7 @@ impl Actors for Figure {
         }
         let d = &kit.gpu.device;
         let code = [kit.prelude, include_str!("figure.wgsl"), &skin::shape()].join("\n");
-        let module = checked(kit.gpu, "People", || {
-            d.create_shader_module(ShaderModuleDescriptor {
-                label: Some("People"),
-                source: ShaderSource::Wgsl(code.into()),
-            })
-        })?;
+        let module = checked(kit.gpu, "People", || Gpu::shader(d, "People", &[&code]))?;
         let points = [Some(VertexBufferLayout {
             array_stride: size_of::<Point>() as u64,
             step_mode: VertexStepMode::Vertex,
@@ -608,56 +603,59 @@ impl Actors for Figure {
                     write_mask: ColorWrites::ALL,
                 })
             });
-            d.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&d.create_pipeline_layout(&PipelineLayoutDescriptor {
+            Gpu::render_pipeline(
+                d,
+                &RenderPipelineDescriptor {
                     label: Some(label),
-                    bind_group_layouts: &[Some(scene), Some(&self.layout)],
-                    immediate_size: 0,
-                })),
-                vertex: VertexState {
-                    module: &module,
-                    entry_point: Some(vertex),
-                    buffers: if shadow || flat { &points } else { &[] },
-                    compilation_options: Default::default(),
-                },
-                primitive: PrimitiveState::default(),
-                depth_stencil: Some(DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: Some(shadow || flat),
-                    depth_compare: Some(if shadow {
-                        CompareFunction::LessEqual
-                    } else {
-                        CompareFunction::GreaterEqual
+                    layout: Some(&d.create_pipeline_layout(&PipelineLayoutDescriptor {
+                        label: Some(label),
+                        bind_group_layouts: &[Some(scene), Some(&self.layout)],
+                        immediate_size: 0,
+                    })),
+                    vertex: VertexState {
+                        module: &module,
+                        entry_point: Some(vertex),
+                        buffers: if shadow || flat { &points } else { &[] },
+                        compilation_options: Default::default(),
+                    },
+                    primitive: PrimitiveState::default(),
+                    depth_stencil: Some(DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(shadow || flat),
+                        depth_compare: Some(if shadow {
+                            CompareFunction::LessEqual
+                        } else {
+                            CompareFunction::GreaterEqual
+                        }),
+                        stencil: Default::default(),
+                        bias: if shadow {
+                            DepthBiasState {
+                                constant: 2,
+                                slope_scale: 1.6,
+                                clamp: 0.,
+                            }
+                        } else {
+                            DepthBiasState::default()
+                        },
                     }),
-                    stencil: Default::default(),
-                    bias: if shadow {
-                        DepthBiasState {
-                            constant: 2,
-                            slope_scale: 1.6,
-                            clamp: 0.,
-                        }
-                    } else {
-                        DepthBiasState::default()
+                    multisample: MultisampleState {
+                        count: if flat && !gbuf { SAMPLES } else { 1 },
+                        ..Default::default()
                     },
-                }),
-                multisample: MultisampleState {
-                    count: if flat && !gbuf { SAMPLES } else { 1 },
-                    ..Default::default()
+                    fragment: fragment.map(|entry| FragmentState {
+                        module: &module,
+                        entry_point: Some(entry),
+                        targets: if gbuf {
+                            &GBUFFER_TARGETS
+                        } else {
+                            targets.as_slice()
+                        },
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                fragment: fragment.map(|entry| FragmentState {
-                    module: &module,
-                    entry_point: Some(entry),
-                    targets: if gbuf {
-                        &GBUFFER_TARGETS
-                    } else {
-                        targets.as_slice()
-                    },
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            )
         };
         let darken = BlendState {
             color: BlendComponent {
@@ -743,18 +741,21 @@ impl Actors for Figure {
                     label: Some("Skin"),
                     entries: &[buffer(0, true), buffer(1, false)],
                 });
-                let pipeline = d.create_compute_pipeline(&ComputePipelineDescriptor {
-                    label: Some("Skin for rays"),
-                    layout: Some(&d.create_pipeline_layout(&PipelineLayoutDescriptor {
+                let pipeline = Gpu::compute_pipeline(
+                    d,
+                    &ComputePipelineDescriptor {
                         label: Some("Skin for rays"),
-                        bind_group_layouts: &[None, Some(&self.layout), Some(&layout)],
-                        immediate_size: 0,
-                    })),
-                    module: &module,
-                    entry_point: Some("figure_skin_cs"),
-                    compilation_options: Default::default(),
-                    cache: None,
-                });
+                        layout: Some(&d.create_pipeline_layout(&PipelineLayoutDescriptor {
+                            label: Some("Skin for rays"),
+                            bind_group_layouts: &[None, Some(&self.layout), Some(&layout)],
+                            immediate_size: 0,
+                        })),
+                        module: &module,
+                        entry_point: Some("figure_skin_cs"),
+                        compilation_options: Default::default(),
+                        cache: None,
+                    },
+                );
                 (pipeline, layout)
             }),
         })?);

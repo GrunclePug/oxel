@@ -31,24 +31,29 @@ impl Lift {
                 count: None,
             }),
         });
-        let module = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some(LABEL),
-            source: ShaderSource::Wgsl(
-                concat!(include_str!("lift.wgsl"), include_str!("rays.wgsl")).into(),
-            ),
-        });
-        let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
-            label: Some(LABEL),
-            layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
+        let module = Gpu::shader(
+            device,
+            LABEL,
+            &[concat!(
+                include_str!("lift.wgsl"),
+                include_str!("rays.wgsl")
+            )],
+        );
+        let pipeline = Gpu::compute_pipeline(
+            device,
+            &ComputePipelineDescriptor {
                 label: Some(LABEL),
-                bind_group_layouts: &[Some(&layout), Some(maps)],
-                immediate_size: 0,
-            })),
-            module: &module,
-            entry_point: Some("coat_rays"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+                layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                    label: Some(LABEL),
+                    bind_group_layouts: &[Some(&layout), Some(maps)],
+                    immediate_size: 0,
+                })),
+                module: &module,
+                entry_point: Some("coat_rays"),
+                compilation_options: Default::default(),
+                cache: None,
+            },
+        );
         Self { layout, pipeline }
     }
 

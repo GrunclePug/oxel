@@ -62,6 +62,12 @@ impl Meter {
         self.cpu.clear();
         self.mark = self.queries.as_ref().map(|_| Instant::now());
     }
+    /// The desktop session log needs only the CPU laps, even on adapters
+    /// without timestamp queries.
+    pub fn record_cpu(&mut self) {
+        self.cpu.clear();
+        self.mark = Some(Instant::now());
+    }
     /// Record time since the previous mark, including any wait on the driver.
     pub fn lap(&mut self, label: &'static str) {
         if let Some(last) = &mut self.mark {

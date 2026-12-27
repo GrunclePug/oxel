@@ -2837,6 +2837,10 @@ dependencies = [
 name = "oxel-experimental"
 version = "0.164.2"
 dependencies = [
+ "blake3",
+ "getrandom 0.4.3",
+ "pollster",
+ "tempfile",
  "wgpu",
 ]
 
