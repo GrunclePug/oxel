@@ -461,6 +461,7 @@
   10 games/lab/src/pilot.rs
    2 games/lab/src/replay.rs
    2 games/lab/src/sight.rs
+   2 games/lab/src/sound.rs
    2 games/lab/src/stage.rs
    8 games/lab/src/stage/hall.rs
    5 games/lab/src/truck/mod.rs
