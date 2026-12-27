@@ -2854,6 +2854,7 @@ dependencies = [
  "oxel-ground",
  "oxel-hydro",
  "oxel-path",
+ "oxel-upscale",
  "pollster",
  "rayon",
  "wgpu",

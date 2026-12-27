@@ -11,9 +11,37 @@ use oxel_ground::systems::{
 };
 
 params! {
+    /// Fraction of the output width and height drawn before reconstruction.
+    #[derive(Debug)]
+    pub enum Upscale {
+        Off = "off",
+        Calm = "calm",
+        UltraQuality = "ultra quality",
+        Quality = "quality",
+        Balanced = "balanced",
+        Performance = "performance",
+    }
+}
+
+impl Upscale {
+    pub(crate) fn size(self, output: [u32; 2]) -> [u32; 2] {
+        let percent = match self {
+            Self::Off | Self::Calm => 100,
+            Self::UltraQuality => 77,
+            Self::Quality => 67,
+            Self::Balanced => 59,
+            Self::Performance => 50,
+        };
+        output.map(|side| ((side * percent + 50) / 100).max(1))
+    }
+}
+
+params! {
     /// What of the picture is a matter of taste. Hand it over in [`Settings`](crate::Settings).
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Picture {
+        /// Calm edges over time at full size, or draw at 77, 67, 59 or 50 percent per side.
+        pub upscale: Upscale = Upscale::Off, "upscale";
         /// The last step, from the light in the scene to the screen.
         pub finish: Finish = Finish::default(), "finish";
         /// Soil, stones and asphalt.

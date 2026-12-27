@@ -237,6 +237,7 @@ impl Orbit {
     }
 }
 
+#[derive(Clone)]
 pub struct Lens {
     pub anchor: Location,
     pub range: f32,

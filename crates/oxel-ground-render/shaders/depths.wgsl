@@ -196,7 +196,9 @@ fn depths_lobe(mu:f32)->f32 {
     // sparkle in the mirror, and blurs it instead.
     w.pixel=max(w.pixel,0.7*max(length(dx),length(dy)));
     if inspect_material() { return vec4f(vec3f(0.045,0.54,0.96)+w.silt,brush); }
-    return vec4f(style_depths(depths_even(w.p,style_roof(w),0.)),brush);
+    // No matching motion for the refracted sky above the eye.
+    let left=select(brush,0.,frame.picture.upscale!=0u && frame.settings.x==0. && brush<=1.);
+    return vec4f(style_depths(depths_even(w.p,style_roof(w),0.)),left);
 }
 
 // The lens is a glass a few centimetres in front of the eye, and a dome, so both

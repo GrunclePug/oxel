@@ -903,3 +903,29 @@ impl Desk {
         }
     }
 }
+
+#[cfg(test)]
+mod upscale_tests {
+    use super::*;
+    use clap::Parser;
+    use oxel_ground_render::Upscale;
+
+    #[test]
+    fn picture_upscale_obeys_game_world_and_scene() {
+        let options = Options::parse_from(["lab", "--headless"]);
+        let site = options.site().unwrap();
+        let mut field = crate::field::Field::new(options.map, site, 1, None);
+        let mut desk = crate::game::Game::new(&options, site, &mut field).desk;
+        assert_eq!(desk.picture.upscale, Upscale::Off);
+        for (layer, choice, expected) in [
+            (Layer::Game, "calm", Upscale::Calm),
+            (Layer::World, "quality", Upscale::Quality),
+            (Layer::Scene, "off", Upscale::Off),
+            (Layer::Game, "performance", Upscale::Off),
+        ] {
+            let order = Order::Set("picture/upscale".into(), Value::Choice(choice.into()));
+            assert!(desk.turn_at(layer, order).is_empty());
+            assert_eq!(desk.picture.upscale, expected);
+        }
+    }
+}

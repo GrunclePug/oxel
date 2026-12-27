@@ -22,6 +22,7 @@ oxel-camera = { workspace = true, features = ["ground"] }
 oxel-coat.workspace = true
 oxel-ground.workspace = true
 oxel-hydro.workspace = true
+oxel-upscale.workspace = true
 wgpu = { workspace = true, features = ["metal", "dx12", "noop"] }
 
 [dev-dependencies]

@@ -44,7 +44,7 @@ impl Pipelines {
 }
 
 pub struct Dodge {
-    maps: [TextureView; 2],
+    pub maps: [TextureView; 2],
     /// The whole picture, with the clouds beside it.
     lit: BindGroup,
     /// Each map as the picture behind the next step.

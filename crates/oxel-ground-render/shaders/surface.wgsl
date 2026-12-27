@@ -831,7 +831,8 @@ fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32, geo_var:f32)->W
     let cloud=haze_until(s.clip.xy*frame.viewport.zw,frame.phase.w/s.clip.z);
     if s.p.w<=0.00001 {
         let dry=textureLoad(behind,vec2i(s.clip.xy),0);
-        return vec4f(dry.rgb*cloud.a+cloud.rgb,dry.a);
+        let left=select(dry.a,dry.a*cloud.a,frame.picture.upscale!=0u && frame.settings.x==0.);
+        return vec4f(dry.rgb*cloud.a+cloud.rgb,left);
     }
     let w=water_seen(s,dx,dy,runs,edge,geo_var);
     wet_here=s;
@@ -842,7 +843,13 @@ fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32, geo_var:f32)->W
         return vec4f(look*cloud.a+cloud.rgb,brush);
     }
     // Clouds in front of the water, and not those behind it.
-    return vec4f(style_air(w.p,style_water(w))*cloud.a+cloud.rgb,brush);
+    // A shallow wave carries a reflection and a bottom moving at different
+    // speeds. Give the fresh sample more say without losing the wave's motion.
+    var left=brush;
+    if frame.picture.upscale!=0u && frame.settings.x==0. && brush<=1. {
+        left=cloud.a*mix(0.70,0.97,smoothstep(0.,0.5,w.depth));
+    }
+    return vec4f(style_air(w.p,style_water(w))*cloud.a+cloud.rgb,left);
 }
 
 // Terrain is a single-valued height field. Rasterize the same triangles used

@@ -75,7 +75,7 @@ pub use meter::Meter;
 pub use occlusion::{Candidates, Indirect};
 pub use oxel_coat::shapes::Mesh as Shape;
 pub use pack::{Map, Maps};
-pub use picture::Picture;
+pub use picture::{Picture, Upscale};
 pub use rays::{Caster, Casters, Corners};
 pub use shroud::Shrouding;
 pub use skylight::{Day, Skylight};
@@ -200,7 +200,7 @@ struct Pipelines {
     depths: depths::Pipelines,
     flames: RenderPipeline,
     jet_motion: RenderPipeline,
-    falls: RenderPipeline,
+    falls: [RenderPipeline; 2],
     globe: globe::Pipelines,
     murk: murk::Pipelines,
     /// The ground for rays.
@@ -471,7 +471,8 @@ impl Pipelines {
                 ),
                 flames: flames::pipeline(device, module, &hazy, false),
                 jet_motion: flames::pipeline(device, module, &hazy, true),
-                falls: falls::pipeline(device, module, &at.scene),
+                falls: [false, true]
+                    .map(|coverage| falls::pipeline(device, module, &at.scene, coverage)),
                 globe: globe::Pipelines::new(device, module, &at.scene),
                 depths: depths::Pipelines::new(
                     device,
@@ -717,6 +718,8 @@ pub struct Renderer {
     debug: RenderPipeline,
     screen: Screen,
     prev_camera: Option<PrevCamera>,
+    temporal: Option<(bool, oxel_upscale::Temporal)>,
+    phase: u32,
     targets_ready: bool,
     track_view: TextureView,
     ground: ground::Ground,
@@ -966,6 +969,8 @@ impl Renderer {
             carrier: None,
             layouts,
             prev_camera: None,
+            temporal: None,
+            phase: 0,
             targets_ready: false,
             track_view,
             bodies: bodies::Bodies::new(device),
@@ -1035,6 +1040,8 @@ impl Renderer {
         })?;
         self.layouts = layouts;
         self.pipelines = pipelines;
+        self.temporal = None;
+        self.phase = 0;
         self.screen.shelter = None;
         self.bounce = None;
         if let Some(clouds) = &mut self.screen.billows {
@@ -1057,6 +1064,8 @@ impl Renderer {
     }
     /// Move the sun. Takes tens of milliseconds, so not every frame.
     pub fn set_sun(&mut self, gpu: &Gpu, sun: Sun) {
+        self.temporal = None;
+        self.phase = 0;
         self.survey = Survey::new(sun);
         if self.moving.is_none() {
             self.relight(gpu);
@@ -1172,6 +1181,8 @@ impl Renderer {
         self.totals = None;
         self.ground.reset();
         self.history = None;
+        self.temporal = None;
+        self.phase = 0;
         self.prev_camera = None;
         if let Some(clouds) = &mut self.screen.billows {
             clouds.history.invalidate();
@@ -1230,10 +1241,50 @@ impl Renderer {
         s: Scene<'_>,
         actors: &mut dyn Actors,
     ) -> MeshUpload {
-        let lens = s.lens;
-        if lens.size.contains(&0) {
+        if s.lens.size.contains(&0) {
             return MeshUpload::default();
         }
+        let mode = s.settings.picture.upscale;
+        if mode == Upscale::Off || s.settings.view != 0 {
+            if self.temporal.take().is_some() && !s.settings.wants_targets() {
+                self.screen.gbuffer = None;
+            }
+            self.phase = 0;
+            return self.draw_scene(gpu, cmd, output, s, actors);
+        }
+
+        let mut lens = s.lens.clone();
+        let mut settings = s.settings;
+        settings.output_size = Some(lens.size);
+        lens.size = mode.size(lens.size);
+        settings.targets = true;
+        if settings.cut || self.screen.size != lens.size {
+            self.phase = 0;
+        }
+        settings.jitter = oxel_upscale::jitter(self.phase);
+        self.phase = self.phase.wrapping_add(1);
+        self.draw_scene(
+            gpu,
+            cmd,
+            output,
+            Scene {
+                lens: &lens,
+                settings,
+                ..s
+            },
+            actors,
+        )
+    }
+
+    fn draw_scene(
+        &mut self,
+        gpu: &Gpu,
+        cmd: &mut CommandEncoder,
+        output: &TextureView,
+        s: Scene<'_>,
+        actors: &mut dyn Actors,
+    ) -> MeshUpload {
+        let lens = s.lens;
         if lens.size != self.screen.size {
             self.pyramid = None;
             self.screen = Screen::new(&gpu.device, &self.layouts, lens.size);
@@ -1494,6 +1545,7 @@ impl Renderer {
             // A new group that shapes the ground or gives it colour goes in here too, so that the
             // ground is laid anew when it turns.
             let Picture {
+                upscale: _,
                 finish: _,
                 ground,
                 woods: _,
@@ -1731,13 +1783,26 @@ impl Renderer {
         }
         self.haze
             .gather(cmd, &mut self.meter, &look.haze, plain_light);
-        if dewy && self.screen.wet.is_none() {
+        let reconstruct = s.settings.picture.upscale != Upscale::Off && s.settings.view == 0;
+        let print_size = if reconstruct {
+            s.settings.output_size.unwrap_or(lens.size)
+        } else {
+            lens.size
+        };
+        if dewy
+            && self
+                .screen
+                .wet
+                .as_ref()
+                .is_none_or(|wet| wet.print_size != print_size)
+        {
             let [behind, prints] = [&self.layouts.behind, &self.layouts.prints];
             self.screen.wet = Some(depths::Wet::new(
                 &gpu.device,
                 behind,
                 prints,
                 lens.size,
+                print_size,
                 &self.screen.no_clouds,
             ));
         }
@@ -2181,7 +2246,7 @@ impl Renderer {
             p.set_bind_group(2, &air, &[]);
             // Haze ends at the solid surface behind it. Water that lies in
             // front of that covers it and brings its own.
-            self.haze.draw(&mut p, &look.haze);
+            self.haze.draw(&mut p, &look.haze, reconstruct);
             if let Some(seen) = &wet_seen {
                 p.set_bind_group(0, lit, &[]);
                 p.set_pipeline(&look.water);
@@ -2263,7 +2328,8 @@ impl Renderer {
             p.set_bind_group(0, lit, &[]);
             actors.transparent(&mut p);
             p.set_bind_group(0, plain_light, &[]);
-            self.falls.draw(&mut p, &look.falls);
+            self.falls
+                .draw(&mut p, &look.falls[usize::from(reconstruct)]);
         }
         if let Some(gbuf) = screen.gbuffer.as_ref().filter(|_| wants_targets) {
             if !dip.above {
@@ -2326,12 +2392,52 @@ impl Renderer {
         // Without the map the picture is shown as it is.
         let finish = &s.settings.picture.finish;
         let holds = finish.holds.max(finish.folds) > 0. && s.settings.view == 0;
-        let whole = if let Some(clouds) = clouds.filter(|_| holds && dip.above) {
-            let map = &clouds.dodge;
+        let dodge = clouds.filter(|_| holds && dip.above).map(|c| &c.dodge);
+        if let Some(map) = dodge {
             map.survey(cmd, &mut self.meter, &look.dodge, plain_light);
-            &map.shown
+        }
+        let reconstructed;
+        // When the lens straddles the waterline only the upper picture has
+        // matching motion. The lens composites the other print without history.
+        let primary = if dip.above {
+            &screen.resolved
         } else {
-            &screen.resolved.group
+            &wet.expect("a submerged lens has a print").sunk
+        };
+        let whole = if reconstruct {
+            use oxel_upscale::{Guides, Input, Mask, Resolve, Temporal};
+            let gbuf = screen.gbuffer.as_ref().expect("temporal motion targets");
+            let (above, temporal) = self
+                .temporal
+                .get_or_insert_with(|| (dip.above, Temporal::new(&gpu.device)));
+            let changed_side = *above != dip.above;
+            *above = dip.above;
+            let colour = temporal.resolve(
+                &gpu.device,
+                &gpu.queue,
+                cmd,
+                Input {
+                    colour: &primary.view,
+                    depth: &primary.z,
+                    motion: &gbuf.motion_view,
+                    mask: Mask::Transmittance,
+                    guides: Some(Guides {
+                        normal: &gbuf.normal_view,
+                        albedo_roughness: &gbuf.albedo_view,
+                    }),
+                    jitter: s.settings.jitter,
+                    render_size: lens.size,
+                    output_size: print_size,
+                    exposure: light.gained,
+                    reset: changed_side || !prev_camera_valid,
+                    timestamps: self.meter.compute("Reconstruct HDR"),
+                },
+            );
+            let soft = dodge.map_or(&screen.no_clouds, |map| &map.maps[0]);
+            reconstructed = primary.with_colour(&gpu.device, &self.layouts.behind, colour, soft);
+            &reconstructed
+        } else {
+            dodge.map_or(&primary.group, |map| &map.shown)
         };
         if s.settings.view >= 3
             && let Some(gbuf) = &screen.gbuffer
@@ -2353,7 +2459,8 @@ impl Renderer {
         } else if let (Some(water), Some(wet)) = (&self.water, wet) {
             let pictures = [
                 dip.above.then_some(whole),
-                dip.below.then_some(&wet.sunk.group),
+                dip.below
+                    .then_some(if dip.above { &wet.sunk.group } else { whole }),
             ];
             water.depths.finish(
                 cmd,

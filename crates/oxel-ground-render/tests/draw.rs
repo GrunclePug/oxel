@@ -6168,3 +6168,89 @@ fn occlusion_rechecks_a_wall_before_hiding_the_crowd() {
     assert!(stage.renderer.counts().eye.hidden.pieces >= 16);
     assert!(expected == stage.among(&camera, SIZE, &[], &mut alone).unwrap());
 }
+
+/// Fine stripes on the ground cover only a fraction of some pixels. Integrate
+/// the same view over an 8 by 8 grid on the card, including the real projection,
+/// material path, exposure and output conversion.
+#[test]
+fn calm_converges_to_a_supersampled_ground_and_forgets_cuts() {
+    use oxel_ground_render::Upscale;
+    let mut stage = Stage::new();
+    let style = Style {
+        name: "Stripes".into(),
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return m.albedo; }".into(),
+        ground: "fn style_ground(g:Ground)->Material {
+            let ink = select(0.15,0.75,fract(dot(g.p.xz,vec2f(3.7,1.3)))<0.35);
+            return material(vec3f(ink),1.,0.,g.n);
+        }".into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
+        ..Style::natural()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, style, &mut ())
+        .unwrap();
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column::default());
+    let camera = Orbit {
+        target: Location::ZERO,
+        yaw: 0.,
+        pitch: 0.8,
+        range: 8.,
+        ..Default::default()
+    };
+    stage.world.mesh(camera.target, 1800., 2, &mut stage.mesh);
+    let size = [192, 108];
+    let mut draw = |mode, jitter, cut| {
+        let settings = Settings {
+            targets: jitter != [0.; 2],
+            jitter,
+            cut,
+            picture: Picture {
+                upscale: mode,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        draw_prepared(&mut stage, &camera, size, settings, &mut (), &[]).0
+    };
+    let four = draw(Upscale::Off, [0.; 2], false);
+    let mut truth = vec![0.; four.len()];
+    for i in 0..64 {
+        let offset = [i % 8, i / 8].map(|x| (x as f32 - 3.5) / 8.);
+        let shot = draw(Upscale::Off, offset, true);
+        for (v, &s) in truth.iter_mut().zip(shot.as_raw()) {
+            *v += f64::from(s) / 64.;
+        }
+    }
+    let first = draw(Upscale::Calm, [0.; 2], true);
+    let mut calm = first.clone();
+    for _ in 1..16 {
+        calm = draw(Upscale::Calm, [0.; 2], false);
+    }
+    let error = |image: &image::RgbaImage| {
+        truth
+            .iter()
+            .zip(image.as_raw())
+            .step_by(4)
+            .map(|(v, &s)| (v - f64::from(s)).abs())
+            .sum::<f64>()
+            / (truth.len() / 4) as f64
+    };
+    let (base, temporal) = (error(&four), error(&calm));
+    eprintln!("Ground error to 64 samples in 8-bit levels, four {base:.3}, calm {temporal:.3}");
+    assert!(temporal < 6. && temporal < base);
+    for mode in [
+        Upscale::UltraQuality,
+        Upscale::Quality,
+        Upscale::Balanced,
+        Upscale::Performance,
+    ] {
+        let image = draw(mode, [0.; 2], false);
+        assert_eq!(image.dimensions(), (size[0], size[1]));
+        assert!(image.pixels().any(|p| p[0] > 100));
+    }
+    assert!(draw(Upscale::Calm, [0.; 2], true) == first);
+    assert!(draw(Upscale::Off, [0.; 2], false) == four);
+    assert!(stage.renderer.targets().is_none());
+}

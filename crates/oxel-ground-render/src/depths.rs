@@ -409,6 +409,7 @@ pub struct Wet {
     pub sunk: Layer,
     /// Both pictures in the style's final colours, from above and from below.
     prints: [TextureView; 2],
+    pub print_size: [u32; 2],
     group: BindGroup,
 }
 impl Wet {
@@ -417,11 +418,13 @@ impl Wet {
         behind: &BindGroupLayout,
         prints: &BindGroupLayout,
         size: [u32; 2],
+        print_size: [u32; 2],
         clouds: &TextureView,
     ) -> Self {
         let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
-        let views = ["Print from above", "Print from below"]
-            .map(|label| texture(device, label, size, HDR, usage).create_view(&Default::default()));
+        let views = ["Print from above", "Print from below"].map(|label| {
+            texture(device, label, print_size, HDR, usage).create_view(&Default::default())
+        });
         let sampler = device.create_sampler(&SamplerDescriptor {
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
@@ -436,6 +439,7 @@ impl Wet {
                 &[above, below, BindingResource::Sampler(&sampler)],
             ),
             prints: views,
+            print_size,
         }
     }
 }

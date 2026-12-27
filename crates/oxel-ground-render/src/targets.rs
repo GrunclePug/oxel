@@ -485,6 +485,7 @@ pub struct Layer {
     pub(crate) depth: Texture,
     pub view: TextureView,
     pub z: TextureView,
+    sampler: Sampler,
     pub group: BindGroup,
 }
 
@@ -501,12 +502,14 @@ impl Layer {
         let depth = texture(device, "Occlusion", size, DEPTH, usage);
         let view = color.create_view(&Default::default());
         let z = depth.create_view(&Default::default());
-        let group = Self::seen(device, layout, [&view, &z, clouds]);
+        let sampler = Self::sampler(device);
+        let group = Self::bind(device, layout, [&view, &z, clouds], &sampler);
         Self {
             color,
             depth,
             view,
             z,
+            sampler,
             group,
         }
     }
@@ -517,11 +520,30 @@ impl Layer {
         layout: &BindGroupLayout,
         [view, z, soft]: [&TextureView; 3],
     ) -> BindGroup {
-        let sampler = device.create_sampler(&SamplerDescriptor {
+        Self::bind(device, layout, [view, z, soft], &Self::sampler(device))
+    }
+    fn sampler(device: &Device) -> Sampler {
+        device.create_sampler(&SamplerDescriptor {
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
             ..Default::default()
-        });
+        })
+    }
+    pub fn with_colour(
+        &self,
+        device: &Device,
+        layout: &BindGroupLayout,
+        colour: &TextureView,
+        soft: &TextureView,
+    ) -> BindGroup {
+        Self::bind(device, layout, [colour, &self.z, soft], &self.sampler)
+    }
+    fn bind(
+        device: &Device,
+        layout: &BindGroupLayout,
+        [view, z, soft]: [&TextureView; 3],
+        sampler: &Sampler,
+    ) -> BindGroup {
         let texture = BindingResource::TextureView;
         group(
             device,
@@ -529,7 +551,7 @@ impl Layer {
             &[
                 texture(view),
                 texture(z),
-                BindingResource::Sampler(&sampler),
+                BindingResource::Sampler(sampler),
                 texture(soft),
             ],
         )
