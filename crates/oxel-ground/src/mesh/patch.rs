@@ -87,7 +87,7 @@ impl Mesh {
 #[derive(Default)]
 pub(crate) struct MovingPosts {
     posts: Vec<(usize, [Vertex; 2])>,
-    slots: Vec<Option<Piece>>,
+    slots: Vec<Option<(Piece, bool)>>,
     touched: Vec<Range<usize>>,
     blend: f32,
     fresh: bool,
@@ -123,22 +123,26 @@ impl MovingPosts {
             self.slots.clear();
             self.slots.resize(mesh.vertices.len() / crate::POSTS, None);
             for p in &mesh.pieces {
-                self.slots[p.slot as usize] = Some(*p);
+                // A now hidden parent can keep its slot without appearing in
+                // the new list. Only blend a pair seen on both sides.
+                self.slots[p.slot as usize] = Some((*p, false));
             }
             for p in &last.pieces {
-                if let Some(old) = self.slots.get_mut(p.slot as usize) {
-                    *old = old.filter(|q| {
-                        q.level == p.level
-                            && q.corner[0] + shift[0] == p.corner[0]
-                            && q.corner[1] + shift[2] == p.corner[1]
-                    });
+                if let Some(Some((q, same))) = self.slots.get_mut(p.slot as usize) {
+                    *same = q.level == p.level
+                        && q.step == p.step
+                        // Outside the old rim the grid only had empty vertices.
+                        && q.rim == p.rim
+                        && q.turns == p.turns
+                        && q.corner[0] + shift[0] == p.corner[0]
+                        && q.corner[1] + shift[2] == p.corner[1];
                 }
             }
             for (i, &end) in last.spans.iter().cloned().flatten().zip(&last.vertices) {
                 if self
                     .slots
                     .get(i / crate::POSTS)
-                    .is_some_and(Option::is_some)
+                    .is_some_and(|slot| matches!(slot, Some((_, true))))
                 {
                     let mut start = mesh.vertices[i];
                     start.position[1] += shift[1];
@@ -222,6 +226,25 @@ fn between_posts(a: Vertex, b: Vertex, t: f32) -> Vertex {
 #[cfg(test)]
 mod tests {
     use crate::divide::Scenario;
+
+    #[test]
+    fn a_new_grid_does_not_blend_slots_from_a_different_place() {
+        let world = Domain::new_empty(|p: [f64; 2]| crate::Column {
+            height: p[0] + 0.25 * p[1],
+            ..Default::default()
+        });
+        let mut mesh = Mesh::default();
+        let mut shown = Mesh::default();
+        let mut patch = MeshPatch::default();
+        let mut moving = super::MovingPosts::default();
+        for detail in [0, 1, 0, 2] {
+            world.mesh(Location::ZERO, 1800., detail, &mut mesh);
+            mesh.write_patch(&mut patch);
+            moving.apply(&mut shown, [&patch].into_iter(), false);
+            moving.sample(&mut shown, 0.5);
+            assert!(shown.vertices == mesh.vertices, "detail {detail}");
+        }
+    }
 
     #[test]
     fn a_rut_and_water_follow_the_contact_between_draws() {
