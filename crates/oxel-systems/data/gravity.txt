@@ -10,7 +10,6 @@
    5 crates/oxel-bodies/src/water.rs
    2 crates/oxel-bodies/src/yard.rs
    1 crates/oxel-burn/src/nozzle.rs
-   1 crates/oxel-coat/src/coat.rs
    1 crates/oxel-ground-render/shaders/water.wgsl
    2 crates/oxel-ground/src/atlas.rs
    2 crates/oxel-ground/src/cargo.rs
@@ -50,7 +49,6 @@
    1 crates/oxel-hydro/src/relief.rs
    5 crates/oxel-hydro/src/silt.rs
   11 crates/oxel-hydro/src/spray.rs
-   2 crates/oxel-matter/src/coating.rs
    2 crates/oxel-plants/src/beam.rs
    1 crates/oxel-plants/src/math.rs
   11 crates/oxel-plants/src/moving.rs

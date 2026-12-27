@@ -63,11 +63,11 @@
   36 crates/oxel-cloth/src/sheet.rs
    1 crates/oxel-cloth/src/touch.rs
   12 crates/oxel-cloth/src/weave.rs
-  41 crates/oxel-coat/src/coat.rs
    4 crates/oxel-coat-render/src/lib.rs
+  40 crates/oxel-coat/src/coat.rs
    1 crates/oxel-coat/src/dust.rs
    1 crates/oxel-coat/src/shapes.rs
-  23 crates/oxel-coat/src/surface.rs
+  22 crates/oxel-coat/src/surface.rs
    2 crates/oxel-coat/src/touch.rs
  371 crates/oxel-divide/src/alluvium.rs
   16 crates/oxel-divide/src/cascades.rs
