@@ -3,9 +3,11 @@
 //!
 //! `cargo run --release -p oxel-boat --example trial -- "engine/total power=2.2e6" "hull/mass without engines=4000"`
 //!
+//! `trace=20 straight=7 lever=1 lock=1` writes a turning trial as CSV, with time
+//! zero at the helm order. `wake=0` repeats it without the wave patch.
 //! `rate=480` takes that many steps a second, and `turn=60` only turns, for 60 s.
 use glam::DVec3;
-use oxel_boat::{Boat, body::Sea, tuning::Helm, vessel::Vessel};
+use oxel_boat::{Boat, Controls, body::Sea, tuning::Tuning, vessel::Vessel};
 use oxel_ground::{
     Location,
     systems::params::{Order, Value},
@@ -24,7 +26,7 @@ fn arg(name: &str) -> Option<f64> {
         .find(|(path, _)| path == name)
         .map(|(_, value)| value)
 }
-fn boat() -> (Vessel, Helm) {
+fn boat() -> (Vessel, Tuning) {
     let mut boat = Boat::landing_craft(Location::ZERO, 0.);
     for (path, value) in args().filter(|(path, _)| path.contains('/')) {
         let order = Order::Set(path, Value::Number(value));
@@ -32,24 +34,33 @@ fn boat() -> (Vessel, Helm) {
         assert!(faults.is_empty(), "{faults:?}");
     }
     boat.place(Location::ZERO, 0.);
-    let helm = boat.tuning().helm.clone();
-    (boat.vessel, helm)
+    let tuning = boat.tuning().clone();
+    (boat.vessel, tuning)
 }
 fn run(
-    (v, helm): &mut (Vessel, Helm),
+    (v, tuning): &mut (Vessel, Tuning),
     seconds: f64,
     throttle: f64,
     wheel: f64,
     mut each: impl FnMut(f64, &Vessel),
 ) {
     let h = 1. / arg("rate").unwrap_or(120.);
-    for i in 0..(seconds / h) as usize {
-        let (wanted, most) = (wheel * helm.most(v), helm.steers * h);
-        v.wheel += (wanted - v.wheel).clamp(-most, most);
-        v.drives.iter_mut().for_each(|d| d.lever(throttle, h));
+    let controls = Controls {
+        throttle,
+        wheel,
+        tilt: 0.,
+    };
+    for i in 0..(seconds / h).round() as usize {
+        tuning.steer(v, controls, h);
         v.step(&Sea::default(), h);
-        each(i as f64 * h, v);
+        each((i + 1) as f64 * h, v);
     }
+}
+/// Heading is the azimuth of the bow projected onto the water, even in a bank.
+fn heading_rate(v: &Vessel) -> f64 {
+    let bow = v.ahead();
+    let change = v.body.spin.cross(bow);
+    (bow.z * change.x - bow.x * change.z) / (bow.x * bow.x + bow.z * bow.z).max(f64::EPSILON)
 }
 fn say(t: f64, v: &Vessel) {
     let d = &v.drives[0];
@@ -69,13 +80,13 @@ fn say(t: f64, v: &Vessel) {
     );
 }
 /// Each lap of a turn with full wheel: its mean diameter, speed, heel and the time it took.
-fn laps(v: &mut (Vessel, Helm), seconds: f64) {
+fn laps(v: &mut (Vessel, Tuning), seconds: f64) {
     run(v, 20., 1., 0., |_, _| {});
     let (mut turned, mut lap, mut before) = (0., [0.; 4], 0.);
     run(v, seconds, 1., 1., |t, v| {
         let dt = t - before;
         before = t;
-        turned += v.body.spin.y.abs() * dt;
+        turned += heading_rate(v).abs() * dt;
         for (sum, x) in lap
             .iter_mut()
             .zip([v.body.velocity.length(), v.heel(), v.trim(), 1.])
@@ -97,6 +108,36 @@ fn laps(v: &mut (Vessel, Helm), seconds: f64) {
 }
 fn main() {
     let mut v = boat();
+    if let Some(seconds) = arg("trace") {
+        if arg("wake") == Some(0.) {
+            v.0.patch = None;
+        }
+        let power = arg("lever").unwrap_or(1.);
+        let lock = arg("lock").unwrap_or(1.);
+        let start = arg("straight").unwrap_or(7.);
+        run(&mut v, arg("wait").unwrap_or(0.), 0., lock, |_, _| {});
+        println!("time,speed,trim,inward,rate,wheel,thrust,tilt,heave,wake");
+        for (span, wheel, offset) in [(start, 0., -start), (seconds, lock, 0.)] {
+            run(&mut v, span, power, wheel, |t, v| {
+                let thrust = v.drives.iter().map(|d| d.thrust).sum::<f64>();
+                let wave = v.patch.as_ref().map_or(0., |p| p.own(0));
+                println!(
+                    "{:.5},{:.4},{:.4},{:.4},{:.4},{:.4},{:.1},{:.4},{:.4},{:.4}",
+                    t + offset,
+                    v.speed(),
+                    v.trim(),
+                    -v.heel() * lock.signum(),
+                    heading_rate(v).to_degrees(),
+                    v.wheel.to_degrees(),
+                    thrust,
+                    v.drives[0].tilt.to_degrees(),
+                    v.body.velocity.y,
+                    wave
+                );
+            });
+        }
+        return;
+    }
     if let Some(seconds) = arg("turn") {
         return laps(&mut v, seconds);
     }
@@ -168,7 +209,7 @@ fn main() {
     let (mut lean, mut turned, mut before) = (0f64, 0., 0.);
     run(&mut v, 12., 1., 1., |t, v| {
         lean = lean.max(v.heel().abs());
-        turned += v.body.spin.y.to_degrees() * (t - before);
+        turned += heading_rate(v).to_degrees() * (t - before);
         before = t;
     });
     let (v, _) = v;
@@ -177,7 +218,7 @@ fn main() {
     let drift = v.ahead().angle_between(flat).to_degrees();
     println!(
         "turned by {turned:.0} deg, radius {:.1} m, leans {:.1} at most, slides {drift:.1} deg",
-        flat.length() / v.body.spin.y.abs(),
+        flat.length() / heading_rate(&v).abs(),
         lean
     );
 }

@@ -211,41 +211,105 @@ fn ten_times_the_power_does_not_capsize_it_in_a_turn() {
 
 /// Runs straight ahead at full throttle, in the waves that it makes itself, and then turns.
 /// How far it leans into the turn and over its outer side, and how far it gets round, degrees.
-fn turns(total: f64, [straight, turning]: [f64; 2], wheel: f64) -> [f64; 3] {
+fn turns(total: f64, [waiting, straight, turning]: [f64; 3], wheel: f64) -> [f64; 3] {
     let mut world = lake(6.);
     let mut boat = Racing::new(Boat::landing_craft(Location::ZERO, 0.));
     tune(&mut boat.boat, "engine/total power", total);
     let mut all = [0f64; 3];
-    for (seconds, wheel) in [(straight, 0.), (turning, wheel)] {
-        boat.boat.controls = Controls { wheel, ..AHEAD };
-        for _ in 0..(seconds / TICK).round() as usize {
+    let mut steady = [0.; 4];
+    for (seconds, throttle, wheel) in [
+        (waiting, 0., wheel),
+        (straight, 1., 0.),
+        (turning, 1., wheel),
+    ] {
+        boat.boat.controls = Controls {
+            throttle,
+            wheel,
+            ..IDLE
+        };
+        for i in 0..(seconds / TICK).round() as usize {
             let at = boat.boat.pose().at;
+            let from = boat.boat.vessel.ahead();
             world.step_among(TICK, Pedals::default(), Some(at), &mut [&mut boat]);
-            let heel = boat.boat.gauges().heel;
-            let turned = (boat.boat.vessel.body.spin.y * TICK).to_degrees();
-            all = [all[0].max(-heel), all[1].max(heel), all[2] + turned.abs()];
+            let heel = boat.boat.gauges().heel * wheel.signum();
+            let to = boat.boat.vessel.ahead();
+            let turned = from
+                .cross(to)
+                .y
+                .atan2(from.x * to.x + from.z * to.z)
+                .to_degrees();
+            all[0] = all[0].max(-heel);
+            all[1] = all[1].max(heel);
+            if wheel != 0. && throttle > 0. {
+                all[2] += turned * wheel.signum();
+                if i as f64 * TICK >= 5. {
+                    steady[0] -= heel * TICK;
+                    steady[1] += turned * wheel.signum();
+                    steady[2] += TICK;
+                    let velocity = boat.boat.vessel.body.velocity;
+                    steady[3] += velocity.x.hypot(velocity.z) * TICK;
+                }
+            }
         }
     }
-    println!("{straight} s ahead at {total} W: in, out, round {all:.1?}");
+    println!("{waiting} s idle, {straight} s ahead at {total} W: in, out, round {all:.1?}");
+    if steady[2] > 0. {
+        let bank = steady[0] / steady[2];
+        let rate = steady[1] / steady[2];
+        println!("steady bank {bank:.1}°, heading {rate:.1}°/s");
+        assert!((10. ..=25.).contains(&bank));
+        assert!(rate > 10.);
+        if total > 1e6 {
+            // At planing speed expect a circle of order ten hull lengths (see README).
+            let lengths = 2. * steady[3] / steady[1].to_radians() / boat.boat.vessel.hull.length();
+            assert!(
+                (6. ..=15.).contains(&lengths),
+                "diameter {lengths:.1} lengths"
+            );
+        }
+    }
     all
 }
-fn turns_upright(total: f64) {
-    let [inwards, outwards, round] = turns(total, [7., 20.], 1.);
+fn turns_upright(total: f64, wheel: f64) {
+    let [inwards, outwards, round] = turns(total, [0., 7., 20.], wheel);
     assert!(outwards < 5. && inwards < 30. && round > 180.);
 }
 #[test]
 fn it_turns_upright_as_made() {
-    turns_upright(220e3);
+    turns_upright(220e3, 1.);
 }
 /// Three engines, as somebody saved them.
 #[test]
 fn it_turns_upright_with_a_saved_power() {
-    turns_upright(1.165e6);
+    turns_upright(1.165e6, -1.);
 }
 #[test]
 fn it_turns_upright_with_ten_times_the_power() {
-    turns_upright(2.2e6);
+    turns_upright(2.2e6, 1.);
 }
+
+#[test]
+fn it_stays_upright_when_starting_at_full_throttle_in_a_turn() {
+    for (power, wheel, waiting) in [
+        (2.2e6, 0.5, 0.),
+        (4.4e6, 1., 0.),
+        (10e6, 1., 0.),
+        (10e6, 1., 1.),
+    ] {
+        let [inwards, outwards, round] = turns(power, [waiting, 0., 4.5], wheel);
+        assert!(
+            outwards <= 25. && inwards <= 25.,
+            "{power} W at wheel {wheel} after waiting {waiting} s: leans {outwards:.1}° outwards, {inwards:.1}° inwards"
+        );
+        // Check that the easing leaves steering during the launch. The steady-turn
+        // tests above measure how well the boat comes round once it is under way.
+        assert!(
+            round > 10.,
+            "{power} W at wheel {wheel}: turns only {round:.1}°"
+        );
+    }
+}
+
 /// With all the weight of its engines it bounces along, and a turn after 5.7, 5.9 or 6.9 s
 /// threw it over its outer side by 25 to 46 degrees, one after 5.5 s did not.
 #[test]
@@ -253,7 +317,7 @@ fn it_turns_upright_from_several_moments_of_a_bounce() {
     std::thread::scope(|s| {
         for straight in [5.5, 5.7, 5.9, 6.9] {
             s.spawn(move || {
-                let [inwards, outwards, _] = turns(1.1e6, [straight, 4.], 0.7);
+                let [inwards, outwards, _] = turns(1.1e6, [0., straight, 4.], 0.7);
                 assert!(outwards < 5. && inwards < 30.);
             });
         }
@@ -928,4 +992,16 @@ fn spray_is_the_same_at_any_rate() {
         litres.iter().all(|d| (d / litres[1] - 1.).abs() < 0.2),
         "{litres:.1?} litres aloft"
     );
+}
+
+#[test]
+fn easing_the_lever_keeps_the_widest_neutral_in_gear() {
+    let mut boat = Boat::landing_craft(Location::ZERO, 0.);
+    tune(&mut boat, "engine/total power", 2.2e6);
+    tune(&mut boat, "helm/neutral travel", 0.1);
+    boat.place(Location::ZERO, 0.);
+    let helm = boat.tuning().clone();
+    boat.vessel.body.turn = glam::DQuat::from_rotation_x(-0.4);
+    helm.steer(&mut boat.vessel, AHEAD, TICK);
+    assert!(boat.vessel.drives.iter().all(|d| d.gear == 1.));
 }

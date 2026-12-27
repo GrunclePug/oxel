@@ -16,12 +16,14 @@ pub struct Racing {
     pub water: Stirred,
     /// Its hull from below, for the water that it stands in.
     bottom: Arc<Bottom>,
+    work: Work,
 }
 impl Racing {
     pub fn new(boat: Boat) -> Self {
         Self {
-            bottom: Arc::new(bottom(&boat.vessel.hull, boat.vessel.centre)),
+            bottom: Arc::new(bottom(&boat.vessel.hull)),
             boat,
+            work: Work::default(),
             water: Stirred::new(),
         }
     }
@@ -31,8 +33,8 @@ impl Racing {
     }
 }
 
-/// The lowest points of a hull in axes from its centre of mass.
-fn bottom(hull: &Hull, centre: DVec3) -> Bottom {
+/// From midships on the keel, fixed even when a refit shifts the centre of mass.
+fn bottom(hull: &Hull) -> Bottom {
     /// Half the width of a cell of the water, m.
     const FINE: f64 = 0.035;
     let ribs = hull.ribs();
@@ -45,19 +47,14 @@ fn bottom(hull: &Hull, centre: DVec3) -> Bottom {
             .reduce(f64::min)
     };
     let half = DVec2::new(0.5 * hull.beam(), 0.5 * hull.length());
-    let middle = DVec2::new(-centre.x, half.y - centre.z);
-    Bottom::new(
-        [(middle - half).to_array(), (middle + half).to_array()],
-        FINE,
-        |[x, z]| {
-            let (x, z) = (x + centre.x, z + centre.z);
-            let next = ribs.iter().position(|r| r[0].z > z)?.max(1);
-            let (a, b) = (&ribs[next - 1], &ribs[next]);
-            let t = (z - a[0].z) / (b[0].z - a[0].z);
-            let (a, b) = (low(a, x)?, low(b, x)?);
-            Some(a + (b - a) * t - centre.y)
-        },
-    )
+    Bottom::new([(-half).to_array(), half.to_array()], FINE, |[x, z]| {
+        let z = z + half.y;
+        let next = ribs.iter().position(|r| r[0].z > z)?.max(1);
+        let (a, b) = (&ribs[next - 1], &ribs[next]);
+        let t = (z - a[0].z) / (b[0].z - a[0].z);
+        let (a, b) = (low(a, x)?, low(b, x)?);
+        Some(a + (b - a) * t)
+    })
 }
 
 /// Kinematic viscosity of water at 16 °C, m²/s.
@@ -152,36 +149,36 @@ impl Guest for Racing {
     fn meet(&mut self, ground: &mut dyn Ground, base: Location, dt: f64) {
         self.boat.meet(ground, base, dt);
         let taken = self.boat.take_race();
-        let mut work = Work::default();
+        let work = &mut self.work;
+        work.solids.clear();
+        work.pushes.clear();
+        work.screws.clear();
         if !taken.is_empty() {
             let blades = self.boat.blades();
-            work.screws = blades.iter().map(|b| screw(b, dt)).collect();
+            work.screws.extend(blades.iter().map(|b| screw(b, dt)));
             // The legs did the rest, between the hub and the surface.
             let each = (1. / blades.len() as f64)
                 * (taken.iter().map(|t| t.1).sum::<DVec3>()
                     - blades.iter().map(given).sum::<DVec3>());
-            work.pushes = blades
-                .iter()
-                .map(|b| {
-                    let from = b.hub.translated((b.velocity * -dt).to_array());
-                    let to = from.translated((b.up * 1.5 * b.radius).to_array());
-                    Push {
-                        from,
-                        to,
-                        velocity: b.velocity.to_array(),
-                        impulse: each.to_array(),
-                    }
-                })
-                .collect();
+            work.pushes.extend(blades.iter().map(|b| {
+                let from = b.hub.translated((b.velocity * -dt).to_array());
+                let to = from.translated((b.up * 1.5 * b.radius).to_array());
+                Push {
+                    from,
+                    to,
+                    velocity: b.velocity.to_array(),
+                    impulse: each.to_array(),
+                }
+            }));
         }
         let pose = self.boat.pose();
         work.solids.push(Solid {
-            at: pose.at,
+            at: pose.place(DVec3::Z * (self.boat.vessel.hull.length() * 0.5)),
             axes: [DVec3::X, DVec3::Y, DVec3::Z].map(|a| (pose.turn * a).to_array()),
             bottom: self.bottom.clone(),
         });
         let boat = &self.boat;
         self.water
-            .follow(ground, base, dt, &|at| boat.wave(at), &work);
+            .follow(ground, base, dt, &|at| boat.wave(at), work);
     }
 }

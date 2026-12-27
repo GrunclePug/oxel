@@ -59,6 +59,8 @@ pub struct Drive {
     pub hot: f64,
     /// How fast the throttle opens and closes, full strokes a second.
     pub rates: [f64; 2],
+    /// Half the neutral range of the lever.
+    pub neutral: f64,
     /// Speed of the engine below which the gear takes hold, rad/s.
     pub shifts: f64,
     /// Times the speed of blades that turn the wrong way at which the engine takes them.
@@ -235,6 +237,7 @@ impl Drive {
             oil: engine.oil,
             hot: engine.exhaust,
             rates: [helm.opens, helm.closes],
+            neutral: helm.neutral,
             shifts: helm.shift,
             revs: helm.revs,
             spin: 0.,
@@ -272,6 +275,7 @@ impl Drive {
             oil: self.oil,
             hot: self.hot,
             rates: self.rates,
+            neutral: self.neutral,
             shifts: self.shifts,
             revs: self.revs,
             // The dogs let go, so that crank and shaft find a speed for both.
@@ -326,7 +330,7 @@ impl Drive {
     /// at 1, for `dt` seconds. The gear waits until the blades have come down, and until the
     /// engine is fast enough to take them along, or the water would stall it.
     pub fn lever(&mut self, wanted: f64, dt: f64) {
-        let way = if wanted.abs() < 0.05 {
+        let way = if wanted.abs() < self.neutral {
             0.
         } else {
             wanted.signum()

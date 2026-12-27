@@ -505,25 +505,6 @@ impl Boat {
         self.still = 0.;
     }
 
-    /// Wheel, levers and tilt follow the helm for a step of the hull, so that a tick of any
-    /// length moves them alike.
-    fn steer(&mut self, dt: f64) {
-        let Controls {
-            throttle,
-            wheel,
-            tilt,
-        } = self.controls;
-        let (v, helm) = (&mut self.vessel, &self.tuning.helm);
-        let most = helm.steers * dt;
-        let wanted = helm.most(v) * wheel.clamp(-1., 1.);
-        v.wheel += (wanted - v.wheel).clamp(-most, most);
-        for d in &mut v.drives {
-            d.lever(throttle, dt);
-            let wanted = helm.raised * tilt.clamp(0., 1.);
-            d.tilt += (wanted - d.tilt).clamp(-helm.tilts * dt, helm.tilts * dt);
-        }
-    }
-
     /// Adds up what the hull and the blades tear out of the flow, J.
     fn tear(&mut self, h: f64) {
         let v = &self.vessel;
@@ -916,21 +897,16 @@ impl Boat {
             && near(now[0], self.calm[0], 0.003)
             && near(now[1], self.calm[1], 0.03)
             && near(now[2], self.calm[2], 0.03);
+        let tilt = self.tuning.helm.raised * self.controls.tilt.clamp(0., 1.);
         let idle = self.controls.throttle.abs() < 0.05
             && near(
                 v.wheel,
                 self.tuning.helm.most(v) * self.controls.wheel.clamp(-1., 1.),
                 1e-3,
             )
-            && v.drives.iter().all(|d| {
-                d.motor.fires
-                    && d.spin.abs() < 1.
-                    && near(
-                        d.tilt,
-                        self.tuning.helm.raised * self.controls.tilt.clamp(0., 1.),
-                        1e-3,
-                    )
-            })
+            && v.drives
+                .iter()
+                .all(|d| d.motor.fires && d.spin.abs() < 1. && near(d.tilt, tilt, 1e-3))
             && v.body.velocity.length() < 0.012
             && v.body.spin.length() < 0.006;
         if !same || !idle || self.pushed != [0.; 6] {
@@ -1005,7 +981,7 @@ impl Guest for Boat {
         self.breath.clear();
         self.breath.resize(self.shafts.len(), 0.);
         for _ in 0..n as usize {
-            self.steer(h);
+            self.tuning.steer(&mut self.vessel, self.controls, h);
             self.vessel.step(&sheet, h);
             self.tear(h);
             let v = &self.vessel;

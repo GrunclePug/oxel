@@ -189,6 +189,7 @@ pub fn first_drives(tuning: &Tuning) -> Vec<Drive> {
         drive.size = tuning.size();
         (drive.gears, drive.oil, drive.hot) = (engine.gears, engine.oil, engine.exhaust);
         drive.rates = [helm.opens, helm.closes];
+        drive.neutral = helm.neutral;
         drive.shifts = helm.shift;
         drive.revs = helm.revs;
         drive

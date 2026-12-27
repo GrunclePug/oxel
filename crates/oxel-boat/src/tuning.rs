@@ -1,6 +1,8 @@
 //! What can be tuned on the landing craft while it runs.
 use crate::{
+    Controls,
     designs::{INCH, PIN, RPM},
+    foil::G,
     hull,
     prop::Law,
     vessel::{GEARS, Vessel},
@@ -103,7 +105,7 @@ params! {
     #[derive(Clone, Debug, PartialEq)]
     pub struct Mount {
         /// Under way. Swung out, the propellers lift the bow, swung in, they press it down.
-        pub trim: f64 = 3. * unit::DEGREE.one, "trim" [-15.0 * unit::DEGREE.one..=30. * unit::DEGREE.one, unit::DEGREE, 0.5 * unit::DEGREE.one];
+        pub trim: f64 = 3. * unit::DEGREE.one, "trim" [LOWEST_TRIM..=30. * unit::DEGREE.one, unit::DEGREE, 0.5 * unit::DEGREE.one];
         /// Of the plate over the propeller, below the keel.
         pub depth: f64 = 0., "depth" [-0.4..=1., unit::CENTIMETRE, 0.01];
         /// Of the pin that the leg swings on, over the keel.
@@ -148,9 +150,8 @@ params! {
         /// Of the centre of that mass before the transom.
         pub ahead: f64 = 3.68, "centre without engines, ahead" [1.0..=8., unit::CENTIMETRE, 0.05];
         /// How much of what larger or more engines weigh beyond the two that the boat is made
-        /// with counts for the hull. With all of it a boat of 1 MW bounces along at full speed,
-        /// as real ones do above a certain trim, and falls over in a turn.
-        pub burden: f64 = 0., "burden of larger engines" [0.0..=1., unit::PERCENT, 0.05];
+        /// with counts for the hull. Turn down to compare engines at equal displacement.
+        pub burden: f64 = 1., "burden of larger engines" [0.0..=1., unit::PERCENT, 0.05];
         /// Ballast in the bow holds this share of what larger engines weigh aft of the centre.
         /// It never weighs more than they do beyond the two that the boat is made with.
         /// Without it five of 440 kW press the stern under.
@@ -194,6 +195,8 @@ params! {
     /// Hydraulics and levers.
     #[derive(Clone, Debug, PartialEq)]
     pub struct Helm {
+        /// Lever travel on either side of the centre before the gearbox engages.
+        pub neutral: f64 = 0.05, "neutral travel" [0.01..=0.1, unit::PERCENT, 0.01];
         /// How far the engines turn to each side.
         pub stop: f64 = 0.6, "steering angle" [0.1..=1.2, unit::DEGREE, unit::DEGREE.one];
         /// How fast they turn there.
@@ -204,6 +207,29 @@ params! {
         pub lean: f64 = 15. * unit::DEGREE.one, "eases the wheel from a lean of" [5.0 * unit::DEGREE.one..=180. * unit::DEGREE.one, unit::DEGREE, unit::DEGREE.one];
         /// How long before it leans that far they feel it.
         pub feels: f64 = 0.3, "feels a lean ahead by" [0.0..=2., "s", 0.05];
+        /// Help the helmsman keep a powerful boat on the water during takeoff and turns.
+        pub assist: bool = true, "assist under power";
+        /// When the bow rises beyond this under power, the engines trim in, reaching full
+        /// tuck at twice the angle. The thrust then pushes the bow down.
+        pub rises: f64 = 3. * unit::DEGREE.one, "trims in from a bow up by" [3.0 * unit::DEGREE.one..=180. * unit::DEGREE.one, unit::DEGREE, 0.5 * unit::DEGREE.one];
+        /// How far in from the trim they are set to.
+        pub tucks: f64 = 12. * unit::DEGREE.one, "trims in by" [0.0..=20. * unit::DEGREE.one, unit::DEGREE, 0.5 * unit::DEGREE.one];
+        /// When the bow rises beyond this all the same, they close the throttle, down to a
+        /// tenth at twice as much.
+        pub rears: f64 = 8. * unit::DEGREE.one, "eases the throttle from a bow up by" [4.0 * unit::DEGREE.one..=180. * unit::DEGREE.one, unit::DEGREE, unit::DEGREE.one];
+        /// The target for sideways propeller thrust, as a share of the boat's weight.
+        /// The helm asks for less steering when the propellers push harder.
+        pub aside: f64 = 0.15, "pushes the stern aside with" [0.05..=5., unit::PERCENT, 0.05];
+        /// Start helping at this much installed power, fully at twice this much.
+        pub steer_from: f64 = 2. * MADE, "assist from a power of" [10e3..=10e6, unit::KILOWATT];
+        /// Above this speed the hull is planing and the launch limit is gone.
+        pub plane: f64 = 18., "free of launch limit at" [1.0..=50., "m/s", 1.];
+        /// Available engine power per unit mass at full wheel, before losses at the propellers.
+        pub corner: f64 = 120., "power in a tight turn" [50.0..=3000., "W/kg", 10.];
+        /// At greater speeds build up the steering angle as the craft slows down.
+        pub fast: f64 = 30., "full lock below" [5.0..=100., "m/s", 1.];
+        /// Give the hull time to bank before asking the legs for full side force.
+        pub attack: f64 = 0.4, "turn the wheel into a bend at" [0.1..=1., unit::PERCENT, 0.05];
         /// How far they swing up out of the water.
         pub raised: f64 = 1.1, "tilted up" [0.1..=1.3, unit::DEGREE, unit::DEGREE.one];
         /// How fast they swing there.
@@ -227,12 +253,17 @@ pub(crate) const COWLING: f64 = 0.486;
 pub const MOST: usize = 6;
 /// Power of the engine that all others are scaled from.
 const MADE: f64 = 110e3;
+const LOWEST_TRIM: f64 = -15. * unit::DEGREE.one;
 
 impl Helm {
-    /// How far the engines turn to each side as this boat leans, rad.
+    /// How far the engines may turn to each side given the heel, rad.
     pub fn most(&self, v: &Vessel) -> f64 {
         let lean = v.heel().to_radians() + self.feels * v.body.spin.dot(v.ahead());
         self.stop * (2. - lean.abs() / self.lean).clamp(0., 1.)
+    }
+    /// How far the bow will have risen when they feel it, rad.
+    fn bow(&self, v: &Vessel) -> f64 {
+        v.trim().to_radians() + self.feels * v.body.spin.cross(v.ahead()).y
     }
 }
 impl Engine {
@@ -269,6 +300,54 @@ impl Engine {
     }
 }
 impl Tuning {
+    /// Move the actual controls, leaving the forces to the propellers and hull.
+    /// The trial tank and the game both use this helm.
+    pub fn steer(&self, v: &mut Vessel, controls: Controls, dt: f64) {
+        let helm = &self.helm;
+        let wheel = controls.wheel.clamp(-1., 1.);
+        let mut wanted = wheel * helm.most(v);
+        let mut lever = controls.throttle;
+        let mut tilt = helm.raised * controls.tilt.clamp(0., 1.);
+        let mut rate = helm.steers;
+        let share = (self.engine.total / helm.steer_from - 1.).clamp(0., 1.);
+        if helm.assist && share > 0. && lever >= helm.neutral {
+            let bow = helm.bow(v);
+            if tilt == 0. {
+                let tuck = helm.tucks * (bow / helm.rises - 1.).clamp(0., 1.);
+                tilt -= share * tuck.min((self.mount.trim - LOWEST_TRIM).max(0.));
+            }
+            // A low thrust line raises the bow before the bottom starts carrying
+            // the load. Leave the gearbox engaged even when the bow gets away.
+            let pitch = (2. - bow / helm.rears).clamp(0.1, 1.);
+            // The engine's open throttle area goes as the square of the lever.
+            // Ease power under hard helm instead of holding the wheel near centre.
+            let power = self.engine.total * wheel.abs();
+            let available = helm.corner * v.mass();
+            let corner = (available / power.max(available)).sqrt().max(0.1);
+            let eased = lever.min(pitch).min(corner);
+            lever = ((1. - share) * lever + share * eased).max(helm.neutral);
+
+            // Limit the sideways component of thrust at launch. Release the
+            // limit progressively between half and full planing speed.
+            let speed = v.speed().max(0.);
+            let launch = (2. - 2. * speed / helm.plane).clamp(0., 1.);
+            let thrust = v.drives.iter().map(|d| d.thrust).sum::<f64>();
+            let aside = (helm.aside * v.mass() * G / thrust.max(1.)).min(1.).asin();
+            let stop = 1. - launch * (1. - aside / helm.stop).max(0.);
+            // Side force on a leg grows with speed squared, its power with the cube.
+            let high = (helm.fast / speed.max(helm.fast)).powi(3);
+            wanted *= 1. + share * (stop * high - 1.);
+            if wanted.abs() > v.wheel.abs() {
+                rate *= 1. + share * (helm.attack - 1.);
+            }
+        }
+        v.wheel += (wanted - v.wheel).clamp(-rate * dt, rate * dt);
+        for d in &mut v.drives {
+            d.lever(lever, dt);
+            d.tilt += (tilt - d.tilt).clamp(-helm.tilts * dt, helm.tilts * dt);
+        }
+    }
+
     /// How many times as heavy an engine is as the one it is scaled from. Nobody builds one
     /// that is heavier than the largest.
     fn heavy(&self) -> f64 {

@@ -47,3 +47,14 @@ Limits stated in the code: gearcase oil drag, gear efficiency (0.97), and hub ex
 ## Data and sources
 
 See [data/SOURCES.md](data/SOURCES.md) for literature citations, licences, and the provenance of every file in `data/` and `data/expected.json`.
+
+## Turning trial
+
+```sh
+cargo build --profile play --locked -p oxel-boat --example trial
+uv run crates/oxel-boat/examples/turns.py
+```
+
+The plots and raw CSV files go to `target/captures/boat`. At zero seconds the helm orders full wheel in deep water, with feedback from the craft’s own waves. The helm starts from rest in `launch.png` and after seven seconds straight in the other runs. `power.png` varies installed power from 550 to 2200 kW. `lever.png` varies lever travel on the 2200 kW boat. Those differ because throttle opening varies with the square of lever travel. The trace reports the achieved steering angle and thrust. Add `wake=0` to a `trial trace=20` run to isolate the wave feedback.
+
+Larger outboards add their full mass. Above stock power, `helm/assist under power` trims in as the bow lifts, limits sideways thrust at launch and eases the throttle in a tight turn. The wheel can open as the boat slows. For scale, [Planing Craft, Naval Engineers Journal, p. 99](https://foils.org/wp-content/uploads/2017/12/Naval-Engineers-Journal-Modern-Ships-and-Craft-71242.pdf#page=99) gives a high-speed turning diameter of order ten boat lengths. For 9.6 m at 18 m/s that implies about 21°/s in a steady circle. The published estimate is for the class of craft.
