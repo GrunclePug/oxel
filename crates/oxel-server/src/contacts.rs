@@ -16,7 +16,7 @@ use oxel_vehicle::{Road, Vehicle};
 use std::num::NonZeroU32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Case {
+pub(crate) enum Case {
     Push,
     Tow,
     Deck,
@@ -60,7 +60,7 @@ impl Case {
 
 /// A straight lane and a single unilateral, longitudinal constraint.
 /// Share the minimum correction according to each body's inverse mass.
-fn couple(cars: &mut [Car], case: Case) -> bool {
+pub(crate) fn couple(cars: &mut [Car], case: Case) -> bool {
     let gap = cars[1].motion().pos.z - cars[0].motion().pos.z;
     let correction = case.limit(gap) - gap;
     if correction == 0. {

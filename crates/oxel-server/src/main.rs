@@ -9,6 +9,7 @@ mod join;
 mod measure;
 mod profile;
 mod rig;
+mod rollback;
 mod save;
 mod strip;
 mod sync;
@@ -249,6 +250,10 @@ fn main() -> Result<()> {
         }
         if mode == "--late" {
             return eight::late();
+        }
+        if mode == "--rollback" {
+            let path = args.next().context("missing output CSV")?;
+            return rollback::proof(Path::new(&path));
         }
         if mode == "--contacts" {
             let path = args.next().context("missing output CSV")?;
