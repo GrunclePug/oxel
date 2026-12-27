@@ -152,6 +152,18 @@ pub struct Rod {
     pub mark: u32,
     /// Where its weak places are.
     pub seed: u32,
+    /// What its lower end is cast into.
+    pub foot: Option<Foot>,
+    /// Optional alternating collision lane (0 or 1) so modular bays whose rods reach into
+    /// adjacent bays meet themselves, vehicles and ground without pinching neighbours.
+    pub lane: Option<u8>,
+}
+/// A round lump of concrete around the lower end of a rod, m. The soil holds it as well as
+/// it holds a pile of that width. It touches nothing until all of it is out of the ground.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Foot {
+    pub radius: f64,
+    pub deep: f64,
 }
 /// Places along a rod at which its stress is known.
 pub(crate) const PLACES: usize = 16;
@@ -168,6 +180,20 @@ impl Rod {
             bears: vec![],
             mark: 0,
             seed: 0,
+            foot: None,
+            lane: None,
+        }
+    }
+    pub fn laned(self, lane: u8) -> Self {
+        Self {
+            lane: Some(lane % 3),
+            ..self
+        }
+    }
+    pub fn cast(self, foot: Foot) -> Self {
+        Self {
+            foot: Some(foot),
+            ..self
         }
     }
     pub fn bearing(mut self, part: impl Into<Part>) -> Self {
@@ -189,6 +215,16 @@ impl Rod {
         let wide = if self.section.round { a } else { a.hypot(b) };
         [(0.5 * self.length()).max(wide), wide]
     }
+    /// How wide the soil feels it, m.
+    pub(crate) fn wide(&self) -> f64 {
+        let [a, b] = self.section.half;
+        2. * self.foot.map_or(a.min(b), |foot| foot.radius)
+    }
+    /// How far its lower end has to be over the ground until nothing of it is below, m.
+    pub(crate) fn clears(&self) -> f64 {
+        let [a, b] = self.section.half;
+        self.foot.map_or(0.5 * a.min(b), |foot| foot.radius)
+    }
     /// kg/m.
     pub fn line(&self) -> f64 {
         self.stuff.density * self.section.area()
@@ -196,13 +232,23 @@ impl Rod {
     fn part(&self, [low, high]: [f64; 2]) -> Part {
         let half = 0.5 * (high - low);
         let [a, b] = self.section.half;
-        let (shape, outline) = if self.section.round {
-            (Shape::Cylinder { radius: a, half }, PI * a * a)
+        let (shape, density) = if self.section.round {
+            let core = (half - a).max(1e-4);
+            // A capsule keeps the rod's length and mass while colliding analytically with
+            // triangles and other rods instead of running GJK on curved rims.
+            let volume = PI * a * a * (2. * core + 4. / 3. * a);
+            (
+                Shape::Capsule {
+                    radius: a,
+                    half: core,
+                },
+                self.line() * (high - low) / volume,
+            )
         } else {
-            (Shape::cuboid([a, half, b]), 4. * a * b)
+            (Shape::cuboid([a, half, b]), self.line() / (4. * a * b))
         };
         // What is hollow weighs less and shuts in as much water as the air in it keeps out.
-        Part::new(shape, self.line() / outline).at([0., low + half, 0.])
+        Part::new(shape, density).at([0., low + half, 0.])
     }
     /// The body that it makes. What lies below `buried` touches nothing.
     pub(crate) fn solid(&self, buried: Option<f64>) -> Solid {
@@ -212,6 +258,18 @@ impl Rod {
             .then(|| self.part([low, line]).ballast())
             .into_iter()
             .chain([self.part([line, high])]);
+        let foot =
+            self.foot.map(|Foot { radius, deep }| {
+                let half = 0.5 * deep;
+                let lump = Part::new(Shape::Cylinder { radius, half }, Stuff::CONCRETE.density)
+                    .at([0., low + half, 0.]);
+                if buried.is_some() {
+                    lump.ballast()
+                } else {
+                    lump
+                }
+            });
+        let own = own.chain(foot);
         Solid::of(own.chain(self.bears.iter().cloned())).rubbing(self.stuff.friction)
     }
     pub(crate) fn place(&self, i: usize) -> f64 {
@@ -228,7 +286,7 @@ impl Rod {
     }
     /// How fast it swings by itself, rad/s, held at one end `free` m away from the other or
     /// not at all (Blevins 1979, table 8-1).
-    fn swings(&self, free: f64, held: bool) -> f64 {
+    pub(crate) fn swings(&self, free: f64, held: bool) -> f64 {
         let [a, b] = self.section.second();
         let share = if held { 3.52 } else { 22.4 };
         share / (free * free) * (self.stuff.stiffness * a.min(b) / self.line()).sqrt()
@@ -240,6 +298,7 @@ impl Rod {
             one.span[1 - end] = y;
             one.torn[1 - end] = true;
             one.bears.retain(|p| (p.at[1] > y) == (end == 1));
+            one.foot = one.foot.filter(|_| end == 0);
             one
         };
         [part(0), part(1)]
@@ -261,9 +320,6 @@ pub(crate) struct Frail {
     pub root: Option<Root>,
     /// The part below touches nothing yet, because it has only just left the ground.
     pub buried: Option<f64>,
-    /// What hangs on its upper end bends it too, which nobody works out. So it does not
-    /// break until that is gone.
-    pub hung: bool,
 }
 /// How a rod stands in the ground.
 pub(crate) struct Root {
@@ -286,7 +342,6 @@ impl Frail {
             felt: [[0.; 2]; PLACES],
             root: None,
             buried: None,
-            hung: false,
         }
     }
     /// What bends it over one step of `h` s: `loads`, and `pull` along X and Z on each kg at
@@ -329,7 +384,7 @@ impl Frail {
                 worst = Some((used, y));
             }
         }
-        worst.filter(|_| !self.hung).map(|w| w.1)
+        worst.map(|w| w.1)
     }
     /// Whether it still feels something.
     pub fn is_bent(&self) -> bool {

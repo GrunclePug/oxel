@@ -8,7 +8,7 @@ use crate::{
     rod::{self, Crease, Frail, Load},
     solid,
     water::Motion,
-    yard::{Entry, Tie, place},
+    yard::{Entries, Entry, Tie, place},
 };
 use oxel_ground::{Land, Location};
 use oxel_systems::math::*;
@@ -56,7 +56,7 @@ pub(crate) fn root(world: &mut engine::PhysicsWorld, origin: Location, entry: &m
     );
     rod::spring(&mut joint, root.stiff, root.most, swings);
     root.joint = world.insert_impulse_joint(root.socket, handle, joint);
-    world.bodies[handle].set_additional_solver_iterations(crate::yard::FIRM - 1);
+    world.bodies[handle].set_additional_solver_iterations(crate::yard::ROD_FIRM - 1);
 }
 
 /// One that sleeps gets its foot when it wakes. The engine takes a new fixed body for one
@@ -92,7 +92,7 @@ pub(crate) fn stand(
     let upright = rotate(turn, Y)[1];
     if let Some(buried) = frail.buried {
         // Its foot is out once the whole of it lies on the ground.
-        if above(on(low)) > 0.5 * thick && above(on(buried)) > 0.5 * thick {
+        if above(on(low)) > frail.rod.clears() && above(on(buried)) > 0.5 * thick {
             frail.buried = None;
             let whole = frail.rod.solid(None);
             entry.bare(world, whole);
@@ -126,7 +126,12 @@ pub(crate) fn stand(
         return;
     }
     let line = low + depth / upright;
-    let most = rod::bears(&land.soil_at(root.toe), sample.snow, depth, 2. * thick);
+    let most = rod::bears(
+        &land.soil_at(root.toe),
+        sample.snow,
+        depth,
+        frail.rod.wide(),
+    );
     if (most / root.most - 1.).abs() > 0.01 || (line - root.line).abs() > 0.005 {
         (root.line, root.most) = (line, most);
         root.stiff = rod::stiffness(&frail.rod, high - line, most);
@@ -190,12 +195,167 @@ pub(crate) fn folds(
     }
 }
 
+/// Which joints pull at rods, for the steps of a tick.
+pub(crate) fn strung(ties: &mut Store<Tie>, members: &[Slot], entries: &Entries) -> Vec<Slot> {
+    let ball = engine::JointAxesMask::LOCKED_SPHERICAL_AXES;
+    let frail = |end: Slot| entries.get(end).is_some_and(|e| e.frail.is_some());
+    let is_tie = |tie: &Tie| {
+        tie.joint.engine.locked_axes == ball
+            || (tie.joint.engine.locked_axes.is_empty() && tie.joint.strength[0].is_finite())
+    };
+    let own: Vec<Slot> = ties
+        .iter()
+        .filter(|(_, tie)| members.binary_search(&tie.ends[0]).is_ok())
+        .filter(|(_, tie)| is_tie(tie) && tie.ends.into_iter().any(frail))
+        .map(|(slot, _)| slot)
+        .collect();
+    for tie in &own {
+        if let Some([_, most]) = ties.get_mut(*tie).and_then(|t| t.pull.as_mut()) {
+            *most = 0.;
+        }
+    }
+    own
+}
+/// What joints pull at the bodies that they hold, each load in the axes of its solid. What
+/// neither the weight of a body nor what touches it explains came through its joints: with
+/// one or two of them that says how much through each. Who is on their other end feels the
+/// opposite, and so may be the next one with no more than two that are unknown. The engine
+/// knows it too, but along axes that it does not tell.
+///
+/// `moves` says how a body went before the last step of `h` s and what else acted on it.
+pub(crate) fn share(
+    (ties, strung): (&mut Store<Tie>, &[Slot]),
+    (entries, world): (&Entries, &engine::PhysicsWorld),
+    moves: impl Fn(Slot) -> Option<(Six, Six)>,
+    h: f64,
+    loads: &mut Vec<(Slot, Load)>,
+) {
+    loads.clear();
+    // One that went over to a part which broke off in this tick has no slot there yet.
+    let known = |tie: &Tie| {
+        let joint = world.impulse_joints.get(tie.handle)?;
+        let ends = tie.ends.map(|end| entries.get(end).map(|e| e.handle));
+        (ends == [Some(joint.body1()), Some(joint.body2())]).then_some(())
+    };
+    let mut open: Vec<(Slot, [Slot; 2])> = (strung.iter())
+        .filter_map(|slot| {
+            let tie = ties.get(*slot)?;
+            known(tie).map(|()| (*slot, tie.ends))
+        })
+        .collect();
+    loop {
+        let next = open.iter().flat_map(|t| t.1).find_map(|slot| {
+            let entry = entries.get(slot)?;
+            let unknown = open.iter().filter(|t| t.1.contains(&slot)).count();
+            let found = loads.iter().filter(|l| l.0 == slot).count();
+            let all = world.impulse_joints.attached_joints(entry.handle).count();
+            let free = entry.root().is_none() && entry.led.is_none();
+            (free && unknown <= 2 && unknown + found == all).then_some(())?;
+            Some((slot, entry, moves(slot)?))
+        });
+        let Some((slot, entry, (was, took))) = next else {
+            return;
+        };
+        let own: Vec<_> = open.extract_if(.., |t| t.1.contains(&slot)).collect();
+        let place = |ties: &Store<Tie>, tie: Slot, end: usize| {
+            let joint = &ties.get(tie).expect("it was just there").joint.engine;
+            [joint.local_frame1, joint.local_frame2][end]
+                .translation
+                .to_array()
+        };
+        let points: Vec<Vec3> = (own.iter())
+            .map(|(tie, ends)| place(ties, *tie, usize::from(ends[1] == slot)))
+            .collect();
+        let pulls = through(entry, world, (&was, &took, h), &points, loads, slot);
+        let turn = world.bodies[entry.handle].rotation().to_array();
+        let pace =
+            (entry.frail.as_ref()).map_or(f64::INFINITY, |f| f.rod.swings(f.rod.length(), false));
+        for (k, (tie, ends)) in own.into_iter().enumerate() {
+            let end = usize::from(ends[1] == slot);
+            let force = pulls[k];
+            loads.push((
+                slot,
+                Load {
+                    at: points[k],
+                    force,
+                },
+            ));
+            let other = ends[1 - end];
+            if let Some(entry) = entries.get(other) {
+                let way = world.bodies[entry.handle].rotation().to_array();
+                let force = scale(inverse(way, rotate(turn, force)), -1.);
+                let at = place(ties, tie, 1 - end);
+                loads.push((other, Load { at, force }));
+            }
+            // It gives as the rod does, like the fibres in `Frail::bend`.
+            if let Some(tie) = ties.get_mut(tie) {
+                let [felt, most] = tie.pull.unwrap_or_default();
+                let felt = felt - (norm(force) - felt) * (-h * pace).exp_m1();
+                tie.pull = Some([felt, most.max(felt)]);
+            }
+        }
+    }
+}
+/// What came through the joints of a body at one or two points, in the axes of its solid.
+fn through(
+    entry: &Entry,
+    world: &engine::PhysicsWorld,
+    (was, took, h): (&Six, &Six, f64),
+    points: &[Vec3],
+    loads: &[(Slot, Load)],
+    slot: Slot,
+) -> [Vec3; 2] {
+    let body = &world.bodies[entry.handle];
+    let now = Motion::of(body);
+    let gains = |from: usize| -> Vec3 {
+        std::array::from_fn(|k| (now.twist[from + k] - was[from + k]) / h)
+    };
+    let mut push = scale(gains(0), entry.weight.mass());
+    let frame = entry.weight.principal_inertia_local_frame.to_array();
+    let heavy = entry.weight.principal_inertia().to_array();
+    let spin = inverse(frame, inverse(now.turn, gains(3)));
+    let own = rotate(frame, std::array::from_fn(|k| heavy[k] * spin[k]));
+    let mut turns = rotate(now.turn, own);
+    push = sub(push, [took[0], took[1], took[2]]);
+    turns = sub(turns, [took[3], took[4], took[5]]);
+    crate::bubble::touches(
+        world,
+        body,
+        |_| true,
+        |touch| {
+            let force = scale(touch.impulse, 1. / h);
+            push = sub(push, force);
+            turns = sub(turns, cross(touch.at, force));
+        },
+    );
+    let (mut push, mut turns) = (inverse(now.turn, push), inverse(now.turn, turns));
+    for (_, load) in loads.iter().filter(|l| l.0 == slot) {
+        push = sub(push, load.force);
+        turns = sub(turns, cross(sub(load.at, entry.com), load.force));
+    }
+    let &[a, b] = points else {
+        return [push, [0.; 3]];
+    };
+    let arm = sub(b, a);
+    let long = dot(arm, arm);
+    if long < 1e-6 {
+        return [scale(push, 0.5); 2];
+    }
+    // Nobody can tell how two share what pulls along the line between them.
+    let rest = sub(turns, cross(sub(a, entry.com), push));
+    let along = scale(arm, 0.5 * dot(push, arm) / long);
+    let second = add(scale(cross(rest, arm), 1. / long), along);
+    [sub(push, second), second]
+}
+
 /// Whether a rod breaks under what touched it in the last step of `h` s, and where. Before
-/// that it went as `was`, and `force` is what else acted on it, spread like its mass.
+/// that it went as `was`, and `force` is what else acted on it, spread like its mass. `held`
+/// is what its joints did.
 pub(crate) fn breaks(
     entry: &mut Entry,
     world: &engine::PhysicsWorld,
     (was, force, h): (&Six, &Six, f64),
+    held: impl Iterator<Item = Load>,
     loads: &mut Vec<Load>,
 ) -> Option<f64> {
     let com = entry.com;
@@ -203,6 +363,14 @@ pub(crate) fn breaks(
     let body = &world.bodies[entry.handle];
     let now = Motion::of(body);
     loads.clear();
+    loads.extend(held);
+    // Joints of which nobody knows what they do bend it too. Hands are added below.
+    let joints = world
+        .impulse_joints
+        .attached_joints(entry.handle)
+        .filter(|(_, _, _, j)| !grip::is_grip(j))
+        .count();
+    let sure = joints == loads.len() + usize::from(frail.root.is_some());
     crate::bubble::touches(
         world,
         body,
@@ -234,7 +402,7 @@ pub(crate) fn breaks(
     let left = |k: usize| pulls[k] / mass - speeds[k];
     let more = [spins[2], -spins[0]];
     let here = [left(0) - more[0] * com[1], left(2) - more[1] * com[1]];
-    frail.bend(loads, [here, more], h)
+    frail.bend(loads, [here, more], h).filter(|_| sure)
 }
 
 impl Bubble {
@@ -322,7 +490,7 @@ impl Bubble {
                 frame.translation += engine::Vector::from_array(sub(was, part.com));
                 *end = part.handle;
                 let body = &mut self.world.bodies[part.handle];
-                body.set_additional_solver_iterations(crate::yard::FIRM - 1);
+                body.set_additional_solver_iterations(crate::yard::ROD_FIRM - 1);
             }
             let new = (self.world).insert_impulse_joint(ends[0], ends[1], joint);
             let known = ties.iter().find(|t| t.1.handle == old).map(|t| t.0);
@@ -347,7 +515,7 @@ impl Bubble {
                 joint.about(entry.com, upper.com),
             );
             for body in [entry.handle, upper.handle] {
-                self.world.bodies[body].set_additional_solver_iterations(crate::yard::FIRM - 1);
+                self.world.bodies[body].set_additional_solver_iterations(crate::yard::ROD_FIRM - 1);
             }
             let crease = Crease {
                 stiff: most / FOLD,
@@ -356,9 +524,6 @@ impl Bubble {
             };
             (handle, joint, crease)
         });
-        if let Some(frail) = &mut entry.frail {
-            frail.hung = hangs.is_some();
-        }
         let force = scale(upper.fall, upper.weight.mass());
         Some(Born {
             from: slot,

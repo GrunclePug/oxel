@@ -50,7 +50,7 @@ const CALM: [f64; 2] = [0.02, 2.5];
 /// takes 0.01 to 0.02 on a road, a tyre as much. Without it a round stick would roll for ever.
 const ROLLS: f64 = 0.015;
 /// Closer than this a body stands on the ground, m.
-const TOUCH: f64 = 2e-3;
+pub(crate) const TOUCH: f64 = 2e-3;
 /// The longest step of the engine, s. With one round of the solver for each, a
 /// tower of eight crates stands on this one and leans on twice as much.
 const STEP: f64 = 1. / 240.;
@@ -72,6 +72,9 @@ pub(crate) struct Outside<'a, 'p> {
 /// The ground under a sleeper, and the water around one that swims.
 struct Under {
     bed: [f64; 5],
+    /// Whether the body rests on or stands in the ground. A hanging rail or sign plate
+    /// well above the soil does not wake when a wheel ruts the dirt underneath it.
+    resting: bool,
     water: Option<(Cell, f64)>,
     /// Of one that is dry: the cells under its middle and its corners, and how high the
     /// water has to rise in each to wake it.
@@ -538,7 +541,8 @@ impl Bubble {
         self.world.integration_parameters.dt = h;
         self.touches.clear();
         let creases = snap::creases(ties, &self.members);
-        let mut loads = Vec::new();
+        let strung = snap::strung(ties, &self.members, entries);
+        let (mut loads, mut pulls) = (Vec::new(), Vec::new());
         for step in 0..parts as usize {
             if out.impacts.is_some() {
                 self.before.begin();
@@ -620,6 +624,34 @@ impl Bubble {
                     });
                 }
             }
+            let moves = |slot| {
+                let i = acts.binary_search_by_key(&slot, |a| a.slot).ok()?;
+                Some((acts[i].was, acts[i].took))
+            };
+            let all = (&*entries, &self.world);
+            snap::share((&mut *ties, &strung), all, moves, h, &mut pulls);
+            for &tie in &strung {
+                let Some(tie) = ties.get(tie) else { continue };
+                let Some(joint) = self.world.impulse_joints.get(tie.handle) else {
+                    continue;
+                };
+                let stretched = tie.joint.engine.locked_axes.is_empty()
+                    && tie.joint.strength[0].is_finite()
+                    && {
+                        let p1 = self.world.bodies[joint.body1()].position()
+                            * joint.data.local_frame1.translation;
+                        let p2 = self.world.bodies[joint.body2()].position()
+                            * joint.data.local_frame2.translation;
+                        (p2 - p1).length() > 2. * TOUCH
+                    };
+                if stretched
+                    || tie
+                        .pull
+                        .is_some_and(|[_, most]| most > tie.joint.strength[0])
+                {
+                    self.world.remove_impulse_joint(tie.handle);
+                }
+            }
             for act in &mut acts {
                 let entry = entries
                     .get_mut(act.slot)
@@ -640,7 +672,8 @@ impl Bubble {
                     };
                 }
                 let step = (&act.was, &act.took, h);
-                let breaks = snap::breaks(entry, &self.world, step, &mut loads);
+                let held = pulls.iter().filter(|p| p.0 == act.slot).map(|p| p.1);
+                let breaks = snap::breaks(entry, &self.world, step, held, &mut loads);
                 act.breaks = act.breaks.or(breaks);
             }
             self.feel(entries, &awake);
@@ -764,7 +797,10 @@ impl Bubble {
     /// in the next one, and until then would neither bend nor break.
     fn warn(&mut self, entries: &Entries, by: engine::RigidBodyHandle, dt: f64) {
         let body = &self.world.bodies[by];
-        let goes = body.linvel() * dt;
+        let (linvel, angvel) = (body.linvel(), body.angvel());
+        if linvel.length_squared() < 1e-6 && angvel.length_squared() < 1e-6 {
+            return;
+        }
         let own = body.colliders().iter().filter_map(|c| {
             let collider = &self.world.colliders[*c];
             let pose = body.position() * collider.position_wrt_parent()?;
@@ -773,20 +809,93 @@ impl Bubble {
         let Some(mut all) = own.reduce(|a, b| engine::BoundingVolume::merged(&a, &b)) else {
             return;
         };
-        all.mins += goes.min(engine::Vector::ZERO) - engine::Vector::splat(0.05);
-        all.maxs += goes.max(engine::Vector::ZERO) + engine::Vector::splat(0.05);
-        let near = (self.world)
+        let speed = if let Some(entry) = self
+            .members
+            .iter()
+            .find(|m| m.index() == body.user_data as u32)
+            .and_then(|m| entries.get(*m))
+            && let Some(frail) = &entry.frail
+        {
+            goes(Motion::of(body), frail.rod.reach())
+        } else {
+            linvel.length() + angvel.length() * all.half_extents().length()
+        };
+        if speed < 0.5 {
+            return;
+        }
+        let swing = (speed - linvel.length()).max(0.) * dt;
+        let goes = linvel * dt;
+        let pad = swing + TOUCH;
+        all.mins += goes.min(engine::Vector::ZERO) - engine::Vector::splat(pad);
+        all.maxs += goes.max(engine::Vector::ZERO) + engine::Vector::splat(pad);
+        let max_dist = speed * dt + TOUCH;
+        let by_pos = body.position().translation;
+        let by_colliders: Vec<_> = body
+            .colliders()
+            .iter()
+            .filter_map(|c| {
+                let col = &self.world.colliders[*c];
+                let pose = body.position() * col.position_wrt_parent()?;
+                Some((pose, col.shared_shape().clone(), col.collision_groups()))
+            })
+            .collect();
+        let near: Vec<_> = (self.world)
             .intersect_aabb_conservative(all, engine::QueryFilter::only_dynamic())
-            .filter_map(|(_, collider)| collider.parent())
-            .filter(|handle| self.world.bodies[*handle].is_sleeping());
-        let near: Vec<_> = near.collect();
-        for handle in near {
+            .filter_map(|(ch, collider)| {
+                let handle = collider.parent()?;
+                if !self.world.bodies[handle].is_sleeping() {
+                    return None;
+                }
+                Some((handle, ch))
+            })
+            .collect();
+        let mut wake = Vec::new();
+        for (handle, ch) in near {
+            if wake.contains(&handle) {
+                continue;
+            }
             let index = self.world.bodies[handle].user_data as u32;
             let member = self.members.iter().find(|m| m.index() == index);
             let entry = member.and_then(|m| entries.get(*m));
-            if entry.is_some_and(|e| e.handle == handle && e.frail.is_some()) {
-                self.world.wake_up(handle, true);
+            if !entry.is_some_and(|e| e.handle == handle && e.frail.is_some()) {
+                continue;
             }
+            let target = &self.world.colliders[ch];
+            let target_groups = target.collision_groups();
+            let close = by_colliders.iter().any(|(pose, shape, groups)| {
+                if !groups.test(target_groups) {
+                    return false;
+                }
+                let Ok(pts) = rapier3d_f64::parry::query::closest_points(
+                    pose,
+                    shape.as_ref(),
+                    target.position(),
+                    target.shape(),
+                    max_dist,
+                ) else {
+                    return false;
+                };
+                match pts {
+                    rapier3d_f64::parry::query::ClosestPoints::Intersecting => true,
+                    rapier3d_f64::parry::query::ClosestPoints::WithinMargin(p1, p2) => {
+                        let gap = p2 - p1;
+                        let dist = gap.length();
+                        if dist < 1e-4 {
+                            return true;
+                        }
+                        let v_at = linvel + angvel.cross(p1 - by_pos);
+                        let toward = v_at.dot(gap / dist);
+                        toward > 0. && dist <= toward * dt + TOUCH
+                    }
+                    rapier3d_f64::parry::query::ClosestPoints::Disjoint => false,
+                }
+            });
+            if close {
+                wake.push(handle);
+            }
+        }
+        for handle in wake {
+            self.world.wake_up(handle, true);
         }
     }
     /// Those whose ground and water it listens to.
@@ -993,10 +1102,14 @@ impl Bubble {
                 (at.cell, SWELL + at.local[1].max(now))
             })
         });
+        let ground = bed(self.origin, land, low, high);
+        let top = ground.iter().copied().fold(f64::NEG_INFINITY, f64::max) - self.origin.local[1];
+        let resting = entry.root().is_some() || low.y <= top + 0.05;
         self.beds.insert(
             slot,
             Under {
-                bed: bed(self.origin, land, low, high),
+                bed: ground,
+                resting,
                 water,
                 dry,
             },
@@ -1047,6 +1160,9 @@ impl Bubble {
         stirred.sort_unstable();
         stirred.dedup();
         for slot in stirred {
+            if !self.beds[&slot].resting {
+                continue;
+            }
             let entry = entries.get(slot).expect("only members are watched");
             let body = &self.world.bodies[entry.handle];
             let boxes = body
@@ -1297,7 +1413,11 @@ fn dig(
     land: &Land,
     dt: f64,
 ) {
-    if entry.dig.is_some() || entry.led.is_some() || entry.solid.parts.iter().all(|p| !p.touches) {
+    if entry.dig.is_some()
+        || entry.led.is_some()
+        || entry.frail.is_some()
+        || entry.solid.parts.iter().all(|p| !p.touches)
+    {
         return;
     }
     let [x, y, z, a, b, c] = now.twist;

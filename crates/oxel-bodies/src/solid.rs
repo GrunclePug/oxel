@@ -1,5 +1,9 @@
 //! What a body is made of: forms of known density, joined for good.
-use crate::{guest::HELD, inertia::Weight, yard::Entry};
+use crate::{
+    guest::{FREE, HELD, lane_groups},
+    inertia::Weight,
+    yard::Entry,
+};
 use oxel_hydro::Form;
 use oxel_systems::math::{
     IDENTITY, X, Z, add, compose, cross, inverse, norm, rotate, scale, sub, turn,
@@ -335,10 +339,11 @@ impl Drag {
 
 /// Give the engine all of a body that touches others.
 pub(crate) fn clothe(world: &mut engine::PhysicsWorld, entry: &Entry) {
-    let groups = if entry.root().is_some() {
-        HELD
-    } else {
-        engine::InteractionGroups::default()
+    let held = entry.root().is_some();
+    let groups = match entry.frail.as_ref().and_then(|f| f.rod.lane) {
+        Some(lane) => lane_groups(lane, held),
+        None if held => HELD,
+        None => FREE,
     };
     for (index, part) in entry
         .solid

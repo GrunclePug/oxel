@@ -45,7 +45,7 @@ pub use grip::Grip;
 pub use impact::{Impact, ImpactMaterial};
 pub use joint::Joint;
 pub use rapier3d_f64 as rapier;
-pub use rod::{Rod, Section, Stuff};
+pub use rod::{Foot, Rod, Section, Stuff};
 pub use solid::{Part, Shape, Solid};
 
 use oxel_ground::{Domain, Location};
@@ -158,6 +158,18 @@ impl Bodies {
             [0.; 3],
         )
     }
+    /// The same for one that has been there for long, such as a rail between two posts. It
+    /// sleeps until something moves it. [`Self::tie`] holds it where it is.
+    pub fn lay_rod(&self, world: &mut Domain, rod: impl Into<Arc<Rod>>, pose: Pose) -> Slot {
+        let rod = rod.into();
+        let solid = rod.solid(None);
+        let graph = world.graph_mut();
+        let slot = graph.edit(&self.ports.bodies).enter(vec![Body::default()]);
+        graph.edit(&self.ports.pieces).set(slot, solid.pieces());
+        let body = (graph.edit(&self.yard)).hang(slot, solid, Frail::new(rod), pose);
+        graph.edit(&self.ports.bodies).set(slot, vec![body]);
+        slot
+    }
     /// Drive a rod into the ground at a place, so many metres deep. `turn` leads from
     /// upright to how it leans. The soil holds it as well as it can.
     pub fn plant(
@@ -177,12 +189,7 @@ impl Bodies {
         let line = low + deep;
         let toe = top.translated(scale(up, -deep));
         let depth = deep * up[1];
-        let most = rod::bears(
-            &world.soil_at(at),
-            here.snow,
-            depth,
-            2. * rod.section.half[0],
-        );
+        let most = rod::bears(&world.soil_at(at), here.snow, depth, rod.wide());
         let solid = rod.solid(Some(line + 0.01));
         let mut frail = Frail::new(rod.clone());
         frail.root = Some(Root {
@@ -377,7 +384,16 @@ impl Bodies {
     /// # Panics
     /// If one of them has left.
     pub fn link(&self, world: &mut Domain, a: Slot, b: Slot, joint: Joint) -> Link {
-        world.graph_mut().edit(&self.yard).link(a, b, joint)
+        world.graph_mut().edit(&self.yard).link(a, b, joint, true)
+    }
+    /// The same for two that have held together for long. Who sleeps sleeps on. A
+    /// [ball](Joint::ball) bends the rods that it holds, and breaks under what they feel
+    /// there.
+    ///
+    /// # Panics
+    /// If one of them has left.
+    pub fn tie(&self, world: &mut Domain, a: Slot, b: Slot, joint: Joint) -> Link {
+        world.graph_mut().edit(&self.yard).link(a, b, joint, false)
     }
     /// False if it had broken or left with a body.
     pub fn unlink(&self, world: &mut Domain, link: Link) -> bool {

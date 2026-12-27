@@ -133,11 +133,16 @@ pub(crate) struct Tie {
     pub handle: engine::ImpulseJointHandle,
     /// Where a rod gave way and both parts hang together yet.
     pub crease: Option<Crease>,
+    /// N that a rod feels there, and the most of it in this tick, once somebody has worked it
+    /// out, see [`snap::share`](crate::snap::share).
+    pub pull: Option<[f64; 2]>,
 }
 /// Short steps in each of the engine for bodies with joints. With 1 a load of 100 kg
 /// on a strut never came to rest over a foot of 40 kg, with 4 one of 400 kg did not
-/// if it was welded to it, and with 8 it does.
+/// if it was welded to it, and with 8 it does. Rods on ball ties or ground springs need
+/// fewer extra rounds.
 pub(crate) const FIRM: usize = 8;
+pub(crate) const ROD_FIRM: usize = 2;
 /// So close two bodies come that others move until these know of both, m.
 const GAP: f64 = 1.;
 
@@ -225,6 +230,11 @@ impl Yard {
     pub fn lay(&mut self, slot: Slot, solid: Solid, pose: Pose, fixed: bool) -> Body {
         self.put(slot, (solid, None), pose, [[0.; 3]; 2], 0., Some(fixed))
     }
+    /// A rod that has lain or hung there for long.
+    pub fn hang(&mut self, slot: Slot, solid: Solid, frail: Frail, pose: Pose) -> Body {
+        let still = [[0.; 3]; 2];
+        self.put(slot, (solid, Some(frail)), pose, still, 0., Some(false))
+    }
     /// `laid` is what `lay` got: whether nothing ever moves it.
     fn put(
         &mut self,
@@ -252,7 +262,7 @@ impl Yard {
         let mut entry = Entry::new(solid);
         entry.frail = frail.map(Box::new);
         entry.led = fixed.then_some([0.; 6]);
-        entry.lain = asleep && !fixed;
+        entry.lain = asleep && !fixed && entry.frail.is_none();
         let com = entry.com;
         self.entries.put(slot, entry);
         let at = pose.at.translated(solid::centre([0.; 3], pose.turn, com));
@@ -376,7 +386,8 @@ impl Yard {
         world.wake_up(entry.handle, true);
         Some(entry.solid.skin(pitch))
     }
-    pub fn link(&mut self, a: Slot, b: Slot, joint: Joint) -> Link {
+    /// With `wakes` both of them move until the joint has come to rest.
+    pub fn link(&mut self, a: Slot, b: Slot, mut joint: Joint, wakes: bool) -> Link {
         let home = |slot| {
             self.entries
                 .get(slot)
@@ -385,6 +396,38 @@ impl Yard {
         };
         let (first, second) = (home(a), home(b));
         self.merge(first, second);
+        if joint.engine.locked_axes == engine::JointAxesMask::LOCKED_SPHERICAL_AXES
+            && joint.strength[0].is_finite()
+        {
+            let [ma, mb] = [a, b].map(|s| {
+                let e = self.entries.get(s).expect("both ends of a tie are there");
+                if e.led.is_some() {
+                    f64::INFINITY
+                } else {
+                    e.weight.mass()
+                }
+            });
+            let mass = if ma.is_finite() && mb.is_finite() {
+                ma * mb / (ma + mb)
+            } else {
+                ma.min(mb)
+            };
+            let most = joint.strength[0];
+            let stiff = most / crate::bubble::TOUCH;
+            let damper = 2. * (stiff * mass.max(1e-3)).sqrt();
+            joint.engine.locked_axes = engine::JointAxesMask::empty();
+            for axis in [
+                engine::JointAxis::LinX,
+                engine::JointAxis::LinY,
+                engine::JointAxis::LinZ,
+            ] {
+                joint
+                    .engine
+                    .set_motor_model(axis, engine::MotorModel::ForceBased);
+                joint.engine.set_motor_position(axis, 0., stiff, damper);
+                joint.engine.set_motor_max_force(axis, most);
+            }
+        }
         let [(ha, ca), (hb, cb)] = [a, b].map(|s| {
             self.entries
                 .get(s)
@@ -402,8 +445,9 @@ impl Yard {
             .get_mut(&home)
             .expect("every body is in a bubble")
             .world;
-        let handle = world.insert_impulse_joint(ha, hb, joint.about(ca, cb));
-        for body in [ha, hb] {
+        let about = joint.about(ca, cb);
+        let handle = world.impulse_joints.insert(ha, hb, about, wakes);
+        for body in [ha, hb].into_iter().filter(|_| wakes) {
             world.wake_up(body, true);
         }
         let tie = self.ties.add(Tie {
@@ -411,29 +455,43 @@ impl Yard {
             ends: [a, b],
             handle,
             crease: None,
+            pull: None,
         });
         [a, b].into_iter().for_each(|end| self.firm(end));
         Link(tie)
     }
     /// What hangs together gets shorter steps, and so does what touches it.
     fn firm(&mut self, slot: Slot) {
-        let tied = self.ties.iter().any(|t| t.1.ends.contains(&slot));
-        let hung = (self.ties.iter()).any(|t| t.1.crease.is_some() && t.1.ends[0] == slot);
+        let mut extra = 0;
+        for (_, tie) in self.ties.iter().filter(|t| t.1.ends.contains(&slot)) {
+            let ball = tie.joint.engine.locked_axes == engine::JointAxesMask::LOCKED_SPHERICAL_AXES
+                || (tie.joint.engine.locked_axes.is_empty() && tie.joint.strength[0].is_finite());
+            let need = if !ball
+                || tie
+                    .ends
+                    .iter()
+                    .any(|e| self.entries.get(*e).is_some_and(|e| e.frail.is_none()))
+            {
+                FIRM - 1
+            } else {
+                ROD_FIRM - 1
+            };
+            extra = extra.max(need);
+        }
         let entry = self
             .entries
             .get_mut(slot)
             .expect("a body goes after its ties");
-        if let Some(frail) = &mut entry.frail {
-            frail.hung = hung;
+        if entry.root().is_some() {
+            extra = extra.max(ROD_FIRM - 1);
         }
-        let tied = tied || entry.root().is_some();
         let body = &mut self
             .bubbles
             .get_mut(&entry.bubble)
             .expect("every body is in a bubble")
             .world
             .bodies[entry.handle];
-        body.set_additional_solver_iterations(if tied { FIRM - 1 } else { 0 });
+        body.set_additional_solver_iterations(extra);
     }
     pub fn unlink(&mut self, link: Link) -> bool {
         let Some(tie) = self.ties.remove(link.0) else {
@@ -599,9 +657,9 @@ impl Yard {
                     .map(|e| (e.handle, e.com))
                     .expect("both ends of a tie are there")
             });
-            tie.handle = home
-                .world
-                .insert_impulse_joint(ha, hb, tie.joint.about(ca, cb));
+            // Those that slept in the other bubble sleep on here.
+            let joint = tie.joint.about(ca, cb);
+            tie.handle = home.world.impulse_joints.insert(ha, hb, joint, false);
         }
         if old.members.is_empty() {
             self.guests.iter_mut().for_each(|g| g.1.forget(from));
@@ -878,6 +936,7 @@ impl Yard {
                         ends: [from, slot],
                         handle,
                         crease: Some(crease),
+                        pull: None,
                     });
                     tied.extend([from, slot]);
                 }
@@ -895,6 +954,19 @@ impl Yard {
         {
             if let Some(crease) = &tie.crease {
                 if crease.left <= 0. {
+                    broken.push(Link(slot));
+                }
+                continue;
+            }
+            if let Some([_, most]) = tie.pull {
+                let home = self
+                    .entries
+                    .get(tie.ends[0])
+                    .expect("both ends of a tie are there")
+                    .bubble;
+                let world = &self.bubbles[&home].world;
+                let gone = world.impulse_joints.get(tie.handle).is_none();
+                if gone || most > tie.joint.strength[0] {
                     broken.push(Link(slot));
                 }
                 continue;

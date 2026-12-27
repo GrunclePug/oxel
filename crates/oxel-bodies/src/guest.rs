@@ -14,17 +14,41 @@ use rapier3d_f64::prelude as engine;
 use std::collections::BTreeMap;
 
 /// Which bodies meet which: these and stand-ins meet all of both. The ground meets
-/// these alone, because the owners of the stand-ins have it by themselves.
-const OURS: engine::Group = engine::Group::GROUP_1;
+/// these alone, because the owners of the stand-ins have it by themselves. Rods of
+/// neighbouring bays that reach into each other take alternate lanes (`LANES`), so each
+/// bay meets itself, vehicles, ground and other bodies without pinching the next bay.
+pub(crate) const OURS: engine::Group = engine::Group::GROUP_1;
 const THEIRS: engine::Group = engine::Group::GROUP_2;
-pub(crate) const GROUND: engine::InteractionGroups = engine::InteractionGroups::new(
-    engine::Group::GROUP_3,
+const FLOOR: engine::Group = engine::Group::GROUP_3;
+pub(crate) const LANES: [engine::Group; 3] = [
+    engine::Group::GROUP_4,
+    engine::Group::GROUP_5,
+    engine::Group::GROUP_6,
+];
+pub(crate) const ALL_OURS: engine::Group = OURS.union(LANES[0]).union(LANES[1]).union(LANES[2]);
+pub(crate) const GROUND: engine::InteractionGroups =
+    engine::InteractionGroups::new(FLOOR, ALL_OURS, engine::InteractionTestMode::And);
+/// One that the ground holds by its foot meets the others alone.
+pub(crate) const HELD: engine::InteractionGroups = engine::InteractionGroups::new(
     OURS,
+    ALL_OURS.union(THEIRS),
     engine::InteractionTestMode::And,
 );
-/// One that the ground holds by its foot meets the others alone.
-pub(crate) const HELD: engine::InteractionGroups =
-    engine::InteractionGroups::new(OURS, OURS.union(THEIRS), engine::InteractionTestMode::And);
+/// A free body that meets everything, including all rod lanes.
+pub(crate) const FREE: engine::InteractionGroups = engine::InteractionGroups::new(
+    OURS,
+    ALL_OURS.union(THEIRS).union(FLOOR),
+    engine::InteractionTestMode::And,
+);
+/// A rod in one of three cyclic lanes, either held in the ground or free.
+pub(crate) fn lane_groups(lane: u8, held: bool) -> engine::InteractionGroups {
+    let own = LANES[usize::from(lane) % LANES.len()];
+    let mut filter = OURS.union(THEIRS).union(own);
+    if !held {
+        filter = filter.union(FLOOR);
+    }
+    engine::InteractionGroups::new(own, filter, engine::InteractionTestMode::And)
+}
 /// How far ahead of a stand-in the engine looks for what it will hit in one of its
 /// steps, m. At 240 km/h it goes 28 cm in one, and twice that against another one.
 const AHEAD: f64 = 1.;
@@ -166,7 +190,7 @@ impl Guest {
                     .friction(self.pieces.friction)
                     .collision_groups(engine::InteractionGroups::new(
                         THEIRS,
-                        OURS | THEIRS,
+                        ALL_OURS | THEIRS,
                         engine::InteractionTestMode::And,
                     ));
                 world.insert_collider(collider, Some(handle));
