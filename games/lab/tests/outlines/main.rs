@@ -150,6 +150,12 @@ fn every_floor_shape_keeps_its_profile() {
     for &kind in Kind::ALL {
         let look = Models::get().look(kind);
         if look.stands == floor::Stands::Solid {
+            if matches!(
+                kind,
+                Kind::Cone | Kind::StoneA | Kind::StoneB | Kind::StoneC
+            ) {
+                assert!(look.cuts.last().unwrap().count <= 24 * 3, "{}", look.name);
+            }
             let near = plant(look.cuts[0], kind, 1.);
             let rest: Vec<_> = look
                 .cuts

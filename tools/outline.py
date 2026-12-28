@@ -13,6 +13,60 @@ lib.meshopt_simplifyWithAttributes.argtypes = [
     ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_float, ctypes.c_uint, ctypes.c_void_p]
 
 
+def directions():
+    rays = np.array([p for p in product(range(-4, 5), repeat=3)
+                     if max(map(abs, p)) == 4], np.float32)
+    return rays / np.linalg.norm(rays, axis=1, keepdims=True)
+
+
+def shell(place, triangles):
+    """Fit a closed shell to the outline of a small rounded solid."""
+    from scipy.spatial import ConvexHull
+
+    rays = directions()
+    projection = place @ rays.T
+    top, ends = projection.max(0), projection.argmax(0)
+    # Add the point whose absence shortens its profile most. A convex
+    # polyhedron with n vertices has 2n-4 triangles.
+    chosen = list(dict.fromkeys(np.concatenate([place.argmax(0), place.argmin(0)])))
+    while 2 * len(chosen) - 4 < triangles:
+        loss = top - projection[chosen].max(0)
+        worst = loss.argmax()
+        if loss[worst] < 1e-5:
+            break
+        chosen.append(ends[worst])
+
+    # Simply joining the chosen points makes the object shrink.
+    # Match its supporting planes by least squares, keeping each vertex
+    # near the surface sample that supplies its normal and colour.
+    chosen = np.unique(chosen)
+    original = place[chosen].astype(np.float64)
+    points = original
+    planes = rays[:, :, None] * rays[:, None, :]
+    for _ in range(8):
+        dots = points @ rays.T
+        winner = dots.argmax(0)
+        weight = 1 + 50 * abs(top - dots.max(0))
+        lhs = np.tile(0.26 * np.eye(3), (len(points), 1, 1))
+        rhs = 0.26 * original
+        np.add.at(lhs, winner, planes * weight[:, None, None])
+        np.add.at(rhs, winner, rays * (weight * top)[:, None])
+        points = np.linalg.solve(lhs, rhs[:, :, None])[:, :, 0]
+
+    points = np.rint(points * 8192).astype('<i2')
+    xyz = points.astype(np.float32) / 8192
+    hull = ConvexHull(xyz)
+    faces = hull.simplices.copy()
+    a, b, c = np.moveaxis(xyz[faces], 1, 0)
+    flip = (np.cross(b - a, c - a) * hull.equations[:, :3]).sum(1) < 0
+    faces[flip] = faces[flip, ::-1]
+    # Opposite directions are in reverse order. Check both a single
+    # edge and the whole width before choosing the switch distance.
+    loss = top - (xyz @ rays.T).max(0)
+    pixel = max(abs(loss).max(), abs(loss + loss[::-1]).max())
+    return chosen, points, faces, pixel
+
+
 def thin(place, normal, uv, index, triangles, tolerance=None):
     # Check the support in directions covering the sphere, not just the
     # three main axes. A twig at one end may hold very little area, yet
@@ -24,9 +78,7 @@ def thin(place, normal, uv, index, triangles, tolerance=None):
     positions = np.ascontiguousarray(place)
     fixed = np.zeros(len(place), np.uint8)
     if tolerance is not None:
-        rays = np.array([p for p in product(range(-4, 5), repeat=3)
-                         if max(map(abs, p)) == 4], np.float32)
-        rays /= np.linalg.norm(rays, axis=1, keepdims=True)
+        rays = directions()
         outer = place @ rays.T
         top, ends = outer.max(0), outer.argmax(0)
 

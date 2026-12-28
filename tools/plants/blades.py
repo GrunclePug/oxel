@@ -87,10 +87,26 @@ def pack(models):
                         len(points) // 24, len(faces) // 6, 0) + table + cuts + points + faces)
 
 
+def rounded(raw, position, index, targets):
+    from outline import shell
+
+    points, faces = bytearray(raw.tobytes()), bytearray(index.tobytes())
+    cuts = [(0, index.size, 0, 1e9)]
+    for triangles, start in targets:
+        chosen, xyz, mesh, pixel = shell(position, triangles)
+        part = raw[chosen].copy()
+        part[:, :6] = xyz.view('u1')
+        cuts[-1] = (*cuts[-1][:3], max(start, 1.05 * pixel))
+        cuts.append((len(faces) // 2, mesh.size, len(points) // 24, 1e9))
+        points.extend(part.tobytes())
+        faces.extend(mesh.astype('<u2').tobytes())
+    return points, faces, cuts
+
+
 def solid(name, points, faces, levels):
     # Use the near scan itself. Decimating three independent copies moves
-    # the ends of logs and even loses whole branches. Only the indices
-    # vary between cuts, so all surviving corners also keep their UVs.
+    # the ends of logs and even loses whole branches. Except on rounded
+    # pebbles and cones, only the indices vary between cuts.
     import numpy as np
     from outline import thin
 
@@ -99,6 +115,10 @@ def solid(name, points, faces, levels):
     points = points[:24 * (1 + int(index.max()))]
     raw = np.frombuffer(points, np.uint8).reshape(-1, 24)
     position = raw[:, :6].view('<i2').astype(np.float32) / 8192
+    if name.startswith(b'stone-'):
+        return rounded(raw, position, index, ((64, 0.0035), (28, 0.011), (20, 0.017)))
+    if name == b'cone':
+        return rounded(raw, position, index, ((48, 0.0035), (20, 0.006)))
     normal = raw[:, 16:19].view(np.int8).astype(np.float32) / 127
     uv = raw[:, 12:16].view('<u2').astype(np.float32) / 65535
     # Narrow branches need a few more faces than a stone of the same size.
