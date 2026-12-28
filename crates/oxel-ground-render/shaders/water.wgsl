@@ -143,13 +143,21 @@ fn water_depth(uv:vec2f)->f32 {
         let high=select(z.wx,z.zy,f.x>0.5);
         let nearest=select(high.x,high.y,f.y>0.5);
         if far<0.8*near { return nearest; }
-        // A steep face carries its slope through the next pixel.
-        // A silhouette has a single jump between the two faces.
+        // A crease has two different slopes. The jump across
+        // this pair still follows one of them. A rail in front
+        // of a wall follows neither.
         let dy=abs(z.w-z.x)+abs(z.z-z.y);
         let dx=abs(z.w-z.z)+abs(z.x-z.y);
-        let out=select(vec2f(sign(f.x-0.5),0.),vec2f(0.,sign(f.y-0.5)),dy>dx);
-        let other=behind_depth(uv+out*frame.viewport.zw);
-        if abs(other-nearest)<0.25*(near-far) { return nearest; }
+        let up=dy>dx;
+        let second=select(f.y,f.x,up)>0.5;
+        let pair=select(select(z.wz,z.xy,second),high,up);
+        let axis=select(vec2f(1.,0.),vec2f(0.,1.),up);
+        let start=floor(point)+0.5+select(vec2f(0.),axis.yx,second);
+        let a=behind_depth((start-axis)*frame.viewport.zw);
+        let b=behind_depth((start+2.*axis)*frame.viewport.zw);
+        let d=pair.y-pair.x;
+        let slopes=vec2f(pair.x-a,b-pair.y)*sign(d);
+        if !any((slopes>vec2f(0.1*abs(d))) & (slopes<vec2f(4.*abs(d)))) { return nearest; }
     }
     let row=mix(z.wz,z.xy,f.y);
     return mix(row.x,row.y,f.x);
