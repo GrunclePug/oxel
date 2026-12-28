@@ -61,15 +61,25 @@ fn style_water(w:Water) -> vec3f {
     let rise=exp(-d/(lc*slope))*lc/(lc+pixel)*smoothstep(0.25,1.0,slope);
     let ripples=water_ripples(w);
     let g=water_g-grad/max(1.,slope)*rise+ripples.slope;
-    let surface=normalize(vec3f(-g.x,1.,-g.y));
+    var surface=normalize(vec3f(-g.x,1.,-g.y));
+    if w.n.y<0.3 { surface=sheet_normal(w.n,ripples.slope); }
     let n=normalize(surface+v*max(0.,0.001-dot(v,surface)));
     let geo_var=w.geo_var;
     let nv=clamp(dot(v,n),0.,1.);
-    let ray=refract(-v,n,1./1.333);
+    let ray=select(refract(-v,n,1./1.333),-v,w.cut);
     let cosine=max(0.06,-dot(ray,w.bed));
-    let path=clamp(d*max(0.05,w.bed.y)/cosine,0.,d*5.);
+    var path=clamp(d*max(0.05,w.bed.y)/cosine,0.,d*5.);
+    if w.cut {
+        // An open cross-section has no glass or reflecting free
+        // surface. Follow the sight line until it reaches solid matter.
+        let z=behind_depth(uv);
+        path=min(length(unproject(uv,max(z,1e-8))-w.p),d/max(-ray.y,0.01));
+    } else if w.n.y<0.3 {
+        path=w.sheet.thickness/max(-dot(ray,n),0.1);
+    }
     let level=frame.picture.water_mirrors_and_shadows;
-    let reach=water_reach(w,ray,path,level);
+    var reach=path;
+    if !w.cut { reach=water_reach(w,ray,path,level); }
     let q=water_project(w.p+ray*reach);
     let lookup=q.xy;
     let hit_bed=w.p+ray*path;
@@ -86,7 +96,10 @@ fn style_water(w:Water) -> vec3f {
     var bottom=hit_bed;
     var under=vec3f(0.);
     var visible=0.;
-    if q.z>frame.phase.w && z>0. && z<w.z && water_visible(lookup)>0. {
+    if w.cut {
+        visible=1.;
+        under=water_radiance(uv,hit_bed);
+    } else if q.z>frame.phase.w && z>0. && z<w.z && water_visible(lookup)>0. {
         let hit=unproject(lookup,z);
         let along=dot(hit-w.p,ray);
         let miss=length(hit-w.p-ray*along);
@@ -110,12 +123,13 @@ fn style_water(w:Water) -> vec3f {
     let cross_section=w.silt*1.5/vec3f(0.00025,0.000056,0.000008);
     let mineral=dot(cross_section,vec3f(1.));
     // Bubbles make it milky, and a wash for as long as they rise.
-    let air=1.5*water_bubbles(w)/BUBBLE_M+water_milk(w)/max(d,0.01);
+    let bubbles=max(water_bubbles(w),0.25*w.sheet.air);
+    let air=1.5*bubbles/BUBBLE_M+water_milk(w)/max(d,0.01);
     let pigment=dot(cross_section,GRAINS_PALE)/max(1e-7,mineral);
     let body=water_medium(mineral,pigment,air);
     let lake=water_medium(0.,0.,0.);
-    let stand=water_stands(w.p,d,w.pixel,w.soil,w.paved);
-    let d_eff=d*stand;
+    let stand=select(water_stands(w.p,d,w.pixel,w.soil,w.paved),1.,w.n.y<0.3);
+    let d_eff=select(d*stand,w.sheet.thickness,w.n.y<0.3 && !w.cut);
     let l_eff=l*stand;
     // Silt fills the whole depth, and bubbles its upper part.
     let bubbly=0.232*air/max(body.turn,1e-6);
@@ -148,13 +162,15 @@ fn style_water(w:Water) -> vec3f {
     under*=exp(-body.fade*clamp(w.p.y-bottom.y,0.,d_eff))*trans*cloud.left*cloud.left;
     let sky=sky_irradiance(w.p,vec3f(0.,1.,0.),n,9u);
     var foam=vec4f(0.);
-    if w.foam>0.002 || w.air>1e-4 { foam=water_foam(w); }
-    let top=normalize(surface-vec3f(foam.y,0.,foam.z));
+    if w.foam>0.002 || w.air>1e-4 || w.sheet.air>1e-4 { foam=water_foam(w); }
+    var top=normalize(surface-vec3f(foam.y,0.,foam.z));
+    if w.n.y<0.3 { top=sheet_normal(surface,foam.yz); }
     let local_w=local_lights_water(w.p,n,top,v,2.*ripples.hidden+geo_var);
     let thin=dot(body.absorb-body.fade*ray.y,vec3f(0.3,0.5,0.2))+body.turn;
     let inside=sky+frame.sun.w*frame.insolation.xyz*(max(frame.sun.y,0.)*water_sunlit(w,ray,l,thin))+local_w.diffuse;
     let clouds=water_clouds(w,n);
     let through=(under+water_out(body.shine*(1.-trans)*(1.-cloud.sent)+cloud.sent)*inside*0.31831)*clouds.a+clouds.rgb;
+    if w.cut { return through; }
     let reflected=water_reflect_aniso(w.p,n,reflect(-v,n),v,var_uc,ripples.cone_var_uc,w.pixel,w.uv*frame.viewport.xy);
     // water_stands already measures the exposed area between grains.
     // Only filter the crossing of the waterline within this pixel.

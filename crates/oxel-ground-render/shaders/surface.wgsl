@@ -48,6 +48,12 @@ struct Lace {
     apart: mat2x2f,     // way between the places where the foam of this pixel was born and
                         // that of the next one and of the next row
 }
+/// The jet that forms where water spills over a ledge.
+struct FallingSheet {
+    flow: vec2f,        // across and down the face of the sheet, m/s
+    thickness: f32,     // normal to it, m
+    air: f32,           // void fraction from the growing turbulent layer
+}
 /// What a style knows about one visible point of a water surface.
 struct Water {
     p: vec3f,
@@ -72,6 +78,9 @@ struct Water {
     paved: f32,         // share of asphalt in the bed
     sky_open: f32,      // direct sun past clouds and haze before solid shadows
     sun: f32,
+    fall: mat2x2f,      // metres across and down the face of a falling sheet per pixel
+    sheet: FallingSheet,
+    cut: bool,          // looking into the end of a column through its side
     geo_var: f32,       // geometric normal variance computed in uniform control flow
     uv: vec2f,          // position in `behind`
     z: f32,             // reversed depth, as stored in `behind_z`
@@ -674,6 +683,30 @@ struct Wet {
     @location(7) snow:vec4f,
     @location(8) state:vec4f,
     @location(9) cover:vec4f,    // loose soil, asphalt, snow, share of the label left
+    @location(10) rim:vec2f,     // height of the floor on the wet side times its weight, weight
+}
+/// At the open side of a tank the next dry post may be metres below
+/// the floor. The triangle carries a cut through the water, down to the
+/// floor on the wet side only. On a beach the water meets the sand first.
+fn wet_rim(floor_y:f32, depth:f32)->vec2f {
+    return select(vec2f(0.),vec2f(floor_y,1.),depth>0.);
+}
+fn wet_ends(y:f32, depth:f32, rim:vec2f)->bool {
+    return depth<=1e-5 || y*rim.y<rim.x;
+}
+/// Smooth the surface across waves, but bend the normal over the lip of
+/// a near-vertical sheet. All three tops may have upward vertex normals.
+fn wet_normal(top:vec3f, dx:vec3f, dy:vec3f)->vec4f {
+    let area=cross(dy,dx);
+    let face=area*inverseSqrt(max(1e-30,dot(area,area)));
+    let n=select(-face,face,face.y>=0.);
+    // A vertex on the lip or at the foot also touches the almost
+    // vertical face. Its slope cannot apply to the horizontal pool.
+    // Keep both faces of a crease separate once the normal
+    // differs by ten degrees. Fully smooth small ripples.
+    let agree=smoothstep(0.98481,0.99863,dot(n,normalize(top)));
+    let weight=agree*smoothstep(0.3,0.72,n.y);
+    return vec4f(normalize(mix(n,top,weight)),weight);
 }
 /// Displaced water surface position for a weathered terrain post, combining boat wakes,
 /// propagated swell, and fetch-limited wind waves. Shared with motion reprojection.
@@ -698,6 +731,7 @@ struct WetHistory {
     @location(0) previous:vec3f,
     @location(1) depth:vec2f,
     @location(2) @interpolate(flat) known:u32,
+    @location(3) rim:vec3f,
 }
 fn wet_previous(c:PostCorner)->vec3f {
     let prev=old_post(c);
@@ -707,10 +741,12 @@ fn wet_previous(c:PostCorner)->vec3f {
     let a=weathered(post_of(c));
     let p=wet_position(a);
     let prev=old_post(c);
-    return WetHistory(frame.view_proj*vec4f(p,1.),wet_previous(c),vec2f(p.y-a.point.y,prev.w-prev.y),c.ids.w>>31u);
+    let depth=p.y-a.point.y;
+    return WetHistory(frame.view_proj*vec4f(p,1.),wet_previous(c),vec2f(depth,prev.w-prev.y),c.ids.w>>31u,
+        vec3f(p.y,wet_rim(a.point.y,depth)));
 }
 @fragment fn wet_motion_fs(v:WetHistory)->@location(0) vec2f {
-    if v.depth.x<=1e-5 {discard;}
+    if wet_ends(v.rim.x,v.depth.x,v.rim.yz) {discard;}
     return motion_px(v.clip.xy,v.previous,v.known!=0u && v.depth.y>1e-5);
 }
 @vertex fn wet_vs(c:PostCorner)->Wet {
@@ -722,7 +758,7 @@ fn wet_previous(c:PostCorner)->vec3f {
     return Wet(frame.view_proj*vec4f(p,1.),vec4f(p,depth),vec4f(a.solid.xyz,liquid),
         a.water.xyz,a.sediment*liquid,a.flow.xy,
         land.mineral,land.label,land.snow,land.state,
-        vec4f(land.p.w,land.normal.w,land.snow_cover,label_left(land.rest.xyz)));
+        vec4f(land.p.w,land.normal.w,land.snow_cover,label_left(land.rest.xyz)),wet_rim(a.point.y,depth));
 }
 // The pixel at hand, for `bed_at`, and how far its neighbours are.
 var<private> wet_here:Wet;
@@ -876,11 +912,14 @@ fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32, geo_var:f32)->W
     var w:Water;
     w.p=s.p.xyz;
     let wake=wake_at(w.p.xz,true);
-    let calm=smoothstep(0.02,0.5,s.p.w);
-    w.n=normalize(s.normal);
+    let normal=wet_normal(s.normal,dx,dy);
+    w.n=normal.xyz;
+    let calm=smoothstep(0.02,0.5,s.p.w)*smoothstep(0.3,0.72,w.n.y);
     w.n=normalize(vec3f(w.n.x,w.n.y,w.n.z)-w.n.y*calm*vec3f(wake.y,0.,wake.z));
     w.pixel=max(1e-5,sqrt(length(cross(dx,dy))));
     w.steps=mat2x2f(dx.xz,dy.xz);
+    let across=sheet_across(w.n);
+    w.fall=mat2x2f(vec2f(dot(across,dx.xz),-dx.y),vec2f(dot(across,dy.xz),-dy.y));
     w.runs=runs;
     let stirred=churn_come(w.p.xz);
     var frayed=stirred;
@@ -899,11 +938,22 @@ fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32, geo_var:f32)->W
     w.range=length(away);
     w.view=away/max(w.range,1e-6);
     w.bed=normalize(s.bed.xyz);
-    w.depth=s.p.w;
+    w.depth=min(s.p.w,w.p.y-s.rim.x/max(s.rim.y,1e-6));
     w.edge=edge;
+    w.cut=s.rim.y<0.99999 && w.n.y<0.3;
+    if w.cut {
+        w.n=normalize(vec3f(w.n.x,0.,w.n.z));
+        w.bed=vec3f(0.,1.,0.);
+        // Foam floats on top. This side only exposes the bubbles and
+        // sediment already suspended inside the liquid.
+        w.foam=0.;
+        w.churned=0.;
+        w.milk=0.;
+    }
     w.flow=s.flow;
     let load=max(s.sediment,vec4f(0.))/max(s.bed.w,1e-6);
     w.air=clamp(load.x,0.,1.);
+    if !w.cut && w.n.y<0.3 { w.sheet=falling_sheet(w); }
     w.silt=clamp(load.yzw,vec3f(0.),vec3f(1.));
     let areas=max(s.mineral,vec4f(0.));
     w.soil=clamp(dot(areas,vec4f(1.))/max(1.-clamp(s.cover.z,0.,1.),1e-4),0.,1.);
@@ -911,7 +961,8 @@ fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32, geo_var:f32)->W
     let open_sky=1.-cloud_shade(w.p);
     w.sky_open=select(0.,open_sky*exp(-0.55*haze_towards_sun(w.p).x),open_sky>0.);
     w.sun=select(0.,w.sky_open*unblocked_at(w.p,w.n,0.),w.sky_open>0.);
-    w.geo_var=geo_var;
+    // Only the smooth part inherits the variation of the vertex normals.
+    w.geo_var=geo_var*normal.w*normal.w;
     w.uv=s.clip.xy*frame.viewport.zw;
     w.z=s.clip.z;
     return w;
@@ -928,7 +979,7 @@ fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32, geo_var:f32)->W
     // Dry land. A `discard` would switch off the early depth test and shade
     // the whole screen, so show what lies behind instead.
     let cloud=haze_until(s.clip.xy*frame.viewport.zw,frame.phase.w/s.clip.z);
-    if s.p.w<=0.00001 {
+    if wet_ends(s.p.y,s.p.w,s.rim) {
         let dry=textureLoad(behind,vec2i(s.clip.xy),0);
         let left=select(dry.a,dry.a*cloud.a,frame.picture.upscale!=0u && frame.settings.x==0.);
         return vec4f(dry.rgb*cloud.a+cloud.rgb,left);

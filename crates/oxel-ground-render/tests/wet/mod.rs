@@ -14,6 +14,14 @@ fn view(pitch: f64, range: f64) -> Orbit {
     }
 }
 
+fn chart_style() -> Style {
+    Style {
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f {return c;}".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f {return behind_at(uv);}".into(),
+        ..Style::natural()
+    }
+}
+
 #[test]
 fn dry_triangles_do_not_make_a_second_wet_edge() {
     let mut stage = Stage::new();
@@ -31,8 +39,7 @@ fn dry_triangles_do_not_make_a_second_wet_edge() {
         }"
         .into(),
         water: "fn style_water(w:Water)->vec3f { return vec3f(0.,behind_at(w.uv).r,1.); }".into(),
-        finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
-        ..Style::natural()
+        ..chart_style()
     };
     stage.renderer.set_style(&stage.gpu, film, &mut ()).unwrap();
     let (image, lens) = draw_settings(
@@ -90,7 +97,7 @@ fn a_smooth_curve_has_no_steps_at_triangle_edges() {
             return vec3f(select(0.,1.,jump>0.08*length(hi-lo)),0.,select(0.,1.,centre>0.));
         }"
         .into(),
-        ..Style::natural()
+        ..chart_style()
     };
     stage
         .renderer
@@ -119,6 +126,28 @@ fn pool(depth: f64) -> Stage {
     stage
 }
 
+/// A red rectangle across the view at z, from low to high.
+fn mark(stage: &Stage, half: f32, [low, high]: [f32; 2], z: f32) -> Solids {
+    let verts =
+        [(-half, low), (half, low), (half, high), (-half, high)].map(|(x, y)| SolidVertex {
+            position: [x, y, z],
+            normal: [0., 0., -1.],
+            colour: [1., 0., 0.],
+            rough: 1.,
+            ..Default::default()
+        });
+    let mut solids = Solids::default();
+    let shape = solids.shape(&stage.gpu, &verts, &[0, 1, 2, 0, 2, 3]);
+    solids.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
+    solids.show([Part {
+        key: 1,
+        shape,
+        at: Location::ZERO,
+        turn: [0., 0., 0., 1.],
+    }]);
+    solids
+}
+
 #[test]
 fn a_submerged_mark_appears_once_at_snells_angle() {
     let mut stage = pool(1.2);
@@ -129,30 +158,13 @@ fn a_submerged_mark_appears_once_at_snells_angle() {
         ground: "fn style_ground(g:Ground)->Material {return material(vec3f(0.),1.,0.,g.n);}"
             .into(),
         sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(0.);}".into(),
-        finish: "fn style_finish(uv:vec2f)->vec3f {return behind_at(uv);}".into(),
-        ..Style::natural()
+        ..chart_style()
     };
     stage
         .renderer
         .set_style(&stage.gpu, marker, &mut ())
         .unwrap();
-    let mut solids = Solids::default();
-    let verts =
-        [(-0.45, -0.65), (0.45, -0.65), (0.45, -0.4), (-0.45, -0.4)].map(|(x, y)| SolidVertex {
-            position: [x, y, 0.],
-            normal: [0., 0., -1.],
-            colour: [1., 0., 0.],
-            rough: 1.,
-            ..Default::default()
-        });
-    let shape = solids.shape(&stage.gpu, &verts, &[0, 1, 2, 0, 2, 3]);
-    solids.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
-    solids.show([Part {
-        key: 1,
-        shape,
-        at: Location::ZERO,
-        turn: [0., 0., 0., 1.],
-    }]);
+    let mut solids = mark(&stage, 0.45, [-0.65, -0.4], 0.);
     for pitch in [0.27, 0.42, 0.65] {
         let camera = view(pitch, 4.);
         let (image, lens) =
@@ -200,7 +212,6 @@ fn water_and_paint_mirror_the_clouds_overhead() {
     let chart = Style {
         sky:"fn style_sky(ray:vec3f)->vec3f {return vec3f(0.);}".into(),
         clouds:"fn style_clouds(ray:vec3f,clear:vec3f,cloud:vec4f)->vec3f {return vec3f(1.-cloud.a);}".into(),
-        air:"fn style_air(p:vec3f,c:vec3f)->vec3f {return c;}".into(),
         // Compare the two directions at exactly opposite elevations,
         // with no land, Fresnel term or screen-space object in the way.
         finish:"fn style_finish(uv:vec2f)->vec3f {
@@ -210,7 +221,7 @@ fn water_and_paint_mirror_the_clouds_overhead() {
             let p=frame.eye.xyz-way/way.y;
             return vec3f(sky_mirrored(p,ray).r, sky_smeared(p,ray,0.02).r, sky_smeared(p,ray,0.12).r);
         }".into(),
-        ..Style::natural()
+        ..chart_style()
     };
     stage
         .renderer
@@ -357,9 +368,7 @@ fn still_water_has_no_unresolved_waves_even_in_a_puddle() {
             let r=water_ripples(w);
             return vec3f(100.*(length(w.n.xz)+length(r.slope)),100.*(r.hidden+w.geo_var),1.);
         }".into(),
-        air:"fn style_air(p:vec3f,c:vec3f)->vec3f {return c;}".into(),
-        finish:"fn style_finish(uv:vec2f)->vec3f {return behind_at(uv);}".into(),
-        ..Style::natural()
+        ..chart_style()
     };
     stage
         .renderer
@@ -387,6 +396,208 @@ fn still_water_has_no_unresolved_waves_even_in_a_puddle() {
     }
 }
 
+#[test]
+fn a_small_still_pool_has_one_level_surface() {
+    let mut stage = Stage::new();
+    let chart = Style {
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {return vec3f(0.);}".into(),
+        water: "fn style_water(w:Water)->vec3f {
+            let r=water_ripples(w);
+            let bad=max(length(w.n.xz+r.slope),max(r.hidden,w.geo_var));
+            return vec3f(1000.*abs(w.p.y),100.*max(bad,max(w.foam,w.air)),1.);
+        }".into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    for depth in [0.012, 0.07] {
+        stage.world = Domain::new_empty(move |[x, z]: [f64; 2]| {
+            let rr = ((x + 0.053) / 0.42).powi(2) + ((z - 0.04) / 0.32).powi(2);
+            Column {
+                height: depth * (rr.min(2.) - 1.),
+                water_level: Some(0.),
+                soil: [0., 0.8, 0., 0.],
+                ..Default::default()
+            }
+        });
+        let image = stage.seen(&view(0.9, 1.5), SIZE, &[]).unwrap();
+        let mut flat = 0;
+        let mut peaks = 0;
+        for pixel in image.pixels().filter(|p| p[2] > 220) {
+            flat += usize::from(pixel[0] < 20 && pixel[1] < 20);
+            peaks += usize::from(pixel[0] > 120 || pixel[1] > 120);
+        }
+        assert!(
+            flat > 3000 && peaks < 10,
+            "{depth} m, {flat} level samples and {peaks} raised, tilted or aerated"
+        );
+    }
+}
+
+#[test]
+fn a_cutaway_looks_through_the_side_of_the_pool() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|[_, z]: [f64; 2]| {
+        if z < 0. {
+            Column {
+                height: -4.,
+                ..Default::default()
+            }
+        } else {
+            Column {
+                height: 0.,
+                water_level: Some(1.),
+                ..Default::default()
+            }
+        }
+    });
+    let chart = Style {
+        light:"fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {return vec3f(0.);}".into(),
+        water:"fn style_water(w:Water)->vec3f {return vec3f(w.n.y,abs(w.n.z),1.);}".into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let camera = Orbit {
+        target: Location::new(0., 0.5, 0.),
+        ..view(0., 2.)
+    };
+    let image = stage.seen(&camera, SIZE, &[]).unwrap();
+    let img = &image;
+    let band = |y| (40..SIZE[0] - 40).map(move |x| img.get_pixel(x, y));
+    let mid = band(SIZE[1] / 2)
+        .filter(|p| p[2] > 220 && p[1] > 230 && p[0] < 100)
+        .count();
+    let under = band(SIZE[1] - 8).filter(|p| p[2] > 220).count();
+    assert!(
+        mid > 380 && under < 10,
+        "{mid} side pixels, {under} below the tank floor, middle {:?}",
+        image.get_pixel(SIZE[0] / 2, SIZE[1] / 2)
+    );
+    // With the real water material a mark inside the tank stays on
+    // the line of sight, without the sky or a refracted floor over it.
+    let marked = Style {
+        light:
+            "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {return m.albedo;}"
+                .into(),
+        ground: "fn style_ground(g:Ground)->Material {return material(vec3f(0.),1.,0.,g.n);}"
+            .into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(0.,0.,1.);}".into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, marked, &mut ())
+        .unwrap();
+    let mut solids = mark(&stage, 0.3, [0.39, 0.61], 0.7);
+    let (image, _) = draw_settings(&mut stage, &camera, SIZE, Settings::default(), &mut solids);
+    let middle = image.get_pixel(SIZE[0] / 2, SIZE[1] / 2);
+    assert!(
+        middle[0] > 180 && middle[2] < 80,
+        "submerged mark {middle:?}"
+    );
+}
+
+/// Water going over a ledge used to draw its full pattern in a single
+/// cell and stretch that cell down the whole drop.
+#[test]
+fn a_falling_sheet_has_moving_detail_down_its_face() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_box(
+        |[_, z]: [f64; 2]| {
+            let y = if z < 0. { -1.8 } else { 1.2 };
+            Column {
+                height: y,
+                water_level: Some(y + 0.27),
+                ..Default::default()
+            }
+        },
+        [[-2.; 2], [2.; 2]],
+    );
+    for _ in 0..6 {
+        stage.world.step_empty(1. / 60., Location::ZERO);
+    }
+    let chart = Style {
+        light:"fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return vec3f(0.); }".into(),
+        water:"fn style_water(w:Water)->vec3f {
+            let r=water_ripples(w);
+            return vec3f(0.5+2.*r.slope.y,abs(w.n.z),1.);
+        }".into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let [a, b] = [0.3, 0.36].map(|time| {
+        stage.time = time;
+        stage.seen(&view(0., 1.8), SIZE, &[]).unwrap()
+    });
+    let (mut count, mut down, mut moving) = (0, 0, 0);
+    for x in 110..370 {
+        for y in 50..210 {
+            let p = a.get_pixel(x, y);
+            if p[2] > 230 {
+                count += 1;
+                down += u32::from(p[0].abs_diff(a.get_pixel(x, y + 7)[0]));
+                moving += u32::from(p[0].abs_diff(b.get_pixel(x, y)[0]));
+            }
+        }
+    }
+    assert!(
+        count > 30_000 && down > count * 4 && moving > count * 5,
+        "{count} samples, total variation {down} vertically and {moving} over time"
+    );
+}
+
+#[test]
+fn the_lip_of_a_drop_does_not_tilt_the_pool_below() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|[_, z]: [f64; 2]| {
+        let floor = if z < 0. { -0.25 } else { 2.75 };
+        Column {
+            height: floor,
+            water_level: Some(floor + 0.25),
+            ..Default::default()
+        }
+    });
+    for _ in 0..6 {
+        stage.world.step_empty(1. / 60., Location::ZERO);
+    }
+    let chart=Style {
+        light:"fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {return vec3f(0.);}".into(),
+        water:"fn style_water(w:Water)->vec3f {
+            let face=normalize(cross(dpdy(w.p),dpdx(w.p)));
+            let base=w.p.y<1. && abs(face.y)>0.92 && w.p.z> -0.28 && w.p.z< -0.071;
+            return vec3f(length(cross(w.n,face)),0.,select(0.,1.,base));
+        }".into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let camera = Orbit {
+        target: Location::new(0., 0., -0.16),
+        ..view(0.46, 1.6)
+    };
+    let image = stage.seen(&camera, SIZE, &[]).unwrap();
+    let mut pool = 0;
+    let mut leaning = 0;
+    for p in image.pixels().filter(|p| p[2] > 220) {
+        pool += 1;
+        leaning += usize::from(p[0] > 90);
+    }
+    assert!(
+        pool > 1000 && leaning < 20,
+        "{leaning} of {pool} level samples tilted by the drop"
+    );
+}
+
 /// Reflected at a grazing angle, a nearly horizontal surface changes
 /// depth by many pixel widths between consecutive rows of the picture.
 #[test]
@@ -400,10 +611,8 @@ fn a_reflected_ramp_has_no_stripes_of_sky() {
             return water_reflect(w.p,w.n,reflect(-w.view,w.n),0.,w.pixel,w.uv*frame.viewport.xy);
         }"
         .into(),
-        air: "fn style_air(p:vec3f,c:vec3f)->vec3f {return c;}".into(),
         sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(0.,0.,1.);}".into(),
-        finish: "fn style_finish(uv:vec2f)->vec3f {return behind_at(uv);}".into(),
-        ..Style::natural()
+        ..chart_style()
     };
     stage
         .renderer
@@ -467,9 +676,7 @@ fn a_wake_cannot_stand_up_in_a_puddle() {
             return vec3f((crest-trough)/w.depth,20.*abs(wake_lift(0.2,-w.depth)),1.);
         }"
         .into(),
-        air: "fn style_air(p:vec3f,c:vec3f)->vec3f {return c;}".into(),
-        finish: "fn style_finish(uv:vec2f)->vec3f {return behind_at(uv);}".into(),
-        ..Style::natural()
+        ..chart_style()
     };
     stage.renderer.set_style(&stage.gpu, look, &mut ()).unwrap();
     let image = stage.seen(&view(0.85, 2.), SIZE, &[]).unwrap();
@@ -493,9 +700,7 @@ fn rain_raises_small_rings_instead_of_pits() {
             return vec3f(2.*length(r.slope),0.,1.);
         }"
         .into(),
-        air: "fn style_air(p:vec3f,c:vec3f)->vec3f {return c;}".into(),
-        finish: "fn style_finish(uv:vec2f)->vec3f {return behind_at(uv);}".into(),
-        ..Style::natural()
+        ..chart_style()
     };
     stage.renderer.set_style(&stage.gpu, look, &mut ()).unwrap();
     let mut slopes = Vec::new();

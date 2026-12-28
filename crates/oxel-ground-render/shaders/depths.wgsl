@@ -19,6 +19,7 @@ struct ChartPoint {
     @location(0) land:f32,
     @location(1) load:vec4f,
     @location(2) depth:f32,  // below zero where the surface goes on under dry land
+    @location(3) rim:vec2f,
 }
 @vertex fn chart_vs(c:PostCorner)->ChartPoint {
     let a=post_of(c);
@@ -29,12 +30,13 @@ struct ChartPoint {
     let depth=a.point.w+wake_lift(wave,a.point.w);
     // The chart has 16 bits, which are 3 cm coarse 40 m from where it counts, and
     // each such step gathered light into a bright line.
-    return ChartPoint(vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),0.5,1.),a.point.y-frame.pools[0].w,a.sediment,depth);
+    return ChartPoint(vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),0.5,1.),
+        a.point.y-frame.pools[0].w,a.sediment,depth,wet_rim(a.point.y-frame.pools[0].w,depth));
 }
 @fragment fn chart_fs(s:ChartPoint)->@location(0) vec4f {
     let size=max(s.load.yzw,vec3f(0.))*1.5/vec3f(0.00025,0.000056,0.000008);
     // In little water most bubbles have come up, see `water_bubbles`.
-    let depth=max(s.depth,0.);
+    let depth=select(max(s.depth,0.),0.,wet_ends(s.land+s.depth,s.depth,s.rim));
     let air=clamp(s.load.x,0.,1.)*depth*(1.-exp(-depth/BUBBLES_HANG_M));
     // Preserve the sub-texel crossing on the dry side of the bank for the
     // history pass. Negative values still mean no water and no bubbles.
@@ -184,7 +186,7 @@ fn depths_lobe(mu:f32)->f32 {
     let runs=mat2x2f(dpdx(s.flow),dpdy(s.flow));
     let brush=brush_at(s.p.xyz);
     var w=water_seen(s,dx,dy,runs,edge,geo_var);
-    if s.p.w<=0.00001 { discard; }
+    if wet_ends(s.p.y,s.p.w,s.rim) { discard; }
     wet_here=s;
     // At a flat angle a pixel is far longer than wide. What it is too long for would
     // sparkle in the mirror, and blurs it instead.

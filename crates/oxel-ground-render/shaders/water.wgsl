@@ -416,6 +416,8 @@ const SHORT_WAVES=array<vec4f, 24>(
 /// what lifts boats, and all unresolved / sub-cutoff slope variance is conserved across
 /// every viewing distance.
 fn water_ripples(w:Water)->Ripples {
+    if w.cut { return Ripples(vec2f(0.),vec2f(0.),0.,vec2f(0.)); }
+    if w.n.y<0.3 { return sheet_ripples(w); }
     let calm=smoothstep(0.0008,0.018,w.depth);
     let pixel=max(w.pixel,0.85*max(length(w.steps[0]),length(w.steps[1])));
     let r=frame.picture.water_ripples;
@@ -571,6 +573,71 @@ fn water_ripples(w:Water)->Ripples {
     slope+=rings.slope;
     hidden_uc+=vec2f(rings.hidden);
     return Ripples(slope,hidden_uc,0.5*(hidden_uc.x+hidden_uc.y),cone_var_uc);
+}
+/// On a fall, looking up a pattern on the horizontal plane pulls it
+/// down the whole drop. Use metres across the sheet and down it. A cut
+/// through standing water has neither running texture nor surface foam.
+fn sheet_across(n:vec3f)->vec2f {
+    return select(vec2f(1.,0.),vec2f(0.,1.),abs(n.x)>abs(n.z));
+}
+fn sheet_uv(w:Water)->vec2f {
+    let q=fine(w.p);
+    return vec2f(dot(sheet_across(w.n),q.xz),-q.y);
+}
+/// Across a ledge, the horizontal discharge per metre gives the
+/// thickness at the falling speed. The turbulent layer spreads on both
+/// sides, approximately as the square root of head (Water 13, 1593).
+fn falling_sheet(w:Water)->FallingSheet {
+    let along=sheet_across(w.n);
+    let axis=along.yx*sign(w.n.xz);
+    let fraction=fract(dot(fine(w.p).xz/CELL-0.5,axis));
+    let drop=CELL*fraction*dot(w.n.xz,axis)/max(0.01,w.n.y);
+    let normal_flow=max(0.,dot(w.n.xz,w.flow));
+    let g=max(frame.ripples[2].z,0.01);
+    let speed=sqrt(normal_flow*normal_flow+2.*g*drop);
+    let flow=smoothstep(0.,0.3,normal_flow);
+    let q=w.depth*normal_flow;
+    let h=pow(q/1.85,2./3.);
+    let phi=1.24*pow(q,0.43)/(16.06*sqrt(g));
+    let spread=4.*phi*sqrt(h)*max(sqrt(2.*(drop+h))-2.*sqrt(h),0.);
+    let thick=mix(w.depth*w.n.y,q/max(0.01,speed),flow);
+    let air=flow*spread/max(0.001,spread+thick);
+    return FallingSheet(vec2f(dot(w.flow,along),speed*flow),thick,air);
+}
+/// Trace across the ledge and back up the drop under constant
+/// acceleration for the same elapsed time as the foam and ripples.
+fn sheet_from(w:Water, seconds:f32)->vec2f {
+    let g=max(frame.ripples[2].z,0.01);
+    return sheet_uv(w)-w.sheet.flow*seconds+vec2f(0.,0.5*g*seconds*seconds);
+}
+fn sheet_ripples(w:Water)->Ripples {
+    var r=Ripples(vec2f(0.),vec2f(0.),0.,vec2f(0.));
+    let speed=w.sheet.flow;
+    let strength=smoothstep(0.1,2.,length(speed));
+    if strength<=0. { return r; }
+    // Two overlapping intervals carry the eddies with the local flow,
+    // including its acceleration down the drop.
+    let period=0.5;
+    for(var k=-2;k<=1;k++) {
+        let l=CELL*exp2(f32(k));
+        let a=(0.038+0.06*w.sheet.air)*strength*exp2(0.20*f32(k));
+        let seen=smoothstep(3.,8.,l/w.pixel);
+        r.hidden+=NOISE_STEEP*a*a*(1.-seen*seen);
+        if seen<=0. { continue; }
+        for(var j=0;j<2;j++) {
+            let t=fract(frame.settings.z/period+0.5*f32(j))-0.5;
+            let weight=1.-smoothstep(0.,0.5,abs(t));
+            let q=sheet_from(w,t*period);
+            r.slope+=a*weight*seen*ripple_at(vec3f(q.x,0.,q.y),k).xz;
+        }
+    }
+    r.hidden_uc=vec2f(r.hidden);
+    return r;
+}
+fn sheet_normal(n:vec3f, slope:vec2f)->vec3f {
+    let along=sheet_across(n);
+    let across=vec3f(along.x,0.,along.y);
+    return normalize(n-across*slope.x+vec3f(0.,slope.y,0.));
 }
 /// Rain leaves less water on the ground than its crumbs are high, by this much as on
 /// fields that nobody tills (Zobeck and Onstad 1987).
@@ -852,6 +919,7 @@ fn water_bubbles(w:Water)->f32 { return w.air*(1.-exp(-max(w.depth,0.)/BUBBLES_H
 /// Clouds of air and silt that lie under a place of the surface: their light, and
 /// the share that they let through of what comes from below them.
 fn water_clouds(w:Water, n:vec3f)->vec4f {
+    if w.cut { return textureSampleLevel(behind_clouds,behind_sampler,w.uv,0.); }
     // They are drawn as if the surface were level. Its waves shift them by as much
     // as they bend a ray on the first half metre.
     let level=refract(-w.view,vec3f(0.,1.,0.),1./1.333);
@@ -877,8 +945,27 @@ fn foam_kept(l:Lace, share:f32, w:Water)->vec4f {
 }
 /// Foam on the water at a point, as `foam_at` has it.
 fn water_foam(w:Water)->vec4f {
+    if w.cut { return vec4f(0.); }
     // Bubbles below the surface, of which a fifth has come up as foam.
     let risen=1.-exp(-0.2*1.5*w.air*max(w.depth,0.)/BUBBLE_M);
+    if w.n.y<0.3 {
+        // Air on a falling sheet travels with the liquid. It cannot
+        // rise to the same point as all the bubbles in the column.
+        let cover=min(1.-(1.-w.foam)*(1.-w.sheet.air)*(1.-w.air),0.94);
+        if cover<0.004 { return vec4f(0.); }
+        let period=0.5;
+        var foam=vec4f(0.);
+        for(var j=0;j<2;j++) {
+            let t=fract(frame.settings.z/period+0.5*f32(j))-0.5;
+            let weight=1.-smoothstep(0.,0.5,abs(t));
+            // The jet tears the rafts into narrower, elongated streaks.
+            let size=vec2f(7.,2.4);
+            let q=sheet_from(w,t*period)*size;
+            let steps=mat2x2f(w.fall[0]*size,w.fall[1]*size);
+            foam+=weight*foam_at(q,cover,steps,0.,max(0.65,w.churned));
+        }
+        return foam;
+    }
     if RAFTS.z<3.*w.pixel {
         let share=min(1.-(1.-w.foam)*(1.-risen),0.94);
         return vec4f(share,0.,0.,foam_thick(share,w.churned));
