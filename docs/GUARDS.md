@@ -84,6 +84,14 @@ world snapshot, propagation paths and mixer as a live game.
 - `the_board_compares_at_the_same_point_and_never_extrapolates` rejects
   invented values outside the recording and ambiguous thresholds.
 
+- `only_socket_contact_transmits_the_limited_torque` disconnects the socket,
+  halves the torque and raises friction. Clamp force must respond to each.
+- `the_same_nut_and_plate_fall_under_gravity_and_land` checks travel against
+  measured turns at 1.75 mm per turn, free acceleration below the through-socket,
+  both final contacts and the identity and continued display of both parts.
+- `the_scene_tells_what_the_rig_reads` and `the_joints_do_not_count_ticks`
+  check clamping and slip under shaking from 15 to 240 Hz.
+
 # Rendering guards
 
 Run these with the simulation profile of nextest.
