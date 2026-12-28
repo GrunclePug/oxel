@@ -37,6 +37,8 @@ pub struct Controls {
     pub wheel: f64,
     /// 1 lifts the propellers out of the water, for a beach.
     pub tilt: f64,
+    /// Nobody is there to run the engines.
+    pub off: bool,
 }
 
 /// Where the boat and its engines are at a moment.
@@ -1096,7 +1098,7 @@ impl Boat {
             )
             && v.drives
                 .iter()
-                .all(|d| d.motor.fires && d.spin.abs() < cfg.shaft && near(d.tilt, tilt, 1e-3))
+                .all(|d| d.settled() && d.spin.abs() < cfg.shaft && near(d.tilt, tilt, 1e-3))
             && v.body.velocity.length() < cfg.speed * pace
             && v.body.spin.length() < cfg.spin * pace;
         if !same || !idle || self.pushed != [0.; 6] {
@@ -1168,6 +1170,9 @@ impl Guest for Boat {
             self.vessel.body.gravity = gravity;
         }
         self.refit();
+        for d in &mut self.vessel.drives {
+            d.off = self.controls.off;
+        }
         if self.skiff().is_some_and(crate::skiff::Skiff::active) {
             self.still = 0.;
         }

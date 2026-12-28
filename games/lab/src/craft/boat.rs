@@ -126,6 +126,8 @@ struct Launch {
     crew: Option<Box<crew::Crew>>,
     shared: Option<Box<crew::Shared>>,
     placed: u64,
+    /// Its engines have run, or have been stopped before the first look at it.
+    settled: bool,
     /// What it looks like with the engines and propellers it has now.
     fitted: (u64, Arc<Vec<Shape>>),
     /// What others run into.
@@ -147,6 +149,7 @@ impl Launch {
             solid: Hull::new(&boat),
             with: Racing::new(boat),
             placed: 0,
+            settled: false,
         }
     }
     /// After a tick in which somebody may have put other parts on it.
@@ -216,14 +219,21 @@ impl Craft for Launch {
             helm
         };
         let way = self.with.boat.gauges().speed;
+        let settled = std::mem::replace(&mut self.settled, true);
         let c = &mut self.with.boat.controls;
         let Some(helm) = helm else {
             *c = Controls {
                 tilt: c.tilt,
+                off: true,
                 ..Controls::default()
             };
+            if !settled {
+                let drives = &mut self.with.boat.vessel.drives;
+                drives.iter_mut().for_each(oxel_boat::vessel::Drive::stop);
+            }
             return;
         };
+        c.off = false;
         c.throttle = helm.controls.throttle;
         c.wheel = if helm.lean == 0. {
             helm.controls.steer

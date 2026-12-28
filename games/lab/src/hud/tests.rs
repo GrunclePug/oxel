@@ -702,10 +702,23 @@ fn the_wheel_zooms_out_of_a_craft_and_back() {
     d.game.desk.zoom(-50.);
     viewed(&mut d, vec![]);
     assert!((d.game.desk.camera.fov - own).abs() < 1e-9);
-    d.game.desk.zoom(5.);
-    for _ in 0..3 {
-        viewed(&mut d, tap(Key::C));
+    // One step more leaves the craft, and enough of them the other way lead to its seat.
+    d.game.desk.zoom(-1.);
+    assert_eq!(viewed(&mut d, vec![]), "Chase camera");
+    let outside = d.game.desk.camera.range;
+    assert!(outside > 4., "{outside} m");
+    d.game.desk.zoom(-1.);
+    assert_eq!(viewed(&mut d, vec![]), "Chase camera");
+    for _ in 0..40 {
+        d.game.desk.zoom(1.);
+        if viewed(&mut d, vec![]) == "Cab" {
+            break;
+        }
     }
+    assert_eq!(viewed(&mut d, vec![]), "Cab");
+    d.game.desk.zoom(-60.);
+    d.game.desk.zoom(-1.);
+    assert_eq!(viewed(&mut d, vec![]), "Chase camera");
     assert_eq!(d.game.desk.camera.fov, usual);
 }
 #[test]
@@ -1202,4 +1215,19 @@ fn the_controls_can_be_read_in_every_craft_with_a_gamepad_too() {
             }
         }
     }
+}
+#[test]
+fn both_pedals_work_at_once() {
+    let mut d = Driver::new();
+    let press = |k| key(k, k, true, Modifiers::NONE);
+    d.input(vec![press(Key::W), press(Key::S)]);
+    let c = d.advance().unwrap();
+    assert!(c.throttle == 1. && c.handbrake && !c.brake, "{c:?}");
+    d.input(vec![
+        key(Key::S, Key::S, false, Modifiers::NONE),
+        press(Key::Space),
+    ]);
+    d.advance();
+    let c = d.advance().unwrap();
+    assert!(c.throttle == 1. && !c.handbrake && c.brake, "{c:?}");
 }

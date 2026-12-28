@@ -187,6 +187,8 @@ fn build() -> Build {
         },
         aids: Aids {
             fitted: Equipment::Traction,
+            // At 3800 rev/min instead of 5500.
+            unhurried: 0.55,
             ..Aids::default()
         },
         gears: Arc::new(Gears {

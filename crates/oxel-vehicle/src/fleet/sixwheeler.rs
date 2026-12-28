@@ -171,6 +171,7 @@ fn build() -> Build {
             limits_spin: true,
             corrects: 0.,
             corner: 2.,
+            unhurried: 0.55,
             ..Aids::default()
         },
         gears: Arc::new(Gears {

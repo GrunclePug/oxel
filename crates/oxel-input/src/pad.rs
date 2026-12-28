@@ -167,6 +167,17 @@ impl Known {
         let (i, to) = (axis as usize, self.at()[axis as usize]);
         to.abs() > axis.threshold(like) && (to - self.left[i]).abs() > like.takes
     }
+    fn triggers(&self, like: &Settings) -> [f64; 2] {
+        let [_, _, _, _, left, right] = self.at();
+        let [_, l, r, _] = self.waits;
+        [(right, r), (left, l)].map(|(x, waits)| {
+            if waits {
+                0.
+            } else {
+                shape(x, like.slack, 1., like.pulls)
+            }
+        })
+    }
     /// Throttle and steering, first as they lie and then as they count.
     fn reads(&self, throttle: Throttle, like: &Settings) -> [(f64, f64); 2] {
         let [x, y, _, _, left, right] = self.at();
@@ -559,6 +570,10 @@ impl<B: Copy> Pads<B> {
         }
     }
     /// What a tick has to see of throttle and steering, where the keys that were tapped say this.
+    /// How far the right and the left trigger are pulled, each by itself.
+    pub fn triggers(&self, like: &Settings) -> [f64; 2] {
+        self.hand().map_or([0.; 2], |k| k.triggers(like))
+    }
     pub fn flicks(&self, keys: [f64; 2]) -> [f64; 2] {
         std::array::from_fn(|i| match &self.hands[i] {
             hand if hand.flick != 0. => hand.flick,

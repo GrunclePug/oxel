@@ -18,6 +18,9 @@ pub(crate) const GEARS: f64 = 0.97;
 /// Engine, shaft and propeller on a leg that may turn, tilt or stay fixed.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Drive {
+    /// Nobody runs it. Its craft says so before every step.
+    #[serde(skip)]
+    pub off: bool,
     pub make: Arc<Make>,
     /// Turns of the engine per turn of the propeller.
     pub ratio: f64,
@@ -301,6 +304,19 @@ fn about_origin(at: DVec3, k: &Six) -> Six {
 }
 
 impl Drive {
+    /// Nobody waits for the last turns of an engine that is off.
+    pub fn stop(&mut self) {
+        (self.off, self.crank, self.motor.fires) = (true, 0., false);
+        self.made = Made::default();
+    }
+    /// It runs by itself, or is off and stands.
+    pub(crate) fn settled(&self) -> bool {
+        if self.off {
+            self.crank == 0.
+        } else {
+            self.motor.fires
+        }
+    }
     /// With its engine idling.
     pub fn new(
         make: Arc<Make>,
@@ -312,6 +328,7 @@ impl Drive {
     ) -> Self {
         let (engine, helm) = (Engine::default(), Helm::default());
         Self {
+            off: false,
             crank: make.idle,
             make,
             ratio,
@@ -489,8 +506,8 @@ impl Drive {
             } else {
                 self.throttle
             },
-            on: true,
-            starter: free && !self.motor.carries(&self.make, self.crank),
+            on: !self.off,
+            starter: free && !self.off && !self.motor.carries(&self.make, self.crank),
         };
         let (make, was) = (&self.make, self.crank);
         self.made = self.motor.step(make, pedal, self.motor.air, was, h);
@@ -501,7 +518,9 @@ impl Drive {
             let slow = self.spin - water - h / self.shaft * self.ploughs;
             let oil = h / self.shaft * self.oil;
             self.spin = slow - slow.clamp(-oil, oil);
-            self.crank = self.motor.turn(make, was, |_| 0., h);
+            let crank = self.motor.turn(make, was, |_| 0., h);
+            // Friction stops it, and does not turn it back.
+            self.crank = if crank < 1e-3 { 0. } else { crank };
         } else {
             // The crank feels the water, and turns the shaft along, behind the gear.
             // Whichever side drives, the gear takes its part.

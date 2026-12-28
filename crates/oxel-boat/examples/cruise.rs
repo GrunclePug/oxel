@@ -57,6 +57,7 @@ fn main() {
                     &helm,
                     speed,
                     Controls {
+                        off: false,
                         throttle,
                         wheel,
                         tilt: 0.,

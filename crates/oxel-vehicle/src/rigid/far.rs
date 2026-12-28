@@ -36,12 +36,13 @@ impl Vehicle {
         let speed = dot(self.velocity, forward);
         // Locking one axle is an intentional skid. Keep the independent
         // rotors until the tread can actually roll again.
+        let mut hands = self.drives(input);
+        let input = hands.controls;
         if input.handbrake && speed.abs() > contact::REST {
             return None;
         }
         let mass = self.mass();
         let height = build.height();
-        let mut hands = self.drives(input);
         let driven = || {
             build
                 .axles
@@ -70,6 +71,7 @@ impl Vehicle {
         let momentum = self.linear_momentum();
         self.gravity = gravity;
         self.braking = braking;
+        self.pressed = input.brake || input.handbrake;
         let up = unit_or(normal, Y);
         // Parallel transport the previous heading onto the new plane.
         // Reapplying a slope to the horizontal yaw would steer a parked
@@ -83,6 +85,7 @@ impl Vehicle {
             wheels: carrier.omega / carrier.count,
             dries: build.aids.dries,
             idle_release: build.aids.idle_release,
+            unhurried: input.help.shifts(&build.aids),
             eases: hands.eases,
             bears: hands.bears,
             ..Default::default()

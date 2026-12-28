@@ -145,6 +145,8 @@ pub struct Desk {
 /// Metres to the camera for someone's own eyes, and up to where it counts.
 pub const NEAREST: f64 = 0.16;
 const EYES: f64 = 0.5;
+/// Nearer than this to a craft, the next step goes into it.
+const CLOSE: f64 = 2.;
 /// Real time and slow motion, as shares of it.
 pub const SPEEDS: [(f64, &str); 3] = [(1., "Real"), (0.25, "1/4"), (0.0625, "1/16")];
 
@@ -648,11 +650,17 @@ impl Desk {
     pub fn zoom(&mut self, steps: f64) {
         if self.looks_out().is_some() {
             // There is no way to go, so it works as a pair of binoculars does.
+            if steps < 0. && self.closer >= 1. {
+                // And back out of it, to where the view from outside was left.
+                self.look_from(None);
+                return;
+            }
             let closer = self.closer * Orbit::nearer(steps * self.comfort.camera.zooms);
             self.closer = closer.clamp(0.25, 1.);
             return;
         }
         let inside = self.own_eyes();
+        let nearest = self.camera.range <= CLOSE;
         self.camera.zoom(steps * self.comfort.camera.zooms);
         if self.craft.is_person() && self.camera.following {
             self.camera.range = match (inside, self.camera.range) {
@@ -660,6 +668,12 @@ impl Desk {
                 (false, range) if range < 1.1 => NEAREST,
                 (_, range) => range,
             };
+        } else if self.camera.following && nearest && steps > 0. {
+            // The next step goes in through the window, to the seat.
+            self.camera.range = CLOSE;
+            if let Some(seat) = self.craft.eyes.last() {
+                self.look_from(Some(seat));
+            }
         }
     }
     pub fn cycle_tyre(&mut self) {
@@ -682,12 +696,20 @@ impl Desk {
         };
         let axis = |a, b, c, d| f64::from(down(a) || down(b)) - f64::from(down(c) || down(d));
         let chord = self.pads.handbrake() && rear_brake(self.craft);
+        // Two feet: the gas, and the rear brake against it.
+        let both = rear_brake(self.craft)
+            && (down(Key::W) || down(Key::ArrowUp))
+            && (down(Key::S) || down(Key::ArrowDown));
         Controls {
-            throttle: axis(Key::W, Key::ArrowUp, Key::S, Key::ArrowDown),
+            throttle: if both {
+                1.
+            } else {
+                axis(Key::W, Key::ArrowUp, Key::S, Key::ArrowDown)
+            },
             // +Z is the nose, so +X is driver's left.
             steer: axis(Key::A, Key::ArrowLeft, Key::D, Key::ArrowRight),
             brake: down(Key::Space) && !chord,
-            handbrake: chord || rear_brake(self.craft) && down(Key::B),
+            handbrake: chord || both || rear_brake(self.craft) && down(Key::B),
             help: self.comfort.help.for_driver(self.pads.drives()),
             ..self.control
         }

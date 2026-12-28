@@ -170,6 +170,7 @@ fn build() -> Build {
             slip: Slip([0.15, 0.02]),
             limits_spin: true,
             corrects: 0.,
+            unhurried: 0.55,
             ..Aids::default()
         },
         gears: Arc::new(Gears {

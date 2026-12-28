@@ -145,6 +145,7 @@ fn boat(ticks: usize) -> Work {
             throttle: 1.,
             wheel: if tick > WARM + ticks / 2 { 0.5 } else { 0. },
             tilt: 0.,
+            off: false,
         };
         let at = boat.pose().at;
         world.step_among(TICK, Pedals::default(), Some(at), &mut [&mut boat]);

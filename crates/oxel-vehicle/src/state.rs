@@ -8,7 +8,7 @@ use oxel_systems::state::{self, invalid};
 use serde::{Deserialize, Deserializer};
 use std::{io, sync::LazyLock};
 
-const VERSION: u16 = 5;
+const VERSION: u16 = 6;
 
 static NAMES: LazyLock<Vec<&str>> = LazyLock::new(|| fleet::all().map(|b| b.name).into());
 

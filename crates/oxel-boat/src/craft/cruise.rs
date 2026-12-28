@@ -141,6 +141,7 @@ impl Boat {
         v.skiff.is_none()
             && self.outside()
             && self.controls.tilt == 0.
+            && !self.controls.off
             && self.controls.throttle >= 0.
             && v.aground == 0.
             && v.body.gravity == GRAVITY

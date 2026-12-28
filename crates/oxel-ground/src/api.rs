@@ -43,7 +43,10 @@ pub struct Controls {
     pub throttle: f64,
     pub steer: f64,
     pub brake: bool,
+    /// Holds the rear axle alone.
     pub handbrake: bool,
+    /// Nobody runs the engine.
+    pub engine_off: bool,
     pub help: oxel_vehicle::DrivingHelp,
     pub four_wheel_drive: bool,
     pub diff_lock: bool,
@@ -57,6 +60,7 @@ impl Default for Controls {
             steer: 0.,
             brake: false,
             handbrake: false,
+            engine_off: false,
             help: oxel_vehicle::DrivingHelp::Full,
             four_wheel_drive: true,
             diff_lock: false,

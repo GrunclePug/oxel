@@ -137,6 +137,7 @@ impl From<Controls> for rig::Controls {
             steer: c.steer,
             brake: c.brake,
             handbrake: c.handbrake,
+            engine_off: c.engine_off,
             help: c.help,
             four_wheel_drive: c.four_wheel_drive,
             diff_lock: c.diff_lock,
@@ -1220,6 +1221,10 @@ impl Domain {
     /// The pickup and all its contacts, except in a world with only a test wheel.
     pub fn pickup(&self) -> Option<&Vehicle> {
         (self.has_pickup() && self.carriage().is_none()).then_some(&self.truck)
+    }
+    /// The engine of the pickup stands from now on, until somebody runs it.
+    pub fn stop_engine(&mut self) {
+        self.truck.power.stop();
     }
     /// Engine and gearbox of the reference pickup, for its dashboard.
     pub fn power(&self) -> &oxel_vehicle::rigid::Power {

@@ -62,6 +62,8 @@ struct Pickup {
     controls: Controls,
     /// Somebody sits in it.
     manned: bool,
+    /// Its engine has run, or has been stopped before the first look at it.
+    settled: bool,
     tuned: Tuned<Tuning>,
     fitted: u64,
 }
@@ -70,6 +72,7 @@ impl Pickup {
         Self {
             controls: Controls::default(),
             manned: false,
+            settled: false,
             tuned: Tuned::new(Tuning::of(&fleet::pickup())),
             fitted: 0,
         }
@@ -98,6 +101,7 @@ impl Craft for Pickup {
                 steer: 0.,
                 brake: true,
                 handbrake: false,
+                engine_off: true,
                 ..self.controls
             },
         };
@@ -105,6 +109,9 @@ impl Craft for Pickup {
     fn act(&mut self, world: &mut Domain, _: f64) {
         if self.tuned.news(&mut self.fitted) {
             world.rebuild(self.tuned.build());
+        }
+        if !std::mem::replace(&mut self.settled, true) && !self.manned {
+            world.stop_engine();
         }
     }
     fn moves(&mut self) -> Moves<'_> {

@@ -46,6 +46,7 @@ fn run(
 ) {
     let h = 1. / arg("rate").unwrap_or(120.);
     let controls = Controls {
+        off: false,
         throttle,
         wheel,
         tilt: 0.,

@@ -66,6 +66,7 @@ const IDLE: Controls = Controls {
     throttle: 0.,
     wheel: 0.,
     tilt: 0.,
+    off: false,
 };
 const AHEAD: Controls = Controls {
     throttle: 1.,

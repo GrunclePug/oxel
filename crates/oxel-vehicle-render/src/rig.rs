@@ -51,7 +51,7 @@ impl Lamp {
         }
     }
     fn lit(self, v: &Vehicle, manned: bool) -> bool {
-        manned && (matches!(self, Self::Head) || v.braking > 0.05)
+        manned && (matches!(self, Self::Head) || v.pressed)
     }
 }
 
@@ -703,7 +703,7 @@ mod tests {
             assert!(beam.way[0] > 0.99 && beam.way[1] < 0.);
             assert!(beam.at.relative_to(at)[0] > 1.7);
         }
-        car.braking = 1.;
+        car.pressed = true;
         assert_eq!(rig.lights(&car, at, true).len(), 4);
         assert_eq!(
             rig.rolling().map(|(_, i)| i).collect::<Vec<_>>(),

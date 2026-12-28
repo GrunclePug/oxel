@@ -428,6 +428,7 @@ impl Vehicle {
         let bites = h / build.aids.bites.max(h);
         let pressed = f64::from(u8::from(hands.controls.brake));
         self.braking += (pressed - self.braking).clamp(-bites, bites);
+        self.pressed = hands.controls.brake || hands.controls.handbrake;
         let mean = driven().map(|i| self.wheels[i].omega).sum::<f64>() / count;
         let around = Around {
             air: self.air,
@@ -439,6 +440,7 @@ impl Vehicle {
             wheels: mean,
             dries: build.aids.dries,
             idle_release: build.aids.idle_release,
+            unhurried: controls.help.shifts(&build.aids),
         };
         self.power.step(hands.controls, around, h);
         self.substep::<W>(h, hands, build, ground)
@@ -497,8 +499,15 @@ impl Vehicle {
         let rolls = self.wheels.iter().any(|w| w.grounded);
         let against = controls.throttle * ahead < 0.;
         let back = rolls && against && ahead.abs() > self.build.aids.turns_back;
-        if back {
+        if back && self.build.rider.is_some() {
+            // Who balances takes both brakes, and as much of them as the front wheel holds.
             (controls.throttle, controls.brake) = (0., true);
+        } else if back && controls.throttle < 0. {
+            // The pedal for the way back holds the rear axle until it nearly stands.
+            (controls.throttle, controls.handbrake) = (0., true);
+        } else if back {
+            // The brakes help an engine that pulls against the roll.
+            controls.brake = true;
         }
         // The way that the front of it goes.
         let arm = rotate(self.orientation, [0., 0., self.build.mounts[0].at[2]]);

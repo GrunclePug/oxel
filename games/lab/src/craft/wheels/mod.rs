@@ -148,6 +148,8 @@ struct Rolls {
     controls: Controls,
     /// Somebody sits in it.
     manned: bool,
+    /// Its engine has run, or has been stopped before the first look at it.
+    settled: bool,
     placed: u64,
     solid: Pieces,
     /// Seconds of the last step.
@@ -170,6 +172,7 @@ impl Rolls {
             origin: Location::ZERO,
             controls: Controls::default(),
             manned: false,
+            settled: false,
             placed: 0,
             solid,
             dt: 1. / 60.,
@@ -241,6 +244,9 @@ impl Craft for Rolls {
         if self.manned {
             self.parking.wake();
         }
+        if !std::mem::replace(&mut self.settled, true) && !self.manned {
+            self.with.power.stop();
+        }
         // Whoever gets out pulls the brake.
         self.controls = match helm {
             Some(helm) => helm.controls,
@@ -249,6 +255,7 @@ impl Craft for Rolls {
                 steer: 0.,
                 brake: true,
                 handbrake: false,
+                engine_off: true,
                 ..self.controls
             },
         };

@@ -42,6 +42,8 @@ pub(super) struct Around {
     /// See [`Aids::dries`](crate::build::Aids::dries).
     pub dries: f64,
     pub idle_release: f64,
+    /// The share of the pedal by which the gears change.
+    pub unhurried: f64,
     /// The share of the pedal that a rider lets through, and N m on the wheels up to
     /// which they let the clutch bite.
     pub eases: f64,
@@ -60,6 +62,13 @@ impl Power {
     /// Its wheels have been stopped from outside.
     pub(super) fn stands(&mut self) {
         self.turned = 0.;
+    }
+    /// Nobody waits for the last turns of an engine that is off.
+    pub fn stop(&mut self) {
+        self.drive.crank = 0.;
+        self.drive.motor.fires = false;
+        self.drive.made = Default::default();
+        self.pull = Pull::default();
     }
     /// Warm and at idle.
     pub fn new(build: &Build, air: Air) -> Self {
@@ -113,8 +122,11 @@ impl Power {
         } else {
             (self.wet - dt).max(0.)
         };
-        let asked = if input.brake || around.walking_back {
+        // Gas and brake are two pedals. Only a gear against the brake is not worth a shift.
+        let asked = if around.walking_back || input.engine_off {
             0.
+        } else if input.brake {
+            input.throttle.clamp(0., 1.)
         } else {
             input.throttle.clamp(-1., 1.)
         };
@@ -137,10 +149,10 @@ impl Power {
             lever,
             Feel {
                 gas: asks * around.eases,
-                asks,
+                asks: asks * around.unhurried,
                 bears: around.bears,
             },
-            self.wet == 0.,
+            self.wet == 0. && !input.engine_off,
             self.low,
             air,
             wheels,

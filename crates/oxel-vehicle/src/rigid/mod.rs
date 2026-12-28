@@ -86,7 +86,11 @@ pub struct Controls {
     pub throttle: f64,
     pub steer: f64,
     pub brake: bool,
+    /// Holds the rear axle alone.
     pub handbrake: bool,
+    /// Nobody is there to run the engine. It turns until its friction stops it, and the
+    /// starter brings it back.
+    pub engine_off: bool,
     pub help: DrivingHelp,
     pub four_wheel_drive: bool,
     pub diff_lock: bool,
@@ -100,6 +104,7 @@ impl Default for Controls {
             steer: 0.,
             brake: false,
             handbrake: false,
+            engine_off: false,
             help: DrivingHelp::Full,
             four_wheel_drive: true,
             diff_lock: false,
@@ -331,6 +336,8 @@ pub struct Vehicle {
     pub leans: Vec<Vec3>,
     /// How far its brakes have taken hold, 0 to 1.
     pub braking: f64,
+    /// A foot is on the pedal, whichever axles it brakes. The brake lights burn.
+    pub pressed: bool,
     /// The pedal edges seen by this driver.
     pub pedal: Pedal,
     /// What a [`Rider`](crate::build::Rider) has felt so far.
@@ -378,6 +385,7 @@ impl Vehicle {
             chassis_grounded: false,
             leans: vec![[0.; 3]; build.body.points.len()],
             braking: 0.,
+            pressed: false,
             pedal: help::Pedal::default(),
             feels: Feels::default(),
             fallen: false,

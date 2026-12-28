@@ -44,6 +44,7 @@ fn main() {
         let t = tick as f64 * TICK;
         let on = t > 0.5 && t < num("stop", 1e9);
         boat.boat.controls = Controls {
+            off: false,
             throttle: if t > num("astern", 1e9) {
                 -num("back", 0.7)
             } else if let (true, Some(_)) = (on, word("way")) {

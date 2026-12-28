@@ -381,6 +381,11 @@ impl Desk {
             &settings,
             elapsed,
         );
+        let [gas, back] = self.pads.input.triggers(&settings);
+        if gas > 0. && back > 0. && self.pads.input.drives() && rear_brake(self.craft) {
+            // The gas, and the rear brake against it.
+            (c.throttle, c.handbrake) = (gas, true);
+        }
         // After a frame that took long nobody wants to look elsewhere.
         let elapsed = elapsed.min(0.1);
         let [x, mut y] = self.pads.input.look(&settings);
