@@ -51,6 +51,9 @@ world snapshot, propagation paths and mixer as a live game.
 
 # Vehicle coats
 
+- `oxel-coat` → `skimming_water_leaves_the_roof_out_of_the_scan` compares a tall box entering and leaving a pond with direct queries. It checks the same transfer of water and bounds the number of tile masks used near the waterline.
+- `oxel-coat` → `skipping_pinned_spots_keeps_each_departure_in_order` compares a wet, muddy panel against a serial pass with all its spots examined at 30, 60 and 144 Hz. Every departing piece must have the same contents, position, velocity and time, in the same order.
+- `oxel-coat` → `sparse_rounds_refresh_both_ends_in_tile_order` compares the saved coat and surface thickness after a few transfers against a full refresh, including a new tile and repeated transfers in reverse order.
 - `oxel-ground` → `two_splashes_leave_the_dry_paint_between_them`, `a_real_impact_pays_for_the_wet_paint_only_once` and `loose_water_outside_the_pores_goes_back_as_drops` check the contact footprint, the transfer of liquid from a panel to visible paint and the water in a falling clump of soil or snow.
 - `oxel-ground` → `water_soon_leaves_the_floor_at_a_few_low_points` weighs the discharge before and after five seconds, counts late outlets and checks the last drop at 30, 60 and 144 Hz. `a_lip_with_a_blocked_centre_uses_its_clear_end` reproduces a flooded rear sill. The other film tests check the bed, slopes, wind, drop sizes and conservation of water, mud and momentum.
 - `oxel-coat` → `clean_glass_holds_less_than_paint_or_trim` weighs the water left by a slow dip of a clean vertical plate. `oxel-vehicle-render` → `the_pickup_keeps_its_glass_trim_and_metal_separate` measures the areas of the finishes on the actual body and wheel.

@@ -11,6 +11,7 @@ use oxel_plants::{
 };
 pub use oxel_vehicle_render::coats::{Coated, Parts};
 use oxel_vehicle_render::coats::{Cut, Cuts, recut};
+use rayon::prelude::*;
 use std::{
     collections::HashMap,
     f64::consts::TAU,
@@ -270,6 +271,38 @@ fn runoff(drops: Discharge, seconds: f64) -> Option<super::Runoff> {
 }
 
 impl Dress {
+    /// Pictures keep their old snapshots. Only wake the workers and split
+    /// off a new set of parts when some part actually has a new revision.
+    fn publish(&mut self, moved: bool) -> bool {
+        let due = |w: &Worn, old: &Coated| moved || !old.snapshot.current(&w.coat);
+        if !self
+            .worn
+            .iter()
+            .zip(self.coats.iter())
+            .any(|pair| matches!(pair, (Some(w), Some(old)) if due(w, old)))
+        {
+            return false;
+        }
+        let parts = Arc::make_mut(&mut self.coats);
+        Domain::share(|| {
+            self.worn
+                .par_iter_mut()
+                .zip(parts)
+                .for_each(|(worn, part)| {
+                    if let (Some(worn), Some(part)) = (worn, part)
+                        && due(worn, part)
+                    {
+                        let coated = Arc::make_mut(part);
+                        if moved {
+                            coated.layer = Arc::new(());
+                        }
+                        coated.update(&mut worn.coat);
+                    }
+                });
+        });
+        true
+    }
+
     /// The seconds to catch up with now, if any.
     fn trades(&mut self, craft: &Shown, dt: f64, moved: bool) -> Option<f64> {
         let now = (0..self.worn.len()).map(|part| craft.place(part));
@@ -504,7 +537,7 @@ impl Wardrobe {
                             });
                         worn.coat.heat(heater);
                     }
-                    let (at, turn) = craft.place(part);
+                    let (at, turn) = dress.was[part];
                     if pickup && part != 0 {
                         worn.coat.shelter(Some(oxel_coat::Shelter {
                             boxes: oxel_vehicle::rigid::HULL_BOXES,
@@ -520,24 +553,7 @@ impl Wardrobe {
                 drops.join(world.wear_many(&mut batch, dt));
                 craft.runoff = runoff(drops, dt);
             }
-            Domain::share(|| {
-                for (part, worn) in dress.worn.iter_mut().enumerate() {
-                    let Some(worn) = worn else { continue };
-                    let Some(old) = &dress.coats[part] else {
-                        continue;
-                    };
-                    if moved || !old.snapshot.current(&worn.coat) {
-                        let part = Arc::make_mut(&mut dress.coats)[part]
-                            .as_mut()
-                            .expect("a coat");
-                        let coated = Arc::make_mut(part);
-                        if moved {
-                            coated.layer = Arc::new(());
-                        }
-                        coated.update(&mut worn.coat);
-                    }
-                }
-            });
+            dress.publish(moved);
             craft.coats = Some(dress.coats.clone());
         }
         if let Some(dt) = dt {
@@ -612,21 +628,7 @@ impl Wardrobe {
             .collect();
         work(&mut live);
         drop(live);
-        let mut changed = false;
-        for (part, worn) in dress.worn.iter_mut().enumerate() {
-            let Some(worn) = worn else { continue };
-            let Some(old) = &dress.coats[part] else {
-                continue;
-            };
-            if !old.snapshot.current(&worn.coat) {
-                let slot = Arc::make_mut(&mut dress.coats)[part]
-                    .as_mut()
-                    .expect("a coat");
-                Arc::make_mut(slot).update(&mut worn.coat);
-                changed = true;
-            }
-        }
-        if changed {
+        if dress.publish(false) {
             craft.coats = Some(dress.coats.clone());
         }
     }

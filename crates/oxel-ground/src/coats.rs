@@ -10,7 +10,6 @@ use oxel_soil::{BULK_DENSITY, Grain, pores::WATER_DENSITY};
 use oxel_systems::STANDARD_GRAVITY;
 use oxel_systems::math::{Quat, add, compose, dot, norm, scale, sub};
 use oxel_vehicle::Cargo;
-use rayon::prelude::*;
 use std::cell::Cell;
 
 type Vec3 = [f64; 3];
@@ -187,8 +186,9 @@ impl Domain {
     pub fn share<R: Send>(body: impl FnOnce() -> R + Send) -> R {
         crate::workers::inside(body)
     }
-    /// Step several worn coats together: ground/debris exchange serially, coat physics in parallel,
-    /// and shed scatter serially in deterministic order.
+    /// Exchange with the bed in part order. Once a part has its share, its
+    /// film can run while the following parts meet the ground. Nothing shed
+    /// returns to the bed until all the parts have taken their share.
     pub fn wear_many(&mut self, items: &mut [(&mut Worn, Location, Quat)], dt: f64) -> Discharge {
         let mut runoff = Discharge::default();
         if let [(worn, at, turn)] = items {
@@ -212,105 +212,87 @@ impl Domain {
         let air_celsius = self.forcing.air_temp_c as f32;
         let air_sun = self.forcing.solar_wm2 as f32;
 
-        struct Work<'a> {
-            coat: &'a mut Coat,
-            motion: Motion,
-            origin: Location,
-            wind: Vec3,
-            clouds: [Cloud; 2],
-            cloud_start: usize,
-            cloud_end: usize,
-            gone: Vec<Piece>,
-        }
-
-        let mut work: Vec<Work<'_>> = Vec::with_capacity(items.len());
-        for (worn, at, turn) in items.iter_mut() {
-            let (at, turn) = (*at, *turn);
-            if let Some(old) = worn.last
-                && worn.coat.is_idle_clean(dt)
-                && !has_thrown
-                && !has_floating
-                && !has_clouds
-            {
-                let shift = norm(at.relative_to(old.at));
-                let dot_q = (0..4).map(|k| turn[k] * old.turn[k]).sum::<f64>().abs();
-                let turned = 2. * (1. - dot_q * dot_q).max(0.).sqrt() * worn.coat.surface().reach;
-                if shift + turned < 1e-4 {
-                    worn.coat.rest_step(dt);
-                    continue;
-                }
-            }
-            let gravity = {
-                let law = self.graph().look(&self.tick.ports.gravity);
-                law.at(at, 0., self.graph().now())
-            };
-            let (motion, origin) = worn.came(at, turn, gravity, dt);
-            let mut bed = self.reach(origin);
-            bed.batch = true;
-            crate::workers::inside(|| dip(&mut worn.coat, &motion, &mut bed, dt));
-            bed.finish();
-            let now = motion.after(dt);
-            if self.bed.debris.has_thrown() {
-                self.bed.stick(&mut worn.coat, &now, origin, dt);
-            }
-            let body_at = origin.translated(motion.at);
-            let (g_down, wind) = if has_floating || has_clouds || !worn.coat.is_empty() {
-                let g_down = {
-                    let law = self.graph().look(&self.tick.ports.gravity);
-                    law.down(body_at, self.graph().now())
-                };
-                (g_down, self.wind_at(body_at, 1.))
-            } else {
-                (STANDARD_GRAVITY, [0.; 3])
-            };
-            if has_floating {
-                self.bed
-                    .dust(&mut worn.coat, &now, origin, (g_down, wind), dt);
-            }
-            let floats = (g_down / STANDARD_GRAVITY).sqrt();
-            let clouds = [
-                Cloud::shower(falls.rain, wind, g_down),
-                Cloud {
-                    stuff: Stuff::Snow,
-                    density: falls.snow / floats,
-                    velocity: [wind[0], -floats, wind[2]],
-                    piece: 0.,
-                },
-            ];
-            let (cloud_start, cloud_end) = match [falls.rain > 0., falls.snow > 0.] {
-                [true, true] => (0, 2),
-                [true, false] => (0, 1),
-                [false, true] => (1, 2),
-                [false, false] => (0, 0),
-            };
-            work.push(Work {
-                coat: &mut worn.coat,
-                motion,
-                origin,
-                wind,
-                clouds,
-                cloud_start,
-                cloud_end,
-                gone: Vec::new(),
-            });
-        }
-        if !work.is_empty() {
-            crate::workers::inside(|| {
-                work.par_iter_mut().for_each(|w| {
-                    let air = Air {
-                        wind: w.wind,
-                        celsius: air_celsius,
-                        humidity: air_humidity,
-                        sun: air_sun,
-                        clouds: &w.clouds[w.cloud_start..w.cloud_end],
+        let mut shed = vec![(Location::ZERO, Vec::new()); items.len()];
+        crate::workers::inside(|| {
+            rayon::scope(|scope| {
+                for ((worn, at, turn), (from, gone)) in items.iter_mut().zip(&mut shed) {
+                    let (at, turn) = (*at, *turn);
+                    if let Some(old) = worn.last
+                        && worn.coat.is_idle_clean(dt)
+                        && !has_thrown
+                        && !has_floating
+                        && !has_clouds
+                    {
+                        let shift = norm(at.relative_to(old.at));
+                        let dot_q = (0..4).map(|k| turn[k] * old.turn[k]).sum::<f64>().abs();
+                        let turned =
+                            2. * (1. - dot_q * dot_q).max(0.).sqrt() * worn.coat.surface().reach;
+                        if shift + turned < 1e-4 {
+                            worn.coat.rest_step(dt);
+                            continue;
+                        }
+                    }
+                    let gravity = {
+                        let law = self.graph().look(&self.tick.ports.gravity);
+                        law.at(at, 0., self.graph().now())
                     };
-                    w.coat.step(&w.motion, &air, dt, &mut w.gone);
-                });
-            });
-            for w in &mut work {
-                if !w.gone.is_empty() {
-                    runoff.join(self.bed.scatter(w.origin, &mut w.gone));
+                    let (motion, origin) = worn.came(at, turn, gravity, dt);
+                    let mut bed = self.reach(origin);
+                    bed.batch = true;
+                    dip(&mut worn.coat, &motion, &mut bed, dt);
+                    bed.finish();
+                    let now = motion.after(dt);
+                    if self.bed.debris.has_thrown() {
+                        self.bed.stick(&mut worn.coat, &now, origin, dt);
+                    }
+                    let body_at = origin.translated(motion.at);
+                    let (g_down, wind) = if has_floating || has_clouds || !worn.coat.is_empty() {
+                        let g_down = {
+                            let law = self.graph().look(&self.tick.ports.gravity);
+                            law.down(body_at, self.graph().now())
+                        };
+                        (g_down, self.wind_at(body_at, 1.))
+                    } else {
+                        (STANDARD_GRAVITY, [0.; 3])
+                    };
+                    if has_floating {
+                        self.bed
+                            .dust(&mut worn.coat, &now, origin, (g_down, wind), dt);
+                    }
+                    let floats = (g_down / STANDARD_GRAVITY).sqrt();
+                    let clouds = [
+                        Cloud::shower(falls.rain, wind, g_down),
+                        Cloud {
+                            stuff: Stuff::Snow,
+                            density: falls.snow / floats,
+                            velocity: [wind[0], -floats, wind[2]],
+                            piece: 0.,
+                        },
+                    ];
+                    let (cloud_start, cloud_end) = match [falls.rain > 0., falls.snow > 0.] {
+                        [true, true] => (0, 2),
+                        [true, false] => (0, 1),
+                        [false, true] => (1, 2),
+                        [false, false] => (0, 0),
+                    };
+                    *from = origin;
+                    let coat = &mut worn.coat;
+                    scope.spawn(move |_| {
+                        let air = Air {
+                            wind,
+                            celsius: air_celsius,
+                            humidity: air_humidity,
+                            sun: air_sun,
+                            clouds: &clouds[cloud_start..cloud_end],
+                        };
+                        coat.step(&motion, &air, dt, gone);
+                    });
                 }
+            });
+        });
+        for (origin, mut gone) in shed {
+            if !gone.is_empty() {
+                runoff.join(self.bed.scatter(origin, &mut gone));
             }
         }
         runoff

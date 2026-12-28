@@ -2970,6 +2970,7 @@ dependencies = [
  "oxel-walker",
  "oxel-whitewater",
  "oxel-window",
+ "rayon",
  "serde",
  "serde_json",
  "tempfile",
