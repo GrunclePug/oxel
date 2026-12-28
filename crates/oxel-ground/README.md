@@ -94,12 +94,33 @@ height. The last matching zone wins. A pin holds the entire selected area
 fine without a nearby player. Pinned search windows together may cover at
 most 1,024 tiles. Invalid settings leave the live table intact. A change
 replans the solver with its existing fine residuals and face exchanges.
-Checkpoints v4 include the tables and centre heights. A v3 checkpoint
-restores the default rings.
+Portable checkpoints v5 and v6 include the tables and centre heights.
+A v3 checkpoint restores the default rings.
 
 The lab applies the game, world and scene layers of `oxel-systems` per field.
 See [script paths and the Lake pad](../../games/lab/REPLAY.md) and
 [resolution tests](tests/resolution.rs).
+
+## Quiet snow
+
+Under steady heating, a distant pack can leave the flow graph while all
+its melt stays inside it. Each fine column has a time to reach zero and a
+time to release water. As ice melts, both its depth and the space that
+holds liquid shrink. The earliest release or compaction deadline across
+the sheet wakes the tile ahead of time. A contact, edit, incoming face or
+change of weather settles the old interval before it changes the pack.
+
+Call `Domain::set_sampling_seed` with the world seed. A round draws each
+tile once, favouring older, closer and wetter packs with more heat to
+exchange. There are 1,024 draws per simulated second and room for 2,048
+tiles. Extra tiles keep their normal solver support. A sample integrates
+the elapsed heat and books the same transfer out of ice and into liquid.
+Fine reads include the time since the last draw. `Domain::sampling` reports
+the work, elapsed intervals and capacity for the last step.
+
+Portable checkpoint v6 keeps the seed, draw order, pending heat and last
+visit times. A durable slot instead receives the updated columns at the
+save barrier. It uses the same ground bands as before.
 
 ## Keeping ground
 

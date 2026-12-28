@@ -1155,7 +1155,12 @@ impl Atlas {
         // Store-backed columns must change on the sheet that the writer
         // publishes. A separate dormant record would hide a saved edit
         // while driving, then disappear on the next checkpoint.
-        if self.exact_retirement && !self.ids.contains_key(&key) {
+        if self.climate.held(key) {
+            // The new load changes both the depth and the space available
+            // for melt. Finish the old interval before compressing it.
+            self.ensure(key, 0);
+            self.replan = true;
+        } else if self.exact_retirement && !self.ids.contains_key(&key) {
             self.ensure(key, Track::LEVEL);
             self.replan = true;
         }
@@ -1347,7 +1352,10 @@ impl Atlas {
         }
     }
     pub fn end_climate(&mut self, f: oxel_hydro::Forcing, dt: f64) {
-        self.replan |= self.climate.record(climate::Air::new(f), dt);
+        self.replan |= self.climate.record(climate::Air::new(f), dt, self.driver);
+    }
+    pub(crate) fn retained_melt_m3(&self) -> f64 {
+        self.climate.melt_m3()
     }
     pub fn thaws_next(f: oxel_hydro::Forcing, dt: f64, c: &GroundCell) -> bool {
         climate::Air::new(f).next_thaws(c, dt)
@@ -1639,9 +1647,6 @@ impl Atlas {
         }
         for t in &self.patches {
             let solid = t.soil_active || t.snow_active || t.hosts;
-            if t.thermal {
-                set(t.key, 2);
-            }
             if t.awake <= 0. && !solid && !t.draining {
                 // The donor may sleep before an incoming pulse has
                 // crossed its guard. Keep the receiver itself until the
@@ -1717,9 +1722,26 @@ impl Atlas {
                 }
             }
         }
-        // Resolve coupled heat and water on their existing support. A
-        // cooling dry fringe by itself can evolve in the thermal clock.
+        // Wait until all the mechanical faces, bodies, edits and receiving
+        // neighbours have a place. Only a pack wanted by heat alone can
+        // leave the graph, and only until the first possible discharge.
         for (t, want) in self.patches.iter().zip(&mut plan.known) {
+            if t.thermal {
+                #[cfg(feature = "store")]
+                let complete = self.store.as_ref().is_none_or(|s| s.complete(t.key));
+                #[cfg(not(feature = "store"))]
+                let complete = true;
+                if want.is_none()
+                    && complete
+                    && !self.restless
+                    && self.weather.is_none()
+                    && self.climate.hold(t)
+                {
+                    continue;
+                }
+                let (l, _) = want.get_or_insert((2, true));
+                *l = (*l).min(2);
+            }
             if let Some((l, _)) = want.as_mut().filter(|_| t.conducting) {
                 *l = (*l).min(2);
             }
@@ -1733,7 +1755,12 @@ impl Atlas {
                 for x in -REACH..=REACH {
                     // Cache canonical fine columns. An inactive tile has neither a
                     // solver pitch nor a history of restriction chosen by the camera.
-                    plan.entry(ids, add(b, x, z)).get_or_insert((0, false));
+                    let key = add(b, x, z);
+                    // Retained snow already has a full-resolution sheet in
+                    // memory. A camera must not reset or round its clock.
+                    if !self.climate.held(key) {
+                        plan.entry(ids, key).get_or_insert((0, false));
+                    }
                 }
             }
         }
@@ -1855,7 +1882,9 @@ impl Atlas {
         #[cfg(feature = "store")]
         let saving = (self.store.is_some() && !retired.is_empty()).then(std::time::Instant::now);
         crate::workers::each(&mut retired, 2, |_, (t, archive)| {
-            *archive = if exact {
+            // The heat ledger refers to these precise subcell masses and
+            // volumes until the first spill. Rounding could move it earlier.
+            *archive = if exact || t.thermal {
                 Some(Archive::exact(t))
             } else {
                 Archive::encode_with(t, site, next, now, &soil)
@@ -1880,7 +1909,7 @@ impl Atlas {
             };
             *last = stamp.max(*last);
             if let Some(a) = a {
-                if t.active && a.has_snow {
+                if t.active && a.has_snow && !self.climate.held(t.key) {
                     self.climate.retire(&t);
                 }
                 sleeping.push((t.key, a));

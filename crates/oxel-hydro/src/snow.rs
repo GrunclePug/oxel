@@ -3,6 +3,8 @@ use crate::{Column, Exchange, Forcing, WATER_DENSITY, column::HEAT_ICE};
 use oxel_soil::snow::{self, GRAIN_M, Press, Snow, SnowAgeParams, SnowBondParams, SnowPressParams};
 
 const FUSION: f64 = 334_000.;
+/// Latent heat of fusion per cubic metre of water, J/m³.
+pub const MELT_J_M3: f64 = WATER_DENSITY * FUSION;
 /// Water by volume that snow keeps when it has drained for hours. Snow of 235, 400 and
 /// 580 kg/m³ kept 11.9, 6.7 and 5.5 % of its mass (Coleou and Lesaffre 1998, table 1,
 /// https://doi.org/10.3189/1998AoG26-1-64-68). This gives 11.3, 7.0 and 4.9.
@@ -257,7 +259,7 @@ impl Column {
         // As long as there is water in it, it is at the melting point.
         let mut celsius = 0.;
         if q < 0. {
-            let ice = (-q / (WATER_DENSITY * FUSION)).min(self.snow_liquid + self.water.depth);
+            let ice = (-q / MELT_J_M3).min(self.snow_liquid + self.water.depth);
             let from_pool = (ice - self.snow_liquid).clamp(0., self.water.depth);
             if from_pool > 0. {
                 self.snow_takes(from_pool);
@@ -285,7 +287,7 @@ impl Column {
             e.heat_j_m2 += q - cold;
             e.refreeze_m = ice;
         } else {
-            let melted = (q / (WATER_DENSITY * FUSION)).min(self.snow_swe);
+            let melted = (q / MELT_J_M3).min(self.snow_swe);
             self.snow_swe -= melted;
             self.snow_liquid += melted;
             // Liquid and ice coexist at zero Celsius. Subtracting two
@@ -300,9 +302,7 @@ impl Column {
         }
         let depth = self.snow_depth;
         if e.melt_m > 0. {
-            let remaining = self.snow_swe / (self.snow_swe + e.melt_m);
-            self.snow_depth *= remaining;
-            self.snow_pressed_m *= remaining;
+            self.shrink(e.melt_m);
         }
         if e.refreeze_m > 0. {
             // Water sits and freezes where grains touch. Nobody measured how strong a
@@ -357,6 +357,41 @@ impl Column {
     fn snow_holds(&self) -> f64 {
         let void = (self.snow_depth - self.snow_swe * WATER_DENSITY / snow::ICE).max(0.);
         void.min(HOLDS_WATER * self.snow_depth)
+    }
+    /// Additional melt [m of water] before the first drop leaves the pack,
+    /// at constant density. Both the pore space and the capillary capacity
+    /// shrink in proportion to the remaining ice. Solve
+    /// liquid + melt = capacity * (1 - melt / ice).
+    pub fn melt_room(&self) -> f64 {
+        let holds = self.snow_holds();
+        if self.snow_swe <= 0. || holds <= self.snow_liquid {
+            return 0.;
+        }
+        (holds - self.snow_liquid) / (1. + holds / self.snow_swe)
+    }
+    /// Last instant [s] before ageing can change the volume holding liquid.
+    pub fn snow_age_limit(&self) -> f64 {
+        self.snow_rested_s + BOOKED_S
+    }
+    /// Exchange only ice for retained liquid at the melting point. The
+    /// caller ends the interval before compaction, drainage or a new load.
+    pub fn retain_melt(&mut self, metres: f64) {
+        if metres == 0. {
+            return;
+        }
+        // The integrated heat and the capacity calculation can round to
+        // opposite sides of the first drip. Keep the full transfer.
+        debug_assert!(metres >= 0. && metres <= self.melt_room() * (1. + 1e-12));
+        let depth = self.snow_depth;
+        self.snow_swe -= metres;
+        self.snow_liquid += metres;
+        self.shrink(metres);
+        self.water.bed += self.snow_depth - depth;
+    }
+    fn shrink(&mut self, melted: f64) {
+        let remaining = self.snow_swe / (self.snow_swe + melted);
+        self.snow_depth *= remaining;
+        self.snow_pressed_m *= remaining;
     }
     /// Give the snow the momentum of some water that it takes up.
     fn snow_takes(&mut self, water: f64) {

@@ -272,6 +272,19 @@ pub struct Aloft {
     pub puffs: u64,
 }
 
+/// Work done away from the hydraulic graph in the last simulation step.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct GroundSampling {
+    /// Snow packs whose water cannot yet run off.
+    pub held: usize,
+    /// Distinct rows serviced this step.
+    pub sampled: usize,
+    /// Longest elapsed interval covered by one of those rows, seconds.
+    pub elapsed_s: f64,
+    /// At capacity further packs keep their ordinary solver faces.
+    pub full: bool,
+}
+
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Diagnostics {
     /// The reference pickup is resting and needs no solver slot.

@@ -300,7 +300,7 @@ impl Tick {
                 bed.map.now = bed.trace.time;
                 bed.map.pass_wake(bed.gravity);
                 (bed.elapsed, bed.debris.emission_offset) = (0., 0.);
-                bed.map.begin_climate(orders.forcing);
+                bed.map.prepare_climate(orders.forcing, orders.dt);
                 let truck = io.read(&truck);
                 orders.activate(bed, &truck);
                 let focus = orders.focus.unwrap_or_else(|| orders.driver(bed, &truck));

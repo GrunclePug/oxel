@@ -310,6 +310,7 @@ impl Domain {
         let mut fresh = Self::build_split(site, self.pickup, self.bed.map.split);
         fresh.bed.map.water = self.bed.map.water;
         fresh.set_water_reach(self.bed.map.water_reach);
+        fresh.set_sampling_seed(self.sampling_seed());
         fresh.set_resolution(self.resolution());
         fresh.set_resolution_zones(self.resolution_zones());
         std::mem::swap(&mut fresh.tick, &mut self.tick);
