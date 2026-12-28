@@ -343,14 +343,17 @@ impl Turn {
                     };
                     let (q, mixes) = (faces[axis].flux[f], mix[axis][f]);
                     let (out, into) = (q.max(0.) + mixes, mixes - q.min(0.));
-                    let part = |volume: f64, (c, i): (&'_ Chunk, usize)| {
-                        let load = c.cargo.as_ref().filter(|_| runs && volume != 0.);
-                        load.map_or((0., Cargo::default()), |l| (volume / c.depth(i), l[i]))
-                    };
-                    let ((out, front), (into, back)) = (part(out, front), part(into, back));
+                    fn part(runs: bool, volume: f64, (c, i): (&Chunk, usize)) -> (f64, &Cargo) {
+                        match c.cargo(i) {
+                            Some(load) if runs && volume != 0. => (volume / c.depth(i), load),
+                            _ => (0., &[0.; 16]),
+                        }
+                    }
+                    let ((out, front), (into, back)) =
+                        (part(runs, out, front), part(runs, into, back));
                     let mut sum = Cargo::default();
                     if out != 0. || into != 0. {
-                        sum = (world.kernel.cross)([out, into], [&front, &back], TRACE / per);
+                        sum = (world.kernel.cross)([out, into], [front, back], TRACE / per);
                     }
                     // Clean water crosses long before any sediment does. Keep
                     // the same sparse boundary on both sides of the face.
