@@ -241,6 +241,36 @@ mod direction {
     use super::*;
 
     #[test]
+    fn the_first_gust_has_no_sharp_click() {
+        let mut air = Air::default();
+        air.tune(Weather {
+            wind: Vec3::X * 16.,
+            ..Default::default()
+        });
+        // Listen for a short snap over the slower changes in level.
+        // Compare two milliseconds of first differences with the
+        // surrounding tenth of a second in the windward ear.
+        let mut last = 0.;
+        let mut changes = [0.; 500];
+        for energy in &mut changes {
+            for _ in 0..SAMPLE_RATE / 500 {
+                let x = air.sample()[0];
+                *energy += (x - last) * (x - last);
+                last = x;
+            }
+        }
+        for (i, span) in changes.windows(51).enumerate() {
+            let average = span.iter().sum::<f32>() / span.len() as f32;
+            let ratio = span[25] / average;
+            assert!(
+                ratio < 5.,
+                "wind at {} ms peaked at {ratio} times local power",
+                2 * (i + 25)
+            );
+        }
+    }
+
+    #[test]
     fn a_turn_exchanges_windward_and_lee_ears_and_a_cab_shields_both() {
         let energy = |wind, cab| {
             let mut air = Air::default();

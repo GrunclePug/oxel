@@ -4,12 +4,14 @@ import numpy as np
 from scipy import signal
 
 
-def pack(name, source, start, seconds, high_pass, rate):
+def pack(name, source, start, seconds, high_pass, rate, low_pass=None):
     samples = np.fromfile(f"{source}/source.raw", "<f4")
     x = samples[start * 24000:(start + seconds) * 24000].astype(float)
     assert x.size == seconds * 24000 and max(abs(x)) < .99
     # Trim handling rumble, leaving the time course of the gusts and waves intact.
     x = signal.sosfilt(signal.butter(2, high_pass, fs=24000, btype="highpass", output="sos"), x)
+    if low_pass is not None:
+        x = signal.sosfilt(signal.butter(2, low_pass, fs=24000, output="sos"), x)
     x = signal.resample_poly(x, rate, 24000)
     # Linear interpolation in the mixer softens the treble. Compensate
     # the first term of its frequency response before quantising.
@@ -23,7 +25,9 @@ def pack(name, source, start, seconds, high_pass, rate):
 
 
 pack("gusts", 474894, 2, 28, 25, 6000)
-pack("field", 553733, 2, 24, 35, 8000)
+# The early gusts have sharp clicks. The clear stretch is brighter,
+# so roll off its top end to match the original wind at the ears.
+pack("field", 553733, 39, 24, 35, 8000, 1700)
 pack("leaves", 573207, 48, 24, 65, 12000)
 pack("grass", 666175, 50, 24, 65, 24000)
 pack("brook", 639128, 25, 24, 70, 24000)

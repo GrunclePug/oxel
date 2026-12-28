@@ -6,7 +6,7 @@ under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
 | Bank | Recording | Author | Seconds |
 | --- | --- | --- | ---: |
 | gusts | [Braddons Lookout Wind Gusts #1](https://freesound.org/people/guyburns/sounds/474894/) | guyburns | 2–30 |
-| field | [Wind open field](https://freesound.org/people/Globofonia/sounds/553733/) | Globofonia | 2–26 |
+| field | [Wind open field](https://freesound.org/people/Globofonia/sounds/553733/) | Globofonia | 39–63 |
 | leaves | [Wind storm gusts trees leaves](https://freesound.org/people/TRP/sounds/573207/) | TRP | 48–72 |
 | grass | [Wind in dry tall grass, Arizona](https://freesound.org/people/felix.blume/sounds/666175/) | felix.blume | 50–74 |
 | brook | [Natural brook gurgling](https://freesound.org/people/Garuda1982/sounds/639128/) | Garuda1982 | 25–49 |
@@ -18,9 +18,12 @@ under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
 
 We used the high-quality MP3 previews. Mix to mono, remove rumble, resample,
 compensate for treble lost to interpolation and set one gain per take to
-keep the natural changes in level. Each bank
-starts with the number of mixer frames per sample, then signed eight-bit
-square roots of pressure. The mixer overlaps different parts of each take.
+keep the natural changes in level. The open field uses a 1.7 kHz low-pass
+on a stretch free of the clicks in the first gusts.
+
+Each bank starts with the number of mixer frames per sample, then signed
+eight-bit square roots of pressure. The mixer overlaps different parts of
+each take.
 
 To rebuild, decode each preview in a separate directory named for its
 Freesound number with `ffmpeg -i source.mp3 -ar 24000 -ac 1 -f f32le source.raw`.
