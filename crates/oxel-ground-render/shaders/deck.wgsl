@@ -311,6 +311,39 @@ fn mirror_uv(ray:vec3f)->vec2f {
         /max(1e-5,abs(ray.x)+max(ray.y,0.)+abs(ray.z));
 }
 
+/// Four bilinear lookups reconstruct a cubic B-spline over 4 × 4
+/// texels. The centres have coordinates 0.5, 1.5, … in q.
+struct CubicSquare {
+    near:vec2f,
+    far:vec2f,
+    lo:vec2f,
+    hi:vec2f,
+}
+fn cubic_square(q:vec2f, wide:f32)->CubicSquare {
+    let i=floor(q-0.5);
+    let t=q-0.5-i;
+    let u=1.-t;
+    let a=u*u*u*(1./6.);
+    let b=2./3.-0.5*t*t*(2.-t);
+    let c=2./3.-0.5*u*u*(2.-u);
+    let d=t*t*t*(1./6.);
+    let near=a+b;
+    let far=c+d;
+    let lo=(i-0.5+b/near)*wide;
+    let hi=(i+1.5+d/far)*wide;
+    return CubicSquare(near,far,lo,hi);
+}
+
+/// One texel spans several pixels on smooth water or in a broad
+/// reflection on wet paint. Keep the slope continuous across texels.
+fn mirror_colour(uv:vec2f, level:f32, side:f32)->vec3f {
+    let w=cubic_square(uv*side,1./side);
+    let top=w.near.x*textureSampleLevel(reflected_sky,optical_sampler,w.lo,level)
+            +w.far.x*textureSampleLevel(reflected_sky,optical_sampler,vec2f(w.hi.x,w.lo.y),level);
+    let low=w.near.x*textureSampleLevel(reflected_sky,optical_sampler,vec2f(w.lo.x,w.hi.y),level)
+            +w.far.x*textureSampleLevel(reflected_sky,optical_sampler,w.hi,level);
+    return (w.near.y*top+w.far.y*low).rgb;
+}
 /// Radiance seen by a mirror whose rays spread by `wide` radians. Use
 /// the solid angle of a texel here on the octahedron to choose its mip.
 fn sky_smeared(p:vec3f, ray:vec3f, wide:f32)->vec3f {
@@ -319,16 +352,22 @@ fn sky_smeared(p:vec3f, ray:vec3f, wide:f32)->vec3f {
     }
     let side=f32(textureDimensions(reflected_sky).x);
     let sum=abs(ray.x)+abs(ray.z)+ray.y;
-    // The binomial mip filter and bilinear lookup together spread a
-    // texel to about 1.5 texels at half maximum. Never sample finer
-    // than the two-pixel sky reconstruction in the direct view.
+    // The binomial filter approaches a variance of 1/4 in mip
+    // texels. The cubic adds 1/3. Together their width at half
+    // maximum is about 1.8 texels, so 0.56 texels per unit width.
+    // The direct sky is reconstructed from samples two pixels apart.
     let foot=1.65*frame.focus.w*frame.viewport.w;
-    let spread=max(wide*0.68,foot)*side*inverseSqrt(max(2.*sum*sum*sum,1e-6));
-    let level=log2(max(spread,1.));
+    let spread=max(wide*0.56,foot)*side*inverseSqrt(max(2.*sum*sum*sum,1e-6));
+    let level=min(log2(max(spread,1.)),f32(textureNumLevels(reflected_sky)-1u));
     // A shared cloud height keeps an edge from splitting on a boundary.
     let off=p-frame.eye.xyz;
     let way=ray+(off+frame.mirror_origin.xyz)*(ray.y/max(frame.mirror_origin.w-off.y,100.));
-    return textureSampleLevel(reflected_sky,optical_sampler,mirror_uv(way),level).rgb;
+    let uv=mirror_uv(way);
+    let l=floor(level);
+    let dim=side*exp2(-l);
+    let a=mirror_colour(uv,l,dim);
+    if level==l { return a; }
+    return mix(a,mirror_colour(uv,l+1.,0.5*dim),level-l);
 }
 fn sky_mirrored(p:vec3f, ray:vec3f)->vec3f {
     return sky_smeared(p,ray,0.);

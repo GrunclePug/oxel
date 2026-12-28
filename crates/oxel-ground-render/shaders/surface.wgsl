@@ -792,21 +792,11 @@ fn foam_map(p:vec2f, level:i32, smoothly:bool)->vec4f {
     let wide=1./1024.;
     let q=p*exp2(-f32(level));
     if !smoothly { return textureSampleLevel(foam_maps,pack_sampler,q*wide,level,0.); }
-    let i=floor(q-0.5);
-    let t=q-0.5-i;
-    let u=1.-t;
-    let a=u*u*u*(1./6.);
-    let b=2./3.-0.5*t*t*(2.-t);
-    let c=2./3.-0.5*u*u*(2.-u);
-    let d=t*t*t*(1./6.);
-    let near=a+b;
-    let far=c+d;
-    let lo=(i-0.5+b/near)*wide;
-    let hi=(i+1.5+d/far)*wide;
-    return near.y*(near.x*textureSampleLevel(foam_maps,pack_sampler,lo,level,0.)
-                  +far.x*textureSampleLevel(foam_maps,pack_sampler,vec2f(hi.x,lo.y),level,0.))
-          +far.y*(near.x*textureSampleLevel(foam_maps,pack_sampler,vec2f(lo.x,hi.y),level,0.)
-                  +far.x*textureSampleLevel(foam_maps,pack_sampler,hi,level,0.));
+    let w=cubic_square(q,wide);
+    return w.near.y*(w.near.x*textureSampleLevel(foam_maps,pack_sampler,w.lo,level,0.)
+                  +w.far.x*textureSampleLevel(foam_maps,pack_sampler,vec2f(w.hi.x,w.lo.y),level,0.))
+          +w.far.y*(w.near.x*textureSampleLevel(foam_maps,pack_sampler,vec2f(w.lo.x,w.hi.y),level,0.)
+                  +w.far.x*textureSampleLevel(foam_maps,pack_sampler,w.hi,level,0.));
 }
 /// Which map of foam a pixel this wide takes at a point, counted from the first, and how
 /// much is left of it where the last one ends.

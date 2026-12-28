@@ -9,11 +9,11 @@ use glam::{DVec3, Vec3, Vec4};
 use oxel_ground::Location;
 use wgpu::*;
 
-const SIDE: u32 = 1024;
+const SIDE: u32 = 1536;
 const LEVELS: u32 = 9;
 /// A turn through the image in seconds. Motion of the observer and
 /// wind are continuous even on rows that have not yet turned over.
-const PERIOD: f64 = 0.1;
+const PERIOD: f64 = 0.2;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Sweep {
@@ -158,7 +158,7 @@ mod tests {
                     turns[((row + j) % SIDE) as usize] += 1;
                 }
             }
-            assert!(turns.iter().all(|&passes| passes == 10));
+            assert!(turns.iter().all(|&passes| passes == 5));
         }
     }
 }

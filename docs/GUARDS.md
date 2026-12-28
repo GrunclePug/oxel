@@ -342,7 +342,7 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-ground-render | `a_submerged_mark_appears_once_at_snells_angle`, `a_reflected_ramp_has_no_stripes_of_sky` | From three angles a submerged stripe lies only between its optically projected edges. A grazing reflection of a ramp shows no repeated bands of sky. |
 | oxel-ground-render | `a_trough_keeps_the_reflection_of_the_shore`, `a_rough_reflection_averages_a_distant_shore` | Turn the reflected cone across the horizon and the edge of the picture. A broad cone should average the stripes on a wall 40 m away and fade smoothly out of view. |
 | oxel-ground-render | `a_rough_reflection_fades_across_the_bumper` | Aim a rough mirror across the low edge of a bumper. Half the reflection should remain at the edge, without a sudden cut to sky. |
-| oxel-ground-render | `water_and_paint_mirror_the_clouds_overhead`, `the_sky_turns_over_by_time` | Compare cloud cover and edge detail in the direct sky with a mirror, polished paint and rough paint in three directions. Look for horizontal and vertical cuts across wet varnish. Move the camera and compare the last frame with a fresh sky. Check refresh at 30, 60 and 144 Hz. |
+| oxel-ground-render | `water_and_paint_mirror_the_clouds_overhead`, `the_sky_turns_over_by_time` | Compare cloud cover and edge detail in the direct sky with a mirror, polished paint and rough paint in three directions. Look for horizontal and vertical cuts across wet varnish and sharp corners in a magnified image of a cloud. Move the camera and compare the last frame with a fresh sky. Check refresh at 30, 60 and 144 Hz. |
 
 # Driving guards
 

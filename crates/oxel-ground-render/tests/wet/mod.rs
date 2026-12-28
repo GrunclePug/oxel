@@ -215,6 +215,39 @@ fn a_submerged_mark_appears_once_at_snells_angle() {
     }
 }
 
+/// A tight view makes a single texel span several pixels as on a wide
+/// display. A linear interpolation changes its slope abruptly at the
+/// centres of texels. Count such kinks in the brightness of the clouds.
+fn magnified_clouds(stage: &mut Stage) {
+    let mut detail = 0.;
+    let mut kinks = 0;
+    let mut count = 0;
+    for yaw in [0.4, 2.5, 4.6] {
+        let camera = Orbit {
+            target: Location::new(0., 1., 0.),
+            yaw,
+            fov: 0.12,
+            ..view(0.55, 5.)
+        };
+        let image = stage.seen(&camera, SIZE, &[]).unwrap();
+        for y in SIZE[1] / 2 + 5..SIZE[1] - 5 {
+            let light = |x| linear(image.get_pixel(x, y)[0]);
+            let bend = |x| (light(x - 1) + light(x + 1) - 2. * light(x)).abs();
+            for x in 4..SIZE[0] - 4 {
+                detail += (light(x + 1) - light(x)).abs();
+                kinks += i32::from(bend(x) - bend(x - 1).max(bend(x + 1)) > 0.025);
+                count += 1;
+            }
+        }
+    }
+    let detail = detail / f64::from(count);
+    println!("magnified clouds, detail {detail:.5}, {kinks}/{count} kinks");
+    assert!(
+        detail > 0.002 && kinks < count / 2000,
+        "magnified clouds, detail {detail:.4}, {kinks}/{count} kinks"
+    );
+}
+
 /// At eye level over a horizontal mirror the sky and its image have
 /// opposite elevations. Isolating opacity makes a missed cloud visible
 /// even under lighting where it has the same colour as the sky.
@@ -320,6 +353,7 @@ fn water_and_paint_mirror_the_clouds_overhead() {
             && energy[3] < 0.6 * energy[2],
         "missing detail or roughness filtering {energy:.3?}"
     );
+    magnified_clouds(&mut stage);
     // Move the eye in the time it takes to refresh the sky, across
     // general frame times and a wrap of the first row. Compare the
     // moving image with a full fresh march at the same place.
@@ -329,7 +363,7 @@ fn water_and_paint_mirror_the_clouds_overhead() {
         ..view(0., 5.)
     };
     let mut pictures = Vec::new();
-    for i in 0..=8 {
+    for i in 0..=14 {
         let t = f64::from(i) / 60.;
         camera.target = Location::new(12. * t, 1. + t, -4. * t);
         camera.yaw = 0.4 + 0.14 * t;
