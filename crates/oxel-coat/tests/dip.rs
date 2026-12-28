@@ -9,6 +9,7 @@ struct Flat {
     lies: Stock,
     ends: f64,
     water: f64,
+    flow: Vec3,
     /// kg that came less those that went, on the ground and on the road.
     books: [[f64; STUFFS]; 2],
 }
@@ -26,6 +27,7 @@ impl Flat {
             lies,
             ends: 1e9,
             water: f64::NEG_INFINITY,
+            flow: [0.; 3],
             books: [[0.; STUFFS]; 2],
         }
     }
@@ -41,7 +43,7 @@ impl Bed for Flat {
         Some(Under {
             ground: -at[1],
             water: self.water - at[1],
-            flow: [0.; 3],
+            flow: self.flow,
             murk: [0.; 4],
         })
     }
@@ -482,4 +484,73 @@ fn clean_glass_holds_less_than_paint_or_trim() {
     assert!((40.0..78.0).contains(&paint));
     assert!((55.0..100.0).contains(&rubber));
     assert!((36.0..80.0).contains(&steel));
+}
+
+/// A tyre resting in a steady current still sees its entire duration.
+/// Wear at the same relative speed must match a tyre drawn through still water.
+#[test]
+fn the_current_takes_its_share_even_when_the_tyre_rests() {
+    let panel = surface(&Mesh::block([0.22, 0.18, 0.09], 0.07), 0.02);
+    for rate in [30, 60, 144] {
+        let mut losses = vec![];
+        for speed in [0., 1.] {
+            let mut pond = Flat {
+                water: 1.,
+                flow: [speed - 1., 0., 0.],
+                ..Flat::soil(Stuff::Sand, 0.)
+            };
+            let mut coat = Coat::new(panel.clone(), Base::RUBBER);
+            coat.spread(Stuff::Mud, 1., 0.5, |_| true);
+            let before = coat.kg();
+            let motion = Motion {
+                at: [0., 0.5, 0.],
+                velocity: [speed, 0., 0.],
+                ..Motion::default()
+            };
+            let dt = 1. / f64::from(rate);
+            for _ in 0..4 * rate {
+                dip(&mut coat, &motion, &mut pond, dt);
+            }
+            let left = coat.by_stuff()[Stuff::Mud as usize];
+            assert!((coat.kg() - before + pond.sum()).abs() < 1e-6);
+            losses.push(1. - left / before);
+        }
+        println!(
+            "{rate} Hz current wore {:.1}%, moving tyre {:.1}%",
+            100. * losses[0],
+            100. * losses[1]
+        );
+        assert!(losses[0] > 0.4 && (losses[0] - losses[1]).abs() < 0.04);
+    }
+}
+
+#[test]
+fn a_gentle_current_picks_up_sand_before_clay_or_gravel() {
+    let panel = surface(&Mesh::block([0.22, 0.18, 0.09], 0.07), 0.02);
+    for rate in [30, 60, 144] {
+        let losses = [Stuff::Sand, Stuff::Mud, Stuff::Gravel].map(|stuff| {
+            let mut pond = Flat {
+                water: 1.,
+                ..Flat::soil(Stuff::Sand, 0.)
+            };
+            let mut coat = Coat::new(panel.clone(), Base::RUBBER);
+            coat.spread(stuff, 1., 0.5, |_| true);
+            let before = coat.kg();
+            let motion = Motion {
+                at: [0., 0.5, 0.],
+                velocity: [0.12, 0., 0.],
+                ..Motion::default()
+            };
+            for _ in 0..rate {
+                dip(&mut coat, &motion, &mut pond, 1. / f64::from(rate));
+            }
+            assert!((coat.kg() - before + pond.sum()).abs() < 1e-6);
+            1. - coat.by_stuff()[stuff as usize] / before
+        });
+        // 1.83 Pa over a thin exposed layer. The single-grain pick-up
+        // law for 0.85 mm sand gives 0.55 kg/m²/s. Gravel stays put.
+        println!("{rate} Hz grain losses {losses:.5?}");
+        assert!((0.52..0.58).contains(&losses[0]));
+        assert!(losses[1] < 0.002 && losses[2] < 0.0001);
+    }
 }

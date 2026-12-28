@@ -408,6 +408,15 @@ impl Habits {
         self.dust * clings(gravity)
     }
 }
+/// Capacity for liquid, alongside the limits used to compute its strength.
+struct Space {
+    pores: f32,
+    in_soil: f32,
+    total: f32,
+    plastic: f32,
+    liquid: f32,
+}
+
 impl Stock {
     pub fn mass(&self) -> f32 {
         self.kg.iter().sum()
@@ -441,6 +450,30 @@ impl Stock {
     pub fn hides_soot(&self) -> f32 {
         self.kg[Stuff::Soot as usize] * 2. / (Stuff::Soot.density() * Stuff::Soot.grain())
     }
+    /// Water in the pores, in the paste and in the snow. The rest is loose.
+    #[inline]
+    fn space(&self) -> Space {
+        let [gravel, sand, dirt, mud, snow, ..] = self.kg;
+        let fines = dirt + mud;
+        let pores = (self.soil - (gravel + sand + fines) / GRAIN).max(0.) * WATER;
+        let share = if fines > 0. { mud / fines } else { 0. };
+        let [plastic, liquid] = limits(share);
+        let in_soil = pores.max(fines * (plastic + SLURRY * (liquid - plastic)));
+        // Snow holds some 7% of its mass (Coléou and Lesaffre 1998).
+        Space {
+            pores,
+            in_soil,
+            total: in_soil + 0.07 * snow,
+            plastic,
+            liquid,
+        }
+    }
+    /// Additional water in kg/m² needed for saturation. Wetting a
+    /// deposit needs none of its strength or viscosity calculations.
+    #[inline]
+    pub fn soaks(&self) -> f32 {
+        (self.space().total - self.kg[Stuff::Water as usize]).max(0.)
+    }
     /// What it is like on this surface at this temperature in °C.
     pub fn state(&self, base: &Base, habits: &Habits, celsius: f32) -> State {
         let [gravel, sand, dirt, mud, snow, ice, water, soot] = self.kg;
@@ -453,16 +486,17 @@ impl Stock {
                 ..State::default()
             };
         }
-        // Water in the pores, in the paste and in the snow. The rest is loose.
         let solid = soil / GRAIN;
-        let pores = (self.soil - solid).max(0.) * WATER;
         let share = if fines > 0. { mud / fines } else { 0. };
-        let [plastic, liquid] = limits(share);
-        let takes = fines * (plastic + SLURRY * (liquid - plastic));
-        // Snow holds what fits between its grains against its weight, some 7 % of
-        // their mass (Coléou and Lesaffre 1998).
-        let held = water.min(pores.max(takes) + 0.07 * snow);
-        let in_soil = held.min(pores.max(takes));
+        let Space {
+            pores,
+            in_soil,
+            total,
+            plastic,
+            liquid,
+        } = self.space();
+        let held = water.min(total);
+        let in_soil = held.min(in_soil);
         let free = water - held;
         let wet = in_soil / WATER;
         let soot_deep = soot / (SOOT * Stuff::Soot.loose());

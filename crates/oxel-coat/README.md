@@ -40,6 +40,12 @@ The contact angle describes a cap's shape. The amount left after draining also d
 
 A pass through water tops up the film at the actual immersed spots. Vertical withdrawal can entrain more. Repeated passes draw only the shortfall. A local bed can supply its grid spacing to share lookups within the same column. Without a grid, the waterline is sampled directly at contact.
 
+The retained water is the pinned layer. Only excess water can run down a slope. The test for motion uses the tangential pull including air shear, independent of how many neighbours the texel has. Where there is loose water on soil, a meniscus up to 0.1 mm deep can also lodge between protruding grains. The pores are accounted for separately. Narrow tracks conduct the excess faster than a uniform sheet of the same mean depth. The model uses an estimated 0.48 mm track depth and the film speed from `oxel-matter`. At a lower edge, the excess must fill a pendant drop before detaching.
+
+Temperature is stored per tile. Air movement speeds vapour exchange. Sun heats exposed surfaces in proportion to their upward projected area. The game supplies an estimated local heat flux above the running engine. The model also increases evaporation at a thin wet edge, where vapour can diffuse sideways. [Measurements of drying drops](https://pubs.acs.org/doi/10.1021/acsomega.9b04310) support the direction of the effect on wettable surfaces. The estimated enhancement of up to 65% tapers on rounder drops. Immersed spots do not evaporate, run or emit drops.
+
+A current erodes the deposited mass over the entire immersion time, including the time between checks on a resting object. Each spot sees its local relative speed, including spin. The model uses the [single-grain pickup law, equation 1](https://www.leovanrijn-sediment.com/papers/Pickup2019.pdf#page=1) for loose sand, with a critical Shields number of 0.05 and the same high-stress reduction as the stream bed. Applying the bed law to a thin coat and extending it to gravel are estimates. Dirt and mud have cohesive erosion thresholds. Each component gets a share of the exposed area proportional to its dry mass.
+
 ## Why whole numbers
 
 What one side loses the other gains, to the last step, in any order. A graphics card can only add to a texture in parallel in 32-bit whole numbers, and it gets the same sums as the processor. Moves smaller than a step happen by chance with the right mean, by dice that depend on nothing but the texel and the tick.
@@ -78,7 +84,7 @@ Milliseconds a step at 60 steps a second, with `examples/cost.rs`, eight workers
 
 - One object steps after the other. Workers share only what flows on one of them.
 - Objects are rigid. A person, a cloth or a tree needs a motion for each of its parts.
-- A roof is part of the same shape. Things do not yet keep rain off each other.
+- A shape shelters itself. A moving component can also supply a `Shelter` in the frame of its carrier. The pickup uses the body boxes for the path from the sky to its wheels. Separate objects in the wider scene do not cast these rain shadows.
 - Nobody has measured how mud holds on paint, how dried mud holds on metal or rubber, or at which speed mud leaves a wheel. `oxel_matter::coating` says where a number is an estimate.
 
 ## Tests

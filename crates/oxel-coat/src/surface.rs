@@ -62,6 +62,8 @@ pub struct Front {
     pub area: f32,
     /// The ways that are open for any texel of it, see [`Surface::open`].
     pub open: u32,
+    /// Texels accessible from at least one direction.
+    pub(crate) exposed: u64,
 }
 
 /// Tiles that lie close together, so that what is far from all of them asks only once.
@@ -131,6 +133,9 @@ pub struct Surface {
     pub balls: Vec<([f32; 3], f32)>,
     /// Middle and radius of each 4×4 quarter of each tile (4 per tile).
     pub quarter_balls: Vec<([f32; 3], f32)>,
+    /// Farthest extent along each local axis about a tile or quarter
+    /// centre. Often negligible along one axis on a wide, flat panel.
+    pub(crate) extents: Vec<[[f32; 3]; 5]>,
     pub fronts: Vec<Front>,
     /// Ways by which something can come to each texel in a straight line, one bit each,
     /// see [`way`]. Nothing lies on a texel without any: that is inside.
@@ -388,6 +393,7 @@ impl Surface {
             first: vec![],
             balls: vec![],
             quarter_balls: vec![],
+            extents: vec![],
             fronts: vec![],
             open: vec![],
             beside: vec![],
@@ -467,11 +473,15 @@ impl Surface {
         surface
     }
 
+    pub(crate) fn finish_at(&self, spot: usize) -> Option<Finish> {
+        self.finishes.get(spot).copied()
+    }
+
     /// Local response to water and soil, or the coat's configurable base on
     /// a mesh with one finish.
     #[inline]
     pub fn base_at(&self, spot: usize, uniform: Base) -> Base {
-        self.finishes.get(spot).map_or(uniform, |f| f.base())
+        self.finish_at(spot).map_or(uniform, Finish::base)
     }
 
     /// Find who touches whom.
@@ -671,6 +681,31 @@ impl Surface {
                 })
             })
             .collect();
+        self.extents = self
+            .spots
+            .as_chunks::<TEXELS>()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(t, tile)| {
+                let mut extents = [[0_f32; 3]; 5];
+                for (i, spot) in tile.iter().enumerate() {
+                    if spot.area == 0. {
+                        continue;
+                    }
+                    let q = i / 32 * 2 + i % 8 / 4;
+                    for (j, center) in [
+                        (0, self.balls[t].0),
+                        (q + 1, self.quarter_balls[4 * t + q].0),
+                    ] {
+                        for k in 0..3 {
+                            extents[j][k] = extents[j][k].max((spot.at[k] - center[k]).abs());
+                        }
+                    }
+                }
+                extents
+            })
+            .collect();
         self.fronts = self
             .spots
             .as_chunks::<TEXELS>()
@@ -679,6 +714,10 @@ impl Surface {
             .zip(self.open.as_chunks::<TEXELS>().0)
             .map(|(tile, open)| Front {
                 open: open.iter().fold(0, |all, one| all | one),
+                exposed: open
+                    .iter()
+                    .enumerate()
+                    .fold(0, |all, (i, bits)| all | (u64::from(*bits != 0) << i)),
                 ..front(tile)
             })
             .collect();
@@ -1473,5 +1512,6 @@ fn front(tile: &[Spot; TEXELS]) -> Front {
         },
         area,
         open: 0,
+        exposed: 0,
     }
 }

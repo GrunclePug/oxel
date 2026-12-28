@@ -83,16 +83,27 @@ impl Snapshot {
                 *tile = None;
             }
         }
-        let changed: Vec<_> = coat.changed(since).map(|(place, _)| place).collect();
-        let draw = |&place: &u32| {
+        let changed: Vec<_> = coat.changed_spots(since).collect();
+        let draw = |&(place, mut spots): &(u32, u64)| {
             let first = place * TEXELS as u32;
-            let pixels = std::array::from_fn(|i| texel(coat, first + i as u32));
-            // Temperature, drying remainders and small mass changes can all
-            // leave the binary16 picture completely unchanged.
             let old = tiles.get(place as usize).and_then(Option::as_ref);
-            let tile = if let Some(old) = old.filter(|t| t.pixels == pixels) {
+            let mut pixels = if spots != u64::MAX {
+                old.map_or(EMPTY.pixels, |t| t.pixels)
+            } else {
+                EMPTY.pixels
+            };
+            while spots != 0 {
+                let i = spots.trailing_zeros();
+                spots &= spots - 1;
+                pixels[i as usize] = texel(coat, first + i);
+            }
+            // The half floats are sent as bits. Compare exactly those bytes
+            // without widening all the channels back into full floats.
+            let same =
+                |tile: &Tile| bytemuck::bytes_of(&tile.pixels) == bytemuck::bytes_of(&pixels);
+            let tile = if let Some(old) = old.filter(|t| same(t)) {
                 Some(old.clone())
-            } else if pixels == EMPTY.pixels {
+            } else if same(&EMPTY) {
                 None
             } else {
                 Some(Arc::new(Tile::new(pixels)))
@@ -263,5 +274,42 @@ mod tests {
         due.clear();
         clean.sample().changes(&halfway, &mut due);
         assert!(due.contains(&(spot / TEXELS as u32)));
+    }
+
+    #[test]
+    fn spot_edits_match_rebuilding_the_whole_picture() {
+        use oxel_coat::{Air, Motion};
+        let mesh = Mesh::block([0.3; 3], 0.1);
+        let surface = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, 0.03));
+        let mut c = Coat::new(surface.clone(), Base::PAINT);
+        let spots: Vec<_> = surface
+            .spots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.area > 0. && s.out[1] > 0.99)
+            .map(|(i, _)| i as u32)
+            .collect();
+        c.spread(Stuff::Water, 0.027, 1., |p| p[1] > 0.14);
+        let saved = Snapshot::default().next(&c);
+        let mut latest = saved.clone();
+        let mut gone = vec![];
+        let air = Air {
+            humidity: 1.,
+            ..Air::default()
+        };
+        for i in 0..8 {
+            let edit = spots[i];
+            c.take(edit, Stuff::Water, u32::MAX);
+            c.put(spots[8 + i], Stuff::Mud, 100, 0.55);
+            c.step(&Motion::default(), &air, 1. / 60., &mut gone);
+            latest = latest.next(&c);
+            let fresh = Snapshot::default().next(&c).sample();
+            let stale = saved.next(&c).sample();
+            let live = latest.sample();
+            for &spot in &spots {
+                assert_eq!(fresh.pixel(spot), live.pixel(spot));
+                assert_eq!(fresh.pixel(spot), stale.pixel(spot));
+            }
+        }
     }
 }

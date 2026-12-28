@@ -8,7 +8,7 @@ use crate::{
     surface::{Surface, TEXELS, chance, chances, way},
 };
 use oxel_matter::coating::{
-    ALL, Base, EVAPORATES, Habits, STUFFS, State, Stock, Stuff, beads, dries, drips, runs, warms,
+    ALL, Base, EVAPORATES, Habits, STUFFS, State, Stock, Stuff, dries, drips, runs, warms,
 };
 use oxel_systems::STANDARD_GRAVITY;
 use oxel_systems::math::{
@@ -47,6 +47,10 @@ const MOST: f32 = 0.5;
 /// Share that stays of what a surface could just hold after something tore off.
 pub(crate) const DEEPER: f32 = 0.8;
 const AIR: f32 = 1.2;
+/// Upper bounds for the cached checks on a gently driven body, m/s² and m/s.
+/// Spinning wheels and sharp acceleration always get the full calculation.
+const GENTLE: f32 = 12.;
+const BREEZE: f32 = 5.;
 
 fn dot3(a: V3, b: V3) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -146,6 +150,58 @@ impl Default for Air<'_> {
             sun: 0.,
             clouds: &[],
         }
+    }
+}
+
+/// Solid parts over a moving component, for instance an arch above a tyre.
+/// The boxes are in the carrier's frame. The offset from the carrier to the
+/// component and the carrier's rotation are in world axes.
+#[derive(Clone, Copy, Debug)]
+pub struct Shelter {
+    pub boxes: &'static [[Vec3; 2]],
+    pub offset: Vec3,
+    pub turn: Quat,
+}
+impl Shelter {
+    fn blocks(&self, turn: Quat, at: V3, from: V3) -> bool {
+        let world = |v: V3| rotate(turn, v.map(f64::from));
+        let p = inverse(self.turn, add(self.offset, world(at)));
+        let along = inverse(self.turn, world(from));
+        self.boxes.iter().any(|[lo, hi]| {
+            let (mut enter, mut leave) = (0_f64, f64::INFINITY);
+            for k in 0..3 {
+                if along[k].abs() < 1e-9 {
+                    if p[k] < lo[k] || p[k] > hi[k] {
+                        return false;
+                    }
+                    continue;
+                }
+                let a = (lo[k] - p[k]) / along[k];
+                let b = (hi[k] - p[k]) / along[k];
+                enter = enter.max(a.min(b));
+                leave = leave.min(a.max(b));
+                if enter > leave {
+                    return false;
+                }
+            }
+            true
+        })
+    }
+}
+
+/// Heat reaching the skin from inside the object. The flux in W/m²
+/// falls to zero at the radius, in the same local metres as the surface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Heater {
+    pub at: [f32; 3],
+    pub radius: f32,
+    pub flux: f32,
+}
+
+impl Heater {
+    fn received(self, at: V3) -> f32 {
+        let off = along(at, self.at, -1.);
+        self.flux * (1. - dot3(off, off) / self.radius.powi(2).max(1e-8)).max(0.)
     }
 }
 
@@ -310,6 +366,7 @@ struct Still {
     /// may change before anything moves, m/s².
     pull: V3,
     swirl: f32,
+    breeze: V3,
     slack: f32,
     /// The same for a pull away from the surface alone.
     lifts: f32,
@@ -351,9 +408,19 @@ struct Tile {
     /// whether what follows from the warmth is.
     stale: u64,
     warmer: bool,
-    /// Whether its weight has changed since that was last added up, and whether it may
-    /// have nothing on it any more.
-    lighter: bool,
+    /// Texels that can move under gentle forcing, and those carrying
+    /// grains a stream can wash away.
+    mobile: u64,
+    drops: u64,
+    occupied: u64,
+    deepest: f32,
+    washable: u64,
+    /// Texels with an outstanding mass change, and the previous sums.
+    weighed: [u32; TEXELS],
+    lighter: u64,
+    /// Spots that changed during the latest step. An older picture needs the whole tile.
+    since_revision: u64,
+    changed: u64,
     emptier: bool,
     revision: u64,
 }
@@ -389,7 +456,15 @@ impl Tile {
             load: Load::default(),
             stale: 0,
             warmer: false,
-            lighter: false,
+            mobile: 0,
+            drops: 0,
+            occupied: 0,
+            deepest: 0.,
+            washable: 0,
+            weighed: [0; TEXELS],
+            lighter: 0,
+            since_revision: u64::MAX,
+            changed: 0,
             emptier: true,
             revision: 0,
         }
@@ -441,6 +516,10 @@ impl Tile {
             (share.round() as u32).max(1)
         };
         self.heaps[k][i] = (old + new) | pack << 24;
+        if k != Stuff::Water as usize && k != Stuff::Ice as usize {
+            self.washable |= 1 << i;
+        }
+        self.lighter |= 1 << i;
         self.stale |= 1 << i;
         self.still = None;
         if self.waits.is_infinite() {
@@ -454,7 +533,17 @@ impl Tile {
         if gone > 0 {
             let left = weight(heap) - gone;
             self.emptier |= left == 0;
+            self.lighter |= 1 << i;
             self.heaps[k][i] = if left == 0 { 0 } else { heap - gone };
+            if left == 0
+                && k != Stuff::Water as usize
+                && k != Stuff::Ice as usize
+                && [0, 1, 2, 3, 4, 7]
+                    .into_iter()
+                    .all(|j| weight(self.heaps[j][i]) == 0)
+            {
+                self.washable &= !(1 << i);
+            }
             self.stale |= 1 << i;
         }
         gone
@@ -500,8 +589,24 @@ struct Felt {
     twist: V3,
     velocity: V3,
     wind: V3,
+    gentle: f32,
 }
+/// Upper bound on the change in tangential drag per kg. The solver
+/// limits the drag on a patchy film to that on 20 g/m² of water.
+fn shear(delta: f32, speed: f32) -> f32 {
+    AIR * DRAG / 0.02 * delta * speed
+}
+
 impl Felt {
+    fn breeze(&self, at: V3) -> V3 {
+        along(self.wind, self.velocity(at), -1.)
+    }
+    fn change(&self, still: Still, middle: V3, reach: f32) -> f32 {
+        let air = self.breeze(middle);
+        let change = size(along(air, still.breeze, -1.));
+        let top = size(air).max(size(still.breeze)) + self.swirl.sqrt() * reach;
+        shear(change, top)
+    }
     fn new(motion: &Motion, wind: Vec3, dt: f64, span: f64) -> Self {
         let half = compose(increment(motion.spin, 0.5 * dt), motion.turn);
         let own = |v: Vec3| inverse(half, v);
@@ -531,6 +636,7 @@ impl Felt {
             twist: narrow(own(motion.twist)),
             velocity: narrow(own(motion.velocity)),
             wind: narrow(own(wind)),
+            gentle: 0.,
         }
     }
     /// Gravity and all that comes from the motion, at a place on the object.
@@ -556,12 +662,12 @@ struct Calm {
     pull: Vec3,
     turn: Quat,
     swirl: f32,
+    breeze: V3,
     slack: f32,
     waits: f32,
     celsius: f32,
     humidity: f32,
     sun: f32,
-    wind: f32,
 }
 
 /// The texture of one object: what sticks to it, and where.
@@ -604,6 +710,9 @@ pub struct Coat {
     rests: f64,
     /// Counts steps, for the dice.
     tick: u32,
+    /// A forcing supplied by the owner. Tile temperatures carry its history.
+    heater: Option<Heater>,
+    shelter: Option<Shelter>,
     /// Warmth of the air at last, which is that of what is new, °C.
     celsius: f32,
     /// Water that the air took, in steps.
@@ -632,6 +741,8 @@ impl Coat {
             wet: vec![0; surface.tiles()],
             surface,
             base,
+            heater: None,
+            shelter: None,
             habits: Habits::default(),
             tiles: vec![],
             dips: vec![],
@@ -670,6 +781,19 @@ impl Coat {
     pub fn habits(&self) -> &Habits {
         &self.habits
     }
+    /// Set what intercepts falling drops and sunlight before they
+    /// reach this part. The part already shadows itself.
+    pub fn shelter(&mut self, shelter: Option<Shelter>) {
+        self.shelter = shelter;
+    }
+    /// Set the current internal heat source. Its warmth survives shutdown
+    /// in the thermal mass of the skin.
+    pub fn heat(&mut self, heater: Option<Heater>) {
+        if self.heater != heater {
+            self.heater = heater;
+            self.calm = None;
+        }
+    }
     /// Change what the surface is like and how what lies on it behaves. That costs
     /// nothing while both stay as they are, so ask for it before every step.
     pub fn tune(&mut self, base: &Base, habits: &Habits) {
@@ -698,6 +822,7 @@ impl Coat {
     pub fn moved(&mut self) {
         self.dipped_at = None;
         self.dips.clear();
+        self.shelter = None;
         self.dipped.clear();
         self.dipped_drift = 0.;
         self.dipped_age = 0.;
@@ -740,12 +865,14 @@ impl Coat {
         let Some(calm) = self.calm else {
             return false;
         };
-        let wind = norm(add(air.wind, scale(motion.velocity, -1.))) as f32;
+        let wind =
+            inverse(motion.turn, add(air.wind, scale(motion.velocity, -1.))).map(|x| x as f32);
+        let changed = size(along(wind, calm.breeze, -1.));
         if dt as f32 >= calm.waits
             || (air.celsius - calm.celsius).abs() > 0.1
             || (air.humidity - calm.humidity).abs() > 0.01
             || (air.sun - calm.sun).abs() > 1.
-            || (wind - calm.wind).abs() > 1.
+            || changed > 1.
         {
             return false;
         }
@@ -762,7 +889,7 @@ impl Coat {
             + norm(motion.pull) * angle
             + f64::from((swirl - calm.swirl).abs()) * self.surface.reach
             + norm(motion.twist) * self.surface.reach;
-        (shift as f32) < calm.slack
+        (shift as f32) + shear(changed, size(wind).max(size(calm.breeze))) < calm.slack
     }
     pub(crate) fn wake_calm(&mut self) {
         self.calm = None;
@@ -797,17 +924,15 @@ impl Coat {
         let unit = self.surface.unit();
         let mut all = Load::default();
         for tile in &mut self.tiles {
-            if std::mem::take(&mut tile.lighter) {
-                tile.load = Load::default();
-                let first = tile.place as usize * TEXELS;
-                let spots = &self.surface.spots[first..first + TEXELS];
-                for (i, spot) in spots.iter().enumerate() {
-                    let steps: u32 = tile.heaps.iter().map(|h| weight(h[i])).sum();
-                    if steps > 0 {
-                        let kg = f64::from(steps) * unit;
-                        tile.load.put(kg, spot.at.map(f64::from));
-                    }
-                }
+            let mut due = std::mem::take(&mut tile.lighter);
+            while due != 0 {
+                let i = due.trailing_zeros() as usize;
+                due &= due - 1;
+                let steps: u32 = tile.heaps.iter().map(|h| weight(h[i])).sum();
+                let before = std::mem::replace(&mut tile.weighed[i], steps);
+                let kg = (f64::from(steps) - f64::from(before)) * unit;
+                let spot = &self.surface.spots[tile.place as usize * TEXELS + i];
+                tile.load.put(kg, spot.at.map(f64::from));
             }
             all.plus(&tile.load);
         }
@@ -872,6 +997,7 @@ impl Coat {
             let next = (old + (goal - old) * rate).clamp(0., 1.);
             if next > old {
                 tile.sear[i] = next;
+                tile.changed |= 1 << i;
                 tile.revision = next_rev;
                 changed = true;
             }
@@ -886,6 +1012,7 @@ impl Coat {
         for tile in &mut self.tiles {
             if tile.sear.iter().any(|s| *s > 0.) {
                 tile.sear = [0.; TEXELS];
+                tile.changed = u64::MAX;
                 tile.emptier = true;
                 tile.revision = self.revision + 1;
                 changed = true;
@@ -901,6 +1028,21 @@ impl Coat {
     pub fn changed(&self, since: u64) -> impl Iterator<Item = (u32, u64)> + '_ {
         let new = self.tiles.iter().filter(move |t| t.revision > since);
         new.map(|t| (t.place, t.revision))
+    }
+    /// Changes to the visible coat as tile and spot mask. If a caller
+    /// missed a step, rebuild its tile from scratch.
+    pub fn changed_spots(&self, since: u64) -> impl Iterator<Item = (u32, u64)> + '_ {
+        self.tiles
+            .iter()
+            .filter(move |t| t.revision > since)
+            .map(move |t| {
+                let mask = if since != 0 && since >= t.since_revision {
+                    t.changed
+                } else {
+                    u64::MAX
+                };
+                (t.place, mask)
+            })
     }
     /// Places of all tiles with something on them.
     pub fn places(&self) -> impl Iterator<Item = u32> + '_ {
@@ -1019,14 +1161,17 @@ impl Coat {
             }
         }
     }
-    /// Whether this tile holds any soil, snow or soot that water can soak into or wash off.
-    pub(crate) fn has_washable(&self, place: usize) -> bool {
-        let Some(tile) = self.tiles.get(self.of[place] as usize) else {
-            return false;
-        };
-        [0, 1, 2, 3, 4, 7]
-            .into_iter()
-            .any(|k| tile.heaps[k].iter().any(|&h| weight(h) > 0))
+    /// Conservative upper bound on the relief above this tile, m.
+    pub(crate) fn relief(&self, place: usize) -> f64 {
+        self.tiles
+            .get(self.of[place] as usize)
+            .map_or(0., |tile| f64::from(tile.deepest))
+    }
+    /// Soil, snow or soot that water can soak into or wash off.
+    pub(crate) fn washable(&self, place: usize) -> u64 {
+        self.tiles
+            .get(self.of[place] as usize)
+            .map_or(0, |tile| tile.washable)
     }
     /// Whether it has to look where it lies: always if it moves, and now and then at rest.
     pub(crate) fn wakes(&mut self, motion: &Motion, dt: f64, often: f64) -> bool {
@@ -1085,12 +1230,19 @@ impl Coat {
         // an object take turns, so that no step has more to do than the next.
         let every = (1. / (f64::from(self.habits.looks) * dt)).round().max(1.);
         let span = every * dt;
-        let felt = Felt::new(motion, air.wind, dt, span);
+        let mut felt = Felt::new(motion, air.wind, dt, span);
+        let reach = surface.reach as f32;
+        let force = size(felt.pull) + (felt.swirl + size(felt.twist)) * reach;
+        let airspeed = size(along(felt.wind, felt.velocity, -1.)) + size(felt.spin) * reach;
+        // How much the load can still change within the cached bounds.
+        felt.gentle = (GENTLE - force).min(shear(BREEZE - airspeed, 0.5 * (BREEZE + airspeed)));
         let temp_changed = (air.celsius - self.celsius).abs() > 0.1;
         self.celsius = air.celsius;
         self.tick = self.tick.wrapping_add(1);
         let elapsed = dt as f32 + slept;
         for tile in &mut self.tiles {
+            tile.since_revision = self.revision;
+            tile.changed = 0;
             tile.idle += elapsed;
             tile.since += elapsed;
             if temp_changed && tile.waits.is_infinite() {
@@ -1145,7 +1297,8 @@ impl Coat {
             }
             let (middle, reach) = self.surface.balls[tile.place as usize];
             let shift = size(along(felt.at(middle), still.pull, -1.))
-                + (felt.swirl - still.swirl).abs() * reach;
+                + (felt.swirl - still.swirl).abs() * reach
+                + felt.change(still, middle, reach);
             slack = slack.min((still.slack - shift).min(still.lifts - shift));
             if still.rests.is_finite() {
                 waits = waits.min((still.rests - tile.idle).max(0.));
@@ -1163,7 +1316,7 @@ impl Coat {
             celsius: air.celsius,
             humidity: air.humidity,
             sun: air.sun,
-            wind: norm(add(air.wind, scale(motion.velocity, -1.))) as f32,
+            breeze: along(felt.wind, felt.velocity, -1.),
         })
     }
 
@@ -1175,6 +1328,11 @@ impl Coat {
     /// What flies through the air stays on the faces that come towards it.
     fn catch(&mut self, surface: &Surface, felt: &Felt, cloud: &Cloud, n: u32, dt: f64) {
         let come = inverse(felt.turn, cloud.velocity).map(|x| x as f32);
+        // The component can spin inside the carrier. Its rotation
+        // changes what the rain hits but not the direction to the arch.
+        let from = along(felt.velocity, come, -1.);
+        let sheltered =
+            |cover: Option<Shelter>, spot| cover.is_some_and(|c| c.blocks(felt.turn, spot, from));
         let unit = surface.unit();
         let spin = f64::from(felt.swirl).sqrt();
         let every = (FALLS.min(ARC / spin.max(1e-9)) / dt).floor().max(1.);
@@ -1233,7 +1391,9 @@ impl Coat {
                         left -= t;
                         *t > 0. && left <= 0.
                     });
-                    if let Some(i) = hit {
+                    if let Some(i) = hit
+                        && !sheltered(self.shelter, spots[i].at)
+                    {
                         self.land(place, i, cloud.stuff, each as u32, share);
                     }
                 }
@@ -1241,7 +1401,7 @@ impl Coat {
                 for (i, take) in takes.iter().enumerate().filter(|(_, t)| **t > 0.) {
                     let due = f64::from(*take) * steps
                         + f64::from(self.dice((first + i) as u32, salt, 2));
-                    if due >= 1. {
+                    if due >= 1. && !sheltered(self.shelter, spots[i].at) {
                         self.land(place, i, cloud.stuff, due as u32, share);
                     }
                 }
@@ -1272,7 +1432,11 @@ impl Coat {
         let (middle, _) = surface.balls[tile.place as usize];
         let wind = size(along(felt.velocity(middle), felt.wind, -1.));
         let loss = self.habits.dries * dries(tile.celsius, air.celsius, air.humidity, wind);
+        let sky = inverse(felt.turn, [0., 1., 0.]).map(|v| v as f32);
+        let light = way(sky);
+        let mut received = 0.;
         let mut phase = false;
+        let mut frozen = false;
         let mut dried = (0f32, 0u64);
         let (mut heat, mut skin, mut changed) = (0f32, 0f32, false);
         for i in 0..TEXELS {
@@ -1283,9 +1447,23 @@ impl Coat {
             let per = (surface.unit() / f64::from(area)) as f32;
             let [water, ice, snow] = [Stuff::Water, Stuff::Ice, Stuff::Snow]
                 .map(|s| weight(tile.heaps[s as usize][i]) as f32 * per);
-            phase |= water > 0. || ice > 0. || snow > 0.;
+            frozen |= ice > 0. || snow > 0.;
+            phase |= water > 0. || frozen;
             let soil: f32 = (0..4).map(|k| weight(tile.heaps[k][i]) as f32 * per).sum();
-            let warms_skin = surface.base_at(first + i, self.base).warms;
+            let spot = surface.spots[first + i];
+            if air.sun > 0.
+                && surface.open[first + i] & light != 0
+                && !self
+                    .shelter
+                    .is_some_and(|c| c.blocks(felt.turn, spot.at, sky))
+            {
+                received += air.sun * area * dot3(spot.out, sky).max(0.);
+            }
+            if let Some(heater) = self.heater {
+                received += area * heater.received(spot.at);
+            }
+            let base = surface.base_at(first + i, self.base);
+            let warms_skin = base.warms;
             skin += area * (warms_skin + 4200. * water + 2100. * (ice + snow) + 800. * soil);
             if water > 0. {
                 // Soil gives its last water away slowly.
@@ -1294,7 +1472,21 @@ impl Coat {
                 } else {
                     1.
                 };
-                let due = loss * eager * span / per + chance([tick, (first + i) as u32, 7, 0]);
+                // Air can reach a retreating contact line from both sides.
+                // Count only links on the same physical surface.
+                let rim = if water < 0.15
+                    && surface.links(first + i).iter().any(|link| {
+                        self.wet[link.to as usize / TEXELS] >> (link.to as usize % TEXELS) & 1 == 0
+                    }) {
+                    // A shallow cap has a stronger edge flux than a hemisphere.
+                    // Use the finish where the shape supplies it.
+                    let angle = surface.finish_at(first + i).map_or(70., |f| f.angle());
+                    1. + 0.65 * ((100. - angle) / 30.).clamp(0.2, 1.)
+                } else {
+                    1.
+                };
+                let due =
+                    loss * eager * rim * span / per + chance([tick, (first + i) as u32, 7, 0]);
                 let gone = tile.take(i, Stuff::Water as usize, due as u32);
                 changed |= gone > 0;
                 dried.0 += gone as f32 * per * area;
@@ -1316,7 +1508,7 @@ impl Coat {
         // The air and the sun warm it, and drying cools it.
         let air_warms = warms(wind) * heat;
         let rate = (air_warms / skin.max(1.) * span).min(50.);
-        let goal = air.celsius + (air.sun * heat - dried.0 * EVAPORATES / span) / air_warms;
+        let goal = air.celsius + (received - dried.0 * EVAPORATES / span) / air_warms;
         tile.celsius = goal + (tile.celsius - goal) * (-rate).exp();
         // Frost takes the cold of the skin with it, and thaw its warmth.
         const MELT: f32 = 3.34e5;
@@ -1331,8 +1523,9 @@ impl Coat {
             let to = if freezes { Stuff::Ice } else { Stuff::Water };
             let there: f64 = from
                 .iter()
-                .flat_map(|s| &tile.heaps[*s as usize])
-                .map(|h| f64::from(weight(*h)))
+                .flat_map(|s| tile.heaps[*s as usize].iter().enumerate())
+                .filter(|(i, _)| immersed >> i & 1 == 0)
+                .map(|(_, h)| f64::from(weight(*h)))
                 .sum::<f64>()
                 * surface.unit();
             if there > 0. {
@@ -1340,7 +1533,7 @@ impl Coat {
                 for s in from {
                     for i in 0..TEXELS {
                         let all = weight(tile.heaps[*s as usize][i]);
-                        if all == 0 {
+                        if all == 0 || immersed >> i & 1 != 0 {
                             continue;
                         }
                         let due = f64::from(all) * share
@@ -1366,7 +1559,9 @@ impl Coat {
             let spread = 1. + 0.5 * (chance([tick, tile.place, 9, 0]) - 0.5);
             tile.waits = soon.clamp(SLOW[0], SLOW[1]) * spread;
         }
-        tile.warmer |= (tile.celsius - before).abs() > 0.05;
+        // Only snow and ice change their hold with temperature. A
+        // freeze or a thaw has already marked the affected spots stale.
+        tile.warmer |= frozen && (tile.celsius - before).abs() > 0.05;
         if changed || tile.warmer {
             tile.still = None;
         }
@@ -1384,7 +1579,7 @@ impl Coat {
         let turns = (felt.swirl - still.swirl).abs() * reach;
         let much = size(new);
         tile.idle < still.rests
-            && much + turns < still.slack
+            && much + turns + felt.change(still, middle, reach) < still.slack
             && dot3(new, front.out) + much * front.spread + turns < still.lifts
     }
 
@@ -1395,7 +1590,8 @@ impl Coat {
         let pull = felt.at(middle);
         // What the others have left, seen from the pull of now.
         let far = size(along(pull, still.pull, -1.));
-        let spent = far + (felt.swirl - still.swirl).abs() * reach;
+        let spent =
+            far + (felt.swirl - still.swirl).abs() * reach + felt.change(still, middle, reach);
         let [holds, tears, lifts] = self.slack(surface, felt, tile, tile.doubts);
         let holds = if still.rests < f32::INFINITY {
             tears
@@ -1405,6 +1601,7 @@ impl Coat {
         let new = Still {
             pull,
             swirl: felt.swirl,
+            breeze: felt.breeze(middle),
             slack: holds.min(still.slack - spent),
             lifts: lifts.min(still.lifts - spent),
             rests: still.rests,
@@ -1435,6 +1632,32 @@ impl Coat {
             let tile = &self.tiles[t];
             let turn = strong || (self.turns.wrapping_add(tile.place)).is_multiple_of(every);
             if !turn || tile.idle <= 0. {
+                continue;
+            }
+            let submerged = self.dips.get(tile.place as usize).map_or(0, |d| d.water);
+            let active = if felt.gentle > 0. {
+                tile.mobile | tile.drops | tile.loose
+            } else {
+                tile.occupied
+            };
+            if active & !submerged == 0 {
+                // No sloping neighbour or heading can free this mass. Avoid
+                // accumulating motion while it is pinned. Recheck at a jolt.
+                let tile = &mut self.tiles[t];
+                tile.idle = 0.;
+                tile.pace = 0.;
+                tile.doubts = 0;
+                // Full immersion alone is temporary. Only a pinned tile
+                // may keep sleeping when it comes out of the water.
+                let middle = surface.balls[tile.place as usize].0;
+                tile.still = (felt.gentle > 0. && active == 0).then(|| Still {
+                    pull: felt.at(middle),
+                    swirl: felt.swirl,
+                    breeze: felt.breeze(middle),
+                    slack: felt.gentle,
+                    lifts: felt.gentle,
+                    rests: f32::INFINITY,
+                });
                 continue;
             }
             if self.sleeps(surface, felt, tile) {
@@ -1503,6 +1726,15 @@ impl Coat {
         self.moves = moves;
     }
 
+    fn holds(&self, surface: &Surface, spot: usize, state: State) -> f32 {
+        pinned(
+            surface.base_at(spot, self.base),
+            self.habits.beads,
+            surface.uneven[spot],
+            state,
+        )
+    }
+
     /// Finds what leaves each texel of a tile for its neighbours. Returns the largest
     /// share of a texel that wants to go in a second.
     fn flow_tile(
@@ -1517,10 +1749,14 @@ impl Coat {
         let first = tile.place as usize * TEXELS;
         let mut fastest = 0f32;
         let immersed = self.dips.get(tile.place as usize).map_or(0, |d| d.water);
-        for i in 0..TEXELS {
-            if immersed >> i & 1 != 0 {
-                continue;
-            }
+        let mut active = if felt.gentle > 0. {
+            tile.mobile
+        } else {
+            tile.occupied
+        } & !immersed;
+        while active != 0 {
+            let i = active.trailing_zeros() as usize;
+            active &= active - 1;
             let deep = self.deep[first + i];
             if deep <= 0. {
                 continue;
@@ -1538,7 +1774,7 @@ impl Coat {
             // The air drags water along.
             let mut drag = [0.; 3];
             if state.free > 0. {
-                let blows = along(felt.wind, felt.velocity(here.at), -1.);
+                let blows = felt.breeze(here.at);
                 let skims = along(blows, here.out, -dot3(blows, here.out));
                 let rubs = 0.5 * AIR * DRAG * size(skims) / state.free.max(0.02);
                 drag = skims.map(|v| v * rubs);
@@ -1546,10 +1782,14 @@ impl Coat {
             // Most water only stands there. No slope of its own surface pulls at it with
             // more than this.
             let level = press * deep / surface.pitch as f32;
-            let most = 2. * (size(slope) + size(drag) + 2. * level);
-            let stands =
-                0.2 * firm * self.habits.beads * beads(&surface.base_at(spot, self.base), most);
-            if state.mass <= 0. && state.free < stands {
+            let pins = self.holds(surface, spot, state);
+            let pull_along = size(along(slope, drag, 1.));
+            let drive = (pull_along + level).max(0.01);
+            if state.free * state.free * drive <= pins * pins * STANDARD_GRAVITY as f32
+                && (state.mass <= 0.
+                    || state.stays.min(state.sticks) * firm
+                        > 4. * state.mass * (size(slope) + 10. * level))
+            {
                 continue;
             }
             let mut drives = [[0f32; 2]; 12];
@@ -1564,14 +1804,19 @@ impl Coat {
             }
             let [slides, floats] = sums.map(f32::sqrt);
             let creeps = state.creeps(slides / firm, press);
-            let holds = if state.mass > 0.02 {
-                0.01
-            } else {
-                firm * self.habits.beads * beads(&surface.base_at(spot, self.base), floats)
-            };
+            // The number of neighbours must not change the threshold.
+            // A partly wetting sheet contracts into faster, narrower tracks.
+            // The volume in motion is limited to that above the pinned layer.
             let water = state.free;
-            let speed = runs(water, floats);
-            if creeps <= 0. && (speed <= 0. || water < 0.2 * holds) {
+            let holds = pins * (STANDARD_GRAVITY as f32 / drive).sqrt();
+            let speed = if water <= holds {
+                0.
+            } else if pins > 0. {
+                runs(water.max(0.48), floats)
+            } else {
+                runs(water, floats)
+            };
+            if creeps <= 0. && speed <= 0. {
                 continue;
             }
             let lies = |k: usize| weight(tile.heaps[k][i]) as f32 * per;
@@ -1592,7 +1837,7 @@ impl Coat {
             } else {
                 f32::INFINITY
             };
-            let moving = 1. - 0.15 * holds / water.max(holds);
+            let moving = (1. - holds / water.max(1e-10)).max(0.);
             for (drive, link) in drives.iter().zip(links) {
                 if drive[0].max(drive[1]) <= 0. {
                     continue;
@@ -1604,16 +1849,8 @@ impl Coat {
                     share[0] = (creeps * drive[0] / slides * way * link.wide).min(even(drive[0]));
                 }
                 if speed > 0. && floats > 0. {
-                    // Water runs on easily where the surface is wet already.
-                    let edge = if self.wet(link.to) {
-                        0.2 * holds
-                    } else {
-                        holds
-                    };
-                    if water > edge {
-                        let runs = speed * moving * drive[1] / floats;
-                        share[1] = (runs * way * link.wide).min(even(drive[1]));
-                    }
+                    let runs = speed * moving * drive[1] / floats;
+                    share[1] = (runs * way * link.wide).min(even(drive[1]));
                 }
                 if share[0] + share[1] > 0. {
                     ways[count] = (link.to, share[0], share[1]);
@@ -1632,7 +1869,7 @@ impl Coat {
             } else {
                 0.
             };
-            let most = [(total[0], goes.min(MOST)), (total[1], MOST)];
+            let most = [(total[0], goes.min(MOST)), (total[1], moving.min(MOST))];
             let most = most.map(|(t, most)| if t > most { most / t } else { 1. });
             let loose = water / lies(Stuff::Water as usize).max(water).max(1e-12);
             let mut dice = [[0f32; 4]; 2];
@@ -1679,9 +1916,6 @@ impl Coat {
         }
         fastest / dt
     }
-    fn wet(&self, spot: u32) -> bool {
-        self.wet[spot as usize / TEXELS] >> (spot as usize % TEXELS) & 1 == 1
-    }
     fn apply(&mut self, moves: &mut [Vec<Move>]) {
         for m in moves.iter().flatten() {
             let t = self.of[m.from as usize / TEXELS] as usize;
@@ -1727,11 +1961,24 @@ impl Coat {
             let first = place * TEXELS;
             // Lumps of up to four by four texels, and the water from each. A tile may have
             // parts of the surface that lie far from each other.
+            let eligible = if felt.gentle > 0. {
+                self.tiles[t].drops | self.tiles[t].loose
+            } else {
+                self.tiles[t].occupied
+            };
+            if eligible == 0 {
+                continue;
+            }
             for quarter in 0..4 {
+                let mut active = eligible & (0x0f0f_0f0f << (quarter / 2 * 32 + quarter % 2 * 4));
+                if active == 0 {
+                    continue;
+                }
                 let mut lumps = [Lump::default(); 2];
                 let mut from = None;
-                for n in 0..TEXELS / 4 {
-                    let i = quarter / 2 * 32 + quarter % 2 * 4 + n / 4 * 8 + n % 4;
+                while active != 0 {
+                    let i = active.trailing_zeros() as usize;
+                    active &= active - 1;
                     let spot = surface.spots[first + i];
                     if spot.area <= 0. {
                         continue;
@@ -1822,7 +2069,20 @@ impl Coat {
         // gets too fast.
         let press = (-out).max(0.);
         let slips = out <= most;
-        if slips && state.creeps(slope / firm, press) < self.habits.slips {
+        let speed = size(pull);
+        let pins = self.holds(surface, spot, state);
+        let holds = pins * (STANDARD_GRAVITY as f32 / speed.max(0.01)).sqrt();
+        let hanging = out > 0.5 * speed;
+        let at_edge = pins > 0.
+            && state.free > holds
+            && slope > 0.1 * speed
+            && !hanging
+            && !surface
+                .links(spot)
+                .iter()
+                .any(|l| dot3(pull, l.way) > 0.15 * speed);
+        let creeps = slips && state.creeps(slope / firm, press) >= self.habits.slips;
+        if slips && !creeps && !at_edge {
             return;
         }
         let leave = |coat: &mut Self, lump: &mut Lump, k: usize, kg: f32, wide: f32, salt: u32| {
@@ -1837,20 +2097,31 @@ impl Coat {
                 lump.area += here.area;
             }
         };
-        let [drop, hangs] = drips(out.max(0.01));
-        if !slips && state.free > firm * hangs {
-            // A drop needs some time to neck and fall.
-            let wide = 2. * (drop / 4190.).cbrt();
-            let takes = (2. * wide / out).sqrt();
-            let part = 1. - (-dt / takes).exp();
-            leave(
-                self,
-                &mut lumps[1],
-                Stuff::Water as usize,
-                (state.free - 0.3 * firm * hangs) * part,
-                wide,
-                0,
-            );
+        if state.free > 0. && (hanging || at_edge || (pins == 0. && !slips)) {
+            let pull = if at_edge { speed } else { out };
+            let [drop, hangs] = drips(pull);
+            let drop = drop * firm.clamp(0.6, 1.4);
+            let (keeps, threshold) = if pins > 0. {
+                (holds, holds + drop / here.area)
+            } else {
+                (0.3 * firm * hangs, firm * hangs)
+            };
+            if state.free > threshold {
+                let wide = 2. * (drop / 4190.).cbrt();
+                let takes = (2. * wide / pull).sqrt();
+                let part = 1. - (-dt / takes).exp();
+                leave(
+                    self,
+                    &mut lumps[1],
+                    Stuff::Water as usize,
+                    (state.free - keeps) * part,
+                    wide,
+                    0,
+                );
+            }
+        }
+        if state.mass <= 0. || (slips && !creeps) {
+            return;
         }
         let loose = !slips && self.tiles[t].loose >> i & 1 == 1;
         let (keeps, takes) = if loose {
@@ -1916,7 +2187,8 @@ impl Coat {
         if tile.loose != 0 {
             return None;
         }
-        let pull = felt.at(surface.balls[tile.place as usize].0);
+        let middle = surface.balls[tile.place as usize].0;
+        let pull = felt.at(middle);
         let [holds, tears, lifts] = self.slack(surface, felt, tile, u64::MAX);
         let (slack, rests) = if holds > 0. {
             (holds.min(tears), f32::INFINITY)
@@ -1926,6 +2198,7 @@ impl Coat {
         (slack > 0.).then_some(Still {
             pull,
             swirl: felt.swirl,
+            breeze: felt.breeze(middle),
             slack,
             lifts,
             rests,
@@ -1936,13 +2209,20 @@ impl Coat {
     /// Looks only at `which` texels, one bit each.
     fn slack(&self, surface: &Surface, felt: &Felt, tile: &Tile, which: u64) -> [f32; 3] {
         let first = tile.place as usize * TEXELS;
-        let [mut holds, mut tears, mut lifts] = [f32::INFINITY; 3];
-        for (i, state) in tile.states.iter().enumerate() {
+        // The same bound that skips wholly immobile tiles also
+        // certifies the fixed part of a partly moving tile.
+        let (bound, mut active) = if felt.gentle > 0. {
+            (felt.gentle, (tile.mobile | tile.drops | tile.loose) & which)
+        } else {
+            (f32::INFINITY, tile.occupied & which)
+        };
+        let [mut holds, mut tears, mut lifts] = [bound; 3];
+        while active != 0 {
+            let i = active.trailing_zeros() as usize;
+            active &= active - 1;
+            let state = &tile.states[i];
             let spot = first + i;
             let deep = self.deep[spot];
-            if deep <= 0. || which >> i & 1 == 0 {
-                continue;
-            }
             let here = surface.spots[spot];
             let firm = surface.uneven[spot];
             let pull = felt.at(here.at);
@@ -1970,14 +2250,13 @@ impl Coat {
                 }
             }
             if state.free > 0. {
-                let drops = if state.mass > 0.02 {
-                    0.01
-                } else {
-                    0.2 * firm * self.habits.beads * surface.base_at(spot, self.base).beads
-                };
+                let drops = self.holds(surface, spot, *state);
                 let bears = STANDARD_GRAVITY as f32 * (drops / state.free).powi(2);
-                holds = holds.min(bears - slides);
-                let hangs = (firm * drips(1.)[1] / state.free).powi(2);
+                let wind = felt.breeze(here.at);
+                let drag = 0.5 * AIR * DRAG * dot3(wind, wind) / state.free.max(0.02);
+                let force = size(slope) + drag + press * deep / surface.pitch as f32;
+                holds = holds.min(bears - force);
+                let hangs = (firm * drips(1.)[1] / state.free).powi(2).min(bears);
                 lifts = lifts.min(hangs - out.max(0.));
             }
             if tears.min(lifts) <= 0. {
@@ -1998,9 +2277,9 @@ impl Coat {
             if stale != 0 {
                 self.revision += 1;
                 tile.revision = self.revision;
-                tile.lighter = true;
+                tile.changed |= stale;
             }
-            let looks = if std::mem::take(&mut tile.warmer) {
+            let mut looks = if std::mem::take(&mut tile.warmer) {
                 u64::MAX
             } else {
                 stale
@@ -2008,10 +2287,13 @@ impl Coat {
             let place = tile.place as usize;
             let first = place * TEXELS;
             let mut sinks = 0f32;
-            for (i, spot) in surface.spots[first..first + TEXELS].iter().enumerate() {
-                if looks >> i & 1 == 0 {
-                    continue;
-                }
+            tile.mobile &= !looks;
+            tile.occupied &= !looks;
+            tile.drops &= !looks;
+            while looks != 0 {
+                let i = looks.trailing_zeros() as usize;
+                looks &= looks - 1;
+                let spot = &surface.spots[first + i];
                 let before = std::mem::take(&mut self.deep[first + i]);
                 self.wet[place] &= !(1 << i);
                 tile.states[i] = State::default();
@@ -2023,12 +2305,33 @@ impl Coat {
                 let per = (unit / f64::from(spot.area.max(1e-12))) as f32;
                 let stock = tile.stock(i, per);
                 let deep = thick(&stock);
+                tile.deepest = tile.deepest.max(deep);
+                tile.occupied |= 1 << i;
                 self.deep[first + i] = deep;
-                tile.states[i] = stock.state(
-                    &surface.base_at(first + i, self.base),
-                    &self.habits,
-                    tile.celsius,
-                );
+                let base = surface.base_at(first + i, self.base);
+                let state = stock.state(&base, &self.habits, tile.celsius);
+                tile.states[i] = state;
+                // At most twelve outgoing links, none shorter than 0.1 pitch.
+                // The norm of their drives cannot exceed four times the largest.
+                let limit = GENTLE * (1. + 10. * deep / surface.pitch as f32);
+                let firm = surface.uneven[first + i];
+                let paste = state.mass > 0.
+                    && (state.stays.min(state.sticks) * firm <= 4. * state.mass * limit
+                        || state.tears * firm <= state.mass * GENTLE);
+                let drag = 0.5 * AIR * DRAG * BREEZE * BREEZE / state.free.max(0.02);
+                let pins = pinned(base, self.habits.beads, firm, state);
+                let runs = state.free > 0.
+                    && state.free * state.free * (limit + drag)
+                        >= pins * pins * STANDARD_GRAVITY as f32;
+                // Even the smallest neck holding a pendant drop has a
+                // finite volume. Water below it can run but cannot detach.
+                let falls = runs
+                    && (pins == 0.
+                        || (state.free - pins * (STANDARD_GRAVITY as f32 / GENTLE).sqrt())
+                            * spot.area
+                            > 0.6 * drips(GENTLE)[0]);
+                tile.drops |= u64::from(paste || falls) << i;
+                tile.mobile |= u64::from(paste || runs) << i;
                 let water = stock.kg[Stuff::Water as usize] > 5e-3;
                 self.wet[place] |= u64::from(water) << i;
                 sinks = sinks.max(before - deep);
@@ -2065,6 +2368,17 @@ impl Coat {
             }
         }
     }
+}
+
+/// Residual kg/m² on a vertical surface. Water in the pores is
+/// already accounted for in State. A rough deposit also pins a free
+/// meniscus of order its relief (at most a tenth of a millimetre).
+fn pinned(base: Base, beads: f32, firm: f32, state: State) -> f32 {
+    if base.beads <= 0. {
+        return 0.;
+    }
+    let rough = (state.deep * 1000.).min(0.10);
+    (base.beads + rough) * beads * firm
 }
 
 /// Thickness of all that lies on a texel, m.

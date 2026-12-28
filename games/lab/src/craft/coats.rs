@@ -483,7 +483,30 @@ impl Wardrobe {
                     Vec::with_capacity(dress.worn.len());
                 for (part, worn) in dress.worn.iter_mut().enumerate() {
                     let Some(worn) = worn else { continue };
+                    if pickup && part == 0 {
+                        // The block sits under the bonnet, ahead of the cab.
+                        // Transfer a small part of its rejected heat to the skin.
+                        let heater = craft
+                            .engine
+                            .filter(|e| !e.stalled && e.turns > 0.)
+                            .map(|e| {
+                                let load = (e.turns / e.limit.max(1.)).clamp(0., 1.) as f32;
+                                oxel_coat::Heater {
+                                    at: [0., 0.32, 1.4],
+                                    radius: 1.08,
+                                    flux: 180. + 600. * load,
+                                }
+                            });
+                        worn.coat.heat(heater);
+                    }
                     let (at, turn) = craft.place(part);
+                    if pickup && part != 0 {
+                        worn.coat.shelter(Some(oxel_coat::Shelter {
+                            boxes: oxel_vehicle::rigid::HULL_BOXES,
+                            offset: at.relative_to(craft.at),
+                            turn: craft.turn,
+                        }));
+                    }
                     let base = *worn.coat.base();
                     worn.coat.tune(&base, &settings.habits);
                     batch.push((worn, at, turn));
@@ -1543,3 +1566,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod ford;

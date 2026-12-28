@@ -64,7 +64,15 @@ fn capture_tile(tile: &Tile) -> SavedTile {
         load: _,
         stale: _,
         warmer: _,
+        weighed: _,
+        mobile: _,
+        drops: _,
+        occupied: _,
+        deepest: _,
+        washable: _,
         lighter: _,
+        since_revision: _,
+        changed: _,
         emptier: _,
         // Sleep cache and post-sleep dirty mask; rebuilt on next step.
         still: _,
@@ -120,6 +128,8 @@ fn capture(coat: &Coat) -> SavedCoat {
         surface: _,
         base: _,
         habits: _,
+        heater: _,
+        shelter: _,
         // Derived from tiles and rebuilt immediately by Coat::refresh on decode.
         of: _,
         deep: _,
@@ -207,6 +217,9 @@ pub fn decode(bytes: &[u8], surface: Arc<Surface>, base: Base) -> io::Result<Coa
                 return Err(invalid("invalid coat heap index"));
             }
             tile.heaps[usize::from(k)][usize::from(i)] = h;
+            if matches!(k, 0..=4 | 7) && weight(h) > 0 {
+                tile.washable |= 1 << i;
+            }
         }
         for (i, s) in st.set {
             if usize::from(i) >= TEXELS {
@@ -229,7 +242,7 @@ pub fn decode(bytes: &[u8], surface: Arc<Surface>, base: Base) -> io::Result<Coa
         tile_revs.push(st.revision);
         tile.stale = u64::MAX;
         tile.warmer = true;
-        tile.lighter = true;
+        tile.lighter = u64::MAX;
         tile.emptier = false;
         let idx = coat.tiles.len() as u32;
         coat.of[place] = idx;

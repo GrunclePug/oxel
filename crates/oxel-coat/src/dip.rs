@@ -27,6 +27,32 @@ const SLIDES: f64 = 0.1;
 /// each time that it is exceeded (Partheniades 1965, whose muds have 0.1 to 5 and around
 /// a thousandth).
 const WEARS: [f32; 2] = [1., 1e-3];
+/// Rate in kg/m²/s over an exposed layer of a single mineral.
+/// For loose grains use the pick-up law in J. Hydraul. Eng. 145 (2019),
+/// eq. 1, and the same high-stress reduction as the stream bed. The
+/// grain diameters here are those on the coat. Gravel is an extrapolation.
+/// Dirt and clay have cohesive thresholds, as in the stream model.
+#[inline]
+fn erosion(stress: f32, kind: Stuff) -> f32 {
+    let [clay, takes] = WEARS;
+    match kind {
+        Stuff::Gravel | Stuff::Sand => {
+            let d = kind.grain();
+            let submerged = (kind.density() / Stuff::Water.density() - 1.)
+                * oxel_systems::STANDARD_GRAVITY as f32;
+            let size = d * (submerged / 1e-12).cbrt();
+            let shields = stress / (Stuff::Water.density() * submerged * d);
+            let over = (shields / 0.05 - 1.).max(0.);
+            let rate = 0.00033 * kind.density() * (submerged * d).sqrt() * size.powf(0.3);
+            rate * over * over.sqrt() / shields.max(1.)
+        }
+        Stuff::Ice => 0.,
+        Stuff::Dirt => takes * (stress / 0.25 - 1.).max(0.),
+        Stuff::Soot => 0.25 * takes * (stress / clay - 1.).max(0.),
+        _ => takes * (stress / clay - 1.).max(0.),
+    }
+}
+
 /// Water that soaks into what lies under water, kg/m²s.
 const SOAKS: f32 = 0.5;
 /// Side of the squares in which a thing first looks for the ground below, m, and how many of
@@ -135,7 +161,7 @@ pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dip
                     .dips
                     .iter()
                     .enumerate()
-                    .any(|(p, d)| d.water != 0 && coat.has_washable(p));
+                    .any(|(p, d)| d.water != 0 && coat.washable(p) & d.water != 0);
             if same && !washes {
                 return books;
             }
@@ -165,11 +191,19 @@ pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dip
     for look in 0..looks as usize {
         let now = later(motion, span * (look as f64 + 0.5));
         let rot = basis(now.turn);
+        let soaked = if look == 0 {
+            (coat.dipped_age - dt).max(0.) as f32
+        } else {
+            0.
+        };
         let mut hand = Hand {
             tick: coat.count(),
             coat: &mut *coat,
             surface: &surface,
             motion: now,
+            // A stationary object samples the water less often. Count the
+            // whole exposure on spots still immersed at the next look.
+            soaked,
             rot,
             span,
             books: &mut books,
@@ -369,6 +403,32 @@ impl Floor {
         u.water -= at[1];
         Some(u)
     }
+    /// Every cached column touched by this piece must contain its entire
+    /// height between the bed and the free surface. A bank or missing cell
+    /// forces exact tests, including the mud that can reach the bed first.
+    fn surrounds(&self, at: Vec3, reach: Vec3, relief: f64) -> bool {
+        let Some(g) = self.grid else { return false };
+        let [x, z] = [0, 1].map(|n| {
+            let middle = at[2 * n] - g.low[n];
+            [
+                (middle - reach[2 * n]) / g.side,
+                (middle + reach[2 * n]) / g.side,
+            ]
+        });
+        if x[0] < 0. || z[0] < 0. || x[1] >= g.count[0] as f64 || z[1] >= g.count[1] as f64 {
+            return false;
+        }
+        let (low, high) = (at[1] - reach[1] - relief, at[1] + reach[1]);
+        for j in z[0] as usize..=z[1] as usize {
+            let start = j * g.count[0];
+            for u in &self.columns[start + x[0] as usize..=start + x[1] as usize] {
+                if !u.is_some_and(|u| u.ground < low && high < u.water) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
     /// Whether a sphere at `at` with radius `reach` may reach the ground or water.
     #[inline]
     fn near(&self, at: Vec3, reach: f64) -> bool {
@@ -391,6 +451,7 @@ struct Hand<'a> {
     coat: &'a mut Coat,
     surface: &'a Surface,
     motion: Motion,
+    soaked: f32,
     rot: [Vec3; 3],
     span: f64,
     books: &'a mut Dipped,
@@ -411,6 +472,14 @@ impl Hand<'_> {
     fn up_component(&self, v: [f32; 3]) -> f64 {
         dot(self.rot[1], v.map(f64::from))
     }
+    /// The intersection of the bounding sphere and the rotated box
+    /// gives a tighter range of elevations for a horizontal panel.
+    #[inline]
+    fn extent(&self, half: [f32; 3], radius: f32) -> Vec3 {
+        let half = half.map(f64::from);
+        self.rot
+            .map(|row| dot(row.map(f64::abs), half).min(f64::from(radius)) + 1e-6)
+    }
     /// Returns whether any of it is in the ground or in water.
     fn tile(&mut self, place: usize, floor: &Floor, bed: &mut impl Bed) -> bool {
         let (middle, reach) = self.surface.balls[place];
@@ -418,6 +487,26 @@ impl Hand<'_> {
         let middle = self.place(middle);
         if (was.ground | was.water) == 0 && !floor.near(middle, f64::from(reach)) {
             return false;
+        }
+        let exposed = self.surface.fronts[place].exposed;
+        if exposed == 0 {
+            return false;
+        }
+        let film = self.coat.relief(place);
+        let bounds = &self.surface.extents[place];
+        let wide = self.extent(bounds[0], reach);
+        if was.ground == 0 && !floor.near(middle, wide[1] + film) {
+            self.coat.dips[place] = Dip::default();
+            return false;
+        }
+        if was.water == exposed && floor.surrounds(middle, wide, film) {
+            let wash = was.water & self.coat.washable(place);
+            if wash != 0 {
+                let wet = place * TEXELS + wash.trailing_zeros() as usize;
+                let at = self.place(self.surface.spots[wet].at);
+                self.drown(place, wash, at, floor, bed);
+            }
+            return true;
         }
         let first = place * TEXELS;
         let mut new = Dip {
@@ -435,9 +524,17 @@ impl Hand<'_> {
             if q_reach < 0. {
                 continue;
             }
-            if ((was.ground | was.water) & Q_MASKS[quarter]) == 0
-                && !floor.near(self.place(q_mid), f64::from(q_reach))
-            {
+            let cells = exposed & Q_MASKS[quarter];
+            if cells == 0 {
+                continue;
+            }
+            let at = self.place(q_mid);
+            let wide = self.extent(bounds[quarter + 1], q_reach);
+            if was.ground & cells == 0 && !floor.near(at, wide[1] + film) {
+                continue;
+            }
+            if was.water & cells == cells && floor.surrounds(at, wide, film) {
+                new.water |= cells;
                 continue;
             }
             self.quarter(first, quarter, was, &mut new, floor, bed);
@@ -445,12 +542,13 @@ impl Hand<'_> {
         if new.ground == 0 {
             new.deep = 0.;
         }
-        self.coat.dips[place] = new;
-        if new.water != 0 && self.coat.has_washable(place) {
-            let wet = first + new.water.trailing_zeros() as usize;
+        let wash = new.water & self.coat.washable(place);
+        if wash != 0 {
+            let wet = first + wash.trailing_zeros() as usize;
             let at = self.place(self.surface.spots[wet].at);
-            self.drown(place, new.water, at, bed);
+            self.drown(place, wash, at, floor, bed);
         }
+        self.coat.dips[place] = new;
         new.ground | new.water != 0
     }
     /// Four by four texels, which ask the ground together.
@@ -687,22 +785,16 @@ impl Hand<'_> {
     }
 
     /// Water soaks into what it covers, and wears it off where it streams past.
-    fn drown(&mut self, place: usize, which: u64, at: Vec3, bed: &mut impl Bed) {
-        let Some(under) = bed.under(at) else { return };
-        let speed = norm(sub(velocity(&self.motion, at), under.flow)) as f32;
-        // Skin friction plus bluff-body wake/impingement agitation when moving through water
-        // (e.g. boots stepping through a puddle). Still water (speed == 0) produces zero shear.
-        let rubs = 0.5 * Stuff::Water.density() * (DRAG + 0.25) * speed * speed;
-        let [bears, takes] = WEARS;
-        let span = self.span as f32;
-        let wears = self.coat.habits().washes * takes * (rubs / bears - 1.).max(0.) * span;
+    fn drown(&mut self, place: usize, which: u64, at: Vec3, floor: &Floor, bed: &mut impl Bed) {
+        let was = self.coat.dips[place].water;
         let unit = self.surface.unit();
         let (mut soaks, mut gone) = ([0u64; STUFFS], [0u64; STUFFS]);
         let mut wants = [0u32; TEXELS];
-        for (i, want) in wants.iter_mut().enumerate() {
-            if which >> i & 1 == 0 {
-                continue;
-            }
+        let mut wet = which;
+        while wet != 0 {
+            let i = wet.trailing_zeros() as usize;
+            wet &= wet - 1;
+            let want = &mut wants[i];
             let spot = (place * TEXELS + i) as u32;
             let stock = self.coat.stock(spot);
             let dry: f32 = stock.kg[..Stuff::Ice as usize].iter().sum::<f32>()
@@ -710,36 +802,45 @@ impl Hand<'_> {
             if dry <= 0. {
                 continue;
             }
+            // A tyre can stand against the ground at one edge of the
+            // tile and lift out of the current at the other.
+            let here = self.place(self.surface.spots[spot as usize].at);
+            let Some(under) = floor.under(here, bed) else {
+                continue;
+            };
+            let relative = sub(velocity(&self.motion, here), under.flow);
+            let rubs =
+                0.5 * Stuff::Water.density() * (DRAG + 0.25) * dot(relative, relative) as f32;
+            let span = self.span as f32 + if was >> i & 1 != 0 { self.soaked } else { 0. };
             let area = self.surface.spots[spot as usize].area;
             let steps = |kg: f32, salt: u32| {
                 let dice = f64::from(chance([self.tick, spot, 53, salt]));
                 (f64::from(kg * area) / unit + dice) as u32
             };
-            let mut full = stock;
-            full.kg[Stuff::Water as usize] += dry;
-            let state = full.state(
-                &self.surface.base_at(spot as usize, *self.coat.base()),
-                self.coat.habits(),
-                0.,
-            );
-            let room = (dry - state.free).max(0.);
-            *want = steps(room.min(SOAKS * span), 9);
-            soaks[Stuff::Water as usize] += u64::from(*want);
-            let share = wears / dry;
-            for (k, stuff) in ALL.into_iter().enumerate().take(Stuff::Ice as usize) {
-                let off = steps((share * stock.kg[k]).min(stock.kg[k]), k as u32);
-                if off > 0 && share > 0. {
-                    gone[k] += u64::from(self.coat.take(spot, stuff, off));
-                }
+            let room = stock.soaks().min(dry);
+            if room > 0. {
+                *want = steps(room.min(SOAKS * span), 9);
+                soaks[Stuff::Water as usize] += u64::from(*want);
             }
-            let soot = Stuff::Soot as usize;
-            if stock.kg[soot] > 0. && share > 0. {
-                let off = steps(
-                    (0.25 * share * stock.kg[soot]).min(stock.kg[soot]),
-                    soot as u32,
-                );
-                if off > 0 {
-                    gone[soot] += u64::from(self.coat.take(spot, Stuff::Soot, off));
+            // A fraction of the exposed area for each constituent.
+            // The current sorts a mixture as it washes the tyre.
+            let exposure = self.coat.habits().washes * span / dry;
+            for stuff in [
+                Stuff::Gravel,
+                Stuff::Sand,
+                Stuff::Dirt,
+                Stuff::Mud,
+                Stuff::Snow,
+                Stuff::Soot,
+            ] {
+                let k = stuff as usize;
+                if stock.kg[k] <= 0. {
+                    continue;
+                }
+                let fraction = (exposure * erosion(rubs, stuff)).min(1.);
+                if fraction > 0. {
+                    let off = steps(fraction * stock.kg[k], k as u32);
+                    gone[k] += u64::from(self.coat.take(spot, stuff, off));
                 }
             }
         }

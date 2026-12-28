@@ -707,3 +707,241 @@ fn grounded_texels_do_not_shed_until_contact_clears() {
         "texels should shed once they clear ground contact"
     );
 }
+
+/// Compare the same film in still air, in a breeze and on both sides
+/// of a panel under overhead sun. The underside is in its own shadow.
+#[test]
+fn sun_and_wind_dry_a_film_where_they_reach_it() {
+    let mesh = surface(&Mesh::block([0.4, 0.01, 0.4], 0.1), 0.02);
+    let after = |sun, speed| {
+        let mut c = Coat::new(mesh.clone(), Base::PAINT);
+        c.spread(Stuff::Water, 0.03, 1., |p| p[1].abs() > 0.004);
+        let air = Air {
+            humidity: 0.6,
+            sun,
+            wind: [speed, 0., 0.],
+            ..DAMP
+        };
+        let mut gone = vec![];
+        for _ in 0..480 {
+            c.step(&Motion::default(), &air, 0.25, &mut gone);
+        }
+        assert!(gone.is_empty());
+        [1., -1.].map(|sign| {
+            let mut area = 0.;
+            let mut kg = 0.;
+            for (k, s) in mesh.spots.iter().enumerate() {
+                if sign * s.out[1] > 0.95 && s.at[0].abs().max(s.at[2].abs()) < 0.15 {
+                    kg += s.area * c.stock(k as u32).kg[Stuff::Water as usize];
+                    area += s.area;
+                }
+            }
+            1000. * kg / area
+        })
+    };
+    let still = after(0., 0.);
+    let wind = after(0., 4.);
+    let sun = after(700., 0.);
+    println!("remaining g/m² on top, below after 120s still {still:?} breeze {wind:?} sun {sun:?}");
+    assert!(wind[0] < still[0] - 2.);
+    assert!(sun[0] < sun[1] - 3.);
+    assert!((sun[1] - still[1]).abs() < 1.5);
+}
+
+#[test]
+fn the_thin_edge_of_a_wet_patch_recedes_first() {
+    let mesh = surface(&Mesh::block([0.5, 0.02, 0.5], 0.1), 0.01);
+    let mut c = Coat::new(mesh.clone(), Base::PAINT);
+    c.spread(Stuff::Water, 0.012, 1., |[x, y, z]| {
+        y > 0.009 && x.abs().max(z.abs()) < 0.13
+    });
+    let mut gone = vec![];
+    for _ in 0..360 {
+        c.step(
+            &Motion::default(),
+            &Air {
+                humidity: 0.2,
+                ..DAMP
+            },
+            0.25,
+            &mut gone,
+        );
+    }
+    let mut kg = [0.; 2];
+    let mut area = [0.; 2];
+    for (i, s) in mesh.spots.iter().enumerate() {
+        let r = s.at[0].abs().max(s.at[2].abs());
+        if s.out[1] > 0.99 && r < 0.13 {
+            let slot = usize::from(r > 0.12);
+            kg[slot] += c.stock(i as u32).kg[Stuff::Water as usize] * s.area;
+            area[slot] += s.area;
+        }
+    }
+    let [middle, edge] = [0, 1].map(|i| 1e3 * kg[i] / area[i]);
+    println!("centre {middle:.3} rim {edge:.3} g/m²");
+    assert!(edge < 0.88 * middle);
+}
+
+/// A trace of free water on damp paint or dirt is held by the contact
+/// line. It cannot wet a new row arbitrarily far down an upright door.
+#[test]
+fn a_damp_door_holds_pinned_water_in_place() {
+    for dirt in [0., 0.09] {
+        let mesh = surface(&Mesh::block([0.24, 0.4, 0.02], 0.1), 0.01);
+        let mut c = Coat::new(mesh.clone(), Base::PAINT);
+        c.spread(Stuff::Dirt, dirt, 0.5, |p| p[2] > 0.009);
+        c.spread(Stuff::Water, 0.024 + 0.5 * dirt, 1., |p| {
+            p[2] > 0.009 && p[1] > 0.
+        });
+        let before = c.steps()[Stuff::Water as usize];
+        let mut gone = vec![];
+        for _ in 0..240 {
+            c.step(&Motion::default(), &DAMP, 1. / 60., &mut gone);
+        }
+        let over: f32 = mesh
+            .spots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.at[1] < 0.)
+            .map(|(i, s)| s.area * c.stock(i as u32).kg[Stuff::Water as usize])
+            .sum();
+        println!("dirt {dirt} dampness below the wet line {over} kg");
+        assert_eq!(before, c.steps()[Stuff::Water as usize]);
+        assert_eq!(over, 0.);
+        assert!(gone.iter().all(|part| part.of(Stuff::Water) == 0.));
+    }
+}
+
+#[test]
+fn an_upright_window_sheds_its_excess_in_seconds() {
+    let mesh = surface(&Mesh::block([0.32, 0.36, 0.01], 0.1), 0.02);
+    let mut left = vec![];
+    for rate in [30, 60, 144] {
+        let mut c = Coat::new(mesh.clone(), Base::GLASS);
+        c.spread(Stuff::Water, 0.4, 1., |p| p[2] > 0.004);
+        let kg = c.kg();
+        let mut gone = vec![];
+        for _ in 0..8 * rate {
+            c.step(&Motion::default(), &DAMP, 1. / f64::from(rate), &mut gone);
+        }
+        let shed: f64 = gone.iter().map(Piece::kg).sum();
+        let low: f64 = gone.iter().filter(|s| s.at[1] < -0.14).map(Piece::kg).sum();
+        println!(
+            "{rate} Hz window shed {:.1}%, from low edge {:.1}%, held {:.1} g/m²",
+            100. * shed / kg,
+            100. * low / shed,
+            1e3 * c.kg() / (0.32 * 0.36)
+        );
+        assert!((kg - shed - c.kg()).abs() < 1e-12);
+        left.push(c.kg() / kg);
+        assert!(shed > 0.75 * kg && low > 0.9 * shed);
+    }
+    assert!(left.iter().all(|x| (x - left[0]).abs() < 0.025));
+}
+
+#[test]
+fn warmth_from_below_reaches_the_nearest_panel_first() {
+    let mesh = surface(&Mesh::block([0.8, 0.02, 0.4], 0.1), 0.02);
+    let mut c = Coat::new(mesh.clone(), Base::PAINT);
+    c.spread(Stuff::Water, 0.025, 1., |p| p[1] > 0.009);
+    c.heat(Some(Heater {
+        at: [0.2, -0.03, 0.],
+        radius: 0.28,
+        flux: 580.,
+    }));
+    let mut gone = vec![];
+    for _ in 0..600 {
+        c.step(
+            &Motion::default(),
+            &Air {
+                humidity: 0.65,
+                ..DAMP
+            },
+            0.25,
+            &mut gone,
+        );
+    }
+    let [hot, cold] = [0.2, -0.2].map(|x| {
+        let mut kg = 0.;
+        let mut area = 0.;
+        for (i, s) in mesh.spots.iter().enumerate() {
+            if s.out[1] > 0.9 && (s.at[0] - x).hypot(s.at[2]) < 0.09 {
+                kg += s.area * c.stock(i as u32).kg[Stuff::Water as usize];
+                area += s.area;
+            }
+        }
+        1e3 * kg / area
+    });
+    println!("above the engine {hot:.3}, far from the engine {cold:.3} g/m²");
+    assert!(hot + 3. < cold);
+    assert!(gone.is_empty());
+}
+
+/// An initially parked film must wake when a gust shears it sideways.
+#[test]
+fn a_crosswind_wakes_parked_drops() {
+    let mesh = plate();
+    let mut c = Coat::new(mesh.clone(), Base::PAINT);
+    let air = DAMP;
+    c.spread(Stuff::Water, 0.16, 1., |p| {
+        p[1] > 0.004 && p[0].abs() < 0.05
+    });
+    let mut gone = vec![];
+    let mass = c.kg();
+    for _ in 0..60 {
+        c.step(&Motion::default(), &air, 1. / 60., &mut gone);
+    }
+    let downwind = |c: &Coat| {
+        mesh.spots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.at[0] > 0.07)
+            .map(|(i, s)| s.area * c.stock(i as u32).kg[Stuff::Water as usize])
+            .sum::<f32>()
+    };
+    assert!(downwind(&c) < 1e-6);
+    let air = Air {
+        wind: [25., 0., 0.],
+        ..air
+    };
+    for _ in 0..30 {
+        c.step(&Motion::default(), &air, 1. / 60., &mut gone);
+    }
+    let moved = f64::from(downwind(&c)) + gone.iter().map(Piece::kg).sum::<f64>();
+    println!("crosswind moved {:.1}% of the water", 100. * moved / mass);
+    assert!(moved > 0.25 * mass);
+}
+
+/// Reading the load in between successive additions and removals
+/// must give the same sum as starting afresh from the remainder.
+#[test]
+fn the_load_follows_only_the_mass_that_changed() {
+    let mesh = plate();
+    let mut coat = Coat::new(mesh.clone(), Base::PAINT);
+    let mut control = Coat::new(mesh.clone(), Base::PAINT);
+    let spots: Vec<_> = mesh
+        .spots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.area > 0.)
+        .map(|(i, _)| i as u32)
+        .step_by(11)
+        .collect();
+    for &spot in &spots {
+        coat.put(spot, Stuff::Water, 401, 1.);
+        coat.put(spot, Stuff::Dirt, 588, 0.4);
+        control.put(spot, Stuff::Water, 250, 1.);
+        control.put(spot, Stuff::Dirt, 588, 0.4);
+    }
+    assert!((coat.load().kg - coat.kg()).abs() < 1e-10);
+    for &spot in &spots {
+        assert_eq!(coat.take(spot, Stuff::Water, 151), 151);
+        assert!((coat.load().kg - coat.kg()).abs() < 1e-10);
+    }
+    let a = coat.load();
+    let b = control.load();
+    assert!((a.kg - b.kg).abs() < 1e-10);
+    for (x, y) in a.inertia().into_iter().zip(b.inertia()) {
+        assert!((x - y).abs() < 1e-10);
+    }
+}
