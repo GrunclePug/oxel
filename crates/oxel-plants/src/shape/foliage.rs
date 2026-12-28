@@ -148,7 +148,7 @@ pub fn frond(skin: &mut Skin, cards: &[Card], kind: Kind, t: &Tuft, rows: usize,
     let [side, _] = t.sides();
     (skin.tone, skin.open) = (t.tone, t.open);
     let mut last = [0; 3];
-    let rib = arch(t, rows);
+    let rib = arch(t.at, t.out, t.long, rows);
     for (row, (middle, way)) in rib.iter().enumerate() {
         let share = row as f64 / rows as f64;
         let up = cross(side, *way);
@@ -189,15 +189,14 @@ pub fn frond(skin: &mut Skin, cards: &[Card], kind: Kind, t: &Tuft, rows: usize,
     }
 }
 /// Places and directions along a frond that arches under its weight.
-fn arch(t: &Tuft, steps: usize) -> Vec<(V3, V3)> {
+pub(super) fn arch(mut at: V3, mut way: V3, long: f64, steps: usize) -> Vec<(V3, V3)> {
     const FINE: usize = 24;
-    let (mut at, mut way) = (t.at, t.out);
-    let mut all = vec![];
+    let mut all = Vec::with_capacity(steps + 1);
     for k in 0..=FINE {
         if (k * steps).is_multiple_of(FINE) {
             all.push((at, way));
         }
-        at = add(at, scale(way, t.long / FINE as f64));
+        at = add(at, scale(way, long / FINE as f64));
         // The stalk is stiff, the end thin.
         let share = k as f64 / FINE as f64;
         way = unit(sub(way, scale(UP, (0.5 + 2.6 * share) / FINE as f64)));

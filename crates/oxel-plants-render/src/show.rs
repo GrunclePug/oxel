@@ -1333,6 +1333,26 @@ impl Grown {
             joints: 0..parts.1.len() as u32,
             ..Copy::default()
         };
+        // Only a moving palm has these. Keep the range of actual joints
+        // unchanged and follow them with pairs of tip bend and travel.
+        // Negative reach selects this layout in crowd_place_at, including
+        // for shadows, the previous pose and ray geometry.
+        if !piece.fronds.is_empty() {
+            let floor = piece.home.map_or(0., |h| (h.y - first.at.y) as f32);
+            for joint in &mut parts.1 {
+                joint.reach = -(piece.fronds.len().div_ceil(4) as f32);
+                joint.keeps = 1.;
+                joint.turned = floor;
+            }
+            for group in piece.fronds.chunks(4) {
+                let mut extra = Joint::default();
+                for (tip, pair) in group.iter().zip(extra.press.chunks_exact_mut(2)) {
+                    pair[0] = tip.bend.as_vec3().to_array();
+                    pair[1] = tip.travel.as_vec3().to_array();
+                }
+                parts.1.push(extra);
+            }
+        }
         // Leaves flutter wherever the crown is now.
         let high = (last.put(dvec3(0., last.span[1], 0.)) - first.at)
             .y

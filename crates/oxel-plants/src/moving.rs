@@ -6,6 +6,7 @@
 //! Everything outside acts as a force at a point of a link and says how fast it
 //! falls with the speed there. Both sides of each force are added up while the
 //! tree steps, and whoever asked for the step hands them on.
+mod fronds;
 use crate::{
     around::{Around, Bed, Flow, Form, Guest, Press},
     beam::{Chain, part},
@@ -15,6 +16,8 @@ use crate::{
     species::Tree,
     water,
 };
+use fronds::Crown;
+pub use fronds::Frond;
 
 const MOST: usize = 12;
 const SIZE: usize = 3 + 3 * MOST;
@@ -125,13 +128,18 @@ impl Tear {
         FIBRES * (1. - self.most / self.parts).clamp(0., 1.)
     }
 }
+#[derive(Clone, Copy, Debug)]
+enum Contact {
+    Plate,
+    Limbs([usize; 2]),
+    Frond(usize),
+}
 /// Limbs of one height and side, or a side of the plate, that something presses. It is found
 /// at the start of a step and stays the same place on the link until the end of it.
 #[derive(Clone, Copy, Debug)]
 struct Comb {
     link: usize,
-    /// The height and the side of the limbs. None is the plate.
-    limbs: Option<[usize; 2]>,
+    contact: Contact,
     /// From the lower end of the link.
     arm: DVec3,
     /// Out of the shape, how far they are in there, m, and how far they stand from that way.
@@ -217,6 +225,7 @@ pub struct Moving {
     top: Touch,
     bumps: Vec<Bump>,
     combs: Vec<Comb>,
+    fronds: Option<Box<Crown>>,
     /// What other trees gave to each link since the last step: impulse, N s, and its moment
     /// about the middle of the link.
     given: [[DVec3; 2]; MOST],
@@ -519,6 +528,7 @@ impl Moving {
             top: Touch::default(),
             bumps: vec![],
             combs: vec![],
+            fronds: None,
             given: [[DVec3::ZERO; 2]; MOST],
             splits: [0.; 2],
         }
@@ -888,6 +898,10 @@ impl Moving {
             && self.strain()[1] == 0.
             && self.lean() < 1.5e-3
             && self.links.iter().all(whole)
+            && self
+                .fronds
+                .as_ref()
+                .is_none_or(|c| !c.damaged() && !c.moving())
     }
     /// Other soil around its roots than before. They keep what they went through.
     pub fn regrow(&mut self, now: Roots) {
@@ -938,6 +952,7 @@ impl Moving {
     /// Whether all of it together is slower than this, m/s.
     pub fn slower(&self, speed: f64) -> bool {
         self.energy()[0] < 0.5 * speed * speed * self.mass()
+            && self.fronds.as_ref().is_none_or(|c| !c.moving())
     }
 
     /// Forget what was given so far.
@@ -992,6 +1007,9 @@ impl Moving {
         let fast = self.energy()[0] > 0.5 * self.mass();
         let stands = self.is_rooted() && self.lean() < 0.3;
         let long = match (hit || self.whips > 0., stands, fast) {
+            // The petiole is short. At 10 m/s keep its travel below
+            // half the depth of the stalk during a contact solve.
+            (true, ..) if self.tree.kind.palm > 0. => 1. / 720.,
             (true, ..) => HIT,
             (_, true, false) => (SWAYS * self.slow).clamp(falls * MOVES, 0.05),
             (_, false, true) => falls * LANDS,
@@ -1026,6 +1044,18 @@ impl Moving {
     pub fn once(&mut self, dt: f64, around: &Around, guests: &mut [Guest], cables: &mut [Cable]) {
         if around.gravity != self.gravity {
             self.feel(around.gravity);
+        }
+        if self.tree.kind.palm > 0. {
+            if self.fronds.is_none()
+                && guests
+                    .iter()
+                    .any(|g| !g.is_tree() && self.nears(g.at, g.size))
+            {
+                self.face_fronds(0, DQuat::IDENTITY);
+            }
+            if let Some(crown) = &mut self.fronds {
+                crown.advance(dt, self.gravity, self.tree.height);
+            }
         }
         self.comb(guests);
         let start = self.unknowns();
@@ -1632,7 +1662,11 @@ impl Moving {
             let s = ((at - foot).dot(way) / way.length_squared()).clamp(0., 1.);
             let gap = (foot + s * way - at).length();
             let plate = self.plate.as_ref().filter(|_| i == 0);
-            let own = l.limbs.longest().max(plate.map_or(0., |p| p.radius));
+            let own = self
+                .tree
+                .frond_reach(l.from + l.long)
+                .max(l.limbs.longest())
+                .max(plate.map_or(0., |p| p.radius));
             foot += way;
             gap < size + own
         })
@@ -1643,6 +1677,11 @@ impl Moving {
         const STUB: f64 = 0.05;
         let mut combs = std::mem::take(&mut self.combs);
         combs.clear();
+        if !guests.is_empty()
+            && let Some(crown) = &self.fronds
+        {
+            crown.touch(self, guests, &mut combs);
+        }
         let mut foot = self.at;
         for (i, l) in self.links.iter().enumerate() {
             let way = l.long * l.axis();
@@ -1653,7 +1692,7 @@ impl Moving {
             });
             for (guest, g) in guests.iter().enumerate() {
                 let near = |at: DVec3, own: f64| (at - g.at).length() < g.size + own;
-                let hold = |combs: &mut Vec<Comb>, limbs, start: DVec3, to: DVec3, reach: f64| {
+                let hold = |combs: &mut Vec<Comb>, contact, start: DVec3, to: DVec3, reach: f64| {
                     let hit = |shape: &crate::around::Shape| shape.enters(g, start, to, reach);
                     let first = |a: (f64, DVec3), b: (f64, DVec3)| if b.0 < a.0 { b } else { a };
                     let Some((far, out)) = g.shapes.iter().filter_map(hit).reduce(first) else {
@@ -1667,7 +1706,7 @@ impl Moving {
                     }
                     combs.push(Comb {
                         link: i,
-                        limbs,
+                        contact,
                         arm,
                         out,
                         deep: (reach - far) * into,
@@ -1680,7 +1719,7 @@ impl Moving {
                 if l.limbs.count > 0. && near(mid, 0.5 * l.long + l.limbs.longest()) {
                     if g.is_tree() {
                         self.comb_tree(i, [foot, way], (guest, g), STUB, &mut combs);
-                    } else {
+                    } else if self.tree.kind.palm == 0. {
                         for rung in 0..RUNGS {
                             let at = foot + (rung as f64 + 0.5) / RUNGS as f64 * way;
                             if !near(at, l.limbs.longest()) {
@@ -1689,7 +1728,13 @@ impl Moving {
                             for (k, out) in Limbs::ways().enumerate() {
                                 let reach = l.limbs.at(rung, k);
                                 if reach > STUB {
-                                    hold(&mut combs, Some([rung, k]), at, l.turn * out, reach);
+                                    hold(
+                                        &mut combs,
+                                        Contact::Limbs([rung, k]),
+                                        at,
+                                        l.turn * out,
+                                        reach,
+                                    );
                                 }
                             }
                         }
@@ -1707,7 +1752,7 @@ impl Moving {
                         let to = corner - middle;
                         hold(
                             &mut combs,
-                            None,
+                            Contact::Plate,
                             middle,
                             to.normalize_or_zero(),
                             to.length(),
@@ -1807,7 +1852,7 @@ impl Moving {
             }
             combs.push(Comb {
                 link: i,
-                limbs: Some([rung, k]),
+                contact: Contact::Limbs([rung, k]),
                 arm,
                 out,
                 deep,
@@ -1823,7 +1868,7 @@ impl Moving {
                     if side_reach > stub && dist < side_reach + bar_r {
                         combs.push(Comb {
                             link: i,
-                            limbs: Some([rung, side]),
+                            contact: Contact::Limbs([rung, side]),
                             arm,
                             out,
                             deep,
@@ -1845,19 +1890,28 @@ impl Moving {
         let deep = (c.deep - dt * past.dot(c.out)).max(0.);
         // Limbs damp with TWIGS; a soil clod scales with its own mass (quarter-critical) so a
         // light stump does not meet an overdamped wall on a fast grazing touch.
-        let tau = if c.limbs.is_some() {
+        let tau = if matches!(c.contact, Contact::Frond(_)) {
+            0.02 + 0.016 * c.lever
+        } else if matches!(c.contact, Contact::Limbs(_)) {
             TWIGS
         } else {
             0.5 * (self.mass() / CLOD[0]).sqrt()
         };
         let lag = lag(tau, dt);
         let felt = (deep - lag * past.dot(c.out)).max(0.);
-        let [push, hard] = match c.limbs {
-            Some([rung, way]) if c.lever > 0. => self.links[c.link]
+        let [push, hard] = match c.contact {
+            Contact::Frond(i) => self
+                .fronds
+                .as_ref()
+                .expect("a frond contact has a crown")
+                .load(i, c, felt),
+            Contact::Limbs([rung, way]) if c.lever > 0. => self.links[c.link]
                 .limbs
                 .bears_at(rung, way, c.lever, felt, c.across),
-            Some([rung, way]) => self.links[c.link].limbs.bears(rung, way, felt, c.across),
-            None => {
+            Contact::Limbs([rung, way]) => {
+                self.links[c.link].limbs.bears(rung, way, felt, c.across)
+            }
+            Contact::Plate => {
                 let [hard, most] = CLOD;
                 if hard * felt < most {
                     [hard * felt, hard]
@@ -1866,7 +1920,7 @@ impl Moving {
                 }
             }
         };
-        let (push, creaks) = if c.lever > 0. {
+        let (push, creaks) = if c.lever > 0. && matches!(c.contact, Contact::Limbs(_)) {
             let into = -past.dot(c.out);
             let slow = into.abs() + SLOW;
             (
@@ -1878,12 +1932,20 @@ impl Moving {
         };
         let grip = if c.lever > 0. {
             0.5 * HOOKS
-        } else if c.limbs.is_none() {
+        } else if matches!(c.contact, Contact::Plate) {
             SLIDES
         } else {
             HOOKS
         };
-        let (f, falls) = rub(dt, c.out, push, grip, hard, DVec3::ZERO, past);
+        let stretched = if let Contact::Frond(i) = c.contact {
+            self.fronds
+                .as_ref()
+                .expect("a frond contact has a crown")
+                .drag(i, c)
+        } else {
+            DVec3::ZERO
+        };
+        let (f, falls) = rub(dt, c.out, push, grip, hard, stretched, past);
         let hard = if felt > 0. { (dt + lag) * hard } else { 0. } + creaks;
         let force = Force {
             link: c.link,
@@ -2177,7 +2239,14 @@ impl Moving {
             books.guests += j;
             let from = p.foot[c.link] + c.arm;
             g.take([-j, -(from - g.at).cross(j)]);
-            if let Some([rung, way]) = c.limbs {
+            if let Contact::Frond(i) = c.contact {
+                let relative = c.speed - p.point(c.link, c.arm).1;
+                self.fronds
+                    .as_mut()
+                    .expect("a frond contact has a crown")
+                    .press(i, &c, deep, x.f, relative, dt);
+            }
+            if let Contact::Limbs([rung, way]) = c.contact {
                 if c.lever > 0. {
                     self.links[c.link]
                         .limbs

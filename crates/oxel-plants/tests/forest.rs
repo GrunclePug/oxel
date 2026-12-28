@@ -1313,3 +1313,40 @@ fn wood_strength_and_root_grip_parameters_scale_failure() {
         uprooted.len()
     );
 }
+
+/// A low rosette's fronds reach beyond the ends of the stem. Exercise
+/// the forest's broad phase, contact solve and drawn pose together.
+#[test]
+fn the_pickup_carries_a_frond_with_it_without_touching_the_trunk() {
+    let mut world = Domain::new_with_pickup(loam);
+    let forest = Forest::join(&mut world);
+    world.relocate(at(0., 0.), 0.);
+    let palm = Tree::new(&PALM, 0.3, 1.25);
+    forest.plant(&mut world, palm, at(2.8, 11.), 0.67);
+    forest.plant(&mut world, palm, at(11., 11.), 0.67);
+    let go = Controls {
+        throttle: 1.,
+        ..Controls::default()
+    };
+    let mut bend = 0_f64;
+    let mut broken = 0;
+    for _ in 0..360 {
+        world.step(TICK, go);
+        let moved = forest.moved(&world);
+        assert!(moved.len() <= 1, "an untouched crown woke");
+        for piece in &moved {
+            for tip in &piece.fronds {
+                bend = bend.max(tip.bend.length());
+            }
+            broken = broken.max(piece.fronds.iter().filter(|tip| tip.broken).count());
+        }
+        if world.pose().position.relative_to(at(0., 0.))[2] > 20. {
+            break;
+        }
+    }
+    assert!(
+        bend > 0.1,
+        "largest visible bend {bend} m, {broken} stalks broke"
+    );
+    assert!(broken < 20, "the whole crown broke off");
+}

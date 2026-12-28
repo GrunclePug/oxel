@@ -38,6 +38,8 @@ pub struct Drawn {
     pub origin: Location,
     /// From the lowest to the highest.
     pub links: Vec<Held>,
+    /// The individual fronds of an awake palm, from its youngest onwards.
+    pub fronds: Vec<crate::moving::Frond>,
     /// Its lower and its upper end.
     pub ends: [Edge; 2],
     /// Radius and depth of the plate and the share of its soil that it has kept,
@@ -181,8 +183,12 @@ impl Bow {
 impl Piece {
     pub fn drawn(&self, slot: Slot) -> Drawn {
         let (mut ends, mut turns) = (self.body.joints(), self.body.turns());
+        let mut fronds: Vec<_> = self.body.fronds().collect();
         if let Some((next, long)) = &self.next {
             let share = self.owes / long;
+            for (tip, to) in fronds.iter_mut().zip(next.fronds()) {
+                *tip = tip.towards(to, share);
+            }
             for (end, to) in ends.iter_mut().zip(next.joints()) {
                 *end = end.lerp(to, share);
             }
@@ -240,6 +246,7 @@ impl Piece {
             looks: super::looks(self.seed),
             origin: self.origin,
             links: links.collect(),
+            fronds,
             ends: self.ends,
             plate,
             home: self.body.plate.as_ref().map(|p| p.home),

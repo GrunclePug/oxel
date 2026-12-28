@@ -229,6 +229,9 @@ impl Seen {
                 now.turn = old.turn.slerp(now.turn, t);
                 now.leaves = old.leaves + t * (now.leaves - old.leaves);
             }
+            for (now, old) in piece.fronds.iter_mut().zip(&was.fronds) {
+                *now = old.towards(*now, t);
+            }
             piece.sways = was.sways + t * (piece.sways - was.sways);
         }
         let mut line = next.line.clone();

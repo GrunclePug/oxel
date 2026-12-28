@@ -512,6 +512,15 @@ impl Tree {
         };
         PI / 32. * self.kind.rupture * self.sound() * self.diameter(z).powi(3) / split.sqrt()
     }
+    /// Reach for waking and finding guests. Fronds rise and fall from a
+    /// short collar at the top. A cone ending at the bud misses them.
+    pub(crate) fn frond_reach(&self, high: f64) -> f64 {
+        if self.kind.palm > 0. && high >= self.height - 0.55 {
+            1.12 * self.fronds().length + 0.15
+        } else {
+            0.
+        }
+    }
     /// How far its limbs reach at a height. The crown is a cone.
     pub fn crown_radius(&self, z: f64) -> f64 {
         let long = self.crown_length();

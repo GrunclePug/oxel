@@ -54,3 +54,17 @@ a forest tree in the open does not widen a coconut.
 | Attached fronds | 8 | 18 | 23 | 31 | 31 | 31 | 31 |
 | Full length (m) | 1.10 | 3.40 | 4.55 | 5.10 | 5.10 | 5.10 | 5.10 |
 | Stem diameter (cm) | 30 | 30 | 30 | 30 | 30 | 30 | 30 |
+
+## A vehicle brushing a coconut leaf
+
+[Measurements of coconut petioles, table 3](https://download.garuda.kemdikbud.go.id/article.php?article=1588885&title=Study+of+some+Morphological+Characters+in+Coconut+Cocos+nucifera+L+as+Effected+by+Organic+and+Inorganic+Fertilizers+Amendments+in+Sandy+Loam+Soil+of+Karachi+Pakistan&val=18015#page=6)
+give widths of 6.88–7.37 cm and thicknesses of 2.41–3.27 cm.
+The model uses a green stalk 70 by 30 mm at full size. At a distance
+*L* from its attachment it resists bending with stiffness 3 EI / L³.
+The stalk breaks at its base when the bending moment exceeds the
+section modulus times the rupture stress, or the blade folds over.
+
+Model estimates are 1.5 GPa for elastic modulus, 18 MPa for rupture,
+45% of sliding speed carried by the leaf, a free angular frequency of
+10 radians/s and damping that reduces the envelope by a factor of
+*e* every 1/7 s. Both dimensions of a young stalk scale with length.

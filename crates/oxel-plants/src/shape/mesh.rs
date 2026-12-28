@@ -664,7 +664,9 @@ fn tufts(
             sags: s.sags,
             seed: hash(stand.seed, own) as u32,
             hangs: hangs(carrier, s.foot.y),
-            limb: carrier as u16,
+            // A frond is a limb at the bud, indexed in growing order
+            // even when dry and green leaves use different materials.
+            limb: if palm { i } else { carrier } as u16,
             open: if palm {
                 1.
             } else {

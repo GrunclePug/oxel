@@ -1104,7 +1104,7 @@ impl Woods {
             }
             // A thick stem may stand in the next tile.
             let ahead = fast * dt + 0.05;
-            const LIMBS: f64 = 5.;
+            const LIMBS: f64 = 6.;
             let far = g.size + ahead + LIMBS;
             let mut hits: Vec<(Name, f64)> = vec![];
             for tile in tiles(v.origin, far) {
@@ -1113,7 +1113,8 @@ impl Woods {
                 for kept in &mut stand.kept {
                     let [x, _, z] = kept.stem.at.relative_to(v.origin);
                     let tree = &kept.stem.tree;
-                    let wide = (0.5 * tree.crown_width()).max(0.6 * tree.dbh);
+                    let reach = tree.frond_reach(tree.height);
+                    let wide = (0.5 * tree.crown_width()).max(0.6 * tree.dbh).max(reach);
                     let near = x.hypot(z) < g.size + ahead + wide;
                     if !near || self.changed.contains(&kept.stem.name) {
                         continue;
@@ -1133,6 +1134,10 @@ impl Woods {
                     };
                     if let Some(s) = touches(g, foot, top, ahead, |s| thick(s * high)) {
                         hits.push((kept.stem.name, s * high));
+                    } else if reach > 0.
+                        && top.distance_squared(g.at) < (ahead + reach + g.size).powi(2)
+                    {
+                        hits.push((kept.stem.name, high));
                     }
                 }
             }
@@ -1150,7 +1155,10 @@ impl Woods {
                     }
                     let ends = piece.body.joints();
                     let hit = ends.windows(2).zip(&piece.body.links).any(|(w, l)| {
-                        let limbs = l.limbs.longest();
+                        let limbs = l
+                            .limbs
+                            .longest()
+                            .max(piece.body.tree.frond_reach(l.from + l.long));
                         let thick =
                             |s: f64| limbs.max(0.5 * piece.body.tree.diameter(l.from + s * l.long));
                         touches(g, w[0] + from, w[1] + from, ahead, thick).is_some()
@@ -1570,6 +1578,9 @@ impl Woods {
             let mut near: BTreeSet<usize> = ends.collect();
             let piece = self.pieces.get(slot).expect("it is up");
             let (piece_mid, piece_half) = piece.middle();
+            let tree = &piece.body.tree;
+            // The two ends bound the wood, not the leaves beside them.
+            let crown = (0.5 * tree.crown_width()).max(tree.frond_reach(tree.height));
             let other =
                 |of: (Slot, f64)| self.pieces.get(of.0).is_some_and(|p| p.name != piece.name);
             near.extend((0..visitors.len()).filter(|&i| {
@@ -1578,7 +1589,7 @@ impl Woods {
                     return false;
                 }
                 let from = DVec3::from_array(origin.relative_to(piece.origin)) + at;
-                let bound = piece_half + reach;
+                let bound = piece_half + reach + crown;
                 if (from - piece_mid).length_squared() > bound * bound {
                     return false;
                 }
@@ -1614,6 +1625,12 @@ impl Woods {
             } else {
                 if piece.owes > 0. {
                     piece.body.step(piece.owes, &around, &mut [], &mut []);
+                }
+                if piece.body.tree.kind.palm > 0.
+                    && near.iter().any(|&i| !visitors[i].guest.is_tree())
+                {
+                    let turn = leaning(piece.leans) * DQuat::from_rotation_y(piece.yaw);
+                    piece.body.face_fronds(super::looks(piece.seed), turn);
                 }
                 let hard = piece.body.is_touched()
                     || near.iter().any(|&i| strikes(&visitors[i], piece, dt));
@@ -2352,7 +2369,10 @@ fn strikes(v: &Visitor, piece: &Piece, dt: f64) -> bool {
         let top = foot + way;
         let past = |at: DVec3, v: DVec3| (v - g.speed(at)).length();
         let fast = past(foot, speed).max(past(top, speed + l.spin.cross(way)));
-        let thick = |s: f64| 0.5 * body.tree.diameter(l.from + s * l.long);
+        let thick = |s: f64| {
+            (0.5 * body.tree.diameter(l.from + s * l.long))
+                .max(body.tree.frond_reach(l.from + l.long))
+        };
         let near = touches(g, foot, top, fast * dt + 0.05, thick).is_some();
         (foot, speed) = (top, speed + l.spin.cross(way));
         near

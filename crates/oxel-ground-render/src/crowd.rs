@@ -274,6 +274,9 @@ pub struct Joint {
     /// How far its limbs reach, m, and by how much their tips are pushed aside in the axes of
     /// the plot, m, on eight sides that begin at X and go on towards Z, `turned` by an angle
     /// against the axes of the shape. What is nearer to the core gives way less.
+    /// On a palm, negative reach counts the extra records after the stem,
+    /// each holding four pairs of rib bend and travel. Then `turned` holds
+    /// ground height above the foot instead of an angle.
     pub reach: f32,
     pub press: [[f32; 3]; 8],
     pub turned: f32,
@@ -2142,6 +2145,11 @@ impl Actors for Crowd {
                             more: [held.start as f32, held.len() as f32, copy.tint, copy.sky],
                             corners: [layer.first[0], layer.corners, 0, 0],
                         };
+                        // A palm packs rib deflections after its stem. The
+                        // cache must notice a leaf moving on a still trunk.
+                        let ribs =
+                            (-plot.joints[copy.joints.start as usize].reach).max(0.) as usize;
+                        let held = held.start..held.end + ribs;
                         hanging.push(Hanging {
                             far: foot.distance_squared(lens.eye),
                             of: [copy.shape, level],

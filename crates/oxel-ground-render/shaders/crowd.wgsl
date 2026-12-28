@@ -151,6 +151,17 @@ fn crowd_place_at(a:CrowdIn, local_tan:vec3f, time:f32, prev:bool)->CrowdPlace {
         let share=abs(way);
         let aside=mix(crowd_aside(own,p),crowd_aside(next,p),share)*select(1.,0.,core);
         p=mix(crowd_put(own,p),crowd_put(next,p),share)+aside;
+        if own.more.z<0. && (a.kind&1024u)!=0u {
+            // Four palm ribs per extra joint beyond the articulated stem.
+            // A detached rib falls and settles on the ground at the foot.
+            let i=u32(round(a.dice.y*255.));
+            let ribs=crowd_joint(last+1u+i/4u,prev);
+            let pair=2u*(i%4u);
+            let travel=ribs.press[pair+1u].xyz;
+            let s=min(2.*a.dice.x,1.);
+            p+=ribs.press[pair].xyz*(s*s*(1.5-0.5*s))+travel;
+            if travel.y<0. { p.y=max(p.y,own.more.w+0.015+0.04*s); }
+        }
         n=normalize(mix(rotate_frame(n,own.turn),rotate_frame(n,next.turn),share));
         tan=mix(rotate_frame(tan,own.turn),rotate_frame(tan,next.turn),share);
     } else {

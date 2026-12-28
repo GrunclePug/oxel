@@ -163,23 +163,16 @@ impl Class {
             } else {
                 (mesh(&tree, looks, detail, dress), None)
             };
-            let (mut corners, indices) = corners_with_baked(
+            let palm = tree.kind.palm > 0.;
+            let (corners, indices) = corners_with_baked(
                 &parts,
                 &mut coats,
                 Some(&bow),
+                palm,
                 baked
                     .as_ref()
                     .map(|(t, crossed, inflate)| (t.as_slice(), *crossed, *inflate)),
             );
-            // A frond is one whole limb. Never inflate or shrink its rib to
-            // stand in for a neighbouring frond, even briefly between levels.
-            let palm = tree.kind.palm > 0.;
-            if palm {
-                for c in corners.iter_mut().filter(|c| c.cut) {
-                    c.rank = 0.;
-                    c.grows = false;
-                }
-            }
             Level {
                 corners,
                 indices,
@@ -309,12 +302,13 @@ pub fn corners(
     coats: &mut Vec<Coat>,
     tree: Option<&Bow>,
 ) -> (Vec<Corner>, Vec<u32>) {
-    corners_with_baked(parts, coats, tree, None)
+    corners_with_baked(parts, coats, tree, false, None)
 }
 fn corners_with_baked(
     parts: &[Part],
     coats: &mut Vec<Coat>,
     tree: Option<&Bow>,
+    palm: bool,
     baked_pine: Option<(&[oxel_plants::shape::Tuft], bool, f64)>,
 ) -> (Vec<Corner>, Vec<u32>) {
     let (mut out, mut indices) = (Vec::new(), Vec::new());
@@ -395,7 +389,10 @@ fn corners_with_baked(
             let (sum, n) = middle[k];
             // A card, or a flake, which is one triangle.
             let sheet = cut || n < 4.;
-            let still = core.is_some() || tree.is_none();
+            // Each frond has one moving rib. Never shrink or inflate
+            // it to stand in for a neighbouring leaf between levels.
+            let rib = palm && cut;
+            let still = core.is_some() || tree.is_none() || rib;
             // The soil between the roots of a plate shrinks as it is lost, snow on a leaf as it
             // melts. Single clods fall off.
             let shrinks = soil && v.limb == 0;
@@ -425,7 +422,9 @@ fn corners_with_baked(
                 cut,
                 hangs: v.hangs,
                 flutter: v.flutter,
-                limb: if firm || still && !(soil && v.limb > 0) {
+                limb: if rib {
+                    f32::from(v.limb) / 255.
+                } else if firm || still && !(soil && v.limb > 0) {
                     0.
                 } else {
                     limb_rank(v.limb)
@@ -704,9 +703,22 @@ fn palm_fronds_keep_their_ends_when_the_lens_moves() {
         let class = Class::of(&Tree::lit(&PALM, years, 1.), 2, false);
         let near = class.draw(Levels::Finest);
         let rest = class.draw(Levels::Most);
+        let mut collar = std::collections::BTreeMap::new();
         for level in near.levels.iter().chain(&rest.levels) {
             let crown = level.corners.iter().filter(|c| c.cut);
-            assert!(crown.clone().count() > 0);
+            let mut on = std::collections::BTreeMap::new();
+            for c in crown.clone() {
+                let rib = (255. * c.limb).round() as usize;
+                assert!(rib < 32);
+                assert_eq!(*on.entry(rib).or_insert(c.hangs), c.hangs);
+            }
+            assert!(on.len() >= 8 && on.keys().copied().eq(0..on.len()));
+            assert!(on.values().zip(on.values().skip(1)).all(|(a, b)| a > b));
+            if collar.is_empty() {
+                collar = on;
+            } else {
+                assert_eq!(collar, on);
+            }
             assert!(
                 crown.clone().all(|c| !c.grows && c.rank == 0.),
                 "a palm frond was thinned or stretched at age {years}"
