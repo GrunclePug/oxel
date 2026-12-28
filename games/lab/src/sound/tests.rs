@@ -180,3 +180,33 @@ fn the_sedan_is_audible_from_the_cab_and_behind() {
         oxel_audio::wav::write(&std::path::PathBuf::from(dir).join("sedan.wav"), &pcm).unwrap();
     }
 }
+
+#[test]
+fn a_ridge_and_a_body_screen_the_same_sound() {
+    use oxel_camera::sight::Obstacle;
+    use oxel_ground::{
+        Column,
+        systems::pieces::{Piece, Pieces},
+    };
+    let options = Options::parse_from(["lab", "--map", "grounds"]);
+    let mut field = Field::new(options.map, options.site().unwrap(), 42, None);
+    let mut report = field.state();
+    report.obstacles = Default::default();
+    let world = Domain::new_empty(|[x, _]: [f64; 2]| Column {
+        height: if x.abs() < 1. { 4. } else { 0. },
+        ..Default::default()
+    });
+    let from = Location::new(-5., 2., 0.);
+    let to = Location::new(5., 2., 0.);
+    assert!(air::blocked(&world, &report, from, to));
+    let high = |p: Location| p.translated([0., 5., 0.]);
+    assert!(!air::blocked(&world, &report, high(from), high(to)));
+    report.obstacles = vec![Obstacle {
+        at: Location::new(0., 7., 0.),
+        turn: glam::DQuat::from_rotation_y(0.7).to_array(),
+        pieces: Pieces::new([Piece::new(Shape::cuboid([0.12, 1., 1.]))]),
+        own: false,
+    }]
+    .into();
+    assert!(air::blocked(&world, &report, high(from), high(to)));
+}

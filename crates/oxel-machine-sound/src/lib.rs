@@ -474,7 +474,7 @@ impl<const N: usize> Scene for Traffic<N> {
             }
         }
         let [engine, road, weather, knocks, water, fire] = self.gains;
-        let mut frame = self.air.sample().map(|s| s * weather);
+        let mut frame = self.air.mix(weather, water);
         for (ear, hit) in frame.iter_mut().zip(self.knocks.sample()) {
             *ear += knocks * hit;
         }

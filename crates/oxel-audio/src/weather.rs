@@ -11,6 +11,10 @@ pub struct Weather {
     pub crowns: Source,
     pub grass: Source,
     pub wires: Source,
+    pub river: Source,
+    pub spray: Source,
+    pub falls: Source,
+    pub rain_on_water: Source,
     /// Liquid precipitation, kg/(m² s).
     pub rain: f32,
     pub roof: bool,
@@ -20,7 +24,7 @@ pub struct Weather {
 #[derive(Default)]
 pub struct Air {
     ears: [Ear; 2],
-    nearby: [Rustle; 3],
+    nearby: [Rustle; 7],
 }
 
 impl Air {
@@ -31,9 +35,17 @@ impl Air {
         if !weather.rain.is_finite() {
             weather.rain = 0.;
         }
-        for (i, source) in [weather.crowns, weather.grass, weather.wires]
-            .into_iter()
-            .enumerate()
+        for (i, source) in [
+            weather.crowns,
+            weather.grass,
+            weather.wires,
+            weather.river,
+            weather.spray,
+            weather.falls,
+            weather.rain_on_water,
+        ]
+        .into_iter()
+        .enumerate()
         {
             self.nearby[i].tune(source, i);
         }
@@ -74,11 +86,20 @@ impl Air {
     }
 
     pub fn sample(&mut self) -> [f32; 2] {
-        let mut frame = self.ears.each_mut().map(Ear::sample);
-        for source in &mut self.nearby {
-            source.mix(&mut frame);
+        self.mix(1., 1.)
+    }
+
+    pub fn mix(&mut self, weather: f32, water: f32) -> [f32; 2] {
+        let mut air = self.ears.each_mut().map(Ear::sample);
+        let mut wet = [0.; 2];
+        for (i, source) in self.nearby.iter_mut().enumerate() {
+            source.mix(if (3..6).contains(&i) {
+                &mut wet
+            } else {
+                &mut air
+            });
         }
-        frame
+        std::array::from_fn(|i| air[i] * weather + wet[i] * water)
     }
 }
 

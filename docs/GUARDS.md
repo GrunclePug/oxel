@@ -52,3 +52,10 @@ Run these with the simulation profile of nextest.
 
 - `a_turn_exchanges_windward_and_lee_ears_and_a_cab_shields_both` checks both wind directions and the energy behind closed glass.
 - `a_wall_shelters_the_ear_but_its_own_body_does_not` checks a crossing, a miss and an endpoint inside a solid.
+
+## Sound around obstacles
+
+- `a_river_surrounds_a_near_ear_and_shrinks_in_the_distance` checks near and far stereo spread and partial cover on one bank.
+- `a_doorway_covers_part_of_the_head_and_probes_follow_elapsed_time` checks five probes, a paused clock and the 100 ms interval.
+- `a_solid_screen_costs_twelve_db_and_passes_low_notes` checks the full-cover 800 Hz filter and intermediate attenuation.
+- `a_ridge_and_a_body_screen_the_same_sound` checks a terrain ridge, an open path and a rotated rigid body.

@@ -12,6 +12,7 @@
 pub mod device;
 pub mod live;
 pub mod mixer;
+pub mod occlusion;
 pub mod output;
 mod rustle;
 pub mod sound;

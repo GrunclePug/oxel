@@ -24,6 +24,19 @@ impl Path {
         self.gains != [0.; 2]
     }
 
+    /// Full cover costs 12 dB and rolls off above 800 Hz. Leave a
+    /// submerged path alone if its water filter already cuts more.
+    pub fn occluded(mut self, share: f32) -> Self {
+        if share > 0. && self.audible() {
+            let fraction = share.min(1.);
+            let gain = libm::powf(10., -0.6 * fraction);
+            self.gains = self.gains.map(|g| g * gain);
+            let closed = low_pass(800.).min(self.filter);
+            self.filter *= libm::powf(closed / self.filter, fraction);
+        }
+        self
+    }
+
     pub fn new(listener: &Listener, at: DVec3, relative_velocity: DVec3, muffled: bool) -> Self {
         let offset = at - listener.pos;
         let distance = offset.length() as f32;
@@ -359,6 +372,17 @@ mod tests {
         };
         assert!(treble(false, false) > 4. * treble(true, false));
         assert!(treble(true, false) > 2. * treble(false, true));
+    }
+
+    #[test]
+    fn a_solid_screen_costs_twelve_db_and_passes_low_notes() {
+        let open = Path::new(&Listener::default(), -DVec3::Z * 8., DVec3::ZERO, false);
+        let half = open.occluded(0.5);
+        let shut = open.occluded(1.);
+        assert!((shut.gains[0] / open.gains[0] - 0.25119).abs() < 0.0001);
+        assert!((shut.filter - low_pass(800.)).abs() < 0.0001);
+        assert!(shut.filter < half.filter && half.filter < open.filter);
+        assert!(shut.gains[1] < half.gains[1] && half.gains[1] < open.gains[1]);
     }
 
     struct Tone(usize);

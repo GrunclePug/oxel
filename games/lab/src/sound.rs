@@ -1,6 +1,7 @@
 //! Connect the ears of the current window to the ticking world. Replays and
 //! background worlds have no connection and never open an audio device.
 mod air;
+mod banks;
 mod contacts;
 #[cfg(test)]
 mod tests;
@@ -161,9 +162,18 @@ impl Ears {
             self.follows
                 .filter(|(card, _)| *card == here.card)
                 .map(|_| velocity),
-            mix.cab,
-            mix.underwater,
+            mix,
         );
+        let probe = |source: Location| {
+            let offset = DVec3::from(source.relative_to(at));
+            if !(1. ..oxel_audio::live::REACH).contains(&offset.length()) {
+                return 0.;
+            }
+            oxel_audio::occlusion::obstruction(&self.listener, offset, |_, end| {
+                air::blocked(world, report, source, at.translated(end.to_array()))
+            })
+        };
+        let now = world.graph().now().seconds();
         let mut nearest_wake = f64::INFINITY;
         for ((card, craft), shown) in crafts.iter().zip(report.crafts.iter()) {
             if shown.at.chart != at.chart || airless(shown) {
@@ -171,8 +181,15 @@ impl Ears {
             }
             // With normal pitch in slow motion the delay line runs in wall time.
             let relative = (DVec3::from(shown.velocity) - velocity) * self.velocity_scale;
+            // Keep the three engine outlets and wheels behind the same
+            // screen. A gear change or a new contact cannot move it.
+            let cover = FLEET
+                .iter()
+                .position(|c| c == *card)
+                .map_or(0., |i| contacts.screens[i].update(now, || probe(shown.at)));
             let path = |source: Location, wet| {
                 Path::new(&self.listener, source.relative_to(at).into(), relative, wet)
+                    .occluded(cover)
             };
             if let Some(i) = [
                 crate::craft::ship::LANDER,
@@ -287,6 +304,7 @@ impl Ears {
                 DVec3::ZERO,
                 !surface && submerged(world, point),
             )
+            .occluded(probe(point))
         });
         tick.events = contacts.events;
         (tick, mix)

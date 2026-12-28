@@ -8,7 +8,7 @@ pub(super) struct Surroundings {
     last: Option<(Time, Location)>,
     eye: Option<(Time, Location)>,
     shelter: f64,
-    patches: Vec<(Location, f64, f64)>,
+    banks: super::banks::Banks,
 }
 
 // Test a segment in a part's own axes. A body containing either end
@@ -66,9 +66,9 @@ impl Surroundings {
         listener: &Listener,
         at: Location,
         velocity: Option<DVec3>,
-        cab: bool,
-        underwater: bool,
+        mix: super::Mix,
     ) -> Weather {
+        let (cab, underwater) = (mix.cab, mix.underwater);
         let now = world.graph().now();
         let previous = self.eye.replace((now, at));
         // The free eye has no craft velocity. Ignore teleports and clock resets.
@@ -110,22 +110,9 @@ impl Surroundings {
             } else {
                 1.
             };
-            self.patches.clear();
-            for z in -2..=2 {
-                for x in -2..=2 {
-                    let p = at.translated([6. * f64::from(x), 0., 6. * f64::from(z)]);
-                    let bed = world.sample(p);
-                    if bed.water > 0.02 {
-                        continue;
-                    }
-                    let grass = (bed.turf[0] + bed.turf[1]).min(1.);
-                    if grass > 0. || bed.crowns > 0. {
-                        let base = p.translated([0., bed.height - p.local[1], 0.]);
-                        self.patches.push((base, grass, bed.crowns));
-                    }
-                }
-            }
+            self.banks.survey(world, report, listener, at);
         }
+        self.banks.water(world, listener, at, &mut weather);
         let shade = 1. - 0.67 * ground.crowns.clamp(0., 1.) * (1. - above / 12.).clamp(0., 1.);
         let relative = wind * self.shelter * shade - velocity;
         let up = listener.right.cross(listener.forward);
@@ -149,9 +136,9 @@ impl Surroundings {
             }
             let speed = (DVec3::from(world.wind_at(p, h)) - v).length() as f32;
             let level = (speed / 12.).min(2.).powi(2) * strength * if cab { 0.2 } else { 1. };
-            out.add(listener, offset, level, speed);
+            out.part(listener, offset, level, speed, self.banks.cover(offset));
         };
-        for &(base, grass, cover) in &self.patches {
+        for &(base, grass, cover) in &self.banks.plants {
             add(
                 &mut weather.grass,
                 base.translated([0., 0.35, 0.]),
@@ -182,10 +169,20 @@ impl Surroundings {
                     );
                 }
             }
-            if let Some(line) = &woods.line {
+            if let Some(line) = &woods.line
+                && line.ends.iter().all(|p| p.chart == at.chart)
+            {
                 let [a, b] = line.ends;
                 let middle = a.translated(b.relative_to(a).map(|d| 0.5 * d));
-                add(&mut weather.wires, middle, 2., 0.09, DVec3::ZERO);
+                let speed = DVec3::from(world.wind_at(middle, 2.)).length() as f32;
+                let level = 0.026 * (speed / 12.).min(2.).powi(2) * if cab { 0.2 } else { 1. };
+                weather.wires.line(
+                    listener,
+                    line.ends.map(|p| DVec3::from(p.relative_to(at))),
+                    level,
+                    speed,
+                    |p| self.banks.cover(p),
+                );
             }
         }
         for boat in report

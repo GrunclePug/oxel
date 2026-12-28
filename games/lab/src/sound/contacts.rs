@@ -39,6 +39,7 @@ fn floor(world: &Domain, at: Location) -> Material {
 #[derive(Default)]
 pub(super) struct Contacts {
     pub events: Events,
+    pub screens: [oxel_audio::occlusion::Screen; FLEET.len()],
     pub surroundings: super::air::Surroundings,
     previous: Option<Time>,
     steps: Option<(u64, [bool; 2])>,
