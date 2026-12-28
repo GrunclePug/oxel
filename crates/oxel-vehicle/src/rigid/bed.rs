@@ -43,11 +43,14 @@ fn dug(slip: f64) -> f64 {
 /// Turnage 1975, AFWL-TR-74-315, table II). The factor is fitted to the angles at which a
 /// braked rigid wheel met loose dry sand at 5 to 74 % of skid (AD0451678, 1964, figures 27 to
 /// 37). They are read to some 1.5 degrees, which gives 4 to 5. The nearly locked pneumatic
-/// tyre in table II still sinks farther. Keep the mean through the measured arc
-/// angles. Fit the last part of the wedge to that tyre on the denser bed.
+/// tyre in table II still sinks farther. Beyond the last measured arc,
+/// interpolate to the full wedge on the denser bed. Its size at lock
+/// already accounts for the skid over the whole arc.
 fn shoved(skid: f64, packed: f64) -> f64 {
-    let locking = ((skid - 0.74) / (1. - 0.74)).max(0.);
-    1. + (4.5 + (0.5 + 0.25 * packed) * locking) * skid * skid
+    const LAST: f64 = 0.74;
+    let sliding = skid.min(LAST);
+    let locking = (skid - sliding) / (1. - LAST);
+    lerp(1. + 4.5 * sliding * sliding, 6. + 0.25 * packed, locking)
 }
 
 /// Dry sand carries a wheel better at speed. The sand number of the same pull at
@@ -156,14 +159,17 @@ impl Footing {
         if drives { whole.min(self.most) } else { whole }
     }
     fn towards(self, b: Self, t: f64) -> Self {
+        self.between(b, t, t)
+    }
+    fn between(self, b: Self, t: f64, depth: f64) -> Self {
         Self {
             grip: lerp(self.grip, b.grip, t),
             drag: lerp(self.drag, b.drag, t),
             deeper: lerp(self.deeper, b.deeper, t),
             most: lerp(self.most, b.most, t),
-            sinkage: lerp(self.sinkage, b.sinkage, t),
-            first: lerp(self.first, b.first, t),
-            dragged: lerp(self.dragged, b.dragged, t),
+            sinkage: lerp(self.sinkage, b.sinkage, depth),
+            first: lerp(self.first, b.first, depth),
+            dragged: lerp(self.dragged, b.dragged, depth),
         }
     }
 }
@@ -238,8 +244,20 @@ impl Track {
         let k = SLIPS
             .partition_point(|&s| s < slip)
             .clamp(1, SLIPS.len() - 1);
-        let t = (slip - SLIPS[k - 1]) / (SLIPS[k] - SLIPS[k - 1]);
-        let [low, high] = [&rows[0].1, &rows[1].1].map(|r| r[k - 1].towards(r[k], t));
+        let (a, b) = (SLIPS[k - 1], SLIPS[k]);
+        let t = (slip - a) / (b - a);
+        // Shear is tabulated against slip. For a braked wheel interpolate
+        // the depths against the volume the tread shoves ahead of it.
+        // Linear interpolation in skid overestimates that quadratic rise,
+        // most noticeably under light braking on a ribbed road tyre.
+        let depth = if braked {
+            let packed = self.bed.sand * self.bed.packing;
+            let from = shoved(a, packed);
+            (shoved(slip, packed) - from) / (shoved(b, packed) - from)
+        } else {
+            t
+        };
+        let [low, high] = [&rows[0].1, &rows[1].1].map(|r| r[k - 1].between(r[k], t, depth));
         low.towards(high, load / f64::from(octave).exp2() - 1.)
     }
 

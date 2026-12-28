@@ -41,12 +41,15 @@ const ALOFT: f64 = 1000.;
 impl Carriage {
     /// A wheel that rolls with this slip, 1 when it turns on the spot and
     /// negative when it is braked, at a speed of the rim or of the travel in
-    /// m/s, whichever is higher.
+    /// m/s, whichever is higher. Set the spin for the loaded rolling radius.
+    /// Using the free radius would brake even the rolling reference wheel.
     pub fn slipping(load: f64, speed: f64, slip: f64) -> Self {
+        let tyre = pickup::TYRE;
+        let radius = tyre.radius - (load / tyre.stiffness).clamp(0., tyre.deepest());
         Self::held(
             load,
             speed * (1. - slip.max(0.)),
-            speed * (1. + slip.min(0.)) / RADIUS,
+            speed * (1. + slip.min(0.)) / radius,
         )
     }
     pub fn held(load: f64, speed: f64, omega: f64) -> Self {
