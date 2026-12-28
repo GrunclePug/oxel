@@ -79,6 +79,10 @@ world snapshot, propagation paths and mixer as a live game.
 
 - `the_ball_shows_the_measured_decay_all_the_way_to_rest` checks the water
   footprint and measured heave through 6 s, including the late swings.
+  `the_heave_ball_marks_the_equator_between_the_two_shells` checks the
+  boundary between the matte black paint and the unpainted metal.
+  `the_second_crest_ring_clears_the_equator_at_rest` checks that the
+  resting equator and the reference ring are separate in the opening view.
 - `dam_comparison_starts_at_overflow_and_follows_the_crest` requires the full
   32 s from overflow, with the reference over the actual retreating crest.
 - `the_board_compares_at_the_same_point_and_never_extrapolates` rejects

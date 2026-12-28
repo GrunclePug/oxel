@@ -15,7 +15,7 @@ use oxel_ground::{
 };
 use oxel_vehicle::rigid::{RADIUS, WIDTH};
 use std::{
-    f64::consts::{FRAC_1_SQRT_2, PI, TAU},
+    f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU},
     ops::Range,
     sync::Arc,
 };
@@ -596,34 +596,34 @@ pub fn wheel_in_mud() -> Scene {
     )
 }
 
-/// Smooth UV-sphere skin with radial outward normals (no lathe faceting).
-fn smooth_ball(radius: f64, colour: [f32; 3], rough: f32) -> Form {
-    const RINGS: usize = 20;
-    const SLICES: usize = 36;
+/// Both shells share the equator's position and normal. Keep a row of
+/// vertices for each finish so that no triangle blends the two colours.
+fn smooth_ball(radius: f64, [lower, upper]: [mesh::Look; 2]) -> Form {
+    const ROWS: i32 = 12;
+    const SLICES: u32 = 48;
     let r = radius as f32;
     let mut mesh = Triangles::default();
-    for i in 0..=RINGS {
-        let theta = PI * i as f64 / RINGS as f64;
-        let (st, ct) = theta.sin_cos();
-        for j in 0..=SLICES {
-            let phi = TAU * j as f64 / SLICES as f64;
-            let (sp, cp) = phi.sin_cos();
-            let n = [(st * cp) as f32, (-ct) as f32, (st * sp) as f32];
-            mesh.corners.push(Corner {
-                at: n.map(|c| c * r),
-                normal: n,
-                colour,
-                rough,
-                metal: 0.,
-            });
-        }
-    }
-    let stride = (SLICES + 1) as u32;
-    for i in 0..RINGS as u32 {
-        for j in 0..SLICES as u32 {
-            let a = i * stride + j;
-            let b = a + stride;
-            mesh.indices.extend([a, b, b + 1, a, b + 1, a + 1]);
+    for (start, finish) in [(-ROWS, lower), (0, upper)] {
+        for i in start..=start + ROWS {
+            let first = mesh.corners.len() as u32;
+            let (y, out) = (FRAC_PI_2 * f64::from(i) / f64::from(ROWS)).sin_cos();
+            for j in 0..SLICES {
+                let (s, c) = (TAU * f64::from(j) / f64::from(SLICES)).sin_cos();
+                let n = [(out * c) as f32, y as f32, (out * s) as f32];
+                mesh.corners.push(Corner {
+                    at: n.map(|c| c * r),
+                    normal: n,
+                    colour: finish.colour,
+                    rough: finish.rough,
+                    metal: finish.metal,
+                });
+                if i > start {
+                    let a = first + j;
+                    let b = first + (j + 1) % SLICES;
+                    mesh.indices
+                        .extend([a - SLICES, a, b, a - SLICES, b, b - SLICES]);
+                }
+            }
         }
     }
     Form::Skin(Skin(Arc::new(mesh)))
@@ -661,7 +661,7 @@ pub fn ball_into_sand() -> Scene {
     };
     let corners = [[-2.25; 2], [2.25; 2]];
     let mut world = Domain::new_box(Stand::new(ground, corners, -0.3).rims(0.05, ALL), corners);
-    let concrete = smooth_ball(BALL, [0.46, 0.45, 0.43], 0.92);
+    let concrete = smooth_ball(BALL, [mesh::look([0.46, 0.45, 0.43], 0.92, 0.); 2]);
     let show = drop_a_ball(&mut world, BALL, 850., at(0.03, 5. + BALL, 0.02), concrete);
     let first = show(&world);
     let graph = Graph {
@@ -719,19 +719,18 @@ pub fn ball_into_water() -> Scene {
         measured: vec![trace],
         ours: vec![[0., start]],
     };
-    let show = drop_a_ball(
-        &mut world,
-        BALL,
-        7.056,
-        at(0., DEEP + start, 0.),
-        Form::Ball { radius: BALL },
-    );
+    // Section 2.1 of the experiment. The upper aluminium shell was
+    // painted matte black to suppress reflections during optical tracking.
+    let alloy = mesh::look([0.88, 0.90, 0.92], 0.34, 1.);
+    let black = mesh::look([0.018, 0.017, 0.019], 0.82, 0.);
+    let sphere = smooth_ball(BALL, [alloy, black]);
+    let show = drop_a_ball(&mut world, BALL, 7.056, at(0., DEEP + start, 0.), sphere);
     let first = show(&world);
     let mut scene = Scene::new(
         world,
-        "The ring marks the second crest of a 30 cm ball. The real ball settles within 6 s. Compare the remaining swing in this reflecting tank.",
+        "Watch the equator of the 30 cm ball. The ring marks its measured crest of 55 mm at 1.60 s. The real ball settles within 6 s. This one keeps swinging.",
         6.,
-        view(at(0., DEEP, 0.), 2.6, 0.6, 0.3),
+        view(at(0., DEEP + 0.05, 0.), 1.4, -FRAC_PI_2, 0.1),
         graph,
         move |world, seen, dt| {
             world.step_empty(dt, Location::ZERO);
@@ -1095,6 +1094,48 @@ mod tests {
         assert_eq!(load, 436.);
         assert!((depth - level + world.sample(Location::ZERO).height).abs() < 1e-8);
         assert_eq!(graph.reference_at(load), Some(0.104));
+    }
+
+    #[test]
+    fn the_heave_ball_marks_the_equator_between_the_two_shells() {
+        let Scene { play, .. } = ball_into_water();
+        let Form::Skin(skin) = &play.seen.bodies[0].form else {
+            panic!("the upper and lower shells need distinct finishes");
+        };
+        let mut rim = [0; 2];
+        for face in skin.0.indices.chunks_exact(3) {
+            let points = [0, 1, 2].map(|k| &skin.0.corners[face[k] as usize]);
+            let top = points.iter().map(|c| c.at[1]).sum::<f32>() > 0.;
+            for p in points {
+                if top {
+                    assert!(p.at[1] >= -1e-7 && p.rough >= 0.6 && p.metal == 0.);
+                    assert!(p.colour.iter().all(|&channel| channel < 0.05));
+                } else {
+                    assert!(p.at[1] <= 1e-7 && p.metal == 1.);
+                    assert!(p.colour.iter().all(|&channel| channel > 0.5));
+                }
+                if p.at[1].abs() < 1e-7 {
+                    assert!((p.at[0].hypot(p.at[2]) - 0.15).abs() < 1e-6);
+                    rim[usize::from(top)] += 1;
+                }
+            }
+        }
+        assert!(rim.iter().all(|&count| count > 0));
+    }
+
+    #[test]
+    fn the_second_crest_ring_clears_the_equator_at_rest() {
+        let Scene { play, .. } = ball_into_water();
+        let view = &play.seen.view;
+        let rest = at(0., 0.9, 0.);
+        let [x, rise, z] = play.seen.outlines[0][0].relative_to(rest);
+        let height = view.middle.relative_to(rest)[1] + view.range * view.pitch.sin();
+        let distance = view.range * view.pitch.cos();
+        // Look down to the near side of the ring and the far side of the
+        // equator. The entire reference should appear above the resting band.
+        let ring = (height - rise) / (distance - x.hypot(z));
+        let equator = height / (distance + 0.15);
+        assert!(ring < equator, "ring {ring}, equator {equator}");
     }
 
     #[test]
