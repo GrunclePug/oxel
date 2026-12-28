@@ -66,7 +66,9 @@ impl crate::Domain {
             seed,
             generator,
             &clouds::schema(),
-            PAGE_CACHE_BYTES,
+            // A wet trail touches thousands of scattered pages at once.
+            // Keep up to one quarter of the slot in memory while it is open.
+            (limit_bytes / 4).clamp(PAGE_CACHE_BYTES as u64, 256 << 20) as usize,
             limit_bytes,
         )?;
         self.attach_store(Store::from_db(

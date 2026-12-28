@@ -89,6 +89,8 @@ Run these with the simulation profile of nextest.
 | oxel-ground | `closing_during_the_first_look_leaves_the_next_rows_unread`, `closing_between_read_and_draw_discards_the_unfinished_grid` | Closing a live grid stops both passes before taking more rows and leaves no partly updated picture. |
 | oxel-lab | `closing_either_prevents_the_first_save_or_waits_for_it`, `the_starting_wheel_loads_before_the_first_contact` | Closing during startup either prevents the slot from opening or waits for it. Also quit just after travelling and reopen each visited slot. Even with a cold shader cache the Linux process must return success within two seconds. |
 | oxel-ground | `a_live_print_sends_only_its_changed_cells` | One new tyre mark changes just its cell. A veil keeps the existing allocation and changes no shape. Removing a mark still clears the old shape. |
+| oxel-ground (store) | `successive_saves_compare_against_the_same_generated_ground` | Fill, drain and empty a cell. Read the published depth after each save. The writer must visit the generator only on the first edit. |
+| oxel-ground (store) | `closing_and_explicit_saves_do_not_wait_for_the_slot_timer` | A flush covers all queued changes at once. Closing the channel with a pending edit still delivers that edit. Repeat the live quit check after driving for a minute on wet ground and reopening the slot. |
 | oxel-lab | `every_surface_has_motion_and_a_picture_test` | The solid floor writes motion, and its shadow fragment only writes depth. |
 
 # Driving guards

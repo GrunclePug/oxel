@@ -3,7 +3,13 @@
 use super::*;
 use crate::checkpoint::invalid;
 use oxel_chunks::{Address, Edit, WorldStore};
-use std::{io, path::Path, sync::mpsc, thread};
+use std::{
+    io,
+    path::Path,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
 mod balance;
 mod bands;
 mod clouds;
@@ -55,6 +61,10 @@ struct FineBox {
 const QUEUE: usize = 1;
 const CACHE: usize = 8;
 const PAGE_CACHE_BYTES: usize = 4 * 1024 * 1024;
+const SLOT_INTERVAL: Duration = Duration::from_secs(1);
+// The same trail can change in dozens of consecutive saves. The writer
+// keeps at most this many original sheets across ground commits.
+const ORIGINALS: usize = (96 << 20) / size_of::<[GroundCell; SIDE * SIDE]>();
 
 struct State {
     pending: KeyMap<Tile>,
@@ -90,6 +100,21 @@ impl State {
 enum Work {
     Dirty,
     Flush(mpsc::Sender<()>),
+}
+
+// Coalesce automatic saves of a local slot while the previous publication
+// is still recent. An explicit flush or a closing channel cuts the wait short.
+fn next_work(rx: &mpsc::Receiver<Work>, after: Option<Instant>) -> Option<Work> {
+    let mut job = rx.recv().ok()?;
+    if let Some(due) = after {
+        while matches!(job, Work::Dirty)
+            && let Some(wait) = due.checked_duration_since(Instant::now())
+            && let Ok(next) = rx.recv_timeout(wait)
+        {
+            job = next;
+        }
+    }
+    Some(job)
 }
 
 struct Writer {
@@ -134,13 +159,26 @@ impl Writer {
         dirty: &[(Key, Tile)],
         ledger: balance::Transfer,
         air: Option<(&mut clouds::Cursor, clouds::Snapshot)>,
+        originals: &mut KeyMap<Vec<GroundCell>>,
     ) -> io::Result<()> {
         let parent = self.db.head()?;
         let sources = ledger.supplies();
-        let saved: Vec<_> = dirty
-            .iter()
-            .map(|(key, t)| bands::encode(&self.site, *key, t).map(|b| (address(*key), b)))
-            .collect::<io::Result<_>>()?;
+        let mut saved = Vec::with_capacity(dirty.len());
+        if originals.len() + dirty.len() > ORIGINALS {
+            // Prefer the same sorted prefix on every pass, even when a
+            // single batch outgrows the budget.
+            let keep = &dirty[..dirty.len().min(ORIGINALS)];
+            originals.retain(|k, _| keep.binary_search_by_key(k, |(key, _)| *key).is_ok());
+        }
+        for (key, tile) in dirty {
+            let base = originals
+                .remove(key)
+                .unwrap_or_else(|| self.site.tile(*key));
+            saved.push((address(*key), bands::encode(&base, tile)?));
+            if originals.len() < ORIGINALS {
+                originals.insert(*key, base);
+            }
+        }
         let mut edits = Vec::new();
         for (a, new) in &saved {
             let old = self.db.read_cube(parent.root, *a)?;
@@ -188,7 +226,9 @@ impl Writer {
 
     fn run(&self, rx: mpsc::Receiver<Work>) {
         let mut cursor = clouds::Cursor::default();
-        for job in rx {
+        let mut originals = KeyMap::default();
+        let mut after = None;
+        while let Some(job) = next_work(&rx, after) {
             #[cfg(test)]
             let _gate = self.disk.lock().expect("disk gate");
             // A signal covers all current dirty keys. Another change while
@@ -205,8 +245,15 @@ impl Writer {
             };
             dirty.sort_unstable_by_key(|(k, _)| *k);
             if !dirty.is_empty() || air.is_some() {
-                let result =
-                    self.commit(&dirty, ledger, air.map(|snapshot| (&mut cursor, snapshot)));
+                if self.db.capacity().is_some() {
+                    after = Some(Instant::now() + SLOT_INTERVAL);
+                }
+                let result = self.commit(
+                    &dirty,
+                    ledger,
+                    air.map(|snapshot| (&mut cursor, snapshot)),
+                    &mut originals,
+                );
                 let mut state = self.state.lock().expect("store lock");
                 if let Err(error) = result {
                     state.fail(error);
@@ -949,6 +996,60 @@ fn a_deferred_change_above_a_permanent_leaf_is_saved() -> io::Result<()> {
     other.open_store(&path, 1, 2, 3)?;
     let map = &other.bed.map;
     assert_eq!(map.leaf_cell(map.leaf_ids[&[0, 0]], 0), visible);
+    Ok(())
+}
+
+#[test]
+fn closing_and_explicit_saves_do_not_wait_for_the_slot_timer() {
+    let (sender, rx) = mpsc::channel();
+    let later = Some(Instant::now() + Duration::from_secs(60));
+    let (done, _) = mpsc::channel();
+    sender.send(Work::Dirty).unwrap();
+    sender.send(Work::Dirty).unwrap();
+    sender.send(Work::Flush(done)).unwrap();
+    assert!(matches!(next_work(&rx, later), Some(Work::Flush(_))));
+    sender.send(Work::Dirty).unwrap();
+    drop(sender);
+    assert!(matches!(next_work(&rx, later), Some(Work::Dirty)));
+    assert!(next_work(&rx, later).is_none());
+}
+
+#[test]
+fn successive_saves_compare_against_the_same_generated_ground() -> io::Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = Arc::new(AtomicUsize::default());
+    let count = calls.clone();
+    let site = Site::new(Arc::new(move |_: [f64; 2]| {
+        count.fetch_add(1, Ordering::Relaxed);
+        crate::Column::default()
+    }));
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("edits");
+    let key = [-8, 25];
+    let mut patch = Patch::new(key, &site, 0);
+    let mut map = Atlas::new(site.clone());
+    map.store = Some(Store::open(site.clone(), &path, 7, 42, 1)?);
+    for depth in [0.5, 0.125, 0.] {
+        patch.data[53].env.water.depth = depth;
+        let saved = Archive::exact(&mut patch);
+        calls.store(0, Ordering::Relaxed);
+        map.sleep_tiles(vec![(key, saved)], false);
+        map.flush()?;
+        if depth < 0.5 {
+            assert_eq!(calls.load(Ordering::Relaxed), 0);
+        }
+        let writer = &map.store.as_ref().unwrap().writer;
+        let bands = writer.db.read_head_cube(address(key))?;
+        let tile = bands::decode(&site, key, bands)?;
+        assert_eq!(
+            tile.archive.exact.as_ref().unwrap().data[53]
+                .env
+                .water
+                .depth,
+            depth
+        );
+    }
     Ok(())
 }
 

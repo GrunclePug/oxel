@@ -276,20 +276,19 @@ pub(super) fn decode_prefix(data: &mut [GroundCell; 4], bands: Bands) -> io::Res
     decode_columns(data, &mut Rubble::new(4), prefix, 2)
 }
 
-pub(super) fn encode(site: &Site, key: Key, saved: &Tile) -> io::Result<Bands> {
+pub(super) fn encode(base: &[GroundCell], saved: &Tile) -> io::Result<Bands> {
     let exact = saved
         .archive
         .exact
         .as_ref()
         .ok_or_else(|| invalid("expected exact ground"))?;
-    let base = site.tile(key);
-    let mut bands = encode_columns(&base, &exact.data, &exact.rubble, SIDE);
+    let mut bands = encode_columns(base, &exact.data, &exact.rubble, SIDE);
     let meta = postcard::to_allocvec(&(&saved.reliefs.resolve(), &saved.fine)).map_err(invalid)?;
     // The writer receives a separately measured inventory with the patch.
     // Count the actual cells here to catch a changed or dropped column.
     let mut stocks = crate::Inventory::from_cells(&exact.data, CELL * CELL);
     let initial = saved.fine.as_ref().map_or_else(
-        || crate::Inventory::from_cells(&base, CELL * CELL),
+        || crate::Inventory::from_cells(base, CELL * CELL),
         |f| f.baseline,
     );
     stocks.offset_bed(&initial, -1.);
@@ -298,7 +297,7 @@ pub(super) fn encode(site: &Site, key: Key, saved: &Tile) -> io::Result<Bands> {
     }
     balance::insert(&mut bands, &stocks)?;
     bands.insert(META, meta);
-    let header = far::Header::measure(&base, &saved.archive);
+    let header = far::Header::measure(base, &saved.archive);
     saved.page.get_or_init(|| header.sample(&saved.archive));
     bands.insert(far::BAND, postcard::to_allocvec(&header).map_err(invalid)?);
     Ok(bands)
@@ -612,7 +611,7 @@ mod tests {
             reliefs: Default::default(),
             fine: None,
         };
-        let bands = encode(&site, key, &saved)?;
+        let bands = encode(&site.tile(key), &saved)?;
         for step in STEPS {
             let band = Band {
                 step,
@@ -630,7 +629,7 @@ mod tests {
             postcard::to_allocvec(&(&e.data, &e.rubble)).unwrap()
         );
         assert_eq!(back.archive.difference(), saved.archive.difference());
-        assert_eq!(encode(&site, key, &back)?, bands);
+        assert_eq!(encode(&site.tile(key), &back)?, bands);
         let mut corrupt = bands;
         let band = Band {
             step: 1,

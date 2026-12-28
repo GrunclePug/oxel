@@ -395,7 +395,7 @@ fn distant_physics_reads_real_samples_and_accounts_for_off_grid_stock() -> io::R
         reliefs: Default::default(),
         fine: None,
     };
-    let mut all = bands::encode(&site, key, &tile)?;
+    let mut all = bands::encode(&site.tile(key), &tile)?;
     let mut damaged = all.clone();
     let mut header = Header::measure(&site.tile(key), &tile.archive);
     header.volumes[0].water += 1.;
