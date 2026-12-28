@@ -30,7 +30,7 @@ struct Picked {
     at: vec4f,     // its foot and its size across
     more: vec4f,   // turn and gust, height, share of pieces left, their spread
     tilt: vec2f,   // rise of the ground along x and z
-    bits: u32,     // kind with `FLOOR_FREE` and `FLOOR_EVEN`, dice of its colour, open sky, damp
+    bits: u32,     // kind with `FLOOR_FREE` and `FLOOR_EVEN`, colour, open sky, then damp or snow
     bin: u32,      // low 9 bits are the bin, above that the slot in floor_plants
 }
 const FLOOR_KIND=63u;
@@ -212,7 +212,14 @@ fn floor_put(p:Picked) {
     // Snow bends soft stems down long before it covers them, so only the tallest look out. It
     // fills moss and litter too, of which no tips pierce it.
     let under=lies.y/max(kind.size.y*grown,0.01);
-    let bent=select(1.-smoothstep(0.25,0.6,under+0.3*(dice-0.5)),1.,kind.size.z>1.5);
+    // Half-metre prairie grass settles to 10–20 cm as snow accumulates
+    // (The Cryosphere 10, 329, 2016). Old stems vary in stiffness.
+    var cover=0.;
+    if blade {
+        cover=(0.86-0.14*dice)*under/(0.015+0.044*dice+under);
+        if under>=1.-cover { return; }
+    }
+    let bent=select(1.-smoothstep(0.25,0.6,under+0.3*(dice-0.5)),1.,blade || kind.size.z>1.5);
     let stays=grown*torn*dry*bent;
     var left=stays*floor_left(keep,rank);
     if stone {
@@ -228,7 +235,10 @@ fn floor_put(p:Picked) {
     let high=left;
     if stays<=0.01 || lies.y>kind.size.y*grown*bent { return; }
     var p:Picked;
-    p.bits=number|((b>>24u)<<8u)|(c&0xffff0000u);
+    // Seven bits of moisture above freezing, or of snow load. Both
+    // casts of the shadow and both positions use the same bend.
+    let weather=select(127u-(c>>25u),127u+u32(round(128.*cover)),cover>0.);
+    p.bits=number|((b>>24u)<<8u)|(c&0xff0000u)|(weather<<24u);
     p.tilt=vec2f(0.);
 
     // How many of its pieces show there, or how fine a stiff thing is.
@@ -450,7 +460,9 @@ fn floor_place_at(a:FloorIn, own:Picked, maps:FloorMaps, ground_map:texture_2d_a
     var press=vec4f(FREE,0.,0.,0.);
     if !free { press=floor_press_at(own.at.xz+foot,maps,pressure,false); }
     let tall=max(kind.size.y*own.more.y,0.01);
-    let stands=clamp(floor_stands(press,tall)/tall,0.,1.);
+    let cover=max(0.,(f32(own.bits>>24u)-127.)*(1./128.));
+    let upright=clamp(floor_stands(press,tall)/tall,0.,1.);
+    let stands=min(upright,1.-cover);
     var lying=vec2f(0.);
     if plant {
         let laid=sqrt(1.-stands*stands);
@@ -466,11 +478,14 @@ fn floor_place_at(a:FloorIn, own:Picked, maps:FloorMaps, ground_map:texture_2d_a
             let beside=vec2f(-along.y,along.x);
             flat+=foot+beside*(dot(flat,beside)*FLOOR_SPREADS*(1.-stands));
         }
-        flat+=press.yz*(up*0.85*laid);
+        // Snow bends the tuft in its own direction. A stronger
+        // push from a passing tyre still leaves the track facing its way.
+        let way=select(press.yz,turn,stands<upright);
+        flat+=way*(up*0.85*laid);
         // Without a way to go it is spread to all sides.
-        flat+=(flat-foot)*(0.35*laid*(1.-length(press.yz)));
+        flat+=(flat-foot)*(0.35*laid*(1.-length(way)));
         // That face looks up, and back to where the push came from.
-        n=normalize(mix(n,vec3f(-0.25*press.y,1.,-0.25*press.z),0.8*laid));
+        n=normalize(mix(n,vec3f(-0.25*way.x,1.,-0.25*way.y),0.8*laid));
         // Gusts run across it with the wind, and each piece trembles in them.
         var local_wind=air.xy;
         for (var i=0u; i<4u; i++) {
@@ -620,7 +635,8 @@ fn floor_material(s:FloorOut)->Material {
     }
     let tint=f32((s.bits>>8u)&255u)*(1./255.);
     let sky=f32((s.bits>>16u)&255u)*(1./255.);
-    let damp=f32(s.bits>>24u)*(1./255.);
+    let weather=f32(s.bits>>24u)-127.;
+    let damp=max(0.,-weather*(1./127.));
     let piece=f32(s.page>>8u)*(1./255.);
     if page==127 {
         colour*=mix(0.78,1.25,piece)*mix(0.85,1.25,s.open);
@@ -632,6 +648,10 @@ fn floor_material(s:FloorOut)->Material {
         let head=array<vec3f,4>(vec3f(.36,.28,.095),vec3f(.085,.035,.009),
                             vec3f(.70,.69,.53),vec3f(.32,.18,.065));
         colour=head[(s.page>>8u)-252u]*mix(.77,1.16,tint);
+    }
+    if weather>0. {
+        let straw=vec3f(0.42,0.30,0.145)*mix(0.6,1.3,tint)*mix(0.65,1.,s.open);
+        colour=mix(colour,straw,saturate(1.75*weather*(1./128.)));
     }
     // As on a mown lawn: blades that lie away from the eye show it their shiny faces, and those
     // that lie towards it their tips and the shade between them.

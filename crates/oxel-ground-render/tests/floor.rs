@@ -567,6 +567,65 @@ fn nothing_stands_on_bare_rock() {
     stage.around = None;
     assert!(stage.green(&camera) < 0.001);
 }
+impl Stage {
+    fn snow(&mut self, snow_depth: f64) {
+        self.world = Domain::new_empty(move |_: [f64; 2]| Column {
+            soil: [0., 0.5, 0., 0.],
+            snow_depth,
+            snow_density: 300.,
+            ..Column::default()
+        });
+        self.world.step_empty(1. / 60., Location::ZERO);
+        self.around = None;
+    }
+}
+
+/// Compare an upright strip with the same one under snow. Even where
+/// its tip stands out, the blade lies over and loses its summer green.
+#[test]
+fn snow_bends_the_grass_and_leaves_pale_straw() {
+    let mut stage = Stage::new(&[at(4.5, 4.5, 0.)], [100., 200.], 0..1);
+    let (mut corners, indices) = sheet();
+    for v in corners.as_chunks_mut::<24>().0 {
+        // Narrow, opaque blade, with no extra width for neighbours.
+        let x = i16::from_le_bytes([v[0], v[1]]) / 6;
+        v[..2].copy_from_slice(&x.to_le_bytes());
+        v[23] = 255;
+    }
+    let mut kind = sheets([100., 200.], [1000., 2000.]);
+    kind.stands = Stands::Blades;
+    stage
+        .meadow
+        .floor
+        .shapes(&stage.gpu, &corners, &indices, &[kind]);
+    let camera = Orbit {
+        range: 1.6,
+        pitch: 0.,
+        ..stage.beside()
+    };
+    let mut see = |depth| {
+        stage.snow(depth);
+        let view = stage.picture(&camera);
+        let blade = |p: &image::Rgba<u8>| p[1] > 12;
+        let height = view.rows().filter(|row| row.clone().any(blade)).count() as f64;
+        let (mut count, mut x, mut red, mut green) = (0_f64, 0., 0., 0.);
+        for (i, _, p) in view.enumerate_pixels().filter(|(_, _, p)| blade(p)) {
+            count += 1.;
+            x += f64::from(i);
+            red += f64::from(p[0]);
+            green += f64::from(p[1]);
+        }
+        [height, x / count.max(1_f64), red / green.max(1.)]
+    };
+    let [bare, thin, thick, buried] = [0., 0.02, 0.10, 0.22].map(&mut see);
+    eprintln!("grass bare {bare:?}, thin {thin:?}, thick {thick:?}, buried {buried:?}");
+    assert!(bare[0] > 60. && bare[2] < 0.02);
+    assert!(thin[0] > 0.15 * bare[0] && thin[0] < 0.85 * bare[0]);
+    assert!((thin[1] - bare[1]).abs() > 0.12 * bare[0] && thin[2] > 0.5);
+    let top = 0.10 + 0.5 * thick[0] / bare[0];
+    assert!((0.11..0.21).contains(&top) && buried[0] == 0.);
+}
+
 /// Tips of all grass looked out of a field of snow, as evenly as pins, and shards of moss. Snow
 /// bends soft stems down long before it is as deep as they are high, and it fills moss.
 #[test]
@@ -584,14 +643,7 @@ fn only_thin_snow_leaves_grass_standing() {
         let (corners, indices) = sheet();
         let floor = &mut stage.meadow.floor;
         floor.shapes(&stage.gpu, &corners, &indices, &[kind]);
-        stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
-            soil: [0., 0.5, 0., 0.],
-            snow_depth,
-            snow_density: 300.,
-            ..Column::default()
-        });
-        stage.world.step_empty(1. / 60., Location::ZERO);
-        stage.around = None;
+        stage.snow(snow_depth);
         stage.green(&camera)
     };
     for stands in [Stands::Plant, Stands::Cloth] {

@@ -70,3 +70,13 @@ rise. Only grass catches the travelling light of a gust. The soil, water,
 collision shapes and plant roots keep their physical elevation. Beds
 of fallen needles and leaves keep four distinct crests even when the
 folds between them fit inside a pixel.
+
+## Grass under snow
+
+A half-metre prairie sward can settle to 10–20 cm as snow accumulates
+([The Cryosphere 10, 329–339, 2016](https://tc.copernicus.org/articles/10/329/2016/tc-10-329-2016.pdf#page=9)).
+The model uses this range for old stems. Snow depth divided by the
+unloaded height sets the bend. Stiffness varies between tufts. The
+surviving tips turn the colour of straw. The response to a shallow dusting
+and the colour transition are estimates. Tyres and bodies may bend them
+farther.
