@@ -16,7 +16,7 @@ use crate::craft::Card;
 pub use crate::craft::poles::Pole;
 use anyhow::{Result, bail};
 use egui::Color32;
-use oxel_divide::{Scenario, open};
+use oxel_divide::{Scenario, open, season};
 use oxel_ground::{CELL, Column, Domain, Geology, Location, Wind};
 use oxel_ground_render::{Mark, Sun, WaterKind};
 use oxel_planet::places::{PLACES, Place, planet};
@@ -59,11 +59,23 @@ pub struct Climate {
     latitude: f64,
     longitude: f64,
     height: f64,
-    /// Days since New Year. Where a map brings its own snow, no day of the weeks
-    /// around it is so warm that the snow would go.
+    north: f64,
+    /// Days since New Year.
     pub day: f64,
 }
 impl Climate {
+    /// Even with the clock stopped, place the sun on its path for this day.
+    fn sunlight(&self, local_seconds: f64) -> Sun {
+        use oxel_ground::sky::planet::EARTH;
+        let season = EARTH.season(self.day * EARTH.day);
+        let sun = EARTH.stands(self.latitude, season, local_seconds / EARTH.day);
+        let [x, up, z] = self.site().axes(sun.at);
+        sky(
+            x.atan2(z).to_degrees() as f32,
+            up.asin().to_degrees() as f32,
+        )
+    }
+
     pub fn site(&self) -> oxel_ground::sky::Site {
         let Self {
             latitude,
@@ -75,7 +87,7 @@ impl Climate {
             latitude,
             longitude,
             height,
-            ..Default::default()
+            north: self.north,
         }
     }
 }
@@ -214,6 +226,7 @@ const fn climate([latitude, longitude, height]: [f64; 3], day: f64) -> Climate {
         latitude,
         longitude,
         height,
+        north: std::f64::consts::PI,
         day,
     }
 }
@@ -342,15 +355,19 @@ const GROUNDS: [Site; 6] = [
 /// The first is where the lab starts. Each has a usual day there, and the wind
 /// stands where it shows the dust.
 pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
+    let divide = Climate {
+        north: 0.,
+        ..climate(season::SITE, season::DAY)
+    };
     vec![
         Map {
             key: "divide",
             label: "Divide",
             sites: Vec::from(DIVIDE),
-            sun: sky(81., 27.),
-            temperature: -2.,
+            sun: divide.sunlight(17. * crate::tuning::HOUR.one),
+            temperature: season::temperature(),
             wind: wind(4., 1.9, 0.01),
-            climate: climate([39.6, -105.9, 2600.], 25.),
+            climate: divide,
             water: WaterKind::Muddy,
             paint: [0.52, 0.075, 0.03],
             colour: Color32::from_rgb(139, 224, 193),
