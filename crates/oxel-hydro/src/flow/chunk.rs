@@ -376,11 +376,19 @@ impl Chunk {
         let mut fastest =
             (kernel.fastest)(&self.rows.depth, &self.rows.speed, ground.map(|g| &g.sag));
         let depth = |i: usize| self.rows.depth[i];
-        for i in (0..CELLS).filter(|_| self.waits()) {
-            let w = self.water(i);
-            if w.depth > depth(i) {
-                fastest = fastest
-                    .max(w.speed[0].abs() + w.speed[1].abs() + 2. * (kernel::G * w.depth).sqrt());
+        if let Some(came) = self.waiting() {
+            // Only a net arrival can raise the depth. The cells away
+            // from the shared faces have no entry on this clock.
+            for (i, &v) in came.volume.iter().enumerate() {
+                if v <= 0. {
+                    continue;
+                }
+                let w = self.water(i);
+                if w.depth > depth(i) {
+                    fastest = fastest.max(
+                        w.speed[0].abs() + w.speed[1].abs() + 2. * (kernel::G * w.depth).sqrt(),
+                    );
+                }
             }
         }
         // Water in the gutters of a wide cell is deeper and has less room.
