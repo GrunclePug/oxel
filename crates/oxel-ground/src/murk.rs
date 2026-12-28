@@ -1222,8 +1222,12 @@ fn foams(map: &mut Atlas, at: Location, sigma: f64, air: f64) {
                 continue;
             }
             water.cargo[0] = (water.cargo[0] + more).min(water.depth);
-            if map.water.detail != crate::WaterDetail::Off {
-                map.replan |= tile.wake_water();
+            // Bubbles ride the current. They add neither water nor
+            // momentum, so need no fine wave front around this tile.
+            if map.water.detail != crate::WaterDetail::Off
+                && water.cargo[0] > crate::dynamics::FROTH
+            {
+                map.replan |= tile.rouse();
             }
             tile.touch_cell(map.serial, c);
         }
@@ -1608,6 +1612,31 @@ mod tests {
             let own = share(p) / all;
             assert!((alone - 1. - 2. * own * own).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn surfaced_air_does_not_launch_a_wave() {
+        let mut world = Domain::new_empty(|_: [f64; 2]| Column {
+            height: -1.,
+            water_level: Some(0.),
+            ..Column::default()
+        });
+        let map = &mut world.bed.map;
+        let k = map.ensure([0, 0], 2);
+        let at = map.patches[k].point(5);
+        let area = map.patches[k].area();
+        let before = map.patches[k].data[5].env.water;
+        foams(map, at, 0., 1e-10);
+        assert_eq!(map.patches[k].awake, 0.);
+        foams(map, at, 0., 1e-3);
+        let t = &map.patches[k];
+        assert!(t.awake > 0. && t.wake.is_none());
+        let after = t.data[5].env.water;
+        assert!((after.cargo[0] * area - (1e-3 + 1e-10)).abs() < 1e-14);
+        assert_eq!(
+            [before.depth, before.vx, before.vz],
+            [after.depth, after.vx, after.vz]
+        );
     }
 
     #[test]

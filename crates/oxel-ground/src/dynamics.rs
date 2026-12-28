@@ -1040,7 +1040,7 @@ const SIPS: f64 = 1e-4;
 const PRESSES: f64 = 0.05;
 /// Air in the water below which nobody sees its foam fade, m. In bubbles of 2 mm it covers
 /// less than a hundredth of the water.
-const FROTH: f64 = 1e-5;
+pub(crate) const FROTH: f64 = 1e-5;
 /// Whether a cell may not wait for that turn: its water runs through more than half of a
 /// cell meanwhile and may take soil along, it carries foam, or something stirred it. A film
 /// in the hollows of rough ground is too thin for bubbles.
