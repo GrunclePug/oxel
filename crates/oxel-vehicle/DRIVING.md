@@ -31,6 +31,12 @@ they asked for, so they do not plant a boot to undo it. In the air the
 hands line up the front tyre for landing. Moving the torso exchanges
 angular momentum with the machine until the wheels take load again.
 
+With full help the rider also eases out the clutch when the rear wheel
+has to spin up the engine. As the bike slows, weight leaves the rear
+wheel and the rider can let the clutch transmit less torque. The
+[Motorcycle Operator Manual](https://msf-usa.org/wp-content/uploads/2023/02/motorcycle-operator-manual.pdf#page=12)
+describes the risk of a rear skid on a hurried shift into a bend.
+
 ## What is fitted in Some
 
 * **Rally car** — mechanical only. [FIA Appendix J, article 254A](https://argent.fia.com/web/fia-public.nsf/AA14B02E46310FC5C1257A8A00392E92/%24FILE/254A%20%2812-13%29-%2828.09.2012%29.pdf)

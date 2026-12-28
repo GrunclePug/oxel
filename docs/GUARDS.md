@@ -93,7 +93,8 @@ Run these with the simulation profile of nextest.
 | oxel-burn | `a_sudden_load_releases_the_converter_before_the_engine_stalls` | When spinning tyres take hold under a limited pedal, the converter releases and the box finds first. |
 | oxel-vehicle | `road_automatics_shift_earlier_for_keys_but_honour_a_full_trigger` | First upshift of the pickup, sedan and six-wheeler with both inputs. |
 | oxel-lab | `the_dashboard_explains_a_flooded_pickup_and_its_restart` | Submerge the inlet at the slipway, see the warning, recover, see the drain and check the engine stays off while draining. |
-| oxel-vehicle | `a_short_press_takes_the_motorcycle_towards_the_requested_side` | Both directions on asphalt and dirt from rest to 35 m/s. Bound the initial countersteer and check lean, heading and lateral travel at half a second at 30, 60 and 144 Hz. |
+| oxel-vehicle | `a_short_press_takes_the_motorcycle_towards_the_requested_side` | Ask for 10 to 100% steer on asphalt and dirt from rest to 52 m/s, including coasting and accelerating through walking speed. Bound the countersteer and check lean, heading and lateral travel after half a second at 30, 60 and 144 Hz. |
+| oxel-vehicle | `the_clutch_does_not_skid_the_rear_tyre_into_a_fast_turn` | On a light stick at 40 to 52 m/s, re-engage from idle. Keep rear skid below the rider’s intervention point and turn the way asked. |
 | oxel-vehicle | `walking_back_uses_the_requested_side_and_so_does_the_supporting_boot` | Stop on either foot, then back the rear axle towards the requested side. |
 | oxel-vehicle | `the_rider_picks_up_the_old_lean_when_changing_sides` | A quick change of side reverses both the lean and the bend on asphalt and dirt. |
 | oxel-vehicle | `a_turn_in_the_air_exchanges_spin_but_does_not_change_course` | A steering request does not push the bike sideways during a jump. |

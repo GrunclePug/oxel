@@ -13,23 +13,34 @@ fn rolling(speed: f64, road: &Plain) -> Vehicle {
 #[test]
 fn a_short_press_takes_the_motorcycle_towards_the_requested_side() {
     for material in [0, 3] {
-        for speed in [
-            0., 0.8, 1.5, 2., 2.4, 3., 4., 5., 6., 7., 10., 15., 18., 24., 30., 35.,
-        ] {
-            for steer in [-1_f64, -0.3, 0.3, 1.] {
+        let cruise = |speed| {
+            if speed == 0. {
+                0.65
+            } else if material == 0 {
+                0.04
+            } else {
+                0.28
+            }
+        };
+        let speeds = [
+            0., 0.8, 1.5, 2., 2.4, 3., 4., 5., 6., 7., 10., 15., 18., 24., 30., 35., 45., 52.,
+        ];
+        // Pick up speed through the handover from direct steering and
+        // coast on a light stick. Both used to prolong the opposite lock.
+        let transitions = [(3.7, 1.), (4.05, 1.), (4.2, 1.), (4.25, 0.), (10., 0.)];
+        for (speed, throttle) in speeds
+            .map(|s| (s, cruise(s)))
+            .into_iter()
+            .chain(transitions)
+        {
+            for steer in [-1_f64, -0.6, -0.3, -0.1, 0.1, 0.3, 0.6, 1.] {
+                let sign = steer.signum();
                 for hz in [30, 60, 144] {
                     let mut road = Plain {
                         material,
                         ..Plain::default()
                     };
                     let mut v = rolling(speed, &road);
-                    let throttle = if speed == 0. {
-                        0.65
-                    } else if material == 0 {
-                        0.04
-                    } else {
-                        0.28
-                    };
                     let dt = 1. / f64::from(hz);
                     let mut worst = 0.0_f64;
                     for _ in 0..hz / 2 {
@@ -42,15 +53,46 @@ fn a_short_press_takes_the_motorcycle_towards_the_requested_side() {
                             },
                             &mut road,
                         );
-                        worst = worst.min(steer * v.yaw().to_degrees());
+                        worst = worst.min(sign * v.yaw().to_degrees());
                     }
-                    let lean = steer * v.lean()[0].to_degrees();
-                    let turn = steer * v.yaw().to_degrees();
+                    let lean = sign * v.lean()[0].to_degrees();
+                    let turn = sign * v.yaw().to_degrees();
                     assert!(
-                        worst > -2. && lean > 0. && turn > 0. && steer * v.position[0] > 0.,
-                        "material {material}, {speed} m/s, {steer}, {hz} Hz: {worst}° then {turn}°, lean {lean}°"
+                        worst > -2. && lean > 0. && turn > 0. && sign * v.position[0] > 0.,
+                        "material {material}, {speed} m/s, gas {throttle}, {steer}, {hz} Hz: {worst}° then {turn}°, lean {lean}°"
                     );
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_clutch_does_not_skid_the_rear_tyre_into_a_fast_turn() {
+    // Roll into a bend with the clutch out and the engine at idle.
+    // Re-engaging sixth has to spin up the crank, taking torque from
+    // the rear wheel just as it unloads.
+    for hz in [30, 60, 144] {
+        for speed in [40., 45., 48., 52.] {
+            for throttle in [0.04, 0.15] {
+                let mut road = Plain::default();
+                let mut v = rolling(speed, &road);
+                let input = Controls {
+                    tyre: oxel_vehicle::TyreKind::AllTerrain,
+                    ..go(throttle, 0.1)
+                };
+                let mut skid = 0_f64;
+                for _ in 0..hz / 2 {
+                    v.step(1. / f64::from(hz), input, &mut road);
+                    let w = &v.wheels[1];
+                    let rolls = w.omega * (w.mount.tyre.radius - w.deflection);
+                    skid = skid.max(1. - rolls / ahead(&v));
+                }
+                assert!(
+                    skid < v.build.rider.unwrap().spins[0] && v.yaw() > 0.,
+                    "{hz} Hz, {speed} m/s, gas {throttle}: skid {skid}, heading {}",
+                    v.yaw().to_degrees()
+                );
             }
         }
     }

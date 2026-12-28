@@ -179,7 +179,6 @@ impl Vehicle {
         // They lean over only as fast as what is left of the grip can stop it again.
         let left = (grip - (wanted - slope).abs().tan()).max(0.1 * grip) * g / falls.slow;
         let most = (2. * rider.stops * left * (wanted - lean).abs()).sqrt();
-        let swings = rider.quick / (2. * rider.calm) * (wanted - lean);
         // Set the roll in motion with a short press. The contact line
         // can move out under the rider at roughly speed × 2.6 degrees.
         // As the weight goes over, catch it with the bars. Then let the
@@ -193,10 +192,17 @@ impl Vehicle {
         } else {
             most
         };
+        // Ask for a quicker roll on entry. Damping it harder too left a
+        // light stick turning the bars out for much of the first bend.
+        let quick = if entering {
+            1.6 * rider.quick
+        } else {
+            rider.quick
+        };
+        let swings = quick / (2. * rider.calm) * (wanted - lean);
         let swings = swings.clamp(-most, most);
         // The bend under which it swings there like a spring with a damper.
-        let sway =
-            2. * rider.calm * rider.quick * (falling - swings) * if entering { 1.6 } else { 1. };
+        let sway = 2. * rider.calm * rider.quick * (falling - swings);
         // What the ground holds to either side, and more on the side to which it falls.
         let holds = |side: f64| {
             let falls = (side * slope).max(0.);
@@ -245,13 +251,22 @@ impl Vehicle {
         let holds = rider.pulls * eases.max(rider.tries * slow) * grip;
         let high = falls.high / base;
         let sits = 1. - self.feels.walks * self.carries(rider) / self.mass();
-        let spare = holds * rear.mount.load() * earth * sits / (1. - holds * high).max(0.3);
+        let torque = self.power.pulls();
+        let load = rear.mount.load() * earth * sits;
+        // When the clutch spins the engine up, its drag transfers weight
+        // to the front. Solve F = holds * (load - F * high) and respect
+        // the smaller load if the rear has already gone light.
+        let spare = if torque < 0. {
+            holds * rear.normal_load.min(load / (1. + holds * high))
+        } else {
+            holds * load / (1. - holds * high).max(0.3)
+        };
         let cares = (lean.abs().max(wanted.abs()) / rider.cares).min(1.);
         let spare = spare.min((1. - rider.steers * cares) * front.mount.load() * earth / high);
         // Knowing the ground is one thing. To get going they dare more as long as the wheel
         // holds, and less once it spins.
         let spare = spare * (1. + (self.feels.dares - 1.) * slow);
-        let pulls = self.power.pulls().max(0.) / rear.mount.tyre.radius;
+        let pulls = torque.max(0.) / rear.mount.tyre.radius;
         let [opens, closes] = [rider.opens, rider.closes];
         // While the clutch is out the hand waits.
         let turns = if pulls > 0. {
@@ -306,10 +321,15 @@ impl Vehicle {
         let [up, down] = [rider.stands_up, rider.sits_down];
         let walks = self.feels.walks;
         let walks = walks + (wants - walks).clamp(-down * dt, up * dt);
-        // The trunk swings against a lean that comes too fast. On the ground it comes back, and
-        // what it gives back then the wheels take.
+        // The trunk swings against the machine. Return that momentum
+        // through the wheels once the rider catches the lean. Returning
+        // it during the push fights the start of the bend.
         let swing = self.feels.swing;
-        let back = if flies > 0. { 0. } else { swing / rider.rights };
+        let back = if flies > 0. || entering {
+            0.
+        } else {
+            swing / rider.rights
+        };
         let shoulders = self.carries(rider) * falls.high * falls.slow;
         let turns = swing + ((falls.own + shoulders) * sway - back) * dt;
         let push = turns.clamp(-rider.throws, rider.throws) - swing;
