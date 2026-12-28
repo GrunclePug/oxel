@@ -530,8 +530,8 @@ fn weather_passes_when_the_player_asks_for_it() {
         "{noon:?}"
     );
     assert!(test.field.world.sky().is_some() && test.game.light().day.unwrap().sun[1] > 0.3);
-    // Its snow does not melt on the days around.
-    assert!(noon.celsius < -2., "{noon:?}");
+    // At the ford the last spring snow thaws during the day.
+    assert!(noon.celsius > 0. && noon.snow == 0., "{noon:?}");
     // Near the left end of the third row: after midnight.
     click(&mut test, 254., 190.);
     assert!(

@@ -148,7 +148,8 @@ const DIVIDE: [Site; 6] = [
     site(
         "route",
         "Field route",
-        &[berth("crate", [-6.5, 4.], FRAC_PI_2)],
+        // On level snow, where the first crate can slide towards the track.
+        &[berth("crate", [-9.5, 4.], FRAC_PI_2)],
     ),
     survey("bog", "Mud bog", Scenario::MudBog),
     survey("coast", "Sandcastle coast", Scenario::SandcastleCoast),
