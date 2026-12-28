@@ -436,16 +436,17 @@ impl Rig {
             let count = link.coil.as_ref().map_or(1, |c| c.pieces);
             for k in 0..count {
                 let part = next + k;
-                let Some((load, full)) = coat(part) else {
+                let Some((load, depth)) = coat(part) else {
                     continue;
                 };
-                if load.kg <= 0. && full <= 0. {
+                if load.kg <= 0. && depth <= 0. {
                     continue;
                 }
                 match link.on {
                     On::Wheel(wheel) if wheel < wheels.len() => {
                         let off = (link.joint - self.hubs[wheel]).to_array();
                         wheels[wheel].0.add(&load.in_frame(off, [0., 0., 0., 1.]));
+                        let full = crate::coats::filled(v, wheel, depth);
                         wheels[wheel].1 = wheels[wheel].1.max(full);
                     }
                     _ => {

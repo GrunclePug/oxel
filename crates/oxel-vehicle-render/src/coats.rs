@@ -21,8 +21,8 @@ pub struct Cut {
     /// Its triangles from here on are glass.
     pub glass: usize,
     pub base: Base,
-    /// The texels on the tread of a wheel.
-    pub tread: Vec<u32>,
+    /// Texels of the tread and their shares of its area.
+    pub tread: Vec<(u32, f64)>,
     /// Tells shapes apart.
     pub mark: u64,
 }
@@ -35,8 +35,6 @@ const BODY: u32 = 2;
 const WHEEL: u32 = 4;
 /// What is smaller than this wears none, cm²: bolts, and the pieces that springs are drawn from.
 const SMALL: u32 = 100;
-/// The voids of a tread are as deep as this many mm on the mean of all of it.
-const VOIDS: u32 = 5;
 /// The tread is what lies at least so far out, as a share of the radius.
 const OUT: f32 = 1. - 0.1;
 fn mark(shape: &Shape) -> u64 {
@@ -108,8 +106,9 @@ impl Cut {
         };
         let texels = (0..).zip(&surface.spots);
         let tread = texels.filter(|(_, s)| shape.rubber && on_tread(s));
+        let area: f64 = tread.clone().map(|(_, s)| f64::from(s.area)).sum();
         Some(Self {
-            tread: tread.map(|(i, _)| i).collect(),
+            tread: tread.map(|(i, s)| (i, f64::from(s.area) / area)).collect(),
             surface,
             glass: if shape.glass { 0 } else { mesh.triangles.len() },
             mesh,
@@ -171,7 +170,7 @@ pub struct Coated {
     pub layer: Arc<()>,
     pub snapshot: Snapshot,
     load: Load,
-    fill: f64,
+    depth: f64,
 }
 impl Coated {
     pub fn new(cut: Arc<Cut>) -> Self {
@@ -180,23 +179,26 @@ impl Coated {
             layer: Arc::new(()),
             snapshot: Snapshot::default(),
             load: Load::default(),
-            fill: 0.,
+            depth: 0.,
         }
     }
-    /// Mass, first moment and second moments of what sticks to it, plus share of tread voids filled.
+    /// Mass and moments of what sticks to it, and the volume of deposit
+    /// per square metre of tread, in metres. A tyre swap can change the
+    /// available voids even when the deposited mass stays the same.
     pub fn weigh(&self) -> (Load, f64) {
-        (self.load, self.fill)
+        (self.load, self.depth)
     }
     pub fn update(&mut self, coat: &mut Coat) {
         self.snapshot = self.snapshot.next(coat);
         self.load = coat.load();
         let tread = &self.cut.tread;
-        self.fill = if tread.is_empty() || self.load.kg <= 0. {
-            0.
+        self.depth = if self.load.kg > 0. {
+            tread
+                .iter()
+                .map(|&(i, weight)| f64::from(coat.deep(i)) * weight)
+                .sum()
         } else {
-            let deep: f64 = tread.iter().map(|i| f64::from(coat.deep(*i))).sum();
-            let voids = 1e-3 * f64::from(VOIDS) * tread.len() as f64;
-            (deep / voids.max(1e-9)).min(1.)
+            0.
         };
     }
     pub fn sample(&self, from: Option<&(Parts, f32)>, part: usize) -> Sample {
@@ -207,6 +209,68 @@ impl Coated {
             return old.snapshot.towards(&self.snapshot, *t);
         }
         self.snapshot.sample()
+    }
+}
+
+/// Fraction of the open tread volume displaced by what lies on it.
+pub(crate) fn filled(v: &oxel_vehicle::Vehicle, wheel: usize, depth: f64) -> f64 {
+    if depth <= 0. {
+        return 0.;
+    }
+    let (height, open) = v.wheels[wheel].mount.tyre.tread(v.tyre);
+    (depth / (height * open)).min(1.)
+}
+
+#[cfg(test)]
+mod packing {
+    use super::*;
+    use oxel_ground::{Column, Controls, Domain, TyreKind};
+
+    #[test]
+    fn the_same_road_dirt_fills_more_of_the_shallower_grooves() {
+        let cut = pickup()[1].clone().unwrap();
+        let mut coat = Coat::new(cut.surface.clone(), cut.base);
+        coat.spread(oxel_coat::Stuff::Dirt, 2., 0.5, |[_, y, _]| y < 0.);
+        let mut worn = Coated::new(cut.clone());
+        worn.update(&mut coat);
+
+        let mut world = Domain::new_with_pickup(|_: [f64; 2]| Column::default());
+        let mut pack = |tyre| {
+            world.step(
+                1. / 60.,
+                Controls {
+                    tyre,
+                    brake: true,
+                    ..Controls::default()
+                },
+            );
+            truck::wears(&mut world, |i| (i == 1).then(|| worn.weigh()));
+            let v = world.pickup().unwrap();
+            let w = &v.wheels[0];
+            let (height, open) = w.mount.tyre.tread(v.tyre);
+            (w.coverage, height * open)
+        };
+        let (shallow, highway) = pack(TyreKind::Highway);
+        let (deep, mud) = pack(TyreKind::Mud);
+        assert!(
+            deep > 0. && shallow > deep && shallow < 1.,
+            "highway {shallow}, mud {deep}"
+        );
+        assert!((shallow * highway - deep * mud).abs() < 1e-8);
+
+        // Pass the very same coating to the other suspension rigs. Even
+        // front and rear tyres on one machine can have different moulds.
+        let shows = crate::rig::Shows { manned: true };
+        for kind in crate::kinds() {
+            let mut v = oxel_vehicle::Vehicle::new(kind.build());
+            v.tyre = oxel_vehicle::TyreKind::AllTerrain;
+            let (_, loads) = kind.rig().weigh_parts(&v, shows, |_| Some(worn.weigh()));
+            for (w, (_, full)) in v.wheels.iter().zip(loads) {
+                let (height, open) = w.mount.tyre.tread(v.tyre);
+                let expected = (deep * mud / (height * open)).min(1.);
+                assert!((full - expected).abs() < 1e-8, "{}", kind.key);
+            }
+        }
     }
 }
 

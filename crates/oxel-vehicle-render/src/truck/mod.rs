@@ -154,8 +154,8 @@ pub fn wears(
         .unwrap_or_default();
     world.body_wears(body);
     for wheel in 0..4 {
-        let (coat, full) = match coat(wheel + 1) {
-            Some((load, full)) => {
+        let (coat, depth) = match coat(wheel + 1) {
+            Some((load, depth)) => {
                 // Even wheels flip around Y in `wheel_turn` (x -> -x, z -> -z).
                 let [x, y, z] = load.first;
                 let [xx, yy, zz, xy, yz, zx] = load.second;
@@ -170,11 +170,14 @@ pub fn wears(
                         first,
                         second,
                     },
-                    full,
+                    depth,
                 )
             }
             None => (oxel_vehicle::CoatLoad::default(), 0.),
         };
+        let full = world
+            .pickup()
+            .map_or(0., |v| crate::coats::filled(v, wheel, depth));
         world.wheel_wears(wheel, coat, full);
     }
 }
