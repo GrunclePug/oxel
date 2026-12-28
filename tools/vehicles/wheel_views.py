@@ -5,7 +5,7 @@ sits just inside each tyre looking out at the open lane. A two-sided
 skin puts the dark lettering and rubber of the sidewall across the view.
 The next three images show the rim, the inboard wall and the loaded tread.
 Add --rain to let a film form before the same sequence. With --trailer,
-inspect the two road tyres and the jockey wheel of the static trailer.
+compare both ends of each trailer tyre with the view just outside it.
 Use --spare for the six-wheeler's roof or --bed-spare for the pickup bed.
 """
 
@@ -15,7 +15,7 @@ import math
 import subprocess
 from pathlib import Path
 
-from PIL import Image, ImageStat
+from PIL import Image, ImageChops, ImageStat
 
 # Side of each hub from centre, shift from the middle of the axles to the
 # body origin, then longitudinal offsets, radii and section widths in metres.
@@ -89,6 +89,7 @@ def bed_views():
 def trailer_views():
     # Last long bay at the lake. The prop's forward direction is +Z.
     scene = []
+    outside = []
     point = camera_path(scene)
     c, s = math.cos(0.05), math.sin(0.05)
 
@@ -104,7 +105,9 @@ def trailer_views():
         # ends of the rubber. Then inspect both sides from outside.
         for end in (1, -1):
             r = z + end * 0.87 * y
-            point(world(x - 0.15 * side * half, y, r), world(x + side, y, r))
+            aim = world(x + side, y, r)
+            point(world(x - 0.15 * side * half, y, r), aim)
+            outside.append((world(x + side * (half + 0.015), y, r), aim))
         for out in (side, -side):
             point(
                 world(x + out * (half + 1.4 * y), 0.85 * y, z + 0.55 * y),
@@ -112,6 +115,8 @@ def trailer_views():
             )
     point(world(6.0, 3.0, -4.0), world(0.0, 0.35, 0.0))
     point(world(-10.0, 4.0, 7.0), world(0.0, 0.35, 0.0))
+    for eye, aim in outside:
+        point(eye, aim)
     return scene
 
 
@@ -148,11 +153,17 @@ def views(key):
     return scene
 
 
+def cone(path):
+    # Away from the tread and the metal rim.
+    with Image.open(path) as im:
+        return im.crop((260, 152, 640, 354)).convert("L")
+
+
 def check(exe, root, key, reuse, rain):
     if key == "trailer":
         craft, map_name, site = "pickup", "lake", "slip"
         scene = trailer_views()
-        probes = range(0, 12, 4)
+        probes = [i for i in range(12) if i % 4 < 2]
     elif key == "spare":
         craft, map_name, site = "sixwheeler", "grounds", "dirt"
         scene = spare_views()
@@ -205,15 +216,29 @@ def check(exe, root, key, reuse, rain):
             check=True,
         )
     blocked = []
-    for i in probes:
+    for n, i in enumerate(probes):
         image = shots / f"frame-{start + i:06}.png"
-        with Image.open(image) as im:
-            # Check a small cone away from the tread and the metal rim.
-            light = ImageStat.Stat(im.convert("L").crop((260, 152, 640, 354))).mean[0]
-            if light < 65:
-                blocked.append(str(image))
+        inside = cone(image)
+        if key == "trailer":
+            # The six-wheeler in the neighbouring bay can be almost as
+            # dark as the trailer tyre. Moving the eye just past its wall
+            # should change only parallax and individual drops of rain.
+            # Compare patches so those small shifts do not count as a wall.
+            ref = start + len(scene) - len(probes) + n
+            outside = cone(shots / f"frame-{ref:06}.png").resize((8, 4), Image.BOX)
+            inside = inside.resize((8, 4), Image.BOX)
+            delta = ImageStat.Stat(ImageChops.difference(inside, outside)).mean[0]
+            light = ImageStat.Stat(outside).mean[0]
+            hidden = light < 1 or delta > 0.25 * light
+            label = f"trailer wheel {i // 4} end {i % 4}"
+            print(f"{label}  change {delta:.1f} of {light:.1f}")
+        else:
+            light = ImageStat.Stat(inside).mean[0]
+            hidden = light < 65
             label = f"0 view {i}" if key in ("spare", "bed") else str(i // 4)
             print(f"{key} wheel {label}  {light:.1f}")
+        if hidden:
+            blocked.append(str(image))
     return blocked
 
 
