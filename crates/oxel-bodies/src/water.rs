@@ -178,7 +178,7 @@ struct Spot {
 /// Cells along a tile.
 const SIDE: i128 = 16;
 /// Cells along a block that asks once for the waves that pass.
-const BLOCK: i128 = 4;
+const BLOCK: i128 = 2;
 /// The water around the bodies of a bubble, read once and written once in a step,
 /// tile by tile. Heights are from the origin of the bubble.
 #[derive(Default)]
