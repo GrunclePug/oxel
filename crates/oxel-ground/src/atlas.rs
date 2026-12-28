@@ -1199,13 +1199,21 @@ impl Atlas {
     }
     /// The same under other weather, where nobody works on the ground.
     pub(crate) fn full_in(&self, weather: Option<&Weathering>, c: Key) -> GroundCell {
+        self.full_from(weather, c, None)
+    }
+    pub(crate) fn full_from(
+        &self,
+        weather: Option<&Weathering>,
+        c: Key,
+        originals: Option<&crate::site::Originals>,
+    ) -> GroundCell {
         let key = tile(c);
         let mut s = match self.ids.get(&key) {
             Some(&k) if self.patches[k].active => return self.patches[k].fine(local(c)),
-            _ if let Some(w) = weather => w.read(self, c),
+            _ if let Some(w) = weather => w.read(self, c, originals),
             Some(&k) => self.patches[k].fine(local(c)),
             None => {
-                let virgin = self.site.initial(c);
+                let virgin = self.site.initial_with(c, originals);
                 self.archived(key).map_or(virgin, |a| {
                     let mut cell = self.stored_column(&a, c, virgin);
                     a.apply_track(&mut cell, local(c));
@@ -2352,6 +2360,7 @@ impl Atlas {
             self.finest(p, &|leaf| self.unfold(leaf).into())
         };
         let known = Look {
+            originals: None,
             map: self,
             weather: self.weather.as_ref(),
         }

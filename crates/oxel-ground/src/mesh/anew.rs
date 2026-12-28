@@ -81,7 +81,7 @@ impl Watcher {
                 };
                 if (0..4).any(|q| p.quarters >> q & 1 != 0 && shows(q)) {
                     let [a, b] = [kept, &anew].map(|m| m.post(p, at));
-                    if a != b {
+                    if bytemuck::bytes_of(&a) != bytemuck::bytes_of(&b) {
                         old.push((at, a, b));
                     }
                 }
@@ -266,7 +266,11 @@ fn the_mesh_keeps_up_with_an_archived_current() {
     map.set_observers(&[at]);
     map.activate_around(Location::new(40. * TILE, 0., 0.));
     assert!(!map.patches[map.ids[&key]].active);
-    let view = crate::view::Look { map, weather: None };
+    let view = crate::view::Look {
+        map,
+        weather: None,
+        originals: None,
+    };
     let shown = crate::view::Reader::new(view).wet(at);
     assert_eq!(shown.flow, w.sample(at).flow);
     assert!(shown.flow[0] > 0.);
@@ -309,4 +313,110 @@ fn under_a_sky() {
             eye.compare(&w, at, &format!("tick {tick}"));
         }
     }
+}
+
+/// The strip which left the grid is unchanged on the way back. It was
+/// already read, with all the neighbours that its slopes and squares need.
+#[test]
+fn a_second_look_needs_no_new_columns() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let world = Domain::new_empty(move |[x, z]: [f64; 2]| {
+        count.fetch_add(1, Relaxed);
+        Column {
+            height: (x * 0.05).sin() + (z * 0.05).cos(),
+            soil: [0., 0.5, 0., 0.],
+            ..Column::default()
+        }
+    });
+    let mut mesh = Mesh::default();
+    let start = Location::new(-94., 0., 212.);
+    let mut look = |at| {
+        calls.store(0, Relaxed);
+        world.mesh(at, 5., 0, &mut mesh);
+        calls.load(Relaxed)
+    };
+    let first = look(start);
+    assert!(first > 0);
+    assert_eq!(look(start), 0);
+    let more = look(start.translated([2., 0., 0.]));
+    let back = look(start);
+    assert_eq!(back, 0, "first look {first}, across {more}, back {back}");
+}
+
+/// Drive, dig, and leave a tile behind. The next picture still sees the
+/// excavation after a visit, after loading the save, and from the next ring.
+#[test]
+fn a_drive_and_its_saved_ground_read_like_new() {
+    use crate::atlas::{TILE, tile};
+    let land = |[x, z]: [f64; 2]| Column {
+        height: 0.08 * (0.7 * x).sin() + 0.04 * (z * 0.5).cos(),
+        soil: [0., 0.3, 0., 0.],
+        ..Column::default()
+    };
+    let mut w = Domain::new_with_pickup(land);
+    let mut eye = Watcher::new(8., 0);
+    let start = w.pose().position;
+    let at = start.translated([-2.9, 0., 3.5]);
+    let key = tile(at.cell);
+    for _ in 0..24 {
+        drive(&mut w, 0.7, -0.1);
+        eye.look(&w, w.pose().position);
+    }
+    let before = w.sample(at).height;
+    w.brush(
+        at,
+        Brush {
+            tool: Tool::Excavate,
+            radius: 0.38,
+            ..Brush::default()
+        },
+        0.1,
+    );
+    let dug = w.sample(at).height;
+    assert!(dug < before);
+    eye.compare(&w, at, "excavated");
+    let save = w.checkpoint().unwrap();
+
+    // The camera stays with the cut as the pickup goes away.
+    w.relocate(start.translated([40. * TILE, 0., 0.]), 0.);
+    for _ in 0..300 {
+        if !w.bed.map.ids.contains_key(&key) {
+            break;
+        }
+        drive(&mut w, 0., 0.);
+    }
+    assert!(!w.bed.map.ids.contains_key(&key));
+    assert!(w.bed.map.archived(key).is_some());
+    eye.compare(&w, at, "asleep");
+    w.relocate(start, 0.);
+    assert!(w.bed.map.patches[w.bed.map.ids[&key]].active);
+    eye.compare(&w, at, "awake");
+    let back = w.sample(at).height;
+    w.brush(
+        at,
+        Brush {
+            tool: Tool::Excavate,
+            radius: 0.38,
+            ..Brush::default()
+        },
+        0.1,
+    );
+    assert!(w.sample(at).height < back);
+    eye.compare(&w, at, "another cut");
+    w.restore(&save).unwrap();
+    assert_eq!(w.sample(at).height, dug);
+    eye.compare(&w, at, "restored");
+    for offset in [-8., -40., 0.] {
+        eye.compare(&w, at.translated([offset, 0., 0.]), "new tiles");
+    }
+
+    // Same grid and serial can belong to completely different geology.
+    let other = Domain::new_empty(|_: [f64; 2]| Column {
+        height: 8.,
+        ..Column::default()
+    });
+    eye.compare(&other, at, "another site");
 }

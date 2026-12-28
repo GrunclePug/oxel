@@ -28,6 +28,7 @@ pub(crate) fn point(swe: f64) -> [f32; 2] {
 impl Atlas {
     fn cover(&self, p: Location, level: usize, swe: f64) -> [f32; 2] {
         Look {
+            originals: None,
             map: self,
             weather: self.weather.as_ref(),
         }

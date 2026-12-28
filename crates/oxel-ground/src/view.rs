@@ -627,6 +627,7 @@ impl Around {
 /// Reads the ground for a picture.
 #[derive(Clone, Copy)]
 pub(crate) struct Look<'a> {
+    pub originals: Option<&'a crate::site::Originals>,
     pub map: &'a Atlas,
     /// The weather that pictures show, where nobody works on the ground.
     pub weather: Option<&'a Weathering>,
@@ -644,7 +645,7 @@ impl<'a> Look<'a> {
     }
     /// One cell of all the other land.
     pub fn full(self, c: Key) -> GroundCell {
-        self.map.full_in(self.weather, c)
+        self.map.full_from(self.weather, c, self.originals)
     }
     /// Until when the land of a tile knows the weather, if there is any. `found` is
     /// what [`Self::tile`] has of it.
@@ -1382,7 +1383,11 @@ mod tests {
                 }
                 let map = &w.bed.map;
                 // It looks at the cells of the tiles alone.
-                let mut reader = Reader::new(Look { map, weather: None });
+                let mut reader = Reader::new(Look {
+                    map,
+                    weather: None,
+                    originals: None,
+                });
                 reader.finer = false;
                 for t in map.patches.iter().filter(|t| t.altered && t.active) {
                     seen[t.level] += 1;
@@ -1491,7 +1496,11 @@ mod tests {
             };
             let w = crate::Domain::new_empty(wall);
             let map = &w.bed.map;
-            let mut look = Reader::new(Look { map, weather: None });
+            let mut look = Reader::new(Look {
+                map,
+                weather: None,
+                originals: None,
+            });
             let along = usize::from(side[0] != 0.);
             // Half cells along the wall, in one of the rows on both sides of it.
             let place = |row: i128, half: i128| {
@@ -1568,7 +1577,11 @@ mod tests {
                 }
                 round.push(w.pose().position);
                 let map = &w.bed.map;
-                let mut look = Reader::new(Look { map, weather: None });
+                let mut look = Reader::new(Look {
+                    map,
+                    weather: None,
+                    originals: None,
+                });
                 let halves = |c: Location| {
                     (-50..50).flat_map(move |x| (-50..50).map(move |z| (c.cell, [x, z])))
                 };

@@ -323,7 +323,7 @@ pub(crate) struct Cache {
     held: Vec<Held>,
     /// Where a mesh that is made anew shall have its anchor and its levels.
     #[cfg(test)]
-    stands: Option<(Location, Vec<[i128; 2]>)>,
+    pub(crate) stands: Option<(Location, Vec<[i128; 2]>)>,
     /// How many places the latest update has asked for.
     places: usize,
     /// Whether an update has looked at the land and has still to draw it.
