@@ -261,6 +261,9 @@ fn press(
             0.
         };
         let ours = 1. - theirs;
+        if ours <= 0. {
+            continue;
+        }
         // The middle of the face.
         let mut at = [0.; 3];
         at[2 - 2 * axis] = 0.5 * crate::CELL * f64::from(1_u32 << level);
@@ -269,7 +272,7 @@ fn press(
         // What holds back water further away is not the truck, nor is what another
         // vehicle holds back beside it.
         let near = arm[0].hypot(arm[2]) <= REACH;
-        if ours > 0. && near && crate::pressure::owner(&map.holders, face) == 0 {
+        if near && crate::pressure::owner(&map.holders, face) == 0 {
             load.add(axis, 1., [p * ours, m * ours], arm);
         }
     }
