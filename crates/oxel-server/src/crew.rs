@@ -57,7 +57,19 @@ impl Grip {
         }
         let hull = boat.pose();
         let s = boat.skiff().expect("skiff");
-        let z = hip(s, i).z;
+        // Catch the rail abreast of the swimmer, then work along it to the seat.
+        let along = (hull.turn * DVec3::Z).xz();
+        let from = DVec3::from(p.hips().relative_to(hull.at)).xz();
+        let near =
+            (hull.centre.z + from.dot(along.normalize_or_zero())).clamp(0., s.lines().length);
+        let seat = hip(s, i).z;
+        let arm: f64 = 0.58;
+        let hand = if self.side.is_some() {
+            near + (seat - near).clamp(-arm, arm)
+        } else {
+            near
+        };
+        let z = hand + self.climb * (seat - hand);
         let rail = |side| hull.place(s.rail_at(side, z));
         let gap = |side| DVec3::from(rail(side).relative_to(p.hips()));
         let side = self.side.unwrap_or_else(|| {
@@ -72,7 +84,7 @@ impl Grip {
         let level = boat.vessel.heel().abs() < 15.;
         if self.side.is_none() {
             p.intent.go = to.xz().normalize_or_zero().to_array();
-            if reach > 0.58 || to.y.abs() > 1.12 || (i != 0 && !level) {
+            if reach > arm || to.y.abs() > 1.12 || (i != 0 && !level) {
                 return false;
             }
             self.side = Some(side);
