@@ -524,6 +524,13 @@ fn ground_at(s:Land)->Ground {
     let rest2=dot(s.rest.xyz,s.rest.xyz);
     g.label_fit=chart_fit(dpdx(g.label),dpdy(g.label),g.dx,g.dy,
         s.rest.xyz*inverseSqrt(max(1e-12,rest2)),facing)*label_left(s.rest.xyz);
+    // An excavated bank can keep a full-size horizontal soil label.
+    // Each normal component gives the area projected on that plane.
+    // Fade the label where a side scan would see it edge on.
+    let chart_n=cross(dpdx(g.label),dpdy(g.label));
+    let area=max(dot(chart_n,chart_n),1e-24);
+    let missing=abs(g.n)-abs(chart_n)*inverseSqrt(area);
+    g.label_fit*=1.-smoothstep(0.35,0.59,max(missing.x,max(missing.y,missing.z)));
     let flat_x=vec3f(g.dx.x,0.,g.dx.z);
     let flat_y=vec3f(g.dy.x,0.,g.dy.z);
     let sx=dpdx(s.snow.xy);

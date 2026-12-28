@@ -145,7 +145,9 @@ world snapshot, propagation paths and mixer as a live game.
   must appear at their own heights and only once.
 - `sand_keeps_grains_in_both_directions_on_a_cut` measures variation over
   the wall in both directions and bounds the RMS slope of its grains on
-  both axes. `the_four_tank_corners_join_the_full_thickness_of_both_walls`
+  both axes. `grains_on_a_dug_slope_do_not_follow_the_flat_top_down`
+  repeats the colour test after excavating a sloped bank in level soil.
+  `the_four_tank_corners_join_the_full_thickness_of_both_walls`
   checks the two-cell rim, including all corner vertices.
 
 - `sand_impact_starts_at_rest_five_metres_up` checks the free fall all

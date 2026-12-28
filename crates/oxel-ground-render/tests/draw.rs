@@ -238,11 +238,7 @@ fn a_parameter_of_the_picture_shows() {
     assert!(with(|_| ()) == before, "back to how it was");
 }
 
-/// A scan of sand has slopes around 0.2. Measure relief in the tangent
-/// plane and differences in albedo both up and along the cut. A texture
-/// pulled down the face changes only along it.
-#[test]
-fn sand_keeps_grains_in_both_directions_on_a_cut() {
+fn cut_stage() -> Stage {
     let mut stage = Stage::new();
     let style = Style {
         name: "Cut relief".into(),
@@ -259,6 +255,36 @@ fn sand_keeps_grains_in_both_directions_on_a_cut() {
         .renderer
         .set_style(&stage.gpu, style, &mut ())
         .expect("cut relief");
+    stage
+}
+
+fn cut_readings(image: &image::RgbaImage) -> [f64; 3] {
+    let mut slope = 0.;
+    let mut count = 0.;
+    let mut sum = [0.; 2];
+    for x in 135..345 {
+        for y in 92..178 {
+            let this = image.get_pixel(x, y);
+            // The off-screen display pass encodes linear light as sRGB.
+            slope += (2. * linear(this[0])).powi(2);
+            for (j, (i, k)) in [(x + 3, y), (x, y + 3)].into_iter().enumerate() {
+                let neighbour = image.get_pixel(i, k);
+                sum[j] += f64::from(this[1].abs_diff(neighbour[1])).powi(2);
+            }
+            count += 1.;
+        }
+    }
+    let rms = (slope / count).sqrt();
+    let [across, up] = sum.map(|a| (a / count).sqrt());
+    [rms, across, up]
+}
+
+/// A scan of sand has slopes around 0.2. Measure relief in the tangent
+/// plane and differences in albedo both up and along the cut. A texture
+/// pulled down the face changes only along it.
+#[test]
+fn sand_keeps_grains_in_both_directions_on_a_cut() {
+    let mut stage = cut_stage();
     for axis in [0, 1] {
         stage.world = Domain::new_box(
             move |p: [f64; 2]| {
@@ -282,28 +308,73 @@ fn sand_keeps_grains_in_both_directions_on_a_cut() {
             ..Orbit::default()
         };
         let image = stage.seen(&camera, SIZE, &[]).expect("a picture");
-        let mut slope = 0.;
-        let mut count = 0.;
-        let mut sum = [0.; 2];
-        for x in 135..345 {
-            for y in 92..178 {
-                let this = image.get_pixel(x, y);
-                // The off-screen display pass encodes linear light as sRGB.
-                slope += (2. * linear(this[0])).powi(2);
-                for (j, (i, k)) in [(x + 3, y), (x, y + 3)].into_iter().enumerate() {
-                    let neighbour = image.get_pixel(i, k);
-                    sum[j] += f64::from(this[1].abs_diff(neighbour[1])).powi(2);
-                }
-                count += 1.;
-            }
-        }
-        let rms = (slope / count).sqrt();
-        let [across, up] = sum.map(|a| (a / count).sqrt());
+        let [rms, across, up] = cut_readings(&image);
         println!("axis {axis}: sand slope {rms}, colour differences across {across}, up {up}");
         assert!((0.04..0.32).contains(&rms), "sand slope {rms}");
         assert!(
-            across > 2. && (0.55..1.8).contains(&(up / across)),
+            across > 2. && up > 2. && (0.55..1.8).contains(&(up / across)),
             "{up} / {across}"
+        );
+    }
+}
+
+/// Lowering a column preserves its horizontal soil label. The new
+/// bank can face sideways even though those labels still lie in a plane.
+#[test]
+fn grains_on_a_dug_slope_do_not_follow_the_flat_top_down() {
+    use oxel_ground::{Brush, CELL, Cells, Tool};
+
+    let mut stage = cut_stage();
+    let dig = Brush {
+        tool: Tool::Excavate,
+        radius: 0.5 * CELL,
+        strength: 1.,
+        ..Brush::default()
+    };
+    let grade: f64 = 1.35;
+    for axis in [0, 1] {
+        stage.world = Domain::new_box_of(
+            Cells::Halved(0),
+            |_: [f64; 2]| Column {
+                height: 0.6,
+                soil: [0., 0., 1.5, 0.],
+                ..Column::default()
+            },
+            [[-2.; 2], [2.; 2]],
+        );
+        let centre = |i| (f64::from(i) + 0.5) * CELL;
+        for i in -12..4 {
+            let depth = (0.6 - grade * centre(i)).clamp(0., 1.2);
+            for k in -8..8 {
+                let [x, z] = if axis == 0 { [i, k] } else { [k, i] }.map(centre);
+                // The circular spade covers pi/4 of this one cell.
+                stage
+                    .world
+                    .brush(Location::new(x, 0., z), dig, 4. * depth / PI);
+            }
+        }
+        let height = |q| {
+            let [x, z] = if axis == 0 { [q, 0.] } else { [0., q] };
+            stage.world.sample(Location::new(x, 0., z)).height
+        };
+        let slope = (height(CELL) - height(-CELL)) / (2. * CELL);
+        assert!((slope - grade).abs() < 0.01, "bank slope {slope}");
+        let camera = Orbit {
+            target: Location::ZERO,
+            yaw: if axis == 0 { 0.5 * PI } else { 0. },
+            pitch: grade.recip().atan(),
+            range: 1.4,
+            following: false,
+            align: false,
+            glance: 0.,
+            ..Orbit::default()
+        };
+        let image = stage.seen(&camera, SIZE, &[]).expect("excavated bank");
+        let [_, across, up] = cut_readings(&image);
+        println!("axis {axis}: colour differences across {across}, up {up}");
+        assert!(
+            across > 2. && up > 2. && (0.55..1.8).contains(&(up / across)),
+            "axis {axis}: {up} / {across}"
         );
     }
 }
