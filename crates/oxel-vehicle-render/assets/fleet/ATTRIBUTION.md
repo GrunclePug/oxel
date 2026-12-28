@@ -6,7 +6,7 @@ The four models in the table are free models by **vinish.dev** (<https://vinish.
 |---|---|
 | `motorcycle.glb` | "Adventure Motorcycle", <https://vinish.dev/free-3d-models/motorcycles>, without its cases |
 | `buggy.glb` | "Desert Buggy", <https://vinish.dev/free-3d-models/premium-off-road-racers> |
-| `sixwheeler.glb` | "Six-Wheel Explorer", same page |
+| `sixwheeler.glb` | "Six-Wheel Explorer", same page, with the spare tyre separated from the roof |
 | `rally.glb` | "Rally Car", same page |
 
 The four-door `sedan.glb` is an original model built from panels and sections in

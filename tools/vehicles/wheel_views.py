@@ -6,6 +6,7 @@ skin puts the dark lettering and rubber of the sidewall across the view.
 The next three images show the rim, the inboard wall and the loaded tread.
 Add --rain to let a film form before the same sequence. With --trailer,
 inspect the two road tyres and the jockey wheel of the static trailer.
+Use --spare for the tyre strapped to the six-wheeler's roof.
 """
 
 import argparse
@@ -50,6 +51,22 @@ def camera_path(scene):
         )
 
     return at
+
+
+def spare_views():
+    scene = []
+    point = camera_path(scene)
+    # The spare lies flat. Look towards the open sky and through its
+    # circumference, then from outside on either side and from above.
+    for offset in (-0.415, 0.415):
+        x, z = 43.5 + offset, 6.80
+        side = math.copysign(1.0, offset)
+        point([x, 2.584, z], [x, 3.75, z + 0.11])
+        point([x, 2.584, z], [x + 0.98 * side, 2.584, z])
+        point([x + 0.7 * side, 2.74, z], [x, 2.584, z])
+    point([43.52, 3.97, 6.03], [43.50, 2.59, 6.80])
+    point([45.63, 3.63, 5.13], [43.50, 2.59, 6.80])
+    return scene
 
 
 def trailer_views():
@@ -115,12 +132,19 @@ def views(key):
 
 
 def check(exe, root, key, reuse, rain):
-    trailer = key == "trailer"
-    craft, map_name, site = (
-        ("pickup", "lake", "slip") if trailer else (key, "grounds", "dirt")
-    )
+    if key == "trailer":
+        craft, map_name, site = "pickup", "lake", "slip"
+        scene = trailer_views()
+        probes = range(0, 12, 4)
+    elif key == "spare":
+        craft, map_name, site = "sixwheeler", "grounds", "dirt"
+        scene = spare_views()
+        probes = [0]
+    else:
+        craft, map_name, site = key, "grounds", "dirt"
+        scene = views(key)
+        probes = range(0, len(scene), 4)
     shots = root / f"inside_{key}-{craft}-{site}"
-    scene = trailer_views() if trailer else views(key)
     start = 180 if rain else 0
     for view in scene:
         view["tick"] += start
@@ -160,7 +184,7 @@ def check(exe, root, key, reuse, rain):
             check=True,
         )
     blocked = []
-    for i in range(0, 12 if trailer else len(scene), 4):
+    for i in probes:
         image = shots / f"frame-{start + i:06}.png"
         with Image.open(image) as im:
             # Check a small cone away from the tread and the metal rim.
@@ -177,11 +201,13 @@ if __name__ == "__main__":
     cli.add_argument("out", type=Path)
     cli.add_argument("--reuse", action="store_true")
     cli.add_argument("--rain", action="store_true")
-    cli.add_argument("--trailer", action="store_true")
+    special = cli.add_mutually_exclusive_group()
+    special.add_argument("--trailer", action="store_const", const="trailer", dest="one")
+    special.add_argument("--spare", action="store_const", const="spare", dest="one")
     args = cli.parse_args()
     dark = [
         path
-        for key in (["trailer"] if args.trailer else FLEET)
+        for key in ([args.one] if args.one else FLEET)
         for path in check(args.lab, args.out, key, args.reuse, args.rain)
     ]
     if dark:

@@ -249,7 +249,7 @@ impl Rig {
                         .collect(),
                     indices: shape.indices.clone(),
                     glass: has("glass").is_some(),
-                    rubber: matches!(link.on, On::Wheel(_)),
+                    rubber: matches!(link.on, On::Wheel(_)) || has("spare").is_some(),
                     ..Default::default()
                 };
                 let dark = keep(copy(0.));

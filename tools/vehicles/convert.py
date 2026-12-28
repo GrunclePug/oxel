@@ -20,6 +20,7 @@ the origin and without a turn of its own. What a part hangs on and points at sta
 - `lamp`: `head` or `brake`. `helm`: the axis of a steering wheel. `stand`: the axis and
   the angle of a side stand.
 - `glass`: panes, whose colour is the share of light that they let through.
+- `spare`: the closed tyre skin of a wheel carried on the body.
 
 A node without a mesh is a place: grips, pegs and seats.
 Colours, and the pictures on what has no more than a few triangles, go into the corners,
@@ -629,6 +630,32 @@ def plain(value):
     return round(float(value), 5) if isinstance(value, (float, np.floating)) else value
 
 
+def separate_spare(out):
+    """The six-wheeler carries another of its tyres on the roof.
+    It shares the rubber of the road wheels. Keep the material and its
+    triangles intact, but let the game draw its two walls from outside.
+    """
+    nodes, meshes = out["nodes"], out["meshes"]
+    body = next(n for n in nodes if n["name"] == "body")
+    front = next(n for n in nodes if n["extras"].get("on") == "wheel0" and "mesh" in n)
+    material = meshes[front["mesh"]]["primitives"][0]["material"]
+    pieces = meshes[body["mesh"]]["primitives"]
+    (rubber,) = [part for part in pieces if part["material"] == material]
+    bounds = out["accessors"][rubber["attributes"]["POSITION"]]
+    assert bounds["min"][1] * body["scale"][1] / 32767 > 2.4
+    pieces.remove(rubber)
+    out["scenes"][0]["nodes"].append(len(nodes))
+    nodes.append(
+        {
+            **body,
+            "name": "spare",
+            "extras": {"on": "body", "spare": True},
+            "mesh": len(meshes),
+        }
+    )
+    meshes.append({"primitives": [rubber]})
+
+
 def write(path, title, parts, *, generator="tools/vehicles/convert.py"):
     out = {
         "asset": {
@@ -774,6 +801,8 @@ def write(path, title, parts, *, generator="tools/vehicles/convert.py"):
                 add(f"{name}_{kind}", part.joint, {**extras, "lamp": kind}, lit)
     while len(data) % 4:
         data.append(0)
+    if path.stem == "sixwheeler":
+        separate_spare(out)
     out["buffers"] = [{"byteLength": len(data)}]
     text = json.dumps(out, separators=(",", ":")).encode()
     text += b" " * (-len(text) % 4)
