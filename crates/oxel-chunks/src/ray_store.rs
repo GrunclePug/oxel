@@ -149,6 +149,32 @@ pub(super) fn validate(edits: &[Edit<'_>]) -> io::Result<()> {
     Ok(())
 }
 
+impl WorldStore {
+    /// Read one complete brick, for a host that edits it further.
+    pub fn ray_brick(
+        &self,
+        root: crate::Digest,
+        address: Address,
+        quantity: u16,
+    ) -> io::Result<Option<RayBrick>> {
+        let bands = self.read_cube(root, address)?;
+        let read = |step| bands.get(&Band { quantity, step });
+        let Some(bounds) = read(32) else {
+            return Ok(None);
+        };
+        let mut brick = header(bounds)?;
+        for step in STEPS[1..].iter().copied() {
+            if let Some(bytes) = read(step) {
+                append(&mut brick, step, bytes)?;
+            }
+        }
+        if brick.step() != 1 {
+            return Err(invalid("incomplete ray brick"));
+        }
+        Ok(Some(brick))
+    }
+}
+
 /// Keep the root pinned until all outstanding requests have been resolved.
 /// Construction, advance and fills run on workers. Only snapshot rays run
 /// on the calling thread, with no references to simulation state or disk.

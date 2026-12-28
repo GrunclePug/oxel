@@ -90,6 +90,19 @@ impl RayBrick {
             samples,
         }
     }
+    /// One cell of a complete volume, as the reader of [`Self::volume`] gave it.
+    pub fn voxel(&self, at: [u32; 3]) -> Voxel {
+        assert!(
+            self.step() == 1 && self.flags & COLUMN == 0,
+            "a complete volume"
+        );
+        let uniform = self.flags & UNIFORM != 0;
+        let v = self.samples[if uniform { 0 } else { rank(at, false) }];
+        Voxel {
+            material: v as u16,
+            density: (v >> 16) as u16,
+        }
+    }
     pub fn step(&self) -> u32 {
         self.flags & 31
     }

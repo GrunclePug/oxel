@@ -5,7 +5,7 @@ use anyhow::Result;
 use std::sync::Arc;
 use wgpu::{Queue, Texture};
 use winit::{
-    event::WindowEvent,
+    event::{DeviceEvent, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     window::{Window, WindowAttributes},
 };
@@ -14,6 +14,8 @@ use winit::{
 pub trait Play {
     /// Focus and input events arrive before the next tick.
     fn input(&mut self, events: &ActiveEventLoop, event: WindowEvent);
+    /// Raw mouse motion, for a game that holds the pointer.
+    fn device(&mut self, _event: DeviceEvent) {}
     /// Seconds of simulation. A slow picture can bring more than one tick.
     fn step(&mut self, dt: f64);
     /// Submit the frame. The host presents it.
@@ -71,6 +73,11 @@ impl<const HZ: u32, G: Play, F: FnOnce(Arc<Window>) -> Result<(Screen, Queue, G)
             if events.exiting() {
                 self.live = None;
             }
+        }
+    }
+    fn device(&mut self, event: DeviceEvent) {
+        if let Some((_, _, game)) = &mut self.live {
+            game.device(event);
         }
     }
     fn redraw(&mut self, events: &ActiveEventLoop) {
