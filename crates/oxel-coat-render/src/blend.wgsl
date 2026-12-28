@@ -48,14 +48,17 @@ fn blend(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) l
     let soil = mix(layer(a, 2u), layer(b, 2u), t);
     let dust = mix(layer(a, 4u), layer(b, 4u), t);
     let columns = textureDimensions(image).x / 8u;
+    // Each destination appears once in the atlas, including the owner.
+    // An owner can have copies in several other tiles.
+    let entries = arrayLength(&aliases);
     var dest = spot;
-    loop {
+    for (var written = 0u; written < entries; written++) {
         let tile = dest / 64u;
         let xy = vec2u(tile % columns, tile / columns) * 8u + vec2u(dest % 8u, (dest / 8u) % 8u);
         textureStore(image, xy, 0, water);
         textureStore(image, xy, 1, soil);
         textureStore(image, xy, 2, dust);
         dest = aliases[dest] & 0x7fffffffu;
-        if dest == 0x7fffffffu { break; }
+        if dest >= entries { break; }
     }
 }
