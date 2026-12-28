@@ -1103,7 +1103,7 @@ mod tests {
             panic!("the upper and lower shells need distinct finishes");
         };
         let mut rim = [0; 2];
-        for face in skin.0.indices.chunks_exact(3) {
+        for face in skin.0.indices.as_chunks::<3>().0 {
             let points = [0, 1, 2].map(|k| &skin.0.corners[face[k] as usize]);
             let top = points.iter().map(|c| c.at[1]).sum::<f32>() > 0.;
             for p in points {
