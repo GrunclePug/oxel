@@ -83,6 +83,7 @@ world snapshot, propagation paths and mixer as a live game.
   32 s from overflow, with the reference over the actual retreating crest.
 - `the_board_compares_at_the_same_point_and_never_extrapolates` rejects
   invented values outside the recording and ambiguous thresholds.
+  `the_last_heave_sample_is_distinct_from_zero` keeps 0.15 mm legible.
 
 - `only_socket_contact_transmits_the_limited_torque` disconnects the socket,
   halves the torque and raises friction. Clamp force must respond to each.

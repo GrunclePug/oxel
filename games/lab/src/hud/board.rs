@@ -90,7 +90,11 @@ fn readout(v: f64) -> String {
         return String::new();
     }
     let a = v.abs();
-    if a >= 100. {
+    if a < 0.000005 {
+        "0".into()
+    } else if a < 0.001 {
+        format!("{v:.5}")
+    } else if a >= 100. {
         format!("{v:.0}")
     } else if a >= 10. {
         format!("{v:.1}")
@@ -445,8 +449,15 @@ impl Hud {
             } else if let Some(reference) = graph.reference_at(val[0]) {
                 reading(format!("ref {}", readout(reference)), AMBER);
                 let gap = val[1] - reference;
-                let sign = if gap < 0. { "−" } else { "+" };
-                reading(format!("gap {sign}{}", readout(gap.abs())), PAPER);
+                let delta = readout(gap.abs());
+                let sign = if delta == "0" {
+                    ""
+                } else if gap < 0. {
+                    "−"
+                } else {
+                    "+"
+                };
+                reading(format!("gap {sign}{delta}"), PAPER);
             }
         }
     }
@@ -455,6 +466,13 @@ impl Hud {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_heave_sample_is_distinct_from_zero() {
+        assert_eq!(readout(-0.0001511), "-0.00015");
+        assert_eq!(readout(-0.), "0");
+        assert_eq!(readout(-1e-12), "0");
+    }
 
     #[test]
     fn marks_fit_before_anything_has_happened() {
