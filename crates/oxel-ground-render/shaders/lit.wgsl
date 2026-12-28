@@ -213,7 +213,7 @@ fn gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool
 }
 
 fn pane_light(p:vec3f,outer:vec3f,way:vec3f)->vec3f {
-    let sky=style_sky(way);
+    let sky=sky_mirrored(p,way);
     if frame.lens.w>=0. || water_down(p)>0. {return sky;}
     return mirror_light(p,outer,way,sky);
 }

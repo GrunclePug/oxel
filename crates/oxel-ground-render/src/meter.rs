@@ -5,7 +5,7 @@ use std::time::Instant;
 use wgpu::*;
 
 /// Passes in one frame, at most.
-const SLOTS: u32 = 64;
+const SLOTS: u32 = 80;
 
 struct Queries {
     set: QuerySet,

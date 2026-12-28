@@ -430,7 +430,7 @@ fn shelter_for(p:vec3f, far:f32, cells:array<vec2i,4>, part:vec2f)->vec3f {
 @fragment fn shelter_resolve_fs(s:ShelterAt)->Single {
     let pixel=vec2i(s.clip.xy);
     var c:array<vec4f,4>;
-    var z:array<f32,4>;
+    var z=vec4f(0.);
     var most=0.;
     var low=1e9;
     var high=0.;
@@ -471,13 +471,11 @@ fn shelter_for(p:vec3f, far:f32, cells:array<vec2i,4>, part:vec2f)->vec3f {
     }
     var sum=vec4f(0.);
     var brush=0.;
-    var depth=0.;
     for(var i=0;i<4;i++) {
         let w=1./(1.+max(c[i].r,max(c[i].g,c[i].b)));
         sum+=vec4f(c[i].rgb*w,w);
         brush+=0.25*c[i].a;
-        depth=max(depth,z[i]);
     }
-    return Single(vec4f(sum.rgb/sum.w,brush),depth);
+    return Single(vec4f(sum.rgb/sum.w,brush),centre_depth(z));
 }
 var<private> shares:array<f32,4>;

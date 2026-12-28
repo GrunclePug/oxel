@@ -161,6 +161,7 @@ struct PrevCamera {
 struct Layouts {
     scene: BindGroupLayout,
     cloud_cells: BindGroupLayout,
+    cloud_filter: BindGroupLayout,
     cascade: BindGroupLayout,
     behind: BindGroupLayout,
     covered: BindGroupLayout,
@@ -181,6 +182,9 @@ struct Layouts {
 /// Every pipeline that contains the style's code.
 struct Pipelines {
     clouds_march: RenderPipeline,
+    cloud_mirror: RenderPipeline,
+    bank: RenderPipeline,
+    cloud_filter: RenderPipeline,
     clouds_full: RenderPipeline,
     clouds_over: RenderPipeline,
     clouds_motion: RenderPipeline,
@@ -331,6 +335,42 @@ impl Pipelines {
                     ..spec
                 }
                 .create_for(device, &gbuf_formats),
+                cloud_mirror: Pipeline {
+                    label: "Sky in mirrors",
+                    layouts: &[Some(&at.scene), None, None, Some(&at.cloud_cells)],
+                    buffers: &[],
+                    vertex: "full_vs",
+                    fragment: Some("mirror_sky_fs"),
+                    depth: None,
+                    cull: None,
+                    samples: 1,
+                    ..spec
+                }
+                .create(device),
+                bank: Pipeline {
+                    label: "Shore in mirrors",
+                    layouts: &[Some(&at.scene), Some(&at.behind)],
+                    buffers: &[],
+                    vertex: "full_vs",
+                    fragment: Some("bank_fs"),
+                    depth: None,
+                    cull: None,
+                    samples: 1,
+                    ..spec
+                }
+                .create(device),
+                cloud_filter: Pipeline {
+                    label: "Sky filter",
+                    layouts: &[None, Some(&at.cloud_filter)],
+                    buffers: &[],
+                    vertex: "full_vs",
+                    fragment: Some("mirror_filter_fs"),
+                    depth: None,
+                    cull: None,
+                    samples: 1,
+                    ..spec
+                }
+                .create(device),
                 clouds_march: Pipeline {
                     label: "Clouds",
                     layouts: &[
@@ -587,6 +627,8 @@ struct Screen {
     veils: TextureView,
     veiled: BindGroup,
     billows: Option<Billows>,
+    /// Distant opaque surfaces for reflections wider than a pixel.
+    bank: Option<(Filtered, BindGroup)>,
     /// From the first dive on.
     wet: Option<depths::Wet>,
     /// From the first cloud in the water on.
@@ -597,6 +639,30 @@ struct Screen {
     shelter: Option<shelter::Kept>,
 }
 impl Screen {
+    /// Water reads two pictures through the same texture slot. Suspended
+    /// bubbles and silt take the half-size level. The reflected shore starts
+    /// at quarter size and gets all the coarser levels to itself.
+    fn water_maps(&mut self, device: &Device, at: &Layouts, reflect: bool) {
+        self.bank = if reflect {
+            let size = self.size.map(|n| n.div_ceil(2));
+            let levels = (size[0].max(size[1]).ilog2() + 1).min(9);
+            let bank = Filtered::new(device, &at.cloud_filter, size, levels, "Water and shore");
+            self.clouds = bank.level(0).clone();
+            let group = self
+                .opaque
+                .with_colour(device, &at.behind, &self.opaque.view, &bank.view);
+            Some((bank, group))
+        } else {
+            self.clouds = murk::Murk::picture(device, self.size);
+            None
+        };
+        // All other passes can only read the cloud level, including the one
+        // writing the shore. Clear it even when the old one was empty.
+        self.opaque.group =
+            self.opaque
+                .with_colour(device, &at.behind, &self.opaque.view, &self.clouds);
+        self.clear = false;
+    }
     fn new(device: &Device, at: &Layouts, size: [u32; 2]) -> Self {
         let copy = TextureUsages::COPY_SRC | TextureUsages::COPY_DST;
         let clouds = murk::Murk::picture(device, size);
@@ -615,6 +681,7 @@ impl Screen {
             clouds,
             clear: false,
             no_clouds,
+            bank: None,
             wet: None,
             gathered: None,
             gbuffer: None,
@@ -731,7 +798,8 @@ pub struct Renderer {
     weathered: weathered::Weathered,
     deck: Option<deck::Deck>,
     cloud_reproj: deck::reproject::Pipelines,
-    cloud_cells: BindGroup,
+    cloud_cells: deck::cells::Detail,
+    mirror: Option<deck::mirror::Mirror>,
     cloud_mix: deck::MixPipelines,
     shroud: shroud::Shroud,
     pipelines: Pipelines,
@@ -881,6 +949,7 @@ impl Renderer {
         let layouts = Layouts {
             scene: scene_layout(gpu, false),
             cloud_cells: deck::cells::layout(device),
+            cloud_filter: deck::mirror::layout(device),
             cascade: cascade_layout(device),
             behind: device.create_bind_group_layout(&BindGroupLayoutDescriptor {
                 label: Some("Image and depth behind"),
@@ -951,7 +1020,10 @@ impl Renderer {
         let reduce = shader(
             device,
             "Sample resolve",
-            &[include_str!("../shaders/resolve.wgsl")],
+            &[
+                include_str!("../shaders/centre.wgsl"),
+                include_str!("../shaders/resolve.wgsl"),
+            ],
         );
         let resolve = Pipeline {
             label: "Sample resolve",
@@ -990,7 +1062,7 @@ impl Renderer {
             samples: 1,
         }
         .create(device);
-        let plain = tables.group(device, &layouts.scene, None);
+        let plain = tables.group(device, &layouts.scene, None, None);
         let track_view = texture(
             device,
             "Drawn ground heights",
@@ -1054,6 +1126,7 @@ impl Renderer {
                 deck: None,
                 cloud_reproj,
                 cloud_cells,
+                mirror: None,
                 cloud_mix,
                 shroud: shroud::Shroud::new(),
                 resolve,
@@ -1197,12 +1270,20 @@ impl Renderer {
     }
     /// Hand changed tables to the shaders.
     fn bind(&mut self, gpu: &Gpu) {
-        let group = |way| self.tables.group(&gpu.device, &self.layouts.scene, way);
-        self.plain = group(self.rays.as_ref().map(|r| r.shading(false)));
+        let group = |way, sky| {
+            self.tables
+                .group(&gpu.device, &self.layouts.scene, way, sky)
+        };
+        let shadow = self.rays.as_ref().map(|r| r.shading(false));
+        if let Some(mirror) = &mut self.mirror {
+            mirror.source = group(shadow, None);
+        }
+        let sky = self.mirror.as_ref().map(|m| &m.image.view);
+        self.plain = group(shadow, sky);
         self.lit = self
             .rays
             .as_ref()
-            .map_or_else(|| self.plain.clone(), |r| group(Some(r.shading(true))));
+            .map_or_else(|| self.plain.clone(), |r| group(Some(r.shading(true)), sky));
     }
     fn relight(&mut self, gpu: &Gpu) {
         self.tables.sky = daylight::table(gpu, &self.survey);
@@ -1228,6 +1309,9 @@ impl Renderer {
         if (!enabled || sky.is_none()) && self.deck.take().is_some() {
             self.shroud = shroud::Shroud::new();
             self.tables.clouds = None;
+            self.cloud_cells
+                .bind(&gpu.device, &self.layouts.cloud_cells, None);
+            self.mirror = None;
             self.tables.shroud = None;
             self.screen.billows = None;
             self.bind(gpu);
@@ -1240,7 +1324,17 @@ impl Renderer {
                 .deck
                 .get_or_insert_with(|| deck::Deck::new(gpu, self.cloud_mix.clone()));
             if deck.select(gpu, &sky.look) || new {
-                self.tables.clouds = Some(deck.views());
+                let views = deck.views();
+                self.cloud_cells
+                    .bind(&gpu.device, &self.layouts.cloud_cells, Some(&views[1]));
+                self.tables.clouds = Some(views);
+                self.mirror.get_or_insert_with(|| {
+                    deck::mirror::Mirror::new(
+                        &gpu.device,
+                        &self.layouts.cloud_filter,
+                        self.plain.clone(),
+                    )
+                });
                 if let Some(clouds) = &mut self.screen.billows {
                     clouds.history.invalidate();
                 }
@@ -1564,6 +1658,9 @@ impl Renderer {
             } else {
                 self.water = None;
                 self.screen.wet = None;
+                if self.screen.bank.is_some() {
+                    self.screen.water_maps(&gpu.device, &self.layouts, false);
+                }
                 self.screen.gathered = None;
                 self.port = Default::default();
                 self.dry_water.clone()
@@ -1799,9 +1896,12 @@ impl Renderer {
             let rests = same && rays.rests();
             if rays.build(gpu, cmd) || resized || repainted {
                 self.bounce = None;
-                self.lit =
-                    self.tables
-                        .group(&gpu.device, &self.layouts.scene, Some(rays.shading(true)));
+                self.lit = self.tables.group(
+                    &gpu.device,
+                    &self.layouts.scene,
+                    Some(rays.shading(true)),
+                    self.mirror.as_ref().map(|m| &m.image.view),
+                );
             }
             // Negative reach reserves the diffuse sky term for the bounce.
             if path.samples != 0 && rays.complete {
@@ -1894,6 +1994,9 @@ impl Renderer {
             .under
             .as_mut()
             .map(|under| under.follow(gpu, (&frame, self.shown.bytes()), &s, ground, pieces));
+        let spills = wet_seen.as_ref().map_or_else(Default::default, |seen| {
+            ground.spills(s.mesh, seen, s.settings.gravity as f32)
+        });
         ground.finish(gpu);
         self.visibility = actors.counts();
         ground.count(&mut self.visibility, pieces, [&printed, &plain], &shades);
@@ -2024,6 +2127,13 @@ impl Renderer {
                 &self.screen.no_clouds,
             ));
         }
+        let rough_bank = water_look == WaterLook::Full
+            && lens.size[0].max(lens.size[1]) > 2
+            && dip.above
+            && wet_seen.as_ref().is_some_and(|seen| !seen.is_empty());
+        if rough_bank && self.screen.bank.is_none() {
+            self.screen.water_maps(&gpu.device, &self.layouts, true);
+        }
         let murk_empty = self.water.as_ref().is_none_or(|w| w.murk.is_empty());
         if let Some(water) = &self.water
             && (dip.below || !murk_empty)
@@ -2072,6 +2182,17 @@ impl Renderer {
                 motion: billows.map_or_else(Default::default, deck::Deck::motion),
             });
             self.cloud_reproj.upload(gpu, &step.uniform);
+            if let Some(mirror) = &mut self.mirror {
+                let layer = frame.deck[3];
+                let height = layer.x + 0.35 * (layer.y - layer.x) - frame.deck[0].w;
+                let sweep = mirror.advance(eye, s.settings.time, height, &step);
+                gpu.queue.write_buffer(
+                    &self.uniform,
+                    std::mem::offset_of!(Frame, mirror_origin) as u64,
+                    bytemuck::bytes_of(&sweep.origin),
+                );
+                mirror.draw(cmd, &mut self.meter, &self.cloud_cells.group, look, sweep);
+            }
             if wants_targets {
                 let drift = step
                     .uniform
@@ -2259,7 +2380,7 @@ impl Renderer {
                         billows_tex: &clouds.texture,
                         billows_view: &clouds.view,
                         plain_light,
-                        cloud_cells: &self.cloud_cells,
+                        cloud_cells: &self.cloud_cells.group,
                         march_pipeline: &look.clouds_march,
                         full_pipeline: &look.clouds_full,
                         msaa_depth: false,
@@ -2358,7 +2479,7 @@ impl Renderer {
                         billows_tex: &clouds.texture,
                         billows_view: &clouds.view,
                         plain_light,
-                        cloud_cells: &self.cloud_cells,
+                        cloud_cells: &self.cloud_cells.group,
                         march_pipeline: &look.clouds_march,
                         full_pipeline: &look.clouds_full,
                         msaa_depth: true,
@@ -2474,6 +2595,25 @@ impl Renderer {
             self.totals = None;
         }
         self.meter.lap("opaque");
+        let water_view = if let Some((bank, group)) = screen.bank.as_ref().filter(|_| rough_bank) {
+            let mut p = pass(
+                cmd,
+                &mut self.meter,
+                "Shore in mirrors",
+                Some(bank.level(1)),
+                None,
+                true,
+            );
+            p.set_pipeline(&look.bank);
+            p.set_bind_group(0, plain_light, &[]);
+            p.set_bind_group(1, &screen.opaque.group, &[]);
+            p.draw(0..3, 0..1);
+            drop(p);
+            bank.filter_from(1, cmd, &mut self.meter, &look.cloud_filter, "Shore filter");
+            group
+        } else {
+            &screen.opaque.group
+        };
         if let (Some(water), Some(wet)) = (&self.water, wet.filter(|_| dip.below)) {
             // Glass stands in the water, so it is part of what lies behind it.
             screen.opaque.copy_to(cmd, &screen.resolved);
@@ -2494,7 +2634,7 @@ impl Renderer {
                 .depths
                 .draw(cmd, &mut self.meter, &look.depths, groups, &wet.sunk, |p| {
                     if let Some(seen) = &wet_seen {
-                        ground.draw(p, seen);
+                        ground.draw_wet(p, seen, &spills);
                     }
                 });
             if let Some(gathered) = &screen.gathered {
@@ -2572,7 +2712,8 @@ impl Renderer {
             if let Some(seen) = &wet_seen {
                 p.set_bind_group(0, lit, &[]);
                 p.set_pipeline(&look.water);
-                ground.draw(&mut p, seen);
+                p.set_bind_group(1, water_view, &[]);
+                ground.draw_wet(&mut p, seen, &spills);
             }
             if let Some(planet) = look.globe.get() {
                 self.planet.over(&mut p, planet);
@@ -2674,7 +2815,7 @@ impl Renderer {
             {
                 p.set_pipeline(&look.wet_motion);
                 history.bind(&mut p);
-                ground.draw(&mut p, seen);
+                ground.draw_wet(&mut p, seen, &spills);
             }
             if dip.above
                 && let Some(clouds) = clouds.filter(|_| cloud_over_land)

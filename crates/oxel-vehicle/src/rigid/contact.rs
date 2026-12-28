@@ -203,9 +203,18 @@ impl<const W: usize> Patch<W> {
         });
         let length = if wheel { 0. } else { 0.16 };
         let on_snow = is_snow(&hit.bed);
+        // A chassis support receives the impulse of a rigid stop. Its peak
+        // pressure is no measure of how deep it went into loose ground.
+        // Pass the vertical part of its inward sweep, including any initial
+        // overlap, to the soil contact just as the tyre supplies its shape.
+        let mut sunk = if wheel {
+            0.
+        } else {
+            let closing = (-product(&normal.row, incoming)).max(0.);
+            (h * closing - hit.gap).max(0.) * hit.n[1].max(0.)
+        };
         // Collapsible cover is pressed down ahead of the tyre, where its
         // front meets the surface. The work done there is the resistance.
-        let mut sunk = 0.;
         let mut compaction_n = 0.;
         // A wheel at rest looks ahead of the truck, or the last bit of its speed would
         // choose between two places in every step.

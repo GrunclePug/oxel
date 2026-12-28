@@ -1,0 +1,1468 @@
+//! Look through the same passes as the player. Return a single optical
+//! quantity in colour where a photograph cannot distinguish the causes.
+use super::*;
+
+fn view(pitch: f64, range: f64) -> Orbit {
+    Orbit {
+        target: Location::ZERO,
+        yaw: 0.,
+        pitch,
+        range,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    }
+}
+
+fn chart_style() -> Style {
+    Style {
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f {return c;}".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f {return behind_at(uv);}".into(),
+        ..Style::natural()
+    }
+}
+
+/// Show only quantities written by the water shader.
+fn water_chart(water: &'static str) -> Style {
+    Style {
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {
+            return vec3f(0.);
+        }"
+        .into(),
+        water: water.into(),
+        ..chart_style()
+    }
+}
+
+/// The top of the sand can be as wet as it can get with the table a
+/// hand's breadth below it. Relief changes the colour, slope and shade
+/// of the grains, but cannot sort a uniform layer into wet and dry islands.
+#[test]
+fn saturated_sand_keeps_one_sheen_across_its_grains() {
+    let mut stage = Stage::new();
+    let chart = Style {
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {
+            return vec3f(m.roughness,m.film,m.porous);
+        }"
+        .into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column {
+        height: 0.12,
+        soil: [0., 3.5, 0., 0.],
+        compaction: 0.25,
+        moisture: 1.,
+        water_level: Some(0.),
+        ..Default::default()
+    });
+    for range in [2.2, 6.] {
+        let camera = Orbit {
+            target: Location::new(0., 0.12, 0.),
+            yaw: 2.15,
+            ..view(0.39, range)
+        };
+        let image = stage.seen(&camera, SIZE, &[]).unwrap();
+        let mut rough = Vec::new();
+        let mut wet = 0;
+        for (_, y, p) in image.enumerate_pixels() {
+            if y < SIZE[1] / 3 {
+                continue;
+            }
+            rough.push(p[0]);
+            wet += i32::from(p[1] > 25);
+        }
+        rough.sort_unstable();
+        let q = |percent: usize| linear(rough[rough.len() * percent / 100]);
+        let (low, high) = (q(5), q(95));
+        println!("{range} m: roughness {low:.3}..{high:.3}, {wet} samples of free water");
+        assert!(
+            wet == 0 && high - low < 0.06 && high < 0.85,
+            "{range} m: roughness {low:.3}..{high:.3}, {wet} samples of free water"
+        );
+    }
+}
+
+#[test]
+fn dry_triangles_do_not_make_a_second_wet_edge() {
+    let mut stage = Stage::new();
+    let bed = |x: f64, z: f64| 0.36 * (z + 0.32 * x);
+    stage.world = Domain::new_empty(move |[x, z]: [f64; 2]| Column {
+        height: bed(x, z),
+        water_level: Some(0.),
+        soil: [0., 0.8, 0., 0.],
+        moisture: 0.24,
+        ..Default::default()
+    });
+    let film = Style {
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {
+            return vec3f(m.film,0.,0.);
+        }"
+        .into(),
+        water: "fn style_water(w:Water)->vec3f { return vec3f(0.,behind_at(w.uv).r,1.); }".into(),
+        ..chart_style()
+    };
+    stage.renderer.set_style(&stage.gpu, film, &mut ()).unwrap();
+    let (image, lens) = draw_settings(
+        &mut stage,
+        &view(1.2, 2.),
+        SIZE,
+        Settings::default(),
+        &mut (),
+    );
+    let mut dry = 0;
+    let mut wet = 0;
+    let mut double = 0;
+    for i in -80..=80 {
+        let x = f64::from(i) * 0.01;
+        for j in -12..45 {
+            let z = f64::from(j) * 0.006 - 0.32 * x;
+            let at = Location::new(x, bed(x, z), z).relative_to(stage.mesh.anchor);
+            let pos = project_px(lens.view_proj_f64, at.into(), SIZE).unwrap();
+            let pixel = image.get_pixel(pos.x as u32, pos.y as u32);
+            if bed(x, z) > 0.028 && pixel[0] > 25 {
+                dry += 1;
+            }
+            if pixel[2] > 160 && pixel[1] > 25 && bed(x, z) < -0.005 {
+                double += 1;
+            }
+            if bed(x, z) < -0.01 && pixel[2] > 160 {
+                wet += 1;
+            }
+        }
+    }
+    assert!(
+        wet > 500 && dry < 10 && double < 10,
+        "{wet} water samples, {dry} glossy dry samples, {double} film under water"
+    );
+}
+
+#[test]
+fn a_smooth_curve_has_no_steps_at_triangle_edges() {
+    // Resolve the same shallow changes in slope as a pressed body panel.
+    // The depths to the left and right or above and below should meet
+    // closely at this pixel, even across joins between triangles.
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|[x, z]: [f64; 2]| Column {
+        height: 0.021 * (x + 1.25 * z).cos(),
+        ..Default::default()
+    });
+    let chart = Style {
+        finish: "fn style_finish(uv:vec2f)->vec3f {
+            let dx=vec2f(frame.viewport.z,0.);
+            let dy=vec2f(0.,frame.viewport.w);
+            let centre=behind_depth(uv);
+            let lo=vec2f(behind_depth(uv-dx),behind_depth(uv-dy));
+            let hi=vec2f(behind_depth(uv+dx),behind_depth(uv+dy));
+            let jump=length(hi+lo-2.*centre);
+            return vec3f(select(0.,1.,jump>0.08*length(hi-lo)),0.,select(0.,1.,centre>0.));
+        }"
+        .into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let image = stage.seen(&view(0.54, 2.5), SIZE, &[]).unwrap();
+    let mut jumps = 0;
+    let mut seen = 0;
+    for (_, _, p) in image
+        .enumerate_pixels()
+        .filter(|&(x, y, _)| x > 5 && x < SIZE[0] - 6 && y > 5 && y < SIZE[1] - 6)
+    {
+        jumps += usize::from(p[0] > 200);
+        seen += usize::from(p[2] > 200);
+    }
+    assert!(seen > 80000 && jumps < 10, "{jumps} steps on {seen} pixels");
+}
+
+fn pool(depth: f64) -> Stage {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
+        height: -depth,
+        water_level: Some(0.),
+        ..Default::default()
+    });
+    stage
+}
+
+/// A red rectangle across the view at z, from low to high.
+fn mark(stage: &Stage, half: f32, [low, high]: [f32; 2], z: f32) -> Solids {
+    let verts =
+        [(-half, low), (half, low), (half, high), (-half, high)].map(|(x, y)| SolidVertex {
+            position: [x, y, z],
+            normal: [0., 0., -1.],
+            colour: [1., 0., 0.],
+            rough: 1.,
+            ..Default::default()
+        });
+    let mut solids = Solids::default();
+    let shape = solids.shape(&stage.gpu, &verts, &[0, 1, 2, 0, 2, 3]);
+    solids.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
+    solids.show([Part {
+        key: 1,
+        shape,
+        at: Location::ZERO,
+        turn: [0., 0., 0., 1.],
+    }]);
+    solids
+}
+
+#[test]
+fn a_submerged_mark_appears_once_at_snells_angle() {
+    let mut stage = pool(1.2);
+    let marker = Style {
+        light:
+            "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {return m.albedo;}"
+                .into(),
+        ground: "fn style_ground(g:Ground)->Material {return material(vec3f(0.),1.,0.,g.n);}"
+            .into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(0.);}".into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, marker, &mut ())
+        .unwrap();
+    let mut solids = mark(&stage, 0.45, [-0.65, -0.4], 0.);
+    for pitch in [0.27, 0.42, 0.65] {
+        let camera = view(pitch, 4.);
+        let (image, lens) =
+            draw_settings(&mut stage, &camera, SIZE, Settings::default(), &mut solids);
+        // Trace backwards from each end of the mark to the interface,
+        // independently of the shader's search in screen space.
+        let [_, height, z] = camera.eye().relative_to(Location::ZERO);
+        let [top, bottom] = [0.4, 0.65].map(|depth| {
+            let (mut lo, mut hi) = (0., -z);
+            for _ in 0..40 {
+                let d = 0.5 * (lo + hi);
+                let air = -z - d;
+                if air / air.hypot(height) > 1.333 * d / d.hypot(depth) {
+                    lo = d;
+                } else {
+                    hi = d;
+                }
+            }
+            let hit = Location::new(0., 0., -lo).relative_to(stage.mesh.anchor);
+            project_px(lens.view_proj_f64, hit.into(), SIZE).unwrap().y
+        });
+        let rows: Vec<_> = (0..SIZE[1])
+            .filter(|&y| {
+                let p = image.get_pixel(SIZE[0] / 2, y);
+                p[0] > p[1].saturating_add(70)
+            })
+            .collect();
+        let missed = rows
+            .iter()
+            .filter(|&&y| f64::from(y) < top - 2. || f64::from(y) > bottom + 2.)
+            .count();
+        assert!(
+            missed <= 1 && rows.len() as f64 >= 0.65 * (bottom - top),
+            "pitch {pitch}, expected {top:.1}..{bottom:.1}, saw {rows:?}"
+        );
+    }
+}
+
+/// A tight view makes a single texel span several pixels as on a wide
+/// display. A linear interpolation changes its slope abruptly at the
+/// centres of texels. Count such kinks in the brightness of the clouds.
+fn magnified_clouds(stage: &mut Stage) {
+    let mut detail = 0.;
+    let mut kinks = 0;
+    let mut count = 0;
+    for yaw in [0.4, 2.5, 4.6] {
+        let camera = Orbit {
+            target: Location::new(0., 1., 0.),
+            yaw,
+            fov: 0.12,
+            ..view(0.55, 5.)
+        };
+        let image = stage.seen(&camera, SIZE, &[]).unwrap();
+        for y in SIZE[1] / 2 + 5..SIZE[1] - 5 {
+            let light = |x| linear(image.get_pixel(x, y)[0]);
+            let bend = |x| (light(x - 1) + light(x + 1) - 2. * light(x)).abs();
+            for x in 4..SIZE[0] - 4 {
+                detail += (light(x + 1) - light(x)).abs();
+                kinks += i32::from(bend(x) - bend(x - 1).max(bend(x + 1)) > 0.025);
+                count += 1;
+            }
+        }
+    }
+    let detail = detail / f64::from(count);
+    println!("magnified clouds, detail {detail:.5}, {kinks}/{count} kinks");
+    assert!(
+        detail > 0.002 && kinks < count / 2000,
+        "magnified clouds, detail {detail:.4}, {kinks}/{count} kinks"
+    );
+}
+
+/// At eye level over a horizontal mirror the sky and its image have
+/// opposite elevations. Isolating opacity makes a missed cloud visible
+/// even under lighting where it has the same colour as the sky.
+#[test]
+fn water_and_paint_mirror_the_clouds_overhead() {
+    let mut stage = pool(1.);
+    let chart = Style {
+        sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(0.);}".into(),
+        clouds:"fn style_clouds(ray:vec3f,clear:vec3f,cloud:vec4f)->vec3f {return vec3f(1.-cloud.a);}".into(),
+        // Compare the two directions at exactly opposite elevations,
+        // with no land, Fresnel term or screen-space object in the way.
+        finish:"fn style_finish(uv:vec2f)->vec3f {
+            if uv.y<0.5 { return behind_at(uv); }
+            let way=normalize(unproject(uv,0.001)-frame.eye.xyz);
+            let ray=reflect(way,vec3f(0.,1.,0.));
+            let p=frame.eye.xyz-way/way.y;
+            return vec3f(sky_mirrored(p,ray).r, sky_smeared(p,ray,0.02).r, sky_smeared(p,ray,0.12).r);
+        }".into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    stage.world.set_weather(0., 15., false);
+    let mut error = [0.; 3];
+    let mut energy = [0.; 4];
+    let mut edge = [0_f64; 2];
+    let mut total = 0.;
+    let mut count = 0.;
+    for yaw in [0.4, 2.5, 4.6] {
+        let camera = Orbit {
+            target: Location::new(0., 1., 0.),
+            yaw,
+            ..view(0., 5.)
+        };
+        let sky = Skylight {
+            day: None,
+            clouds: stage.world.clouds(),
+            pace: 1.,
+            blows: vec![],
+            changes: None,
+            habit: Default::default(),
+            look: Default::default(),
+            snow: 0.,
+            shroud: None,
+            eye: camera.eye(),
+            time: 0.,
+        };
+        stage.renderer.follow(&stage.gpu, Some(&sky), true);
+        let image = stage.seen(&camera, SIZE, &[]).unwrap();
+        for y in 5..SIZE[1] / 2 - 32 {
+            let row = |x| {
+                let direct = linear(image.get_pixel(x, y)[0]);
+                let reflected = image.get_pixel(x, SIZE[1] - y - 1);
+                [
+                    direct,
+                    linear(reflected[0]),
+                    linear(reflected[1]),
+                    linear(reflected[2]),
+                ]
+            };
+            for x in 4..SIZE[0] - 4 {
+                let a = row(x);
+                let b = row(x + 3);
+                for i in 0..3 {
+                    error[i] += (a[i + 1] - a[0]).abs();
+                }
+                for i in 0..4 {
+                    energy[i] += (a[i] - b[i]).abs();
+                }
+                // At the angular width of wet varnish a cloud spans
+                // several pixels. A single sharp step made horizontal
+                // bands on trim and vertical cuts in the paint.
+                for (axis, (dx, dy)) in [(1_u32, 0_u32), (0, 1)].into_iter().enumerate() {
+                    let coat =
+                        |k: u32| linear(image.get_pixel(x + k * dx, SIZE[1] - y - 1 + k * dy)[1]);
+                    let slope = |k: u32| (coat(k + 1) - coat(k)).abs();
+                    edge[axis] = edge[axis].max(slope(1) - slope(0).max(slope(2)));
+                }
+                total += a[0];
+                count += 1.;
+            }
+        }
+    }
+    let error = error.map(|x| x / count);
+    let energy = energy.map(|x| x / count);
+    let cover = total / count;
+    println!("cover {cover:.3}, error {error:.3?}, detail {energy:.3?}, edges {edge:.3?}");
+    assert!(cover > 0.04 && cover < 0.96 && energy[0] > 0.01);
+    assert!(
+        edge.into_iter().all(|e| e < 0.06),
+        "one-pixel cuts in the paint {edge:.3?}"
+    );
+    assert!(
+        error[0] < 0.06 && error[1] < 0.11,
+        "cloud mismatch {error:.3?}"
+    );
+    assert!(
+        energy[1] > 0.55 * energy[0]
+            && energy[2] > 0.14 * energy[0]
+            && energy[2] < energy[1]
+            && energy[3] < 0.6 * energy[2],
+        "missing detail or roughness filtering {energy:.3?}"
+    );
+    magnified_clouds(&mut stage);
+    // Move the eye in the time it takes to refresh the sky, across
+    // general frame times and a wrap of the first row. Compare the
+    // moving image with a full fresh march at the same place.
+    let mut camera = Orbit {
+        target: Location::new(0., 1., 0.),
+        yaw: 0.4,
+        ..view(0., 5.)
+    };
+    let mut pictures = Vec::new();
+    for i in 0..=14 {
+        let t = f64::from(i) / 60.;
+        camera.target = Location::new(12. * t, 1. + t, -4. * t);
+        camera.yaw = 0.4 + 0.14 * t;
+        let sky = Skylight {
+            day: None,
+            clouds: stage.world.clouds(),
+            pace: 1.,
+            blows: vec![],
+            changes: None,
+            habit: Default::default(),
+            look: Default::default(),
+            snow: 0.,
+            shroud: None,
+            eye: camera.eye(),
+            time: t,
+        };
+        stage.time = t;
+        stage.renderer.follow(&stage.gpu, Some(&sky), true);
+        pictures.push(stage.seen(&camera, SIZE, &[]).unwrap());
+    }
+    let now = stage.time;
+    let (fresh, _) = draw_settings(
+        &mut stage,
+        &camera,
+        SIZE,
+        Settings {
+            cut: true,
+            time: now,
+            ..Settings::default()
+        },
+        &mut (),
+    );
+    let difference = |a: &image::RgbaImage, b: &image::RgbaImage| {
+        let mut sum = 0.;
+        let mut count = 0.;
+        for y in SIZE[1] / 2 + 32..SIZE[1] - 5 {
+            for x in 4..SIZE[0] - 4 {
+                sum += (linear(a.get_pixel(x, y)[0]) - linear(b.get_pixel(x, y)[0])).abs();
+                count += 1.;
+            }
+        }
+        sum / count
+    };
+    let errors: Vec<_> = pictures
+        .windows(2)
+        .map(|pair| difference(&pair[0], &pair[1]))
+        .collect();
+    let fresh_error = difference(pictures.last().unwrap(), &fresh);
+    println!("moving mirror {errors:.4?}, last vs fresh {fresh_error:.4}");
+    assert!(
+        fresh_error < 0.018 && errors.iter().all(|&v| v > 0.001 && v < 0.055),
+        "moving mirror {errors:.4?}, last vs fresh {fresh_error:.4}"
+    );
+}
+
+#[test]
+fn still_water_has_no_unresolved_waves_even_in_a_puddle() {
+    let mut stage = Stage::new();
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
+            let r=water_ripples(w);
+            return vec3f(100.*(length(w.n.xz)+length(r.slope)),100.*(r.hidden+w.geo_var),1.);
+        }",
+    );
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    for depth in [1.4, 0.006] {
+        stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
+            height: -depth,
+            water_level: Some(0.),
+            ..Default::default()
+        });
+        for range in [3., 100.] {
+            let image = stage.seen(&view(0.98, range), SIZE, &[]).unwrap();
+            let mut seen = 0;
+            let mut bad = 0;
+            for p in image.pixels().filter(|p| p[2] > 220) {
+                seen += 1;
+                bad += usize::from(p[0] > 2 || p[1] > 2);
+            }
+            assert!(
+                seen > 50000 && bad < 10,
+                "{depth} m of still water at {range} m, {bad} of {seen} pixels ripple"
+            );
+        }
+    }
+}
+
+/// At 55 µm most of the water still sits between pieces of aggregate.
+/// A millimetre of free water will flood a dense-graded asphalt surface.
+/// Test the fractions with and without a recent shower.
+#[test]
+fn rain_fills_the_road_texture_before_it_mirrors() {
+    let mut stage = pool(0.5);
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
+            return vec3f(water_stands(w.p,0.000055,w.pixel,0.,1.),
+                         water_stands(w.p,0.0005,w.pixel,0.,1.),
+                         water_stands(w.p,0.001,w.pixel,0.,1.));
+        }",
+    );
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    for spots in [1., 0.] {
+        stage.renderer.weather(
+            &stage.gpu,
+            &oxel_ground::sky::Lately {
+                spots,
+                ..Default::default()
+            },
+        );
+        let image = stage.seen(&view(0.32, 5.), SIZE, &[]).unwrap();
+        let mut peaks = 0;
+        let mut full = 0;
+        let mut part = 0.;
+        let mut n = 0;
+        for (x, y, p) in image.enumerate_pixels() {
+            if !(30..=450).contains(&x) || !(140..=245).contains(&y) {
+                continue;
+            }
+            n += 1;
+            peaks += i32::from(linear(p[0]) > 0.11);
+            full += i32::from(linear(p[2]) > 0.95);
+            part += linear(p[1]);
+        }
+        let mid = part / f64::from(n);
+        assert!(
+            peaks == 0 && full > 99 * n / 100 && (0.2..0.8).contains(&mid),
+            "rain {spots}, {peaks} bright patches, half full {mid:.3}, {full}/{n} flooded"
+        );
+    }
+}
+
+/// At a cell boundary the rate of ageing should vary as smoothly
+/// as the amount of foam. The first change of map should be continuous.
+#[test]
+fn foam_fades_across_a_cell_without_a_step() {
+    let mut pond = Pond::new();
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
+            let p=w.uv*vec2f(2.,1.125)+vec2f(-0.5,0.9);
+            let fading=abs(foam_since(p,0.).share);
+            let step=abs(foam_lies(p,0.499).x-foam_lies(p,0.501).x);
+            return vec3f(80.*fading,step,1.);
+        }",
+    );
+    pond.stage
+        .renderer
+        .set_style(&pond.stage.gpu, chart, &mut ())
+        .unwrap();
+    let mut foam = oxel_ground::foam::Foam::default();
+    // The patch ends at x=0 where the next tile has its own clock.
+    let at = Location::ZERO.translated([0.44, 0., 1.5]);
+    foam.add(
+        at,
+        at,
+        0.44,
+        oxel_ground::systems::Froth {
+            foam: 0.45,
+            ..Default::default()
+        },
+    );
+    foam.follow(0.11, &|_: Location| [0., 0., 3.]);
+    let image = foamy(&mut pond, &foam, 2.);
+    let mut peak = 0.;
+    let mut seam = 0.;
+    let mut switch = 0.;
+    for (x, y, p) in image.enumerate_pixels() {
+        if x == 0 || p[2] < 200 || image.get_pixel(x - 1, y)[2] < 200 {
+            continue;
+        }
+        let rate = linear(p[0]);
+        peak = f64::max(peak, rate);
+        seam = f64::max(seam, (rate - linear(image.get_pixel(x - 1, y)[0])).abs());
+        switch = f64::max(switch, linear(p[1]));
+    }
+    assert!(
+        peak > 0.1 && seam < 0.08 * peak && switch < 0.002,
+        "fading at {peak:.3}, jumps of {seam:.3} at a cell edge and {switch:.3} between maps"
+    );
+}
+
+/// A chart of old foam can outlast the wash that carried it.
+#[test]
+fn a_drained_edge_does_not_stand_in_white_foam() {
+    let mut pond = Pond::new();
+    let chart =
+        water_chart("fn style_water(w:Water)->vec3f {return vec3f(w.foam,water_foam(w).x,1.);}");
+    pond.stage
+        .renderer
+        .set_style(&pond.stage.gpu, chart, &mut ())
+        .unwrap();
+    let foam = layers(3.);
+    let [wet, drained] = [0.02, 0.0003].map(|depth| {
+        pond.stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
+            height: -depth,
+            water_level: Some(0.),
+            ..Default::default()
+        });
+        let image = foamy(&mut pond, &foam, 2.);
+        let mut n = 0;
+        let mut white = 0;
+        for p in image.pixels().filter(|p| p[2] > 220) {
+            n += 1;
+            white += usize::from(p[1] > 180);
+        }
+        assert!(n > 50_000, "only {n} wet samples at {depth} m");
+        white
+    });
+    assert!(
+        wet > 30_000 && drained < wet / 20,
+        "{wet} white under a wash, {drained} left in a 0.3 mm film"
+    );
+}
+
+#[test]
+fn a_small_still_pool_has_one_level_surface() {
+    let mut stage = Stage::new();
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
+            let r=water_ripples(w);
+            let bad=max(length(w.n.xz+r.slope),max(r.hidden,w.geo_var));
+            return vec3f(1000.*abs(w.p.y),100.*max(bad,max(w.foam,w.air)),1.);
+        }",
+    );
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    for depth in [0.012, 0.07] {
+        stage.world = Domain::new_empty(move |[x, z]: [f64; 2]| {
+            let rr = ((x + 0.053) / 0.42).powi(2) + ((z - 0.04) / 0.32).powi(2);
+            Column {
+                height: depth * (rr.min(2.) - 1.),
+                water_level: Some(0.),
+                soil: [0., 0.8, 0., 0.],
+                ..Default::default()
+            }
+        });
+        let image = stage.seen(&view(0.9, 1.5), SIZE, &[]).unwrap();
+        let mut flat = 0;
+        let mut peaks = 0;
+        for pixel in image.pixels().filter(|p| p[2] > 220) {
+            flat += usize::from(pixel[0] < 20 && pixel[1] < 20);
+            peaks += usize::from(pixel[0] > 120 || pixel[1] > 120);
+        }
+        assert!(
+            flat > 3000 && peaks < 10,
+            "{depth} m, {flat} level samples and {peaks} raised, tilted or aerated"
+        );
+    }
+}
+
+#[test]
+fn a_cutaway_looks_through_the_side_of_the_pool() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|[_, z]: [f64; 2]| {
+        if z < 0. {
+            Column {
+                height: -4.,
+                ..Default::default()
+            }
+        } else {
+            Column {
+                height: 0.,
+                water_level: Some(1.),
+                ..Default::default()
+            }
+        }
+    });
+    let chart = water_chart("fn style_water(w:Water)->vec3f {return vec3f(w.n.y,abs(w.n.z),1.);}");
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let camera = Orbit {
+        target: Location::new(0., 0.5, 0.),
+        ..view(0., 2.)
+    };
+    let image = stage.seen(&camera, SIZE, &[]).unwrap();
+    let img = &image;
+    let band = |y| (40..SIZE[0] - 40).map(move |x| img.get_pixel(x, y));
+    let mid = band(SIZE[1] / 2)
+        .filter(|p| p[2] > 220 && p[1] > 230 && p[0] < 100)
+        .count();
+    let under = band(SIZE[1] - 8).filter(|p| p[2] > 220).count();
+    assert!(
+        mid > 380 && under < 10,
+        "{mid} side pixels, {under} below the tank floor, middle {:?}",
+        image.get_pixel(SIZE[0] / 2, SIZE[1] / 2)
+    );
+    // With the real water material a mark inside the tank stays on
+    // the line of sight, without the sky or a refracted floor over it.
+    let marked = Style {
+        light:
+            "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {return m.albedo;}"
+                .into(),
+        ground: "fn style_ground(g:Ground)->Material {return material(vec3f(0.),1.,0.,g.n);}"
+            .into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(0.,0.,1.);}".into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, marked, &mut ())
+        .unwrap();
+    let mut solids = mark(&stage, 0.3, [0.39, 0.61], 0.7);
+    let (image, _) = draw_settings(&mut stage, &camera, SIZE, Settings::default(), &mut solids);
+    let middle = image.get_pixel(SIZE[0] / 2, SIZE[1] / 2);
+    assert!(
+        middle[0] > 180 && middle[2] < 80,
+        "submerged mark {middle:?}"
+    );
+}
+
+/// A wet corner between tile levels can be rounded down by a quarter
+/// metre along a four-metre drop. Its level and liquid stay unchanged.
+#[test]
+fn a_rounded_sill_cannot_grow_a_tooth_of_water() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|[_, z]: [f64; 2]| Column {
+        height: if z < 0. { -4. } else { 0. },
+        water_level: (z >= 0.).then_some(0.15),
+        ..Default::default()
+    });
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
+            let below=w.p.y< -0.01;
+            return vec3f(select(0.,1.,below),select(1.,0.,below),1.);
+        }",
+    );
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let camera = Orbit {
+        target: Location::new(0., 0., 0.),
+        ..view(0., 1.45)
+    };
+    stage.world.mesh(Location::ZERO, 1800., 2, &mut stage.mesh);
+    let mut changed = 0;
+    for piece in &stage.mesh.pieces {
+        if piece.level != 0 || piece.wet == 0 {
+            continue;
+        }
+        let first = piece.slot as usize * oxel_ground::POSTS;
+        for v in &mut stage.mesh.vertices[first..first + oxel_ground::POSTS] {
+            let [x, z] = [
+                v.position[0] + piece.corner[0],
+                v.position[2] + piece.corner[1],
+            ];
+            if x.abs() < 0.04 && (z - 0.5 * oxel_ground::CELL as f32).abs() < 0.01 {
+                v.position[1] -= 0.25;
+                v.water += 0.25;
+                changed += 1;
+            }
+        }
+    }
+    assert!(changed > 0);
+    let (image, _) = draw_prepared(&mut stage, &camera, SIZE, Settings::default(), &mut (), &[]);
+    let side = image.pixels().filter(|p| p[1] > 220 && p[2] > 220).count();
+    let below = image
+        .pixels()
+        .filter(|p| p[0] > 220 && p[2] > 220 && p[1] < 30)
+        .count();
+    assert!(
+        side > 3000 && below < 10,
+        "{side} side pixels, {below} below the sill"
+    );
+}
+
+/// Air behind a tank cannot tint the background any further. Sunlight
+/// reaches the eye from within the water even against a black background.
+#[test]
+fn a_section_stops_at_the_other_side_of_the_tank() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|[_, z]: [f64; 2]| Column {
+        height: 0.,
+        water_level: (0. ..1.5).contains(&z).then_some(1.),
+        ..Default::default()
+    });
+    let chart = Style {
+        light:
+            "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {return m.albedo;}"
+                .into(),
+        ground: "fn style_ground(g:Ground)->Material {return material(vec3f(0.),1.,0.,g.n);}"
+            .into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let camera = Orbit {
+        target: Location::new(0., 0.5, 0.),
+        ..view(0., 2.)
+    };
+    let mut colour = |z| {
+        let mut wall = mark(&stage, 1., [0.1, 0.9], z);
+        let (image, _) = draw_settings(&mut stage, &camera, SIZE, Settings::default(), &mut wall);
+        image.get_pixel(SIZE[0] / 2, SIZE[1] / 2).0
+    };
+    let near = colour(2.);
+    let far = colour(7.);
+    assert!(
+        near[0] > 170 && near[0].abs_diff(far[0]) <= 8 && near[1] >= 15,
+        "wall just behind the tank {near:?}, five metres farther {far:?}"
+    );
+}
+
+/// At a wall over a level bed the outermost post is half full. The
+/// front ends close to the floor. A small eddy cannot turn a strip
+/// of the section into a waterfall.
+#[test]
+fn a_flat_tank_has_one_continuous_section() {
+    let mut stage = Stage::new();
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
+        return vec3f(select(0.,1.,w.cut),abs(w.n.z),1.);
+    }",
+    );
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let camera = Orbit {
+        target: Location::new(0., 0.5, 0.),
+        ..view(0., 2.)
+    };
+    stage.world = Domain::new_empty(|[x, z]: [f64; 2]| Column {
+        height: 0.,
+        water_level: (z >= 0.).then_some(1. + 0.004 * (8. * x).sin()),
+        ..Default::default()
+    });
+    let image = stage.seen(&camera, SIZE, &[]).unwrap();
+    let cut = (40..SIZE[0] - 40)
+        .map(|x| image.get_pixel(x, SIZE[1] / 2))
+        .filter(|p| p[0] > 230 && p[1] > 230 && p[2] > 220)
+        .count();
+    assert!(
+        cut > 390,
+        "{cut} of 400 pixels show the cut through the tank"
+    );
+}
+
+/// A stream leaves the ledge at its measured horizontal speed. Seen
+/// from the open side of the channel the sheet must reach the pool.
+#[test]
+fn a_spill_crosses_the_air_in_profile() {
+    let mut stage = Stage::new();
+    stage.observer = Some(Location::ZERO);
+    let half = 5. * oxel_ground::CELL;
+    stage.world = Domain::new_box(
+        move |[x, z]: [f64; 2]| {
+            let side = x.abs() > half;
+            let floor = if z < 0. || side { -4. } else { 0. };
+            Column {
+                height: floor,
+                water_level: (!side).then_some(if z < 0. { -3. } else { 0.5 }),
+                hardness: 1.,
+                ..Default::default()
+            }
+        },
+        [[-half, -6.], [half, 6.]],
+    );
+    for _ in 0..20 {
+        stage.world.step_empty(1. / 60., Location::ZERO);
+    }
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
+        let falling=w.p.z< -0.16 && w.p.y< -0.25 && w.p.y> -2.6;
+        let wall=abs(w.p.z)<0.10 && w.p.y< -0.25 && w.p.y> -2.6 && abs(w.p.x)<0.49;
+        return vec3f(select(0.,1.,falling),select(0.,1.,wall),1.);
+    }",
+    );
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let camera = Orbit {
+        yaw: std::f64::consts::FRAC_PI_2,
+        target: Location::new(0., -1.25, -0.65),
+        ..view(0., 4.2)
+    };
+    let image = stage.seen(&camera, SIZE, &[]).unwrap();
+    let mut rows = 0;
+    let mut most = 0;
+    let mut area = 0;
+    for y in 0..SIZE[1] {
+        let span = (0..SIZE[0])
+            .filter(|&x| image.get_pixel(x, y)[0] > 220 && image.get_pixel(x, y)[2] > 220)
+            .count();
+        rows = if span >= 3 { rows + 1 } else { 0 };
+        most = most.max(rows);
+        area += span;
+    }
+    assert!(
+        most >= 140,
+        "a sheet seen in profile covers {most} continuous rows and {area} samples"
+    );
+    // Look back at the ledge from the air behind the stream. The
+    // height field must not leave a second, vertical sheet on the wall.
+    let under = Orbit {
+        target: Location::new(0., -1.25, 0.),
+        ..view(0., 0.30)
+    };
+    let image = stage.seen(&under, SIZE, &[]).unwrap();
+    let wall = image.pixels().filter(|p| p[1] > 220 && p[2] > 220).count();
+    assert!(
+        wall < 25,
+        "a second curtain covers {wall} pixels of the wall"
+    );
+}
+
+/// Water going over a ledge used to draw its full pattern in a single
+/// cell and stretch that cell down the whole drop.
+#[test]
+fn a_falling_sheet_has_moving_detail_down_its_face() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_box(
+        |[_, z]: [f64; 2]| {
+            let y = if z < 0. { -1.8 } else { 1.2 };
+            Column {
+                height: y,
+                water_level: Some(y + 0.27),
+                ..Default::default()
+            }
+        },
+        [[-2.; 2], [2.; 2]],
+    );
+    for _ in 0..6 {
+        stage.world.step_empty(1. / 60., Location::ZERO);
+    }
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
+            let r=water_ripples(w);
+            return vec3f(0.5+2.*r.slope.y,abs(w.n.z),1.);
+        }",
+    );
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let [a, b] = [0.3, 0.36].map(|time| {
+        stage.time = time;
+        stage.seen(&view(0., 1.8), SIZE, &[]).unwrap()
+    });
+    let (mut count, mut down, mut moving) = (0, 0, 0);
+    for x in 110..370 {
+        for y in 50..210 {
+            let p = a.get_pixel(x, y);
+            if p[2] > 230 {
+                count += 1;
+                down += u32::from(p[0].abs_diff(a.get_pixel(x, y + 7)[0]));
+                moving += u32::from(p[0].abs_diff(b.get_pixel(x, y)[0]));
+            }
+        }
+    }
+    assert!(
+        count > 30_000 && down > count * 4 && moving > count * 5,
+        "{count} samples, total variation {down} vertically and {moving} over time"
+    );
+}
+
+#[test]
+fn the_lip_of_a_drop_does_not_tilt_the_pool_below() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|[_, z]: [f64; 2]| {
+        let floor = if z < 0. { -0.25 } else { 2.75 };
+        Column {
+            height: floor,
+            water_level: Some(floor + 0.25),
+            ..Default::default()
+        }
+    });
+    for _ in 0..6 {
+        stage.world.step_empty(1. / 60., Location::ZERO);
+    }
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
+            let face=normalize(cross(dpdy(w.p),dpdx(w.p)));
+            let base=w.p.y<1. && abs(face.y)>0.92 && w.p.z> -0.28 && w.p.z< -0.071;
+            return vec3f(length(cross(w.n,face)),0.,select(0.,1.,base));
+        }",
+    );
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let camera = Orbit {
+        target: Location::new(0., 0., -0.16),
+        ..view(0.46, 1.6)
+    };
+    let image = stage.seen(&camera, SIZE, &[]).unwrap();
+    let mut pool = 0;
+    let mut leaning = 0;
+    for p in image.pixels().filter(|p| p[2] > 220) {
+        pool += 1;
+        leaning += usize::from(p[0] > 90);
+    }
+    assert!(
+        pool > 1000 && leaning < 20,
+        "{leaning} of {pool} level samples tilted by the drop"
+    );
+}
+
+/// Wind displaces the mesh and contributes one analytic slope per pixel.
+/// Those triangles must not put a second slope into the level pond.
+#[test]
+fn wind_bends_a_reflection_only_once() {
+    let mut stage = pool(1.5);
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
+            let r=water_ripples(w);
+            return vec3f(10.*length(w.n.xz),4.*length(r.slope),1.);
+        }",
+    );
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    stage.wind = [4.6, 0.];
+    stage.time = 0.5;
+    let image = stage.seen(&view(0.26, 6.), SIZE, &[]).unwrap();
+    let (mut water, mut waves, mut twice) = (0, 0, 0);
+    for p in image.pixels().filter(|p| p[2] > 220) {
+        water += 1;
+        waves += usize::from(p[1] > 50);
+        twice += usize::from(p[0] > 50);
+    }
+    assert!(
+        water > 40_000 && waves > water / 4 && twice < water / 1000,
+        "{water} wet samples, {waves} in wind and {twice} bent twice"
+    );
+}
+
+/// Aim the cone of a short wave continuously across the horizon.
+#[test]
+fn a_trough_keeps_the_reflection_of_the_shore() {
+    let mut stage = pool(1.);
+    let chart = Style {
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {return m.albedo;}".into(),
+        water: "fn style_water(w:Water)->vec3f {
+            let y=(w.uv.x-0.5)*0.48;
+            let ray=normalize(vec3f(0.,y,1.));
+            return water_reflect(w.p,normalize(w.view+ray),ray,0.0025,w.pixel,w.uv*frame.viewport.xy);
+        }".into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(0.,0.,1.);}".into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let mut solids = mark(&stage, 6., [-1., 2.], 3.);
+    let (image, _) = draw_settings(
+        &mut stage,
+        &view(0.35, 5.),
+        SIZE,
+        Settings::default(),
+        &mut solids,
+    );
+    let mut worst = 0;
+    let mut missed = 0;
+    for y in 130..150 {
+        for x in 210..270 {
+            let pixel = image.get_pixel(x, y);
+            missed += usize::from(pixel[0] < 120 || pixel[2] > 120);
+            worst = worst.max(pixel[0].abs_diff(image.get_pixel(x + 1, y)[0]));
+        }
+    }
+    assert!(
+        missed < 12 && worst < 20,
+        "{missed} missed shore samples, worst step {worst}"
+    );
+}
+
+/// A far shore alternates between bright and dark trunks, about a
+/// pixel wide. A broad cone sees many of them at once as it turns.
+#[test]
+fn a_rough_reflection_averages_a_distant_shore() {
+    let mut stage = pool(1.);
+    let chart = Style {
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {
+            return vec3f(step(0.,sin(22.*p.x)),0.,0.);
+        }".into(),
+        water: "fn style_water(w:Water)->vec3f {
+            var ray=normalize(vec3f(1.7*(w.uv.x-0.5),0.195,1.));
+            if w.uv.y>0.6 {
+                let q=unproject(vec2f(0.5*(w.uv.x-0.5),0.1),frame.phase.w/150.);
+                ray=normalize(q-w.p);
+            }
+            return water_reflect(w.p,normalize(w.view+ray),ray,0.004,w.pixel,w.uv*frame.viewport.xy);
+        }".into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(0.,0.,1.);}".into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let mut solids = mark(&stage, 65., [-1., 28.], 40.);
+    let (image, _) = draw_settings(
+        &mut stage,
+        &view(0.24, 5.),
+        SIZE,
+        Settings::default(),
+        &mut solids,
+    );
+    let mut lit = 0;
+    let mut energy = 0;
+    let mut count = 0;
+    for y in 135..150 {
+        for x in 130..350 {
+            let p = image.get_pixel(x, y)[0];
+            lit += u32::from(p);
+            energy += u32::from(p.abs_diff(image.get_pixel(x + 1, y)[0]));
+            count += 1;
+        }
+    }
+    assert!(
+        lit > 100 * count && energy < 5 * count,
+        "{count} samples, mean red {}, adjacent change {}",
+        lit / count,
+        energy / count
+    );
+    // Even when the centre has just left the screen a wide cone
+    // can still see the wall. Turning it must not uncover a hard rim.
+    let mut jump = 0.;
+    let mut span = 0.;
+    for y in 170..185 {
+        let red = |x| linear(image.get_pixel(x, y)[0]);
+        for x in 120..360 {
+            jump = f64::max(jump, (red(x + 1) - red(x)).abs());
+        }
+        span = f64::max(span, red(360) - red(120));
+    }
+    assert!(
+        span > 0.15 && jump < 0.05,
+        "turning past the screen changes red by {span:.3}, at most {jump:.3} per sample"
+    );
+}
+
+/// Turn along a bank with closely spaced trunks. The reflected shore
+/// reaches both frame edges for a still pool and for short ripples.
+#[test]
+fn a_turn_keeps_the_shore_at_both_edges() {
+    let mut stage = pool(1.);
+    let chart = Style {
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {
+            let trunks=0.6+0.4*step(0.,sin(4.*p.x));
+            return vec3f(m.albedo.r*trunks,0.,0.);
+        }"
+        .into(),
+        water: "fn style_water(w:Water)->vec3f {
+            let ray=reflect(-w.view,w.n);
+            let px=w.uv*frame.viewport.xy;
+            let sharp=water_reflect(w.p,w.n,ray,0.,w.pixel,px);
+            let rough=water_reflect(w.p,w.n,ray,0.0016,w.pixel,px);
+            return vec3f(sharp.r,rough.r,1.);
+        }"
+        .into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(0.);}".into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let mut solids = mark(&stage, 140., [-1., 9.], 45.);
+    let mut worst = 1.;
+    for yaw in [-0.18, -0.09, 0., 0.09, 0.18] {
+        let camera = Orbit {
+            yaw,
+            ..view(0.16, 18.)
+        };
+        let (image, _) = draw_settings(&mut stage, &camera, SIZE, Settings::default(), &mut solids);
+        for right in [false, true] {
+            for channel in [0, 1] {
+                let land = |start: u32| {
+                    let mut sum = 0.;
+                    for col in start..start + 8 {
+                        let x = if right { SIZE[0] - 1 - col } else { col };
+                        for y in 90..200 {
+                            let p = image.get_pixel(x, y);
+                            if p[2] > 230 {
+                                sum += linear(p[channel]);
+                            }
+                        }
+                    }
+                    sum
+                };
+                let (edge, inner) = (land(0), land(24));
+                println!(
+                    "yaw {yaw} right {right} channel {channel} edge {edge:.1} inner {inner:.1}"
+                );
+                assert!(inner > 50.);
+                worst = f64::min(worst, edge / inner);
+            }
+        }
+    }
+    assert!(
+        worst > 0.85,
+        "share of reflected shore at the edge {worst:.3}"
+    );
+}
+
+/// A rough wave turns its reflection towards the underside of a bumper.
+/// When the centre ray passes the bottom edge, only half the reflected
+/// cone should have lost sight of it.
+#[test]
+fn a_rough_reflection_fades_across_the_bumper() {
+    let mut stage = pool(1.);
+    let chart = Style {
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {
+            return m.albedo;
+        }".into(),
+        water: "fn style_water(w:Water)->vec3f {
+            // Vary the aim smoothly across the image. The edge is at y=0.3.
+            let toward=vec3f(w.p.x,0.3+0.8*(w.uv.x-0.5),2.);
+            let ray=normalize(toward-w.p);
+            return water_reflect(w.p,normalize(w.view+ray),ray,0.0016,w.pixel,w.uv*frame.viewport.xy);
+        }".into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(0.,0.,1.);}".into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let mut solids = mark(&stage, 8., [0.3, 1.5], 2.);
+    let (image, _) = draw_settings(
+        &mut stage,
+        &view(0.19, 6.),
+        SIZE,
+        Settings::default(),
+        &mut solids,
+    );
+    let mut jump = 0.;
+    let mut halfway = 0.;
+    let mut span = 0.;
+    for y in 137..157 {
+        let red = |x| linear(image.get_pixel(x, y)[0]);
+        for x in 100..380 {
+            jump = f64::max(jump, (red(x + 1) - red(x)).abs());
+        }
+        halfway += 0.05 * red(240);
+        span += 0.05 * (red(380) - red(100));
+    }
+    // The aim moves less than 2 mm per pixel over a footprint
+    // wider than 15 cm. A tenth of the image cannot vanish in one step.
+    assert!(
+        span > 0.5 && (0.3..0.7).contains(&halfway) && jump < 0.1,
+        "mean near the edge {halfway:.3}, span {span:.3}, largest step {jump:.3}"
+    );
+}
+
+/// A depth gather can round to the adjacent block before the
+/// projected coordinate crosses a texel centre. Even very close to the
+/// centre the interpolated depths must stay on the plane of the bed.
+#[test]
+fn a_depth_lookup_crosses_a_texel_centre_smoothly() {
+    let mut stage = pool(1.);
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
+            let p=floor(w.uv*frame.viewport.xy)+0.5;
+            let d=vec2f(0.,1.);
+            let a=behind_depth((p-d)*frame.viewport.zw);
+            let b=behind_depth((p+d)*frame.viewport.zw);
+            if a<=0. || b<=a || a<0.85*b { return vec3f(0.); }
+            let x=water_depth((p-0.0005*d)*frame.viewport.zw);
+            let y=water_depth((p+0.0005*d)*frame.viewport.zw);
+            return vec3f(select(0.,1.,abs(x-y)>0.01*(b-a)),1.,1.);
+        }",
+    );
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let image = stage.seen(&view(0.35, 5.), SIZE, &[]).unwrap();
+    let (mut jumps, mut n) = (0, 0);
+    for p in image.pixels().filter(|p| p[1] > 230 && p[2] > 230) {
+        jumps += usize::from(p[0] > 180);
+        n += 1;
+    }
+    println!("{jumps} depth jumps at {n} centres");
+    assert!(
+        n > 40_000 && jumps * 1000 < n,
+        "{jumps} depth jumps at {n} centres"
+    );
+}
+
+/// Reflected at a grazing angle, a nearly horizontal surface changes
+/// depth by many pixel widths between consecutive rows of the picture.
+#[test]
+fn a_reflected_ramp_has_no_stripes_of_sky() {
+    let mut stage = pool(1.);
+    let chart = Style {
+        light:
+            "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {return m.albedo;}"
+                .into(),
+        water: "fn style_water(w:Water)->vec3f {
+            return water_reflect(w.p,w.n,reflect(-w.view,w.n),0.,w.pixel,w.uv*frame.viewport.xy);
+        }"
+        .into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(0.,0.,1.);}".into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    // A straight ramp and one with the shallow corrugations of a
+    // pressed panel. Seen almost end-on, one pixel can span a large
+    // fraction of its length, even through a smooth change of slope.
+    for bow in [0., 0.00125] {
+        let height = |x: f64, z: f64| 0.23 + 0.03 * x - 0.13 * z + bow * (37. * x + 14. * z).sin();
+        let (nx, nz) = if bow == 0. { (1, 1) } else { (100, 24) };
+        let mut verts = Vec::new();
+        let mut indices = Vec::new();
+        for i in 0..=nx {
+            let x = 4. * f64::from(i) / f64::from(nx) - 2.;
+            for j in 0..=nz {
+                let z = 2.4 * f64::from(j) / f64::from(nz) - 1.2;
+                let dh = bow * (37. * x + 14. * z).cos();
+                verts.push(SolidVertex {
+                    position: [x as f32, height(x, z) as f32, z as f32],
+                    normal: [(0.03 + 37. * dh) as f32, -1., (-0.13 + 14. * dh) as f32],
+                    colour: [1., 0., 0.],
+                    rough: 1.,
+                    ..Default::default()
+                });
+                if i < nx && j < nz {
+                    let a = i * (nz + 1) + j;
+                    let b = a + nz + 1;
+                    indices.extend_from_slice(&[a, b + 1, a + 1, a, b, b + 1]);
+                }
+            }
+        }
+        let mut solids = Solids::default();
+        let shape = solids.shape(&stage.gpu, &verts, &indices);
+        solids.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
+        solids.show([Part {
+            key: 1,
+            shape,
+            at: Location::ZERO,
+            turn: [0., 0., 0., 1.],
+        }]);
+        for pitch in [0.07, 0.09, 0.115] {
+            let (image, lens) = draw_settings(
+                &mut stage,
+                &view(pitch, 6.),
+                SIZE,
+                Settings::default(),
+                &mut solids,
+            );
+            let mut missed = 0;
+            let mut n = 0;
+            for i in -60..=60 {
+                for j in -20..=20 {
+                    let x = f64::from(i) * 0.02;
+                    let z = f64::from(j) * 0.02;
+                    let at = Location::new(x, -height(x, z), z).relative_to(stage.mesh.anchor);
+                    let pos = project_px(lens.view_proj_f64, at.into(), SIZE).unwrap();
+                    let p = image.get_pixel(pos.x as u32, pos.y as u32);
+                    missed += usize::from(p[0] < 180 || p[2] > 85);
+                    n += 1;
+                }
+            }
+            println!("bow {bow}, pitch {pitch}, missed {missed}/{n}");
+            assert!(
+                missed * 100 < n,
+                "bow {bow}, pitch {pitch}, sky in {missed} of {n} samples"
+            );
+        }
+    }
+}
+
+/// A propagating wave breaks before it can pinch the shallows into
+/// points. Its positive and negative excursions together are the height.
+#[test]
+fn a_wake_cannot_stand_up_in_a_puddle() {
+    let mut stage = pool(0.006);
+    let look = Style {
+        water: "fn style_water(w:Water)->vec3f {
+            let crest=wake_lift(0.2,w.depth);
+            let trough=wake_lift(-0.2,w.depth);
+            return vec3f((crest-trough)/w.depth,20.*abs(wake_lift(0.2,-w.depth)),1.);
+        }"
+        .into(),
+        ..chart_style()
+    };
+    stage.renderer.set_style(&stage.gpu, look, &mut ()).unwrap();
+    let image = stage.seen(&view(0.85, 2.), SIZE, &[]).unwrap();
+    let p = image.get_pixel(SIZE[0] / 2, SIZE[1] / 2);
+    let ratio = linear(p[0]);
+    assert!(
+        p[2] > 230 && p[1] < 2 && (0.74..0.82).contains(&ratio),
+        "breaking height/depth {ratio:.3}, lift over dry sand {:.3} m",
+        linear(p[1]) / 20.
+    );
+}
+
+/// Tiny sharp rings can blanket an otherwise still pond in pinpricks.
+/// Check the steepest one percent of the surface under a steady shower.
+#[test]
+fn rain_raises_small_rings_instead_of_pits() {
+    let mut stage = pool(0.4);
+    let look = Style {
+        water: "fn style_water(w:Water)->vec3f {
+            let r=water_ripples(w);
+            return vec3f(2.*length(r.slope),0.,1.);
+        }"
+        .into(),
+        ..chart_style()
+    };
+    stage.renderer.set_style(&stage.gpu, look, &mut ()).unwrap();
+    let mut slopes = Vec::new();
+    for time in [0.3, 0.39, 0.48] {
+        let settings = Settings {
+            time,
+            falling: Falling {
+                rain: 15. / 3600.,
+                from: 1000.,
+                ..Default::default()
+            },
+            ..Settings::default()
+        };
+        let (image, _) = draw_settings(&mut stage, &view(1.25, 1.05), SIZE, settings, &mut ());
+        slopes.extend(
+            image
+                .pixels()
+                .filter(|p| p[2] > 225 && p[1] < 40)
+                .map(|p| p[0]),
+        );
+    }
+    slopes.sort_unstable();
+    assert!(slopes.len() > 30000);
+    let high = linear(slopes[slopes.len() * 99 / 100]) * 0.5;
+    let tail = linear(slopes[slopes.len() * 999 / 1000]) * 0.5;
+    println!("ring slope, 99th percentile {high:.3}, 99.9th {tail:.3}");
+    assert!(
+        (0.008..0.085).contains(&high) && tail < 0.14,
+        "slopes {high:.3} and {tail:.3}"
+    );
+}

@@ -19,6 +19,75 @@ fn water_sunlit(w:Water, ray:vec3f, path:f32, thin:f32)->f32 {
     }
     return w.sky_open*sum/f32(count);
 }
+/// March the transmitted ray to the first surface between it and the bed.
+fn water_reach(w:Water, ray:vec3f, path:f32, level:u32)->f32 {
+    if level<2u || path<0.025 || w.pixel>0.08 { return path; }
+    let near=frame.phase.w;
+    let steps=select(4,8,level>=3u);
+    let step=path/f32(steps);
+    let line=water_line(w.p,ray);
+    var before=-near;
+    for(var i=1;i<steps;i++) {
+        let t=step*f32(i);
+        let q=water_point(line,t);
+        if q.z<=near || water_visible(q.xy)<=0. { break; }
+        let z=behind_depth(q.xy);
+        let after=q.z*z-near;
+        if after>=0. && (before<0. || after<step*z) {
+            let hit=water_cross(line,t-step,t,before,after,3);
+            let h=water_point(line,hit);
+            let seen=behind_depth(h.xy);
+            let margin=max(0.003,3.*frame.focus.w*frame.viewport.w*h.z);
+            if seen>0. && seen<w.z && abs(h.z-near/seen)<margin { return hit; }
+        }
+        before=after;
+    }
+    return path;
+}
+/// A cut exposes the water between it and the opposite wall. Absorb
+/// light only inside the pool. The clear side of a breach can have
+/// muddy water behind it and the other way round. Use the same sky
+/// and direct scattering as for an eye under the surface.
+fn water_section(w:Water, ray:vec3f, path:f32, wall:vec3f)->vec3f {
+    var through=vec3f(1.);
+    var light=vec3f(0.);
+    let sun=water_sun();
+    let beam=frame.insolation.rgb*(frame.sun.w*frame.deck[7].y*max(frame.sun.y,0.)/sun.y);
+    let base=water_medium(0.,0.,0.);
+    let phase=depths_lobe(dot(ray,sun));
+    let day=water_shaded(w.sky_open);
+    // Set distances from the face, independent of what stands behind
+    // the tank. Resolve the near cells and widen with distance.
+    var start=0.;
+    var step=CELL;
+    for (var i=0;i<16 && start<path;i++) {
+        let stride=min(step,path-start);
+        let at=w.p+ray*(start+0.5*stride);
+        let pool=pool_at(at.xz);
+        let height=pool.x-(at.y-frame.eye.y);
+        let wet=saturate(0.5+height/max(0.015,abs(ray.y)*stride))*saturate(1.+pool.w);
+        start+=stride;
+        step*=1.4;
+        if wet<=0. { continue; }
+        let over=max(height,0.);
+        let here=pool_medium(pool,over);
+        let cloud=pool_lit(here,pool,over);
+        let down=exp(-here.fade*over)*cloud.left;
+        let shade=frame.picture.water_light_in_clouds;
+        let diffuse=day*0.31831*water_around(cloud.upward,ray.y)
+            *mix(down,exp(-base.fade*over),shade);
+        // The direct beam has a forward lobe. Diffuse skylight fills
+        // a hemisphere with its mean irradiance divided by 2 pi here.
+        let shaft=beam*phase*w.sky_open*exp(-here.lost*over/sun.y);
+        let sky=frame.ambient.rgb*0.159155*down;
+        let glow=diffuse+(shaft+sky)*(base.lost-base.absorb)/here.lost;
+        let clear=exp(-here.lost*(wet*stride));
+        light+=through*(1.-clear)*glow;
+        through*=clear;
+        if dot(through,vec3f(1.))<0.001 { break; }
+    }
+    return light+wall*through;
+}
 // One wet interface for every level. Suspended loads are solid volume
 // fractions. All normals refer to the physical mesh.
 fn style_water(w:Water) -> vec3f {
@@ -35,50 +104,30 @@ fn style_water(w:Water) -> vec3f {
     let lc=0.002724/max(frame.ripples[2].w,0.05);
     let pixel=w.edge/slope;
     let rise=exp(-d/(lc*slope))*lc/(lc+pixel)*smoothstep(0.25,1.0,slope);
+    let jet=w.sheet.thickness>0.;
     let ripples=water_ripples(w);
     let g=water_g-grad/max(1.,slope)*rise+ripples.slope;
-    let surface=normalize(vec3f(-g.x,1.,-g.y));
+    var surface=normalize(vec3f(-g.x,1.,-g.y));
+    if jet { surface=sheet_normal(w.n,ripples.slope); }
     let n=normalize(surface+v*max(0.,0.001-dot(v,surface)));
     let geo_var=w.geo_var;
     let nv=clamp(dot(v,n),0.,1.);
-    let ray=refract(-v,n,1./1.333);
+    let ray=select(refract(-v,n,1./1.333),-v,w.cut);
     let cosine=max(0.06,-dot(ray,w.bed));
-    let path=clamp(d*max(0.05,w.bed.y)/cosine,0.,d*5.);
-    // Something that stands or floats in the water may catch the ray before
-    // the bed does.
-    var reach=path;
-    let near=frame.phase.w;
-    let level=frame.picture.water_mirrors_and_shadows;
-    if level>=2u && d>0.04 && w.pixel<0.05 {
-        let march=select(3,4,level>=3u);
-        let bisect=select(2,3,level>=3u);
-        var free=0.;
-        for(var i=1;i<=march;i++) {
-            let t=path*f32(i)/f32(march+1);
-            let there=water_project(w.p+ray*t);
-            let seen=behind_depth(there.xy);
-            let within=there.z*seen-near;
-            // Behind what the picture shows there, but not far behind.
-            if within>0. && seen<w.z && there.z-near/seen<0.3+0.3*path {
-                var hit=t;
-                for(var k=0;k<bisect;k++) {
-                    let mid=0.5*(free+hit);
-                    let m=water_project(w.p+ray*mid);
-                    if behind_depth(m.xy)*m.z>near { hit=mid; } else { free=mid; }
-                }
-                reach=hit;
-                break;
-            }
-            free=t;
-        }
+    var path=clamp(d*max(0.05,w.bed.y)/cosine,0.,d*5.);
+    if w.cut {
+        // An open cross-section has no glass or reflecting free
+        // surface. Follow the sight line until it reaches solid matter.
+        let z=behind_depth(uv);
+        path=min(length(unproject(uv,max(z,1e-8))-w.p),d/max(-ray.y,0.01));
+    } else if jet {
+        path=w.sheet.thickness/max(-dot(ray,n),0.1);
     }
+    let level=frame.picture.water_mirrors_and_shadows;
+    var reach=path;
+    if !w.cut && !jet { reach=water_reach(w,ray,path,level); }
     let q=water_project(w.p+ray*reach);
-    let rim=min(q.xy,1.-q.xy);
-    let within=smoothstep(0.,0.05,min(rim.x,rim.y));
-    // Match the bilinear footprint to the depth test. Exclude the sky,
-    // off-screen clamps (which stretch the last row), and foreground occluders.
-    let lookup=clamp(q.xy,vec2f(0.),vec2f(1.));
-    // Compute refracted bed and lookup derivatives before divergent branches (WGSL uniformity).
+    let lookup=q.xy;
     let hit_bed=w.p+ray*path;
     let bed_dx=dpdx(hit_bed);
     let bed_dy=dpdy(hit_bed);
@@ -89,63 +138,48 @@ fn style_water(w:Water) -> vec3f {
     let bed_cone=0.25*path*sqrt(max(cone_tot.x+cone_tot.y,0.));
     let refr_px=max(length(dpdx(lookup)*frame.viewport.xy),length(dpdy(lookup)*frame.viewport.xy));
     let z=behind_depth(lookup);
-    let z0=behind_depth(uv);
-    var base=behind_at(uv);
-    if z0>0. {
-        base=water_radiance(uv,unproject(uv,z0));
-    }
-    var under=base;
     var l=path;
-    var bottom=w.p-vec3f(0.,d,0.);
-    if z0>0. { bottom=unproject(uv,z0); }
-    // An intervening wheel or bank in front of this water sample has
-    // greater reversed depth even on a steep facet. Sky has depth zero.
-    if q.z>frame.phase.w && z>0. && z<w.z && within>0. {
+    var bottom=hit_bed;
+    var under=vec3f(0.);
+    var visible=0.;
+    if w.cut || jet {
+        visible=1.;
+        under=water_radiance(select(uv,lookup,jet),hit_bed);
+    } else if q.z>frame.phase.w && z>0. && z<w.z && water_visible(lookup)>0. {
         let hit=unproject(lookup,z);
-        let below=dot(w.p-hit,n);
-        let front=dot(hit-w.p,ray);
-        let miss=length(hit-w.p-ray*front);
-        let margin=max(0.015,0.45*reach);
-        let dz=frame.phase.w*(1./z-1./w.z);
-        let corner=floor(lookup*frame.viewport.xy-0.5);
-        let taps=vec4f(behind_depth((corner+vec2f(0.5,0.5))*frame.viewport.zw),
-            behind_depth((corner+vec2f(0.5,1.5))*frame.viewport.zw),
-            behind_depth((corner+vec2f(1.5,0.5))*frame.viewport.zw),
-            behind_depth((corner+vec2f(1.5,1.5))*frame.viewport.zw));
-        let ok=all(taps>vec4f(0.)) && all(taps<vec4f(w.z));
-        let valid=select(0.,1.,ok)*within*smoothstep(0.,max(0.001,0.05*reach),min(min(below,front),dz))*
-            (1.-smoothstep(0.,margin,miss));
-        under=mix(base,water_radiance(lookup,hit),valid);
-        l=mix(path,min(path*1.5,max(0.,front)),valid);
-        bottom=mix(bottom,hit,valid);
-    }
-    // Close to the eye the ray lands beside the picture. There the bed itself
-    // answers in Full, filtered at the true refracted footprint so wave bending
-    // never point-samples sub-pixel gravel into 1-pixel speckles, fading smoothly
-    // with pixel size so no hard bed/sky edge can appear.
-    var bed_share=0.;
-    if level>=3u && within<1. && w.pixel<0.10 {
-        let clear=1.-smoothstep(0.08,0.2,abs(dot(unproject(uv,max(z0,1e-9))-hit_bed,w.bed)));
-        let near_px=smoothstep(0.10,0.06,w.pixel);
-        let share=select(0.,(1.-within)*clear*near_px,reach==path);
-        bed_share=share;
-        if share>0. {
-            under=mix(under,bed_at_wide(hit_bed,bed_dx,bed_dy,max(w.pixel,bed_cone)),share);
-            l=mix(l,path,share);
-            bottom=mix(bottom,hit_bed,share);
+        let along=dot(hit-w.p,ray);
+        let miss=length(hit-w.p-ray*along);
+        let tolerance=max(2.*q.z*frame.focus.w*frame.viewport.w,0.02*reach);
+        if along>0. && dot(w.p-hit,n)>0. && miss<tolerance {
+            visible=water_visible(lookup);
+            under=water_radiance(lookup,hit);
+            l=mix(path,along,visible);
+            bottom=mix(hit_bed,hit,visible);
         }
+    }
+    // An occlusion or the edge of the frame hides the refracted bed. Rebuild
+    // its material at the ray endpoint. The straight view through this pixel
+    // would put a second copy of submerged objects at an unrelated angle.
+    if visible<1. {
+        let floor=bed_at_wide(hit_bed,bed_dx,bed_dy,max(w.pixel,bed_cone));
+        under=mix(floor,under,visible);
+    }
+    if w.cut && pool_known(w.p.xz)>0. {
+        let murk=water_clouds(w,n);
+        return water_section(w,ray,path,under)*murk.a+murk.rgb;
     }
     // Geometric particle cross section per unit liquid volume, 3φ/(2D).
     // The three representative diameters agree with the transport model.
     let cross_section=w.silt*1.5/vec3f(0.00025,0.000056,0.000008);
     let mineral=dot(cross_section,vec3f(1.));
     // Bubbles make it milky, and a wash for as long as they rise.
-    let air=1.5*water_bubbles(w)/BUBBLE_M+water_milk(w)/max(d,0.01);
+    let bubbles=max(water_bubbles(w),0.25*w.sheet.air);
+    let air=1.5*bubbles/BUBBLE_M+water_milk(w)/max(d,0.01);
     let pigment=dot(cross_section,GRAINS_PALE)/max(1e-7,mineral);
     let body=water_medium(mineral,pigment,air);
     let lake=water_medium(0.,0.,0.);
-    let stand=water_stands(w.p,d,w.pixel,w.soil,w.paved);
-    let d_eff=d*stand;
+    let stand=select(water_stands(w.p,d,w.pixel,w.soil,w.paved),1.,w.cut || jet);
+    let d_eff=select(d*stand,w.sheet.thickness,jet);
     let l_eff=l*stand;
     // Silt fills the whole depth, and bubbles its upper part.
     let bubbly=0.232*air/max(body.turn,1e-6);
@@ -155,20 +189,21 @@ fn style_water(w:Water) -> vec3f {
     // still comes through it from nearby; filter refracted `behind` samples when
     // waves minify the bed beyond one pixel so underwater stones never speckle.
     let veiled=1.-exp(-body.veil*l_eff);
-    let refr_blur=select(0.,smoothstep(1.3,3.5,max(refr_px,bed_cone/max(w.pixel,1e-4))),level>=3u && bed_share<0.95);
+    let refr_blur=select(0.,smoothstep(1.3,3.5,max(refr_px,bed_cone/max(w.pixel,1e-4))),level>=3u && visible>0.05);
     let blur_share=max(veiled,0.85*refr_blur);
     let wide=max(select(0.,0.5*l_eff/w.pixel,veiled>0.02),min(0.6*max(refr_px,bed_cone/max(w.pixel,1e-4)),5.));
-    if blur_share>0.02 && wide>1.2 {
-        let sample_uv=mix(uv,lookup,within);
+    if visible>0. && blur_share>0.02 && wide>1.2 {
         var sum=under;
         var taps=1.;
         for(var i=1;i<=6;i++) {
             let turn=2.39996*f32(i);
-            let at=sample_uv+wide*sqrt(f32(i)*(1./6.))*vec2f(cos(turn),sin(turn))*frame.viewport.zw;
+            let at=lookup+wide*sqrt(f32(i)*(1./6.))*vec2f(cos(turn),sin(turn))*frame.viewport.zw;
             let there=behind_depth(at);
-            if there>0. && there<w.z { sum+=behind_at(at); taps+=1.; }
+            if there>0. && there<w.z && water_visible(at)>0. && abs(1.-z/there)*q.z<max(0.02,0.1*l) {
+                sum+=behind_at(at); taps+=1.;
+            }
         }
-        under=mix(under,sum/taps,blur_share);
+        under=mix(under,sum/taps,visible*blur_share);
     }
     // On the way down to the bed, and from there to the eye (absorption plus background
     // backscattering extinction so turbid glacial flour and muddy water obscure the bed
@@ -177,17 +212,20 @@ fn style_water(w:Water) -> vec3f {
     under*=exp(-body.fade*clamp(w.p.y-bottom.y,0.,d_eff))*trans*cloud.left*cloud.left;
     let sky=sky_irradiance(w.p,vec3f(0.,1.,0.),n,9u);
     var foam=vec4f(0.);
-    if w.foam>0.002 || w.air>1e-4 { foam=water_foam(w); }
-    let top=normalize(surface-vec3f(foam.y,0.,foam.z));
+    if w.foam>0.002 || w.air>1e-4 || w.sheet.air>1e-4 { foam=water_foam(w); }
+    var top=normalize(surface-vec3f(foam.y,0.,foam.z));
+    if jet { top=sheet_normal(surface,foam.yz); }
     let local_w=local_lights_water(w.p,n,top,v,2.*ripples.hidden+geo_var);
     let thin=dot(body.absorb-body.fade*ray.y,vec3f(0.3,0.5,0.2))+body.turn;
     let inside=sky+frame.sun.w*frame.insolation.xyz*(max(frame.sun.y,0.)*water_sunlit(w,ray,l,thin))+local_w.diffuse;
     let clouds=water_clouds(w,n);
     let through=(under+water_out(body.shine*(1.-trans)*(1.-cloud.sent)+cloud.sent)*inside*0.31831)*clouds.a+clouds.rgb;
-    let reflected=water_reflect_aniso(w.p,n,reflect(-v,n),v,var_uc,ripples.cone_var_uc,w.pixel,w.uv*frame.viewport.xy);
-    let sandy=w.soil*(1.-w.paved);
-    let thin_fade=smoothstep(0.,max(1e-5,max(0.024*sandy,w.edge*1.25)),d_eff);
-    let coverage=smoothstep(1e-5,1e-5+max(1e-5,w.edge*0.75),d)*stand*mix(1.,thin_fade,sandy);
+    // Beyond the chart only the near column is known.
+    if w.cut { return through; }
+    let reflected=water_reflect_aniso(w.p,n,reflect(-v,n),v,var_uc,ripples.cone_var_uc,w.pixel,through);
+    // water_stands already measures the exposed area between grains.
+    // Only filter the crossing of the waterline within this pixel.
+    let coverage=smoothstep(1e-5,1e-5+max(1e-5,w.edge*0.75),d)*stand;
     var whole=mix(through,reflected,water_mirrors(nv,view_var.x))+water_glint_aniso(w,n,var_uc+ripples.cone_var_uc)+local_w.glint;
     if foam.x>0.001 {
         // Light meets some 4 mm of the water in its films before it comes back, by
@@ -196,5 +234,8 @@ fn style_water(w:Water) -> vec3f {
         let white=mix(FOAM_WHITE.x,FOAM_WHITE.y,foam.w)*0.31831*water_tint(w.silt,0.004)*(sky+sun*max(dot(top,frame.sun.xyz),0.)+local_w.foam);
         whole=mix(whole,white,foam.x);
     }
-    return mix(base,whole,coverage);
+    if coverage>=1. { return whole; }
+    let z0=behind_depth(uv);
+    let dry=water_radiance(uv,unproject(uv,max(z0,1e-8)));
+    return mix(dry,whole,coverage);
 }

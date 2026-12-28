@@ -1,6 +1,7 @@
 //! Draws real frames offscreen, on a graphics card or on Mesa's lavapipe.
 mod drops;
 mod film;
+mod wet;
 
 use oxel_divide::{Scenario, open};
 use oxel_ground::{Column, Controls, Domain, Falling, Location, Mesh, Particle};

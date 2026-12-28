@@ -802,10 +802,12 @@ fn style_ground(g:Ground)->Material {
     let swash_soil=g.soil*(1.-g.paved);
     let swash_damp=saturate(swash.x*1.25-0.25*d.n*smoothstep(0.,0.3,swash.x))*smoothstep(0.,0.05,swash.x);
     let swash_film=saturate(swash.y*1.3-0.3*d.n*smoothstep(0.,0.3,swash.y))*smoothstep(0.,0.05,swash.y);
-    let shore_wick=select(0.,swash_soil*smoothstep(-0.07,0.,g.water)*saturate(0.85-0.25*d.n),g.water<-1e-5);
+    let shore_wick=swash_soil*smoothstep(-0.05,0.,g.water)*saturate(0.85-0.25*d.n);
     let wet_pore=max(g.wet,max(max(swash_damp*swash_soil,shore_wick),0.6*swash.y*g.paved));
-    // Break up straight contour edges of static capillary moisture along soil micro-relief.
-    let cap_wet=saturate(wet_pore-0.16*d.n*smoothstep(0.1,0.9,wet_pore)*swash_soil);
+    // The hollows stay wet as sand drains. Spread the water over
+    // them without changing the mean. Once all pores are full there
+    // is no dry patch left on top of a grain.
+    let cap_wet=nat_dust(wet_pore,low,0.35*swash_soil*smoothstep(0.1,0.9,wet_pore));
     layer.color*=mix(vec3f(1.),NAT_WET,(1.-exp(-4.*cap_wet))*(1./0.981684));
     if mat>0. {
         let beyond=layer.beyond;
@@ -818,13 +820,14 @@ fn style_ground(g:Ground)->Material {
     // where vertices are metres apart, only rain makes a film (`weathered.wgsl`).
     let coarse=(1.-smoothstep(0.25,0.6,g.mineral.w+0.5*g.mineral.z))*g.soil;
     let wide=max(coarse,smoothstep(0.4,1.2,g.spacing));
-    let open=1.-smoothstep(0.002,0.012,g.water);
-    // Drops beat it rough, see below. Static capillary sand stays dark and matte-damp
-    // rather than forming a pale-grey grazing stripe; only freshly washed swash or the
-    // immediate 1.5 cm waterline meniscus carries a glossy water film.
+    let rise=0.002724/max(frame.ripples[2].w,0.05);
+    let open=1.-smoothstep(0.,rise,g.water);
+    // Capillary suction darkens a few centimetres of sand. Free water only
+    // climbs about one capillary length. The wider pores of coarse
+    // soil take it in. Under a pool the free surface owns the glint.
     let damp_sheen=0.6*swash_soil*smoothstep(mix(0.65,0.92,wide),1.,cap_wet)*open*(1.-g.rained)*(1.-mat);
     layer.rough=mix(layer.rough,min(layer.rough,0.56),damp_sheen);
-    let meniscus=select(0.,smoothstep(-0.015,0.,g.water)*saturate(0.8-0.3*d.n),g.water<-1e-5);
+    let meniscus=smoothstep(-rise,0.,g.water)*saturate(0.8-0.3*d.n)*(1.-wide);
     var film=0.85*swash_soil*max(swash_film,meniscus*cap_wet)*open*(1.-g.rained)*(1.-mat);
     layer.rough=mix(layer.rough,0.22,film);
     if g.rained>0. {

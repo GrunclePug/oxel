@@ -135,7 +135,7 @@ fn water_shaded(sunlit:f32)->vec3f {
 // The water around the eye as seen from straight above, while the lens is in
 // it or close to it: height of its surface over the eye, `silt`, the same
 // times `pale`, and metres of air in its bubbles, one above the other. Dry land
-// counts as a surface with nothing below, and with -1 m of air.
+// counts as a surface with nothing below, with a negative air field carrying the dry fraction for swash.
 @group(0) @binding(18) var pool_chart: texture_2d_array<f32>;
 fn pool_at(p:vec2f)->vec4f {
     let near=(p-frame.pools[0].xy)*frame.pools[0].z;

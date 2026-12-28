@@ -1,5 +1,7 @@
 //! The pieces of the ground on the graphics card: their vertices stay where they are, and
 //! each pass draws those that it can see.
+mod spill;
+
 use super::gpu::*;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2, Vec3, Vec4};
@@ -180,6 +182,11 @@ fn bent(p: &Piece) -> f32 {
 /// does, for each of the four.
 #[derive(Clone)]
 pub(crate) struct Seen([Range<u32>; 5]);
+impl Seen {
+    pub fn is_empty(&self) -> bool {
+        self.0.iter().all(Range::is_empty)
+    }
+}
 
 /// Which picture of which world something holds.
 #[derive(Default)]
@@ -215,6 +222,7 @@ pub(crate) struct Ground {
     picked: Vec<u32>,
     /// Per-slot wetness bit for conservative LOD-morph parent checks.
     wet_slots: Vec<bool>,
+    spills: spill::Spills,
 }
 
 impl Ground {
@@ -250,6 +258,7 @@ impl Ground {
             room: Vec::new(),
             picked: Vec::new(),
             wet_slots: Vec::new(),
+            spills: spill::Spills::default(),
         }
     }
     /// Take all vertices again.
@@ -263,6 +272,7 @@ impl Ground {
         if changes == Changes::Nothing {
             return stats;
         }
+        self.spills.changed(mesh, changes);
         if changes == Changes::All {
             if self
                 .posts
@@ -465,15 +475,18 @@ impl Ground {
     pub fn draw(&self, p: &mut RenderPass<'_>, seen: &Seen) {
         self.selected(p, seen, None);
     }
+    fn bind_terrain(&self, p: &mut RenderPass<'_>) {
+        p.set_bind_group(3, &self.group, &[]);
+        p.set_vertex_buffer(0, self.placed.buffer.slice(..));
+        p.set_index_buffer(self.corners.slice(..), IndexFormat::Uint16);
+    }
     pub fn selected(
         &self,
         p: &mut RenderPass<'_>,
         seen: &Seen,
         mut draws: Option<&mut crate::Indirect<'_>>,
     ) {
-        p.set_bind_group(3, &self.group, &[]);
-        p.set_vertex_buffer(0, self.placed.buffer.slice(..));
-        p.set_index_buffer(self.corners.slice(..), IndexFormat::Uint16);
+        self.bind_terrain(p);
         let corners =
             std::iter::once(0..4 * QUARTER).chain((0..4).map(|q| q * QUARTER..(q + 1) * QUARTER));
         for (corners, pieces) in corners

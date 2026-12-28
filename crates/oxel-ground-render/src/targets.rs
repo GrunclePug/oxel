@@ -67,7 +67,7 @@ pub fn scene_layout(gpu: &Gpu, traced: bool) -> BindGroupLayout {
         super::weathered::entry(22),
         coloured(texture_entry(23, FLOAT, TextureViewDimension::D2Array)),
         everywhere(texture_entry(24, FLOAT, TextureViewDimension::D2Array)),
-        everywhere(texture_entry(26, FLOAT, TextureViewDimension::D3)),
+        everywhere(texture_entry(26, FLOAT, TextureViewDimension::D2)),
         everywhere(texture_entry(27, FLOAT, TextureViewDimension::D2)),
         coloured(texture_entry(28, FLOAT, TextureViewDimension::D2Array)),
         super::marks::entry(29),
@@ -214,7 +214,10 @@ impl Tables {
             min_filter: FilterMode::Linear,
             ..Default::default()
         };
-        let lookup = device.create_sampler(&linear);
+        let lookup = device.create_sampler(&SamplerDescriptor {
+            mipmap_filter: MipmapFilterMode::Linear,
+            ..linear.clone()
+        });
         let groups = std::array::from_fn(|layer| {
             let index = util::DeviceExt::create_buffer_init(
                 device,
@@ -383,10 +386,11 @@ impl Tables {
         device: &Device,
         layout: &BindGroupLayout,
         casters: Option<(&Tlas, &Buffer, &Buffer)>,
+        mirror: Option<&TextureView>,
     ) -> BindGroup {
         let view = BindingResource::TextureView;
         // In clear weather the shader skips these. Share compatible bindings.
-        let [air, rain, fields] = self
+        let [air, _, fields] = self
             .clouds
             .as_ref()
             .map_or([&self.noise, &self.noise, &self.reflectance], |views| {
@@ -413,7 +417,7 @@ impl Tables {
             (19, view(&self.net)),
             (20, view(&self.churns)),
             (21, view(air)),
-            (26, view(rain)),
+            (26, view(mirror.unwrap_or(&self.reflectance))),
             (27, view(fields)),
             (28, view(self.shroud.as_ref().unwrap_or(&self.packs))),
             (22, view(&self.weather)),
@@ -438,6 +442,100 @@ impl Tables {
             layout,
             entries: &entries,
         })
+    }
+}
+
+/// A linear HDR picture and its successively wider reflections.
+/// Sampling a single level while drawing the next keeps the two disjoint.
+pub(crate) struct Filtered {
+    pub view: TextureView,
+    levels: Vec<(TextureView, BindGroup)>,
+}
+
+impl Filtered {
+    pub fn new(
+        device: &Device,
+        layout: &BindGroupLayout,
+        size: [u32; 2],
+        count: u32,
+        label: &str,
+    ) -> Self {
+        let image = device.create_texture(&TextureDescriptor {
+            label: Some(label),
+            size: Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: count,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: HDR,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let linear = device.create_sampler(&SamplerDescriptor {
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            ..Default::default()
+        });
+        let levels = (0..count)
+            .map(|level| {
+                let view = image.create_view(&TextureViewDescriptor {
+                    base_mip_level: level,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                });
+                let read = group(
+                    device,
+                    layout,
+                    &[
+                        BindingResource::TextureView(&view),
+                        BindingResource::Sampler(&linear),
+                    ],
+                );
+                (view, read)
+            })
+            .collect();
+        Self {
+            view: image.create_view(&Default::default()),
+            levels,
+        }
+    }
+    pub fn level(&self, index: usize) -> &TextureView {
+        &self.levels[index].0
+    }
+    pub fn filter_from(
+        &self,
+        first: usize,
+        cmd: &mut CommandEncoder,
+        meter: &mut Meter,
+        pipeline: &RenderPipeline,
+        label: &'static str,
+    ) {
+        let levels = self.levels[first..].windows(2);
+        let count = levels.len();
+        if count == 0 {
+            return;
+        }
+        // A replay records one duration per name. Measure the full
+        // filter from the first pass through the last one.
+        let span = meter.pass(label);
+        for (i, pair) in levels.enumerate() {
+            let stamps = span.as_ref().filter(|_| i == 0 || i + 1 == count).map(|s| {
+                RenderPassTimestampWrites {
+                    query_set: s.query_set,
+                    beginning_of_pass_write_index: s
+                        .beginning_of_pass_write_index
+                        .filter(|_| i == 0),
+                    end_of_pass_write_index: s.end_of_pass_write_index.filter(|_| i + 1 == count),
+                }
+            });
+            let mut p = timed_pass(cmd, label, Some(&pair[1].0), None, true, stamps);
+            p.set_pipeline(pipeline);
+            p.set_bind_group(1, &pair[0].1, &[]);
+            p.draw(0..3, 0..1);
+        }
     }
 }
 
@@ -548,6 +646,7 @@ impl Layer {
         device.create_sampler(&SamplerDescriptor {
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
+            mipmap_filter: MipmapFilterMode::Linear,
             ..Default::default()
         })
     }
@@ -732,6 +831,17 @@ pub fn pass<'a>(
     depth: Option<&TextureView>,
     clear: bool,
 ) -> RenderPass<'a> {
+    timed_pass(cmd, label, target, depth, clear, meter.pass(label))
+}
+
+fn timed_pass<'a>(
+    cmd: &'a mut CommandEncoder,
+    label: &'static str,
+    target: Option<&TextureView>,
+    depth: Option<&TextureView>,
+    clear: bool,
+    timestamp_writes: Option<RenderPassTimestampWrites<'_>>,
+) -> RenderPass<'a> {
     let attachment = target.map(|v| RenderPassColorAttachment {
         view: v,
         depth_slice: None,
@@ -761,7 +871,7 @@ pub fn pass<'a>(
             }),
             stencil_ops: None,
         }),
-        timestamp_writes: meter.pass(label),
+        timestamp_writes,
         ..Default::default()
     })
 }
