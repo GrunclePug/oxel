@@ -470,7 +470,8 @@ impl Puff {
         out: &mut Sink<'_>,
     ) -> bool {
         let steps = if self.age < LAW.new_s {
-            (time / FORMS_S - 1e-6).ceil().max(1.)
+            // Follow a new puff through the wake as finely as the tyre that raised it.
+            (time / oxel_vehicle::rigid::MAX_STEP - 1e-6).ceil().max(1.)
         } else {
             1.
         };
