@@ -425,9 +425,10 @@ fn pickup_leaving_the_ford() {
     drive.helm.controls.four_wheel_drive = true;
     let mut previous = field.world.diagnostics();
     let mut last_discharge = None;
+    let mut depth = 0_f64;
     for i in 0..1200 {
-        drive.helm.controls.throttle = f64::from(i < 360);
-        drive.helm.controls.brake = i >= 360;
+        drive.helm.controls.throttle = f64::from(i < 300);
+        drive.helm.controls.brake = i >= 300;
         drive.helm.controls.engine_off = i >= 900;
         field.command(vec![Command::Orders(drive)]);
         assert!(field.step(1. / 60.));
@@ -435,8 +436,20 @@ fn pickup_leaving_the_ford() {
         let shown = &report.crafts[report.helm];
         let centre = shown.at;
         assert!(report.obstacles[shown.obstacle.expect("pickup body")].own);
-        let mut ear = eye(centre, DQuat::from_array(shown.turn), 6.5, 0.24, -0.31);
-        ear.follows = Some((pickup, ear.at.relative_to(centre)));
+        let water = field.world.sample(centre).water;
+        depth = depth.max(water);
+        // Keep the horizon level as the suspension pitches on the bank,
+        // just as in the chase view. Move in for the last few drips.
+        let mut camera = oxel_camera::Orbit::chase(field.world.pose());
+        let near = ((i as f64 - 900.) / 120.).clamp(0., 1.);
+        camera.yaw = shown.heading() + 0.31;
+        camera.pitch = 0.24;
+        camera.range = 6.5 - 3.2 * near * near * (3. - 2. * near);
+        let floor = camera.floor(|at| field.world.sample(at).height);
+        let lens = camera.lens(centre, [5120, 1440], floor);
+        let at = centre.translated(lens.eye.as_dvec3().to_array());
+        let mut ear = ears(at, camera.target);
+        ear.follows = Some((pickup, at.relative_to(centre)));
         let (tick, mix) = ear.hear(&field.world, &crafts, &report, None, &mut contacts);
         let [x, y, z] = centre.relative_to(Location::ZERO);
         let d = field.world.diagnostics();
@@ -450,7 +463,7 @@ fn pickup_leaving_the_ford() {
         write!(
             trace,
             "{:.6}\t{x:.4}\t{y:.4}\t{z:.4}\t{:.5}\t{:.1}\t{}\t{:.8}\t{kg:.10}\t{diameter:.8}\t{seconds:.7}",
-            (i+1) as f64 / 60., field.world.sample(centre).water,
+            (i+1) as f64 / 60., water,
             tick.machines[0].drive.hz*20., d.spray_hits-previous.spray_hits, dp.length()
         ).unwrap();
         write!(
@@ -497,6 +510,10 @@ fn pickup_leaving_the_ford() {
         wav::write(&out().join(format!("{name}.wav")), &pcm).unwrap();
         println!("{name} tail {:.2} dBFS", power(&pcm[2 * RATE * 8..]));
     }
+    let truck = field.world.pickup().unwrap();
+    assert!(depth > 0.4 && field.world.sample(field.world.pose().position).water < 0.01);
+    assert!((DQuat::from_array(truck.orientation) * DVec3::Y).y > 0.9);
+    assert_eq!(truck.power.drive.crank, 0.);
     assert!(
         difference >= 16.,
         "spray only {difference:.1} dB below the idling engine"

@@ -97,10 +97,15 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
   fall, stereo direction and the end of the sound.
   `crossing_a_ford_keeps_the_same_rhythm_at_each_step_rate` dates each
   join in a continuous wash. `the_same_water_reaches_the_listener_at_each_step_rate`
-  compares energy and the loudest sample at 30, 60 and 144 Hz.
+  compares energy and the loudest sample at 30, 60 and 144 Hz. The change
+  from 9 to 11 drops per second must cost less than 3 dB at the transition
+  from individual impacts to runs of water.
 - Set `OXEL_LISTEN` to an existing directory and run the ignored
   `pickup_leaving_the_ford` from the lab. The pickup accelerates for
-  six seconds on Lake, brakes for nine, then switches off for five.
+  five seconds on Lake, brakes for ten, then switches off for five.
+  The pickup must ford the water and finish upright on dry ground.
+  The chase camera stays above the bank and moves in from 6.5 to 3.3 m
+  after key-off. The crank must come to rest before the clip ends.
   From seconds 12 to 15 the water and impacts together must be at least
   16 dB below idle. The test saves the drive, the surrounding sounds,
   isolated tracks and a table of discharges, hits and levels.

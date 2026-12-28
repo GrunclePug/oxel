@@ -128,19 +128,22 @@ impl Drips {
             };
             let start = at + FALL;
             let large = diameter >= 0.0035;
+            // A single drop contributes its mass over the duration of
+            // the recording. Give a cascade the same power per kg/s at
+            // the transition, then compress sheets of water in the ford.
+            let (kind, flow) = if close {
+                (Kind::Trickle, kg / seconds)
+            } else {
+                (Kind::Drip, mass / Kind::Drip.take(0).seconds())
+            };
+            // Nearly linear power at a few drops/s. Compress above
+            // one gram/s, up to a litre/s for a continuous wash.
+            let power = (1000. * flow.min(1.)).ln_1p() / 1001_f64.ln();
+            let end = self.play(kind, start, offset, large, 0.042 * power.sqrt());
             if close {
-                let flux = kg / seconds;
-                // Scale power with mass flow, levelling off under a
-                // continuous sheet of water when the truck is immersed.
-                let pressure = 0.042 * (flux / (flux + 0.2)).sqrt();
-                let end = self.play(Kind::Trickle, start, offset, large, pressure);
                 self.trickle_until = end - FALL;
                 i += ((end - start - 1e-9) / period).ceil().max(1.);
             } else {
-                // Pressure follows the square root of drop energy at a
-                // given fall height. Reference mass is a 4 mm drop, kg.
-                let pressure = 0.013 * (mass / 0.0000335).sqrt().min(1.8);
-                self.play(Kind::Drip, start, offset, large, pressure);
                 i += 1.;
             }
         }
@@ -361,5 +364,10 @@ mod tests {
                 assert!(peak.abs_diff(at) <= 1);
             }
         }
+        // The last few drops should not get louder when the run of
+        // water breaks up. Compare just either side of the change.
+        let change = render(60, 11.).0 - render(60, 9.).0;
+        println!("9 to 11 drops/s: {change:+.2} dB");
+        assert!(change.abs() < 3., "jump of {change:+.2} dB");
     }
 }
