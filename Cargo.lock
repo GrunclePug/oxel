@@ -2787,6 +2787,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxel-drill"
+version = "0.164.2"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "clap",
+ "egui",
+ "egui-wgpu",
+ "image",
+ "libm",
+ "oxel-chunks",
+ "oxel-window",
+ "pollster",
+ "tempfile",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
 name = "oxel-drive"
 version = "0.164.2"
 dependencies = [

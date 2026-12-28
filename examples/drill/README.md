@@ -1,0 +1,14 @@
+# Drill
+
+An endless block of rock to fly over and drill into. There are no physics, so what you see is `oxel-chunks` alone.
+
+```sh
+cargo run --release -p oxel-drill -- --world drill.redb
+cargo run --release -p oxel-drill -- --tour pictures
+```
+
+The second line flies a fixed route without a window and prints how long pictures took.
+
+Rock is computed from its [address](src/rock.rs). Only cubes that somebody drilled into are kept, saved every five seconds as one commit. Eleven [boxes](src/levels.rs) of 36 cubes surround the eye, each twice as wide and half as fine as the one inside. A worker prepares a box and it is swapped as a whole. A late box shows the coarser one behind it, never a gap. The [picture](src/picture.wgsl) sends one ray per pixel through the boxes with the walk from `oxel-chunks`.
+
+Holes are drawn out to about 500 m. Farther out, a cell is wider than the drill. Publishing a box copies all its cubes, so the time for the nearest box grows with the number of holes around you.
