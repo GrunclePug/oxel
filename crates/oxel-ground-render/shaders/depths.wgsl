@@ -31,7 +31,7 @@ struct ChartPoint {
     // The chart has 16 bits, which are 3 cm coarse 40 m from where it counts, and
     // each such step gathered light into a bright line.
     return ChartPoint(vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),0.5,1.),
-        a.point.y-frame.pools[0].w,a.sediment,depth,wet_rim(a.point.y-frame.pools[0].w,depth));
+        a.point.y-frame.pools[0].w,a.sediment,depth,wet_rim(a,depth,frame.pools[0].w));
 }
 @fragment fn chart_fs(s:ChartPoint)->@location(0) vec4f {
     let size=max(s.load.yzw,vec3f(0.))*1.5/vec3f(0.00025,0.000056,0.000008);

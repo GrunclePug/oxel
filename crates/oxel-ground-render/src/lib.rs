@@ -1994,6 +1994,9 @@ impl Renderer {
             .under
             .as_mut()
             .map(|under| under.follow(gpu, (&frame, self.shown.bytes()), &s, ground, pieces));
+        let spills = wet_seen.as_ref().map_or_else(Default::default, |seen| {
+            ground.spills(s.mesh, seen, s.settings.gravity as f32)
+        });
         ground.finish(gpu);
         self.visibility = actors.counts();
         ground.count(&mut self.visibility, pieces, [&printed, &plain], &shades);
@@ -2631,7 +2634,7 @@ impl Renderer {
                 .depths
                 .draw(cmd, &mut self.meter, &look.depths, groups, &wet.sunk, |p| {
                     if let Some(seen) = &wet_seen {
-                        ground.draw(p, seen);
+                        ground.draw_wet(p, seen, &spills);
                     }
                 });
             if let Some(gathered) = &screen.gathered {
@@ -2710,7 +2713,7 @@ impl Renderer {
                 p.set_bind_group(0, lit, &[]);
                 p.set_pipeline(&look.water);
                 p.set_bind_group(1, water_view, &[]);
-                ground.draw(&mut p, seen);
+                ground.draw_wet(&mut p, seen, &spills);
             }
             if let Some(planet) = look.globe.get() {
                 self.planet.over(&mut p, planet);
@@ -2812,7 +2815,7 @@ impl Renderer {
             {
                 p.set_pipeline(&look.wet_motion);
                 history.bind(&mut p);
-                ground.draw(&mut p, seen);
+                ground.draw_wet(&mut p, seen, &spills);
             }
             if dip.above
                 && let Some(clouds) = clouds.filter(|_| cloud_over_land)

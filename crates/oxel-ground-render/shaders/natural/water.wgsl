@@ -44,6 +44,50 @@ fn water_reach(w:Water, ray:vec3f, path:f32, level:u32)->f32 {
     }
     return path;
 }
+/// A cut exposes the water between it and the opposite wall. Absorb
+/// light only inside the pool. The clear side of a breach can have
+/// muddy water behind it and the other way round. Use the same sky
+/// and direct scattering as for an eye under the surface.
+fn water_section(w:Water, ray:vec3f, path:f32, wall:vec3f)->vec3f {
+    var through=vec3f(1.);
+    var light=vec3f(0.);
+    let sun=water_sun();
+    let beam=frame.insolation.rgb*(frame.sun.w*frame.deck[7].y*max(frame.sun.y,0.)/sun.y);
+    let base=water_medium(0.,0.,0.);
+    let phase=depths_lobe(dot(ray,sun));
+    let day=water_shaded(w.sky_open);
+    // Set distances from the face, independent of what stands behind
+    // the tank. Resolve the near cells and widen with distance.
+    var start=0.;
+    var step=CELL;
+    for (var i=0;i<16 && start<path;i++) {
+        let stride=min(step,path-start);
+        let at=w.p+ray*(start+0.5*stride);
+        let pool=pool_at(at.xz);
+        let height=pool.x-(at.y-frame.eye.y);
+        let wet=saturate(0.5+height/max(0.015,abs(ray.y)*stride))*saturate(1.+pool.w);
+        start+=stride;
+        step*=1.4;
+        if wet<=0. { continue; }
+        let over=max(height,0.);
+        let here=pool_medium(pool,over);
+        let cloud=pool_lit(here,pool,over);
+        let down=exp(-here.fade*over)*cloud.left;
+        let shade=frame.picture.water_light_in_clouds;
+        let diffuse=day*0.31831*water_around(cloud.upward,ray.y)
+            *mix(down,exp(-base.fade*over),shade);
+        // The direct beam has a forward lobe. Diffuse skylight fills
+        // a hemisphere with its mean irradiance divided by 2 pi here.
+        let shaft=beam*phase*w.sky_open*exp(-here.lost*over/sun.y);
+        let sky=frame.ambient.rgb*0.159155*down;
+        let glow=diffuse+(shaft+sky)*(base.lost-base.absorb)/here.lost;
+        let clear=exp(-here.lost*(wet*stride));
+        light+=through*(1.-clear)*glow;
+        through*=clear;
+        if dot(through,vec3f(1.))<0.001 { break; }
+    }
+    return light+wall*through;
+}
 // One wet interface for every level. Suspended loads are solid volume
 // fractions. All normals refer to the physical mesh.
 fn style_water(w:Water) -> vec3f {
@@ -60,10 +104,11 @@ fn style_water(w:Water) -> vec3f {
     let lc=0.002724/max(frame.ripples[2].w,0.05);
     let pixel=w.edge/slope;
     let rise=exp(-d/(lc*slope))*lc/(lc+pixel)*smoothstep(0.25,1.0,slope);
+    let jet=w.sheet.thickness>0.;
     let ripples=water_ripples(w);
     let g=water_g-grad/max(1.,slope)*rise+ripples.slope;
     var surface=normalize(vec3f(-g.x,1.,-g.y));
-    if w.n.y<0.3 { surface=sheet_normal(w.n,ripples.slope); }
+    if jet { surface=sheet_normal(w.n,ripples.slope); }
     let n=normalize(surface+v*max(0.,0.001-dot(v,surface)));
     let geo_var=w.geo_var;
     let nv=clamp(dot(v,n),0.,1.);
@@ -75,12 +120,12 @@ fn style_water(w:Water) -> vec3f {
         // surface. Follow the sight line until it reaches solid matter.
         let z=behind_depth(uv);
         path=min(length(unproject(uv,max(z,1e-8))-w.p),d/max(-ray.y,0.01));
-    } else if w.n.y<0.3 {
+    } else if jet {
         path=w.sheet.thickness/max(-dot(ray,n),0.1);
     }
     let level=frame.picture.water_mirrors_and_shadows;
     var reach=path;
-    if !w.cut { reach=water_reach(w,ray,path,level); }
+    if !w.cut && !jet { reach=water_reach(w,ray,path,level); }
     let q=water_project(w.p+ray*reach);
     let lookup=q.xy;
     let hit_bed=w.p+ray*path;
@@ -97,9 +142,9 @@ fn style_water(w:Water) -> vec3f {
     var bottom=hit_bed;
     var under=vec3f(0.);
     var visible=0.;
-    if w.cut {
+    if w.cut || jet {
         visible=1.;
-        under=water_radiance(uv,hit_bed);
+        under=water_radiance(select(uv,lookup,jet),hit_bed);
     } else if q.z>frame.phase.w && z>0. && z<w.z && water_visible(lookup)>0. {
         let hit=unproject(lookup,z);
         let along=dot(hit-w.p,ray);
@@ -119,6 +164,10 @@ fn style_water(w:Water) -> vec3f {
         let floor=bed_at_wide(hit_bed,bed_dx,bed_dy,max(w.pixel,bed_cone));
         under=mix(floor,under,visible);
     }
+    if w.cut && pool_known(w.p.xz)>0. {
+        let murk=water_clouds(w,n);
+        return water_section(w,ray,path,under)*murk.a+murk.rgb;
+    }
     // Geometric particle cross section per unit liquid volume, 3φ/(2D).
     // The three representative diameters agree with the transport model.
     let cross_section=w.silt*1.5/vec3f(0.00025,0.000056,0.000008);
@@ -129,8 +178,8 @@ fn style_water(w:Water) -> vec3f {
     let pigment=dot(cross_section,GRAINS_PALE)/max(1e-7,mineral);
     let body=water_medium(mineral,pigment,air);
     let lake=water_medium(0.,0.,0.);
-    let stand=select(water_stands(w.p,d,w.pixel,w.soil,w.paved),1.,w.n.y<0.3);
-    let d_eff=select(d*stand,w.sheet.thickness,w.n.y<0.3 && !w.cut);
+    let stand=select(water_stands(w.p,d,w.pixel,w.soil,w.paved),1.,w.cut || jet);
+    let d_eff=select(d*stand,w.sheet.thickness,jet);
     let l_eff=l*stand;
     // Silt fills the whole depth, and bubbles its upper part.
     let bubbly=0.232*air/max(body.turn,1e-6);
@@ -165,12 +214,13 @@ fn style_water(w:Water) -> vec3f {
     var foam=vec4f(0.);
     if w.foam>0.002 || w.air>1e-4 || w.sheet.air>1e-4 { foam=water_foam(w); }
     var top=normalize(surface-vec3f(foam.y,0.,foam.z));
-    if w.n.y<0.3 { top=sheet_normal(surface,foam.yz); }
+    if jet { top=sheet_normal(surface,foam.yz); }
     let local_w=local_lights_water(w.p,n,top,v,2.*ripples.hidden+geo_var);
     let thin=dot(body.absorb-body.fade*ray.y,vec3f(0.3,0.5,0.2))+body.turn;
     let inside=sky+frame.sun.w*frame.insolation.xyz*(max(frame.sun.y,0.)*water_sunlit(w,ray,l,thin))+local_w.diffuse;
     let clouds=water_clouds(w,n);
     let through=(under+water_out(body.shine*(1.-trans)*(1.-cloud.sent)+cloud.sent)*inside*0.31831)*clouds.a+clouds.rgb;
+    // Beyond the chart only the near column is known.
     if w.cut { return through; }
     let reflected=water_reflect_aniso(w.p,n,reflect(-v,n),v,var_uc,ripples.cone_var_uc,w.pixel,through);
     // water_stands already measures the exposed area between grains.

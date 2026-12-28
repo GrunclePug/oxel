@@ -685,12 +685,17 @@ struct Wet {
     @location(9) cover:vec4f,    // loose soil, asphalt, snow, share of the label left
     @location(10) rim:vec2f,     // height of the floor on the wet side times its weight, weight
     @location(11) level:f32,     // before displacing the vertex with wind and wakes
+    @location(12) jet:vec3f,     // direction over a lip and seconds since leaving it
 }
 /// At the open side of a tank the next dry post may be metres below
 /// the floor. The triangle carries a cut through the water, down to the
 /// floor on the wet side only. On a beach the water meets the sand first.
-fn wet_rim(floor_y:f32, depth:f32)->vec2f {
-    return select(vec2f(0.),vec2f(floor_y,1.),depth>0.);
+fn wet_rim(post:Post, depth:f32, origin:f32)->vec2f {
+    // Refinement rounds a ledge down while preserving the free
+    // surface. The liquid column still ends at the original floor.
+    let extra=max(post.point.w-post.last.x,0.);
+    let bottom=post.point.y-origin+select(0.,extra,post.last.x>0.);
+    return select(vec2f(0.),vec2f(bottom,1.),depth>0.);
 }
 fn wet_ends(y:f32, depth:f32, rim:vec2f)->bool {
     return depth<=1e-5 || y*rim.y<rim.x;
@@ -727,6 +732,43 @@ struct DrawnPiece { place:vec4f, away:vec4f, ids:vec4u }
     if a.point.w!=0. {height=wet_position(a).y;}
     drawn_surface[289u*c.ids.x+id.x]=vec4f(sward(a).point.xyz,height);
 }
+/// Streamers use the same posts as the water above them. Each spans
+/// two neighbours along the lip. The two broad faces leave it one
+/// depth apart vertically. As they accelerate, their separation normal
+/// to the sheet falls as u / speed, preserving the discharge.
+struct JetPoint {
+    source:u32,
+    p:vec3f,
+    normal:vec3f,
+    axis_time:vec3f,
+    offset:vec3f,
+}
+fn spilling(c:PostCorner)->bool { return (c.ids.z&0x80000000u)!=0u; }
+fn jet_point(c:PostCorner)->JetPoint {
+    let k=c.at%6u;
+    let end=k==1u || k==2u || k==4u;
+    let right=k==2u || k>=4u;
+    let face=(c.at/6u)%4u;
+    // Top, underside, then the two sides of the section.
+    let second=select(right!=(face==1u),face==3u,face>=2u);
+    let above=face==0u || (face>=2u && right==(face==2u));
+    let at=select(c.ids.y,c.ids.z&0x7fffffffu,second);
+    let post=post_at(c.ids.x,vec2u(at%17u,at/17u));
+    let axis=c.away.xy;
+    let depth=post.point.w;
+    let drop=select(c.away.z,c.away.w,second);
+    let g=max(0.01,frame.ripples[2].z);
+    let u=dot(post.flow.xy,axis);
+    let fraction=f32(c.at/24u+u32(end))/16.;
+    let t=sqrt(2.*drop/g)*fraction;
+    let distance=u*t;
+    let shift=vec3f(axis.x*distance,-drop*fraction*fraction-select(depth,0.,above),axis.y*distance);
+    let p=post.point.xyz+vec3f(c.place.x,depth,c.place.y)+shift;
+    let up=normalize(vec3f(axis.x*g*t,u,axis.y*g*t));
+    let along=vec3f(axis.y,0.,-axis.x);
+    let n=select(select(-up,up,above),select(-along,along,second),face>=2u);
+    return JetPoint(at,p,n,vec3f(axis,t),shift);
+}
 struct WetHistory {
     @builtin(position) clip:vec4f,
     @location(0) previous:vec3f,
@@ -739,18 +781,33 @@ fn wet_previous(c:PostCorner)->vec3f {
     return prev.xwz+frame.previous_origin.xyz;
 }
 @vertex fn wet_history_vs(c:PostCorner)->WetHistory {
+    if spilling(c) {
+        let jet=jet_point(c);
+        let prev=last_surface[289u*c.ids.x+jet.source];
+        let past=prev.xwz+jet.offset+frame.previous_origin.xyz;
+        return WetHistory(frame.view_proj*vec4f(jet.p,1.),past,vec2f(1.,prev.w-prev.y),c.ids.w>>31u,vec3f(jet.p.y,0.,0.));
+    }
     let a=weathered(post_of(c));
     let p=wet_position(a);
     let prev=old_post(c);
     let depth=p.y-a.point.y;
     return WetHistory(frame.view_proj*vec4f(p,1.),wet_previous(c),vec2f(depth,prev.w-prev.y),c.ids.w>>31u,
-        vec3f(p.y,wet_rim(a.point.y,depth)));
+        vec3f(p.y,wet_rim(a,depth,0.)));
 }
 @fragment fn wet_motion_fs(v:WetHistory)->@location(0) vec2f {
     if wet_ends(v.rim.x,v.depth.x,v.rim.yz) {discard;}
     return motion_px(v.clip.xy,v.previous,v.known!=0u && v.depth.y>1e-5);
 }
 @vertex fn wet_vs(c:PostCorner)->Wet {
+    if spilling(c) {
+        let jet=jet_point(c);
+        let a=post_at(c.ids.x,vec2u(jet.source%17u,jet.source/17u));
+        let depth=a.point.w;
+        let p=jet.p;
+        return Wet(frame.view_proj*vec4f(p,1.),vec4f(p,depth),vec4f(0.,1.,0.,a.last.x),
+            jet.normal,a.sediment*a.last.x,a.flow.xy,vec4f(0.),vec4f(0.),vec4f(0.),vec4f(0.),vec4f(0.),
+            vec2f(p.y-depth,1.),p.y,jet.axis_time);
+    }
     let a=weathered(post_of(c));
     let p=wet_position(a);
     let depth=p.y-a.point.y;
@@ -760,7 +817,7 @@ fn wet_previous(c:PostCorner)->vec3f {
         a.water.xyz,a.sediment*liquid,a.flow.xy,
         land.mineral,land.label,land.snow,land.state,
         vec4f(land.p.w,land.normal.w,land.snow_cover,label_left(land.rest.xyz)),
-        wet_rim(a.point.y,depth),a.point.y+a.point.w);
+        wet_rim(a,depth,0.),a.point.y+a.point.w,vec3f(0.));
 }
 // The pixel at hand, for `bed_at`, and how far its neighbours are.
 var<private> wet_here:Wet;
@@ -957,8 +1014,15 @@ fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32, geo_var:f32, le
     // At a front the mesh lowers a partly filled cell towards the
     // bed. Either sign of its remaining depth sees the same cut.
     // Compare before adding wind and wakes, which can also lower it.
+    let jet=dot(s.jet.xy,s.jet.xy)>0.5;
     let shown=(s.level-s.p.y)+s.p.w;
-    w.cut=w.n.y<0.3 && (s.rim.y<0.99999 || shown<s.bed.w-1e-5);
+    w.cut=!jet && w.n.y<0.3 && (s.rim.y<0.99999 || shown<s.bed.w-1e-5);
+    if jet {
+        w.n=normalize(s.normal);
+        w.foam=0.;
+        w.churned=0.;
+        w.milk=0.;
+    }
     if w.cut {
         w.n=normalize(vec3f(w.n.x,0.,w.n.z));
         w.bed=vec3f(0.,1.,0.);
@@ -971,7 +1035,11 @@ fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32, geo_var:f32, le
     w.flow=s.flow;
     let load=max(s.sediment,vec4f(0.))/max(s.bed.w,1e-6);
     w.air=clamp(load.x,0.,1.);
-    if !w.cut && w.n.y<0.3 { w.sheet=falling_sheet(w); }
+    if jet {
+        let down=max(frame.ripples[2].z,0.01)*s.jet.z;
+        w.sheet=sheet_after(w,dot(w.flow,s.jet.xy),0.5*down*s.jet.z);
+        w.sheet.flow.y=down;
+    } else if !w.cut && w.n.y<0.3 { w.sheet=falling_sheet(w); }
     w.silt=clamp(load.yzw,vec3f(0.),vec3f(1.));
     let areas=max(s.mineral,vec4f(0.));
     w.soil=clamp(dot(areas,vec4f(1.))/max(1.-clamp(s.cover.z,0.,1.),1e-4),0.,1.);

@@ -735,6 +735,101 @@ fn a_cutaway_looks_through_the_side_of_the_pool() {
     );
 }
 
+/// A wet corner between tile levels can be rounded down by a quarter
+/// metre along a four-metre drop. Its level and liquid stay unchanged.
+#[test]
+fn a_rounded_sill_cannot_grow_a_tooth_of_water() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|[_, z]: [f64; 2]| Column {
+        height: if z < 0. { -4. } else { 0. },
+        water_level: (z >= 0.).then_some(0.15),
+        ..Default::default()
+    });
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
+            let below=w.p.y< -0.01;
+            return vec3f(select(0.,1.,below),select(1.,0.,below),1.);
+        }",
+    );
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let camera = Orbit {
+        target: Location::new(0., 0., 0.),
+        ..view(0., 1.45)
+    };
+    stage.world.mesh(Location::ZERO, 1800., 2, &mut stage.mesh);
+    let mut changed = 0;
+    for piece in &stage.mesh.pieces {
+        if piece.level != 0 || piece.wet == 0 {
+            continue;
+        }
+        let first = piece.slot as usize * oxel_ground::POSTS;
+        for v in &mut stage.mesh.vertices[first..first + oxel_ground::POSTS] {
+            let [x, z] = [
+                v.position[0] + piece.corner[0],
+                v.position[2] + piece.corner[1],
+            ];
+            if x.abs() < 0.04 && (z - 0.5 * oxel_ground::CELL as f32).abs() < 0.01 {
+                v.position[1] -= 0.25;
+                v.water += 0.25;
+                changed += 1;
+            }
+        }
+    }
+    assert!(changed > 0);
+    let (image, _) = draw_prepared(&mut stage, &camera, SIZE, Settings::default(), &mut (), &[]);
+    let side = image.pixels().filter(|p| p[1] > 220 && p[2] > 220).count();
+    let below = image
+        .pixels()
+        .filter(|p| p[0] > 220 && p[2] > 220 && p[1] < 30)
+        .count();
+    assert!(
+        side > 3000 && below < 10,
+        "{side} side pixels, {below} below the sill"
+    );
+}
+
+/// Air behind a tank cannot tint the background any further. Sunlight
+/// reaches the eye from within the water even against a black background.
+#[test]
+fn a_section_stops_at_the_other_side_of_the_tank() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|[_, z]: [f64; 2]| Column {
+        height: 0.,
+        water_level: (0. ..1.5).contains(&z).then_some(1.),
+        ..Default::default()
+    });
+    let chart = Style {
+        light:
+            "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {return m.albedo;}"
+                .into(),
+        ground: "fn style_ground(g:Ground)->Material {return material(vec3f(0.),1.,0.,g.n);}"
+            .into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let camera = Orbit {
+        target: Location::new(0., 0.5, 0.),
+        ..view(0., 2.)
+    };
+    let mut colour = |z| {
+        let mut wall = mark(&stage, 1., [0.1, 0.9], z);
+        let (image, _) = draw_settings(&mut stage, &camera, SIZE, Settings::default(), &mut wall);
+        image.get_pixel(SIZE[0] / 2, SIZE[1] / 2).0
+    };
+    let near = colour(2.);
+    let far = colour(7.);
+    assert!(
+        near[0] > 170 && near[0].abs_diff(far[0]) <= 8 && near[1] >= 15,
+        "wall just behind the tank {near:?}, five metres farther {far:?}"
+    );
+}
+
 /// At a wall over a level bed the outermost post is half full. The
 /// front ends close to the floor. A small eddy cannot turn a strip
 /// of the section into a waterfall.
@@ -767,6 +862,75 @@ fn a_flat_tank_has_one_continuous_section() {
     assert!(
         cut > 390,
         "{cut} of 400 pixels show the cut through the tank"
+    );
+}
+
+/// A stream leaves the ledge at its measured horizontal speed. Seen
+/// from the open side of the channel the sheet must reach the pool.
+#[test]
+fn a_spill_crosses_the_air_in_profile() {
+    let mut stage = Stage::new();
+    stage.observer = Some(Location::ZERO);
+    let half = 5. * oxel_ground::CELL;
+    stage.world = Domain::new_box(
+        move |[x, z]: [f64; 2]| {
+            let side = x.abs() > half;
+            let floor = if z < 0. || side { -4. } else { 0. };
+            Column {
+                height: floor,
+                water_level: (!side).then_some(if z < 0. { -3. } else { 0.5 }),
+                hardness: 1.,
+                ..Default::default()
+            }
+        },
+        [[-half, -6.], [half, 6.]],
+    );
+    for _ in 0..20 {
+        stage.world.step_empty(1. / 60., Location::ZERO);
+    }
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
+        let falling=w.p.z< -0.16 && w.p.y< -0.25 && w.p.y> -2.6;
+        let wall=abs(w.p.z)<0.10 && w.p.y< -0.25 && w.p.y> -2.6 && abs(w.p.x)<0.49;
+        return vec3f(select(0.,1.,falling),select(0.,1.,wall),1.);
+    }",
+    );
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let camera = Orbit {
+        yaw: std::f64::consts::FRAC_PI_2,
+        target: Location::new(0., -1.25, -0.65),
+        ..view(0., 4.2)
+    };
+    let image = stage.seen(&camera, SIZE, &[]).unwrap();
+    let mut rows = 0;
+    let mut most = 0;
+    let mut area = 0;
+    for y in 0..SIZE[1] {
+        let span = (0..SIZE[0])
+            .filter(|&x| image.get_pixel(x, y)[0] > 220 && image.get_pixel(x, y)[2] > 220)
+            .count();
+        rows = if span >= 3 { rows + 1 } else { 0 };
+        most = most.max(rows);
+        area += span;
+    }
+    assert!(
+        most >= 140,
+        "a sheet seen in profile covers {most} continuous rows and {area} samples"
+    );
+    // Look back at the ledge from the air behind the stream. The
+    // height field must not leave a second, vertical sheet on the wall.
+    let under = Orbit {
+        target: Location::new(0., -1.25, 0.),
+        ..view(0., 0.30)
+    };
+    let image = stage.seen(&under, SIZE, &[]).unwrap();
+    let wall = image.pixels().filter(|p| p[1] > 220 && p[2] > 220).count();
+    assert!(
+        wall < 25,
+        "a second curtain covers {wall} pixels of the wall"
     );
 }
 

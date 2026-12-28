@@ -542,7 +542,7 @@ const SHORT_WAVES=array<vec4f, 24>(
 /// every viewing distance.
 fn water_ripples(w:Water)->Ripples {
     if w.cut { return Ripples(vec2f(0.),vec2f(0.),0.,vec2f(0.)); }
-    if w.n.y<0.3 { return sheet_ripples(w); }
+    if w.sheet.thickness>0. { return sheet_ripples(w); }
     let calm=smoothstep(0.0008,0.018,w.depth);
     let pixel=max(w.pixel,0.85*max(length(w.steps[0]),length(w.steps[1])));
     let r=frame.picture.water_ripples;
@@ -717,7 +717,10 @@ fn falling_sheet(w:Water)->FallingSheet {
     let axis=along.yx*sign(w.n.xz);
     let fraction=fract(dot(fine(w.p).xz/CELL-0.5,axis));
     let drop=CELL*fraction*dot(w.n.xz,axis)/max(0.01,w.n.y);
-    let normal_flow=max(0.,dot(w.n.xz,w.flow));
+    return sheet_after(w,max(0.,dot(w.n.xz,w.flow)),drop);
+}
+fn sheet_after(w:Water,normal_flow:f32,drop:f32)->FallingSheet {
+    let along=sheet_across(w.n);
     let g=max(frame.ripples[2].z,0.01);
     let speed=sqrt(normal_flow*normal_flow+2.*g*drop);
     let flow=smoothstep(0.,0.3,normal_flow);
@@ -1081,7 +1084,7 @@ fn water_foam(w:Water)->vec4f {
 fn water_rafts(w:Water)->vec4f {
     // Bubbles below the surface, of which a fifth has come up as foam.
     let risen=1.-exp(-0.2*1.5*w.air*max(w.depth,0.)/BUBBLE_M);
-    if w.n.y<0.3 {
+    if w.sheet.thickness>0. {
         // Air on a falling sheet travels with the liquid. It cannot
         // rise to the same point as all the bubbles in the column.
         let cover=min(1.-(1.-w.foam)*(1.-w.sheet.air)*(1.-w.air),0.94);
