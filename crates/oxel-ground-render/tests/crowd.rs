@@ -649,7 +649,10 @@ fn no_shade_of_leaves_leaps_where_a_map_ends() {
 /// thinner than a pixel. Else a wood would thin out with the distance.
 #[test]
 fn cut_out_leaves_cover_as_much_from_afar() {
-    let mut stage = Stage::new();
+    // Compare linear cover. The four-sample resolve downweights bright
+    // green on black, while distant crowns blend a continuous fraction
+    // of each needle. Keep the blue peak equal in both the sky and the bush.
+    let mut stage = Stage::against("0.,0.,1.", true);
     let [_, leaves] = stage.plain_and_cut(64);
     stage.crowd.plots = leaves;
     // Nearer by the bush does not fit into the picture.
