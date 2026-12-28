@@ -696,7 +696,7 @@ impl Bubble {
             pairs.before(&self.world, self.origin);
             self.world.step_with_events(&hooks, &());
             // The solver kicks before drifting through this part.
-            pairs.collect(&self.world, (parts - step as f64) / parts);
+            pairs.collect(&self.world, self.origin, dt, (parts - step as f64) / parts);
             if let Some(hits) = &mut out.impacts {
                 self.before
                     .report(&self.world, self.origin, entries, guests, hits);

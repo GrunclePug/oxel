@@ -13,10 +13,19 @@ struct End {
     slot: Slot,
     at: Location,
     travel: Vec3,
+    drift: Vec3,
+    correction: Vec3,
+    contacts: usize,
     push: [Six; 2],
     hit: bool,
 }
 impl End {
+    // Move the contact now, then cancel the push at the end of the tick
+    // where the moving pair has carried it.
+    fn correct(&mut self, arm: Vec3, by: Vec3, drift: Vec3) {
+        self.give(arm, by, [0.; 3], 1., [0.; 3]);
+        self.give(arm, scale(by, -1.), [0.; 3], 0., drift);
+    }
     fn give(&mut self, arm: Vec3, impulse: Vec3, couple: Vec3, left: f64, travel: Vec3) {
         // The mean kick moves the owners through this tick in their
         // moving frame. The complete moment is about their original
@@ -41,6 +50,9 @@ impl Pairs {
                 slot,
                 at,
                 travel: [0.; 3],
+                drift: [0.; 3],
+                correction: [0.; 3],
+                contacts: 0,
                 push: [[0.; 6]; 2],
                 hit: false,
             },
@@ -69,9 +81,43 @@ impl Pairs {
             );
         }
     }
-    pub fn collect(&mut self, world: &engine::PhysicsWorld, remaining: f64) {
+    pub fn collect(
+        &mut self,
+        world: &engine::PhysicsWorld,
+        origin: Location,
+        dt: f64,
+        remaining: f64,
+    ) {
         if self.0.len() < 2 {
             return;
+        }
+        // Include the solver's correction of overlap in this tick's
+        // travel, without adding to the blow carried into the next tick.
+        for (&(i, generation), end) in &mut self.0 {
+            let handle = engine::RigidBodyHandle::from_raw_parts(i, generation);
+            let body = &world.bodies[handle];
+            let went = sub(body.translation().to_array(), end.at.relative_to(origin));
+            let predicted = add(
+                end.travel,
+                scale(body.linvel().to_array(), world.integration_parameters.dt),
+            );
+            end.drift = scale(body.linvel().to_array(), dt);
+            end.correction = scale(sub(went, predicted), body.mass() / dt);
+            end.contacts = 0;
+        }
+        for pair in world.contact_pairs().filter(|p| p.has_any_active_contact()) {
+            let n = pair
+                .solver_manifolds()
+                .iter()
+                .map(|m| m.data.solver_contacts.len())
+                .sum::<usize>();
+            for collider in [pair.collider1, pair.collider2] {
+                if let Some(h) = world.colliders[collider].parent()
+                    && let Some(end) = self.0.get_mut(&h.into_raw_parts())
+                {
+                    end.contacts += n;
+                }
+            }
         }
         for pair in world.contact_pairs().filter(|p| p.has_any_active_contact()) {
             let handles =
@@ -102,8 +148,18 @@ impl Pairs {
                 (Some(x), None) | (None, Some(x)) => self.0[&x].travel,
                 _ => continue,
             };
+            // Share each body's correction over its contacts. The two
+            // ends must agree on one impulse and one moving point.
+            let (correction, drift) = a.zip(b).map_or(([0.; 3], [0.; 3]), |(x, y)| {
+                let share = |e: &End| scale(e.correction, 0.5 / e.contacts.max(1) as f64);
+                let (l, r) = (&self.0[&x], &self.0[&y]);
+                (sub(share(l), share(r)), scale(add(l.drift, r.drift), 0.5))
+            });
             for m in pair.solver_manifolds() {
                 let force = scale(m.data.normal.to_array(), -1.);
+                // Only separate the surfaces. Friction and rebound change
+                // the final velocity too, but must not pull them together.
+                let correction = scale(force, dot(force, correction).max(0.));
                 let points = &m.data.solver_contacts;
                 let data =
                     |p: &engine::SolverContact| &m.points[p.contact_indices()[0] as usize].data;
@@ -120,7 +176,7 @@ impl Pairs {
                     let d = data(p);
                     let impulse = add(scale(force, d.impulse), scale(rub, part));
                     let moment = scale(twist, part);
-                    if impulse == [0.; 3] && moment == [0.; 3] {
+                    if impulse == [0.; 3] && moment == [0.; 3] && correction == [0.; 3] {
                         continue;
                     }
                     let [mut left, mut right] = [d.solver_dp1, d.solver_dp2].map(|v| v.to_array());
@@ -131,9 +187,11 @@ impl Pairs {
                     if let Some(x) = a {
                         let c = self.0.get_mut(&x).expect("first guest");
                         c.give(left, impulse, moment, remaining, travel);
+                        c.correct(left, correction, drift);
                     }
                     if let Some(y) = b {
                         let c = self.0.get_mut(&y).expect("second guest");
+                        c.correct(right, scale(correction, -1.), drift);
                         c.give(
                             right,
                             scale(impulse, -1.),
