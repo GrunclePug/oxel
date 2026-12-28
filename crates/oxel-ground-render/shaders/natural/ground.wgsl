@@ -147,14 +147,30 @@ fn nat_axes(n:vec3f)->vec3f {
     let axes=max(sq*sq*sq-0.004,vec3f(0.));
     return axes/max(1e-6,dot(axes,vec3f(1.)));
 }
-/// Broad blotches of the same ground, 16 and 128 m wide, so that far land is not one colour.
-fn nat_broad(id:i32, q:vec3f, dx:vec3f, dy:vec3f)->vec3f {
-    let p=coarse(q).xz;
-    // So broad that a plain sample will do. 2048 texels a tile.
-    let wide=log2(max(1e-4,max(length(dx),length(dy)))*2048.);
+fn nat_blotches(id:i32, p:vec2f, wide:f32)->vec3f {
     let a=textureSampleLevel(packs,pack_sampler,p*(1./16.),id,wide-4.).rgb;
     let b=textureSampleLevel(packs,pack_sampler,p.yx*(1./128.)+0.37,id,wide-7.).rgb;
     return mix(vec3f(1.),4.*a*a,0.3)*mix(vec3f(1.),4.*b*b,0.22);
+}
+
+/// Broad blotches, 16 and 128 m wide, projected from the same sides as the grains.
+fn nat_broad(id:i32, axes:vec3f, q:vec3f, dx:vec3f, dy:vec3f)->vec3f {
+    let p=coarse(q);
+    let wide=log2(max(1e-4,max(length(dx),length(dy)))*2048.);
+    var colour=vec3f(0.);
+    if axes.y>0. { colour=axes.y*nat_blotches(id,p.xz,wide); }
+    if axes.x>0. { colour+=axes.x*nat_blotches(id,p.zy,wide); }
+    if axes.z>0. { colour+=axes.z*nat_blotches(id,p.xy,wide); }
+    return colour;
+}
+/// A print belongs to the top of a column. Its map has no vertical axis.
+fn nat_print(g:Ground)->Veil {
+    if g.n.y<=0.43 { return Veil(); }
+    return print_veil(g.p.xz);
+}
+fn nat_afar_print(g:Ground, snow:bool)->vec2f {
+    if g.n.y<=0.43 { return vec2f(0.); }
+    return print_afar(g.p.xz,g.dx.xz,g.dy.xz,snow);
 }
 
 /// Two kinds of ground on each other. The rarer one shows where it stands out most, by its share.
@@ -358,6 +374,10 @@ fn nat_mineral(k:i32)->vec3f {
         default { return MINERAL_MUD; }
     }
 }
+/// Strength of the fine relief of each kind of soil, in mineral order.
+fn nat_grain_relief(share:vec4f)->f32 {
+    return dot(share,vec4f(0.02,0.012,0.025,0.025));
+}
 /// Loose soil in its own moving chart.
 fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     // Anisotropic filtering resolves a scan along its narrower footprint.
@@ -404,7 +424,7 @@ fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     // A little sand between lumps of mud does not shape them.
     if !f.stacks { f.part*=smoothstep(0.15,0.3,part); }
     f.at=nat_patch(label);
-    f.veil=print_in_ground(print_veil(g.p.xz));
+    f.veil=print_in_ground(nat_print(g));
     f.prints=select(0.,1.,f.veil.relief+f.veil.mark>0.);
     let hit=nat_trace(g,f,label,near);
     let q=fine(label)+hit.offset;
@@ -431,15 +451,15 @@ fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     // What the other two of the four add to the mean.
     let mean=share.x*MINERAL_STONE+share.y*MINERAL_SAND+share.z*MINERAL_DIRT+share.w*MINERAL_MUD;
     let shown=mix(nat_mineral(more),nat_mineral(less),select(0.,part,f.less>=0));
-    var broad=nat_broad(more,label,g.dx,g.dy);
-    if f.less>=0 { broad=mix(broad,nat_broad(less,label,g.dx,g.dy),part); }
+    var broad=nat_broad(more,axes,label,g.dx,g.dy);
+    if f.less>=0 { broad=mix(broad,nat_broad(less,axes,label,g.dx,g.dy),part); }
     let grain=nat_grain(label,nat_long(g));
     var out:NatLayer;
     out.color=ratio*(mean/shown)*broad*(1.+0.05*patchy+0.05*d.n+0.05*grain.w*(1.-stone));
 
     // Beyond what is traced, prints and stones shade themselves on average.
     let nl=dot(g.n,frame.sun.xyz);
-    let afar=print_afar(g.p.xz,g.dx.xz,g.dy.xz,false);
+    let afar=nat_afar_print(g,false);
     var mark=print_under(f.veil,g.p.xz,g.dx.xz,g.dy.xz).y;
     if near>0. { mark=hit.mark; }
     mark+=afar.x;
@@ -469,7 +489,7 @@ fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     let calm=1.-0.65*max(g.packed,min(1.,1.4*mark));
     let kept=(1.-0.45*g.packed)*(1.-0.85*min(1.,1.4*mark))*frame.picture.ground_height_of_lumps;
     out.slope=slope*kept+hit.slope+ripple+0.02*grain.xyz*calm*(1.-stone)
-        +d.slope*dot(share,vec4f(0.02,0.012,0.025,0.025))*calm;
+        +d.slope*nat_grain_relief(share)*calm;
     out.open*=clamp(1.+0.09*min(0.,d.n),0.7,1.);
     return out;
 }
@@ -526,7 +546,7 @@ fn nat_rut(g:Ground)->NatRut {
     var r:NatRut;
     // A tyre is as wide as two samples of the finest mesh.
     let lost=smoothstep(0.14,0.22,g.spacing);
-    if lost<=0. { return r; }
+    if lost<=0. || g.n.y<=0.43 { return r; }
     let p=g.p.xz;
     let here=print_floor(p,g.dx.xz,g.dy.xz);
     if here<=0. { return r; }
@@ -567,7 +587,7 @@ fn nat_snow(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     }
     // Prints in the snow, and what it lets through of those in the ground.
     var f:NatRelief;
-    f.veil=print_in_snow(print_veil(g.p.xz),g.snow_depth);
+    f.veil=print_in_snow(nat_print(g),g.snow_depth);
     f.prints=1.;
     f.less=-1;
     f.dx=g.dx;
@@ -585,7 +605,7 @@ fn nat_snow(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     } else {
         hit.mark=print_under(f.veil,g.p.xz,g.dx.xz,g.dy.xz).y;
     }
-    let afar=print_afar(g.p.xz,g.dx.xz,g.dy.xz,true);
+    let afar=nat_afar_print(g,true);
     hit.mark+=afar.x;
     hit.sun*=1.-0.92*(1.-near)*print_shade(afar.y,dot(g.n,frame.sun.xyz));
     hit.sun*=1.-0.92*rut.shade;
@@ -603,6 +623,7 @@ fn nat_mix(a:NatLayer, b:NatLayer, t:f32)->NatLayer {
 /// Metres along the line of sight from the top of the snow to the ground below it, as
 /// long as that is not lost in a pixel.
 fn nat_down(g:Ground)->f32 {
+    if g.n.y<=0.43 { return 0.; }
     return g.snow_depth*g.n.y/max(0.2,dot(g.n,g.view))*(1.-smoothstep(1.,2.,g.pixel/max(1e-6,g.snow_depth)));
 }
 /// The ground there. Its label is that of the soil already, without the snow on it.
@@ -618,7 +639,8 @@ fn nat_steep(n:vec3f)->f32 { return 1.-smoothstep(0.574,0.819,n.y); }
 /// frost leave it rough. What is paved was cast even.
 fn nat_scarp(g:Ground, d:NatDetail, soil:f32)->vec3f {
     let bare=max(soil,1.-smoothstep(0.35,0.65,g.paved));
-    return d.slope*(0.05*frame.picture.ground_steep_relief*nat_steep(g.n)*bare);
+    let wear=mix(0.05,0.25*nat_grain_relief(g.mineral),soil);
+    return d.slope*(wear*frame.picture.ground_steep_relief*nat_steep(g.n)*bare);
 }
 fn style_ground(g:Ground)->Material {
     // One field decides which spots are raised. Snow and soil settle in the
@@ -629,7 +651,7 @@ fn style_ground(g:Ground)->Material {
     var bare=low;
     if g.snow>0.001 && g.snow<0.999 {
         // Snow fills a print first, and nothing sticks out of its flat face.
-        let v=print_in_ground(print_veil(g.p.xz));
+        let v=print_in_ground(nat_print(g));
         let print=print_under(v,g.p.xz,g.dx.xz,g.dy.xz);
         bare.n=low.n*(1.-0.85*min(1.,1.4*print.y))-print.x*NAT_LUMP;
     }

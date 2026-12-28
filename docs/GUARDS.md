@@ -110,6 +110,14 @@ world snapshot, propagation paths and mixer as a live game.
   impactor stays down in the displaced sand and that the depth agrees with
   the 0.35 m drop result within 0.05 m at 30, 60, 144, 165 and 240 Hz.
 
+- `a_cut_exposes_soil_below_the_snow_on_both_axes` draws the wall of a
+  snow-covered, soil-topped rock bank at two mesh densities. The bands
+  must appear at their own heights and only once.
+- `sand_keeps_grains_in_both_directions_on_a_cut` measures variation over
+  the wall in both directions and bounds the RMS slope of its grains on
+  both axes. `the_four_tank_corners_join_the_full_thickness_of_both_walls`
+  checks the two-cell rim, including all corner vertices.
+
 # Rendering guards
 
 Run these with the simulation profile of nextest.

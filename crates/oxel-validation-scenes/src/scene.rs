@@ -518,6 +518,50 @@ impl Play {
 mod tests {
     use super::*;
 
+    /// Both posts across the wall and the whole corner carry the same
+    /// top. The interactive mesh has a continuous cap, also at each bend.
+    #[test]
+    fn the_four_tank_corners_join_the_full_thickness_of_both_walls() {
+        use oxel_ground::Mesh;
+        let corners = [[-4. * CELL; 2], [4. * CELL; 2]];
+        let tank =
+            Stand::new(|_: [f64; 2]| Column::default(), corners, -0.5).rims(1., [[true; 2]; 2]);
+        for x in -7i128..7 {
+            for z in -7i128..7 {
+                let edge = x.max(-x - 1).max(z.max(-z - 1));
+                let y = if edge < 4 {
+                    0.
+                } else if edge < 6 {
+                    1.
+                } else {
+                    -0.5
+                };
+                assert_eq!(tank.column([x, z]).height, y);
+            }
+        }
+        let world = Domain::new_box(tank, corners);
+        for detail in [0, 2] {
+            let mut mesh = Mesh::default();
+            world.mesh(Location::ZERO, 8., detail, &mut mesh);
+            let mut caps = [false; 4];
+            for t in mesh.triangles() {
+                if !t.iter().all(|v| (v.position[1] - 1.).abs() < 1e-5) {
+                    continue;
+                }
+                let p = t.map(|v| {
+                    mesh.anchor
+                        .translated(v.position.map(f64::from))
+                        .relative_to(Location::ZERO)
+                });
+                let [x, z] = [0, 2].map(|i| p.iter().map(|v| v[i]).sum::<f64>() / (3. * CELL));
+                if (4.0..6.).contains(&x.abs()) && (4.0..6.).contains(&z.abs()) {
+                    caps[2 * usize::from(x > 0.) + usize::from(z > 0.)] = true;
+                }
+            }
+            assert_eq!(caps, [true; 4], "missing a cap at detail {detail}");
+        }
+    }
+
     #[test]
     fn the_board_compares_at_the_same_point_and_never_extrapolates() {
         let mut graph = Graph {

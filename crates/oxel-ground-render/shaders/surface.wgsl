@@ -354,16 +354,27 @@ struct Land {
     @location(6) state:vec4f,      // hardness, joints, compaction, rut
     @location(7) snow_cover:f32,
     @location(8) turf:vec4f,       // as in `Ground`
-    @location(9) crowns:f32,
+    @location(9) trees_grid:vec3f, // crowns, position within the piece in sample spacings
     @location(10) previous:vec4f,
+    @location(11) column:vec4f,    // packed mineral depths, even under snow
 }
-@vertex fn land_vs(c:PostCorner) -> Land { return land_of(weathered(post_of(c))); }
+@vertex fn land_vs(c:PostCorner) -> Land { return land_corner(c); }
+fn land_corner(c:PostCorner)->Land {
+    var s=land_of(weathered(post_of(c)));
+    // The fine mesh inserts a midpoint between columns. Its averaged
+    // depths are not the start of another exposed face.
+    let grid=(s.p.xz-c.place.xy)/max(CELL,c.place.z);
+    s.trees_grid=vec3f(s.trees_grid.x,grid);
+    return s;
+}
 fn land_of(a:Post) -> Land {
     let p=a.point.xyz;
     let density=select(150.,1000.*a.snow.z/max(a.snow.x,1e-8),a.snow.x>1e-8);
+    let loose=max(a.soil,vec4f(0.));
+    let total=dot(loose,vec4f(1.));
     return Land(
         frame.view_proj*vec4f(p,1.),
-        vec4f(p,dot(max(a.soil,vec4f(0.)),vec4f(1.))),
+        vec4f(p,total),
         a.solid,
         a.mineral,
         vec4f(vec3f(p.x,a.water.w+a.travel.w,p.z)-a.travel.xyz,a.snow.w),
@@ -372,7 +383,7 @@ fn land_of(a:Post) -> Land {
         vec4f(a.substrate_snow.xy,a.flow.zw),
         a.coverage.y,
         a.turf*(1.-smoothstep(0.05,0.3,length(a.travel.xyz))),
-        a.crowns,vec4f(0.));
+        vec3f(a.crowns,0.,0.),vec4f(0.),loose*(a.travel.w/max(total,1e-8)));
 }
 // How closely a transported chart still follows the surface it is drawn on.
 // A mirrored, collapsed or stretched chart has no usable texture left.
@@ -429,7 +440,7 @@ fn ground_of(s:Land)->Ground {
     g.packed=clamp(s.state.z,0.,1.);
     g.rut=s.state.w;
     g.turf=saturate(s.turf);
-    g.crowns=saturate(s.crowns)*crowns_seen(g.range);
+    g.crowns=saturate(s.trees_grid.x)*crowns_seen(g.range);
     return g;
 }
 /// Share of the soil's own texture that is left at a point.
@@ -456,6 +467,52 @@ fn face_of(n:vec3f, turn_x:vec3f, turn_y:vec3f, g:Ground)->vec4f {
     let near=1.-smoothstep(1.,2.,g.spacing);
     return vec4f(face,near*max(sharp,wrong));
 }
+/// A cut shows the side of the upper column. Follow this triangle back to
+/// its highest corner, then read down through the snow, packed soil and
+/// bedrock there. Surface fractions alone know nothing of buried ground.
+fn exposed(s:Land, face:vec3f, ground:Ground)->Ground {
+    var g=ground;
+    let grid=s.trees_grid.yz;
+    let u=dpdx(grid);
+    let v=dpdy(grid);
+    let a=dpdx(s.column);
+    let b=dpdy(s.column);
+    let depths=vec2f(dpdx(s.snow.w),dpdy(s.snow.w));
+    let det=u.x*v.y-u.y*v.x;
+    // As vertices grow farther apart, keep the side projection on cliffs.
+    // Gentler faces then represent a hillside with its own surface cover.
+    let wall=1.-smoothstep(0.43,0.65,face.y);
+    let cut=mix(wall,1.-smoothstep(0.22,0.43,face.y),smoothstep(1.,2.,g.spacing));
+    if cut<=0. || abs(det)<1e-15 { return g; }
+    // In each square the shared diagonal goes from (0,0) to (1,1).
+    let t=fract(grid);
+    let third=select(vec2f(0.,1.),vec2f(1.,0.),t.x>t.y);
+    let uphill=-face.xz;
+    var top=select(vec2f(0.),vec2f(1.),uphill.x+uphill.y>0.);
+    if dot(uphill,third)>dot(uphill,top) { top=third; }
+    let d=top-t;
+    let pixels=vec2f(d.x*v.y-d.y*v.x,u.x*d.y-u.y*d.x)/det;
+    let rise=max(0.,dot(pixels,vec2f(g.dx.y,g.dy.y)));
+    let snow=max(0.,s.snow.w+dot(pixels,depths));
+    let column=max(vec4f(0.),s.column+a*pixels.x+b*pixels.y);
+    let soil=dot(column,vec4f(1.));
+    let width=max(0.001,g.pixel);
+    let below=rise-snow;
+    g.n=normalize(mix(g.n,face,cut));
+    g.snow=mix(g.snow,smoothstep(0.,width,-below),cut);
+    g.snow_depth=mix(g.snow_depth,max(0.,-below),cut);
+    g.soil=mix(g.soil,smoothstep(0.,width,soil-max(0.,below)),cut);
+    if soil>1e-7 { g.mineral=mix(g.mineral,column/soil,cut); }
+    g.loose=mix(g.loose,soil,cut);
+    // Plants, tyres, road surfacing and transported surface labels end at the lip.
+    g.paved*=1.-cut;
+    g.turf*=1.-cut;
+    g.crowns*=1.-cut;
+    g.rut*=1.-cut;
+    g.label_fit*=1.-cut;
+    g.snow_fit*=1.-cut;
+    return g;
+}
 fn ground_at(s:Land)->Ground {
     var g=ground_of(s);
     g.dx=dpdx(g.p);
@@ -472,7 +529,7 @@ fn ground_at(s:Land)->Ground {
     let sx=dpdx(s.snow.xy);
     let sy=dpdy(s.snow.xy);
     g.snow_fit=chart_fit(vec3f(sx.x,0.,sx.y),vec3f(sy.x,0.,sy.y),flat_x,flat_y,vec3f(0.,1.,0.),facing);
-    return rained_on(afar_seen(g));
+    return rained_on(exposed(s,face.xyz,afar_seen(g)));
 }
 /// The same with the drops of rain that have just fallen there.
 fn rained_on(dry:Ground)->Ground {
@@ -518,7 +575,7 @@ fn old_post(c:PostCorner)->vec4f {
     return last_surface[289u*c.ids.x+c.at];
 }
 @vertex fn land_history_vs(c:PostCorner)->Land {
-    var s=land_of(weathered(post_of(c)));
+    var s=land_corner(c);
     s.previous=vec4f(old_post(c).xyz+frame.previous_origin.xyz,f32(c.ids.w>>31u));
     return s;
 }
@@ -643,7 +700,7 @@ fn bed_at_wide(p:vec3f, dx:vec3f, dy:vec3f, min_pixel:f32)->vec3f {
     let s=wet_here;
     let shift=p-vec3f(s.p.x,s.p.y-s.p.w,s.p.z);
     var g=ground_of(Land(s.clip,vec4f(p,s.cover.x),vec4f(s.bed.xyz,s.cover.y),s.mineral,s.label+vec4f(shift,0.),
-        vec4f(0.,1.,0.,s.p.w),s.snow+vec4f(shift.xz,0.,0.),s.state,s.cover.z,vec4f(0.),0.,vec4f(0.)));
+        vec4f(0.,1.,0.,s.p.w),s.snow+vec4f(shift.xz,0.,0.),s.state,s.cover.z,vec4f(0.),vec3f(0.),vec4f(0.),vec4f(0.)));
     g.dx=dx;
     g.dy=dy;
     g.pixel=max(max(1e-5,sqrt(length(cross(g.dx,g.dy)))),min_pixel);

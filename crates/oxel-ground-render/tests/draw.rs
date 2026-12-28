@@ -238,6 +238,147 @@ fn a_parameter_of_the_picture_shows() {
     assert!(with(|_| ()) == before, "back to how it was");
 }
 
+/// A scan of sand has slopes around 0.2. Measure relief in the tangent
+/// plane and differences in albedo both up and along the cut. A texture
+/// pulled down the face changes only along it.
+#[test]
+fn sand_keeps_grains_in_both_directions_on_a_cut() {
+    let mut stage = Stage::new();
+    let style = Style {
+        name: "Cut relief".into(),
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {
+            let slope=n/max(0.01,dot(n,m.outer))-m.outer;
+            return vec3f(0.5*length(slope),m.albedo.r,m.albedo.b);
+        }"
+        .into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
+        ..Style::natural()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, style, &mut ())
+        .expect("cut relief");
+    for axis in [0, 1] {
+        stage.world = Domain::new_box(
+            move |p: [f64; 2]| {
+                let high = if p[axis] > 0. { 1.2 } else { 0. };
+                Column {
+                    height: high,
+                    soil: [0., high, 0., 0.],
+                    ..Column::default()
+                }
+            },
+            [[-2.; 2], [2.; 2]],
+        );
+        let camera = Orbit {
+            target: Location::new(0., 0.6, 0.),
+            yaw: if axis == 0 { 0.5 * PI } else { 0. },
+            pitch: 0.02,
+            range: 1.4,
+            following: false,
+            align: false,
+            glance: 0.,
+            ..Orbit::default()
+        };
+        let image = stage.seen(&camera, SIZE, &[]).expect("a picture");
+        let mut slope = 0.;
+        let mut count = 0.;
+        let mut sum = [0.; 2];
+        for x in 135..345 {
+            for y in 92..178 {
+                let this = image.get_pixel(x, y);
+                // The off-screen display pass encodes linear light as sRGB.
+                slope += (2. * linear(this[0])).powi(2);
+                for (j, (i, k)) in [(x + 3, y), (x, y + 3)].into_iter().enumerate() {
+                    let neighbour = image.get_pixel(i, k);
+                    sum[j] += f64::from(this[1].abs_diff(neighbour[1])).powi(2);
+                }
+                count += 1.;
+            }
+        }
+        let rms = (slope / count).sqrt();
+        let [across, up] = sum.map(|a| (a / count).sqrt());
+        println!("axis {axis}: sand slope {rms}, colour differences across {across}, up {up}");
+        assert!((0.04..0.32).contains(&rms), "sand slope {rms}");
+        assert!(
+            across > 2. && (0.55..1.8).contains(&(up / across)),
+            "{up} / {across}"
+        );
+    }
+}
+
+/// The side exposes the column. A snow-covered top must not paint the
+/// whole bank white, or suppress the mineral beneath the snow everywhere.
+#[test]
+fn a_cut_exposes_soil_below_the_snow_on_both_axes() {
+    let mut stage = Stage::new();
+    stage.view = 1;
+    for axis in [0, 1] {
+        let bank = move |p: [f64; 2]| {
+            if p[axis] > 0. {
+                Column {
+                    height: 0.90,
+                    soil: [0., 0., 0.55, 0.],
+                    snow_depth: 0.30,
+                    snow_density: 150.,
+                    ..Column::default()
+                }
+            } else {
+                Column {
+                    asphalt: 1.,
+                    ..Column::default()
+                }
+            }
+        };
+        stage.world = Domain::new_box(bank, [[-2.; 2], [2.; 2]]);
+        let camera = Orbit {
+            target: Location::new(0., 0.6, 0.),
+            yaw: if axis == 0 { 0.5 * PI } else { 0. },
+            pitch: 0.05,
+            range: 2.,
+            following: false,
+            align: false,
+            glance: 0.,
+            ..Orbit::default()
+        };
+        let image = stage.seen(&camera, SIZE, &[]).expect("a picture");
+        let lens = camera.lens(stage.mesh.anchor, SIZE, 0.);
+        let colour = |height: f64, along| {
+            let across = oxel_ground::CELL * (height / 1.2 - 0.5);
+            let [x, z] = if axis == 0 {
+                [across, along]
+            } else {
+                [along, across]
+            };
+            let p = Location::new(x, height, z).relative_to(stage.mesh.anchor);
+            let at = lens.view_proj_f64.project_point3(p.into());
+            let [x, y] = [0.5 + 0.5 * at.x, 0.5 - 0.5 * at.y];
+            let [r, _, b, _] = image
+                .get_pixel(
+                    (x * f64::from(SIZE[0])) as u32,
+                    (y * f64::from(SIZE[1])) as u32,
+                )
+                .0;
+            [f64::from(r), f64::from(b)]
+        };
+        for i in -6..=6 {
+            let along = f64::from(i) * 0.11;
+            let [rock, buried, soil, snow] = [0.22, 0.52, 0.77, 1.02].map(|y| colour(y, along));
+            // A finer piece has an extra vertex halfway down the face.
+            // It must not start a second snow cap halfway down.
+            assert!(
+                buried[0] > 1.25 * buried[1],
+                "a second snow cap at {along} m: {buried:?}"
+            );
+            assert!(
+                soil[0] > 1.25 * soil[1] && rock[1] < 0.85 * snow[1] && snow[0] < 1.1 * snow[1],
+                "axis {axis}, at {along} m: rock {rock:?}, soil {soil:?}, snow {snow:?}"
+            );
+        }
+    }
+}
+
 /// The materials without shadows or any pattern on them show which way the ground looks.
 #[test]
 fn a_wall_is_evenly_lit_and_the_ground_over_it_level_up_to_its_edge() {
