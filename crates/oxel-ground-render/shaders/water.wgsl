@@ -743,17 +743,21 @@ fn sheet_normal(n:vec3f, slope:vec2f)->vec3f {
 /// Rain leaves less water on the ground than its crumbs are high, by this much as on
 /// fields that nobody tills (Zobeck and Onstad 1987).
 const CRUMBS_M=0.006;
+const ROAD_TEXTURE_M=0.0005;
 /// Share of the ground that shallow water hides: what fills the hollows of the ground's
 /// sub-cell relief between vertices, from a quarter metre wide down to a centimetre.
-/// On loose soil and sand this breaks up the cell-grid shoreline into organic contours;
-/// on paved asphalt it activates only in rain.
+/// Dense asphalt has 0.4 to 0.6 mm of mean texture depth (FHWA-HRT-14-065,
+/// table 3). Rain first fills gaps in the aggregate. Treat that texture as
+/// unresolved instead of putting open pools the size of soil clods on the road.
 fn water_stands(p:vec3f, depth:f32, pixel:f32, soil:f32, paved:f32)->f32 {
+    let road=smoothstep(0.5*ROAD_TEXTURE_M,1.5*ROAD_TEXTURE_M,depth);
+    if paved>=1. { return road; }
     let rain_crumbs=CRUMBS_M*frame.weather[2].z;
     let shore_crumbs=0.008*soil*(1.-paved);
     let crumbs=max(rain_crumbs,shore_crumbs);
-    if crumbs<=1e-5 { return 1.; }
+    if crumbs<=1e-5 { return mix(1.,road,paved); }
     let over=depth/crumbs;
-    if over>3. { return 1.; }
+    if over>3. { return mix(1.,road,paved); }
     let share=1.-exp(-1.73*over);
     var n=0.;
     var known=0.;
@@ -768,7 +772,7 @@ fn water_stands(p:vec3f, depth:f32, pixel:f32, soil:f32, paved:f32)->f32 {
     let level=0.6*log(max(share,1e-4)/max(1.-share,1e-4));
     let soft=mix(0.12,0.72,shore_crumbs/crumbs);
     let shore=smoothstep(-soft,soft,level-n/sqrt(ALL));
-    return mix(share,shore,known);
+    return mix(mix(share,shore,known),road,paved);
 }
 /// Measured ring waves of 2–3 mm drops peak near 200 radians/m.
 /// With gravity and surface tension the group travels at 0.182 m/s

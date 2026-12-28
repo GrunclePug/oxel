@@ -420,6 +420,53 @@ fn still_water_has_no_unresolved_waves_even_in_a_puddle() {
     }
 }
 
+/// At 55 µm most of the water still sits between pieces of aggregate.
+/// A millimetre of free water will flood a dense-graded asphalt surface.
+/// Test the fractions with and without a recent shower.
+#[test]
+fn rain_fills_the_road_texture_before_it_mirrors() {
+    let mut stage = pool(0.5);
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
+            return vec3f(water_stands(w.p,0.000055,w.pixel,0.,1.),
+                         water_stands(w.p,0.0005,w.pixel,0.,1.),
+                         water_stands(w.p,0.001,w.pixel,0.,1.));
+        }",
+    );
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    for spots in [1., 0.] {
+        stage.renderer.weather(
+            &stage.gpu,
+            &oxel_ground::sky::Lately {
+                spots,
+                ..Default::default()
+            },
+        );
+        let image = stage.seen(&view(0.32, 5.), SIZE, &[]).unwrap();
+        let mut peaks = 0;
+        let mut full = 0;
+        let mut part = 0.;
+        let mut n = 0;
+        for (x, y, p) in image.enumerate_pixels() {
+            if !(30..=450).contains(&x) || !(140..=245).contains(&y) {
+                continue;
+            }
+            n += 1;
+            peaks += i32::from(linear(p[0]) > 0.11);
+            full += i32::from(linear(p[2]) > 0.95);
+            part += linear(p[1]);
+        }
+        let mid = part / f64::from(n);
+        assert!(
+            peaks == 0 && full > 99 * n / 100 && (0.2..0.8).contains(&mid),
+            "rain {spots}, {peaks} bright patches, half full {mid:.3}, {full}/{n} flooded"
+        );
+    }
+}
+
 /// At a cell boundary the rate of ageing should vary as smoothly
 /// as the amount of foam. The first change of map should be continuous.
 #[test]
