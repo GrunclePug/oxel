@@ -2,6 +2,8 @@
 //! callers and dates their phrases. The mixer only follows the paths.
 mod habitat;
 mod song;
+#[cfg(test)]
+mod tests;
 
 use super::{Domain, Listener, Location, Path, Report, air::blocked_over, banks::Banks};
 use glam::DVec3;

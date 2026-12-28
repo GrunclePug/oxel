@@ -90,3 +90,18 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-vehicle | `an_engine_without_a_driver_stops_and_starts_again` | Every engine of the fleet runs down once nobody runs it, and starts within three seconds. |
 | oxel-lab | `the_wheel_zooms_out_of_a_craft_and_back` | One step beyond the whole field of view leaves the cab, and one nearer than the window goes in. |
 | oxel-lab | `both_pedals_work_at_once` | W with S is gas against the rear brake, and W with Space gas against all of them. |
+||||||| parent of e6223e71 (Guard caller timing and render outdoor scenes)
+
+
+## Animal calls
+
+- `every_phrase_has_quiet_ends_and_fits_the_budget` checks the first and last samples, peak, duration and combined 5 MB ceiling of the [field recordings](../crates/oxel-audio/recordings/calls/NOTICES.md).
+- `a_call_travels_to_each_ear_once_and_obstacles_quieten_it` checks propagation, stereo direction, cover and silence after the last sample.
+- `changing_and_stopping_animal_calls_never_allocates` fills the callback with more voices than it can keep, changes takes and lets them die away.
+- `the_sun_season_and_weather_choose_who_sings` checks dawn, noon, night, cold, winter, wind and heavy rain against the [habitat table](../games/lab/src/sound/animals/habitat.rs).
+- `dated_calls_and_replies_match_at_fifteen_sixty_and_144_hz` compares five minutes of dates and takes, including duplicate reads and a different caller order. A lone chickadee at dawn sings 12–15 songs per minute on average.
+- `two_neighbours_never_play_the_same_recording_over_itself` checks overlapping blackbird songs.
+- `footsteps_and_an_engine_interrupt_a_phrase_and_departure_allows_another` checks silence and return. `a_disturbance_and_a_shower_do_not_move_the_song_clock` checks the same sequence at two frame rates.
+- `felling_the_trees_removes_their_callers_but_leaves_the_grass` checks stable locations, grass cover and empty stands after felling.
+- `a_walker_hears_calls_above_the_weather_at_both_starting_points` measures half a minute on foot on the Lake and the Divide.
+- Set `OXEL_ANIMALS` to an existing directory and run the ignored `outdoor_scenes` test to save the stereo mixes, separate calls and event logs.
