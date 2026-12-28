@@ -83,7 +83,7 @@ pub(super) fn flood(bench: &mut Bench) {
                 .windows(2)
                 .find_map(|pair| {
                     let [[t, a], [_, b]] = [pair[0], pair[1]];
-                    (a < 0.05 && b >= 0.05).then(|| t + DT * (0.05 - a) / (b - a))
+                    (a < 0.05 && b >= 0.05).then_some(t + DT * (0.05 - a) / (b - a))
                 })
                 .unwrap_or(f64::NAN);
             (arrival, peak)
