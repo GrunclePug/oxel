@@ -485,7 +485,7 @@ impl Land {
         let globe = &*self.world().globe;
         let c = globe.sample(globe.sphere.locate(up.to_array(), globe.level));
         let height = self.rule().lies(self.smooth(up, LAST)[0] as f32);
-        [c.rain, cover::Year::at(c.warm, c.inland, height).mean].map(f64::from)
+        [c.rain, cover::Year::at(c.warm, c.swing, height).mean].map(f64::from)
     }
     /// The colour of the ground at a place, as somebody sees it who stands there.
     pub fn near(&self, up: DVec3) -> [f32; 3] {

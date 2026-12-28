@@ -218,8 +218,8 @@
   43 crates/oxel-matter/src/soft.rs
    1 crates/oxel-mesh/src/lib.rs
   18 crates/oxel-planet/src/check.rs
-  36 crates/oxel-planet/src/climate.rs
- 244 crates/oxel-planet/src/cover.rs
+  30 crates/oxel-planet/src/climate.rs
+ 236 crates/oxel-planet/src/cover.rs
  224 crates/oxel-planet/src/fine.rs
  297 crates/oxel-planet/src/globe.rs
    7 crates/oxel-planet/src/land.rs
@@ -232,6 +232,7 @@
   33 crates/oxel-planet/src/sites.rs
   15 crates/oxel-planet/src/sphere.rs
   33 crates/oxel-planet/src/stats.rs
+   2 crates/oxel-planet/src/store.rs
   18 crates/oxel-planet/src/tile.rs
    3 crates/oxel-plants-render/src/bits.rs
   23 crates/oxel-plants-render/src/class.rs

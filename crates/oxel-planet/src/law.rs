@@ -37,6 +37,7 @@ pub struct Ground {
     /// Rain in m per year and air temperature at sea level in °C.
     pub rain: f32,
     pub warm: f32,
+    pub swing: f32,
     /// Distance from the edge of the continent in km, negative at sea.
     pub inland: f32,
 }
@@ -159,6 +160,7 @@ pub fn ground(seed: u64, p: V3, slow: &[f32; SLOW], cut: f64, pitch: f64) -> Gro
         foot: (FOOT + (-1100. - FOOT) * ramp(-260., -420., c.inland as f64)) as f32,
         rain: c.rain,
         warm: c.warm,
+        swing: c.swing,
     }
 }
 
