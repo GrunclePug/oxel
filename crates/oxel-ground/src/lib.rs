@@ -45,7 +45,7 @@ mod domain;
 pub mod mend;
 mod shown;
 pub use blend::between;
-pub use coats::Worn;
+pub use coats::{Discharge, Worn};
 pub use oxel_coat as coat;
 mod stream;
 mod surface;

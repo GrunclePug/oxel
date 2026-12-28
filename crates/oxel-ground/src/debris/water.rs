@@ -807,11 +807,13 @@ impl Debris {
             .retain_mut(|f| f.land(map, dt, loan, &mut trace.clipped_ns));
         let Self {
             film,
+            runoff,
             drops,
             serial,
             ..
         } = self;
         let dried = film.step(shell, sweep, air, dt, truck, trace, |mut s| {
+            runoff.add_spray(shell.origin, &s);
             *serial = serial.wrapping_add(1);
             let mut origin = shell.origin;
             s.position[1] += std::mem::take(&mut origin.local[1]);

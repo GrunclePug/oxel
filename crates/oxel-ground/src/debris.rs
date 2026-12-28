@@ -465,6 +465,9 @@ pub struct Debris {
     focus: Location,
     /// Water on the truck.
     film: film::Film,
+    /// Liquid shed by the pickup's panels in this step, already in flight.
+    #[serde(skip)]
+    pub(crate) runoff: crate::Discharge,
     pub(crate) haze: Haze,
     pub(crate) flow: Flow,
     /// The jets that blow during this tick.
@@ -1033,6 +1036,7 @@ impl Debris {
         trace: &mut crate::Diagnostics,
         centre: Option<Location>,
     ) {
+        self.runoff = crate::Discharge::default();
         self.focus = centre.unwrap_or_else(|| chart.translated(truck.position));
         self.particles.begin();
         if !self.grounding.is_empty() {

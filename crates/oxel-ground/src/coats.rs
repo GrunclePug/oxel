@@ -124,7 +124,55 @@ fn way([x, y, z, w]: Quat) -> Vec3 {
     )
 }
 
+/// Water actually released to the air. Counting the drops represented by
+/// each parcel preserves both the total volume and the rate of arrivals.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Discharge {
+    /// Mass centre in the world.
+    pub at: Location,
+    pub kg: f64,
+    drops: f64,
+}
+
+impl Discharge {
+    pub fn join(&mut self, other: Self) {
+        if other.kg <= 0. {
+            return;
+        }
+        if self.kg == 0. {
+            *self = other;
+            return;
+        }
+        self.kg += other.kg;
+        self.drops += other.drops;
+        let step = scale(other.at.relative_to(self.at), other.kg / self.kg);
+        self.at = self.at.translated(step);
+    }
+    pub(crate) fn add_spray(&mut self, origin: Location, spray: &Spray) {
+        if spray.volume > 0. {
+            self.join(Self {
+                at: origin.translated(spray.position),
+                kg: spray.volume * WATER_DENSITY,
+                drops: spray.volume / (std::f64::consts::FRAC_PI_6 * spray.drop_diameter().powi(3)),
+            });
+        }
+    }
+    /// Diameter of a drop with the mean volume, m.
+    pub fn diameter(&self) -> f64 {
+        if self.drops > 0. {
+            (self.kg / (WATER_DENSITY * std::f64::consts::FRAC_PI_6 * self.drops)).cbrt()
+        } else {
+            0.
+        }
+    }
+}
+
 impl Domain {
+    /// Take this step's discharge from splash impacts on the pickup panels.
+    pub fn take_pickup_runoff(&mut self) -> Discharge {
+        std::mem::take(&mut self.bed.debris.runoff)
+    }
+
     /// Give back the space kept for what leaves coats when nobody wears one any more.
     pub fn release_coat_scratch(&mut self) {
         self.bed.shed = Vec::new();
@@ -135,12 +183,10 @@ impl Domain {
     }
     /// Step several worn coats together: ground/debris exchange serially, coat physics in parallel,
     /// and shed scatter serially in deterministic order.
-    pub fn wear_many(&mut self, items: &mut [(&mut Worn, Location, Quat)], dt: f64) {
-        if items.len() <= 1 {
-            if let Some((worn, at, turn)) = items.first_mut() {
-                self.wear(worn, *at, *turn, dt);
-            }
-            return;
+    pub fn wear_many(&mut self, items: &mut [(&mut Worn, Location, Quat)], dt: f64) -> Discharge {
+        let mut runoff = Discharge::default();
+        if let [(worn, at, turn)] = items {
+            return self.wear(worn, *at, *turn, dt);
         }
         let has_thrown = self.bed.debris.has_thrown();
         let has_floating = self.bed.debris.has_floating();
@@ -257,14 +303,15 @@ impl Domain {
             });
             for w in &mut work {
                 if !w.gone.is_empty() {
-                    self.bed.scatter(w.origin, &mut w.gone);
+                    runoff.join(self.bed.scatter(w.origin, &mut w.gone));
                 }
             }
         }
+        runoff
     }
     /// The same as [`Self::act_on`] for something that is here now, whoever moved it. Call
     /// it after each step. What turns by more than half a turn in one needs `act_on`.
-    pub fn wear(&mut self, worn: &mut Worn, at: Location, turn: Quat, dt: f64) {
+    pub fn wear(&mut self, worn: &mut Worn, at: Location, turn: Quat, dt: f64) -> Discharge {
         if let Some(old) = worn.last
             && worn.coat.is_idle_clean(dt)
             && !self.bed.debris.has_thrown()
@@ -277,7 +324,7 @@ impl Domain {
                 let falls = self.falling();
                 if falls.rain <= 0. && falls.snow <= 0. {
                     worn.coat.rest_step(dt);
-                    return;
+                    return Discharge::default();
                 }
             }
         }
@@ -286,13 +333,19 @@ impl Domain {
             law.at(at, 0., self.graph().now())
         };
         let (motion, origin) = worn.came(at, turn, gravity, dt);
-        self.act_on(&mut worn.coat, &motion, origin, dt);
+        self.act_on(&mut worn.coat, &motion, origin, dt)
     }
     /// Let this world act on a coated thing for `dt` seconds: what it dips into, rain, snow,
     /// wind, frost and sun, with the pull of its own motion. What leaves it flies and lands
     /// like all else here. Places of the motion count in m from `origin`, elevations from
     /// zero. Call it once a step for each thing, whatever it is.
-    pub fn act_on(&mut self, coat: &mut Coat, motion: &Motion, origin: Location, dt: f64) {
+    pub fn act_on(
+        &mut self,
+        coat: &mut Coat,
+        motion: &Motion,
+        origin: Location,
+        dt: f64,
+    ) -> Discharge {
         // All exchanges read and write the finest available cells in order.
         // No solver reads their parents until this dip is over.
         let mut bed = self.reach(origin);
@@ -360,11 +413,10 @@ impl Domain {
         } else {
             coat.step(motion, &air, dt, &mut gone);
         }
-        if !gone.is_empty() {
-            self.bed.scatter(origin, &mut gone);
-            gone.clear();
-        }
+        let runoff = self.bed.scatter(origin, &mut gone);
+        gone.clear();
         self.bed.shed = gone;
+        runoff
     }
     /// Let things trade soil, snow and water with this world through [`oxel_coat::dip`].
     /// Places count in m from `origin`, and elevations from zero.
@@ -479,7 +531,11 @@ impl Coupling {
     }
     /// Send on its way what has left a thing. Pieces that leave from one place fly together: a
     /// wheel lets go of hundreds in a step.
-    fn scatter(&mut self, origin: Location, pieces: &mut [Piece]) {
+    fn scatter(&mut self, origin: Location, pieces: &mut [Piece]) -> Discharge {
+        let mut runoff = Discharge::default();
+        if pieces.is_empty() {
+            return runoff;
+        }
         let solid = |p: &Piece| p.steps[..=ICE].iter().any(|s| *s > 0) || p.steps[SOOT] > 0;
         let cell = |p: &Piece| p.at.map(|v| (v / CROWD).floor() as i64);
         let whole = |p: &Piece| p.at.map(f64::to_bits);
@@ -498,23 +554,23 @@ impl Coupling {
             let mut drops = Crowd::default();
             run.iter().for_each(|piece| drops.join(piece));
             self.debris.emission_offset = drops.when;
-            self.debris.splash(
-                origin,
-                Spray {
-                    position: drops.at(),
-                    velocity: drops.velocity(),
-                    volume: drops.kg / WATER_DENSITY,
-                    diameter: drops.wide(),
-                    spray_spread: drops.sides().map(|side| EVEN * side),
-                    scatter_mps: drops.scatter(),
-                    ..Spray::default()
-                },
-            );
+            let spray = Spray {
+                position: drops.at(),
+                velocity: drops.velocity(),
+                volume: drops.kg / WATER_DENSITY,
+                diameter: drops.wide(),
+                spray_spread: drops.sides().map(|side| EVEN * side),
+                scatter_mps: drops.scatter(),
+                ..Spray::default()
+            };
+            runoff.add_spray(origin, &spray);
+            self.debris.splash(origin, spray);
         }
         if crowd.kg > 0. {
             self.loose(origin, &crowd);
         }
         self.debris.emission_offset = 0.;
+        runoff
     }
     fn loose(&mut self, origin: Location, crowd: &Crowd) {
         self.debris.emission_offset = crowd.when;

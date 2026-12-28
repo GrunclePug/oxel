@@ -4,7 +4,7 @@ use super::{Card, FLEET, Shown};
 use glam::{DQuat, DVec3};
 use oxel_coat::{Base, Coat, Motion, Patch, Settings, Surface, shapes::Mesh, touch};
 use oxel_coat_render::{Sample, Snapshot};
-use oxel_ground::{Domain, Location, Worn, systems::Slot};
+use oxel_ground::{Discharge, Domain, Location, Worn, systems::Slot};
 use oxel_plants::{
     forest::{Drawn, Held},
     woods,
@@ -195,6 +195,8 @@ type Stand = (Location, [f64; 4]);
 struct Dress {
     /// Seconds since its coats last changed, and where its parts were in the last tick.
     waits: f64,
+    /// Panel discharges since the last coat exchange, over the same interval.
+    runoff: Discharge,
     was: Vec<Stand>,
     card: &'static Card,
     placed: u64,
@@ -256,6 +258,15 @@ pub(crate) fn finish(own: &Shown) -> oxel_server::Finish {
         }
     }
     f
+}
+
+fn runoff(drops: Discharge, seconds: f64) -> Option<super::Runoff> {
+    (drops.kg > 0. && seconds > 0.).then(|| super::Runoff {
+        at: drops.at,
+        kg: drops.kg,
+        diameter: drops.diameter(),
+        seconds,
+    })
 }
 
 impl Dress {
@@ -413,6 +424,12 @@ impl Wardrobe {
             self.trees.clear();
             for craft in crafts {
                 craft.coats = None;
+                craft.runoff = None;
+                if craft.card.is_pickup()
+                    && let Some(dt) = dt
+                {
+                    craft.runoff = runoff(world.take_pickup_runoff(), dt);
+                }
             }
             return;
         }
@@ -420,6 +437,7 @@ impl Wardrobe {
             .retain(|d| crafts.iter().any(|c| c.card == d.card));
         let whole = world.has_pickup() && world.carriage().is_none();
         for craft in crafts.iter_mut() {
+            craft.runoff = None;
             let Some(n) = FLEET.iter().position(|card| card == craft.card) else {
                 continue;
             };
@@ -428,7 +446,13 @@ impl Wardrobe {
             if (pickup && !whole) || (!pickup && !person && craft.parts.is_empty()) {
                 continue;
             }
+            let panels = if pickup && dt.is_some() {
+                world.take_pickup_runoff()
+            } else {
+                Discharge::default()
+            };
             let Some(cuts) = self.cuts(craft, n, wait) else {
+                craft.runoff = dt.and_then(|dt| runoff(panels, dt));
                 continue;
             };
             let i = self.fits(craft, &cuts);
@@ -437,10 +461,13 @@ impl Wardrobe {
             // Craft away in high-altitude flight keep their coats attached so reentry thermal
             // marks and engine soot accumulate, while skipping ground/local-atmosphere wear.
             if moved {
+                dress.runoff = Discharge::default();
+                dress.waits = 0.;
                 for worn in dress.worn.iter_mut().flatten() {
                     worn.moved();
                 }
             }
+            dress.runoff.join(panels);
             let due = dt.and_then(|dt| dress.trades(craft, dt, moved));
             if !craft.away()
                 && let Some(dt) = due
@@ -454,7 +481,9 @@ impl Wardrobe {
                     worn.coat.tune(&base, &settings.habits);
                     batch.push((worn, at, turn));
                 }
-                world.wear_many(&mut batch, dt);
+                let mut drops = std::mem::take(&mut dress.runoff);
+                drops.join(world.wear_many(&mut batch, dt));
+                craft.runoff = runoff(drops, dt);
             }
             Domain::share(|| {
                 for (part, worn) in dress.worn.iter_mut().enumerate() {
@@ -684,6 +713,7 @@ impl Wardrobe {
             .unzip();
         let dress = Dress {
             waits: 0.,
+            runoff: Discharge::default(),
             was: vec![],
             card: craft.card,
             placed: known.map_or(craft.placed, |i| self.dresses[i].placed),
@@ -858,6 +888,39 @@ mod tests {
         let mut shape = Shape::default();
         shape.block(glam::DVec3::ZERO, glam::DVec3::splat(half), [1.; 3], 0.5);
         shape
+    }
+
+    #[test]
+    fn a_drip_reports_the_water_that_left_only_once() {
+        let mut world = Domain::new_with_pickup(oxel_server::grounds::Grounds);
+        let mut wardrobe = Wardrobe::default();
+        let card = FLEET.iter().position(Card::is_pickup).unwrap();
+        wardrobe.ready.insert(card, recut(&[block(0.1)], &[]));
+        let at = Location::new(5., 8., -4.);
+        let mut craft = Shown::new(&FLEET[card], at);
+        let settings = Settings::default();
+        let update = |wardrobe: &mut Wardrobe, world: &mut Domain, craft: &mut Shown, dt| {
+            wardrobe.dress(world, std::slice::from_mut(craft), &settings, dt, true);
+        };
+        update(&mut wardrobe, &mut world, &mut craft, None);
+        wardrobe.mark(&mut craft, |layers| {
+            layers[0]
+                .as_mut()
+                .unwrap()
+                .spread(oxel_coat::Stuff::Water, 3., 1., |p| p[1] < -0.099);
+        });
+        let before = coat_kg(craft.coats.as_ref().unwrap(), &[0]);
+        let dt = 1. / 30.;
+        update(&mut wardrobe, &mut world, &mut craft, Some(dt));
+        let drop = craft.runoff.expect("water fell from the lower face");
+        let remaining = &wardrobe.dresses[0].worn[0].as_ref().unwrap().coat;
+        let dried = remaining.dried() as f64 * remaining.surface().unit();
+        assert!(drop.kg > 0. && (before - remaining.kg() - dried - drop.kg).abs() < 1e-9);
+        assert_eq!(drop.seconds, dt);
+        assert!((0.001..0.008).contains(&drop.diameter));
+        assert!((drop.at.relative_to(at)[1] + 0.1).abs() < 0.001);
+        update(&mut wardrobe, &mut world, &mut craft, None);
+        assert!(craft.runoff.is_none());
     }
 
     #[test]
