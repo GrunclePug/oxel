@@ -632,6 +632,33 @@ mod tests {
     }
 
     #[test]
+    fn brakes_and_webbing_respond_between_pictures() {
+        let mut runs = vec![];
+        for rate in [30., 60., 144.] {
+            let Scene {
+                mut world,
+                mut play,
+            } = crate::cargo::hard_brakes();
+            let mut slip = 0_f64;
+            while play.step(&mut world, 1. / rate) && play.seen.bodies.len() > 1 {
+                slip = slip.max(play.seen.graph.ours.last().unwrap()[1]);
+            }
+            runs.push([play.seen.graph.measured[0][1][0], slip]);
+        }
+        for &[off, slip] in &runs {
+            let [time, far] = runs[1];
+            assert!(
+                (off - time).abs() < 0.012,
+                "release changed by a frame: {runs:?}"
+            );
+            assert!(
+                (slip - far).abs() < 0.002,
+                "slip changed with the clock: {runs:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_landing_compares_both_reactions_over_the_same_interval() {
         let Scene {
             mut world,
@@ -653,6 +680,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_cargo_limit_ends_when_the_strap_is_removed_at_rest() {
+        let Scene {
+            mut world,
+            mut play,
+        } = crate::cargo::hard_brakes();
+        let mut off = None;
+        let mut largest = 0_f64;
+        while play.step(&mut world, 1. / 60.) {
+            let seen = &play.seen;
+            if seen.bodies.len() == 1 {
+                off.get_or_insert_with(|| {
+                    assert!(
+                        world.pose().velocity[2].abs() < 0.2,
+                        "second trial already in motion"
+                    );
+                    seen.time
+                });
+                largest = largest.max(seen.graph.ours.last().unwrap()[1]);
+            } else {
+                assert!(off.is_none(), "detached webbing came back");
+            }
+        }
+        let time = off.expect("the strap comes off before the second run");
+        assert!((play.seen.graph.measured[0][1][0] - time).abs() <= 1. / 60. + 1e-6);
+        assert!(largest > 0.2, "even the loose crate moved only {largest} m");
     }
 
     #[test]

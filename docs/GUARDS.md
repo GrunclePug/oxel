@@ -162,6 +162,10 @@ world snapshot, propagation paths and mixer as a live game.
   the averaging of support from the water against that from the bed.
   `the_landing_opens_the_throttle_after_one_second` checks that the
   first second is entirely at idle, even when two steps share a frame.
+- `the_cargo_limit_ends_when_the_strap_is_removed_at_rest` checks the two
+  braking runs and the cut-off of the no-slip criterion with the strap.
+  `brakes_and_webbing_respond_between_pictures` compares peak slip and
+  the release time at three rates.
 
 # Rendering guards
 
