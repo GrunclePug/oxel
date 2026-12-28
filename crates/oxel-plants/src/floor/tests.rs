@@ -600,7 +600,12 @@ fn varied_meadow_and_fern_growth_forms_are_present() {
     for kind in [Kind::MossA, Kind::MossB] {
         let m = models.look(kind);
         let start = m.cuts[0].base as usize * VERTEX;
-        for v in models.corners[start..].chunks_exact(VERTEX).take(7 * 7) {
+        for v in models.corners[start..]
+            .as_chunks::<VERTEX>()
+            .0
+            .iter()
+            .take(7 * 7)
+        {
             let axis = |a| f32::from(i16::from_le_bytes([v[a], v[a + 1]])) / 8192.;
             if axis(0).hypot(axis(4)) > 0.32 {
                 assert!(axis(2) < 0.005, "exposed ledge on {}", m.name);

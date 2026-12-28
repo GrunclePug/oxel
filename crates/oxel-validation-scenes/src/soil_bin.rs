@@ -105,7 +105,7 @@ pub(crate) fn drive_bin(world: &mut Domain, controls: Controls, slip: Slip, dt: 
         let limit = cart.load * wheel.radius;
         cart.spin = Drive::Free(torque.clamp(-limit, limit));
         world.step(h, controls);
-        let cart = world.carriage().unwrap();
+        let cart = world.carriage().expect("a carriage on the bin");
         pull += cart.pull / cart.load;
     }
     pull / steps as f64

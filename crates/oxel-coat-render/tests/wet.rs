@@ -8,14 +8,10 @@ use oxel_ground_render::{
 };
 use std::sync::Arc;
 
-fn panel(
-    finish: Finish,
-    paint: Paint,
-    angle: f64,
-) -> (
-    Arc<Surface>,
-    impl FnMut(&str, &Coat, f64) -> (Vec<f64>, f64),
-) {
+/// Draws a coat on the panel: the luma of the pixels, and how much it varies.
+type Shoot = Box<dyn FnMut(&str, &Coat, f64) -> (Vec<f64>, f64)>;
+
+fn panel(finish: Finish, paint: Paint, angle: f64) -> (Arc<Surface>, Shoot) {
     const SIZE: u32 = 512;
     let gpu = Gpu::new(&wgpu::Instance::default(), None).expect("a graphics driver");
     let mut renderer = Renderer::new(
@@ -102,7 +98,9 @@ fn panel(
                 .expect("save panel");
         }
         let luma: Vec<_> = rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|rgb| {
                 0.2126 * f64::from(rgb[0]) + 0.7152 * f64::from(rgb[1]) + 0.0722 * f64::from(rgb[2])
             })
@@ -113,7 +111,7 @@ fn panel(
         println!("{label} luma {mean:.2} standard deviation {variation:.2}");
         (luma, mean)
     };
-    (surface, draw)
+    (surface, Box::new(draw))
 }
 
 fn fraction(a: &[f64], b: &[f64], by: f64) -> f64 {

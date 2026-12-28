@@ -23,7 +23,7 @@ impl Mask {
         let weight = 1. / (dx * dy) as f32;
         for (y, row) in relief.as_raw().chunks_exact(3 * width).enumerate() {
             let start = y / dy * PAGE;
-            for (x, pixel) in row.chunks_exact(3).enumerate() {
+            for (x, pixel) in row.as_chunks::<3>().0.iter().enumerate() {
                 if pixel[2] >= 128 {
                     data[start + x / dx] += weight;
                 }
@@ -204,7 +204,7 @@ pub(super) fn fit(far: &Level, out: &mut Level, coats: &[Coat]) {
             (target[i] / current.max(1.)).ln().clamp(-0.65, 0.65)
         });
         let scale = correction(dirs, gain);
-        for card in out.corners[start..].chunks_exact_mut(4) {
+        for card in out.corners[start..].as_chunks_mut::<4>().0 {
             let centre = card.iter().map(pos).sum::<DVec3>() * 0.25;
             for v in card {
                 v.position = (centre + scale * (pos(v) - centre)).as_vec3().to_array();

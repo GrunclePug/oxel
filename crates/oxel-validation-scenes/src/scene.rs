@@ -915,13 +915,14 @@ mod tests {
             .iter()
             .filter(|(tile, _)| {
                 let half = 0.5 * SIDE as f64 * CELL;
-                let [x, _, z] = tile_corner(*tile).translated([half, 0., half]).relative_to(Location::ZERO);
+                let [x, _, z] = tile_corner(*tile)
+                    .translated([half, 0., half])
+                    .relative_to(Location::ZERO);
                 (54. ..70.).contains(&x.hypot(z))
             })
             .flat_map(|(_, plants)| plants)
             .filter(|p| Kind::ALL[(p[1] & 255) as usize].blades())
             .count();
         assert!(distant > 300, "only {distant} distant blades in the hall");
-
     }
 }

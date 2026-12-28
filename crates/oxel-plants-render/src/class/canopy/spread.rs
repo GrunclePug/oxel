@@ -153,7 +153,12 @@ impl Spread {
                 }
             }
         }
-        for (card, delta) in out.corners[self.first..].chunks_exact_mut(4).zip(shift) {
+        for (card, delta) in out.corners[self.first..]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(shift)
+        {
             for v in card {
                 v.position = (pos(v) + delta).as_vec3().to_array()
             }

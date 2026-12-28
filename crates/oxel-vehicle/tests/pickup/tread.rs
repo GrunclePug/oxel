@@ -295,8 +295,10 @@ fn each_tyre_option_has_its_own_cuts() {
 #[test]
 fn the_fleet_prints_its_own_rubber_with_the_mounted_direction() {
     use oxel_vehicle::fleet;
-    let mut pickup = Vehicle::default();
-    pickup.tyre = TyreKind::AllTerrain;
+    let pickup = Vehicle {
+        tyre: TyreKind::AllTerrain,
+        ..Vehicle::default()
+    };
     for build in [
         fleet::motorcycle(),
         fleet::sixwheeler(),
