@@ -125,15 +125,18 @@ fn water_meets(uv:vec2f,far:f32,fast:bool)->f32 {
 
 /// Match the continuous ray to a continuous depth on a face. At grazing
 /// incidence even a fraction of a pixel of rounding can displace a hit
-/// by centimetres. Never invent a surface across a depth discontinuity.
+/// by centimetres. Gather at the centre of the four texels so the
+/// sampler cannot round into the next four before the weights do.
 fn water_depth(uv:vec2f)->f32 {
-    let z=textureGather(behind_z,behind_sampler,uv);
+    let point=uv*frame.viewport.xy-0.5;
+    let z=textureGather(behind_z,behind_sampler,(floor(point)+1.)*frame.viewport.zw);
     let near=max(max(z.x,z.y),max(z.z,z.w));
     let far=min(min(z.x,z.y),min(z.z,z.w));
-    let f=fract(uv*frame.viewport.xy-0.5);
-    let high=select(z.wx,z.zy,f.x>0.5);
-    let bend=abs((z.x+z.z)-(z.y+z.w));
-    if far<0.8*near || (far<0.96*near && bend>0.002*near) {
+    let f=fract(point);
+    // A join between two tilted faces can span several percent of
+    // the range. Keep a larger step as a silhouette.
+    if far<0.8*near {
+        let high=select(z.wx,z.zy,f.x>0.5);
         return select(high.x,high.y,f.y>0.5);
     }
     let row=mix(z.wz,z.xy,f.y);

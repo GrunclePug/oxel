@@ -1014,6 +1014,41 @@ fn a_rough_reflection_fades_across_the_bumper() {
     );
 }
 
+/// A depth gather can round to the adjacent block before the
+/// projected coordinate crosses a texel centre. Even very close to the
+/// centre the interpolated depths must stay on the plane of the bed.
+#[test]
+fn a_depth_lookup_crosses_a_texel_centre_smoothly() {
+    let mut stage = pool(1.);
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
+            let p=floor(w.uv*frame.viewport.xy)+0.5;
+            let d=vec2f(0.,1.);
+            let a=behind_depth((p-d)*frame.viewport.zw);
+            let b=behind_depth((p+d)*frame.viewport.zw);
+            if a<=0. || b<=a || a<0.85*b { return vec3f(0.); }
+            let x=water_depth((p-0.0005*d)*frame.viewport.zw);
+            let y=water_depth((p+0.0005*d)*frame.viewport.zw);
+            return vec3f(select(0.,1.,abs(x-y)>0.01*(b-a)),1.,1.);
+        }",
+    );
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let image = stage.seen(&view(0.35, 5.), SIZE, &[]).unwrap();
+    let (mut jumps, mut n) = (0, 0);
+    for p in image.pixels().filter(|p| p[1] > 230 && p[2] > 230) {
+        jumps += usize::from(p[0] > 180);
+        n += 1;
+    }
+    println!("{jumps} depth jumps at {n} centres");
+    assert!(
+        n > 40_000 && jumps * 1000 < n,
+        "{jumps} depth jumps at {n} centres"
+    );
+}
+
 /// Reflected at a grazing angle, a nearly horizontal surface changes
 /// depth by many pixel widths between consecutive rows of the picture.
 #[test]
@@ -1034,49 +1069,69 @@ fn a_reflected_ramp_has_no_stripes_of_sky() {
         .renderer
         .set_style(&stage.gpu, chart, &mut ())
         .unwrap();
-    let height = |x: f64, z: f64| 0.23 + 0.03 * x - 0.13 * z;
-    let verts = [(-2., -1.2), (-2., 1.2), (2., 1.2), (2., -1.2)].map(|(x, z)| SolidVertex {
-        position: [x as f32, height(x, z) as f32, z as f32],
-        normal: [0.03, -1., -0.13],
-        colour: [1., 0., 0.],
-        rough: 1.,
-        ..Default::default()
-    });
-    let mut solids = Solids::default();
-    let shape = solids.shape(&stage.gpu, &verts, &[0, 2, 1, 0, 3, 2]);
-    solids.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
-    solids.show([Part {
-        key: 1,
-        shape,
-        at: Location::ZERO,
-        turn: [0., 0., 0., 1.],
-    }]);
-    for pitch in [0.07, 0.09, 0.115] {
-        let (image, lens) = draw_settings(
-            &mut stage,
-            &view(pitch, 6.),
-            SIZE,
-            Settings::default(),
-            &mut solids,
-        );
-        let mut missed = 0;
-        let mut n = 0;
-        for i in -60..=60 {
-            for j in -20..=20 {
-                let x = f64::from(i) * 0.02;
-                let z = f64::from(j) * 0.02;
-                let at = Location::new(x, -height(x, z), z).relative_to(stage.mesh.anchor);
-                let pos = project_px(lens.view_proj_f64, at.into(), SIZE).unwrap();
-                let p = image.get_pixel(pos.x as u32, pos.y as u32);
-                missed += usize::from(p[0] < 180 || p[2] > 85);
-                n += 1;
+    // A straight ramp and one with the shallow corrugations of a
+    // pressed panel. Seen almost end-on, one pixel can span a large
+    // fraction of its length, even through a smooth change of slope.
+    for bow in [0., 0.00125] {
+        let height = |x: f64, z: f64| 0.23 + 0.03 * x - 0.13 * z + bow * (37. * x + 14. * z).sin();
+        let (nx, nz) = if bow == 0. { (1, 1) } else { (100, 24) };
+        let mut verts = Vec::new();
+        let mut indices = Vec::new();
+        for i in 0..=nx {
+            let x = 4. * f64::from(i) / f64::from(nx) - 2.;
+            for j in 0..=nz {
+                let z = 2.4 * f64::from(j) / f64::from(nz) - 1.2;
+                let dh = bow * (37. * x + 14. * z).cos();
+                verts.push(SolidVertex {
+                    position: [x as f32, height(x, z) as f32, z as f32],
+                    normal: [(0.03 + 37. * dh) as f32, -1., (-0.13 + 14. * dh) as f32],
+                    colour: [1., 0., 0.],
+                    rough: 1.,
+                    ..Default::default()
+                });
+                if i < nx && j < nz {
+                    let a = i * (nz + 1) + j;
+                    let b = a + nz + 1;
+                    indices.extend_from_slice(&[a, b + 1, a + 1, a, b, b + 1]);
+                }
             }
         }
-        println!("pitch {pitch}, missed {missed}/{n}");
-        assert!(
-            missed * 100 < n,
-            "pitch {pitch}: sky in {missed} of {n} samples"
-        );
+        let mut solids = Solids::default();
+        let shape = solids.shape(&stage.gpu, &verts, &indices);
+        solids.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
+        solids.show([Part {
+            key: 1,
+            shape,
+            at: Location::ZERO,
+            turn: [0., 0., 0., 1.],
+        }]);
+        for pitch in [0.07, 0.09, 0.115] {
+            let (image, lens) = draw_settings(
+                &mut stage,
+                &view(pitch, 6.),
+                SIZE,
+                Settings::default(),
+                &mut solids,
+            );
+            let mut missed = 0;
+            let mut n = 0;
+            for i in -60..=60 {
+                for j in -20..=20 {
+                    let x = f64::from(i) * 0.02;
+                    let z = f64::from(j) * 0.02;
+                    let at = Location::new(x, -height(x, z), z).relative_to(stage.mesh.anchor);
+                    let pos = project_px(lens.view_proj_f64, at.into(), SIZE).unwrap();
+                    let p = image.get_pixel(pos.x as u32, pos.y as u32);
+                    missed += usize::from(p[0] < 180 || p[2] > 85);
+                    n += 1;
+                }
+            }
+            println!("bow {bow}, pitch {pitch}, missed {missed}/{n}");
+            assert!(
+                missed * 100 < n,
+                "bow {bow}, pitch {pitch}, sky in {missed} of {n} samples"
+            );
+        }
     }
 }
 
