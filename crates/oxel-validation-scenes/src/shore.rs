@@ -1,6 +1,7 @@
 //! A landing craft runs onto a beach with its engines on. The water lets go of
-//! it while the sand takes over, and a cable pulls it down again.
+//! it while the sand takes over, then the engines go astern.
 use crate::{
+    pace::cut,
     scene::{Body, Corner, Form, Graph, Meadow, Scene, Skin, Stand, Triangles, View},
     tick, ticks,
 };
@@ -122,7 +123,7 @@ pub fn shapes() -> Vec<Option<Form>> {
         })
         .collect()
 }
-/// Half throttle onto the beach, four seconds of rest, and full astern.
+/// Half throttle onto the beach, three seconds of rest, and full astern.
 pub fn landing() -> Scene {
     let mut boat = Boat::landing_craft(Location::new(0., 0., -6.), 0.);
     let mass = boat.vessel.mass();
@@ -156,36 +157,44 @@ pub fn landing() -> Scene {
     };
     let watch_first = watch(&boat);
     let mut borne = 0.;
-    let mut smooth = 0.;
+    let (mut supported, mut displaced) = (0., 0.);
     let mut last_plot = -0.05;
     let mut scene = Scene::new(
         world,
-        "A landing craft of 3.2 t runs onto a beach. The orange line is the weight that the water has let go of, the green one what the sand took. Full astern does not get it off.",
+        "A 3.2 t boat runs aground. Compare the missing buoyancy with the load on sand as it rests from 11 to 14 s. In motion they can differ.",
         18.,
         watch_first,
         graph,
         move |world, seen, dt| {
-            let throttle = match seen.time {
-                t if t < 1. => 0.,
-                t if t < 11. => 0.5,
-                t if t < 14. => 0.,
-                _ => -1.,
-            };
-            boat.controls = Controls {
-                throttle,
-                ..Controls::default()
-            };
-            let at = boat.pose().at;
-            world.step_among(dt, Pedals::default(), Some(at), &mut [&mut boat]);
-            let now = -world.diagnostics().ground_impulse_ns[1];
-            // Over a third of a second, or a keel that touches shows as a comb.
-            let share = (now - borne) / (dt * mass * G);
-            borne = now;
-            smooth += (share - smooth) * (1. - (-dt / 0.33).exp());
+            // A picture may include several boat steps. Use the same
+            // interval for the engine command, impulse and displaced water.
+            let (parts, part) = cut(dt, 1. / 60.);
+            for i in 0..parts {
+                let throttle = match seen.time - dt + (i as f64 + 0.5) * part {
+                    t if t < 1. => 0.,
+                    t if t < 11. => 0.5,
+                    t if t < 14. => 0.,
+                    _ => -1.,
+                };
+                boat.controls = Controls {
+                    throttle,
+                    ..Controls::default()
+                };
+                let at = boat.pose().at;
+                world.step_among(part, Pedals::default(), Some(at), &mut [&mut boat]);
+                let now = -world.diagnostics().ground_impulse_ns[1];
+                // Over a third of a second, or a keel that touches shows as a comb.
+                let share = (now - borne) / (part * mass * G);
+                borne = now;
+                let missing = 1. - 1e3 * boat.vessel.wet.volume / mass;
+                let gain = -(-part / 0.33).exp_m1();
+                supported += (share - supported) * gain;
+                displaced += (missing - displaced) * gain;
+            }
             if seen.time - last_plot >= 0.05 || seen.time >= 18. - 1e-6 {
                 last_plot = seen.time;
-                seen.graph.ours.push([seen.time, smooth]);
-                seen.graph.measured[0].push([seen.time, 1. - 1e3 * boat.vessel.wet.volume / mass]);
+                seen.graph.ours.push([seen.time, supported]);
+                seen.graph.measured[0].push([seen.time, displaced]);
             }
             seen.bodies = bodies(&boat);
             seen.view = watch(&boat);

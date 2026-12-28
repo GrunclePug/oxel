@@ -156,6 +156,12 @@ world snapshot, propagation paths and mixer as a live game.
   and 144 Hz. `the_beach_compares_at_the_four_stations` checks the largest
   discrepancy against the four plotted gauge positions and keeps the
   frames and readings together until the next complete wave.
+- `the_first_rise_at_the_pole_is_timed_separately_from_the_estimate` times
+  the first measured rise against the long-wave estimate.
+  `the_landing_compares_both_reactions_over_the_same_interval` checks
+  the averaging of support from the water against that from the bed.
+  `the_landing_opens_the_throttle_after_one_second` checks that the
+  first second is entirely at idle, even when two steps share a frame.
 
 # Rendering guards
 

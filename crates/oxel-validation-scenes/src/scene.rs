@@ -552,6 +552,28 @@ mod tests {
     }
 
     #[test]
+    fn the_first_rise_at_the_pole_is_timed_separately_from_the_estimate() {
+        let Scene {
+            mut world,
+            mut play,
+        } = crate::splash::two_splashes();
+        while play.seen.time < 1.5 {
+            play.step(&mut world, 1. / 60.);
+        }
+        let [(rise, _), (prediction, _)] = play.seen.gauges.expect("rise and prediction");
+        assert!((prediction - play.seen.graph.measured[0][0][0]).abs() < 1e-6);
+        let [t, _] = play
+            .seen
+            .graph
+            .ours
+            .iter()
+            .find(|p| p[1] >= 1.)
+            .copied()
+            .unwrap();
+        assert!((t - rise).abs() < 0.04 && rise < prediction);
+    }
+
+    #[test]
     fn the_beach_compares_at_the_four_stations() {
         let Scene {
             mut world,
@@ -586,6 +608,51 @@ mod tests {
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .unwrap();
         assert!((station - x).abs() < 1e-6 && (peak - error).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_landing_opens_the_throttle_after_one_second() {
+        let coast = |rate: usize| {
+            let Scene {
+                mut world,
+                mut play,
+            } = crate::shore::landing();
+            for _ in 0..rate {
+                play.step(&mut world, 1. / rate as f64);
+            }
+            play.seen.bodies[0].at
+        };
+        // Grouping two steps into one picture must not change the
+        // throttle command on the last step of the idle interval.
+        let [x, y, z] = coast(30).relative_to(coast(60));
+        assert!(
+            x.abs() + y.abs() + z.abs() < 1e-7,
+            "boat moved early by {z} m"
+        );
+    }
+
+    #[test]
+    fn the_landing_compares_both_reactions_over_the_same_interval() {
+        let Scene {
+            mut world,
+            mut play,
+        } = crate::shore::landing();
+        let mut probe = crate::shore::Landing::new();
+        let h = crate::tick();
+        let mut loss = 0.;
+        for _ in 0..crate::ticks(0.5) {
+            play.step(&mut world, h);
+            probe.step(0.);
+            loss += (1. - probe.floats() - loss) * (1. - (-h / 0.33).exp());
+            if let Some(&[stamp, shown]) = play.seen.graph.measured[0].last()
+                && (stamp - play.seen.time).abs() < 1e-9
+            {
+                assert!(
+                    (shown - loss).abs() < 1e-6,
+                    "at {stamp} s: {shown} vs {loss}"
+                );
+            }
+        }
     }
 
     #[test]
