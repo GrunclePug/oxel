@@ -14,6 +14,7 @@ mod alluvium;
 mod cascades;
 mod lattice;
 mod ramp;
+pub mod season;
 mod surface;
 mod survey;
 mod track;
@@ -28,8 +29,6 @@ pub use self::{
 use oxel_ground::{CELL, Column, Domain, Geology, GroundCell, Inlet, Location};
 use oxel_soil::Layer;
 
-/// Air at the start in °C. The snow of the valley lies in it.
-const AIR_C: f64 = -2.;
 /// Cells along the edge of a tile.
 const SIDE: i128 = 16;
 
@@ -56,6 +55,7 @@ pub struct Divide {
     track: Track,
     ramp: Ramp,
     air_c: f64,
+    canopy: f64,
 }
 
 /// A world on it, with the reference pickup parked at its start.
@@ -80,12 +80,18 @@ impl Divide {
             surface: Surface::new(seed, scenario as u32),
             track: Track::default(),
             ramp: Ramp::default(),
-            air_c: AIR_C,
+            // A frosty start keeps the undisturbed ford at rest.
+            air_c: -2.,
+            canopy: 0.,
         }
     }
     /// The same land in air of so many °C at the start.
     pub fn in_air(self, air_c: f64) -> Self {
         Self { air_c, ..self }
+    }
+    /// Fraction of sky covered by crowns above the next column.
+    pub fn under(self, canopy: f64) -> Self {
+        Self { canopy, ..self }
     }
     /// The same land with a track of other measures.
     pub fn with_track(self, track: Track) -> Self {
@@ -160,7 +166,7 @@ impl Divide {
     /// The ground without water, and a slope that it surely stays below.
     fn profile(&self, c: [i128; 2]) -> (GroundCell, f64) {
         if self.scenario == Scenario::ProvingGround {
-            let (mut cell, steepest) = alluvium::field(c, self.seed, &self.track);
+            let (mut cell, steepest) = alluvium::field(c, self.seed, &self.track, self.canopy);
             cell.env.snow_temp_c = self.air_c.min(0.);
             return (cell, steepest);
         }

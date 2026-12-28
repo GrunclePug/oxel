@@ -36,6 +36,7 @@ impl Grid {
         // at every metre even on an otherwise smooth concave hillside.
         let mut y = [0.; 4];
         let mut ddx = [0.; 4];
+        let mut cross = [0.; 4];
         for k in 0..4 {
             let a = 2 * (idx - self.n - 1 + k * self.n);
             let row = &ym[a..a + 8];
@@ -43,11 +44,16 @@ impl Grid {
                 i16::from_le_bytes([row[2 * l], row[2 * l + 1]]) as f64 * self.dz
             });
             (y[k], ddx[k]) = cubic(h, s);
+            // Height above the chord between the two adjacent posts.
+            cross[k] = mix(h[1] - 0.5 * (h[0] + h[2]), h[2] - 0.5 * (h[1] + h[3]), s);
         }
         let (elevation, slope_z) = cubic(y, t);
         let a = |q: usize| mix(wet[q] as f64, wet[q + 1] as f64, s);
         Relief {
             elevation,
+            rib: (mix(cross[1], cross[2], t)
+                + mix(y[1] - 0.5 * (y[0] + y[2]), y[2] - 0.5 * (y[1] + y[3]), t))
+                / (0.1 * self.dx),
             slope: [cubic(ddx, t).0 / self.dx, slope_z / self.dx],
             convergence: mix(a(idx), a(idx + self.n), t) * (16. / 255.),
             near: self.near([x, z], [s, t], elevation, |k| {
@@ -127,6 +133,8 @@ const CENTRE: [f64; 2] = [0., 16.2];
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Relief {
     pub elevation: f64,
+    /// Relative height above the surrounding ground, positive on a ridge.
+    pub rib: f64,
     pub slope: [f64; 2],
     pub convergence: f64,
     /// How far the elevation one cell further along X and along Z is from this one at
@@ -167,6 +175,7 @@ fn unsurveyed(p: Point, seed: u32) -> Relief {
         )
     };
     let (elevation, convergence) = land(p);
+    let mut rib = 0.;
     let slope = [[64_i128, 0], [0, 64]].map(|[x, z]| {
         let f = |s: i128| {
             land(Point {
@@ -176,10 +185,13 @@ fn unsurveyed(p: Point, seed: u32) -> Relief {
             })
             .0
         };
-        (f(1) - f(-1)) / (128. * CELL)
+        let (a, b) = (f(1), f(-1));
+        rib += elevation - 0.5 * (a + b);
+        (a - b) / (128. * CELL)
     });
     Relief {
         elevation,
+        rib,
         slope,
         convergence,
         near: [f64::INFINITY; 2],
@@ -223,6 +235,7 @@ fn sample(p: Point, x: f64, z: f64, seed: u32) -> Relief {
         let k = turns(t) * (coarse.elevation - fine.elevation) / ((r1 - r0) * dist);
         return Relief {
             elevation: mix(fine.elevation, coarse.elevation, w),
+            rib: mix(fine.rib, coarse.rib, w),
             slope: std::array::from_fn(|j| mix(fine.slope[j], coarse.slope[j], w) + k * [x, z][j]),
             convergence: mix(fine.convergence, coarse.convergence, w),
             near: std::array::from_fn(|j| fine.near[j].max(coarse.near[j]) + turn),

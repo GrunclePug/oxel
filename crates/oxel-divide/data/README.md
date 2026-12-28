@@ -97,21 +97,26 @@ There are no albedos or camera-dependent terms.
    longwave exchange and distance beyond 100 m do not enter this index.
 
 Bilinear sampling fades to the regional slope proxy over radii 220–278 m.
-The [Andrews record](https://andrewsforest.oregonstate.edu/sites/default/files/lter/pubs/pdf/pub3089.pdf#page=4)
-puts 636 m inside a transient snow zone. The game takes an initial
-late-season event there. Unobstructed supply begins at 0.172 m and
-the flat direct-beam melt allowance is 0.124 m of snow, both at
-150 kg/m³. This corresponds to 25.8 mm and 18.6 mm of water equivalent
-before redistribution, drainage and elevation effects. Where less than
-0.07 m is left, the cover thins out as the square of it, so a patch has
-no edge like a step. The rise over the channel does not enter, because it
-jumps from one catchment to the next. All shelter, position and snow
-resistance coefficients in `alluvium.rs` are explicit design assumptions. No local snow survey
-calibrates those parameters. They set the initial ice mass only.
-Subsequent thaw, runoff, contact and transport follow the same
-physical columns used for the mesh. The validation checks on exposure
-contrast are sensitivity tests. Gauge and layer residuals are measured
-separately in `tests/landform.rs`.
+The survey supplies relief. The lab places it in the Colorado Rockies
+at the latitude and height in `season::SITE`. The starting date and
+location are shared with the live sky. Annual precipitation of 650 mm,
+uniform storms and a distance inland of 1,200 km are assumptions.
+
+The orbital year of `oxel_sky::climate` supplies snow and melt at 50 m
+height intervals and 25 slope directions. The local solar ratio divided
+by the open-plane estimate approximates horizon shade. The shelter angle
+and relative height weight snowfall before melt. Beyond the field, the
+slope towards the west measures exposure and the height above chords
+between neighbouring posts distinguishes ribs from hollows. The lab
+supplies canopy cover for interception and shade. The slope loses snow
+from a rise of one in two to one in one.
+
+The end of a patch tapers over the relief of the ground. Snow density,
+the wind and shade coefficients and the taper are assumptions. No local
+snow survey calibrates them. This sets only the initial ice mass.
+Subsequent thaw, runoff, contact and transport follow the same physical
+columns used for the mesh. Exposure contrasts are sensitivity tests.
+Gauge and layer residuals are measured separately in `tests/landform.rs`.
 
 ## The track
 

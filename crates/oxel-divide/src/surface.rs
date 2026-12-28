@@ -1,6 +1,7 @@
 //! Metric terrain initial conditions shared by the active grid and distant mesh.
 //! Shape parameters describe authored landscapes, not constitutive coefficients.
 use super::lattice::{Point, mix, smooth};
+use super::season;
 use oxel_ground::CELL;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -60,12 +61,15 @@ impl Surface {
         };
         let start_d = start_x.abs().max(start_z.abs());
         let starter = 1.0 - smooth(8.95, 14.0, start_d);
-        let range = n(12, 0x8f);
-        let fault = n(10, 0xe6);
-        let spur = n(9, 0x98);
-        let fold = n(8, 0xc8);
-        let knoll = n(7, 0xe2);
-        let wash = n(6, 0x14);
+        let shapes = [
+            (12, 0x8f),
+            (10, 0xe6),
+            (9, 0x98),
+            (8, 0xc8),
+            (7, 0xe2),
+            (6, 0x14),
+        ]
+        .map(|(bits, salt)| p.plane(bits, self.seed ^ salt));
         let scree = n(4, 0x0c);
         let grit = n(3, 0x4c);
         let fine = n(1, 0xb5);
@@ -73,28 +77,39 @@ impl Surface {
         let (rain, relief, width) = (0.55, 1.32, 2.35);
         // An incised trunk with broad meanders and narrow braids. The river
         // climbs out of the valley only along its banks. Stage is continuous.
-        let trunk = 18.0
-            + (1.0 - approach) * (24.0 * range + 11.0 * fault + 3.0 * fold)
-            + 1.7 * knoll
-            + 0.54 * wash
-            + 0.18 * scree;
-        let channel = (local_z - trunk).abs();
+        // Follow the broad ground across a four metre footprint without
+        // sampling more lattices. Gravel and the cut of the track come later.
+        let relief_at = |x: f64, z: f64| {
+            let [range, fault, spur, fold, knoll, wash] =
+                shapes.map(|[h, dx, dz]| h + dx * x + dz * z);
+            let start_d = (start_x + x).abs().max((start_z + z).abs());
+            let trunk = 18.0
+                + (1.0 - approach) * (24.0 * range + 11.0 * fault + 3.0 * fold)
+                + 1.7 * knoll
+                + 0.54 * wash
+                + 0.18 * scree;
+            let channel = (local_z + z - trunk).abs();
+            let highland = smooth(11.0, 98.0, channel) * smooth(14.0, 78.0, start_d);
+            let mountain = smooth(48.0, 412.0, channel);
+            let crags =
+                (1.0 - (0.76 * fault + 0.45 * spur + 0.16 * fold + 0.08 * knoll).abs()).max(0.0);
+            let ridge = (0.46 + 0.5 * range + 0.36 * crags + 0.09 * fold).max(0.0);
+            let basin = smooth(0.0, 25.0, channel) * (1.0 - 0.7 * approach);
+            let uplift = relief
+                * (mountain * ridge * (16.0 + 57.0 * crags)
+                    + highland
+                        * (4.0 + 3.6 * spur + 2.5 * fold + 0.97 * knoll + 0.52 * wash).max(0.0));
+            let hills = (0.72 + 1.1 * knoll + 0.74 * fold + 0.36 * wash).max(0.0);
+            (channel, crags, uplift, basin * hills)
+        };
+        let (channel, crags, uplift, hills) = relief_at(0., 0.);
+        let [_, _, spur, fold, knoll, wash] = shapes.map(|v| v[0]);
         let half_width = width * (1.0 + 0.23 * wash + 0.09 * grit);
         let shoal = 1.0 - smooth(half_width * 0.36, half_width + 1.2, channel);
         let floodplain = 1.0 - smooth(half_width + 0.4, half_width + 9.0, channel);
         let creek_bed = 1.0 - smooth(0.1, half_width + 1.05, channel);
         let snowfield = self.scenario != 2;
         let (stage, cut) = (0.455, 0.46);
-        let pass = 1.0 - smooth(32.0, 125.0, local_x.abs());
-        let highland = smooth(11.0, 98.0, channel) * smooth(14.0, 78.0, start_d);
-        let mountain = smooth(48.0, 412.0, channel);
-        let crags =
-            (1.0 - (0.76 * fault + 0.45 * spur + 0.16 * fold + 0.08 * knoll).abs()).max(0.0);
-        let ridge = (0.46 + 0.5 * range + 0.36 * crags + 0.09 * fold).max(0.0);
-        let basin = smooth(0.0, 25.0, channel) * (1.0 - 0.7 * approach);
-        let uplift = relief
-            * (mountain * ridge * (16.0 + 57.0 * crags)
-                + highland * (4.0 + 3.6 * spur + 2.5 * fold + 0.97 * knoll + 0.52 * wash).max(0.0));
         let rock = smooth(1.5, 19.0, uplift + fold * 2.5 + scree)
             * smooth(-0.8, 0.65, crags + wash * 0.56 + grit * 0.35);
         let trail_axis = mix(
@@ -105,9 +120,8 @@ impl Surface {
         let road = (local_x - trail_axis).abs();
         let track = 1.0 - smooth(1.34, 2.36, road + 0.25 * scree + 0.10 * fine);
         let roughness = (1.0 - track * 0.88) * (1.0 - 0.68 * floodplain);
-        let hills = (0.72 + 1.1 * knoll + 0.74 * fold + 0.36 * wash).max(0.0);
         let mut h = 0.65
-            + basin * hills
+            + hills
             + uplift
             + (1.0 - floodplain) * 0.08 * wash
             + roughness
@@ -183,31 +197,37 @@ impl Surface {
             gravel *= 1.0 - coast;
             mud *= 1.0 - coast;
         }
-        let bank = smooth(
-            0.10,
-            0.96,
-            0.72 * knoll + 0.34 * wash + 0.16 * scree + 0.04 * grit,
-        );
-        let drift = smooth(
-            0.45,
-            1.0,
-            bank + 0.20 * pass + 0.47 * pass * smooth(3.5, 16.0, local_x),
-        );
         let snow = if snowfield {
-            let snowline = smooth(13.0, 56.0, h + 9.3 * fold + 3.5 * wash + 1.3 * scree);
-            (0.08 + 0.29 * drift + 0.14 * snowline)
-                * drift.max(snowline)
-                * (1.0 - track)
-                * (1.0 - shoal)
-                * smooth(0.46, 0.6, h)
-                * (1.0 - 0.75 * rock)
+            let height = |x, z| {
+                let (_, _, rise, hills) = relief_at(x, z);
+                rise + hills
+            };
+            let [w, e, s, n] = [
+                height(-2., 0.),
+                height(2., 0.),
+                height(0., -2.),
+                height(0., 2.),
+            ];
+            let rise = [(e - w) * 0.25, (n - s) * 0.25];
+            let rib = uplift + hills - 0.25 * (w + e + s + n);
+            let left = season::snow(
+                h,
+                rise,
+                rise[0].hypot(rise[1]),
+                -rise[0].clamp(-0.25, 0.25),
+                rib,
+                0.,
+                1.,
+            );
+            left / 0.15 * (1. - track) * (1. - shoal) * smooth(0.46, 0.6, h)
         } else {
-            0.0
+            0.
         };
         let wet =
             (0.045 + rain * 0.36 + 0.11 * wash + 0.38 * floodplain + 0.50 * shoal + water * 4.0)
                 .clamp(0.03, 0.98);
-        let vegetation = (1.0 - track)
+        let vegetation = (1. - season::biome(h).ice)
+            * (1.0 - track)
             * (1.0 - rock)
             * smooth(0.08, 0.40, wet)
             * (1.0 - smooth(0.55, 0.85, wet))
