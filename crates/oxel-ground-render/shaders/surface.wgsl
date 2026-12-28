@@ -700,12 +700,15 @@ fn wet_rim(post:Post, depth:f32, origin:f32)->vec2f {
 fn wet_ends(y:f32, depth:f32, rim:vec2f)->bool {
     return depth<=1e-5 || y*rim.y<rim.x;
 }
+fn wet_face(dx:vec3f,dy:vec3f)->vec3f {
+    let area=cross(dy,dx);
+    let face=area*inverseSqrt(max(1e-30,dot(area,area)));
+    return select(-face,face,face.y>=0.);
+}
 /// Smooth the surface across waves, but bend the normal over the lip of
 /// a near-vertical sheet. All three tops may have upward vertex normals.
 fn wet_normal(top:vec3f, dx:vec3f, dy:vec3f)->vec4f {
-    let area=cross(dy,dx);
-    let face=area*inverseSqrt(max(1e-30,dot(area,area)));
-    let n=select(-face,face,face.y>=0.);
+    let n=wet_face(dx,dy);
     // A vertex on the lip or at the foot also touches the almost
     // vertical face. Its slope cannot apply to the horizontal pool.
     // Keep both faces of a crease separate once the normal
@@ -1008,7 +1011,10 @@ fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32, geo_var:f32, le
     let away=frame.eye.xyz-w.p;
     w.range=length(away);
     w.view=away/max(w.range,1e-6);
-    w.bed=normalize(s.bed.xyz);
+    // The wall and floor share a shading normal at the rim.
+    // A refracted ray intersects the plane of the actual bed.
+    let bed=s.p.y-s.p.w;
+    w.bed=wet_face(vec3f(dx.x,dpdx(bed),dx.z),vec3f(dy.x,dpdy(bed),dy.z));
     w.depth=min(s.p.w,w.p.y-s.rim.x/max(s.rim.y,1e-6));
     w.edge=edge;
     // At a front the mesh lowers a partly filled cell towards the
