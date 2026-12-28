@@ -19,6 +19,8 @@ pub(super) struct Spills {
 }
 
 struct Lip {
+    /// Equal ends mark the cut beside a stream. Its wet edge falls
+    /// with the stream, but there is no width to feed another strip.
     ends: [u32; 2],
     /// Direction of flow over the edge and the drop at either end.
     way: [f32; 4],
@@ -67,7 +69,11 @@ fn lips(vertices: &[Vertex], step: f32) -> Vec<Lip> {
                 } else {
                     (stride * SIDE, stride)
                 };
-                let rise = vertices[i + along].position[1] - vertices[i].position[1];
+                let dry = |j: usize| vertices[j].water <= 0. && vertices[j + along].water <= 0.;
+                // On either side of an open channel the dry ground may
+                // be level. Find the lip on the wet side of the square.
+                let j = if dry(i) { i + across } else { i };
+                let rise = vertices[j + along].position[1] - vertices[j].position[1];
                 if rise.abs() < steep {
                     continue;
                 }
@@ -84,10 +90,12 @@ fn lips(vertices: &[Vertex], step: f32) -> Vec<Lip> {
                         None
                     }
                 };
-                let (Some(mut a), Some(mut b)) = (fall(0), fall(across)) else {
-                    continue;
+                let (mut ends, mut a, mut b) = match (fall(0), fall(across)) {
+                    (Some(a), Some(b)) => ([upper as u32, (upper + across) as u32], a, b),
+                    (Some(a), None) if dry(i + across) => ([upper as u32; 2], a, a),
+                    (None, Some(b)) if dry(i) => ([(upper + across) as u32; 2], b, b),
+                    _ => continue,
                 };
-                let mut ends = [upper as u32, (upper + across) as u32];
                 // Across, up and downstream form a right-handed frame.
                 if (axis == 0) == (sign > 0.) {
                     ends.swap(0, 1);
@@ -156,6 +164,9 @@ impl Ground {
                             skipped.push((i, index));
                         }
                     }
+                    if lip.ends[0] == lip.ends[1] {
+                        continue;
+                    }
                     self.room.push(Placed {
                         place: land.place,
                         away: lip.way,
@@ -175,7 +186,7 @@ impl Ground {
     /// Keep the usual instanced draws everywhere except the few pieces
     /// with a stream. Their index ranges stop and resume around its lip.
     pub(crate) fn draw_wet(&self, p: &mut RenderPass<'_>, seen: &Seen, falls: &Falls) {
-        if falls.jets.is_empty() {
+        if falls.skipped.is_empty() {
             self.draw(p, seen);
             return;
         }
