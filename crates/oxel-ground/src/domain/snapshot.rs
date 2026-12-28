@@ -180,8 +180,16 @@ impl Domain {
             &mut *self.tick.graph.edit(&self.tick.ports.air),
             Self::air_field(air_law),
         );
+        // Restore separately saved inputs before the graph restores each
+        // reader's last seen revision. A later edit would dirty those readers.
+        **self.tick.graph.edit(&self.tick.dynamics) = dynamics;
+        let previous_detail = std::mem::replace(
+            &mut self.tick.graph.edit(&self.tick.orders).detail,
+            if distant { Detail::Far } else { Detail::Full },
+        );
         if let Err(error) = self.tick.graph.load_except(graph, separate) {
             self.tick.flow(water);
+            self.tick.graph.edit(&self.tick.orders).detail = previous_detail;
             *self.tick.graph.edit(&self.tick.ports.air) = previous_air;
             **self.tick.graph.edit(&self.tick.dynamics) = previous;
             self.tick
@@ -190,7 +198,6 @@ impl Domain {
                 .map_err(invalid)?;
             return Err(invalid(error));
         }
-        **self.tick.graph.edit(&self.tick.dynamics) = dynamics;
         self.tick.guest_steps = guest_steps;
         self.id = Self::next_id();
         self.bed = bed;
@@ -200,8 +207,6 @@ impl Domain {
         self.laden = laden;
         self.centre = centre;
         self.focus = focus;
-        self.tick.graph.edit(&self.tick.orders).detail =
-            if distant { Detail::Far } else { Detail::Full };
         self.placements = placements;
         self.safe = safe;
         self.air_law = air_law;
@@ -212,6 +217,17 @@ impl Domain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fresh_domain_restores_the_same_system_clocks() -> io::Result<()> {
+        let make = || Domain::new_empty(|_: [f64; 2]| crate::Column::default());
+        let a = make();
+        let bytes = a.checkpoint()?;
+        let mut b = make();
+        b.restore(&bytes)?;
+        assert!(b.checkpoint()? == bytes);
+        Ok(())
+    }
 
     #[test]
     fn version_three_had_default_rings_and_no_altitudes() {
