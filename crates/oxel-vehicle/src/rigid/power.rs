@@ -8,6 +8,10 @@ use oxel_burn::piston::Make;
 use oxel_systems::Air;
 use std::sync::Arc;
 
+/// Below this an engine that is off no longer gets over its next compression, as
+/// a share of its idle speed.
+const COMPRESSES: f64 = 0.15;
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Power {
     pub make: Arc<Make>,
@@ -159,6 +163,9 @@ impl Power {
             dt,
         );
         self.fuel_kg += self.drive.made.fuel * dt;
+        if input.engine_off && self.drive.crank < COMPRESSES * self.make.idle {
+            self.stop();
+        }
         let creeps = self.drive.crank < around.idle_release * self.make.idle;
         if asked == 0. && self.pull.torque * sign > 0. && creeps {
             self.pull = Pull::default();

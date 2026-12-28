@@ -519,8 +519,10 @@ impl Drive {
             let oil = h / self.shaft * self.oil;
             self.spin = slow - slow.clamp(-oil, oil);
             let crank = self.motor.turn(make, was, |_| 0., h);
-            // Friction stops it, and does not turn it back.
-            self.crank = if crank < 1e-3 { 0. } else { crank };
+            // Friction stops it, and does not turn it back. One that is off stops at its
+            // next compression.
+            let least = if self.off { 5. } else { 1e-3 };
+            self.crank = if crank < least { 0. } else { crank };
         } else {
             // The crank feels the water, and turns the shaft along, behind the gear.
             // Whichever side drives, the gear takes its part.
