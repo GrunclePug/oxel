@@ -1,0 +1,449 @@
+use super::*;
+use crate::{
+    grove::{Cover, Grove, Layer, Stem},
+    species::{BIRCH, PINE, SPRUCE},
+};
+
+/// Loam under trees, neither dry nor wet.
+const LOAM: Site = Site {
+    height: 0.,
+    soil: [0.05, 0.05, 0.6, 0.1],
+    moisture: 0.3,
+    above: f64::INFINITY,
+    slope: 0.,
+    paved: 0.,
+    trodden: 0.,
+    grown: None,
+    warm: 5.,
+    strand: 0.,
+    storm: None,
+};
+const SHADY: Crowns = Crowns {
+    shade: 0.6,
+    kinds: [0.35, 0.25, 0.3, 0.1],
+};
+fn mean(site: &Site, crowns: &Crowns, of: impl Fn(&Floor) -> f64) -> f64 {
+    let count = 90;
+    let at = |i: i32| 1.37 * f64::from(i);
+    let all = (0..count * count).map(|i| {
+        let place = Location::new(at(i % count), 0., at(i / count));
+        of(&cover(place, site, crowns, Season::Summer, 0.))
+    });
+    all.sum::<f64>() / f64::from(count * count)
+}
+fn within(what: &str, value: f64, range: std::ops::RangeInclusive<f64>) {
+    assert!(
+        range.contains(&value),
+        "{what}: {value} is not in {range:?}"
+    );
+}
+
+/// Kuusipalo 1985, Esseen et al. 1997, Hedwall et al. 2013, Tonteri et al. 2016.
+#[test]
+fn a_wood_has_the_layers_that_foresters_count() {
+    within("moss", mean(&LOAM, &SHADY, |f| f.moss), 0.40..=0.85);
+    let shrubs = |f: &Floor| f.fern + f.bilberry + f.heather + f.sorrel + f.celandine;
+    within("shrubs and herbs", mean(&LOAM, &SHADY, shrubs), 0.15..=0.50);
+    let bare = |f: &Floor| 1. - f.turf().iter().sum::<f64>();
+    within("bare soil", mean(&LOAM, &SHADY, bare), 0. ..=0.06);
+}
+#[test]
+fn water_and_light_and_spruce_decide() {
+    let wet = Site {
+        moisture: 0.7,
+        above: 0.4,
+        ..LOAM
+    };
+    let dry = Site {
+        soil: [0.02, 0.9, 0.05, 0.],
+        moisture: 0.08,
+        ..LOAM
+    };
+    let pines = Crowns {
+        shade: 0.35,
+        kinds: [0., 1., 0., 0.],
+    };
+    let dense = Crowns {
+        shade: 0.95,
+        kinds: [1., 0., 0., 0.],
+    };
+    let open = Crowns::default();
+    let fern = |f: &Floor| f.fern;
+    assert!(mean(&wet, &SHADY, fern) > 3. * mean(&dry, &SHADY, fern));
+    assert!(mean(&dry, &pines, |f| f.heather) > 5. * mean(&wet, &pines, |f| f.heather));
+    assert!(mean(&LOAM, &dense, |f| f.needles) > 0.55);
+    assert!(mean(&LOAM, &dense, |f| f.green + f.dry) < 0.05);
+    assert!(mean(&LOAM, &open, |f| f.green + f.dry) > 0.6);
+    // Straw on sand.
+    let straw = |f: &Floor| f.dry / (f.green + f.dry).max(1e-9);
+    assert!(mean(&dry, &open, straw) > 2. * mean(&LOAM, &open, straw));
+}
+#[test]
+fn nothing_grows_on_roads_on_rock_or_in_the_lake() {
+    for site in [
+        Site { paved: 1., ..LOAM },
+        Site {
+            soil: [0.; 4],
+            ..LOAM
+        },
+        Site {
+            above: -0.5,
+            ..LOAM
+        },
+    ] {
+        let all = |f: &Floor| f.turf().iter().sum::<f64>() + f.fern + f.bilberry + f.logs;
+        assert_eq!(mean(&site, &SHADY, all), 0., "{site:?}");
+    }
+}
+/// A planet knows by its climate how much grows. Grass stood on a beach once that it showed
+/// bare from afar.
+#[test]
+fn the_land_says_how_much_grows() {
+    let given = [0.25, 0.10, 0.15, 0.20];
+    let site = Site {
+        grown: Some(given),
+        ..LOAM
+    };
+    for (k, share) in given.into_iter().enumerate() {
+        let near = mean(&site, &SHADY, |f| f.turf()[k]);
+        assert!((near - share).abs() < 0.04, "share {k}: {near} for {share}");
+        let far = cover(Location::ZERO, &site, &SHADY, Season::Summer, 1000.).turf()[k];
+        assert!(
+            (far - share).abs() < 0.04,
+            "from afar {k}: {far} for {share}"
+        );
+    }
+    // Where it is warm, grass has the place of moss.
+    let bay = Site { warm: 20., ..site };
+    let [green, _, moss, _] = [0, 1, 2, 3].map(|k| mean(&bay, &SHADY, |f| f.turf()[k]));
+    within("moss at 20 °C", moss, 0.0..=0.04);
+    within("grass at 20 °C", green, 0.33..=0.43);
+    let beach = Site {
+        grown: Some([0.; 4]),
+        soil: [0.05, 2., 0.05, 0.],
+        ..LOAM
+    };
+    let all = |f: &Floor| {
+        let stands = f.fern + f.bilberry + f.heather + f.sorrel + f.logs + f.stumps;
+        f.turf().iter().sum::<f64>() + stands + f.seedlings.iter().sum::<f64>()
+    };
+    assert_eq!(mean(&beach, &Crowns::default(), all), 0.);
+}
+/// A square kilometre has the colour of what lies on it.
+#[test]
+fn far_away_is_the_mean_of_near_by() {
+    let models = Models::get();
+    let far = cover(Location::ZERO, &LOAM, &SHADY, Season::Summer, 1000.);
+    for k in 0..4 {
+        let near = mean(&LOAM, &SHADY, |f| f.turf()[k]);
+        assert!(
+            (far.turf()[k] - near).abs() < 0.05,
+            "share {k}: {} for {near}",
+            far.turf()[k]
+        );
+    }
+    let (hides, colour) = far.colour(models);
+    let near = [0, 1, 2].map(|k| {
+        mean(&LOAM, &SHADY, |f| {
+            let (hides, colour) = f.colour(models);
+            hides * colour[k]
+        })
+    });
+    for k in 0..3 {
+        let far = hides * colour[k];
+        assert!((far / near[k] - 1.).abs() < 0.12, "{far} for {}", near[k]);
+    }
+}
+/// The mean of a stand is what its trees do one by one.
+#[test]
+fn a_stand_shades_like_its_trees() {
+    let stand = Cover::of([Layer::new(
+        vec![(&SPRUCE, 0.4), (&PINE, 0.3), (&BIRCH, 0.3)],
+        500.,
+        50.,
+    )]);
+    let stems = wood();
+    let places = (0..400).map(|i| {
+        let at = [i % 20, i / 20].map(|k| 6. + 0.9 * f64::from(k));
+        Crowns::over(stems.iter().map(|s| {
+            let [x, _, z] = s.at.relative_to(Location::ZERO);
+            (&s.tree, (x - at[0]).hypot(z - at[1]))
+        }))
+    });
+    let mean = places.map(|c| c.shade).sum::<f64>() / 400.;
+    assert!(
+        (Crowns::of(&stand).shade - mean).abs() < 0.15,
+        "{} for {mean}",
+        Crowns::of(&stand).shade
+    );
+}
+/// Also of what is rare, near by and from afar.
+#[test]
+fn a_share_is_what_is_there_on_average() {
+    for share in [0.01, 0.05, 0.3, 0.9] {
+        for detail in [0., 1.7, 3., 50.] {
+            let places = (0..120_000_u64).map(|i| {
+                let at = [i % 300, i / 300].map(|k| 1.31 * k as f64);
+                noise::Field::new(Location::new(at[0], 0., at[1]), 3., i % 40, detail).share(share)
+            });
+            let mean = places.sum::<f64>() / 120_000.;
+            assert!(
+                (mean / share - 1.).abs() < 0.12,
+                "{mean} for {share} at {detail} m"
+            );
+        }
+    }
+}
+/// What ends in the warm south of Europe is gone where palms grow, and the rest goes on.
+#[test]
+fn warmth_changes_the_kinds() {
+    let oaks = Crowns {
+        shade: 0.6,
+        kinds: [0., 0.3, 0., 0.7],
+    };
+    let at = |warm| {
+        let site = Site { warm, ..LOAM };
+        cover(Location::ZERO, &site, &oaks, Season::Summer, 100.)
+    };
+    let [cold, mild, south] = [2., 10., 20.].map(at);
+    for of in [
+        |f: &Floor| f.bilberry,
+        |f: &Floor| f.sorrel,
+        |f: &Floor| f.moss,
+    ] {
+        assert!(of(&cold) > 0.05 && of(&mild) < of(&cold), "{cold:?}");
+        assert!(of(&south) < 0.15 * of(&cold), "{south:?}");
+    }
+    assert!(south.heather < 0.01);
+    assert!(south.fern > 0.9 * cold.fern && south.green > 0.8 * cold.green);
+    // Leaves lie where no moss hides them.
+    assert!(south.leaves > cold.leaves + 0.2);
+}
+#[test]
+fn flowers_are_gone_in_winter() {
+    let floor = |season| cover(Location::ZERO, &LOAM, &SHADY, season, 100.);
+    let herbs = |f: &Floor| f.sorrel + f.celandine + f.dandelion + f.nettle;
+    assert!(herbs(&floor(Season::Summer)) > 0.05);
+    assert_eq!(herbs(&floor(Season::Winter)), 0.);
+    // Most grass lies flat then.
+    let grass = |season| {
+        let floor = cover(Location::ZERO, &LOAM, &Crowns::default(), season, 100.);
+        floor.green + floor.dry
+    };
+    assert!(grass(Season::Winter) < 0.5 * grass(Season::Summer));
+}
+#[test]
+fn it_comes_in_patches_and_gaps() {
+    let places = (0..4000).map(|i| Location::new(0.31 * f64::from(i), 0., 7.));
+    let all: Vec<f64> = places
+        .map(|at| cover(at, &LOAM, &SHADY, Season::Summer, 0.).moss)
+        .collect();
+    let share = |which: &dyn Fn(f64) -> bool| {
+        all.iter().filter(|m| which(**m)).count() as f64 / all.len() as f64
+    };
+    within("full of moss", share(&|m| m > 0.7), 0.25..=0.7);
+    within("without moss", share(&|m| m < 0.1), 0.15..=0.5);
+}
+
+fn wood() -> Vec<Stem> {
+    let grove = Grove::new(3, |_| {
+        Some(Cover::of([Layer::new(
+            vec![(&SPRUCE, 0.4), (&PINE, 0.3), (&BIRCH, 0.3)],
+            500.,
+            50.,
+        )]))
+    });
+    (0..4).flat_map(|i| grove.stand([i % 2, i / 2])).collect()
+}
+fn on(tile: Tile, stems: &[Stem], keep: f64) -> Vec<Plant> {
+    lay(
+        tile,
+        &Lay {
+            seed: 7,
+            site: &|_| LOAM,
+            stems,
+            season: Season::Summer,
+            keep: &|_| keep,
+        },
+    )
+}
+#[test]
+fn a_tile_is_the_same_whenever_somebody_asks() {
+    let stems = wood();
+    let first = on([2, 3], &stems, 1.);
+    let other = on([3, 3], &stems, 1.);
+    // In any order, and also with the trees in another one.
+    let mut turned = stems.clone();
+    turned.reverse();
+    assert_eq!(on([3, 3], &turned, 1.), other);
+    assert_eq!(on([2, 3], &stems, 1.), first);
+    assert_ne!(first, other);
+    // One tile holds what a frame can show of it.
+    assert!((800..8000).contains(&first.len()), "{} plants", first.len());
+}
+#[test]
+fn less_of_it_is_a_part_of_all() {
+    let stems = wood();
+    let all = on([1, 1], &stems, 1.);
+    let few = on([1, 1], &stems, 0.3);
+    assert!(few.iter().all(|p| all.contains(p)));
+    let share = few.len() as f64 / all.len() as f64;
+    assert!((share - 0.3).abs() < 0.05, "{share}");
+}
+/// Counted out as the rule has it: what the cloths of moss hide of a tile.
+#[test]
+fn plants_hide_as_much_as_the_rule_says() {
+    let stems = wood();
+    let models = Models::get();
+    let (mut got, mut said) = (0., 0.);
+    for tile in (1..5).flat_map(|x| (1..5).map(move |z| [x, z])) {
+        let mut hidden = 0.;
+        for plant in on(tile, &stems, 1.) {
+            let kind = Kind::ALL[usize::from(plant.looks[0])];
+            if matches!(kind, Kind::MossA | Kind::MossB) {
+                let size = f64::from(plant.looks[2]) * 0.01;
+                hidden += f64::from(models.look(kind).hides) * size * size;
+            }
+        }
+        got += hidden;
+        for i in 0..256 {
+            let at = tile_corner(tile).translated([
+                0.5625 * f64::from(i % 16),
+                0.,
+                0.5625 * f64::from(i / 16),
+            ]);
+            let trees = stems.iter().map(|s| {
+                let [x, _, z] = s.at.relative_to(at);
+                (&s.tree, x.hypot(z))
+            });
+            let moss = cover(at, &LOAM, &Crowns::over(trees), Season::Summer, 0.).moss;
+            // They lie over each other by chance.
+            said -= (1. - moss.min(0.97)).ln() * 0.5625 * 0.5625;
+        }
+    }
+    assert!((got / said - 1.).abs() < 0.15, "{got} m² of {said} m²");
+}
+#[test]
+fn every_kind_has_a_model_of_few_triangles() {
+    let models = Models::get();
+    let corners = models.corners.len() / VERTEX;
+    for (kind, look) in Kind::ALL.iter().zip(models.looks()) {
+        assert_eq!(kind.name(), look.name);
+        let most = if look.stands == Stands::Solid {
+            1500
+        } else {
+            300
+        };
+        assert!(look.cuts[0].count / 3 <= most, "{}", look.name);
+        assert!(look.cuts.windows(2).all(|c| c[1].count <= c[0].count));
+        for cut in &look.cuts {
+            let own = &models.indices[cut.first as usize..(cut.first + cut.count) as usize];
+            assert!(
+                own.iter()
+                    .all(|i| usize::from(*i) + (cut.base as usize) < corners)
+            );
+        }
+    }
+}
+/// A trunk stood on one of its stubs once, and all the rest of its 4 m hung in the air.
+#[test]
+fn whatever_lies_rests_on_both_sides_of_its_middle() {
+    let models = Models::get();
+    let solid = models
+        .looks()
+        .iter()
+        .filter(|l| l.stands == Stands::Solid && l.radius > 0.4);
+    for look in solid {
+        let cut = &look.cuts[0];
+        let own = &models.indices[cut.first as usize..(cut.first + cut.count) as usize];
+        let corners: Vec<[f64; 2]> = own
+            .iter()
+            .map(|i| {
+                let corner = &models.corners[VERTEX * (usize::from(*i) + cut.base as usize)..];
+                [0, 1].map(|k| {
+                    f64::from(i16::from_le_bytes([corner[2 * k], corner[2 * k + 1]])) / 8192.
+                })
+            })
+            .collect();
+        let middle = corners.iter().map(|c| c[0]).sum::<f64>() / corners.len() as f64;
+        let rests = |side: f64| {
+            let far = |c: &&[f64; 2]| side * (c[0] - middle) > 0.2 * f64::from(look.radius);
+            let low = corners.iter().filter(far).map(|c| c[1]);
+            low.fold(f64::INFINITY, f64::min)
+        };
+        println!("{}: {:.2} and {:.2} m", look.name, rests(-1.), rests(1.));
+        assert!(rests(-1.) < 0.04 && rests(1.) < 0.04, "{}", look.name);
+    }
+}
+/// Planet says how far waves come up. Weed lies where the last high water turned.
+#[test]
+fn weed_marks_the_last_high_water() {
+    let line = |strand| {
+        let land = Column {
+            strand,
+            ..Column::default()
+        };
+        Site::of(&land, 20.).strand
+    };
+    assert_eq!([0., 1., 2.].map(line), [0., 1., 0.]);
+    assert!(line(0.5) > 0.4 && line(1.05) > 0.4 && line(1.3) < 0.02);
+}
+/// On a beach that rises 1 m on 16 m towards one side, with the line of the last high water.
+#[test]
+fn a_beach_has_its_line_of_weed_and_its_grass() {
+    let away = [0.6, 0.8];
+    let up = |at: Location| {
+        let [x, _, z] = at.relative_to(Location::ZERO);
+        0.062 * (x * away[0] + z * away[1])
+    };
+    let beach = |at: Location| Site {
+        height: up(at),
+        soil: [0., 2., 0., 0.],
+        moisture: 0.05,
+        warm: 20.,
+        // The land says that nothing covers it.
+        grown: Some([0.; 4]),
+        strand: (-((up(at) - 0.7) / 0.035).powi(2)).exp(),
+        storm: Some(up(at) - 1.3),
+        ..LOAM
+    };
+    let mut lines = 0;
+    let mut tufts = 0;
+    for tile in [-1, 0, 1, 2, 3, 4].map(|x| [x, 1]) {
+        let plants = lay(
+            tile,
+            &Lay {
+                seed: 7,
+                site: &beach,
+                stems: &[],
+                season: Season::Summer,
+                keep: &|_| 1.,
+            },
+        );
+        for plant in plants {
+            let at = plant
+                .at
+                .map(|v| f64::from(v) / 65536. * SIDE as f64 * oxel_ground::CELL);
+            let high = up(tile_corner(tile).translated([at[0], 0., at[1]]));
+            let kind = Kind::ALL[usize::from(plant.looks[0])];
+            match kind {
+                Kind::Wrack | Kind::DriftA | Kind::DriftB => {
+                    lines += 1;
+                    within("height of the line", high, 0.55..=0.85);
+                    let (s, c) = (f64::from(plant.looks[1]) / 256. * 2. * PI).sin_cos();
+                    within(
+                        "across the shore",
+                        (c * away[0] + s * away[1]).abs(),
+                        0. ..=0.75,
+                    );
+                }
+                Kind::Marram => {
+                    tufts += 1;
+                    assert!(high > 1.25, "marram at {high} m");
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(lines > 15 && tufts > 20, "{lines} and {tufts}");
+}

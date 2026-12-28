@@ -1,0 +1,752 @@
+// Measured colours on resolved relief. The simulation stores one value per
+// 14 cm, and far less in the distance. This shader continues the surface down
+// to the pixel: octaves of noise between the mesh spacing and the pixel width
+// break up material borders without changing their average, bend the normal and
+// shade the hollows. Close to the eye, stones and tyre prints gain real depth.
+const NAT_WET=vec3f(0.41,0.37,0.34);
+
+/// Bumps per metre of height, for a bump of the size that thin snow leaves bare.
+const NAT_LUMP=125.;
+/// Metres around a point of a print whose height counts as that of its walls, at least.
+const NAT_WALLS=0.03;
+
+struct NatDetail {
+    n: f32,       // resolved part of a unit-variance field
+    known: f32,   // variance of that part
+    slope: vec3f, // for a relief with unit slope per octave
+    rises: vec3f, // change of n per metre
+    pixel: f32,   // metres along the long side of a pixel
+}
+/// The long side of a pixel on the ground. At a flat angle it is many times the short one, and
+/// noise that has no mips of its own twinkles if it is finer than that.
+fn nat_long(g:Ground)->f32 { return max(1e-5,max(length(g.dx),length(g.dy))); }
+/// Every octave narrower than the mesh spacing and wider than a pixel.
+fn nat_detail(q:vec3f, spacing:f32, pixel:f32, shift:vec3f, tilt:f32)->NatDetail {
+    let top=log2(spacing*1.7/CELL);
+    let low=log2(max(pixel*0.9,0.0025)/CELL);
+    let first=i32(floor(top));
+    let count=select(select(8,5,frame.settings.y<1.5),3,frame.settings.y<0.5);
+    var out=NatDetail(0.,0.,vec3f(0.),vec3f(0.),pixel);
+    var total=0.;
+    for(var i=0;i<count;i++) {
+        let k=first-i;
+        let x=f32(k);
+        // Amplitude falls with the wavelength, by 2^-0.8 per octave.
+        let a=min(1.,top-x)*exp2(0.8*(x-top));
+        total+=a*a;
+        let seen=clamp(x-low,0.,1.);
+        if seen>0. && k<=9 {
+            let t=noise_at(q,k,shift);
+            out.n+=a*seen*t.w;
+            out.known+=a*a*seen*seen;
+            out.slope+=(min(1.,top-x)*seen*exp2(tilt*x))*t.xyz;
+            out.rises+=(a*seen/(CELL*exp2(x)))*t.xyz;
+        }
+    }
+    total+=0.49*exp2(1.6*(f32(first-count)+1.-top));
+    out.n*=inverseSqrt(total);
+    out.rises*=inverseSqrt(total);
+    out.known/=total;
+    return out;
+}
+/// A share c of the area, placed where the field is high. Averages to c over
+/// the field whatever part of it a pixel can resolve.
+fn nat_cover(c:f32, d:NatDetail)->f32 { return nat_dust(c,d,1.); }
+/// The same with only a part of it as the field says, 0 to 1, and the rest finer
+/// than anybody sees. It averages to c as well.
+fn nat_dust(c:f32, d:NatDetail, part:f32)->f32 {
+    if c<=0.001 || c>=0.999 { return c; }
+    let t=log(c/(1.-c))+1.702*part*d.n;
+    // An edge far away covers part of a pixel. It is never narrower than one, or it has steps.
+    let sharp=min(inverseSqrt(max(0.012,1.-part*part*d.known)),4./max(1e-3,1.702*part*length(d.rises)*d.pixel));
+    return 1./(1.+exp(-t*sharp));
+}
+
+// Scans of real ground, see `scans.rs`. Each holds colour over its mean colour, height and slope,
+// so the colours above stay what the ground has on average, near and far.
+const NAT_GRAVEL=0;
+const NAT_SANDY=1;
+const NAT_EARTH=2;
+const NAT_MUDDY=3;
+const NAT_ROCK=4;
+const NAT_ASPHALT=5;
+/// Deviation of the heights of a scan, whose range is 1.
+const NAT_DEVIATES=0.15;
+struct NatScan {
+    turn: vec2f,   // whole tiles in 9 m along both axes: how wide it is and how it lies
+    rise: f32,     // metres from its lowest to its highest point
+    mean: f32,     // mean height, 0 to 1
+    rough: f32,    // deviation of its slope
+}
+fn nat_scan(id:i32)->NatScan {
+    // Tiles are 2.8, 2.5, 1.5, 1.3, 2.8 and 2.0 m wide, as the real ones were.
+    switch id {
+        case 0 { return NatScan(vec2f(3.,1.),0.034,0.56,0.55); }
+        case 1 { return NatScan(vec2f(2.,3.),0.012,0.45,0.20); }
+        case 2 { return NatScan(vec2f(6.,1.),0.016,0.39,0.38); }
+        case 3 { return NatScan(vec2f(6.,3.),0.034,0.54,0.54); }
+        case 4 { return NatScan(vec2f(1.,3.),0.05,0.58,0.30); }
+        default { return NatScan(vec2f(4.,2.),0.003,0.63,0.13); }
+    }
+}
+/// Which two parts of a scan a place shows, and how much of the second one. The eye finds a tile
+/// that repeats, so each patch of ground takes another part (after I. Quilez).
+struct NatPatch { one:vec2f, two:vec2f, share:f32 }
+fn nat_patch(q:vec3f)->NatPatch {
+    let l=1.7*noise_at(q,4,vec3f(5.,17.,29.)).w;
+    let f=fract(l);
+    let odd=floor(l+0.5);
+    let even=floor(l);
+    let hash=vec2f(0.754878,0.569840);
+    // Between two whole numbers one of them is the nearest and the other the lowest or its neighbour.
+    let other=select(even,even+1.,f<0.5);
+    return NatPatch(fract(odd*hash),fract(other*hash),0.5*smoothstep(0.7,1.,2.*min(f,1.-f)));
+}
+fn nat_turned(turn:vec2f, p:vec2f)->vec2f {
+    return vec2f(turn.x*p.x-turn.y*p.y,turn.y*p.x+turn.x*p.y)*(1./9.);
+}
+struct NatScanned { ratio:vec3f, height:f32, slope:vec2f }
+/// A scan on a plane. `wider` shows it that many times as large, on coordinates that repeat
+/// every `9*wider` m.
+fn nat_scanned(id:i32, q:vec2f, dx:vec2f, dy:vec2f, at:NatPatch)->NatScanned {
+    let turn=nat_scan(id).turn;
+    let uv=nat_turned(turn,q);
+    let ux=nat_turned(turn,dx);
+    let uy=nat_turned(turn,dy);
+    var c=textureSampleGrad(packs,pack_sampler,uv+at.one,id,ux,uy);
+    var s=textureSampleGrad(packs,pack_sampler,uv+at.one,6+id/2,ux,uy);
+    if at.share>0. {
+        c=mix(c,textureSampleGrad(packs,pack_sampler,uv+at.two,id,ux,uy),at.share);
+        s=mix(s,textureSampleGrad(packs,pack_sampler,uv+at.two,6+id/2,ux,uy),at.share);
+    }
+    let own=4.*(select(s.xy,s.zw,(id&1)==1)-0.5);
+    // Back from the axes of the scan.
+    let back=normalize(turn);
+    return NatScanned(4.*c.rgb*c.rgb,c.a,vec2f(back.x*own.x+back.y*own.y,back.x*own.y-back.y*own.x));
+}
+struct NatOn { ratio:vec3f, height:f32, slope:vec3f }
+/// The same on any surface, from up to three sides by `axes`, which add up to one.
+fn nat_scan_on(id:i32, axes:vec3f, q:vec3f, dx:vec3f, dy:vec3f, at:NatPatch)->NatOn {
+    var r=NatOn(vec3f(0.),0.,vec3f(0.));
+    if axes.y>0. {
+        let s=nat_scanned(id,q.xz,dx.xz,dy.xz,at);
+        r=NatOn(axes.y*s.ratio,axes.y*s.height,axes.y*vec3f(s.slope.x,0.,s.slope.y));
+    }
+    if axes.x>0. {
+        let s=nat_scanned(id,q.zy+vec2f(0.71,0.38),dx.zy,dy.zy,at);
+        r=NatOn(r.ratio+axes.x*s.ratio,r.height+axes.x*s.height,r.slope+axes.x*vec3f(0.,s.slope.y,s.slope.x));
+    }
+    if axes.z>0. {
+        let s=nat_scanned(id,q.xy+vec2f(0.32,0.97),dx.xy,dy.xy,at);
+        r=NatOn(r.ratio+axes.z*s.ratio,r.height+axes.z*s.height,r.slope+axes.z*vec3f(s.slope.x,s.slope.y,0.));
+    }
+    return r;
+}
+fn nat_axes(n:vec3f)->vec3f {
+    let sq=n*n;
+    let axes=max(sq*sq*sq-0.004,vec3f(0.));
+    return axes/max(1e-6,dot(axes,vec3f(1.)));
+}
+/// Broad blotches of the same ground, 16 and 128 m wide, so that far land is not one colour.
+fn nat_broad(id:i32, q:vec3f, dx:vec3f, dy:vec3f)->vec3f {
+    let p=coarse(q).xz;
+    // So broad that a plain sample will do. 2048 texels a tile.
+    let wide=log2(max(1e-4,max(length(dx),length(dy)))*2048.);
+    let a=textureSampleLevel(packs,pack_sampler,p*(1./16.),id,wide-4.).rgb;
+    let b=textureSampleLevel(packs,pack_sampler,p.yx*(1./128.)+0.37,id,wide-7.).rgb;
+    return mix(vec3f(1.),4.*a*a,0.3)*mix(vec3f(1.),4.*b*b,0.22);
+}
+
+/// Two kinds of ground on each other. The rarer one shows where it stands out most, by its share.
+struct NatRelief {
+    side: i32,       // the axis that it faces most, 0 to 2, from which its depth is read
+    turns: vec4f,    // `NatScan.turn` of both
+    levels: vec2f,   // mips of both for a pixel
+    dx: vec3f,
+    dy: vec3f,
+    more: i32,
+    less: i32,       // -1 without a second one
+    rise: vec2f,     // metres from the lowest to the highest point of both
+    mean: vec2f,
+    stacks: bool,    // whether one of them is stones, which stand out of the other
+    lift: f32,       // how far the rarer one lies above the other, less than zero
+    part: f32,       // how much the rarer one shapes the surface, up to a half
+    prints: f32,
+    veil: Veil,
+    at: NatPatch,
+}
+struct NatHit {
+    offset: vec3f,
+    slope: vec3f, // of the prints
+    height: f32,
+    open: f32,    // sky visible from the point
+    sun: f32,
+    mark: f32,
+    beyond: f32,  // metres from the triangle to the point along the line of sight
+}
+fn nat_side(n:vec3f)->i32 {
+    let a=abs(n);
+    if a.y>=a.x && a.y>=a.z { return 1; }
+    return select(2,0,a.x>a.z);
+}
+/// Height of a scan on the way of a ray, by plain samples: there are many of them.
+fn nat_rise(id:i32, uv:vec2f, at:NatPatch, level:f32)->f32 {
+    let one=textureSampleLevel(packs,pack_sampler,uv+at.one,id,level).a;
+    // Only close to where the two change places, that is enough for a level without a step.
+    let share=0.5*smoothstep(0.25,0.5,at.share);
+    if share<=0. { return one; }
+    return mix(one,textureSampleLevel(packs,pack_sampler,uv+at.two,id,level).a,share);
+}
+fn nat_rises(f:NatRelief, q:vec3f)->vec2f {
+    var p=q.xz;
+    if f.side==0 { p=q.zy+vec2f(0.71,0.38); }
+    if f.side==2 { p=q.xy+vec2f(0.32,0.97); }
+    let one=nat_rise(f.more,nat_turned(f.turns.xy,p),f.at,f.levels.x);
+    if f.part<=0. { return vec2f(one,0.); }
+    return vec2f(one,nat_rise(f.less,nat_turned(f.turns.zw,p),f.at,f.levels.y));
+}
+/// Stones stick out of what lies between them. Fine soils share one surface.
+fn nat_joined(f:NatRelief, h:vec2f)->f32 {
+    return select(mix(h.x,h.y,f.part),max(h.x,h.y+f.lift),f.stacks);
+}
+fn nat_height(f:NatRelief, q:vec3f, p:vec3f)->f32 {
+    var h=0.;
+    if f.rise.x>0. {
+        let both=(nat_rises(f,q)-f.mean)*f.rise;
+        h=nat_joined(f,both);
+    }
+    if f.prints==0. { return h; }
+    return nat_pressed(h,print_under(f.veil,p.xz,f.dx.xz,f.dy.xz));
+}
+/// What pressed a print flattened the lumps and sank the stones there.
+fn nat_pressed(h:f32, print:vec2f)->f32 { return h*(1.-0.85*min(1.,1.4*print.y))+print.x; }
+/// Follow the view ray into the relief, then light what it meets.
+fn nat_trace(g:Ground, f:NatRelief, label:vec3f, near:f32)->NatHit {
+    let q=fine(label);
+    let nv=max(dot(g.n,g.view),0.02);
+    // Metres along the line of sight for each metre of height.
+    let slant=near/max(0.2,nv);
+    let along=(g.view-g.n*nv)*slant;
+    let top=nat_joined(f,(1.-f.mean)*f.rise)+f.veil.span.y;
+    let bottom=nat_joined(f,-f.mean*f.rise)-f.veil.span.x;
+    var at=0.;
+    // Where the relief moves nothing by a pixel there is nothing to follow.
+    let moves=(top-bottom)*slant*sqrt(1.-nv*nv)/g.pixel;
+    if near>0.001 && moves>0.7 {
+        // A boot goes much deeper than a lug.
+        let steps=min(select(6,10,frame.settings.y>1.5)+i32(min(14.,120.*max(0.,top-bottom-0.05))),2+i32(0.5*moves));
+        let dz=(top-bottom)/f32(steps);
+        var above=top;
+        var over=top-nat_height(f,q+along*top,g.p+along*top);
+        var below=above;
+        var under=over;
+        for(var i=0;i<steps;i++) {
+            below=above-dz;
+            under=below-nat_height(f,q+along*below,g.p+along*below);
+            if under<=0. { break; }
+            above=below;
+            over=under;
+        }
+        for(var i=0;i<2;i++) {
+            let h=mix(above,below,clamp(over/max(1e-7,over-under),0.2,0.8));
+            let e=h-nat_height(f,q+along*h,g.p+along*h);
+            if e>0. { above=h; over=e; } else { below=h; under=e; }
+        }
+        at=mix(above,below,clamp(over/max(1e-7,over-under),0.,1.));
+    }
+    var r:NatHit;
+    r.offset=along*at;
+    r.beyond=max(0.,-at*slant);
+    let here=q+r.offset;
+    let p=g.p+r.offset;
+    let h=nat_height(f,here,p);
+    r.height=h;
+    // Lumps and stones shade the hollows between them.
+    var lump=h;
+    var walls=0.;
+    if f.prints>0. {
+        let print=print_under(f.veil,p.xz,f.dx.xz,f.dy.xz);
+        r.mark=print.y;
+        let e=max(0.0027,g.pixel*0.6);
+        r.slope=vec3f(print_under(f.veil,p.xz+vec2f(e,0.),f.dx.xz,f.dy.xz).x-print_under(f.veil,p.xz-vec2f(e,0.),f.dx.xz,f.dy.xz).x,0.,
+            print_under(f.veil,p.xz+vec2f(0.,e),f.dx.xz,f.dy.xz).x-print_under(f.veil,p.xz-vec2f(0.,e),f.dx.xz,f.dy.xz).x)*(0.5/e);
+        // The floor of a print sees the sky but for its walls, and how high those stand tells
+        // the ground around, as far as they are deep.
+        lump-=print.x;
+        var around=f.veil;
+        let wide=max(NAT_WALLS,2.*abs(print.x));
+        around.blur=sqrt(around.blur*around.blur+wide*wide);
+        let sunk=max(0.,print_under(around,p.xz,f.dx.xz,f.dy.xz).x-print.x);
+        walls=sunk*inverseSqrt(sunk*sunk+0.25*wide*wide);
+    }
+    let lumps=top-bottom-f.veil.span.x-f.veil.span.y;
+    r.open=1.-clamp(1.1*max(0.,-lump)/max(0.002,lumps)+walls,0.,0.6);
+    r.sun=1.;
+    let nl=dot(g.n,frame.sun.xyz);
+    // Shade shorter than a pixel is in the mean already.
+    if near>0. && nl>0.02 && f.rise.x+f.prints>0. && (top-bottom)>nl*g.pixel {
+        let ray=(frame.sun.xyz-g.n*nl)/max(0.16,nl);
+        let rise=max(0.,top-h);
+        var hidden=0.;
+        for(var i=1;i<=4;i++) {
+            let s=rise*f32(i*i)*0.056;
+            let gap=nat_height(f,here+ray*s,p+ray*s)-(h+s);
+            hidden=max(hidden,smoothstep(0.0003,0.002+0.2*s,gap));
+            if hidden>=1. { break; }
+        }
+        r.sun=1.-0.92*hidden*near;
+    }
+    return r;
+}
+/// Mean light of the sun on ground whose own shade nobody can tell apart any more. The scans
+/// keep 0.88 to 0.97 of it with their shade traced, at any height of the sun, as sides that
+/// lean towards a low sun make up for the shade. The rest is in how such ground scatters light.
+fn nat_shade(rough:f32)->f32 { return 1.-0.08*rough; }
+
+/// How much of its real depth the ground still has at a distance.
+fn nat_deep(range:f32)->f32 {
+    let deep=frame.picture.ground_depth_fades_from;
+    return 1.-smoothstep(deep,max(deep+1.,frame.picture.ground_depth_ends_at),range);
+}
+
+struct NatLayer {
+    color: vec3f,
+    rough: f32,
+    slope: vec3f,
+    open: f32,
+    sun: f32,
+    beyond: f32, // as in `NatHit`
+}
+/// Bedded rock. Bands follow a gently dipping plane across the whole map.
+fn nat_rock(g:Ground, d:NatDetail)->NatLayer {
+    let steep=1.-smoothstep(0.55,0.95,g.n.y);
+    let bent=vec3f(g.p.x*0.125,g.p.y+0.125*g.p.x+0.0625*g.p.z,g.p.z*0.125);
+    let base=vec3f(frame.phase.x*0.125,frame.phase.z+0.125*frame.phase.x+0.0625*frame.phase.y,frame.phase.y*0.125);
+    var band=0.;
+    var ledge=0.;
+    var weight=0.;
+    for(var k=-1;k<=4;k++) {
+        let l=CELL*exp2(f32(k));
+        let seen=smoothstep(1.,3.,l/nat_long(g));
+        if seen<=0. { continue; }
+        let t=textureSampleLevel(noise_volume,pack_sampler,((bent+base)/l+vec3f(5.,11.*f32(k),3.))*(1./32.),0.);
+        band+=seen*t.w*exp2(0.35*f32(k));
+        // Beds weather into flat faces above sharp undercuts.
+        ledge+=seen*(t.y*0.5+0.8*smoothstep(0.35,1.5,t.y));
+        weight+=exp2(0.35*f32(k));
+    }
+    band/=max(weight,1e-3)*0.55;
+    let host=mix(vec3f(0.20,0.135,0.09),vec3f(0.36,0.31,0.26),g.hardness);
+    let iron=mix(vec3f(1.12,0.95,0.84),vec3f(0.93,0.97,0.99),smoothstep(-1.1,1.1,band));
+    var color=host*iron*(1.+0.2*band*(0.35+0.65*steep))*(1.+0.12*d.n);
+    color=mix(color,vec3f(0.075,0.05,0.036),g.joints*(0.25+0.5*smoothstep(0.2,1.6,-d.n)));
+    let axes=nat_axes(g.n);
+    let face=nat_scan_on(NAT_ROCK,axes,fine(g.p),g.dx,g.dy,NatPatch(vec2f(0.),vec2f(0.),0.));
+    // The same face eight times as large carries the shape on where the small one is lost.
+    let big=nat_scan_on(NAT_ROCK,axes,coarse(g.p)*(1./8.),g.dx*(1./8.),g.dy*(1./8.),NatPatch(vec2f(0.),vec2f(0.),0.));
+    color*=face.ratio*mix(vec3f(1.),big.ratio,0.7);
+    let slope=d.slope*(0.05+0.05*g.joints)+1.3*face.slope+1.5*big.slope
+        +vec3f(0.125,1.,0.0625)*ledge*(0.03+0.2*steep);
+    let open=clamp(1.+0.22*min(0.,d.n+0.35*ledge*steep)-1.2*max(0.,0.5-face.height)-0.8*max(0.,0.5-big.height),0.4,1.);
+    return NatLayer(color,mix(0.8,0.92,g.joints),slope,open,1.,0.);
+}
+fn nat_mineral(k:i32)->vec3f {
+    switch k {
+        case 0 { return MINERAL_STONE; }
+        case 1 { return MINERAL_SAND; }
+        case 2 { return MINERAL_DIRT; }
+        default { return MINERAL_MUD; }
+    }
+}
+/// Loose soil in its own moving chart.
+fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
+    // Anisotropic filtering resolves a scan along its narrower footprint.
+    let sharp=max(min(length(g.dx),length(g.dy)),0.125*max(length(g.dx),length(g.dy)));
+    // Real depth and shade fade out by distance, and earlier where a pixel is too wide for them.
+    let near=nat_deep(g.range)*(1.-smoothstep(0.006,0.03,sharp))*(1.-smoothstep(0.004,0.03,g.water));
+    // Neighbouring materials interlock instead of fading into each other.
+    // Twice as wide where vertices are farther apart, and bit by bit, or a ring would show there.
+    let wide=smoothstep(0.15,0.55,g.spacing);
+    let a=mix(noise_at(label,-2,vec3f(3.,7.,1.)).w,noise_at(label,-1,vec3f(3.,7.,1.)).w,wide);
+    let b=mix(noise_at(label,-1,vec3f(13.,2.,21.)).w,noise_at(label,0,vec3f(13.,2.,21.)).w,wide);
+    var share=g.mineral*exp(vec4f(0.8*a+0.6*b,0.7*d.n-0.5*b,-0.7*a+0.5*d.n,-0.9*b-0.5*d.n)*(1.-smoothstep(0.,1.,g.pixel*6.)));
+    share/=max(1e-6,dot(share,vec4f(1.)));
+    // The two that there is most of, over a floor of what the third has, so that none leaps in.
+    var more=0;
+    for(var i=1;i<4;i++) { if share[i]>share[more] { more=i; } }
+    var less=select(0,1,more==0);
+    for(var i=0;i<4;i++) { if i!=more && share[i]>share[less] { less=i; } }
+    var third=0.;
+    for(var i=0;i<4;i++) { if i!=more && i!=less { third=max(third,share[i]); } }
+    let rest=max(1e-5,share[less]-third);
+    let part=clamp(rest/(rest+share[more]-third),0.,0.5);
+
+    let patchy=noise_at(label,5,vec3f(9.)).w;
+    let one=nat_scan(more);
+    let two=nat_scan(less);
+    let flat=(1.-0.6*g.packed)*(1.-0.35*g.wet)*frame.picture.ground_height_of_lumps;
+    var f:NatRelief;
+    let axes=nat_axes(g.n);
+    f.side=nat_side(g.n);
+    f.turns=vec4f(one.turn,two.turn);
+    f.levels=log2(max(g.pixel,1e-5)*2048./9.*vec2f(length(one.turn),length(two.turn)));
+    f.dx=g.dx;
+    f.dy=g.dy;
+    f.more=more;
+    f.less=select(-1,less,part>0.004);
+    f.stacks=f.less>=0 && (more==NAT_GRAVEL || less==NAT_GRAVEL);
+    f.rise=vec2f(one.rise,two.rise)*flat;
+    f.mean=vec2f(one.mean,two.mean);
+    let spread=max(1e-5,NAT_DEVIATES*length(f.rise));
+    let odds=log(max(part,1e-4)/(1.-part));
+    f.lift=spread*odds*(1./1.702);
+    f.part=select(0.,part,f.less>=0);
+    // A little sand between lumps of mud does not shape them.
+    if !f.stacks { f.part*=smoothstep(0.15,0.3,part); }
+    f.at=nat_patch(label);
+    f.veil=print_in_ground(print_veil(g.p.xz));
+    f.prints=select(0.,1.,f.veil.relief+f.veil.mark>0.);
+    let hit=nat_trace(g,f,label,near);
+    let q=fine(label)+hit.offset;
+    let resolved=1.-smoothstep(0.006,0.05,sharp);
+
+    let top=nat_scan_on(more,axes,q,g.dx,g.dy,f.at);
+    var ratio=top.ratio*nat_mineral(more);
+    var slope=top.slope;
+    var rough=one.rough;
+    var height=(top.height-f.mean.x)*f.rise.x;
+    var stone=select(0.,1.,more==NAT_GRAVEL);
+    if f.less>=0 {
+        let other=nat_scan_on(less,axes,q,g.dx,g.dy,f.at);
+        let over=((other.height-f.mean.y)*f.rise.y-height)/spread;
+        // A stone has an edge. Sand, loam and mud mix grain by grain.
+        let fine_soils=more!=NAT_GRAVEL && less!=NAT_GRAVEL;
+        let told=resolved*select(1.,0.35,fine_soils);
+        let shows=1./(1.+exp(-(odds+1.702*over*told)*inverseSqrt(max(0.012,1.-told*told))));
+        ratio=mix(ratio,other.ratio*nat_mineral(less),shows);
+        slope=mix(slope,other.slope,shows);
+        rough=mix(rough,two.rough,shows);
+        stone=mix(stone,select(0.,1.,less==NAT_GRAVEL),shows);
+    }
+    // What the other two of the four add to the mean.
+    let mean=share.x*MINERAL_STONE+share.y*MINERAL_SAND+share.z*MINERAL_DIRT+share.w*MINERAL_MUD;
+    let shown=mix(nat_mineral(more),nat_mineral(less),select(0.,part,f.less>=0));
+    var broad=nat_broad(more,label,g.dx,g.dy);
+    if f.less>=0 { broad=mix(broad,nat_broad(less,label,g.dx,g.dy),part); }
+    let grain=nat_grain(label,nat_long(g));
+    var out:NatLayer;
+    out.color=ratio*(mean/shown)*broad*(1.+0.05*patchy+0.05*d.n+0.05*grain.w*(1.-stone));
+
+    // Beyond what is traced, prints and stones shade themselves on average.
+    let nl=dot(g.n,frame.sun.xyz);
+    let afar=print_afar(g.p.xz,g.dx.xz,g.dy.xz,false);
+    var mark=print_under(f.veil,g.p.xz,g.dx.xz,g.dy.xz).y;
+    if near>0. { mark=hit.mark; }
+    mark+=afar.x;
+    out.sun=mix(nat_shade(rough*flat),hit.sun,near)*(1.-0.92*(1.-near)*print_shade(afar.y,nl));
+    out.open=mix(1.-0.12*rough,hit.open,near);
+    out.beyond=hit.beyond;
+
+    // Wind ripples need dry, loose, undisturbed sand.
+    let windblown=smoothstep(0.55,0.95,share.y)*(1.-smoothstep(0.1,0.5,g.wet))*(1.-smoothstep(0.05,0.25,g.packed))
+        *(1.-smoothstep(0.01,0.05,abs(g.rut)))*smoothstep(0.7,0.92,g.n.y)*(1.-smoothstep(0.012,0.045,g.pixel))*g.label_fit;
+    var ripple=vec3f(0.);
+    if windblown>0. {
+        let r=fine(label);
+        let warp=noise_at(label,1,vec3f(1.)).w*0.55+noise_at(label,0,vec3f(8.)).w*0.22;
+        // 70 and 24 whole waves per 9 m along the two axes.
+        let phase=(70.*r.x+24.*r.z)*(6.2831853/9.)+3.4*warp;
+        let crest=sin(phase+0.55*sin(phase));
+        // Only here and there does the wind make them.
+        let strength=windblown*smoothstep(-0.3,1.2,patchy);
+        ripple=vec3f(0.946,0.,0.324)*crest*0.16*strength;
+        out.open*=1.-0.06*strength*(1.+cos(phase));
+    }
+    // Traffic crushes lumps, presses out air and leaves a darker, smoother face.
+    let polish=clamp(0.75*mark+0.35*g.packed,0.,1.);
+    out.color*=1.-0.2*polish;
+    out.rough=mix(0.94-0.14*polish,0.78,stone);
+    let calm=1.-0.65*max(g.packed,min(1.,1.4*mark));
+    let kept=(1.-0.45*g.packed)*(1.-0.85*min(1.,1.4*mark))*frame.picture.ground_height_of_lumps;
+    out.slope=slope*kept+hit.slope+ripple+0.02*grain.xyz*calm*(1.-stone)
+        +d.slope*dot(share,vec4f(0.02,0.012,0.025,0.025))*calm;
+    out.open*=clamp(1.+0.09*min(0.,d.n),0.7,1.);
+    return out;
+}
+/// Sand-sized texture, fading out where a pixel spans many grains.
+fn nat_grain(q:vec3f, pixel:f32)->vec4f {
+    var n=vec4f(0.);
+    for(var k=-6;k<=-4;k++) {
+        let seen=smoothstep(0.6,1.8,CELL*exp2(f32(k))/pixel);
+        if seen>0. { n+=0.6*seen*noise_at(q,k,vec3f(23.)); }
+    }
+    return n;
+}
+/// Snow of 550 kg/m³. Fresh snow has 150.
+const NAT_OLD_SNOW=vec3f(0.80,0.845,0.875);
+// Low plants and crowns from above. `oxel_planet::cover` has the same, so that ground has
+// one colour near by and from an orbit.
+const NAT_GREEN=vec3f(0.060,0.088,0.027);
+const NAT_STRAW=vec3f(0.215,0.165,0.085);
+const NAT_MOSS=vec3f(0.050,0.066,0.018);
+const NAT_LITTER=vec3f(0.095,0.060,0.034);
+const NAT_CROWNS=vec3f(0.040,0.062,0.026);
+/// A mat of low plants: tufts, with the soil's own lumps gone below them.
+fn nat_turf(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
+    let patchy=noise_at(label,4,vec3f(6.,2.,19.)).w;
+    let broad=noise_at(label,7,vec3f(15.,3.,8.)).w;
+    // Each kind stands in groups between the others.
+    let seen=1.-smoothstep(0.,1.,g.pixel*0.5);
+    var share=g.turf*exp(seen*vec4f(0.9*patchy,0.8*broad,-0.9*patchy+0.5*broad,-0.8*broad));
+    share/=max(dot(share,vec4f(1.)),1e-5);
+    var tuft=vec4f(0.);
+    for(var k=-5;k<=0;k++) {
+        let near=smoothstep(0.6,1.8,CELL*exp2(f32(k))/g.pixel);
+        if near>0. { tuft+=near*exp2(0.25*f32(k))*0.75*noise_at(label,k,vec3f(27.,5.,2.)); }
+    }
+    let open=clamp(1.+0.3*tuft.w,0.35,1.);
+    let color=mat4x3f(NAT_GREEN,NAT_STRAW,NAT_MOSS,NAT_LITTER)*share*(1.+0.10*patchy+0.12*broad)*clamp(1.+0.28*tuft.w,0.3,2.);
+    return NatLayer(color,0.92,(0.34-0.18*(share.z+share.w))*tuft.xyz+0.05*d.slope,open,1.,0.);
+}
+/// Crowns of a wood that is too far away for trees. They show by their shade: a slope would
+/// mirror the sun behind them, which leaves do not.
+fn nat_crowns(g:Ground)->NatLayer {
+    var n=vec4f(0.);
+    for(var k=4;k<=6;k++) {
+        let seen=smoothstep(0.6,1.8,CELL*exp2(f32(k))/g.pixel);
+        if seen>0. { n+=0.6*seen*noise_at(g.p,k,vec3f(3.,8.,11.)); }
+    }
+    let broad=noise_at(g.p,9,vec3f(4.)).w;
+    return NatLayer(NAT_CROWNS*clamp(1.+0.4*n.w+0.15*broad,0.3,2.),0.95,0.12*n.xyz,clamp(1.+0.3*n.w,0.4,1.),1.,0.);
+}
+/// A wheel track in snow where the mesh is too coarse to have one: how much of a point is
+/// its floor, how much of that its wall shades, and the slope of the wall.
+struct NatRut { floor: f32, shade: f32, slope: vec3f }
+fn nat_rut(g:Ground)->NatRut {
+    var r:NatRut;
+    // A tyre is as wide as two samples of the finest mesh.
+    let lost=smoothstep(0.14,0.22,g.spacing);
+    if lost<=0. { return r; }
+    let p=g.p.xz;
+    let here=print_floor(p,g.dx.xz,g.dy.xz);
+    if here<=0. { return r; }
+    r.floor=lost*here;
+    // A wheel packs snow to about 330 kg/m³.
+    let sink=g.snow_depth*clamp(1.-g.snow_density/330.,0.,0.7);
+    let e=max(0.08,0.7*g.pixel);
+    let x=print_floor(p+vec2f(e,0.),g.dx.xz,g.dy.xz)-print_floor(p-vec2f(e,0.),g.dx.xz,g.dy.xz);
+    let z=print_floor(p+vec2f(0.,e),g.dx.xz,g.dy.xz)-print_floor(p-vec2f(0.,e),g.dx.xz,g.dy.xz);
+    r.slope=vec3f(x,0.,z)*(-0.5*lost*sink/e);
+    let sun=frame.sun.xyz;
+    let ray=sun.xz*(sink/max(0.1,sun.y));
+    let wall=min(print_floor(p+0.4*ray,g.dx.xz,g.dy.xz),print_floor(p+0.8*ray,g.dx.xz,g.dy.xz));
+    r.shade=lost*max(0.,here-wall);
+    return r;
+}
+fn nat_snow(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
+    let rut=nat_rut(g);
+    let density=mix(g.snow_density,max(g.snow_density,330.),rut.floor);
+    let settled=clamp((density-150.)/400.,0.,1.);
+    // What a tyre has pressed is flat and shines. Wind makes the bumps, and new snow has
+    // few of them yet.
+    let pressed=smoothstep(170.,330.,density);
+    let even=max(pressed,0.75*(1.-smoothstep(100.,170.,density)));
+    let ice=smoothstep(550.,860.,g.snow_density);
+    let grain=nat_grain(label,nat_long(g));
+    let white=mix(FRESH_SNOW,NAT_OLD_SNOW,settled);
+    var color=mix(white,vec3f(0.19,0.30,0.37),ice)*(1.+0.025*grain.w);
+    // Drifts line up with the wind.
+    let world=coarse(label);
+    let long=vec3f(world.x*0.25+world.z*0.125,world.y,world.z*0.5-world.x*0.125);
+    var drift=vec3f(0.);
+    for(var k=-2;k<=2;k++) {
+        let seen=smoothstep(0.8,2.4,CELL*exp2(f32(k))/g.pixel)*(1.-smoothstep(3.,8.,CELL*exp2(f32(k))/g.spacing));
+        if seen>0. {
+            drift+=seen*textureSampleLevel(noise_volume,pack_sampler,(long/(CELL*exp2(f32(k)))+31.)*(1./32.),0.).xyz;
+        }
+    }
+    // Prints in the snow, and what it lets through of those in the ground.
+    var f:NatRelief;
+    f.veil=print_in_snow(print_veil(g.p.xz),g.snow_depth);
+    f.prints=1.;
+    f.less=-1;
+    f.dx=g.dx;
+    f.dy=g.dy;
+    var hit:NatHit;
+    hit.open=1.;
+    hit.sun=1.;
+    let near=nat_deep(g.range)*(1.-smoothstep(0.006,0.03,g.pixel));
+    let resolved=1.-smoothstep(0.02,0.05,g.pixel);
+    if resolved*(f.veil.relief+f.veil.mark)>0. {
+        hit=nat_trace(g,f,label,near);
+        hit.slope*=resolved;
+        hit.beyond*=resolved;
+        hit.open=mix(1.,hit.open,resolved);
+    } else {
+        hit.mark=print_under(f.veil,g.p.xz,g.dx.xz,g.dy.xz).y;
+    }
+    let afar=print_afar(g.p.xz,g.dx.xz,g.dy.xz,true);
+    hit.mark+=afar.x;
+    hit.sun*=1.-0.92*(1.-near)*print_shade(afar.y,dot(g.n,frame.sun.xyz));
+    hit.sun*=1.-0.92*rut.shade;
+    color*=1.-0.13*hit.mark;
+    let slope=(d.slope*0.028+drift*0.03+0.035*grain.xyz)*(1.-0.8*max(ice,even))*(1.-0.6*hit.mark)
+        +hit.slope+rut.slope;
+    // Pressed grains are still grains. Under a low sun they send three times as much
+    // forwards as to the sides, and only ice is a mirror.
+    return NatLayer(color,mix(0.86-0.2*pressed,0.12,ice),slope,hit.open,hit.sun,hit.beyond);
+}
+fn nat_mix(a:NatLayer, b:NatLayer, t:f32)->NatLayer {
+    return NatLayer(mix(a.color,b.color,t),mix(a.rough,b.rough,t),mix(a.slope,b.slope,t),
+        mix(a.open,b.open,t),mix(a.sun,b.sun,t),mix(a.beyond,b.beyond,t));
+}
+/// Metres along the line of sight from the top of the snow to the ground below it, as
+/// long as that is not lost in a pixel.
+fn nat_down(g:Ground)->f32 {
+    return g.snow_depth*g.n.y/max(0.2,dot(g.n,g.view))*(1.-smoothstep(1.,2.,g.pixel/max(1e-6,g.snow_depth)));
+}
+/// The ground there. Its label is that of the soil already, without the snow on it.
+fn nat_below(g:Ground, down:f32)->Ground {
+    var b=g;
+    b.p-=g.view*down;
+    b.label+=b.p-g.p+vec3f(0.,min(g.snow_depth,down*g.view.y),0.);
+    return b;
+}
+/// How steep a face is, from 0 below 35 degrees to 1 above 55.
+fn nat_steep(n:vec3f)->f32 { return 1.-smoothstep(0.574,0.819,n.y); }
+/// The relief that a steep face of soil or rock has beyond that of level ground: water and
+/// frost leave it rough. What is paved was cast even.
+fn nat_scarp(g:Ground, d:NatDetail, soil:f32)->vec3f {
+    let bare=max(soil,1.-smoothstep(0.35,0.65,g.paved));
+    return d.slope*(0.05*frame.picture.ground_steep_relief*nat_steep(g.n)*bare);
+}
+fn style_ground(g:Ground)->Material {
+    // One field decides which spots are raised. Snow and soil settle in the
+    // hollows, and rock shows on the bumps.
+    let d=nat_detail(g.p,g.spacing,nat_long(g),vec3f(0.),-0.12);
+    let low=NatDetail(-d.n,d.known,-d.slope,-d.rises,d.pixel);
+    let soil=nat_cover(g.soil,low);
+    var bare=low;
+    if g.snow>0.001 && g.snow<0.999 {
+        // Snow fills a print first, and nothing sticks out of its flat face.
+        let v=print_in_ground(print_veil(g.p.xz));
+        let print=print_under(v,g.p.xz,g.dx.xz,g.dy.xz);
+        bare.n=low.n*(1.-0.85*min(1.,1.4*print.y))-print.x*NAT_LUMP;
+    }
+    // Flakes come down on lumps and hollows alike, so new snow is an even dust. Sun
+    // and wind make patches of it with time.
+    // Nothing sticks out of snow that is deeper than lumps and lugs are high. What light
+    // still finds its way through takes the colour of the ground along, but no shape.
+    let thick=smoothstep(0.01,0.04,g.snow_depth)*(1.-smoothstep(0.2,0.4,g.spacing));
+    let patchy=(1.-thick)*mix(0.65,1.,smoothstep(120.,240.,g.snow_density));
+    let snow=nat_dust(g.snow,bare,patchy);
+    let hides=mix(snow,1.,thick);
+    // Snow lies on the ground and does not lift it. The mesh has the top of the snow, so
+    // what is bare shows further down.
+    var under=g;
+    var below=d;
+    var down=0.;
+    if snow>0.001 && hides<0.999 {
+        down=nat_down(g);
+        if down>0. {
+            under=nat_below(g,down);
+            below=nat_detail(under.p,g.spacing,nat_long(g),vec3f(0.),-0.12);
+        }
+    }
+    var layer:NatLayer;
+    if soil<0.999 {
+        layer=nat_rock(under,below);
+        if g.paved>0. { layer=nat_mix(layer,nat_asphalt(under),nat_asphalt_ends(under)); }
+    }
+    if soil>0.001 && snow<0.999 {
+        // Sheared soil has lost its pattern and takes the one of the place.
+        let fit=smoothstep(0.25,0.75,g.label_fit);
+        var loose:NatLayer;
+        if fit>0.02 { loose=nat_soil(under,below,under.label); }
+        if fit<0.98 {
+            let fresh=nat_soil(under,below,under.p);
+            if fit>0.02 { loose=nat_mix(fresh,loose,fit); } else { loose=fresh; }
+        }
+        if soil<0.999 { layer=nat_mix(layer,loose,soil); } else { layer=loose; }
+    }
+    // Water fills the pores before it stands on the surface, and receding swash leaves
+    // a wet band that follows the ground relief as it drains and dries.
+    // The first of it darkens the most (Lobell and Asner 2002).
+    let swash=pool_swash(g.p.xz);
+    let swash_soil=g.soil*(1.-g.paved);
+    let swash_damp=saturate(swash.x*1.25-0.25*d.n*smoothstep(0.,0.3,swash.x))*smoothstep(0.,0.05,swash.x);
+    let swash_film=saturate(swash.y*1.3-0.3*d.n*smoothstep(0.,0.3,swash.y))*smoothstep(0.,0.05,swash.y);
+    let shore_wick=select(0.,swash_soil*smoothstep(-0.07,0.,g.water)*saturate(0.85-0.25*d.n),g.water<-1e-5);
+    let wet_pore=max(g.wet,max(max(swash_damp*swash_soil,shore_wick),0.6*swash.y*g.paved));
+    // Break up straight contour edges of static capillary moisture along soil micro-relief.
+    let cap_wet=saturate(wet_pore-0.16*d.n*smoothstep(0.1,0.9,wet_pore)*swash_soil);
+    layer.color*=mix(vec3f(1.),NAT_WET,(1.-exp(-4.*cap_wet))*(1./0.981684));
+    var mat=0.;
+    let grown=dot(g.turf,vec4f(1.));
+    if grown>0.004 && snow<0.999 {
+        // They grow where the soil is, in the hollows. Tyres and boots press them flat and
+        // bare the soil under many.
+        let at=print_under(print_in_ground(print_veil(g.p.xz)),g.p.xz,g.dx.xz,g.dy.xz).y
+            +print_afar(g.p.xz,g.dx.xz,g.dy.xz,false).x;
+        let left=(1.-0.7*saturate(at))*(1.-smoothstep(0.02,0.08,abs(g.rut)))*(1.-smoothstep(0.02,0.15,g.water));
+        mat=nat_cover(min(grown,1.)*left,low);
+        let beyond=layer.beyond;
+        layer=nat_mix(layer,nat_turf(under,below,mix(g.p,under.label,step(0.5,g.label_fit))),mat);
+        layer.beyond=beyond*(1.-mat);
+    }
+    // Wet grains shine by the film on them. Pores that are not full draw it in, and under
+    // water there is none. The wide pores of sand and gravel do so where the water stands
+    // a finger below, unless mud fills them, and a bank is dark and dull there. Far away,
+    // where vertices are metres apart, only rain makes a film (`weathered.wgsl`).
+    let coarse=(1.-smoothstep(0.25,0.6,g.mineral.w+0.5*g.mineral.z))*g.soil;
+    let wide=max(coarse,smoothstep(0.4,1.2,g.spacing));
+    let open=1.-smoothstep(0.002,0.012,g.water);
+    // Drops beat it rough, see below. Static capillary sand stays dark and matte-damp
+    // rather than forming a pale-grey grazing stripe; only freshly washed swash or the
+    // immediate 1.5 cm waterline meniscus carries a glossy water film.
+    let damp_sheen=0.6*swash_soil*smoothstep(mix(0.65,0.92,wide),1.,cap_wet)*open*(1.-g.rained)*(1.-mat);
+    layer.rough=mix(layer.rough,min(layer.rough,0.56),damp_sheen);
+    let meniscus=select(0.,smoothstep(-0.015,0.,g.water)*saturate(0.8-0.3*d.n),g.water<-1e-5);
+    var film=0.85*swash_soil*max(swash_film,meniscus*cap_wet)*open*(1.-g.rained)*(1.-mat);
+    layer.rough=mix(layer.rough,0.22,film);
+    if g.rained>0. {
+        // What rain has filled to the top shines, near and far. The film goes up and down
+        // with the crumbs, whose slopes are 0.3 to 0.6 in a field, and less on a track or
+        // on rock. So it glints and does not mirror. `water_stands` fills the hollows.
+        let shut=g.rained*smoothstep(mix(0.85,0.985,coarse),1.,g.fills)*open;
+        let even=max(smoothstep(0.2,0.7,g.packed),1.-g.soil);
+        layer.rough=mix(layer.rough,min(layer.rough,mix(0.72,0.45,even)),shut);
+        film=max(film,shut);
+    }
+    layer.slope*=(1.-0.35*g.wet)*(1.-0.4*film);
+    layer.slope+=nat_scarp(g,below,soil);
+    if snow>0.001 {
+        let white=nat_snow(g,d,mix(g.p,g.snow_label,step(0.5,g.snow_fit)));
+        if snow<0.999 {
+            let through=mix(layer.color,white.color,snow);
+            layer.beyond+=down;
+            layer=nat_mix(layer,white,hides);
+            layer.color=through;
+            // It gets thinner towards a bare spot, and its edge leans no more than it can.
+            let edge=bare.rises*(g.snow_depth*hides*(1.-hides)*1.702*patchy*inverseSqrt(max(0.012,1.-patchy*patchy*bare.known)));
+            layer.slope+=edge*min(1.,0.7/max(1e-4,length(edge)));
+        } else { layer=white; }
+    }
+    if g.crowns>0.004 {
+        // They stand over the snow, and some of it lies on them.
+        layer=nat_mix(layer,nat_crowns(g),g.crowns*(1.-0.4*snow));
+    }
+    ground_beyond=layer.beyond;
+    let bend=layer.slope-g.n*dot(g.n,layer.slope);
+    let n=normalize(g.n-bend*min(1.,1.6/max(1e-4,length(bend))));
+    var m=material(clamp(layer.color,vec3f(0.),vec3f(0.95)),layer.rough,0.,n);
+    // Snow scatters light within itself, and its colour has that in it.
+    m.porous=smoothstep(0.5,0.85,layer.rough)*(1.-hides);
+    m.outer=g.n;
+    m.open=layer.open;
+    m.sun=layer.sun;
+    // Drops burst on what is hard or wet, and sink into the rest.
+    m.burst=max(0.4,film)*(1.-snow)*open;
+    m.kind=SURFACE_GROUND;
+    return m;
+}

@@ -13,8 +13,8 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use oxel_core::EntityKey;
-use oxel_core::chunk::CHUNK_SIZE;
 use oxel_core::glam::{DQuat, DVec2, DVec3, Mat4, Vec3};
+use oxel_core::scene::EDGE;
 
 use crate::RenderError;
 use crate::terrain::{NodeKey, PATCH_SURFACE_VERTICES, QUADRANT_SURFACE_INDICES, TerrainState};
@@ -397,10 +397,10 @@ impl CasterVolume {
         terrain_view_distance: Option<f64>,
     ) -> Self {
         let tlas_origin = DVec3::new(
-            (eye.x / CHUNK_SIZE).floor(),
-            (eye.y / CHUNK_SIZE).floor(),
-            (eye.z / CHUNK_SIZE).floor(),
-        ) * CHUNK_SIZE;
+            (eye.x / EDGE).floor(),
+            (eye.y / EDGE).floor(),
+            (eye.z / EDGE).floor(),
+        ) * EDGE;
         let (sweep_xz, cone_pad, horiz_reach) = match to_sun {
             Some(dir) if dir.y > 0.0 => {
                 let sweep = DVec2::new(dir.x, dir.z) * reach;

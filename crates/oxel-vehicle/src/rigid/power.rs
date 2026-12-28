@@ -1,0 +1,172 @@
+//! The engine and the gearbox of a build, from `oxel-burn`, as they run.
+use super::Controls;
+use super::dynamics::Constraint;
+use super::dynamics::Motion;
+use crate::build::Build;
+use oxel_burn::gears::{Drive, Feel, Gears, Lever, Pull};
+use oxel_burn::piston::Make;
+use oxel_systems::Air;
+use std::sync::Arc;
+
+#[derive(Clone, Debug)]
+pub struct Power {
+    pub make: Arc<Make>,
+    pub gears: Arc<Gears>,
+    /// The engine as it stands: `drive.crank` in rad/s, `drive.gear`, and what it
+    /// burns under `drive.made`.
+    pub drive: Drive,
+    /// Speed of the wheels in rad/s from which the engine gets no more fuel.
+    governed: f64,
+    /// And up to which the low range goes in.
+    creeps: f64,
+    /// The low range is in.
+    low: bool,
+    /// Seconds until an engine that drew water runs again.
+    wet: f64,
+    pull: Pull,
+    /// Speed of the driven wheels in the last step, rad/s.
+    turned: f64,
+}
+/// What a step of the engine finds around it.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Around {
+    pub air: Air,
+    /// It would draw water.
+    pub drowns: bool,
+    /// A motorcycle has no reverse gear. The rider pushes it in neutral.
+    pub walking_back: bool,
+    /// Mean speed of the driven wheels, rad/s.
+    pub wheels: f64,
+    /// See [`Aids::dries`](crate::build::Aids::dries).
+    pub dries: f64,
+    pub idle_release: f64,
+    /// The share of the pedal that a rider lets through, and N m on the wheels up to
+    /// which they let the clutch bite.
+    pub eases: f64,
+    pub bears: f64,
+}
+impl PartialEq for Power {
+    fn eq(&self, o: &Self) -> bool {
+        (self.drive, self.pull, self.governed) == (o.drive, o.pull, o.governed)
+            && (self.low, self.wet) == (o.low, o.wet)
+            && Arc::ptr_eq(&self.make, &o.make)
+            && Arc::ptr_eq(&self.gears, &o.gears)
+    }
+}
+impl Power {
+    /// Its wheels have been stopped from outside.
+    pub(super) fn stands(&mut self) {
+        self.turned = 0.;
+    }
+    /// Warm and at idle.
+    pub fn new(build: &Build, air: Air) -> Self {
+        let [governed, creeps] = limits(build);
+        Self {
+            drive: Drive::running(&build.engine, air),
+            make: build.engine.clone(),
+            gears: build.gears.clone(),
+            governed,
+            creeps,
+            low: false,
+            wet: 0.,
+            pull: Pull::default(),
+            turned: 0.,
+        }
+    }
+    /// Run on with the engine and the gears of another build.
+    pub(super) fn refit(&mut self, build: &Build) {
+        self.drive.refit(&build.gears);
+        (self.make, self.gears) = (build.engine.clone(), build.gears.clone());
+        [self.governed, self.creeps] = limits(build);
+    }
+    /// The low range is in, which takes a stand or nearly one.
+    pub fn is_low(&self) -> bool {
+        self.low
+    }
+    /// N m of the engine on all driven wheels together.
+    pub(super) fn pulls(&self) -> f64 {
+        self.pull.torque
+    }
+    /// How many times as fast the crank turns as the wheels or, while they are slow, the
+    /// clutch need.
+    pub(super) fn flares(&self) -> f64 {
+        let ratio = self.gears.ratio(self.drive.gear, self.low).abs();
+        let bites = self.gears.coupling.locks.1.max(self.make.idle);
+        self.drive.crank / (self.turned * ratio).abs().max(bites)
+    }
+    /// It drew water and stands.
+    pub fn drowned(&self) -> bool {
+        self.wet > 0.
+    }
+    /// One step. Without the pedal a gear stays in as long as the wheels turn the engine. Then it lets go, for
+    /// nobody holds the brake of a car that creeps.
+    pub(super) fn step(&mut self, input: Controls, around: Around, dt: f64) {
+        let Around { air, wheels, .. } = around;
+        self.turned = wheels;
+        self.low = input.low_gear && (self.low || wheels.abs() < self.creeps);
+        self.wet = if around.drowns {
+            around.dries
+        } else {
+            (self.wet - dt).max(0.)
+        };
+        let asked = if input.brake || around.walking_back {
+            0.
+        } else {
+            input.throttle.clamp(-1., 1.)
+        };
+        let sign = if around.walking_back {
+            0.
+        } else if asked == 0. {
+            f64::from(self.drive.gear)
+        } else {
+            asked
+        };
+        let lever = match sign {
+            s if s > 0. => Lever::Drive,
+            s if s < 0. => Lever::Reverse,
+            _ => Lever::Neutral,
+        };
+        let asks = asked.abs() * (self.governed - wheels.abs()).clamp(0., 1.);
+        self.pull = self.drive.step(
+            &self.make,
+            &self.gears,
+            lever,
+            Feel {
+                gas: asks * around.eases,
+                asks,
+                bears: around.bears,
+            },
+            self.wet == 0.,
+            self.low,
+            air,
+            wheels,
+            dt,
+        );
+        let creeps = self.drive.crank < around.idle_release * self.make.idle;
+        if asked == 0. && self.pull.torque * sign > 0. && creeps {
+            self.pull = Pull::default();
+            self.drive.gear = 0;
+        }
+    }
+    /// The impulse on the shaft at the speed that it leaves the step with.
+    pub(super) fn solve<const W: usize>(&self, c: &mut Constraint<W>, m: &mut Motion<W>, h: f64) {
+        let free = c.speed(m) - c.impulse * c.k;
+        c.set(
+            m,
+            h * self.pull.torque(free) / (1. - h * self.pull.slope * c.k),
+        );
+    }
+}
+/// Speeds of the driven wheels on their squeezed tyres, rad/s: where the engine gets no
+/// more fuel, and up to which the low range goes in.
+fn limits(build: &Build) -> [f64; 2] {
+    let pulls = |i: usize| {
+        build
+            .axles
+            .iter()
+            .any(|a| a.pulls(false) && a.all().contains(&i))
+    };
+    let first = (0..build.mounts.len()).find(|&i| pulls(i)).unwrap_or(0);
+    let mount = &build.mounts[first];
+    [build.governed, build.aids.creeps].map(|v| v / (mount.tyre.radius - mount.squeezed()))
+}

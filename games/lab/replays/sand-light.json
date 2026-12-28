@@ -1,0 +1,13 @@
+[
+ {"tick":0,"relocate":[7.5,0,19],"throttle":1,"tyre":"allTerrain","probe":{"point":[8.34,0,23]}},
+ {"tick":125,"throttle":0,"brake":true},
+ {"tick":200,"pause":true,"yaw":-0.62,"pitch":0.32,"range":8.4},
+ {"tick":220,"view":1},
+ {"tick":240,"view":2},
+ {"tick":260,"view":0,"target":[8.34,0.7,23],"yaw":-0.55,"pitch":0.88,"range":1.9},
+ {"tick":280,"view":1},
+ {"tick":300,"view":2},
+ {"tick":320,"view":0,"pitch":1.35,"range":0.50},
+ {"tick":340,"view":1},
+ {"tick":360,"view":0,"pitch":1.42,"range":5.5}
+]

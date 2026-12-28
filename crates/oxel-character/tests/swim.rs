@@ -2,11 +2,12 @@
 //! swimmer's mode and breath and the drowning damage, in order.
 
 use oxel_character::{Gaits, Stride, Stroke, Swimmer, Swims, Walker, WaterMode};
+use oxel_chunks::{Address, CubeSource, Empty, View};
 use oxel_combat::{Damages, Health};
 use oxel_core::glam::{DQuat, DVec2, DVec3};
 use oxel_core::{
-    Action, ChunkCoord, ChunkSource, ChunkView, Dump, DumpError, EntityKey, Game, GameState,
-    InputFrame, InputScript, NoChunks, Registry, SaveError, SaveKind, Sim, SimRunner, Snapshot,
+    Action, Dump, DumpError, EntityKey, Game, GameState, InputFrame, InputScript, Registry,
+    SaveError, SaveKind, Sim, SimRunner, Snapshot,
 };
 use oxel_physics::{Capsule, Physics};
 use oxel_water::{Area, Pool, Water, WaterBody};
@@ -80,11 +81,11 @@ impl Game for Dip {
 
     const SAVES: Option<SaveKind> = Some(KIND);
 
-    fn chunk_source() -> Box<dyn ChunkSource<()>> {
-        Box::new(NoChunks)
+    fn chunk_source() -> Box<dyn CubeSource<()>> {
+        Box::new(Empty)
     }
 
-    fn start_chunks() -> Vec<ChunkCoord> {
+    fn start_chunks() -> Vec<Address> {
         Vec::new()
     }
 
@@ -93,7 +94,7 @@ impl Game for Dip {
         oxel_combat::register(registry);
     }
 
-    fn new(sim: &mut Sim, _: &ChunkView<'_, ()>) -> anyhow::Result<Self> {
+    fn new(sim: &mut Sim, _: &View<'_, ()>) -> anyhow::Result<Self> {
         let (physics, water) = Self::make_physics_and_water();
         let walker = Walker::new(BODY, DVec3::new(0.0, -swims().float, 0.0), 0.0, 0.0, 100.0);
         sim.spawn((Swimmer::new(walker, &swims()), Health::new(100)));
@@ -108,11 +109,7 @@ impl Game for Dip {
         out.put("damages", &self.damages)
     }
 
-    fn load(
-        _sim: &mut Sim,
-        _: &ChunkView<'_, Self::Chunk>,
-        state: &GameState,
-    ) -> anyhow::Result<Self> {
+    fn load(_sim: &mut Sim, _: &View<'_, Self::Chunk>, state: &GameState) -> anyhow::Result<Self> {
         let damages = state.get::<Damages>("damages")?;
         let (physics, water) = Self::make_physics_and_water();
         Ok(Self {
@@ -122,12 +119,12 @@ impl Game for Dip {
         })
     }
 
-    fn required_chunks(&self, _: &Sim, _: &mut Vec<ChunkCoord>) {}
+    fn required_chunks(&self, _: &Sim, _: &mut Vec<Address>) {}
 
     fn tick(
         &mut self,
         sim: &mut Sim,
-        _: &ChunkView<'_, ()>,
+        _: &View<'_, ()>,
         input: &InputFrame<Act>,
     ) -> anyhow::Result<()> {
         let stroke = Stroke {

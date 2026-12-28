@@ -10,14 +10,14 @@ use oxel_core::glam::DVec3;
 use oxel_core::libm;
 use oxel_core::snapshot::Sky;
 use oxel_core::{CameraState, Environment, Snapshot};
+use oxel_landscape::{Recipe, WaterKind, World};
 use oxel_render::{
     AdapterChoice, Gpu, RenderConfig, Renderer, TERRAIN_MATERIALS, Terrain, TerrainField,
     TerrainSamples,
 };
-use oxel_terrain::{Recipe, WaterKind, World};
 
 /// The demo's island (the recipe its walk generates).
-const RECIPE: &str = include_str!("../../oxel-terrain/recipes/small.ron");
+const RECIPE: &str = include_str!("../../oxel-landscape/recipes/small.ron");
 
 /// A generated world sampled as the game samples it: the generator's patch
 /// at each node, its surface masks as material weights.
@@ -195,7 +195,7 @@ fn flight(world: &Arc<World>, adapter: &AdapterChoice, label: &str, config: Rend
 /// The flight in both modes on `adapter`.
 fn benchmark(adapter: &AdapterChoice) {
     let recipe = Recipe::parse(RECIPE).expect("the demo's recipe is valid");
-    let world = Arc::new(World::generate(&recipe, oxel_terrain::default_threads()));
+    let world = Arc::new(World::generate(&recipe, oxel_landscape::default_threads()));
     for (label, sync) in [("synchronous ", true), ("asynchronous", false)] {
         let config = RenderConfig {
             terrain_sync: Some(sync), // MODE

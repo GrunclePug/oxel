@@ -1,8 +1,8 @@
 //! Column streaming and surface-dithered foliage LOD, independent of view rotation.
 
 use oxel_asset::ModelId;
-use oxel_core::chunk::CHUNK_SIZE;
 use oxel_core::glam::{DQuat, DVec2, DVec3};
+use oxel_core::scene::EDGE;
 use oxel_core::{EntityKey, Instance, InstanceFlags};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -82,14 +82,14 @@ pub(crate) fn shadow_fade(radius: f64, texel: f64) -> u8 {
 }
 
 fn column(p: f64) -> i32 {
-    (p / CHUNK_SIZE).floor() as i32
+    (p / EDGE).floor() as i32
 }
 
 /// A lower bound on the eye's distance to any plant rooted in this column.
 pub(crate) fn column_distance((x, z): (i32, i32), eye: DVec3) -> f64 {
-    let lo = DVec2::new(f64::from(x), f64::from(z)) * CHUNK_SIZE;
+    let lo = DVec2::new(f64::from(x), f64::from(z)) * EDGE;
     let eye = DVec2::new(eye.x, eye.z);
-    eye.distance(eye.clamp(lo, lo + CHUNK_SIZE))
+    eye.distance(eye.clamp(lo, lo + EDGE))
 }
 
 pub(crate) fn distance_fade(distance: f64, range: f64) -> u8 {
@@ -186,7 +186,7 @@ impl Cache {
         // Seven columns either side cover the existing visual and point-light ranges;
         // in `Tier::Rt`, expand if `ao_margin` exceeds that reach.
         let draw_radius = if self.rt {
-            (((f64::from(crate::rt::RING) + self.ao_margin) / CHUNK_SIZE).ceil() as i32).max(7)
+            (((f64::from(crate::rt::RING) + self.ao_margin) / EDGE).ceil() as i32).max(7)
         } else {
             7
         };
@@ -205,7 +205,7 @@ impl Cache {
         // One additional column gives asynchronous workers a lead as the
         // snapped cascade moves into new columns.
         self.margin = self.margin.max(field.foliage_shadow_radius());
-        let margin = self.margin + CHUNK_SIZE;
+        let margin = self.margin + EDGE;
         let shadow: Vec<_> = sun
             .iter()
             .map(|(basis, cascade)| {
@@ -325,8 +325,8 @@ impl Cache {
     pub fn debug_columns(&self, eye: DVec3) -> ([f32; 2], [[u32; 4]; 16]) {
         let (cx, cz) = (column(eye.x), column(eye.z));
         let offset = [
-            (eye.x - f64::from(cx) * CHUNK_SIZE) as f32,
-            (eye.z - f64::from(cz) * CHUNK_SIZE) as f32,
+            (eye.x - f64::from(cx) * EDGE) as f32,
+            (eye.z - f64::from(cz) * EDGE) as f32,
         ];
         let mut packed = [[0; 4]; 16];
         for z in 0..32_usize {
@@ -363,14 +363,14 @@ impl Cache {
     ) {
         let planes = crate::terrain::frustum_planes(clip);
         let Some(draw) = self.draw else { return };
-        let pad = if point_shadows { CHUNK_SIZE } else { 0.0 };
+        let pad = if point_shadows { EDGE } else { 0.0 };
         let plants = self
             .residents(draw)
             .filter(|(key, r)| column_distance(**key, eye) <= r.max_range + pad)
             .flat_map(|(_, r)| &r.plants);
         for p in plants {
             let distance = (p.pos - eye).length();
-            let casts_point = point_shadows && p.casts_shadow && distance <= p.range + CHUNK_SIZE;
+            let casts_point = point_shadows && p.casts_shadow && distance <= p.range + EDGE;
             let in_range = distance < p.range;
             if !casts_point && !in_range {
                 continue;

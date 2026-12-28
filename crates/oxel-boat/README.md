@@ -1,0 +1,116 @@
+# oxel-boat
+
+Propeller-driven boat physics, wave generation, ground contact, and procedural geometry for a `oxel-ground` world, with standalone hydrodynamic modules.
+
+## What it computes
+
+- **Propellers (`prop`, `foil`)**: blade-element rings with dynamic inflow (Pitt and Peters), Prandtl tip loss, four-quadrant stall, Kirchhoff–Rayleigh cavitation, surface ventilation (Kozlowska 2019), and Wageningen B-series geometry (`prop::wageningen`).
+- **Fins and rudders (`fin`)**: strip lift, drag, stall, and surface ventilation (Whicker and Fehlner 1958) inside the propeller jet.
+- **Hulls (`hull`, `shapes`, `tow`)**: strip buoyancy, added-mass momentum transport across stations (Zarnick, Wagner spray/pile-up, Zhao–Faltinsen deadrise softening, Garme dry-transom pressure drop), and ITTC 1957 friction.
+- **Own waves (`waves::Patch`)**: 2D FFT linear dispersive wave window around the hull that feeds wave slope back as wave resistance and shares waves with `oxel_ground::swell::Swell`.
+- **Whole craft (`vessel`, `designs`, `limbs`, `look`, `craft`, `race`)**: piston outboards (`oxel_ground::burn`), kick-up legs and closed contact skins for grounding, procedural meshes, and optional 3D propeller-wash coupling (`race::Racing`).
+
+`Boat` reads `Ground::gravity()` at its own position each tick. The default hull rate is 120 Hz on Earth and rises with the square root of gravity in stronger fields. At rest, weight and buoyancy change together, so the draught stays the same. The boat's wave patch follows local gravity. Waves that leave the patch follow the world's `Swell` solver, which still uses Earth gravity.
+
+For a standalone vessel or a tow, set `Body::gravity` in m/s² on the vessel or starting body. A propeller tested alone uses `Propeller::gravity`. For regular waves, `Sea::under(gravity)` starts a wave train. Change `Train::gravity` and call `Train::advance(dt)` to keep crests in phase across a switch. `tests/gravity.rs` compares draught, heave, planing and drainage on Earth and the Moon. `waves::Patch` tests check matching waves from 15 to 240 steps/s. Beaching and stern-foam tests check 30–120 Hz and 30–240 Hz.
+
+## Where to start
+
+- `Boat` (`Boat::landing_craft`, `Boat::pose`, `Boat::gauges`, `Boat::controls`) — a 9.6 m twin-outboard landing craft implementing `oxel_ground::Guest`.
+- `tuning::Tuning` — all that can be turned while it runs: total power, number and speeds of the engines, propeller, mount, hull, helm and steps. Send `Order::Set("engine/total power".into(), Value::Number(1e6))` of `oxel_ground::systems::params` to a `Boat`. More power makes the engines larger, up to 450 kW each, and then hangs more of them on the transom, up to six, with ballast in the bow against their weight (`hull/ballast against the engines`). The helm turns the wheel back when the boat leans too far in a turn (`helm/eases the wheel from a lean of`). Propellers grow with the power unless `propeller/grows with the power` is off. `Boat::fit` changes when `look::shapes_of` gives other shapes.
+- `Controls` — helm inputs (`throttle`, `wheel`, `tilt` in `-1..=1`).
+- `race::Racing` — wraps `Boat` with `oxel_whitewater::Stirred` for 3D propeller wash.
+- `vessel::Vessel` and `designs::{first, warrior, predator, tanker}` — standalone vessels stepped against any `body::Water`.
+- `prop::Propeller` and `tow::Tank` — standalone propeller and towing-tank harnesses.
+- `look::{shapes, parts}` — procedural meshes and transforms from a `Pose`.
+
+## Example and tests
+
+```rust
+let mut world = oxel_ground::Domain::new_empty(|_: [f64; 2]| oxel_ground::Column {
+    height: -3., soil: [0., 0.6, 0., 0.], water_level: Some(0.), moisture: 0.3, ..oxel_ground::Column::default()
+});
+let mut boat = oxel_boat::Boat::landing_craft(oxel_ground::Location::ZERO, 0.);
+boat.controls = oxel_boat::Controls { throttle: 1., wheel: 0., tilt: 0. };
+let at = boat.pose().at;
+world.step_among(1. / 60., oxel_ground::Controls::default(), Some(at), &mut [&mut boat]);
+```
+
+- Run tests: `cargo test -p oxel-boat` (`tests/lake.rs`, `tests/work.rs`, and unit tests; add `-- --ignored` for the `cost`, `waves_behind_it`, and `foam_behind_it` measurement tests).
+- Sea trials on still water, at any step rate and with any parameter: `cargo run --release -p oxel-boat --example trial -- "engine/total power=2.2e6" rate=240`.
+- Run the headless driving example: `cargo run --release -p oxel-boat --example drive -- depth=2 time=6 log=0.25`.
+
+## Dependencies and limits
+
+Uses `oxel-ground` (world, `Ground`/`Guest`, `burn` piston engines, `swell`, `foam`, `systems::skin`), `oxel-whitewater` (3D propeller wash), `glam`, and `rustfft` (`oxel-divide` in dev-dependencies for `tests/work.rs`).
+
+Gearcase oil drag, gear efficiency (0.97) and hub exhaust temperature (80 °C) have adjustable, estimated defaults. The 1–2.5 m depth range for sharing propeller impulse with the shallow-water current has no direct measurement behind it. `designs::warrior` and `designs::predator` assume unpublished chine and deadrise geometry. `waves::Patch` solves linear dispersive waves only.
+
+## Data and sources
+
+See [data/SOURCES.md](data/SOURCES.md) for literature citations, licences, and the provenance of every file in `data/` and `data/expected.json`.
+
+## Turning trial
+
+```sh
+cargo build --profile play --locked -p oxel-boat --example trial
+uv run crates/oxel-boat/examples/turns.py
+```
+
+The plots and raw CSV files go to `target/captures/boat`. At zero seconds the helm orders full wheel in deep water, with feedback from the craft’s own waves. The helm starts from rest in `launch.png` and after seven seconds straight in the other runs. `power.png` varies installed power from 550 to 2200 kW. `lever.png` varies lever travel on the 2200 kW boat. Those differ because throttle opening varies with the square of lever travel. The trace reports the achieved steering angle and thrust. Add `wake=0` to a `trial trace=20` run to isolate the wave feedback.
+
+Larger outboards add their full mass. Above stock power, `helm/assist under power` trims in as the bow lifts, limits sideways thrust at launch and eases the throttle in a tight turn. The wheel can open as the boat slows. For scale, [Planing Craft, Naval Engineers Journal, p. 99](https://foils.org/wp-content/uploads/2017/12/Naval-Engineers-Journal-Modern-Ships-and-Craft-71242.pdf#page=99) gives a high-speed turning diameter of order ten boat lengths. For 9.6 m at 18 m/s that implies about 21°/s in a steady circle. The published estimate is for the class of craft.
+
+## Contact and rest
+
+`slipway/hard surface` selects concrete, wood or ice for the bare hard bed under the hull. The world currently has one hard-bed material. Sand covers the selected material locally, according to its share of the loose layer. Each face uses the water depth in its contact column, interpolating from dry to wet friction over `slipway/water film`. These are adjustable estimates for a smooth painted hull. The [US Navy Salvor’s Handbook, Table 4-1](https://www.navsea.navy.mil/Portals/103/Documents/SUPSALV/Salvage%20Docs/Salvors%20Handbook_Rev2.pdf#page=111) gives 0.3–0.4 for freeing a hull on sand. The measured pull includes the bank the hull has to climb and the buried outboards. The sand settings are calibrated against this whole-boat result. `slipway/smooth hull` switches the contact law off for comparison. Propellers and legs always use the original soil law.
+
+A boat at rest hands its waves back to the world. `sleep` controls the quiet interval and wake thresholds. The hull still listens for impulses, a change of gravity, immersion or current, passing waves, controls and changes to the bed. Exhaust temperature is shown in °C and stored in kelvin.
+
+## Where the hull meets the water
+
+`Boat::contact()` reports the same `HullContact` that goes to the drawing thread through `Wake` and to the three-dimensional water through `Work`. Each half-station spans `width` metres along the keel. Join consecutive roots on the same side, skipping rows whose inner point equals the root. Those rows dried during the tick and may still carry an impulse. The jet runs from its root to the chine as the hull moves past. The sheet can leave aft of the station that supplied it.
+
+All impulses are on the water, in world axes. `other + sum(load) = total`. Each load includes the jet's share, `impulse`, measured relative to incoming water. Flow times the tick duration is the sheet volume before adhesion and local supply limits. The ground handles those limits and debits the water once. Rendering these rows must never apply an extra impulse or remove more water.
+
+Run these from the repository root for the measured curves and the contact samples.
+
+```sh
+cargo build --profile play --locked -p oxel-boat --example planing --example strips
+uv run crates/oxel-boat/examples/strips.py
+out=target/captures/boat-5
+target/play/examples/planing > "$out/planing.csv"
+target/play/examples/planing --flat > "$out/flat.csv"
+uv run crates/oxel-boat/examples/planing.py "$out/planing.csv"
+uv run crates/oxel-boat/examples/planing.py "$out/flat.csv"
+```
+
+The planing trial compares the last six seconds at each commanded speed with [Savitsky (1964)](https://doi.org/10.5957/mt1.1964.1.4.71). The prismatic reference assumes forces through the centre of mass. The powered boat has outboard thrust below it and a rising forefoot. The strip plot instead samples the first time an accelerating boat reaches each speed. Both use 2.2 MW and the full mass of five outboards.
+
+### Captive balance and porpoising
+
+Hold all six coordinates, tow without engines and read the water's reaction at the transom keel. The CSV compares the launch on a flat surface and in its own waves with a straight 13° prism and [Savitsky's lift and pressure-centre equations](https://doi.org/10.5957/mt1.1964.1.4.71). Only the 0.31 m run includes wake feedback. The two other draughts, 0.25 and 0.37 m, show how the wetted footprint changes. The launch uses the game's 24 stations. The prism uses 48 per beam. All lengths ending in `_b` are in beams. Lift and drag are divided by dynamic pressure times beam squared. The pressure centre is the distance forward along the keel that gives the measured pitching moment under the normal force.
+
+The reference drag uses ITTC-57 friction on the principal area at tow speed. It omits spray and paint roughness. For the solver, `static_cl` gives the floating part of the load put on the waves. For the fit it gives the change in lift on adding the speed-dependent term before the deadrise correction. These diagnostics help separate buoyancy from the dynamic contribution. The smaller `NACA` prism, `model` and `fit` rows share their own dimensions and speeds. See [measurement notes](data/SOURCES.md).
+
+Two empirical settings control the transom and wetting. The pressure relief length grows with speed until it spans two beams. Otherwise a fast, short wetted bottom loses most of its lift. This relief applies to the steady pressure and the flow of momentum aft. A wet section still accelerates its local added mass. In the wave calculation a hull at rest fills back the hollow its weight makes. For immersion, the fraction filled is `1 / (1 + (Cv / 5)²)`, where `Cv = U / √(g B)`. The forward speed U is relative to the water. The complete slope still determines wave resistance. The trim assist looks ahead by an extra half of the available stroke time of the outboards. Manual tilt leaves that term off.
+
+The `response` trial imposes sinusoidal heave or bow-up pitch at 4° and 0.31 m with no wave feedback. For displacement `A cos(ωt)`, the first harmonic of each reaction divided by A is `(Mω² − K) cos(ωt) + Cω sin(ωt)`. A second balance at the same pose without the oscillating velocity or history supplies the steady stiffness K. Positive phase is lag. Entries are in SI units per metre of heave or radian of pitch, with positive lift up and moment bow up. The effective coefficients include the solver's time discretisation. The `limits` trial instead frees heave and pitch, tows through the CG and measures peak-to-peak trim over seconds 6–8 and, with `--long`, seconds 14–16. Check for a swing above 2° either side of each marked speed. The separate validation rig `boat/prism-that-porpoises` varies the CG at fixed speed against Celano's fit to Day and Haag.
+
+To reproduce the plots from a directory with the baseline CSVs, run the following commands at the repository root. The two optional trace arguments replace `lake-after.csv` and `double.csv` with the straight part of the lab replays. The `launch` example also prints the loaded centres of gravity for checking those traces.
+
+```sh
+out=target/captures/boat-6
+mkdir -p "$out"
+cargo build --profile play --locked -p oxel-boat --examples
+target/play/examples/captive --waves > "$out/captive-after.csv"
+for run in response limits planing; do target/play/examples/"$run" > "$out/$run-after.csv"; done
+target/play/examples/limits --long > "$out/limits-long-after.csv"
+target/play/examples/launch --rates > "$out/launch-after.csv" 2> "$out/centres.csv"
+target/play/examples/launch --rates --slam > "$out/slam.csv"
+uv run crates/oxel-boat/examples/captive.py "$out"
+```
+
+## Rollback
+
+At a tick boundary, keep `let saved = boat.checkpoint();` and resume with `Boat::restore(&saved)`. The same calls on `Vessel` work between substeps. These typed in-memory checkpoints preserve all simulation bits including pending exchanges, fractional wake and spray steps, engine states, and the guest's contact identity. Restore the matching world alongside the guest. The host owns its world clock and ground, external whitewater and other guests. Never register a restored copy and its original in the same world. Renderer stamps identify pictures locally and are excluded from replay comparisons. A persistent file format remains a server integration task.

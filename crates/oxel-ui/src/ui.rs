@@ -7,28 +7,7 @@ use oxel_core::hecs::World;
 
 use crate::menu::UiTheme;
 
-/// Logical actions delivered to the active UI. The host maps devices to these events.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UiEvent {
-    /// Primary pointer button pressed or released.
-    Primary(bool),
-    /// Secondary pointer button pressed.
-    Secondary,
-    /// Reverse focus traversal while held.
-    Shift(bool),
-    /// Move keyboard focus.
-    Tab,
-    /// Confirm the selection.
-    Enter,
-    /// Activate the focused control.
-    Space,
-    /// Select the previous row.
-    Up,
-    /// Select the next row.
-    Down,
-    /// Dismiss the current menu.
-    Escape,
-}
+pub use oxel_input::UiEvent;
 
 /// Runtime debug statistics for the UI performance overlay.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

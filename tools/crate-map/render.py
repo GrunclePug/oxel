@@ -25,6 +25,8 @@ SECTIONS = [
     ("World", "mountain", "#adda7b"),
     ("Characters", "head", "#91c5ff"),
     ("Gameplay", "sword", "#ffbd7a"),
+    ("Simulated nature", "wave", "#6fc3df"),
+    ("Simulated things", "wheel", "#e5b46a"),
     ("Presentation", "screen", "#c6a9ff"),
     ("Tools & demo", "wrench", "#ff958e"),
 ]
@@ -62,7 +64,7 @@ def workspace(metadata, groups):
     counts = (
         f"{libs} engine {'library' if libs == 1 else 'libraries'} / "
         f"{tools} CLI{'s' if tools != 1 else ''} / "
-        f"{games} demo game{'s' if games != 1 else ''}"
+        f"{games} game{'s' if games != 1 else ''}"
     )
     return version, counts, standalone
 

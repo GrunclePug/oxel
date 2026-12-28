@@ -1,0 +1,723 @@
+use super::{gpu::*, meter::Meter};
+use wgpu::*;
+
+/// Texels along a side. With 2048 they show as steps in the shade of leaves. A map has 38 MB.
+pub const SHADOW_SIZE: u32 = 3072;
+pub const CASCADES: usize = 4;
+
+fn whole(texture: &Texture) -> TextureView {
+    texture.create_view(&Default::default())
+}
+
+/// The layout of group 0 in every pass that shades a surface.
+pub fn scene_layout(gpu: &Gpu, traced: bool) -> BindGroupLayout {
+    // Airborne matter is lit in compute passes by the same light.
+    let everywhere = |entry| BindGroupLayoutEntry {
+        visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
+        ..entry
+    };
+    // So is the ground once for each vertex, for rays that meet it.
+    let coloured = |entry| BindGroupLayoutEntry {
+        visibility: ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
+        ..entry
+    };
+    let rays = BindGroupLayoutEntry {
+        binding: 25,
+        visibility: ShaderStages::FRAGMENT,
+        ty: BindingType::AccelerationStructure {
+            vertex_return: false,
+        },
+        count: None,
+    };
+    let entries = [
+        everywhere(uniform_entry(0)),
+        everywhere(texture_entry(
+            1,
+            TextureSampleType::Depth,
+            TextureViewDimension::D2Array,
+        )),
+        everywhere(sampler_entry(2, SamplerBindingType::Comparison)),
+        coloured(texture_entry(3, FLOAT, TextureViewDimension::D2Array)),
+        everywhere(sampler_entry(4, SamplerBindingType::Filtering)),
+        coloured(texture_entry(5, FLOAT, TextureViewDimension::D2)),
+        everywhere(sampler_entry(6, SamplerBindingType::Filtering)),
+        everywhere(texture_entry(8, FLOAT, TextureViewDimension::D2Array)),
+        everywhere(texture_entry(9, FLOAT, TextureViewDimension::D3)),
+        everywhere(texture_entry(10, FLOAT, TextureViewDimension::D2Array)),
+        everywhere(texture_entry(11, FLOAT, TextureViewDimension::D3)),
+        coloured(texture_entry(13, FLOAT, TextureViewDimension::D2Array)),
+        everywhere(texture_entry(14, FLOAT, TextureViewDimension::D2Array)),
+        everywhere(texture_entry(15, FLOAT, TextureViewDimension::D2Array)),
+        coloured(texture_entry(16, FLOAT, TextureViewDimension::D2Array)),
+        coloured(texture_entry(17, FLOAT, TextureViewDimension::D2)),
+        everywhere(texture_entry(18, FLOAT, TextureViewDimension::D2Array)),
+        everywhere(texture_entry(19, FLOAT, TextureViewDimension::D2Array)),
+        everywhere(texture_entry(20, FLOAT, TextureViewDimension::D2Array)),
+        everywhere(texture_entry(21, FLOAT, TextureViewDimension::D3)),
+        super::weathered::entry(22),
+        coloured(texture_entry(23, FLOAT, TextureViewDimension::D2Array)),
+        everywhere(texture_entry(24, FLOAT, TextureViewDimension::D2Array)),
+        everywhere(texture_entry(26, FLOAT, TextureViewDimension::D3)),
+        everywhere(texture_entry(27, FLOAT, TextureViewDimension::D2)),
+        coloured(texture_entry(28, FLOAT, TextureViewDimension::D2Array)),
+        super::marks::entry(29),
+        rays,
+    ];
+    // Only shaders that follow rays take the last binding.
+    let entries = &entries[..entries.len() - usize::from(!traced)];
+    gpu.device
+        .create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Frame and lighting"),
+            entries,
+        })
+}
+
+/// The layout of group 0 in the passes that only write heights or depths.
+pub fn cascade_layout(device: &Device) -> BindGroupLayout {
+    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: Some("Sunlight pass"),
+        entries: &[
+            uniform_entry(0),
+            BindGroupLayoutEntry {
+                visibility: ShaderStages::VERTEX,
+                ..sampler_entry(6, SamplerBindingType::Filtering)
+            },
+            uniform_entry(12),
+            // The water that bends the light, see `shadow_clip`.
+            BindGroupLayoutEntry {
+                visibility: ShaderStages::VERTEX,
+                ..texture_entry(18, FLOAT, TextureViewDimension::D2Array)
+            },
+            super::weathered::entry(22),
+        ],
+    })
+}
+
+/// Everything group 0 of a shaded pass reads. The tables for the sun and the
+/// style change on their own, so the group is rebuilt from its parts.
+pub struct Tables {
+    frame: Buffer,
+    shadow: TextureView,
+    compare: Sampler,
+    pub packs: TextureView,
+    repeat: Sampler,
+    reflectance: TextureView,
+    lookup: Sampler,
+    pub sky: TextureView,
+    access: TextureView,
+    pub irradiance: TextureView,
+    noise: TextureView,
+    imprints: TextureView,
+    veils: TextureView,
+    tracks: TextureView,
+    haze: TextureView,
+    wakes: TextureView,
+    chart: TextureView,
+    net: TextureView,
+    churns: TextureView,
+    sheets: TextureView,
+    swells: TextureView,
+    pub marks: TextureView,
+    /// Their air with its light, and its rain.
+    pub clouds: Option<[TextureView; 3]>,
+    pub shroud: Option<TextureView>,
+    weather: TextureView,
+}
+
+pub struct Shadows {
+    pub views: [TextureView; CASCADES],
+    /// The same with crowns alone, on a card that follows rays, see [`Actors::crowns`](crate::Actors::crowns).
+    pub crowns: Vec<TextureView>,
+    pub groups: [BindGroup; CASCADES],
+}
+
+impl Shadows {
+    fn maps(
+        device: &Device,
+        rays: bool,
+    ) -> (TextureView, [TextureView; CASCADES], Vec<TextureView>) {
+        let map = device.create_texture(&TextureDescriptor {
+            label: Some("Solar visibility"),
+            size: Extent3d {
+                width: SHADOW_SIZE,
+                height: SHADOW_SIZE,
+                depth_or_array_layers: (CASCADES * if rays { 2 } else { 1 }) as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: DEPTH,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = |layer| {
+            map.create_view(&TextureViewDescriptor {
+                dimension: Some(TextureViewDimension::D2),
+                base_array_layer: layer as u32,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        };
+        let views = std::array::from_fn(view);
+        let crowns = (CASCADES..map.depth_or_array_layers() as usize)
+            .map(view)
+            .collect();
+        (whole(&map), views, crowns)
+    }
+
+    pub fn trace(&mut self, device: &Device, tables: &mut Tables, rays: bool) {
+        (tables.shadow, self.views, self.crowns) = Self::maps(device, rays);
+    }
+}
+
+impl Tables {
+    pub fn new(
+        gpu: &Gpu,
+        frame: &Buffer,
+        cascade: &BindGroupLayout,
+        packs: TextureView,
+        (survey, standing): (&super::daylight::Survey, &super::irradiance::Standing),
+        access: Option<&[u8]>,
+        [
+            imprints,
+            veils,
+            tracks,
+            haze,
+            wakes,
+            chart,
+            net,
+            churns,
+            sheets,
+            swells,
+            noise,
+            weather,
+        ]: [TextureView; 12],
+    ) -> anyhow::Result<(Self, Shadows)> {
+        let device = &gpu.device;
+        let (shadow, views, crowns) = Shadows::maps(device, false);
+        let linear = SamplerDescriptor {
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            ..Default::default()
+        };
+        let lookup = device.create_sampler(&linear);
+        let groups = std::array::from_fn(|layer| {
+            let index = util::DeviceExt::create_buffer_init(
+                device,
+                &util::BufferInitDescriptor {
+                    label: Some("Cascade index"),
+                    contents: bytemuck::cast_slice(&[layer as u32, 0, 0, 0]),
+                    usage: BufferUsages::UNIFORM,
+                },
+            );
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("Sunlight pass"),
+                layout: cascade,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: frame.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 6,
+                        resource: BindingResource::Sampler(&lookup),
+                    },
+                    BindGroupEntry {
+                        binding: 12,
+                        resource: index.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 22,
+                        resource: BindingResource::TextureView(&weather),
+                    },
+                    BindGroupEntry {
+                        binding: 18,
+                        resource: BindingResource::TextureView(&chart),
+                    },
+                ],
+            })
+        });
+        let tables = Self {
+            frame: frame.clone(),
+            shadow,
+            compare: device.create_sampler(&SamplerDescriptor {
+                compare: Some(CompareFunction::LessEqual),
+                ..linear
+            }),
+            packs,
+            repeat: super::pack::sampler(device),
+            reflectance: super::reflectance::table(gpu),
+            lookup,
+            sky: super::daylight::table(gpu, survey),
+            access: super::access::table(gpu, access)?,
+            irradiance: standing.view(),
+            noise,
+            imprints,
+            veils,
+            tracks,
+            haze,
+            wakes,
+            chart,
+            net,
+            churns,
+            sheets,
+            swells,
+            clouds: None,
+            shroud: None,
+            marks: super::marks::upload(gpu, &[]),
+            weather,
+        };
+        Ok((
+            tables,
+            Shadows {
+                views,
+                crowns,
+                groups,
+            },
+        ))
+    }
+
+    /// Swap the six water texture views (`wakes`, `chart`, `net`, `churns`, `sheets`, `swells`)
+    /// when lazily creating or releasing water GPU resources.
+    pub fn set_water(&mut self, [wakes, chart, net, churns, sheets, swells]: [TextureView; 6]) {
+        (
+            self.wakes,
+            self.chart,
+            self.net,
+            self.churns,
+            self.sheets,
+            self.swells,
+        ) = (wakes, chart, net, churns, sheets, swells);
+    }
+
+    pub fn water_inputs(&self) -> (&TextureView, &Sampler) {
+        (&self.noise, &self.repeat)
+    }
+
+    /// Rebuild cascade bind groups after swapping the water chart view.
+    pub fn cascade_groups(
+        &self,
+        device: &Device,
+        cascade: &BindGroupLayout,
+    ) -> [BindGroup; CASCADES] {
+        std::array::from_fn(|layer| {
+            let index = util::DeviceExt::create_buffer_init(
+                device,
+                &util::BufferInitDescriptor {
+                    label: Some("Cascade index"),
+                    contents: bytemuck::cast_slice(&[layer as u32, 0, 0, 0]),
+                    usage: BufferUsages::UNIFORM,
+                },
+            );
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("Sunlight pass"),
+                layout: cascade,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: self.frame.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 6,
+                        resource: BindingResource::Sampler(&self.lookup),
+                    },
+                    BindGroupEntry {
+                        binding: 12,
+                        resource: index.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 22,
+                        resource: BindingResource::TextureView(&self.weather),
+                    },
+                    BindGroupEntry {
+                        binding: 18,
+                        resource: BindingResource::TextureView(&self.chart),
+                    },
+                ],
+            })
+        })
+    }
+
+    /// Group 0 of a pass that writes heights or depths by a frame of its own.
+    pub fn below(&self, device: &Device, cascade: &BindGroupLayout, frame: &Buffer) -> BindGroup {
+        let index = util::DeviceExt::create_buffer_init(
+            device,
+            &util::BufferInitDescriptor {
+                label: Some("Cascade index"),
+                contents: &[0; 16],
+                usage: BufferUsages::UNIFORM,
+            },
+        );
+        let entry = |binding, resource| BindGroupEntry { binding, resource };
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Pass below the ground"),
+            layout: cascade,
+            entries: &[
+                entry(0, frame.as_entire_binding()),
+                entry(6, BindingResource::Sampler(&self.lookup)),
+                entry(12, index.as_entire_binding()),
+                entry(18, BindingResource::TextureView(&self.chart)),
+                entry(22, BindingResource::TextureView(&self.weather)),
+            ],
+        })
+    }
+
+    /// `casters` is what rays may meet, on a card that has them.
+    pub fn group(
+        &self,
+        device: &Device,
+        layout: &BindGroupLayout,
+        casters: Option<&Tlas>,
+    ) -> BindGroup {
+        let view = BindingResource::TextureView;
+        // In clear weather the shader skips these. Share compatible bindings.
+        let [air, rain, fields] = self
+            .clouds
+            .as_ref()
+            .map_or([&self.noise, &self.noise, &self.reflectance], |views| {
+                views.each_ref()
+            });
+        let mut entries = vec![
+            (0, self.frame.as_entire_binding()),
+            (1, view(&self.shadow)),
+            (2, BindingResource::Sampler(&self.compare)),
+            (3, view(&self.packs)),
+            (4, BindingResource::Sampler(&self.repeat)),
+            (5, view(&self.reflectance)),
+            (6, BindingResource::Sampler(&self.lookup)),
+            (8, view(&self.sky)),
+            (9, view(&self.access)),
+            (10, view(&self.irradiance)),
+            (11, view(&self.noise)),
+            (13, view(&self.imprints)),
+            (14, view(&self.haze)),
+            (15, view(&self.wakes)),
+            (16, view(&self.veils)),
+            (17, view(&self.tracks)),
+            (18, view(&self.chart)),
+            (19, view(&self.net)),
+            (20, view(&self.churns)),
+            (21, view(air)),
+            (26, view(rain)),
+            (27, view(fields)),
+            (28, view(self.shroud.as_ref().unwrap_or(&self.packs))),
+            (22, view(&self.weather)),
+            (23, view(&self.sheets)),
+            (24, view(&self.swells)),
+            (29, view(&self.marks)),
+        ];
+        entries.extend(casters.iter().map(|c| (25, c.as_binding())));
+        let entries: Vec<_> = entries
+            .into_iter()
+            .map(|(binding, resource)| BindGroupEntry { binding, resource })
+            .collect();
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Frame and lighting"),
+            layout,
+            entries: &entries,
+        })
+    }
+}
+
+/// Multisampled colour and depth of the opaque pass.
+pub struct Coverage {
+    pub color: TextureView,
+    pub depth: TextureView,
+    pub group: BindGroup,
+}
+impl Coverage {
+    pub fn layout(device: &Device) -> BindGroupLayout {
+        let entry = |binding, sample_type| BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type,
+                view_dimension: TextureViewDimension::D2,
+                multisampled: true,
+            },
+            count: None,
+        };
+        device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Covered samples"),
+            entries: &[
+                entry(0, TextureSampleType::Float { filterable: false }),
+                entry(1, TextureSampleType::Depth),
+            ],
+        })
+    }
+    pub fn new(device: &Device, layout: &BindGroupLayout, size: [u32; 2]) -> Self {
+        let make = |label, format| {
+            whole(&device.create_texture(&TextureDescriptor {
+                label: Some(label),
+                size: Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: SAMPLES,
+                dimension: TextureDimension::D2,
+                format,
+                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            }))
+        };
+        let color = make("Covered radiance", HDR);
+        let depth = make("Covered depth", DEPTH);
+        let group = group(
+            device,
+            layout,
+            &[
+                BindingResource::TextureView(&color),
+                BindingResource::TextureView(&depth),
+            ],
+        );
+        Self {
+            color,
+            depth,
+            group,
+        }
+    }
+}
+
+pub struct Layer {
+    pub(crate) color: Texture,
+    pub(crate) depth: Texture,
+    pub view: TextureView,
+    pub z: TextureView,
+    pub group: BindGroup,
+}
+
+impl Layer {
+    pub fn new(
+        device: &Device,
+        layout: &BindGroupLayout,
+        size: [u32; 2],
+        usage: TextureUsages,
+        clouds: &TextureView,
+    ) -> Self {
+        let usage = usage | TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT;
+        let color = texture(device, "Radiance", size, HDR, usage);
+        let depth = texture(device, "Occlusion", size, DEPTH, usage);
+        let view = color.create_view(&Default::default());
+        let z = depth.create_view(&Default::default());
+        let group = Self::seen(device, layout, [&view, &z, clouds]);
+        Self {
+            color,
+            depth,
+            view,
+            z,
+            group,
+        }
+    }
+    /// What a pass sees behind it: a picture, its depths, and a coarser one of soft
+    /// things before it.
+    pub fn seen(
+        device: &Device,
+        layout: &BindGroupLayout,
+        [view, z, soft]: [&TextureView; 3],
+    ) -> BindGroup {
+        let sampler = device.create_sampler(&SamplerDescriptor {
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            ..Default::default()
+        });
+        let texture = BindingResource::TextureView;
+        group(
+            device,
+            layout,
+            &[
+                texture(view),
+                texture(z),
+                BindingResource::Sampler(&sampler),
+                texture(soft),
+            ],
+        )
+    }
+    pub fn copy_to(&self, encoder: &mut CommandEncoder, dst: &Self) {
+        self.copy_color_to(encoder, dst);
+        self.copy_depth_to(encoder, dst);
+    }
+    pub fn copy_color_to(&self, encoder: &mut CommandEncoder, dst: &Self) {
+        encoder.copy_texture_to_texture(
+            self.color.as_image_copy(),
+            dst.color.as_image_copy(),
+            self.color.size(),
+        );
+    }
+    pub fn copy_depth_to(&self, encoder: &mut CommandEncoder, dst: &Self) {
+        encoder.copy_texture_to_texture(
+            self.depth.as_image_copy(),
+            dst.depth.as_image_copy(),
+            self.depth.size(),
+        );
+    }
+}
+
+/// Optional 1-sample motion, normal and base colour + roughness targets.
+pub struct Gbuffer {
+    pub motion: Texture,
+    pub normal: Texture,
+    pub albedo: Texture,
+    pub motion_view: TextureView,
+    pub normal_view: TextureView,
+    pub albedo_view: TextureView,
+    pub debug_params: Buffer,
+    pub debug_group: BindGroup,
+}
+
+impl Gbuffer {
+    pub fn debug_layout(device: &Device) -> BindGroupLayout {
+        let unfilterable = TextureSampleType::Float { filterable: false };
+        device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("G-buffer debug"),
+            entries: &[
+                texture_entry(0, unfilterable, TextureViewDimension::D2),
+                texture_entry(1, unfilterable, TextureViewDimension::D2),
+                texture_entry(2, unfilterable, TextureViewDimension::D2),
+                texture_entry(3, TextureSampleType::Depth, TextureViewDimension::D2),
+                uniform_entry(4),
+            ],
+        })
+    }
+
+    pub fn new(
+        device: &Device,
+        layout: &BindGroupLayout,
+        size: [u32; 2],
+        depth: &TextureView,
+    ) -> Self {
+        let usage = TextureUsages::RENDER_ATTACHMENT
+            | TextureUsages::TEXTURE_BINDING
+            | TextureUsages::COPY_SRC;
+        let motion = texture(device, "Motion vectors", size, MOTION, usage);
+        let normal = texture(device, "World normals", size, GBUFFER, usage);
+        let albedo = texture(device, "Base colour and roughness", size, GBUFFER, usage);
+        let motion_view = whole(&motion);
+        let normal_view = whole(&normal);
+        let albedo_view = whole(&albedo);
+        let debug_params = device.create_buffer(&BufferDescriptor {
+            label: Some("Debug view parameters"),
+            size: 16,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let debug_group = group(
+            device,
+            layout,
+            &[
+                BindingResource::TextureView(&motion_view),
+                BindingResource::TextureView(&normal_view),
+                BindingResource::TextureView(&albedo_view),
+                BindingResource::TextureView(depth),
+                debug_params.as_entire_binding(),
+            ],
+        );
+        Self {
+            motion,
+            normal,
+            albedo,
+            motion_view,
+            normal_view,
+            albedo_view,
+            debug_params,
+            debug_group,
+        }
+    }
+}
+
+pub fn pass_gbuffer<'a>(
+    cmd: &'a mut CommandEncoder,
+    meter: &mut Meter,
+    label: &'static str,
+    targets: [&TextureView; 4],
+    depth: &TextureView,
+    clear: bool,
+) -> RenderPass<'a> {
+    let clears = [
+        Color::BLACK,
+        Color {
+            r: f64::from(MOTION_UNKNOWN),
+            g: f64::from(MOTION_UNKNOWN),
+            b: 0.,
+            a: 0.,
+        },
+        Color::TRANSPARENT,
+        Color::TRANSPARENT,
+    ];
+    let colors: [Option<RenderPassColorAttachment<'_>>; 4] = std::array::from_fn(|i| {
+        Some(RenderPassColorAttachment {
+            view: targets[i],
+            depth_slice: None,
+            resolve_target: None,
+            ops: Operations {
+                load: if clear {
+                    LoadOp::Clear(clears[i])
+                } else {
+                    LoadOp::Load
+                },
+                store: StoreOp::Store,
+            },
+        })
+    });
+    cmd.begin_render_pass(&RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &colors,
+        depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+            view: depth,
+            depth_ops: Some(Operations {
+                load: if clear {
+                    LoadOp::Clear(0.)
+                } else {
+                    LoadOp::Load
+                },
+                store: StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: meter.pass(label),
+        ..Default::default()
+    })
+}
+
+pub fn pass<'a>(
+    cmd: &'a mut CommandEncoder,
+    meter: &mut Meter,
+    label: &'static str,
+    target: Option<&TextureView>,
+    depth: Option<&TextureView>,
+    clear: bool,
+) -> RenderPass<'a> {
+    let attachment = target.map(|v| RenderPassColorAttachment {
+        view: v,
+        depth_slice: None,
+        resolve_target: None,
+        ops: Operations {
+            load: if clear {
+                LoadOp::Clear(Color::BLACK)
+            } else {
+                LoadOp::Load
+            },
+            store: StoreOp::Store,
+        },
+    });
+    let colors = [attachment];
+    cmd.begin_render_pass(&RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: if target.is_some() { &colors } else { &[] },
+        depth_stencil_attachment: depth.map(|v| RenderPassDepthStencilAttachment {
+            view: v,
+            depth_ops: Some(Operations {
+                load: if clear {
+                    LoadOp::Clear(if target.is_some() { 0. } else { 1. })
+                } else {
+                    LoadOp::Load
+                },
+                store: StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: meter.pass(label),
+        ..Default::default()
+    })
+}

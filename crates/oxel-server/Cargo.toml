@@ -1,0 +1,24 @@
+[package]
+name = "oxel-server"
+description = "Headless Oxel world and multiplayer loopback proof"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+glam.workspace = true
+oxel-boat.workspace = true
+oxel-chunks = { workspace = true, features = ["disk"] }
+oxel-ground.workspace = true
+oxel-net.workspace = true
+oxel-soil.workspace = true
+oxel-vehicle.workspace = true
+redb.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

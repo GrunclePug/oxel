@@ -1,0 +1,1 @@
+[{"tick":0,"relocate":[-30,0,68],"craft":"boat"},{"tick":1,"set":{"boat/engine/total power":4400000},"steer":1,"throttle":1}]

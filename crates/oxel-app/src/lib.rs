@@ -2,7 +2,6 @@
 //!
 //! A game's `main` is one call: `oxel_app::run::<MyGame>(&Client::new(name, version, assets).bindings(BINDINGS))`.
 
-mod bindings;
 mod boot;
 mod cli;
 mod clock;
@@ -11,7 +10,6 @@ mod device;
 mod headless;
 mod pause;
 mod profile;
-mod router;
 pub mod saves;
 mod session;
 pub mod settings;
@@ -28,6 +26,7 @@ pub use clap;
 use clap::{CommandFactory, FromArgMatches};
 use oxel_asset::AssetSet;
 use oxel_core::{Action, Game, InputScript};
+use oxel_input::{bindings, router};
 pub use oxel_ui::{UiDrawList, menu, ui};
 
 pub use bindings::{Input, InputState, KeyCode, MouseButton, RELEASE_KEY};

@@ -1,0 +1,9 @@
+[
+  {"tick":0,"craft":"boat","watch":{"from":[-3.5,13],"height":5.5},"throttle":0.24,"steer":-0.75},
+  {"tick":110,"steer":0},
+  {"tick":210,"throttle":0},
+  {"tick":240,"throttle":-0.28},
+  {"tick":515,"throttle":0},
+  {"tick":545,"watch":{"beside":[7,6,-9]},"throttle":0.32,"steer":0.32},
+  {"tick":665,"steer":0}
+]

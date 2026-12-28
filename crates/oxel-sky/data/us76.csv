@@ -1,0 +1,51 @@
+# U.S. Standard Atmosphere 1976 (NOAA-S/T 76-1562), https://ntrs.nasa.gov/citations/19770009539, 1976, typed from tables 2 to 5 and I to III. z_km is geometric height and h_km geopotential height. No sound speed or viscosity is tabulated from 86 km up. Its foreword states: identical to ICAO 1964 up to 32 km, to the 1962 standard below 50 km, and to ISO 2533 (1973) up to 50 km with its addendum up to 80 km
+part,name,z_km,h_km,t_K,p_Pa,rho_kg_m3,sound_m_s,viscosity_Pa_s,molar_mass_kg_kmol,value,unit
+table,,0,0,288.15,101325,1.225,340.29,1.7894e-5,28.964,,
+table,,2,1.999,275.154,79501,1.0066,332.53,1.7260e-5,28.964,,
+table,,5,4.996,255.676,54048,0.73643,320.55,1.6282e-5,28.964,,
+table,,8,7.99,236.215,35651,0.52579,308.11,1.5271e-5,28.964,,
+table,,11,10.981,216.774,22699,0.3648,295.15,1.4223e-5,28.964,,
+table,,15,14.965,216.65,12111,0.19476,295.07,1.4216e-5,28.964,,
+table,,20,19.937,216.65,5529.3,0.08891,295.07,1.4216e-5,28.964,,
+table,,32,31.84,228.49,889.06,0.013555,303.02,1.4859e-5,28.964,,
+table,,47,46.655,269.684,115.85,0.0014965,329.21,1.6989e-5,28.964,,
+table,,60,59.439,247.021,21.958,0.00030968,315.07,1.5837e-5,28.964,,
+table,,71,70.216,216.846,4.4795,7.1966e-05,295.20,1.4227e-5,28.964,,
+table,,80,79.006,198.639,1.0524,1.8458e-05,282.54,1.3208e-5,28.964,,
+table,,86,84.852,186.87,0.37338,6.958e-06,,,28.95,,
+table,,100,98.451,195.08,0.032011,5.604e-07,,,28.40,,
+table,,120,117.777,360.0,0.0025382,2.222e-08,,,26.20,,
+table,,150,146.542,634.39,0.00045422,2.076e-09,,,24.10,,
+table,,200,193.899,854.56,8.4736e-05,2.541e-10,,,21.30,,
+table,,300,286.48,976.01,8.7704e-06,1.916e-11,,,17.73,,
+table,,400,376.32,995.83,1.4518e-06,2.803e-12,,,15.98,,
+table,,500,463.54,999.24,3.0236e-07,5.215e-13,,,14.33,,
+table,,700,630.563,999.97,3.1908e-08,3.07e-14,,,8.00,,
+table,,1000,864.071,1000.0,7.5138e-09,3.561e-15,,,3.94,,
+layer,0,,0,288.15,,,,,,-6.5,K/km of geopotential height
+layer,1,,11,216.65,,,,,,0,K/km of geopotential height
+layer,2,,20,216.65,,,,,,1,K/km of geopotential height
+layer,3,,32,228.65,,,,,,2.8,K/km of geopotential height
+layer,4,,47,270.65,,,,,,0,K/km of geopotential height
+layer,5,,51,270.65,,,,,,-2.8,K/km of geopotential height
+layer,6,,71,214.65,,,,,,-2,K/km of geopotential height
+layer,7,86,84.852,186.8673,,,,,,0,K/km of geometric height
+layer,8,91,,186.8673,,,,,,,ellipse T = 263.1905 - 76.3232 sqrt(1 - ((z-91)/19.9429)^2)
+layer,9,110,,240.0,,,,,,12,K/km of geometric height
+layer,10,120,,360.0,,,,,,0.01875,1/km in T = 1000 - 640 exp(-0.01875 (z-120)(6356.766+120)/(6356.766+z))
+constant,surface temperature,,,,,,,,,288.15,K
+constant,surface pressure,,,,,,,,,101325,Pa
+constant,gravity at the surface,,,,,,,,,9.80665,m/s2
+constant,radius for geopotential height,,,,,,,,,6356766,m
+constant,gas constant,,,,,,,,,8314.32,J/(kmol K)
+constant,molar mass below 80 km,,,,,,,,,28.9644,kg/kmol
+constant,ratio of specific heats,,,,,,,,,1.4,1
+constant,Sutherland temperature,,,,,,,,,110.4,K
+constant,Sutherland factor,,,,,,,,,1.458e-06,kg/(s m K^0.5)
+constant,temperature at 86 km,,,,,,,,,186.8673,K
+constant,temperature at 110 km,,,,,,,,,240,K
+constant,temperature far up,,,,,,,,,1000,K
+constant,volume share N2,,,,,,,,,0.78084,1
+constant,volume share O2,,,,,,,,,0.209476,1
+constant,volume share Ar,,,,,,,,,0.00934,1
+constant,volume share CO2,,,,,,,,,0.000314,1

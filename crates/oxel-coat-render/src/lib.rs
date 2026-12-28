@@ -1,0 +1,914 @@
+//! Coated things in the picture of `oxel-ground-render`, all by the same rules.
+//!
+//! ```no_run
+//! # fn main() -> anyhow::Result<()> {
+//! # use oxel_coat::{*, shapes::Mesh};
+//! # use oxel_coat_render::*;
+//! # use oxel_ground_render::{Actors, Gpu, Renderer};
+//! # let (gpu, renderer, coat): (Gpu, Renderer, Coat) = unimplemented!();
+//! # let (mesh, at): (Mesh, oxel_ground::Location) = unimplemented!();
+//! let mut coats = Coats::default();
+//! // Without its pipelines it draws nothing.
+//! coats.restyle(&renderer.kit(&gpu))?;
+//! let shape = coats.shape(&gpu, &mesh, coat.surface());
+//! let thing = coats.thing(&gpu, shape, Paint { colour: [0.3, 0.02, 0.02], rough: 0.3, metal: 0. });
+//! coats.show(&gpu, thing, &coat, at, [0., 0., 0., 1.]);
+//! // renderer.draw(&gpu, commands, view, scene, &mut coats);
+//! // Something that has a shader of its own, like the body of a car, wears its coat over that.
+//! let over = coats.layer(&gpu, shape);
+//! # Ok(()) }
+//! ```
+
+mod rays;
+mod snapshot;
+pub use snapshot::{Sample, Snapshot};
+
+use anyhow::Result;
+use bytemuck::{Pod, Zeroable};
+use glam::{Affine3A, Mat4, Quat, Vec3};
+use oxel_coat::{Coat, STUFFS, Stuff, Surface, TEXELS, TILE, shapes::Mesh};
+use oxel_ground::Location;
+use oxel_ground_render::{
+    Actors, Ball, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, MOTION,
+    OCCLUDERS, SAMPLES, Scene, View, Visibility, camera::FAR, checked,
+};
+use std::{collections::HashMap, sync::Arc};
+use wgpu::{util::DeviceExt, *};
+
+/// What a thing looks like where nothing sticks to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Paint {
+    /// Linear.
+    pub colour: [f32; 3],
+    pub rough: f32,
+    pub metal: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Corner {
+    position: [f32; 3],
+    normal: [f32; 3],
+    lift: [f32; 3],
+    uv: [f32; 2],
+    home: [f32; 2],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Place {
+    turn: [f32; 4],
+    offset: [f32; 3],
+    prev_turn: [f32; 4],
+    prev_offset: [f32; 4],
+}
+/// Layers of the texture, see `coat.wgsl`.
+const LAYERS: u32 = 3;
+type Texel = [half::f16; 4];
+
+struct Shape {
+    bounds: Ball,
+    surface: Arc<Surface>,
+    corners: Buffer,
+    indices: Buffer,
+    count: u32,
+    /// Those from here on lie on glass.
+    glass: u32,
+    vertices: u32,
+    caster: Option<Caster>,
+    /// The texel that each place of the picture shows, or none.
+    shows: Vec<u32>,
+    /// Tiles that show texels of a tile besides itself.
+    beside: HashMap<u32, Vec<u32>>,
+}
+struct Thing {
+    /// Largest lift in each uploaded tile, including aliases and half-float rounding.
+    depth: Vec<f32>,
+    lift: f32,
+    bounds: Ball,
+    eye: bool,
+    shadow: [bool; 4],
+    shape: usize,
+    /// Somebody else draws the thing itself.
+    over: bool,
+    maps: Texture,
+    paint: Buffer,
+    group: Option<BindGroup>,
+    shown: Sample,
+    /// Layer LAYERS holds the first layer as it was in the previous picture.
+    changed: bool,
+    raised: Option<rays::Raised>,
+    previous: Option<(Location, [f64; 4])>,
+    at: Option<(Location, [f64; 4])>,
+}
+struct Pipelines {
+    opaque: RenderPipeline,
+    layer: RenderPipeline,
+    glass: RenderPipeline,
+    opaque_gbuffer: RenderPipeline,
+    layer_gbuffer: RenderPipeline,
+    film: RenderPipeline,
+    glass_motion: RenderPipeline,
+    shadow: RenderPipeline,
+    lift: Option<rays::Lift>,
+    layout: BindGroupLayout,
+    sampler: Sampler,
+}
+
+/// Whoever draws a thing keeps its shape.
+const KNOWN: &str = "a shape that nobody forgot";
+
+/// Draws any number of coated things.
+#[derive(Default)]
+pub struct Coats {
+    /// Whatever is forgotten leaves its place to the next.
+    shapes: Vec<Option<Shape>>,
+    things: Vec<Option<Thing>>,
+    places: Option<Buffer>,
+    placed: Vec<Place>,
+    drawn: Vec<usize>,
+    due: Vec<u32>,
+    look: Option<Pipelines>,
+}
+
+impl Coats {
+    /// Keep a mesh and the texture that lies over it. The finer the mesh, the better it
+    /// swells with what sticks to it.
+    pub fn shape(&mut self, gpu: &Gpu, mesh: &Mesh, surface: &Arc<Surface>) -> usize {
+        // Corners at one place rise together, or the coat would open along an edge.
+        let key = |i: u32| mesh.corners[i as usize].map(|v| (f64::from(v) * 1e5).round() as i64);
+        let mut lifts: HashMap<_, Vec3> = HashMap::new();
+        let mut homes = HashMap::new();
+        for (t, places) in mesh.triangles.iter().zip(&surface.places) {
+            for (i, uv) in t.iter().zip(places) {
+                let normal = Vec3::from(mesh.normals[*i as usize]);
+                let lift = lifts.entry(key(*i)).or_default();
+                if lift.normalize_or_zero().dot(normal) < 0.99 {
+                    *lift += normal;
+                }
+                homes.entry(key(*i)).or_insert(*uv);
+            }
+        }
+        let (mut corners, mut indices, mut known) = (vec![], vec![], HashMap::new());
+        for (t, places) in mesh.triangles.iter().zip(&surface.places) {
+            for (i, uv) in t.iter().zip(places) {
+                let index = *known.entry((*i, uv.map(f32::to_bits))).or_insert_with(|| {
+                    corners.push(Corner {
+                        position: mesh.corners[*i as usize],
+                        normal: mesh.normals[*i as usize],
+                        lift: lifts[&key(*i)].normalize_or_zero().to_array(),
+                        uv: *uv,
+                        home: homes[&key(*i)],
+                    });
+                    corners.len() as u32 - 1
+                });
+                indices.push(index);
+            }
+        }
+        let none = u32::MAX;
+        let there = surface.spots.iter().enumerate();
+        let mut shows: Vec<u32> = there
+            .map(|(i, s)| if s.area > 0. { i as u32 } else { none })
+            .collect();
+        let mut beside: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (place, from) in &surface.aliases {
+            shows[*place as usize] = *from;
+            let [to, of] = [*place, *from].map(|i| i / TEXELS as u32);
+            let others = beside.entry(of).or_default();
+            if to != of && !others.contains(&to) {
+                others.push(to);
+            }
+        }
+        let make = |label, usage, contents: &[u8]| {
+            gpu.device.create_buffer_init(&util::BufferInitDescriptor {
+                label: Some(label),
+                usage,
+                contents,
+            })
+        };
+        let new = Shape {
+            bounds: Ball::enclosing(&corners.iter().map(|c| c.position).collect::<Vec<_>>()),
+            surface: surface.clone(),
+            corners: make(
+                "Coated corners",
+                BufferUsages::VERTEX | gpu.traced(),
+                bytemuck::cast_slice(&corners),
+            ),
+            indices: make(
+                "Coated triangles",
+                BufferUsages::INDEX
+                    | BufferUsages::COPY_SRC
+                    | (gpu.traced() & BufferUsages::STORAGE),
+                bytemuck::cast_slice(&indices),
+            ),
+            count: indices.len() as u32,
+            glass: indices.len() as u32,
+            vertices: corners.len() as u32,
+            caster: None,
+            shows,
+            beside,
+        };
+        let free = self.shapes.iter().position(Option::is_none);
+        let i = free.unwrap_or(self.shapes.len());
+        if free.is_none() {
+            self.shapes.push(None);
+        }
+        self.shapes[i] = Some(new);
+        i
+    }
+    /// No thing has this shape any more.
+    pub fn forget_shape(&mut self, shape: usize) {
+        self.shapes[shape] = None;
+    }
+    /// The triangles of a shape from this one on are glass. What lies on a [layer](Self::layer)
+    /// there is drawn after all glass.
+    pub fn glaze(&mut self, index: usize, first: usize) {
+        if let Some(shape) = &mut self.shapes[index] {
+            let glass = 3 * first as u32;
+            if shape.glass != glass {
+                shape.glass = glass;
+                for thing in self
+                    .things
+                    .iter_mut()
+                    .flatten()
+                    .filter(|thing| thing.shape == index)
+                {
+                    thing.previous = None;
+                    thing.raised = None;
+                }
+            }
+        }
+    }
+    /// Only what lies on a thing of a shape, for things that somebody else draws. It has
+    /// to be drawn after them.
+    pub fn layer(&mut self, gpu: &Gpu, shape: usize) -> usize {
+        let none = Paint {
+            colour: [0.; 3],
+            rough: 0.5,
+            metal: -1.,
+        };
+        self.thing(gpu, shape, none)
+    }
+    /// One more thing of a shape, clean so far.
+    pub fn thing(&mut self, gpu: &Gpu, shape: usize, paint: Paint) -> usize {
+        let over = paint.metal < 0.;
+        let surface = &self.shapes[shape].as_ref().expect(KNOWN).surface;
+        let [width, height] = surface.texels().map(|v| v as u32);
+        let maps = gpu.device.create_texture(&TextureDescriptor {
+            label: Some("Coat"),
+            size: Extent3d {
+                width,
+                height,
+                depth_or_array_layers: LAYERS + 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba16Float,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_DST
+                | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let [r, g, b] = paint.colour;
+        let numbers = [
+            r,
+            g,
+            b,
+            paint.rough,
+            1. / width as f32,
+            1. / height as f32,
+            paint.metal,
+            surface.pitch as f32,
+        ];
+        let paint = gpu.device.create_buffer_init(&util::BufferInitDescriptor {
+            label: Some("Paint"),
+            usage: BufferUsages::UNIFORM,
+            contents: bytemuck::cast_slice(&numbers),
+        });
+        let new = Thing {
+            depth: vec![0.; surface.tiles()],
+            lift: 0.,
+            bounds: Ball::default(),
+            eye: true,
+            shadow: [true; 4],
+            shape,
+            over,
+            maps,
+            paint,
+            group: None,
+            shown: Snapshot::default().sample(),
+            previous: None,
+            changed: false,
+            raised: None,
+            at: None,
+        };
+        let free = self.things.iter().position(Option::is_none);
+        let i = free.unwrap_or(self.things.len());
+        if free.is_none() {
+            self.things.push(None);
+        }
+        self.things[i] = Some(new);
+        i
+    }
+    /// It is no longer there. Its number may come back for another thing.
+    pub fn forget(&mut self, thing: usize) {
+        self.things[thing] = None;
+    }
+    /// Move a thing without a look at what sticks to it.
+    pub fn place(&mut self, thing: usize, at: Location, turn: [f64; 4]) {
+        if let Some(thing) = &mut self.things[thing] {
+            thing.at = Some((at, turn));
+        }
+    }
+    /// Show a thing at a place in the next frames, with what sticks to it now. Only tiles
+    /// that changed since the last time go to the card.
+    pub fn show(&mut self, gpu: &Gpu, thing: usize, coat: &Coat, at: Location, turn: [f64; 4]) {
+        if let Some(old) = &self.things[thing] {
+            self.show_sample(gpu, thing, old.shown.next(coat), at, turn);
+        }
+    }
+
+    /// Show the snapshot or the blend selected by the same clock as the pose.
+    pub fn show_sample(
+        &mut self,
+        gpu: &Gpu,
+        thing: usize,
+        sample: Sample,
+        at: Location,
+        turn: [f64; 4],
+    ) {
+        let Some(thing) = &mut self.things[thing] else {
+            return;
+        };
+        let shape = self.shapes[thing.shape].as_ref().expect(KNOWN);
+        thing.at = Some((at, turn));
+        let due = &mut self.due;
+        due.clear();
+        sample.changes(&thing.shown, due);
+        thing.shown = sample;
+        if due.is_empty() {
+            return;
+        }
+        thing.changed = true;
+        if let Some(raised) = &mut thing.raised {
+            raised.dirty = true;
+        }
+        for i in 0..due.len() {
+            if let Some(others) = shape.beside.get(&due[i]) {
+                due.extend_from_slice(others);
+            }
+        }
+        due.sort_unstable();
+        due.dedup();
+        let wide = shape.surface.size[0];
+        for &place in due.iter() {
+            let mut texels = [[[half::f16::ZERO; 4]; TEXELS]; LAYERS as usize];
+            for i in 0..TEXELS {
+                let from = shape.shows[place as usize * TEXELS + i];
+                if from != u32::MAX {
+                    for (layer, texel) in texels.iter_mut().zip(thing.shown.pixel(from)) {
+                        layer[i] = texel;
+                    }
+                }
+            }
+            thing.depth[place as usize] = texels[0]
+                .iter()
+                .map(|t| t[0].to_f32().abs())
+                .fold(0., f32::max);
+            gpu.queue.write_texture(
+                TexelCopyTextureInfo {
+                    origin: Origin3d {
+                        x: (place as usize % wide * TILE) as u32,
+                        y: (place as usize / wide * TILE) as u32,
+                        z: 0,
+                    },
+                    ..thing.maps.as_image_copy()
+                },
+                bytemuck::cast_slice(&texels),
+                TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some((TILE * size_of::<Texel>()) as u32),
+                    rows_per_image: Some(TILE as u32),
+                },
+                Extent3d {
+                    width: TILE as u32,
+                    height: TILE as u32,
+                    depth_or_array_layers: LAYERS,
+                },
+            );
+        }
+        thing.lift = thing.depth.iter().copied().fold(0., f32::max);
+    }
+    fn draw(
+        &self,
+        pass: &mut RenderPass<'_>,
+        over: bool,
+        glass: bool,
+        cascade: Option<usize>,
+        pipeline: impl Fn(&Pipelines) -> &RenderPipeline,
+    ) {
+        let (Some(look), Some(places)) = (&self.look, &self.places) else {
+            return;
+        };
+        pass.set_pipeline(pipeline(look));
+        pass.set_vertex_buffer(1, places.slice(..));
+        for (n, i) in self.drawn.iter().enumerate() {
+            let Some(thing) = self.things[*i].as_ref().filter(|t| t.over == over) else {
+                continue;
+            };
+            if !cascade.map_or(thing.eye, |k| thing.shadow[k]) {
+                continue;
+            }
+            let shape = self.shapes[thing.shape].as_ref().expect(KNOWN);
+            pass.set_bind_group(1, &thing.group, &[]);
+            pass.set_vertex_buffer(0, shape.corners.slice(..));
+            pass.set_index_buffer(shape.indices.slice(..), IndexFormat::Uint32);
+            let part = match (over, glass) {
+                (false, _) => 0..shape.count,
+                (true, false) => 0..shape.glass,
+                (true, true) => shape.glass..shape.count,
+            };
+            if !part.is_empty() {
+                pass.draw_indexed(part, 0, n as u32..n as u32 + 1);
+            }
+        }
+    }
+}
+
+/// What one texel of a coat looks like.
+fn texel(coat: &Coat, spot: u32) -> [Texel; LAYERS as usize] {
+    let stock = coat.stock(spot);
+    let mass = stock.mass();
+    if mass <= 0. {
+        return [[half::f16::ZERO; 4]; LAYERS as usize];
+    }
+    let state = stock.state(coat.base(), coat.habits(), 0.);
+    let [minerals @ .., snow] = stock.hides();
+    let soil: f32 = minerals.iter().sum();
+    let cover = |depth: f32| -(-depth).exp_m1();
+    let solid: f32 = stock.kg[..4].iter().sum();
+    let water = stock.kg[STUFFS - 1] - state.free;
+    let wet = (water / (0.3 * solid + 0.07 * stock.kg[Stuff::Snow as usize]).max(1e-6)).min(1.);
+    let share = cover(soil) / soil.max(1e-9);
+    let [g, s, d, m] = minerals.map(|v| v * share);
+    [
+        [state.deep, state.free, wet, cover(snow)],
+        [g, s, d, m],
+        [stock.kg[Stuff::Ice as usize], cover(soil), 0., 0.],
+    ]
+    .map(|texel| texel.map(half::f16::from_f32))
+}
+
+impl Actors for Coats {
+    fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
+        if !kit.rays {
+            for shape in self.shapes.iter_mut().flatten() {
+                shape.caster = None;
+            }
+        }
+        let device = &kit.gpu.device;
+        let occluders = format!("const OCCLUDERS={OCCLUDERS}u;");
+        let code = [
+            kit.prelude,
+            &occluders,
+            include_str!("lift.wgsl"),
+            include_str!("coat.wgsl"),
+        ]
+        .join("\n");
+        let module = checked(kit.gpu, "Coats", || {
+            device.create_shader_module(ShaderModuleDescriptor {
+                label: Some("Coats"),
+                source: ShaderSource::Wgsl(code.into()),
+            })
+        })?;
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Coat"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let sampler = device.create_sampler(&SamplerDescriptor {
+            label: Some("Coat"),
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            ..Default::default()
+        });
+        let make = |label,
+                    group,
+                    vertex,
+                    fragment: Option<&str>,
+                    samples,
+                    compare,
+                    bias,
+                    writes,
+                    targets: &[Option<ColorTargetState>]| {
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                    label: Some(label),
+                    bind_group_layouts: &[Some(group), Some(&layout)],
+                    immediate_size: 0,
+                })),
+                vertex: VertexState {
+                    module: &module,
+                    entry_point: Some(vertex),
+                    buffers: &[
+                        Some(VertexBufferLayout {
+                            array_stride: size_of::<Corner>() as u64,
+                            step_mode: VertexStepMode::Vertex,
+                            attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Float32x2,4=>Float32x2],
+                        }),
+                        Some(VertexBufferLayout {
+                            array_stride: size_of::<Place>() as u64,
+                            step_mode: VertexStepMode::Instance,
+                            attributes: &vertex_attr_array![5=>Float32x4,6=>Float32x3,7=>Float32x4,8=>Float32x4],
+                        }),
+                    ],
+                    compilation_options: Default::default(),
+                },
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(writes),
+                    depth_compare: Some(compare),
+                    stencil: Default::default(),
+                    bias,
+                }),
+                multisample: MultisampleState { count: samples, ..Default::default() },
+                fragment: fragment.map(|entry| FragmentState {
+                    module: &module,
+                    entry_point: Some(entry),
+                    targets,
+                    compilation_options: Default::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let raised = DepthBiasState {
+            constant: 2,
+            slope_scale: 1.6,
+            clamp: 0.,
+        };
+        // Nearer to the eye than what it lies on.
+        let above = DepthBiasState {
+            constant: 2,
+            slope_scale: 1.,
+            clamp: 0.,
+        };
+        // Keep the alpha channel of what lies underneath, since the sky-shelter pass reads
+        // its light share there, and leave its depth alone so thin dust edges draw no lines.
+        let over = BlendState {
+            color: BlendState::PREMULTIPLIED_ALPHA_BLENDING.color,
+            alpha: BlendComponent {
+                src_factor: BlendFactor::Zero,
+                dst_factor: BlendFactor::One,
+                operation: BlendOperation::Add,
+            },
+        };
+        let colour = |format, blend| {
+            Some(ColorTargetState {
+                format,
+                blend,
+                write_mask: ColorWrites::ALL,
+            })
+        };
+        let mut layered = GBUFFER_TARGETS;
+        // Blend colour only. A motion vector and the unknown sentinel must never mix.
+        layered[0] = colour(HDR, Some(over));
+        let film = layered.clone().map(|target| {
+            target.map(|mut t| {
+                if t.blend.is_none() {
+                    t.write_mask = ColorWrites::empty();
+                }
+                t
+            })
+        });
+        let [
+            opaque,
+            layer,
+            glass,
+            opaque_gbuffer,
+            layer_gbuffer,
+            film,
+            glass_motion,
+            shadow,
+        ] = checked(kit.gpu, "Coats", || {
+            let main = |label, samples, bias, writes, targets: &[Option<ColorTargetState>]| {
+                let motion = targets.len() > 1;
+                make(
+                    label,
+                    kit.scene,
+                    if motion { "coat_motion_vs" } else { "coat_vs" },
+                    Some(if motion { "coat_gbuffer_fs" } else { "coat_fs" }),
+                    samples,
+                    CompareFunction::GreaterEqual,
+                    bias,
+                    writes,
+                    targets,
+                )
+            };
+            [
+                main(
+                    "Coats",
+                    SAMPLES,
+                    DepthBiasState::default(),
+                    true,
+                    &[colour(HDR, None)],
+                ),
+                main(
+                    "Coats over other things",
+                    SAMPLES,
+                    above,
+                    false,
+                    &[colour(HDR, Some(over))],
+                ),
+                main(
+                    "Coats on glass",
+                    1,
+                    above,
+                    false,
+                    &[colour(HDR, Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING))],
+                ),
+                main(
+                    "Coats with motion",
+                    1,
+                    DepthBiasState::default(),
+                    true,
+                    &GBUFFER_TARGETS,
+                ),
+                main(
+                    "Coats over other things with motion",
+                    1,
+                    above,
+                    false,
+                    &layered,
+                ),
+                make(
+                    "Thin films keep the material and motion below",
+                    kit.scene,
+                    "coat_motion_vs",
+                    Some("coat_film_fs"),
+                    1,
+                    CompareFunction::GreaterEqual,
+                    above,
+                    false,
+                    &film,
+                ),
+                make(
+                    "Motion of coats on glass",
+                    kit.scene,
+                    "coat_motion_vs",
+                    Some("coat_motion_fs"),
+                    1,
+                    CompareFunction::GreaterEqual,
+                    above,
+                    false,
+                    &[colour(MOTION, None)],
+                ),
+                make(
+                    "Shadows of coats",
+                    kit.cascade,
+                    "coat_shadow",
+                    None,
+                    1,
+                    CompareFunction::LessEqual,
+                    raised,
+                    true,
+                    &[],
+                ),
+            ]
+        })?;
+        let lift = checked(kit.gpu, "Coat lift", || {
+            kit.rays.then(|| rays::Lift::new(device, &layout))
+        })?;
+        for thing in self.things.iter_mut().flatten() {
+            thing.group = None;
+            thing.raised = None;
+        }
+        self.look = Some(Pipelines {
+            opaque,
+            layer,
+            glass,
+            opaque_gbuffer,
+            layer_gbuffer,
+            film,
+            glass_motion,
+            lift,
+            shadow,
+            layout,
+            sampler,
+        });
+        Ok(())
+    }
+    fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {
+        let Some(look) = &self.look else {
+            return;
+        };
+        self.placed.clear();
+        self.drawn.clear();
+        let eye = View::new(&scene.lens.view_proj);
+        for (i, thing) in self.things.iter_mut().enumerate() {
+            let Some(thing) = thing else { continue };
+            thing.eye = false;
+            let Some((at, turn)) = thing.at else {
+                continue;
+            };
+            let at = at.relative_to(scene.mesh.anchor);
+            if !at.into_iter().all(|v| v.abs() < FAR) {
+                continue;
+            }
+            thing.group.get_or_insert_with(|| {
+                let maps = thing.maps.create_view(&Default::default());
+                gpu.device.create_bind_group(&BindGroupDescriptor {
+                    label: Some("Coat"),
+                    layout: &look.layout,
+                    entries: &[
+                        BindGroupEntry {
+                            binding: 0,
+                            resource: BindingResource::TextureView(&maps),
+                        },
+                        BindGroupEntry {
+                            binding: 1,
+                            resource: BindingResource::Sampler(&look.sampler),
+                        },
+                        BindGroupEntry {
+                            binding: 2,
+                            resource: thing.paint.as_entire_binding(),
+                        },
+                    ],
+                })
+            });
+            let turn = Quat::from_array(turn.map(|v| v as f32)).normalize();
+            let offset = at.map(|v| v as f32);
+            let shape = self.shapes[thing.shape].as_ref().expect(KNOWN);
+            thing.bounds = shape.bounds.placed(turn, offset.into());
+            // coat_place samples a bilinear depth and biases overlays outwards.
+            thing.bounds.radius += thing.lift + if thing.over { 0.001 } else { 0. };
+            thing.eye = !scene.settings.culling.view || eye.sees(thing.bounds);
+            thing.shadow = [true; 4];
+            self.drawn.push(i);
+            let mut place = Place {
+                turn: turn.to_array(),
+                offset,
+                ..Place::zeroed()
+            };
+            if !scene.settings.cut
+                && let Some((at, turn)) = thing.previous
+            {
+                place.prev_turn = Quat::from_array(turn.map(|v| v as f32))
+                    .normalize()
+                    .to_array();
+                let [x, y, z] = at.relative_to(scene.mesh.anchor).map(|v| v as f32);
+                place.prev_offset = [x, y, z, 1.];
+            }
+            self.placed.push(place);
+        }
+        let bytes: &[u8] = bytemuck::cast_slice(&self.placed);
+        if self
+            .places
+            .as_ref()
+            .is_none_or(|b| b.size() < bytes.len() as u64)
+        {
+            self.places = Some(gpu.device.create_buffer(&BufferDescriptor {
+                label: Some("Places of coated things"),
+                size: (bytes.len() as u64).next_power_of_two().max(256),
+                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        if let Some(places) = &self.places {
+            gpu.queue.write_buffer(places, 0, bytes);
+        }
+    }
+    fn cast(&mut self, gpu: &Gpu, cmd: &mut CommandEncoder, _: &Scene<'_>, casters: &mut Casters) {
+        let Some(lift) = self.look.as_ref().and_then(|look| look.lift.as_ref()) else {
+            return;
+        };
+        for (i, place) in self.drawn.iter().zip(&self.placed) {
+            let Some(thing) = &mut self.things[*i] else {
+                continue;
+            };
+            let shape = self.shapes[thing.shape].as_mut().expect(KNOWN);
+            let turn = Quat::from_array(place.turn);
+            let at = Affine3A::from_rotation_translation(turn, place.offset.into());
+            if let Some(caster) = lift.caster(gpu, cmd, casters, shape, thing) {
+                casters.place(caster, &at);
+            }
+        }
+    }
+    fn light(&mut self, _: &Gpu, scene: &Scene<'_>, maps: &[Mat4; 4]) {
+        if !scene.settings.culling.view {
+            return;
+        }
+        let views = maps.each_ref().map(View::new);
+        let water = std::cell::LazyCell::new(|| scene.mesh.pieces.iter().any(|p| p.wet != 0));
+        for &i in &self.drawn {
+            let Some(t) = self.things[i].as_mut().filter(|t| !t.over) else {
+                continue;
+            };
+            t.shadow = std::array::from_fn(|k| views[k].lit(t.bounds, *water));
+        }
+    }
+    fn counts(&self) -> Visibility {
+        let mut counts = Visibility::default();
+        for &i in &self.drawn {
+            let Some(t) = &self.things[i] else { continue };
+            let shape = self.shapes[t.shape].as_ref().expect(KNOWN);
+            let triangles = u64::from(shape.count / 3);
+            let split = t.over && shape.glass > 0 && shape.glass < shape.count;
+            counts.eye.record(t.eye, 1 + u64::from(split), triangles);
+            if !t.over {
+                for visible in t.shadow {
+                    counts.shadow.record(visible, 1, triangles);
+                }
+            }
+        }
+        counts
+    }
+    fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {
+        self.draw(pass, false, false, Some(cascade), |look| &look.shadow);
+    }
+    fn opaque(&self, pass: &mut RenderPass<'_>) {
+        self.draw(pass, false, false, None, |look| &look.opaque);
+        self.draw(pass, true, false, None, |look| &look.layer);
+    }
+    fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
+        self.draw(pass, false, false, None, |look| &look.opaque_gbuffer);
+        self.draw(pass, true, false, None, |look| &look.layer_gbuffer);
+        self.draw(pass, true, false, None, |look| &look.film);
+    }
+    fn selected(
+        &self,
+        pass: &mut RenderPass<'_>,
+        draws: &mut oxel_ground_render::Indirect<'_>,
+        gbuffer: bool,
+    ) {
+        // Blend an overlay once, after even a newly revealed base is present.
+        if draws.late && gbuffer {
+            self.draw(pass, true, false, None, |look| &look.film);
+        }
+        self.draw(pass, draws.late, false, None, |look| {
+            match (draws.late, gbuffer) {
+                (false, false) => &look.opaque,
+                (true, false) => &look.layer,
+                (false, true) => &look.opaque_gbuffer,
+                (true, true) => &look.layer_gbuffer,
+            }
+        });
+    }
+    fn transparent(&self, pass: &mut RenderPass<'_>) {
+        self.draw(pass, true, true, None, |look| &look.glass);
+    }
+    fn transparent_motion(&self, pass: &mut RenderPass<'_>) {
+        self.draw(pass, true, true, None, |look| &look.glass_motion);
+    }
+    fn finish_picture(&mut self, encoder: &mut CommandEncoder) {
+        for thing in self.things.iter_mut().flatten() {
+            thing.previous = if thing.eye { thing.at } else { None };
+            if thing.eye && std::mem::take(&mut thing.changed) {
+                let maps = &thing.maps;
+                encoder.copy_texture_to_texture(
+                    maps.as_image_copy(),
+                    TexelCopyTextureInfo {
+                        origin: Origin3d {
+                            x: 0,
+                            y: 0,
+                            z: LAYERS,
+                        },
+                        ..maps.as_image_copy()
+                    },
+                    Extent3d {
+                        depth_or_array_layers: 1,
+                        ..maps.size()
+                    },
+                );
+            }
+        }
+    }
+}

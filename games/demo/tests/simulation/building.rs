@@ -49,7 +49,7 @@ fn village_hall_blends_at_doorway_and_deck_stays_outdoors() {
     let mut sim = Sim::new(0);
     let mut physics = oxel_physics::Physics::new();
     oxel_demo::village::spawn(&mut sim, &mut physics);
-    let origin = DVec3::new(32.0 * oxel_core::CHUNK_SIZE + 44.0, 0.0, 40.0);
+    let origin = DVec3::new(32.0 * oxel_core::scene::EDGE + 44.0, 0.0, 40.0);
     // Real village doorway at local z=-4: fixed samples across its 1 m band.
     for (z, expected) in [
         (-4.6, 0.0),
@@ -227,7 +227,7 @@ fn blueprint_errors_identify_the_offending_line() {
 
 #[test]
 fn platform_floor_is_flush_for_all_rotations() {
-    let site = oxel_terrain::Site {
+    let site = oxel_landscape::Site {
         name: "test".into(),
         kind: "village".into(),
         centre: (0.0, 0.0),

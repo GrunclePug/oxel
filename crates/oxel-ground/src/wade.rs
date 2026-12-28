@@ -1,0 +1,334 @@
+//! Four wheels in the water at once. Each works on copies of the columns that it comes
+//! to, as they were before any wheel moved them, and all write theirs back in turn. So no
+//! wheel comes first, and four threads do it in the time of one.
+use crate::{
+    CELL,
+    contact::{Coupling, Plunge, plunge},
+    workers,
+};
+use oxel_hydro::{self as water, Column, Sheet, SplashDomain, Spray, WaterDomain, WheelMemory};
+use oxel_systems::ground::{Ground, Immersion, Reaction, Surface};
+use oxel_vehicle::{Road, Tread};
+
+/// Columns in one piece of memory. The laws tell columns apart by where they lie, so
+/// none may move while a wheel is at work.
+const ROOM: usize = 64;
+const SLOTS: usize = crate::atlas::SIDE * crate::atlas::SIDE;
+
+/// A column for one wheel.
+struct Cell {
+    /// Tile and cell in there.
+    place: (usize, usize),
+    /// Earlier column in this slot, if the wheel straddles a tile boundary.
+    previous: usize,
+    changed: bool,
+    area: f64,
+    /// It had water when somebody looked.
+    stirred: bool,
+    column: Column,
+}
+enum Thrown {
+    Drop(Spray),
+    Sheet(Spray, Sheet),
+}
+/// The water as one wheel finds it and leaves it.
+struct Shallows<'a> {
+    bed: &'a Coupling,
+    wheel: usize,
+    memory: WheelMemory,
+    rooms: Vec<Vec<Cell>>,
+    /// Most wheels reach less than a tile. Start at the known column
+    /// in that position on any tile, then check the complete address.
+    slots: [usize; SLOTS],
+    thrown: Vec<Thrown>,
+    did: Option<(Immersion, Plunge)>,
+}
+/// What is left to do once all wheels are through.
+struct Wake {
+    memory: WheelMemory,
+    /// Each column that it looked at, with what it holds now if that is something else.
+    rooms: Vec<Vec<Cell>>,
+    /// Cells changed, in order of first access.
+    changed: Vec<(usize, usize)>,
+    thrown: Vec<Thrown>,
+    did: Option<(Immersion, Plunge)>,
+}
+
+impl WaterDomain for Shallows<'_> {
+    fn water_cell(&mut self, x: f64, z: f64) -> Option<(&mut Column, f64)> {
+        let at = self.bed.origin.translated([x, 0., z]);
+        let place = self.bed.map.index(at.cell)?;
+        let slot = &mut self.slots[place.1];
+        let mut found = *slot;
+        while found != usize::MAX {
+            let c = &self.rooms[found / ROOM][found % ROOM];
+            if c.place == place {
+                break;
+            }
+            found = c.previous;
+        }
+        let (r, i) = if found != usize::MAX {
+            (found / ROOM, found % ROOM)
+        } else {
+            if self.rooms.last().is_none_or(|room| room.len() == ROOM) {
+                self.rooms.push(Vec::with_capacity(ROOM));
+            }
+            let tile = &self.bed.map.patches[place.0];
+            let r = self.rooms.len() - 1;
+            let i = self.rooms[r].len();
+            self.rooms[r].push(Cell {
+                place,
+                previous: std::mem::replace(slot, r * ROOM + i),
+                changed: false,
+                area: tile.area(),
+                stirred: false,
+                column: tile.data[place.1].env,
+            });
+            (r, i)
+        };
+        let c = &mut self.rooms[r][i];
+        c.stirred |= c.column.water.depth > 0.;
+        Some((&mut c.column, c.area))
+    }
+    fn water_lattice(&self) -> Option<[f64; 3]> {
+        Some([CELL * 0.5, CELL * 0.5, CELL])
+    }
+    fn eject(&mut self, drop: Spray) -> bool {
+        self.thrown.push(Thrown::Drop(drop));
+        true
+    }
+}
+impl SplashDomain for Shallows<'_> {
+    fn launch(&mut self, water: Spray, sheet: Sheet) {
+        self.thrown.push(Thrown::Sheet(water, sheet));
+    }
+}
+impl Ground for Shallows<'_> {
+    fn gravity(&self) -> f64 {
+        self.bed.gravity()
+    }
+    fn sample(&self, x: f64, z: f64) -> Surface {
+        self.bed.sample(x, z)
+    }
+}
+impl Road for Shallows<'_> {
+    fn oncoming_water(&mut self, r: Immersion) -> [f64; 2] {
+        if self.bed.wet_near {
+            water::oncoming(&r, self)
+        } else {
+            [0.; 2]
+        }
+    }
+    fn immerse_tread(&mut self, r: Immersion, tread: &Tread, spin: f64) -> Reaction {
+        assert_eq!(
+            r.wheel,
+            Some(self.wheel),
+            "a wheel meets the water once, as itself"
+        );
+        if !self.bed.wet_near {
+            self.memory = WheelMemory::default();
+            return Reaction::default();
+        }
+        let mut memory = std::mem::take(&mut self.memory);
+        let done = plunge(&r, Some((tread, spin)), &mut memory, self);
+        self.memory = memory;
+        let reaction = Reaction {
+            impulse: done.0.impulse,
+            moment: done.0.moment,
+        };
+        self.did = Some((r, done));
+        reaction
+    }
+}
+impl Shallows<'_> {
+    fn leave(mut self) -> Wake {
+        let mut changed = Vec::new();
+        for c in self.rooms.iter_mut().flatten() {
+            c.changed = c.column != self.bed.map.patches[c.place.0].data[c.place.1].env;
+            if c.changed {
+                changed.push(c.place);
+            }
+        }
+        Wake {
+            memory: self.memory,
+            rooms: self.rooms,
+            changed,
+            thrown: self.thrown,
+            did: self.did,
+        }
+    }
+}
+
+impl Wake {
+    fn write(self, wheel: usize, bed: &mut Coupling) {
+        for c in self.rooms.into_iter().flatten() {
+            let (t, i) = c.place;
+            bed.water_contact(t);
+            let tile = &mut bed.map.patches[t];
+            if c.stirred {
+                // Reading a wet column is not a wave. Patch::moor compares
+                // the final displacement once all wheels have passed.
+                tile.stir_cell(bed.map.serial, i);
+                tile.wet = true;
+            }
+            if c.changed {
+                tile.data[i].env = c.column;
+            }
+        }
+        for thrown in self.thrown {
+            match thrown {
+                Thrown::Drop(drop) => {
+                    bed.debris.splash(bed.origin, drop);
+                }
+                Thrown::Sheet(water, sheet) => bed.debris.launch(bed.origin, water, sheet),
+            }
+        }
+        *bed.remembers(Some(wheel)) = self.memory;
+        if let Some((request, done)) = self.did {
+            bed.book(&request, &done);
+        }
+    }
+}
+
+/// Let each wheel `meet` the water by its place on the vehicle, whose first one has the
+/// number `first`. Two wheels that change the same column
+/// both take from it or push it, so the later one of them meets it again after the other,
+/// and so does whoever comes after that one.
+pub(crate) fn all<T: Send, const N: usize>(
+    bed: &mut Coupling,
+    first: usize,
+    meet: impl Fn(&mut dyn Road, usize) -> T + Sync,
+) -> [T; N] {
+    let wheel = |i: usize| {
+        let mut pool = Shallows {
+            bed,
+            wheel: first + i,
+            memory: bed.memory.get(first + i).copied().unwrap_or_default(),
+            rooms: vec![],
+            slots: [usize::MAX; SLOTS],
+            thrown: vec![],
+            did: None,
+        };
+        let answer = meet(&mut pool, i);
+        (answer, pool.leave())
+    };
+    let met: [_; N] = if bed.wet_near {
+        workers::few(wheel)
+    } else {
+        std::array::from_fn(wheel)
+    };
+    let mut taken: Vec<(usize, usize)> = vec![];
+    let mut again = false;
+    let mut wheels = met.into_iter().enumerate();
+    std::array::from_fn(|_| {
+        let (i, (answer, wake)) = wheels.next().expect("as many as there are answers");
+        again |= wake.changed.iter().any(|place| taken.contains(place));
+        if again {
+            return meet(bed, i);
+        }
+        taken.extend(&wake.changed);
+        wake.write(first + i, bed);
+        answer
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::divide::{Scenario, open};
+
+    /// Water of half a metre after four wheels at `places` went through it for one step,
+    /// at once or one after the other, with the impulse on each of them.
+    fn waded(places: [[f64; 2]; 4], at_once: bool) -> (Vec<Column>, [[f64; 3]; 4], f64) {
+        let mut w = open(Scenario::Rollover, 42);
+        let tread = w.tread(0).clone();
+        let bed = &mut w.bed;
+        for tile in &mut bed.map.patches {
+            tile.wet = true;
+            for cell in &mut tile.data {
+                *cell = Default::default();
+                cell.env.water.depth = 0.5;
+            }
+        }
+        let dt = 1. / 240.;
+        let meet = |g: &mut dyn Road, i: usize| {
+            let [x, z] = places[i];
+            let request = Immersion {
+                wheel: Some(i),
+                position: [x, 0.4, z],
+                velocity: [0., 0., 6.],
+                axle: [1., 0., 0.],
+                up: [0., 1., 0.],
+                forward: [0., 0., 1.],
+                dt,
+                omega: 14.,
+                radius: 0.44,
+                width: 0.34,
+                lug_height: 0.025,
+                void_fraction: 0.6,
+                ..Default::default()
+            };
+            g.immerse_tread(request, &tread, 0.).impulse
+        };
+        let pushed = if at_once {
+            bed.wade(0, dt, meet)
+        } else {
+            std::array::from_fn(|i| meet(bed, i))
+        };
+        let columns = bed
+            .map
+            .patches
+            .iter()
+            .flat_map(|t| t.data.iter().map(|c| c.env))
+            .collect();
+        (columns, pushed, bed.debris.water())
+    }
+
+    #[test]
+    fn columns_keep_their_addresses_across_rooms_and_tile_edges() {
+        let world = open(Scenario::Rollover, 42);
+        let mut pool = Shallows {
+            bed: &world.bed,
+            wheel: 0,
+            memory: WheelMemory::default(),
+            rooms: vec![],
+            slots: [usize::MAX; SLOTS],
+            thrown: vec![],
+            did: None,
+        };
+        let points = (0..3).flat_map(|z| {
+            (-16..17).map(move |x| [(f64::from(x) + 0.5) * CELL, (f64::from(z) + 0.5) * CELL])
+        });
+        let addresses: Vec<_> = points
+            .clone()
+            .enumerate()
+            .map(|(i, [x, z])| {
+                let (column, _) = pool.water_cell(x, z).unwrap();
+                column.water.depth = i as f64;
+                std::ptr::from_ref(&*column)
+            })
+            .collect();
+        assert!(pool.rooms.len() > 1);
+        for (i, [x, z]) in points.enumerate() {
+            let (column, _) = pool.water_cell(x, z).unwrap();
+            assert_eq!(addresses[i], std::ptr::from_ref(&*column));
+            assert_eq!(column.water.depth, i as f64);
+        }
+    }
+
+    #[test]
+    fn wheels_in_the_same_water_take_it_one_after_the_other() {
+        let apart = [[-0.8, 1.5], [0.8, 1.5], [-0.8, -1.5], [0.8, -1.5]];
+        let close = [[0., 0.], [0.1, 0.2], [0.8, -1.5], [0.7, -1.4]];
+        for places in [apart, close] {
+            let (at_once, one_by_one) = (waded(places, true), waded(places, false));
+            assert!(
+                at_once.1.iter().all(|push| *push != [0.; 3]),
+                "{places:?}: a wheel felt nothing"
+            );
+            assert_eq!(at_once.1, one_by_one.1, "{places:?}");
+            assert_eq!(at_once.2, one_by_one.2, "{places:?}");
+            assert!(at_once.0 == one_by_one.0, "{places:?}: not the same water");
+        }
+    }
+}

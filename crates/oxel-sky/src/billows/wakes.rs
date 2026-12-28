@@ -1,0 +1,635 @@
+//! What engines leave behind them in the air, where it is finer than the cells of
+//! [`Billows`](super::Billows): rows of puffs. A puff keeps its push, its heat and its
+//! vapour while air of the sky mixes into it, so it gets wide, slow and cool. In a cloud
+//! its warmth dries up drops. Where the air is cold its vapour turns to drops itself.
+use super::{Blow, CP, GAS, Gust, VAPORISE};
+use std::f64::consts::PI;
+
+/// Air mixes in at so much of the speed along a row, as into a round jet (Fischer and
+/// others 1979), and across it, as into a plume in the wind (Hoult and Weil 1972).
+const ALONG: f64 = 0.076;
+const ACROSS: f64 = 0.6;
+/// A row gets a new puff after so many metres or seconds.
+const EACH: f64 = 40.;
+const OFTEN: f64 = 1.;
+/// Puffs of a row that are closer than this share of their radius are one.
+const NEAR: f64 = 0.75;
+/// Engines so close to each other blow as one, m.
+const ONE: f64 = 60.;
+/// A puff as wide as a cell is one of its own, m, and so is an old one, s.
+const WIDE: f64 = 130.;
+const OLD: f64 = 900.;
+/// So long a puff still shows after the cells have got it, until they show it, s.
+const HANDS: f64 = 4.;
+/// Longest step, s, and the longest time that is lived through at once.
+const STEP: f64 = 0.25;
+const ONCE: f64 = 20.;
+/// As many as a picture has room for.
+const MOST: usize = 128;
+
+/// The air of the sky at some height.
+#[derive(Clone, Copy, Debug)]
+pub struct Around {
+    /// K and Pa.
+    pub t: f64,
+    pub pressure: f64,
+    /// Share of the vapour that it can hold.
+    pub humid: f64,
+    /// K that it gets warmer with each metre up, when it is brought to one pressure.
+    pub firm: f64,
+    /// How much its own turning mixes, m2/s3: 1e-4 in calm air and 1e-2 in a tall cloud.
+    pub stirs: f64,
+    /// Gravity of the planet, m/s2.
+    pub gravity: f64,
+}
+impl Around {
+    fn density(&self) -> f64 {
+        self.pressure / (GAS * self.t)
+    }
+}
+
+/// A part of a row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Puff {
+    /// Metres to the east, to the north and up, as [`Blow::at`].
+    pub at: [f64; 3],
+    /// Radius, m.
+    pub wide: f64,
+    /// Water that it can still dry up in a cloud, kg/m3, and the same in the air around the
+    /// cloud. Less than nothing is drops of its own.
+    pub dries: [f64; 2],
+    /// Whether the row goes on to the next puff.
+    pub linked: bool,
+    /// kg with all of the air that got into it.
+    mass: f64,
+    /// N s, J and kg.
+    push: [f64; 3],
+    heat: f64,
+    vapour: f64,
+    age: f64,
+    /// How much of it still shows, once the cells have its heat, vapour and push.
+    fades: Option<f64>,
+}
+impl Puff {
+    fn new(at: [f64; 3], wide: f64) -> Self {
+        Self {
+            at,
+            wide,
+            dries: [0.; 2],
+            linked: false,
+            mass: 0.,
+            push: [0.; 3],
+            heat: 0.,
+            vapour: 0.,
+            age: 0.,
+            fades: None,
+        }
+    }
+    /// Both as one.
+    fn joined(&self, other: &Self) -> Self {
+        let all = self.mass + other.mass;
+        let mean = |a: f64, b: f64| (a * self.mass + b * other.mass) / all;
+        let both = |a: [f64; 3], b: [f64; 3], f: &dyn Fn(f64, f64) -> f64| {
+            [f(a[0], b[0]), f(a[1], b[1]), f(a[2], b[2])]
+        };
+        Self {
+            at: both(self.at, other.at, &mean),
+            wide: self.wide.max(other.wide),
+            dries: [0, 1].map(|k| mean(self.dries[k], other.dries[k])),
+            linked: other.linked,
+            mass: all,
+            push: both(self.push, other.push, &|a, b| a + b),
+            heat: self.heat + other.heat,
+            vapour: self.vapour + other.vapour,
+            age: mean(self.age, other.age),
+            fades: None,
+        }
+    }
+    /// Leaves all that it has to the cells, and fades.
+    fn leaves(&mut self) -> Self {
+        let all = *self;
+        (self.push, self.heat, self.vapour) = ([0.; 3], 0., 0.);
+        self.fades = Some(1.);
+        all
+    }
+    /// One second of wind for the cells.
+    fn gust(&self, after: f64) -> Gust {
+        Gust {
+            after,
+            lasts: 1.,
+            blow: Blow {
+                at: self.at,
+                wide: self.wide,
+                force: self.push,
+                heat: self.heat,
+                vapour: self.vapour,
+            },
+        }
+    }
+}
+
+/// Everything that engines left behind and that is still finer than a cell.
+#[derive(Clone, Debug, Default)]
+pub struct Wakes {
+    /// From the oldest on, row after row.
+    rows: Vec<Row>,
+    /// What has got as wide as a cell, or was too much.
+    spent: Vec<Puff>,
+}
+#[derive(Clone, Debug)]
+struct Row {
+    puffs: Vec<Puff>,
+    /// Where the engine is, and for how long it blew into the last puff.
+    from: [f64; 3],
+    filled: f64,
+    blows: bool,
+}
+
+fn off(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn long(v: [f64; 3]) -> f64 {
+    v.iter().map(|v| v * v).sum::<f64>().sqrt()
+}
+/// Vapour that air holds over drops, kg/kg, below 0 °C, too (Murray 1967).
+fn holds(t: f64, pressure: f64) -> f64 {
+    let e = 610.78 * (17.269 * (t - 273.15) / (t - 35.86)).exp();
+    0.622 * e / (pressure - 0.378 * e).max(e)
+}
+/// Water, kg/kg, that such air can take up before it is full. It cools down meanwhile.
+/// Less than nothing is what turned to drops, and warmed it.
+fn takes_up(t: f64, vapour: f64, pressure: f64) -> f64 {
+    // No air ends up colder than this, K.
+    const COLDEST: f64 = 120.;
+    let cools = VAPORISE / CP;
+    let mut ends = [-vapour, ((t - COLDEST) / cools).max(-vapour)];
+    let mut more = 0f64.clamp(ends[0], ends[1]);
+    for _ in 0..24 {
+        let cooled = t - cools * more;
+        let full = holds(cooled, pressure);
+        let over = more + vapour - full;
+        ends[usize::from(over > 0.)] = more;
+        let steep = (holds(cooled + 0.05, pressure) - full) / 0.05;
+        // Exhaust may be hotter than boiling water, where the law of a steep curve leads
+        // astray. Half of what is left does not.
+        let next = more - over / (1. + cools * steep);
+        let next = if next > ends[0] && next < ends[1] {
+            next
+        } else {
+            0.5 * (ends[0] + ends[1])
+        };
+        if (next - more).abs() < 1e-9 {
+            break;
+        }
+        more = next;
+    }
+    more
+}
+
+impl Wakes {
+    /// There are never more puffs.
+    pub const MOST: usize = MOST;
+
+    /// Engines that blow for `lasts` seconds, wherever they are at the end of it.
+    pub fn feel(&mut self, lasts: f64, blows: &[Blow], around: impl Fn(f64) -> Around) {
+        self.rows.iter_mut().for_each(|row| row.blows = false);
+        if lasts <= 0. {
+            return;
+        }
+        for blow in together(blows) {
+            let near = |row: &Row| long(off(row.from, blow.at));
+            let known = (0..self.rows.len())
+                .filter(|&i| !self.rows[i].blows && near(&self.rows[i]) < 100. + 3e3 * lasts)
+                .min_by(|&a, &b| near(&self.rows[a]).total_cmp(&near(&self.rows[b])));
+            let row = match known {
+                Some(i) => &mut self.rows[i],
+                None => {
+                    self.rows.push(Row {
+                        puffs: vec![Puff::new(blow.at, blow.wide)],
+                        from: blow.at,
+                        filled: 0.,
+                        blows: true,
+                    });
+                    self.rows.last_mut().expect("just added")
+                }
+            };
+            row.fill(&blow, lasts, around(blow.at[2]).density());
+        }
+    }
+    /// They live on for some seconds, in air that is `around` them at each height. If the
+    /// clock leaps or goes back, all are for the cells.
+    pub fn live(&mut self, seconds: f64, around: impl Fn(f64) -> Around) {
+        if !(0. ..=ONCE).contains(&seconds) {
+            // Nobody sees them come and go.
+            for row in self.rows.drain(..) {
+                let kept = row.puffs.into_iter().filter(|puff| puff.fades.is_none());
+                self.spent.extend(kept);
+            }
+            return;
+        }
+        let steps = (seconds / STEP).ceil();
+        for _ in 0..steps as usize {
+            for row in &mut self.rows {
+                row.step(seconds / steps, &around);
+            }
+        }
+        for row in &mut self.rows {
+            row.join();
+            // Who still blows keeps the last one.
+            let ends = row.puffs.len().saturating_sub(usize::from(row.blows));
+            // A trail stays one in air that has no drops, however wide it gets.
+            let over = |puff: &Puff| puff.age >= OLD || puff.wide >= WIDE && puff.dries[1] >= 0.;
+            for puff in &mut row.puffs[..ends] {
+                if puff.fades.is_none() && over(puff) {
+                    self.spent.push(puff.leaves());
+                }
+            }
+            let gone = |puff: &Puff| puff.fades.is_some_and(|left| left <= 0.);
+            while let Some(at) = row.puffs.iter().position(gone) {
+                if at > 0 {
+                    row.puffs[at - 1].linked = false;
+                }
+                row.puffs.remove(at);
+            }
+        }
+        self.rows.retain(|row| !row.puffs.is_empty());
+        while self.rows.iter().map(|row| row.puffs.len()).sum::<usize>() > MOST {
+            let oldest = self.rows.iter_mut().max_by(|a, b| {
+                let age = |row: &Row| row.puffs.first().map_or(-1., |puff| puff.age);
+                age(a).total_cmp(&age(b))
+            });
+            let Some(row) = oldest.filter(|row| !row.puffs.is_empty()) else {
+                break;
+            };
+            let puff = row.puffs.remove(0);
+            self.spent.extend(puff.fades.is_none().then_some(puff));
+        }
+        self.rows.retain(|row| !row.puffs.is_empty());
+    }
+    pub fn puffs(&self) -> impl Iterator<Item = &Puff> {
+        self.rows.iter().flat_map(|row| &row.puffs)
+    }
+    /// Those that are for the cells from now on, `after` as [`Gust`] has it.
+    pub fn spent(&mut self, after: f64) -> impl Iterator<Item = Gust> {
+        self.spent.drain(..).map(move |puff| puff.gust(after))
+    }
+}
+/// Engines side by side blow as one.
+fn together(blows: &[Blow]) -> Vec<Blow> {
+    let mut all: Vec<(Blow, f64)> = Vec::new();
+    for blow in blows {
+        let force = long(blow.force);
+        if force <= 0. {
+            continue;
+        }
+        let same = all
+            .iter_mut()
+            .find(|(one, _)| long(off(one.at, blow.at)) < ONE);
+        let Some((one, sum)) = same else {
+            all.push((*blow, force));
+            continue;
+        };
+        let share = force / (*sum + force);
+        for k in 0..3 {
+            one.at[k] += (blow.at[k] - one.at[k]) * share;
+            one.force[k] += blow.force[k];
+        }
+        one.wide = one.wide.hypot(blow.wide);
+        one.heat += blow.heat;
+        one.vapour += blow.vapour;
+        *sum += force;
+    }
+    all.into_iter().map(|(blow, _)| blow).collect()
+}
+
+impl Row {
+    fn fill(&mut self, blow: &Blow, lasts: f64, density: f64) {
+        self.blows = true;
+        // In next to no air there is nothing to blow at.
+        if density < 1e-6 || blow.wide <= 0. {
+            self.from = blow.at;
+            return;
+        }
+        let last = self.puffs.last().map_or(blow.at, |puff| puff.at);
+        if self.puffs.is_empty() || self.filled >= OFTEN || long(off(blow.at, last)) >= EACH {
+            if let Some(puff) = self.puffs.last_mut() {
+                puff.linked = true;
+            }
+            self.puffs.push(Puff::new(blow.at, blow.wide));
+            self.filled = 0.;
+        }
+        let area = PI * blow.wide * blow.wide;
+        let force = long(blow.force);
+        // A jet of such a width has this speed, and leaves the engine behind it.
+        let speed = (force / (density * area)).sqrt();
+        let moved = off(blow.at, self.from);
+        let apart = [0, 1, 2].map(|k| blow.force[k] / force * speed - moved[k] / lasts);
+        let mut more = Puff::new(blow.at, blow.wide);
+        // Who brakes flies after the own jet, which still brings what it has.
+        more.mass = density * area * long(apart).max(0.2 * speed) * lasts;
+        more.push = blow.force.map(|f| f * lasts);
+        more.heat = blow.heat * lasts;
+        more.vapour = blow.vapour * lasts;
+        let puff = self.puffs.last_mut().expect("one was just added");
+        *puff = if puff.mass > 0. {
+            puff.joined(&more)
+        } else {
+            more
+        };
+        self.from = blow.at;
+        self.filled += lasts;
+    }
+    fn step(&mut self, dt: f64, around: &impl Fn(f64) -> Around) {
+        let count = self.puffs.len();
+        for i in 0..count {
+            // The way of the row here, and how much of it is this puff.
+            let before = if i > 0 && self.puffs[i - 1].linked {
+                self.puffs[i - 1].at
+            } else {
+                self.puffs[i].at
+            };
+            let after = if self.puffs[i].linked && i + 1 < count {
+                self.puffs[i + 1].at
+            } else {
+                self.puffs[i].at
+            };
+            let way = off(after, before);
+            let ends = [before, after].map(|at| f64::from(u8::from(at != self.puffs[i].at)));
+            let mut length = long(way) / (ends[0] + ends[1]).max(1.);
+            let puff = &mut self.puffs[i];
+            if let Some(left) = &mut puff.fades {
+                let next = (*left - dt / HANDS).max(0.);
+                puff.dries = puff.dries.map(|dries| dries * next / left.max(1e-9));
+                *left = next;
+                continue;
+            }
+            if puff.mass <= 0. {
+                puff.age += dt;
+                continue;
+            }
+            let air = around(puff.at[2]);
+            let density = air.density();
+            // Volume over pi.
+            let full = puff.mass / (density * PI);
+            let lone = (full / NEAR).cbrt();
+            puff.wide = if length > NEAR * lone {
+                (full / length).sqrt()
+            } else {
+                length = NEAR * lone;
+                lone
+            };
+            let speeds = puff.push.map(|p| p / puff.mass);
+            let speed = long(speeds);
+            let along = if long(way) > 0. {
+                let dot: f64 = (0..3).map(|k| speeds[k] * way[k]).sum();
+                (dot / long(way)).abs().min(speed)
+            } else {
+                speed
+            };
+            let across = (speed * speed - along * along).max(0.).sqrt();
+            let mixes = ALONG * along + ACROSS * across + (air.stirs * puff.wide).cbrt();
+            puff.mass += density * 2. * PI * puff.wide * length * mixes * dt;
+            puff.push[2] += air.gravity * (puff.heat / (CP * air.t) + 0.61 * puff.vapour) * dt;
+            let rises = puff.push[2] / puff.mass * dt;
+            // What rises gets as cold as it would, and the air around it does not.
+            puff.heat -= puff.mass * CP * air.firm * rises;
+            for k in 0..3 {
+                puff.at[k] += puff.push[k] / puff.mass * dt;
+            }
+            puff.at[2] = puff.at[2].max(0.);
+            puff.age += dt;
+            let (warm, wet) = (puff.heat / (CP * puff.mass), puff.vapour / puff.mass);
+            let full = holds(air.t, air.pressure);
+            puff.dries = [1., air.humid.min(1.)]
+                .map(|humid| density * takes_up(air.t + warm, humid * full + wet, air.pressure));
+        }
+    }
+    /// Those that have come too close to each other are one from now on.
+    fn join(&mut self) {
+        let mut i = 0;
+        while i + 1 < self.puffs.len() {
+            let [a, b] = [&self.puffs[i], &self.puffs[i + 1]];
+            // The last one is still being filled.
+            let open = self.blows && i + 2 == self.puffs.len();
+            let whole = a.fades.is_none() && b.fades.is_none();
+            if a.linked && !open && whole && long(off(a.at, b.at)) < NEAR * a.wide.min(b.wide) {
+                self.puffs[i] = a.joined(b);
+                self.puffs.remove(i + 1);
+            } else {
+                i += 1;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::planet::STANDARD_GRAVITY;
+
+    fn fair(z: f64) -> Around {
+        Around {
+            t: 288. - 0.0065 * z,
+            pressure: 1e5 * (-z / 8400.).exp(),
+            humid: 0.6,
+            firm: 0.,
+            stirs: 1e-3,
+            gravity: STANDARD_GRAVITY,
+        }
+    }
+    fn engine(at: [f64; 3], force: [f64; 3]) -> Blow {
+        Blow {
+            at,
+            wide: 10.,
+            force,
+            heat: 0.,
+            vapour: 0.,
+        }
+    }
+    /// Flies up at a speed and blows down behind it.
+    fn climb(speed: f64, blow: Blow, dt: f64, until: f64) -> Wakes {
+        let mut wakes = Wakes::default();
+        for i in 1..=(until / dt).round() as usize {
+            let mut blow = blow;
+            blow.at[2] += speed * dt * i as f64;
+            wakes.feel(dt, &[blow], fair);
+            wakes.live(dt, fair);
+        }
+        wakes
+    }
+
+    /// The jet of an engine that stands still: its radius grows by some 0.15 m each metre,
+    /// as jets do in the laboratory (Fischer and others 1979), at any rate of frames.
+    #[test]
+    fn a_jet_gets_wider_as_jets_do() {
+        let blow = engine([0., 0., 2000.], [1e6, 0., 0.]);
+        let calm = |z| Around {
+            stirs: 0.,
+            ..fair(z)
+        };
+        let wides = [240., 60., 15.].map(|rate| {
+            let mut wakes = Wakes::default();
+            // Radius at three places, as a mean over the time after the jet got there.
+            let (mut sums, mut count) = ([0.; 3], 0.);
+            for i in 1..=(50. * rate) as usize {
+                wakes.feel(1. / rate, &[blow], calm);
+                wakes.live(1. / rate, calm);
+                if (i as f64) < 25. * rate {
+                    continue;
+                }
+                let puffs: Vec<_> = wakes.puffs().collect();
+                for (sum, far) in sums.iter_mut().zip([80., 160., 240.]) {
+                    let pair = puffs
+                        .windows(2)
+                        .find(|p| p[0].at[0] >= far && p[1].at[0] < far);
+                    let [a, b] = pair.expect("it gets there")[..] else {
+                        unreachable!()
+                    };
+                    *sum += b.wide + (a.wide - b.wide) * (far - b.at[0]) / (a.at[0] - b.at[0]);
+                }
+                count += 1.;
+            }
+            let [near, middle, far] = sums.map(|sum| sum / count);
+            for slope in [(middle - near) / 80., (far - middle) / 80.] {
+                assert!((0.12..0.18).contains(&slope), "{slope} at {rate}/s");
+            }
+            middle
+        });
+        assert!((wides[0] / wides[2] - 1.).abs() < 0.05, "{wides:?}");
+    }
+
+    /// Push, heat and vapour stay, wherever they are.
+    #[test]
+    fn nothing_gets_lost() {
+        let mut blow = engine([0., 0., 500.], [0., 0., -5e6]);
+        (blow.heat, blow.vapour) = (1e10, 500.);
+        let mut wakes = climb(200., blow, 1. / 60., 40.);
+        let gone: Vec<_> = wakes.spent(0.).collect();
+        assert!(!gone.is_empty());
+        let sum = |inside: fn(&Puff) -> f64, outside: fn(&Blow) -> f64| {
+            let inside: f64 = wakes.puffs().map(inside).sum();
+            inside + gone.iter().map(|gust| outside(&gust.blow)).sum::<f64>()
+        };
+        let (heat, vapour) = (sum(|p| p.heat, |b| b.heat), sum(|p| p.vapour, |b| b.vapour));
+        assert!((heat / 4e11 - 1.).abs() < 1e-6, "{heat}");
+        assert!((vapour / 2e4 - 1.).abs() < 1e-6, "{vapour}");
+        assert!(wakes.puffs().count() <= MOST);
+    }
+
+    /// A rocket of 5 MN goes through a heap with half a gram of drops in each m3: for a
+    /// minute there is a hole of some 100 m.
+    #[test]
+    fn a_rocket_leaves_a_hole() {
+        let mut blow = engine([0., 0., 300.], [0., 0., -5e6]);
+        (blow.wide, blow.heat, blow.vapour) = (25., 1.2e10, 550.);
+        let mut wakes = climb(150., blow, 1. / 60., 10.);
+        let hole = |wakes: &Wakes| {
+            let holes = wakes.puffs().filter(|p| (1000. ..1500.).contains(&p.at[2]));
+            // They dry most in their middle.
+            let wide = holes.map(|p| p.wide * (p.dries[0] / 5e-4).max(1.).ln().sqrt());
+            wide.fold(0., f64::max)
+        };
+        (0..60).for_each(|_| wakes.live(0.25, fair));
+        let soon = hole(&wakes);
+        assert!((30. ..90.).contains(&soon), "{soon} m");
+        (0..1200).for_each(|_| wakes.live(0.25, fair));
+        assert!(hole(&wakes) < 10.);
+    }
+
+    /// A jet plane leaves a trail behind it where the air is colder than about -51 °C at
+    /// 250 hPa in dry air and -42 °C in air that is full (Schumann 1996).
+    #[test]
+    fn trails_need_cold_air() {
+        let trail = |celsius: f64, humid: f64| {
+            let around = |_| Around {
+                t: 273.15 + celsius,
+                pressure: 25e3,
+                humid,
+                firm: 0.,
+                stirs: 1e-4,
+                gravity: STANDARD_GRAVITY,
+            };
+            // Kerosene, a kg of it each second: 30 % of its 43 MJ move the plane.
+            let mut blow = engine([0., 0., 1e4], [-5e4, 0., 0.]);
+            (blow.wide, blow.heat, blow.vapour) = (2., 0.7 * 43e6, 1.25);
+            let mut wakes = Wakes::default();
+            let mut most = f64::INFINITY;
+            for i in 0..1200 {
+                blow.at[0] = 230. * f64::from(i) / 60.;
+                wakes.feel(1. / 60., &[blow], around);
+                wakes.live(1. / 60., around);
+                most = wakes.puffs().fold(most, |m, p| m.min(p.dries[1]));
+            }
+            most < 0.
+        };
+        assert_eq!([-55., -48.].map(|t| trail(t, 0.)), [true, false]);
+        assert_eq!([-45., -39.].map(|t| trail(t, 1.)), [true, false]);
+    }
+
+    /// Hot exhaust takes up water until it is just full, however hot it was, and no more.
+    #[test]
+    fn hot_exhaust_dries_no_more_than_it_can() {
+        for (t, pressure) in [
+            (400., 1e5),
+            (650., 1e5),
+            (1500., 1e5),
+            (330., 25e3),
+            (280., 9e4),
+        ] {
+            let more = takes_up(t, 0.01, pressure);
+            let cooled = t - VAPORISE / CP * more;
+            let full = holds(cooled, pressure);
+            assert!(
+                (full / (0.01 + more) - 1.).abs() < 0.01,
+                "{t} K: {more}, {full}"
+            );
+            // No more than its warmth pays for.
+            assert!(more < CP * (t - 250.) / VAPORISE, "{t} K: {more}");
+        }
+    }
+
+    /// A ship that brakes flies as fast as its own jet, and engines go out in space.
+    #[test]
+    fn engines_that_brake_leave_numbers() {
+        let mut wakes = Wakes::default();
+        let mut blow = engine([0., 0., 5000.], [0., 0., -1e6]);
+        let density = fair(5000.).density();
+        let speed = (1e6 / (density * PI * 100.)).sqrt();
+        let space = |z| Around {
+            pressure: 1e-9,
+            ..fair(z)
+        };
+        for i in 1..=300 {
+            blow.at[2] = 5000. - speed * f64::from(i) / 60.;
+            let around = if i < 200 { fair } else { space };
+            wakes.feel(1. / 60., &[blow], around);
+            wakes.live(1. / 60., around);
+            for puff in wakes.puffs() {
+                let all = puff.at.iter().chain(&puff.dries).chain([&puff.wide]);
+                assert!(all.into_iter().all(|v| v.is_finite()), "{puff:?}");
+            }
+        }
+    }
+
+    /// A hole does not close between one picture and the next when a puff is handed over.
+    #[test]
+    fn puffs_fade_and_do_not_vanish() {
+        let mut wakes = climb(50., engine([0., 0., 500.], [0., 0., -5e6]), 1. / 60., 20.);
+        let dries = |wakes: &Wakes| wakes.puffs().map(|p| p.dries[0]).sum::<f64>();
+        let mut last = dries(&wakes);
+        let mut handed = 0;
+        for _ in 0..60 * 120 {
+            wakes.feel(1. / 60., &[], fair);
+            wakes.live(1. / 60., fair);
+            handed += wakes.spent(0.).count();
+            let now = dries(&wakes);
+            let most = wakes.puffs().map(|p| p.dries[0]).fold(0., f64::max);
+            assert!(
+                (now - last).abs() < 0.1 * last.max(most) + 1e-6,
+                "{last} to {now}"
+            );
+            last = now;
+        }
+        assert!(handed > 3, "{handed}");
+    }
+}

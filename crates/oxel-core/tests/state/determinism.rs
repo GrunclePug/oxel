@@ -7,10 +7,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use oxel_asset::ModelId;
+use oxel_chunks::{Address, CubeSource, View};
 use oxel_core::glam::{DQuat, DVec3};
 use oxel_core::{
-    Action, ChunkCoord, ChunkSource, ChunkView, Dump, DumpError, EntityKey, Game, InputFrame,
-    InputScript, Instance, InstanceFlags, Rng, Sim, SimRunner, Snapshot, Tick, libm,
+    Action, Dump, DumpError, EntityKey, Game, InputFrame, InputScript, Instance, InstanceFlags,
+    Rng, Sim, SimRunner, Snapshot, Tick, libm,
 };
 use serde::{Deserialize, Serialize};
 
@@ -51,8 +52,8 @@ struct Numbers {
     jitter: u64,
 }
 
-impl ChunkSource<u64> for Numbers {
-    fn load(&mut self, c: ChunkCoord) -> Result<u64, Box<dyn Error + Send + Sync>> {
+impl CubeSource<u64> for Numbers {
+    fn load(&mut self, c: Address) -> Result<u64, Box<dyn Error + Send + Sync>> {
         if self.slow {
             // The address of a fresh allocation differs between runs.
             let noise = Box::new(0u8);
@@ -61,7 +62,8 @@ impl ChunkSource<u64> for Numbers {
             std::thread::sleep(Duration::from_millis(self.jitter % 5));
         }
         let mix = |v: i32| u64::from(v.unsigned_abs()) * 2 + u64::from(v < 0);
-        Ok(mix(c.x) * 1_000_003 + mix(c.y) * 1009 + mix(c.z))
+        let [x, y, z] = oxel_core::scene::indices(c).expect("valid scene address");
+        Ok(mix(x) * 1_000_003 + mix(y) * 1009 + mix(z))
     }
 }
 
@@ -88,13 +90,18 @@ fn player_pos(sim: &Sim) -> DVec3 {
 #[test]
 fn stepping_retires_chunks_left_behind() {
     let mut runner = SimRunner::<Toy<false>>::new(1).unwrap();
-    let start = ChunkCoord::new(0, 0, 0);
+    let start = oxel_core::scene::address(0, 0, 0);
     for (pos, _) in runner.sim.world.query_mut::<(&mut Pos, &Player)>() {
         pos.0.x = 640.0;
     }
     runner.step(&InputFrame::default()).unwrap();
     assert!(runner.chunks_mut().get_any(start).is_none());
-    assert!(runner.chunks_mut().get(ChunkCoord::new(10, 0, 0)).is_some());
+    assert!(
+        runner
+            .chunks_mut()
+            .get(oxel_core::scene::address(10, 0, 0))
+            .is_some()
+    );
 }
 
 impl<const SLOW: bool> Game for Toy<SLOW> {
@@ -103,40 +110,45 @@ impl<const SLOW: bool> Game for Toy<SLOW> {
     type Action = Act;
     type Chunk = u64;
 
-    fn chunk_source() -> Box<dyn ChunkSource<u64>> {
+    fn chunk_source() -> Box<dyn CubeSource<u64>> {
         Box::new(Numbers {
             slow: SLOW,
             jitter: 7,
         })
     }
 
-    fn start_chunks() -> Vec<ChunkCoord> {
-        vec![ChunkCoord::new(0, 0, 0)]
+    fn start_chunks() -> Vec<Address> {
+        vec![oxel_core::scene::address(0, 0, 0)]
     }
 
-    fn new(sim: &mut Sim, chunks: &ChunkView<'_, u64>) -> anyhow::Result<Self> {
+    fn new(sim: &mut Sim, chunks: &View<'_, u64>) -> anyhow::Result<Self> {
         sim.spawn((Pos(DVec3::new(60.0, 0.0, 0.0)), Player { yaw: 0.0 }));
         for i in 0..5 {
             spawn_wanderer(sim, DVec3::new(f64::from(i), 0.0, -3.0));
         }
         let score = chunks
-            .get(ChunkCoord::new(0, 0, 0))
+            .get(oxel_core::scene::address(0, 0, 0))
             .copied()
             .ok_or_else(|| anyhow::anyhow!("start chunk missing"))?;
         Ok(Self { score })
     }
 
-    fn required_chunks(&self, sim: &Sim, out: &mut Vec<ChunkCoord>) {
-        let here = ChunkCoord::containing(player_pos(sim)).expect("toy stays near the origin");
+    fn required_chunks(&self, sim: &Sim, out: &mut Vec<Address>) {
+        let here =
+            oxel_core::scene::containing(player_pos(sim)).expect("toy stays near the origin");
         out.push(here);
         // A neighbour too, so several loads are in flight at once.
-        out.push(ChunkCoord::new(here.x + 1, here.y, here.z));
+        out.push(
+            here.neighbour(oxel_chunks::Side::East)
+                .expect("inside chart")
+                .address,
+        );
     }
 
     fn tick(
         &mut self,
         sim: &mut Sim,
-        chunks: &ChunkView<'_, u64>,
+        chunks: &View<'_, u64>,
         input: &InputFrame<Act>,
     ) -> anyhow::Result<()> {
         for (pos, player) in sim.world.query_mut::<(&mut Pos, &mut Player)>() {
@@ -159,7 +171,8 @@ impl<const SLOW: bool> Game for Toy<SLOW> {
             pos.0 += step * 0.1;
         }
         // The chunk the player stood in when this tick's requirements were taken.
-        let here = ChunkCoord::containing(player_pos(sim)).expect("toy stays near the origin");
+        let here =
+            oxel_core::scene::containing(player_pos(sim)).expect("toy stays near the origin");
         self.score += chunks.get(here).copied().unwrap_or(0) % 97;
 
         for (pos, w) in sim.world.query_mut::<(&mut Pos, &mut Wander)>() {

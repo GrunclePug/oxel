@@ -1,0 +1,7 @@
+[
+  {"tick":0,"craft":"boat","set":{"boat/engine/total power":2200000}},
+  {"tick":1,"watch":{"beside":[12,1.25,1.5]}},
+  {"tick":5,"throttle":1},
+  {"tick":355,"watch":{"beside":[8,2.8,-10]}},
+  {"tick":425,"steer":1}
+]

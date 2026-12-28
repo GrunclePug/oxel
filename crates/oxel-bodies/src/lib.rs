@@ -1,0 +1,417 @@
+//! Any number of rigid bodies that share the ground, the water and each other.
+//!
+//! ```
+//! use oxel_ground::{Column, Domain, Location};
+//! use oxel_bodies::{Bodies, Pose, Shape, Solid};
+//!
+//! let sand = |_: [f64; 2]| Column { soil: [0., 0.5, 0., 0.], ..Column::default() };
+//! let mut world = Domain::new_box(sand, [[0., -2.], [4., 2.]]);
+//! let bodies = Bodies::join(&mut world);
+//! let wood = Solid::new(Shape::cuboid([0.4, 0.3, 0.4]), 300.);
+//! let crate_ = bodies.add(&mut world, wood, Pose::at(Location::new(2., 1., 0.)));
+//! bodies.push(&mut world, crate_, Location::new(2., 1., 0.), [40., 0., 0.]); // N s
+//! for _ in 0..180 {
+//!     world.step_empty(1. / 60., Location::ZERO);
+//! }
+//! let [x, y, _] = bodies.pose(&world, crate_).unwrap().at.relative_to(Location::ZERO);
+//! assert!(x > 2.1 && y < 0.31 && bodies.rests(&world, crate_));
+//! ```
+//!
+//! Bodies are one system in the ticks of a [`Domain`], right before the pickup.
+//! Inside a tick they take steps of 1/240 s. Other systems see them in
+//! [`Ports::bodies`] and push them through [`Ports::pushes`], next to the pickup
+//! and in the same way. What rests on ground that rests costs nothing until
+//! something moves it.
+//!
+//! The engine is [Rapier](https://rapier.rs) in f64. It never sees plain metres
+//! from the origin of a world: bodies that can meet share a bubble with an
+//! origin of its own.
+mod bubble;
+mod dig;
+mod floor;
+mod friction;
+mod grip;
+mod guest;
+mod impact;
+mod inertia;
+mod joint;
+mod press;
+mod rod;
+mod seat;
+mod snap;
+mod solid;
+mod tuning;
+mod water;
+mod yard;
+pub use friction::{Surface, friction};
+pub use grip::Grip;
+pub use impact::{Impact, ImpactMaterial};
+pub use joint::Joint;
+pub use rapier3d_f64 as rapier;
+pub use rod::{Foot, Rod, Section, Stuff};
+pub use solid::{Part, Shape, Solid};
+pub use tuning::Motion;
+
+use oxel_ground::{Domain, Location};
+use oxel_systems::math::{IDENTITY, Y, rotate, scale, turn};
+use oxel_systems::{
+    Body, Port, Ports, Push, Quat, Slot, Span, Step, Time, Vec3,
+    skin::{Media, Skin},
+};
+use rod::{Frail, Root};
+use std::sync::Arc;
+use yard::Yard;
+
+/// Where the origin of a [`Solid`] is and how its axes lie.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    pub at: Location,
+    pub turn: Quat,
+}
+impl Pose {
+    pub fn at(at: Location) -> Self {
+        Self { at, turn: IDENTITY }
+    }
+    /// Turned by so many radians about an axis of unit length.
+    pub fn turned(self, axis: Vec3, radians: f64) -> Self {
+        Self {
+            turn: oxel_systems::math::compose(turn(axis, radians), self.turn),
+            ..self
+        }
+    }
+}
+
+/// A joint between two bodies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Link(pub(crate) Slot);
+
+/// The bodies of one [`Domain`]. Clones speak of the same bodies.
+#[derive(Clone)]
+pub struct Bodies {
+    yard: Port<Yard>,
+    ports: Ports,
+}
+
+impl Bodies {
+    /// Let a world have bodies. Do it once.
+    ///
+    /// They run into all that has [`Pieces`](oxel_systems::pieces::Pieces) under its slot
+    /// in [`Ports::pieces`], whoever moves it: the pickup, a boat, somebody on foot. And
+    /// those run into each other. Its mass is what [`Body::mobility`] says. What it gets is
+    /// in [`Ports::pushes`] when its owner has their turn in the same tick, for which they
+    /// need a rank after [`Domain::TOUCH`]. They take it at the start of that, or the body
+    /// ends up inside what it hit. Ground and water it has to meet by itself.
+    ///
+    /// # Panics
+    /// If it has them already.
+    pub fn join(world: &mut Domain) -> Self {
+        let (ports, ground) = (world.ports(), world.ground());
+        let graph = world.graph_mut();
+        let yard = graph.port("yard", "", Yard::default());
+        graph.add("bodies", Step::new(0), |w| {
+            w.rank(Domain::TOUCH);
+            yard::system(w, &yard, &ports, &ground)
+        });
+        Self { yard, ports }
+    }
+    /// Contact and motion settings for this world.
+    pub fn params(&self, world: &mut Domain, to: &mut oxel_systems::params::Walk<'_>) {
+        use oxel_systems::params::Params;
+        let mut yard = world.graph_mut().edit(&self.yard);
+        yard.friction.params(to);
+        to.group("motion", |to| yard.motion.params(to));
+    }
+    /// Put a body at rest somewhere. It has the same slot in [`Ports::bodies`].
+    pub fn add(&self, world: &mut Domain, solid: Solid, pose: Pose) -> Slot {
+        self.throw(world, solid, pose, [0.; 3], [0.; 3])
+    }
+    /// The same with a velocity in m/s of its centre of mass and a spin in rad/s.
+    pub fn throw(
+        &self,
+        world: &mut Domain,
+        solid: Solid,
+        pose: Pose,
+        velocity: Vec3,
+        spin: Vec3,
+    ) -> Slot {
+        self.enter(world, (solid, None), pose, velocity, spin)
+    }
+    fn enter(
+        &self,
+        world: &mut Domain,
+        (solid, frail): (Solid, Option<Frail>),
+        pose: Pose,
+        velocity: Vec3,
+        spin: Vec3,
+    ) -> Slot {
+        let graph = world.graph_mut();
+        let slot = graph.edit(&self.ports.bodies).enter(vec![Body::default()]);
+        graph.edit(&self.ports.pieces).set(slot, solid.pieces());
+        let pull = graph.look(&self.ports.gravity).down(pose.at, graph.now());
+        let body = graph
+            .edit(&self.yard)
+            .add(slot, (solid, frail), pose, velocity, spin, pull);
+        graph.edit(&self.ports.bodies).set(slot, vec![body]);
+        // Its first step already meets the ground and the water there.
+        world.hold(body.at);
+        slot
+    }
+    /// Lay a rod somewhere that breaks when too much bends it. What breaks off is a body of
+    /// its own, see [`Self::rods`].
+    pub fn add_rod(&self, world: &mut Domain, rod: impl Into<Arc<Rod>>, pose: Pose) -> Slot {
+        let rod = rod.into();
+        let solid = rod.solid(None);
+        self.enter(
+            world,
+            (solid, Some(Frail::new(rod))),
+            pose,
+            [0.; 3],
+            [0.; 3],
+        )
+    }
+    /// The same for one that has been there for long, such as a rail between two posts. It
+    /// sleeps until something moves it. [`Self::tie`] holds it where it is.
+    pub fn lay_rod(&self, world: &mut Domain, rod: impl Into<Arc<Rod>>, pose: Pose) -> Slot {
+        let rod = rod.into();
+        let solid = rod.solid(None);
+        let graph = world.graph_mut();
+        let slot = graph.edit(&self.ports.bodies).enter(vec![Body::default()]);
+        graph.edit(&self.ports.pieces).set(slot, solid.pieces());
+        let body = (graph.edit(&self.yard)).hang(slot, solid, Frail::new(rod), pose);
+        graph.edit(&self.ports.bodies).set(slot, vec![body]);
+        slot
+    }
+    /// Drive a rod into the ground at a place, so many metres deep. `turn` leads from
+    /// upright to how it leans. The soil holds it as well as it can.
+    pub fn plant(
+        &self,
+        world: &mut Domain,
+        rod: impl Into<Arc<Rod>>,
+        at: Location,
+        deep: f64,
+        turn: Quat,
+    ) -> Slot {
+        let rod = rod.into();
+        let here = world.sample(at);
+        let up = rotate(turn, Y);
+        let mut top = at;
+        top.local[1] = here.height;
+        let [low, high] = rod.span;
+        let line = low + deep;
+        let toe = top.translated(scale(up, -deep));
+        let depth = deep * up[1];
+        let most = rod::bears(&world.soil_at(at), here.snow, depth, rod.wide());
+        let solid = rod.solid(Some(line + 0.01));
+        let mut frail = Frail::new(rod.clone());
+        frail.root = Some(Root {
+            toe,
+            rest: rapier::math::Rotation::from_array(turn),
+            line,
+            most,
+            stiff: rod::stiffness(&rod, high - line, most),
+            socket: rapier::prelude::RigidBodyHandle::invalid(),
+            joint: rapier::prelude::ImpulseJointHandle::invalid(),
+        });
+        // The origin of a rod need not be its end.
+        let pose = Pose {
+            at: toe.translated(scale(up, -low)),
+            turn,
+        };
+        self.enter(world, (solid, Some(frail)), pose, [0.; 3], [0.; 3])
+    }
+    /// All rods and parts of rods.
+    pub fn rods<'a>(&self, world: &'a Domain) -> impl Iterator<Item = (Slot, Arc<Rod>)> + 'a {
+        let yard = world.graph().look(&self.yard);
+        yard.rods().collect::<Vec<_>>().into_iter()
+    }
+    /// Another number whenever a rod has moved, broken, come or left.
+    pub fn stirs(&self, world: &Domain) -> u64 {
+        world.graph().look(&self.yard).stirs
+    }
+    /// Whether the ground holds it by its foot.
+    pub fn stands(&self, world: &Domain, body: Slot) -> bool {
+        world.graph().look(&self.yard).stands(body)
+    }
+    /// Put a body where it has lain for long, such as a rock. It sleeps until something
+    /// moves it, and the ground under it has the form of the side that faces down. So
+    /// hundreds of them do not have to settle first. With `fixed` nothing ever moves it, as
+    /// if somebody [led](Self::lead) it nowhere: the wall of a quay.
+    pub fn lay(&self, world: &mut Domain, solid: Solid, pose: Pose, fixed: bool) -> Slot {
+        let graph = world.graph_mut();
+        let slot = graph.edit(&self.ports.bodies).enter(vec![Body::default()]);
+        graph.edit(&self.ports.pieces).set(slot, solid.pieces());
+        let body = graph.edit(&self.yard).lay(slot, solid, pose, fixed);
+        graph.edit(&self.ports.bodies).set(slot, vec![body]);
+        slot
+    }
+    /// Take it out of the world, with its joints. False if it had left.
+    pub fn remove(&self, world: &mut Domain, body: Slot) -> bool {
+        let graph = world.graph_mut();
+        if !graph.edit(&self.yard).remove(body) {
+            return false;
+        }
+        graph.edit(&self.ports.bodies).leave(body);
+        graph.edit(&self.ports.pushes).leave(body);
+        graph.edit(&self.ports.skins).leave(body);
+        graph.edit(&self.ports.pieces).leave(body);
+        true
+    }
+    /// Let the shape of a body decide what the ground does with it. It cuts in with
+    /// its edges, sinks, heaps up soil ahead of it and leaves a furrow, where others
+    /// stand on what is below them. For a spade, a stake, an anchor or the blade of a
+    /// plough. No face of its skin is longer than `pitch` m. False if it had left.
+    pub fn plough(&self, world: &mut Domain, body: Slot, pitch: f64) -> bool {
+        let graph = world.graph_mut();
+        let Some(form) = graph.edit(&self.yard).plough(body, pitch) else {
+            return false;
+        };
+        // Water and air have laws of their own here.
+        let asks = Media {
+            ground: true,
+            water: false,
+            air: false,
+        };
+        graph.edit(&self.ports.skins).set(
+            body,
+            Skin {
+                asks,
+                ..Skin::of(form)
+            },
+        );
+        true
+    }
+    /// Give it an impulse in N s at a point. It wakes a body at rest. For a force
+    /// that lasts, add a system that gives to [`Ports::pushes`].
+    pub fn push(&self, world: &mut Domain, body: Slot, at: Location, impulse: Vec3) {
+        let graph = world.graph_mut();
+        let Some(seen) = graph.look(&self.ports.bodies).last(body).map(|b| b[0]) else {
+            return;
+        };
+        let from = graph.now();
+        let push = Push::at(seen.at.chart, at.relative_to(seen.at), impulse);
+        graph.edit(&self.ports.pushes).give(
+            body,
+            0,
+            push,
+            Span {
+                from,
+                to: Time(from.0 + 1),
+            },
+        );
+    }
+    /// Let a body go its way at this velocity in m/s and spin in rad/s, whatever
+    /// pushes it, as if its mass were endless: a lift, a carriage in a test rig.
+    /// `None` lets go of it. False if it had left.
+    pub fn lead(&self, world: &mut Domain, body: Slot, twist: Option<[Vec3; 2]>) -> bool {
+        let twist = twist.map(|[[x, y, z], [a, b, c]]| [x, y, z, a, b, c]);
+        world.graph_mut().edit(&self.yard).lead(body, twist)
+    }
+    /// Let somebody that others move, who has [`Pieces`](oxel_systems::pieces::Pieces) under
+    /// this slot, hold a body with their hands, or let go of what they hold. Say anew in every
+    /// tick where the hands are. What it takes comes to them as every push does. False if
+    /// the body had left.
+    pub fn grip(&self, world: &mut Domain, who: Slot, grip: Option<Grip>) -> bool {
+        world.graph_mut().edit(&self.yard).grip(who, grip)
+    }
+    /// What somebody holds. None once it has left the world.
+    pub fn gripped(&self, world: &Domain, who: Slot) -> Option<Grip> {
+        world.graph().look(&self.yard).gripped(who)
+    }
+    /// Where the origin of the solid is, and its axes.
+    pub fn pose(&self, world: &Domain, body: Slot) -> Option<Pose> {
+        let graph = world.graph();
+        let seen = graph.look(&self.ports.bodies).last(body)?[0];
+        let com = graph.look(&self.yard).solid(body)?.1;
+        let at = seen.at.translated(solid::origin([0.; 3], seen.turn, com));
+        Some(Pose {
+            at,
+            turn: seen.turn,
+        })
+    }
+    /// Its centre of mass, its axes, how it moves and how it answers a push.
+    pub fn state(&self, world: &Domain, body: Slot) -> Option<Body> {
+        Some(world.graph().look(&self.ports.bodies).last(body)?[0])
+    }
+    /// All of them.
+    pub fn slots(&self, world: &Domain) -> Vec<Slot> {
+        world.graph().look(&self.yard).slots().collect()
+    }
+    /// The same, for a picture.
+    pub fn poses(&self, world: &Domain) -> Vec<(Slot, Pose)> {
+        let all: Vec<_> = world.graph().look(&self.yard).slots().collect();
+        all.into_iter()
+            .filter_map(|slot| Some((slot, self.pose(world, slot)?)))
+            .collect()
+    }
+    /// What it is made of.
+    pub fn solid(&self, world: &Domain, body: Slot) -> Option<Solid> {
+        world
+            .graph()
+            .look(&self.yard)
+            .solid(body)
+            .map(|(solid, _)| solid.clone())
+    }
+    /// Whether it sleeps and costs nothing.
+    pub fn rests(&self, world: &Domain, body: Slot) -> bool {
+        world.graph().look(&self.yard).rests(body)
+    }
+    /// Report blows closing faster than this many m/s at the point of contact.
+    /// Pass `None` to stop listening and clear the last tick. Off by default.
+    pub fn report_impacts(&self, world: &mut Domain, min_speed: Option<f64>) {
+        let mut yard = world.graph_mut().edit(&self.yard);
+        match min_speed {
+            Some(speed) => {
+                yard.impacts.get_or_insert_with(Default::default).min_speed = speed.max(0.)
+            }
+            None => yard.impacts = None,
+        }
+    }
+    /// Up to 32 of the strongest blows in the last tick after enabling
+    /// [reports](Self::report_impacts). Largest impulse times closing speed
+    /// first. Drop the slice before changing the world.
+    pub fn impacts<'a>(
+        &'a self,
+        world: &'a Domain,
+    ) -> impl std::ops::Deref<Target = [Impact]> + 'a {
+        struct Hits<'a>(std::sync::RwLockReadGuard<'a, Yard>);
+        impl std::ops::Deref for Hits<'_> {
+            type Target = [Impact];
+            fn deref(&self) -> &[Impact] {
+                self.0.impacts.as_ref().map_or(&[], |hits| &hits.all)
+            }
+        }
+        Hits(world.graph().look(&self.yard))
+    }
+    /// How many are awake.
+    pub fn awake(&self, world: &Domain) -> usize {
+        world.graph().look(&self.yard).awake()
+    }
+    /// Add those to a list that were awake in the last tick. Nobody looks at the others.
+    pub fn moved(&self, world: &Domain, into: &mut Vec<Slot>) {
+        into.extend(world.graph().look(&self.yard).moved());
+    }
+    /// Join two bodies. The frames of the joint are in the axes of their solids.
+    ///
+    /// # Panics
+    /// If one of them has left.
+    pub fn link(&self, world: &mut Domain, a: Slot, b: Slot, joint: Joint) -> Link {
+        world.graph_mut().edit(&self.yard).link(a, b, joint, true)
+    }
+    /// The same for two that have held together for long. Who sleeps sleeps on. A
+    /// [ball](Joint::ball) bends the rods that it holds, and breaks under what they feel
+    /// there.
+    ///
+    /// # Panics
+    /// If one of them has left.
+    pub fn tie(&self, world: &mut Domain, a: Slot, b: Slot, joint: Joint) -> Link {
+        world.graph_mut().edit(&self.yard).link(a, b, joint, false)
+    }
+    /// False if it had broken or left with a body.
+    pub fn unlink(&self, world: &mut Domain, link: Link) -> bool {
+        world.graph_mut().edit(&self.yard).unlink(link)
+    }
+    /// Whether a joint still holds.
+    pub fn holds(&self, world: &Domain, link: Link) -> bool {
+        world.graph().look(&self.yard).holds(link)
+    }
+}

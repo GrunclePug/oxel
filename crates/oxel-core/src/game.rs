@@ -4,12 +4,12 @@ use std::path::Path;
 
 use anyhow::Context as _;
 
-use crate::chunk::{ChunkCoord, ChunkSource, ChunkView, Chunks};
 use crate::dump::{Dump, DumpError};
 use crate::input::{Action, InputFrame};
 use crate::save::{self, GameState, Registry, SaveError, SaveFile, SaveKind};
 use crate::sim::{Sim, Tick};
 use crate::snapshot::Snapshot;
+use oxel_chunks::{Address, CubeSource, Residency, View};
 
 /// A setting the pause menu offers the player, such as what the character wears:
 /// a heading, its options and the one in effect.
@@ -31,14 +31,14 @@ pub struct Choice {
 pub trait Game: Sized {
     /// The game's input actions.
     type Action: Action;
-    /// What a loaded chunk holds. `()` with [`crate::NoChunks`] for games without chunks.
+    /// What a loaded chunk holds. `()` with [`oxel_chunks::Empty`] for games without chunks.
     type Chunk: Send + 'static;
 
     /// The loader for the game's chunks. Runs on the loader thread.
-    fn chunk_source() -> Box<dyn ChunkSource<Self::Chunk>>;
+    fn chunk_source() -> Box<dyn CubeSource<Self::Chunk>>;
 
     /// The chunks [`Game::new`] needs.
-    fn start_chunks() -> Vec<ChunkCoord> {
+    fn start_chunks() -> Vec<Address> {
         Vec::new()
     }
 
@@ -47,7 +47,7 @@ pub trait Game: Sized {
     /// # Errors
     ///
     /// Any error aborts the run.
-    fn new(sim: &mut Sim, chunks: &ChunkView<'_, Self::Chunk>) -> anyhow::Result<Self>;
+    fn new(sim: &mut Sim, chunks: &View<'_, Self::Chunk>) -> anyhow::Result<Self>;
 
     /// Starts a named scene. Games with one starting world can use the default.
     /// Like [`Self::new`], this runs after the start chunks are loaded.
@@ -57,14 +57,14 @@ pub trait Game: Sized {
     /// Returns any scene selection or construction error.
     fn new_in_scene(
         sim: &mut Sim,
-        chunks: &ChunkView<'_, Self::Chunk>,
+        chunks: &View<'_, Self::Chunk>,
         _scene: &str,
     ) -> anyhow::Result<Self> {
         Self::new(sim, chunks)
     }
 
     /// The chunks the next tick needs, written into `out` (already cleared).
-    fn required_chunks(&self, _sim: &Sim, _out: &mut Vec<ChunkCoord>) {}
+    fn required_chunks(&self, _sim: &Sim, _out: &mut Vec<Address>) {}
 
     /// Advances the simulation by one tick with this tick's input.
     ///
@@ -74,7 +74,7 @@ pub trait Game: Sized {
     fn tick(
         &mut self,
         sim: &mut Sim,
-        chunks: &ChunkView<'_, Self::Chunk>,
+        chunks: &View<'_, Self::Chunk>,
         input: &InputFrame<Self::Action>,
     ) -> anyhow::Result<()>;
 
@@ -189,7 +189,7 @@ pub trait Game: Sized {
     /// Any error aborts the load.
     fn load(
         sim: &mut Sim,
-        chunks: &ChunkView<'_, Self::Chunk>,
+        chunks: &View<'_, Self::Chunk>,
         state: &GameState,
     ) -> anyhow::Result<Self> {
         let _ = (sim, chunks, state);
@@ -218,8 +218,8 @@ pub struct SimRunner<G: Game> {
     pub game: G,
     /// The simulation.
     pub sim: Sim,
-    chunks: Chunks<G::Chunk>,
-    needed: Vec<ChunkCoord>,
+    chunks: Residency<G::Chunk>,
+    needed: Vec<Address>,
     prev: Snapshot,
     curr: Snapshot,
 }
@@ -240,7 +240,7 @@ impl<G: Game> SimRunner<G> {
     ///
     /// Returns chunk loading errors and the game's construction error.
     pub fn new_in_scene(seed: u64, scene: Option<&str>) -> anyhow::Result<Self> {
-        let mut chunks = Chunks::new(G::chunk_source())?;
+        let mut chunks = Residency::new(G::chunk_source())?;
         chunks.require(&G::start_chunks())?;
         let mut sim = Sim::new(seed);
         #[cfg(feature = "weather")]
@@ -305,7 +305,7 @@ impl<G: Game> SimRunner<G> {
 
     /// The chunk set, for render-side `want` and `get_any`. Each step retires
     /// chunks leaving the required set. Evict render-only requests explicitly.
-    pub fn chunks_mut(&mut self) -> &mut Chunks<G::Chunk> {
+    pub fn chunks_mut(&mut self) -> &mut Residency<G::Chunk> {
         &mut self.chunks
     }
 
@@ -340,13 +340,13 @@ impl<G: Game> SimRunner<G> {
         save::to_text(&file)
     }
 
-    /// Writes a save to `path` atomically ([`save::write_atomic`]).
+    /// Writes a save to `path` atomically ([`save::write_file`]).
     ///
     /// # Errors
     ///
     /// Returns the errors of [`SimRunner::save`] and the write's I/O errors.
     pub fn save_to(&self, path: &Path) -> Result<(), SaveError> {
-        save::write_atomic(path, &self.save()?)
+        save::write_file(path, &self.save()?)
     }
 
     /// Loads a save written by [`SimRunner::save`]: the simulation, the
@@ -395,7 +395,7 @@ impl<G: Game> SimRunner<G> {
         } else {
             sim.weather = None;
         }
-        let mut chunks = Chunks::new(G::chunk_source())?;
+        let mut chunks = Residency::new(G::chunk_source())?;
         chunks.require(&restored.chunks)?;
         let game = G::load(&mut sim, &chunks.view(), &restored.state).context("load game")?;
         let mut curr = Snapshot::default();

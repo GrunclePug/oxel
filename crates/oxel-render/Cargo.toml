@@ -26,7 +26,7 @@ wgpu.workspace = true
 [dev-dependencies]
 oxel-asset = { workspace = true, features = ["pipeline"] }
 # The flight benchmark flies over the demo's generated island.
-oxel-terrain.workspace = true
+oxel-landscape.workspace = true
 tempfile.workspace = true
 
 [lints]

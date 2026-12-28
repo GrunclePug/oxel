@@ -12,6 +12,7 @@ repository.workspace = true
 doors = ["dep:oxel-world"]
 
 [dependencies]
+oxel-chunks.workspace = true
 oxel-world = { workspace = true, optional = true }
 glam.workspace = true
 oxel-asset = { workspace = true, features = ["runtime"] }

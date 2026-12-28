@@ -17,6 +17,7 @@ Start with a [minimal game](examples/game.rs), try [inventory](examples/inventor
 * **Pixel art in 3D**: An anchored canvas keeps pixels attached to surfaces as the camera turns, with full-colour lighting, soft shadows and fog.
 * **Game systems**: Combine movement, combat, inventories, dialogue and quests independently of the renderer.
 * **Worlds**: Generate and stream terrain, navigate buildings and simulate water and weather.
+* **Simulation**: Drive on soil, snow and water that give way, checked against published measurements.
 * **Assets**: Write scenes and models as text and catch invalid references when the game builds.
 * **Replay**: Drive a 60 Hz simulation with a seed and recorded input, then compare state dumps or render frames offscreen.
 
@@ -26,6 +27,7 @@ Start with a [minimal game](examples/game.rs), try [inventory](examples/inventor
 
 * Rust 1.100 or newer and Make
 * For the demo’s default sound output, pkg-config and ALSA development files (`pkgconf` and `alsa-lib` on Arch, `pkg-config` and `libasound2-dev` on Debian and Ubuntu)
+* On Linux, for the gamepads of the lab, pkg-config and udev development files (part of `systemd-libs` on Arch, `libudev-dev` on Debian and Ubuntu)
 * A Vulkan driver for rendering, plus Wayland or X11 for windowed play
 * Mesa lavapipe for software rendering and graphical tests (`vulkan-swrast` on Arch, `mesa-vulkan-drivers` on Debian and Ubuntu)
 
@@ -57,6 +59,12 @@ After `make build`, walk the gallery with WASD, look around with the mouse and p
 ./target/release/oxel-demo play --island
 ```
 
+Drive, sail, walk or fly in the simulation lab. It needs a Vulkan, Metal or DX12 graphics card.
+
+```sh
+make lab
+```
+
 To render a frame and save the final state without a window, replay the bundled tour.
 
 ```sh
@@ -73,6 +81,7 @@ To render a frame and save the final state without a window, replay the bundled 
 | Create a scene or character | [Asset formats and previews](docs/assets.md) · [Bodies](docs/bodies.md) · [Creatures](docs/creatures.md) · [Animation events](docs/animation-events.md) |
 | Generate a world and find routes | [Terrain](docs/terrain.md) · [Navigation](docs/nav.md) |
 | Add life skills | [Crafting](docs/crafting.md) · [Gathering](docs/gathering.md) · [Fishing](docs/fishing.md) |
+| Drive on simulated ground, water and snow | [The lab](games/lab/README.md) · [Its crates](docs/crates.md#simulation-crates) |
 | Work on visuals | [Rendering, ray tracing and pixel stability](docs/rendering.md) |
 
 ## Development
@@ -86,6 +95,7 @@ make lint            # check crate boundaries and run Clippy
 make test            # check engine crates, demo simulation, saves and replays
 make test-demo       # check the demo simulation and scripts without a client
 make test-modules    # test isolated features and dependency boundaries
+make test-sim        # test the simulation crates and the lab
 make test-full       # run all workspace tests, including the demo smoke test and render checks
 make vuln            # check Cargo.lock with cargo-audit
 make ci              # add isolated features, formatting, lint, render checks and audit
@@ -108,6 +118,8 @@ Fork the repository and open a pull request.
 MIT. See [LICENSE](LICENSE). Parts of `oxel-nav` are adapted from Recast and Detour under the [Zlib license](crates/oxel-nav/NOTICE).
 
 The [demo character](games/demo/assets/body/SOURCES-woman.txt), [materials](games/demo/assets/material/SOURCES.txt), [terrain textures](games/demo/assets/material/SOURCES-terrain.txt) and [scanned samples](tools/look/materials/scanned/SOURCES.txt) use CC0 source assets.
+
+The simulation crates include measured data and models under their own licenses, named beside the files. The [pickup](games/lab/assets/ATTRIBUTION.md) and the [person](crates/oxel-walker/assets/ATTRIBUTION.md) are CC BY 4.0, so a game that shows them must credit their authors.
 
 ## Authors
 

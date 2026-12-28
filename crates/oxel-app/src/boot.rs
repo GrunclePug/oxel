@@ -141,10 +141,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use oxel_asset::MaterialId;
-    use oxel_core::{
-        Action, ChunkCoord, ChunkSource, ChunkView, Dump, DumpError, InputFrame, InputScript,
-        NoChunks, Sim, Snapshot,
-    };
+    use oxel_chunks::{Address, CubeSource, Empty, View};
+    use oxel_core::{Action, Dump, DumpError, InputFrame, InputScript, Sim, Snapshot};
     use oxel_render::{TERRAIN_MATERIALS, TerrainField, TerrainSamples};
     use serde::{Deserialize, Serialize};
 
@@ -168,20 +166,20 @@ mod tests {
     impl Game for Counter {
         type Action = Act;
         type Chunk = ();
-        fn chunk_source() -> Box<dyn ChunkSource<()>> {
-            Box::new(NoChunks)
+        fn chunk_source() -> Box<dyn CubeSource<()>> {
+            Box::new(Empty)
         }
-        fn start_chunks() -> Vec<ChunkCoord> {
+        fn start_chunks() -> Vec<Address> {
             Vec::new()
         }
-        fn new(_: &mut Sim, _: &ChunkView<'_, ()>) -> anyhow::Result<Self> {
+        fn new(_: &mut Sim, _: &View<'_, ()>) -> anyhow::Result<Self> {
             Ok(Self(0))
         }
-        fn required_chunks(&self, _: &Sim, _: &mut Vec<ChunkCoord>) {}
+        fn required_chunks(&self, _: &Sim, _: &mut Vec<Address>) {}
         fn tick(
             &mut self,
             _: &mut Sim,
-            _: &ChunkView<'_, ()>,
+            _: &View<'_, ()>,
             input: &InputFrame<Act>,
         ) -> anyhow::Result<()> {
             self.0 += u64::from(input.held(Act::Go));

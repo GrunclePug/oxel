@@ -9,6 +9,7 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
+oxel-input.workspace = true
 bytemuck.workspace = true
 oxel-core.workspace = true
 oxel-asset = { workspace = true, features = ["runtime"] }

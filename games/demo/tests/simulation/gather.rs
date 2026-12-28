@@ -1,15 +1,15 @@
 #[test]
 fn typed_terrain_placements_keep_their_identity_in_the_node_store() {
     use oxel_demo::assets;
-    use oxel_lifeskill::gather::{NodeStore, ResourceNode};
-    use oxel_terrain::{
+    use oxel_landscape::{
         Biome, Recipe, World,
         scatter::{Rule, scatter},
     };
+    use oxel_lifeskill::gather::{NodeStore, ResourceNode};
 
     let world = World::generate(
         &Recipe::parse(include_str!(
-            "../../../../crates/oxel-terrain/recipes/small.ron"
+            "../../../../crates/oxel-landscape/recipes/small.ron"
         ))
         .unwrap(),
         1,

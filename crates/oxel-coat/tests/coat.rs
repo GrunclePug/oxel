@@ -1,0 +1,481 @@
+//! What motion, rain, frost and air do to what sticks to a thing.
+use oxel_coat::{shapes::Mesh, *};
+use oxel_systems::{
+    math::{X, Z, turn},
+    params::{Board, Order, Tuned, Value},
+};
+use std::sync::Arc;
+
+fn surface(mesh: &Mesh, pitch: f64) -> Arc<Surface> {
+    Arc::new(Surface::new(&mesh.corners, &mesh.triangles, pitch))
+}
+fn plate() -> Arc<Surface> {
+    surface(&Mesh::block([0.4, 0.01, 0.4], 0.1), 0.01)
+}
+fn drum() -> Arc<Surface> {
+    surface(&Mesh::drum(0.33, 0.2, 0.02), 0.01)
+}
+fn total(gone: &[Piece]) -> [u64; STUFFS] {
+    let mut all = [0; STUFFS];
+    for p in gone {
+        for (sum, s) in all.iter_mut().zip(p.steps) {
+            *sum += u64::from(s);
+        }
+    }
+    all
+}
+/// Mud with so many kg of water for each kg of soil.
+fn muddy(coat: &mut Coat, kg: f32, water: f32, there: impl Fn([f32; 3]) -> bool + Copy) {
+    coat.spread(Stuff::Mud, kg / (1. + water), 0.6, there);
+    coat.spread(Stuff::Water, kg * water / (1. + water), 1., there);
+}
+/// No air that dries anything.
+const DAMP: Air = Air {
+    wind: [0.; 3],
+    celsius: 15.,
+    humidity: 1.,
+    sun: 0.,
+    clouds: &[],
+};
+
+/// What flies off and what stays add up to what was there, to the last step of
+/// weight, while everything moves at once.
+#[test]
+fn nothing_gets_lost() {
+    let mut coat = Coat::new(drum(), Base::RUBBER);
+    muddy(&mut coat, 12., 0.5, |p| p[1] > 0.);
+    coat.spread(Stuff::Gravel, 3., 0.6, |p| p[2] > 0.1);
+    coat.spread(Stuff::Sand, 2., 0.6, |p| p[0] > 0.);
+    coat.spread(Stuff::Snow, 4., 0.3, |p| p[1] < -0.1);
+    coat.spread(Stuff::Water, 1., 1., |p| p[2] < 0.);
+    let laid = coat.steps();
+    let mut gone = vec![];
+    for i in 0..120 {
+        let spin = [0.6 * f64::from(i), 0., 0.];
+        let motion = Motion {
+            spin,
+            twist: [36., 0., 0.],
+            ..Motion::default()
+        };
+        coat.step(&motion, &DAMP, 1. / 60., &mut gone);
+        let left = coat.steps();
+        let away = total(&gone);
+        for k in 0..4 {
+            assert_eq!(left[k] + away[k], laid[k], "material {k} after step {i}");
+        }
+        // Snow melts and water freezes, but both stay water.
+        let water = |all: &[u64]| all[4..].iter().sum::<u64>();
+        let dry = coat.dried();
+        assert_eq!(
+            water(&left) + water(&away) + dry,
+            water(&laid),
+            "water after step {i}"
+        );
+    }
+    let away = gone.iter().map(Piece::kg).sum::<f64>();
+    assert!(away > 0.5 * laid.iter().sum::<u64>() as f64 * coat.surface().unit());
+}
+
+/// Ice from water, and water from ice.
+#[test]
+fn frost_keeps_the_weight() {
+    let mut coat = Coat::new(plate(), Base::PAINT);
+    coat.spread(Stuff::Water, 0.08, 1., |p| p[1] > 0.004);
+    let laid: u64 = coat.steps().iter().sum();
+    let mut gone = vec![];
+    for (celsius, stuff) in [(-10., Stuff::Ice), (15., Stuff::Water)] {
+        let air = Air {
+            celsius,
+            wind: [5., 0., 0.],
+            ..DAMP
+        };
+        (0..60 * 60).for_each(|_| coat.step(&Motion::default(), &air, 0.25, &mut gone));
+        let all = coat.steps();
+        let away = total(&gone).iter().sum::<u64>();
+        assert_eq!(
+            all.iter().sum::<u64>() + coat.dried() + away,
+            laid,
+            "at {celsius} °C"
+        );
+        assert_eq!(
+            all[stuff as usize],
+            all.iter().sum::<u64>(),
+            "at {celsius} °C"
+        );
+        assert!(all[stuff as usize] > laid / 2);
+    }
+}
+
+/// Each piece leaves with the velocity of the place where it was: from the rim, and from
+/// the sides, where mud slides off before it gets there.
+#[test]
+fn what_leaves_goes_on_as_it_went() {
+    let mut coat = Coat::new(drum(), Base::RUBBER);
+    muddy(&mut coat, 10., 0.5, |_| true);
+    let motion = Motion {
+        at: [5., 1., 2.],
+        velocity: [0., 0., 7.],
+        spin: [70., 0., 0.],
+        ..Motion::default()
+    };
+    let mut gone = vec![];
+    coat.step(&motion, &DAMP, 1. / 60., &mut gone);
+    assert!(gone.len() > 20);
+    for p in &gone {
+        let arm: [f64; 3] =
+            std::array::from_fn(|k| p.at[k] - motion.at[k] - motion.velocity[k] * p.when);
+        let far = arm[1].hypot(arm[2]);
+        let from_side = arm[0].abs() > 0.09;
+        assert!(far < 0.34 && (from_side || far > 0.3), "{arm:?}");
+        assert!((p.velocity[1] + 70. * arm[2]).abs() < 1e-6);
+        assert!((p.velocity[2] - 7. - 70. * arm[1]).abs() < 1e-6);
+    }
+}
+
+/// A coat weighs, and more on one side makes a wheel run out of true.
+#[test]
+fn a_coat_has_mass_and_inertia() {
+    let mut coat = Coat::new(drum(), Base::RUBBER);
+    muddy(&mut coat, 10., 0.4, |p| p[1].hypot(p[2]) > 0.3285);
+    let load = coat.load();
+    let area = std::f64::consts::TAU * 0.33 * 0.2;
+    assert!((load.kg / (10. * area) - 1.).abs() < 0.03, "{} kg", load.kg);
+    assert!((load.kg - coat.kg()).abs() < 1e-9);
+    assert!((load.inertia()[0] / (load.kg * 0.33 * 0.33) - 1.).abs() < 0.02);
+    assert!(load.first.iter().all(|m| m.abs() < 1e-3 * load.kg));
+    muddy(&mut coat, 10., 0.4, |p| p[1] > 0.2);
+    assert!(coat.load().first[1] > 0.1 * coat.load().kg * 0.33);
+}
+
+/// How long the steps are does not change what is left.
+#[test]
+fn steps_do_not_matter() {
+    let left = |rate: f64, speed: f64, slope: f64| {
+        let shape = if speed > 0. { drum() } else { plate() };
+        let mut coat = Coat::new(shape, Base::PAINT);
+        muddy(&mut coat, 8., 0.5, |_| true);
+        coat.spread(Stuff::Water, 0.6, 1., |_| true);
+        let motion = Motion {
+            spin: [speed, 0., 0.],
+            turn: turn(X, slope),
+            ..Motion::default()
+        };
+        let steps = rate as usize;
+        (0..steps).for_each(|_| coat.step(&motion, &DAMP, 1. / rate, &mut vec![]));
+        coat.by_stuff()
+    };
+    for (speed, slope) in [(0., 0.6), (15., 0.), (40., 0.)] {
+        let [fine, coarse] = [240., 15.].map(|rate| left(rate, speed, slope));
+        for k in [Stuff::Mud, Stuff::Water] {
+            let [a, b] = [fine, coarse].map(|kg| kg[k as usize]);
+            let middle = left(60., speed, slope)[k as usize];
+            println!("{speed} rad/s, {slope}: {k:?} {a:.4}, {middle:.4} and {b:.4} kg");
+            assert!(
+                (a / b - 1.).abs() < 0.05,
+                "{speed} rad/s: {a} and {b} kg of {k:?}"
+            );
+        }
+    }
+}
+
+/// Water runs down a plate and drips off its lowest edge, and a dry one drips nothing.
+#[test]
+fn only_what_is_wet_drips() {
+    let motion = Motion {
+        turn: turn(Z, 0.5),
+        ..Motion::default()
+    };
+    let mut coat = Coat::new(plate(), Base::PAINT);
+    let mut gone = vec![];
+    (0..60).for_each(|_| coat.step(&motion, &DAMP, 1. / 60., &mut gone));
+    assert!(gone.is_empty());
+    assert_eq!(coat.stats().coated, 0);
+
+    coat.spread(Stuff::Water, 1., 1., |p| p[1] > 0.004);
+    let laid = coat.kg();
+    (0..600).for_each(|_| coat.step(&motion, &DAMP, 1. / 60., &mut gone));
+    let dripped: f64 = gone.iter().map(Piece::kg).sum();
+    println!("{dripped} of {laid} kg dripped");
+    assert!(dripped > 0.5 * laid && dripped < 0.97 * laid);
+    // The low edge is towards -X.
+    let near = gone
+        .iter()
+        .filter(|p| p.at[0] < -0.13)
+        .map(Piece::kg)
+        .sum::<f64>();
+    assert!(
+        near > 0.9 * dripped,
+        "{near} of {dripped} kg from the low edge"
+    );
+}
+
+#[test]
+fn a_settled_coat_takes_no_steps() {
+    let mut coat = Coat::new(plate(), Base::PAINT);
+    coat.spread(Stuff::Mud, 1., 0.6, |p| p[1] > 0.004);
+    let motion = Motion::default();
+    let mut gone = vec![];
+    for _ in 0..60 {
+        coat.step(&motion, &DAMP, 1. / 60., &mut gone);
+    }
+    assert!(coat.stats().coated > 0);
+    for _ in 0..60 {
+        coat.step(&motion, &DAMP, 1. / 60., &mut gone);
+        assert_eq!(coat.stats().rounds, 0);
+    }
+}
+
+/// What holds still costs nothing, however much of it there is.
+#[test]
+fn still_tiles_sleep() {
+    let mut coat = Coat::new(drum(), Base::RUBBER);
+    muddy(&mut coat, 6., 0.33, |_| true);
+    let motion = Motion {
+        spin: [10., 0., 0.],
+        ..Motion::default()
+    };
+    let mut gone = vec![];
+    (0..30).for_each(|_| coat.step(&motion, &DAMP, 1. / 60., &mut gone));
+    let mut awake = 0;
+    for _ in 0..60 {
+        coat.step(&motion, &DAMP, 1. / 60., &mut gone);
+        awake += coat.stats().awake;
+    }
+    let coated = coat.stats().coated;
+    println!("{awake} tile steps of {}", 60 * coated);
+    assert!(
+        coated > 100 && awake < 60 * coated / 20,
+        "{awake} of {}",
+        60 * coated
+    );
+}
+
+/// A clean drum rolls over a muddy plate and then over a clean one: it takes mud up,
+/// lays it down again, less with every turn, and no gram gets lost on the way.
+#[test]
+fn mud_goes_from_plate_to_drum_and_on() {
+    let road = |z: f32| surface(&Mesh::block([0.3, 0.02, z], 0.1), 0.02);
+    let mut field = Coat::new(road(2.4), Base::STEEL);
+    let mut clean = Coat::new(road(8.4), Base::STEEL);
+    let mut wheel = Coat::new(drum(), Base::RUBBER);
+    muddy(&mut field, 6., 0.45, |p| p[1] > 0.009);
+    let laid = field.kg();
+    let (radius, speed, dt) = (0.33, 2., 1. / 60.);
+    let mut way = 0.;
+    let mut after = 0.;
+    let mut gone = vec![];
+    while way < 10.4 {
+        // The field ends where the road begins.
+        let on_field = way < 2.2;
+        let at = |z: f64| Motion {
+            at: [0., -0.01, z],
+            ..Motion::default()
+        };
+        let rolls = Motion {
+            at: [0., radius, way],
+            velocity: [0., 0., speed],
+            spin: [speed / radius, 0., 0.],
+            turn: turn(X, way / radius),
+            ..Motion::default()
+        };
+        let patch = Patch {
+            at: [0., 0., way],
+            velocity: rolls.velocity,
+            normal: [0., 1., 0.],
+            reach: 0.1,
+        };
+        let (other, place) = if on_field {
+            (&mut field, at(1.2))
+        } else {
+            (&mut clean, at(2.4 + 4.2))
+        };
+        touch((&mut wheel, &rolls), (other, &place), &patch, dt);
+        wheel.step(&rolls, &DAMP, dt, &mut gone);
+        if on_field {
+            after = wheel.kg();
+        }
+        way += speed * dt;
+    }
+    let left = wheel.kg();
+    let thrown: f64 = gone.iter().map(Piece::kg).sum();
+    let sum = field.kg() + clean.kg() + left + thrown;
+    println!(
+        "{laid:.3} kg laid, {after:.3} on the drum, then {left:.3}, {:.3} on the road, {thrown:.3} thrown",
+        clean.kg()
+    );
+    assert!((sum / laid - 1.).abs() < 1e-9, "{sum} of {laid} kg");
+    assert!(after > 0.05 * laid && left < 0.35 * after && clean.kg() > 0.4 * after);
+    // Prints fade along the road.
+    let along = |from: f32| {
+        let s = clean.surface();
+        let there = s
+            .spots
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.area > 0. && (from..from + 2.07).contains(&(t.at[2] + 4.2)));
+        there
+            .map(|(i, t)| clean.stock(i as u32).mass() * t.area)
+            .sum::<f32>()
+    };
+    let prints = [0., 2.07, 4.14].map(along);
+    println!("kg in the prints of each turn: {prints:?}");
+    assert!(prints[0] > 1.3 * prints[1] && prints[1] > 1.1 * prints[2] && prints[2] > 0.);
+}
+
+/// Whatever somebody turns to either end of its range, nothing gets lost and what is
+/// left weighs something.
+#[test]
+fn no_parameter_breaks_it() {
+    fn drive<T>(tuned: &mut Tuned<T>, both: impl Fn(&T) -> (Base, Habits))
+    where
+        Tuned<T>: oxel_systems::params::Params,
+        T: oxel_systems::params::Part + Clone,
+    {
+        let mut board = Board::default();
+        board.read(tuned);
+        assert!(board.rows.len() > 3 && board.astray().next().is_none());
+        for row in &board.rows {
+            for end in row.spec.range {
+                assert!(
+                    Order::Set(row.path.clone(), Value::Number(end))
+                        .obey(tuned)
+                        .is_empty()
+                );
+                let mut coat = Coat::new(drum(), Base::PAINT);
+                muddy(&mut coat, 8., 0.4, |p| p[1] > 0.);
+                coat.spread(Stuff::Snow, 3., 0.3, |p| p[1] < 0.);
+                coat.spread(Stuff::Dirt, 0.1, 0.5, |_| true);
+                let laid: u64 = coat.steps().iter().sum();
+                let (base, habits) = both(tuned);
+                coat.tune(&base, &habits);
+                let mut gone = vec![];
+                for (celsius, speed) in [(-10., 4.), (20., 30.)] {
+                    let air = Air { celsius, ..DAMP };
+                    let motion = Motion {
+                        spin: [speed, 0., 0.],
+                        ..Motion::default()
+                    };
+                    (0..20).for_each(|_| coat.step(&motion, &air, 1. / 30., &mut gone));
+                }
+                let left: u64 = coat.steps().iter().sum::<u64>() + coat.dried();
+                assert_eq!(
+                    left + total(&gone).iter().sum::<u64>(),
+                    laid,
+                    "{} at {end}",
+                    row.path
+                );
+                let load = coat.load();
+                assert!(load.kg.is_finite() && load.inertia()[0] >= 0.);
+                assert!(gone.iter().all(|p| p.wide.is_finite() && p.wide > 0.));
+            }
+            assert!(Order::Reset(row.path.clone()).obey(tuned).is_empty());
+        }
+    }
+    drive(&mut Tuned::new(Habits::default()), |h| (Base::PAINT, *h));
+    drive(&mut Tuned::new(Base::default()), |b| {
+        (*b, Habits::default())
+    });
+}
+
+/// Mud that sticks better stays longer, and mud that is weak leaves less behind.
+#[test]
+fn parameters_do_what_they_say() {
+    let left = |habits: Habits| {
+        let mut coat = Coat::new(drum(), Base::RUBBER);
+        muddy(&mut coat, 8., 0.4, |_| true);
+        coat.tune(&Base::RUBBER, &habits);
+        let motion = Motion {
+            spin: [30., 0., 0.],
+            ..Motion::default()
+        };
+        (0..120).for_each(|_| coat.step(&motion, &DAMP, 1. / 60., &mut vec![]));
+        coat.kg()
+    };
+    let made = left(Habits::default());
+    let weak = left(Habits {
+        firm: 0.2,
+        ..Habits::default()
+    });
+    let slips = left(Habits {
+        sticks: 0.,
+        dust: 0.,
+        ..Habits::default()
+    });
+    println!("{made:.3} kg stay, {weak:.3} of weak mud, {slips:.4} of mud that does not stick");
+    assert!(weak < 0.5 * made && slips < 0.02 * made);
+}
+
+/// What holds and sleeps on the moon runs and falls off as soon as the pull is that of
+/// Earth, and what is left sleeps again.
+#[test]
+fn a_change_of_gravity_wakes_what_sleeps() {
+    let mut coat = Coat::new(plate(), Base::PAINT);
+    // Bears some 80 Pa, and gets 22 on the moon and 130 on Earth.
+    muddy(&mut coat, 14., 0.65, |p| p[1] > 0.004 && p[0] < 0.);
+    // Drops. A film that is joined would drain on the moon too, only slower.
+    coat.spread(Stuff::Water, 0.02, 1., |p| p[0] > 0.);
+    let laid = coat.steps().iter().sum::<u64>();
+    let mut gone = vec![];
+    let mut spend = |pull: f64, seconds: usize| {
+        let motion = Motion {
+            turn: turn(X, 1.2),
+            pull: [0., -pull, 0.],
+            ..Motion::default()
+        };
+        let mut awake = 0;
+        for i in 0..60 * seconds {
+            coat.step(&motion, &DAMP, 1. / 60., &mut gone);
+            awake += if i >= 60 * (seconds - 1) {
+                coat.stats().awake
+            } else {
+                0
+            };
+        }
+        let left = coat.steps().iter().sum::<u64>();
+        assert_eq!(left + total(&gone).iter().sum::<u64>() + coat.dried(), laid);
+        let share = awake as f64 / (60 * coat.stats().coated.max(1)) as f64;
+        println!(
+            "{pull} m/s²: {:.2} % left, {share:.3} of it awake",
+            1e2 * left as f64 / laid as f64
+        );
+        (left as f64 / laid as f64, share)
+    };
+    let moon = spend(1.62, 20);
+    assert!(moon.0 > 0.97 && moon.1 < 0.02, "{moon:?}");
+    let earth = spend(9.81, 120);
+    assert!(earth.0 < 0.9 * moon.0 && earth.1 < 0.1, "{earth:?}");
+}
+
+/// A single-step jolt at 60 Hz reaches every tile equally instead of leaving a checkerboard
+/// of tiles that waited for their turn.
+#[test]
+fn a_brief_jolt_shakes_all_tiles_equally() {
+    let mut coat = Coat::new(plate(), Base::PAINT);
+    muddy(&mut coat, 12., 0.55, |p| p[1] > 0.004);
+    let calm = Motion::default();
+    let mut gone = vec![];
+    // Let the tiles settle and sleep at 60 Hz (every = 2 with default looks = 30 Hz).
+    (0..120).for_each(|_| coat.step(&calm, &DAMP, 1. / 60., &mut gone));
+    // One sharp outward jolt for a single step, then calm again.
+    let jolt = Motion {
+        pull: [0., 400., 0.],
+        ..Motion::default()
+    };
+    coat.step(&jolt, &DAMP, 1. / 60., &mut gone);
+    coat.step(&calm, &DAMP, 1. / 60., &mut gone);
+    let surface = coat.surface();
+    let mut parity = [0f64; 2];
+    let mut area = [0f64; 2];
+    for (i, spot) in surface.spots.iter().enumerate() {
+        if spot.area > 0. && spot.out[1] > 0.9 {
+            let p = (i / TEXELS) % 2;
+            parity[p] += f64::from(coat.stock(i as u32).mass() * spot.area);
+            area[p] += f64::from(spot.area);
+        }
+    }
+    let [even, odd] = [0, 1].map(|p| parity[p] / area[p].max(1e-9));
+    assert!(
+        even < 2. && odd < 2. && (even - odd).abs() < 0.5,
+        "even {even:.3} kg/m², odd {odd:.3} kg/m²"
+    );
+}

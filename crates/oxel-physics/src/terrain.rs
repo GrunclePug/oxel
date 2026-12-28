@@ -5,7 +5,8 @@
 use std::collections::BTreeMap;
 
 use glam::{DQuat, DVec3};
-use oxel_core::{CHUNK_SIZE, ChunkCoord};
+use oxel_chunks::Address;
+use oxel_core::scene;
 use rapier3d_f64::prelude::*;
 
 use crate::{MIN_HULL_THICKNESS, Physics, PhysicsError, thickness, world_groups};
@@ -217,9 +218,9 @@ pub struct Heightfield<'a> {
 /// What [`Physics::sync_terrain`] changed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TerrainSync {
-    /// Chunks whose colliders were added.
+    /// Cubes whose colliders were added.
     pub added: usize,
-    /// Chunks whose colliders were removed.
+    /// Cubes whose colliders were removed.
     pub removed: usize,
 }
 
@@ -236,12 +237,8 @@ impl Physics {
     ///
     /// [`PhysicsError::Heightfield`] for fewer than 2 samples a side, a
     /// height count that isn't `side * side`, or a height that isn't finite.
-    pub fn add_terrain(
-        &mut self,
-        coord: ChunkCoord,
-        field: Heightfield,
-    ) -> Result<(), PhysicsError> {
-        let coord = column(coord);
+    pub fn add_terrain(&mut self, coord: Address, field: Heightfield) -> Result<(), PhysicsError> {
+        let coord = coord.surface();
         let collider = heightfield_collider(coord, field, self.origin())?;
         self.remove_terrain(coord);
         let handle = self.world.insert_collider(collider, None);
@@ -251,8 +248,8 @@ impl Physics {
     }
 
     /// Removes chunk `coord`'s terrain collider. Returns whether it had one.
-    pub fn remove_terrain(&mut self, coord: ChunkCoord) -> bool {
-        let Some(handle) = self.terrain.remove(&column(coord)) else {
+    pub fn remove_terrain(&mut self, coord: Address) -> bool {
+        let Some(handle) = self.terrain.remove(&coord.surface()) else {
             return false;
         };
         self.world.remove_collider(handle);
@@ -271,11 +268,11 @@ impl Physics {
     /// [`Physics::add_terrain`]; the chunks before it are already added.
     pub fn sync_terrain<'a>(
         &mut self,
-        fields: impl IntoIterator<Item = (ChunkCoord, Heightfield<'a>)>,
+        fields: impl IntoIterator<Item = (Address, Heightfield<'a>)>,
     ) -> Result<TerrainSync, PhysicsError> {
-        let wanted: BTreeMap<ChunkCoord, Heightfield<'a>> =
-            fields.into_iter().map(|(c, f)| (column(c), f)).collect();
-        let gone: Vec<ChunkCoord> = self
+        let wanted: BTreeMap<Address, Heightfield<'a>> =
+            fields.into_iter().map(|(c, f)| (c.surface(), f)).collect();
+        let gone: Vec<Address> = self
             .terrain
             .keys()
             .filter(|c| !wanted.contains_key(c))
@@ -296,7 +293,7 @@ impl Physics {
     }
 
     /// The chunks that have terrain colliders, ascending.
-    pub fn terrain_chunks(&self) -> impl Iterator<Item = ChunkCoord> + '_ {
+    pub fn terrain_chunks(&self) -> impl Iterator<Item = Address> + '_ {
         self.terrain.keys().copied()
     }
 
@@ -305,11 +302,11 @@ impl Physics {
     /// new chunks in ascending chunk coordinate order.
     pub fn sync_chunk_boxes<'a>(
         &mut self,
-        chunks: impl IntoIterator<Item = (ChunkCoord, &'a [(DVec3, glam::DQuat, DVec3)])>,
+        chunks: impl IntoIterator<Item = (Address, &'a [(DVec3, glam::DQuat, DVec3)])>,
     ) -> TerrainSync {
-        let wanted: BTreeMap<ChunkCoord, &'a [(DVec3, glam::DQuat, DVec3)]> =
-            chunks.into_iter().map(|(c, b)| (column(c), b)).collect();
-        let gone: Vec<ChunkCoord> = self
+        let wanted: BTreeMap<Address, &'a [(DVec3, glam::DQuat, DVec3)]> =
+            chunks.into_iter().map(|(c, b)| (c.surface(), b)).collect();
+        let gone: Vec<Address> = self
             .chunk_boxes
             .keys()
             .filter(|c| !wanted.contains_key(c))
@@ -348,11 +345,11 @@ impl Physics {
     /// inserts newly resident chunks in ascending chunk coordinate order.
     pub fn sync_chunk_shapes<'a>(
         &mut self,
-        chunks: impl IntoIterator<Item = (ChunkCoord, &'a [PlacedShape])>,
+        chunks: impl IntoIterator<Item = (Address, &'a [PlacedShape])>,
     ) -> TerrainSync {
-        let wanted: BTreeMap<ChunkCoord, &'a [PlacedShape]> =
-            chunks.into_iter().map(|(c, s)| (column(c), s)).collect();
-        let gone: Vec<ChunkCoord> = self
+        let wanted: BTreeMap<Address, &'a [PlacedShape]> =
+            chunks.into_iter().map(|(c, s)| (c.surface(), s)).collect();
+        let gone: Vec<Address> = self
             .chunk_shapes
             .keys()
             .filter(|c| !wanted.contains_key(c))
@@ -386,13 +383,8 @@ impl Physics {
     }
 }
 
-/// Terrain chunks are columns: keyed with `y = 0`.
-fn column(c: ChunkCoord) -> ChunkCoord {
-    ChunkCoord::new(c.x, 0, c.z)
-}
-
 fn heightfield_collider(
-    coord: ChunkCoord,
+    coord: Address,
     field: Heightfield,
     origin: DVec3,
 ) -> Result<Collider, PhysicsError> {
@@ -419,9 +411,10 @@ fn heightfield_collider(
     let heights = Array2::new(side, side, data);
     // The shape spans [-scale/2, scale/2] in x and z around its position:
     // centre it on the chunk, so its samples land on the chunk's grid.
-    let centre = coord.origin() + DVec3::new(CHUNK_SIZE / 2.0, 0.0, CHUNK_SIZE / 2.0);
+    let edge = scene::edge(coord);
+    let centre = scene::origin(coord) + DVec3::new(edge / 2.0, 0.0, edge / 2.0);
     let centre = DVec3::new(centre.x, 0.0, centre.z) - origin;
-    let scale = DVec3::new(CHUNK_SIZE, 1.0, CHUNK_SIZE);
+    let scale = DVec3::new(edge, 1.0, edge);
     // Fixed internal edges: a capsule sliding across the grid doesn't catch on
     // the seams between its triangles.
     Ok(ColliderBuilder::heightfield_with_flags(

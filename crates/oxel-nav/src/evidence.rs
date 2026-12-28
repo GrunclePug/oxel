@@ -307,21 +307,21 @@ fn town(n: i32, seed: u64) -> Geometry {
 /// The 3 by 3 terrain chunks around a dry chunk with a river from the
 /// small test world, as ground triangles and water surfaces.
 fn terrain() -> (Geometry, TileCoord) {
-    let text = include_str!("../../oxel-terrain/recipes/small.ron");
-    let recipe = oxel_terrain::Recipe::parse(text).expect("small recipe parses");
-    let world = oxel_terrain::World::generate(&recipe, oxel_terrain::default_threads());
+    let text = include_str!("../../oxel-landscape/recipes/small.ron");
+    let recipe = oxel_landscape::Recipe::parse(text).expect("small recipe parses");
+    let world = oxel_landscape::World::generate(&recipe, oxel_landscape::default_threads());
     // The candidate chunk with the most river samples and no sea.
     let mut best = (0usize, TileCoord::new(0, 0));
     for cz in (-20..=20).step_by(2) {
         for cx in (-20..=20).step_by(2) {
             let c = world.chunk(cx, cz);
-            if c.water.contains(&oxel_terrain::WaterKind::Sea) {
+            if c.water.contains(&oxel_landscape::WaterKind::Sea) {
                 continue;
             }
             let rivers = c
                 .water
                 .iter()
-                .filter(|w| **w == oxel_terrain::WaterKind::River)
+                .filter(|w| **w == oxel_landscape::WaterKind::River)
                 .count();
             if rivers > best.0 && rivers < c.water.len() / 4 {
                 best = (rivers, TileCoord::new(cx, cz));
@@ -352,7 +352,7 @@ fn terrain() -> (Geometry, TileCoord) {
                     let corners = [i, i + 1, i + s, i + s + 1].map(|k| k as usize);
                     let wet: Vec<usize> = corners
                         .into_iter()
-                        .filter(|&k| c.water[k] != oxel_terrain::WaterKind::None)
+                        .filter(|&k| c.water[k] != oxel_landscape::WaterKind::None)
                         .collect();
                     if !wet.is_empty() {
                         let lvl_y = f64::from(c.water_level[wet[0]]);

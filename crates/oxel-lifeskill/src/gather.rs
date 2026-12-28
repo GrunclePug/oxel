@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Stable identity: kind and global eight-metre lattice coordinates.
-pub type NodeKey = oxel_core::chunk::CellKey<KindId>;
+pub type NodeKey = oxel_core::CellKey<KindId>;
 
 impl From<KindId> for u32 {
     fn from(kind: KindId) -> Self {

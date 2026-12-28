@@ -20,14 +20,59 @@ Start with the smallest set your game uses. The [demo manifest](../games/demo/Ca
 | `oxel-ui` | Menus, widgets, logical input and draw lists without a window or GPU | |
 | `oxel-app` | The windowed and headless client | `audio` and `generated-terrain` (both default), `audio-device` for windowed playback |
 | `oxel-anim` | Skeleton poses, clip blending and foot placement | |
-| `oxel-terrain` | Seeded world generation, chunks and streaming | |
+| `oxel-chunks` | Cube addresses, loading and residency | `disk` for persistent world revisions |
+| `oxel-landscape` | Seeded continents, water, roads and settlements by cube address | |
 | `oxel-render` | Offscreen and windowed rendering with wgpu | |
 | `oxel-audio` | Positional audio and deterministic mixing | |
 | `oxel-experimental` | The renderer’s opt-in to wgpu ray queries | |
 
+## Simulation crates
+
+These crates simulate ground, water, air and the things that move on them, using published laws checked against published measurements. [The lab](../games/lab/README.md) is the game that runs them together. Start it with `make lab`.
+
+| Crate | What you get |
+| --- | --- |
+| `oxel-ground` | Soil, snow and water that give way, keep tracks and flow, without a renderer |
+| `oxel-soil` | Laws of soil, sand, mud and snow under load |
+| `oxel-hydro` | Shallow water, tyres in water, spray and immersion |
+| `oxel-sea` | Waves from deep water to the beach |
+| `oxel-whitewater` | Water stirred in three dimensions: propeller wash, bubbles and foam |
+| `oxel-drift` | Snow and dry sand carried by the wind |
+| `oxel-sky` | Air, light, weather and ground heat on any planet |
+| `oxel-plants` | Trees that bend, break, tip over and float |
+| `oxel-matter` | Measured properties of rubber, cork and wood, and of what sticks to a surface |
+| `oxel-coat` | Mud, snow, ice and water on any object, and what its motion does to them |
+| `oxel-coat-render` | Draws those coats in the picture of `oxel-ground-render` |
+| `oxel-systems` | Systems that own their state, share it through ports and run at their own steps |
+| `oxel-bodies` | Rigid bodies on Rapier that share the ground, the water and each other |
+| `oxel-vehicle` | A pickup with tyres, suspension, engine and gearbox |
+| `oxel-boat` | A boat driven by its propellers |
+| `oxel-walker` | A person who walks, climbs, wades, swims and digs. `draw` adds the model |
+| `oxel-cloth` | Tarpaulins, flags and sails that drape, tear and hang from eyelets |
+| `oxel-bolts` | Nuts, bolts and tools that work by contact alone |
+| `oxel-burn` | Rocket and piston engines, their exhaust and its effect on the ground |
+| `oxel-planet` | Full-size planets from a seed, with mountains, rivers, coasts and seas |
+| `oxel-space` | A solar system at full size and a ship that travels through it |
+| `oxel-divide` | A surveyed mountain valley as a map |
+| `oxel-ground-render` | A wgpu renderer for all of the above, with replaceable styles |
+| `oxel-validation-scenes` | Small worlds that rebuild published experiments |
+| `oxel-validation` | Those experiments measured and compared with the published numbers |
+
+They don't use the engine crates yet, and the engine doesn't use them. A few names sound alike:
+
+| For | Engine | Simulation |
+| --- | --- | --- |
+| Ground | `oxel-landscape` generates an island that keeps its shape | `oxel-ground` changes under load. `oxel-planet` generates whole planets for it |
+| Water | `oxel-water` answers queries about pools and rivers | `oxel-hydro` and `oxel-sea` move the water |
+| Weather | `oxel-weather` picks weather from a seed | `oxel-sky` computes it from air, sun and ground |
+| People | `oxel-character` moves a capsule by rules | `oxel-walker` moves by forces at the feet |
+| Drawing | `oxel-render` draws pixel art | `oxel-ground-render` draws the simulation at full resolution |
+
+A step may take from 1/240 to 1/15 s. The simulation crates use the platform's math and threads, so unlike the engine they don't give identical bits on every machine.
+
 ## Starting a game
 
-Run `make example-game`. The [counter](../examples/game.rs) implements `Game` with one action, `NoChunks` and a state dump. Its only dependencies are `oxel-core`, `serde` and `anyhow`. Change the score rule in `tick` and rerun it to see the result. Add `extract` when you have something to draw.
+Run `make example-game`. The [counter](../examples/game.rs) implements `Game` with one action, `oxel_chunks::Empty` and a state dump. Its only dependencies are `oxel-core`, `oxel-chunks`, `serde` and `anyhow`. Change the score rule in `tick` and rerun it to see the result. Add `extract` when you have something to draw.
 
 ## Connecting systems
 
@@ -65,10 +110,12 @@ Pass `Some(&items)` to the quest compiler to check item references against the g
 
 On `oxel-app`, `audio` provides the mixer, sound bank and headless `--audio` flag. Enable `audio-device` to send that mix to the default output during windowed play and replay. The demo enables it through `sound`. Build with only `client` for silent windows and WAV output, or turn off all demo features for the simulation library alone.
 
-The `generated-terrain` feature provides `WorldField` for `oxel-terrain`. A custom terrain provider can return its own `TerrainField` through `Client::terrain`.
+The `generated-terrain` feature provides `WorldField` for `oxel-landscape`. A custom terrain provider can return its own `TerrainField` through `Client::terrain`.
 
 ## From tick to frame
 
-The [game](../crates/oxel-core/src/game.rs) owns the order of its systems. Each tick, the runner loads the requested chunks, retires simulation chunks outside the new set and delivers an input frame. Callers that prefetch render chunks through `Chunks::want` manage their own eviction. `Game::tick` advances the simulation at 60 Hz. `Game::extract` fills a [snapshot](../crates/oxel-core/src/snapshot.rs) with instances sorted by key. The renderer can interpolate between snapshots without affecting game state.
+The [game](../crates/oxel-core/src/game.rs) owns the order of its systems. Each tick, the runner loads the requested chunks, retires simulation chunks outside the new set and delivers an input frame. Callers that prefetch render chunks through `oxel_chunks::Residency::want` manage their own eviction. `Game::tick` advances the simulation at 60 Hz. `Game::extract` fills a [snapshot](../crates/oxel-core/src/snapshot.rs) with instances sorted by key. The renderer can interpolate between snapshots without affecting game state.
 
 Use the same seed and recorded input to replay a run headless. If you change the shape of a game's save data, bump the version in `SaveKind` and implement `Game::migrate`. Keep serialized component names stable when moving code. Use `save.rename_state("points", "score")?` to rename a saved field in a migration, then set `save.version` to the new version.
+
+Existing demo saves open directly. Saving back to the same slot preserves the original as `.ron.legacy`. Each slot records its own revision in the world database beside it. The RON also carries the required cube addresses, so you can copy a slot on its own. The scene or landscape source regenerates the contents.

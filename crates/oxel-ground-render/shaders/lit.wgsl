@@ -1,0 +1,169 @@
+// The one place that turns an opaque Material into light, with sun, shadows,
+// sky light, corner shade, wetness, raindrop crowns, clearcoat, translucency
+// and haze.
+
+fn globe_light(m: Material, p: vec3f) -> vec3f {
+    let share = frame.globe.w;
+    let up = m.outer;
+    let n = m.n;
+    let wet = m.ink;
+    let sun = frame.sun.xyz;
+    let c = dot(up, sun);
+    var beam = GLOBE_SUN * globe_sunlight(max(m.height, 0.), c);
+    var sky = globe_daylight(c) * (0.6 + 0.4 * dot(n, up));
+    if share < 1. {
+        beam = mix(frame.insolation.rgb, beam, share);
+        sky = mix(sky_irradiance(p, n, n, 9u), sky, share);
+    }
+    beam *= 1. - cloud_shade(p);
+    let v = normalize(frame.eye.xyz - p);
+    let nl = max(dot(n, sun), 0.);
+    var light = m.albedo * 0.31830989 * (beam * nl + sky);
+    if wet > 0. {
+        // Waves that nobody can tell apart: a rough mirror.
+        let h = normalize(v + sun);
+        let nv = max(dot(n, v), 0.02);
+        let nh = max(dot(n, h), 0.);
+        let a2 = 0.0225;
+        let d = a2 / (3.14159265 * pow(nh * nh * (a2 - 1.) + 1., 2.));
+        let smith = 0.5 / max(nl * sqrt(nv * nv * (1. - a2) + a2) + nv * sqrt(nl * nl * (1. - a2) + a2), 1e-3);
+        let glint = d * smith * fresnel_schlick(max(dot(h, v), 0.), vec3f(0.02)).x * nl;
+        let mirrored = 0.02 + 0.98 * pow(1. - nv, 5.) * 0.45;
+        var sea = light * (1. - mirrored) + sky * 0.31830989 * mirrored * 1.6;
+        if share < 1. {
+            // From near the ground it goes on where the mesh ends, and so it has the
+            // depth and the mirror of deep water there, see `style_water`.
+            let clear = fresnel_schlick(nv, vec3f(0.02));
+            let ray = reflect(-v, n);
+            let deep = water_medium(0., 0., 0.).shine * 0.31830989 * (beam * nl + sky);
+            // The ripples of a light wind, all of them finer than a pixel.
+            let mirror = sky_on_water(p, normalize(vec3f(ray.x, max(ray.y, 0.), ray.z)), 0.004, 1.);
+            sea = mix(mix(deep, mirror, clear), sea, share);
+        }
+        light = mix(light, sea + beam * glint, wet);
+    }
+    return light;
+}
+
+/// The sun in a smooth film, clear coat or glass, where `vis` of it arrives. `waves` is how far
+/// its skin leans to and fro, as a slope: that makes the disc of the sun larger and less bright.
+fn film_sun(n: vec3f, p: vec3f, vis: f32, waves: f32) -> vec3f {
+    let nl = max(dot(n, frame.sun.xyz), 0.);
+    if nl <= 0. || vis <= 0. { return vec3f(0.); }
+    let v = normalize(frame.eye.xyz - p);
+    let middle = v + frame.sun.xyz;
+    let h = middle * inverseSqrt(max(1e-10, dot(middle, middle)));
+    let nh = clamp(dot(n, h), 1e-3, 1.);
+    // Slopes spread evenly about none (Cox and Munk 1954), without the wide halo of GGX, which
+    // is made for rough things.
+    let a2 = waves * waves;
+    let leans = dot(n - h, n - h) / (nh * nh);
+    let d = exp(-leans / a2) / (3.14159265 * a2 * nh * nh * nh * nh);
+    let f = fresnel_schlick(max(dot(h, v), 0.), vec3f(0.04));
+    return f * (d * vis * frame.sun.w / (4. * max(dot(n, v), 0.05))) * frame.insolation.rgb;
+}
+/// Of sprayed paint, and of float glass that was bent.
+const PAINT_WAVES: f32 = 0.009;
+const GLASS_WAVES: f32 = 0.004;
+
+/// Radiance leaving an opaque surface at `p`, before air haze.
+fn light_material(raw: Material, p: vec3f) -> vec3f {
+    return light_with(raw, p, sun_on(raw, p));
+}
+/// The same where `vis` of the sun arrives.
+fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
+    if raw.kind == SURFACE_GLOBE {
+        return globe_light(raw, p);
+    }
+    let m = surface_material(raw);
+    let n = m.n;
+    let outer = m.outer;
+    let env = from_sky(p, n, outer, m.owner) * m.open;
+    let at = select(p, frame.eye.xyz - n, m.kind == SURFACE_CROWN);
+    var light = style_light(m, at, n, vis * m.sun, env);
+    keep_sky(m, at, n, env);
+    if m.kind == SURFACE_SKIN {
+        // Red light travels millimetres under skin. It comes out beyond the
+        // edge of the light and softens the pores.
+        let deep = normalize(mix(n, outer, 0.5) + 0.06 * frame.sun.xyz);
+        light.r = min(mix(light.r, style_light(m, p, deep, vis * m.sun, env).r, 0.5), 1.5 * light.r);
+    }
+    light += local_lights_surface(m, p, n);
+    if any(m.through != vec3f(0.)) {
+        let pass_m = material(m.through, 1., 0., frame.sun.xyz);
+        light += style_light(pass_m, frame.eye.xyz - frame.sun.xyz, frame.sun.xyz, vis * m.through_sun, vec3f(0.));
+    }
+    light += m.emissive;
+    if m.burst > 0. {
+        let away = frame.eye.xyz - p;
+        let range = length(away);
+        light = mix(light, drops_light(), m.burst * drops_burst(p, away / max(range, 1e-6), range));
+    }
+    if m.coat > 0. {
+        let view = normalize(frame.eye.xyz - p);
+        let clearcoat = fresnel_schlick(max(0., dot(outer, view)), vec3f(0.04));
+        // Paint is never as even as glass.
+        let mirrored = sky_smeared(p, reflect(-view, outer), 0.02);
+        light = mix(light, mirrored, clearcoat * m.coat);
+        keep_mirror(mirrored, clearcoat * m.coat);
+        light += m.coat * film_sun(outer, p, vis * m.sun, PAINT_WAVES);
+    }
+    return light;
+}
+
+/// Radiance leaving an opaque surface at `p`, through the air between `p` and the eye.
+fn shade_material(m: Material, p: vec3f) -> vec3f {
+    let light = light_with(m, p, sun_across(m, p));
+    if m.kind == SURFACE_GLOBE {
+        // The sea mirrors some of the light as well.
+        let down = dot(normalize(frame.eye.xyz - p), m.outer);
+        globe_below = vec4f(m.albedo + 0.04 * m.ink, smoothstep(0., 0.3, down));
+    }
+    return style_air(p, light);
+}
+
+/// Share of light left on a matte ground patch when the sky is narrowed to `open`.
+fn shade_keep(p: vec3f, n: vec3f, open: f32) -> f32 {
+    let stone = material(vec3f(0.2), 0.9, 0., n);
+    let env = sky_irradiance(p, n, n, 99u);
+    let vis = visibility_at(p, n);
+    let full = dot(style_light(stone, p, n, vis, env), vec3f(1.));
+    let less = dot(style_light(stone, p, n, vis, env * open), vec3f(1.));
+    return clamp(less / max(1.e-6, full), 0., 1.);
+}
+
+/// Written into the motion target when a point has no known place in the last frame.
+const MOTION_UNKNOWN: f32 = 1e30;
+
+struct GbufferOut {
+    @location(0) colour: vec4f,
+    @location(1) motion: vec2f,
+    @location(2) normal: vec4f,
+    @location(3) albedo: vec4f,
+}
+
+/// Screen motion in pixels per frame (`current_px - prev_px`), or `MOTION_UNKNOWN`.
+fn motion_px(clip_xy: vec2f, prev_p: vec3f, known: bool) -> vec2f {
+    if !known || frame.prev_info.x < 0.5 { return vec2f(MOTION_UNKNOWN); }
+    let prev_clip = frame.prev_view_proj * vec4f(prev_p, 1.);
+    if prev_clip.w <= 1e-5 { return vec2f(MOTION_UNKNOWN); }
+    let prev_px = (prev_clip.xy / prev_clip.w * vec2f(0.5, -0.5) + 0.5) * frame.viewport.xy;
+    return (clip_xy - frame.sampling.xy - prev_px) * frame.sampling.zw;
+}
+
+/// Screen motion of a sky direction at infinity, or `MOTION_UNKNOWN`.
+fn motion_sky_px(clip_xy: vec2f, ray: vec3f) -> vec2f {
+    if frame.prev_info.x < 0.5 { return vec2f(MOTION_UNKNOWN); }
+    let prev_clip = frame.prev_view_proj * vec4f(ray, 0.);
+    if prev_clip.w <= 1e-5 { return vec2f(MOTION_UNKNOWN); }
+    let prev_px = (prev_clip.xy / prev_clip.w * vec2f(0.5, -0.5) + 0.5) * frame.viewport.xy;
+    return (clip_xy - frame.sampling.xy - prev_px) * frame.sampling.zw;
+}
+
+/// Lit colour, motion, world normal and base colour + roughness for an opaque surface.
+fn gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool, alpha: f32) -> GbufferOut {
+    let resolved = surface_material(m);
+    let colour = vec4f(shade_material(m, p), alpha);
+    let motion = motion_px(clip_xy, prev_p, known);
+    return GbufferOut(colour, motion, vec4f(resolved.n, 1.), vec4f(resolved.albedo, resolved.roughness));
+}

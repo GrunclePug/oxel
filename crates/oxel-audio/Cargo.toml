@@ -8,7 +8,13 @@ license.workspace = true
 publish.workspace = true
 repository.workspace = true
 
+[features]
+device = ["dep:cpal", "dep:anyhow"]
+
 [dependencies]
+anyhow = { workspace = true, optional = true }
+cpal = { workspace = true, optional = true }
+triple_buffer = "9.0.0"
 glam.workspace = true
 libm.workspace = true
 log.workspace = true

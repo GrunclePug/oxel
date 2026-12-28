@@ -1,0 +1,342 @@
+//! Follow the crank through the dyno recordings and the adjustable pipe.
+
+use super::{Engine, exhaust::Exhaust, head::Head, pipe::Pipe};
+use std::f32::consts::TAU;
+
+pub(super) const RATE: f32 = oxel_audio::SAMPLE_RATE as f32;
+
+/// A 10 ms time constant, settling to exactly zero before subnormal values.
+pub(super) fn follow(value: &mut f32, target: f32) {
+    *value += 0.002 * (target - *value);
+    if *value < 1e-7 {
+        *value = 0.0;
+    }
+}
+
+/// Signed noise from a local xorshift32 stream (Marsaglia, 2003).
+pub(super) fn noise(seed: &mut u32) -> f32 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 17;
+    *seed ^= *seed << 5;
+    *seed as i32 as f32 / 2_147_483_648.0
+}
+
+/// A short impact changes velocity. Keep the displacement continuous, even
+/// when several stones or bubbles arrive almost at once.
+#[derive(Default)]
+pub(super) struct Ring {
+    pressure: f32,
+    velocity: f32,
+    step: f32,
+    loss: f32,
+}
+
+impl Ring {
+    pub(super) fn strike(&mut self, hz: f32, seconds: f32, amplitude: f32) {
+        self.step = TAU * hz / RATE;
+        self.loss = 1.0 - 1.0 / (seconds * RATE);
+        self.velocity = amplitude;
+    }
+
+    pub(super) fn sample(&mut self) -> f32 {
+        self.velocity -= self.pressure * self.step;
+        self.pressure = self.loss * (self.pressure + self.velocity * self.step);
+        self.velocity *= self.loss;
+        if self.pressure.abs() + self.velocity.abs() < 1e-8 {
+            self.pressure = 0.0;
+            self.velocity = 0.0;
+        }
+        self.pressure
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Cycle {
+    /// Fraction of cylinder charges without fuel. Zero for a running dyno.
+    pub cut: f32,
+    /// Air admitted on unfired strokes as a fraction of full flow.
+    pub induction: f32,
+    /// Starter pinion driving the flywheel.
+    pub starter: bool,
+    /// Fraction of full torque absorbed through the transmission.
+    pub brake: f32,
+    /// Excess fuel and capacity of fresh air to burn it, kg/s of fuel.
+    pub surplus: f32,
+    pub oxygen: f32,
+    /// Exhaust temperature in K and estimated mean speed at the tip in m/s.
+    pub kelvin: f32,
+    pub jet: f32,
+    /// Hot gas actually leaving a submerged propeller hub in m³/s.
+    pub hub: f32,
+    /// Fraction escaping above water at the idle relief.
+    pub relief: f32,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Drive {
+    pub cycle: Cycle,
+    /// Keep this bank for the lifetime of an active voice.
+    pub engine: Engine,
+    /// Compression strokes per second, even when ignition is off.
+    pub hz: f32,
+    /// Fraction of full load.
+    pub load: f32,
+    /// Effective length of the exhaust in metres.
+    pub pipe: f32,
+    pub gear: i32,
+    pub marine: bool,
+}
+
+/// Per-sample exponential approach with separate rise and fall times in seconds.
+struct Smoother {
+    rise: f32,
+    fall: f32,
+}
+
+impl Smoother {
+    fn new(rise: f32, fall: f32) -> Self {
+        let fraction = |time: f32| -libm::expm1f(-1. / (RATE * time));
+        Self {
+            rise: fraction(rise),
+            fall: fraction(fall),
+        }
+    }
+
+    fn step(&self, value: f32, target: f32) -> f32 {
+        let delta = target - value;
+        let next = value + delta * if delta >= 0. { self.rise } else { self.fall };
+        if next < 1e-7 { 0. } else { next }
+    }
+}
+
+pub struct Motor {
+    target: Drive,
+    speed: Smoother,
+    charge: Smoother,
+    seed: u32,
+    hz: f32,
+    load: f32,
+    gain: f32,
+    shift: f32,
+    phase: f64,
+    mean: [f32; 3],
+    head: Head,
+    pipe: Pipe,
+    marine: f32,
+    relief: f32,
+    induction: f32,
+    exhaust: Exhaust,
+    submerged: f32,
+}
+
+impl Motor {
+    pub fn new(seed: u32) -> Self {
+        Self {
+            target: Drive::default(),
+            speed: Smoother::new(0.010, 0.015),
+            charge: Smoother::new(0.014, 0.025),
+            seed: (seed ^ 0x9e37_79b9).max(1),
+            hz: 0.0,
+            load: 0.0,
+            gain: 0.0,
+            shift: 0.0,
+            // Give identical engines on the same hull separate crank positions.
+            phase: 192. * f64::from(seed.wrapping_mul(0x9e37_79b9)) / f64::from(u32::MAX),
+            mean: [0.; 3],
+            head: Head::new(Engine::Pickup, seed.max(1)),
+            pipe: Pipe::new(),
+            marine: 0.0,
+            relief: 0.,
+            induction: 0.,
+            exhaust: Exhaust::new(seed),
+            submerged: 0.0,
+        }
+    }
+
+    pub fn tune(&mut self, drive: Drive) {
+        if !(drive.hz.is_finite() && drive.pipe.is_finite() && drive.load.is_finite()) {
+            self.target.hz = 0.0;
+            return;
+        }
+        if self.target.hz > 0.0 && drive.gear != 0 && self.target.gear != drive.gear {
+            self.shift = 1.0;
+        }
+        if self.target.engine != drive.engine {
+            self.head = Head::new(drive.engine, self.seed);
+        }
+        self.target = drive;
+        let c = &mut self.target.cycle;
+        let limit = |v: f32, max| if v.is_finite() { v.clamp(0., max) } else { 0. };
+        c.cut = limit(c.cut, 1.);
+        c.induction = limit(c.induction, 1.);
+        c.brake = limit(c.brake, 1.);
+        c.surplus = limit(c.surplus, 1.);
+        c.oxygen = limit(c.oxygen, 1.);
+        c.kelvin = limit(c.kelvin, 3000.);
+        c.jet = limit(c.jet, 400.);
+        c.hub = limit(c.hub, 1.);
+        c.relief = limit(c.relief, 1.);
+        self.target.hz = drive.hz.clamp(0.0, 1000.0);
+        self.target.load = drive.load.clamp(0.0, 1.0);
+        self.target.pipe = drive.pipe.clamp(0.1, 10.0);
+    }
+
+    /// Tailpipe, intake mouth and block at 48 kHz. The clock follows firing rate independently
+    /// of variations in pressure and valve duration.
+    pub fn sample(&mut self) -> [f32; 3] {
+        if self.gain == 0.0 {
+            if self.target.hz == 0.0 {
+                return [0.; 3];
+            }
+            self.head.prime(self.target.cycle);
+            self.hz = self.target.hz;
+            self.load = self.target.load;
+            self.marine = f32::from(self.target.marine);
+            self.relief = self.target.cycle.relief;
+            self.induction = self.target.cycle.induction;
+        }
+        let running = self.target.hz > 0.;
+        if running {
+            self.hz = self.speed.step(self.hz, self.target.hz);
+        }
+        self.load = self.charge.step(self.load, self.target.load);
+        follow(&mut self.marine, f32::from(self.target.marine));
+        // The clutch unloads the engine briefly. The actual gear ratio and
+        // crank acceleration are already reflected in the incoming rate.
+        self.shift = (self.shift - 1.0 / (0.11 * RATE)).max(0.0);
+        // More gas passes the pipe per second as the crank speeds up.
+        let flow = 0.88 + 0.34 * (self.hz / 280.).min(1.);
+        let level = flow * (0.34 + 0.78 * self.load) * (1.0 - 0.74 * self.shift);
+        self.gain += 0.004 * (f32::from(running) * level - self.gain);
+        if !running && self.gain < 1e-6 {
+            self.gain = 0.0;
+            // No pressure or clutch transient should survive a long stop.
+            self.shift = 0.0;
+            self.mean = [0.; 3];
+            self.pipe.reset();
+            self.head = Head::new(self.target.engine, self.seed);
+            self.exhaust = Exhaust::new(self.seed);
+            self.submerged = 0.0;
+            return [0.; 3];
+        }
+
+        let previous = self.phase;
+        self.phase += f64::from(self.hz) / f64::from(RATE);
+        let mut cycle = self.target.cycle;
+        follow(&mut self.induction, cycle.induction);
+        cycle.induction = self.induction;
+        let stroke = self.head.sample(previous, self.phase, self.load, cycle);
+        let gas = self.target.engine.sample(self.hz, self.load, stroke.phase);
+        let burst = self.exhaust.afterfire(cycle, stroke.opening);
+        let pressure = self.pipe.sample(
+            gas * stroke.charge + stroke.pumping + burst,
+            self.target.pipe,
+        );
+        let pressure = pressure + self.exhaust.jet(cycle.jet, pressure);
+        self.submerged += 0.065 * (pressure - self.submerged);
+        // On immersion, most of the coherent pressure stays in the
+        // water. The gas breaking out and the bypass reach the air.
+        let bubbles = self.exhaust.hub(cycle.hub, stroke.opening);
+        let sound = pressure + self.marine * (0.18 * self.submerged - pressure);
+        // Repeated forces can bias the displacement of the head and
+        // intake. Remove static pressure before the three paths diverge.
+        follow(&mut self.relief, cycle.relief);
+        let mut emitted = [
+            sound * (1. - self.relief) + self.marine * bubbles,
+            stroke.mouth * (1. + self.induction),
+            stroke.block + 0.55 * self.relief * pressure,
+        ];
+        for (x, mean) in emitted.iter_mut().zip(&mut self.mean) {
+            *mean += 0.0026 * (*x - *mean);
+            *x = self.gain * (*x - *mean);
+        }
+        emitted
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pressure(motor: &mut Motor) -> f32 {
+        (0..1600).map(|_| motor.sample()[0].abs()).sum::<f32>() / 1600.0
+    }
+
+    #[test]
+    fn wheels_driving_the_crank_make_a_louder_pumping_note_than_neutral() {
+        let coasting = |brake| {
+            let mut motor = Motor::new(55);
+            motor.tune(Drive {
+                hz: 185.,
+                pipe: 3.7,
+                cycle: Cycle {
+                    cut: 1.,
+                    brake,
+                    ..Cycle::default()
+                },
+                ..Drive::default()
+            });
+            pressure(&mut motor);
+            pressure(&mut motor)
+        };
+        let free = coasting(0.);
+        assert!(free > 0. && coasting(0.15) > 3. * free);
+    }
+
+    #[test]
+    fn the_hub_quiets_under_water_and_comes_back_when_clear() {
+        let mut motor = Motor::new(5);
+        let mut drive = Drive {
+            engine: Engine::Outboard,
+            hz: 105.,
+            load: 0.8,
+            pipe: 0.95,
+            ..Drive::default()
+        };
+        motor.tune(drive);
+        pressure(&mut motor);
+        let dry = pressure(&mut motor);
+        drive.marine = true;
+        drive.discharge(0.025, 0.005);
+        motor.tune(drive);
+        pressure(&mut motor);
+        assert!(pressure(&mut motor) < 0.3 * dry);
+        drive.marine = false;
+        drive.discharge(0.025, 0.025);
+        motor.tune(drive);
+        pressure(&mut motor);
+        assert!(pressure(&mut motor) > 0.75 * dry);
+    }
+
+    #[test]
+    fn load_gear_and_stall_change_pressure_without_restarting_the_clock() {
+        let mut motor = Motor::new(21);
+        let mut drive = Drive {
+            hz: 150.0,
+            pipe: 2.85,
+            gear: 1,
+            ..Drive::default()
+        };
+        motor.tune(drive);
+        pressure(&mut motor);
+        let idle = pressure(&mut motor);
+        drive.load = 1.0;
+        motor.tune(drive);
+        pressure(&mut motor);
+        let pulling = pressure(&mut motor);
+        assert!(pulling > 2.0 * idle);
+        drive.gear = 2;
+        motor.tune(drive);
+        assert!(pressure(&mut motor) < 0.75 * pulling);
+        for _ in 0..5 {
+            motor.tune(drive);
+            pressure(&mut motor);
+        }
+        assert!(pressure(&mut motor) > 0.85 * pulling);
+        motor.tune(Drive::default());
+        for _ in 0..3 {
+            pressure(&mut motor);
+        }
+        assert_eq!(motor.sample(), [0.; 3]);
+    }
+}

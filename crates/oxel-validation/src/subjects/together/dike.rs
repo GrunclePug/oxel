@@ -1,0 +1,105 @@
+//! Plane overtopping, run B-1, Hydrological Sciences Journal 46 (2001),
+//! doi:10.1080/02626660109492804, table 1. P1 is at mid-crest, 15 cm
+//! downstream of the upstream corner. Read to about 3 mm from the measured
+//! markers in Water 15 (2023) 3094, fig. 5, case C1, top right.
+use crate::{Bench, tick, ticks};
+use oxel_ground::{Brush, CELL, Column, Domain, Location, Tool};
+use oxel_validation_scenes::scene::Stand;
+
+const HEIGHT: f64 = 0.80;
+const SAND_MM: f64 = 0.86;
+const INFLOW: f64 = 1.05e-3; // m³/s per metre of width
+const P1: [[f64; 2]; 11] = [
+    [0., HEIGHT],
+    [10., 0.798],
+    [20., 0.785],
+    [30., 0.778],
+    [40., 0.731],
+    [50., 0.715],
+    [60., 0.674],
+    [70., 0.639],
+    [80., 0.586],
+    [90., 0.533],
+    [100., 0.516],
+];
+
+pub fn sand_dike(bench: &mut Bench) {
+    // Seven cells across the metre-wide flume. Preserve discharge per width.
+    // Replace the open outlet with a sump that can hold the entire reservoir.
+    let width = 7. * CELL;
+    let length = 124. * CELL;
+    let walls = [[0., -length], [width, length]];
+    // The experiment reports 34% pores. The densest sand the ground
+    // represents has 36%. Convert packed height back to loose stock so
+    // the flume floor is level even after all the sand washes away.
+    let packed = oxel_soil::Layer {
+        soil: [0., 1., 0., 0.],
+        compaction: 1.,
+        ..Default::default()
+    }
+    .depth();
+    let bed = move |[_, z]: [f64; 2]| {
+        let run = if z < 0. { 3. } else { 5. };
+        let sand = (HEIGHT - (z.abs() - 0.15).max(0.) / run).max(0.);
+        Column {
+            height: if z > 12. { -4. } else { sand },
+            soil: [0., sand / packed, 0., 0.],
+            compaction: 1.,
+            water_level: (z < 0.).then_some(0.83),
+            moisture: 0.2,
+            hardness: 1.,
+            ..Column::default()
+        }
+    };
+    let tank = Stand::new(bed, walls, -4.).rims(2., [[true; 2]; 2]);
+    let mut world = Domain::new_box(tank, walls);
+    world.set_water(oxel_ground::WaterSettings {
+        sand_mm: SAND_MM,
+        ..world.water()
+    });
+    let start = world.inventory();
+    // The whole disc lies in one cell whose centre has unit brush weight.
+    let radius = CELL / 2.;
+    let inlet = Location::new(width / 2., 0., -length + 4.5 * CELL);
+    let tap = Brush {
+        tool: Tool::PourWater,
+        radius,
+        strength: INFLOW * width / (std::f64::consts::PI * radius * radius),
+        ..Brush::default()
+    };
+    let mut curve = vec![];
+    let mut error = 0.;
+    let mut step = 0;
+    for [time, target] in P1 {
+        while time > 0. && step < ticks(time) {
+            world.brush(inlet, tap, tick());
+            world.step_empty(tick(), Location::ZERO);
+            step += 1;
+        }
+        let level = world.sample(Location::new(width / 2., 0., 0.)).height;
+        curve.push([time, level]);
+        if time > 0. {
+            error += (level - target).powi(2);
+        }
+    }
+    let end = world.inventory();
+    let sand = end.minerals_m3[1] - start.minerals_m3[1];
+    let water = end.water_equivalent_m3()
+        - start.water_equivalent_m3()
+        - INFLOW * width * f64::from(step) * tick();
+    bench.near("sand lost", "m³", sand, 0., 1e-9).must();
+    bench
+        .near("water beyond the inlet", "m³", water, 0., 1e-8)
+        .must();
+    bench.curve("P1 experiment", ["s", "m"], P1.to_vec());
+    bench.curve("P1", ["s", "m"], curve);
+    // Allow one horizontal cell of retreat on the steeper (1:3) face.
+    bench
+        .within(
+            "crest at P1, RMS error",
+            "m",
+            (error / (P1.len() - 1) as f64).sqrt(),
+            0.0..=CELL / 3.,
+        )
+        .assumed();
+}

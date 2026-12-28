@@ -1,0 +1,74 @@
+# oxel-coat
+
+What sticks to things: a texture over the whole surface of any object that says how much soil, snow, ice and water sits where, and what the motion of the object, rain, frost and air do to it.
+
+## What it computes
+
+- **A texture over any mesh (`Surface`)**: triangles become charts on a picture of 8x8-texel tiles. Each texel knows its place, normal and exact area, and its links to its neighbours lead across every seam. It also knows from which sides something can come to it in a straight line, so a roof keeps rain off and nothing gets inside. All objects of one shape share it.
+- **What lies there (`Coat`)**: for each texel and material one 32-bit whole number, 24 bits of weight in steps of 10 mg/m² up to 168 kg/m² and 8 bits of packing, from which its thickness follows. Tiles exist only where something sticks. What a tile covers is in one place, and tiles that lie close together form groups, so what is far from a group passes it by at once.
+- **What motion does (`Coat::step`)**: gravity, turning and shaking pull at each texel. By the laws in `oxel_matter::coating` the layer holds, creeps, runs, gathers at edges, or leaves as a `Piece` with the velocity of the place where it was.
+- **What the air does (`Air`, `Cloud`)**: rain, snow, spray and dust stay on the faces that come towards them. Water dries (Penman 1948), freezes and thaws with the heat of the skin below it.
+- **What it dips into (`dip`, `Bed`)**: all of a thing that reaches below the surface of soil, snow or water is in contact, sides and underneath included. What comes out of the ground takes a layer along whose thickness follows from its strength, and leaves some on the next road. Water soaks it, wears it off, and leaves a film.
+- **What hits it (`splash`)**: a lump of mud or snow comes down as a crowd of splats on the side that it came to, long ones where it comes in low. What does not hold goes back to whoever threw it.
+- **What floats around it (`settle`)**: dust, mist and powder settle on all sides. Groups of tiles save it up and lay it down once one could see it.
+- **What it weighs (`Coat::load`)**: mass, first and second moments about the origin of the object.
+
+No object has code of its own for any of this. A wheel throws mud because it turns.
+
+## Starting points
+
+- `Surface::new(corners, triangles, pitch)`, then `Coat::new(surface, Base::PAINT)`.
+- `Coat::put`, `take` and `spread` for whole steps of weight, `step` for time.
+- In a world of `oxel-ground` one call does all of it: `Domain::wear` once a tick with where the thing is now, or `Domain::act_on` with its motion for what turns fast. Everything below is for worlds of another kind.
+- `dip` before each `step`, with a `Bed` for the ground.
+- `Coat::tune` with `Base` and `Habits`, the parameters of the surface and of everything that sticks. Both can be turned while the game runs.
+- `oxel-coat-render` draws any coated thing in the picture of `oxel-ground-render`, or only the coat over things that somebody else draws.
+
+## Why whole numbers
+
+What one side loses the other gains, to the last step, in any order. A graphics card can only add to a texture in parallel in 32-bit whole numbers, and it gets the same sums as the processor. Moves smaller than a step happen by chance with the right mean, by dice that depend on nothing but the texel and the tick.
+
+Measured with `examples/formats.rs`: 200 g/m² of dust in ten thousand parts on 10 kg/m² of mud, a film that runs around a ring for a minute, and a thousand drops on one texel in two orders.
+
+| Weight as | Bytes | Dust that stays | Change of the total | Error of the film | Same in any order |
+| --- | --- | --- | --- | --- | --- |
+| 16-bit float | 2 | 0 % | 130 % | 133 % | no |
+| 16-bit whole number | 2 | 90 % | none | 1.8 % | yes |
+| 16-bit square root | 2 | 0 % | 2.6 % | 4.2 % | no |
+| **24-bit whole number** | 3 | 100 % | none | 0.01 % | yes |
+| 32-bit float | 4 | 100 % | 0.015 % | 0.01 % | no |
+
+The fourth byte holds how tightly the material is packed, and so its thickness.
+
+## What it costs
+
+Milliseconds a step at 60 steps a second, with `examples/cost.rs`, eight workers and little else on the PC. Tiles take turns at 30 looks a second.
+
+| The body of a pickup, 45 m² with texels of 2 cm | ms |
+| --- | --- |
+| clean, at 15 m/s | 0.07 |
+| in thick dust at 15 m/s | 0.4 |
+| stands in 20 mm of rain an hour | 0.3 |
+| the same at 15 m/s | 1.4 |
+
+| A wheel of 1.2 m² with texels of 1 cm | ms |
+| --- | --- |
+| clean, or with mud that holds | 0.0 |
+| rolls through deep mud at 10 m/s | 0.5 |
+| the same at 30 m/s | 0.9 |
+| 14 kg/m² of mud all over, spun up to 60 rad/s | 1.9 |
+
+## Limits
+
+- One object steps after the other. Workers share only what flows on one of them.
+- Objects are rigid. A person, a cloth or a tree needs a motion for each of its parts.
+- A roof is part of the same shape. Things do not yet keep rain off each other.
+- Nobody has measured how mud holds on paint, how dried mud holds on metal or rubber, or at which speed mud leaves a wheel. `oxel_matter::coating` says where a number is an estimate.
+
+## Tests
+
+```sh
+cargo test -p oxel-coat
+```
+
+`tests/surface.rs` checks the texture on boxes, drums and a spiral ramp, `tests/coat.rs` what happens to a coat, `tests/dip.rs` what comes along from the ground and from water, `tests/splash.rs` lumps that hit a thing, and `tests/published.rs` compares it with published experiments.

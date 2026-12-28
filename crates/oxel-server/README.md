@@ -1,0 +1,521 @@
+# Headless multiplayer proof
+
+Run each case from the workspace root. No graphics device is required.
+During the drive each client has its own disk cache. Both share a process
+with the host until the restart. Quinn binds only to `127.0.0.1`.
+
+```sh
+cargo run --profile play --locked -p oxel-server
+cargo run --profile play --locked -p oxel-server -- --contacts trace.csv
+cargo run --profile play --locked -p oxel-server -- --saves
+cargo run --profile play --locked -p oxel-server -- --eight
+cargo run --profile play --locked -p oxel-server -- --profile-eight
+cargo run --profile play --locked -p oxel-server -- --late
+cargo run --profile play --locked -p oxel-server -- --rollback push.csv
+cargo run --profile play --locked -p oxel-server -- --hour
+cargo run --profile play --locked -p oxel-server -- --bursts
+```
+
+Use a fresh output path for each trace. `--measure` runs bursts and the
+synthetic hour. Put `TMPDIR` on the disk being measured. `--saves` writes
+a temporary file on the working volume. See the [design](../../docs/server.md)
+and the [world store](../oxel-chunks/src/world.rs).
+
+## The connection
+
+[Quinn](../oxel-net/src/transport.rs) carries game messages. The rig pins
+a fresh certificate and verifies the first reliable stream against a local
+test issuer. Never use these deterministic seat labels as Internet credentials.
+Motion uses datagrams. Each reliable message uses a unidirectional stream.
+Each connection drives its two ends serially. In the eight-driver cases
+each connection has a separate thread. The harness sets ordering and
+deadlines at the application boundary. It measures application bytes including
+retries. UDP, QUIC, TLS and ticket overhead are excluded.
+
+The drive and contact cases add half the selected RTT in each direction,
+drop every 19th attempt on each link and delay every 11th movement packet
+by another 65 ms. A reliable retry costs one extra RTT. All of this happens
+after loopback delivery, so these cases measure the game under delayed
+inputs and updates. They do not measure QUIC congestion control under loss.
+
+The [tests](src/host.rs) charge three malformed messages and 240 valid
+commands against a seat's 120/s allowance. They admit 117 valid commands.
+Another seat retains its allowance. A wrong ticket fails admission.
+A fetch that mixes the granted root with an old root still on disk
+gets zero reply bytes. [Grants](src/join.rs) expand only through links in
+authorised objects. The rig limits messages to 1,200 B, queued frames
+to 64 per link and each join to 8,192 object reads.
+
+A retry at 150 ms RTT can keep ordered records in flight for 225 ms.
+Before sending a header the two-seat drive checks that all its records
+fit in the remaining slots. If they do not fit, the sender waits for space
+while physics continues. It keeps one unsent publication and the latest
+save warning per seat. A newer pending publication replaces the old one.
+The client resolves a skipped parent by walking the live hash tree. The
+drive counts any such recovery traffic separately and in the byte totals.
+
+## What a player sees
+
+A pickup drives straight across mud for six simulated seconds. Both sides
+step the real vehicle at alternating intervals of 15, 20 and 15 ms.
+Every 50 ms the host sends a pose and a numbered publication containing
+the changed height rectangles. The driver anchors local displacement and
+velocity to the latest received pose. The observer extrapolates for up to
+200 ms. Each error is the 3D distance from the host at the same instant.
+Input age ends at receipt of the echo. Correction measures the shift in
+presented position caused by a new pose. One drive per RTT.
+
+Error and bytes give driver / observer. Counts cover the six seconds of
+play. Ruts measure the time from the first 10 mm pair on the host to the
+observer seeing them. Age, error and correction are p95.
+
+| RTT ms | Travel m | Ruts ms | Input age ms | Error cm | Correction cm | Up B | Down B |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 30 | 15.42 | 15 | 65 | 0.26 / 0.74 | 0.49 | 2880 / 0 | 334756 / 334526 |
+| 80 | 16.02 | 40 | 125 | 0.61 / 1.53 | 0.93 | 2880 / 0 | 314459 / 314045 |
+| 150 | 15.44 | 125 | 190 | 1.08 / 2.47 | 1.62 | 3619 / 739 | 330094 / 329928 |
+
+On ground-4 the 150 ms case filled the 64 slots. Each seat deferred
+three publications. The live tree recovery used 739 B up and 11,902 B
+down per seat, included above. The synchronous tree walk has its own
+test clock. Its delay is excluded from the simulated drive. Neither
+shorter RTT required recovery.
+
+Each client applies every slice to a private copy before switching views.
+The host and clients build the same in-memory octree of millimetre heights.
+A gap triggers a hash walk from the current live tree. An offline join uses
+the durable tree. Live versions and durable versions are independent.
+Clean shutdown drains the writer and updates both caches. A fresh process
+checks all 6,144 heights against the observer, verifies the final durable
+OXCB records are present and requires zero missing objects in both caches.
+This covers surface heights. Full simulation restart still needs the state
+described below.
+
+## Two players in contact
+
+These are the earlier three-second tests with stand-ins. For two full
+pickups see [the longer push](#rewinding-one-pickup).
+
+[Explore the time series](contacts.html) or generate a fresh CSV with
+`--contacts`. The CSV has 4,200 position errors over twelve three-second
+runs, starting when both poses are available. The last field marks ticks
+where the constraint acted, the pickup touched the deck or soil was removed.
+Each pair below gives the two players' p95 error in centimetres across the
+run, including the approach and release.
+
+| Players in order | 30 ms | 80 ms | 150 ms | Peak at 150 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Pusher / front pickup | 0.63 / 0.28 | 1.58 / 1.29 | 4.22 / 2.80 | 7.49 / 5.73 |
+| Towed pickup / tractor | 0.30 / 0.78 | 1.17 / 1.47 | 2.19 / 3.70 | 3.82 / 7.88 |
+| Car / boat | 0.38 / 0.65 | 0.88 / 1.27 | 1.57 / 1.78 | 1.90 / 2.72 |
+| Driver / digger | 0.88 / 0.20 | 1.70 / 0.46 | 3.22 / 0.94 | 5.54 / 2.63 |
+
+Restricting the samples to the shaded interaction steps in the plot gives
+these p95 errors in centimetres. The pusher's error is more pronounced
+during impact. The towed pickup also moves after the rope goes slack.
+
+| Players in order | 30 ms | 80 ms | 150 ms |
+| --- | ---: | ---: | ---: |
+| Pusher / front pickup | 0.71 / 0.20 | 2.56 / 0.46 | 6.63 / 4.23 |
+| Towed pickup / tractor | 0.25 / 1.37 | 0.72 / 1.87 | 0.78 / 5.14 |
+| Car / boat | 0.38 / 0.65 | 0.88 / 1.27 | 1.57 / 1.78 |
+| Driver / digger | 0.86 / 0.10 | 2.08 / 0.26 | 4.00 / 0.43 |
+
+The [server](src/contacts.rs) runs both vehicles on one mud patch. A straight
+bumper and a tension-only rope apply equal and opposite longitudinal impulses.
+At 150 ms these acted on 73 and 78 of 180 steps respectively. The pickup
+on a flat deck loads the moving landing craft at each contact point, including
+the moment. The hull moves in still water. The vehicle follows its acceleration
+in deck coordinates. It stayed on deck for 180 steps and travelled 10.27 m.
+The digger uses the second seat's tool control to excavate under a wheel
+for 46 steps. This is a stationary operator in a second pickup.
+
+Each client advances its own pose against a stand-in from received state.
+For digging it estimates loss of one wheel's support from two dated height
+samples. For the deck it transports the last relative position with hull
+velocity and spin. These are short kinematic predictions, with a flat berth
+and straight-line vehicle constraints. They do not cover arbitrary joint
+geometry, the edge of a deck, large rotations or full rig rollback.
+
+## When the save falls behind
+
+The tick merges final values or resets by address, quantity and step.
+The worker reads the durable parent, prepares one atomic batch and publishes
+it once a second when available. Later changes have their own dirty map.
+On a failure the host retains the latest values, reports failure at shutdown
+and leaves receipt reconciliation to recovery. It never retries blindly.
+The [stall test](src/save.rs) holds the worker inside a real sync while
+eight players each change one of sixteen bands per simulated second for
+an hour. After 28,800 edits the host has shed its replay history. It holds
+**65,536 B** of dirty values and **65,536 B** in the frozen snapshot.
+The test releases the sync and checks all 128 bands after reopening. These
+counts exclude keys, allocator overhead, the simulation and store staging.
+Distinct places touched determine the bound.
+
+The warning test sees no warning at 5,000 ms and both players see it at
+5,050 ms. A further excavation reaches both of them. The warning clears
+after acknowledgement. A separate test preserves the newest edit when an
+older save finishes late. A clean stop drains both batches. A power cut
+loses changes after the last durable root, possibly the whole stall. Purchases
+and transfers between accounts must wait for that durable acknowledgement.
+
+`--saves` drives one mud pickup for 240 steps at 60 Hz. Every third step
+also merges eight balanced changes of 512 B and polls the writer. The time
+is for physics and that handoff, excluding pacing, network and shutdown.
+The [backend](src/sync.rs) sleeps inside every redb `sync_data` call before
+syncing the real file. Creation and reopening are outside the delay.
+Each run drains, reopens and checks the last value in all 128 bands.
+
+The measurements below used the memory and file backends at `0403860`.
+The next chunks change only affected ray queries. These are three full
+sets in execution order. Each repeats the four
+delays in reverse. Ages use the simulation clock. Step, deadline and
+drain times use wall time. The last column includes the final syncs.
+
+| Set | Added ms/sync | Syncs | Step p50 ms | Step p99 ms | Late | Commits before → after stop | Oldest ms | Stop ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0 | 13 | 11.340 | 19.505 | 2/80 | 3 → 4 | 1150 | 161.6 |
+| 1 | 50 | 13 | 11.966 | 19.401 | 3/80 | 3 → 4 | 1300 | 497.1 |
+| 1 | 200 | 13 | 12.019 | 20.255 | 5/80 | 3 → 4 | 1950 | 879.0 |
+| 1 | 1000 | 8 | 12.055 | 17.595 | 4/80 | 0 → 2 | 3950 | 5381.2 |
+| 1 | 1000 | 8 | 11.694 | 19.583 | 4/80 | 0 → 2 | 3950 | 5556.6 |
+| 1 | 200 | 13 | 13.012 | 47.311 | 40/80 | 3 → 4 | 1900 | 992.6 |
+| 1 | 50 | 13 | 11.334 | 17.691 | 3/80 | 3 → 4 | 1450 | 552.6 |
+| 1 | 0 | 13 | 11.735 | 17.757 | 3/80 | 3 → 4 | 1050 | 438.6 |
+| 2 | 0 | 13 | 13.358 | 22.438 | 20/80 | 3 → 4 | 1550 | 114.5 |
+| 2 | 50 | 13 | 14.409 | 20.362 | 29/80 | 3 → 4 | 1300 | 250.7 |
+| 2 | 200 | 13 | 14.484 | 21.167 | 25/80 | 3 → 4 | 1850 | 895.1 |
+| 2 | 1000 | 8 | 14.899 | 21.753 | 36/80 | 0 → 2 | 3950 | 5723.4 |
+| 2 | 1000 | 10 | 27.477 | 175.635 | 80/80 | 1 → 3 | 2950 | 3144.9 |
+| 2 | 200 | 13 | 24.745 | 147.038 | 80/80 | 3 → 4 | 1850 | 898.4 |
+| 2 | 50 | 13 | 20.131 | 43.984 | 75/80 | 3 → 4 | 1200 | 411.8 |
+| 2 | 0 | 13 | 15.409 | 33.505 | 58/80 | 3 → 4 | 1450 | 123.2 |
+| 3 | 0 | 13 | 22.720 | 130.823 | 80/80 | 3 → 4 | 1800 | 389.6 |
+| 3 | 50 | 13 | 18.810 | 117.479 | 74/80 | 3 → 4 | 1300 | 332.0 |
+| 3 | 200 | 13 | 21.636 | 183.745 | 69/80 | 3 → 4 | 1750 | 871.6 |
+| 3 | 1000 | 8 | 16.208 | 130.771 | 77/80 | 0 → 2 | 3950 | 5149.4 |
+| 3 | 1000 | 10 | 23.647 | 140.151 | 80/80 | 1 → 3 | 3000 | 4650.0 |
+| 3 | 200 | 13 | 15.912 | 112.998 | 80/80 | 3 → 4 | 1700 | 1031.3 |
+| 3 | 50 | 13 | 15.566 | 193.035 | 80/80 | 3 → 4 | 1600 | 341.6 |
+| 3 | 0 | 13 | 11.714 | 51.428 | 24/80 | 3 → 4 | 2100 | 103.4 |
+
+Sync delays are visible at shutdown. The step times also reflect contention.
+In set 1, the 47.31 ms tail coincided with a compiler using over five cores.
+The VM averaged 67%, 12% and 4% idle across the three sets. Even without
+added delay, set 3 missed all 80 deadlines in one run. These measurements
+cannot rule out small timing effects. All 24 runs verified every band after
+286 syncs with 71.5 s of added delay in total. The blocked-sync test above
+isolates whether the step waits for the writer.
+
+The test with a failed sync keeps the newer dirty value, preserves the
+last acknowledged version and returns
+an error on shutdown. Reopen and compare the store receipt before retrying
+a publication with an uncertain outcome.
+
+## Eight drivers
+
+At the start of a step the host takes one plain control per seat. Each
+[client worker](src/eight/peers.rs) owns both ends of its loopback Quinn
+connection. It validates input, delivers poses and records and verifies the
+new root before installing a view. It holds no mailbox lock during that work.
+A seat has room for one requested sample, one received control and one
+pending view. A new view replaces a waiting one. After a gap, the worker
+sends one difference from the last view it actually installed. Only startup
+and final drain wait for workers.
+
+Eight pickups drive through mud in parallel lanes. One patch has 4.5 m
+between lanes and each driver sees all eight strips. In eight simultaneous
+patches, lanes are 1,152 m apart and each driver sees one strip. Each car
+has its own wheel numbers. No artificial delay or loss here. Rates count
+application bytes per simulated second. Each input is 8 B. The workers
+start with an input ready and can sample once ahead.
+
+### Deadlines
+
+On ground-4 at `9b8f2269`, before changing the host, step medians were
+168.81 and 135.90 ms together, 53.65 and 51.70 ms apart. Publication,
+including serial delivery and checking, took 140.48 and 106.91 ms together,
+84.91 and 77.60 ms apart. All 160 frames were late.
+
+The following are new measurements with the workers. Step includes taking
+the inputs and advancing physics. Commit includes capturing the solid bed
+at 49,152 cell centres, poses, hashing visible sets and posting one shared
+immutable frame. It excludes disk and the persistent tree. Workers deliver
+and check it concurrently with later steps. The capacity case uses physics
+cells directly. The ordinary restart test still samples the pictured ruts.
+Input is sampled at the beginning of the interval here, at the end in the
+baseline. The two workloads and the shared VM preclude a speedup estimate.
+
+| Patches | Step ms | Commit ms | Three steps and commit ms | Late | Up B/s per seat | Down B/s per seat |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 129.84/206.76 | 14.53/42.55 | 402.84/596.25 | 40/40 | 484 | 278,290 |
+| 8 | 48.28/70.84 | 13.26/22.92 | 162.63/187.35 | 40/40 | 484 | 36,005 |
+| 8 | 46.13/63.18 | 13.63/23.05 | 145.83/195.13 | 40/40 | 484 | 36,005 |
+| 1 | 132.85/208.00 | 19.85/28.61 | 432.99/640.09 | 40/40 | 484 | 278,290 |
+
+Times are median / p99. Each row warms for six steps and times 120 steps at
+1/60 s and 40 publications at 20 Hz. A late frame missed its original
+50 ms deadline. With 40 frames the nearest-rank p99 is the maximum.
+All eight clients installed all 40 publications each time. The 484 B/s
+include the initial input and 120 requests for the next sample. Even the
+fastest step median, 46.13 ms apart, misses the 16.67 ms physics target.
+Each shared view costs more than the proposed 256 KiB/s allowance. Test
+interest filtering or a lower rate for distant strips before admitting
+eight closely spaced drivers.
+
+### Where the time goes
+
+`--profile-eight` is a separate run. Mean elapsed milliseconds per fixed
+tick, summed across patches or workers. The last row is wall time on the
+host. Parallel rows overlap, so their sum can exceed it. Each publication
+is charged across three steps.
+
+| Pass | Together | Apart |
+| --- | ---: | ---: |
+| Contact, support samples | 61.05 | 62.51 |
+| Contact, fitting wheel patches | 26.60 | 27.00 |
+| Contact, press and roll | 18.08 | 17.70 |
+| Fine patches | 1.71 | 6.36 |
+| Coats, cargo exchange | 1.26 | 1.30 |
+| Coats, tread settlement | 26.38 | 28.22 |
+| Water | 0.92 | 1.83 |
+| Bodies, remaining guest work | 15.65 | 15.51 |
+| Prints and thrown material | 5.87 | 19.74 |
+| Slides, skins and sources | 7.87 | 25.88 |
+| Commit, poses, floor, hash and post | 6.66 | 5.56 |
+| Network, eight workers | 29.98 | 4.10 |
+| Physics wall time | 166.71 | 54.36 |
+
+[Meter](src/profile.rs) times road callbacks inside the graph's guest pass.
+Support includes samples made by tread pickup and release. Fitting runs
+from the first wheel query batch of each substep, excluding nested road
+calls. Press includes rolling. The coats rows cover mineral exchange and the
+second wheel batch that settles loads. This rig has no separate character
+coat pass. Bodies is the remaining guest time including the impulse solver,
+engine, other tread work and instrumentation. These are pickup dynamics.
+There is no independent rigid-body scene. Water covers ground passes and
+vehicle callbacks on this mud course. Ground graph times are the last
+completed invocation of each active system per tick. Network includes
+encoding, loopback, applying slices and checking roots on eight workers.
+
+Start with the support queries and wheel fitting. Isolate read-only work
+per wheel before settling tread loads, then merge writes in wheel order.
+Keep contact impulses between vehicles on one solver. This capacity case
+drives in separate lanes and has no bumper impulses. The push below measures
+a pair in contact.
+
+### When a tick runs late
+
+`--late` takes the last start-to-start interval, rounded to the ground
+clock, from 16.67 ms to the 66.67 ms maximum. Vehicle integrates at most
+4.17 ms at a time. Every patch takes the same step. Beyond the cap everyone
+sees slow motion. The excess is discarded. One publication covers every
+50 ms boundary just crossed. Its reliable 17 B [Pace](../oxel-net/src/lib.rs)
+reports simulation time, step length and elapsed wall interval. Their ratio
+tells each client how fast time is moving, including the return to normal.
+The rig checks the received message against the host for every installed
+frame. There is no graphical overlay in this headless test.
+
+| Patches | Stalled seat | Simulation s | Wall s | Steps | Step median / p99 ms | Slow frames posted | Checked by seat 0 / each other |
+| ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | None | 2.017 | 32.459 | 31 | 941.78 / 2,265.12 | 30 | 30 / 30 |
+| 1 | 0 | 2.017 | 37.931 | 31 | 793.77 / 5,256.17 | 30 | 16 / 30 |
+| 8 | None | 2.010 | 6.015 | 31 | 176.55 / 245.69 | 29 | 30 / 30 |
+| 8 | 0 | 2.062 | 6.464 | 32 | 184.14 / 334.63 | 30 | 18 / 31 |
+
+The stall suspends the first worker from 0.50 to 1.45 simulation seconds.
+After 250 ms without fresh controls that pickup brakes independently.
+In each layout it braked for 11 steps, missed 14 or 13 publications and
+crossed the gap in one update. The other seven seats missed none. Every
+seat checked the final root. The cap even held after a 5.26 s step.
+These are overload tests. They include unrelated compiler and simulation
+work on the host and cannot isolate the cost of a stalled seat.
+
+All runs used the play profile with four ground workers, eight CPUs in
+the affinity mask and 16 virtual processors on a shared Linux machine.
+Mean CPU idle was 41% during the baseline, 50% in fixed runs, 42% in the
+pass profile, 8% during overload and 54% during the paired push. The lowest
+idle sample during the push was 0.06%. Treat the times, especially the
+tails, as observations on this worker. The scripts advance simulation
+time independently of processor speed for fixed and rollback measurements.
+
+## Rewinding one pickup
+
+[The 30-second push](contacts.html#rollback) uses two full pickups on
+one moving mud patch. The one behind accelerates. The one in front sometimes
+brakes early. This is a straight test lane. A guide applies lateral and yaw
+impulses to each chassis. It leaves forward drive, suspension, pitch, roll
+and soil work to the rigs. A unilateral bumper constraint exchanges equal
+and opposite longitudinal impulses. The host checks lateral alignment.
+Free-angle collision geometry remains outside this test.
+
+The host advances both rigs at 60 Hz. Every third step it captures both
+complete vehicles, controls and local origins plus the finest ground sheets
+under and ahead of them. Outside resident sheets it reads dormant or
+generated cells from the same world. Each [client](src/rollback.rs) replays
+both vehicles from the latest received capture, using its last 32 dated
+inputs and holding the other driver's last confirmed controls. The private
+[road](src/rollback/road.rs) uses the copied layers for bearing, slip and rut
+formation. It presses the cell at the contact centre and holds displaced
+minerals separately until the next capture. It omits transport between
+neighbours, tread exchange, thrown grains and evolving water. Only the
+server advances the full ground. Prediction never writes back.
+
+Quinn carries the real controls and **four-byte handles** into a ring of
+12 in-process captures. Each direction loses every nineteenth datagram and
+delays every eleventh by 65 ms in addition to the specified one-way delay.
+These are simulated network times. The test does not send vehicle or
+ground memory over a socket. That needs portable rig and patch codecs.
+There was no existing SSH loopback forward, so the two-machine run was skipped.
+
+| RTT ms | Seat | Samples | Error median / p95 / p99 cm | Peak cm | Pushing p95 cm | Correction p95 cm | Correction work median / p99 ms |
+| ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 80 | Pusher | 1,795 | 0.35 / 1.00 / 1.60 | 4.01 | 1.03 | 1.14 | 34.11 / 61.60 |
+| 80 | Front | 1,795 | 0.12 / 0.42 / 0.75 | 1.36 | 0.44 | 0.59 | 33.17 / 51.88 |
+| 150 | Pusher | 1,793 | 0.69 / 1.56 / 2.28 | 3.42 | 1.59 | 1.53 | 45.54 / 117.11 |
+| 150 | Front | 1,793 | 0.26 / 0.68 / 1.01 | 1.61 | 0.70 | 0.78 | 43.69 / 103.95 |
+
+Position error is 3D distance from the simultaneous server pose after each
+prediction, starting at first receipt. Pushing counts ticks with a nonzero
+bumper impulse. Correction measures the jump between the old forecast and
+the restored forecast at the same time. Work includes advancing the old
+forecast, cloning the capture and replaying the pair. It excludes capture
+and network. CSV columns are RTT, simulation time, seat, error, impulse
+flag and last confirmed tick.
+
+At 80 and 150 ms respectively the pusher travelled 15.45 and 16.39 m,
+with 1,370 and 1,377 impulses in 1,800 ticks. Lateral separation stayed
+under 1 mm. Each player made 519 and 518 corrections including initial
+receipt. The longest input replay on receipt was seven and nine steps.
+Between receipts, clients continue from that forecast. Capturing both
+rigs and up to 9,216 cells took 4.52 and 4.47 ms at the median.
+
+Once per simulated second a separate test saves one rig and its private
+patches, advances twelve scripted inputs without interruption, restores
+the saved state and integrates those 200 ms again. Save copies the complete
+vehicle including the engine, wheel state and loaded tread bins. Ground
+sheets share storage until written. Restore consumes the saved copy. Since
+this private road accepts no tread transfers, replay can skip asking for
+them. Repeated queries at identical pressure and tyre width reuse a
+cell's loaded height until the cell is pressed or that vehicle step ends.
+The uninterrupted reference runs without this cache. Every trial compares
+all vehicle fields, controls, origin, tick, soil rows and displaced
+grains against the ordinary uninterrupted run.
+It checks each of the four soil volumes within 1e-8 m³ including displacement.
+All 60 restores matched. Across both runs the 7,176 CSV samples were
+byte-identical with and without the loaded-height cache. This checks
+repeatability of the private solver. The server has additional passes
+that the predictor leaves out.
+
+| RTT ms | Checkpoint ms | Uninterrupted 200 ms | Restore and replay ms | Within 16.67 ms | Changed soil |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 80 | 4.78 / 12.40 | 73.90 / 90.81 | 48.84 / 56.95 | 0/30 | 30/30 |
+| 150 | 3.69 / 7.33 | 66.76 / 85.77 | 41.75 / 55.19 | 0/30 | 30/30 |
+
+Checkpoint and replay times are median / p99 in milliseconds. No trial met
+the 16.67 ms budget for one 60 Hz picture. The full uninterrupted solve
+alone costs several pictures. Until replay fits the budget, run it off the
+drawing thread, keep only the newest pending correction and show the last
+completed estimate with its age. The headless rig measures work and error
+at equal simulation times. It does not test a rendering schedule.
+
+## Two players digging
+
+Eight cubes each contain a coarse band and a finer suffix. A player opens
+the coarse view, closes the cache and then requests only the eight finer
+bands (3,444 B down in one round trip). That player leaves again.
+Two digs move 5 kg across a boundary.
+The returning player requests two changed bands (262 B up and 1,798 B
+down). A fresh player needs 16 bands (1,030 B up and 7,230 B down).
+
+Both players then dig at the same cell against the same parent. The server
+checks the two seats, merges the signed transfers of 3,000 and 2,000 g and
+publishes both cubes together. After reopening, the pit holds 10,000 g
+and the pile 30,000 g. The tests also reject a missing credit, stale
+versions, retries, insufficient stock and a wrong advertised root.
+
+The separate live transaction case starts with the same root in RAM and on
+disk. Four simultaneous pairs of shovels move 20 kg in four live frames.
+With 50 ms added to each real sync, two durable batches suffice. After drain
+and reopen the root matches the live tree, with 0 g and 40,000 g.
+
+## Return after an hour
+
+The synthetic world starts with 1,024 distinct 512 B bands. Each of eight
+players moves one unit a second among 16 adjacent cubes in a separate area.
+One publication per simulated second gives 3,600 commits, 28,800 edits
+and 128 changed cubes. This measures storage and joining at that edit rate.
+There are no vehicle physics steps in this workload. The hour and burst
+measurements used tree-only commits with `oxel-chunks` at `cca56a1`. The
+server uses `prepare_live` to keep the slices belonging to a durable height
+commit. Live updates can advance several frames between saves.
+
+Two offline caches close before play. After the hour the server removes
+the original root, keeps the last ten seconds and one root per minute,
+then closes and reopens a checkpoint. All 1,024 bands must match after
+each join. The host sends one 76 B advertisement followed by replies to
+requests for missing hashes. The client batches siblings in each wave.
+
+| Client | Levels per reply | Bands | Bytes up | Bytes down | Waves | At 100 ms RTT |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Returning | 1 | 128 | 13,076 | 109,398 | 13 | 1,300 ms |
+| Returning | 4 | 128 | 4,903 | 122,774 | 4 | 400 ms |
+| Fresh | 4 | 1,024 | 37,186 | 845,846 | 4 | 400 ms |
+
+The times model 50 ms each way after the advertisement, without a bandwidth
+limit, loss or disk delay. Deeper replies can repeat tree metadata. They
+never speculate on value bands. The complete working set fits in a single
+import in this proof. Large worlds will need bounded batches and explicit
+coverage for the regions a player can see.
+
+The writer prepared 46,893,600 B before deduplication. The database file
+grew from 2,232,320 to 142,610,432 B. Retaining 69 roots freed 263,209
+objects for reuse. The file stayed at its high-water mark after close.
+
+## Can every publication wait for disk?
+
+**This disk missed the target.** The rig schedules a deadline every 50 ms.
+It processes one batch at a time, waiting for all eight readers before
+starting the next. Each changes one 512 B band per cube. After five
+warmups, 100 samples include building and hashing the tree, checking
+stock totals, writing the objects and head,
+syncing and waking eight readers. Each reader verifies one changed band.
+The deadline includes any accumulated backlog. The table gives one monitored
+run on a shared 16-processor Linux VM with ext4. CPU idle stayed at or above
+65%. Times are wall milliseconds, median / p95 within each column.
+
+| Cubes | Prepare | Publish and sync | Wake and read | Total | Late |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 0.17 / 0.30 | 32.56 / 82.17 | 0.26 / 0.47 | 32.91 / 82.65 | 56/100 |
+| 100 | 1.22 / 1.93 | 75.98 / 209.30 | 0.25 / 0.47 | 77.45 / 210.93 | 100/100 |
+| 1,000 | 14.14 / 22.96 | 182.98 / 363.51 | 0.29 / 0.53 | 198.55 / 379.93 | 100/100 |
+
+The disk was variable. In an earlier run median totals were 251, 251 and
+333 ms. The writer was sampled in `jbd2_log_wait_commit`, waiting for the
+filesystem journal. These are observations on one worker. Only this older
+stress case waits for each durable commit before starting the next one.
+
+## What an exact restart needs
+
+Take a coherent cut after a fixed solver step. Stop mutating those pages,
+then encode on the worker. Use a versioned little-endian row format and
+preserve floating-point bits for solver state. Name shared assets by a
+stable build or content ID. Load all entities before resolving links.
+Test by saving mid-contact, advancing for another 120 ticks and comparing
+each resumed tick with the uninterrupted run, including amounts by material.
+
+| Owner and source | State to keep and gap |
+| --- | --- |
+| [Ground](../oxel-ground/src/tick.rs) | `Domain`, `Land` and `GroundCell` need the chart and origin, tile addresses, refinement and active masks, terrain rows, substrate, asphalt, plants, snow drift, thrown material, contacts, weather, forcing and solver clocks. `Land::keep` and `Held::keep` panic. The private [archive](../oxel-ground/src/archive.rs) quantises settled cells and omits active lanes. |
+| [Soil](../oxel-soil/src/lib.rs) | `Layer` carries bed, four mineral stocks, velocity, travel, moisture, compaction, passes, rut and confinement. Reconstruct `Profile` from the same pore, front, frost, table, load and rock inputs. [Snow](../oxel-soil/src/snow.rs) needs bed, depth, ice equivalent, liquid, temperature, velocity, pressing, bonds and grain. Preserve the age clock in the owner column. Public values lack a versioned exact codec. |
+| [Hydro](../oxel-hydro/src/column.rs) | `Column` owns pore water, soak, front, damp, snow age and state, stress, compaction, roughness, present and previous displacement and incident level. `Cell<16>` holds bed, depth, both speeds, air, three optical channels and twelve mineral loads. Only the last twelve count as transported soil. Store duplicated bed and mineral stocks once. [Flow](../oxel-hydro/src/flow/chunk.rs) also needs active rows, deferred face transfers, cargo, body occupancy, relief, swell, step limits, time and agenda. Loading cargo alone misses pending flux. |
+| [Vehicle](../oxel-vehicle/src/rigid/mod.rs) | `Vehicle` needs build and contact IDs, origin, transform, twist, brake and rider state, all wheel, suspension, slip, cargo and tread state. [Power](../oxel-vehicle/src/rigid/power.rs) hides low range, wet timer, pull and previous wheel speed. Save these with engine, gearing, controller and air. A pose cannot resume wheel contact. |
+| [Boat](../oxel-boat/src/craft.rs) | `Boat` and `Vessel` need origin, motion, mass and load, engine and shaft state, propeller wakes, waves, accumulated impulses, fuel, trim and sleep. The pose omits internal hull and drive state. |
+| [Walker](../oxel-walker/src/person.rs) | `Person` needs build, intent, origin, hip and velocity, feet and supports, gait phase, jump and fall timers, stamina, wind, swimming, carried velocity, prints and grasps. The public pose omits private gait state and contact history. |
+| [Lab](../../games/lab/src/craft/person.rs) | `Walk` owns the person, hands, ordered floor references and placement counter. A foot uses the floor index. Rebuild that order and resolve stable deck, hand, joint and seat identities after loading the entities. |
+
+The host must bind these rows to one tick and durable root with the clock,
+generator, input acknowledgements, entity allocator and schema. Rebuild
+derived caches from those rows. Do not count the same mass twice when
+material moves from ground to tyre or bucket. The proof currently persists
+the sampled heights and the separate integer transfer fixture.

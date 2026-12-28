@@ -3,13 +3,11 @@
 use std::sync::{Arc, OnceLock};
 
 use oxel_app::{Client, Terrain, TerrainEnv, WorldField};
+use oxel_chunks::{Address, CubeSource, Empty, View};
 use oxel_core::glam::{DQuat, DVec2, DVec3, Vec3Swizzles};
-use oxel_core::{
-    ChunkCoord, ChunkSource, ChunkView, Dump, DumpError, EntityKey, Game, InputFrame, NoChunks,
-    PointLight, Sim, Snapshot, Tick,
-};
+use oxel_core::{Dump, DumpError, EntityKey, Game, InputFrame, PointLight, Sim, Snapshot, Tick};
+use oxel_landscape::{Recipe, World};
 use oxel_render::{TerrainField, TerrainSamples};
-use oxel_terrain::{Recipe, World};
 use oxel_water::{River, Water, WaterBody, WaterLook, WaterScene, WaterWaves};
 
 use crate::{Act, walk};
@@ -119,7 +117,7 @@ fn world() -> &'static Arc<World> {
         recipe.rivers.min_width_m = 15.0;
         recipe.rivers.max_width_m = 26.0;
         recipe.rivers.width_m_per_sqrt_km2 = 31.0;
-        Arc::new(World::generate(&recipe, oxel_terrain::default_threads()))
+        Arc::new(World::generate(&recipe, oxel_landscape::default_threads()))
     })
 }
 
@@ -143,7 +141,7 @@ fn seam_world() -> &'static Arc<World> {
     static WORLD: OnceLock<Arc<World>> = OnceLock::new();
     WORLD.get_or_init(|| {
         let recipe = seam_recipe();
-        Arc::new(World::generate(&recipe, oxel_terrain::default_threads()))
+        Arc::new(World::generate(&recipe, oxel_landscape::default_threads()))
     })
 }
 
@@ -183,7 +181,7 @@ fn below_sea_world() -> &'static Arc<World> {
         // above the rendered ocean, while its carved bed lies below it.
         recipe.sea_level_m += 0.4 - below_sea_reach(seam_world()).0.y;
         recipe.rivers.depth_per_width = 0.046;
-        Arc::new(World::generate(&recipe, oxel_terrain::default_threads()))
+        Arc::new(World::generate(&recipe, oxel_landscape::default_threads()))
     })
 }
 
@@ -212,7 +210,7 @@ impl TerrainField for BelowSeaField {
             return Vec::new();
         };
         let p = center - left * 2.2;
-        let chunk = oxel_core::chunk::CHUNK_SIZE;
+        let chunk = oxel_core::scene::EDGE;
         if (p.x / chunk).floor() as i32 != cx || (p.y / chunk).floor() as i32 != cz {
             return Vec::new();
         }
@@ -1172,29 +1170,24 @@ impl<const SHOT: usize> Game for Fixed<SHOT> {
     type Action = Act;
     type Chunk = ();
 
-    fn chunk_source() -> Box<dyn ChunkSource<()>> {
-        Box::new(NoChunks)
+    fn chunk_source() -> Box<dyn CubeSource<()>> {
+        Box::new(Empty)
     }
-    fn start_chunks() -> Vec<ChunkCoord> {
+    fn start_chunks() -> Vec<Address> {
         Vec::new()
     }
-    fn required_chunks(&self, _: &Sim, _: &mut Vec<ChunkCoord>) {}
-    fn new(_: &mut Sim, _: &ChunkView<'_, ()>) -> anyhow::Result<Self> {
+    fn required_chunks(&self, _: &Sim, _: &mut Vec<Address>) {}
+    fn new(_: &mut Sim, _: &View<'_, ()>) -> anyhow::Result<Self> {
         Self::at(SHOT)
     }
-    fn new_in_scene(_: &mut Sim, _: &ChunkView<'_, ()>, scene: &str) -> anyhow::Result<Self> {
+    fn new_in_scene(_: &mut Sim, _: &View<'_, ()>, scene: &str) -> anyhow::Result<Self> {
         let shot = FRAMES
             .iter()
             .position(|&name| name == scene)
             .ok_or_else(|| anyhow::anyhow!("unknown water frame {scene:?}"))?;
         Self::at(shot)
     }
-    fn tick(
-        &mut self,
-        _: &mut Sim,
-        _: &ChunkView<'_, ()>,
-        _: &InputFrame<Act>,
-    ) -> anyhow::Result<()> {
+    fn tick(&mut self, _: &mut Sim, _: &View<'_, ()>, _: &InputFrame<Act>) -> anyhow::Result<()> {
         Ok(())
     }
     fn extract(&self, sim: &Sim, out: &mut Snapshot) {

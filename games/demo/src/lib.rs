@@ -191,14 +191,15 @@ use anyhow::Context;
 use oxel_asset::format::Flicker;
 use oxel_asset::{AnimId, AssetSet, ModelId, SceneData, SkyData};
 use oxel_character::{Gait, Gaits, Stride, Walker};
+use oxel_chunks::{Address, CubeSource, View};
 use oxel_combat::{Swing, SwingArc, SwingTiming};
 use oxel_core::glam::{DQuat, DVec2, DVec3};
 use oxel_core::snapshot::Sky;
 use oxel_core::{
-    Action, AnimState, Attached, BodyView, CHUNK_SIZE, CameraState, Carry, ChunkCoord, ChunkSource,
-    ChunkView, Clip, Dump, DumpError, EntityKey, Environment, Game, GameState, InputFrame,
-    Instance, InstanceFlags, PointLight, Registry, SaveError, SaveKind, SceneChunks, Sim, Skinned,
-    Snapshot, SoundEvent, TICK_DT, Tick, flicker,
+    Action, AnimState, Attached, BodyView, CameraState, Carry, Clip, Dump, DumpError, EntityKey,
+    Environment, Game, GameState, InputFrame, Instance, InstanceFlags, PointLight, Registry,
+    SaveError, SaveKind, SceneSource, Sim, Skinned, Snapshot, SoundEvent, TICK_DT, Tick, flicker,
+    scene::EDGE,
 };
 use oxel_physics::{Capsule, Physics};
 use oxel_water::{Area, Pool, Water, WaterBody};
@@ -227,9 +228,9 @@ const LOOK_PER_COUNT: f64 = 0.002;
 /// How fast the body turns toward the walk in third person, in radians per second.
 const TURN_SPEED: f64 = 8.0;
 /// The one chunk the gallery fills.
-const GALLERY: ChunkCoord = ChunkCoord::new(0, 0, 0);
+const GALLERY: Address = oxel_core::scene::address(0, 0, 0);
 /// The chunk the yard outside fills, a kilometre east.
-const YARD: ChunkCoord = ChunkCoord::new(16, 0, 0);
+const YARD: Address = oxel_core::scene::address(16, 0, 0);
 /// Ticks over which the player's animation crossfades when the gait changes.
 pub const ANIM_FADE: u32 = 8;
 
@@ -257,7 +258,7 @@ const WIND_VOLUME: f32 = 0.5;
 /// the simulation knows it for wading.
 pub fn pond() -> Water {
     // The yard's chunk starts 16 chunks east.
-    let x = 16.0 * CHUNK_SIZE;
+    let x = 16.0 * EDGE;
     let mut water = Water::new();
     water.add(WaterBody::Pool(Pool {
         surface: 0.25,
@@ -649,7 +650,7 @@ impl Demo {
 
     /// The village's environment where the camera is: its sky outside, the
     /// cottage's inside, mixed across the doorway. Sets the lamps' scale too.
-    fn village_environment(&mut self, sim: &Sim, chunks: &ChunkView<'_, Option<SceneData>>) {
+    fn village_environment(&mut self, sim: &Sim, chunks: &View<'_, Option<SceneData>>) {
         let Some(scene) = chunks.get(village::CHUNK).and_then(Option::as_ref) else {
             return;
         };
@@ -664,11 +665,7 @@ impl Demo {
 
     /// Goes to the village, building it on the first visit, or from it back
     /// to the gallery: the player stands at the other place's spawn.
-    fn visit(
-        &mut self,
-        sim: &mut Sim,
-        chunks: &ChunkView<'_, Option<SceneData>>,
-    ) -> anyhow::Result<()> {
+    fn visit(&mut self, sim: &mut Sim, chunks: &View<'_, Option<SceneData>>) -> anyhow::Result<()> {
         let to = if self.at_village() {
             self.village = Some(false);
             self.light_scale = 1.0;
@@ -741,10 +738,7 @@ impl Demo {
 
     /// The environment where the player is: the gallery's, or the yard's
     /// under its sky at the clock's hour.
-    fn environment_at(
-        chunks: &ChunkView<'_, Option<SceneData>>,
-        clock: Option<Clock>,
-    ) -> Environment {
+    fn environment_at(chunks: &View<'_, Option<SceneData>>, clock: Option<Clock>) -> Environment {
         let outside = clock.filter(|c| c.outside);
         let coord = if outside.is_some() { YARD } else { GALLERY };
         let Some(scene) = chunks.get(coord).and_then(Option::as_ref) else {
@@ -762,7 +756,7 @@ impl Demo {
     fn travel(
         &mut self,
         sim: &mut Sim,
-        chunks: &ChunkView<'_, Option<SceneData>>,
+        chunks: &View<'_, Option<SceneData>>,
     ) -> anyhow::Result<()> {
         let yard = chunks
             .get(YARD)
@@ -816,7 +810,7 @@ impl Demo {
 }
 
 fn chunk_origin(scene: &SceneData) -> DVec3 {
-    DVec3::from_array(scene.chunk.map(|c| f64::from(c) * CHUNK_SIZE))
+    DVec3::from_array(scene.chunk.map(|c| f64::from(c) * EDGE))
 }
 
 /// Adds a model's colliders to `physics` and spawns it as a prop.
@@ -881,11 +875,11 @@ impl Game for Demo {
 
     const SAVES: Option<SaveKind> = Some(KIND);
 
-    fn chunk_source() -> Box<dyn ChunkSource<Self::Chunk>> {
-        Box::new(SceneChunks::new(ASSETS.scenes.clone()))
+    fn chunk_source() -> Box<dyn CubeSource<Self::Chunk>> {
+        Box::new(SceneSource::new(ASSETS.scenes.clone()))
     }
 
-    fn start_chunks() -> Vec<ChunkCoord> {
+    fn start_chunks() -> Vec<Address> {
         vec![GALLERY]
     }
 
@@ -904,7 +898,7 @@ impl Game for Demo {
         hostiles::register(registry);
     }
 
-    fn new(sim: &mut Sim, chunks: &ChunkView<'_, Self::Chunk>) -> anyhow::Result<Self> {
+    fn new(sim: &mut Sim, chunks: &View<'_, Self::Chunk>) -> anyhow::Result<Self> {
         let scene = chunks
             .get(GALLERY)
             .and_then(Option::as_ref)
@@ -970,7 +964,7 @@ impl Game for Demo {
 
     fn load(
         sim: &mut Sim,
-        chunks: &ChunkView<'_, Self::Chunk>,
+        chunks: &View<'_, Self::Chunk>,
         state: &GameState,
     ) -> anyhow::Result<Self> {
         let save = state.get::<DemoSave>("demo")?;
@@ -1048,7 +1042,7 @@ impl Game for Demo {
         Ok(demo)
     }
 
-    fn required_chunks(&self, _: &Sim, out: &mut Vec<ChunkCoord>) {
+    fn required_chunks(&self, _: &Sim, out: &mut Vec<Address>) {
         // The yard and the village too, so Travel and Visit can go there on any tick.
         out.extend([GALLERY, YARD, village::CHUNK]);
     }
@@ -1056,7 +1050,7 @@ impl Game for Demo {
     fn tick(
         &mut self,
         sim: &mut Sim,
-        chunks: &ChunkView<'_, Self::Chunk>,
+        chunks: &View<'_, Self::Chunk>,
         input: &InputFrame<Self::Action>,
     ) -> anyhow::Result<()> {
         self.sounds.clear();
@@ -1918,7 +1912,7 @@ mod tests {
     /// its ambient and fog. Going back out brings the sky back.
     #[test]
     fn the_front_door_opens_into_the_cottage() {
-        let o = DVec3::new(32.0 * CHUNK_SIZE, 0.0, 0.0);
+        let o = DVec3::new(32.0 * EDGE, 0.0, 0.0);
         let mut runner = at_the_door();
         let closed = the_door(&runner);
         assert_eq!(closed.state, DoorState::Closed);

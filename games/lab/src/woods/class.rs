@@ -1,0 +1,554 @@
+//! Trees of about one size share a shape on the graphics card, stretched to fit each of them.
+//! A shape takes some megabytes there, and a wood has ten thousand trees.
+use anyhow::Result;
+use oxel_ground_render::{
+    Gpu,
+    crowd::{Coat, Corner, Level, Picture, Pictures, Skin, Tile},
+};
+use oxel_plants::{
+    Species, Tree,
+    forest::{Bow, PLAIN},
+    math::{AIR, STANDARD_GRAVITY},
+    shape::{
+        Detail, Dress, Material, Part, ROOT, SECOND, Surface, Vertex, mesh,
+        pictures::{BARK, LEAVES, Page},
+    },
+    sway::Sway,
+};
+use std::collections::HashMap;
+
+/// Steps of height and of slenderness, as logarithms: a sixth up or down in height at most, a
+/// fourth across. A small tree may be stretched by a fourth both ways, for nobody has seen how it
+/// grew, and a dead one by more, for each has broken in a way of its own. So may one that is
+/// crooked.
+const STEP: [[f64; 2]; 4] = [[0.3, 0.45], [0.45; 2], [0.7; 2], [0.7; 2]];
+/// Lower ones are small, m.
+const SMALL: f64 = 6.;
+/// So many of the looks of `forest::looks` are drawn for small trees.
+const FEW: u32 = 2;
+/// Years since a tree died: its needles are still on it, its twigs are gone, its limbs too.
+const DEAD: [f64; 4] = [0., 2., 7., 14.];
+
+#[derive(Clone, Copy, Debug)]
+pub struct Class {
+    kind: &'static Species,
+    key: Key,
+}
+/// Species, which of `STEP` it goes by, steps of height and of slenderness, whether it
+/// stood in the open, stage of `DEAD`, looks, and winter.
+type Key = (&'static str, usize, [i32; 2], bool, usize, u32, bool);
+impl PartialEq for Class {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
+impl Eq for Class {}
+impl std::hash::Hash for Class {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key.hash(state);
+    }
+}
+impl Class {
+    /// `looks` as in `forest::looks`. Bare in winter, if it sheds its leaves.
+    pub fn of(tree: &Tree, looks: u32, winter: bool) -> Self {
+        let size = match () {
+            () if tree.dead > 0. => 2,
+            () if tree.height < SMALL => 1,
+            () if looks >= PLAIN => 3,
+            () => 0,
+        };
+        let steps = STEP[size];
+        let far = |years: f64| (years - tree.dead).abs();
+        let dead = (0..DEAD.len())
+            .filter(|&i| (i > 0) == (tree.dead > 0.))
+            .min_by(|&a, &b| far(DEAD[a]).total_cmp(&far(DEAD[b])))
+            .expect("a tree is alive or dead");
+        let key = (
+            tree.kind.name,
+            size,
+            [
+                (tree.height.ln() / steps[0]).round() as i32,
+                ((tree.height / tree.dbh).ln() / steps[1]).round() as i32,
+            ],
+            // Few are crooked, and those have the crown of one in a wood wherever they stand.
+            tree.open > 0.5 && size != 3,
+            dead,
+            match size {
+                0 | 3 => looks,
+                1 => looks % FEW,
+                // Few are dead, and seldom two side by side.
+                _ => 0,
+            },
+            winter,
+        );
+        Self {
+            kind: tree.kind,
+            key,
+        }
+    }
+    /// The one whose shape all of them take.
+    pub fn tree(&self) -> Tree {
+        let (_, size, steps, open, dead, ..) = self.key;
+        let [height, slender] = [0, 1].map(|k| (f64::from(steps[k]) * STEP[size][k]).exp());
+        let mut tree = Tree::new(self.kind, height / slender, height);
+        (tree.open, tree.dead) = (f64::from(u8::from(open)), DEAD[dead]);
+        tree
+    }
+    /// Which of the looks of `forest::looks` it has.
+    pub fn looks(&self) -> u32 {
+        self.key.5
+    }
+    /// How a tree stretches the shape, across and up.
+    pub fn stretch(&self, tree: &Tree) -> [f32; 2] {
+        let own = self.tree();
+        [
+            (tree.dbh / own.dbh) as f32,
+            (tree.height / own.height) as f32,
+        ]
+    }
+    /// Some of its levels of detail, on any thread.
+    pub fn draw(&self, wanted: Levels) -> Drawing {
+        let (tree, looks, winter) = (self.tree(), self.key.5, self.key.6);
+        let sheds = matches!(tree.kind.shape, "birch" | "oak" | "hazel");
+        let bow = Bow::new(&tree, looks);
+        let mut coats = vec![];
+        let mut level = |detail, until, whole, least| {
+            // As much snow as it can hold. Less of it shows less.
+            let dress = Dress {
+                leaves: if winter && sheds { 0. } else { 1. },
+                snow: if winter { 0.12 } else { 0. },
+            };
+            let parts = mesh(&tree, looks, detail, dress);
+            let (corners, indices) = corners(&parts, &mut coats, Some(&bow));
+            Level {
+                corners,
+                indices,
+                until,
+                whole,
+                least,
+            }
+        };
+        let mut levels = vec![];
+        if wanted == Levels::Finest {
+            levels.push(level(Detail::Near, 0.032, 0.015, 0.3));
+        }
+        if matches!(wanted, Levels::Most | Levels::Middle) {
+            levels.push(level(Detail::Middle, 0.13, 0.07, 0.4));
+        }
+        if matches!(wanted, Levels::Most | Levels::Afar) {
+            levels.push(level(Detail::Far, f32::INFINITY, 0.4, 0.3));
+        }
+        Drawing {
+            levels,
+            coats,
+            sway: Sway::of(&tree, STANDARD_GRAVITY),
+            bow,
+            middle: tree.wind(10., AIR)[1],
+        }
+    }
+}
+/// Which levels of a shape somebody makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Levels {
+    /// All but the finest.
+    Most,
+    /// What shows of a tree far away, and the one between that and the finest.
+    Afar,
+    Middle,
+    Finest,
+}
+/// What goes to the graphics card. The corners count through these coats.
+pub struct Drawing {
+    pub levels: Vec<Level>,
+    pub coats: Vec<Coat>,
+    /// On Earth.
+    pub sway: Sway,
+    pub bow: Bow,
+    /// Height of the middle of the crown, m.
+    pub middle: f64,
+}
+
+/// All pictures of bark and of twigs, which takes as long as some frames.
+pub fn pictures(gpu: &Gpu) -> Result<Pictures> {
+    fn read(page: &Page) -> image::ImageResult<Picture> {
+        let picture = |bytes| image::load_from_memory(bytes).map(|i| i.into_rgb8());
+        Ok(Picture {
+            colour: picture(page.colour)?,
+            relief: picture(page.relief)?,
+        })
+    }
+    let all = |pages: Vec<&'static Page>| -> Result<Vec<Picture>> {
+        std::thread::scope(|threads| {
+            let reads: Vec<_> = pages
+                .into_iter()
+                .map(|page| threads.spawn(move || read(page)))
+                .collect();
+            reads
+                .into_iter()
+                .map(|one| Ok(one.join().expect("reading a picture does not panic")?))
+                .collect()
+        })
+    };
+    let tiles = all(BARK.iter().collect())?;
+    let pages = all(LEAVES.iter().map(|(page, _)| page).collect())?;
+    Pictures::new(&gpu.device, &gpu.queue, &tiles, &pages)
+}
+/// Whether a surface is cut out of a page.
+fn is_cut(surface: Surface) -> bool {
+    matches!(surface, Surface::Leaf | Surface::Twigs)
+}
+fn coat(m: &Material) -> Coat {
+    let wood = matches!(m.surface, Surface::Bark | Surface::Twig);
+    let sheet = matches!(m.surface, Surface::Leaf | Surface::Twigs | Surface::Snow);
+    let tile = |number: u8| {
+        let page = &BARK[usize::from(number)];
+        Tile {
+            number,
+            wide: page.metres,
+            deep: page.deep,
+        }
+    };
+    Coat {
+        colours: [m.low, m.high],
+        turns: wood.then_some(m.turns),
+        rough: m.roughness,
+        sheet: sheet.then_some([m.shade, m.through]),
+        skin: m.pages.map(|pages| match m.surface {
+            surface if is_cut(surface) => Skin::Page(pages[0]),
+            Surface::Rings => Skin::Once(tile(pages[0])),
+            _ => Skin::Bark {
+                tiles: pages.map(tile),
+                moss: m.moss,
+            },
+        }),
+    }
+}
+fn dice(n: u32) -> f32 {
+    let mut h = n.wrapping_mul(0x9e37_79b9) ^ 0x5bd1_e995;
+    h = (h ^ (h >> 15)).wrapping_mul(0x85eb_ca6b);
+    (h ^ (h >> 13)) as f32 / u32::MAX as f32
+}
+/// Cuts parts into their pieces. Those of a tree have the bow of its stem, along which that is
+/// cut off.
+pub fn corners(
+    parts: &[Part],
+    coats: &mut Vec<Coat>,
+    tree: Option<&Bow>,
+) -> (Vec<Corner>, Vec<u32>) {
+    let (mut out, mut indices) = (Vec::new(), Vec::new());
+    let pieces: Vec<_> = parts.iter().map(pieces).collect();
+    let count = |piece: &Vec<usize>| piece.iter().max().map_or(0, |n| n + 1);
+    // Limbs are tubes, the thickest first, and go on from the bark to the twigs. One
+    // count for both, or a limb would go before those that it carries.
+    let is_wood = |part: &Part| matches!(part.material.surface, Surface::Bark | Surface::Twig);
+    let wood: usize = parts
+        .iter()
+        .zip(&pieces)
+        .filter(|(part, _)| is_wood(part))
+        .map(|(_, piece)| count(piece))
+        .sum();
+    let mut before = 0;
+    for (number, part) in parts.iter().enumerate() {
+        let own = coat(&part.material);
+        let coat = coats.iter().position(|c| *c == own).unwrap_or_else(|| {
+            coats.push(own);
+            coats.len() - 1
+        }) as u8;
+        let piece = &pieces[number];
+        let count = count(piece);
+        // Snow on limbs is counted by itself.
+        let (since, all) = if is_wood(part) {
+            (before, wood)
+        } else {
+            (0, count)
+        };
+        if is_wood(part) {
+            before += count;
+        }
+        let surface = part.material.surface;
+        let cut = is_cut(surface);
+        // The place to which a piece shrinks: its middle, or the foot of a card, which is its
+        // first two corners.
+        let mut middle = vec![([0f32; 3], 0f32); count];
+        for (v, &k) in part.vertices.iter().zip(piece) {
+            let (sum, n) = &mut middle[k];
+            if cut && *n > 1. {
+                continue;
+            }
+            (0..3).for_each(|i| sum[i] += v.position[i]);
+            *n += 1.;
+        }
+        let first = out.len() as u32;
+        let soil = tree.is_none() && surface == Surface::Soil;
+        let corner = |v: &Vertex, k: usize| {
+            let second = v.limb == SECOND;
+            let core = tree.filter(|_| second || number == 0 && k == 0 && surface == Surface::Bark);
+            let firm = tree.is_some() && v.limb == ROOT;
+            let (sum, n) = middle[k];
+            // A card, or a flake, which is one triangle.
+            let sheet = cut || n < 4.;
+            let still = core.is_some() || tree.is_none();
+            // The soil between the roots of a plate shrinks as it is lost, snow on a leaf as it
+            // melts. Single clods fall off.
+            let shrinks = soil && v.limb == 0;
+            let lies = surface == Surface::Snow || shrinks;
+            Corner {
+                position: v.position,
+                arm: match core {
+                    Some(bow) => {
+                        let [x, y, z] = v.position;
+                        let middle = bow.at(second, f64::from(y)).as_vec3();
+                        [x - middle.x, 0., z - middle.z]
+                    }
+                    _ if shrinks => v.position,
+                    _ if still => [0.; 3],
+                    _ => std::array::from_fn(|i| v.position[i] - sum[i] / n),
+                },
+                rank: match () {
+                    () if still => 0.,
+                    () if sheet => dice(k as u32 + 7919 * number as u32),
+                    () => 0.05 + 0.95 * (since + k) as f32 / all as f32,
+                },
+                grows: sheet && !still && !lies,
+                normal: v.normal,
+                uv: v.uv,
+                tone: v.tone,
+                open: v.open,
+                cut,
+                hangs: v.hangs,
+                flutter: v.flutter,
+                limb: if firm || still && !(soil && v.limb > 0) {
+                    0.
+                } else {
+                    dice(u32::from(v.limb) + 0x1_0000)
+                },
+                coat,
+                core: core.is_some(),
+                second,
+                firm,
+                lies,
+            }
+        };
+        out.extend(part.vertices.iter().zip(piece).map(|(v, &k)| corner(v, k)));
+        indices.extend(part.indices.iter().map(|i| i + first));
+        if tree.is_some() && number == 0 {
+            skirt(&mut out, &mut indices, first as usize);
+        }
+    }
+    (out, indices)
+}
+/// The foot goes on into the ground, which may slope.
+fn skirt(out: &mut Vec<Corner>, indices: &mut Vec<u32>, first: usize) {
+    const DEEP: f32 = 0.6;
+    let foot = out[first..]
+        .iter()
+        .take_while(|c| c.position[1] < 1e-3 && c.core)
+        .count() as u32;
+    let (from, below) = (first as u32, out.len() as u32);
+    for k in 0..foot {
+        let mut corner = out[(from + k) as usize];
+        corner.position[1] -= DEEP;
+        corner.hangs -= DEEP;
+        out.push(corner);
+    }
+    for k in 0..foot.saturating_sub(1) {
+        let [a, b, c, d] = [from + k, from + k + 1, below + k, below + k + 1];
+        indices.extend([a, c, b, b, c, d]);
+    }
+}
+/// The number of the piece of each vertex, in the order in which they come.
+fn pieces(part: &Part) -> Vec<usize> {
+    let mut up: Vec<u32> = (0..part.vertices.len() as u32).collect();
+    fn top(up: &mut [u32], mut i: u32) -> u32 {
+        while up[i as usize] != i {
+            up[i as usize] = up[up[i as usize] as usize];
+            i = up[i as usize];
+        }
+        i
+    }
+    for face in part.indices.as_chunks::<3>().0 {
+        let [a, b, c] = face.map(|i| top(&mut up, i));
+        let least = a.min(b).min(c);
+        [a, b, c].into_iter().for_each(|i| up[i as usize] = least);
+    }
+    let mut names = HashMap::new();
+    (0..up.len() as u32)
+        .map(|i| {
+            let root = top(&mut up, i);
+            let next = names.len();
+            *names.entry(root).or_insert(next)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxel_plants::{shape::Stand, species::*};
+
+    #[test]
+    fn a_class_is_near_all_of_its_trees() {
+        for kind in [&SPRUCE, &PINE, &BIRCH, &OAK, &HAZEL] {
+            for years in 5..90 {
+                let tree = Tree::aged(kind, f64::from(years));
+                let [across, up] = Class::of(&tree, 1, false).stretch(&tree);
+                let most = if tree.height < SMALL {
+                    [0.26; 2]
+                } else {
+                    [0.17, 0.26]
+                };
+                assert!(
+                    (up - 1.).abs() < most[0] && (across / up - 1.).abs() < most[1],
+                    "{} of {years} years",
+                    kind.name
+                );
+            }
+        }
+    }
+    /// Or a wood would change when the rest of its shapes comes.
+    #[test]
+    fn a_tree_drawn_in_two_parts_is_the_same() {
+        for (kind, winter) in [
+            (&SPRUCE, true),
+            (&BIRCH, false),
+            (&BIRCH, true),
+            (&OAK, false),
+        ] {
+            let class = Class::of(&Tree::aged(kind, 40.), 2, winter);
+            let seen = |d: Drawing| {
+                let look = |l: Level| {
+                    let corners = l.corners.iter();
+                    let corners = corners.map(|c| {
+                        let coat = d.coats[usize::from(c.coat)];
+                        (c.position, c.arm, c.rank, c.normal, c.uv, coat)
+                    });
+                    (
+                        corners.collect::<Vec<_>>(),
+                        l.indices,
+                        l.until,
+                        l.whole,
+                        l.least,
+                    )
+                };
+                d.levels.into_iter().map(look).collect::<Vec<_>>()
+            };
+            let mut parts = seen(class.draw(Levels::Middle));
+            parts.extend(seen(class.draw(Levels::Afar)));
+            assert!(parts == seen(class.draw(Levels::Most)), "{}", kind.name);
+        }
+    }
+    #[test]
+    fn every_level_has_a_stem_and_pieces_that_go() {
+        let tree = Tree::aged(&BIRCH, 30.);
+        let class = Class::of(&tree, 0, false);
+        for level in [Levels::Most, Levels::Finest]
+            .into_iter()
+            .flat_map(|levels| class.draw(levels).levels)
+        {
+            let stem = level.corners.iter().filter(|c| c.core).count();
+            assert!(
+                stem > 6
+                    && level
+                        .corners
+                        .iter()
+                        .filter(|c| c.core)
+                        .all(|c| c.rank == 0.)
+            );
+            let high = level
+                .corners
+                .iter()
+                .filter(|c| c.core)
+                .map(|c| c.position[1])
+                .fold(0., f32::max);
+            assert!(
+                (f64::from(high) / class.tree().height - 1.).abs() < 0.03,
+                "{high} of {}",
+                class.tree().height
+            );
+            for face in level.indices.as_chunks::<3>().0 {
+                let [a, b, c] = face.map(|i| level.corners[i as usize].rank);
+                assert!(a == b && b == c && (0. ..=1.).contains(&a));
+            }
+        }
+    }
+    /// A second top was a limb once: it waved in the wind as a twig does, and went as soon as
+    /// limbs broke. Where a stem is cut, all beyond it goes to the middle of that place.
+    #[test]
+    fn a_second_top_is_as_firm_as_the_stem() {
+        for kind in [&SPRUCE, &PINE, &BIRCH, &OAK] {
+            let tree = Tree::aged(kind, 60.);
+            let class = Class::of(&tree, PLAIN, false);
+            let stand = Stand::new(&class.tree(), PLAIN);
+            let [from, to] = stand.forks().expect("this look is forked");
+            for levels in [Levels::Finest, Levels::Most] {
+                let drawing = class.draw(levels);
+                for level in &drawing.levels {
+                    let second: Vec<_> = level.corners.iter().filter(|c| c.second).collect();
+                    let high = |c: &&&Corner| f64::from(c.position[1]) > 0.5 * (from + to);
+                    assert!(second.iter().filter(high).count() > 0, "{}", kind.name);
+                    for c in level.corners.iter().filter(|c| c.core) {
+                        assert!(c.limb == 0. && c.rank == 0., "{c:?}");
+                        // The foot is wider.
+                        let round = f64::from(c.arm[0].hypot(c.arm[2]));
+                        let thin = c.position[1] < 1. || round < 0.7 * class.tree().dbh;
+                        assert!(thin, "{}: {c:?}", kind.name);
+                    }
+                    assert!(level.corners.iter().all(|c| !c.firm || c.limb == 0.));
+                }
+            }
+        }
+    }
+    /// Or the thin ones would be left with their lower ends in the air.
+    #[test]
+    fn thick_limbs_go_last() {
+        for kind in [&SPRUCE, &PINE, &BIRCH, &OAK, &HAZEL] {
+            let bow = Bow::new(&Tree::aged(kind, 60.), 3);
+            let parts = mesh(
+                &Tree::aged(kind, 60.),
+                3,
+                Detail::Near,
+                Dress {
+                    leaves: 1.,
+                    snow: 0.,
+                },
+            );
+            let (corners, _) = corners(&parts, &mut vec![], Some(&bow));
+            // Stem, skirt, thick limbs and thin ones come in this order. What is a single
+            // triangle grows.
+            let ranks: Vec<f32> = corners
+                .iter()
+                .filter(|c| !c.core && !c.grows && !c.firm)
+                .map(|c| c.rank)
+                .collect();
+            assert!(ranks.len() > 100 && ranks.is_sorted(), "{}", kind.name);
+            // Ridges of snow on them do the same. They have six corners, cushions more.
+            let parts = mesh(
+                &Tree::aged(kind, 60.),
+                3,
+                Detail::Near,
+                Dress {
+                    leaves: 1.,
+                    snow: 1.,
+                },
+            );
+            let snow: Vec<_> = parts
+                .into_iter()
+                .filter(|p| p.material.surface == Surface::Snow)
+                .collect();
+            let of = pieces(&snow[0]);
+            let ridge = |k: usize| of.iter().filter(|&&p| p == of[k]).take(7).count() == 6;
+            let (corners, _) = super::corners(&snow, &mut vec![], Some(&bow));
+            let ranks: Vec<f32> = (0..of.len())
+                .filter(|&k| ridge(k))
+                .map(|k| corners[k].rank)
+                .collect();
+            assert!(snow.len() == 1 && ranks.len() > 100, "{}", kind.name);
+            assert!(
+                ranks.is_sorted() && ranks[0] < 0.1 && ranks[ranks.len() - 1] < 0.9,
+                "{}: {:?}",
+                kind.name,
+                ranks.last()
+            );
+        }
+    }
+}

@@ -367,9 +367,8 @@ impl<G: Game> Session<G> {
 
 #[cfg(test)]
 mod tests {
-    use oxel_core::{
-        Action, ChunkCoord, ChunkSource, ChunkView, Dump, DumpError, NoChunks, Sim, Snapshot,
-    };
+    use oxel_chunks::{Address, CubeSource, Empty, View};
+    use oxel_core::{Action, Dump, DumpError, Sim, Snapshot};
     use serde::{Deserialize, Serialize};
 
     use super::*;
@@ -395,25 +394,25 @@ mod tests {
     impl Game for Counter {
         type Action = Act;
         type Chunk = ();
-        fn chunk_source() -> Box<dyn ChunkSource<()>> {
-            Box::new(NoChunks)
+        fn chunk_source() -> Box<dyn CubeSource<()>> {
+            Box::new(Empty)
         }
-        fn start_chunks() -> Vec<ChunkCoord> {
+        fn start_chunks() -> Vec<Address> {
             Vec::new()
         }
-        fn new(_: &mut Sim, _: &ChunkView<'_, ()>) -> anyhow::Result<Self> {
+        fn new(_: &mut Sim, _: &View<'_, ()>) -> anyhow::Result<Self> {
             Ok(Self { held: 0 })
         }
-        fn new_in_scene(_: &mut Sim, _: &ChunkView<'_, ()>, scene: &str) -> anyhow::Result<Self> {
+        fn new_in_scene(_: &mut Sim, _: &View<'_, ()>, scene: &str) -> anyhow::Result<Self> {
             Ok(Self {
                 held: scene.parse()?,
             })
         }
-        fn required_chunks(&self, _: &Sim, _: &mut Vec<ChunkCoord>) {}
+        fn required_chunks(&self, _: &Sim, _: &mut Vec<Address>) {}
         fn tick(
             &mut self,
             _: &mut Sim,
-            _: &ChunkView<'_, ()>,
+            _: &View<'_, ()>,
             input: &InputFrame<Act>,
         ) -> anyhow::Result<()> {
             if self.held == 3 {
@@ -530,20 +529,20 @@ mod tests {
     impl Game for BadGame {
         type Action = Bad;
         type Chunk = ();
-        fn chunk_source() -> Box<dyn ChunkSource<()>> {
-            Box::new(NoChunks)
+        fn chunk_source() -> Box<dyn CubeSource<()>> {
+            Box::new(Empty)
         }
-        fn start_chunks() -> Vec<ChunkCoord> {
+        fn start_chunks() -> Vec<Address> {
             Vec::new()
         }
-        fn new(_: &mut Sim, _: &ChunkView<'_, ()>) -> anyhow::Result<Self> {
+        fn new(_: &mut Sim, _: &View<'_, ()>) -> anyhow::Result<Self> {
             Ok(Self)
         }
-        fn required_chunks(&self, _: &Sim, _: &mut Vec<ChunkCoord>) {}
+        fn required_chunks(&self, _: &Sim, _: &mut Vec<Address>) {}
         fn tick(
             &mut self,
             _: &mut Sim,
-            _: &ChunkView<'_, ()>,
+            _: &View<'_, ()>,
             _: &InputFrame<Bad>,
         ) -> anyhow::Result<()> {
             Ok(())

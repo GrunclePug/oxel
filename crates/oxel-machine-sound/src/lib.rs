@@ -1,0 +1,486 @@
+//! Sounds made by the running gear. One slot per vehicle or outboard.
+//! A game hands in the same slot on successive ticks, even if it changes drivers.
+mod bank;
+mod contacts;
+mod exhaust;
+mod fire;
+mod gravel;
+mod head;
+mod knocks;
+mod motor;
+mod pipe;
+pub mod tools;
+pub use fire::Fire;
+mod tyres;
+mod water;
+pub use water::{Surf, Water};
+
+use glam::DVec3;
+use oxel_audio::{
+    live::{Path, Scene, Voice, impacts::Events},
+    weather::{Air, Weather},
+};
+use oxel_burn::piston::{Make, Motor as Piston};
+use oxel_systems::{params, params::unit};
+use oxel_vehicle::Vehicle;
+
+pub use bank::Engine;
+pub use motor::{Cycle, Drive};
+pub use tyres::Road;
+
+params! {
+    #[derive(Debug, Clone, Copy)]
+    pub struct Sound {
+        /// Turn off sound to close the audio device and release its buffers.
+        pub enabled: bool = true, "enabled";
+        /// Keep playing silently. Unmute to hear what happens now.
+        pub mute: bool = false, "mute";
+        /// How loud everything is. Mute silences it without losing this setting.
+        pub volume: f64 = 0.45, "volume" [0.0..=1., unit::PERCENT, 0.01];
+        /// Lower the pitch in slow motion, down to four octaves at 1/16 speed.
+        pub deepen: bool = true, "deeper in slow motion";
+        /// Ease back loud passages and lift quiet ones. A peak limiter always stays on.
+        pub level: bool = true, "even out loudness";
+        /// Effective exhaust length relative to the distance from intake to tailpipe.
+        pub pipe: f64 = 1.1, "pipe length factor" [0.4..=2., "×", 0.05];
+        /// Level of engines and exhausts.
+        pub engine: f64 = 1., "engines" [0.0..=2., unit::PERCENT, 0.05];
+        /// Rolling, loose stones and sliding.
+        pub tyres: f64 = 1., "tyres" [0.0..=2., unit::PERCENT, 0.05];
+        /// Knocks, boots, gear levers, breaking wood and tools.
+        pub knocks: f64 = 1., "impacts and steps" [0.0..=2., unit::PERCENT, 0.05];
+        /// Bow wave, splashes and wake.
+        pub water: f64 = 1., "water" [0.0..=2., unit::PERCENT, 0.05];
+        /// Rockets and flames.
+        pub fire: f64 = 1., "rockets and fire" [0.0..=2., unit::PERCENT, 0.05];
+        /// Gusts at the ears and rain on the roof, ground or water.
+        pub weather: f64 = 1., "wind and rain" [0.0..=2., unit::PERCENT, 0.05];
+    }
+}
+
+impl Engine {
+    /// The two road fours differ in compression even with a tuned limiter.
+    pub fn road(make: &Make) -> Self {
+        match make.cylinders as u32 {
+            1 | 2 => Self::Motorcycle,
+            3 | 4 if make.cycle.ratio >= 11. => Self::Rally,
+            3 | 4 => Self::Buggy,
+            5 | 6 => Self::Pickup,
+            _ => Self::SixWheeler,
+        }
+    }
+}
+
+impl Drive {
+    /// Split the outboard's discharge between the propeller and the bypass
+    /// on the leg. Both flows in m³/s at the cooled exhaust temperature.
+    pub fn discharge(&mut self, total: f64, through_hub: f64) {
+        self.cycle.hub = through_hub as f32;
+        self.cycle.relief = if total > 0. {
+            (1. - through_hub / total) as f32
+        } else {
+            0.
+        };
+    }
+
+    /// Each cylinder fires once every two turns. Positive brake torque as a
+    /// fraction of full charge at this speed sets the load. The crank keeps
+    /// driving the pistons and valves when the governor cuts fuel.
+    pub fn piston(
+        engine: Engine,
+        make: &Make,
+        motor: &Piston,
+        crank: f64,
+        gear: i32,
+        pipe: f64,
+        marine: bool,
+    ) -> Self {
+        // Compare at the same temperature and back pressure, even at altitude.
+        // Neither the starter nor the limiter belongs in the full-load reference.
+        let mut reference = *motor;
+        reference.pedal.starter = false;
+        let made = reference.at(make, crank);
+        let torque = made.torque;
+        reference.fires = true;
+        reference.p = motor.air.pressure;
+        // Near the governor, compare fuel per kg of air with the same
+        // pedal just below the cut. Enrichment otherwise hides skipped
+        // charges. The closed pedal uses the stoichiometric ratio.
+        let governed = 0.99 * make.limit;
+        let air_fuel = if crank > governed && motor.pedal.gas > 0. {
+            let uncut = reference.at(make, governed);
+            uncut.air / uncut.fuel.max(1e-12)
+        } else {
+            oxel_burn::piston::FULL
+        };
+        reference.pedal.gas = 1.;
+        let full = reference.at(make, crank.abs().min(governed));
+        let cut = (1. - made.fuel * air_fuel / made.air.max(1e-12)).clamp(0., 1.);
+        let fuel = made.fuel * oxel_burn::piston::FULL;
+        let volume =
+            (made.air + made.fuel) * motor.air.gas * made.exhaust / motor.air.pressure.max(1.);
+        // Estimate a single 52 mm outlet on the 4.3 L, area scaled with size.
+        let area = 0.002124 * make.size / 0.0043;
+        Self {
+            hz: (crank.abs() * make.cylinders / (2. * std::f64::consts::TAU)) as f32,
+            cycle: Cycle {
+                cut: cut as f32,
+                // Throttle can stay wide open through a limiter cut.
+                induction: if motor.pedal.gas > 0. {
+                    (cut * made.air / full.air.max(1e-12)) as f32
+                } else {
+                    0.
+                },
+                starter: motor.pedal.starter && crank < make.starter[1],
+                brake: if gear != 0 {
+                    (-torque / full.torque.max(1.)).clamp(0., 1.) as f32
+                } else {
+                    0.
+                },
+                // Fuel equivalent in kg/s. Exclude governor cuts from overrun.
+                surplus: ((fuel - made.air * (1. - cut)).max(0.) / oxel_burn::piston::FULL) as f32,
+                oxygen: if motor.pedal.gas <= 0. && motor.pedal.on {
+                    ((made.air - fuel).max(0.) / oxel_burn::piston::FULL) as f32
+                } else {
+                    0.
+                },
+                kelvin: made.exhaust as f32,
+                jet: (volume / area.max(1e-6)) as f32,
+                hub: if marine { volume as f32 } else { 0. },
+                relief: 0.,
+            },
+            load: (torque / full.torque.max(1.)).clamp(0., 1.) as f32,
+            engine,
+            gear,
+            pipe: pipe as f32,
+            marine,
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct Footprint {
+    /// Ground material number, as in the vehicle.
+    pub material: u32,
+    /// Normal force in N, rolling and sliding speed in m/s.
+    pub load: f32,
+    pub speed: f32,
+    pub slip: f32,
+    /// Tyre radius and compressed patch dimensions, m.
+    pub radius: f32,
+    pub length: f32,
+    pub width: f32,
+    /// Surface moisture fraction and fraction of load carried by water.
+    pub wetness: f32,
+    pub afloat: f32,
+    /// Median exposed stone diameter in metres, zero when unknown.
+    pub gravel_d50_m: f32,
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct Machine {
+    pub path: Path,
+    pub drive: Drive,
+    /// Paths to the tailpipe, intake mouth and cylinder head. When absent,
+    /// all three follow the machine centre (e.g. a small distant source).
+    pub engine_paths: Option<[Path; 3]>,
+    pub road: Road,
+    /// Wheel order is stable. Unloaded and absent wheels have zero load.
+    pub feet: [Footprint; 6],
+}
+
+impl Machine {
+    // The lab fills the footprints from the terrain after building the
+    // machine. Keep hand-authored roads for sources without wheel reports.
+    fn surface(&self) -> Road {
+        let mut road = self.road;
+        let (mut load, mut water, mut gravel, mut diameter) = (0., 0., 0., 0.);
+        for foot in &self.feet {
+            let force = foot.load * (1. - foot.afloat).clamp(0., 1.);
+            load += force;
+            water += force * foot.wetness.max(foot.afloat);
+            if foot.material == 1 && foot.gravel_d50_m > 0. {
+                gravel += force;
+                diameter += force * foot.gravel_d50_m;
+            }
+        }
+        if load > 0. {
+            road.wetness = water / load;
+        }
+        if gravel > 0. {
+            road.gravel_d50_m = diameter / gravel;
+        }
+        road
+    }
+
+    /// Offsets from the centre of mass in body axes, in the order of
+    /// engine_paths. Estimate the head just inboard of the air box.
+    pub fn engine_offsets(v: &Vehicle) -> [DVec3; 3] {
+        let body = &v.build.body;
+        let mouth = DVec3::from(body.intake);
+        let head = DVec3::new(0., mouth.y - 0.12, mouth.z * 0.8);
+        [DVec3::from(body.pipe), mouth, head]
+    }
+
+    pub fn vehicle(path: Path, v: &Vehicle) -> Self {
+        let d = &v.power.drive;
+        let body = &v.build.body;
+        let pipe = DVec3::from(body.intake).distance(DVec3::from(body.pipe));
+        let drive = Drive::piston(
+            Engine::road(&v.power.make),
+            &v.power.make,
+            &d.motor,
+            d.crank,
+            d.gear,
+            pipe,
+            false,
+        );
+        let mut road = Road::default();
+        let mut feet = [Footprint::default(); 6];
+        let mut total = 0.;
+        let mut standing = 0.;
+        for (i, w) in v.wheels.iter().enumerate() {
+            standing += w.mount.load();
+            if !w.grounded || w.normal_load <= 0. {
+                continue;
+            }
+            let load = w.normal_load * (1. - w.afloat).clamp(0., 1.);
+            let patch = w.patches[0];
+            let across = DVec3::from(patch.normal).cross(patch.forward.into());
+            let velocity = DVec3::from(w.velocity);
+            let side = velocity.dot(across);
+            let speed = velocity
+                .dot(patch.forward.into())
+                .abs()
+                .max(w.omega.abs() * w.mount.tyre.radius);
+            road.speed += (speed * load) as f32;
+            let slip = libm::hypot(speed * w.slip, side);
+            road.slip += (slip * load) as f32;
+            if let Some(foot) = feet.get_mut(i) {
+                *foot = Footprint {
+                    material: w.material,
+                    load: w.normal_load as f32,
+                    speed: speed as f32,
+                    slip: slip as f32,
+                    radius: w.mount.tyre.radius as f32,
+                    length: patch.length as f32,
+                    width: patch.width as f32,
+                    afloat: w.afloat as f32,
+                    wetness: w.cargo.moisture as f32,
+                    gravel_d50_m: 0.,
+                };
+            }
+            if let Some(weight) = road.weight.get_mut(w.material as usize) {
+                *weight += load as f32;
+            }
+            total += load;
+        }
+        if total > 0. {
+            road.speed /= total as f32;
+            road.slip /= total as f32;
+            road.weight = road.weight.map(|w| w / standing.max(total) as f32);
+        }
+        Self {
+            path,
+            drive,
+            engine_paths: None,
+            road,
+            feet,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Tick<const N: usize> {
+    pub machines: [Machine; N],
+    pub weather: Weather,
+    pub events: Events,
+    pub water: Water,
+    pub fire: [Fire; 3],
+    pub sound: Sound,
+}
+impl<const N: usize> Default for Tick<N> {
+    fn default() -> Self {
+        Self {
+            machines: [Machine::default(); N],
+            weather: Weather::default(),
+            events: Events::default(),
+            water: Water::default(),
+            fire: Default::default(),
+            sound: Sound::default(),
+        }
+    }
+}
+
+fn motor(i: usize) -> motor::Motor {
+    motor::Motor::new(0xdec4_051b ^ i as u32)
+}
+
+fn tyres(i: usize) -> tyres::Tyres {
+    tyres::Tyres::new(0xf109_0d41 ^ i as u32)
+}
+
+struct Running {
+    voice: Voice,
+    paths: [Voice; 3],
+    motor: motor::Motor,
+    tyres: tyres::Tyres,
+}
+
+pub struct Traffic<const N: usize> {
+    slots: Box<[Running]>,
+    air: Air,
+    gains: [f32; 6],
+    target: [f32; 6],
+    knocks: knocks::Knocks,
+    water: Voice,
+    surf: Surf,
+    fires: [fire::Roar; 3],
+}
+
+impl<const N: usize> Default for Traffic<N> {
+    fn default() -> Self {
+        let slots = (0..N)
+            .map(|i| Running {
+                voice: Voice::default(),
+                paths: std::array::from_fn(|_| Voice::default()),
+                motor: motor(i),
+                tyres: tyres(i),
+            })
+            .collect();
+        Self {
+            slots,
+            air: Air::default(),
+            gains: [0.; 6],
+            target: [0.; 6],
+            knocks: knocks::Knocks::default(),
+            water: Voice::default(),
+            surf: Surf::default(),
+            fires: Default::default(),
+        }
+    }
+}
+
+impl<const N: usize> Scene for Traffic<N> {
+    type Tick = Tick<N>;
+    fn tune(&mut self, tick: &Self::Tick) {
+        let sound = tick.sound;
+        self.target = [
+            sound.engine,
+            sound.tyres,
+            sound.weather,
+            sound.knocks,
+            sound.water,
+            sound.fire,
+        ]
+        .map(|v| {
+            if v.is_finite() {
+                v.clamp(0., 2.) as f32
+            } else {
+                0.
+            }
+        });
+        if self.knocks.tune(&tick.events) {
+            self.air = Air::default();
+            self.water.reset();
+            for fire in &mut self.fires {
+                fire.reset();
+            }
+            for slot in &mut self.slots {
+                slot.voice.reset();
+                for path in &mut slot.paths {
+                    path.reset();
+                }
+            }
+        }
+        for (i, (slot, source)) in self.slots.iter_mut().zip(&tick.machines).enumerate() {
+            let paths = source.engine_paths.unwrap_or([source.path; 3]);
+            // An offset source may enter range before the centre.
+            // Restart only if no audible path carried over from last tick.
+            let (mut starts, mut continues) = (false, false);
+            for (voice, path) in slot.paths.iter_mut().zip(paths) {
+                let new = voice.aim(path);
+                starts |= new;
+                continues |= path.audible() && !new;
+            }
+            if slot.voice.aim(source.path) {
+                slot.tyres = tyres(i);
+            }
+            if (starts && !continues) || (self.gains[0] == 0. && self.target[0] > 0.) {
+                slot.motor = motor(i);
+            }
+            let mut drive = source.drive;
+            drive.pipe *= sound.pipe as f32;
+            slot.motor.tune(drive);
+            slot.tyres.tune(source.surface());
+        }
+        self.air.tune(tick.weather);
+        if self.water.aim(tick.water.path) {
+            self.surf = Surf::default();
+        }
+        self.surf.tune(tick.water);
+        for (i, flame) in self.fires.iter_mut().enumerate() {
+            flame.tune(tick.fire[i], i);
+        }
+    }
+
+    fn sample(&mut self) -> [f32; 2] {
+        for (gain, target) in self.gains.iter_mut().zip(self.target) {
+            *gain += 0.003 * (target - *gain);
+            if *gain < 1e-7 && target == 0. {
+                *gain = 0.;
+            }
+        }
+        let [engine, road, weather, knocks, water, fire] = self.gains;
+        let mut frame = self.air.sample().map(|s| s * weather);
+        for (ear, hit) in frame.iter_mut().zip(self.knocks.sample()) {
+            *ear += knocks * hit;
+        }
+        self.water.mix(&mut frame, || water * self.surf.sample());
+        for flame in &mut self.fires {
+            flame.mix(&mut frame, fire);
+        }
+        for slot in &mut self.slots {
+            slot.voice.mix(&mut frame, || road * slot.tyres.sample());
+            // A shared crank advances once, even if one of the three paths
+            // falls out of earshot. A distant engine does no synthesis.
+            let mut emitted = None;
+            for (i, voice) in slot.paths.iter_mut().enumerate() {
+                voice.mix(&mut frame, || {
+                    if engine == 0. {
+                        return 0.;
+                    }
+                    engine * emitted.get_or_insert_with(|| slot.motor.sample())[i]
+                });
+            }
+        }
+        frame
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loaded_footprints_set_water_and_stone_size() {
+        let mut machine = Machine::default();
+        for (foot, (load, material, size, wetness)) in machine.feet.iter_mut().zip([
+            (1000., 1, 0.012, 0.1),
+            (3000., 1, 0.028, 0.5),
+            (1000., 0, 0., 0.),
+            (0., 1, 0.080, 1.),
+        ]) {
+            *foot = Footprint {
+                load,
+                material,
+                gravel_d50_m: size,
+                wetness,
+                ..Footprint::default()
+            };
+        }
+        let road = machine.surface();
+        assert!((road.gravel_d50_m - 0.024).abs() < 1e-6);
+        assert!((road.wetness - 0.32).abs() < 1e-6);
+    }
+}

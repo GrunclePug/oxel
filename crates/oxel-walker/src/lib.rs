@@ -1,0 +1,24 @@
+//! A person on the ground of `oxel-ground`: a body on two legs that steps.
+pub mod deck;
+#[cfg(feature = "draw")]
+pub mod draw;
+pub mod effort;
+mod fall;
+pub mod footing;
+pub mod gait;
+mod habit;
+mod limbs;
+mod person;
+mod pose;
+pub mod skeleton;
+mod step;
+pub mod stride;
+mod swim;
+pub mod tool;
+pub mod water;
+pub use deck::Deck;
+pub use habit::Habit;
+pub use limbs::Manner;
+pub use person::{Books, Build, Intent, Person, Sole, Swimming, Touch};
+pub use pose::Shown;
+pub use tool::{ActionStyle, Bite, HandleGrip, ToolKind, ToolMesh, ToolSpec, ToolTuning, Wield};

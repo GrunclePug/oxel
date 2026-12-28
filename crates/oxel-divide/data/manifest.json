@@ -1,0 +1,117 @@
+{
+  "east_m": 576885.5,
+  "north_m": 4902061.5,
+  "datum_m": 636.25,
+  "sources": {
+    "https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/OR_McKenzieRiver_2021_B21/TIFF/USGS_1M_10_x57y491_OR_McKenzieRiver_2021_B21.tif": "1283a2f5a5515d25b79cc7dbc5dad9a400e928173580e9fe1d6efb318a8e4714",
+    "https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/OR_McKenzieRiver_2021_B21/metadata/USGS_1M_10_x57y491_OR_McKenzieRiver_2021_B21.xml": "ea699b7eeec54b5304f375661f74baab4ac0c0a7a874bb5ffeeb8e3589f58dc3",
+    "https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1/TIFF/current/n44w122/USGS_1_n44w122.tif": "b2e0ab2c0b40cf24a193559b97021ba9ed059e2d7a631ed9e0cb2ad917ca83fe",
+    "https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1/TIFF/current/n44w123/USGS_1_n44w123.tif": "73d194e2392bee2567b76b20dfc0e887a91ab152d17e2873f117f89d38b72462",
+    "https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1/TIFF/current/n45w122/USGS_1_n45w122.tif": "36218c3232cd0c7526d794023ac64937f37458dbea350b02756d31d0efe36345",
+    "https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1/TIFF/current/n45w123/USGS_1_n45w123.tif": "fba6063e2b7a11a171e7000c6acc9b29d5e4d9f388331327dcb3e2d7d66a4f5c"
+  },
+  "horizontal_epsg": 26910,
+  "levels": [
+    {
+      "pitch_m": 1,
+      "samples": 769,
+      "step_m": 0.005,
+      "start": 0,
+      "elevation_range_m": [
+        -14.677734375,
+        55.3365478515625
+      ],
+      "rmse_quantization_m": 0.0014441083641608334,
+      "max_abs_quantization_m": 0.002500000000001279,
+      "routing_quantiles": [
+        43.0,
+        61.0,
+        79.0,
+        98.0,
+        137.0
+      ],
+      "sha256": "6b45a09efa1bb0f3b88c7d120b20dff617561bbfb4d0c9781e60466723e836bb"
+    },
+    {
+      "pitch_m": 4,
+      "samples": 641,
+      "step_m": 0.0125,
+      "start": 1774083,
+      "elevation_range_m": [
+        -45.925537109375,
+        306.9984130859375
+      ],
+      "rmse_quantization_m": 0.0035656010196930205,
+      "max_abs_quantization_m": 0.006250000000022737,
+      "routing_quantiles": [
+        41.0,
+        60.0,
+        75.0,
+        94.0,
+        139.0
+      ],
+      "sha256": "501d6ce6d195c04e1159497041f4cc6076aeaecd02955b5cf9bbac3106517428"
+    },
+    {
+      "pitch_m": 16,
+      "samples": 513,
+      "step_m": 0.05,
+      "start": 3006726,
+      "elevation_range_m": [
+        -84.276123046875,
+        738.4332275390625
+      ],
+      "rmse_quantization_m": 0.014441508329050185,
+      "max_abs_quantization_m": 0.02500000000009095,
+      "routing_quantiles": [
+        29.0,
+        49.0,
+        65.0,
+        84.0,
+        130.0
+      ],
+      "sha256": "ef5e1ba1b52b700696ab14739aee4202037dd6be8a7551d1e7b2033b266deb65"
+    },
+    {
+      "pitch_m": 64,
+      "samples": 513,
+      "step_m": 0.075,
+      "start": 3796233,
+      "elevation_range_m": [
+        -275.6557312011719,
+        1690.771484375
+      ],
+      "rmse_quantization_m": 0.021633609629791644,
+      "max_abs_quantization_m": 0.037500000000136424,
+      "routing_quantiles": [
+        22.0,
+        38.0,
+        57.0,
+        82.0,
+        135.0
+      ],
+      "sha256": "a01dff5aabe2efb733f85191b54a1558c0c2f393602e38b74dbb1a67bab7581e"
+    },
+    {
+      "pitch_m": 256,
+      "samples": 513,
+      "step_m": 0.125,
+      "start": 4585740,
+      "elevation_range_m": [
+        -549.6744079589844,
+        2479.429443359375
+      ],
+      "rmse_quantization_m": 0.036082066595382094,
+      "max_abs_quantization_m": 0.0625,
+      "routing_quantiles": [
+        24.0,
+        39.0,
+        57.0,
+        83.0,
+        140.0
+      ],
+      "sha256": "3f7f18de085094e872eea35ded0dc2e5e7123b53931d7420d279c171f0e8e94f"
+    }
+  ],
+  "sha256": "903da47d06b42cc03fca0112a7caa636b0d325a3b126dd279b72eb8c3329e884"
+}

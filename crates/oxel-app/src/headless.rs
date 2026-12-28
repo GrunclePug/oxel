@@ -219,7 +219,7 @@ pub(crate) fn run<G: Game>(args: &HeadlessArgs, client: &Client<G::Action>) -> a
                 let result = (|| -> anyhow::Result<()> {
                     let render = renderer.state().to_ron()?;
                     let text = runner.save_with(Some(&render), None)?;
-                    save::write_atomic(path, &text)?;
+                    save::write_file(path, &text)?;
                     Ok(())
                 })();
                 result.with_context(|| format!("save tick {t} to {}", path.display()))?;

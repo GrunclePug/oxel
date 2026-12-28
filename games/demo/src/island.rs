@@ -16,19 +16,19 @@ use std::sync::{Arc, OnceLock};
 use anyhow::Context;
 use oxel_asset::ModelId;
 use oxel_character::{Gaits, Stride, Stroke, Swimmer, Swims, WaterMode};
+use oxel_chunks::{Address, CubeSource, View};
 use oxel_core::glam::{DQuat, DVec3};
 use oxel_core::snapshot::Sky;
 use oxel_core::{
-    AnimState, BodyView, CameraState, ChunkCoord, ChunkSource, ChunkView, Clip, Dump, DumpError,
-    EntityKey, Environment, Game, InputFrame, Instance, InstanceFlags, Sim, Skinned, Snapshot,
-    SoundEvent, TICK_DT, Tick, libm,
+    AnimState, BodyView, CameraState, Clip, Dump, DumpError, EntityKey, Environment, Game,
+    InputFrame, Instance, InstanceFlags, Sim, Skinned, Snapshot, SoundEvent, TICK_DT, Tick, libm,
 };
-use oxel_physics::{Heightfield, Physics};
-use oxel_terrain::stream::water;
-use oxel_terrain::{
+use oxel_landscape::water;
+use oxel_landscape::{
     COLLISION_RADIUS, CellKind, Recipe, TerrainChunk, TerrainError, TerrainSource, World,
     required_around,
 };
+use oxel_physics::{Heightfield, Physics};
 use oxel_water::Water;
 use serde::Serialize;
 
@@ -38,7 +38,7 @@ use crate::{
 };
 
 /// The island's recipe: the generator's small test world.
-pub const RECIPE: &str = include_str!("../../../crates/oxel-terrain/recipes/small.ron");
+pub const RECIPE: &str = include_str!("../../../crates/oxel-landscape/recipes/small.ron");
 
 /// How far inland of the beach she starts, in metres.
 const INLAND: f64 = 10.0;
@@ -83,7 +83,7 @@ pub fn prepare(cache: Option<&Path>, threads: usize) -> Result<&'static Arc<Worl
 ///
 /// If the committed recipe fails to generate, which its test rules out.
 pub fn world() -> &'static Arc<World> {
-    prepare(None, oxel_terrain::default_threads()).expect("the island generates")
+    prepare(None, oxel_landscape::default_threads()).expect("the island generates")
 }
 
 /// How many worlds this process has kept: at most one, however many runs
@@ -261,7 +261,7 @@ impl Island {
     }
 
     /// The terrain colliders in the physics world.
-    pub fn colliders(&self) -> Vec<ChunkCoord> {
+    pub fn colliders(&self) -> Vec<Address> {
         self.physics.terrain_chunks().collect()
     }
 
@@ -282,7 +282,7 @@ impl Island {
     }
 
     /// Matches the colliders and water to the chunks required around `feet`.
-    fn follow(&mut self, chunks: &ChunkView<'_, TerrainChunk>, feet: DVec3) -> anyhow::Result<()> {
+    fn follow(&mut self, chunks: &View<'_, TerrainChunk>, feet: DVec3) -> anyhow::Result<()> {
         let coords = required_around(&[feet], COLLISION_RADIUS);
         self.physics.follow(feet);
         self.physics.sync_terrain(coords.iter().filter_map(|&c| {
@@ -420,15 +420,15 @@ impl Game for Island {
     type Action = Act;
     type Chunk = TerrainChunk;
 
-    fn chunk_source() -> Box<dyn ChunkSource<TerrainChunk>> {
+    fn chunk_source() -> Box<dyn CubeSource<TerrainChunk>> {
         Box::new(TerrainSource::new(Arc::clone(world())))
     }
 
-    fn start_chunks() -> Vec<ChunkCoord> {
+    fn start_chunks() -> Vec<Address> {
         required_around(&[start(world()).0], COLLISION_RADIUS)
     }
 
-    fn new(sim: &mut Sim, chunks: &ChunkView<'_, TerrainChunk>) -> anyhow::Result<Self> {
+    fn new(sim: &mut Sim, chunks: &View<'_, TerrainChunk>) -> anyhow::Result<Self> {
         let world = Arc::clone(world());
         let (feet, yaw) = start(&world);
         let walker = oxel_character::Walker::new(BODY, feet, yaw, 0.0, Gaits::default().stamina);
@@ -462,7 +462,7 @@ impl Game for Island {
         Ok(island)
     }
 
-    fn required_chunks(&self, sim: &Sim, out: &mut Vec<ChunkCoord>) {
+    fn required_chunks(&self, sim: &Sim, out: &mut Vec<Address>) {
         if let Ok(feet) = self.feet(sim) {
             out.extend(required_around(&[feet], COLLISION_RADIUS));
         }
@@ -471,7 +471,7 @@ impl Game for Island {
     fn tick(
         &mut self,
         sim: &mut Sim,
-        chunks: &ChunkView<'_, TerrainChunk>,
+        chunks: &View<'_, TerrainChunk>,
         input: &InputFrame<Act>,
     ) -> anyhow::Result<()> {
         self.sounds.clear();
@@ -489,7 +489,7 @@ impl Game for Island {
     }
 
     fn weather_climate(&self, _: &Sim) -> oxel_core::weather::WeatherClimate {
-        use oxel_terrain::Biome;
+        use oxel_landscape::Biome;
         let biome = self
             .world
             .cell_at(self.camera.pos.x, self.camera.pos.z)
@@ -502,7 +502,7 @@ impl Game for Island {
     }
 
     fn extract(&self, sim: &Sim, out: &mut Snapshot) {
-        out.water = Some(self.water_scene.clone());
+        out.water = shown(&self.water_scene);
         let mut query = sim.world.query::<(&EntityKey, &Islander)>();
         for (&key, her) in query.iter() {
             let walker = &her.swimmer.walker;
@@ -547,10 +547,18 @@ impl Game for Island {
 
     fn dump(&self, sim: &Sim, out: &mut Dump) -> Result<(), DumpError> {
         out.resource("Clock", &self.clock)?;
-        out.resource("terrain", &self.colliders())?;
+        let colliders = oxel_core::scene::dump_positions(self.physics.terrain_chunks());
+        out.resource("terrain", &colliders)?;
         out.resource("water_bodies", &self.water.bodies.len())?;
         out.component::<Islander>(sim, "Islander")
     }
+}
+
+/// The water a snapshot carries. An empty scene would clear the terrain's
+/// own sea and lakes too, and away from the shore no body is resident, so
+/// there the renderer keeps to the terrain's water.
+fn shown(resident: &Arc<oxel_water::WaterScene>) -> Option<Arc<oxel_water::WaterScene>> {
+    (!resident.water.bodies.is_empty()).then(|| Arc::clone(resident))
 }
 
 /// The island water palette, shared by gameplay and the offscreen fixtures.
@@ -573,4 +581,25 @@ pub fn water_scene(water: Water) -> oxel_water::WaterScene {
         })
         .collect();
     oxel_water::WaterScene { water, looks }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxel_water::{Area, Pool, WaterBody};
+
+    #[test]
+    fn the_sea_stays_where_no_water_is_near() {
+        assert_eq!(shown(&Arc::new(water_scene(Water::default()))), None);
+        let near = Arc::new(water_scene(Water {
+            bodies: vec![WaterBody::Pool(Pool {
+                area: Area::Rect {
+                    min: oxel_core::glam::DVec2::ZERO,
+                    max: oxel_core::glam::DVec2::ONE,
+                },
+                surface: 0.0,
+            })],
+        }));
+        assert_eq!(shown(&near), Some(near));
+    }
 }

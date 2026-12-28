@@ -1,8 +1,8 @@
 //! Game-controlled weather through stepping and complete save files.
+use oxel_chunks::{Address, CubeSource, Empty, View};
 use oxel_core::weather::{WeatherKind, WeatherMode, WeatherState};
 use oxel_core::{
-    ChunkCoord, ChunkSource, ChunkView, Dump, DumpError, Game, GameState, InputFrame, NoChunks,
-    SaveError, SaveKind, Sim, SimRunner, Snapshot,
+    Dump, DumpError, Game, GameState, InputFrame, SaveError, SaveKind, Sim, SimRunner, Snapshot,
 };
 
 struct WeatherGame<const ENABLED: bool> {
@@ -28,20 +28,20 @@ impl<const ENABLED: bool> Game for WeatherGame<ENABLED> {
         game: "weather",
         version: 1,
     });
-    fn chunk_source() -> Box<dyn ChunkSource<()>> {
-        Box::new(NoChunks)
+    fn chunk_source() -> Box<dyn CubeSource<()>> {
+        Box::new(Empty)
     }
-    fn start_chunks() -> Vec<ChunkCoord> {
+    fn start_chunks() -> Vec<Address> {
         Vec::new()
     }
-    fn new(_: &mut Sim, _: &ChunkView<'_, ()>) -> anyhow::Result<Self> {
+    fn new(_: &mut Sim, _: &View<'_, ()>) -> anyhow::Result<Self> {
         Ok(Self { phase: 0 })
     }
-    fn required_chunks(&self, _: &Sim, _: &mut Vec<ChunkCoord>) {}
+    fn required_chunks(&self, _: &Sim, _: &mut Vec<Address>) {}
     fn tick(
         &mut self,
         _: &mut Sim,
-        _: &ChunkView<'_, ()>,
+        _: &View<'_, ()>,
         _: &InputFrame<Self::Action>,
     ) -> anyhow::Result<()> {
         self.phase += 1;
@@ -64,7 +64,7 @@ impl<const ENABLED: bool> Game for WeatherGame<ENABLED> {
     fn save(&self, _: &Sim, out: &mut GameState) -> Result<(), SaveError> {
         out.put("phase", &self.phase)
     }
-    fn load(_: &mut Sim, _: &ChunkView<'_, ()>, state: &GameState) -> anyhow::Result<Self> {
+    fn load(_: &mut Sim, _: &View<'_, ()>, state: &GameState) -> anyhow::Result<Self> {
         Ok(Self {
             phase: state.get("phase")?,
         })

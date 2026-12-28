@@ -1,0 +1,1833 @@
+//! Thousands of copies of a few shapes: trees, reeds, a fence, stones on a
+//! slope. A shape comes in levels of detail made of small pieces. Between two
+//! levels the pieces of one shrink away while those of the other grow, one by
+//! one and always in the same place, so nothing jumps and nothing swims when
+//! the camera moves. A copy may bend in the wind or hang on joints.
+use crate::{
+    Actors, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, SAMPLES, Scene,
+    camera::{FAR, Lens},
+    checked,
+    gpu::{FLOAT, Stream, sampler_entry, texture_entry},
+    rays::{BESIDE, GROUPS, REACH},
+    targets::{CASCADES, SHADOW_SIZE},
+};
+mod pictures;
+pub use pictures::{Picture, Pictures};
+
+use anyhow::Result;
+use bytemuck::{Pod, Zeroable};
+use glam::{Affine3A, Mat3A, Mat4, Quat, Vec3, Vec4};
+use half::f16;
+use oxel_ground::{Location, systems::params};
+use std::{collections::HashMap, ops::Range, sync::Arc};
+use wgpu::{util::DeviceExt, *};
+
+/// What a piece looks like. Colours are linear, and with a [`Skin`] they dye its pictures.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Coat {
+    /// By the [`tone`](Corner::tone) of the piece, or from the first of the heights in `turns`
+    /// to the second, in metres.
+    pub colours: [[f32; 3]; 2],
+    pub turns: Option<[f32; 2]>,
+    pub rough: f32,
+    /// Sheets such as leaves: how bright they are deep inside, where [`Corner::open`] is 0,
+    /// and the light they let through over the light that they send back.
+    pub sheet: Option<[f32; 2]>,
+    pub skin: Option<Skin>,
+}
+/// Which of the [`Pictures`] that a crowd [`wears`](Crowd::wear) a coat shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Skin {
+    /// Bark. `uv` is metres around and along.
+    Bark {
+        /// Below the first of the heights in `turns` and above the second. In between the
+        /// highest places of the second show first.
+        tiles: [Tile; 2],
+        /// Share of its foot that moss covers.
+        moss: f32,
+    },
+    /// One of the tiles, once, such as the sawn end of a log.
+    Once(Tile),
+    /// Cut out of a page, on which `uv` is a place.
+    Page(u8),
+}
+/// One of the tiles, how many metres it is wide, and how deep its cracks are, m.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tile {
+    pub number: u8,
+    pub wide: f32,
+    pub deep: f32,
+}
+/// A corner of a shape, in metres in its own axes, Y up from its foot.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Corner {
+    pub position: [f32; 3],
+    /// From the middle of its piece, to which it shrinks. Zero stays.
+    pub arm: [f32; 3],
+    /// From 0 to 1, the same for a whole piece. The highest go first.
+    pub rank: f32,
+    /// Whether it grows to cover for those that went.
+    pub grows: bool,
+    pub normal: [f32; 3],
+    pub uv: [f32; 2],
+    /// From 0 to 1, the same for a whole piece: which of its colours it has.
+    pub tone: f32,
+    /// How far out in a crown it hangs, 0 deep inside to 1.
+    pub open: f32,
+    /// Its coat is a [`Skin::Page`].
+    pub cut: bool,
+    /// Height at which it hangs on the core. That carries it when it bends.
+    pub hangs: f32,
+    /// How far the wind moves it, from 0 to 1.
+    pub flutter: f32,
+    /// From 0 to 1, the same for all that breaks off together.
+    pub limb: f32,
+    /// What [`Crowd::coat`] returned.
+    pub coat: u8,
+    /// Part of the stem, which is cut where its joints end. With
+    /// [`Settings::rays`](crate::Settings::rays) it has its shadow by rays, and all else of a
+    /// plant, its crown, by maps, see [`Actors::crowns`]. A shape without any `core` that
+    /// [`grows`](Self::grows) nowhere is no plant, and rays find all of it.
+    pub core: bool,
+    /// Whether it belongs to the second leader of a stem that forks. Its `arm` is the way from
+    /// the middle of its stem at that height, as with all of the core.
+    pub second: bool,
+    /// The wind does not move it, though it is no part of the core, such as roots.
+    pub firm: bool,
+    /// Snow or whatever else lies on it, as much as [`Copy::laden`] says.
+    pub lies: bool,
+}
+pub struct Level {
+    pub corners: Vec<Corner>,
+    pub indices: Vec<u32>,
+    /// Metres on it that a pixel covers where the next level takes over.
+    pub until: f32,
+    /// From how many it loses pieces, and the share it keeps at least.
+    pub whole: f32,
+    pub least: f32,
+}
+/// A level as the graphics card takes it.
+struct Ready {
+    corners: Vec<Packed>,
+    /// What is whole, then what is cut out of pages, both by rank.
+    triangles: Vec<[u32; 3]>,
+    cuts: [[u32; CUTS + 1]; 2],
+    until: f32,
+    whole: f32,
+    least: f32,
+    faces: [u32; 2],
+    crowned: bool,
+}
+/// A shape that waits for [`Crowd::add`]. To make one of a large tree takes over a
+/// millisecond, so other threads than the one that draws may do that.
+pub struct Model {
+    levels: Vec<Ready>,
+    middle: f32,
+    radius: f32,
+    motion: MotionBounds,
+    high: f32,
+}
+/// Extremes over the source mesh, including leaves shrinking to their roots.
+#[derive(Clone, Copy, Default)]
+struct MotionBounds {
+    arm: f32,
+    hang: f32,
+}
+impl MotionBounds {
+    fn around(self, shape: &Shape, at: &Instance) -> Option<crate::Ball> {
+        // Joints may have fallen or been pressed any distance from the foot.
+        if at.more[1] > 0. {
+            return None;
+        }
+        let up = at.offset[3];
+        let scale = up.max(at.show[0]);
+        let middle = shape.middle * up;
+        let centre = Vec3::from_slice(&at.offset) + Quat::from_array(at.turn) * (Vec3::Y * middle);
+        let size_delta = (at.show[2] - 1.).max(1.);
+        let mut radius = (shape.radius + self.arm * size_delta) * scale;
+        let sway = at.sway[0].hypot(at.sway[1]);
+        if sway > 0. {
+            let inv = at.sway[2];
+            let power = at.sway[3].max(1.);
+            let t = (self.hang * up * inv).max(1.);
+            let bend = sway * t.powf(power);
+            // Bound the cross product with the arm, bend and vertical drop
+            // in crowd_place_at. An arbitrarily tilted core may also lean.
+            radius += bend * inv * power * (radius + middle + self.hang * up)
+                + bend
+                + sway * sway * inv * t * t * t;
+        }
+        let wind = at.breeze[0].hypot(at.breeze[1]);
+        if wind > 0. {
+            let out = shape.radius * scale + middle + self.hang * up;
+            // Bound the shader's yield by w²/(w²+200): its numerator
+            // factor is below one and its denominator uses 290. Flutter
+            // and limb motion together stay below 0.011 m per m/s.
+            let w = wind / 10.;
+            radius += w * w / (w * w + 2.) * out + std::f32::consts::SQRT_2 * 0.01 * wind;
+        }
+        radius.is_finite().then_some(crate::Ball {
+            centre,
+            radius: radius * (1. + f16::EPSILON.to_f32()) + 0.01,
+        })
+    }
+}
+impl Model {
+    /// Of its levels, finest first. With `rays` for a card that follows them, see [`Gpu::rays`].
+    pub fn new(levels: &[Level], rays: bool) -> Self {
+        assert!(
+            (1..=LEVELS).contains(&levels.len()),
+            "a shape has at most {LEVELS} levels of detail"
+        );
+        let all = || {
+            levels
+                .iter()
+                .flat_map(|l| &l.corners)
+                .map(|c| Vec3::from(c.position))
+        };
+        let high = all().map(|p| p.y).fold(0.1, f32::max);
+        let middle = 0.5 * high;
+        let radius = all()
+            .map(|p| (p - middle * Vec3::Y).length())
+            .fold(0., f32::max);
+        let mut motion = MotionBounds::default();
+        for c in levels.iter().flat_map(|level| &level.corners) {
+            motion.arm = motion
+                .arm
+                .max(Vec3::from(c.arm.map(|x| f16::from_f32(x).to_f32())).length());
+            motion.hang = motion.hang.max(c.hangs.abs());
+        }
+        let plant = levels
+            .iter()
+            .flat_map(|l| &l.corners)
+            .any(|c| c.core || c.grows);
+        Self {
+            levels: levels.iter().map(|l| ready(l, plant, rays)).collect(),
+            motion,
+            middle,
+            radius,
+            high,
+        }
+    }
+}
+/// One of them.
+#[derive(Clone, Debug)]
+pub struct Copy {
+    /// What [`Crowd::shape`] or [`Crowd::add`] returned.
+    pub shape: usize,
+    /// Its foot, in metres from its [`Plot`].
+    pub at: [f32; 3],
+    /// Local to world, [x, y, z, w].
+    pub turn: [f32; 4],
+    /// Across and along Y, over the size of the shape.
+    pub size: [f32; 2],
+    /// Metres along X and Z that its top is away from where it grew.
+    pub bend: [f32; 2],
+    /// A place on it goes along by its share of the height to this power, 1 at least.
+    pub bows: f32,
+    /// Wind around it along X and Z, m/s, in which its limbs thrash.
+    pub breeze: [f32; 2],
+    pub laden: f32,
+    /// From 0 to 1, a little of its colour.
+    pub tint: f32,
+    /// Share of the sky that others leave open to it.
+    pub sky: f32,
+    /// Which joints of its plot hold it, from its foot up. They count from the
+    /// foot, and `turn` says nothing then.
+    pub joints: Range<u32>,
+}
+impl Default for Copy {
+    fn default() -> Self {
+        Self {
+            shape: 0,
+            at: [0.; 3],
+            turn: [0., 0., 0., 1.],
+            size: [1.; 2],
+            bend: [0.; 2],
+            bows: 2.,
+            breeze: [0.; 2],
+            laden: 0.,
+            tint: 0.5,
+            sky: 1.,
+            joints: 0..0,
+        }
+    }
+}
+/// A stiff piece of a copy.
+#[derive(Clone, Copy, Debug)]
+pub struct Joint {
+    /// Heights on the copy that it holds, in metres.
+    pub span: [f32; 2],
+    /// Where the lower one is, and how it turned since it stood upright.
+    pub at: [f32; 3],
+    pub turn: [f32; 4],
+    /// Share of the limbs on it that did not break off.
+    pub keeps: f32,
+    /// Metres along X and Z that a crooked core is set back at the lower height,
+    /// and how much more with each metre.
+    pub bow: [[f32; 2]; 2],
+    /// Where the middle of the core is at the lower and at the upper height, m along X and Z.
+    /// All of it beyond the last joint goes there. Then the same of its second leader.
+    pub middles: [[[f32; 2]; 2]; 2],
+    /// How far its limbs reach, m, and by how much their tips are pushed aside in the axes of
+    /// the plot, m, on eight sides that begin at X and go on towards Z, `turned` by an angle
+    /// against the axes of the shape. What is nearer to the core gives way less.
+    pub reach: f32,
+    pub press: [[f32; 3]; 8],
+    pub turned: f32,
+}
+impl Default for Joint {
+    fn default() -> Self {
+        Self {
+            span: [0., 1.],
+            at: [0.; 3],
+            turn: [0., 0., 0., 1.],
+            keeps: 1.,
+            bow: [[0.; 2]; 2],
+            middles: [[[0.; 2]; 2]; 2],
+            reach: 0.,
+            press: [[0.; 3]; 8],
+            turned: 0.,
+        }
+    }
+}
+/// Copies that stand close together. A plot out of view costs next to nothing.
+#[derive(Clone, Debug)]
+pub struct Plot {
+    at: Location,
+    copies: Vec<Copy>,
+    joints: Vec<Joint>,
+    /// A ball around the feet of all copies, and the largest size of any.
+    feet: (Vec3, f32),
+    size: f32,
+}
+impl Plot {
+    /// Its copies, to fill their room again.
+    pub fn into_copies(self) -> Vec<Copy> {
+        self.copies
+    }
+    /// The copies and joints are in metres from `at`.
+    pub fn new(at: Location, copies: Vec<Copy>, joints: Vec<Joint>) -> Self {
+        let feet = || copies.iter().map(|c| Vec3::from(c.at));
+        let low = feet().reduce(Vec3::min).unwrap_or_default();
+        let high = feet().reduce(Vec3::max).unwrap_or_default();
+        let size = copies
+            .iter()
+            .map(|c| c.size[0].max(c.size[1]))
+            .fold(0., f32::max);
+        Self {
+            at,
+            copies,
+            joints,
+            feet: (0.5 * (low + high), 0.5 * low.distance(high)),
+            size,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Packed {
+    position: [f32; 3],
+    arm: [f16; 4],
+    normal: [i8; 4],
+    uv: [f32; 2],
+    hangs: f32,
+    dice: [u8; 4],
+    kind: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Instance {
+    turn: [f32; 4],
+    offset: [f32; 4],
+    show: [f32; 4],
+    sway: [f32; 4],
+    more: [f32; 4],
+    breeze: [f32; 2],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct PrevInstance {
+    turn: [f32; 4],
+    offset: [f32; 4],
+    show: [f32; 4],
+    sway: [f32; 4],
+    more: [f32; 4],
+    breeze: [f32; 4],
+}
+#[derive(Clone, Copy)]
+struct PrevCopy {
+    bin_index: usize,
+    instance: Instance,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Held {
+    at: [f32; 4],
+    turn: [f32; 4],
+    more: [f32; 4],
+    bow: [f32; 4],
+    middles: [[f32; 4]; 2],
+    press: [[f32; 4]; 8],
+}
+
+fn copy_key(levels: usize, foot: Location, size: [f32; 2], joints: &[Joint]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    let mut mix = |v: u64| {
+        h ^= v;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    };
+    // Refining a shape reuses its level numbers for different meshes.
+    mix(levels as u64);
+    mix(u64::from(foot.chart));
+    mix(foot.cell[0] as u64);
+    mix((foot.cell[0] >> 64) as u64);
+    mix(foot.cell[1] as u64);
+    mix((foot.cell[1] >> 64) as u64);
+    for c in foot.local {
+        mix((c * 1000.).round() as i64 as u64);
+    }
+    mix(u64::from(size[0].to_bits()));
+    mix(u64::from(size[1].to_bits()));
+    // A cut or a broken branch changes which pieces exist. Joint positions,
+    // rotations and pressure, on the other hand, are part of the motion.
+    mix(joints.len() as u64);
+    for joint in joints {
+        for value in [joint.span[0], joint.span[1], joint.keeps] {
+            mix(u64::from(value.to_bits()));
+        }
+    }
+    h
+}
+
+/// Of detail, at most.
+const LEVELS: usize = 4;
+params! {
+    /// How trees look.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Woods {
+        /// So far away single trees stand. Beyond, the land has the colour of a wood.
+        pub far: f64 = 1100., "trees in sight" [200.0..=2000., "m", 50.];
+        /// How far away limbs, twigs and leaves stay as fine as near by. More takes time.
+        pub fine: f64 = 1., "detail of trees" [0.25..=4., "×", 0.05];
+        /// Farther trees stand still in the wind. In a light wind it is nearer.
+        pub sways: f64 = 160., "swaying trees in sight" [0.0..=500., "m", 10.];
+        /// 0 is none.
+        pub moss: f64 = 1., "moss on trunks" [0.0..=4., "×", 0.05];
+        /// How deep the cracks are when you stand beside a trunk.
+        pub cracks: f64 = 1., "cracks in bark" [0.0..=3., "×", 0.05];
+        /// How bright leaves are with the sun behind them.
+        pub through: f64 = 1., "light through leaves" [0.0..=3., "×", 0.05];
+        /// How much darker leaves are inside a crown than at its edge.
+        pub dark: f64 = 1., "darkness in crowns" [0.0..=1.8, "×", 0.05];
+        /// How much of the soil that a fallen tree tore out hangs on its roots. 0 leaves them bare.
+        pub soil: f64 = 1., "soil on torn roots" [0.0..=1., "×", 0.05];
+        /// How long the splinters are at the ends of a trunk that broke, over those of real wood.
+        pub splinters: f64 = 1., "length of splinters" [0.0..=3., "×", 0.05];
+        /// How many roots stretch, slide out and tear between a tree that tips and the hole.
+        pub roots: f64 = 1., "roots at the hole" [0.0..=1., "×", 0.25];
+    }
+}
+
+/// How much larger than it is a pixel counts at each [`Settings::quality`](crate::Settings),
+/// from the lowest. Then coarser levels begin nearer, and fewer pieces are left of them.
+const COARSER: [f32; 4] = [2., 1.4, 1., 0.8];
+/// Triangles are cut off in steps of this many.
+const CUTS: usize = 16;
+/// Share of the ranks over which a piece shrinks, as in the shader.
+const SOFT: f32 = 0.12;
+/// From how many of its half widths away a ball is as wide as the sun, which is 0.0093
+/// of its distance.
+const UMBRA: f32 = 2. / 0.0093;
+/// Two levels share a stretch in which the distance grows by this factor.
+const BAND: f32 = 1.35;
+/// Room for the corners and triangles of many shapes, so that one draw after
+/// another needs no other buffers.
+struct Page {
+    corners: Buffer,
+    indices: Buffer,
+    /// How many of each are taken.
+    taken: [u64; 2],
+}
+impl Page {
+    /// Corners and triangles of a page. The first ones are smaller.
+    const ROOM: u64 = 1 << 20;
+    fn new(gpu: &Gpu, room: [u64; 2]) -> Self {
+        let make = |label, size, usage| {
+            gpu.device.create_buffer(&BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: usage | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        Self {
+            corners: make(
+                "Corners of a crowd",
+                room[0] * size_of::<Packed>() as u64,
+                BufferUsages::VERTEX | gpu.traced(),
+            ),
+            indices: make(
+                "Triangles of a crowd",
+                room[1] * 4,
+                BufferUsages::INDEX | (gpu.traced() & BufferUsages::STORAGE),
+            ),
+            taken: [0; 2],
+        }
+    }
+    fn holds(&self, more: [u64; 2]) -> bool {
+        (self.taken[0] + more[0]) * size_of::<Packed>() as u64 <= self.corners.size()
+            && (self.taken[1] + more[1]) * 4 <= self.indices.size()
+    }
+}
+struct Layer {
+    /// Which page it is on, and where its corners and indices begin there.
+    page: usize,
+    first: [u32; 2],
+    /// Indices of the pieces below each rank, for what is whole and for what is cut out. The
+    /// latter begin where the others end.
+    cuts: [[u32; CUTS + 1]; 2],
+    until: f32,
+    whole: f32,
+    least: f32,
+    /// How many corners it has, and its triangles for rays: those that are in the way of the sun,
+    /// and those of a crown. Snow is not among them. Then what those find.
+    corners: u32,
+    faces: [u32; 2],
+    /// Whether the maps of [`Actors::crowns`] have some of it.
+    crowned: bool,
+    casters: Option<[Option<Caster>; 2]>,
+}
+/// One copy as `crowd_bent_cs` has it.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
+struct BentCopy {
+    turn: [f32; 4],
+    offset: [f32; 4],
+    show: [f32; 4],
+    sway: [f32; 4],
+    more: [f32; 4],
+    corners: [u32; 4],
+}
+impl Layer {
+    fn shadows(
+        &self,
+        page: &Page,
+        casters: &mut Casters,
+        gpu: &Gpu,
+        corners: Corners<'_>,
+        moving: bool,
+    ) -> [Option<Caster>; 2] {
+        std::array::from_fn(|i| {
+            let kept = self.faces[i];
+            (kept != 0).then(|| {
+                let triangles = crate::rays::Triangles {
+                    indices: &page.indices,
+                    vertices: &page.corners,
+                    first: self.first,
+                    count: self.cuts[0][CUTS] + self.cuts[1][CUTS],
+                    part: i as u32 + 1,
+                    kept,
+                };
+                casters.mesh_caster(gpu, "Level of a crowd", corners, triangles, moving)
+            })
+        })
+    }
+}
+
+/// A copy on joints as rays find it: the shape and level that it is of, and how it hung when
+/// it was bent last.
+struct Bent {
+    of: [usize; 2],
+    copy: BentCopy,
+    joints: Vec<Held>,
+    corners: Buffer,
+    casters: [Option<Caster>; 2],
+}
+/// One that shall hang there in this frame.
+struct Hanging {
+    /// Square of how far it is from the eye.
+    far: f32,
+    of: [usize; 2],
+    copy: BentCopy,
+    held: Range<usize>,
+    /// Rays that its stem is in the way of, see [`Casters::share`], and whether its crown is.
+    groups: Range<u32>,
+    crown: bool,
+}
+/// No more of them than this are in the way of rays, the nearest ones.
+const BENT: usize = 96;
+struct Shape {
+    levels: Vec<Layer>,
+    /// Middle and radius of a ball around it, and its height.
+    middle: f32,
+    radius: f32,
+    motion: MotionBounds,
+    high: f32,
+}
+/// One draw in one number, see [`key`], and its instances.
+type Draw = (u32, Range<u32>);
+
+/// What a pass draws one after another: a pipeline, and whether it is for what is cut out of
+/// pages or for what is whole.
+type Steps<const N: usize> = [(bool, RenderPipeline); N];
+struct Pipelines {
+    /// First where leaves are, then what is whole, then light on those leaves that show. Most
+    /// of a crown hides behind the rest of it.
+    opaque: Steps<3>,
+    gbuffer: Steps<3>,
+    shadow: Steps<2>,
+    crowns: Option<Steps<2>>,
+    layout: BindGroupLayout,
+    sampler: Sampler,
+    bent: Option<(ComputePipeline, BindGroupLayout)>,
+}
+
+/// Give it shapes once and plots before each frame. As [`Actors`], or from
+/// inside an `Actors` of your own that draws more than this.
+#[derive(Default)]
+pub struct Crowd {
+    coats: Vec<[Vec4; 6]>,
+    pictures: Option<Pictures>,
+    pages: Vec<Page>,
+    shapes: Vec<Shape>,
+    /// What the next frame shows. Keep the plots that stay as they are.
+    pub plots: Vec<Arc<Plot>>,
+    look: Option<Pipelines>,
+    group: Option<BindGroup>,
+    /// Coats, joints, and the places and joints of the picture before.
+    tables: Option<[Stream; 4]>,
+    instances: Option<Stream>,
+    /// Of the picture, then of each shadow map.
+    draws: [Vec<Draw>; CASCADES + 1],
+    joints: Vec<Held>,
+    prev_joints: Vec<Held>,
+    prev_copies: HashMap<(u32, u64), Option<PrevCopy>>,
+    /// Room for those of the next picture.
+    next_copies: HashMap<(u32, u64), Option<PrevCopy>>,
+    ready: Vec<Instance>,
+    prev_ready: Vec<PrevInstance>,
+    /// Instances of one draw each while they are sorted, kept for their room.
+    bins: Vec<Vec<Instance>>,
+    prev_bins: Vec<Vec<PrevInstance>>,
+    /// The way the light goes.
+    down: Vec3,
+    bent: Vec<Bent>,
+}
+
+fn smooth(low: f32, high: f32, x: f32) -> f32 {
+    let t = ((x - low) / (high - low)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+impl Shape {
+    /// For each level that shows where a pixel covers so many metres: its place, its share of
+    /// the whole, and where that ends. It begins where that of the one before it does.
+    fn shares(&self, pixel: f32) -> impl Iterator<Item = (usize, f32, f32)> + use<> {
+        let last = self.levels.len() - 1;
+        let until: [f32; LEVELS] =
+            std::array::from_fn(|i| self.levels.get(i).map_or(0., |l| l.until));
+        let mut left = 1.;
+        (0..=last).filter_map(move |i| {
+            let goes = if i == last {
+                0.
+            } else {
+                match pixel / until[i] {
+                    r if r >= BAND => 1.,
+                    r if r * BAND <= 1. => 0.,
+                    r => smooth(-1., 1., r.ln() / BAND.ln()),
+                }
+            };
+            let share = left * (1. - goes);
+            left *= goes;
+            (share > 0.).then_some((i, share, 1. - left))
+        })
+    }
+    /// The same with the share of its pieces that is kept and how much they grow.
+    fn levels(&self, pixel: f32) -> impl Iterator<Item = (usize, f32, f32)> + '_ {
+        self.shares(pixel).map(move |(i, share, _)| {
+            let level = &self.levels[i];
+            let kept = (level.whole / pixel.max(1e-6))
+                .powi(2)
+                .clamp(level.least, 1.);
+            (i, kept * share, 1. / kept.sqrt())
+        })
+    }
+}
+
+fn coarser(scene: &Scene<'_>) -> f32 {
+    let settings = &scene.settings;
+    let usual = COARSER[usize::from(settings.quality).min(COARSER.len() - 1)];
+    usual / settings.picture.woods.fine as f32
+}
+/// The place on a line that is nearest to another.
+fn nearest(to: Vec3, [a, b]: [Vec3; 2]) -> Vec3 {
+    let way = b - a;
+    a + way * ((to - a).dot(way) / way.length_squared().max(1e-9)).clamp(0., 1.)
+}
+/// Way from the foot of a shadow's owner to where it ends: at the ground, or farther off
+/// where the land falls away. Nothing hides the whole sun beyond `UMBRA`.
+fn falls(down: Vec3, radius: f32) -> Vec3 {
+    6. * radius / (-down.y).max(6. / UMBRA) * down
+}
+/// Whether neither a ball nor its shadow shows between these sides, or so far `beside` them.
+fn unseen(sides: &[Vec4; 4], down: Vec3, middle: Vec3, radius: f32, beside: f32) -> bool {
+    let end = middle + falls(down, radius);
+    sides.iter().any(|p| {
+        [middle, end]
+            .iter()
+            .all(|v| p.truncate().dot(*v) + p.w < -radius - beside)
+    })
+}
+/// Where a copy with its foot there stands. Its trunk leans instead of bending, so in wind the
+/// shadow of its stem lies up to 19 cm beside where it would for each metre that the top gives
+/// way, while its crown bends in the maps. At the foot and at the top both agree.
+fn whole(copy: &Copy, foot: Vec3, high: f32) -> Affine3A {
+    let [across, up] = copy.size;
+    let size = Mat3A::from_diagonal(Vec3::new(across, up, across));
+    let [x, z] = copy.bend.map(|b| b / (high * up));
+    let lean = Mat3A::from_cols(Vec3::X.into(), Vec3::new(x, 1., z).into(), Vec3::Z.into());
+    Affine3A {
+        matrix3: lean * Mat3A::from_quat(Quat::from_array(copy.turn)) * size,
+        translation: foot.into(),
+    }
+}
+/// What bounds the view, with their normals inwards. Its far side is open.
+fn sides(lens: &Lens) -> [Vec4; 4] {
+    let row = |i| lens.view_proj.row(i);
+    [
+        row(3) + row(0),
+        row(3) - row(0),
+        row(3) + row(1),
+        row(3) - row(1),
+    ]
+    .map(|p| p / p.truncate().length())
+}
+
+impl Crowd {
+    /// Returns the number for [`Corner::coat`], the same for the same coat.
+    pub fn coat(&mut self, c: &Coat) -> u8 {
+        let [low, high] = c.colours.map(Vec3::from);
+        let [from, to] = c.turns.unwrap_or_default();
+        let [inside, through] = c.sheet.unwrap_or([1., 0.]);
+        let flag = |on: bool| if on { 1. } else { 0. };
+        let (tiles, moss) = match c.skin {
+            None => ([-1., 0., 0., 0.], 0.),
+            Some(Skin::Page(number)) => ([number.into(); 4], 0.),
+            Some(Skin::Once(t)) => ([t.number.into(), t.number.into(), t.wide, t.wide], 0.),
+            Some(Skin::Bark {
+                tiles: [a, b],
+                moss,
+            }) => ([a.number.into(), b.number.into(), a.wide, b.wide], moss),
+        };
+        let deep = match c.skin {
+            Some(Skin::Bark { tiles: [a, b], .. }) => Vec4::new(a.deep, b.deep, 1., 0.),
+            _ => Vec4::ZERO,
+        };
+        let coat = [
+            low.extend(from),
+            high.extend(to),
+            Vec4::new(inside, through, moss, 0.),
+            Vec4::new(
+                c.rough,
+                flag(c.turns.is_none()),
+                flag(c.sheet.is_some()),
+                0.,
+            ),
+            tiles.into(),
+            deep,
+        ];
+        let known = self.coats.iter().position(|k| *k == coat);
+        known.unwrap_or_else(|| {
+            assert!(self.coats.len() < 256, "a crowd has at most 256 coats");
+            self.coats.push(coat);
+            self.group = None;
+            self.coats.len() - 1
+        }) as u8
+    }
+    /// The pictures that its coats show. Without any they are white.
+    pub fn wear(&mut self, pictures: Pictures) {
+        self.pictures = Some(pictures);
+        self.group = None;
+        self.reset();
+    }
+    /// Keeps the triangles on the graphics card, finest level first. Both sides
+    /// of them show.
+    pub fn shape(&mut self, gpu: &Gpu, levels: &[Level]) -> usize {
+        self.keep(gpu, Model::new(levels, gpu.rays))
+    }
+    /// The same with a shape that is made, whose corners count through these coats.
+    pub fn add(&mut self, gpu: &Gpu, mut model: Model, coats: &[Coat]) -> usize {
+        self.count(&mut model, coats);
+        self.keep(gpu, model)
+    }
+    /// Puts finer levels before those that a shape has. Only what comes near needs them, and
+    /// they are most of its triangles. What shows it goes on to do so.
+    ///
+    /// # Panics
+    /// If they are too many for one shape.
+    pub fn refine(&mut self, gpu: &Gpu, shape: usize, mut model: Model, coats: &[Coat]) {
+        self.count(&mut model, coats);
+        let own = &mut self.shapes[shape];
+        assert!(
+            own.levels.len() + model.levels.len() <= LEVELS,
+            "a shape has at most {LEVELS} levels of detail"
+        );
+        let finer = model.levels.into_iter();
+        let finer: Vec<_> = finer.map(|l| layer(gpu, &mut self.pages, l)).collect();
+        own.levels.splice(..0, finer);
+        own.radius = own
+            .radius
+            .max(model.radius + (model.middle - own.middle).abs());
+        own.motion.arm = own.motion.arm.max(model.motion.arm);
+        own.motion.hang = own.motion.hang.max(model.motion.hang);
+        // Its levels have other numbers now.
+        self.bent.retain(|b| b.of[0] != shape);
+    }
+    /// Makes the corners of a model count through all coats instead of its own.
+    fn count(&mut self, model: &mut Model, coats: &[Coat]) {
+        let numbers: Vec<u32> = coats.iter().map(|c| self.coat(c).into()).collect();
+        for corner in model.levels.iter_mut().flat_map(|l| &mut l.corners) {
+            corner.kind = corner.kind & !255 | numbers[(corner.kind & 255) as usize];
+        }
+    }
+    fn keep(&mut self, gpu: &Gpu, model: Model) -> usize {
+        let Model {
+            levels,
+            middle,
+            radius,
+            high,
+            motion,
+        } = model;
+        let levels = levels
+            .into_iter()
+            .map(|l| layer(gpu, &mut self.pages, l))
+            .collect();
+        self.shapes.push(Shape {
+            levels,
+            middle,
+            radius,
+            high,
+            motion,
+        });
+        self.shapes.len() - 1
+    }
+    /// Triangles of the last frame in the picture and in the shadow maps.
+    pub fn triangles(&self) -> [usize; 2] {
+        let count = |d: &Draw| {
+            let (level, shape, cut) = unkey(d.0);
+            let parts = self.shapes[shape].levels[level].cuts;
+            parts.iter().map(|p| p[cut] as usize / 3).sum::<usize>() * d.1.len()
+        };
+        let [view, light @ ..] = &self.draws;
+        [
+            view.iter().map(count).sum(),
+            light.iter().flatten().map(count).sum(),
+        ]
+    }
+    fn draw(
+        &self,
+        pass: &mut RenderPass<'_>,
+        which: usize,
+        mut indirect: Option<&mut crate::Indirect<'_>>,
+        steps: impl Fn(&Pipelines) -> &[(bool, RenderPipeline)],
+    ) {
+        let (Some(look), Some(instances), Some(group)) = (&self.look, &self.instances, &self.group)
+        else {
+            return;
+        };
+        if self.draws[which].is_empty() {
+            return;
+        }
+        pass.set_bind_group(1, group, &[]);
+        pass.set_vertex_buffer(1, instances.buffer.slice(..));
+        let mut page = None;
+        // The cover and colour of leaves use the same instances.
+        let start = indirect.as_ref().map_or(0, |d| d.mark());
+        let mut end = None;
+        for (step, (cut_out, pipeline)) in steps(look).iter().enumerate() {
+            if step == 2
+                && let Some(draws) = &mut indirect
+            {
+                end = Some(draws.mark());
+                draws.rewind(start);
+            }
+            let part = usize::from(*cut_out);
+            pass.set_pipeline(pipeline);
+            for (key, range) in &self.draws[which] {
+                let (level, shape, cut) = unkey(*key);
+                let level = &self.shapes[shape].levels[level];
+                let count = level.cuts[part][cut];
+                if count == 0 {
+                    continue;
+                }
+                if page != Some(level.page) {
+                    page = Some(level.page);
+                    let page = &self.pages[level.page];
+                    pass.set_vertex_buffer(0, page.corners.slice(..));
+                    pass.set_index_buffer(page.indices.slice(..), IndexFormat::Uint32);
+                }
+                let [corners, indices] = level.first;
+                let from = indices + part as u32 * level.cuts[0][CUTS];
+                if let Some(draws) = &mut indirect {
+                    draws.draw(pass, range.len());
+                } else {
+                    pass.draw_indexed(from..from + count, corners as i32, range.clone());
+                }
+            }
+        }
+        if let (Some(draws), Some(end)) = (indirect, end) {
+            draws.rewind(end);
+        }
+    }
+    /// Put copies that hang on joints in the way of rays, each in its true shape.
+    fn bend(
+        &mut self,
+        gpu: &Gpu,
+        cmd: &mut CommandEncoder,
+        casters: &mut Casters,
+        mut hanging: Vec<Hanging>,
+    ) {
+        let Some(((pipeline, layout), group)) = self
+            .look
+            .as_ref()
+            .and_then(|l| l.bent.as_ref())
+            .zip(self.group.as_ref())
+        else {
+            return;
+        };
+        hanging.sort_by(|a, b| a.far.total_cmp(&b.far));
+        hanging.truncate(BENT);
+        // Those that stand still keep their shapes, and the others take what is left.
+        let mut had = std::mem::take(&mut self.bent);
+        let joints = &self.joints;
+        let mut same =
+            |one: &dyn Fn(&Bent) -> bool| had.iter().position(one).map(|i| had.swap_remove(i));
+        let still: Vec<_> = hanging
+            .iter()
+            .map(|h| {
+                same(&|b| {
+                    b.of == h.of
+                        && b.copy == h.copy
+                        && bytemuck::cast_slice::<_, u8>(&b.joints)
+                            == bytemuck::cast_slice::<_, u8>(&joints[h.held.clone()])
+                })
+            })
+            .collect();
+        for (
+            Hanging {
+                of,
+                copy,
+                held,
+                groups,
+                crown,
+                ..
+            },
+            still,
+        ) in hanging.into_iter().zip(still)
+        {
+            let layer = &mut self.shapes[of[0]].levels[of[1]];
+            let page = &self.pages[layer.page].corners;
+            let held = &self.joints[held];
+            let moves = still.is_none();
+            let mut bent = still.or_else(|| same(&|b| b.of == of)).unwrap_or_else(|| {
+                let places = gpu.device.create_buffer(&BufferDescriptor {
+                    label: Some("Bent copy"),
+                    size: 16 * u64::from(layer.corners),
+                    usage: gpu.traced(),
+                    mapped_at_creation: false,
+                });
+                let corners = Corners {
+                    buffer: &places,
+                    stride: 16,
+                    first: 0,
+                    count: layer.corners,
+                };
+                let casters = layer.shadows(&self.pages[layer.page], casters, gpu, corners, true);
+                Bent {
+                    of,
+                    copy,
+                    joints: Vec::new(),
+                    casters,
+                    corners: places,
+                }
+            });
+            if moves {
+                bent.copy = copy;
+                bent.joints.clear();
+                bent.joints.extend_from_slice(held);
+                let table = gpu.device.create_buffer_init(&util::BufferInitDescriptor {
+                    label: Some("Bent copy"),
+                    contents: bytemuck::bytes_of(&copy),
+                    usage: BufferUsages::UNIFORM,
+                });
+                let own = crate::gpu::group(
+                    &gpu.device,
+                    layout,
+                    &[
+                        page.as_entire_binding(),
+                        bent.corners.as_entire_binding(),
+                        table.as_entire_binding(),
+                    ],
+                );
+                let mut pass = cmd.begin_compute_pass(&ComputePassDescriptor {
+                    label: Some("Bent copies for rays"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, casters.scene(), &[]);
+                pass.set_bind_group(1, group, &[]);
+                pass.set_bind_group(2, &own, &[]);
+                pass.dispatch_workgroups(layer.corners.div_ceil(64), 1, 1);
+                drop(pass);
+                bent.casters
+                    .iter()
+                    .flatten()
+                    .for_each(|part| casters.again(part));
+            }
+            put(casters, &bent.casters, &Affine3A::IDENTITY, groups, crown);
+            self.bent.push(bent);
+        }
+    }
+    /// Forget previous-frame transforms after a world reset.
+    pub fn reset(&mut self) {
+        self.prev_copies.clear();
+        self.next_copies.clear();
+        self.prev_joints.clear();
+    }
+    /// Sort what one pass sees and note its draws. `sees` says how many metres a
+    /// pixel covers on a ball, or nothing for one that is out of view. It may ask
+    /// for the place on the core in the ball that is nearest to another.
+    fn gather(
+        &mut self,
+        which: usize,
+        anchor: Location,
+        wants_targets: bool,
+        sees: impl Fn(Vec3, f32, &dyn Fn(Vec3) -> Vec3) -> Option<f32>,
+    ) {
+        let mut bins = std::mem::take(&mut self.bins);
+        let mut prev_bins = std::mem::take(&mut self.prev_bins);
+        // Where each was before is only asked by what mixes pictures over time.
+        let emit_prev = which == 0 && wants_targets;
+        if which == 0 {
+            self.next_copies.clear();
+        }
+        let mut used = vec![];
+        let mut first = 0;
+        // No copy of any shape goes farther from its foot, not even a fallen one.
+        let reach = self
+            .shapes
+            .iter()
+            .map(|s| s.radius + s.middle + s.high)
+            .fold(0., f32::max);
+        for plot in &self.plots {
+            let joints = first;
+            first += plot.joints.len() as u32;
+            let from = plot.at.relative_to(anchor);
+            if !from.iter().all(|v| v.abs() < FAR) {
+                continue;
+            }
+            let from = Vec3::from(from.map(|v| v as f32));
+            let (middle, around) = plot.feet;
+            if sees(from + middle, around + reach * plot.size, &|_| {
+                from + middle
+            })
+            .is_none()
+            {
+                continue;
+            }
+            for copy in &plot.copies {
+                let shape = &self.shapes[copy.shape];
+                let [across, up] = copy.size;
+                let foot = from + Vec3::from(copy.at);
+                let radius = shape.radius * across.max(up);
+                let ball = if copy.joints.is_empty() {
+                    let [x, z] = copy.bend;
+                    (
+                        foot + shape.middle * up * Vec3::Y,
+                        radius + 0.5 * x.hypot(z),
+                    )
+                } else {
+                    // One that hangs on joints may have fallen any way.
+                    (foot, radius + shape.middle * up + shape.high * up)
+                };
+                let joints_here =
+                    &plot.joints[copy.joints.start as usize..copy.joints.end as usize];
+                // What fell or bends lies elsewhere than what stands on its foot.
+                let core = |to: Vec3| {
+                    let held = joints_here.iter().map(|j| {
+                        let low = foot + Vec3::from(j.at);
+                        nearest(
+                            to,
+                            [
+                                low,
+                                low + Quat::from_array(j.turn) * Vec3::Y * (j.span[1] - j.span[0]),
+                            ],
+                        )
+                    });
+                    let top = Vec3::new(copy.bend[0], shape.high * up, copy.bend[1]);
+                    let upright = || nearest(to, [foot, foot + top]);
+                    held.min_by(|a, b| a.distance_squared(to).total_cmp(&b.distance_squared(to)))
+                        .unwrap_or_else(upright)
+                };
+                let Some(pixel) = sees(ball.0, ball.1, &core) else {
+                    continue;
+                };
+                if across.min(up) <= 0. {
+                    continue;
+                }
+                let pixel = pixel / across.max(up);
+                for (level, keep, grows) in shape.levels(pixel) {
+                    let cut = (keep * (1. + SOFT) * CUTS as f32).ceil().min(CUTS as f32) as usize;
+                    // Coarse ones have few triangles, and share a draw instead.
+                    let cut = if level == 0 {
+                        cut.next_multiple_of(2)
+                    } else {
+                        cut.next_multiple_of(CUTS / 2)
+                    };
+                    let high = shape.high * up;
+                    let place = (LEVELS * copy.shape + level) * (CUTS + 1) + cut;
+                    if bins.len() <= place {
+                        bins.resize_with(place + 1, Vec::new);
+                    }
+                    if emit_prev && prev_bins.len() <= place {
+                        prev_bins.resize_with(place + 1, Vec::new);
+                    }
+                    if bins[place].is_empty() {
+                        used.push((key(level, copy.shape, cut), place));
+                    }
+                    let inst = Instance {
+                        turn: copy.turn,
+                        offset: foot.extend(up).to_array(),
+                        show: [across, keep, grows, copy.laden],
+                        sway: [copy.bend[0], copy.bend[1], 1. / high, copy.bows],
+                        more: [
+                            (joints + copy.joints.start) as f32,
+                            copy.joints.len() as f32,
+                            copy.tint,
+                            copy.sky,
+                        ],
+                        breeze: copy.breeze,
+                    };
+                    if emit_prev {
+                        let foot_world = plot.at.translated(copy.at.map(f64::from));
+                        let k = (
+                            key(level, copy.shape, cut),
+                            copy_key(shape.levels.len(), foot_world, copy.size, joints_here),
+                        );
+                        let mut prev = self.prev_copies.get(&k).copied().flatten().map(|p| {
+                            let p = p.instance;
+                            PrevInstance {
+                                turn: p.turn,
+                                offset: p.offset,
+                                show: p.show,
+                                sway: p.sway,
+                                more: p.more,
+                                breeze: [p.breeze[0], p.breeze[1], 1., 0.],
+                            }
+                        });
+                        // Two equal copies on the same foot have no unambiguous
+                        // match. Neither may take the other's motion.
+                        let entry = self.next_copies.entry(k);
+                        match entry {
+                            std::collections::hash_map::Entry::Vacant(slot) => {
+                                slot.insert(Some(PrevCopy {
+                                    bin_index: prev_bins[place].len(),
+                                    instance: inst,
+                                }));
+                            }
+                            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                                if let Some(other) = slot.get_mut().take() {
+                                    prev_bins[place][other.bin_index] = PrevInstance::zeroed();
+                                }
+                                prev = None;
+                            }
+                        }
+                        prev_bins[place].push(prev.unwrap_or_else(PrevInstance::zeroed));
+                    }
+                    bins[place].push(inst);
+                }
+            }
+        }
+        let draws = &mut self.draws[which];
+        draws.clear();
+        used.sort_unstable();
+        for (key, place) in used {
+            let start = self.ready.len() as u32;
+            self.ready.append(&mut bins[place]);
+            if emit_prev {
+                self.prev_ready.append(&mut prev_bins[place]);
+            }
+            draws.push((key, start..self.ready.len() as u32));
+        }
+        self.bins = bins;
+        self.prev_bins = prev_bins;
+    }
+}
+/// Level, shape and cut.
+fn key(level: usize, shape: usize, cut: usize) -> u32 {
+    (level as u32) << 28 | (shape as u32) << 8 | cut as u32
+}
+fn unkey(key: u32) -> (usize, usize, usize) {
+    (
+        (key >> 28) as usize,
+        (key >> 8 & 0xf_ffff) as usize,
+        (key & 255) as usize,
+    )
+}
+
+/// A copy in the way of rays.
+fn put(
+    casters: &mut Casters,
+    [solid, leafy]: &[Option<Caster>; 2],
+    at: &Affine3A,
+    groups: Range<u32>,
+    crown: bool,
+) {
+    if let Some(solid) = solid {
+        casters.share(solid, at, groups);
+    }
+    if let Some(leafy) = leafy.as_ref().filter(|_| crown) {
+        casters.crown(leafy, at);
+    }
+}
+
+fn ready(level: &Level, plant: bool, rays: bool) -> Ready {
+    // What rays towards the sun find. The maps of crowns have the rest.
+    let solid = |c: &Corner| c.core || !plant && !c.lies;
+    // Which of the two sets casts shadows. Snow is absent and only half
+    // of the cutout cards block the sun. See caster.wgsl.
+    let shadow = |c: &Corner| -> u32 {
+        if !rays || c.lies || (c.cut && c.tone >= 0.5) {
+            0
+        } else if solid(c) {
+            1
+        } else {
+            2
+        }
+    };
+    let part = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+    let pack = |c: &Corner| {
+        let n = Vec3::from(c.normal).normalize_or(Vec3::Y);
+        let snorm = |v: f32| (v * 127.).round() as i8;
+        let [x, y, z] = c.arm;
+        Packed {
+            position: c.position,
+            arm: [x, y, z, c.rank].map(f16::from_f32),
+            normal: [
+                snorm(n.x),
+                snorm(n.y),
+                snorm(n.z),
+                if c.grows { 127 } else { 0 },
+            ],
+            uv: c.uv,
+            hangs: c.hangs,
+            dice: [c.flutter, c.limb, c.tone, c.open].map(part),
+            kind: u32::from(c.coat)
+                | u32::from(c.core) << 8
+                | u32::from(c.lies) << 9
+                | u32::from(c.cut) << 10
+                | u32::from(c.second) << 11
+                | u32::from(solid(c)) << 12
+                | u32::from(c.firm) << 13
+                | shadow(c) << 14,
+        }
+    };
+    let corners: Vec<Packed> = level.corners.iter().map(pack).collect();
+    let mut faces: Vec<[u32; 3]> = level.indices.as_chunks::<3>().0.to_vec();
+    let rank = |f: &[u32; 3]| level.corners[f[0] as usize].rank;
+    let is_cut = |f: &[u32; 3]| level.corners[f[0] as usize].cut;
+    faces.sort_by(|a, b| is_cut(a).cmp(&is_cut(b)).then(rank(a).total_cmp(&rank(b))));
+    let (solids, cuts) = faces.split_at(faces.partition_point(|f| !is_cut(f)));
+    let below = |faces: &[[u32; 3]]| {
+        std::array::from_fn(|i| {
+            3 * faces.partition_point(|f| rank(f) <= i as f32 / CUTS as f32) as u32
+        })
+    };
+    let mut counts = [0; 2];
+    for face in &faces {
+        let part = corners[face[0] as usize].kind >> 14;
+        if part != 0 {
+            counts[part as usize - 1] += 3;
+        }
+    }
+    Ready {
+        cuts: [below(solids), below(cuts)],
+        until: level.until,
+        whole: level.whole,
+        least: level.least,
+        faces: counts,
+        crowned: level.corners.iter().any(|c| !solid(c)),
+        corners,
+        triangles: faces,
+    }
+}
+fn layer(gpu: &Gpu, pages: &mut Vec<Page>, level: Ready) -> Layer {
+    let Ready {
+        corners,
+        triangles,
+        cuts,
+        until,
+        whole,
+        least,
+        faces,
+        crowned,
+    } = level;
+    let more = [corners.len() as u64, 3 * triangles.len() as u64];
+    let page = pages.iter().position(|p| p.holds(more)).unwrap_or_else(|| {
+        let room = Page::ROOM >> 4_usize.saturating_sub(pages.len());
+        pages.push(Page::new(gpu, [more[0].max(room), more[1].max(3 * room)]));
+        pages.len() - 1
+    });
+    let place = &mut pages[page];
+    let [corner, index] = place.taken;
+    gpu.queue.write_buffer(
+        &place.corners,
+        corner * size_of::<Packed>() as u64,
+        bytemuck::cast_slice(&corners),
+    );
+    gpu.queue
+        .write_buffer(&place.indices, index * 4, bytemuck::cast_slice(&triangles));
+    place.taken = [corner + more[0], index + more[1]];
+    Layer {
+        page,
+        first: [corner as u32, index as u32],
+        cuts,
+        until,
+        whole,
+        least,
+        corners: corners.len() as u32,
+        faces,
+        crowned,
+        casters: None,
+    }
+}
+
+impl Actors for Crowd {
+    fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
+        let device = &kit.gpu.device;
+        let numbers = format!("const OCCLUDERS={}u;", crate::OCCLUDERS);
+        let code = [kit.prelude, &numbers, include_str!("../shaders/crowd.wgsl")].join("\n");
+        let module = checked(kit.gpu, "Crowd", || {
+            device.create_shader_module(ShaderModuleDescriptor {
+                label: Some("Crowd"),
+                source: ShaderSource::Wgsl(code.into()),
+            })
+        })?;
+        let table = |binding| BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let picture = |binding| texture_entry(binding, FLOAT, TextureViewDimension::D2Array);
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Coats and joints"),
+            entries: &[
+                table(0),
+                table(1),
+                table(2),
+                table(3),
+                picture(4),
+                picture(5),
+                picture(6),
+                picture(7),
+                sampler_entry(8, SamplerBindingType::Filtering),
+            ],
+        });
+        let make = |label,
+                    group,
+                    vertex,
+                    fragment: Option<&str>,
+                    targets: &[Option<ColorTargetState>],
+                    samples,
+                    compare: CompareFunction,
+                    bias| {
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                    label: Some(label),
+                    bind_group_layouts: &[Some(group), Some(&layout)],
+                    immediate_size: 0,
+                })),
+                vertex: VertexState {
+                    module: &module,
+                    entry_point: Some(vertex),
+                    buffers: &[
+                        Some(VertexBufferLayout {
+                            array_stride: size_of::<Packed>() as u64,
+                            step_mode: VertexStepMode::Vertex,
+                            attributes: &vertex_attr_array![0=>Float32x3,1=>Float16x4,2=>Snorm8x4,3=>Float32x2,4=>Float32,5=>Unorm8x4,6=>Uint32],
+                        }),
+                        Some(VertexBufferLayout {
+                            array_stride: size_of::<Instance>() as u64,
+                            step_mode: VertexStepMode::Instance,
+                            attributes: &vertex_attr_array![7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4,11=>Float32x4,12=>Float32x2],
+                        }),
+                    ],
+                    compilation_options: Default::default(),
+                },
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: DEPTH,
+                    // What is there already keeps its place.
+                    depth_write_enabled: Some(compare != CompareFunction::Equal),
+                    depth_compare: Some(compare),
+                    stencil: Default::default(),
+                    bias,
+                }),
+                multisample: MultisampleState { count: samples, ..Default::default() },
+                fragment: fragment.map(|entry| FragmentState {
+                    module: &module,
+                    entry_point: Some(entry),
+                    targets,
+                    compilation_options: Default::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let raised = DepthBiasState {
+            constant: 2,
+            slope_scale: 1.6,
+            clamp: 0.,
+        };
+        use CompareFunction::{Equal, GreaterEqual, LessEqual};
+        let shades = |whole, cut| {
+            [
+                (false, "Shadows of a crowd", whole, None),
+                (true, "Shade of leaves", cut, Some("crowd_shade_fs")),
+            ]
+            .map(|(cut_out, label, vertex, fragment)| {
+                let of = kit.cascade;
+                let made = make(label, of, vertex, fragment, &[], 1, LessEqual, raised);
+                (cut_out, made)
+            })
+        };
+        let light = [Some(ColorTargetState {
+            format: HDR,
+            blend: None,
+            write_mask: ColorWrites::ALL,
+        })];
+        let shown =
+            |vertex, fragments: [&str; 3], targets: &[Option<ColorTargetState>], samples| {
+                let dark: Vec<_> = targets
+                    .iter()
+                    .map(|target| {
+                        target.clone().map(|target| ColorTargetState {
+                            write_mask: ColorWrites::empty(),
+                            ..target
+                        })
+                    })
+                    .collect();
+                let [cover, whole, leaves] = fragments;
+                [
+                    (true, "Cover of leaves", cover, &dark[..], GreaterEqual),
+                    (false, "Crowd", whole, targets, GreaterEqual),
+                    (true, "Leaves of a crowd", leaves, targets, Equal),
+                ]
+                .map(|(cut_out, label, fragment, targets, compare)| {
+                    let (of, flat) = (kit.scene, DepthBiasState::default());
+                    let fragment = Some(fragment);
+                    let made = make(label, of, vertex, fragment, targets, samples, compare, flat);
+                    (cut_out, made)
+                })
+            };
+        self.look = Some(checked(kit.gpu, "Crowd", || Pipelines {
+            opaque: shown(
+                "crowd_vs",
+                ["crowd_cover_fs", "crowd_fs", "crowd_cut_fs"],
+                &light,
+                SAMPLES,
+            ),
+            gbuffer: shown(
+                "crowd_gbuf_vs",
+                ["crowd_cover_gbuf_fs", "crowd_gbuf_fs", "crowd_cut_gbuf_fs"],
+                &GBUFFER_TARGETS,
+                1,
+            ),
+            shadow: shades("crowd_shadow", "crowd_shadow_cut"),
+            crowns: kit
+                .rays
+                .then(|| shades("crowd_crown_shadow", "crowd_crown_shadow_cut")),
+            layout: layout.clone(),
+            sampler: crate::pack::sampler(device),
+            bent: kit.rays.then(|| {
+                let entry = |binding, ty| BindGroupLayoutEntry {
+                    binding,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                };
+                let own = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                    label: Some("Bent copy"),
+                    entries: &[
+                        entry(0, BufferBindingType::Storage { read_only: true }),
+                        entry(1, BufferBindingType::Storage { read_only: false }),
+                        entry(2, BufferBindingType::Uniform),
+                    ],
+                });
+                (
+                    crate::gpu::compute(
+                        device,
+                        &module,
+                        "Bent copies for rays",
+                        "crowd_bent_cs",
+                        &[Some(kit.scene), Some(&layout), Some(&own)],
+                    ),
+                    own,
+                )
+            }),
+        })?);
+        if !kit.rays {
+            self.bent = Vec::new();
+            for layer in self.shapes.iter_mut().flat_map(|s| &mut s.levels) {
+                layer.casters = None;
+            }
+        }
+        self.group = None;
+        Ok(())
+    }
+
+    fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {
+        let lens = scene.lens;
+        let wants_targets = scene.settings.wants_targets();
+        self.ready.clear();
+        self.prev_ready.clear();
+        self.draws.iter_mut().for_each(Vec::clear);
+        self.joints.clear();
+        let held = |j: &Joint| Held {
+            at: Vec3::from(j.at).extend(j.span[0]).to_array(),
+            turn: j.turn,
+            more: [j.span[1], j.keeps, j.reach, j.turned],
+            bow: [j.bow[0][0], j.bow[0][1], j.bow[1][0], j.bow[1][1]],
+            middles: j.middles.map(|[[a, b], [c, d]]| [a, b, c, d]),
+            press: j.press.map(|p| Vec3::from(p).extend(0.).to_array()),
+        };
+        self.joints
+            .extend(self.plots.iter().flat_map(|p| &p.joints).map(held));
+        let sides = sides(lens);
+        let coarser = coarser(scene);
+        self.gather(0, lens.anchor, wants_targets, |middle, radius, core| {
+            if sides
+                .iter()
+                .any(|p| p.truncate().dot(middle) + p.w < -radius)
+            {
+                return None;
+            }
+            let pixel = lens.pixel_at(core(lens.eye).distance(lens.eye).max(0.1));
+            Some(coarser * pixel)
+        });
+        // Room for everything that `light` adds is made there.
+        let tables = self.tables.get_or_insert_with(|| {
+            [
+                "Coats",
+                "Joints",
+                "Previous crowd instances",
+                "Previous crowd joints",
+            ]
+            .map(|label| Stream::new(&gpu.device, label, BufferUsages::STORAGE))
+        });
+        let contents: [&[u8]; 4] = [
+            bytemuck::cast_slice(&self.coats),
+            bytemuck::cast_slice(&self.joints),
+            bytemuck::cast_slice(&self.prev_ready),
+            bytemuck::cast_slice(&self.prev_joints),
+        ];
+        let mut grew = false;
+        for (i, (table, bytes)) in tables.iter_mut().zip(contents).enumerate() {
+            // Coats stay as they are until a new one comes.
+            if i > 0 || self.group.is_none() {
+                grew |= table.reserve(&gpu.device, bytes.len());
+                table.write(gpu, bytes);
+            }
+        }
+        if !grew && self.group.is_some() {
+            return;
+        }
+        let Some(look) = &self.look else { return };
+        let pictures = self.pictures.get_or_insert_with(|| Pictures::blank(gpu));
+        let entries: Vec<_> = tables
+            .iter()
+            .map(|t| t.buffer.as_entire_binding())
+            .chain(pictures.views.iter().map(BindingResource::TextureView))
+            .chain([BindingResource::Sampler(&look.sampler)])
+            .collect();
+        self.group = Some(crate::gpu::group(&gpu.device, &look.layout, &entries));
+    }
+
+    fn finish_picture(&mut self, _: &mut CommandEncoder) {
+        std::mem::swap(&mut self.prev_copies, &mut self.next_copies);
+        std::mem::swap(&mut self.prev_joints, &mut self.joints);
+    }
+
+    fn light(&mut self, gpu: &Gpu, scene: &Scene<'_>, maps: &[Mat4; CASCADES]) {
+        let sides = sides(scene.lens);
+        let down = maps[0].row(2).truncate().normalize();
+        self.down = down;
+        for (i, map) in maps.iter().enumerate() {
+            // Texels in one metre. A shadow close by shows larger than they are, so
+            // its shapes have to be finer, and a far one may be coarser.
+            let scale = map.row(0).truncate().length();
+            let texel = coarser(scene) * [0.6, 1., 2., 2.][i] * 2. / (scale * SHADOW_SIZE as f32);
+            let deep = map.row(2).truncate().length();
+            self.gather(i + 1, scene.lens.anchor, false, |middle, radius, _| {
+                if unseen(&sides, down, middle, radius, 0.) {
+                    return None;
+                }
+                let at = map.transform_point3(middle);
+                let edge = 1. + radius * scale;
+                // Too small for this map, or so far towards the sun that a wider one has it.
+                (at.x.abs() < edge && at.y.abs() < edge && at.z > -radius * deep && radius > texel)
+                    .then_some(texel)
+            });
+        }
+        let ready = self.instances.get_or_insert_with(|| {
+            Stream::new(&gpu.device, "Places of a crowd", BufferUsages::VERTEX)
+        });
+        ready.write(gpu, bytemuck::cast_slice(&self.ready));
+    }
+
+    fn cast(
+        &mut self,
+        gpu: &Gpu,
+        cmd: &mut CommandEncoder,
+        scene: &Scene<'_>,
+        casters: &mut Casters,
+    ) {
+        let (lens, down) = (scene.lens, self.down);
+        let mut hanging = Vec::new();
+        let mut first_joint = 0;
+        let sides = sides(lens);
+        let reach = self
+            .shapes
+            .iter()
+            .map(|s| s.radius + s.middle + s.high)
+            .fold(0., f32::max);
+        for plot in &self.plots {
+            let joints = first_joint;
+            first_joint += plot.joints.len();
+            let from = plot.at.relative_to(lens.anchor);
+            if !from.iter().all(|v| v.abs() < FAR) {
+                continue;
+            }
+            let from = Vec3::from(from.map(|v| v as f32));
+            let (middle, around) = (from + plot.feet.0, plot.feet.1 + reach * plot.size);
+            let ends = middle + falls(down, around);
+            if unseen(&sides, down, middle, around, BESIDE)
+                || nearest(lens.eye, [middle, ends]).distance(lens.eye) > REACH + around
+            {
+                continue;
+            }
+            for copy in &plot.copies {
+                let shape = &mut self.shapes[copy.shape];
+                let size = copy.size[0].max(copy.size[1]);
+                let foot = from + Vec3::from(copy.at);
+                // It may have fallen any way.
+                let radius =
+                    (shape.middle + shape.radius) * size + copy.bend[0].hypot(copy.bend[1]);
+                let end = foot + falls(down, radius);
+                if unseen(&sides, down, foot, radius, BESIDE)
+                    || nearest(lens.eye, [foot, end]).distance(lens.eye) > REACH + radius
+                {
+                    continue;
+                }
+                if shape.levels.iter().any(|l| l.crowned) {
+                    casters.crowned();
+                }
+                let pixel = lens.pixel_at(foot.distance(lens.eye).max(0.1)) / size;
+                // Less than a pixel.
+                if shape.radius < pixel {
+                    continue;
+                }
+                let at = whole(copy, foot, shape.high);
+                // Two levels at once would hide twice as much of the sky.
+                let most = shape
+                    .shares(pixel)
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|s| s.0);
+                let mut begun = 0;
+                for (level, _, ends) in shape.shares(pixel) {
+                    let ends = (ends * GROUPS as f32).round() as u32;
+                    if ends == begun {
+                        continue;
+                    }
+                    let groups = begun..ends;
+                    begun = ends;
+                    let crown = most == Some(level);
+                    let layer = &mut shape.levels[level];
+                    if layer.faces == [0; 2] {
+                        continue;
+                    }
+                    if !copy.joints.is_empty() {
+                        let held =
+                            joints + copy.joints.start as usize..joints + copy.joints.end as usize;
+                        let [across, up] = copy.size;
+                        let bent = BentCopy {
+                            turn: copy.turn,
+                            offset: foot.extend(up).to_array(),
+                            show: [across, 1., 1., copy.laden],
+                            sway: [
+                                copy.bend[0],
+                                copy.bend[1],
+                                1. / (shape.high * up),
+                                copy.bows,
+                            ],
+                            more: [held.start as f32, held.len() as f32, copy.tint, copy.sky],
+                            corners: [layer.first[0], layer.corners, 0, 0],
+                        };
+                        hanging.push(Hanging {
+                            far: foot.distance_squared(lens.eye),
+                            of: [copy.shape, level],
+                            copy: bent,
+                            held,
+                            groups,
+                            crown,
+                        });
+                        continue;
+                    }
+                    if layer.casters.is_none() {
+                        let page = &self.pages[layer.page];
+                        let corners = Corners {
+                            buffer: &page.corners,
+                            stride: size_of::<Packed>(),
+                            first: layer.first[0],
+                            count: layer.corners,
+                        };
+                        layer.casters = Some(layer.shadows(page, casters, gpu, corners, false));
+                    }
+                    let parts = layer.casters.as_ref().expect("just made");
+                    put(casters, parts, &at, groups, crown);
+                }
+            }
+        }
+        self.bend(gpu, cmd, casters, hanging);
+    }
+
+    fn candidates(&self, list: &mut crate::Candidates) {
+        if self.group.is_none() || self.look.is_none() {
+            return;
+        }
+        for part in [1, 0] {
+            for (key, range) in &self.draws[0] {
+                let (level, k, cut) = unkey(*key);
+                let shape = &self.shapes[k];
+                let level = &shape.levels[level];
+                let count = level.cuts[part][cut];
+                if count == 0 {
+                    continue;
+                }
+                let [base, indices] = level.first;
+                let from = indices + part as u32 * level.cuts[0][CUTS];
+                for i in range.clone() {
+                    let at = &self.ready[i as usize];
+                    if let Some(ball) = shape.motion.around(shape, at) {
+                        list.push(ball, from..from + count, base as i32, i);
+                    } else {
+                        list.always(from..from + count, base as i32, i);
+                    }
+                }
+            }
+        }
+    }
+    fn selected(&self, pass: &mut RenderPass<'_>, draws: &mut crate::Indirect<'_>, gbuf: bool) {
+        self.draw(pass, 0, Some(draws), |l| {
+            if gbuf { &l.gbuffer } else { &l.opaque }
+        });
+    }
+    fn counts(&self) -> crate::Visibility {
+        let mut count = crate::Visibility::default();
+        let [eye, shadow] = self.triangles();
+        let [main, maps @ ..] = &self.draws;
+        let pieces = |d: &Draw| {
+            let (level, k, cut) = unkey(d.0);
+            let parts = &self.shapes[k].levels[level].cuts;
+            d.1.len() as u64 * parts.iter().filter(|p| p[cut] != 0).count() as u64
+        };
+        count
+            .eye
+            .record(true, main.iter().map(pieces).sum(), eye as u64);
+        count
+            .shadow
+            .record(true, maps.iter().flatten().map(pieces).sum(), shadow as u64);
+        count
+    }
+    fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {
+        self.draw(pass, cascade + 1, None, |look| &look.shadow);
+    }
+
+    fn crowns(&self, pass: &mut RenderPass<'_>, cascade: usize) {
+        self.draw(pass, cascade + 1, None, |look| {
+            look.crowns.as_ref().expect("a pass only with rays")
+        });
+    }
+
+    fn opaque(&self, pass: &mut RenderPass<'_>) {
+        self.draw(pass, 0, None, |look| &look.opaque);
+    }
+
+    fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
+        self.draw(pass, 0, None, |look| &look.gbuffer);
+    }
+}
+
+#[test]
+fn tree_motion_uses_the_last_picture_even_across_shadow_views() {
+    let (device, _queue) = Device::noop(&DeviceDescriptor::default());
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let mut crowd = Crowd::default();
+    crowd.shapes.push(Shape {
+        levels: vec![Layer {
+            page: 0,
+            first: [0; 2],
+            cuts: [[3; CUTS + 1]; 2],
+            until: 1.,
+            whole: 1.,
+            least: 1.,
+            corners: 3,
+            faces: [1, 0],
+            crowned: false,
+            casters: None,
+        }],
+        middle: 0.5,
+        radius: 1.,
+        motion: MotionBounds::default(),
+        high: 1.,
+    });
+    let view = |crowd: &mut Crowd, bend: f32, high: f32| {
+        let mut joint = Joint::default();
+        joint.span[1] = high;
+        joint.press[0][0] = bend;
+        let copy = Copy {
+            bend: [bend, 0.],
+            joints: 0..1,
+            ..Copy::default()
+        };
+        crowd.plots = vec![Arc::new(Plot::new(Location::ZERO, vec![copy], vec![joint]))];
+        crowd.ready.clear();
+        crowd.prev_ready.clear();
+        crowd.gather(0, Location::ZERO, true, |_, _, _| Some(0.01));
+        crowd.gather(1, Location::ZERO, false, |_, _, _| Some(0.01));
+        let p = crowd.prev_ready[0];
+        (p.breeze[2] > 0.).then_some(p.sway[0])
+    };
+    assert_eq!(view(&mut crowd, 0.1, 1.), None);
+    crowd.finish_picture(&mut encoder);
+    assert_eq!(view(&mut crowd, 0.2, 1.), Some(0.1));
+    assert_eq!(view(&mut crowd, 0.3, 1.), Some(0.1));
+    crowd.finish_picture(&mut encoder);
+    assert_eq!(view(&mut crowd, 0.3, 1.), Some(0.3));
+    crowd.finish_picture(&mut encoder);
+    assert_eq!(view(&mut crowd, 0.3, 0.5), None);
+    crowd.finish_picture(&mut encoder);
+    crowd.reset();
+    assert_eq!(view(&mut crowd, 0.3, 0.5), None);
+}

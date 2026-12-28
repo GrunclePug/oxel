@@ -1,0 +1,35 @@
+[package]
+name = "oxel-chunks"
+description = "Sparse cubes, simulation tiers and persistent changes for Oxel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[features]
+disk = ["dep:blake3", "dep:redb"]
+
+[dependencies]
+thiserror.workspace = true
+blake3 = { workspace = true, optional = true }
+redb = { workspace = true, optional = true }
+crc32fast.workspace = true
+libm.workspace = true
+oxel-systems.workspace = true
+
+[dev-dependencies]
+stats_alloc.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "commits"
+required-features = ["disk"]
+
+[[example]]
+name = "ray_cost"
+required-features = ["disk"]

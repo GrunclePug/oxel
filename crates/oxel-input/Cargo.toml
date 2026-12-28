@@ -1,0 +1,28 @@
+[package]
+name = "oxel-input"
+description = "Tick input, recordings, window routing and optional gamepads for Oxel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[features]
+window = ["dep:winit", "dep:anyhow"]
+pads = ["dep:gilrs"]
+
+[dependencies]
+anyhow = { workspace = true, optional = true }
+gilrs = { version = "0.11.2", optional = true }
+libm.workspace = true
+ron.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+winit = { workspace = true, optional = true, features = ["serde"] }
+
+[dev-dependencies]
+oxel-asset.workspace = true
+
+[lints]
+workspace = true

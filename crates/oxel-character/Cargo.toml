@@ -19,11 +19,12 @@ serde.workspace = true
 oxel-water = { workspace = true, optional = true }
 
 [dev-dependencies]
+oxel-chunks.workspace = true
 oxel-world.workspace = true
 oxel-physics = { workspace = true, features = ["doors"] }
 anyhow.workspace = true
 oxel-combat.workspace = true
-oxel-terrain.workspace = true
+oxel-landscape.workspace = true
 ron.workspace = true
 
 [[test]]

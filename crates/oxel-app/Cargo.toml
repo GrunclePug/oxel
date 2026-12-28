@@ -11,22 +11,23 @@ repository.workspace = true
 [features]
 default = ["generated-terrain", "audio"]
 audio = ["dep:oxel-audio"]
-audio-device = ["audio", "dep:cpal"]
-generated-terrain = ["dep:oxel-terrain"]
+audio-device = ["audio", "oxel-audio/device"]
+generated-terrain = ["dep:oxel-landscape"]
 
 [dependencies]
+oxel-window.workspace = true
+oxel-input = { workspace = true, features = ["window"] }
 oxel-ui.workspace = true
 oxel-water.workspace = true
 anyhow.workspace = true
 clap.workspace = true
-cpal = { workspace = true, optional = true }
 env_logger.workspace = true
 log.workspace = true
 oxel-asset = { workspace = true, features = ["runtime"] }
 oxel-audio = { workspace = true, optional = true }
 oxel-core.workspace = true
 oxel-render.workspace = true
-oxel-terrain = { workspace = true, optional = true }
+oxel-landscape = { workspace = true, optional = true }
 ron.workspace = true
 serde.workspace = true
 wgpu.workspace = true
@@ -36,4 +37,5 @@ winit = { workspace = true, features = ["serde"] }
 workspace = true
 
 [dev-dependencies]
+oxel-chunks.workspace = true
 tempfile.workspace = true

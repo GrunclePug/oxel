@@ -1,0 +1,32 @@
+[package]
+name = "oxel-planet"
+description = "Full-size planets from a seed for Oxel: mountains, rivers, coasts and seas"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+glam = { version = "0.33.12", features = ["bytemuck"] }
+half.workspace = true
+rayon.workspace = true
+oxel-ground.workspace = true
+oxel-space.workspace = true
+
+[dev-dependencies]
+image.workspace = true
+
+# The simulation uses the platform's math and reads the clock, so it drops the
+# two determinism bans. Cargo cannot inherit the rest of the workspace's table.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+disallowed_methods = "allow"
+disallowed_types = "allow"
+unwrap_used = "warn"

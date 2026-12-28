@@ -1,0 +1,509 @@
+//! What a project replaces to get its own look.
+//!
+//! The renderer owns geometry, levels of detail, shadows, particles and pass
+//! order. A [`Style`] owns every colour. It is ten WGSL hooks plus optional
+//! texture layers, and each hook receives physical quantities in SI units.
+//! Start from [`Style::natural`] and replace only what should differ:
+//!
+//! ```no_run
+//! use oxel_ground_render::Style;
+//! let painted = Style {
+//!     name: "Painted".into(),
+//!     ground: "fn style_ground(g:Ground)->Material { return material(vec3f(g.snow),0.9,0.,g.n); }".into(),
+//!     ..Style::natural()
+//! };
+//! ```
+//!
+//! Hooks may define helper functions. Their names share one module, so prefix
+//! them. `shaders/surface.wgsl` documents every field of `Ground` and `Water`,
+//! and `shaders/water.wgsl` holds ripples, foam and reflections to build on.
+use crate::pack::Map;
+use std::{borrow::Cow, path::PathBuf, sync::LazyLock};
+
+type Wgsl = Cow<'static, str>;
+
+/// Mean colours of dry gravel, sand, loam and mud. `frame.wgsl` has the same.
+pub const MINERALS: [[f32; 3]; 4] = [
+    [0.183, 0.166, 0.144],
+    [0.44, 0.345, 0.235],
+    [0.185, 0.125, 0.078],
+    [0.098, 0.066, 0.044],
+];
+
+#[derive(Clone)]
+pub struct Style {
+    pub name: Cow<'static, str>,
+    /// `fn style_light(m:Material, p:vec3f, n:vec3f, sun:f32, env:vec3f) -> vec3f`.
+    /// Light leaving any opaque surface, including stones and actors.
+    pub light: Wgsl,
+    /// `fn style_ground(g:Ground) -> Material`. Soil, rock, pavement and snow. One
+    /// that shows prints with real depth sets `ground_beyond` to the metres along
+    /// the line of sight from the triangle to the point it shows, so that what
+    /// stands in them is seen. It also runs for each vertex that rays may meet, so it
+    /// takes `g.dx` and `g.dy` and asks for no derivatives.
+    pub ground: Wgsl,
+    /// `fn style_water(w:Water) -> vec3f`. The composited water surface.
+    pub water: Wgsl,
+    /// Under water. `fn style_roof(w:Water) -> vec3f` is the light that the
+    /// surface sends down to an eye below it, and `fn style_depths(d:Depths)
+    /// -> vec3f` what is left of any light, and added to it, after its way
+    /// through the water. `shaders/depths.wgsl` documents `Depths`.
+    pub depths: Wgsl,
+    /// `fn style_sky(ray:vec3f) -> vec3f`. Background and reflections.
+    pub sky: Wgsl,
+    /// `fn style_clouds(ray:vec3f, clear:vec3f, cloud:vec4f) -> vec3f`. Clouds before the
+    /// background `clear`. `cloud` is the light that they and the haze before them send,
+    /// and in `a` the share of what lies behind them that gets through.
+    /// Before land and in mirrors, too, so twice as much `clear` has to show twice as much.
+    pub clouds: Wgsl,
+    /// `fn style_air(p:vec3f, radiance:vec3f) -> vec3f`. Haze over distance.
+    pub air: Wgsl,
+    /// `fn style_grain(albedo:vec3f, light:vec3f) -> vec3f`. Crumbs of soil too
+    /// small on screen for a shape, and dust. `light` is the irradiance on
+    /// them. Stones and clods with a shape go through `style_light`.
+    pub grain: Wgsl,
+    /// `fn style_spray(tint:vec3f, light:vec3f) -> vec3f`. Drops and mist.
+    /// `tint` is white when clean and coloured by the silt it carries, `light`
+    /// the radiance the drop sends to the eye.
+    pub spray: Wgsl,
+    /// `fn style_finish(uv:vec2f) -> vec3f`. Linear display colour, 0 to 1.
+    pub finish: Wgsl,
+    /// Periodic RGBA8 layers, sampled as `packs` with `pack_sampler`. All are
+    /// square with the same power-of-two side.
+    pub maps: Vec<Map>,
+    /// Free parameters, readable in every hook as `frame.tuning` and cheap to
+    /// change between frames.
+    pub tuning: [[f32; 4]; 8],
+}
+
+/// A shader of this crate, or with `OXEL_SHADERS` the file of that name in the folder it
+/// says, so that whoever works on one sees it without a build.
+fn wgsl_of(name: &str, embedded: &'static str) -> Wgsl {
+    static FOLDER: LazyLock<Option<PathBuf>> =
+        LazyLock::new(|| std::env::var_os("OXEL_SHADERS").map(PathBuf::from));
+    let Some(folder) = &*FOLDER else {
+        return Cow::Borrowed(embedded);
+    };
+    let path = folder.join(name);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Cow::Owned(text),
+        Err(why) => panic!("OXEL_SHADERS: {}: {why}", path.display()),
+    }
+}
+macro_rules! wgsl {
+    ($path:literal) => {
+        wgsl_of($path, include_str!(concat!("../shaders/", $path)))
+    };
+}
+
+impl Style {
+    /// Physically based daylight on measured materials.
+    pub fn natural() -> Self {
+        Self {
+            name: "Natural".into(),
+            light: wgsl!("natural/light.wgsl"),
+            ground: Cow::Borrowed(concat!(
+                include_str!("../shaders/natural/asphalt.wgsl"),
+                include_str!("../shaders/natural/ground.wgsl")
+            )),
+            water: wgsl!("natural/water.wgsl"),
+            depths: wgsl!("natural/depths.wgsl"),
+            sky: wgsl!("natural/sky.wgsl"),
+            clouds: wgsl!("natural/clouds.wgsl"),
+            air: wgsl!("natural/air.wgsl"),
+            grain: wgsl!("natural/grain.wgsl"),
+            spray: wgsl!("natural/spray.wgsl"),
+            finish: wgsl!("natural/finish.wgsl"),
+            maps: crate::scans::maps(),
+            tuning: [[0.; 4]; 8],
+        }
+    }
+
+    /// Everything an app-drawn object needs to be lit like the terrain.
+    pub(crate) fn prelude(&self, rays: bool) -> String {
+        [
+            Cow::Borrowed(if rays { "enable wgpu_ray_query;" } else { "" }),
+            Cow::Owned(crate::picture::wgsl()),
+            wgsl!("frame.wgsl"),
+            wgsl!("light.wgsl"),
+            wgsl!("lights.wgsl"),
+            wgsl!("deck.wgsl"),
+            wgsl!("globe.wgsl"),
+            wgsl!("pool.wgsl"),
+            wgsl!("drops.wgsl"),
+            if rays {
+                Cow::Owned(
+                    [
+                        wgsl!("rays.wgsl"),
+                        wgsl!("sun_rays.wgsl"),
+                        wgsl!("by_rays.wgsl"),
+                    ]
+                    .concat(),
+                )
+            } else {
+                wgsl!("no_rays.wgsl")
+            },
+            Cow::Borrowed(&*self.air),
+            Cow::Borrowed(&*self.sky),
+            Cow::Borrowed(&*self.clouds),
+            Cow::Borrowed(&*self.light),
+            wgsl!("lit.wgsl"),
+        ]
+        .join("\n")
+    }
+
+    pub(crate) fn source(&self, rays: bool) -> String {
+        [
+            Cow::Owned(self.prelude(rays)),
+            wgsl!("ground.wgsl"),
+            wgsl!("surface.wgsl"),
+            wgsl!("billows.wgsl"),
+            wgsl!("marks.wgsl"),
+            // Without rays nobody runs it, but a look that it cannot use is refused at once.
+            wgsl!("laid.wgsl"),
+            wgsl!("weathered.wgsl"),
+            wgsl!("water.wgsl"),
+            wgsl!("dodge.wgsl"),
+            Cow::Borrowed(&*self.grain),
+            Cow::Borrowed(&*self.spray),
+            Cow::Borrowed(&*self.ground),
+            Cow::Borrowed(&*self.water),
+            Cow::Borrowed(&*self.depths),
+            Cow::Borrowed(&*self.finish),
+            wgsl!("depths.wgsl"),
+            wgsl!("bodies.wgsl"),
+            wgsl!("thrown.wgsl"),
+            wgsl!("flames.wgsl"),
+            wgsl!("falls.wgsl"),
+            wgsl!("globe_land.wgsl"),
+            wgsl!("haze_light.wgsl"),
+            wgsl!("haze.wgsl"),
+            wgsl!("murk.wgsl"),
+        ]
+        .join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+    };
+
+    #[test]
+    fn soil_has_one_colour_in_the_shaders_and_here() {
+        let shader = include_str!("../shaders/frame.wgsl");
+        for (name, [r, g, b]) in ["STONE", "SAND", "DIRT", "MUD"].iter().zip(super::MINERALS) {
+            let line = format!("const MINERAL_{name}=vec3f({r},{g},{b});");
+            assert!(shader.contains(&line), "{line}");
+        }
+    }
+
+    fn strip_comments(wgsl: &str) -> String {
+        wgsl.lines()
+            .map(|line| line.split("//").next().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn walk_wgsl(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk_wgsl(&path, out);
+            } else if path.extension().is_some_and(|e| e == "wgsl") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// Every shader of the simulation. The engine's renderer has rules of its own.
+    fn shaders(root: &Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        for part in fs::read_dir(root.join("crates")).unwrap().flatten() {
+            // These two draw the voxel engine and have rules of their own.
+            let engine = ["oxel-render", "oxel-tool"];
+            if !engine.iter().any(|name| part.file_name() == *name) {
+                walk_wgsl(&part.path(), &mut files);
+            }
+        }
+        walk_wgsl(&root.join("games/lab"), &mut files);
+        assert!(files.len() > 40, "only {} shaders", files.len());
+        files
+    }
+
+    /// Nobody mixes light outside `crates/oxel-ground-render/shaders/lit.wgsl`.
+    #[test]
+    fn no_opaque_surface_mixes_light_outside_lit() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let wgsl_files = shaders(root);
+
+        // 1. Only `lit.wgsl` and its part `by_rays.wgsl` may call `style_light(`, and every `style_ground` returns `Material`.
+        for path in &wgsl_files {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            let code = strip_comments(&fs::read_to_string(path).unwrap());
+            if !["lit.wgsl", "by_rays.wgsl"]
+                .iter()
+                .any(|name| rel == format!("crates/oxel-ground-render/shaders/{name}"))
+            {
+                for (i, line) in code.lines().enumerate() {
+                    if line.contains("style_light(") && !line.contains("fn style_light(") {
+                        panic!(
+                            "{rel}:{}: calls style_light outside lit.wgsl: {}",
+                            i + 1,
+                            line.trim()
+                        );
+                    }
+                }
+            }
+            for (i, line) in code.lines().enumerate() {
+                if line.contains("fn style_ground(") {
+                    assert!(
+                        line.contains("->Material") || line.contains("-> Material"),
+                        "{rel}:{}: style_ground must return Material: {}",
+                        i + 1,
+                        line.trim()
+                    );
+                }
+            }
+        }
+
+        // 2. Opaque surface shaders only build Materials; lighting, shadows, sky, rain crowns and haze live in `lit.wgsl`.
+        const FORBIDDEN: &[&str] = &[
+            "style_light(",
+            "visibility_at(",
+            "sunlit_at(",
+            "sunlit_under(",
+            "unblocked_at(",
+            "sun_rays(",
+            "sky_irradiance(",
+            "style_sky(",
+            "style_air(",
+            "drops_light(",
+            "drops_burst(",
+            "globe_sunlight(",
+            "globe_daylight(",
+            "frame.insolation",
+            "frame.ambient",
+            "frame.cloud",
+        ];
+        let opaque_sections: &[(&str, Option<&str>, Option<&str>)] = &[
+            (
+                "crates/oxel-ground-render/shaders/natural/ground.wgsl",
+                None,
+                None,
+            ),
+            (
+                "crates/oxel-ground-render/shaders/solids.wgsl",
+                None,
+                Some("@fragment fn solid_glass_fs"),
+            ),
+            ("crates/oxel-ground-render/shaders/crowd.wgsl", None, None),
+            (
+                "crates/oxel-ground-render/shaders/globe_land.wgsl",
+                None,
+                None,
+            ),
+            ("crates/oxel-walker/src/draw/figure.wgsl", None, None),
+            ("games/lab/styles/cel/ground.wgsl", None, None),
+            ("games/lab/styles/survey/ground.wgsl", None, None),
+            (
+                "games/lab/shaders/truck.wgsl",
+                None,
+                Some("@fragment fn model_glass_fs"),
+            ),
+            (
+                "crates/oxel-ground-render/shaders/bodies.wgsl",
+                Some("struct CrumbOut"),
+                Some("struct GrainOut"),
+            ),
+            (
+                "crates/oxel-ground-render/shaders/surface.wgsl",
+                Some("fn ground_of("),
+                Some("struct Wet"),
+            ),
+        ];
+        for &(rel, start, end) in opaque_sections {
+            let full =
+                fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("missing {rel}: {e}"));
+            let slice = match start {
+                Some(marker) => {
+                    full.split_once(marker)
+                        .unwrap_or_else(|| panic!("{rel}: missing {marker}"))
+                        .1
+                }
+                None => full.as_str(),
+            };
+            let slice = match end {
+                Some(marker) => {
+                    slice
+                        .split_once(marker)
+                        .unwrap_or_else(|| panic!("{rel}: missing {marker}"))
+                        .0
+                }
+                None => slice,
+            };
+            let code = strip_comments(slice);
+            for (i, line) in code.lines().enumerate() {
+                for &token in FORBIDDEN {
+                    assert!(
+                        !line.contains(token),
+                        "{rel} (opaque section line {}): mixes light via `{token}`: {}",
+                        i + 1,
+                        line.trim()
+                    );
+                }
+            }
+        }
+    }
+
+    fn words(code: &str) -> impl Iterator<Item = &str> {
+        code.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+            .filter(|w| w.starts_with(|c: char| c.is_alphabetic() || c == '_'))
+    }
+    /// Whether something in `code` gives `name` another value, or hands it to a function that may.
+    fn changes(code: &str, name: &str) -> bool {
+        const GIVES: [&str; 13] = [
+            "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "++", "--",
+        ];
+        let inside = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+        code.match_indices(name).any(|(at, _)| {
+            let (before, after) = (&code[..at], &code[at + name.len()..]);
+            if before.ends_with(inside) || after.starts_with(inside) {
+                return false;
+            }
+            let after = after.trim_start();
+            let hands = before
+                .strip_suffix('&')
+                .is_some_and(|b| b.trim_end().ends_with(['(', ',']));
+            hands || !after.starts_with("==") && GIVES.iter().any(|gives| after.starts_with(gives))
+        })
+    }
+    /// From the first bracket in `code` to the one that closes it, and where that ends.
+    fn within(code: &str, [open, close]: [char; 2]) -> Option<(&str, usize)> {
+        let start = code.find(open)?;
+        let mut deep = 0;
+        for (i, c) in code[start..].char_indices() {
+            deep += i32::from(c == open) - i32::from(c == close);
+            if deep == 0 {
+                return Some((&code[start + 1..start + i], start + i + 1));
+            }
+        }
+        None
+    }
+    /// What is wrong with the loops of a shader. Each has to count one way to a limit that nothing
+    /// in it moves. Beside rays that is a constant, and no turn is left early: NVIDIA's driver
+    /// 620.85 never got out of nine turns that skipped the middle one with `continue`, and the
+    /// whole card waited for it.
+    fn endless(code: &str) -> Vec<String> {
+        let code = strip_comments(code);
+        let mut wrong = Vec::new();
+        let rays = ["rayQuery", "ray_hit(", "ray_meets(", "sun_rays("]
+            .iter()
+            .any(|call| code.contains(call));
+        for word in words(&code) {
+            if word == "while" || word == "loop" || rays && word == "continue" {
+                wrong.push(format!("`{word}`"));
+            }
+        }
+        for (at, _) in code.match_indices("for") {
+            let rest = &code[at + 3..];
+            if code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                || !rest.trim_start().starts_with('(')
+            {
+                continue;
+            }
+            let (head, ends) = within(rest, ['(', ')']).expect("a closed loop");
+            let body = within(&rest[ends..], ['{', '}'])
+                .expect("a loop with a body")
+                .0;
+            let [_, until, step] = head.split(';').collect::<Vec<_>>()[..] else {
+                wrong.push(format!("for({head})"));
+                continue;
+            };
+            let name = words(step).next().unwrap_or_default();
+            let step = step.trim()[name.len()..].trim();
+            let up = step == "++" || step.starts_with("+=");
+            let down = step == "--" || step.starts_with("-=") || step.starts_with(">>=");
+            let counts = until.split("&&").any(|part| {
+                let Some(at) = part.find(['<', '>']) else {
+                    return false;
+                };
+                let (left, limit) = (part[..at].trim(), part[at + 1..].trim_start_matches('='));
+                let counter = left == name
+                    || left
+                        .strip_prefix(name)
+                        .is_some_and(|by| by.starts_with('*') && words(by).next().is_none());
+                let fixed = !rays
+                    || words(limit).all(|w| {
+                        w.chars()
+                            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                    });
+                counter
+                    && (up && part[at..].starts_with('<') || down && part[at..].starts_with('>'))
+                    && fixed
+                    && !words(limit).any(|w| w == name || changes(body, w))
+            });
+            if !counts || until.contains("||") || changes(body, name) {
+                wrong.push(format!("for({head})"));
+            }
+        }
+        wrong
+    }
+    /// A loop that a graphics card never leaves takes the whole desktop with it. So this reads all
+    /// shaders before one of them runs.
+    #[test]
+    fn every_loop_in_a_shader_ends() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        for path in shaders(root) {
+            let wrong = endless(&fs::read_to_string(&path).unwrap());
+            assert!(
+                wrong.is_empty(),
+                "{} may never end: {wrong:?}",
+                path.display()
+            );
+        }
+        // It has to find them.
+        for good in [
+            "for(var i=0;i<4;i++) { a+=i; }",
+            "for (var k = 2; k > -4; k--) { let i=k==2; b[k]=1.; }",
+            "for(var word=0u;word*32u<sorted;word++) { sum+=f(word); }",
+            "for(var side=32u;side>0u;side>>=1u) { x&=side; } ray_hit(p);",
+            "for(var n=0;n<49 && i<SUN_RAYS;n++) { i+=4; } sun_rays(p);",
+        ] {
+            assert_eq!(endless(good), [""; 0], "{good}");
+        }
+        for bad in [
+            "loop { if a { break; } }",
+            "while a<b { a++; }",
+            "for(var i=0;i<9;i++) { if i==4 { continue; } b+=i; } ray_hit(p);",
+            "for(var i=0;i<4;i++) { if a { i--; } }",
+            "for(var i=0;i<4;i++) { i = 0; }",
+            "for(var i=0;i<count;i++) { count+=1; }",
+            "for(var i=0;i<4;i++) { turn(&i); }",
+            "for(var i=0;i<4;i--) { a+=1; }",
+            "for(var i=0;i<4 || a;i++) { b+=1; }",
+            "for(var i=0;a<4;i++) { a=b; }",
+            "for(;;) { a+=1; }",
+            "for(var i=0;i<count;i++) { a+=1; } ray_meets(p);",
+        ] {
+            assert_eq!(endless(bad).len(), 1, "{bad}: {:?}", endless(bad));
+        }
+    }
+}

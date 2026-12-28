@@ -1,5 +1,5 @@
 //! The runner accepts any terrain field. The default `generated-terrain`
-//! feature also supplies an adapter for `oxel_terrain::World`.
+//! feature also supplies an adapter for `oxel_landscape::World`.
 
 use std::ffi::OsString;
 use std::path::PathBuf;

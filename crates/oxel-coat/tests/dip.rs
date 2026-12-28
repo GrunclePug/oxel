@@ -1,0 +1,287 @@
+//! What things take along from the ground and from water, and what they leave there.
+use oxel_coat::{shapes::Mesh, *};
+use oxel_systems::math::{Vec3, X, turn};
+use std::sync::Arc;
+
+/// Flat ground: what lies on it up to `ends` along z, and a firm road beyond, under water
+/// where there is any. It has more of everything than anybody takes, and keeps books.
+struct Flat {
+    lies: Stock,
+    ends: f64,
+    water: f64,
+    /// kg that came less those that went, on the ground and on the road.
+    books: [[f64; STUFFS]; 2],
+}
+impl Flat {
+    /// So much water for each kg of dry soil.
+    fn soil(stuff: Stuff, water: f32) -> Self {
+        let mut lies = Stock {
+            soil: 1.,
+            set: if water > 0.1 { 1. } else { 0. },
+            ..Stock::default()
+        };
+        lies.kg[stuff as usize] = stuff.density() * stuff.loose();
+        lies.kg[Stuff::Water as usize] = water * lies.kg[stuff as usize];
+        Self {
+            lies,
+            ends: 1e9,
+            water: f64::NEG_INFINITY,
+            books: [[0.; STUFFS]; 2],
+        }
+    }
+    fn side(&self, at: Vec3) -> usize {
+        usize::from(at[2] > self.ends)
+    }
+    fn sum(&self) -> f64 {
+        self.books.iter().flatten().sum()
+    }
+}
+impl Bed for Flat {
+    fn under(&self, at: Vec3) -> Option<Under> {
+        Some(Under {
+            ground: -at[1],
+            water: self.water - at[1],
+            flow: [0.; 3],
+            murk: [0.; 4],
+        })
+    }
+    fn top(&self, at: Vec3, deep: f32) -> (Stock, f32) {
+        let lies = if self.side(at) == 0 {
+            self.lies.scaled(deep)
+        } else {
+            Stock::default()
+        };
+        (lies, 15.)
+    }
+    fn take(&mut self, at: Vec3, kg: [f64; STUFFS]) -> [f64; STUFFS] {
+        let side = self.side(at);
+        (0..STUFFS).for_each(|k| self.books[side][k] -= kg[k]);
+        kg
+    }
+    fn give(&mut self, at: Vec3, _: Vec3, kg: [f64; STUFFS]) {
+        let side = self.side(at);
+        (0..STUFFS).for_each(|k| self.books[side][k] += kg[k]);
+    }
+}
+fn surface(mesh: &Mesh, pitch: f64) -> Arc<Surface> {
+    Arc::new(Surface::new(&mesh.corners, &mesh.triangles, pitch))
+}
+/// No air that dries anything.
+const DAMP: Air = Air {
+    wind: [0.; 3],
+    celsius: 15.,
+    humidity: 1.,
+    sun: 0.,
+    clouds: &[],
+};
+/// kg on the part of a coat that is `there`, and that of the soil in it.
+fn on(coat: &Coat, there: impl Fn(&Spot) -> bool) -> [f64; 2] {
+    let surface = coat.surface();
+    let spots = surface.spots.iter().enumerate();
+    let spots = spots.filter(|(_, s)| s.area > 0. && there(s));
+    spots.fold([0.; 2], |[all, soil], (i, s)| {
+        let stock = coat.stock(i as u32);
+        let kg = |m: f32| f64::from(m * s.area);
+        [
+            all + kg(stock.mass()),
+            soil + kg(stock.kg[..4].iter().sum()),
+        ]
+    })
+}
+/// Press a box so many m into a bed and lift it out and up for three seconds.
+fn press(bed: &mut Flat, deep: f64, dt: f64) -> Coat {
+    let mut coat = Coat::new(surface(&Mesh::block([0.3; 3], 0.1), 0.01), Base::STEEL);
+    let mut gone = vec![];
+    let steps = (1. / dt) as usize;
+    for i in 0..4 * steps {
+        let s = i as f64 * dt;
+        let sinks = if s < 1. { -deep } else { deep };
+        let motion = Motion {
+            at: [0., 0.15 - deep * (1. - (s - 1.).abs()), 0.],
+            velocity: [0., sinks, 0.],
+            ..Motion::default()
+        };
+        dip(&mut coat, &motion, bed, dt);
+        coat.step(&motion, &DAMP, dt, &mut gone);
+    }
+    // What fell off again lies on the ground too.
+    for p in &gone {
+        bed.give(p.at, p.velocity, p.steps.map(|s| f64::from(s) * p.unit));
+    }
+    coat
+}
+
+/// Mud sticks to all that was in it, the sides as well as the bottom, and no higher.
+#[test]
+fn all_that_was_in_the_mud_is_muddy() {
+    let mut mud = Flat::soil(Stuff::Mud, 0.38);
+    let coat = press(&mut mud, 0.1, 1. / 60.);
+    let [bottom, _] = on(&coat, |s| s.out[1] < -0.9);
+    let [sides, _] = on(&coat, |s| s.out[1].abs() < 0.1 && s.at[1] < -0.05);
+    let [above, _] = on(&coat, |s| s.at[1] > -0.03);
+    println!("{bottom:.3} kg below, {sides:.3} on the sides, {above:.3} above");
+    // More than 2 kg/m² on both.
+    assert!(bottom > 2. * 0.09 && sides > 2. * 4. * 0.3 * 0.1 && above < 1e-9);
+    assert!((coat.kg() + mud.sum()).abs() < 1e-6, "{} kg", mud.sum());
+}
+
+/// Dry sand does not stick, damp clay does less than mud, and dust stays as a thin film.
+#[test]
+fn it_depends_on_what_it_was() {
+    let soil = |stuff, water| {
+        let mut bed = Flat::soil(stuff, water);
+        let coat = press(&mut bed, 0.1, 1. / 60.);
+        assert!((coat.kg() + bed.sum()).abs() < 1e-6);
+        let area = 0.09 + 4. * 0.3 * 0.1;
+        on(&coat, |_| true)[1] / area
+    };
+    let sand = soil(Stuff::Sand, 0.);
+    let dust = soil(Stuff::Dirt, 0.);
+    let stiff = soil(Stuff::Mud, 0.2);
+    let mud = soil(Stuff::Mud, 0.38);
+    println!("kg/m²: sand {sand:.4}, dust {dust:.4}, stiff clay {stiff:.2}, mud {mud:.2}");
+    assert!(sand < 0.01 && (0.005..0.2).contains(&dust));
+    assert!(stiff < 0.3 * mud && mud > 2.);
+}
+
+/// The size of a step does not change what sticks.
+#[test]
+fn any_step_takes_the_same() {
+    let kg = |rate: f64| press(&mut Flat::soil(Stuff::Mud, 0.38), 0.1, 1. / rate).kg();
+    let all = [15., 60., 240.].map(kg);
+    println!("{all:.3?} kg at 15, 60 and 240 Hz");
+    assert!(all.iter().all(|kg| (kg / all[1] - 1.).abs() < 0.1));
+}
+
+/// A drum rolls out of the mud onto a road and leaves prints there that fade. Nothing gets
+/// lost on the way.
+#[test]
+fn a_drum_carries_mud_onto_the_road() {
+    let (radius, speed, dt) = (0.33f64, 4., 1. / 60.);
+    let mut bed = Flat {
+        ends: 2.,
+        ..Flat::soil(Stuff::Mud, 0.38)
+    };
+    let mut coat = Coat::new(
+        surface(&Mesh::drum(radius as f32, 0.2, 0.02), 0.01),
+        Base::RUBBER,
+    );
+    let (mut gone, mut prints, mut way, mut full) = (vec![], [0.; 4], -1., 0.);
+    while way < 2. + 4. * 2.07 {
+        // 4 cm deep in the mud, and as flat as a tyre on the road.
+        let sinks = if way < 2. { 0.04 } else { 0.008 };
+        let motion = Motion {
+            at: [0., radius - sinks, way],
+            velocity: [0., 0., speed],
+            spin: [speed / radius, 0., 0.],
+            turn: turn(X, way / radius),
+            ..Motion::default()
+        };
+        let before: f64 = bed.books[1].iter().sum();
+        dip(&mut coat, &motion, &mut bed, dt);
+        let left = bed.books[1].iter().sum::<f64>() - before;
+        if way > 2. {
+            prints[((way - 2.) / 2.07) as usize % 4] += left;
+        } else {
+            full = coat.kg();
+        }
+        coat.step(&motion, &DAMP, dt, &mut gone);
+        way += speed * dt;
+    }
+    let sides = on(&coat, |s| s.out[0].abs() > 0.9)[1];
+    let thrown: f64 = gone.iter().map(Piece::kg).sum();
+    println!(
+        "{full:.3} kg out of the mud, prints {prints:.3?}, thrown {thrown:.3}, on the sides {sides:.3}"
+    );
+    assert!((coat.kg() + bed.sum() + thrown).abs() < 1e-6);
+    assert!(full > 0.4 && sides > 0.05);
+    assert!(prints[0] > 1.5 * prints[1] && prints[1] > prints[2] && prints[2] > prints[3]);
+    assert!(prints[0] > 0.1 * full);
+}
+
+/// Water washes mud off what moves in it, and what comes out is wet and drips.
+#[test]
+fn water_washes_and_wets() {
+    let mut pond = Flat {
+        water: 1.,
+        ..Flat::soil(Stuff::Sand, 0.)
+    };
+    let mut coat = Coat::new(surface(&Mesh::block([0.3; 3], 0.1), 0.01), Base::PAINT);
+    coat.spread(Stuff::Mud, 0.3, 0.5, |_| true);
+    coat.spread(Stuff::Water, 0.1, 1., |_| true);
+    let laid = on(&coat, |_| true)[1];
+    let brought = coat.kg();
+    let mut gone = vec![];
+    let mut at = |coat: &mut Coat, height: f64, speed: [f64; 2], seconds: f64| {
+        let steps = (seconds * 60.) as usize;
+        for i in 0..steps {
+            let s = i as f64 / 60.;
+            let motion = Motion {
+                at: [speed[0] * s, height + speed[1] * s, 0.],
+                velocity: [speed[0], speed[1], 0.],
+                ..Motion::default()
+            };
+            dip(coat, &motion, &mut pond, 1. / 60.);
+            coat.step(&motion, &DAMP, 1. / 60., &mut gone);
+        }
+    };
+    at(&mut coat, 0.5, [0., 0.], 10.);
+    let still = on(&coat, |_| true)[1];
+    at(&mut coat, 0.5, [4., 0.], 10.);
+    let washed = on(&coat, |_| true)[1];
+    at(&mut coat, 0.5, [0., 1.], 1.);
+    let wet = coat.by_stuff()[Stuff::Water as usize];
+    at(&mut coat, 1.5, [0., 0.], 20.);
+    let later = coat.by_stuff()[Stuff::Water as usize];
+    let dripped: f64 = gone.iter().map(|p| p.of(Stuff::Water)).sum();
+    println!(
+        "{laid:.3} kg of mud, {still:.3} at rest, {washed:.4} after 40 m; {wet:.3} kg of water, then {later:.3}, dripped {dripped:.3}"
+    );
+    assert!(still > 0.95 * laid && washed < 0.2 * laid);
+    // Some 0.1 mm at 1 m/s on 0.54 m².
+    assert!((0.03..0.2).contains(&wet) && later < wet && dripped > 0.);
+    let thrown: f64 = gone.iter().map(Piece::kg).sum();
+    assert!((coat.kg() - brought + pond.sum() + thrown).abs() < 1e-6);
+}
+
+/// A wheel that rolls on this ground for some seconds: what it throws in kg/s, and what it
+/// carries in kg.
+fn rolls(ground: Flat, speed: f64) -> [f64; 2] {
+    const RADIUS: f64 = 0.44;
+    const DT: f64 = 1. / 60.;
+    let mut coat = Coat::new(surface(&Mesh::drum(0.44, 0.28, 0.04), 0.02), Base::RUBBER);
+    let mut ground = ground;
+    let (mut gone, mut kg) = (vec![], 0.);
+    for i in 0..240 {
+        let motion = Motion {
+            at: [0., RADIUS - 0.03, speed * f64::from(i) * DT],
+            turn: turn(X, speed / RADIUS * f64::from(i) * DT),
+            velocity: [0., 0., speed],
+            spin: [speed / RADIUS, 0., 0.],
+            ..Motion::default()
+        };
+        dip(&mut coat, &motion, &mut ground, DT);
+        coat.step(&motion, &DAMP, DT, &mut gone);
+        let left: f64 = gone.drain(..).map(|p| p.kg()).sum();
+        kg += if i < 120 { 0. } else { left };
+    }
+    [kg / (120. * DT), coat.kg()]
+}
+/// A wheel takes along what holds against its own spin, and no more. On dry dirt that is
+/// next to nothing, since its dust is another matter. Mud coats it, thinner the faster it
+/// goes, and lumps come loose from it all the time.
+#[test]
+fn a_wheel_is_no_conveyor_belt() {
+    for speed in [6., 12., 22.] {
+        let [throws, carries] = rolls(Flat::soil(Stuff::Dirt, 0.01), speed);
+        println!("dry dirt at {speed} m/s: throws {throws:.3} kg/s, carries {carries:.3} kg");
+        assert!(
+            throws < 0.1 && carries < 0.05,
+            "{throws} kg/s, {carries} kg"
+        );
+    }
+    let [slow, usual, fast] = [3., 12., 22.].map(|v| rolls(Flat::soil(Stuff::Mud, 0.35), v));
+    println!("mud at 3, 12 and 22 m/s: {slow:.2?} {usual:.2?} {fast:.2?}, kg/s and kg");
+    assert!(slow[1] > 2. * usual[1] && usual[1] > fast[1] && usual[1] > 0.3);
+    assert!((0.1..6.).contains(&usual[0]) && fast[0] > usual[0] && fast[0] < 20.);
+}

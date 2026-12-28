@@ -8,10 +8,10 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use oxel_demo::walk::{self, Shot, Spots, View};
+use oxel_landscape::World;
 use oxel_render::{
     AdapterChoice, CrawlCount, CrawlFrame, Gpu, Image, RenderConfig, Renderer, crawl,
 };
-use oxel_terrain::World;
 
 /// Headless view distance: the whole island (4 km across) from anywhere on
 /// it; the sea apron reaches beyond.
@@ -21,7 +21,7 @@ const FULL_VIEW: f64 = 12_000.0;
 
 fn island() -> &'static Arc<World> {
     static W: OnceLock<Arc<World>> = OnceLock::new();
-    W.get_or_init(|| walk::world(oxel_terrain::default_threads()))
+    W.get_or_init(|| walk::world(oxel_landscape::default_threads()))
 }
 
 fn config(profile: bool) -> RenderConfig {

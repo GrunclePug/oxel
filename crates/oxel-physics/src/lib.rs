@@ -25,7 +25,8 @@ use std::collections::BTreeMap;
 
 use glam::{DQuat, DVec3};
 use oxel_asset::Collider;
-use oxel_core::{ChunkCoord, EntityKey};
+use oxel_chunks::Address;
+use oxel_core::EntityKey;
 use rapier3d_f64::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d_f64::parry::query::ShapeCastOptions;
 use rapier3d_f64::prelude::*;
@@ -259,9 +260,9 @@ pub struct Physics {
     hit_capsules: BTreeMap<EntityKey, Vec<ColliderHandle>>,
     /// Door leaves by their door's key (door.rs).
     doors: BTreeMap<EntityKey, ColliderHandle>,
-    terrain: BTreeMap<ChunkCoord, ColliderHandle>,
-    chunk_boxes: BTreeMap<ChunkCoord, Vec<ColliderHandle>>,
-    chunk_shapes: BTreeMap<ChunkCoord, Vec<ColliderHandle>>,
+    terrain: BTreeMap<Address, ColliderHandle>,
+    chunk_boxes: BTreeMap<Address, Vec<ColliderHandle>>,
+    chunk_shapes: BTreeMap<Address, Vec<ColliderHandle>>,
     /// The realm point rapier's coordinates are relative to: a chunk corner
     /// (see [`Physics::follow`]).
     origin: DVec3,
@@ -358,8 +359,8 @@ impl Physics {
     /// ignored), shifting every collider so nothing moves in the realm.
     /// Positions in and out of every call stay realm coordinates; only
     /// rapier's own numbers change, so they stay small near the origin.
-    pub fn recenter(&mut self, coord: ChunkCoord) {
-        let corner = coord.origin();
+    pub fn recenter(&mut self, coord: Address) {
+        let corner = oxel_core::scene::origin(coord);
         let origin = DVec3::new(corner.x, 0.0, corner.z);
         let shift = origin - self.origin;
         if shift == DVec3::ZERO {
@@ -383,7 +384,7 @@ impl Physics {
         if off.x.abs() <= RECENTER_DISTANCE && off.z.abs() <= RECENTER_DISTANCE {
             return false;
         }
-        let Some(coord) = ChunkCoord::containing(point) else {
+        let Some(coord) = oxel_core::scene::containing(point) else {
             return false;
         };
         self.recenter(coord);

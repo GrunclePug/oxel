@@ -1,0 +1,7 @@
+[
+  {"tick":0,"yaw":-0.55,"pitch":0.3,"range":8,"throttle":1.0},
+  {"tick":240,"throttle":0,"brake":true},
+  {"tick":330,"brake":false,"throttle":-1.0},
+  {"tick":600,"throttle":0,"brake":true},
+  {"tick":690,"brake":false,"fourWheelDrive":false,"lowGear":true,"throttle":1.0}
+]

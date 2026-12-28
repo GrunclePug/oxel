@@ -8,12 +8,16 @@
 //! and tests check it exactly, and hands each block to an [`Output`]: memory
 //! for tests and headless runs, or a device supplied by the client.
 
+#[cfg(feature = "device")]
+pub mod device;
+pub mod live;
 pub mod mixer;
 pub mod output;
 pub mod sound;
 pub mod spatial;
 pub mod synth;
 pub mod wav;
+pub mod weather;
 
 pub use mixer::{Bus, MAX_VOICES, Mixer, Play, STOP_FADE_FRAMES, VoiceId};
 pub use output::{Audio, MemoryOutput, NullOutput, Output};

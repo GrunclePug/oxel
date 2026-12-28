@@ -12,7 +12,7 @@ example-inventory: sweep
 	$(CARGO) run --locked -p oxel-inventory --no-default-features --example inventory
 
 example-terrain: sweep
-	$(CARGO) run --locked -p oxel-terrain --example terrain
+	$(CARGO) run --locked -p oxel-landscape --example terrain
 
 .PHONY: crate-map crate-map-check
 crate-map crate-map-check:
@@ -49,7 +49,7 @@ sweep:
 	done
 
 build: sweep
-	$(CARGO) build --release --locked
+	$(CARGO) build --release --locked -p oxel-tool -p oxel-demo
 
 .PHONY: build-no-device
 build-no-device: sweep
@@ -58,10 +58,34 @@ build-no-device: sweep
 run: sweep
 	$(CARGO) run --locked -p $(APP) -- $(ARGS)
 
+.PHONY: lab
+lab: sweep
+	$(CARGO) run --profile play --locked -p oxel-lab -- $(ARGS)
+
+# The simulation and the lab on it need optimization and minutes, so they are
+# tested by themselves with `make test-sim`.
+SIM_CRATES = oxel-ground oxel-soil oxel-hydro oxel-sea oxel-whitewater oxel-drift oxel-sky \
+	oxel-plants oxel-matter oxel-systems oxel-bodies oxel-vehicle oxel-boat oxel-walker oxel-cloth \
+	oxel-bolts oxel-burn oxel-planet oxel-space oxel-divide oxel-ground-render oxel-validation \
+	oxel-validation-scenes oxel-lab
+WITHOUT_SIM = $(SIM_CRATES:%=--exclude %)
+
 # The demo enables every engine feature in the full suite. Match that here
 # and filter in nextest so both suites can reuse the same executables.
-ENGINE_TESTS = --workspace --all-features --exclude oxel-demo
+ENGINE_TESTS = --workspace --all-features --exclude oxel-demo $(WITHOUT_SIM)
 CLIENT_PACKAGES = package(=oxel-app) | package(=oxel-experimental) | package(=oxel-render) | package(=oxel-tool)
+
+.PHONY: test-sim test-sim-full test-sim-doc
+SIM_TESTS = $(CARGO) nextest run --profile sim --cargo-profile play --locked --no-fail-fast $(SIM_CRATES:%=-p %)
+test-sim: sweep
+	$(SIM_TESTS) $(ARGS)
+
+test-sim-doc: sweep
+	$(CARGO) test --profile play --doc --locked $(patsubst %,-p %,$(filter-out oxel-lab,$(SIM_CRATES)))
+
+# With the tests that take minutes each.
+test-sim-full: sweep test-sim-doc
+	$(SIM_TESTS) --ignore-default-filter $(ARGS)
 
 # Nextest runs each test in its own process. Cargo runs the doctests for each feature set.
 RUN_TESTS = $(CARGO) nextest run --no-fail-fast --retries 0
@@ -81,8 +105,8 @@ test-render: sweep
 test-full: test-modules test-workspace
 
 test-workspace: sweep
-	$(RUN_TESTS) --workspace --all-targets --locked
-	$(CARGO) test --workspace --doc --locked
+	$(RUN_TESTS) --workspace $(WITHOUT_SIM) --all-targets --locked
+	$(CARGO) test --workspace $(WITHOUT_SIM) --doc --locked
 
 # Workspace builds unify features. Exercise each reduced build in its own Cargo invocation.
 OPTIONAL_CRATES = oxel-asset oxel-inventory oxel-lifeskill oxel-core oxel-world oxel-combat oxel-character oxel-physics oxel-nav oxel-npc
@@ -112,7 +136,7 @@ test-variants: sweep
 	$(RUN_TESTS) -p oxel-app --no-default-features --all-targets --locked
 
 golden: sweep
-	OXEL_BLESS=1 $(CARGO) test --locked --workspace --all-targets
+	OXEL_BLESS=1 $(CARGO) test --locked --workspace $(WITHOUT_SIM) --all-targets
 
 # CI's lavapipe is the reference: copy the images a failed CI run rendered over the goldens.
 golden-ci:
@@ -246,27 +270,27 @@ modules:
 	check_deps oxel-asset 'png|gltf'; \
 	check_deps oxel-asset 'png|gltf' normal,build runtime; \
 	check_deps oxel-anim 'png|gltf'; \
-	check_deps oxel-core "$$gameplay|$$client|$$physics|oxel-(nav|terrain|weather|water)|gltf|png"; \
+	check_deps oxel-core "$$gameplay|$$client|$$physics|oxel-(nav|landscape|weather|water)|gltf|png"; \
 	check_deps oxel-nav "gltf|png|$$client|$$physics|$$gameplay"; \
-	check_deps oxel-physics "gltf|png|$$gameplay|$$client|oxel-(nav|water|terrain)"; \
+	check_deps oxel-physics "gltf|png|$$gameplay|$$client|oxel-(nav|water|landscape)"; \
 	check_deps oxel-combat "$$client|$$physics|oxel-(npc|character|nav|world)"; \
 	check_deps oxel-npc "$$client|$$physics|oxel-(character|nav|combat|world)"; \
 	check_deps oxel-npc "$$client|$$physics|oxel-(character|nav|world)" normal,build hostile; \
 	check_deps oxel-npc "$$client|oxel-combat" normal,build movement; \
-	check_deps oxel-character "gltf|png|$$client|oxel-(combat|npc|nav|world|water|terrain)"; \
-	check_deps oxel-world "$$client|$$physics|oxel-(character|npc|combat|nav|terrain)"; \
-	check_deps oxel-weather 'oxel-(core|terrain|water)|gltf|png'; \
-	check_deps oxel-water 'oxel-(core|terrain|physics|weather)|wgpu|winit'; \
+	check_deps oxel-character "gltf|png|$$client|oxel-(combat|npc|nav|world|water|landscape)"; \
+	check_deps oxel-world "$$client|$$physics|oxel-(character|npc|combat|nav|landscape)"; \
+	check_deps oxel-weather 'oxel-(core|landscape|water)|gltf|png'; \
+	check_deps oxel-water 'oxel-(core|landscape|physics|weather)|wgpu|winit'; \
 	check_deps oxel-ui "gltf|png|$$gameplay|$$physics|oxel-(app|render)|wgpu|winit"; \
 	check_deps oxel-render "$$gameplay"; \
-	check_deps oxel-terrain "$$gameplay"; \
+	check_deps oxel-landscape "$$gameplay"; \
 	check_deps oxel-app 'cpal|alsa|alsa-sys' normal,build audio,generated-terrain; \
-	check_deps oxel-app "cpal|alsa|alsa-sys|gltf|$$gameplay|oxel-(terrain|audio)|$$physics"; \
+	check_deps oxel-app "cpal|alsa|alsa-sys|gltf|$$gameplay|oxel-(landscape|audio)|$$physics"; \
 	check_deps oxel-inventory 'oxel-(core|asset|lifeskill|quests|combat|character|world|npc)|gltf|png'; \
 	check_deps oxel-inventory 'oxel-(lifeskill|quests|combat|character|world|npc)|gltf|png' normal,build events,visuals; \
 	check_deps oxel-quests 'oxel-(inventory|lifeskill|core|asset)'; \
-	check_deps oxel-lifeskill 'oxel-(quests|terrain|water)|gltf|png'; \
-	check_deps oxel-lifeskill 'oxel-(quests|terrain)|gltf|png' normal,build fishing; \
+	check_deps oxel-lifeskill 'oxel-(quests|landscape|water)|gltf|png'; \
+	check_deps oxel-lifeskill 'oxel-(quests|landscape)|gltf|png' normal,build fishing; \
 	check_deps oxel-demo 'cpal|alsa|alsa-sys' normal,build client; \
 	check_deps oxel-demo 'oxel-(app|render)|wgpu|winit|cpal|alsa|alsa-sys' normal,build,dev
 
@@ -313,4 +337,4 @@ uninstall:
 
 # Regenerate the terrain maps in target/terrain-maps/ from the default recipe.
 terrain-maps: sweep
-	$(CARGO) run --locked --release -p oxel-terrain --example maps
+	$(CARGO) run --locked --release -p oxel-landscape --example maps

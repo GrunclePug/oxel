@@ -1,0 +1,1129 @@
+//! The renderer, its look and all crafts, shared by the window and replays.
+pub mod hall;
+
+use crate::{
+    craft::{Card, FLEET, Shape, Shown, coats::Cut, poles},
+    drive::Desk,
+    field::Report,
+    film::Eye,
+    looks,
+    making::{Making, Step, Steps},
+    maps::{Map, Site, things},
+    truck::{self, Truck},
+    woods::{self, Ahead, Carpet, Grown, Moment, Nursery, Seen},
+};
+use anyhow::Result;
+use glam::Mat4;
+use oxel_coat_render::Coats;
+use oxel_ground::{Location, Tread, TruckPose, sky::Lately};
+use oxel_ground_render::{
+    Actors, Casters, Churn, Flame, Gpu, Kit, Light, MeshUpload, OCCLUDERS, Occluder, Part,
+    Renderer, Scene, Settings, Skylight, Solids, Style, Sun, Wake, crowd_floor::Growth,
+};
+use oxel_props_render::Props;
+use oxel_walker::draw::{Figure, Look};
+use oxel_whitewater::churn::ACROSS;
+use std::{
+    collections::BTreeMap,
+    panic::resume_unwind,
+    sync::{Arc, Weak, mpsc::Receiver},
+    thread::{self, ScopedJoinHandle},
+};
+use wgpu::{CommandEncoder, RenderPass, TextureFormat, TextureView};
+
+/// What a thread of a scope has made.
+fn joined<T>(thread: ScopedJoinHandle<'_, T>) -> T {
+    thread.join().unwrap_or_else(|panic| resume_unwind(panic))
+}
+
+/// All that the lab puts into the picture: the pickup with its own model, and
+/// everything else as coloured shapes.
+struct Cast {
+    truck: Truck,
+    solids: Solids,
+    people: Figure,
+    /// The first shape of each craft of the fleet that has been in the world.
+    first: [Option<usize>; FLEET.len()],
+    /// Which shapes of its own each of them has on.
+    fitted: [u64; FLEET.len()],
+    hall: hall::Hall,
+    grown: Grown,
+    carpet: Option<Box<Carpet>>,
+    poles: poles::Drawn,
+    lights: Vec<Light>,
+    /// What sticks to the crafts, drawn over them.
+    layers: Option<Box<Layers>>,
+    props: Props,
+}
+#[derive(Default)]
+struct Layers {
+    coats: Coats,
+    /// Its shape for each cut that is still in use, and the layer of each coat.
+    cuts: Vec<(Weak<Cut>, usize)>,
+    layers: Vec<(Arc<()>, usize)>,
+}
+/// Actors that every scene needs. Coats and the forest floor come with the first report.
+const COMPILE: usize = 5;
+impl Cast {
+    fn new(gpu: &Gpu) -> Result<Self> {
+        let (truck, people) = thread::scope(|s| {
+            let people = s.spawn(|| Figure::new(gpu));
+            (Truck::new(gpu), joined(people))
+        });
+        Ok(Self::of(truck?, people?))
+    }
+    /// One that has the shaders of all and nothing to draw with them.
+    fn bare(gpu: &Gpu) -> Result<Self> {
+        Ok(Self::of(Truck::bare(gpu), Figure::from_glb(gpu, &[])?))
+    }
+    fn of(truck: Truck, people: Figure) -> Self {
+        Self {
+            truck,
+            people,
+            solids: Solids::default(),
+            first: [None; FLEET.len()],
+            fitted: [0; FLEET.len()],
+            hall: Default::default(),
+            grown: Default::default(),
+            carpet: None,
+            poles: Default::default(),
+            lights: Vec::new(),
+            layers: None,
+            props: Default::default(),
+        }
+    }
+    /// The first shape of a craft of the fleet. Only what is in the world gets to the card.
+    fn shapes(&mut self, gpu: &Gpu, craft: usize) -> usize {
+        *self.first[craft].get_or_insert_with(|| {
+            let numbers: Vec<_> = (FLEET[craft].shapes)()
+                .iter()
+                .map(|shape| {
+                    let (corners, indices) = (&shape.corners, &shape.indices);
+                    match shape {
+                        Shape { lid: true, .. } => self.solids.lid(gpu, corners, indices),
+                        Shape { glass: true, .. } => self.solids.glass(gpu, corners, indices),
+                        _ => self.solids.shape(gpu, corners, indices),
+                    }
+                })
+                .collect();
+            // Some have none, as the pickup, and then no part asks for one.
+            numbers.first().copied().unwrap_or_default()
+        })
+    }
+    fn features(&mut self, kit: &Kit<'_>, coats: bool, undergrowth: bool) -> Result<()> {
+        if !coats {
+            self.layers = None;
+        } else if self.layers.is_none() {
+            let mut layers = Box::<Layers>::default();
+            layers.coats.restyle(kit)?;
+            self.layers = Some(layers);
+        }
+        if !undergrowth {
+            if self.carpet.take().is_some() {
+                self.hall.forget_meadow();
+            }
+        } else if self.carpet.is_none() {
+            let mut carpet = Box::<Carpet>::default();
+            carpet.floor.restyle(kit)?;
+            self.carpet = Some(carpet);
+        }
+        Ok(())
+    }
+}
+impl Layers {
+    /// Show what sticks to them.
+    fn coat(&mut self, gpu: &Gpu, crafts: &[Shown]) {
+        let worn = crafts
+            .iter()
+            .flat_map(|c| c.coats.as_deref().unwrap_or_default())
+            .flatten();
+        let coats = &mut self.coats;
+        self.layers.retain(|(old, layer)| {
+            let stays = worn.clone().any(|new| Arc::ptr_eq(old, &new.layer));
+            if !stays {
+                coats.forget(*layer);
+            }
+            stays
+        });
+        self.cuts.retain(|(cut, shape)| {
+            let stays = cut.strong_count() > 0;
+            if !stays {
+                coats.forget_shape(*shape);
+            }
+            stays
+        });
+        for craft in crafts {
+            for (part, coated) in craft.coats.iter().flat_map(|c| c.iter()).enumerate() {
+                let Some(coated) = coated else { continue };
+                let known = self
+                    .layers
+                    .iter()
+                    .find(|(c, _)| Arc::ptr_eq(c, &coated.layer));
+                let layer = if let Some((_, layer)) = known {
+                    *layer
+                } else {
+                    let own = Arc::downgrade(&coated.cut);
+                    let known = self.cuts.iter().find(|(cut, _)| cut.ptr_eq(&own));
+                    let shape = known.map(|(_, shape)| *shape).unwrap_or_else(|| {
+                        let cut = &coated.cut;
+                        let shape = coats.shape(gpu, &cut.mesh, &cut.surface);
+                        coats.glaze(shape, cut.glass);
+                        self.cuts.push((own, shape));
+                        shape
+                    });
+                    let layer = coats.layer(gpu, shape);
+                    self.layers.push((coated.layer.clone(), layer));
+                    layer
+                };
+                let (at, turn) = craft.place(part);
+                let sample = coated.sample(craft.coat_from.as_ref(), part);
+                coats.show_sample(gpu, layer, sample, at, turn);
+            }
+        }
+    }
+}
+impl Cast {
+    fn show(&mut self, gpu: &Gpu, crafts: &[Shown], poles: &[poles::Seen], desk: &Desk) {
+        let mut parts = self.poles.parts(gpu, &mut self.solids, poles);
+        for (ci, craft) in crafts.iter().enumerate() {
+            if let Some(i) = FLEET.iter().position(|card| card == craft.card) {
+                let first = self.shapes(gpu, i);
+                if let Some((stamp, own)) = &craft.fitted
+                    && self.fitted[i] != *stamp
+                {
+                    self.fitted[i] = *stamp;
+                    for (k, s) in own.iter().enumerate() {
+                        self.solids.reshape(gpu, first + k, &s.corners, &s.indices);
+                    }
+                }
+                parts.extend(craft.parts.iter().enumerate().map(|(pi, part)| Part {
+                    key: ((craft.placed.wrapping_add(1)) << 32)
+                        | ((ci as u64 + 1) << 16)
+                        | (pi as u64 + 1),
+                    shape: first + part.shape,
+                    ..*part
+                }));
+            } else {
+                parts.extend(self.hall.parts(gpu, &mut self.solids, craft, &desk.hall));
+            }
+        }
+        self.solids.show(parts);
+        self.lights.clear();
+        self.lights
+            .extend(crafts.iter().flat_map(|c| c.lights.iter().copied()));
+        let within = desk.in_a_head().then_some(desk.craft);
+        self.people
+            .show(&people(crafts, within).collect::<Vec<_>>());
+    }
+}
+/// Everybody on foot, and then whoever sits in something. `within` is the craft that the
+/// player looks out of with the eyes of whoever is there. Their head would only be in the way.
+fn people(crafts: &[Shown], within: Option<&Card>) -> impl Iterator<Item = Look> {
+    let first_person = move |craft: &Shown| {
+        within == Some(craft.card) || within.is_some_and(|w| w.bench && craft.card.is_person())
+    };
+    let looks = crafts.iter().enumerate().filter_map(move |(ci, craft)| {
+        let shown = craft.person.as_ref()?;
+        let pose = shown.pose();
+        let ground = craft
+            .ground
+            .map(|(at, normal)| (at.relative_to(pose.place), normal));
+        let key = ((craft.placed.wrapping_add(1)) << 32) | (ci as u64 + 1);
+        Some(Look {
+            key,
+            shovel: shown.shovel,
+            first_person: first_person(craft),
+            ground,
+            ..Look::new(pose)
+        })
+    });
+    let seats = crafts.iter().enumerate().flat_map(move |(ci, craft)| {
+        craft.seated.iter().enumerate().map(move |(n, pose)| Look {
+            key: ((craft.placed.wrapping_add(1)) << 32) | ((n as u64 + 1) << 16) | (ci as u64 + 1),
+            first_person: first_person(craft),
+            ..Look::new(*pose)
+        })
+    });
+    looks.chain(seats)
+}
+impl Actors for Cast {
+    fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
+        // Each compiles shaders of its own.
+        let all: [Option<&mut (dyn Actors + Send)>; COMPILE + 2] = [
+            Some(&mut self.truck),
+            Some(&mut self.people),
+            Some(&mut self.solids),
+            self.carpet.as_mut().map(|c| &mut c.floor as _),
+            self.layers.as_mut().map(|l| &mut l.coats as _),
+            Some(&mut self.props),
+            Some(&mut self.grown.crowd),
+        ];
+        let done = thread::scope(|s| {
+            all.map(|actor| {
+                actor.map(|one| s.spawn(move || kit.gpu.compiling.one(|| one.restyle(kit))))
+            })
+            .map(|job| job.map(joined))
+        });
+        done.into_iter().flatten().collect()
+    }
+    fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {
+        self.truck.prepare(gpu, scene);
+        self.people.prepare(gpu, scene);
+        self.solids.prepare(gpu, scene);
+        if let Some(layers) = &mut self.layers {
+            layers.coats.prepare(gpu, scene);
+        }
+        self.props.prepare(gpu, scene);
+        self.grown.crowd.prepare(gpu, scene);
+    }
+    fn light(&mut self, gpu: &Gpu, scene: &Scene<'_>, maps: &[Mat4; 4]) {
+        self.solids.light(gpu, scene, maps);
+        self.truck.light(gpu, scene, maps);
+        self.people.light(gpu, scene, maps);
+        if let Some(layers) = &mut self.layers {
+            layers.coats.light(gpu, scene, maps);
+        }
+        self.props.light(gpu, scene, maps);
+        self.grown.crowd.light(gpu, scene, maps);
+    }
+    fn counts(&self) -> oxel_ground_render::Visibility {
+        let mut count = self.solids.counts();
+        count += self.truck.counts();
+        count += self.people.counts();
+        count += self.props.counts();
+        count += self.grown.crowd.counts();
+        if let Some(layers) = &self.layers {
+            count.eye += layers.coats.counts().eye;
+        }
+        count
+    }
+    fn lights(&self, out: &mut Vec<Light>) {
+        self.truck.lights(out);
+        out.extend_from_slice(&self.lights);
+    }
+    fn cast(
+        &mut self,
+        gpu: &Gpu,
+        cmd: &mut CommandEncoder,
+        scene: &Scene<'_>,
+        casters: &mut Casters,
+    ) {
+        self.truck.cast(gpu, cmd, scene, casters);
+        self.people.cast(gpu, cmd, scene, casters);
+        self.solids.cast(gpu, cmd, scene, casters);
+        if let Some(layers) = &mut self.layers {
+            layers.coats.cast(gpu, cmd, scene, casters);
+        }
+        self.props.cast(gpu, cmd, scene, casters);
+        self.grown.crowd.cast(gpu, cmd, scene, casters);
+        if self.floored() {
+            casters.crowned();
+        }
+    }
+    fn floored(&self) -> bool {
+        self.carpet.as_ref().is_some_and(|c| c.floor.floored())
+    }
+    fn touch(&self, pass: &mut RenderPass<'_>, far: bool) {
+        self.truck.touch(pass, far);
+        self.people.touch(pass, far);
+        self.solids.touch(pass, far);
+        // Those that fell press where they lie, and it is enough to see that near by.
+        if !far {
+            self.grown.crowd.shadow(pass, 0);
+        }
+    }
+    fn grow(
+        &mut self,
+        gpu: &Gpu,
+        cmd: &mut CommandEncoder,
+        scene: &Scene<'_>,
+        on: &mut Growth<'_>,
+    ) {
+        if let Some(carpet) = &mut self.carpet {
+            carpet.floor.grow(gpu, cmd, scene, on);
+        }
+    }
+    fn occluders(&self) -> [Option<Occluder>; OCCLUDERS] {
+        self.truck.occluders()
+    }
+    fn support(&self) -> Option<Location> {
+        self.truck.support()
+    }
+    fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {
+        self.truck.shadow(pass, cascade);
+        self.people.shadow(pass, cascade);
+        self.solids.shadow(pass, cascade);
+        self.props.shadow(pass, cascade);
+        self.grown.crowd.shadow(pass, cascade);
+        if let Some(carpet) = &self.carpet {
+            carpet.floor.shadow(pass, cascade);
+        }
+    }
+    fn crowns(&self, pass: &mut RenderPass<'_>, cascade: usize) {
+        self.grown.crowd.crowns(pass, cascade);
+        if let Some(carpet) = &self.carpet {
+            carpet.floor.crowns(pass, cascade);
+        }
+    }
+    fn picked_totals(&self) -> Option<&wgpu::Buffer> {
+        self.carpet.as_ref()?.floor.picked_totals()
+    }
+    fn candidates(&self, list: &mut oxel_ground_render::Candidates) {
+        self.solids.candidates(list);
+        self.props.candidates(list);
+        self.grown.crowd.candidates(list);
+        if let Some(carpet) = &self.carpet {
+            carpet.floor.candidates(list);
+        }
+    }
+    fn selected(
+        &self,
+        pass: &mut RenderPass<'_>,
+        draws: &mut oxel_ground_render::Indirect<'_>,
+        gbuf: bool,
+    ) {
+        self.truck.selected(pass, draws, gbuf);
+        self.people.selected(pass, draws, gbuf);
+        self.solids.selected(pass, draws, gbuf);
+        if let Some(layers) = &self.layers {
+            layers.coats.selected(pass, draws, gbuf);
+        }
+        self.props.selected(pass, draws, gbuf);
+        self.grown.crowd.selected(pass, draws, gbuf);
+        if let Some(carpet) = &self.carpet {
+            carpet.floor.selected(pass, draws, gbuf);
+        }
+    }
+    fn opaque(&self, pass: &mut RenderPass<'_>) {
+        self.truck.opaque(pass);
+        self.people.opaque(pass);
+        self.solids.opaque(pass);
+        if let Some(layers) = &self.layers {
+            layers.coats.opaque(pass);
+        }
+        self.props.opaque(pass);
+        self.grown.crowd.opaque(pass);
+        if let Some(carpet) = &self.carpet {
+            carpet.floor.opaque(pass);
+        }
+    }
+    fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
+        self.truck.opaque_gbuffer(pass);
+        self.people.opaque_gbuffer(pass);
+        self.solids.opaque_gbuffer(pass);
+        if let Some(layers) = &self.layers {
+            layers.coats.opaque_gbuffer(pass);
+        }
+        self.props.opaque_gbuffer(pass);
+        self.grown.crowd.opaque_gbuffer(pass);
+        if let Some(carpet) = &self.carpet {
+            carpet.floor.opaque_gbuffer(pass);
+        }
+    }
+    fn finish_picture(&mut self, encoder: &mut CommandEncoder) {
+        self.truck.finish_picture(encoder);
+        self.people.finish_picture(encoder);
+        self.solids.finish_picture(encoder);
+        self.props.finish_picture(encoder);
+        self.grown.crowd.finish_picture(encoder);
+        if let Some(carpet) = &mut self.carpet {
+            carpet.floor.finish_picture(encoder);
+        }
+        if let Some(layers) = &mut self.layers {
+            layers.coats.finish_picture(encoder);
+        }
+    }
+    fn transparent_motion(&self, pass: &mut RenderPass<'_>) {
+        self.truck.transparent_motion(pass);
+        self.solids.transparent_motion(pass);
+        if let Some(layers) = &self.layers {
+            layers.coats.transparent_motion(pass);
+        }
+    }
+    fn transparent(&self, pass: &mut RenderPass<'_>) {
+        self.truck.transparent(pass);
+        self.solids.transparent(pass);
+        self.people.transparent(pass);
+        if let Some(layers) = &self.layers {
+            layers.coats.transparent(pass);
+        }
+    }
+}
+
+pub struct Stage {
+    pub renderer: Renderer,
+    cast: Cast,
+    look: usize,
+    format: TextureFormat,
+    /// What the driver compiles or has compiled beside the frames: looks, with and without rays.
+    learnt: BTreeMap<(usize, bool, [bool; 2]), Making<()>>,
+    /// Whose land and marks it shows, no site before the first frame.
+    place: (&'static Map, Option<&'static Site>),
+    epoch: u64,
+    /// Wait for whatever is made beside the frames, so that each run gives the
+    /// same pictures.
+    pub patient: bool,
+}
+/// Has the driver compile a look once, for nobody to see.
+fn learn(
+    gpu: &Gpu,
+    format: TextureFormat,
+    look: usize,
+    rays: bool,
+    [coats, undergrowth]: [bool; 2],
+) -> Result<()> {
+    let (style, sun) = (looks::style(look), Sun::default());
+    let mut renderer = Renderer::new(gpu, [64; 2], format, style, sun, Some(truck::ACCESS))?;
+    let mut cast = Cast::bare(gpu)?;
+    cast.layers = coats.then(Box::default);
+    cast.carpet = undergrowth.then(Box::default);
+    if rays {
+        renderer.follow_rays(gpu, &mut cast)
+    } else {
+        cast.restyle(&renderer.kit(gpu))
+    }
+}
+/// Trees are bare and snow lies on them.
+fn winter(map: &Map) -> bool {
+    map.temperature < 1.
+}
+/// Begins with the wood that the first picture of a world shows, if one grows there.
+pub fn begin(
+    (map, woods): (&Map, Option<&Seen>),
+    eye: Location,
+    far: f64,
+    nursery: &Nursery,
+) -> Option<Ahead> {
+    Some(Ahead::new(woods?, winter(map), eye, far, nursery))
+}
+/// The waves around each boat.
+pub fn wakes(crafts: &[Shown]) -> Vec<Wake<'_>> {
+    let all = crafts.iter().filter_map(|craft| craft.wake.as_ref());
+    all.map(|w| Wake {
+        at: w.at,
+        cell: w.cell,
+        drift: w.drift.to_array(),
+        cells: &w.cells,
+        stamp: w.stamp,
+    })
+    .collect()
+}
+/// The water that the craft stir, for two squares in all.
+pub fn churns(crafts: &[Shown]) -> Vec<Churn<'_>> {
+    let all = crafts.iter().filter_map(|craft| craft.churn.as_ref());
+    all.map(|c| Churn {
+        at: c.at,
+        cell: c.water.cell,
+        side: ACROSS,
+        rim: 0.5,
+        top: &c.water.top,
+        flow: &c.water.flow,
+        stamp: c.stamp,
+        beyond: false,
+    })
+    .collect()
+}
+/// What burns behind the engines of all ships.
+fn flames(crafts: &[Shown]) -> Vec<Flame> {
+    crafts
+        .iter()
+        .flat_map(|c| c.flames.iter().map(|f| f.1))
+        .collect()
+}
+/// The world as one frame shows it.
+pub struct Picture<'a> {
+    pub report: &'a Report,
+    pub crafts: &'a [Shown],
+    pub woods: Option<&'a woods::Seen>,
+    pub things: Option<&'a things::Seen>,
+    pub pose: TruckPose,
+    pub treads: [&'a Tread; 4],
+    pub scene: Scene<'a>,
+    /// Where weather passes.
+    pub sky: Skylight,
+    pub lately: &'a Lately,
+}
+impl Stage {
+    pub fn new(gpu: &Gpu, size: [u32; 2], format: TextureFormat, desk: &Desk) -> Result<Self> {
+        Self::in_style(gpu, size, format, desk, looks::style(desk.look))
+    }
+    /// The same before there is a desk, for somebody who waits for it.
+    pub fn open(
+        gpu: &Gpu,
+        size: [u32; 2],
+        format: TextureFormat,
+        (look, map): (usize, &'static Map),
+        (nursery, wood): (Nursery, &Receiver<Option<Ahead>>),
+        steps: &Steps,
+    ) -> Result<Self> {
+        nursery.opens(gpu.rays);
+        let (stage, wood) = thread::scope(|s| {
+            let stage =
+                s.spawn(|| Self::make(gpu, size, format, (look, map), looks::style(look), steps));
+            // A world that has failed says so later.
+            let mut wood = wood.recv().ok().flatten();
+            if let Some(wood) = &mut wood {
+                wood.dress(gpu);
+            }
+            (joined(stage), wood)
+        });
+        let mut stage = stage?;
+        stage.cast.grown.share(nursery);
+        stage.cast.grown.sow(gpu, wood);
+        Ok(stage)
+    }
+    /// The wood of the next world, which goes on beside the old one.
+    pub fn grown(&mut self) -> &mut Grown {
+        &mut self.cast.grown
+    }
+    pub fn in_style(
+        gpu: &Gpu,
+        size: [u32; 2],
+        format: TextureFormat,
+        desk: &Desk,
+        style: Style,
+    ) -> Result<Self> {
+        let place = (desk.look, desk.map);
+        Self::make(gpu, size, format, place, style, &Steps::default())
+    }
+    fn make(
+        gpu: &Gpu,
+        size: [u32; 2],
+        format: TextureFormat,
+        (look, map): (usize, &'static Map),
+        style: Style,
+        steps: &Steps,
+    ) -> Result<Self> {
+        gpu.compiling.expect(COMPILE as u32);
+        let (renderer, cast) = thread::scope(|s| {
+            let cast = s.spawn(|| Cast::new(gpu));
+            let renderer = Renderer::new(gpu, size, format, style, map.sun, Some(truck::ACCESS));
+            steps.done(Step::Light);
+            (renderer, joined(cast))
+        });
+        let (renderer, mut cast) = (renderer?, cast?);
+        // The driver would go on for seconds after the window is gone.
+        anyhow::ensure!(!steps.are_over(), "nobody waits for this picture");
+        cast.restyle(&renderer.kit(gpu))?;
+        steps.done(Step::Crafts);
+        Ok(Self {
+            renderer,
+            cast,
+            look,
+            format,
+            learnt: BTreeMap::new(),
+            place: (map, None),
+            epoch: 0,
+            patient: false,
+        })
+    }
+    pub fn draw(
+        &mut self,
+        gpu: &Gpu,
+        commands: &mut CommandEncoder,
+        view: &TextureView,
+        desk: &Desk,
+        picture: Picture<'_>,
+    ) -> Result<MeshUpload> {
+        let Picture {
+            report,
+            crafts,
+            woods,
+            things,
+            pose,
+            treads,
+            scene,
+            sky,
+            lately,
+        } = picture;
+        self.renderer.meter.lap("scene");
+        self.dress(gpu, desk, report, (crafts, woods, things), pose, treads)?;
+        // Until the driver has the shaders at hand, the old look stays.
+        if self.look != desk.look && self.knows(gpu, desk.look, self.renderer.follows_rays()) {
+            self.renderer
+                .set_style(gpu, looks::style(desk.look), &mut self.cast)?;
+            self.look = desk.look;
+        }
+        let rays = scene.settings.rays
+            && (!gpu.rays || self.renderer.follows_rays() || self.knows(gpu, self.look, true));
+        if scene.mesh.pieces.is_empty() {
+            // Trees are made for whoever comes down, and stand there once their ground does.
+            self.cast.grown.crowd.plots.clear();
+        }
+        self.renderer.meter.lap("truck");
+        self.renderer
+            .follow_clouds(gpu, Some(&sky), self.patient, report.features.clouds);
+        self.renderer.weather(gpu, lately);
+        self.renderer.meter.lap("weather");
+        let (wakes, churns, flames) = (wakes(crafts), churns(crafts), flames(crafts));
+        let settings = Settings {
+            rays,
+            culling: oxel_ground_render::Culling {
+                view: report.features.cull_view,
+                occlusion: report.features.occlusion,
+                faces: report.features.hidden_faces,
+                near_first: report.features.near_first,
+            },
+            ..scene.settings
+        };
+        let scene = Scene {
+            wakes: &wakes,
+            churns: &churns,
+            flames: &flames,
+            settings,
+            ..scene
+        };
+        Ok(self
+            .renderer
+            .draw(gpu, commands, view, scene, &mut self.cast))
+    }
+    /// Whether the next frame can have this look, with or without rays, without a long stop.
+    /// The driver takes some 20 s for the shaders with rays, and does that once for each build
+    /// on a thread. From then on it has them at hand.
+    fn knows(&mut self, gpu: &Gpu, look: usize, rays: bool) -> bool {
+        if self.patient {
+            return true;
+        }
+        let format = self.format;
+        let actors = [self.cast.layers.is_some(), self.cast.carpet.is_some()];
+        let learns = self.learnt.entry((look, rays, actors)).or_insert_with(|| {
+            let gpu = gpu.beside();
+            Making::start("lab-shaders", move || {
+                if let Err(error) = learn(&gpu, format, look, rays, actors) {
+                    eprintln!("No shaders for {}: {error:#}", looks::LOOKS[look]);
+                }
+            })
+        });
+        learns.is_there()
+    }
+    /// Waits until no thread has the driver compile anything.
+    pub fn rest(&mut self) {
+        // A look that failed has said so.
+        std::mem::take(&mut self.learnt)
+            .into_values()
+            .for_each(|l| drop(l.take()));
+    }
+    /// Whether that goes on for rays.
+    pub fn learns(&self) -> bool {
+        let mut open = self.learnt.iter().filter(|(_, l)| !l.is_there());
+        open.any(|((_, rays, _), _)| *rays)
+    }
+    /// Put the map's light and all crafts where they are.
+    pub fn dress(
+        &mut self,
+        gpu: &Gpu,
+        desk: &Desk,
+        report: &Report,
+        (crafts, woods, things): (&[Shown], Option<&woods::Seen>, Option<&things::Seen>),
+        pose: TruckPose,
+        treads: [&Tread; 4],
+    ) -> Result<()> {
+        self.cast.features(
+            &self.renderer.kit(gpu),
+            report.features.coats,
+            report.features.undergrowth,
+        )?;
+        if self.epoch != report.epoch {
+            self.epoch = report.epoch;
+            self.renderer.reset();
+            self.cast.truck.invalidate_treads();
+            self.cast.people.reset();
+            self.cast.solids.reset();
+            self.cast.grown.crowd.reset();
+            self.cast.props.reset();
+        }
+        // The old world stays in view, in its own light, until the new one is ready.
+        let site = Some(report.site);
+        if self.place != (report.map, site) {
+            if self.place.0 != report.map {
+                self.renderer.set_sun(gpu, report.map.sun);
+                self.cast.poles.clear();
+            }
+            self.place = (report.map, site);
+            self.renderer.mark(gpu, &(report.map.marks)(report.site));
+        }
+        self.cast.show(gpu, crafts, &report.poles, desk);
+        self.renderer.meter.lap("crafts");
+        if let Some(layers) = &mut self.cast.layers {
+            layers.coat(gpu, crafts);
+        }
+        self.renderer.meter.lap("coats");
+        let snow = if winter(report.map) { 0.8 } else { 0. };
+        self.cast
+            .props
+            .show_with(gpu, things, snow, self.patient, things::Settings::default());
+        self.renderer.meter.lap("props");
+        if let Some(seen) = woods {
+            let cold = winter(report.map);
+            let moment = Moment {
+                epoch: report.epoch,
+                winter: cold,
+                laden: if cold { 0.8 } else { 0. },
+                eye: desk.camera.eye(),
+                wait: self.patient,
+                picture: *desk.picture,
+            };
+            self.cast.grown.show(gpu, seen, &moment);
+            if let Some(carpet) = &mut self.cast.carpet {
+                self.cast.hall.clear_meadow(&mut carpet.floor);
+                carpet.show(gpu, seen, &moment);
+            }
+        } else {
+            self.cast.grown.clear();
+            if let Some(carpet) = &mut self.cast.carpet {
+                carpet.clear();
+                self.cast
+                    .hall
+                    .meadow(gpu, &mut carpet.floor, crafts, report.epoch, desk);
+            }
+        }
+        self.renderer.meter.lap("woods");
+        self.cast.truck.update(
+            gpu,
+            truck::State {
+                pose,
+                treads,
+                brake: desk.control.brake || !desk.craft.is_pickup(),
+                paint: report.map.paint,
+                laden: report.laden as f32,
+                whole: report.pickup,
+            },
+        );
+        Ok(())
+    }
+    pub fn eye(&mut self) -> Eye<'_> {
+        Eye {
+            renderer: &mut self.renderer,
+            actors: &mut self.cast,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        field::{Field, tests::drives},
+        options::Options,
+    };
+    use clap::Parser;
+    use glam::DVec3;
+    use oxel_ground::systems::clock::Simulation;
+    use wgpu::{BackendOptions, Backends, Instance, InstanceDescriptor, NoopBackendOptions};
+
+    #[test]
+    fn nobody_looks_at_their_own_head_from_inside() {
+        let opts = Options::parse_from(["test", "--map", "lake"]);
+        let mut field = Field::new(opts.map, opts.site().unwrap(), 42, opts.craft);
+        field.command(vec![drives(0.)]);
+        field.step(1. / 60.);
+        let crafts = field.state().crafts.clone();
+        let hidden = |within| {
+            let all = people(&crafts, within).map(|look| look.first_person);
+            all.collect::<Vec<_>>()
+        };
+        assert_eq!(hidden(None), [false]);
+        assert_eq!(hidden(Some(&FLEET[0])), [true]);
+        let other = Card::find("boat").unwrap();
+        assert_eq!(hidden(Some(other)), [false]);
+    }
+    fn noop() -> Gpu {
+        let instance = Instance::new(InstanceDescriptor {
+            backends: Backends::NOOP,
+            backend_options: BackendOptions {
+                noop: NoopBackendOptions::enabled(),
+                ..Default::default()
+            },
+            ..InstanceDescriptor::new_without_display_handle()
+        });
+        Gpu::new(&instance, None).unwrap()
+    }
+
+    #[test]
+    fn disabled_actors_skip_pipelines_and_floor_passes() {
+        let gpu = noop();
+        let renderer = Renderer::new(
+            &gpu,
+            [64; 2],
+            TextureFormat::Rgba8UnormSrgb,
+            looks::style(0),
+            Sun::default(),
+            Some(truck::ACCESS),
+        )
+        .unwrap();
+        let kit = renderer.kit(&gpu);
+        let mut cast = Cast::bare(&gpu).unwrap();
+        assert!(cast.carpet.is_none() && cast.layers.is_none());
+        cast.features(&kit, false, false).unwrap();
+        assert!(!cast.floored());
+        cast.features(&kit, true, true).unwrap();
+        let floor = &mut cast.carpet.as_mut().unwrap().floor;
+        assert!(floor.lay(&gpu, [0; 2], &[[0; 3]]));
+        assert!(cast.floored());
+        cast.features(&kit, true, false).unwrap();
+        assert!(cast.carpet.is_none() && !cast.floored());
+        assert!(cast.layers.is_some());
+        cast.features(&kit, false, true).unwrap();
+        assert!(cast.carpet.is_some() && !cast.floored());
+        assert!(cast.layers.is_none());
+    }
+
+    /// wgpu's empty backend draws nothing, but it checks every shader and
+    /// pipeline. So this catches what a compiler of Rust cannot see, on any
+    /// machine, with or without a graphics card.
+    #[test]
+    fn every_look_builds_without_a_graphics_card() {
+        let gpu = noop();
+        let mut cast = Cast::new(&gpu).unwrap();
+        for craft in 0..FLEET.len() {
+            cast.shapes(&gpu, craft);
+        }
+        let sun = oxel_ground_render::Sun::default();
+        for look in 0..looks::LOOKS.len() {
+            let built = Renderer::new(
+                &gpu,
+                [64; 2],
+                TextureFormat::Rgba8UnormSrgb,
+                looks::style(look),
+                sun,
+                Some(truck::ACCESS),
+            )
+            .and_then(|mut renderer| {
+                cast.restyle(&renderer.kit(&gpu))?;
+                renderer.follow_rays(&gpu, &mut cast)
+            });
+            let format = TextureFormat::Rgba8UnormSrgb;
+            let built = built.and_then(|()| learn(&gpu, format, look, false, [true; 2]));
+            if let Err(error) = built.and_then(|()| learn(&gpu, format, look, true, [true; 2])) {
+                panic!("{}: {error:?}", looks::LOOKS[look]);
+            }
+        }
+    }
+
+    /// A pickup moving at 10 m/s before a standing camera gives the motion
+    /// geometry predicts, within 0.1 pixel, while the ground around it stays still.
+    #[test]
+    fn truck_moving_at_10_m_s_gives_geometric_motion() {
+        moving_actor(false, false);
+        moving_actor(true, false);
+        moving_actor(false, true);
+    }
+
+    fn moving_actor(walker: bool, stone: bool) {
+        use oxel_ground::{Column, Domain, Mesh};
+        use oxel_ground_render::{Settings, camera::Orbit, motion_known, offscreen};
+
+        let gpu = Gpu::new(&Instance::default(), None)
+            .expect("a graphics driver, which may be Mesa's lavapipe");
+        let size = [480, 270];
+        let mut renderer = Renderer::new(
+            &gpu,
+            size,
+            TextureFormat::Rgba8Unorm,
+            Style::natural(),
+            oxel_ground_render::Sun::default(),
+            Some(truck::ACCESS),
+        )
+        .unwrap();
+        let mut truck = Truck::new(&gpu).unwrap();
+        truck.restyle(&renderer.kit(&gpu)).unwrap();
+
+        let mut world = Domain::new_empty(|_: [f64; 2]| Column {
+            height: 0.,
+            soil: [0., 0.5, 0., 0.],
+            ..Column::default()
+        });
+        let bodies = oxel_bodies::Bodies::join(&mut world);
+        let mut mesh = Mesh::default();
+        let camera = Orbit {
+            target: Location::new(0., 1.1, 0.),
+            yaw: 0.,
+            pitch: 0.18,
+            range: 9.,
+            following: false,
+            align: false,
+            ..Orbit::default()
+        };
+        world.mesh(camera.target, 1800., 2, &mut mesh);
+        let lens = camera.lens(mesh.anchor, size, 0.);
+        let tread_refs = std::array::from_fn(|i| world.tread(i));
+
+        let pose_at = |x: f64| {
+            let mut pose = TruckPose {
+                position: Location::new(x, 0.88, 0.),
+                orientation: [0., 0., 0., 1.],
+                ..TruckPose::default()
+            };
+            let offsets = [
+                [-0.84, 0.44, 1.32],
+                [0.84, 0.44, 1.32],
+                [-0.84, 0.44, -1.32],
+                [0.84, 0.44, -1.32],
+            ];
+            for (w, off) in pose.wheels.iter_mut().zip(offsets) {
+                w.position = Location::new(x + off[0], off[1], off[2]);
+                w.orientation = [0., 0., 0., 1.];
+                w.radius = 0.44;
+                w.grounded = false;
+            }
+            pose
+        };
+
+        let target = offscreen(&gpu.device, size);
+        let view = target.create_view(&Default::default());
+        let settings = Settings {
+            targets: true,
+            ..Settings::default()
+        };
+        let step = 10.0 / 60.0;
+
+        let mut person = Figure::new(&gpu).unwrap();
+        person.restyle(&renderer.kit(&gpu)).unwrap();
+        let mut props = Props::default();
+        let mut seen = if stone {
+            props.restyle(&renderer.kit(&gpu)).unwrap();
+            let rock = &things::kinds::ROCK_A;
+            let thing = things::Thing::new(rock, [0.; 2], 0.).scaled(1. / rock.body().wide);
+            Some(things::Things::lay(&world, &bodies, &[thing]).seen())
+        } else {
+            None
+        };
+        let mut old = None;
+        for x in [0.0, step] {
+            if let Some(seen) = &mut seen {
+                let start = &seen.stood[0];
+                seen.moved = [things::Moved {
+                    which: 0,
+                    at: start.at.translated([x, 0., 0.]),
+                    turn: start.turn,
+                    bed: start.bed,
+                }]
+                .into();
+                props.show(&gpu, Some(seen), 0., true);
+            }
+            let mut look = Look::new(
+                oxel_walker::Person::new(Location::new(x, 0., 0.), 0.)
+                    .shown()
+                    .pose(),
+            );
+            look.key = 1;
+            person.show(&[look]);
+            truck.update(
+                &gpu,
+                truck::State {
+                    pose: pose_at(x),
+                    treads: tread_refs,
+                    brake: false,
+                    paint: [0.6, 0.15, 0.12],
+                    laden: 0.,
+                    whole: true,
+                },
+            );
+            let mut cmd = gpu.device.create_command_encoder(&Default::default());
+            renderer.draw(
+                &gpu,
+                &mut cmd,
+                &view,
+                Scene {
+                    mesh: &mesh,
+                    particles: &[],
+                    imprints: None,
+                    foam: &[],
+                    swell: None,
+                    wakes: &[],
+                    churns: &[],
+                    flames: &[],
+                    globe: None,
+                    lens: &lens,
+                    settings,
+                },
+                if stone {
+                    &mut props
+                } else if walker {
+                    &mut person
+                } else {
+                    &mut truck
+                },
+            );
+            gpu.queue.submit([cmd.finish()]);
+            if x == 0. {
+                old = Some(gpu.screenshot(&target).unwrap());
+            }
+        }
+
+        let old = old.unwrap();
+        let image = gpu.screenshot(&target).unwrap();
+        let mut matched = 0;
+        let snap = renderer.targets().expect("targets should exist");
+        let motion_raw = gpu.read_pixels(snap.motion).unwrap();
+        let depth_raw = gpu.read_pixels(snap.depth).unwrap();
+        let motion = bytemuck::cast_slice::<u8, [f32; 2]>(&motion_raw);
+        let depth = bytemuck::cast_slice::<u8, f32>(&depth_raw);
+        let inv = lens.view_proj_f64.inverse();
+        let (mut truck_px, mut max_truck_err, mut max_truck_mag, mut max_ground_err) =
+            (0usize, 0.0_f64, 0.0_f64, 0.0_f64);
+        for y in 2..size[1] - 2 {
+            for x in 2..size[0] - 2 {
+                let idx = (y * size[0] + x) as usize;
+                let z = depth[idx];
+                if z <= 1e-4 {
+                    continue;
+                }
+                let ndc_x = (f64::from(x) + 0.5) / f64::from(size[0]) * 2. - 1.;
+                let ndc_y = 1. - (f64::from(y) + 0.5) / f64::from(size[1]) * 2.;
+                let w = inv * glam::DVec4::new(ndc_x, ndc_y, f64::from(z), 1.);
+                let p = w.truncate() / w.w;
+                let got = motion[idx];
+                assert!(motion_known(got), "unknown motion at ({x},{y})");
+                if p.y > 0.1 {
+                    let prev_clip = lens.view_proj_f64 * (p - DVec3::new(step, 0., 0.)).extend(1.);
+                    let prev_ndc = prev_clip.truncate() / prev_clip.w;
+                    let prev_px = glam::DVec2::new(
+                        (prev_ndc.x * 0.5 + 0.5) * f64::from(size[0]),
+                        (-prev_ndc.y * 0.5 + 0.5) * f64::from(size[1]),
+                    );
+                    let expected =
+                        glam::DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5) - prev_px;
+                    let err = (glam::DVec2::new(f64::from(got[0]), f64::from(got[1])) - expected)
+                        .length();
+                    max_truck_err = max_truck_err.max(err);
+                    max_truck_mag = max_truck_mag.max(expected.length());
+                    let q = (glam::vec2(x as f32, y as f32) - glam::Vec2::from(got))
+                        .round()
+                        .as_uvec2();
+                    let now = image.get_pixel(x, y);
+                    matched += usize::from(old.get_pixel_checked(q.x, q.y).is_some_and(|was| {
+                        (0..3)
+                            .map(|i| u32::from(now[i].abs_diff(was[i])))
+                            .sum::<u32>()
+                            < 90
+                    }));
+                    truck_px += 1;
+                } else if p.x.abs() > 2.5 || p.z.abs() > 3.0 {
+                    let err = glam::DVec2::new(f64::from(got[0]), f64::from(got[1])).length();
+                    max_ground_err = max_ground_err.max(err);
+                }
+            }
+        }
+        assert!(
+            matched * 2 > truck_px,
+            "{matched}/{truck_px} reprojected colours, walker {walker}"
+        );
+        assert!(
+            truck_px > if walker || stone { 200 } else { 4000 },
+            "only {truck_px} moving pixels, walker {walker}"
+        );
+        assert!(
+            max_truck_mag > 5.,
+            "pickup motion too small: {max_truck_mag:.3} px"
+        );
+        assert!(
+            max_truck_err < 0.1,
+            "10 m/s pickup motion error {max_truck_err:.4} px (motion {max_truck_mag:.2} px)"
+        );
+        assert!(
+            max_ground_err < 0.01,
+            "standing ground error {max_ground_err:.4} px"
+        );
+    }
+}
