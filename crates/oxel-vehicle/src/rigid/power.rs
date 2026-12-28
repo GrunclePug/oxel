@@ -140,7 +140,8 @@ impl Power {
                 self.water < SUMP
             }
     }
-    pub(super) fn has_water(&self) -> bool {
+    /// Water in the air box keeps filling or draining even at a standstill.
+    pub fn has_water(&self) -> bool {
         self.water > 0.
     }
     fn breathe(&mut self, around: Around, dt: f64) {

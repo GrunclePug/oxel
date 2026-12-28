@@ -369,6 +369,13 @@ impl Parked {
     }
     /// It has done its tick. Park it if it has stood still for long enough.
     pub fn watch(&mut self, bed: &mut Coupling, truck: &mut Vehicle, controls: Controls, dt: f64) {
+        // Holding the brakes after a tow must not freeze the drain, or
+        // a pause in a ford the water rising inside the air box.
+        if truck.power.has_water() {
+            self.watch = None;
+            self.patient = None;
+            return;
+        }
         let pose = Pose::of(bed, truck);
         let tau = self.limits.ema_s.max(1e-3);
         let alpha = 1. - (-dt / tau).exp();
@@ -729,6 +736,37 @@ mod tests {
             };
             let rest = (0..8).into_par_iter().filter(|&k| rests(k)).count();
             assert!(rest >= least, "{soil:?}: {rest} of 8 rest");
+        }
+    }
+
+    #[test]
+    fn it_drains_after_a_rescue_even_with_the_brake_held() {
+        for hz in [30, 60, 144] {
+            let dt = 1. / f64::from(hz);
+            let mut world = Domain::new_with_pickup(|[x, _]: [f64; 2]| {
+                if x < 8. {
+                    Column {
+                        height: -1.2,
+                        water_level: Some(0.),
+                        ..Column::default()
+                    }
+                } else {
+                    Column::default()
+                }
+            });
+            run_at(dt, &mut world, 0.3, drive(0.));
+            assert!(world.power().drowned());
+            world.relocate(Location::new(16., 0., 0.), 0.);
+            run_at(dt, &mut world, 1., drive(0.));
+            assert!(world.power().draining());
+            run_at(dt, &mut world, 3., drive(0.));
+            let power = world.power();
+            assert!(
+                !power.drowned() && power.drive.crank > 0.75 * power.make.idle,
+                "at {hz} Hz, draining {}, crank {} rad/s",
+                power.draining(),
+                power.drive.crank
+            );
         }
     }
 
