@@ -132,8 +132,7 @@ fn capture(coat: &Coat) -> SavedCoat {
         shelter: _,
         // Derived from tiles and rebuilt immediately by Coat::refresh on decode.
         of: _,
-        deep: _,
-        wet: _,
+        relief: _,
         // Contact, dip cache, sleep cache and per-tick scratch; rebuilt on next dip/step.
         dips: _,
         floor: _,
@@ -150,7 +149,6 @@ fn capture(coat: &Coat) -> SavedCoat {
         last_motion: _,
         calm: _,
         going: _,
-        sank: _,
         stats: _,
     } = coat;
     let saved_tiles: Vec<SavedTile> = tiles.iter().map(capture_tile).collect();
@@ -247,6 +245,7 @@ pub fn decode(bytes: &[u8], surface: Arc<Surface>, base: Base) -> io::Result<Coa
         let idx = coat.tiles.len() as u32;
         coat.of[place] = idx;
         coat.tiles.push(tile);
+        coat.relief.push(Relief::default());
     }
     if !saved.doses.is_empty() {
         let groups = coat.surface.groups.len();

@@ -586,6 +586,8 @@ fn one_wet_row_survives_a_wide_sweep() {
         }
     }
     let skin = surface(&Mesh::block([5., 0.08, 5.], 0.5), 0.039);
+    // Exercise both the shared read-only scan and direct spot queries.
+    assert!(skin.tiles() >= 384);
     let picked_up = |grid| {
         let mut coat = Coat::new(skin.clone(), Base::PAINT);
         let mut pond = Channel {
@@ -609,10 +611,10 @@ fn one_wet_row_survives_a_wide_sweep() {
             0.
         );
         assert!((coat.kg() + pond.bed.sum()).abs() < 1e-9);
-        coat.steps()
+        state::encode(&coat).expect("coat state")
     };
     let exact = picked_up(None);
-    assert_eq!(picked_up(Some(0.07)), exact);
+    assert!(picked_up(Some(0.07)) == exact);
     // Even when the fine grid exceeds the scratch budget.
-    assert_eq!(picked_up(Some(0.01)), exact);
+    assert!(picked_up(Some(0.01)) == exact);
 }

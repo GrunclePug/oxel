@@ -247,7 +247,7 @@ impl Domain {
             let (motion, origin) = worn.came(at, turn, gravity, dt);
             let mut bed = self.reach(origin);
             bed.batch = true;
-            dip(&mut worn.coat, &motion, &mut bed, dt);
+            crate::workers::inside(|| dip(&mut worn.coat, &motion, &mut bed, dt));
             bed.finish();
             let now = motion.after(dt);
             if self.bed.debris.has_thrown() {
@@ -356,7 +356,7 @@ impl Domain {
         // No solver reads their parents until this dip is over.
         let mut bed = self.reach(origin);
         bed.batch = true;
-        dip(coat, motion, &mut bed, dt);
+        crate::workers::inside(|| dip(coat, motion, &mut bed, dt));
         bed.finish();
         // The world has moved already.
         let now = motion.after(dt);
