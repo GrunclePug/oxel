@@ -83,11 +83,16 @@ pub fn texture(gpu: &Gpu, maps: &Maps) -> Result<TextureView> {
                 .scans
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            gpu.loading()?;
             if let Some(view) = &*scans {
                 return Ok(view.clone());
             }
             let texture = array(gpu, scans::SIDE, scans::LAYERS)?;
-            scans::each(|layer, map| upload(gpu, &texture, layer as u32, &map));
+            scans::each(|layer, map| {
+                gpu.loading()?;
+                upload(gpu, &texture, layer as u32, &map);
+                gpu.loading()
+            })?;
             let view = layered(&texture);
             *scans = Some(view.clone());
             Ok(view)

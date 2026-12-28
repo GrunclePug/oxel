@@ -4,6 +4,7 @@
 //! height. Three more hold the slopes of two scans each. `natural/ground.wgsl` brings the mean
 //! colours. `tools/ground/scans.py` makes the files.
 use crate::pack::Map;
+use anyhow::Result;
 use image::{GrayImage, ImageFormat, RgbImage, RgbaImage};
 use std::sync::Arc;
 
@@ -73,9 +74,9 @@ pub const LAYERS: usize = FILES.len() + FILES.len() / 2;
 
 /// Two colours share one slope layer. Hand off each image immediately so
 /// neither a style nor the remaining uploads need to hold on to its pixels.
-pub fn each(mut send: impl FnMut(usize, Map)) {
+pub fn each(mut send: impl FnMut(usize, Map) -> Result<()>) -> Result<()> {
     for (pair, files) in FILES.as_chunks::<2>().0.iter().enumerate() {
-        let mut colour = |index: usize| {
+        let mut colour = |index: usize| -> Result<_> {
             let scan = Scan::read(files[index]);
             let height = scan.plane(2);
             let image = picture(
@@ -84,11 +85,11 @@ pub fn each(mut send: impl FnMut(usize, Map)) {
                     .zip(&height)
                     .map(|(c, &h)| [c[0], c[1], c[2], h]),
             );
-            send(2 * pair + index, Map { image, roots: true });
-            [scan.plane(0), scan.plane(1)]
+            send(2 * pair + index, Map { image, roots: true })?;
+            Ok([scan.plane(0), scan.plane(1)])
         };
-        let [ax, ay] = colour(0);
-        let [bx, by] = colour(1);
+        let [ax, ay] = colour(0)?;
+        let [bx, by] = colour(1)?;
         let image = picture((0..ax.len()).map(|i| [ax[i], ay[i], bx[i], by[i]]));
         send(
             FILES.len() + pair,
@@ -96,13 +97,26 @@ pub fn each(mut send: impl FnMut(usize, Map)) {
                 image,
                 roots: false,
             },
-        );
+        )?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_during_the_first_scan_skips_the_rest() {
+        let mut layers = vec![];
+        let result = each(|k, _| {
+            layers.push(k);
+            anyhow::bail!("closed")
+        });
+        assert!(result.is_err());
+        assert_eq!(layers, [0]);
+    }
+
     /// The mean colours of the ground are laws of their own. A scan may not change them.
     #[test]
     fn scans_keep_the_mean_colour_and_lie_level() {
@@ -131,7 +145,9 @@ mod tests {
             } else {
                 assert!(mean.iter().all(|m| m.abs() < 0.03), "{k}: {mean:?}");
             }
-        });
+            Ok(())
+        })
+        .expect("all scans");
         assert!(seen.into_iter().all(|yes| yes));
     }
 }

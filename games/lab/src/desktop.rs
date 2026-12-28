@@ -126,6 +126,7 @@ impl Application {
         let Some(Session { phase, gpu, .. }) = self.active.take() else {
             return;
         };
+        gpu.stop_loading();
         self.farewell = Some(Making::start("lab-farewell", move || {
             match phase {
                 Phase::Opening(opening) => {
