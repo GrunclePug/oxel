@@ -339,7 +339,7 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-ground-render | `a_falling_sheet_has_moving_detail_down_its_face`, `the_lip_of_a_drop_does_not_tilt_the_pool_below` | Eddies vary down a three-metre spill and travel with the water. The faces at its foot keep their own slopes. |
 | oxel-ground-render | `a_wake_cannot_stand_up_in_a_puddle`, `rain_raises_small_rings_instead_of_pits` | A wake breaks at the shallow-water limit and gives dry ground no lift. In rain at 15 mm/h check the distribution of the slopes on the surface. |
 | oxel-ground-render | `a_submerged_mark_appears_once_at_snells_angle`, `a_reflected_ramp_has_no_stripes_of_sky` | From three angles a submerged stripe lies only between its optically projected edges. A grazing reflection of a ramp shows no repeated bands of sky. |
-| oxel-ground-render | `water_and_paint_mirror_the_clouds_overhead`, `the_sky_turns_over_by_time` | Compare cloud cover and edge detail in the direct sky with a mirror, polished paint and rough paint in three directions. Move the camera and compare the last frame with a fresh sky. Check refresh at 30, 60 and 144 Hz. |
+| oxel-ground-render | `water_and_paint_mirror_the_clouds_overhead`, `the_sky_turns_over_by_time` | Compare cloud cover and edge detail in the direct sky with a mirror, polished paint and rough paint in three directions. Look for horizontal and vertical cuts across wet varnish. Move the camera and compare the last frame with a fresh sky. Check refresh at 30, 60 and 144 Hz. |
 
 # Driving guards
 

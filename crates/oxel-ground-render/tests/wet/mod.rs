@@ -222,7 +222,7 @@ fn a_submerged_mark_appears_once_at_snells_angle() {
 fn water_and_paint_mirror_the_clouds_overhead() {
     let mut stage = pool(1.);
     let chart = Style {
-        sky:"fn style_sky(ray:vec3f)->vec3f {return vec3f(0.);}".into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(0.);}".into(),
         clouds:"fn style_clouds(ray:vec3f,clear:vec3f,cloud:vec4f)->vec3f {return vec3f(1.-cloud.a);}".into(),
         // Compare the two directions at exactly opposite elevations,
         // with no land, Fresnel term or screen-space object in the way.
@@ -242,6 +242,7 @@ fn water_and_paint_mirror_the_clouds_overhead() {
     stage.world.set_weather(0., 15., false);
     let mut error = [0.; 3];
     let mut energy = [0.; 4];
+    let mut edge = [0_f64; 2];
     let mut total = 0.;
     let mut count = 0.;
     for yaw in [0.4, 2.5, 4.6] {
@@ -285,6 +286,15 @@ fn water_and_paint_mirror_the_clouds_overhead() {
                 for i in 0..4 {
                     energy[i] += (a[i] - b[i]).abs();
                 }
+                // At the angular width of wet varnish a cloud spans
+                // several pixels. A single sharp step made horizontal
+                // bands on trim and vertical cuts in the paint.
+                for (axis, (dx, dy)) in [(1_u32, 0_u32), (0, 1)].into_iter().enumerate() {
+                    let coat =
+                        |k: u32| linear(image.get_pixel(x + k * dx, SIZE[1] - y - 1 + k * dy)[1]);
+                    let slope = |k: u32| (coat(k + 1) - coat(k)).abs();
+                    edge[axis] = edge[axis].max(slope(1) - slope(0).max(slope(2)));
+                }
                 total += a[0];
                 count += 1.;
             }
@@ -293,8 +303,12 @@ fn water_and_paint_mirror_the_clouds_overhead() {
     let error = error.map(|x| x / count);
     let energy = energy.map(|x| x / count);
     let cover = total / count;
-    println!("cover {cover:.3}, error {error:.3?}, detail {energy:.3?}");
+    println!("cover {cover:.3}, error {error:.3?}, detail {energy:.3?}, edges {edge:.3?}");
     assert!(cover > 0.04 && cover < 0.96 && energy[0] > 0.01);
+    assert!(
+        edge.into_iter().all(|e| e < 0.06),
+        "one-pixel cuts in the paint {edge:.3?}"
+    );
     assert!(
         error[0] < 0.06 && error[1] < 0.11,
         "cloud mismatch {error:.3?}"
