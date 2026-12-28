@@ -214,7 +214,9 @@ fn mark(stage: &Stage, half: f32, [low, high]: [f32; 2], z: f32) -> Solids {
         });
     let mut solids = Solids::default();
     let shape = solids.shape(&stage.gpu, &verts, &[0, 1, 2, 0, 2, 3]);
-    solids.restyle(&stage.renderer.kit(&stage.gpu)).expect("solid pipelines");
+    solids
+        .restyle(&stage.renderer.kit(&stage.gpu))
+        .expect("solid pipelines");
     solids.show([Part {
         key: 1,
         shape,
