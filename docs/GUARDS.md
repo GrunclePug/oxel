@@ -92,6 +92,15 @@ world snapshot, propagation paths and mixer as a live game.
 - `the_scene_tells_what_the_rig_reads` and `the_joints_do_not_count_ticks`
   check clamping and slip under shaking from 15 to 240 Hz.
 
+- `deposits_stop_at_the_box_even_inside_a_resident_tile` checks every side
+  of the edit boundary and the water added to the box as snow.
+- `snowfall_leaves_the_packed_floor_and_buried_tread_in_place` and
+  `fresh_snow_preserves_a_track_pressed_into_old_snow` compare soil, rut
+  profile and the stored tread across 5, 10 and 20 cm of fresh snow. The
+  first also checks the same floor after excavation.
+- `the_ridge_sinks_into_the_snow_as_in_its_rig_and_comes_back` checks
+  the independent 249 mm spacing after 255 mm of snow and after digging.
+
 # Rendering guards
 
 Run these with the simulation profile of nextest.

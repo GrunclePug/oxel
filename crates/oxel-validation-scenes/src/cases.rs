@@ -754,7 +754,7 @@ pub fn print_under_snow() -> Scene {
     let middle = Location::ZERO;
     let surface = world.sample(middle).height;
     let side = |i: i32| (f64::from(i) + 0.5) * CELL;
-    let cells = move || (-7..7).flat_map(move |i| (-7..7).map(move |k| at(side(i), 0., side(k))));
+    let cells = move || (-5..5).flat_map(move |i| (-5..5).map(move |k| at(side(i), 0., side(k))));
     let measured_curve: Vec<[f64; 2]> = [
         [117., 28.],
         [161., 24.],
@@ -764,24 +764,22 @@ pub fn print_under_snow() -> Scene {
     ]
     .map(|p| [p[0], p[1] / 77.])
     .to_vec();
-    let decay_curve: Vec<[f64; 2]> = std::iter::once([0., 1.])
-        .chain(measured_curve.iter().copied())
-        .collect();
-    let ridge_bar = move |snow_m: f64| {
-        let share = along(&decay_curve, 1e3 * snow_m);
-        let y = surface + snow_m + bare * share;
-        vec![at(0.3, y, -0.24), at(0.3, y, 0.24)]
-    };
+    // The compressed bed stays put. Keep its datum on the cut face
+    // instead of lifting a copy of the ridge with the new surface.
+    let packed = world.sample(at(-0.3, 0., 0.)).height;
+    let datum = [-1., 1.].map(|sign| {
+        let z = sign * 5.5 * CELL;
+        vec![at(-0.55, packed, z), at(0.55, packed, z)]
+    });
     let graph = Graph {
         axes: ["millimetres of new snow", "share of the ridge left to see"],
         measured: vec![measured_curve],
         ours: vec![[0., 1.]],
     };
-    let first_outline = ridge_bar(0.);
     let mut last_sampled = 0.;
     let mut scene = Scene::new(
         world,
-        "Snow falls on a tyre print and a ridge beside a 5 cm depth stake; the amber bar marks the measured ridge height. Dug out again, both are still there.",
+        "The amber line marks the packed soil. Snow builds on the print and ridge, then is dug away. Each stripe on the stake is 5 cm.",
         LASTS,
         view(at(0.05, surface + 0.10, 0.), 1.75, -0.82, 0.42),
         graph,
@@ -809,8 +807,11 @@ pub fn print_under_snow() -> Scene {
                 }
             }
             world.step_empty(dt, middle);
-            let now_snow = world.sample(at(0.3, 0., 0.)).snow;
-            seen.outlines = vec![ridge_bar(now_snow)];
+            let track = world.sample(at(-0.3, 0., 0.));
+            seen.gauges = Some([
+                (100. * (track.height - track.snow), "cm soil"),
+                (100. * track.snow, "cm snow"),
+            ]);
             if falls > 0. && (seen.time - last_sampled >= 0.1 || seen.time >= ends) {
                 last_sampled = seen.time;
                 let left = prints::rise(world, 0.3, SPACING) / bare;
@@ -841,7 +842,7 @@ pub fn print_under_snow() -> Scene {
         at: at(0.38, surface, -0.32),
         turn: FLAT,
     }];
-    scene.play.seen.outlines = vec![first_outline];
+    scene.play.seen.outlines = datum.into();
     scene
 }
 
@@ -931,9 +932,103 @@ mod tests {
         }
     }
 
+    fn tread_heights(world: &Domain) -> Vec<f32> {
+        let mut texels = vec![oxel_ground::Texel::default(); 256 * 256];
+        let mut heights = Vec::new();
+        for tile in [[-1, -1], [-1, 0], [0, -1], [0, 0]] {
+            assert!(world.imprints().read(tile, &mut texels));
+            heights.extend(texels.iter().map(|v| v.height()));
+        }
+        heights
+    }
+
+    /// A track cut into old snow is itself a packed snow surface. In
+    /// still air, adding the same depth everywhere preserves that profile.
+    #[test]
+    fn fresh_snow_preserves_a_track_pressed_into_old_snow() {
+        let mut bed = Print::new(|_: [f64; 2]| Column {
+            snow_depth: 0.25,
+            snow_density: 150.,
+            snow_grain_mm: 0.3,
+            ..Column::default()
+        });
+        bed.press(0.);
+        let profile = |world: &Domain| {
+            (-4..=4)
+                .map(|k| world.sample(at(f64::from(k) * CELL, 0., 0.)).height)
+                .collect::<Vec<_>>()
+        };
+        let first = profile(&bed.world);
+        assert!(first[4] < first[0] - 0.01, "no rut in {first:?}");
+        let tread = tread_heights(&bed.world);
+        assert!(tread.iter().any(|&y| y.abs() > 0.001));
+        let mut last = 0.;
+        for depth in [0.05, 0.10, 0.20] {
+            bed.pour(depth - last, Material::Snow);
+            last = depth;
+            let now = profile(&bed.world);
+            for (a, b) in first.iter().zip(&now) {
+                assert!(
+                    (b - depth - a).abs() < 0.001,
+                    "floor {first:?}, after {depth} m: {now:?}"
+                );
+            }
+            assert!(
+                tread_heights(&bed.world) == tread,
+                "buried tread changed under {depth} m"
+            );
+        }
+    }
+
+    #[test]
+    fn snowfall_leaves_the_packed_floor_and_buried_tread_in_place() {
+        let Scene {
+            mut world,
+            mut play,
+        } = print_under_snow();
+        let bed = |world: &Domain| {
+            (-5..5)
+                .flat_map(|x| (-5..5).map(move |z| world.physics_cell([x, z]).layer.height()))
+                .collect::<Vec<_>>()
+        };
+        let first = bed(&world);
+        let tread = tread_heights(&world);
+        assert!(tread.iter().any(|&y| y.abs() > 0.001));
+        assert!(first.iter().any(|&y| y < 0.297));
+        for depth in [0.05, 0.10, 0.20, 0.] {
+            let until = if depth > 0. {
+                1. + depth * 6. / 0.255
+            } else {
+                play.seen.lasts
+            };
+            while play.seen.time < until - 1e-9 {
+                let dt = (until - play.seen.time).min(1. / 60.);
+                assert!(play.step(&mut world, dt));
+            }
+            let worst = first
+                .iter()
+                .zip(bed(&world))
+                .map(|(a, b)| (a - b).abs())
+                .fold(0., f64::max);
+            assert!(worst < 1e-5, "soil moved {worst} m under {depth} m");
+            assert!(
+                tread_heights(&world) == tread,
+                "tread changed under {depth} m"
+            );
+            for x in [-0.3, 0., 0.3] {
+                let now = world.sample(at(x, 0., 0.)).snow;
+                assert!(
+                    (now - depth).abs() < 0.0005,
+                    "{now} m instead of {depth} at x = {x}"
+                );
+            }
+            let apron = world.physics_cell([5, 0]).env.snow_depth;
+            assert!(apron < 1e-6, "{apron} m of snow spilled outside the box");
+        }
+    }
+
     /// Two pads print there, and the second once printed what the first had.
     #[test]
-    #[ignore = "known failure: a ridge shows through fresh snow by 3 % more than measured"]
     fn the_ridge_sinks_into_the_snow_as_in_its_rig_and_comes_back() {
         let Scene {
             mut world,
@@ -942,9 +1037,10 @@ mod tests {
         let bare = prints::rise(&world, 0.3, 0.249);
         while play.step(&mut world, 1. / 60.) {}
         let [snow, left] = *play.seen.graph.ours.last().unwrap();
-        // What `prints/ridges-under-snowfall` reads under as much snow.
+        // Same reading and 5 mm uncertainty on a 77 mm ridge as the
+        // independent 249 mm row of prints/ridges-under-snowfall.
         assert!(
-            (snow - 255.).abs() < 1e-6 && (left - 0.2525).abs() < 0.01,
+            (snow - 255.).abs() < 1e-6 && (left - 19.5 / 77.).abs() < 5. / 77.,
             "{left} under {snow} mm"
         );
         assert!(

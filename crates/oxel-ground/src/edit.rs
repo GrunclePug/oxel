@@ -355,10 +355,24 @@ fn cells(map: &mut Atlas, at: Location, r: f64, solid: bool) -> Reach {
     let (pitch, first) = (grid.pitch(), grid.at(at));
     let half = pitch / 2.;
     let n = (r / pitch).ceil() as i128 + 1;
+    // A resident tile may straddle the wall. Editing it beyond the box
+    // puts material outside both the solver and the inventory.
+    let walls = if grid.0 == 0 {
+        map.site.walls()
+    } else {
+        map.site
+            .corners()
+            .map(|corners| corners.map(|p| grid.at(p)))
+    };
     let mut list = Vec::new();
     for z in -n..=n {
         for x in -n..=n {
             let k = add(first, x, z);
+            if let Some([low, high]) = walls
+                && (0..2).any(|axis| k[axis] < low[axis] || k[axis] >= high[axis])
+            {
+                continue;
+            }
             let [dx, _, dz] = grid.centre(k).relative_to(at);
             if (dx.abs() - half).max(0.).hypot((dz.abs() - half).max(0.)) >= r {
                 continue;
@@ -770,6 +784,21 @@ impl Coupling {
 mod tests {
     use super::*;
     use crate::divide::Scenario;
+
+    #[test]
+    fn deposits_stop_at_the_box_even_inside_a_resident_tile() {
+        let mut w = crate::Domain::new_box(
+            |_: [f64; 2]| crate::Column::default(),
+            [[-2. * CELL; 2], [2. * CELL; 2]],
+        );
+        w.release_column(Location::ZERO, 1., 0.1, Material::Snow);
+        let snow = |k| w.physics_cell(k).env.snow_depth;
+        assert!((snow([-2, 1]) - 0.1).abs() < 1e-6);
+        assert_eq!(snow([2, 0]), 0.);
+        assert_eq!(snow([0, -3]), 0.);
+        let added = 16. * CELL * CELL * 0.1 * 0.15;
+        assert!((w.diagnostics().edit_water_m3 - added).abs() < 1e-9);
+    }
 
     /// A second of each tool does the same at any number of ticks, and a blast throws
     /// as many lumps.
