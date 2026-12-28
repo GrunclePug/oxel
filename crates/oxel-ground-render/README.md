@@ -38,7 +38,9 @@ Requires `oxel-ground` (mesh, vertices, particles, imprints, foam, swell, precip
 
 ## Limits
 
-- Requires a `wgpu` adapter supporting `max_sampled_textures_per_shader_stage >= 24` (Vulkan, Metal, Direct3D 12; above base WebGPU's 16).
+- Requires a `wgpu` adapter supporting `max_sampled_textures_per_shader_stage >= 27` (Vulkan, Metal, Direct3D 12; above base WebGPU's 16).
 - `Meter` requires `Features::TIMESTAMP_QUERY`; deep-print early-Z optimization uses `Features::SHADER_EARLY_DEPTH_TEST` when available.
-- Volumetric haze froxels cover 0.8 m to 140 m from the eye; clouds come from a box of 12.8 km that repeats itself, in cells of 100 m, and are drawn half as fine as the picture. Water and gloss mirror them without their small shapes. The globe from afar has none.
+- Volumetric haze froxels cover 0.8 m to 140 m from the eye. Clouds come from a repeating box of 12.8 km with 100 m cells. The direct view draws them at half resolution per axis. The globe from afar has none.
+- Water and gloss share a 1024 × 1024 map of the upper sky. It uses the direct cloud march with a fixed sample phase. A rolling update covers the whole map in 0.1 s. Camera and wind motion shift the lookup between updates using a single cloud height. Rough surfaces sample wider filtered levels. Each material adds its own sun glint.
+- Water can reflect and refract objects visible in the opaque picture. Reflections beyond it use the sky. When the refracted ray loses sight of the bed, the renderer shades a sample of the bed there. A cut through a tank shows the water in section. A spill shows an accelerating, aerated sheet on the surface mesh.
 - Fixed per-frame slot caps: 4 `WAKES`, 2 `CHURNS`, 5 `OCCLUDERS`; `Crowd` allows up to 256 coats and 4 detail levels per shape.

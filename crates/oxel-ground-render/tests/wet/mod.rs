@@ -724,6 +724,163 @@ fn wind_bends_a_reflection_only_once() {
     );
 }
 
+/// Aim the cone of a short wave continuously across the horizon.
+#[test]
+fn a_trough_keeps_the_reflection_of_the_shore() {
+    let mut stage = pool(1.);
+    let chart = Style {
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {return m.albedo;}".into(),
+        water: "fn style_water(w:Water)->vec3f {
+            let y=(w.uv.x-0.5)*0.48;
+            let ray=normalize(vec3f(0.,y,1.));
+            return water_reflect(w.p,normalize(w.view+ray),ray,0.0025,w.pixel,w.uv*frame.viewport.xy);
+        }".into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(0.,0.,1.);}".into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let mut solids = mark(&stage, 6., [-1., 2.], 3.);
+    let (image, _) = draw_settings(
+        &mut stage,
+        &view(0.35, 5.),
+        SIZE,
+        Settings::default(),
+        &mut solids,
+    );
+    let mut worst = 0;
+    let mut missed = 0;
+    for y in 130..150 {
+        for x in 210..270 {
+            let pixel = image.get_pixel(x, y);
+            missed += usize::from(pixel[0] < 120 || pixel[2] > 120);
+            worst = worst.max(pixel[0].abs_diff(image.get_pixel(x + 1, y)[0]));
+        }
+    }
+    assert!(
+        missed < 12 && worst < 20,
+        "{missed} missed shore samples, worst step {worst}"
+    );
+}
+
+/// A far shore alternates between bright and dark trunks, about a
+/// pixel wide. A broad cone sees many of them at once as it turns.
+#[test]
+fn a_rough_reflection_averages_a_distant_shore() {
+    let mut stage = pool(1.);
+    let chart = Style {
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {
+            return vec3f(step(0.,sin(22.*p.x)),0.,0.);
+        }".into(),
+        water: "fn style_water(w:Water)->vec3f {
+            var ray=normalize(vec3f(1.7*(w.uv.x-0.5),0.195,1.));
+            if w.uv.y>0.6 {
+                let q=unproject(vec2f(0.5*(w.uv.x-0.5),0.1),frame.phase.w/150.);
+                ray=normalize(q-w.p);
+            }
+            return water_reflect(w.p,normalize(w.view+ray),ray,0.004,w.pixel,w.uv*frame.viewport.xy);
+        }".into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(0.,0.,1.);}".into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let mut solids = mark(&stage, 65., [-1., 28.], 40.);
+    let (image, _) = draw_settings(
+        &mut stage,
+        &view(0.24, 5.),
+        SIZE,
+        Settings::default(),
+        &mut solids,
+    );
+    let mut lit = 0;
+    let mut energy = 0;
+    let mut count = 0;
+    for y in 135..150 {
+        for x in 130..350 {
+            let p = image.get_pixel(x, y)[0];
+            lit += u32::from(p);
+            energy += u32::from(p.abs_diff(image.get_pixel(x + 1, y)[0]));
+            count += 1;
+        }
+    }
+    assert!(
+        lit > 100 * count && energy < 5 * count,
+        "{count} samples, mean red {}, adjacent change {}",
+        lit / count,
+        energy / count
+    );
+    // Even when the centre has just left the screen a wide cone
+    // can still see the wall. Turning it must not uncover a hard rim.
+    let mut jump = 0.;
+    let mut span = 0.;
+    for y in 170..185 {
+        let red = |x| linear(image.get_pixel(x, y)[0]);
+        for x in 120..360 {
+            jump = f64::max(jump, (red(x + 1) - red(x)).abs());
+        }
+        span = f64::max(span, red(360) - red(120));
+    }
+    assert!(
+        span > 0.15 && jump < 0.05,
+        "turning past the screen changes red by {span:.3}, at most {jump:.3} per sample"
+    );
+}
+
+/// A rough wave turns its reflection towards the underside of a bumper.
+/// When the centre ray passes the bottom edge, only half the reflected
+/// cone should have lost sight of it.
+#[test]
+fn a_rough_reflection_fades_across_the_bumper() {
+    let mut stage = pool(1.);
+    let chart = Style {
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {
+            return m.albedo;
+        }".into(),
+        water: "fn style_water(w:Water)->vec3f {
+            // Vary the aim smoothly across the image. The edge is at y=0.3.
+            let toward=vec3f(w.p.x,0.3+0.8*(w.uv.x-0.5),2.);
+            let ray=normalize(toward-w.p);
+            return water_reflect(w.p,normalize(w.view+ray),ray,0.0016,w.pixel,w.uv*frame.viewport.xy);
+        }".into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(0.,0.,1.);}".into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let mut solids = mark(&stage, 8., [0.3, 1.5], 2.);
+    let (image, _) = draw_settings(
+        &mut stage,
+        &view(0.19, 6.),
+        SIZE,
+        Settings::default(),
+        &mut solids,
+    );
+    let mut jump = 0.;
+    let mut halfway = 0.;
+    let mut span = 0.;
+    for y in 137..157 {
+        let red = |x| linear(image.get_pixel(x, y)[0]);
+        for x in 100..380 {
+            jump = f64::max(jump, (red(x + 1) - red(x)).abs());
+        }
+        halfway += 0.05 * red(240);
+        span += 0.05 * (red(380) - red(100));
+    }
+    // The aim moves less than 2 mm per pixel over a footprint
+    // wider than 15 cm. A tenth of the image cannot vanish in one step.
+    assert!(
+        span > 0.5 && (0.3..0.7).contains(&halfway) && jump < 0.1,
+        "mean near the edge {halfway:.3}, span {span:.3}, largest step {jump:.3}"
+    );
+}
+
 /// Reflected at a grazing angle, a nearly horizontal surface changes
 /// depth by many pixel widths between consecutive rows of the picture.
 #[test]

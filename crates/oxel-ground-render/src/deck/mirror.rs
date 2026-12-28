@@ -1,9 +1,9 @@
 //! One image of the upper hemisphere for every shiny surface. Draw it from
 //! the eye, independently of which way the camera points.
 use crate::{
-    gpu::{FLOAT, HDR, group, sampler_entry, texture_entry},
+    gpu::{FLOAT, sampler_entry, texture_entry},
     meter::Meter,
-    targets::pass,
+    targets::{Filtered, pass},
 };
 use glam::{DVec3, Vec3, Vec4};
 use oxel_ground::Location;
@@ -50,56 +50,17 @@ pub(crate) fn layout(device: &Device) -> BindGroupLayout {
 }
 
 pub(crate) struct Mirror {
-    pub view: TextureView,
+    pub image: Filtered,
     /// The same scene group as for land, without the image being drawn.
     pub source: BindGroup,
-    levels: Vec<(TextureView, BindGroup)>,
     previous: Option<View>,
 }
 
 impl Mirror {
     pub fn new(device: &Device, layout: &BindGroupLayout, source: BindGroup) -> Self {
-        let sky = device.create_texture(&TextureDescriptor {
-            label: Some("Sky in mirrors"),
-            size: Extent3d {
-                width: SIDE,
-                height: SIDE,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: LEVELS,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: HDR,
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-        let linear = device.create_sampler(&SamplerDescriptor {
-            mag_filter: FilterMode::Linear,
-            min_filter: FilterMode::Linear,
-            ..Default::default()
-        });
-        let levels = (0..LEVELS)
-            .map(|level| {
-                let view = sky.create_view(&TextureViewDescriptor {
-                    base_mip_level: level,
-                    mip_level_count: Some(1),
-                    ..Default::default()
-                });
-                let read = group(
-                    device,
-                    layout,
-                    &[
-                        BindingResource::TextureView(&view),
-                        BindingResource::Sampler(&linear),
-                    ],
-                );
-                (view, read)
-            })
-            .collect();
         Self {
-            view: sky.create_view(&Default::default()),
+            image: Filtered::new(device, layout, [SIDE; 2], LEVELS, "Sky in mirrors"),
             source,
-            levels,
             previous: None,
         }
     }
@@ -160,7 +121,7 @@ impl Mirror {
                 cmd,
                 meter,
                 "Sky in mirrors",
-                Some(&self.levels[0].0),
+                Some(self.image.level(0)),
                 None,
                 sweep.rows == SIDE,
             );
@@ -175,12 +136,8 @@ impl Mirror {
                 p.draw(0..3, 0..1);
             }
         }
-        for pair in self.levels.windows(2) {
-            let mut p = pass(cmd, meter, "Sky filter", Some(&pair[1].0), None, true);
-            p.set_pipeline(&look.cloud_filter);
-            p.set_bind_group(1, &pair[0].1, &[]);
-            p.draw(0..3, 0..1);
-        }
+        self.image
+            .filter_from(0, cmd, meter, &look.cloud_filter, "Sky filter");
     }
 }
 

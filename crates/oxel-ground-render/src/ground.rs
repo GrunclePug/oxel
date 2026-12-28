@@ -180,6 +180,11 @@ fn bent(p: &Piece) -> f32 {
 /// does, for each of the four.
 #[derive(Clone)]
 pub(crate) struct Seen([Range<u32>; 5]);
+impl Seen {
+    pub fn is_empty(&self) -> bool {
+        self.0.iter().all(Range::is_empty)
+    }
+}
 
 /// Which picture of which world something holds.
 #[derive(Default)]

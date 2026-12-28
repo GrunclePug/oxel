@@ -183,6 +183,7 @@ struct Layouts {
 struct Pipelines {
     clouds_march: RenderPipeline,
     cloud_mirror: RenderPipeline,
+    bank: RenderPipeline,
     cloud_filter: RenderPipeline,
     clouds_full: RenderPipeline,
     clouds_over: RenderPipeline,
@@ -340,6 +341,18 @@ impl Pipelines {
                     buffers: &[],
                     vertex: "full_vs",
                     fragment: Some("mirror_sky_fs"),
+                    depth: None,
+                    cull: None,
+                    samples: 1,
+                    ..spec
+                }
+                .create(device),
+                bank: Pipeline {
+                    label: "Shore in mirrors",
+                    layouts: &[Some(&at.scene), Some(&at.behind)],
+                    buffers: &[],
+                    vertex: "full_vs",
+                    fragment: Some("bank_fs"),
                     depth: None,
                     cull: None,
                     samples: 1,
@@ -614,6 +627,8 @@ struct Screen {
     veils: TextureView,
     veiled: BindGroup,
     billows: Option<Billows>,
+    /// Distant opaque surfaces for reflections wider than a pixel.
+    bank: Option<(Filtered, BindGroup)>,
     /// From the first dive on.
     wet: Option<depths::Wet>,
     /// From the first cloud in the water on.
@@ -624,6 +639,30 @@ struct Screen {
     shelter: Option<shelter::Kept>,
 }
 impl Screen {
+    /// Water reads two pictures through the same texture slot. Suspended
+    /// bubbles and silt take the half-size level. The reflected shore starts
+    /// at quarter size and gets all the coarser levels to itself.
+    fn water_maps(&mut self, device: &Device, at: &Layouts, reflect: bool) {
+        self.bank = if reflect {
+            let size = self.size.map(|n| n.div_ceil(2));
+            let levels = (size[0].max(size[1]).ilog2() + 1).min(9);
+            let bank = Filtered::new(device, &at.cloud_filter, size, levels, "Water and shore");
+            self.clouds = bank.level(0).clone();
+            let group = self
+                .opaque
+                .with_colour(device, &at.behind, &self.opaque.view, &bank.view);
+            Some((bank, group))
+        } else {
+            self.clouds = murk::Murk::picture(device, self.size);
+            None
+        };
+        // All other passes can only read the cloud level, including the one
+        // writing the shore. Clear it even when the old one was empty.
+        self.opaque.group =
+            self.opaque
+                .with_colour(device, &at.behind, &self.opaque.view, &self.clouds);
+        self.clear = false;
+    }
     fn new(device: &Device, at: &Layouts, size: [u32; 2]) -> Self {
         let copy = TextureUsages::COPY_SRC | TextureUsages::COPY_DST;
         let clouds = murk::Murk::picture(device, size);
@@ -642,6 +681,7 @@ impl Screen {
             clouds,
             clear: false,
             no_clouds,
+            bank: None,
             wet: None,
             gathered: None,
             gbuffer: None,
@@ -1238,7 +1278,7 @@ impl Renderer {
         if let Some(mirror) = &mut self.mirror {
             mirror.source = group(shadow, None);
         }
-        let sky = self.mirror.as_ref().map(|m| &m.view);
+        let sky = self.mirror.as_ref().map(|m| &m.image.view);
         self.plain = group(shadow, sky);
         self.lit = self
             .rays
@@ -1618,6 +1658,9 @@ impl Renderer {
             } else {
                 self.water = None;
                 self.screen.wet = None;
+                if self.screen.bank.is_some() {
+                    self.screen.water_maps(&gpu.device, &self.layouts, false);
+                }
                 self.screen.gathered = None;
                 self.port = Default::default();
                 self.dry_water.clone()
@@ -1857,7 +1900,7 @@ impl Renderer {
                     &gpu.device,
                     &self.layouts.scene,
                     Some(rays.shading(true)),
-                    self.mirror.as_ref().map(|m| &m.view),
+                    self.mirror.as_ref().map(|m| &m.image.view),
                 );
             }
             // Negative reach reserves the diffuse sky term for the bounce.
@@ -2080,6 +2123,13 @@ impl Renderer {
                 print_size,
                 &self.screen.no_clouds,
             ));
+        }
+        let rough_bank = water_look == WaterLook::Full
+            && lens.size[0].max(lens.size[1]) > 2
+            && dip.above
+            && wet_seen.as_ref().is_some_and(|seen| !seen.is_empty());
+        if rough_bank && self.screen.bank.is_none() {
+            self.screen.water_maps(&gpu.device, &self.layouts, true);
         }
         let murk_empty = self.water.as_ref().is_none_or(|w| w.murk.is_empty());
         if let Some(water) = &self.water
@@ -2542,6 +2592,25 @@ impl Renderer {
             self.totals = None;
         }
         self.meter.lap("opaque");
+        let water_view = if let Some((bank, group)) = screen.bank.as_ref().filter(|_| rough_bank) {
+            let mut p = pass(
+                cmd,
+                &mut self.meter,
+                "Shore in mirrors",
+                Some(bank.level(1)),
+                None,
+                true,
+            );
+            p.set_pipeline(&look.bank);
+            p.set_bind_group(0, plain_light, &[]);
+            p.set_bind_group(1, &screen.opaque.group, &[]);
+            p.draw(0..3, 0..1);
+            drop(p);
+            bank.filter_from(1, cmd, &mut self.meter, &look.cloud_filter, "Shore filter");
+            group
+        } else {
+            &screen.opaque.group
+        };
         if let (Some(water), Some(wet)) = (&self.water, wet.filter(|_| dip.below)) {
             // Glass stands in the water, so it is part of what lies behind it.
             screen.opaque.copy_to(cmd, &screen.resolved);
@@ -2640,6 +2709,7 @@ impl Renderer {
             if let Some(seen) = &wet_seen {
                 p.set_bind_group(0, lit, &[]);
                 p.set_pipeline(&look.water);
+                p.set_bind_group(1, water_view, &[]);
                 ground.draw(&mut p, seen);
             }
             if let Some(planet) = look.globe.get() {

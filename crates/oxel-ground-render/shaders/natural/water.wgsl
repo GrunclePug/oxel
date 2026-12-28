@@ -25,16 +25,17 @@ fn water_reach(w:Water, ray:vec3f, path:f32, level:u32)->f32 {
     let near=frame.phase.w;
     let steps=select(4,8,level>=3u);
     let step=path/f32(steps);
+    let line=water_line(w.p,ray);
     var before=-near;
     for(var i=1;i<steps;i++) {
         let t=step*f32(i);
-        let q=water_project(w.p+ray*t);
+        let q=water_point(line,t);
         if q.z<=near || water_visible(q.xy)<=0. { break; }
         let z=behind_depth(q.xy);
         let after=q.z*z-near;
         if after>=0. && (before<0. || after<step*z) {
-            let hit=water_cross(w.p,ray,t-step,t,before,after,3);
-            let h=water_project(w.p+ray*hit);
+            let hit=water_cross(line,t-step,t,before,after,3);
+            let h=water_point(line,hit);
             let seen=behind_depth(h.xy);
             let margin=max(0.003,3.*frame.focus.w*frame.viewport.w*h.z);
             if seen>0. && seen<w.z && abs(h.z-near/seen)<margin { return hit; }
@@ -171,7 +172,7 @@ fn style_water(w:Water) -> vec3f {
     let clouds=water_clouds(w,n);
     let through=(under+water_out(body.shine*(1.-trans)*(1.-cloud.sent)+cloud.sent)*inside*0.31831)*clouds.a+clouds.rgb;
     if w.cut { return through; }
-    let reflected=water_reflect_aniso(w.p,n,reflect(-v,n),v,var_uc,ripples.cone_var_uc,w.pixel,w.uv*frame.viewport.xy);
+    let reflected=water_reflect_aniso(w.p,n,reflect(-v,n),v,var_uc,ripples.cone_var_uc,w.pixel,through);
     // water_stands already measures the exposed area between grains.
     // Only filter the crossing of the waterline within this pixel.
     let coverage=smoothstep(1e-5,1e-5+max(1e-5,w.edge*0.75),d)*stand;
