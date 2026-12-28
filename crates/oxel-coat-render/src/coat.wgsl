@@ -15,7 +15,7 @@ struct CoatIn {
     @location(12) contact: vec3f,
     @location(9) plane: vec4f,   // for a tyre that the ground presses, see `Rubber`
     @location(10) other: vec4f,
-    @location(11) pressed: vec4f, // how far by each, 1 if it is pressed, and its size
+    @location(11) pressed: vec4f, // depths, mode (1 two planes, -1 single), size
 }
 struct CoatOut {
     @builtin(position) clip: vec4f,
@@ -34,12 +34,22 @@ struct CoatOut {
 fn coat_arm(a: CoatIn, layer: i32, turn: vec4f, offset: vec3f) -> vec3f {
     let own = coat_place(a.position, a.lift, a.home, layer);
     if a.pressed.z == 0. { return rotate_frame(own, turn); }
+    if a.pressed.z < 0. {
+        let plane = select(a.plane, a.other, layer == 3);
+        let arm = pressed_arm(a.position, rotate_frame(a.position, turn), plane);
+        return arm + rotate_frame(own - a.position, turn);
+    }
     let size = a.pressed.w;
     let tyre = Rubber(turn, vec4f(offset, size), a.plane, a.other, a.pressed.xy);
     let bent = rubber_point(tyre, a.position, rotate_frame(a.position * size, turn));
     return bent + rotate_frame(own - a.position, turn);
 }
 @vertex fn coat_shadow(a: CoatIn) -> @builtin(position) vec4f {
+    if a.pressed.z < 0. {
+        let own = coat_place(a.position, a.lift, a.home, 0);
+        let arm = pressed_arm(a.position, rotate_frame(a.position, a.turn), a.plane);
+        return shadow_clip(arm + rotate_frame(own - a.position, a.turn) + a.offset);
+    }
     return shadow_clip(rotate_frame(coat_place(a.position, a.lift, a.home, 0), a.turn) + a.offset);
 }
 fn coat_vertex(a: CoatIn) -> CoatOut {

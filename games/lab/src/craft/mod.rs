@@ -365,6 +365,8 @@ pub struct Shown {
     pub placed: u64,
     /// Their `shape` counts through the shapes of the card.
     pub parts: Vec<Part>,
+    /// Loaded tyres by index into parts. The wheel and coat share the plane.
+    pub contacts: Vec<(usize, oxel_ground_render::WheelPress)>,
     /// Its wheels, if they are drawn by somebody else.
     pub hubs: Vec<(Location, [f64; 4])>,
     /// Its own shapes in place of those of the card, as many as those, and a number that
@@ -430,6 +432,7 @@ impl Shown {
             velocity: [0.; 3],
             placed: 0,
             parts: vec![],
+            contacts: vec![],
             fitted: None,
             title: None,
             gauges: vec![],
@@ -503,6 +506,11 @@ impl Shown {
         }
         out.coat_from = self.coats.as_ref().map(|parts| (parts.clone(), t as f32));
         (out.at, out.turn) = between((self.at, self.turn), (next.at, next.turn), t);
+        for ((i, load), (j, old)) in out.contacts.iter_mut().zip(&self.contacts) {
+            if i == j {
+                *load = old.towards(*load, t as f32);
+            }
+        }
         if let (Some(a), Some(b)) = (&self.person, &next.person) {
             out.person = Some(a.blend(b, t));
         }

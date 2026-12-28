@@ -348,6 +348,7 @@ impl Craft for Rolls {
                 },
                 at,
             ),
+            contacts: self.kind.rig().contacts(v).collect(),
             seated: self
                 .manned
                 .then(|| self.kind.rig().driver(v, at, self.kind.sits))

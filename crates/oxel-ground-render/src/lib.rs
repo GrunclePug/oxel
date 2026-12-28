@@ -82,7 +82,7 @@ pub use picture::{Picture, Upscale};
 pub use rays::{Caster, Casters, Corners};
 pub use shroud::Shrouding;
 pub use skylight::{Day, Skylight};
-pub use solids::{Part, SolidVertex, Solids};
+pub use solids::{Part, SolidVertex, Solids, WheelPress};
 pub use style::{MINERALS, Style};
 pub use visibility::{Amount, Ball, Count, Culling, View, Visibility};
 pub use wakes::{WAKE_SIDE, WAKES, Wake};

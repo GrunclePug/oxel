@@ -8,7 +8,7 @@ use super::{
 use crate::Shape;
 use glam::{DQuat, DVec3};
 use oxel_ground::Location;
-use oxel_ground_render::{Gpu, Light, Part, SolidVertex, Solids};
+use oxel_ground_render::{Gpu, Light, Part, SolidVertex, Solids, WheelPress};
 use oxel_vehicle::{Build, Vehicle};
 use oxel_walker::skeleton::Pose;
 use serde_json::{Value, json};
@@ -138,6 +138,9 @@ impl Rig {
             part.key = i as u64 + 1;
         }
         solids.show(parts);
+        for (part, load) in self.contacts(v) {
+            solids.press(part as u64 + 1, load);
+        }
         solids.lights = self.lights(v, at, shows.manned);
     }
 
@@ -383,8 +386,7 @@ impl Rig {
         parts
     }
     /// Which of them turn with a wheel, and with which.
-    #[cfg(test)]
-    pub fn rolling(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+    fn rolling(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         let mut next = 0;
         let drawn = self.links.iter().filter(|l| l.shape.is_some());
         drawn.filter_map(move |link| {
@@ -394,6 +396,30 @@ impl Rig {
                 On::Wheel(wheel) => Some((part, wheel)),
                 _ => None,
             }
+        })
+    }
+    /// Strongest support at each hub, in the order of [Self::parts]. The
+    /// plane goes through the witness on the rubber, also in a banked turn.
+    pub fn contacts<'a>(
+        &'a self,
+        v: &'a Vehicle,
+    ) -> impl Iterator<Item = (usize, WheelPress)> + 'a {
+        self.rolling().map(|(part, i)| {
+            let w = &v.wheels[i];
+            if !w.grounded {
+                return (part, WheelPress::default());
+            }
+            let p = &w.patches[0];
+            let (out, point) = if p.load > 0. {
+                (p.normal, p.point)
+            } else {
+                (w.normal, w.point)
+            };
+            let normal = vec(out).normalize_or(DVec3::Y);
+            let distance = normal.dot(vec(w.position) - vec(point));
+            let rim = w.mount.tyre.rim;
+            let axis = normal * (rim[0][0] + rim[1][0]);
+            (part, WheelPress(axis.extend(distance).as_vec4().to_array()))
         })
     }
     /// Walk every drawn part in order and fold its coat load into body or wheel axes.
@@ -693,6 +719,63 @@ mod tests {
             assert!(!rig.parts(&v, manned, Location::ZERO).is_empty());
         }
     }
+    #[test]
+    fn the_loaded_tread_meets_the_ground_without_moving_the_rim() {
+        use oxel_ground::systems::ground::{Ground, Surface};
+        use oxel_vehicle::{Controls, Road, TyreKind};
+        struct Level;
+        impl Ground for Level {
+            fn sample(&self, _: f64, _: f64) -> Surface {
+                Surface::default()
+            }
+        }
+        impl Road for Level {}
+
+        let mut misses = vec![];
+        for kind in crate::kinds() {
+            let rig = kind.rig();
+            let mut v = Vehicle::new(kind.build()).put(0., 0., 0., &Level);
+            let input = Controls {
+                brake: true,
+                tyre: TyreKind::AllTerrain,
+                ..Default::default()
+            };
+            for _ in 0..90 {
+                v.step(1. / 60., input, &mut Level);
+            }
+            let at = Location::ZERO.translated(v.position);
+            let parts = rig.parts(&v, Shows { manned: true }, at);
+            for ((part, i), (loaded, press)) in rig.rolling().zip(rig.contacts(&v)) {
+                assert_eq!(part, loaded);
+                let wheel = &v.wheels[i];
+                assert!(wheel.grounded);
+                let rim = wheel.mount.tyre.rim[0][0];
+                let at = parts[part].at.relative_to(Location::ZERO);
+                let turn = DQuat::from_array(parts[part].turn);
+                let shape = &rig.shapes[parts[part].shape];
+                assert!(shape.rubber);
+                let mut low = f64::INFINITY;
+                for vertex in &shape.corners {
+                    let local = vec(vertex.position.map(f64::from));
+                    let arm = turn * local;
+                    let [x, y, z, d] = press.0.map(f64::from);
+                    let plane = DVec3::new(x, y, z);
+                    let n = plane.normalize();
+                    let stroke = (local.y.hypot(local.z) - plane.length()).max(0.);
+                    let bent = arm + n * (-arm.dot(n) - d).clamp(0., stroke);
+                    if local.y.hypot(local.z) <= rim {
+                        assert_eq!(arm, bent);
+                    }
+                    low = low.min(at[1] + bent.y);
+                }
+                if low.abs() > 0.002 {
+                    misses.push((kind.key, i, (low * 1e3).round()));
+                }
+            }
+        }
+        assert!(misses.is_empty(), "clearance in mm {misses:?}");
+    }
+
     #[test]
     fn sedan_lenses_instruments_and_wheels_follow_the_chassis() {
         let rig = &crate::SEDAN.rig;

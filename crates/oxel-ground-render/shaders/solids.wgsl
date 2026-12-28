@@ -6,6 +6,7 @@ struct SolidIn {
     @location(3) finish:vec4f,  // roughness, metal, own light, clear coat
     @location(4) turn:vec4f,
     @location(5) offset:vec3f,
+    @location(9) load:vec4f,
 }
 struct SolidOut {
     @builtin(position) clip:vec4f,
@@ -28,11 +29,11 @@ struct SolidGbufOut {
     @location(6) @interpolate(flat) has_prev:f32,
 }
 @vertex fn solid_shadow(a:SolidIn)->@builtin(position) vec4f {
-    return shadow_clip(rotate_frame(a.position,a.turn)+a.offset);
+    return shadow_clip(pressed_arm(a.position,rotate_frame(a.position,a.turn),a.load)+a.offset);
 }
 fn solid_eval(a:SolidIn)->SolidOut {
     var o:SolidOut;
-    o.p=rotate_frame(a.position,a.turn)+a.offset;
+    o.p=pressed_arm(a.position,rotate_frame(a.position,a.turn),a.load)+a.offset;
     o.normal=rotate_frame(a.normal,a.turn);
     o.clip=frame.view_proj*vec4f(o.p,1.);
     o.colour=a.colour;
@@ -48,9 +49,10 @@ fn solid_eval(a:SolidIn)->SolidOut {
     @location(6) prev_position:vec3f,
     @location(7) prev_turn:vec4f,
     @location(8) prev_offset:vec4f,
+    @location(10) prev_load:vec4f,
 )->SolidGbufOut {
     let base=solid_eval(a);
-    let prev_p=rotate_frame(prev_position,prev_turn)+prev_offset.xyz;
+    let prev_p=pressed_arm(prev_position,rotate_frame(prev_position,prev_turn),prev_load)+prev_offset.xyz;
     return SolidGbufOut(base.clip,base.p,base.normal,base.colour,base.finish,base.at,prev_p,prev_offset.w);
 }
 // How the skin of dried paint waves, as slopes: orange peel, 10 and 5 mm from crest to crest.

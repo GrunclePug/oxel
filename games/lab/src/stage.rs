@@ -171,6 +171,13 @@ fn coat(
             let sample = coated.sample(craft.coat_from.as_ref(), part);
             layers.show(gpu, coated, sample, at, turn);
         }
+        if let Some(coats) = &craft.coats {
+            for &(part, load) in &craft.contacts {
+                if let Some(Some(coated)) = coats.get(part) {
+                    layers.press(coated, load);
+                }
+            }
+        }
     }
     for trunk in tree_coats {
         layers.show(gpu, &trunk.coated, trunk.sample(), trunk.at, trunk.turn);
@@ -187,6 +194,9 @@ impl Cast {
     ) {
         let mut parts = self.poles.parts(gpu, &mut self.solids, poles);
         let visitors = remote.map_or(&[][..], |r| r.guests.as_slice());
+        let key = |craft: &Shown, ci: usize, pi: usize| {
+            ((craft.placed.wrapping_add(1)) << 32) | ((ci as u64 + 1) << 16) | (pi as u64 + 1)
+        };
         for (ci, craft) in crafts.iter().chain(visitors).enumerate() {
             if let Some(i) = FLEET.iter().position(|card| card == craft.card) {
                 let first = self.shapes(gpu, i);
@@ -199,9 +209,7 @@ impl Cast {
                     }
                 }
                 parts.extend(craft.parts.iter().enumerate().map(|(pi, part)| Part {
-                    key: ((craft.placed.wrapping_add(1)) << 32)
-                        | ((ci as u64 + 1) << 16)
-                        | (pi as u64 + 1),
+                    key: key(craft, ci, pi),
                     shape: first + part.shape,
                     ..*part
                 }));
@@ -214,12 +222,12 @@ impl Cast {
         }
         self.solids.show(parts);
         self.lights.clear();
-        self.lights.extend(
-            crafts
-                .iter()
-                .chain(visitors)
-                .flat_map(|c| c.lights.iter().copied()),
-        );
+        for (ci, craft) in crafts.iter().chain(visitors).enumerate() {
+            for &(part, load) in &craft.contacts {
+                self.solids.press(key(craft, ci, part), load);
+            }
+            self.lights.extend_from_slice(&craft.lights);
+        }
         let within = desk.in_a_head().then_some(desk.craft);
         self.people.show(
             &people(crafts, within)

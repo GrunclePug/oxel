@@ -5,7 +5,7 @@ use glam::Vec3;
 use oxel_coat::{Base, Coat, Finish, Load, Spot, Surface, shapes::Mesh};
 use oxel_coat_render::{Bend, Coats, Sample, Snapshot};
 use oxel_ground::Location;
-use oxel_ground_render::Gpu;
+use oxel_ground_render::{Gpu, WheelPress};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     sync::{Arc, Weak},
@@ -279,10 +279,21 @@ impl Layers {
     }
     /// How the ground presses the part that wears this coat, as that is drawn now.
     pub fn bend(&mut self, coated: &Coated, bend: Option<Bend>) {
-        let mut all = self.layers.iter();
-        if let Some((_, layer)) = all.find(|(c, _)| Arc::ptr_eq(c, &coated.layer)) {
-            self.coats.bend(*layer, bend);
+        if let Some(layer) = self.layer_of(coated) {
+            self.coats.bend(layer, bend);
         }
+    }
+    /// The same contact as the underlying fleet wheel.
+    pub fn press(&mut self, coated: &Coated, load: WheelPress) {
+        if let Some(layer) = self.layer_of(coated) {
+            self.coats.press(layer, load);
+        }
+    }
+    fn layer_of(&self, coated: &Coated) -> Option<usize> {
+        self.layers
+            .iter()
+            .find(|(c, _)| Arc::ptr_eq(c, &coated.layer))
+            .map(|(_, layer)| *layer)
     }
 }
 

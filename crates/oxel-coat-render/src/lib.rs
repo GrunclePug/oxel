@@ -29,6 +29,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Mat4, Quat, Vec3};
 use oxel_coat::{Coat, Finish, Stuff, Surface, TEXELS, TILE, shapes::Mesh};
 use oxel_ground::Location;
+use oxel_ground_render::WheelPress;
 use oxel_ground_render::{
     Actors, Ball, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, MOTION, Meter,
     OCCLUDERS, SAMPLES, Scene, View, Visibility, camera::FAR, checked,
@@ -52,6 +53,12 @@ pub struct Bend {
     pub pressed: [f32; 2],
     /// Of the tyre over that of its model.
     pub size: f32,
+}
+
+#[derive(Clone, Copy)]
+enum Support {
+    Pair(Bend),
+    Single(WheelPress),
 }
 
 /// What a thing looks like where nothing sticks to it.
@@ -84,7 +91,7 @@ struct Place {
     prev_turn: [f32; 4],
     prev_offset: [f32; 4],
     planes: [[f32; 4]; 2],
-    /// How far each presses, 1 if they do, and the size of the tyre.
+    /// Depths, mode (1 for two planes, -1 for one) and scale.
     pressed: [f32; 4],
 }
 /// Layers of the texture, see `coat.wgsl`.
@@ -129,7 +136,8 @@ struct Thing {
     raised: Option<rays::Raised>,
     previous: Option<(Location, [f64; 4])>,
     at: Option<(Location, [f64; 4])>,
-    bend: Option<Bend>,
+    bend: Option<Support>,
+    last_load: WheelPress,
 }
 struct Pipelines {
     opaque: RenderPipeline,
@@ -284,7 +292,13 @@ impl Coats {
     /// What presses a thing from now on.
     pub fn bend(&mut self, thing: usize, bend: Option<Bend>) {
         if let Some(thing) = &mut self.things[thing] {
-            thing.bend = bend;
+            thing.bend = bend.map(Support::Pair);
+        }
+    }
+    /// The one support of a wheel drawn by the solids renderer.
+    pub fn press(&mut self, thing: usize, load: WheelPress) {
+        if let Some(thing) = &mut self.things[thing] {
+            thing.bend = Some(Support::Single(load));
         }
     }
     /// No thing has this shape any more.
@@ -389,6 +403,7 @@ impl Coats {
             raised: None,
             at: None,
             bend: None,
+            last_load: WheelPress::default(),
         };
         if free.is_none() {
             self.things.push(None);
@@ -932,10 +947,17 @@ impl Actors for Coats {
             };
             let near = scene.lens.eye.distance(offset.into()) < SEEN;
             thing.soft = false;
-            if let Some(bend) = thing.bend.filter(|_| near && shape.soft.is_some()) {
-                thing.soft = true;
-                place.planes = bend.planes;
-                place.pressed = [bend.pressed[0], bend.pressed[1], 1., bend.size];
+            match thing.bend {
+                Some(Support::Pair(bend)) if near && shape.soft.is_some() => {
+                    thing.soft = true;
+                    place.planes = bend.planes;
+                    place.pressed = [bend.pressed[0], bend.pressed[1], 1., bend.size];
+                }
+                Some(Support::Single(load)) => {
+                    place.planes = [load.0, thing.last_load.0];
+                    place.pressed[2] = -1.;
+                }
+                _ => {}
             }
             if !scene.settings.cut
                 && let Some((at, turn)) = thing.previous
@@ -1053,6 +1075,9 @@ impl Actors for Coats {
     fn finish_picture(&mut self, encoder: &mut CommandEncoder) {
         for thing in self.things.iter_mut().flatten() {
             thing.previous = if thing.eye { thing.at } else { None };
+            if let Some(Support::Single(load)) = thing.bend {
+                thing.last_load = load;
+            }
             if thing.eye && std::mem::take(&mut thing.changed) {
                 let maps = &thing.maps;
                 encoder.copy_texture_to_texture(

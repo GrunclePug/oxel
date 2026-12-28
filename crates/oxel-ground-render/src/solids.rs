@@ -41,6 +41,30 @@ pub struct Part {
     pub turn: [f64; 4],
 }
 
+/// Support of a wheel at its hub, shared with the coat that rides on it.
+/// xyz is the outward unit normal times the radius of the rigid rim, w
+/// the signed distance to the plane. A zero normal means no contact.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct WheelPress(pub [f32; 4]);
+
+impl WheelPress {
+    /// Interpolate a moving plane without changing the radius of the rim.
+    pub fn towards(self, next: Self, t: f32) -> Self {
+        let a = Vec3::from_slice(&self.0);
+        let b = Vec3::from_slice(&next.0);
+        if a == Vec3::ZERO || b == Vec3::ZERO {
+            return next;
+        }
+        let rim = b.length();
+        let n = a.lerp(b, t).normalize_or(b / rim);
+        let d = self.0[3] + t * (next.0[3] - self.0[3]);
+        Self((n * rim).extend(d).to_array())
+    }
+}
+
+type Previous = (usize, Location, [f64; 4], WheelPress);
+
 /// What of a shape one sees.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sort {
@@ -71,6 +95,7 @@ struct Shape {
 struct Instance {
     turn: [f32; 4],
     offset: [f32; 3],
+    load: WheelPress,
 }
 
 #[repr(C)]
@@ -79,6 +104,7 @@ struct PrevInstance {
     turn: [f32; 4],
     /// xyz in current anchor, w = 1 if known in last frame else 0.
     offset: [f32; 4],
+    load: WheelPress,
 }
 
 struct Pipelines {
@@ -102,8 +128,9 @@ pub struct Solids {
     path: bool,
     shapes: Vec<Shape>,
     parts: Vec<Part>,
-    next_parts: HashMap<u64, (usize, Location, [f64; 4])>,
-    prev_parts: HashMap<u64, (usize, Location, [f64; 4])>,
+    next_parts: HashMap<u64, Previous>,
+    prev_parts: HashMap<u64, Previous>,
+    loads: HashMap<u64, WheelPress>,
     /// What of them is near enough, in the order of `draws`.
     placed: Vec<Instance>,
     instances: Option<Buffer>,
@@ -215,10 +242,15 @@ impl Solids {
     }
     /// What the next frames show, instead of what they showed before.
     pub fn show(&mut self, parts: impl IntoIterator<Item = Part>) {
+        self.loads.clear();
         self.parts.clear();
         self.parts.extend(parts);
         // One draw per shape.
         self.parts.sort_by_key(|p| p.shape);
+    }
+    /// After [Self::show], give the wheel with this [Part::key] its support.
+    pub fn press(&mut self, key: u64, load: WheelPress) {
+        self.loads.insert(key, load);
     }
     fn draw(
         &self,
@@ -433,7 +465,7 @@ impl Actors for Solids {
                 Some(VertexBufferLayout {
                     array_stride: size_of::<Instance>() as u64,
                     step_mode: VertexStepMode::Instance,
-                    attributes: &vertex_attr_array![4=>Float32x4,5=>Float32x3],
+                    attributes: &vertex_attr_array![4=>Float32x4,5=>Float32x3,9=>Float32x4],
                 }),
             ];
             let gbuf_buffers = [
@@ -447,7 +479,7 @@ impl Actors for Solids {
                 Some(VertexBufferLayout {
                     array_stride: size_of::<PrevInstance>() as u64,
                     step_mode: VertexStepMode::Instance,
-                    attributes: &vertex_attr_array![7=>Float32x4,8=>Float32x4],
+                    attributes: &vertex_attr_array![7=>Float32x4,8=>Float32x4,10=>Float32x4],
                 }),
             ];
             Gpu::render_pipeline(
@@ -636,16 +668,23 @@ impl Actors for Solids {
                 Some((shape, range)) if *shape == part.shape => range.end = i + 1,
                 _ => self.draws.push((part.shape, i..i + 1)),
             }
+            let load = if self.shapes[part.shape].single_sided {
+                self.loads.get(&part.key).copied().unwrap_or_default()
+            } else {
+                WheelPress::default()
+            };
             instances.push(Instance {
                 turn: Quat::from_array(part.turn.map(|v| v as f32))
                     .normalize()
                     .to_array(),
                 offset: at.map(|v| v as f32),
+                load,
             });
             if wants_targets {
                 let prev = if part.key != 0
                     && self.shapes[part.shape].prev_vert_valid
-                    && let Some(&(prev_shape, prev_at, prev_turn)) = self.prev_parts.get(&part.key)
+                    && let Some(&(prev_shape, prev_at, prev_turn, prev_load)) =
+                        self.prev_parts.get(&part.key)
                     && prev_shape == part.shape
                 {
                     let p = prev_at.relative_to(scene.mesh.anchor);
@@ -654,11 +693,13 @@ impl Actors for Solids {
                             .normalize()
                             .to_array(),
                         offset: [p[0] as f32, p[1] as f32, p[2] as f32, 1.],
+                        load: prev_load,
                     }
                 } else {
                     PrevInstance {
                         turn: [0., 0., 0., 1.],
                         offset: [0., 0., 0., 0.],
+                        load: WheelPress::default(),
                     }
                 };
                 prev_out.push(prev);
@@ -668,7 +709,7 @@ impl Actors for Solids {
                     || view.sees(instances[i as usize].ball(&self.shapes[part.shape])))
             {
                 self.next_parts
-                    .insert(part.key, (part.shape, part.at, part.turn));
+                    .insert(part.key, (part.shape, part.at, part.turn, load));
             }
         }
         let bytes: &[u8] = bytemuck::cast_slice(&instances);
