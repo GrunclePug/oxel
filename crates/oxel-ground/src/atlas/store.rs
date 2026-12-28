@@ -122,9 +122,14 @@ struct Writer {
     disk: Mutex<()>,
     db: WorldStore,
     cloud_band: oxel_chunks::Band,
-    collected_at: std::sync::atomic::AtomicU64,
     site: Site,
     state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct Writing {
+    originals: KeyMap<Vec<GroundCell>>,
+    space: slot::Space,
 }
 
 fn address([x, z]: Key) -> Address {
@@ -159,8 +164,9 @@ impl Writer {
         dirty: &[(Key, Tile)],
         ledger: balance::Transfer,
         air: Option<(&mut clouds::Cursor, clouds::Snapshot)>,
-        originals: &mut KeyMap<Vec<GroundCell>>,
+        writing: &mut Writing,
     ) -> io::Result<()> {
+        let originals = &mut writing.originals;
         let parent = self.db.head()?;
         let sources = ledger.supplies();
         let mut saved = Vec::with_capacity(dirty.len());
@@ -215,7 +221,9 @@ impl Writer {
         };
         if !edits.is_empty() || !sources.is_empty() {
             let root = self.db.prepare(parent, &edits, &sources)?;
-            self.make_room(parent.version, root.bytes())?;
+            writing
+                .space
+                .make_room(&self.db, parent.version, root.bytes())?;
             self.db.publish(root)?;
         }
         if let Some((cursor, next)) = advance {
@@ -226,7 +234,7 @@ impl Writer {
 
     fn run(&self, rx: mpsc::Receiver<Work>) {
         let mut cursor = clouds::Cursor::default();
-        let mut originals = KeyMap::default();
+        let mut writing = Writing::default();
         let mut after = None;
         while let Some(job) = next_work(&rx, after) {
             #[cfg(test)]
@@ -252,7 +260,7 @@ impl Writer {
                     &dirty,
                     ledger,
                     air.map(|snapshot| (&mut cursor, snapshot)),
-                    &mut originals,
+                    &mut writing,
                 );
                 let mut state = self.state.lock().expect("store lock");
                 if let Err(error) = result {
@@ -334,7 +342,6 @@ impl Store {
             disk: Mutex::new(()),
             db,
             cloud_band,
-            collected_at: Default::default(),
             site,
             state: Mutex::new(State {
                 pending: KeyMap::default(),
