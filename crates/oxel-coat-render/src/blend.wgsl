@@ -14,10 +14,13 @@ fn endpoint(id: u32, spot: u32, lane: u32) -> Pixel {
     if id == 0u { return Pixel(); }
     if id == 1u { return history[spot].a; }
     if id == 2u { return history[spot].b; }
-    let start = packet[0] + ((id - 3u) * 64u + lane) * 6u;
+    let start = packet[0] + (id & 0x7fffffffu) - 3u + lane;
     var p: Pixel;
-    for (var i = 0u; i < 6u; i++) {
-        p.words[i] = packet[start + i];
+    p.words[0] = packet[start];
+    if (id & 0x80000000u) == 0u {
+        for (var i = 1u; i < 6u; i++) {
+            p.words[i] = packet[start + 64u * i];
+        }
     }
     return p;
 }

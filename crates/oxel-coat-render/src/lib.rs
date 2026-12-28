@@ -543,8 +543,10 @@ fn refined(corners: &[Corner], indices: &[u32]) -> (Vec<Corner>, Vec<u32>) {
 
 /// What one texel of a coat looks like.
 fn texel(coat: &Coat, spot: u32) -> [Texel; LAYERS as usize] {
-    if coat.is_spot_empty(spot) {
-        return [[half::f16::ZERO; 4]; LAYERS as usize];
+    if let Some(water) = coat.clear_water(spot) {
+        let mut pixel = [[half::f16::ZERO; 4]; LAYERS as usize];
+        pixel[0][1] = half::f16::from_f32(water);
+        return pixel;
     }
     let stock = coat.stock(spot);
     let sear = coat.sear_at(spot);
@@ -562,14 +564,15 @@ fn texel(coat: &Coat, spot: u32) -> [Texel; LAYERS as usize] {
     let solid: f32 = stock.kg[..4].iter().sum();
     let water = stock.kg[Stuff::Water as usize] - free;
     let wet = (water / (0.3 * solid + 0.07 * stock.kg[Stuff::Snow as usize]).max(1e-6)).min(1.);
-    let share = cover(soil) / soil.max(1e-9);
+    let hidden = cover(soil);
+    let share = hidden / soil.max(1e-9);
     let [g, s, d, m] = minerals.map(|v| v * share);
     [
         [deep, free, wet, cover(snow)],
         [g, s, d, m],
         [
             stock.kg[Stuff::Ice as usize],
-            cover(soil),
+            hidden,
             cover(stock.hides_soot()),
             sear,
         ],

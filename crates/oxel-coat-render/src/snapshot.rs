@@ -6,26 +6,52 @@ use std::sync::Arc;
 mod stains;
 
 type Pixel = [Texel; LAYERS as usize];
-const CLEAR: Pixel = [[half::f16::ZERO; 4]; LAYERS as usize];
+// The unpacker reads one word across all lanes at a time. Clear
+// water only needs the first word, containing height and free water.
+const WORDS: usize = 6;
+type Planes = [[u32; TEXELS]; WORDS];
+
+fn put(planes: &mut Planes, i: usize, pixel: Pixel) {
+    let words: [u32; WORDS] = bytemuck::cast(pixel);
+    for (dest, word) in planes.iter_mut().zip(words) {
+        dest[i] = word;
+    }
+}
 
 #[derive(Debug)]
 pub(super) struct Tile {
-    pub pixels: [Pixel; TEXELS],
+    planes: Planes,
+    short: bool,
     lift: f32,
 }
 
 impl Tile {
-    fn new(pixels: [Pixel; TEXELS]) -> Self {
+    fn new(planes: Planes) -> Self {
         // Positive finite halves have the same order as their unsigned bits.
-        let bits = pixels
+        let bits = planes[0]
             .iter()
-            .map(|p| p[0][0].to_bits() & 0x7fff)
+            .map(|&w| bytemuck::cast::<_, [u16; 2]>(w)[0] & 0x7fff)
             .max()
             .unwrap_or(0);
+        let short = planes[1..] == EMPTY.planes[1..];
         Self {
-            pixels,
+            planes,
+            short,
             lift: half::f16::from_bits(bits).to_f32(),
         }
+    }
+
+    fn pixel(&self, i: usize) -> Pixel {
+        let words: [u32; WORDS] = std::array::from_fn(|k| self.planes[k][i]);
+        bytemuck::cast(words)
+    }
+
+    pub(super) fn bytes(&self) -> &[u8] {
+        bytemuck::cast_slice(if self.short {
+            &self.planes[..1]
+        } else {
+            &self.planes
+        })
     }
 }
 
@@ -87,26 +113,25 @@ impl Snapshot {
         let draw = |&(place, mut spots): &(u32, u64)| {
             let first = place * TEXELS as u32;
             let old = tiles.get(place as usize).and_then(Option::as_ref);
-            let mut pixels = if spots != u64::MAX {
-                old.map_or(EMPTY.pixels, |t| t.pixels)
+            let mut planes = if spots != u64::MAX {
+                old.map_or(EMPTY.planes, |t| t.planes)
             } else {
-                EMPTY.pixels
+                EMPTY.planes
             };
             while spots != 0 {
                 let i = spots.trailing_zeros();
                 spots &= spots - 1;
-                pixels[i as usize] = texel(coat, first + i);
+                put(&mut planes, i as usize, texel(coat, first + i));
             }
             // The half floats are sent as bits. Compare exactly those bytes
             // without widening all the channels back into full floats.
-            let same =
-                |tile: &Tile| bytemuck::bytes_of(&tile.pixels) == bytemuck::bytes_of(&pixels);
+            let same = |tile: &Tile| tile.planes == planes;
             let tile = if let Some(old) = old.filter(|t| same(t)) {
                 Some(old.clone())
             } else if same(&EMPTY) {
                 None
             } else {
-                Some(Arc::new(Tile::new(pixels)))
+                Some(Arc::new(Tile::new(planes)))
             };
             (place as usize, tile)
         };
@@ -207,8 +232,8 @@ impl Sample {
     pub(super) fn pixel(&self, spot: u32) -> Pixel {
         let [a, b] = self.tiles(spot / TEXELS as u32);
         let i = spot as usize % TEXELS;
-        let first = a.pixels[i];
-        let last = b.pixels[i];
+        let first = a.pixel(i);
+        let last = b.pixel(i);
         std::array::from_fn(|k| {
             std::array::from_fn(|j| {
                 let x = first[k][j].to_f32();
@@ -220,7 +245,8 @@ impl Sample {
 }
 
 pub(super) static EMPTY: Tile = Tile {
-    pixels: [CLEAR; TEXELS],
+    planes: [[0; TEXELS]; WORDS],
+    short: true,
     lift: 0.,
 };
 

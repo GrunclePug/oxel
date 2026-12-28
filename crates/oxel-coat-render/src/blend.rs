@@ -46,8 +46,9 @@ pub(super) struct Batch {
     sent: usize,
 }
 
-/// 0 clears, 1 and 2 refer to the last picture, 3 and up to new tiles.
-fn endpoint<'a>(tile: &'a Tile, old: [&Tile; 2], send: &mut Vec<&'a Tile>) -> u32 {
+/// 0 clears, 1 and 2 refer to the last picture, 3 and up index the
+/// new words. A set high bit asks the card to zero the last five planes.
+fn endpoint<'a>(tile: &'a Tile, old: [&Tile; 2], send: &mut Vec<&'a [u8]>, words: &mut u32) -> u32 {
     if std::ptr::eq(tile, &EMPTY) {
         0
     } else if std::ptr::eq(tile, old[0]) {
@@ -55,8 +56,11 @@ fn endpoint<'a>(tile: &'a Tile, old: [&Tile; 2], send: &mut Vec<&'a Tile>) -> u3
     } else if std::ptr::eq(tile, old[1]) {
         2
     } else {
-        send.push(tile);
-        send.len() as u32 + 2
+        let data = tile.bytes();
+        let start = *words + 3;
+        *words += (data.len() / 4) as u32;
+        send.push(data);
+        start | (u32::from(data.len() < BYTES) << 31)
     }
 }
 
@@ -81,6 +85,7 @@ impl Batch {
     pub fn upload(&mut self, gpu: &Gpu, shapes: &[Option<Shape>], things: &mut [Option<Thing>]) {
         self.pending = false;
         let mut send = vec![];
+        let mut words = 0;
         let headers = &mut self.headers;
         // Word 0 points to the pixels, the others to each part's commands.
         headers.clear();
@@ -113,11 +118,11 @@ impl Batch {
             for &place in &self.due {
                 let previous = old.tiles(place);
                 let [a, b] = sample.tiles(place);
-                let from = endpoint(a, previous, &mut send);
+                let from = endpoint(a, previous, &mut send, &mut words);
                 let to = if std::ptr::eq(a, b) {
                     from
                 } else {
-                    endpoint(b, previous, &mut send)
+                    endpoint(b, previous, &mut send, &mut words)
                 };
                 headers.extend([place, from, to, sample.t.to_bits()]);
             }
@@ -132,7 +137,7 @@ impl Batch {
         }
         headers[0] = headers.len() as u32;
         let header_bytes: &[u8] = bytemuck::cast_slice(headers);
-        let size = (header_bytes.len() + send.len() * BYTES) as u64;
+        let size = header_bytes.len() as u64 + 4 * u64::from(words);
         let grew = self.buffer.as_ref().is_none_or(|b| b.size() < size);
         if grew {
             self.buffer = Some(gpu.device.create_buffer(&BufferDescriptor {
@@ -149,10 +154,10 @@ impl Batch {
             .expect("allocated the packet");
         view.slice(..header_bytes.len())
             .copy_from_slice(header_bytes);
-        for (i, tile) in send.into_iter().enumerate() {
-            let at = header_bytes.len() + i * BYTES;
-            view.slice(at..at + BYTES)
-                .copy_from_slice(bytemuck::cast_slice(&tile.pixels));
+        let mut at = header_bytes.len();
+        for data in send {
+            view.slice(at..at + data.len()).copy_from_slice(data);
+            at += data.len();
         }
         drop(view);
         self.init(&gpu.device);
@@ -245,10 +250,17 @@ mod tests {
         let surface = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, 0.03));
         let mut coats = Coats::default();
         let shape = coats.shape(&gpu, &mesh, &surface);
-        let layers = [coats.layer(&gpu, shape), coats.layer(&gpu, shape)];
+        let layers: [_; 3] = std::array::from_fn(|_| coats.layer(&gpu, shape));
         let mut coat = Coat::new(surface.clone(), Base::PAINT);
         let clean = Snapshot::default();
         coat.spread(Stuff::Water, 0.1, 1., |_| true);
+        let water = clean.next(&coat);
+        let sample = water.sample();
+        assert!(!sample.clean());
+        assert!(
+            (0..surface.tiles() as u32)
+                .all(|place| sample.tiles(place)[0].bytes().len() == 4 * TEXELS)
+        );
         coat.spread(Stuff::Dirt, 0.4, 0.3, |p| p[1] < 0.);
         let damp = clean.next(&coat);
         coat.spread(Stuff::Snow, 4., 0.3, |p| p[0] < 0.);
@@ -290,6 +302,8 @@ mod tests {
             (damp.sample(), false),
             (clean.sample(), false),
             (wet.sample(), true),
+            (water.sample(), true),
+            (water.towards(&wet, 0.5), true),
         ] {
             for layer in layers {
                 coats.show_sample(
@@ -305,7 +319,7 @@ mod tests {
             let mut cmd = gpu.device.create_command_encoder(&Default::default());
             coats.resolve(&mut cmd, &mut Meter::default());
             gpu.queue.submit([cmd.finish()]);
-            for (layer, channel) in layers.into_iter().zip([0, 2]) {
+            for (layer, channel) in layers.into_iter().zip([0, 1, 2]) {
                 let mut cmd = gpu.device.create_command_encoder(&Default::default());
                 let image = &coats.things[layer].as_ref().unwrap().maps;
                 let mut src = image.as_image_copy();
