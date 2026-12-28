@@ -3,7 +3,7 @@
 use crate::{Shape, truck};
 use glam::Vec3;
 use oxel_coat::{Base, Coat, Load, Spot, Surface, shapes::Mesh};
-use oxel_coat_render::{Coats, Sample, Snapshot};
+use oxel_coat_render::{Bend, Coats, Sample, Snapshot};
 use oxel_ground::Location;
 use oxel_ground_render::Gpu;
 use std::{
@@ -14,6 +14,8 @@ use std::{
 /// A shape with the texture that lies over it.
 #[derive(Debug)]
 pub struct Cut {
+    /// The ground presses it out of shape where it is drawn.
+    pub bends: bool,
     pub mesh: Mesh,
     pub surface: Arc<Surface>,
     /// Its triangles from here on are glass.
@@ -107,6 +109,7 @@ impl Cut {
             glass: if shape.glass { 0 } else { mesh.triangles.len() },
             mesh,
             mark: mark(shape),
+            bends: false,
             base: if shape.glass {
                 Base::GLASS
             } else if shape.rubber {
@@ -133,7 +136,12 @@ pub fn pickup() -> Cuts {
         })
     });
     let wheel = truck::wheel().ok();
-    let wheel = wheel.and_then(|w| Cut::new(&w, metres(WHEEL)));
+    let wheel = wheel.and_then(|w| {
+        Some(Cut {
+            bends: true,
+            ..Cut::new(&w, metres(WHEEL))?
+        })
+    });
     Arc::new([cut, wheel].map(|c| c.map(Arc::new)))
 }
 /// The same for any shapes, with the old ones of those that stay as they are. Two that are
@@ -255,6 +263,9 @@ impl Layers {
                 let cut = &coated.cut;
                 let shape = coats.shape(gpu, &cut.mesh, &cut.surface);
                 coats.glaze(shape, cut.glass);
+                if cut.bends {
+                    coats.soften(gpu, shape);
+                }
                 self.cuts.push((own, shape));
                 shape
             });
@@ -263,5 +274,12 @@ impl Layers {
             layer
         };
         coats.show_sample(gpu, layer, sample, at, turn);
+    }
+    /// How the ground presses the part that wears this coat, as that is drawn now.
+    pub fn bend(&mut self, coated: &Coated, bend: Option<Bend>) {
+        let mut all = self.layers.iter();
+        if let Some((_, layer)) = all.find(|(c, _)| Arc::ptr_eq(c, &coated.layer)) {
+            self.coats.bend(*layer, bend);
+        }
     }
 }

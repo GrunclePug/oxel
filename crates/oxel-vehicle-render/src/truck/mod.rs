@@ -9,6 +9,7 @@ use crate::{
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, DQuat, DVec3, Mat4, Quat, Vec3};
+use oxel_coat_render::Bend;
 use oxel_ground::{Location, TruckPose};
 use oxel_ground_render::{
     Actors, Ball, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, OCCLUDERS,
@@ -530,6 +531,16 @@ impl Truck {
         self.whole = state.whole;
     }
 
+    /// How the ground presses the rubber of a wheel as it is drawn, for what sticks to it.
+    pub fn bend(&self, wheel: usize) -> Option<Bend> {
+        let at = self.pose.wheels.get(wheel)?.position;
+        let data = Self::wheel_instance(&self.pose, wheel, at, 0., 0.);
+        (data.suspension[2] > 0.).then_some(Bend {
+            planes: [data.contact, data.secondary],
+            pressed: [data.suspension[0], data.suspension[1]],
+            size: data.offset[3],
+        })
+    }
     /// Forget previous frame pose after the world was replaced.
     pub fn reset_pose(&mut self) {
         self.prev_pose = None;
@@ -743,7 +754,12 @@ impl Actors for Truck {
                 entries: &entries,
             }));
         }
-        let code = [kit.prelude, include_str!("../../shaders/truck.wgsl")].join("\n");
+        let code = [
+            kit.prelude,
+            oxel_coat_render::RUBBER,
+            include_str!("../../shaders/truck.wgsl"),
+        ]
+        .join("\n");
         let module = checked(kit.gpu, "Pickup", || Gpu::shader(d, "Pickup", &[&code]))?;
         let make = |label,
                     scene,

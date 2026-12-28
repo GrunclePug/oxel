@@ -35,6 +35,24 @@ use oxel_ground_render::{
 use std::{collections::HashMap, sync::Arc};
 use wgpu::{util::DeviceExt, *};
 
+/// How the ground presses a tyre, in a shader that has a `track_map`.
+pub const RUBBER: &str = include_str!("rubber.wgsl");
+/// Longest edge of a coat on rubber that is pressed, m, and how far from the hub that begins.
+const SOFT: [f32; 2] = [0.012, 0.25];
+/// How near the eye has to be for anybody to see it, m.
+const SEEN: f32 = 20.;
+
+/// How the ground presses a tyre. Whoever draws the tyre knows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bend {
+    /// Normals of the two planes that carry it, and how far the hub is above each.
+    pub planes: [[f32; 4]; 2],
+    /// How far each of them presses the rubber in, m.
+    pub pressed: [f32; 2],
+    /// Of the tyre over that of its model.
+    pub size: f32,
+}
+
 /// What a thing looks like where nothing sticks to it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Paint {
@@ -60,6 +78,9 @@ struct Place {
     offset: [f32; 3],
     prev_turn: [f32; 4],
     prev_offset: [f32; 4],
+    planes: [[f32; 4]; 2],
+    /// How far each presses, 1 if they do, and the size of the tyre.
+    pressed: [f32; 4],
 }
 /// Layers of the texture, see `coat.wgsl`.
 const LAYERS: u32 = 3;
@@ -74,6 +95,10 @@ struct Shape {
     /// Those from here on lie on glass.
     glass: u32,
     vertices: u32,
+    /// The same with finer rubber, for a tyre under a load.
+    soft: Option<(Buffer, Buffer, u32)>,
+    /// Its corners and triangles, for whoever refines them.
+    raw: (Vec<Corner>, Vec<u32>),
     caster: Option<Caster>,
     /// The texel that each place of the picture shows, or none.
     shows: Vec<u32>,
@@ -90,6 +115,8 @@ struct Thing {
     shape: usize,
     /// Somebody else draws the thing itself.
     over: bool,
+    /// It is drawn with its finer rubber.
+    soft: bool,
     maps: Texture,
     paint: Buffer,
     group: Option<BindGroup>,
@@ -99,6 +126,7 @@ struct Thing {
     raised: Option<rays::Raised>,
     previous: Option<(Location, [f64; 4])>,
     at: Option<(Location, [f64; 4])>,
+    bend: Option<Bend>,
 }
 struct Pipelines {
     opaque: RenderPipeline,
@@ -112,6 +140,7 @@ struct Pipelines {
     lift: Option<rays::Lift>,
     layout: BindGroupLayout,
     sampler: Sampler,
+    support: TextureView,
 }
 
 /// Whoever draws a thing keeps its shape.
@@ -203,9 +232,11 @@ impl Coats {
             count: indices.len() as u32,
             glass: indices.len() as u32,
             vertices: corners.len() as u32,
+            soft: None,
             caster: None,
             shows,
             beside,
+            raw: (corners, indices),
         };
         let free = self.shapes.iter().position(Option::is_none);
         let i = free.unwrap_or(self.shapes.len());
@@ -214,6 +245,39 @@ impl Coats {
         }
         self.shapes[i] = Some(new);
         i
+    }
+    /// The ground will press this shape out of its form, see [`bend`](Self::bend).
+    pub fn soften(&mut self, gpu: &Gpu, shape: usize) {
+        let Some(shape) = &mut self.shapes[shape] else {
+            return;
+        };
+        let (corners, indices) = refined(&shape.raw.0, &shape.raw.1);
+        let make = |label, usage, contents: &[u8]| {
+            gpu.device.create_buffer_init(&util::BufferInitDescriptor {
+                label: Some(label),
+                usage,
+                contents,
+            })
+        };
+        shape.soft = Some((
+            make(
+                "Coated rubber",
+                BufferUsages::VERTEX,
+                bytemuck::cast_slice(&corners),
+            ),
+            make(
+                "Triangles of coated rubber",
+                BufferUsages::INDEX,
+                bytemuck::cast_slice(&indices),
+            ),
+            indices.len() as u32,
+        ));
+    }
+    /// What presses a thing from now on.
+    pub fn bend(&mut self, thing: usize, bend: Option<Bend>) {
+        if let Some(thing) = &mut self.things[thing] {
+            thing.bend = bend;
+        }
     }
     /// No thing has this shape any more.
     pub fn forget_shape(&mut self, shape: usize) {
@@ -293,6 +357,7 @@ impl Coats {
             shadow: [true; 4],
             shape,
             over,
+            soft: false,
             maps,
             paint,
             group: None,
@@ -301,6 +366,7 @@ impl Coats {
             changed: false,
             raised: None,
             at: None,
+            bend: None,
         };
         let free = self.things.iter().position(Option::is_none);
         let i = free.unwrap_or(self.things.len());
@@ -428,6 +494,15 @@ impl Coats {
             }
             let shape = self.shapes[thing.shape].as_ref().expect(KNOWN);
             pass.set_bind_group(1, &thing.group, &[]);
+            if let Some((corners, indices, count)) = shape.soft.as_ref().filter(|_| thing.soft) {
+                // Rubber has no glass.
+                if !glass {
+                    pass.set_vertex_buffer(0, corners.slice(..));
+                    pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
+                    pass.draw_indexed(0..*count, 0, n as u32..n as u32 + 1);
+                }
+                continue;
+            }
             pass.set_vertex_buffer(0, shape.corners.slice(..));
             pass.set_index_buffer(shape.indices.slice(..), IndexFormat::Uint32);
             let part = match (over, glass) {
@@ -438,6 +513,61 @@ impl Coats {
             if !part.is_empty() {
                 pass.draw_indexed(part, 0, n as u32..n as u32 + 1);
             }
+        }
+    }
+}
+
+/// The same surface in smaller triangles outside of the rim. An edge is cut by its length
+/// alone, so two that share one cut it at the same place.
+fn refined(corners: &[Corner], indices: &[u32]) -> (Vec<Corner>, Vec<u32>) {
+    let [longest, rim] = SOFT;
+    let (mut corners, mut indices) = (corners.to_vec(), indices.to_vec());
+    let place = |c: &Corner| Vec3::from(c.position);
+    let mut homes = HashMap::new();
+    loop {
+        let mut middles: HashMap<[u32; 2], u32> = HashMap::new();
+        let mut next = Vec::with_capacity(indices.len());
+        for &t in indices.as_chunks::<3>().0 {
+            let mut cut = |k: usize| {
+                let (i, j) = (t[k], t[(k + 1) % 3]);
+                let [a, b] = [i, j].map(|i| corners[i as usize]);
+                let (from, to) = (place(&a), place(&b));
+                let outside = |p: Vec3| p.y.hypot(p.z) > rim;
+                if from.distance(to) <= longest || !(outside(from) || outside(to)) {
+                    return None;
+                }
+                Some(*middles.entry([i.min(j), i.max(j)]).or_insert_with(|| {
+                    let mean = |a: [f32; 3], b: [f32; 3]| 0.5 * (Vec3::from(a) + Vec3::from(b));
+                    let uv = [0, 1].map(|k| 0.5 * (a.uv[k] + b.uv[k]));
+                    let at = mean(a.position, b.position);
+                    let key = at.to_array().map(|v| (f64::from(v) * 1e5).round() as i64);
+                    corners.push(Corner {
+                        position: at.to_array(),
+                        normal: mean(a.normal, b.normal).normalize_or_zero().to_array(),
+                        lift: mean(a.lift, b.lift).normalize_or_zero().to_array(),
+                        uv,
+                        home: *homes.entry(key).or_insert(uv),
+                    });
+                    corners.len() as u32 - 1
+                }))
+            };
+            let [a, b, c] = t;
+            match [cut(0), cut(1), cut(2)] {
+                [None, None, None] => next.extend(t),
+                [Some(x), None, None] => next.extend([a, x, c, x, b, c]),
+                [None, Some(y), None] => next.extend([b, y, a, y, c, a]),
+                [None, None, Some(z)] => next.extend([c, z, b, z, a, b]),
+                [Some(x), Some(y), None] => next.extend([x, b, y, a, x, y, a, y, c]),
+                [None, Some(y), Some(z)] => next.extend([y, c, z, b, y, z, b, z, a]),
+                [Some(x), None, Some(z)] => next.extend([z, a, x, c, z, x, c, x, b]),
+                [Some(x), Some(y), Some(z)] => {
+                    next.extend([a, x, z, x, b, y, z, y, c, x, y, z]);
+                }
+            }
+        }
+        indices = next;
+        if middles.is_empty() {
+            return (corners, indices);
         }
     }
 }
@@ -490,6 +620,7 @@ impl Actors for Coats {
         let code = [
             kit.prelude,
             &occluders,
+            RUBBER,
             include_str!("lift.wgsl"),
             include_str!("coat.wgsl"),
         ]
@@ -521,6 +652,16 @@ impl Actors for Coats {
                         ty: BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: ShaderStages::VERTEX,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: false },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
                     },
                     count: None,
                 },
@@ -562,7 +703,7 @@ impl Actors for Coats {
                             Some(VertexBufferLayout {
                                 array_stride: size_of::<Place>() as u64,
                                 step_mode: VertexStepMode::Instance,
-                                attributes: &vertex_attr_array![5=>Float32x4,6=>Float32x3,7=>Float32x4,8=>Float32x4],
+                                attributes: &vertex_attr_array![5=>Float32x4,6=>Float32x3,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4,11=>Float32x4],
                             }),
                         ],
                         compilation_options: Default::default(),
@@ -743,6 +884,7 @@ impl Actors for Coats {
             shadow,
             layout,
             sampler,
+            support: kit.support.clone(),
         });
         Ok(())
     }
@@ -781,6 +923,10 @@ impl Actors for Coats {
                             binding: 2,
                             resource: thing.paint.as_entire_binding(),
                         },
+                        BindGroupEntry {
+                            binding: 3,
+                            resource: BindingResource::TextureView(&look.support),
+                        },
                     ],
                 })
             });
@@ -798,6 +944,13 @@ impl Actors for Coats {
                 offset,
                 ..Place::zeroed()
             };
+            let near = scene.lens.eye.distance(offset.into()) < SEEN;
+            thing.soft = false;
+            if let Some(bend) = thing.bend.filter(|_| near && shape.soft.is_some()) {
+                thing.soft = true;
+                place.planes = bend.planes;
+                place.pressed = [bend.pressed[0], bend.pressed[1], 1., bend.size];
+            }
             if !scene.settings.cut
                 && let Some((at, turn)) = thing.previous
             {

@@ -12,7 +12,7 @@ use crate::{
     truck::{self, Truck},
 };
 use anyhow::Result;
-use glam::Mat4;
+use glam::{DQuat, DVec3, Mat4};
 use oxel_ground::{
     Location, TruckPose,
     sky::{Lately, wind::Flow},
@@ -952,13 +952,27 @@ impl Stage {
                 whole: true,
             });
         }
+        let c = &desk.control;
+        let nose = DQuat::from_array(pose.orientation) * DVec3::Z;
+        let slows = c.throttle < 0. && nose.dot(DVec3::from_array(pose.velocity)) > 0.4;
         self.cast.truck.update(truck::State {
             pose,
-            brake: desk.control.brake || !desk.craft.is_pickup(),
+            brake: c.brake || c.handbrake || slows || !desk.craft.is_pickup(),
             paint: crate::join::paint(remote.and_then(|r| r.seat), report.map),
             laden: report.laden as f32,
             whole: report.pickup,
         });
+        // What sticks to its tyres gives way to the ground with them.
+        if let Some(layers) = &mut self.cast.layers
+            && let Some(craft) = crafts.iter().find(|c| c.card.is_pickup())
+        {
+            let parts = craft.coats.iter().flat_map(|c| c.iter()).skip(1).take(4);
+            for (wheel, coated) in parts.enumerate() {
+                if let Some(coated) = coated {
+                    layers.bend(coated, self.cast.truck.bend(wheel));
+                }
+            }
+        }
         Ok(())
     }
     pub fn eye(&mut self) -> Eye<'_> {

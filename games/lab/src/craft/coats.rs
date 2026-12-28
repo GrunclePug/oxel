@@ -66,6 +66,7 @@ fn person_cuts() -> Cuts {
             let base = if seg.boot { Base::RUBBER } else { Base::CLOTH };
             let glass = mesh.triangles.len();
             Some(Arc::new(Cut {
+                bends: false,
                 mesh,
                 surface,
                 glass,
@@ -123,6 +124,7 @@ fn trunk_cut(drawn: &Drawn, link: &Held) -> Option<Arc<Cut>> {
     ));
     let glass = mesh.triangles.len();
     Some(Arc::new(Cut {
+        bends: false,
         mesh,
         surface,
         glass,
@@ -181,7 +183,16 @@ impl TrunkCoat {
     }
 }
 
+/// How often what hardly moves trades with what it stands in, s, and what else moves. That
+/// is as often as a film or a tyre shows. The time that passed counts in full.
+const TRADES: [f64; 2] = [0.25, 1. / 31.];
+/// Slower than this it hardly moves, m/s and rad/s.
+const STANDS: f64 = 0.3;
+
 struct Dress {
+    /// Seconds since its coats last changed, and where its parts were in the last tick.
+    waits: f64,
+    was: Vec<(Location, [f64; 4])>,
     card: &'static Card,
     placed: u64,
     /// One for each part, where that has a surface.
@@ -242,6 +253,28 @@ pub(crate) fn finish(own: &Shown) -> oxel_server::Finish {
         }
     }
     f
+}
+
+impl Dress {
+    /// The seconds to catch up with now, if any.
+    fn trades(&mut self, craft: &Shown, dt: f64, moved: bool) -> Option<f64> {
+        let now = (0..self.worn.len()).map(|part| craft.place(part));
+        let now: Vec<_> = now.collect();
+        let goes = |(a, b): (&(Location, [f64; 4]), &(Location, [f64; 4]))| {
+            let way = DVec3::from(a.0.relative_to(b.0)).length();
+            let turn = DQuat::from_array(a.1).angle_between(DQuat::from_array(b.1));
+            way.max(turn) > STANDS * dt
+        };
+        let first = moved || self.was.len() != now.len();
+        let stands = !first && !now.iter().zip(&self.was).any(goes);
+        self.was = now;
+        self.waits += dt;
+        let [seldom, often] = TRADES;
+        if !first && self.waits < if stands { seldom } else { often } {
+            return None;
+        }
+        Some(std::mem::take(&mut self.waits))
+    }
 }
 
 /// All coats of a world.
@@ -405,8 +438,9 @@ impl Wardrobe {
                     worn.moved();
                 }
             }
+            let due = dt.and_then(|dt| dress.trades(craft, dt, moved));
             if !craft.away()
-                && let Some(dt) = dt
+                && let Some(dt) = due
             {
                 let mut batch: Vec<(&mut Worn, Location, [f64; 4])> =
                     Vec::with_capacity(dress.worn.len());
@@ -644,6 +678,8 @@ impl Wardrobe {
             })
             .unzip();
         let dress = Dress {
+            waits: 0.,
+            was: vec![],
             card: craft.card,
             placed: known.map_or(craft.placed, |i| self.dresses[i].placed),
             coats: coats.into(),

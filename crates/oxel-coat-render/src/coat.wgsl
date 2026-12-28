@@ -10,6 +10,9 @@ struct CoatIn {
     @location(4) home: vec2f,    // where all corners at one place look up how thick it is
     @location(5) turn: vec4f,
     @location(6) offset: vec3f,
+    @location(9) plane: vec4f,   // for a tyre that the ground presses, see `Rubber`
+    @location(10) other: vec4f,
+    @location(11) pressed: vec4f, // how far by each, 1 if it is pressed, and its size
 }
 struct CoatOut {
     @builtin(position) clip: vec4f,
@@ -20,12 +23,23 @@ struct CoatOut {
     @location(4) prev_p: vec3f,
     @location(5) @interpolate(flat) known: f32,
 }
+@group(1) @binding(3) var track_map: texture_2d<f32>;
+
+/// From its middle to a corner of a thing that is turned and stands there.
+fn coat_arm(a: CoatIn, layer: i32, turn: vec4f, offset: vec3f) -> vec3f {
+    let own = coat_place(a.position, a.lift, a.home, layer);
+    if a.pressed.z == 0. { return rotate_frame(own, turn); }
+    let size = a.pressed.w;
+    let tyre = Rubber(turn, vec4f(offset, size), a.plane, a.other, a.pressed.xy);
+    let bent = rubber_point(tyre, a.position, rotate_frame(a.position * size, turn));
+    return bent + rotate_frame(own - a.position, turn);
+}
 @vertex fn coat_shadow(a: CoatIn) -> @builtin(position) vec4f {
     return shadow_clip(rotate_frame(coat_place(a.position, a.lift, a.home, 0), a.turn) + a.offset);
 }
 fn coat_vertex(a: CoatIn) -> CoatOut {
     var o: CoatOut;
-    o.p = rotate_frame(coat_place(a.position, a.lift, a.home, 0), a.turn) + a.offset;
+    o.p = coat_arm(a, 0, a.turn, a.offset) + a.offset;
     o.clip = frame.view_proj * vec4f(o.p, 1.);
     o.normal = rotate_frame(a.normal, a.turn);
     o.uv = a.uv;
@@ -38,7 +52,7 @@ fn coat_vertex(a: CoatIn) -> CoatOut {
 }
 @vertex fn coat_motion_vs(a: CoatIn, @location(7) turn: vec4f, @location(8) offset: vec4f) -> CoatOut {
     var o = coat_vertex(a);
-    o.prev_p = rotate_frame(coat_place(a.position, a.lift, a.home, 3), turn) + offset.xyz;
+    o.prev_p = coat_arm(a, 3, turn, offset.xyz) + offset.xyz;
     o.known = offset.w;
     return o;
 }
