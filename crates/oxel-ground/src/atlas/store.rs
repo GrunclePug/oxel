@@ -62,9 +62,8 @@ const QUEUE: usize = 1;
 const CACHE: usize = 8;
 const PAGE_CACHE_BYTES: usize = 4 * 1024 * 1024;
 const SLOT_INTERVAL: Duration = Duration::from_secs(1);
-// The same trail can change in dozens of consecutive saves. The writer
-// keeps at most this many original sheets across ground commits.
-const ORIGINALS: usize = (96 << 20) / size_of::<[GroundCell; SIDE * SIDE]>();
+// Generated columns kept for comparison across successive edits.
+const ORIGINAL_BYTES: usize = 96 << 20;
 
 struct State {
     pending: KeyMap<Tile>,
@@ -128,7 +127,8 @@ struct Writer {
 
 #[derive(Default)]
 struct Writing {
-    originals: KeyMap<Vec<GroundCell>>,
+    originals: KeyMap<Box<bands::Original>>,
+    bytes: usize,
     space: slot::Space,
 }
 
@@ -170,19 +170,28 @@ impl Writer {
         let parent = self.db.head()?;
         let sources = ledger.supplies();
         let mut saved = Vec::with_capacity(dirty.len());
-        if originals.len() + dirty.len() > ORIGINALS {
-            // Prefer the same sorted prefix on every pass, even when a
-            // single batch outgrows the budget.
-            let keep = &dirty[..dirty.len().min(ORIGINALS)];
-            originals.retain(|k, _| keep.binary_search_by_key(k, |(key, _)| *key).is_ok());
+        let room = ORIGINAL_BYTES - writing.bytes;
+        if dirty.len() > room / size_of::<[GroundCell; SIDE * SIDE]>() {
+            // Drop cold entries before admitting a new stretch of trail.
+            originals.retain(|k, base| {
+                if dirty.binary_search_by_key(k, |(key, _)| *key).is_ok() {
+                    true
+                } else {
+                    writing.bytes -= base.bytes();
+                    false
+                }
+            });
         }
         for (key, tile) in dirty {
-            let base = originals
-                .remove(key)
-                .unwrap_or_else(|| self.site.tile(*key));
+            if let Some(base) = originals.get(key) {
+                saved.push((address(*key), bands::encode(base, tile)?));
+                continue;
+            }
+            let base = bands::Original::new(&self.site.tile(*key));
             saved.push((address(*key), bands::encode(&base, tile)?));
-            if originals.len() < ORIGINALS {
-                originals.insert(*key, base);
+            if writing.bytes + base.bytes() <= ORIGINAL_BYTES {
+                writing.bytes += base.bytes();
+                originals.insert(*key, Box::new(base));
             }
         }
         let mut edits = Vec::new();
@@ -1057,6 +1066,48 @@ fn successive_saves_compare_against_the_same_generated_ground() -> io::Result<()
             depth
         );
     }
+    Ok(())
+}
+
+#[test]
+fn a_long_trail_reuses_the_unchanged_start_of_each_tile() -> io::Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = Arc::new(AtomicUsize::default());
+    let count = calls.clone();
+    let site = Site::new(Arc::new(move |_: [f64; 2]| {
+        count.fetch_add(1, Ordering::Relaxed);
+        crate::Column::default()
+    }));
+    let mut patch = Patch::new([0, 0], &site, 0);
+    let sheet = Archive::exact(&mut patch);
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(site, &dir.path().join("trail"), 7, 42, 1)?;
+    let mut writing = Writing::default();
+    let dirty: Vec<_> = (-512..512)
+        .map(|x| {
+            let tile = Tile {
+                page: Default::default(),
+                archive: sheet.clone(),
+                reliefs: Default::default(),
+                fine: None,
+            };
+            ([x, 0], tile)
+        })
+        .collect();
+    for round in 0..2 {
+        calls.store(0, Ordering::Relaxed);
+        store
+            .writer
+            .commit(&dirty, Default::default(), None, &mut writing)?;
+        let visits = calls.load(Ordering::Relaxed);
+        if round == 0 {
+            assert!(visits > 0);
+        } else {
+            assert_eq!(visits, 0);
+        }
+    }
+    assert_eq!(store.writer.db.head()?.version, 1);
     Ok(())
 }
 

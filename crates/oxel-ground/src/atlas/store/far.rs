@@ -39,12 +39,12 @@ struct Volume {
 }
 
 impl Volume {
-    fn measure(base: &[GroundCell], cells: &[GroundCell]) -> [Self; 4] {
+    fn measure(bed: impl Fn(usize) -> f64, cells: &[GroundCell]) -> [Self; 4] {
         let mut sums = [Self::default(); 4];
         let area = CELL * CELL;
-        for (i, (c, was)) in cells.iter().zip(base).enumerate() {
+        for (i, c) in cells.iter().enumerate() {
             let sum = &mut sums[quarter(i)];
-            sum.surface_change += (c.env.water.bed - was.env.water.bed) * area;
+            sum.surface_change += (c.env.water.bed - bed(i)) * area;
             for (v, depth) in sum.minerals.iter_mut().zip(c.layer.soil) {
                 *v += depth * area;
             }
@@ -83,14 +83,14 @@ pub(super) struct Header {
 }
 
 impl Header {
-    pub(super) fn measure(base: &[GroundCell], a: &Archive) -> Self {
+    pub(super) fn measure(bed: impl Fn(usize) -> f64, a: &Archive) -> Self {
         let e = a.exact.as_ref().expect("exact retirement");
         Self {
             stamp: a.stamp,
             sky: a.sky.clone(),
             amounts: e.difference,
             has_snow: a.has_snow,
-            volumes: Volume::measure(base, &e.data),
+            volumes: Volume::measure(bed, &e.data),
         }
     }
 
@@ -111,7 +111,7 @@ impl Header {
         let exact = a.exact.as_ref().expect("decoded exact ground");
         if self.has_snow != a.has_snow
             || self.amounts != exact.difference
-            || self.volumes != Volume::measure(base, &exact.data)
+            || self.volumes != Volume::measure(|i| base[i].env.water.bed, &exact.data)
         {
             return Err(invalid(
                 "ground tile amounts disagree with regenerated site",
@@ -206,7 +206,7 @@ impl Far {
     }
 
     pub(super) fn reduce(base: &[GroundCell], a: &Archive) -> Self {
-        Header::measure(base, a).sample(a)
+        Header::measure(|i| base[i].env.water.bed, a).sample(a)
     }
 
     pub(super) fn read(site: &Site, key: Key, mut bands: bands::Bands) -> io::Result<Self> {
@@ -395,9 +395,10 @@ fn distant_physics_reads_real_samples_and_accounts_for_off_grid_stock() -> io::R
         reliefs: Default::default(),
         fine: None,
     };
-    let mut all = bands::encode(&site.tile(key), &tile)?;
+    let base = site.tile(key);
+    let mut all = bands::encode(&bands::Original::new(&base), &tile)?;
     let mut damaged = all.clone();
-    let mut header = Header::measure(&site.tile(key), &tile.archive);
+    let mut header = Header::measure(|i| base[i].env.water.bed, &tile.archive);
     header.volumes[0].water += 1.;
     damaged.insert(BAND, postcard::to_allocvec(&header).unwrap());
     assert!(bands::decode(&site, key, damaged).is_err());

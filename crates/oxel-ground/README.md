@@ -135,7 +135,9 @@ terrain. A host decides which roots its readers still need.
   on the active rings and eight recent sheets are separate. The database
   page cache has a 4 MiB budget. Local slots use a quarter of their
   opening size limit, bounded to 4–256 MiB. The writer keeps up to
-  96 MiB of generated columns for comparison across successive edits.
+  96 MiB of generated values for comparison across successive edits.
+  A quantity that has the same bits throughout a tile occupies one word.
+  Values that vary keep their full precision in column order.
   The overview index grows with the changed area. A writer falling
   behind also needs one entry per distinct outstanding tile.
 - As the driver changes tiles the reader looks ahead by 30 moves, up

@@ -141,7 +141,8 @@ impl SheetBands {
         if data.len() != base.len() || !pitch.is_finite() || pitch <= 0. {
             return Err(invalid("wrong ground sheet dimensions"));
         }
-        let bands = encode_columns(base, data, &Rubble::new(data.len()), side)
+        let plain = Rubble::new(data.len());
+        let bands = encode_columns(|i| values(&base[i], &plain, i), data, &plain, side)
             .into_iter()
             .map(|(band, bytes)| (band.quantity, band.step, bytes))
             .collect();
@@ -200,24 +201,39 @@ fn sample(index: usize, side: usize) -> (usize, u32) {
     )
 }
 
-fn encode_columns(base: &[GroundCell], data: &[GroundCell], loose: &Rubble, side: usize) -> Bands {
-    let rubble = Rubble::new(data.len());
-    let mut bands = Bands::new();
+// Morton prefixes visit samples in order. Append directly to the lane
+// for a scalar at that pitch, then sort the occupied bands only once.
+fn encode_columns(
+    base: impl Fn(usize) -> [u64; COUNT],
+    data: &[GroundCell],
+    loose: &Rubble,
+    side: usize,
+) -> Bands {
+    let mut lanes = [const { [const { Vec::new() }; STEPS.len()] }; COUNT];
     for index in 0..data.len() {
         let (i, step) = sample(index, side);
-        let old = values(&base[i], &rubble, i);
+        let level = step.trailing_zeros() as usize;
+        let old = base(i);
         for (q, word) in values(&data[i], loose, i).into_iter().enumerate() {
-            if word == old[q] {
-                continue;
+            if word != old[q] {
+                let bytes = &mut lanes[q][level];
+                bytes.push(index as u8);
+                bytes.extend(word.to_le_bytes());
             }
-            let bytes = bands
-                .entry(Band {
-                    quantity: q as u16 + 1,
-                    step,
-                })
-                .or_default();
-            bytes.push(index as u8);
-            bytes.extend(word.to_le_bytes());
+        }
+    }
+    let mut bands = Bands::new();
+    for (q, steps) in lanes.into_iter().enumerate() {
+        for (level, bytes) in steps.into_iter().enumerate() {
+            if !bytes.is_empty() {
+                bands.insert(
+                    Band {
+                        quantity: q as u16 + 1,
+                        step: 1 << level,
+                    },
+                    bytes,
+                );
+            }
         }
     }
     bands
@@ -276,28 +292,68 @@ pub(super) fn decode_prefix(data: &mut [GroundCell; 4], bands: Bands) -> io::Res
     decode_columns(data, &mut Rubble::new(4), prefix, 2)
 }
 
-pub(super) fn encode(base: &[GroundCell], saved: &Tile) -> io::Result<Bands> {
+/// A generator usually leaves snow, motion and sediment constant across
+/// a tile. Store those words once, preserving even the sign of zero.
+pub(super) struct Original {
+    first: [u64; COUNT],
+    varying: Box<[(usize, [u64; N])]>,
+    stocks: crate::Inventory,
+}
+
+impl Original {
+    pub(super) fn new(data: &[GroundCell]) -> Self {
+        let neutral = Rubble::new(1);
+        let rows: Vec<_> = data.iter().map(|c| values(c, &neutral, 0)).collect();
+        let first = rows[0];
+        let varying = (0..COUNT)
+            .filter(|&q| rows.iter().skip(1).any(|r| r[q] != first[q]))
+            .map(|q| (q, std::array::from_fn(|i| rows[i][q])))
+            .collect();
+        Self {
+            first,
+            varying,
+            stocks: crate::Inventory::from_cells(data, CELL * CELL),
+        }
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        size_of::<Self>() + std::mem::size_of_val(&*self.varying)
+    }
+
+    fn at(&self, i: usize) -> [u64; COUNT] {
+        let mut words = self.first;
+        for (q, row) in &self.varying {
+            words[*q] = row[i];
+        }
+        words
+    }
+
+    fn bed(&self) -> impl Fn(usize) -> f64 {
+        let q = GroundQuantity::WaterBed as usize - 1;
+        let varying = self.varying.iter().find(|(k, _)| *k == q);
+        move |i| f64::from_bits(varying.map_or(self.first[q], |(_, row)| row[i]))
+    }
+}
+
+pub(super) fn encode(base: &Original, saved: &Tile) -> io::Result<Bands> {
     let exact = saved
         .archive
         .exact
         .as_ref()
         .ok_or_else(|| invalid("expected exact ground"))?;
-    let mut bands = encode_columns(base, &exact.data, &exact.rubble, SIDE);
+    let mut bands = encode_columns(|i| base.at(i), &exact.data, &exact.rubble, SIDE);
     let meta = postcard::to_allocvec(&(&saved.reliefs.resolve(), &saved.fine)).map_err(invalid)?;
     // The writer receives a separately measured inventory with the patch.
     // Count the actual cells here to catch a changed or dropped column.
     let mut stocks = crate::Inventory::from_cells(&exact.data, CELL * CELL);
-    let initial = saved.fine.as_ref().map_or_else(
-        || crate::Inventory::from_cells(base, CELL * CELL),
-        |f| f.baseline,
-    );
+    let initial = saved.fine.as_ref().map_or(base.stocks, |f| f.baseline);
     stocks.offset_bed(&initial, -1.);
     if stocks != exact.difference {
         return Err(invalid("ground stock changed during hand-off"));
     }
     balance::insert(&mut bands, &stocks)?;
     bands.insert(META, meta);
-    let header = far::Header::measure(base, &saved.archive);
+    let header = far::Header::measure(base.bed(), &saved.archive);
     saved.page.get_or_init(|| header.sample(&saved.archive));
     bands.insert(far::BAND, postcard::to_allocvec(&header).map_err(invalid)?);
     Ok(bands)
@@ -593,6 +649,24 @@ mod tests {
     }
 
     #[test]
+    fn a_generated_comparison_keeps_every_bit_of_the_ground() {
+        use crate::divide::Scenario;
+        let site = Site::divide(Scenario::ProvingGround, 42);
+        for key in [[-1, -7], [0, 0], [15, 3]] {
+            let mut cells = site.tile(key);
+            cells[5].env.water.vz = -0.;
+            let base = Original::new(&cells);
+            let bed = base.bed();
+            let plain = Rubble::new(N);
+            for (i, cell) in cells.iter().enumerate() {
+                assert_eq!(base.at(i), values(cell, &plain, i));
+                assert_eq!(bed(i).to_bits(), cell.env.water.bed.to_bits());
+            }
+            assert!(base.bytes() * 1600 <= ORIGINAL_BYTES, "{}", base.bytes());
+        }
+    }
+
+    #[test]
     fn signed_tile_preserves_all_columns_and_amounts() -> io::Result<()> {
         let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column::default()));
         let key = [-502, 1 << 80];
@@ -611,7 +685,7 @@ mod tests {
             reliefs: Default::default(),
             fine: None,
         };
-        let bands = encode(&site.tile(key), &saved)?;
+        let bands = encode(&Original::new(&site.tile(key)), &saved)?;
         for step in STEPS {
             let band = Band {
                 step,
@@ -629,7 +703,7 @@ mod tests {
             postcard::to_allocvec(&(&e.data, &e.rubble)).unwrap()
         );
         assert_eq!(back.archive.difference(), saved.archive.difference());
-        assert_eq!(encode(&site.tile(key), &back)?, bands);
+        assert_eq!(encode(&Original::new(&site.tile(key)), &back)?, bands);
         let mut corrupt = bands;
         let band = Band {
             step: 1,
