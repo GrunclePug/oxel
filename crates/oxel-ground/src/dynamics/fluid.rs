@@ -491,8 +491,8 @@ impl Fluid {
                 if chunk.map_or((0., None), |c| c.body(k)) != body {
                     block.bodies.push((k, body));
                 }
-                let load = chunk.and_then(|c| c.cargo(k)).map_or([0.; 16], |l| *l);
-                if load != w.cargo {
+                let load = chunk.and_then(|c| c.cargo(k)).unwrap_or(&[0.; 16]);
+                if load != &w.cargo {
                     block.loads.push((k, w.cargo));
                 }
             }
@@ -738,7 +738,7 @@ impl Fluid {
             // How far any of it moved, for a picture.
             let mut by = 0_f64;
             let width = t.spacing();
-            let shape = t.shapes.last().filter(|_| t.level > 0).cloned();
+            let shape = t.shapes.last().filter(|_| t.level > 0);
             let moved = (0..n * n)
                 .map(|i| (i, spot.cell(i, n)))
                 .filter(|(_, k)| chunk.moved().has(*k));
@@ -746,19 +746,22 @@ impl Fluid {
                 changed.mark_block(i, t.level);
                 let now = chunk.water(k);
                 let w = &mut t.data[i].env.water;
-                let was = *w;
+                let load = chunk.cargo(k);
+                // Once the tile shows a change, its exact size no longer
+                // matters. Every moved cell still goes into the edit mask.
+                if by <= 1. {
+                    let part = shape
+                        .filter(|s| s.partially_wet(i, now.depth))
+                        .map(|s| s.range(i));
+                    by = by.max(crate::view::steps(w, &now, load, width, part));
+                }
                 // Skin friction can arrest the velocity after this pass while a
                 // pressure gradient still moves liquid.
                 t.received_drain |= film.contains(i) && now.depth > 0. && now.depth != w.depth;
                 (w.depth, w.vx, w.vz) = (now.depth, now.speed[0], now.speed[1]);
-                if let Some(load) = chunk.cargo(k) {
+                if let Some(load) = load {
                     w.cargo = *load;
                 }
-                let part = shape
-                    .as_ref()
-                    .filter(|s| s.partially_wet(i, w.depth))
-                    .map(|s| s.range(i));
-                by = by.max(crate::view::steps(&was, w, width, part));
                 t.wet |= now.depth > 0.;
             }
             block.rolls = carries_sand(t);

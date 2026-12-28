@@ -235,7 +235,13 @@ impl Level {
 /// that show. One of them turns what the surface mirrors by half a milliradian,
 /// which is less than a pixel. `bed` is its lowest and its highest part where not
 /// all of it is wet. The level then moves by more than the mean depth.
-pub(crate) fn steps(was: &Water, now: &Water, width: f64, bed: Option<[f64; 2]>) -> f64 {
+pub(crate) fn steps(
+    was: &Water,
+    now: &oxel_hydro::flow::Water,
+    cargo: Option<&oxel_hydro::flow::Cargo>,
+    width: f64,
+    bed: Option<[f64; 2]>,
+) -> f64 {
     /// Change of the slope of the surface.
     const LEAN: f64 = 2.5e-4;
     /// Change of its speed [m/s].
@@ -252,10 +258,13 @@ pub(crate) fn steps(was: &Water, now: &Water, width: f64, bed: Option<[f64; 2]>)
     } else {
         (now.depth - was.depth).abs() / least
     };
-    let speed = (now.vx - was.vx).hypot(now.vz - was.vz) / SPEED;
+    let speed = (now.speed[0] - was.vx).hypot(now.speed[1] - was.vz) / SPEED;
+    let Some(cargo) = cargo else {
+        return level.max(speed);
+    };
     let load = was.cargo[..4]
         .iter()
-        .zip(&now.cargo)
+        .zip(cargo)
         .map(|(a, b)| (a - b).abs() / (LOAD[0] * a + LOAD[1]));
     load.fold(level.max(speed), f64::max)
 }
