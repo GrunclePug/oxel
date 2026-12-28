@@ -167,6 +167,17 @@ fn fill<T: Send>(from: usize, answers: &mut [Option<T>], f: &(impl Fn(usize) -> 
     }
 }
 
+/// Run two independent parts of the same step on the solver pool.
+pub(crate) fn together(a: impl FnOnce() + Send, b: impl FnOnce() + Send) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if employed() {
+        rayon::join(a, b);
+        return;
+    }
+    a();
+    b();
+}
+
 /// Share one piece of work that `split` cuts in two until it is too small for that.
 pub(crate) fn halves<T: Send>(
     work: T,

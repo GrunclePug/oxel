@@ -236,15 +236,20 @@ impl Fluid {
 
 /// The truck reaches this far from its centre, with the cells at its edges [m].
 const REACH: f64 = 4.;
+/// All impulses on one face in order, while the same bodies hold it.
+fn pressure_faces(presses: &[Press]) -> impl Iterator<Item = &[Press]> {
+    presses.chunk_by(|a, b| {
+        a.level == b.level && a.cell == b.cell && a.axis == b.axis && a.bodies == b.bodies
+    })
+}
+
 /// Book the push of the water on what stands in it: on the truck, and on what else
 /// floats by the cell in front of each face.
 fn press(presses: &[Press], dt: f64, map: &mut Atlas, truck: Location, d: &mut Diagnostics) {
     let mut load = Load::default();
     // Find the two owners and the moment arm once. Add the individual
     // impulses in their original order, including on a shared face.
-    for parts in presses.chunk_by(|a, b| {
-        a.level == b.level && a.cell == b.cell && a.axis == b.axis && a.bodies == b.bodies
-    }) {
+    for parts in pressure_faces(presses) {
         let Press {
             level,
             cell,
@@ -310,22 +315,33 @@ impl Fluid {
         self.enter(map);
         self.give(map, dt);
         let was = self.flow.done;
-        // Keep every term in the pressure correction here and on
-        // neighbouring hulls. Regrouping a nearly cancelling sum can
-        // change the next contact, including through an incident wave.
-        let centre = crate::atlas::tile(truck.cell);
-        let reach = (super::CLOSE / crate::atlas::TILE).ceil() as i128;
-        self.flow
-            .advance_with_pressure(self.ladder.after(now, 1), &Pool, |place| {
-                place.level > 0 || crate::atlas::distance(centre, place.key) <= reach
-            });
+        self.flow.advance(self.ladder.after(now, 1), &Pool);
         if let Some(crate::Sea(meet)) = &mut map.sea {
             d.tide_m3 += meet(&mut self.flow, dt);
         }
         self.follow_films(map, network);
-        self.take(map, dt);
-        self.roll(map, network, dt);
+        // Pressure depends on which faces ran and what stood there.
+        // Its order is independent of the new water and sand.
         self.push(map, dt);
+        let mut pushes = std::mem::take(&mut self.pushes);
+        let mut bed = || {
+            self.take(map, dt);
+            self.roll(map, network, dt);
+        };
+        if pushes.len() < 2 {
+            bed();
+        } else {
+            workers::together(bed, || {
+                // Which of them went to sleep first must not show in the last digits of a sum.
+                pushes.sort_unstable_by(|a, b| {
+                    let key = |p: &Press| (p.level, p.cell, p.axis);
+                    let push = || a.push[0].total_cmp(&b.push[0]);
+                    let moment = || a.push[1].total_cmp(&b.push[1]);
+                    key(a).cmp(&key(b)).then_with(push).then_with(moment)
+                });
+            });
+        }
+        self.pushes = pushes;
         press(&self.pushes, dt, map, truck, d);
         let done = self.flow.done;
         d.substeps += (done.steps - was.steps) as usize;
@@ -346,30 +362,37 @@ impl Fluid {
         if blocks.iter().all(|b| b.runs) {
             pushes.clear();
         }
+        // Adjacent impulses in the sorted list usually ask about the
+        // same tile, including every substep on an interior face.
+        let mut last = None;
+        let mut find = |tile| {
+            if let Some((key, status)) = last
+                && key == tile
+            {
+                return status;
+            }
+            let status = map
+                .ids
+                .get(&tile)
+                .map(|&k| (map.patches[k].contacted, blocks[k].runs));
+            last = Some((tile, status));
+            status
+        };
         pushes.retain(|p| {
             let mut front = p.cell;
             front[p.axis] -= 1;
-            let beside = [front, p.cell].map(|c| {
-                let tile = c.map(|v| v << p.level >> SIDE.ilog2());
-                map.ids.get(&tile).copied()
-            });
             // One that is gone has taken what stood in it along.
-            let there = beside.iter().flatten();
-            beside.iter().all(Option::is_some)
-                && there.clone().any(|&k| map.patches[k].contacted)
-                && there.clone().any(|&k| !blocks[k].runs)
+            let [Some((here, a)), Some((there, b))] =
+                [front, p.cell].map(|c| find(c.map(|v| v << p.level >> SIDE.ilog2())))
+            else {
+                return false;
+            };
+            (here || there) && !(a && b)
         });
         pushes.extend(flow.presses().map(|p| Press {
             push: p.push.map(|v| v / dt),
             ..p
         }));
-        // Which of them went to sleep first must not show in the last digits of a sum.
-        pushes.sort_unstable_by(|a, b| {
-            let key = |p: &Press| (p.level, p.cell, p.axis);
-            let push = || a.push[0].total_cmp(&b.push[0]);
-            let moment = || a.push[1].total_cmp(&b.push[1]);
-            key(a).cmp(&key(b)).then_with(push).then_with(moment)
-        });
     }
     /// Find the tiles whose water runs in this tick, and stop the others. A wave
     /// must cross a resting tile before it wakes the next one, so the neighbours
@@ -801,6 +824,62 @@ mod tests {
     use super::*;
     use crate::divide::Scenario;
     use crate::{CELL, atlas::Patch, site::Site};
+
+    #[test]
+    fn pressure_on_a_seam_is_integrated_once_per_face() {
+        let impulse = |parts: usize| {
+            let mut map = Atlas::new(Site::new(Arc::new(|_: [f64; 2]| crate::Column {
+                height: 0.,
+                water_level: Some(1.),
+                ..Default::default()
+            })));
+            let k = map.ensure([0, 0], 0);
+            map.ensure([1, 0], 0);
+            map.restless = true;
+            let t = &mut map.patches[k];
+            t.contacted = true;
+            let c = &mut t.data[2 * SIDE - 1].env;
+            c.water.depth = 0.5;
+            c.displacement = 0.5;
+            c.displacement_level_m = Some(1.);
+            let mut network = Network::default();
+            network.build(&mut map);
+            let mut water = Fluid::new(Time(0));
+            let dt = 0.125 / parts as f64;
+            let mut sum = [[0.; 2]; 4];
+            for _ in 0..parts {
+                water.advance(
+                    &mut map,
+                    &network,
+                    Location::ZERO,
+                    dt,
+                    &mut Diagnostics::default(),
+                );
+                let faces = pressure_faces(&water.pushes);
+                assert!(water.pushes.len() > 4, "several hydraulic substeps");
+                assert!(water.pushes.iter().any(|p| p.cell == [SIDE as i128, 1]));
+                let mut seen = 0;
+                for (face, samples) in faces.enumerate() {
+                    for p in samples {
+                        for (v, rate) in sum[face].iter_mut().zip(p.push) {
+                            *v += rate * dt;
+                        }
+                    }
+                    seen += 1;
+                }
+                assert_eq!(seen, 4);
+            }
+            sum
+        };
+        for (a, b) in impulse(1)
+            .into_iter()
+            .flatten()
+            .zip(impulse(4).into_iter().flatten())
+        {
+            assert_ne!(a, 0.);
+            assert!((a - b).abs() < 1e-12, "{a} against {b}");
+        }
+    }
 
     #[test]
     fn rolling_sand_cannot_fill_a_column_occupied_by_a_body() {

@@ -193,14 +193,6 @@ impl<T> std::ops::DerefMut for Pool<T> {
         &mut self.all[..self.used]
     }
 }
-
-enum PressureSlots {
-    /// The caller needs each part in its own right.
-    Separate,
-    /// Index of each face in the pressure integral for this advance.
-    Integral(Option<Box<[[usize; FACES]; 2]>>),
-}
-
 /// For each chunk, what a step wants of it.
 #[derive(Default)]
 struct Lists {
@@ -209,7 +201,6 @@ struct Lists {
     turn: Vec<Option<u32>>,
     /// How many turns work out faces.
     works: usize,
-    pressure: Vec<PressureSlots>,
 }
 /// What the water did, to see what it costs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -344,9 +335,7 @@ impl Flow {
         let crowded = self.chunks().any(|c| c.bodies.is_some());
         self.crowded = crowded;
     }
-    /// What pushed on those bodies since the last call, integrated once
-    /// per face in each advance unless asked for individual steps.
-    /// Bodies may change between advances.
+    /// What pushed on those bodies since the last call.
     pub fn presses(&mut self) -> std::vec::Drain<'_, Press> {
         self.presses.drain(..)
     }
@@ -422,16 +411,6 @@ impl Flow {
     }
     /// Run up to a moment.
     pub fn advance(&mut self, end: Time, crew: &impl Crew) {
-        self.advance_with_pressure(end, crew, |_| false);
-    }
-    /// As [`Self::advance`], keeping the pressure impulses of individual
-    /// steps on faces owned by the requested chunks.
-    pub fn advance_with_pressure(
-        &mut self,
-        end: Time,
-        crew: &impl Crew,
-        separate: impl Fn(Place) -> bool,
-    ) {
         if !self.changed.is_empty() {
             let changed = std::mem::take(&mut self.changed);
             ties::renew(
@@ -448,19 +427,6 @@ impl Flow {
                 let step = chunk.pace(self.cell, self.kernel);
                 self.agenda.pace(Slot::fixed(slot), step);
             }
-        }
-        // The owners of faces and the bodies on them stay fixed until
-        // this advance ends. Keep earlier advances separate, even when
-        // nobody has collected their impulses yet.
-        self.list.pressure.clear();
-        if self.crowded {
-            self.list.pressure.extend(self.chunks.iter().map(|c| {
-                if c.as_ref().is_some_and(|c| separate(c.place)) {
-                    PressureSlots::Separate
-                } else {
-                    PressureSlots::Integral(None)
-                }
-            }));
         }
         while let Some(next) = self.agenda.soonest().filter(|t| *t <= end) {
             self.now = next.max(self.now);
@@ -566,12 +532,7 @@ impl Flow {
         };
         crew.each(turns, |turn| turn.work(world, None));
         if self.crowded {
-            press(
-                world,
-                &turns[..self.list.works],
-                &mut self.list.pressure,
-                &mut self.presses,
-            );
+            press(world, &turns[..self.list.works], &mut self.presses);
         }
         let (outs, at) = (&mut self.outs, &self.list.turn);
         outs.resize_with(outs.len().max(turns.len()), Out::default);
@@ -742,7 +703,7 @@ impl Flow {
 }
 
 /// Work out how the water presses on bodies, for as long as the faces run.
-fn press(world: &World, turns: &[Turn], slots: &mut [PressureSlots], presses: &mut Vec<Press>) {
+fn press(world: &World, turns: &[Turn], presses: &mut Vec<Press>) {
     for work in turns {
         let (me, ties) = (world.chunk(work.slot), &world.ties[work.slot as usize]);
         let width = me.width(world.cell);
@@ -752,19 +713,6 @@ fn press(world: &World, turns: &[Turn], slots: &mut [PressureSlots], presses: &m
             if push == 0. && moment == 0. {
                 return;
             }
-            let push = [push, moment].map(|p| p * width * time);
-            if let PressureSlots::Integral(slot) = &mut slots[work.slot as usize] {
-                let at =
-                    &mut slot.get_or_insert_with(|| Box::new([[usize::MAX; FACES]; 2]))[axis][f];
-                if *at != usize::MAX {
-                    let earlier = &mut presses[*at];
-                    debug_assert_eq!(earlier.bodies, [front.body, back.body]);
-                    earlier.push[0] += push[0];
-                    earlier.push[1] += push[1];
-                    return;
-                }
-                *at = presses.len();
-            }
             let long = SIDE + 1 - axis;
             presses.push(Press {
                 level: me.place.level,
@@ -773,7 +721,7 @@ fn press(world: &World, turns: &[Turn], slots: &mut [PressureSlots], presses: &m
                     corner[1] + (f / long) as i128,
                 ],
                 axis,
-                push,
+                push: [push, moment].map(|p| p * width * time),
                 bodies: [front.body, back.body],
             });
         };
