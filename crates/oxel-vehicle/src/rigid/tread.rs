@@ -68,7 +68,7 @@ impl Tread {
             if size.design == TreadDesign::Pickup && tyre != TyreKind::Mud {
                 cells.reverse();
             } else {
-                for row in cells.chunks_exact_mut(ACROSS) {
+                for row in cells.as_chunks_mut::<ACROSS>().0 {
                     row.reverse();
                 }
             }
