@@ -1995,9 +1995,10 @@ impl Coupling {
             let on_snow = wheel.on_snow || s.env.snow_depth > 0.004;
             let reach = if on_snow {
                 None
-            } else if c.wheel.is_none() {
-                // A rigid body's bearing pressure can exceed the static
-                // strength of the whole column. It only sweeps this far.
+            } else if c.wheel.is_none() && c.sinkage > 0. && c.target_sinkage.is_none() {
+                // A chassis impact reports how far the body swept inward.
+                // A boot only supplies pressure. Other bodies can prescribe
+                // a target depth of their own.
                 Some(c.sinkage)
             } else {
                 self.reach(&wheel, Spot { sheet: t, cell: i })

@@ -299,3 +299,32 @@ fn a_cut_into_the_water_table_seeps_at_the_rate_of_sand() {
         assert!((basin.inventory().water_equivalent_m3() - before).abs() < 1e-9);
     }
 }
+
+/// A rider's boot gives its load without measuring its own penetration.
+/// The sand must still yield under that pressure.
+#[test]
+fn a_boot_with_no_measured_sinkage_still_presses_sand() {
+    let mut world = Domain::new_empty(|_: [f64; 2]| oxel_ground::Column {
+        soil: [0., 0.8, 0., 0.],
+        moisture: 0.1,
+        ..Default::default()
+    });
+    let at = Location::ZERO;
+    let load = 750.;
+    world.step_with(DT, at, |ground, origin, dt| {
+        ground.apply(oxel_ground::Contact {
+            point: at.relative_to(origin),
+            normal: [0., 1., 0.],
+            forward: [0., 0., 1.],
+            impulse: [0., -load * dt, 0.],
+            normal_load: load,
+            pressure: load / (0.25 * 0.1),
+            length: 0.25,
+            width: 0.1,
+            dt,
+            ..Default::default()
+        });
+    });
+    let rut = world.physics_cell([0, 0]).layer.rut;
+    assert!(rut > 0., "no footprint under {load} N");
+}
