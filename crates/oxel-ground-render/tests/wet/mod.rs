@@ -75,6 +75,78 @@ fn pool(depth: f64) -> Stage {
     stage
 }
 
+#[test]
+fn a_submerged_mark_appears_once_at_snells_angle() {
+    let mut stage = pool(1.2);
+    let marker = Style {
+        light:
+            "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {return m.albedo;}"
+                .into(),
+        ground: "fn style_ground(g:Ground)->Material {return material(vec3f(0.),1.,0.,g.n);}"
+            .into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(0.);}".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f {return behind_at(uv);}".into(),
+        ..Style::natural()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, marker, &mut ())
+        .unwrap();
+    let mut solids = Solids::default();
+    let verts =
+        [(-0.45, -0.65), (0.45, -0.65), (0.45, -0.4), (-0.45, -0.4)].map(|(x, y)| SolidVertex {
+            position: [x, y, 0.],
+            normal: [0., 0., -1.],
+            colour: [1., 0., 0.],
+            rough: 1.,
+            ..Default::default()
+        });
+    let shape = solids.shape(&stage.gpu, &verts, &[0, 1, 2, 0, 2, 3]);
+    solids.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
+    solids.show([Part {
+        key: 1,
+        shape,
+        at: Location::ZERO,
+        turn: [0., 0., 0., 1.],
+    }]);
+    for pitch in [0.27, 0.42, 0.65] {
+        let camera = view(pitch, 4.);
+        let (image, lens) =
+            draw_settings(&mut stage, &camera, SIZE, Settings::default(), &mut solids);
+        // Trace backwards from each end of the mark to the interface,
+        // independently of the shader's search in screen space.
+        let [_, height, z] = camera.eye().relative_to(Location::ZERO);
+        let [top, bottom] = [0.4, 0.65].map(|depth| {
+            let (mut lo, mut hi) = (0., -z);
+            for _ in 0..40 {
+                let d = 0.5 * (lo + hi);
+                let air = -z - d;
+                if air / air.hypot(height) > 1.333 * d / d.hypot(depth) {
+                    lo = d;
+                } else {
+                    hi = d;
+                }
+            }
+            let hit = Location::new(0., 0., -lo).relative_to(stage.mesh.anchor);
+            project_px(lens.view_proj_f64, hit.into(), SIZE).unwrap().y
+        });
+        let rows: Vec<_> = (0..SIZE[1])
+            .filter(|&y| {
+                let p = image.get_pixel(SIZE[0] / 2, y);
+                p[0] > p[1].saturating_add(70)
+            })
+            .collect();
+        let missed = rows
+            .iter()
+            .filter(|&&y| f64::from(y) < top - 2. || f64::from(y) > bottom + 2.)
+            .count();
+        assert!(
+            missed <= 1 && rows.len() as f64 >= 0.65 * (bottom - top),
+            "pitch {pitch}, expected {top:.1}..{bottom:.1}, saw {rows:?}"
+        );
+    }
+}
+
 /// At eye level over a horizontal mirror the sky and its image have
 /// opposite elevations. Isolating opacity makes a missed cloud visible
 /// even under lighting where it has the same colour as the sky.
@@ -268,5 +340,73 @@ fn still_water_has_no_unresolved_waves_even_in_a_puddle() {
                 "{depth} m of still water at {range} m, {bad} of {seen} pixels ripple"
             );
         }
+    }
+}
+
+/// Reflected at a grazing angle, a nearly horizontal surface changes
+/// depth by many pixel widths between consecutive rows of the picture.
+#[test]
+fn a_reflected_ramp_has_no_stripes_of_sky() {
+    let mut stage = pool(1.);
+    let chart = Style {
+        light:
+            "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {return m.albedo;}"
+                .into(),
+        water: "fn style_water(w:Water)->vec3f {
+            return water_reflect(w.p,w.n,reflect(-w.view,w.n),0.,w.pixel,w.uv*frame.viewport.xy);
+        }"
+        .into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f {return c;}".into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(0.,0.,1.);}".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f {return behind_at(uv);}".into(),
+        ..Style::natural()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let height = |x: f64, z: f64| 0.23 + 0.03 * x - 0.13 * z;
+    let verts = [(-2., -1.2), (-2., 1.2), (2., 1.2), (2., -1.2)].map(|(x, z)| SolidVertex {
+        position: [x as f32, height(x, z) as f32, z as f32],
+        normal: [0.03, -1., -0.13],
+        colour: [1., 0., 0.],
+        rough: 1.,
+        ..Default::default()
+    });
+    let mut solids = Solids::default();
+    let shape = solids.shape(&stage.gpu, &verts, &[0, 2, 1, 0, 3, 2]);
+    solids.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
+    solids.show([Part {
+        key: 1,
+        shape,
+        at: Location::ZERO,
+        turn: [0., 0., 0., 1.],
+    }]);
+    for pitch in [0.07, 0.09, 0.115] {
+        let (image, lens) = draw_settings(
+            &mut stage,
+            &view(pitch, 6.),
+            SIZE,
+            Settings::default(),
+            &mut solids,
+        );
+        let mut missed = 0;
+        let mut n = 0;
+        for i in -60..=60 {
+            for j in -20..=20 {
+                let x = f64::from(i) * 0.02;
+                let z = f64::from(j) * 0.02;
+                let at = Location::new(x, -height(x, z), z).relative_to(stage.mesh.anchor);
+                let pos = project_px(lens.view_proj_f64, at.into(), SIZE).unwrap();
+                let p = image.get_pixel(pos.x as u32, pos.y as u32);
+                missed += usize::from(p[0] < 180 || p[2] > 85);
+                n += 1;
+            }
+        }
+        println!("pitch {pitch}, missed {missed}/{n}");
+        assert!(
+            missed * 100 < n,
+            "pitch {pitch}: sky in {missed} of {n} samples"
+        );
     }
 }

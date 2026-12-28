@@ -35,218 +35,117 @@ fn water_gusts(p:vec3f)->f32 {
 fn water_phi(u:f32)->f32 {
     return 0.5+0.5*tanh(u*(0.79788456+0.0356774*u*u));
 }
-/// Unified 2D Gaussian slope-cone mirror integrator over `behind` + `behind_depth`.
-/// Returns accumulated radiance in `rgb` and the unresolved analytic-sky weight in `a`
-/// (so callers evaluate `water_sky` / `sky_smeared` only when a tap leaves the screen or
-/// hits the solar mask, never on pure solid-bank pixels).
+/// Light from solid surfaces in the reflected cone. The remainder sees
+/// the same sky, whether or not it happens to lie inside this picture.
+/// A nearer occluder is no evidence of something floating over the bed.
 fn water_cone_integrate(
-    center:vec2f,
-    p:vec3f,
-    ray:vec3f,
-    ref_z:f32,
-    tall:f32,
-    wide:f32,
-    trough:vec3f,
-    is_far:bool,
-    near_sun:bool,
-    fast:bool,
+    center:vec2f, p:vec3f, ray:vec3f, ref_z:f32, tall:f32, wide:f32, fast:bool
 )->vec4f {
     let near=frame.phase.w;
-    let dx_min=frame.viewport.z;
-    let dy_min=frame.viewport.w;
-    let at_c=vec2f(clamp(center.x,dx_min,1.-dx_min),clamp(center.y,dy_min,1.-dy_min));
-    // Calm mirror fast-path: single crisp sample when slope cone is sub-1.5 pixels.
-    if tall<1.5*dy_min {
-        if center.y<=dy_min { return vec4f(0.,0.,0.,1.); }
-        if center.y>=1.-dy_min { return vec4f(trough,0.); }
-        let zc=behind_depth(at_c);
-        if zc<=0. {
-            let vis=select(0.,water_visible(at_c)*smoothstep(0.01,0.07,at_c.y),!near_sun);
-            return vec4f(vis*behind_at(at_c),1.-vis);
-        }
-        let pc=unproject(at_c,zc);
-        if is_far {
-            if pc.y>=p.y-0.06 && dot(pc-p,ray)>1. { return vec4f(water_clears(behind_at(at_c),pc),0.); }
-            return vec4f(trough,0.);
-        }
-        let there=zc*ref_z/near;
-        if there>0.55 && there<1.8 && water_visible(at_c)>0.5 {
-            return vec4f(water_clears(behind_at(at_c),pc),0.);
-        }
-        return select(vec4f(0.,0.,0.,1.),vec4f(trough,0.),there>=1.8);
-    }
-    let half_v=select(3,1,fast);
-    let step_v=select(0.55,0.85,fast);
-    let use_h=!fast && wide>1.2*dx_min;
-    var solid_sum=vec3f(0.);
-    var solid_w=0.;
-    var solid_z_w=0.;
-    var sky_sum=vec3f(0.);
-    var sky_w=0.;
-    var out_sky_w=0.;
-    var below_w=0.;
-    for(var kv=-half_v;kv<=half_v;kv++) {
-        let uy=step_v*f32(kv);
-        let wy=exp(-0.5*uy*uy);
-        let py=center.y+tall*uy;
-        if py<=dy_min {
-            out_sky_w+=wy;
-            continue;
-        }
-        if py>=1.-dy_min {
-            below_w+=wy;
-            continue;
-        }
-        // Central rows use 3 horizontal taps; outer rows use 2 staggered taps for smooth 2D support.
-        let h_count=select(1,select(2,3,abs(kv)<=1),use_h);
-        for(var hi=0;hi<h_count;hi++) {
-            var ux=0.;
-            var wx=1.;
-            if h_count==3 {
-                ux=f32(hi-1);
-                wx=select(0.25,0.5,hi==1);
-            } else if h_count==2 {
-                ux=select(-0.7,0.7,hi==1);
-                wx=0.5;
+    let sharp=tall<1.5*frame.viewport.w && wide<1.5*frame.viewport.z;
+    let rows=select(select(3,1,fast),0,sharp);
+    let step=select(0.55,0.85,fast);
+    let across=!fast && wide>1.2*frame.viewport.z;
+    var sum=vec3f(0.);
+    var solid=0.;
+    var zsum=0.;
+    var total=0.;
+    for(var k=-rows;k<=rows;k++) {
+        let y=step*f32(k);
+        let weight=exp(-0.5*y*y);
+        total+=weight;
+        let count=select(1,select(2,3,abs(k)<=1),across);
+        for(var i=0;i<count;i++) {
+            var x=0.;
+            var share=weight;
+            if count==3 {
+                x=f32(i-1);
+                share*=select(0.25,0.5,i==1);
+            } else if count==2 {
+                x=select(-0.7,0.7,i==1);
+                share*=0.5;
             }
-            let w=wy*wx;
-            let at=vec2f(clamp(center.x+wide*ux,dx_min,1.-dx_min),py);
-            let z=behind_depth(at);
-            if z<=0. {
-                let vis=select(0.,water_visible(at)*smoothstep(0.01,0.07,py),!near_sun);
-                if vis>1e-4 {
-                    sky_sum+=(w*vis)*behind_at(at);
-                    sky_w+=w*vis;
-                }
-                out_sky_w+=w*(1.-vis);
-            } else if is_far {
-                if fast {
-                    // Fast path avoids per-tap matrix unproject: distant land lies beyond 18 m.
-                    if z*18.<near && water_visible(at)>0.5 {
-                        solid_sum+=w*behind_at(at);
-                        solid_w+=w;
-                        solid_z_w+=w*z;
-                    } else {
-                        below_w+=w;
-                    }
-                } else {
-                    let tp=unproject(at,z);
-                    if tp.y>=p.y-0.06 && dot(tp-p,ray)>1. && water_visible(at)>0.5 {
-                        solid_sum+=w*behind_at(at);
-                        solid_w+=w;
-                        solid_z_w+=w*z;
-                    } else {
-                        below_w+=w;
-                    }
-                }
-            } else {
+            let uv=center+vec2f(wide*x,tall*y);
+            let visible=water_visible(uv);
+            if visible<=0. { continue; }
+            let z=behind_depth(uv);
+            if z<=0. { continue; }
+            let hit=unproject(uv,z)-p;
+            if hit.y<0. || dot(hit,ray)<=0. { continue; }
+            if ref_z>0. {
                 let there=z*ref_z/near;
-                if there>0.55 && there<1.8 && water_visible(at)>0.5 {
-                    solid_sum+=w*behind_at(at);
-                    solid_w+=w;
-                    solid_z_w+=w*z;
-                } else if there>=1.8 {
-                    below_w+=w;
-                } else {
-                    out_sky_w+=w;
-                }
-            }
+                if there<0.55 || there>1.8 { continue; }
+            } else if z*18.>=near { continue; }
+            let w=share*visible;
+            sum+=w*behind_at(uv);
+            solid+=w;
+            zsum+=w*z;
         }
     }
-    let inv_tot=1./max(solid_w+sky_w+out_sky_w+below_w,1e-4);
-    var res=sky_sum+below_w*trough;
-    if solid_w>1e-4 {
-        let avg_z=solid_z_w/solid_w;
-        let clear_solid=water_clears(solid_sum/solid_w,unproject(at_c,avg_z));
-        res+=solid_w*clear_solid;
-    }
-    return vec4f(res*inv_tot,out_sky_w*inv_tot);
+    if solid<1e-5 { return vec4f(0.,0.,0.,1.); }
+    let light=water_clears(sum/solid,unproject(center,zsum/solid));
+    let weight=saturate(solid/total);
+    return vec4f(weight*light,1.-weight);
 }
-/// Where the picture shows what is so far along a mirrored ray. Far land goes on beyond both
-/// sides of the picture as if folded over there, or its mirror image would end in a straight
-/// line.
-fn water_beside(uv:vec2f)->vec2f {
-    let rim=3.5*frame.viewport.z;
-    return vec2f(clamp(1.-abs(1.-abs(uv.x)),rim,1.-rim),uv.y);
-}
-/// Depth of what a mirrored ray may meet there, `far` metres on its way. Beyond the reach of
-/// single steps check the center first and probe four neighbours only if it falls in a gap,
-/// so distant trees do not tear while keeping solid land to a single fetch.
+
+/// Only search for opaque surfaces in the picture. Folding a ray back
+/// over the edge gives a second copy of whatever was just left behind.
 fn water_meets(uv:vec2f,far:f32,fast:bool)->f32 {
-    if far<16. { return select(0.,behind_depth(uv),water_visible(uv)>0.); }
-    let at=water_beside(uv);
-    let center=behind_depth(at);
-    if fast || center>0. { return center; }
+    if fast { return behind_depth(uv); }
+    if far<6. { return water_depth(uv); }
+    let center=behind_depth(uv);
+    if center>0. || far<16. { return center; }
     var nearest=0.;
     let off=2.*frame.viewport.zw;
     for(var i=0;i<4;i++) {
         let s=select(-1.,1.,(i&1)==0);
         let d=select(vec2f(0.,s*off.y),vec2f(s*off.x,0.),i<2);
-        let z=behind_depth(at+d);
+        let z=behind_depth(uv+d);
         if z*30.<frame.phase.w { nearest=max(nearest,z); }
     }
     return nearest;
 }
-/// The sky that water at `p` mirrors along a ray. `hidden` already incorporates local
-/// wind gusts, streaks, and lee from `water_ripples`.
-fn water_sky(p:vec3f,ray:vec3f,hidden:f32,spread:f32,fast:bool)->vec3f {
-    let h=water_project(p+ray*2e4);
-    let at=water_beside(h.xy);
-    // Of the sun there is `water_glint`.
-    let sun=smoothstep(0.9990,0.9997,dot(ray,frame.solar.xyz));
-    let rim_y=smoothstep(0.,0.08,at.y)*smoothstep(0.,0.08,1.-at.y);
-    let row=vec3f(frame.view_proj[0].y,frame.view_proj[1].y,frame.view_proj[2].y);
-    let tall=min(max(spread*0.5*length(row),3.*frame.viewport.w),0.08);
-    var sky_ok=0.;
-    var seen=vec3f(0.);
-    if h.z>frame.phase.w && at.y>0. && at.y<1. {
-        if fast {
-            if behind_depth(at)<=0. {
-                sky_ok=1.;
-                seen=behind_at(at);
-            }
-        } else {
-            var s_sum=vec3f(0.);
-            var s_w=0.;
-            for(var k=-1;k<=1;k++) {
-                let w=select(0.25,0.5,k==0);
-                let q=vec2f(at.x,clamp(at.y+0.75*tall*f32(k),frame.viewport.w,1.-frame.viewport.w));
-                if behind_depth(q)<=0. {
-                    s_sum+=w*behind_at(q);
-                    s_w+=w;
-                }
-            }
-            sky_ok=s_w;
-            if s_w>1e-4 { seen=s_sum/s_w; }
-        }
+
+/// Match the continuous ray to a continuous depth on a face. At grazing
+/// incidence even a fraction of a pixel of rounding can displace a hit
+/// by centimetres. Never invent a surface across a depth discontinuity.
+fn water_depth(uv:vec2f)->f32 {
+    let z=textureGather(behind_z,behind_sampler,uv);
+    let near=max(max(z.x,z.y),max(z.z,z.w));
+    let far=min(min(z.x,z.y),min(z.z,z.w));
+    let f=fract(uv*frame.viewport.xy-0.5);
+    let high=select(z.wx,z.zy,f.x>0.5);
+    let bend=abs((z.x+z.z)-(z.y+z.w));
+    if far<0.8*near || (far<0.96*near && bend>0.002*near) {
+        return select(high.x,high.y,f.y>0.5);
     }
-    let there=rim_y*water_visible(at)*(1.-sun)*sky_ok;
-    var fallback=vec3f(0.);
-    if there<1. {
-        // Keep calm and light-wind sky reflections crisp enough to reveal Kelvin wake
-        // crests and wave facets without coarse mip folds; widen smoothly with true slope variance.
-        if !fast && hidden<2e-4 {
-            fallback=sky_on_water(p,ray,hidden,1.);
-        } else {
-            let cloud_wide=max(1.85*sqrt(hidden),select(0.025,0.045,fast));
-            let leaned=water_leans(ray,min(hidden,0.025));
-            fallback=sky_smeared(p,leaned,cloud_wide);
-        }
-    }
-    if there<=0. { return fallback; }
-    if there>=1. { return seen; }
-    return mix(fallback,seen,there);
+    let row=mix(z.wz,z.xy,f.y);
+    return mix(row.x,row.y,f.x);
 }
-/// Fast sky-only reflection for `WaterLook::Simple`: screen-space sky if visible, else analytic sky.
-fn water_sky_simple(p:vec3f,ray:vec3f)->vec3f {
-    let h=water_project(p+ray*2e4);
-    let at=water_beside(h.xy);
-    let sun=smoothstep(0.9990,0.9997,dot(ray,frame.solar.xyz));
-    let there=select(0.,smoothstep(0.,0.08,at.y)*(1.-sun),h.z>frame.phase.w && at.y<1. && behind_depth(at)<=0.);
-    if there>=1. { return behind_at(at); }
-    let base=mix(style_sky(ray),frame.cloud.rgb*0.31831,0.5*frame.deck[1].x*smoothstep(0.,0.25,ray.y));
-    if there<=0. { return base; }
-    return mix(base,behind_at(at),there);
+/// On a flat face the sampled inverse depth times clip w is linear along
+/// the ray. Bracket its zero before interpolating. A screen silhouette
+/// also changes sign, so both callers verify the distance at the result.
+fn water_cross(p:vec3f, ray:vec3f, start:f32, end:f32, before:f32, after:f32, steps:i32)->f32 {
+    let near=frame.phase.w;
+    var lo=start;
+    var hi=end;
+    var a=min(before,0.);
+    var b=after;
+    for(var j=0;j<steps;j++) {
+        let mid=0.5*(lo+hi);
+        let q=water_project(p+ray*mid);
+        let z=water_depth(q.xy);
+        let residual=q.z*z-near;
+        // A nearer silhouette can still mask the beginning of the interval.
+        if residual>=0. && (before<0. || residual<z*(end-start)) {
+            hi=mid;
+            b=residual;
+        } else {
+            lo=mid;
+            a=min(residual,0.);
+        }
+    }
+    return mix(lo,hi,-a/max(b-a,1e-10));
 }
 /// Project anisotropic wind-frame slope variance `var_uc` (`[along, across]`) onto the
 /// incidence plane (`x`, vertical mirror smear) and transverse plane (`y`, horizontal smear).
@@ -265,130 +164,52 @@ fn water_view_variance(view:vec3f, var_uc:vec2f)->vec2f {
     return vec2f(var_uc.x*c2+var_uc.y*s2, var_uc.x*s2+var_uc.y*c2);
 }
 
-// Reverse-Z crossing of the reflected ray and the opaque depth field, integrated over the
-// pixel's anisotropic slope cone so ripples stretch and bend the bank smoothly instead of
-// switching abruptly between sky and bank.
+// Follow a reflected ray to the first *visible* solid above the surface.
+// Gaps in the depth image fall back to the same sky as off-screen rays.
 fn water_reflect_aniso(p:vec3f,n:vec3f,toward:vec3f,view:vec3f,var_uc:vec2f,cone_var_uc:vec2f,w_pixel:f32,clip_xy:vec2f) -> vec3f {
-    let view_var=water_view_variance(view,var_uc);
-    let cone_view=water_view_variance(view,var_uc+cone_var_uc);
+    let cone=water_view_variance(view,var_uc+cone_var_uc);
     let blur=frame.picture.water_blur_of_mirrors;
-    // Unclamped incidence-plane slope variance (capped only at 0.025 -> ~18 deg half-spread)
-    // plus anisotropic per-axis pixel-footprint slope spread of resolved waves.
-    let var_par=min(cone_view.x*blur*blur,0.025);
-    let var_perp=min(cone_view.y*blur*blur,0.025);
-    let spread_v=2.*sqrt(var_par);
-    let nv=clamp(dot(view,n),0.05,1.);
-    let spread_h=2.*nv*sqrt(var_perp);
-    // Keep probe ray leaning modest (<= 2 deg) so grazing rays still reach islands and banks;
-    // the full slope cone is integrated smoothly around the skyline by `water_smeared` and below.
-    let ray=water_leans(toward,min(var_par,0.0008));
-    // On a steep facet a ray may turn back into water. There is no
-    // second interface in the opaque capture. Use the visible horizon,
-    // excluding the submerged bed and the below-ground sky.
-    let above=vec3f(toward.x,max(toward.y,0.),toward.z);
-    let environment=above/max(length(above),1e-6);
+    let variance=min(cone*blur*blur,vec2f(0.025));
+    let spread=2.*sqrt(variance)*vec2f(1.,clamp(dot(view,n),0.05,1.));
+    let ray=water_leans(toward,min(variance.x,0.0008));
     let level=frame.picture.water_mirrors_and_shadows;
     if level<=1u || frame.settings.y<=1.5 {
-        return water_sky_simple(p,environment);
+        return sky_smeared(p,ray,spread.x);
     }
     let fast=level==2u;
     let near=frame.phase.w;
-    let trough=0.22*style_sky(normalize(vec3f(environment.x,0.06,environment.z)));
-    let near_sun=dot(ray,frame.solar.xyz)>0.985;
     let row=vec3f(frame.view_proj[0].y,frame.view_proj[1].y,frame.view_proj[2].y);
     let col=vec3f(frame.view_proj[0].x,frame.view_proj[1].x,frame.view_proj[2].x);
-    let proj_y=0.5*length(row);
-    let proj_x=0.5*length(col);
-    // Start above a fraction of the surface pixel so distant water skips sub-pixel steps.
+    let ellipse=0.5*spread*vec2f(length(row),length(col));
     var start=0.;
     var end=max(0.04,0.35*w_pixel);
-    var weight=0.;
-    var sky_weight=0.;
-    var color=vec3f(0.);
-    var was_front=true;
-    var wall_hit=false;
-    var wall_color=vec3f(0.);
-    var far_hit=false;
-    var far_dist=150.;
+    var before=-near;
+    var reflected=vec4f(0.,0.,0.,1.);
     let steps=select(28,8,fast);
     let refine=select(4,2,fast);
-    // Full reaches ~1200 m; fast reaches ~220 m. Only march upward rays; downward rays
-    // continue smoothly through the horizon cone + Gaussian trough visibility below.
-    if ray.y>0. {
-        for (var j=0; j<steps; j++) {
+    if toward.y>0. {
+        for(var j=0;j<steps;j++) {
             let q=water_project(p+ray*end);
-            if q.z<=near || water_visible(water_beside(q.xy))<=0. {break;}
-            let scene=water_meets(q.xy,end,fast);
-            let front=scene*q.z<near;
-            if j==0 && !front && scene>0. {
-                let at0=water_beside(q.xy);
-                let p0=unproject(q.xy,scene);
-                if p0.y>=p.y-0.05 && water_visible(at0)>0. {
-                    wall_hit=true;
-                    wall_color=water_radiance(at0,p0);
-                }
-            }
-            // A nearer silhouette can mask the ray and then uncover a
-            // different surface. Resume the search after every rejection.
-            if !front && (was_front || scene*(q.z-(end-start))<=near) {
-                var lo=start;
-                var hi=end;
-                for (var i=0; i<refine; i++) {
-                    let mid=(lo+hi)*0.5;
-                    let v=water_project(p+ray*mid);
-                    let sample_z=water_meets(v.xy,end,fast);
-                    // After an occlusion, the lower bound can still be
-                    // behind the nearer object. Enforce the same segment
-                    // on refinement as on the initial crossing.
-                    if sample_z*v.z>=near && (was_front || sample_z*(v.z-(end-start))<=near) {
-                        hi=mid;
-                    } else {
-                        lo=mid;
-                    }
-                }
-                let h=water_project(p+ray*hi);
-                let at=water_beside(h.xy);
-                let z=water_meets(h.xy,end,fast);
-                let sample_p=unproject(h.xy,max(z,1e-9));
-                let hit=sample_p-p;
-                let along=dot(hit,ray);
-                let miss=length(hit-ray*along);
-                // Resolve to a few screen pixels and the final depth interval.
-                // Suppress jumps at silhouettes and at the finite ray horizon.
+            if q.z<=near || water_visible(q.xy)<=0. { break; }
+            let z=water_meets(q.xy,end,fast);
+            let after=z*q.z-near;
+            if after>=0. && (before<0. || after<z*(end-start)) {
+                let t=water_cross(p,ray,start,end,before,after,refine);
+                let h=water_project(p+ray*t);
+                let sample_z=water_depth(h.xy);
+                let hit=unproject(h.xy,max(sample_z,1e-9))-p;
+                // The error across the ray is what moves the image.
+                let err=max(0.12*abs(h.z-near/max(sample_z,1e-9)),length(cross(hit,ray)));
                 let pixel=h.z*frame.focus.w*frame.viewport.w;
-                // Projected pixels cover a longer depth interval on a
-                // receding surface. Limit perpendicular error separately.
-                let width=2.*(hi-lo)+3.*pixel;
-                let err=max(miss,0.5*abs(along-hi));
-                // Allow hits right at the foot of a wall or ramp while still rejecting the bed below.
-                let above_water=smoothstep(-0.25*pixel,0.25*pixel,min(hit.y,dot(hit,n)));
-                let coverage=(1.-smoothstep(0.4*width,width,err))*above_water;
-                if z>0. && coverage>0. {
-                    if hi>=22. {
-                        // Far bank/forest/island hit: hand off to the unified far-shore 2D Gaussian
-                        // cone integrator below using the same `cone_ray` projection so hits and
-                        // near-misses never teleport vertically across a branch switch.
-                        far_hit=true;
-                        far_dist=hi;
-                        break;
-                    }
-                    let fade=water_visible(at)*smoothstep(0.,0.06,at.y)*smoothstep(0.,0.06,1.-at.y)*smoothstep(0.,0.025,ray.y);
-                    let hit_w=(1.-weight)*coverage;
-                    if fast {
-                        color+=hit_w*fade*water_radiance(at,sample_p);
-                        sky_weight+=hit_w*(1.-fade);
-                    } else {
-                        let tall_near=min(spread_v*hi*proj_y/max(h.z,1e-4),0.055);
-                        let wide_near=min(spread_h*hi*proj_x/max(h.z,1e-4),0.018);
-                        let near_c=water_cone_integrate(at,p,ray,h.z,tall_near,wide_near,trough,false,near_sun,false);
-                        color+=hit_w*fade*near_c.rgb;
-                        sky_weight+=hit_w*(1.-fade+fade*near_c.a);
-                    }
-                    weight+=hit_w;
-                    if weight>=0.999 {break;}
+                let width=max(2.*pixel,0.002*t);
+                if err<width && hit.y>=0. && dot(hit,n)>=0. && dot(hit,ray)>0. {
+                    let size=min(ellipse*t/h.z,vec2f(0.055,0.020));
+                    let covered=water_cone_integrate(h.xy,p,ray,h.z,size.x,size.y,fast);
+                    reflected=mix(vec4f(0.,0.,0.,1.),covered,1.-smoothstep(0.5*width,width,err));
+                    break;
                 }
             }
-            was_front=front;
+            before=after;
             start=end;
             end+=select(
                 select(min(0.06+0.32*end,0.32+0.46*max(0.,end-3.5)),0.20+0.90*end,fast),
@@ -397,45 +218,28 @@ fn water_reflect_aniso(p:vec3f,n:vec3f,toward:vec3f,view:vec3f,var_uc:vec2f,cone
             );
         }
     }
-    var miss_w=1.-weight;
-    if miss_w>0.001 && wall_hit && !was_front {
-        color+=wall_color*miss_w;
-        miss_w=0.;
-    } else if miss_w>0.001 {
-        // Unified far-shore & horizon 2D Gaussian cone integration: handles far bank hits,
-        // skyline near-misses, and grazing rays smoothly with one continuous kernel and
-        // smooth band blend into `water_sky` (zero 1-pixel branch switches).
-        let tall_far=min(spread_v*proj_y,0.052);
-        let wide_far=min(spread_h*proj_x,0.020);
-        let cone_ray=normalize(vec3f(toward.x,max(toward.y,-0.04),toward.z));
-        let hc=water_project(p+cone_ray*far_dist);
-        let center=water_beside(hc.xy);
-        let band_lo=smoothstep(-2.5*max(spread_v,0.04),-1.2*max(spread_v,0.04),toward.y);
-        let band_hi=smoothstep(0.32+2.4*spread_v,0.22+1.2*spread_v,toward.y);
-        let band_blend=select(select(band_lo*band_hi,0.,fast),1.,far_hit);
-        if band_blend>1e-4 && hc.z>near && water_visible(center)>0. {
-            let rim_fade=band_blend*smoothstep(0.,0.06,center.y)*smoothstep(0.,0.06,1.-center.y);
-            let cone_c=water_cone_integrate(center,p,cone_ray,0.,tall_far,wide_far,trough,true,near_sun,fast);
-            color+=miss_w*rim_fade*cone_c.rgb;
-            sky_weight+=miss_w*(1.-rim_fade+rim_fade*cone_c.a);
-        } else {
-            sky_weight+=miss_w;
+    // Narrow, distant land can lie between two search steps.
+    if !fast && reflected.a>=0.999 && toward.y<0.32+2.*spread.x {
+        let hc=water_project(p+ray*150.);
+        if hc.z>near && water_visible(hc.xy)>0. {
+            let size=min(ellipse,vec2f(0.052,0.020));
+            let distant=water_cone_integrate(hc.xy,p,ray,0.,size.x,size.y,true);
+            let share=1.-smoothstep(0.22+spread.x,0.32+2.*spread.x,toward.y);
+            reflected=mix(reflected,distant,share);
         }
-        miss_w=0.;
     }
-    if sky_weight>1e-4 {
-        let sky_col=water_sky(p,environment,view_var.x,spread_v,fast);
-        let dir_col=mix(trough,sky_col,smoothstep(-0.02,0.06,environment.y));
-        color+=sky_weight*dir_col;
+    var light=reflected.rgb;
+    if reflected.a>0. {
+        light+=reflected.a*sky_smeared(p,ray,spread.x);
     }
-    // Smooth Gaussian horizon visibility applied continuously across both sides of `toward.y == 0`
-    // so grazing wave backs transition into shadowed trough self-reflection without a step at 0.
-    let horiz_s=max(spread_v,0.04);
-    if toward.y<2.5*horiz_s {
-        let clear_share=water_phi(toward.y/horiz_s);
-        color=mix(trough,color,clear_share);
+    // Facets looking into a trough miss a portion of the sky. A still
+    // surface has no troughs, even when the view just grazes it.
+    let sigma=max(spread.x,1e-4);
+    if toward.y<2.5*sigma {
+        let trough=0.22*style_sky(normalize(vec3f(ray.x,0.06,ray.z)));
+        light=mix(trough,light,water_phi(toward.y/sigma));
     }
-    return color;
+    return light;
 }
 
 fn water_reflect(p:vec3f,n:vec3f,toward:vec3f,hidden:f32,w_pixel:f32,clip_xy:vec2f) -> vec3f {

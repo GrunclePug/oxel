@@ -329,6 +329,7 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-ground | `landing_on_dry_sand_does_not_pump_the_aquifer`, `a_cut_into_the_water_table_seeps_at_the_rate_of_sand` | Drop a pickup nose first at 14 m/s onto a beach 985 mm above the water table. A rut should stay dry. Cut 20 mm below the table and check the first inflow against the conductivity of clean sand. Both conserve water at 30, 60 and 144 Hz. |
 | oxel-ground-render | `dry_triangles_do_not_make_a_second_wet_edge` | Look down at an oblique sand bank and check for glossy dry triangles above the water. `beach_wet_band_stays_dark_and_dries_over_time` checks the film left by a receding wave. |
 | oxel-ground-render | `still_water_has_no_unresolved_waves_even_in_a_puddle` | Look into 6 mm and 1.4 m of calm water from 3 and 100 m. The bed must stay behind the surface, with no slope or hidden ripple variance. |
+| oxel-ground-render | `a_submerged_mark_appears_once_at_snells_angle`, `a_reflected_ramp_has_no_stripes_of_sky` | From three angles a submerged stripe lies only between its optically projected edges. A grazing reflection of a ramp shows no repeated bands of sky. |
 | oxel-ground-render | `water_and_paint_mirror_the_clouds_overhead`, `the_sky_turns_over_by_time` | Compare cloud cover and edge detail in the direct sky with a mirror, polished paint and rough paint in three directions. Move the camera and compare the last frame with a fresh sky. Check refresh at 30, 60 and 144 Hz. |
 
 # Driving guards
