@@ -8,7 +8,10 @@ fn water_sunlit(w:Water, ray:vec3f, path:f32, thin:f32)->f32 {
     // Simple level and very shallow water reuse the surface shadow directly.
     if level<=1u || path<0.08 { return w.sun; }
     let share=1.-exp(-max(thin,1e-3)*path);
-    let dice=pixel_dice(w.uv*frame.viewport.xy);
+    // A short jet spans very few shadow texels. A random point
+    // in each interval leaves a stippled edge at the lip. Take
+    // the middle of each equal share of the returning light.
+    let dice=select(pixel_dice(w.uv*frame.viewport.xy),0.5,w.sheet.thickness>0.);
     // Where little light comes from within, nobody sees how its shadow lies.
     let most=select(1.,2.,level>=3u && frame.settings.y>1.5 && w.pixel<0.03);
     let count=i32(clamp(ceil(5.*share),1.,most));
@@ -236,7 +239,10 @@ fn style_water(w:Water) -> vec3f {
     var top=normalize(surface-vec3f(foam.y,0.,foam.z));
     if jet { top=sheet_normal(surface,foam.yz); }
     let local_w=local_lights_water(w.p,n,top,v,2.*ripples.hidden+geo_var);
-    let thin=dot(body.absorb-body.fade*ray.y,vec3f(0.3,0.5,0.2))+body.turn;
+    // On the side of a fall even a ray tilted up goes deeper
+    // into the water. Measure that depth into the local face.
+    let inward=select(-ray.y,-dot(ray,n),jet);
+    let thin=dot(body.absorb+body.fade*inward,vec3f(0.3,0.5,0.2))+body.turn;
     let inside=sky+frame.sun.w*frame.insolation.xyz*(max(frame.sun.y,0.)*water_sunlit(w,ray,l,thin))+local_w.diffuse;
     let clouds=water_clouds(w,n);
     let through=(under+water_out(body.shine*(1.-trans)*(1.-cloud.sent)+cloud.sent)*inside*0.31831)*clouds.a+clouds.rgb;
