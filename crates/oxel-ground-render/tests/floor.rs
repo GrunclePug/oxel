@@ -390,6 +390,42 @@ fn floor_motion_follows_wind_pressure_and_new_tiles() {
     }
 }
 
+/// A leaf whose stem stands beside a tyre track may hang over it.
+/// The track cannot catch just one corner of that leaf in mid-air.
+#[test]
+fn an_old_track_does_not_catch_an_overhanging_reed() {
+    let mut stage = Stage::new(&[at(6.9, 4.5, 0.)], [100., 200.], 0..1);
+    let mut camera = stage.beside();
+    camera.target = Location::new(6.5, 2.16, 4.5);
+    camera.pitch = 0.;
+    camera.range = 1.5;
+    // Isolate the tip. It crosses the edge of the board at x = 6.5,
+    // forty centimetres away from the root.
+    let (mut corners, indices) = sheet();
+    for v in corners.as_chunks_mut::<24>().0 {
+        let read = |k| f32::from(i16::from_le_bytes([v[k], v[k + 1]])) / 8192.;
+        let x = -0.4 + 0.7 * read(0);
+        let y = 2.1 + 0.24 * read(2);
+        v[..2].copy_from_slice(&((x * 8192.) as i16).to_le_bytes());
+        v[2..4].copy_from_slice(&((y * 8192.) as i16).to_le_bytes());
+    }
+    let mut kind = sheets([100., 200.], [1000., 2000.]);
+    kind.high = 2.3;
+    kind.radius = 0.6;
+    stage
+        .meadow
+        .floor
+        .shapes(&stage.gpu, &corners, &indices, &[kind]);
+    let upright = stage.green(&camera);
+    stage.go_on(0.2, 30., Some(0.03));
+    let under = stage.green(&camera);
+    stage.go_on(0.2, 30., None);
+    let free = stage.green(&camera);
+    eprintln!("overhanging leaf {upright:.4}, under the board {under:.4}, free {free:.4}");
+    assert!(upright > 0.005 && under < upright * 0.8);
+    assert!((free / upright - 1.).abs() < 0.05);
+}
+
 /// A metre of headroom is enough for grass, but most of a reed
 /// stands above that. Its tip must stop at the actual underside.
 #[test]
