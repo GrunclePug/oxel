@@ -1155,7 +1155,7 @@ impl Actors for Floor {
                         true,
                     ),
                 ],
-                gbuffer: ["floor_gbuf_fs", "floor_gbuf_fs_solid"].map(|entry| {
+                gbuffer: ["floor_gbuf_fs", "floor_solid_gbuf_fs"].map(|entry| {
                     make(
                         "Plants (G-buffer)",
                         kit.scene,
@@ -1167,7 +1167,7 @@ impl Actors for Floor {
                         true,
                     )
                 }),
-                shadow: ["floor_shadow_fs", "floor_shadow_fs_solid"].map(|entry| {
+                shadow: ["floor_shadow_fs", "floor_solid_shadow_fs"].map(|entry| {
                     make(
                         "Shade of plants",
                         kit.cascade,

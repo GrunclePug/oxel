@@ -32,3 +32,5 @@ Run these with the simulation profile of nextest.
 | oxel-plants | `the_outer_tiles_have_the_same_stones` | Asking for stones alone yields the same packed instances as asking for the whole tile. |
 | oxel-plants-render | `stones_keep_their_places_in_every_tile` | Every level of the tile cache keeps the entire stone population. |
 | oxel-props-render | `a_pixel_wide_rock_is_whole_even_at_the_side_of_the_picture` | A one-pixel diameter remains outside the fade band at the centre and edge of a 5120 × 1440 view, including beyond the shadow rays. |
+| oxel-ground-render | `floor_motion_follows_wind_pressure_and_new_tiles` | Wind and pressure move the previous positions of both opaque blades and cutouts. A new tile starts without history. |
+| oxel-lab | `every_surface_has_motion_and_a_picture_test` | The solid floor writes motion, and its shadow fragment only writes depth. |

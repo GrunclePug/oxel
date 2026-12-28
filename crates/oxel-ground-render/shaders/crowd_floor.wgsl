@@ -562,7 +562,7 @@ struct FloorShade {
 @fragment fn floor_shadow_fs(s:FloorShade) {
     if textureSample(floor_pages,floor_sampler,s.uv,i32(s.page)).a<0.5 { discard; }
 }
-@fragment fn floor_shadow_fs_solid() {}
+@fragment fn floor_solid_shadow_fs() {}
 /// How much of a pixel it covers. An edge is as sharp as the pixels, wherever the eye is.
 fn floor_covers(s:FloorOut)->f32 {
     let a=textureSample(floor_pages,floor_sampler,s.uv,i32(s.page&255u)).a;
@@ -647,6 +647,6 @@ fn floor_material(s:FloorOut)->Material {
     if floor_covers(s)<0.5 { discard; }
     return gbuffer_out(m,s.p,s.previous.xyz,s.clip.xy,s.previous.w>0.9999,1.);
 }
-@fragment fn floor_gbuf_fs_solid(s:FloorOut)->GbufferOut {
+@fragment fn floor_solid_gbuf_fs(s:FloorOut)->GbufferOut {
     return gbuffer_out(floor_material(s),s.p,s.previous.xyz,s.clip.xy,s.previous.w>0.9999,1.);
 }

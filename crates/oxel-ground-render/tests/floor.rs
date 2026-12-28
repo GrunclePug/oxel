@@ -354,13 +354,13 @@ fn floor_motion_follows_wind_pressure_and_new_tiles() {
     };
     let mut kind = sheets([100., 200.], [1000., 2000.]);
     kind.cuts[0].count = indices.len() as u32;
-    for stands in [Stands::Plant, Stands::Cloth] {
+    for stands in [Stands::Plant, Stands::Blades, Stands::Cloth] {
         kind.stands = stands;
         stage
             .meadow
             .floor
             .shapes(&stage.gpu, &corners, &indices, std::slice::from_ref(&kind));
-        stage.meadow.floor.wind = if stands == Stands::Plant {
+        stage.meadow.floor.wind = if stands != Stands::Cloth {
             [12., 0.]
         } else {
             [0.; 2]
@@ -371,7 +371,7 @@ fn floor_motion_follows_wind_pressure_and_new_tiles() {
         stage.meadow.floor.wind = [0.; 2];
         stage.time += 0.27;
         let (still, wind) = draw(&mut stage, Some(&standing));
-        if stands == Stands::Plant {
+        if stands != Stands::Cloth {
             assert!(wind > 10., "gust moved only {wind} px");
         }
         stage.meadow.board.show([Part {
