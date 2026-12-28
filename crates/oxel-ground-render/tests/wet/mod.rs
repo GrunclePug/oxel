@@ -202,7 +202,7 @@ fn mark(stage: &Stage, half: f32, [low, high]: [f32; 2], z: f32) -> Solids {
         });
     let mut solids = Solids::default();
     let shape = solids.shape(&stage.gpu, &verts, &[0, 1, 2, 0, 2, 3]);
-    solids.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
+    solids.restyle(&stage.renderer.kit(&stage.gpu)).expect("solid pipelines");
     solids.show([Part {
         key: 1,
         shape,
@@ -281,7 +281,7 @@ fn magnified_clouds(stage: &mut Stage) {
             fov: 0.12,
             ..view(0.55, 5.)
         };
-        let image = stage.seen(&camera, SIZE, &[]).unwrap();
+        let image = stage.seen(&camera, SIZE, &[]).expect("a picture");
         for y in SIZE[1] / 2 + 5..SIZE[1] - 5 {
             let light = |x| linear(image.get_pixel(x, y)[0]);
             let bend = |x| (light(x - 1) + light(x + 1) - 2. * light(x)).abs();
