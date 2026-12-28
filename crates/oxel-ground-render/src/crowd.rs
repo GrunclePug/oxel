@@ -637,11 +637,13 @@ struct Cover {
     size: [u32; 2],
     view: TextureView,
     motion: BindGroup,
+    far_motion: Option<BindGroup>,
 }
 struct Pipelines {
     /// First where leaves are, then what is whole, then light on those leaves that show. Most
     /// of a crown hides behind the rest of it.
     opaque: Steps<3>,
+    distant: Steps<1>,
     gbuffer: Steps<3>,
     solid: Steps<3>,
     edges: Steps<2>,
@@ -660,6 +662,8 @@ pub struct Crowd {
     shoot_pixel: f32,
     coats: Vec<[Vec4; 6]>,
     filter: bool,
+    /// With MSAA the renderer can draw the distant crown over the finished sky.
+    pub(crate) distant_light: bool,
     cover: Option<Cover>,
     /// Reused ranges of instances, from the far woods to the nearest crown.
     layers: Vec<(f32, Draw)>,
@@ -850,7 +854,7 @@ impl Crowd {
         origin: Location,
         trees: &[FarTree],
     ) {
-        self.far.set_tile(gpu, tile, origin, trees);
+        self.far.set_tile(gpu, tile, origin, trees, &self.shapes);
     }
     /// Remove a distant tile from the GPU pool.
     pub fn remove_far_tile(&mut self, tile: [i128; 2]) {
@@ -1024,13 +1028,18 @@ impl Crowd {
     pub(crate) fn has_edges(&self) -> bool {
         self.filter
             && self.group.is_some()
-            && self.draws[0].iter().any(|(key, _)| {
-                let (level, shape, cut) = unkey(*key);
-                self.shapes[shape].levels[level].cuts[1][cut] != 0
-            })
+            && (self.far.drawn()
+                || self.draws[0].iter().any(|(key, _)| {
+                    let (level, shape, cut) = unkey(*key);
+                    self.shapes[shape].levels[level].cuts[1][cut] != 0
+                }))
     }
     pub(crate) fn cover(&mut self, device: &Device, size: [u32; 2]) -> &TextureView {
-        if self.cover.as_ref().is_none_or(|c| c.size != size) {
+        if self
+            .cover
+            .as_ref()
+            .is_none_or(|c| c.size != size || (c.far_motion.is_none() && self.far.drawn()))
+        {
             let texture = crate::gpu::texture(
                 device,
                 "Leaf cover",
@@ -1047,7 +1056,7 @@ impl Crowd {
             });
             let look = self.look.as_ref().expect("a prepared crowd");
             let pages = self.pictures.as_ref().expect("a prepared crowd");
-            let entries: Vec<_> = self
+            let mut entries: Vec<_> = self
                 .tables
                 .as_ref()
                 .expect("tables for the prepared crowd")
@@ -1058,7 +1067,16 @@ impl Crowd {
                 .chain([BindingResource::Sampler(&look.sampler)])
                 .collect();
             let motion = crate::gpu::group(device, &look.layout, &entries);
-            self.cover = Some(Cover { size, view, motion });
+            let far_motion = self.far.previous().map(|prev| {
+                entries[2] = prev.as_entire_binding();
+                crate::gpu::group(device, &look.layout, &entries)
+            });
+            self.cover = Some(Cover {
+                size,
+                view,
+                motion,
+                far_motion,
+            });
         }
         &self.cover.as_ref().expect("leaf mask allocated above").view
     }
@@ -1086,7 +1104,46 @@ impl Crowd {
             self.group.as_ref().expect("a prepared crowd")
         };
         let step = usize::from(motion);
+        // The far band is behind the regular wood. Give both the same
+        // fractional coverage, even where the only background is sky.
+        if let Some(look) = &self.look {
+            let group = motion
+                .then(|| self.cover.as_ref()?.far_motion.as_ref())
+                .flatten();
+            self.far.draw(
+                pass,
+                &look.edges[step..=step],
+                &self.pages,
+                &self.shapes,
+                group,
+            );
+        }
         self.draw_bound(pass, 0, draws.as_mut(), group, |l| &l.edges[step..=step]);
+    }
+    fn draw_far(&self, pass: &mut RenderPass<'_>, gbuf: bool) {
+        let Some(look) = &self.look else { return };
+        let steps: &[_] = if (gbuf && self.filter) || (!gbuf && self.distant_light) {
+            // Only the wood needs depth. The far leaves are drawn once
+            // against the real background, after the sky.
+            if gbuf {
+                &look.gbuffer[1..2]
+            } else {
+                &look.opaque[1..2]
+            }
+        } else if !gbuf {
+            &look.opaque
+        } else {
+            &look.gbuffer
+        };
+        self.far.draw(pass, steps, &self.pages, &self.shapes, None);
+    }
+    pub(crate) fn against_sky(&self, pass: &mut RenderPass<'_>) {
+        if self.distant_light
+            && let Some(look) = &self.look
+        {
+            self.far
+                .draw(pass, &look.distant, &self.pages, &self.shapes, None);
+        }
     }
     fn draw(
         &self,
@@ -1802,6 +1859,23 @@ impl Actors for Crowd {
                 &light,
                 SAMPLES,
             ),
+            distant: [(
+                true,
+                make(
+                    "Distant leaves",
+                    kit.scene,
+                    "crowd_vs",
+                    Some("crowd_distant_fs"),
+                    &[Some(ColorTargetState {
+                        format: HDR,
+                        blend: Some(BlendState::ALPHA_BLENDING),
+                        write_mask: ColorWrites::COLOR,
+                    })],
+                    SAMPLES,
+                    CompareFunction::Greater,
+                    DepthBiasState::default(),
+                ),
+            )],
             gbuffer: shown(
                 "crowd_gbuf_vs",
                 ["crowd_cover_gbuf_fs", "crowd_gbuf_fs", "crowd_cut_gbuf_fs"],
@@ -1905,6 +1979,7 @@ impl Actors for Crowd {
     fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {
         let lens = scene.lens;
         self.filter = false;
+        self.distant_light = false;
         *self.first_leaf.get_mut() = u32::MAX;
         if scene.settings.picture.upscale == crate::Upscale::Off || scene.settings.view != 0 {
             self.cover = None;
@@ -2221,8 +2296,9 @@ impl Actors for Crowd {
                 &l.gbuffer
             }
         });
-        if let Some(look) = &self.look {
-            self.far.draw(pass, look, &self.pages, &self.shapes, gbuf);
+        // The far band does its own culling and has no second list.
+        if !draws.late {
+            self.draw_far(pass, gbuf);
         }
     }
     fn counts(&self) -> crate::Visibility {
@@ -2261,9 +2337,7 @@ impl Actors for Crowd {
         // samples are only read at plain surfaces, never at foliage.
         if !self.path {
             self.draw(pass, 0, None, |look| &look.opaque);
-            if let Some(look) = &self.look {
-                self.far.draw(pass, look, &self.pages, &self.shapes, false);
-            }
+            self.draw_far(pass, false);
         }
     }
 
@@ -2271,9 +2345,7 @@ impl Actors for Crowd {
         self.draw(pass, 0, None, |l| {
             if self.filter { &l.solid } else { &l.gbuffer }
         });
-        if let Some(look) = &self.look {
-            self.far.draw(pass, look, &self.pages, &self.shapes, true);
-        }
+        self.draw_far(pass, true);
     }
 
     fn foliage(&mut self) -> Option<&mut Crowd> {

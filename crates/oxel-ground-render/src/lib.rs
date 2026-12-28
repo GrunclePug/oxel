@@ -1478,6 +1478,11 @@ impl Renderer {
             && let Some(leaves) = actors.foliage()
         {
             leaves.filter_edges(lens.eye);
+        } else if !wants_targets
+            && s.settings.view == 0
+            && let Some(leaves) = actors.foliage()
+        {
+            leaves.distant_light = true;
         }
         self.meter.lap("actors");
         let over = self.over;
@@ -2131,34 +2136,36 @@ impl Renderer {
             }
             pyramid.predict(gpu, cmd, &mut self.meter, lens);
         }
-        let draw_opaque =
-            |p: &mut RenderPass<'_>, pyramid: Option<&occlusion::Pyramid>, late: bool| {
-                let mut selected = pyramid.map(|p| p.draws(late));
-                p.set_bind_group(0, lit, &[]);
-                if let Some(draws) = &mut selected {
-                    actors.selected(p, draws, wants_targets);
-                } else if wants_targets {
-                    actors.opaque_gbuffer(p);
-                } else {
-                    actors.opaque(p);
-                }
-                p.set_bind_group(0, lit, &[]);
-                let pipelines = if wants_targets {
-                    [&look.printed_gbuf, &look.ground_gbuf]
-                } else {
-                    [&look.printed, &look.ground]
-                };
-                for (pipeline, seen) in pipelines.into_iter().zip([&printed, &plain]) {
-                    p.set_pipeline(pipeline);
-                    if let Some(history) = &self.history {
-                        history.bind(p);
-                    }
-                    ground.selected(p, seen, selected.as_mut());
-                }
-                if let (Some(pyramid), Some(draws)) = (pyramid, selected) {
-                    pyramid.finish(draws);
-                }
+        let draw_opaque = |actors: &dyn Actors,
+                           p: &mut RenderPass<'_>,
+                           pyramid: Option<&occlusion::Pyramid>,
+                           late: bool| {
+            let mut selected = pyramid.map(|p| p.draws(late));
+            p.set_bind_group(0, lit, &[]);
+            if let Some(draws) = &mut selected {
+                actors.selected(p, draws, wants_targets);
+            } else if wants_targets {
+                actors.opaque_gbuffer(p);
+            } else {
+                actors.opaque(p);
+            }
+            p.set_bind_group(0, lit, &[]);
+            let pipelines = if wants_targets {
+                [&look.printed_gbuf, &look.ground_gbuf]
+            } else {
+                [&look.printed, &look.ground]
             };
+            for (pipeline, seen) in pipelines.into_iter().zip([&printed, &plain]) {
+                p.set_pipeline(pipeline);
+                if let Some(history) = &self.history {
+                    history.bind(p);
+                }
+                ground.selected(p, seen, selected.as_mut());
+            }
+            if let (Some(pyramid), Some(draws)) = (pyramid, selected) {
+                pyramid.finish(draws);
+            }
+        };
         let reset_history = !prev_camera_valid
             || self
                 .prev_camera
@@ -2215,7 +2222,7 @@ impl Renderer {
                     &screen.opaque.z,
                     true,
                 );
-                draw_opaque(&mut p, self.pyramid.as_ref(), false);
+                draw_opaque(actors, &mut p, self.pyramid.as_ref(), false);
                 self.bodies.opaque_gbuffer(&mut p, &look.bodies, &air);
                 if let Some(planet) = look.globe.get() {
                     self.planet.land_gbuffer(&mut p, planet);
@@ -2236,7 +2243,7 @@ impl Renderer {
                     &screen.opaque.z,
                     false,
                 );
-                draw_opaque(&mut p, Some(pyramid), true);
+                draw_opaque(actors, &mut p, Some(pyramid), true);
                 if cloud_step.is_none() {
                     p.set_pipeline(&look.sky_gbuf);
                     p.set_bind_group(1, billowed, &[]);
@@ -2299,6 +2306,14 @@ impl Renderer {
                 leaves.edges(&mut p, self.pyramid.as_ref(), true);
             }
         } else {
+            let sky = |actors: &mut dyn Actors, p: &mut RenderPass<'_>| {
+                p.set_pipeline(&look.sky);
+                p.set_bind_group(1, billowed, &[]);
+                p.draw(0..3, 0..1);
+                if let Some(leaves) = actors.foliage() {
+                    leaves.against_sky(p);
+                }
+            };
             {
                 let mut p = pass(
                     cmd,
@@ -2308,15 +2323,13 @@ impl Renderer {
                     Some(&screen.covered.depth),
                     true,
                 );
-                draw_opaque(&mut p, self.pyramid.as_ref(), false);
+                draw_opaque(actors, &mut p, self.pyramid.as_ref(), false);
                 self.bodies.opaque(&mut p, &look.bodies, &air);
                 if let Some(planet) = look.globe.get() {
                     self.planet.land(&mut p, planet);
                 }
                 if cloud_step.is_none() && !enabled {
-                    p.set_pipeline(&look.sky);
-                    p.set_bind_group(1, billowed, &[]);
-                    p.draw(0..3, 0..1);
+                    sky(actors, &mut p);
                 }
             }
             if let Some(pyramid) = &mut self.pyramid {
@@ -2329,11 +2342,9 @@ impl Renderer {
                     Some(&screen.covered.depth),
                     false,
                 );
-                draw_opaque(&mut p, Some(pyramid), true);
+                draw_opaque(actors, &mut p, Some(pyramid), true);
                 if cloud_step.is_none() {
-                    p.set_pipeline(&look.sky);
-                    p.set_bind_group(1, billowed, &[]);
-                    p.draw(0..3, 0..1);
+                    sky(actors, &mut p);
                 }
             }
             if let Some((step, clouds)) = cloud_step.zip(clouds) {
@@ -2361,9 +2372,7 @@ impl Renderer {
                     false,
                 );
                 p.set_bind_group(0, lit, &[]);
-                p.set_bind_group(1, billowed, &[]);
-                p.set_pipeline(&look.sky);
-                p.draw(0..3, 0..1);
+                sky(actors, &mut p);
             }
             let shelter = self
                 .shelter

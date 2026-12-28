@@ -2,7 +2,6 @@
 // Emits the exact `Instance` (136 B) and `PrevInstance` (96 B) records consumed by `crowd.wgsl`.
 const MAX_FAR_SHAPES: u32 = 1024u;
 const MAX_STEPS: u32 = 16u;
-const CHUNK_MARGIN_M: f32 = 40.;
 const MIN_RADIUS_PX: f32 = 0.25;
 
 struct FarView {
@@ -26,6 +25,8 @@ struct FarChunk {
     origin: vec2f,
     first: u32,
     count: u32,
+    // Middle elevation, half-height and extra horizontal reach of crowns.
+    bounds: vec4f,
 }
 
 struct FarTree {
@@ -113,11 +114,11 @@ fn far_pick(
         let far_lim = far_view.eye_range.w + side;
         var vis = select(0u, 1u, chunk.count > 0u && d <= far_lim);
         if vis != 0u {
-            // Loose horizontal frustum test (y checked per tree so tall hills never clip).
-            let r = side + CHUNK_MARGIN_M;
-            for (var p = 0u; p < 2u; p++) {
+            let center = vec3f(center_xz.x, chunk.bounds.x, center_xz.y);
+            let extent = vec3f(half + chunk.bounds.z,chunk.bounds.y,half + chunk.bounds.z);
+            for (var p = 0u; p < 4u; p++) {
                 let plane = far_view.sides[p];
-                if dot(plane.xz, center_xz) + plane.y * far_view.eye_more.x + plane.w < -r {
+                if dot(plane.xyz,center) + plane.w < -dot(abs(plane.xyz),extent) {
                     vis = 0u;
                 }
             }
@@ -252,7 +253,9 @@ fn far_sort(@builtin(global_invocation_id) gid: vec3u) {
     let offset = vec4f(foot, up);
     let show = vec4f(across, pick.keep, pick.grows, laden);
     let sway = vec4f(far_view.wind.x, far_view.wind.y, 1. / high, 2.);
-    let more = vec4f(0., 0., tint, sky);
+    // A negative first joint identifies a standing tree in this band.
+    // It has no joints and its leaves resolve against the sky.
+    let more = vec4f(-1., 0., tint, sky);
     let breeze = far_view.wind.zw;
 
     // Pack 34 floats (136 bytes) matching `Instance` vertex stride exactly.

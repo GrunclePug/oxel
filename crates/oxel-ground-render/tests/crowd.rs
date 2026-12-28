@@ -915,3 +915,28 @@ fn distant_wood_draws_from_far_band_and_clears() {
     let cleared = stage.picture(1500., 0.).0;
     assert_eq!(green(&cleared), 0, "removed distant tile still drew pixels");
 }
+
+#[test]
+fn a_wood_above_the_eye_stays_on_the_side_of_the_picture() {
+    let mut stage = Stage::new();
+    let tree = bush(stage.coat, 18, 2., f32::INFINITY);
+    let shape = stage.crowd.shape(&stage.gpu, &[tree]);
+    stage.crowd.set_far_tile_side(12.);
+    let row = [FarTree::pack([32768, 32768], 650., [2., 3.], shape, [0, 128, 255]).unwrap()];
+    stage
+        .crowd
+        .set_far_tile(&stage.gpu, [16, 0], Location::new(192., 0., -6.), &row);
+    // A steep view from a valley. At the eye's height the same tile
+    // would be outside the right plane. The crown is inside it.
+    let camera = Orbit {
+        target: Location::new(0., 655., 0.),
+        yaw: 0.,
+        pitch: -1.1,
+        range: 720.,
+        fov: 0.4,
+        ..Orbit::default()
+    };
+    let picture = stage.seen(camera).0;
+    let shown = picture.pixels().filter(|p| p.0[1] > 32).count();
+    assert!(shown > 40, "lost the wood on the hillside, {shown} pixels");
+}

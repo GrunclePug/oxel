@@ -113,7 +113,7 @@ fn crowd_place_at(a:CrowdIn, local_tan:vec3f, time:f32, prev:bool)->CrowdPlace {
     // Which joint holds it.
     let high=a.hangs*a.offset.w;
     let count=u32(a.more.y);
-    var k=u32(a.more.x);
+    var k=u32(max(a.more.x,0.));
     let first=k;
     let last=first+max(count,1u)-1u;
     if count>0u {
@@ -426,7 +426,8 @@ struct CrowdGbufOut {
             known=1.;
         }
     }
-    return CrowdGbufOut(o.clip,o.p,o.normal,o.uv,o.height,o.kind,o.more,o.open,prev_p,known);
+    let kind=o.kind|select(0u,131072u,a.more.x<0.);
+    return CrowdGbufOut(o.clip,o.p,o.normal,o.uv,o.height,kind,o.more,o.open,prev_p,known);
 }
 /// The ways on a surface along which its pictures go right and up. `flat` is its normal.
 struct CrowdWays { right:vec3f, up:vec3f }
@@ -546,7 +547,7 @@ fn crowd_fraction(s:CrowdGbufOut)->vec4f {
     let moving=select(smoothstep(0.03,0.6,length(clamp(delta,vec2f(-1.),vec2f(1.)))),0.,frame.prev_info.x<0.5);
     let near=1.-smoothstep(12.,19.,length(frame.eye.xyz-s.p));
     let still=mix(-2.7,-2.5,smoothstep(1.,1.5,frame.sampling.z))-log2(frame.sampling.z);
-    let bias=mix(-0.6,mix(still,-1.1,moving),near);
+    let bias=select(mix(-0.6,mix(still,-1.1,moving),near),0.25,(s.kind&131072u)!=0u);
     let c=textureSampleBias(crowd_pages,crowd_sampler,s.uv,i32(coats[s.kind&255u].skin.x),bias);
     let size=vec2f(textureDimensions(crowd_pages));
     let texels=max(length(dpdx(s.uv)*size),length(dpdy(s.uv)*size))*exp2(bias);
@@ -559,6 +560,7 @@ fn crowd_fraction(s:CrowdGbufOut)->vec4f {
     return vec4f(saturate(c.rgb/max(c.a,1./255.)),coverage);
 }
 fn crowd_solid_limit(kind:u32)->f32 {
+    if (kind&131072u)!=0u { return 1.01; }
     // Near 3D needles write depth once resolved so back shoots never bleed over
     // front sunlit needles in unordered alpha blending; subpixel needles blend.
     return select(CROWD_SOLID,0.80,(kind&65536u)!=0u);
@@ -590,6 +592,15 @@ struct LeafLight {
 @fragment fn crowd_cut_fs(s:CrowdOut)->@location(0) vec4f {
     let page=select(crowd_page(s.uv,s.kind,crowd_haze(s.uv)).rgb,vec3f(1.),(s.kind&65536u)!=0u);
     return crowd_lit(s,page);
+}
+// Distant sheets and the gaps in them each subtend a fraction of a
+// pixel. Rounding that fraction to a four-bit mask makes a mountain
+// sparkle against the sky. Integrate each sheet over the light behind it.
+@fragment fn crowd_distant_fs(s:CrowdOut)->@location(0) vec4f {
+    let page=textureSampleBias(crowd_pages,crowd_sampler,s.uv,i32(coats[s.kind&255u].skin.x),0.25);
+    if page.a<=0. { discard; }
+    let colour=saturate(page.rgb/max(page.a,1./255.));
+    return vec4f(crowd_lit(s,colour).rgb,page.a);
 }
 @fragment fn crowd_fs(s:CrowdOut)->@location(0) vec4f {
     return crowd_lit(s,vec3f(1.));

@@ -641,3 +641,80 @@ fn a_subpixel_needle_fades_into_coverage_without_vanishing() {
         );
     }
 }
+
+/// A row of real needle pages high against the sky, uploaded the same
+/// way as the far forest. Move an eighth of a pixel per frame. Compare
+/// changes in transmitted light with a 64-sample reference so motion
+/// itself does not count as flicker.
+#[test]
+fn distant_mountain_pines_do_not_flash_on_a_slow_pan() {
+    let mut stage = pine(true);
+    let plot = Arc::into_inner(stage.crowd.plots.pop().unwrap()).unwrap();
+    let shape = plot.into_copies()[0].shape;
+    let row: Vec<_> = (0..22_u16)
+        .map(|i| {
+            FarTree::pack(
+                [1500 + 2950 * i, 32768],
+                68.,
+                [2.4, 4.],
+                shape,
+                [0, 128, 255],
+            )
+            .unwrap()
+        })
+        .collect();
+    stage.crowd.set_far_tile_side(256.);
+    stage
+        .crowd
+        .set_far_tile(&stage.gpu, [0, 0], Location::new(-128., 0., -128.), &row);
+    let camera = |i: i32| {
+        let mut eye = lens(560.);
+        let pixel = 2. * eye.range * (0.5 * eye.fov).tan() / f64::from(VIEW[1]);
+        eye.target = Location::new(0.125 * f64::from(i) * pixel, 82.8, 0.);
+        eye
+    };
+    let frames = 12;
+    let truth: Vec<_> = (0..frames)
+        .map(|i| reference(&mut stage, camera(i), 4, 0.))
+        .collect();
+    let mut worst = 0.0_f64;
+    for mode in [Upscale::Off, Upscale::Calm] {
+        let mut flux = [0.; 2];
+        let mut changes = 0.;
+        let mut count = 0;
+        let mut last = vec![0.; (VIEW[0] * VIEW[1]) as usize];
+        for i in -12..frames {
+            let image = stage
+                .frame(
+                    camera(i),
+                    VIEW,
+                    Settings {
+                        cut: i == -12,
+                        ..settings(mode)
+                    },
+                )
+                .0;
+            if i < 0 {
+                continue;
+            }
+            for (j, (a, b)) in image.pixels().zip(truth[i as usize].pixels()).enumerate() {
+                let actual = f64::from(255 - a[0]);
+                let expected = f64::from(255 - b[0]);
+                flux[0] += actual;
+                flux[1] += expected;
+                let error = actual - expected;
+                if i > 0 && (actual > 2. || expected > 2. || last[j] != 0.) {
+                    changes += (error - last[j]).powi(2);
+                    count += 1;
+                }
+                last[j] = error;
+            }
+        }
+        let rms = (changes / f64::from(count)).sqrt();
+        let shade = flux[0] / flux[1];
+        eprintln!("{mode:?} mountain wood, shimmer {rms:.2}, shade {shade:.3}, {count} samples");
+        assert!(count > 2000 && (0.8..1.2).contains(&shade));
+        worst = worst.max(rms);
+    }
+    assert!(worst < 9., "rms error in movement of the crown {worst:.2}");
+}

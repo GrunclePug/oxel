@@ -81,6 +81,7 @@ struct FarChunk {
     origin: [f32; 2],
     first: u32,
     count: u32,
+    bounds: [f32; 4],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -104,6 +105,7 @@ struct TileSlot {
     first: u32,
     count: u32,
     cap: u32,
+    bounds: [f32; 4],
 }
 
 struct FarGpu {
@@ -192,6 +194,7 @@ impl FarBand {
         tile: [i128; 2],
         origin: Location,
         trees: &[FarTree],
+        shapes: &[Shape],
     ) {
         self.remove_tile(tile);
         if trees.is_empty() {
@@ -216,6 +219,26 @@ impl FarBand {
             u64::from(first) * size_of::<FarTree>() as u64,
             bytemuck::cast_slice(trees),
         );
+        // The plane at the side of an inclined camera depends on
+        // altitude too. Bound the actual crowns once, on upload.
+        let (mut lo, mut hi, mut extent) = (f32::INFINITY, f32::NEG_INFINITY, 0_f32);
+        for t in trees {
+            let Some(shape) = shapes.get((t.packed & 1023) as usize) else {
+                continue;
+            };
+            let across = f16::from_bits(t.stretch as u16).to_f32();
+            let up = f16::from_bits((t.stretch >> 16) as u16).to_f32();
+            let radius = shape.radius * across.max(up);
+            let middle = t.ground_y + shape.middle * up;
+            lo = lo.min(middle - radius);
+            hi = hi.max(middle + radius);
+            extent = extent.max(radius);
+        }
+        let bounds = if hi >= lo {
+            [0.5 * (lo + hi), 0.5 * (hi - lo), extent, 0.]
+        } else {
+            [0., f32::MAX, f32::MAX, 0.]
+        };
         self.tiles.insert(
             tile,
             TileSlot {
@@ -223,6 +246,7 @@ impl FarBand {
                 first,
                 count,
                 cap,
+                bounds,
             },
         );
         self.chunks_dirty = true;
@@ -260,6 +284,7 @@ impl FarBand {
                         origin,
                         first: slot.first + offset,
                         count: take,
+                        bounds: slot.bounds,
                     });
                     offset += take;
                 }
@@ -396,13 +421,19 @@ impl FarBand {
         self.has_prev = self.ready;
     }
 
+    pub(super) fn previous(&self) -> Option<&Buffer> {
+        self.gpu.as_ref().map(|gpu| &gpu.prev_instances)
+    }
+    pub(super) fn drawn(&self) -> bool {
+        self.ready
+    }
     pub(super) fn draw(
         &self,
         pass: &mut RenderPass<'_>,
-        look: &Pipelines,
+        steps: &[(bool, RenderPipeline)],
         pages: &[Page],
         shapes: &[Shape],
-        gbuf: bool,
+        motion: Option<&BindGroup>,
     ) {
         if !self.ready {
             return;
@@ -410,10 +441,9 @@ impl FarBand {
         let Some(state) = &self.gpu else {
             return;
         };
-        let Some(draw_group) = &state.draw_group else {
+        let Some(draw_group) = motion.or(state.draw_group.as_ref()) else {
             return;
         };
-        let steps = if gbuf { &look.gbuffer } else { &look.opaque };
         pass.set_bind_group(1, draw_group, &[]);
         pass.set_vertex_buffer(1, state.instances.slice(..));
         let mut page = None;
