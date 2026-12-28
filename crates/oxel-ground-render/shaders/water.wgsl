@@ -137,11 +137,19 @@ fn water_depth(uv:vec2f)->f32 {
     let near=max(max(z.x,z.y),max(z.z,z.w));
     let far=min(min(z.x,z.y),min(z.z,z.w));
     let f=fract(point);
-    // A join between two tilted faces can span several percent of
-    // the range. Keep a larger step as a silhouette.
-    if far<0.8*near {
+    // A jump across the silhouette of a thin rail makes an
+    // imaginary ramp in its reflection if the two depths are mixed.
+    if far<0.995*near {
         let high=select(z.wx,z.zy,f.x>0.5);
-        return select(high.x,high.y,f.y>0.5);
+        let nearest=select(high.x,high.y,f.y>0.5);
+        if far<0.8*near { return nearest; }
+        // A steep face carries its slope through the next pixel.
+        // A silhouette has a single jump between the two faces.
+        let dy=abs(z.w-z.x)+abs(z.z-z.y);
+        let dx=abs(z.w-z.z)+abs(z.x-z.y);
+        let out=select(vec2f(sign(f.x-0.5),0.),vec2f(0.,sign(f.y-0.5)),dy>dx);
+        let other=behind_depth(uv+out*frame.viewport.zw);
+        if abs(other-nearest)<0.25*(near-far) { return nearest; }
     }
     let row=mix(z.wz,z.xy,f.y);
     return mix(row.x,row.y,f.x);
@@ -253,6 +261,32 @@ fn bank_bend(line:WaterRay)->f32 {
     let k=max(0.,1.-0.25*room/max(1e-6,abs(d)));
     return d*k*k*(1.-smoothstep(0.12,0.22,abs(d)));
 }
+
+/// Where a thin object hides part of another in the direct picture,
+/// look either side of it for the continuation of the same surface.
+fn water_gap(line:WaterRay,p:vec3f,a:f32,b:f32,before:f32,z:f32)->vec4f {
+    let near=frame.phase.w;
+    let prev=water_point(line,a);
+    let first=(near+before)/prev.z;
+    if first<=0. || z<=1.012*first { return vec4f(0.); }
+    let middle=water_point(line,b);
+    let delta=length((middle.xy-prev.xy)*frame.viewport.xy);
+    // A short gap only. Both flanks must be behind it, at nearly
+    // the same depth, bracketing a crossing above the water.
+    let end=b+min(0.12,9.*(b-a)/max(delta,0.5));
+    let next=water_point(line,end);
+    if next.z<=near || water_visible(next.xy)<=0. { return vec4f(0.); }
+    let last=water_depth(next.xy);
+    let residual=last*next.z-near;
+    if last>=0.99*z || residual<0. || abs(last-first)>0.035*first { return vec4f(0.); }
+    let t=-before/max(residual-before,1e-8);
+    let point=unproject(next.xy,last);
+    let earlier=unproject(prev.xy,first);
+    if min(earlier.y,point.y)<p.y { return vec4f(0.); }
+    let c1=textureLoad(behind,vec2i(prev.xy*frame.viewport.xy),0).rgb;
+    let c2=textureLoad(behind,vec2i(next.xy*frame.viewport.xy),0).rgb;
+    return vec4f(water_clears(mix(c1,c2,t),mix(earlier,point,t)),1.);
+}
 // Follow a reflected ray to the first *visible* solid above the surface.
 // Gaps in the depth image fall back to the same sky as off-screen rays.
 fn water_reflect_aniso(p:vec3f,n:vec3f,toward:vec3f,view:vec3f,var_uc:vec2f,cone_var_uc:vec2f,w_pixel:f32,through:vec3f) -> vec3f {
@@ -283,13 +317,19 @@ fn water_reflect_aniso(p:vec3f,n:vec3f,toward:vec3f,view:vec3f,var_uc:vec2f,cone
     let col=vec3f(frame.view_proj[0].x,frame.view_proj[1].x,frame.view_proj[2].x);
     let ellipse=0.5*spread*vec2f(length(row),length(col));
     var start=0.;
-    var end=max(0.04,0.35*w_pixel);
     var before=-near;
     var reflected=vec4f(0.,0.,0.,1.);
-    let steps=select(28,8,fast);
     let refine=select(11,2,fast);
     let broad=select(0.,smoothstep(2.,6.,ellipse.x*frame.viewport.y),textureNumLevels(behind_clouds)>1u);
     var line=water_line(p,ray);
+    // For a sharp mirror close to the eye a thin bar can fit
+    // between two probes. At a slope of one in five, 2 cm along
+    // the ray resolves 4 mm in height. Budget the extra probes
+    // only over the first half metre, retaining the distant reach.
+    let tight=select((1.-smoothstep(1.3,2.6,line.start.z))*(1.-broad),0.,fast);
+    let steps=select(28+i32(27.*tight),8,fast);
+    let first=mix(max(0.04,0.35*w_pixel),0.02,tight);
+    var end=first;
     let bend=bank_bend(line)*smoothstep(2.,6.,line.start.z);
     if bend!=0. {
         ray=normalize(ray-col*(2.*line.turn.z*bend/dot(col,col)));
@@ -333,14 +373,23 @@ fn water_reflect_aniso(p:vec3f,n:vec3f,toward:vec3f,view:vec3f,var_uc:vec2f,cone
                         }
                     }
                 }
+                if tight>0. && before<0. && after>z*(end-start) {
+                    let join=water_gap(line,p,start,end,before,z);
+                    if join.a>0. {
+                        reflected=vec4f(join.rgb,0.);
+                        break;
+                    }
+                }
             }
             before=after;
             start=end;
-            end+=select(
+            let step=select(
                 select(min(0.06+0.32*end,0.32+0.46*max(0.,end-3.5)),0.20+0.90*end,fast),
                 select(0.48*end,1.25*end,fast),
                 end>16.
             );
+            let close=tight*(1.-smoothstep(0.5,0.9,end));
+            end+=mix(step,first,close);
         }
     }
     // The unresolved part of the cone sees distant land and sky.
