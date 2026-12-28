@@ -8,6 +8,7 @@ mod gravel;
 mod head;
 mod knocks;
 mod motor;
+mod outdoors;
 mod pipe;
 mod recording;
 pub mod tools;
@@ -298,6 +299,7 @@ impl Machine {
 pub struct Tick<const N: usize> {
     pub machines: [Machine; N],
     pub weather: Weather,
+    pub enclosed: bool,
     pub events: Events,
     pub water: Water,
     pub fire: [Fire; 3],
@@ -308,6 +310,7 @@ impl<const N: usize> Default for Tick<N> {
         Self {
             machines: [Machine::default(); N],
             weather: Weather::default(),
+            enclosed: false,
             events: Events::default(),
             water: Water::default(),
             fire: Default::default(),
@@ -357,12 +360,14 @@ struct Running {
     voice: Voice,
     paths: [Voice; 3],
     motor: motor::Motor,
+    reflects: bool,
     tyres: tyres::Tyres,
 }
 
 pub struct Traffic<const N: usize> {
     slots: Box<[Running]>,
     air: Air,
+    echoes: outdoors::Return,
     gains: [f32; 6],
     target: [f32; 6],
     knocks: knocks::Knocks,
@@ -378,12 +383,14 @@ impl<const N: usize> Default for Traffic<N> {
                 voice: Voice::default(),
                 paths: std::array::from_fn(|_| Voice::default()),
                 motor: motor(i),
+                reflects: false,
                 tyres: tyres(i),
             })
             .collect();
         Self {
             slots,
             air: Air::default(),
+            echoes: Default::default(),
             gains: [0.; 6],
             target: [0.; 6],
             knocks: knocks::Knocks::default(),
@@ -415,6 +422,7 @@ impl<const N: usize> Scene for Traffic<N> {
         });
         if self.knocks.tune(&tick.events) {
             self.air = Air::default();
+            self.echoes.reset();
             self.water.reset();
             for fire in &mut self.fires {
                 fire.reset();
@@ -444,6 +452,7 @@ impl<const N: usize> Scene for Traffic<N> {
             }
             let mut drive = source.drive;
             drive.pipe *= sound.pipe as f32;
+            slot.reflects = drive.recorded && !tick.enclosed;
             slot.motor.tune(drive);
             slot.tyres.tune(source.surface());
         }
@@ -473,20 +482,29 @@ impl<const N: usize> Scene for Traffic<N> {
         for flame in &mut self.fires {
             flame.mix(&mut frame, fire);
         }
+        let mut reflected = [0.; 2];
         for slot in &mut self.slots {
             slot.voice.mix(&mut frame, || road * slot.tyres.sample());
             // A shared crank advances once, even if one of the three paths
             // falls out of earshot. A distant engine does no synthesis.
             let mut emitted = None;
+            let mut direct = [0.; 2];
             for (i, voice) in slot.paths.iter_mut().enumerate() {
-                voice.mix(&mut frame, || {
+                voice.mix(&mut direct, || {
                     if engine == 0. {
                         return 0.;
                     }
                     engine * emitted.get_or_insert_with(|| slot.motor.sample())[i]
                 });
             }
+            for i in 0..2 {
+                frame[i] += direct[i];
+                if slot.reflects {
+                    reflected[i] += direct[i];
+                }
+            }
         }
+        self.echoes.mix(reflected, &mut frame);
         frame
     }
 }

@@ -125,6 +125,7 @@ impl Ears {
     ) -> (Tick<SLOTS>, Mix) {
         let mut tick = Tick {
             sound: self.sound,
+            enclosed: self.mix.cab,
             ..Default::default()
         };
         let mut mix = self.mix;

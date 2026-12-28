@@ -45,6 +45,9 @@ pub(super) struct Player {
     burn: f32,
     low: f32,
     starter: f32,
+    fan: f32,
+    jet: f32,
+    hiss: f32,
 }
 
 impl Player {
@@ -115,10 +118,18 @@ impl Player {
         self.starter += 0.007 * (f32::from(c.starter) - self.starter);
         let pinion = (phase * 40.).fract() as f32;
         let whirr = self.starter * (0.16 * (pinion - 0.5) + 0.08 * noise(seed));
+        // Let each pulse open the turbulent wake. Two different stream
+        // widths keep the fan softer than the jet at the tailpipe.
+        self.jet += 0.002 * ((c.jet / 220.).min(1.) - self.jet);
+        self.hiss += 0.412 * (noise(seed) - self.hiss);
+        self.fan += 0.11 * (noise(seed) - self.fan);
+        let flow = (0.065 + 0.11 * self.jet) * (0.35 + pressure.abs().min(2.)) * self.hiss;
+        let fan = 0.028 * (rpm / 2300.).min(1.) * self.fan;
+        let intake = 0.063 * (load + c.induction).min(1.) * self.hiss;
         [
-            0.19 * pressure + 0.10 * self.low,
-            (0.009 + 0.125 * load) * (pressure - self.low),
-            0.10 * self.low + whirr,
+            0.16 * pressure + 0.13 * self.low + flow,
+            (0.009 + 0.09 * load) * (pressure - self.low) + intake,
+            0.10 * self.low + whirr + fan,
         ]
     }
 }

@@ -560,3 +560,21 @@ fn recorded_pickup_follows_the_crank_through_start_and_stop() {
     assert!(level(2) > 0.0001 && level(8) > level(2));
     assert!(level(13) < level(8) * 0.3 && level(18) == 0.);
 }
+
+#[test]
+fn recorded_pull_keeps_air_at_seven_metres() {
+    let offsets = Machine::engine_offsets(&Vehicle::new(fleet::pickup()));
+    let paths =
+        offsets.map(|p| Path::new(&Listener::default(), p + 7. * DVec3::Z, DVec3::ZERO, false));
+    let pcm = render(60, 1., |_, m| {
+        m.engine_paths = Some(paths);
+        m.drive.load = 1.;
+        m.drive.cycle.jet = 185.;
+    });
+    let (centre, high, _, bass) = spectrum(&pcm);
+    println!("Recorded pull {centre:.0} Hz above 2 kHz {high:.1} dB bass {bass:.2}");
+    // The open-air pass has about 50% low orders and -17 dB of upper
+    // detail. Leave room for a different gear and direction of travel.
+    assert!((0.20..0.8).contains(&bass) && (240. ..650.).contains(&centre));
+    assert!((-21. ..-11.).contains(&high));
+}
