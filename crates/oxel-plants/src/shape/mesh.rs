@@ -455,19 +455,12 @@ fn build_mesh(
             Detail::Far | Detail::Distant => 2,
         };
         let cards = surface::cards(shape);
-        // The oldest are brown and hang along the stem.
-        let old = if dead {
-            0
-        } else {
-            tufts.len().saturating_sub(3)
-        };
-        for (i, t) in tufts.iter().enumerate() {
-            if i < old {
-                foliage::frond(&mut leaf, cards, Kind::Leafy, t, rows);
+        let entire = tree.fronds().years < 1.;
+        for t in &tufts {
+            if dead || t.out[1] < -0.85 {
+                foliage::frond(&mut bare_twigs, cards, Kind::Dead, t, rows, entire);
             } else {
-                let mut t = *t;
-                t.out = unit(sub(t.out, scale(UP, 2.2)));
-                foliage::frond(&mut bare_twigs, cards, Kind::Dead, &t, rows);
+                foliage::frond(&mut leaf, cards, Kind::Leafy, t, rows, entire);
             }
         }
         if detail == Detail::Near && tree.height > 5. {

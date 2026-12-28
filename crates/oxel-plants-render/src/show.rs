@@ -913,7 +913,7 @@ impl Grown {
                 let kept: Vec<Stem> = stems
                     .iter()
                     .copied()
-                    .filter(|s| s.tree.height >= LOW)
+                    .filter(|s| s.tree.crown_top() >= LOW)
                     .collect();
                 if kept.is_empty() {
                     self.far_tiles.insert(

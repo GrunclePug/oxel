@@ -298,10 +298,9 @@ impl Grove {
                     continue;
                 }
                 if least > 0.
-                    && layer
-                        .mix
-                        .iter()
-                        .all(|(kind, _)| Tree::lit(kind, layer.years, layer.open).height < least)
+                    && layer.mix.iter().all(|(kind, _)| {
+                        Tree::lit(kind, layer.years, layer.open).crown_top() < least
+                    })
                 {
                     continue;
                 }

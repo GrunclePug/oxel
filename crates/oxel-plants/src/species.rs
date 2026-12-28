@@ -193,6 +193,18 @@ pub struct Tree {
     /// where the crown is wide and reaches nearly to the ground.
     pub open: f64,
 }
+/// A tall coconut grows a rosette first. The crown fills before there is much
+/// bare trunk. Leaf lengths are measured along the rib, in metres. See data/GROWTH.md.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Fronds {
+    pub count: usize,
+    pub length: f64,
+    pub years: f64,
+}
+/// At the end of the rosette stage, m to the growing point.
+const BUD: f64 = 0.92;
+const ROSETTE: f64 = 0.12;
+
 /// Crown width of a tree in the open over one in a stand, and crown length over
 /// height. Norway spruce of 0.30 m is 6.5 m wide in the open (Hasenauer 1997,
 /// quoted from memory) and 4.3 m in a stand. Used for every species.
@@ -304,7 +316,13 @@ impl Tree {
     pub fn aged(kind: &'static Species, years: f64) -> Self {
         let [most, slow, shape] = kind.growth;
         if kind.palm > 0. {
-            return Self::new(kind, most, (kind.palm * years).clamp(1.5, 25.));
+            // The leaf bases overlap at ground level before the trunk emerges.
+            let bud = ROSETTE + (BUD - ROSETTE) * (years / slow).clamp(0., 1.);
+            return Self::new(
+                kind,
+                most,
+                (bud + kind.palm * (years - slow).max(0.)).min(25.),
+            );
         }
         let tree = Self::thick(kind, most * -(-(years / slow).powf(shape)).exp_m1());
         // Seedlings take some years to reach the height at which one measures a trunk: 0.7 m
@@ -312,6 +330,36 @@ impl Tree {
         let fast = if kind.limb > 0. { 1.5 } else { 1. };
         let height = tree.height.min(fast * 0.12 * years * (1. + years / 6.));
         Self { height, ..tree }
+    }
+    /// The palm shared by a standing tree, its distant record and frond
+    /// contacts. Their stems are full width even in the shortest height class.
+    /// Snap to the centimetres of a stand record before choosing a class.
+    pub fn palm_form(&self, looks: u32) -> (Self, u32) {
+        let height = (self.height * 100.).round().max(1.) * 0.01;
+        let step = 0.12;
+        let high = ((height.ln() / step).round() * step).exp();
+        let tree = Self::new(self.kind, self.kind.growth[0], (high * 100.).round() * 0.01);
+        (tree, looks % 2)
+    }
+    /// Count of attached leaves and length of a full frond at this age of a palm.
+    /// Use height to recover age so a compact stand and a live tree agree.
+    pub(crate) fn fronds(&self) -> Fronds {
+        let early = self.kind.growth[1];
+        let years = if self.height < BUD {
+            early * ((self.height - ROSETTE) / (BUD - ROSETTE)).max(0.)
+        } else {
+            early + (self.height - BUD) / self.kind.palm
+        };
+        let count = (3. + 5. * years.min(4.) + 8. * ((years - 4.) / 2.5).clamp(0., 1.)).round();
+        let length = 0.45
+            + 0.65 * years.min(1.)
+            + 1.15 * (years - 1.).clamp(0., 3.)
+            + 0.55 * ((years - 4.) / 3.).clamp(0., 1.);
+        Fronds {
+            count: count as usize,
+            length,
+            years,
+        }
     }
     pub fn thick(kind: &'static Species, dbh: f64) -> Self {
         let [a, b] = kind.height;
@@ -384,15 +432,34 @@ impl Tree {
         1. - smooth(3., 9., self.grew())
     }
     fn wider(&self) -> f64 {
+        if self.kind.palm > 0. {
+            return 1.;
+        }
         1. + (OPEN[0] - 1.) * self.open
     }
     pub fn crown_length(&self) -> f64 {
         // Of one that lost all of its crown a little is left, stubs.
         (self.height - self.crown_base()).max(0.1 * self.height)
     }
+    /// Overall height used for visibility. The stem of a palm stops at
+    /// the growing point. Upright, unfolding leaves project above it.
+    pub fn crown_top(&self) -> f64 {
+        if self.kind.palm > 0. {
+            self.height + 0.87 * self.fronds().length
+        } else {
+            self.height
+        }
+    }
     pub fn crown_width(&self) -> f64 {
+        if self.kind.palm > 0. {
+            return self.kind.width[0] * self.fronds().length / 5.1;
+        }
+        // The intercept of a fit to breast-height diameters cannot describe
+        // a seedling. Allow the many canes of a stool to spread farther.
         let full = 1. + 0.35 * self.young();
-        full * self.wider() * (self.kind.width[0] + self.kind.width[1] * self.dbh)
+        let width = full * self.wider() * (self.kind.width[0] + self.kind.width[1] * self.dbh);
+        let spread = if self.kind.shape == "hazel" { 1.6 } else { 1.1 };
+        width.min(spread * self.grew())
     }
     /// Limbs that stand side by side above the first fork.
     pub fn limbs(&self) -> f64 {

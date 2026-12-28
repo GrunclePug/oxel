@@ -867,22 +867,32 @@ impl Growing<'_> {
     fn fronds(&mut self) {
         let mut draw = Draw(hash(self.stand.seed, 80));
         let bud = DVec3::from_array(self.stand.stem(self.stand.top()));
-        let count = (12. + 2.2 * self.stand.tree.height).min(34.) as usize;
-        let long = self.stand.radius;
+        let fronds = self.stand.tree.fronds();
+        let count = fronds.count;
+        let collar = (0.28 * bud.y).min(0.55);
+        let dry = (bud.y - 5.).clamp(0., 3.) as usize;
         for i in 0..count {
             let age = (i as f64 + 0.5) / count as f64;
             let around = TURN * i as f64 + 0.25 * sway(&mut draw);
-            let lift = 1.35 - 1.95 * age.powf(0.9) + 0.12 * sway(&mut draw);
             let level = dvec3(around.cos(), 0., around.sin());
-            let out = lift.cos() * level + lift.sin() * UP;
-            // On its side of the bud, the older the lower.
-            let foot = bud + 0.10 * level - 0.55 * age * UP;
+            let foot = bud + 0.10 * level - collar * age * UP;
+            let tip = 1.48 - 2.05 * age.powf(1.2) + 0.09 * sway(&mut draw);
+            let face = UP + 0.35 * dvec3(sway(&mut draw), 0., sway(&mut draw));
+            let long = fronds.length * (0.86 + 0.16 * draw.next()) * (0.8 + 1.5 * age).min(1.);
+            // The lowest fronds of a rosette arch down to the ground. Older
+            // palms have room for yellow and finally hanging, dry fronds.
+            let low = 0.73 - 1.10 * (foot.y / long).min(1.1);
+            let lift = if i + dry >= count {
+                -1.15
+            } else {
+                tip.max(low + 0.12 * draw.next()).min(1.54)
+            };
             self.all.sprigs.push(Sprig {
                 bough: 0,
                 foot,
-                out,
-                face: UP + 0.35 * dvec3(sway(&mut draw), 0., sway(&mut draw)),
-                long: long * (0.82 + 0.2 * draw.next()) * (0.55 + 1.5 * age).min(1.05),
+                out: lift.cos() * level + lift.sin() * UP,
+                face,
+                long,
                 sags: 0.5,
             });
         }

@@ -705,9 +705,14 @@ impl Shape {
         let until: [f32; LEVELS] =
             std::array::from_fn(|i| self.levels.get(i).map_or(0., |l| l.until));
         let mut left = 1.;
+        // A plant whose leaves persist at every level has the same limbs
+        // on both sides of the change. Never draw both sets over one another.
+        let intact = self.levels[0].least == 1.;
         (0..=last).filter_map(move |i| {
             let goes = if i == last {
                 0.
+            } else if intact {
+                f32::from(pixel >= until[i])
             } else {
                 match pixel / until[i] {
                     r if r >= BAND => 1.,

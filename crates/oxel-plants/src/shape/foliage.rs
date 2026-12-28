@@ -137,7 +137,7 @@ pub fn card(skin: &mut Skin, cards: &[Card], kind: Kind, t: &Tuft, cut: Cut) {
 
 /// A frond of a coconut palm: a card that arches under its weight and folds its leaflets
 /// down on both sides of the rib.
-pub fn frond(skin: &mut Skin, cards: &[Card], kind: Kind, t: &Tuft, rows: usize) {
+pub fn frond(skin: &mut Skin, cards: &[Card], kind: Kind, t: &Tuft, rows: usize, entire: bool) {
     let some = || cards.iter().filter(|c| c.kind == kind);
     let Some(card) = some().nth((t.dice(3) * some().count() as f64) as usize) else {
         return;
@@ -155,12 +155,24 @@ pub fn frond(skin: &mut Skin, cards: &[Card], kind: Kind, t: &Tuft, rows: usize)
         // Half open near its foot, a roof farther out.
         let fold = 0.35 + 0.30 * share;
         let now = [0., 1., foot[0]].map(|x| {
-            let aside = (x - foot[0]) * wide;
+            // The first leaves are unsplit, pleated blades. Draw a tapering
+            // fold from the central strip of the same leaf texture.
+            let span = if entire {
+                0.04 + 0.52 * (4. * share * (1. - share))
+            } else {
+                1.
+            };
+            let aside = (x - foot[0]) * wide * span;
             let p = sub(
                 add(*middle, scale(side, aside * (1. - 0.3 * fold))),
                 scale(up, fold * aside.abs()),
             );
             let n = unit(add(up, scale(side, 0.8 * (aside / wide * 2.))));
+            let x = if entire {
+                foot[0] + (x - foot[0]) * 0.04
+            } else {
+                x
+            };
             let uv = [left + x * (right - left), bottom + share * (top - bottom)];
             skin.vertex(p, n, uv, t.hangs, t.limb, 0.5 * share)
         });

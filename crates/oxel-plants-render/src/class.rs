@@ -64,6 +64,14 @@ impl Class {
             .filter(|&i| (i > 0) == (tree.dead > 0.))
             .min_by(|&a, &b| far(DEAD[a]).total_cmp(&far(DEAD[b])))
             .expect("a tree is alive or dead");
+        if tree.kind.palm > 0. {
+            let (form, look) = tree.palm_form(looks);
+            let cm = (form.height * 100.).round() as i32;
+            return Self {
+                kind: tree.kind,
+                key: (tree.kind.name, 1, [cm, 0], false, dead, look, winter),
+            };
+        }
         let key = (
             tree.kind.name,
             size,
@@ -94,8 +102,12 @@ impl Class {
     /// The one whose shape all of them take.
     pub fn tree(&self) -> Tree {
         let (_, size, steps, open, dead, ..) = self.key;
-        let [height, slender] = [0, 1].map(|k| (f64::from(steps[k]) * STEP[size][k]).exp());
-        let mut tree = Tree::new(self.kind, height / slender, height);
+        let mut tree = if self.kind.palm > 0. {
+            Tree::new(self.kind, self.kind.growth[0], f64::from(steps[0]) * 0.01)
+        } else {
+            let [height, slender] = [0, 1].map(|k| (f64::from(steps[k]) * STEP[size][k]).exp());
+            Tree::new(self.kind, height / slender, height)
+        };
         (tree.open, tree.dead) = (f64::from(u8::from(open)), DEAD[dead]);
         tree
     }
@@ -151,7 +163,7 @@ impl Class {
             } else {
                 (mesh(&tree, looks, detail, dress), None)
             };
-            let (corners, indices) = corners_with_baked(
+            let (mut corners, indices) = corners_with_baked(
                 &parts,
                 &mut coats,
                 Some(&bow),
@@ -159,12 +171,21 @@ impl Class {
                     .as_ref()
                     .map(|(t, crossed, inflate)| (t.as_slice(), *crossed, *inflate)),
             );
+            // A frond is one whole limb. Never inflate or shrink its rib to
+            // stand in for a neighbouring frond, even briefly between levels.
+            let palm = tree.kind.palm > 0.;
+            if palm {
+                for c in corners.iter_mut().filter(|c| c.cut) {
+                    c.rank = 0.;
+                    c.grows = false;
+                }
+            }
             Level {
                 corners,
                 indices,
                 until,
                 whole,
-                least,
+                least: if palm { 1. } else { least },
             }
         };
         let mut levels = vec![];
@@ -671,6 +692,25 @@ mod tests {
                 let b = from_rec.stretch(&rec.to_tree());
                 assert!((a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn palm_fronds_keep_their_ends_when_the_lens_moves() {
+    use oxel_plants::species::PALM;
+    for years in [3., 7., 25., 50.] {
+        let class = Class::of(&Tree::lit(&PALM, years, 1.), 2, false);
+        let near = class.draw(Levels::Finest);
+        let rest = class.draw(Levels::Most);
+        for level in near.levels.iter().chain(&rest.levels) {
+            let crown = level.corners.iter().filter(|c| c.cut);
+            assert!(crown.clone().count() > 0);
+            assert!(
+                crown.clone().all(|c| !c.grows && c.rank == 0.),
+                "a palm frond was thinned or stretched at age {years}"
+            );
         }
     }
 }
