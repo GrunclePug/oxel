@@ -28,7 +28,7 @@ use wgpu::{util::DeviceExt, *};
 
 /// How many pixels a thing is wide where its next detail takes over, twice, and where it
 /// goes. An edge of a stone is about 9 pixels long then.
-const FADES: [f32; 3] = [160., 45., 1.4];
+const FADES: [f32; 3] = [160., 45., 0.8];
 /// Two details share a stretch in which the distance grows by this factor to both sides.
 const BAND: f32 = 1.25;
 /// No detail before this one.
@@ -602,8 +602,11 @@ impl Props {
     }
     /// How many pixels of the picture one is wide. The shader has the same.
     fn pixels(own: &Own, shift: Vec3, lens: &Lens) -> f32 {
-        let away = (own.at + shift).distance(lens.eye).max(0.1);
-        2. * own.radius / lens.pixel_at(away)
+        let at = own.at + shift;
+        let depth = lens.view_proj.row(3).dot(at.extend(1.)).max(0.1);
+        // At the sides of a wide picture a sphere stretches along the radius.
+        let stretch = at.distance(lens.eye).max(depth) / depth;
+        2. * own.radius * stretch / lens.pixel_at(depth)
     }
     /// The detail that has most of it.
     fn level(model: &Model, pixels: f32) -> usize {
@@ -621,8 +624,10 @@ impl Props {
     ) {
         self.bins.resize_with(self.models.len() * PARTS, Vec::new);
         let near = |g: &&Group| {
-            let nearest = (g.middle + shift).distance(lens.eye) - g.radius;
-            let pixels = 2. * g.largest / lens.pixel_at(nearest.max(0.1));
+            let at = g.middle + shift;
+            let depth = (lens.view_proj.row(3).dot(at.extend(1.)) - g.radius - g.largest).max(0.1);
+            let stretch = ((at.distance(lens.eye) + g.radius + g.largest) / depth).max(1.);
+            let pixels = 2. * g.largest * stretch / lens.pixel_at(depth);
             pixels > FADES[2] / BAND && sees(g.middle + shift, g.radius).is_some()
         };
         for &i in self.groups.iter().filter(near).flat_map(|g| &g.all) {
@@ -1164,6 +1169,33 @@ impl Shared {
                 anisotropy_clamp: 8,
                 ..Default::default()
             }),
+        }
+    }
+}
+
+#[test]
+fn a_pixel_wide_rock_is_whole_even_at_the_side_of_the_picture() {
+    let lens =
+        oxel_ground_render::camera::Orbit::default().lens(Location::ZERO, [5120, 1440], -100.);
+    let ahead = (lens.focus - lens.eye).normalize();
+    let right = ahead.cross(Vec3::Y).normalize();
+    for depth in [30., 130., 500.] {
+        for offset in [0., 1.5] {
+            let at = lens.eye + (ahead + right * offset) * depth;
+            let own = Own {
+                at,
+                middle: at,
+                radius: 0.5 * lens.pixel_at(depth),
+                model: None,
+                goes: false,
+                gone: false,
+                picture: 0,
+                dirty: false,
+                group: 0,
+            };
+            let pixels = Props::pixels(&own, Vec3::ZERO, &lens);
+            assert!(pixels + 1e-5 >= FADES[2] * BAND);
+            assert!((pixels - (1. + offset * offset).sqrt()).abs() < 1e-5);
         }
     }
 }
