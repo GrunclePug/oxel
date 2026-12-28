@@ -112,6 +112,7 @@ impl Shelter {
             "Shelter from the sky",
             &[
                 &Style::natural().prelude(true),
+                include_str!("../shaders/centre.wgsl"),
                 include_str!("../shaders/shelter.wgsl"),
             ],
         );

@@ -625,7 +625,7 @@ fn water_ripples(w:Water)->Ripples {
     var full_res=vec2f(0.);
     var drawn_var=vec2f(0.);
     var cone_var_uc=vec2f(0.);
-    var hidden_uc=vec2f((1.-calm)*0.005);
+    var hidden_uc=vec2f(0.);
 
     if (u10>1e-4 || count>0u) && r>0. && calm>0. {
         let fast=frame.picture.water_mirrors_and_shadows<=2u;

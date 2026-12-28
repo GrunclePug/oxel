@@ -328,6 +328,7 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-ground | `a_distant_pool_can_rest_at_an_invisible_turn` | A half-millimetre lean still runs nearby and rests at 40 m after the same elapsed time at two step sizes. A centimetre rise keeps running. Depth and horizontal momentum stay in each column. |
 | oxel-ground | `landing_on_dry_sand_does_not_pump_the_aquifer`, `a_cut_into_the_water_table_seeps_at_the_rate_of_sand` | Drop a pickup nose first at 14 m/s onto a beach 985 mm above the water table. A rut should stay dry. Cut 20 mm below the table and check the first inflow against the conductivity of clean sand. Both conserve water at 30, 60 and 144 Hz. |
 | oxel-ground-render | `dry_triangles_do_not_make_a_second_wet_edge` | Look down at an oblique sand bank and check for glossy dry triangles above the water. `beach_wet_band_stays_dark_and_dries_over_time` checks the film left by a receding wave. |
+| oxel-ground-render | `still_water_has_no_unresolved_waves_even_in_a_puddle` | Look into 6 mm and 1.4 m of calm water from 3 and 100 m. The bed must stay behind the surface, with no slope or hidden ripple variance. |
 
 # Driving guards
 

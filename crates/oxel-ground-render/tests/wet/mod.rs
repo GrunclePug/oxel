@@ -64,3 +64,42 @@ fn dry_triangles_do_not_make_a_second_wet_edge() {
         "{wet} water samples, {dry} glossy dry samples"
     );
 }
+
+#[test]
+fn still_water_has_no_unresolved_waves_even_in_a_puddle() {
+    let mut stage = Stage::new();
+    let chart = Style {
+        light:"fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {return vec3f(0.);}".into(),
+        water:"fn style_water(w:Water)->vec3f {
+            let r=water_ripples(w);
+            return vec3f(100.*(length(w.n.xz)+length(r.slope)),100.*(r.hidden+w.geo_var),1.);
+        }".into(),
+        air:"fn style_air(p:vec3f,c:vec3f)->vec3f {return c;}".into(),
+        finish:"fn style_finish(uv:vec2f)->vec3f {return behind_at(uv);}".into(),
+        ..Style::natural()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    for depth in [1.4, 0.006] {
+        stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
+            height: -depth,
+            water_level: Some(0.),
+            ..Default::default()
+        });
+        for range in [3., 100.] {
+            let image = stage.seen(&view(0.98, range), SIZE, &[]).unwrap();
+            let mut seen = 0;
+            let mut bad = 0;
+            for p in image.pixels().filter(|p| p[2] > 220) {
+                seen += 1;
+                bad += usize::from(p[0] > 2 || p[1] > 2);
+            }
+            assert!(
+                seen > 50000 && bad < 10,
+                "{depth} m of still water at {range} m, {bad} of {seen} pixels ripple"
+            );
+        }
+    }
+}

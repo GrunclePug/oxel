@@ -951,7 +951,10 @@ impl Renderer {
         let reduce = shader(
             device,
             "Sample resolve",
-            &[include_str!("../shaders/resolve.wgsl")],
+            &[
+                include_str!("../shaders/centre.wgsl"),
+                include_str!("../shaders/resolve.wgsl"),
+            ],
         );
         let resolve = Pipeline {
             label: "Sample resolve",
