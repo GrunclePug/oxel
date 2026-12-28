@@ -230,16 +230,15 @@ impl Machine {
         [DVec3::from(body.pipe), mouth, head]
     }
 
-    /// Outside a road vehicle, use one acoustic centre. The pipe, intake
+    /// Outside a vehicle, use one acoustic centre. The pipe, intake
     /// and block share a firing cycle. Delaying their correlated pressures
     /// independently creates moving comb filters as the ear circles them.
     /// Both the ear and the outlets are relative to the centre in body axes.
-    pub fn radiate(&mut self, v: &Vehicle, ear: DVec3, mut submerged: impl FnMut(DVec3) -> bool) {
-        let offsets = Self::engine_offsets(v);
-        let pipe = offsets[0].with_y(0.).normalize_or_zero();
+    pub fn radiate(&mut self, pipe: DVec3, ear: DVec3, submerged: [bool; 3]) {
+        let pipe = pipe.with_y(0.).normalize_or_zero();
         // Broad exhaust lobe, about 2.1 dB from one end to the other.
         let pressure = 1. + 0.12 * pipe.dot(ear.normalize_or_zero()) as f32;
-        self.engine_paths = Some(offsets.map(|p| self.path.emitted(pressure, submerged(p))));
+        self.engine_paths = Some(submerged.map(|wet| self.path.emitted(pressure, wet)));
     }
 
     pub fn vehicle(path: Path, v: &Vehicle) -> Self {
@@ -353,7 +352,11 @@ impl Tick<1> {
         let path = Path::new(&ears, from_eye, DVec3::ZERO, false);
         let mut machine = Machine::vehicle(path, car);
         let turn = glam::DQuat::from_array(car.orientation);
-        machine.radiate(car, turn.inverse() * -from_eye, |_| false);
+        machine.radiate(
+            Machine::engine_offsets(car)[0],
+            turn.inverse() * -from_eye,
+            [false; 3],
+        );
         let tick = Self {
             machines: [machine],
             ..Self::default()

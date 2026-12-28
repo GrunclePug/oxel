@@ -65,7 +65,8 @@ fn cover(report: &Report, ear: &Ears, source: Location, emitter: Option<usize>) 
                 emitter,
                 source,
                 ear.at.translated(end.to_array()),
-                |_| 0.,
+                // Isolate the solids. The lower probe can be below sea level.
+                |_| f64::NEG_INFINITY,
             )
         },
     )
@@ -112,21 +113,39 @@ fn no_vehicle_screens_its_own_engine_or_tyres() {
                 }
             }
         }
-        // A trailer, another vehicle and a wall must still interrupt a ray that
-        // leaves the emitting body. The same body also shields a sound behind it.
+        // The same body still shields a source behind it.
         let ear = eye(origin, turn, 7., 0., 0.);
         let ahead = eye(origin, turn, 7., 0., TAU / 2.).at;
         assert!(cover(&report, &ear, ahead, None) > 0., "{card:?}");
-        let at = origin.translated((turn * DVec3::NEG_Z * 4.5).to_array());
-        for other in [
-            Pieces::new([Piece::new(Shape::cuboid([1.1, 1.2, 1.5]))]),
-            Pieces::new([Piece::new(Shape::cuboid([3., 2., 0.15]))]),
-        ] {
-            let mut screen = body(at, turn, other);
-            screen.own = true;
-            report.obstacles = Arc::from([shell.clone(), screen]);
-            assert_eq!(cover(&report, &ear, origin, Some(0)), 1., "{card:?}");
-            assert_eq!(cover(&report, &ears(ahead, origin), origin, Some(0)), 0.);
+        screens(&mut report, origin, turn, &shell);
+    }
+}
+
+// The emitting body must add nothing to the shadow of a trailer or
+// wall, even when the camera counts the trailer as the player's own.
+fn screens(report: &mut Report, origin: Location, turn: DQuat, shell: &Obstacle) {
+    let at = origin.translated((turn * DVec3::NEG_Z * 4.5).to_array());
+    for (own, half) in [(true, [1.1, 1.2, 1.5]), (false, [3., 2., 0.15])] {
+        let mut screen = body(at, turn, Pieces::new([Piece::new(Shape::cuboid(half))]));
+        screen.own = own;
+        let alone = Arc::from([screen.clone()]);
+        let pair = Arc::from([shell.clone(), screen]);
+        for radius in [3., 7., 20.] {
+            for lift in [0., 0.65] {
+                for i in 0..72 {
+                    let ear = eye(origin, turn, radius, lift, TAU * i as f64 / 72.);
+                    report.obstacles = Arc::clone(&alone);
+                    let expected = cover(report, &ear, origin, None);
+                    report.obstacles = Arc::clone(&pair);
+                    assert_eq!(cover(report, &ear, origin, Some(0)), expected);
+                    if radius > 3. && lift == 0. && i == 0 {
+                        assert_eq!(expected, 1.);
+                    }
+                    if i == 36 {
+                        assert_eq!(expected, 0.);
+                    }
+                }
+            }
         }
     }
 }
@@ -138,10 +157,10 @@ fn power(samples: &[f32]) -> f64 {
 
 // Hold one engine at the same speed and restart at the same crank angle for
 // every bearing. Natural differences between firing cycles then cancel.
-fn loudness(machine: Machine) -> f64 {
-    let mut scene = Traffic::<1>::default();
+fn loudness<const N: usize>(machines: [Machine; N]) -> f64 {
+    let mut scene = Traffic::<N>::default();
     scene.tune(&Tick {
-        machines: [machine],
+        machines,
         ..Default::default()
     });
     for _ in 0..RATE / 6 {
@@ -189,28 +208,88 @@ fn circling_an_engine_keeps_the_exhaust_a_little_stronger() {
                     m.drive.load = 0.55;
                     m.drive.cycle.cut = 0.;
                     m.drive.cycle.coasting = false;
-                    *level = loudness(m);
+                    *level = loudness([m]);
                 }
-                let span = levels.iter().copied().fold(f64::NEG_INFINITY, f64::max)
-                    - levels.iter().copied().fold(f64::INFINITY, f64::min);
-                let rear = levels[0] - levels[6];
-                println!(
-                    "{} {radius} m lift {lift} range {span:.3} rear {rear:.3} dB {levels:.2?}",
-                    card.key
-                );
-                assert!((0.5..3.01).contains(&rear) && span <= 3.01, "{levels:?}");
-                assert!(
-                    (span - rear).abs() < 0.02,
-                    "loudest away from the pipe: {levels:?}"
-                );
-                for i in 0..12 {
-                    assert!(
-                        (levels[i] - levels[(i + 1) % 12]).abs() < 0.8,
-                        "abrupt step: {levels:?}"
-                    );
-                }
+                check_orbit(card.key, radius, lift, levels);
             }
         }
+    }
+}
+
+#[test]
+fn circling_the_boats_keeps_the_outboards_at_the_stern() {
+    let mut world = Domain::new_empty(|_: [f64; 2]| Column {
+        height: -5.,
+        water_level: Some(0.),
+        ..Column::default()
+    });
+    let mut report = report();
+    for name in ["boat", "skiff"] {
+        let card = Card::find(name).unwrap();
+        let mut craft = (card.build)();
+        craft.place(&mut world, Location::ZERO, 0.7);
+        let mut shown = craft.show(&world);
+        let centre = shown.at;
+        let turn = DQuat::from_array(shown.turn);
+        let crate::craft::bumps::Moves::Itself(mover) = craft.moves() else {
+            panic!()
+        };
+        let (solid, pieces) = mover.solid().into_iter().next().unwrap();
+        shown.obstacle = Some(0);
+        let hull = body(solid.at, DQuat::from_array(solid.turn), pieces);
+        screens(&mut report, centre, turn, &hull);
+        report.obstacles = Arc::from([hull]);
+        report.crafts = Arc::from([shown]);
+        let crafts = [(card, craft)];
+        let Some(Source::Water(boat)) = crafts[0].1.source(&world) else {
+            panic!()
+        };
+        let start = if name == "skiff" {
+            FLEET.iter().position(|c| c == card).unwrap()
+        } else {
+            FLEET.len()
+        };
+        let mut contacts = Contacts::default();
+        for radius in [3., 7., 20.] {
+            for lift in [0.15, 0.65] {
+                let mut levels = [0.; 12];
+                for (i, level) in levels.iter_mut().enumerate() {
+                    contacts.screens.fill(Default::default());
+                    let ear = eye(centre, turn, radius, lift, TAU * i as f64 / 12.);
+                    let (tick, mix) = ear.hear(&world, &crafts, &report, None, &mut contacts);
+                    assert!(!mix.underwater);
+                    let mut machines = [Machine::default(); oxel_boat::tuning::MOST];
+                    for (n, d) in boat.vessel.drives.iter().enumerate() {
+                        let m = &mut machines[n];
+                        *m = tick.machines[start + n];
+                        m.drive.hz = d.make.cylinders as f32 * 20.;
+                        m.drive.load = 0.55;
+                        m.drive.cycle.cut = 0.;
+                        m.drive.cycle.coasting = false;
+                    }
+                    *level = loudness(machines);
+                }
+                check_orbit(name, radius, lift, levels);
+            }
+        }
+    }
+}
+
+fn check_orbit(name: &str, radius: f64, lift: f64, levels: [f64; 12]) {
+    let span = levels.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+        - levels.iter().copied().fold(f64::INFINITY, f64::min);
+    let rear = levels[0] - levels[6];
+    println!("{name} {radius} m lift {lift} range {span:.3} rear {rear:.3} dB {levels:.2?}");
+    assert!((0.5..3.01).contains(&rear) && span <= 3.01, "{levels:?}");
+    assert!(
+        (span - rear).abs() < 0.02,
+        "loudest away from the pipe: {levels:?}"
+    );
+    for i in 0..12 {
+        assert!(
+            (levels[i] - levels[(i + 1) % 12]).abs() < 0.8,
+            "abrupt step: {levels:?}"
+        );
     }
 }
 

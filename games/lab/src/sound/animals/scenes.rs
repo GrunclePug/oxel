@@ -20,7 +20,11 @@ fn pass(now: f64, eye: Location, truck: &Vehicle, tick: &mut Tick<1>) -> craft::
     let centre = DVec3::new(speed * (now - 10.), -0.9, -9.);
     let path = |p| Path::new(&Listener::default(), p, DVec3::X * speed, false);
     let mut machine = Machine::vehicle(path(centre), truck);
-    machine.radiate(truck, DVec3::new(centre.z, -centre.y, -centre.x), |_| false);
+    machine.radiate(
+        Machine::engine_offsets(truck)[0],
+        DVec3::new(centre.z, -centre.y, -centre.x),
+        [false; 3],
+    );
     tick.machines[0] = machine;
     let mut shown = craft::Shown::new(
         craft::Card::find("pickup").unwrap(),

@@ -209,6 +209,15 @@ impl Ears {
                 Path::new(&self.listener, source.relative_to(at).into(), relative, wet)
                     .occluded(cover)
             };
+            let turn = glam::DQuat::from_array(shown.turn);
+            let radiate = |machine: &mut Machine, outlets: [(Location, bool); 3]| {
+                if mix.cab && *card == here.card {
+                    machine.engine_paths = Some(outlets.map(|(p, wet)| path(p, wet)));
+                } else {
+                    let local = |p: Location| turn.inverse() * DVec3::from(p.relative_to(shown.at));
+                    machine.radiate(local(outlets[0].0), local(at), outlets.map(|(_, wet)| wet));
+                }
+            };
             if let Some(i) = [
                 crate::craft::ship::LANDER,
                 crate::craft::ship::ROCKET,
@@ -231,18 +240,11 @@ impl Ears {
                     if let Some(i) = slot {
                         let route = path(shown.at, false);
                         let mut machine = Machine::vehicle(route, v);
-                        let turn = glam::DQuat::from_array(shown.turn);
-                        let outlet =
-                            |offset: DVec3| shown.at.translated((turn * offset).to_array());
-                        if mix.cab && *card == here.card {
-                            machine.engine_paths = Some(Machine::engine_offsets(v).map(|offset| {
-                                let point = outlet(offset);
-                                path(point, submerged(world, point))
-                            }));
-                        } else {
-                            let local = turn.inverse() * DVec3::from(at.relative_to(shown.at));
-                            machine.radiate(v, local, |p| submerged(world, outlet(p)));
-                        }
+                        let outlets = Machine::engine_offsets(v).map(|offset| {
+                            let p = shown.at.translated((turn * offset).to_array());
+                            (p, submerged(world, p))
+                        });
+                        radiate(&mut machine, outlets);
                         if route.audible() {
                             for (foot, wheel) in machine.feet.iter_mut().zip(&v.wheels) {
                                 if foot.load > 0. {
@@ -294,12 +296,15 @@ impl Ears {
                         let up = -(d.lean(boat.vessel.wheel) * leg).normalize_or_zero();
                         let mouth = pose.place(d.pivot + up * 0.42);
                         let head = pose.place(d.pivot + up * 0.22);
-                        slot.path = path(pose.place(d.pivot), false);
-                        slot.engine_paths = Some([
-                            path(hub, wet),
-                            path(mouth, submerged(world, mouth)),
-                            path(head, submerged(world, head)),
-                        ]);
+                        slot.path = path(shown.at, false);
+                        radiate(
+                            slot,
+                            [
+                                (hub, wet),
+                                (mouth, submerged(world, mouth)),
+                                (head, submerged(world, head)),
+                            ],
+                        );
                         slot.drive = Drive::piston(
                             Engine::Outboard,
                             &d.make,
