@@ -590,7 +590,14 @@ impl Bubble {
                 breaks: None,
             });
         }
-        self.lay(entries, &awake, holds, out.land, dt, 0.5 * out.motion.touch);
+        self.lay(
+            entries,
+            &awake,
+            holds,
+            out.land,
+            dt,
+            out.motion.floor_change,
+        );
         let parts = (dt / STEP - 1e-9).ceil().max(1.);
         let h = dt / parts;
         self.world.integration_parameters.dt = h;
