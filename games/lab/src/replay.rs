@@ -153,7 +153,12 @@ fn blind(opts: &Options, events: &[Event]) -> Result<()> {
     let mesh = Mesh::default();
     let even = opts.ticks.map_or(STEP, |n| 1. / n);
     let mut events = events;
-    for moment in oxel_replay::ticks(opts.frames, even, opts.uneven) {
+    let mut moments = oxel_replay::ticks(opts.frames, even, opts.uneven).peekable();
+    if moments.peek().is_none() {
+        field.flush_ground()?;
+        return Ok(());
+    }
+    while let Some(moment) = moments.next() {
         let (tick, step) = (moment.number, moment.seconds);
         for e in moment.events(&mut events, |e| f64::from(e.tick) * STEP) {
             game.event(&mut field, e)?;
@@ -166,11 +171,15 @@ fn blind(opts: &Options, events: &[Event]) -> Result<()> {
         if let Some(file) = &mut timings {
             writeln!(file, "{}", effort(&field, tick, ms(begin)))?;
         }
+        // The final trace should describe the saved terrain. The last
+        // read can replace a coarse preview without advancing the clock.
+        if moments.peek().is_none() {
+            field.flush_ground()?;
+        }
         if let Some(file) = &mut log {
             note(file, opts, &game, &field, &mesh, tick)?;
         }
     }
-    field.flush_ground()?;
     for file in [&mut log, &mut timings].into_iter().flatten() {
         file.flush()?;
     }
