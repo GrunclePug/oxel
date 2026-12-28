@@ -5,6 +5,7 @@ use super::{Coat, Corner, LEAVES, Level, Skin};
 use oxel_plants::math::{DMat3, DVec3, dvec3, outer};
 use std::sync::OnceLock;
 
+pub(super) mod snow;
 mod spread;
 use spread::Spread;
 
@@ -89,55 +90,96 @@ impl View {
             scale,
         }
     }
-    /// Project into a small square. Overlapping leaves hide only the
-    /// light that comes through the leaves in front of them.
-    fn measure(&self, level: &Level, page: &Mask) -> f64 {
-        let mut cover = [0.0_f32; SIDE * SIDE];
-        let projected: Vec<_> = level
+}
+
+#[derive(Clone, Copy)]
+struct Cover {
+    area: f64,
+    white: f64,
+}
+
+impl View {
+    /// Composite coverage through the cutouts. A white cap hidden behind
+    /// an opaque branch contributes area but no snow to the result.
+    fn measure<const SNOW: bool>(&self, mesh: &Level, alpha: &Mask, n: usize) -> Cover {
+        let eye = if SNOW {
+            self.right.cross(self.up)
+        } else {
+            DVec3::ZERO
+        };
+        let mut coverage = vec![0_f32; n * n];
+        let mut front = if SNOW {
+            vec![[f32::NEG_INFINITY, 0.]; n * n]
+        } else {
+            vec![]
+        };
+        let projected: Vec<_> = mesh
             .corners
             .iter()
             .map(|v| {
                 let p = pos(v);
                 let q = dvec3(p.dot(self.right), p.dot(self.up), 0.);
-                ((q - self.low) * self.scale).as_vec3().truncate()
+                let xy = (q - self.low) * self.scale * (n as f64 / SIDE as f64);
+                xy.with_z(p.dot(eye)).as_vec3()
             })
             .collect();
-        for &face in level.indices.as_chunks::<3>().0 {
+        // Snow is the last material. See how much of its nearest
+        // surface remains visible through the wood and the leaves.
+        let faces = mesh.indices.as_chunks::<3>().0;
+        for i in 0..faces.len() {
+            let face = faces[if SNOW { faces.len() - i - 1 } else { i }];
             let [a, b, c] = face.map(|i| projected[i as usize]);
+            let [x, y, z] = face.map(|i| &mesh.corners[i as usize]);
+            if SNOW && (x.firm || x.position[1].max(y.position[1]).max(z.position[1]) < 0.) {
+                continue;
+            }
             let (e, f) = (b - a, c - a);
-            let area = e.perp_dot(f);
-            if area.abs() < 0.00001 {
+            let det = e.truncate().perp_dot(f.truncate());
+            if det.abs() < 1e-5 {
                 continue;
             }
-            let first = a.min(b).min(c).ceil();
-            let end = a.max(b).max(c).floor();
-            if end.x < 0. || end.y < 0. {
+            let low = a.min(b).min(c).ceil();
+            let high = a.max(b).max(c).floor();
+            if high.x < 0. || high.y < 0. {
                 continue;
             }
-            let [x, y, z] = face.map(|i| &level.corners[i as usize]);
-            let [u, v] = x.uv;
-            let du = [y.uv[0] - u, z.uv[0] - u];
-            let dv = [y.uv[1] - v, z.uv[1] - v];
-            for j in first.y as usize..=(end.y as usize).min(SIDE - 1) {
-                for i in first.x as usize..=(end.x as usize).min(SIDE - 1) {
-                    let dx = i as f32 - a.x;
-                    let dy = j as f32 - a.y;
-                    let s = (dx * f.y - dy * f.x) / area;
-                    let t = (dy * e.x - dx * e.y) / area;
+            for j in low.y as usize..=(high.y as usize).min(n - 1) {
+                for i in low.x as usize..=(high.x as usize).min(n - 1) {
+                    let (u, v) = (i as f32 - a.x, j as f32 - a.y);
+                    let s = (u * f.y - v * f.x) / det;
+                    let t = (v * e.x - u * e.y) / det;
                     if s < 0. || t < 0. || s + t > 1. {
                         continue;
                     }
-                    let alpha = if x.cut {
-                        page.at(u + du[0] * s + du[1] * t, v + dv[0] * s + dv[1] * t)
+                    let at = j * n + i;
+                    let cover = &mut coverage[at];
+                    let d = a.z + s * e.z + t * f.z;
+                    if SNOW && x.lies {
+                        let [depth, white] = &mut front[at];
+                        *depth = depth.max(d);
+                        *cover = 1.;
+                        *white = 1.;
                     } else {
-                        1.
-                    };
-                    let old = &mut cover[j * SIDE + i];
-                    *old += (1. - *old) * alpha;
+                        let shade = if x.cut {
+                            let [u, v] = [0, 1].map(|k| {
+                                x.uv[k] + (y.uv[k] - x.uv[k]) * s + (z.uv[k] - x.uv[k]) * t
+                            });
+                            alpha.at(u, v)
+                        } else {
+                            1.
+                        };
+                        *cover += shade * (1. - *cover);
+                        if SNOW && d > front[at][0] {
+                            front[at][1] *= 1. - shade;
+                        }
+                    }
                 }
             }
         }
-        f64::from(cover.into_iter().sum::<f32>())
+        Cover {
+            area: f64::from(coverage.iter().sum::<f32>()),
+            white: f64::from(front.iter().map(|v| v[1]).sum::<f32>()),
+        }
     }
 }
 
@@ -194,13 +236,15 @@ pub(super) fn fit(far: &Level, out: &mut Level, coats: &[Coat]) {
     spread.align(out);
     let dirs = directions();
     let views = dirs.map(|axis| View::new(far, axis));
-    let target = views.each_ref().map(|v| v.measure(far, page));
+    let target = views
+        .each_ref()
+        .map(|v| v.measure::<false>(far, page, SIDE).area);
     if target.into_iter().any(|a| a < 1.) {
         return;
     }
     for _ in 0..2 {
         let gain = std::array::from_fn(|i| {
-            let current = views[i].measure(out, page);
+            let current = views[i].measure::<false>(out, page, SIDE).area;
             (target[i] / current.max(1.)).ln().clamp(-0.65, 0.65)
         });
         let scale = correction(dirs, gain);

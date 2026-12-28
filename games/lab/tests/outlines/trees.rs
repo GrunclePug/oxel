@@ -40,6 +40,27 @@ fn tree(level: &Level, coats: &[Coat], bark: usize) -> Model {
 
 #[test]
 fn every_species_keeps_its_crown_in_the_distance() {
+    check_crowns(&[
+        (3., 1., 0, false, 0.),
+        (12., 0.6, 2, false, 0.),
+        (40., 1., 3, false, 0.),
+        (20., 0., 1, false, 0.),
+        (50., 0., 0, false, 0.),
+    ]);
+}
+
+#[test]
+fn every_species_keeps_its_winter_crown_in_the_distance() {
+    check_crowns(&[
+        (12., 0.6, 2, true, 0.),
+        (40., 1., 3, true, 0.),
+        (50., 0., 0, true, 0.),
+        (40., 1., 0, false, 3.),
+        (50., 0., 0, false, 14.),
+    ]);
+}
+
+fn check_crowns(conditions: &[(f64, f64, u32, bool, f64)]) {
     let (bark, pages) = class::read_pictures().expect("tree pictures");
     let first = pages.len();
     let mut maps: Vec<_> = pages.into_iter().map(page).collect();
@@ -52,14 +73,16 @@ fn every_species_keeps_its_crown_in_the_distance() {
     }));
     let mut report = Report::default();
     for species in [&SPRUCE, &SITKA, &PINE, &BIRCH, &OAK, &PALM, &HAZEL] {
-        for (age, light, look) in [
-            (3., 1., 0),
-            (12., 0.6, 2),
-            (40., 1., 3),
-            (20., 0., 1),
-            (50., 0., 0),
-        ] {
-            let class = Class::of(&Tree::lit(species, age, light), look, false);
+        for &(age, light, look, winter, dead) in conditions {
+            let stem = Tree::lit(species, age, light).died(dead);
+            let class = Class::of(&stem, look, winter);
+            let when = if winter {
+                "winter"
+            } else if dead > 0. {
+                "dead"
+            } else {
+                "green"
+            };
             let near = class.draw(Levels::Finest);
             let other = class.draw(Levels::Most);
             let mut previous = &near.levels[0];
@@ -69,7 +92,7 @@ fn every_species_keeps_its_crown_in_the_distance() {
                 previous = level;
             }
             report.compare_at(
-                &format!("{} {age}", species.name),
+                &format!("{} {age} {when}", species.name),
                 &tree(&near.levels[0], &near.coats, first),
                 &rest,
                 &maps,
