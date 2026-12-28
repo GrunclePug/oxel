@@ -502,7 +502,7 @@ impl Game for Island {
     }
 
     fn extract(&self, sim: &Sim, out: &mut Snapshot) {
-        out.water = Some(self.water_scene.clone());
+        out.water = shown(&self.water_scene);
         let mut query = sim.world.query::<(&EntityKey, &Islander)>();
         for (&key, her) in query.iter() {
             let walker = &her.swimmer.walker;
@@ -554,6 +554,13 @@ impl Game for Island {
     }
 }
 
+/// The water a snapshot carries. An empty scene would clear the terrain's
+/// own sea and lakes too, and away from the shore no body is resident, so
+/// there the renderer keeps to the terrain's water.
+fn shown(resident: &Arc<oxel_water::WaterScene>) -> Option<Arc<oxel_water::WaterScene>> {
+    (!resident.water.bodies.is_empty()).then(|| Arc::clone(resident))
+}
+
 /// The island water palette, shared by gameplay and the offscreen fixtures.
 pub fn water_scene(water: Water) -> oxel_water::WaterScene {
     let looks = water
@@ -574,4 +581,25 @@ pub fn water_scene(water: Water) -> oxel_water::WaterScene {
         })
         .collect();
     oxel_water::WaterScene { water, looks }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxel_water::{Area, Pool, WaterBody};
+
+    #[test]
+    fn the_sea_stays_where_no_water_is_near() {
+        assert_eq!(shown(&Arc::new(water_scene(Water::default()))), None);
+        let near = Arc::new(water_scene(Water {
+            bodies: vec![WaterBody::Pool(Pool {
+                area: Area::Rect {
+                    min: oxel_core::glam::DVec2::ZERO,
+                    max: oxel_core::glam::DVec2::ONE,
+                },
+                surface: 0.0,
+            })],
+        }));
+        assert_eq!(shown(&near), Some(near));
+    }
 }
