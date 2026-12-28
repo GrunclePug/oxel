@@ -663,7 +663,9 @@ pub(crate) fn falls(t: &Patch, i: usize, inside: impl Fn(&Patch, usize) -> bool)
 /// would the crests and their reflections still be below sight?
 fn below_sight(t: &Patch, gravity: f64) -> bool {
     let Some(pool) = t.pool else { return false };
-    if t.far == 1.
+    // Keep the whole turn while even a wave too small to feel
+    // could still show in the reflection.
+    if t.far * SEEN[0] < FELT[0]
         || t.contacted
         || t.wake.is_some()
         || t.forcing_site
@@ -1928,9 +1930,12 @@ mod tests {
     fn a_distant_pool_can_rest_at_an_invisible_turn() {
         // The clock sees the same small lean at every visit. Multiplying
         // it by the whole turn time would predict a much larger wave.
-        for (distance, rise, rests) in
-            [(0., 0.0005, false), (40., 0.0005, true), (40., 0.01, false)]
-        {
+        for (distance, rise, rests) in [
+            (0., 0.0005, false),
+            (30., 0.0005, false),
+            (40., 0.0005, true),
+            (40., 0.01, false),
+        ] {
             for dt in [1. / 60., 0.037] {
                 let mut map = Atlas::new(Site::new(std::sync::Arc::new(|_: [f64; 2]| {
                     crate::Column {
