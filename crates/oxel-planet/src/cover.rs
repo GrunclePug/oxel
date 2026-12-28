@@ -493,7 +493,7 @@ pub(crate) struct Square {
     /// Rise over run of the whole, and the spread of that inside along each axis.
     pub slope: f32,
     pub rough: f32,
-    /// Depth of blown sand on four equal parts of it, m.
+    /// Share of blown sand on four equal parts before accounting for slope.
     pub sand: [f32; 4],
     /// What waves reach of it, 0 to 1.
     pub open: f32,
@@ -528,6 +528,9 @@ pub(crate) fn from_afar(c: &Cause, square: Square, rule: Covering) -> [f32; 3] {
     let spread = [(-1f32, -0.6f32), (-1., 0.6), (1., -0.6), (1., 0.6)];
     for (((along, n), bar), sand) in spread.into_iter().zip(bars).zip(sand) {
         let slope = (slope + along * rough).hypot(rough);
+        let sand = crate::fine::dunes(f64::from(sand * crate::fine::retained(slope))) as f32;
+        // The sand was deposited before the player changed the relief.
+        let slope = slope * rule.steeper(z);
         let z = z + bar;
         let lie = Lie {
             z,
@@ -551,6 +554,35 @@ pub(crate) fn from_afar(c: &Cause, square: Square, rule: Covering) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_relief_does_not_add_sand_to_a_hillside() {
+        let c = Cause {
+            rain: 0.18,
+            warm: 8.,
+            ..Cause::default()
+        };
+        let rule = Covering {
+            relief: 0.,
+            sea: -100.,
+            ..Covering::default()
+        };
+        let colour = |slope, sand| {
+            from_afar(
+                &c,
+                Square {
+                    z: 500.,
+                    slope,
+                    rough: 0.,
+                    sand: [sand; 4],
+                    open: 0.,
+                },
+                rule,
+            )
+        };
+        assert_eq!(colour(0.12, 1.), colour(0.12, 0.));
+        assert_ne!(colour(0., 1.), colour(0., 0.));
+    }
 
     /// Yearly rain in m and mean warmth in °C of places that everybody knows.
     #[test]

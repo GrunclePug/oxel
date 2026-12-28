@@ -462,13 +462,13 @@ impl Land {
             } else {
                 open = 0.;
             }
-            let slope = slope as f32 * rule.steeper(z);
+            let slope = slope as f32;
             let square = cover::Square {
                 z,
                 slope,
                 rough: inside(&c, slope, detail),
                 sand: fine::blown_over(globe.seed, up.to_array(), c.rain, detail)
-                    .map(|much| fine::dunes(much * f64::from(smooth(0., 2., z))) as f32),
+                    .map(|much| (much * f64::from(smooth(0., 2., z))) as f32),
                 open,
             };
             let land = cover::from_afar(&c, square, rule);
