@@ -4,6 +4,7 @@ mod levels;
 mod picture;
 mod rock;
 mod save;
+mod stress;
 mod text;
 mod tour;
 mod window;
@@ -20,6 +21,9 @@ struct Options {
     /// Fly a fixed tour without a window, and write pictures and times here.
     #[arg(long)]
     tour: Option<PathBuf>,
+    /// Drill this many holes around the start, then time more of them.
+    #[arg(long)]
+    stress: Option<u32>,
     #[arg(long, default_value_t = 1920)]
     width: u32,
     #[arg(long, default_value_t = 1080)]
@@ -28,6 +32,9 @@ struct Options {
 
 fn main() -> Result<()> {
     let options = Options::parse();
+    if let Some(holes) = options.stress {
+        return stress::run(options.world.as_deref(), holes);
+    }
     let game = game::Game::new(options.world.as_deref())?;
     let size = [options.width, options.height];
     match options.tour {

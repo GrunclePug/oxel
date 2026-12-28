@@ -186,7 +186,7 @@ impl Play for Hands {
             self.game.picture_ms = [sorted[sorted.len() / 2], sorted[sorted.len() - 1]];
         }
         let picture = &mut self.picture;
-        self.game.stream(|level, view| picture.upload(level, &view));
+        self.game.stream(|level, part| picture.upload(level, part));
         self.picture.draw(&self.game, target);
         Ok(())
     }

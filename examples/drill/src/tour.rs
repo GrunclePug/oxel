@@ -20,20 +20,7 @@ pub fn fly(game: Game, size: [u32; 2], folder: &Path) -> Result<()> {
     std::fs::create_dir_all(folder)?;
     let gpu = Gpu::new(&wgpu::Instance::default(), None)?;
     println!("{}, {} x {}", gpu.adapter.get_info().name, size[0], size[1]);
-    let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("picture"),
-        size: wgpu::Extent3d {
-            width: size[0],
-            height: size[1],
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: TextureFormat::Rgba8Unorm,
-        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
+    let target = target(&gpu, size);
     let picture = Picture::new(gpu, TextureFormat::Rgba8Unorm);
     let mut t = Tour {
         game,
@@ -105,6 +92,23 @@ pub fn fly(game: Game, size: [u32; 2], folder: &Path) -> Result<()> {
     t.game.close()
 }
 
+pub fn target(gpu: &Gpu, size: [u32; 2]) -> wgpu::Texture {
+    gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("picture"),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: TextureFormat::Rgba8Unorm,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
 impl Tour<'_> {
     /// Fly at 60 pictures a second. Report what the game itself took, what
     /// the card took, and how coarse the finest box around the eye was.
@@ -117,7 +121,7 @@ impl Tour<'_> {
             self.game.step(input, DT);
             let stepped = start.elapsed().as_secs_f64() * 1e3;
             let picture = &mut self.picture;
-            self.game.stream(|level, view| picture.upload(level, &view));
+            self.game.stream(|level, part| picture.upload(level, part));
             let streamed = start.elapsed().as_secs_f64() * 1e3;
             coarse.push(
                 self.game

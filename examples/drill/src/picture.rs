@@ -2,13 +2,13 @@
 //! sky, the haze and the text.
 use crate::{
     game::Game,
-    levels::{LEVELS, Placed, WIDTH},
+    levels::{LEVELS, Part, Placed, WIDTH},
     rock::{CUBE, N, PITCH},
 };
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use egui_wgpu::{Renderer, ScreenDescriptor};
-use oxel_chunks::{RAY_WGSL, RaySnapshot};
+use oxel_chunks::RAY_WGSL;
 use wgpu::*;
 
 #[repr(C)]
@@ -29,6 +29,9 @@ struct View {
     size: [u32; 2],
     pad: [u32; 2],
 }
+
+/// Buffers that move to a larger one when they are full.
+const ROCK: BufferUsages = BufferUsages::STORAGE.union(BufferUsages::COPY_SRC);
 
 struct Data {
     nodes: Buffer,
@@ -113,15 +116,15 @@ pub struct Picture {
     egui: egui::Context,
 }
 
-/// Room for this much, with space to grow so that a new hole rarely needs a new buffer.
-fn hold(gpu: &Gpu, old: &mut Buffer, bytes: &[u8]) {
-    if old.size() < bytes.len() as u64 {
-        *old = gpu.buffer(
-            (bytes.len() as u64).next_power_of_two(),
-            BufferUsages::STORAGE,
-        );
+/// Room for this much, with space to grow. What is in the buffer moves along.
+fn grow(gpu: &Gpu, old: &mut Buffer, bytes: u64) {
+    if old.size() < bytes {
+        let new = gpu.buffer(bytes.next_power_of_two(), ROCK);
+        let mut commands = gpu.device.create_command_encoder(&Default::default());
+        commands.copy_buffer_to_buffer(old, 0, &new, 0, old.size());
+        gpu.queue.submit([commands.finish()]);
+        *old = new;
     }
-    gpu.queue.write_buffer(old, 0, bytes);
 }
 
 impl Picture {
@@ -167,8 +170,8 @@ impl Picture {
         let uniform = || gpu.buffer(size_of::<View>() as u64, BufferUsages::UNIFORM);
         let data = (0..LEVELS)
             .map(|_| Data {
-                nodes: gpu.buffer(32, BufferUsages::STORAGE),
-                words: gpu.buffer(32, BufferUsages::STORAGE),
+                nodes: gpu.buffer(32, ROCK),
+                words: gpu.buffer(32, ROCK),
                 view: uniform(),
             })
             .collect();
@@ -177,7 +180,7 @@ impl Picture {
         Self {
             trace,
             finish,
-            image: gpu.buffer(16, BufferUsages::STORAGE),
+            image: gpu.buffer(16, ROCK),
             data,
             last: uniform(),
             text: Renderer::new(device, format, Default::default()),
@@ -186,20 +189,23 @@ impl Picture {
         }
     }
 
-    pub fn upload(&mut self, level: usize, view: &RaySnapshot) {
-        let data = &mut self.data[level];
-        // One empty node says that there is nothing here.
-        let nodes = if view.nodes().is_empty() {
-            &[[0; 8]][..]
-        } else {
-            view.nodes()
-        };
-        hold(&self.gpu, &mut data.nodes, bytemuck::cast_slice(nodes));
-        hold(
-            &self.gpu,
-            &mut data.words,
-            bytemuck::cast_slice(view.words()),
-        );
+    pub fn upload(&mut self, level: usize, part: Part<'_>) {
+        let Data { nodes, words, .. } = &mut self.data[level];
+        match part {
+            Part::Room(room) => grow(&self.gpu, words, u64::from(room) * 4),
+            Part::Words(to, data) => {
+                let data = bytemuck::cast_slice(data);
+                self.gpu.queue.write_buffer(words, u64::from(to) * 4, data);
+            }
+            Part::Tree(tree) => {
+                // One empty node says that there is nothing here.
+                let tree = if tree.is_empty() { &[[0; 8]] } else { tree };
+                grow(&self.gpu, nodes, size_of_val(tree) as u64);
+                self.gpu
+                    .queue
+                    .write_buffer(nodes, 0, bytemuck::cast_slice(tree));
+            }
+        }
     }
 
     pub fn draw(&mut self, game: &Game, target: &Texture) {
@@ -207,7 +213,7 @@ impl Picture {
         let size = [target.width(), target.height()];
         let pixels = u64::from(size[0]) * u64::from(size[1]) * 16;
         if self.image.size() != pixels {
-            self.image = gpu.buffer(pixels, BufferUsages::STORAGE);
+            self.image = gpu.buffer(pixels, ROCK);
         }
         let [forward, right, up] = game.axes();
         let half = 0.7_f32;
@@ -318,17 +324,17 @@ impl Picture {
 /// Subtract whole cubes first. What is left fits a 32-bit float anywhere.
 fn place(common: View, level: usize, placed: &Placed, game: &Game, first: bool) -> View {
     let pitch = PITCH * (1_u64 << level) as f64;
-    let cells = |k: usize, v: i128| ((v - placed.origin[k]) * N) as f32;
+    let cells = |k: usize, v: i128| ((v - placed.low[k]) * N) as f32;
     View {
         eye: std::array::from_fn(|k| {
-            let cubes = (game.cube[k] - (placed.origin[k] << level)) as f64;
+            let cubes = (game.cube[k] - (placed.low[k] << level)) as f64;
             ((cubes * CUBE + game.at[k]) / pitch) as f32
         }),
         pitch: pitch as f32,
         level: level as u32,
         low: std::array::from_fn(|k| cells(k, placed.low[k])),
         // The colour of a cell only needs its low bits.
-        base: placed.origin.map(|v| (v.rem_euclid(1 << 20) * N) as i32),
+        base: placed.low.map(|v| (v.rem_euclid(1 << 20) * N) as i32),
         first: u32::from(first),
         ..common
     }

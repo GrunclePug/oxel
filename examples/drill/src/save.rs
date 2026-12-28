@@ -1,7 +1,7 @@
 //! Holes live in memory. Every few seconds what piled up is merged and
 //! written once, on a worker, as one commit of the world.
 use crate::{
-    levels::address,
+    levels::{Hole, address},
     rock::{Brick, Cell, Edits, index},
 };
 use anyhow::{Context, Result};
@@ -20,7 +20,7 @@ const ROCK: u16 = 1;
 /// A crash loses at most about this much.
 const EVERY: Duration = Duration::from_secs(5);
 
-type Holes = Vec<(Cell, Arc<Brick>)>;
+type Holes = Vec<Hole>;
 
 pub struct Save {
     store: Arc<WorldStore>,
@@ -31,9 +31,6 @@ pub struct Save {
 }
 
 fn prepare(store: &WorldStore, holes: &Holes) -> io::Result<oxel_chunks::Prepared> {
-    // Only the present and the untouched block are ever read again.
-    let untouched = untouched(store)?;
-    store.collect(&[untouched])?;
     let bands: Vec<(Address, RayBands)> = holes
         .iter()
         .map(|(cube, brick)| {
@@ -88,8 +85,8 @@ impl Save {
         Ok((save, edits))
     }
 
-    pub fn changed(&mut self, cubes: &[Cell]) {
-        self.waiting.extend(cubes);
+    pub fn changed(&mut self, holes: &[Hole]) {
+        self.waiting.extend(holes.iter().map(|h| h.0));
     }
 
     /// Call once a picture with the time since the start.
@@ -116,13 +113,18 @@ impl Save {
             .collect()
     }
 
-    /// Finish the commit under way and write the rest.
+    /// Finish the commit under way, write the rest and drop what is out of date.
     pub fn close(mut self, edits: &Edits) -> Result<()> {
         let holes = self.take(edits);
         // Joins the worker, so its last commit is in the store.
         drop(self.writer);
         if !holes.is_empty() {
             self.store.publish(prepare(&self.store, &holes)?)?;
+        }
+        // Only the present and the untouched block are ever read again.
+        self.store.collect(&[untouched(&self.store)?])?;
+        if let Some(store) = Arc::get_mut(&mut self.store) {
+            store.compact()?;
         }
         Ok(())
     }
@@ -145,7 +147,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("world.redb");
         let (mut save, edits) = Save::open(&path).unwrap();
-        let mut edits = Arc::new(edits);
+        let mut edits = edits;
         for step in 0..3 {
             let changed = rock::drill(
                 &mut edits,
@@ -159,6 +161,6 @@ mod tests {
         save.close(&edits).unwrap();
         let (_, again) = Save::open(&path).unwrap();
         assert!(!edits.is_empty());
-        assert_eq!(*edits, again);
+        assert_eq!(edits, again);
     }
 }

@@ -95,8 +95,8 @@ pub fn cell(cube: Cell, at: [f64; 3]) -> Cell {
     std::array::from_fn(|k| cube[k] * N + (at[k] / PITCH).floor() as i128)
 }
 
-/// Take a ball out of the rock. Returns the cubes it changed.
-pub fn drill(edits: &mut Arc<Edits>, cube: Cell, at: [f64; 3], radius: f64) -> Vec<Cell> {
+/// Take a ball out of the rock. Returns the cubes it changed, as they are now.
+pub fn drill(edits: &mut Edits, cube: Cell, at: [f64; 3], radius: f64) -> Vec<(Cell, Arc<Brick>)> {
     let low = cube_of(cell(cube, at.map(|v| v - radius)));
     let high = cube_of(cell(cube, at.map(|v| v + radius)));
     let mut changed = vec![];
@@ -116,18 +116,18 @@ pub fn drill(edits: &mut Arc<Edits>, cube: Cell, at: [f64; 3], radius: f64) -> V
                 if hits.is_empty() {
                     continue;
                 }
-                let brick = Arc::make_mut(edits).entry(here).or_insert_with(|| {
+                let brick = edits.entry(here).or_insert_with(|| {
                     let mut brick = [0; CELLS];
                     for c in cells() {
                         brick[index(c)] = rock(std::array::from_fn(|a| here[a] * N + c[a]));
                     }
                     Arc::new(brick)
                 });
-                let brick = Arc::make_mut(brick);
+                let cells = Arc::make_mut(brick);
                 for c in hits {
-                    brick[index(c)] = 0;
+                    cells[index(c)] = 0;
                 }
-                changed.push(here);
+                changed.push((here, brick.clone()));
             }
         }
     }
@@ -142,7 +142,7 @@ fn at_cube(edits: &Edits, cube: Cell, c: Cell) -> u8 {
     at(edits, std::array::from_fn(|a| cube[a] * N + c[a]))
 }
 
-fn cells() -> impl Iterator<Item = Cell> {
+pub fn cells() -> impl Iterator<Item = Cell> {
     (0..N).flat_map(|h| (0..N).flat_map(move |j| (0..N).map(move |i| [i, j, h])))
 }
 
@@ -153,7 +153,7 @@ mod tests {
     #[test]
     fn a_hole_over_a_corner_changes_eight_cubes_and_nothing_else() {
         let far = 1 << 100;
-        let mut edits = Arc::new(Edits::new());
+        let mut edits = Edits::new();
         let changed = drill(&mut edits, [far, far, -9], [0., 0., 0.], 1.);
         assert_eq!(changed.len(), 8);
         assert_eq!(edits.len(), 8);

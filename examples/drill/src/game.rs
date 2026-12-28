@@ -1,11 +1,11 @@
 //! Somebody who flies, the drill in their hands, and the block around them.
 use crate::{
-    levels::Levels,
+    levels::{Levels, Part},
     rock::{self, CUBE, Cell, Edits, PITCH},
     save::Save,
 };
 use anyhow::Result;
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{path::Path, time::Duration};
 
 /// How close the eye gets to rock, in metres.
 const REACH: f64 = 0.4;
@@ -33,7 +33,7 @@ pub struct Game {
     pub ghost: bool,
     pub help: bool,
     pub levels: Levels,
-    pub edits: Arc<Edits>,
+    pub edits: Edits,
     pub save: Option<Save>,
     pub clock: Duration,
     /// Slowest and usual recent picture in milliseconds.
@@ -49,7 +49,12 @@ impl Game {
             None => (None, Edits::new()),
         };
         let mut levels = Levels::new()?;
-        levels.changed(&edits.keys().copied().collect::<Vec<_>>());
+        levels.changed(
+            &edits
+                .iter()
+                .map(|(c, b)| (*c, b.clone()))
+                .collect::<Vec<_>>(),
+        );
         let (at, yaw, pitch) = START;
         Ok(Self {
             cube: [0; 3],
@@ -62,7 +67,7 @@ impl Game {
             ghost: false,
             help: true,
             levels,
-            edits: Arc::new(edits),
+            edits,
             save,
             clock: Duration::ZERO,
             picture_ms: [0.; 2],
@@ -89,6 +94,15 @@ impl Game {
         rock::at(&self.edits, rock::cell(self.cube, at)) != 0
     }
 
+    /// Take a ball out of the rock, in metres from the cube of the eye.
+    pub fn dig(&mut self, at: [f64; 3], radius: f64) {
+        let changed = rock::drill(&mut self.edits, self.cube, at, radius);
+        self.levels.changed(&changed);
+        if let Some(save) = &mut self.save {
+            save.changed(&changed);
+        }
+    }
+
     pub fn step(&mut self, input: Input, dt: f64) {
         self.clock += Duration::from_secs_f64(dt);
         let [forward, right, _] = self.axes();
@@ -100,11 +114,7 @@ impl Game {
                 std::array::from_fn(|k| self.at[k] + f64::from(forward[k]) * far)
             };
             if let Some(tip) = (0..=steps).map(along).find(|&p| self.solid(p)) {
-                let changed = rock::drill(&mut self.edits, self.cube, tip, self.radius);
-                self.levels.changed(&changed);
-                if let Some(save) = &mut self.save {
-                    save.changed(&changed);
-                }
+                self.dig(tip, self.radius);
             }
         }
         let pace = self.speed * if input.fast { 10. } else { 1. } * dt;
@@ -142,8 +152,8 @@ impl Game {
     }
 
     /// Once a picture. Hands finished boxes to whoever draws them.
-    pub fn stream(&mut self, upload: impl FnMut(usize, oxel_chunks::RaySnapshot)) {
-        self.levels.update(self.cube, &self.edits, upload);
+    pub fn stream(&mut self, upload: impl FnMut(usize, Part<'_>)) {
+        self.levels.update(self.cube, upload);
         if let Some(save) = &mut self.save {
             save.update(self.clock, &self.edits);
         }
