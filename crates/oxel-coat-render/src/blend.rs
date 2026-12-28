@@ -29,6 +29,9 @@ pub(super) fn aliases(surface: &Surface) -> Vec<u32> {
 pub(super) struct Layer {
     history: Option<Buffer>,
     group: Option<BindGroup>,
+    // Until the compute pass is recorded, this is the last pair of
+    // endpoints actually on the card. A later upload replaces the packet.
+    previous: Option<Sample>,
     count: u32,
 }
 
@@ -85,17 +88,22 @@ impl Batch {
         headers.resize(prefix, 0);
         for (i, thing) in things.iter_mut().enumerate() {
             let Some(thing) = thing else { continue };
-            let Some(next) = thing.next.take() else {
-                continue;
+            let old = match (thing.blend.previous.take(), thing.next.take()) {
+                (None, None) => continue,
+                (Some(last), None) => last,
+                (last, Some(next)) => {
+                    let shown = std::mem::replace(&mut thing.shown, next);
+                    last.unwrap_or(shown)
+                }
             };
-            let old = std::mem::replace(&mut thing.shown, next);
+            thing.blend.count = 0;
             let sample = &thing.shown;
             self.due.clear();
             sample.changes(&old, &mut self.due);
+            thing.lift = sample.lift();
             if self.due.is_empty() {
                 continue;
             }
-            thing.lift = sample.lift();
             thing.changed = true;
             if let Some(raised) = &mut thing.raised {
                 raised.dirty = true;
@@ -113,6 +121,7 @@ impl Batch {
                 };
                 headers.extend([place, from, to, sample.t.to_bits()]);
             }
+            thing.blend.previous = Some(old);
         }
         #[cfg(test)]
         {
@@ -219,6 +228,7 @@ impl Batch {
         for layer in active {
             pass.set_bind_group(0, &layer.group, &[]);
             pass.dispatch_workgroups(std::mem::take(&mut layer.count), 1, 1);
+            layer.previous = None;
         }
     }
 }
@@ -263,6 +273,16 @@ mod tests {
             usage: TextureUsages::COPY_DST | TextureUsages::COPY_SRC,
             view_formats: &[],
         });
+        // Timing a partial upload and then changing a part again
+        // before rendering must not refer to uncomputed endpoints.
+        coats.show_sample(
+            &gpu,
+            layers[0],
+            damp.sample(),
+            Location::ZERO,
+            [0., 0., 0., 1.],
+        );
+        coats.upload(&gpu);
         for (sample, sends) in [
             (damp.towards(&wet, 0.25), true),
             (damp.towards(&wet, 0.75), false),
