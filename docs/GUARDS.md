@@ -106,6 +106,10 @@ world snapshot, propagation paths and mixer as a live game.
   `motorcycle_tracks_cossalter_equilibrium_into_steep_lean` checks the steady
   turn and compares 30, 60 and 144 Hz.
 
+- `a_ball_cannot_bounce_on_sand_it_has_pushed_away` checks that an 850 kg
+  impactor stays down in the displaced sand and that the depth agrees with
+  the 0.35 m drop result within 0.05 m at 30, 60, 144, 165 and 240 Hz.
+
 # Rendering guards
 
 Run these with the simulation profile of nextest.

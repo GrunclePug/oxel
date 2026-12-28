@@ -1636,7 +1636,7 @@ fn gone(
         return Some(Gone {
             low: [f64::NEG_INFINITY; 2],
             high: [f64::INFINITY; 2],
-            top: dig.top(),
+            top: dig.top(land, origin),
         });
     }
     let pit = entry.pit.as_mut()?;

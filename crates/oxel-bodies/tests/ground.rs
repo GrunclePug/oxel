@@ -29,6 +29,32 @@ fn height(world: &Domain, bodies: &Bodies, body: oxel_ground::systems::Slot) -> 
 }
 
 #[test]
+fn a_ball_cannot_bounce_on_sand_it_has_pushed_away() {
+    for hz in [30, 60, 144, 165, 240] {
+        let mut world = soil([0., 2., 0., 0.]);
+        let bodies = Bodies::join(&mut world);
+        let ball = bodies.add(
+            &mut world,
+            Solid::new(Shape::ball(0.45), 1.).weighing(850.),
+            at(0.03, 5.45, 0.02),
+        );
+        let mut lowest = 5.45_f64;
+        for _ in 0..2 * hz {
+            world.step_empty(1. / f64::from(hz), Location::ZERO);
+            lowest = lowest.min(height(&world, &bodies, ball));
+        }
+        let settled = height(&world, &bodies, ball);
+        let depth = 0.45 - settled;
+        assert!(
+            settled - lowest < 0.02,
+            "{hz} Hz, rose {} m",
+            settled - lowest
+        );
+        assert!((depth - 0.35).abs() < 0.05, "{hz} Hz, {depth} m deep");
+    }
+}
+
+#[test]
 fn a_crate_falls_and_rests_on_every_ground() {
     for depth in [
         [0.; 4],

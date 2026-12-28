@@ -230,12 +230,14 @@ impl Dig {
             });
         }
     }
-    /// Highest ground that gives way to it, m.
-    pub fn top(&self) -> f64 {
+    /// Highest ground that gives way to it, m. Pressure uses the undisturbed
+    /// surface. The rigid height field already has the spoil around the dent,
+    /// which must not strike the body a second time. Keep hard cells out.
+    pub fn top(&self, land: &Land, origin: Location) -> f64 {
         self.soils
-            .values()
-            .flatten()
-            .fold(f64::NEG_INFINITY, |top, s| top.max(s.top))
+            .iter()
+            .filter_map(|(&cell, soil)| soil.map(|s| s.top.max(land.bed(cell) - origin.local[1])))
+            .fold(f64::NEG_INFINITY, f64::max)
     }
 }
 
@@ -313,7 +315,7 @@ impl Pit {
             .iter()
             .copied()
             .fold(f64::NEG_INFINITY, f64::max)
-            .max(dig.top());
+            .max(dig.top(land, origin));
         let collider = floor::Part::Pit(slot)
             .collider(floor::field(heights, size))
             .translation(engine::Vector::new(middle[0], 0., middle[1]));
