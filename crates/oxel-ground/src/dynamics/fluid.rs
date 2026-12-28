@@ -206,6 +206,9 @@ pub(super) struct Fluid {
     /// Scratch of `settle`.
     #[serde(skip)]
     runs: Vec<bool>,
+    /// Nonzero sand transfers in face order, one list per span.
+    #[serde(skip)]
+    transfers: Vec<Vec<(usize, usize, f64)>>,
     /// How the water pushed on what stands in it in the last tick that it ran there, in
     /// each second. It goes on like that while both rest.
     pushes: Vec<Press>,
@@ -225,6 +228,7 @@ impl Fluid {
             blocks: vec![],
             short: vec![],
             runs: vec![],
+            transfers: vec![],
             pushes: vec![],
         }
     }
@@ -555,10 +559,15 @@ impl Fluid {
         if !blocks.iter().any(|b| b.rolls) {
             return;
         }
-        for s in &network.spans {
+        // Read the bed in parallel. Each face has one owner, even at a
+        // change of pitch. Apply its two shares in the original span order.
+        self.transfers.resize_with(network.spans.len(), Vec::new);
+        workers::each(&mut self.transfers, 4, |index, transfers| {
+            transfers.clear();
+            let s = &network.spans[index];
             if !(blocks[s.a].rolls || blocks[s.b].rolls) || !(blocks[s.a].runs && blocks[s.b].runs)
             {
-                continue;
+                return;
             }
             for edge in &network.edges[s.edges.clone()] {
                 let ends = [(s.a, edge.a), (s.b, edge.b)];
@@ -602,7 +611,12 @@ impl Fluid {
                 {
                     continue;
                 }
-                for ((k, i), v) in ends.into_iter().zip([-volume, volume]) {
+                transfers.push((edge.a, edge.b, volume));
+            }
+        });
+        for (s, transfers) in network.spans.iter().zip(&self.transfers) {
+            for &(a, b, volume) in transfers {
+                for (k, i, v) in [(s.a, a, -volume), (s.b, b, volume)] {
                     let block = &mut blocks[k];
                     let tile = &map.patches[k];
                     block.sand.resize(tile.data.len(), 0.);
