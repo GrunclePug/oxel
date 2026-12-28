@@ -47,6 +47,7 @@ fn build() -> Build {
             steers: if ahead { 1. } else { 0. },
             spring,
             tyre: Tyre {
+                design: TreadDesign::Rally,
                 radius: 0.325,
                 width: 0.215,
                 core: 0.305,

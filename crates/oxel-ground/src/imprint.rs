@@ -45,9 +45,6 @@ const TRACKS: usize = 64;
 const TRUCK: usize = 4;
 /// Width of the squeezed-up lip beside a tyre, metres.
 const LIP: f64 = 0.035;
-/// Lugs follow every 16 angular rows of the measured ring; alternate lugs
-/// differ, so the whole pattern repeats every 32.
-const PITCH_ROWS: f64 = 16.;
 
 #[derive(Clone)]
 struct Note {
@@ -79,6 +76,8 @@ struct Touch {
     angle: f64,
     /// Width of the tyre, over which its tread runs.
     wide: f64,
+    /// Loaded part of the tread, from the centre towards +X on the axle.
+    offset: f64,
     /// How far the tread slides over a point while it lies on it, across and
     /// along, and how soft the ground makes an edge. In cells of the tread.
     slide: [f64; 2],
@@ -109,6 +108,7 @@ impl Touch {
             amp: mix(self.amp, to.amp),
             radius: mix(self.radius, to.radius),
             wide: near.wide,
+            offset: mix(self.offset, to.offset),
             lug: near.lug,
             angle: mix(self.angle, to.angle),
             slide: both(self.slide, to.slide),
@@ -149,7 +149,7 @@ struct Track {
     /// under the end of it is not printed yet, unless it is `shown`.
     way: Vec<Touch>,
     shown: bool,
-    /// Its tread. A guest's wheel has none and prints smooth.
+    /// The last mounted tread. A wheel with no tread prints smooth.
     pattern: Option<Pattern>,
     /// Room for what it prints in a tick, one way after the other, and how many there are.
     #[serde(skip)]
@@ -978,17 +978,13 @@ fn roll(
             // that of ice to the power of 2.39 (Jamieson and Johnston 1990, table III).
             // The tread holds it with less than 0.3. So what stuck between the lugs
             // stays on the snow below as the ridges of the print.
-            let Some(relief) = p.map(|p| &p.full) else {
+            let Some(relief) = p.filter(|_| t.lug > 0.).map(|p| &p.full) else {
                 return [0., t.mark, share];
             };
-            let u = (0.5 + a / t.wide) * across - 0.5;
+            let u = (0.5 + (a + t.offset) / t.wide) * across - 0.5;
             let v = (t.angle - b / t.radius) * around / TAU - 0.5;
             let g = relief.envelope(u, v, t.slide[0], t.slide[1], t.soft);
-            let crest = if t.lug > 0. {
-                1. - (g / t.lug).min(1.)
-            } else {
-                1.
-            };
+            let crest = 1. - (g / t.lug).min(1.);
             [
                 t.amp * (g - relief.mean),
                 t.mark * (0.75 + 0.25 * crest),
@@ -1140,10 +1136,10 @@ fn moments<'a>(notes: impl Iterator<Item = &'a Note>, own: bool, dt: f64) -> Vec
     all
 }
 
-/// One print from the contacts of a wheel at one moment: the most loaded patch,
-/// carrying the total load, and that of a vehicle anchored below the hub. Bed
-/// hit points can lie on either shoulder and jump fore and aft between steps;
-/// the contact angle is carried to the anchor along the rolled arc.
+/// A wheel can bear on two strips on the sides of a rut. Keep their span
+/// and the total load. Anchor fore and aft under the hub, carrying the
+/// contact angle along the arc. Across, keep the strip where it touched:
+/// a leaning motorcycle runs well to one side of the hub.
 fn merge(same: &[&Note], own: bool) -> Note {
     let most = same
         .iter()
@@ -1152,16 +1148,27 @@ fn merge(same: &[&Note], own: bool) -> Note {
     n.contact.normal_load = same.iter().map(|m| m.contact.normal_load).sum();
     let (c, wheel) = (&mut n.contact, &mut n.wheel);
     if own && wheel.axle != [0.; 3] {
-        c.width = wheel.size.width;
         let [fx, fz] = horizontal(c.forward);
         let d: [f64; 3] = std::array::from_fn(|k| c.point[k] - wheel.hub[k]);
-        let a = d[0] * fz - d[2] * fx;
         let b = d[0] * fx + d[2] * fz;
-        let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] - a * a)
+        let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] - wheel.across * wheel.across)
             .max(0.)
             .sqrt();
         n.radius = r.clamp(0.5 * wheel.size.radius, wheel.size.radius);
-        n.centre = n.centre.translated([-a * fz - b * fx, 0., a * fx - b * fz]);
+        let half = wheel.size.width * 0.5;
+        let mut lo = half;
+        let mut hi = -half;
+        for m in same {
+            lo = lo.min(m.wheel.across - m.contact.width * 0.5);
+            hi = hi.max(m.wheel.across + m.contact.width * 0.5);
+        }
+        let (lo, hi) = (lo.max(-half), hi.min(half));
+        c.width = hi - lo;
+        let middle = (lo + hi) * 0.5;
+        let lateral = wheel.axle[0] * fz - wheel.axle[2] * fx;
+        let a = (middle - wheel.across) / lateral.max(0.1);
+        wheel.across = middle;
+        n.centre = n.centre.translated([a * fz - b * fx, 0., -a * fx - b * fz]);
         wheel.patch_angle += b / n.radius;
     }
     n
@@ -1189,7 +1196,7 @@ fn hull_reach(c: &Contact) -> f64 {
 fn touch(n: &Note, p: Option<&Pattern>, r: Response) -> Touch {
     let c = &n.contact;
     let h = if p.is_some() {
-        n.wheel.tyre.tread().0
+        n.wheel.size.tread(n.wheel.tyre).0
     } else {
         0.
     };
@@ -1205,7 +1212,9 @@ fn touch(n: &Note, p: Option<&Pattern>, r: Response) -> Touch {
     // Snow packs down where soil goes aside. Beside a rut it stayed level within 5 mm
     // (Richmond 1995, fig. B3), and the lip of soil comes to 31 mm.
     let aside = if r.snow { 0.16 } else { 1. };
-    let worn = (slide[1].abs() / PITCH_ROWS)
+    let pitch = p.map_or(c.length.max(TEXEL) / row, |p| p.full.pitch);
+    let open = 1. - n.wheel.coverage.clamp(0., 1.);
+    let worn = (slide[1].abs() / pitch)
         .max(slide[0].abs() * col / c.width.max(TEXEL))
         .min(1.);
     Touch {
@@ -1216,10 +1225,11 @@ fn touch(n: &Note, p: Option<&Pattern>, r: Response) -> Touch {
         },
         at: n.at,
         speed: c.hub_speed.hypot(c.lateral_speed),
-        amp,
+        amp: amp * open,
         radius: n.radius,
         wide: n.wheel.size.width,
-        lug: h,
+        offset: n.wheel.across,
+        lug: if open > 0. { h } else { 0. },
         angle: n.wheel.patch_angle,
         slide,
         soft: if r.soft > TEXEL * 0.5 {

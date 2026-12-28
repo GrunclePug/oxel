@@ -39,6 +39,29 @@ for _ in 0..120 {
 assert!(v.velocity[2] > 5.);
 ```
 
+## Tyres and tracks
+
+The axle carries a `TreadDesign`. Use `mount.tyre.tread(kind)` for its
+depth and open fraction and `vehicle.tread(i)` for the whole ring. The
+same gaps determine pressure, what water can enter and the relief of a
+track. The contact carries the width and offset of the loaded strip.
+When a motorcycle leans the ground records that strip on the shoulder.
+A full groove cannot raise a fresh ridge. Slip sweeps the high parts of
+the ring over the ground during the time a patch bears on it.
+
+The pickup uses four road drains, measured all-terrain blocks, staggered
+off-road blocks, directional mud paddles or a diamond chain over a road
+tyre. The open shoulders and spacing follow the distinction between
+[all-terrain blocks](https://www.bfgoodrichtires.com/auto/tire-highlights/all-terrain-t-a-ko3)
+and [mud tyres](https://www.bfgoodrichtires.com/auto/tires/bfgoodrich-mud-terrain-t-a-km3).
+The replacement designs are estimates. The lab's all-terrain setting
+keeps each vehicle's own fitted tread. The off-road replacement has
+about 100 mm between rows of blocks, from 20 rows on a small car to
+34 on the six-wheeler. The motorcycle has
+separate [90 mm front and 150 mm rear sections](https://www.pirelli.com/tyres/en-ww/motorcycle/catalogue/product/scorpion-rally-str).
+The trailer has a 165 R 13 road pattern. In the lab it stands in the car
+park and has no moving axle.
+
 ## Unattended traffic
 
 Pass a requested `Detail` to `Vehicle::step_at` and read `Vehicle::detail()` for
@@ -93,5 +116,5 @@ The matching [vehicle models](../oxel-vehicle-render/assets/fleet/ATTRIBUTION.md
 ## Dependencies, data, and limits
 
 - **Dependencies:** `oxel-burn` (engine and gearbox), `oxel-systems` (the contract with the ground, `Air`, `Body`, `Push`, `Skin`).
-- **Data:** `data/tyre/relief_um.bin` lug-height map; see [data/tyre/ATTRIBUTION.md](data/tyre/ATTRIBUTION.md).
+- **Data:** Wheel and axle lug-height maps; see [data/tyre/ATTRIBUTION.md](data/tyre/ATTRIBUTION.md).
 - **Limits:** Wheels move along straight guides, so camber and track do not change with the travel; there is no diesel and no turbo yet; the handlebar of a motorcycle follows the hands of its rider at once, without the forces of the road and the spinning wheel on it; relative grip across `TyreKind` is phenomenological (`contact.rs`); side and top air drag use box approximations without crosswind yaw moment (`drag.rs`); hydroplaning caps water depth beneath the tyre at 25.4 mm, omits load sensitivity (2–4%), and is unmeasured on soft ground (`planing.rs`); fine mineral Atterberg limits use two calibration proxies (`adhesion.rs`); snow-to-tread capillary bonding is a provisional estimate (`tread/stock.rs`).

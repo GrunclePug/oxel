@@ -24,6 +24,7 @@ const CARRIES: [f64; 3] = [560., 470., 470.];
 const RATES: [f64; 3] = [49_700., 41_700., 41_700.];
 
 const TYRE: Tyre = Tyre {
+    design: TreadDesign::Cargo,
     radius: 0.54,
     width: 0.37,
     core: 0.51,

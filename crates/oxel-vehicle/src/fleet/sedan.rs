@@ -41,6 +41,7 @@ fn build() -> Build {
             cushion: 0.035,
         };
         let tyre = Tyre {
+            design: TreadDesign::Sedan,
             radius: 0.2032 + 0.205 * 0.6,
             width: 0.205,
             core: 0.31,

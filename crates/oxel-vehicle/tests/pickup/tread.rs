@@ -76,8 +76,14 @@ fn clean_grid_is_wheel_fixed_mirrored_and_quiet() {
         assert!(std::ptr::eq(left, v.tread(2)));
         assert_eq!(left.cells.len(), left.around * left.across);
         let mut recess = 0.;
-        for (a, b) in left.cells.iter().zip(right.cells.iter().rev()) {
-            assert_eq!(a, b);
+        for (i, a) in left.cells.iter().enumerate() {
+            let j = if tyre == TyreKind::Mud {
+                // The arrow of a directional tyre points the same way on either side.
+                i / left.across * left.across + left.across - i % left.across - 1
+            } else {
+                left.cells.len() - 1 - i
+            };
+            assert_eq!(*a, right.cells[j]);
             assert!(a.recess_m >= 0. && a.relief_m >= 0.);
             recess += a.recess_m as f64;
         }
@@ -243,5 +249,84 @@ fn groove_coverage_evens_out_footprint_pressure() {
         .zip(weights(std::f64::consts::TAU, 0., Some(t)))
     {
         assert!((a - b).abs() < 1e-13);
+    }
+}
+
+/// Changing the depth or the cut plane of one relief never changes the
+/// order of its highs and lows. A different mould has some different cuts.
+fn different_blocks(a: &Tread, b: &Tread) -> bool {
+    let opposed = (0..a.cells.len()).filter(|&i| {
+        let j = (i + 7 * a.across + 5) % a.cells.len();
+        let step = |t: &Tread| t.cells[i].recess_m - t.cells[j].recess_m;
+        step(a) * step(b) < -1e-7
+    });
+    opposed.count() > a.cells.len() / 50
+}
+
+#[test]
+fn each_tyre_option_has_its_own_cuts() {
+    use TyreKind::*;
+    use oxel_vehicle::fleet;
+    for mut v in [
+        Vehicle::default(),
+        Vehicle::new(fleet::motorcycle()),
+        Vehicle::new(fleet::buggy()),
+        Vehicle::new(fleet::sixwheeler()),
+        Vehicle::new(fleet::rally()),
+        Vehicle::new(fleet::sedan()),
+    ] {
+        for wheel in [0, v.wheels.len() - 1] {
+            let mut tyres = vec![];
+            for kind in [Highway, AllTerrain, OffRoad, Mud, Chains] {
+                v.tyre = kind;
+                for (other, map) in &tyres {
+                    assert!(
+                        different_blocks(v.tread(wheel), map),
+                        "{} wheel {wheel}, {kind:?} and {other:?}",
+                        v.build.name
+                    );
+                }
+                tyres.push((kind, v.tread(wheel).clone()));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_fleet_prints_its_own_rubber_with_the_mounted_direction() {
+    use oxel_vehicle::fleet;
+    let mut pickup = Vehicle::default();
+    pickup.tyre = TyreKind::AllTerrain;
+    for build in [
+        fleet::motorcycle(),
+        fleet::sixwheeler(),
+        fleet::buggy(),
+        fleet::rally(),
+        fleet::sedan(),
+    ] {
+        let mut v = Vehicle::new(build.clone());
+        v.tyre = pickup.tyre;
+        for (i, w) in v.wheels.iter().enumerate() {
+            let tread = v.tread(i);
+            assert_eq!(tread.width, w.mount.tyre.width);
+            assert!(
+                different_blocks(tread, pickup.tread(0)),
+                "{} wheel {i}",
+                build.name
+            );
+            if !w.right() {
+                continue;
+            }
+            let other = v.tread(i + 1);
+            // The guest assets reflect only X. Turning the ring end for
+            // end would reverse the pitch on one side of a directional pair.
+            for (a, b) in tread
+                .cells
+                .chunks_exact(tread.across)
+                .zip(other.cells.chunks_exact(other.across))
+            {
+                assert!(a.iter().eq(b.iter().rev()), "{} wheel {i}", build.name);
+            }
+        }
     }
 }

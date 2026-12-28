@@ -1,14 +1,13 @@
 //! The relief of a tyre, as it prints.
-use super::PITCH_ROWS;
-use oxel_vehicle::Tread;
+use oxel_vehicle::{Tread, TyreKind, build::TreadDesign};
 
 /// The unrolled ring of one wheel: open groove depth below the lug crest.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Pattern {
-    // If a tyre lifts on the next tick its last relief still prints. As soon as we
-    // see its tread again, rebuild the pattern from the new allocation.
+    // A tyre can lift and leave its last print after the mould is gone.
+    // A later allocation at the same address need not have the same cuts.
     #[serde(skip)]
-    source: usize,
+    source: Option<(TreadDesign, TyreKind, bool)>,
     pub around: usize,
     pub across: usize,
     pub full: Relief,
@@ -17,6 +16,7 @@ pub(super) struct Pattern {
 /// One value for each cell of a tread, and what they come to.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Relief {
+    pub pitch: f64,
     around: usize,
     across: usize,
     #[serde(skip)]
@@ -32,7 +32,7 @@ pub(super) struct Relief {
 impl Pattern {
     /// Bring what a slot holds up to date with a tyre.
     pub fn keep(slot: &mut Option<Self>, t: &Tread) {
-        let key = t.cells.as_ptr() as usize;
+        let key = Some(t.source);
         if slot.as_ref().is_none_or(|p| p.source != key) {
             *slot = Some(Self::new(t));
         }
@@ -48,6 +48,7 @@ impl Pattern {
             }
         }
         let mut full = Relief {
+            pitch: t.pitch_rows,
             around: t.around,
             across: each,
             gap,
@@ -58,7 +59,7 @@ impl Pattern {
         let mut line = vec![];
         full.blend(&mut line);
         Self {
-            source: t.cells.as_ptr() as usize,
+            source: Some(t.source),
             around: t.around,
             across: each,
             full,
@@ -117,7 +118,7 @@ impl Relief {
     /// Shallowest groove met by a ground point while the tread slides
     /// past it by (du, dv) bins, centred on (u, v).
     pub fn envelope(&self, u: f64, v: f64, du: f64, dv: f64, soft: [f64; 2]) -> f64 {
-        if dv.abs() >= 1.5 * PITCH_ROWS {
+        if dv.abs() >= 1.5 * self.pitch {
             let lo = (u - 0.5 * du.abs()).clamp(0., (self.across - 1) as f64);
             let hi = (u + 0.5 * du.abs()).clamp(0., (self.across - 1) as f64);
             if hi - lo < 1. {

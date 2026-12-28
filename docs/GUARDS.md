@@ -100,6 +100,12 @@ Run these with the simulation profile of nextest.
 | oxel-vehicle | `rider_and_motorcycle_keep_their_combined_spin_during_a_jump` | In the air the rider can roll the motorcycle only by taking the opposite angular momentum. |
 | oxel-vehicle-render | `the_rider_looks_into_the_bend_while_pressing_the_inside_bar` | Gaze and shoulders lead the turn while both hands stay on the grips. |
 | oxel-lab | `keys_and_the_stick_steer_the_motorcycle_into_the_requested_bend` | In the dirt lane a keyboard turn and a gamepad turn produce the requested lean and heading. |
+| oxel-vehicle | `each_tyre_option_has_its_own_cuts` | On every vehicle the five options disagree on where the high and low parts are, even after allowing a change of depth. |
+| oxel-vehicle | `the_fleet_prints_its_own_rubber_with_the_mounted_direction` | Check every tyre against the pickup and verify the angular direction of each pair. |
+| oxel-ground | `the_fitted_rings_line_up_with_their_prints_in_soil` | Roll the fleet and boat trailer rings into soil and correlate the stored relief with the rubber at 30, 60 and 144 Hz. |
+| oxel-ground | `a_leaning_motorcycle_prints_only_the_loaded_strip` | Neither the unloaded shoulder nor the point below the hub takes the load. |
+| oxel-ground | `packed_grooves_cannot_stamp_the_clean_pattern` | A clogged tyre leaves a mark without its clean relief. |
+| oxel-ground | `rolling_lugs_repeat_at_the_tyre_pitch_and_full_slip_scrapes_a_groove` | Check the pitch of the rolling print and the continuous groove under full slip. |
 | oxel-vehicle | `an_engine_revs_against_the_brakes` | Gas and brake are two pedals: the engine revs up and the car stays. |
 | oxel-vehicle | `the_pedal_back_brakes_the_rear_axle_and_then_reverses` | On the move it holds the rear axle alone, and near a stand it is the reverse gear. |
 | oxel-vehicle | `an_engine_without_a_driver_stops_and_starts_again` | Every engine of the fleet runs down once nobody runs it, and starts within three seconds. |

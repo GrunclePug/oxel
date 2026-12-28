@@ -28,6 +28,7 @@ pub fn buggy() -> Arc<Build> {
 fn build() -> Build {
     let place = |p: Vec3| sub(p, MIDDLE);
     let front = Tyre {
+        design: TreadDesign::BuggyFront,
         radius: 0.42,
         width: 0.27,
         core: 0.39,
@@ -49,6 +50,7 @@ fn build() -> Build {
         loss: 0.014,
     };
     let rear = Tyre {
+        design: TreadDesign::BuggyRear,
         radius: 0.46,
         width: 0.37,
         core: 0.43,

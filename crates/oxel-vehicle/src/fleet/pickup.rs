@@ -34,6 +34,7 @@ const HULL: &[Vec3] = &[
 ];
 /// The tyre, with its rubber and its alloy fitted to the licensed model.
 pub const TYRE: Tyre = Tyre {
+    design: TreadDesign::Pickup,
     radius: RADIUS,
     width: WIDTH,
     core: 0.420,

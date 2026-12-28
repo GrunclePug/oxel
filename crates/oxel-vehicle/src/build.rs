@@ -283,10 +283,26 @@ impl Spring {
     }
 }
 
+/// The rubber fitted to each axle. Width alone cannot identify a mould.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreadDesign {
+    Pickup,
+    AdventureFront,
+    AdventureRear,
+    BuggyFront,
+    BuggyRear,
+    Cargo,
+    Rally,
+    Sedan,
+    Trailer,
+}
+
 params! {
     /// A tyre on its rim.
     #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
     pub struct Tyre {
+        /// Its stock tread.
+        pub design: TreadDesign = pickup::TYRE.design;
         /// From the axle to the tread.
         pub radius: f64 = pickup::TYRE.radius;
         /// Of its tread.

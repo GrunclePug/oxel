@@ -996,7 +996,7 @@ impl Coupling {
         if c.wheel.is_none() || idle || pace < self.marks.rests {
             return;
         }
-        let (lug, open) = wheel.tyre.tread();
+        let (lug, open) = wheel.size.tread(wheel.tyre);
         // A nearly unloaded tyre skims over the surface.
         let load = (c.normal_load / 1000.).min(1.);
         // Between a shoulder that bears and the middle of the tread the lugs
@@ -1963,7 +1963,7 @@ impl Coupling {
         let axle = self.set_print(&c, &wheel, tread, prepared);
         // A hull has no lugs and scrapes as deep as the best of them.
         let lug = if c.wheel.is_some() {
-            wheel.tyre.tread().0
+            wheel.size.tread(wheel.tyre).0
         } else {
             0.028
         };

@@ -1,17 +1,17 @@
 //! Wheel lug relief attached to the rubber. +X is along
 //! the axle. Increasing angle about +X carries the bottom towards -Z.
 use super::*;
-use crate::build::Tyre;
+use crate::build::{TreadDesign, Tyre};
+mod cuts;
 use std::f64::consts::TAU;
 
 const AROUND: usize = 448;
 const ACROSS: usize = 32;
 const N: usize = AROUND * ACROSS;
-const RELIEF: &[u8; 2 * N] = include_bytes!("../../data/tyre/relief_um.bin");
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default, Debug, PartialEq)]
 pub struct TreadCell {
-    /// Measured lug height above the carcass on the reference wheel.
+    /// Height above the floor of a groove on the fitted wheel.
     pub relief_m: f32,
     /// Open space below this tyre's effective block crest.
     pub recess_m: f32,
@@ -19,7 +19,7 @@ pub struct TreadCell {
 
 /// Row-major ring. Bin j * across + i has centre angle (j + 0.5) TAU /
 /// around, and width coordinate ((i + 0.5) / across - 0.5) width. The
-/// negative-X wheels already include the asset's X and Z reflection.
+/// cells already have the orientation of this wheel on the axle.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Tread {
     pub around: usize,
@@ -28,6 +28,10 @@ pub struct Tread {
     pub radius: f64,
     pub width: f64,
     pub cells: Box<[TreadCell]>,
+    /// Mean spacing between rows of lugs in angular bins.
+    pub pitch_rows: f64,
+    /// Identifies the casting even when a released allocation is reused.
+    pub source: (TreadDesign, TyreKind, bool),
     /// See [`Self::front`].
     front: f64,
 }
@@ -40,42 +44,39 @@ impl Tread {
         TAU * self.radius * self.width / (N as f64)
     }
     pub(super) fn from_asset(tyre: TyreKind, mirror: bool, size: &Tyre) -> Self {
-        let mut cells: Box<[_]> = RELIEF
-            .as_chunks::<2>()
-            .0
+        let cuts = size.cuts(tyre);
+        let mut cells: Box<[_]> = cuts
+            .rubber
             .iter()
-            .map(|v| TreadCell {
-                relief_m: f32::from(u16::from_le_bytes(*v)) * 1e-6,
-                ..Default::default()
+            .map(|&v| {
+                let relief = cuts.height * f64::from(v) / 255.;
+                TreadCell {
+                    relief_m: relief as f32,
+                    recess_m: (cuts.height - relief) as f32,
+                }
             })
             .collect();
+        // The pickup turns a wheel about Y. Guest meshes reflect only
+        // X. Mount directional paddles with their points facing the same
+        // way on *both* sides. A single-track wheel has no opposite side.
+        let mirror = mirror
+            && !matches!(
+                size.design,
+                TreadDesign::AdventureFront | TreadDesign::AdventureRear
+            );
         if mirror {
-            cells.reverse();
-        }
-        // Preserve the measured lug phasing and ordering. Only one GLB
-        // pattern exists. Change its cut plane to reproduce the specified
-        // void volume of each construction, including the shallow highway.
-        let (h, fraction) = tyre.tread();
-        let max = cells.iter().map(|c| c.relief_m as f64).fold(0., f64::max);
-        let mut lo = 0.;
-        let mut hi = 2.;
-        for _ in 0..32 {
-            let t = (lo + hi) / 2.;
-            let void = cells
-                .iter()
-                .map(|c| (t - c.relief_m as f64 / max).clamp(0., 1.))
-                .sum::<f64>();
-            if void < fraction * N as f64 {
-                lo = t;
+            if size.design == TreadDesign::Pickup && tyre != TyreKind::Mud {
+                cells.reverse();
             } else {
-                hi = t;
+                for row in cells.chunks_exact_mut(ACROSS) {
+                    row.reverse();
+                }
             }
-        }
-        for c in &mut cells {
-            c.recess_m = (h * (hi - c.relief_m as f64 / max).clamp(0., 1.)) as f32;
         }
         Self {
             front: front(&cells, size.radius),
+            source: (size.design, tyre, mirror),
+            pitch_rows: AROUND as f64 / cuts.pitches as f64,
             around: AROUND,
             across: ACROSS,
             radius: size.radius,

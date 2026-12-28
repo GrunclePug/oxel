@@ -13,7 +13,7 @@ mod census;
 mod checkpoint;
 /// Shared revision of the serialized ground row. Advance it on incompatible
 /// changes so hosts and local slots select a new identity before decoding.
-pub const GROUND_ROW_VERSION: u16 = 4;
+pub const GROUND_ROW_VERSION: u16 = 5;
 mod coats;
 mod contact;
 mod coverage;
