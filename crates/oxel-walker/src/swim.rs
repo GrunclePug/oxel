@@ -759,11 +759,9 @@ impl Swim {
         let off = to - self.tilt;
         let ask = (6. * off - 1.5 * self.spin).clamp(-1., 1.);
         let surface = self.flat * (1. - self.dive);
-        self.tip = ease(
-            self.tip,
-            ask * ((off.abs() - 0.1) / 0.25).clamp(0., 1.),
-            0.1,
-        );
+        // Treading lets the trunk rock with each stroke. Trim sooner when flat.
+        let trim = (off.abs() - 0.1 * (2. - want.go.max(below))) / 0.25;
+        self.tip = ease(self.tip, ask * trim.clamp(0., 1.), 0.1);
         self.press = ease(
             self.press,
             (0.25 - ask + 4. * low - want.rise).clamp(0., 1.),
