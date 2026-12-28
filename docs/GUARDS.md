@@ -66,4 +66,5 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 - `a_wide_bank_keeps_separate_sound_in_each_ear_across_joins` checks the correlation between ears for twice the length of the river recording.
 - `a_doorway_covers_part_of_the_head_and_probes_follow_elapsed_time` checks five probes, a paused clock and the 100 ms interval.
 - `a_solid_screen_costs_twelve_db_and_passes_low_notes` checks the full-cover 800 Hz filter and intermediate attenuation.
+- `a_wall_dulls_the_middle_blip_and_the_last_one_is_clear_again` compares the same walk with and without a wall through the pickup mixer and automatic level control.
 - `a_ridge_and_a_body_screen_the_same_sound` checks a terrain ridge, an open path and a rotated rigid body.

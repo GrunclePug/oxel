@@ -1,6 +1,8 @@
 //! Headless listening checks. Fixed sample rate, with position in seconds.
 #[path = "support/neutral.rs"]
 mod neutral;
+#[path = "support/wall.rs"]
+mod wall;
 use glam::{DVec3, Vec3};
 use oxel_audio::{
     Listener, SAMPLE_RATE,
@@ -80,48 +82,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::path::PathBuf::from(std::env::args_os().nth(1).ok_or("supply a directory")?);
     std::fs::create_dir_all(&dir)?;
     oxel_audio::wav::write(&dir.join("neutral.wav"), &neutral::neutral())?;
+    for (name, screened) in [("wall", true), ("open", false)] {
+        oxel_audio::wav::write(&dir.join(format!("{name}.wav")), &wall::walk(screened))?;
+    }
     for name in [
-        "wind", "trees", "river", "shallows", "brook", "rapids", "shore", "rain", "rock",
+        "wind", "trees", "river", "shallows", "brook", "rapids", "shore", "rain",
     ] {
-        let mut screen = oxel_audio::occlusion::Screen::default();
-        let (mut send, mut playback) = Playback::new(Traffic::<1>::default());
-        let mut pcm = vec![0.; 2 * SAMPLE_RATE as usize * if name == "rock" { 8 } else { 14 }];
+        let (mut send, mut playback) = Playback::new(Traffic::<0>::default());
+        let mut pcm = vec![0.; 2 * SAMPLE_RATE as usize * 14];
         for (i, block) in pcm.chunks_mut(800).enumerate() {
             let t = i as f64 * 400. / f64::from(SAMPLE_RATE);
-            let mut tick = Tick::<1>::default();
-            let mut mix = Mix {
+            let mut tick = Tick::<0>::default();
+            outdoors(name, t, &mut tick.weather);
+            let mix = Mix {
                 speed: 1.,
                 volume: 0.6,
                 level: true,
+                cab: tick.weather.cab,
                 ..Default::default()
             };
-            if name == "rock" {
-                let ears = oxel_audio::Listener::default();
-                let source = DVec3::new(0., -0.6, -10.);
-                // Walk parallel to the pickup past a two-metre-radius rock.
-                let centre = DVec3::new((4. - t) * 1.16, 0., -5.);
-                let fraction = screen.update(t, || {
-                    oxel_audio::occlusion::obstruction(&ears, source, |a, b| {
-                        let axis = (b - a).normalize();
-                        let nearest = a + axis * (centre - a).dot(axis).clamp(0., a.distance(b));
-                        nearest.distance_squared(centre) < 4.
-                    })
-                });
-                let machine = &mut tick.machines[0];
-                machine.drive = oxel_machine_sound::Drive {
-                    recorded: true,
-                    hz: 92.,
-                    load: 0.52,
-                    pipe: 4.,
-                    ..Default::default()
-                };
-                machine.path = oxel_audio::live::Path::new(&ears, source, DVec3::ZERO, false)
-                    .occluded(fraction);
-                mix.level = false;
-            } else {
-                outdoors(name, t, &mut tick.weather);
-                mix.cab = tick.weather.cab;
-            }
             send.write((tick, mix));
             playback.fill(block);
         }

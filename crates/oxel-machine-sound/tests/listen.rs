@@ -726,3 +726,31 @@ fn field_recordings_join_without_allocating_in_playback() {
     assert!(rms(&block) > 0.001);
     assert_eq!(stats.count_total, 0);
 }
+
+#[path = "../examples/support/wall.rs"]
+mod wall;
+
+#[test]
+fn a_wall_dulls_the_middle_blip_and_the_last_one_is_clear_again() {
+    let clear = wall::walk(false);
+    let covered = wall::walk(true);
+    let second = 2 * RATE;
+    assert_eq!(covered[..2 * second], clear[..2 * second]);
+    let ratio = |i, j| rms(&covered[i * second..j * second]) / rms(&clear[i * second..j * second]);
+    // With automatic levelling on, the fully screened middle blip
+    // should still lose 9–13 dB, then regain its level in the open.
+    assert!((0.22..0.36).contains(&ratio(4, 6)));
+    assert!((0.99..1.01).contains(&ratio(8, 10)));
+    let treble = |pcm: &[f32]| {
+        // The first second lets the screen settle. Compare the fraction
+        // of power above 2 kHz through the blip and its return to idle.
+        let mono: Vec<_> = pcm[3 * second..6 * second]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[a, b]| (a + b) * 0.5)
+            .collect();
+        spectrum(&mono).1
+    };
+    assert!(treble(&covered) < treble(&clear) - 7.);
+}
