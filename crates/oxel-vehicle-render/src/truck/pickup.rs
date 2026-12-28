@@ -70,6 +70,8 @@ fn raised(at: [f32; 3], part: usize) -> [f32; 3] {
 /// Materials of the model that need their own treatment.
 const GRILLE: usize = 54;
 pub(super) const SHELL: usize = 59;
+/// This material also occurs on the spare in the bed.
+pub(super) const TYRE: usize = 19;
 
 pub struct Piece {
     pub arcs: Option<Box<tyre::Arcs>>,

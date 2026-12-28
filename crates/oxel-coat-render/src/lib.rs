@@ -78,7 +78,8 @@ struct Corner {
     lift: [f32; 3],
     uv: [f32; 2],
     home: [f32; 2],
-    /// Height/radius of a water cap at rest and how much light reaches
+    /// Height/radius of a water cap at rest (negative marks an outside-only
+    /// face on a mixed panel) and how much light reaches
     /// the rough substrate through its wet pores, then the pinning
     /// thickness on a vertical panel, m.
     contact: [f32; 3],
@@ -192,14 +193,15 @@ impl Coats {
         for (id, (t, places)) in mesh.triangles.iter().zip(&surface.places).enumerate() {
             let finish = surface.faces.get(id).copied().unwrap_or(Finish::Paint);
             let porous = match finish {
-                Finish::Rubber => 1.,
+                Finish::Rubber | Finish::Tyre => 1.,
                 Finish::Plastic => 0.92,
                 Finish::Paint => 0.14,
                 Finish::Steel => 0.08,
                 Finish::Glass => 0.,
             };
+            let cap = (0.5 * finish.angle().to_radians()).tan();
             let contact = [
-                (0.5 * finish.angle().to_radians()).tan(),
+                if finish == Finish::Tyre { -cap } else { cap },
                 porous,
                 finish.base().beads * 1e-3,
             ];

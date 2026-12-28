@@ -6,7 +6,7 @@ skin puts the dark lettering and rubber of the sidewall across the view.
 The next three images show the rim, the inboard wall and the loaded tread.
 Add --rain to let a film form before the same sequence. With --trailer,
 inspect the two road tyres and the jockey wheel of the static trailer.
-Use --spare for the tyre strapped to the six-wheeler's roof.
+Use --spare for the six-wheeler's roof or --bed-spare for the pickup bed.
 """
 
 import argparse
@@ -66,6 +66,23 @@ def spare_views():
         point([x + 0.7 * side, 2.74, z], [x, 2.584, z])
     point([43.52, 3.97, 6.03], [43.50, 2.59, 6.80])
     point([45.63, 3.63, 5.13], [43.50, 2.59, 6.80])
+    return scene
+
+
+def bed_views():
+    # The pickup's spare lies just behind the cab, separate from the
+    # metal bed. Look up through its rear arc and inspect both shoulders.
+    scene = []
+    point = camera_path(scene)
+    for offset in (0, -0.18, 0.18):
+        x = 37.5 + offset
+        z = 6.95 + 0.25 * abs(offset)
+        point([x, 0.93, z], [x, 2.25, z - 0.55])
+        point([x, 0.93, z], [x, 1.93, z - 0.10])
+    for x in (37.15, 37.85):
+        point([x, 1.14, 6.29], [37.5, 0.95, 7.18])
+    point([37.54, 2.47, 6.22], [37.5, 0.91, 7.21])
+    point([37.5, 1.21, 6.24], [37.5, 0.91, 7.21])
     return scene
 
 
@@ -139,7 +156,11 @@ def check(exe, root, key, reuse, rain):
     elif key == "spare":
         craft, map_name, site = "sixwheeler", "grounds", "dirt"
         scene = spare_views()
-        probes = [0]
+        probes = [0, 3]
+    elif key == "bed":
+        craft, map_name, site = "pickup", "grounds", "dirt"
+        scene = bed_views()
+        probes = [0, 2, 4]
     else:
         craft, map_name, site = key, "grounds", "dirt"
         scene = views(key)
@@ -191,7 +212,8 @@ def check(exe, root, key, reuse, rain):
             light = ImageStat.Stat(im.convert("L").crop((260, 152, 640, 354))).mean[0]
             if light < 65:
                 blocked.append(str(image))
-            print(f"{key} wheel {i // 4}  {light:.1f}")
+            label = f"0 view {i}" if key in ("spare", "bed") else str(i // 4)
+            print(f"{key} wheel {label}  {light:.1f}")
     return blocked
 
 
@@ -204,6 +226,7 @@ if __name__ == "__main__":
     special = cli.add_mutually_exclusive_group()
     special.add_argument("--trailer", action="store_const", const="trailer", dest="one")
     special.add_argument("--spare", action="store_const", const="spare", dest="one")
+    special.add_argument("--bed-spare", action="store_const", const="bed", dest="one")
     args = cli.parse_args()
     dark = [
         path
@@ -211,4 +234,4 @@ if __name__ == "__main__":
         for path in check(args.lab, args.out, key, args.reuse, args.rain)
     ]
     if dark:
-        raise SystemExit(f"{len(dark)} occluded wheels\n" + "\n".join(dark))
+        raise SystemExit(f"{len(dark)} occluded views\n" + "\n".join(dark))

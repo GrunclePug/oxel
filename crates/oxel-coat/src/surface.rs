@@ -88,6 +88,8 @@ pub enum Finish {
     Plastic,
     Steel,
     Rubber,
+    /// The outside of a tyre, even when it is carried on a mixed panel.
+    Tyre,
 }
 
 impl Finish {
@@ -97,7 +99,7 @@ impl Finish {
             Self::Glass => Base::GLASS,
             Self::Plastic => Base::PLASTIC,
             Self::Steel => Base::STEEL,
-            Self::Rubber => Base::RUBBER,
+            Self::Rubber | Self::Tyre => Base::RUBBER,
         }
     }
 
@@ -109,7 +111,7 @@ impl Finish {
             Self::Glass => 25.,
             Self::Plastic => 94.,
             Self::Steel => 84.,
-            Self::Rubber => 103.,
+            Self::Rubber | Self::Tyre => 103.,
         }
     }
 }

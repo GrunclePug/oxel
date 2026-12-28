@@ -120,7 +120,8 @@ pub(super) fn skins() -> Result<[Skin; 2]> {
                 match part {
                     pickup::SHELL | 30 | 46 => Finish::Paint,
                     7 | 8 | 28 => Finish::Glass,
-                    2 | 4 | 5 | 19 | 20 | 48 | 49 => Finish::Rubber,
+                    2 | 4 | 5 => Finish::Rubber,
+                    pickup::TYRE | 20 | 48 | 49 => Finish::Tyre,
                     1 | 9..=18 | 39..=45 | 47 | 54 => Finish::Steel,
                     _ => Finish::Plastic,
                 }
@@ -230,6 +231,13 @@ struct Part {
     wheel: bool,
     clear: bool,
     holes: bool,
+}
+
+impl Part {
+    /// The spare stays with the body but has a closed casing too.
+    fn single_sided(&self) -> bool {
+        self.wheel || self.finish == pickup::TYRE
+    }
 }
 
 /// Reach from the body origin and from a hub, before travel and wheel scaling.
@@ -1141,9 +1149,9 @@ impl Actors for Truck {
     fn opaque(&self, pass: &mut RenderPass<'_>) {
         if self.visible && self.eye.contains(&true) {
             self.bind(pass, |p| &p.opaque, false);
-            self.draw_parts(pass, |p| !p.wheel && !p.clear && !p.holes, None);
+            self.draw_parts(pass, |p| !p.single_sided() && !p.clear && !p.holes, None);
             self.bind(pass, |p| &p.wheel, false);
-            self.draw_parts(pass, |p| p.wheel, None);
+            self.draw_parts(pass, Part::single_sided, None);
             self.bind(pass, |p| &p.holes, false);
             self.draw_parts(pass, |p| p.holes, None);
         }
@@ -1152,9 +1160,9 @@ impl Actors for Truck {
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
         if self.visible && self.eye.contains(&true) {
             self.bind(pass, |p| &p.opaque_gbuf, true);
-            self.draw_parts(pass, |p| !p.wheel && !p.clear && !p.holes, None);
+            self.draw_parts(pass, |p| !p.single_sided() && !p.clear && !p.holes, None);
             self.bind(pass, |p| &p.wheel_gbuf, true);
-            self.draw_parts(pass, |p| p.wheel, None);
+            self.draw_parts(pass, Part::single_sided, None);
             self.bind(pass, |p| &p.holes_gbuf, true);
             self.draw_parts(pass, |p| p.holes, None);
         }

@@ -209,7 +209,9 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
     let uv = s.uv * thing.size.xy;
     let range = distance(s.p, frame.eye.xyz);
     let pixel = max(length(fwidth(s.own)), 1e-5);
-    if !front && thing.size.z == -2. { discard; }
+    // A spare tyre can share the coat of the body. Its cap ratio
+    // carries the one-sided flag per triangle in that case.
+    if !front && (thing.size.z == -2. || s.contact.x < 0.) { discard; }
     var body = textureSampleLevel(coat_maps, coat_sampler, uv, 0, 0.);  // thickness, water on top, wet, snow
     var more = textureSampleLevel(coat_maps, coat_sampler, uv, 2, 0.);  // ice, soil cover, soot cover, heat sear
     if over && body.x <= 0. && body.y <= 0. && body.w <= 0. && more.x <= 0. && more.y <= 0. && more.z <= 0. && more.w <= 0. {
@@ -378,7 +380,7 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
     if water > 0. {
         // Retreat around local roughness. Thinner areas break up first.
         let open = 1. - max(hidden, white);
-        let cap = s.contact.x;
+        let cap = abs(s.contact.x);
         let porous = s.contact.y;
         let damp = water * clamp(1. + 0.28 * clods.w * mid + 0.17 * grit.w * near, 0.23, 2.1);
         let sheet = smoothstep(0.00010, 0.0005, damp / max(cap, 0.32));

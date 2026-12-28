@@ -376,14 +376,16 @@ mod tests {
                     Finish::Plastic,
                     Finish::Steel,
                     Finish::Rubber,
+                    Finish::Tyre,
                 ][..],
             ),
-            (1, &[Finish::Rubber, Finish::Steel][..]),
+            (1, &[Finish::Tyre, Finish::Steel][..]),
         ] {
             let cut = cuts[piece].as_ref().unwrap();
             let surface = &cut.surface;
             assert_eq!(surface.faces.len(), cut.mesh.triangles.len());
             for &finish in expected {
+                assert!(surface.faces.contains(&finish), "piece {piece}, {finish:?}");
                 let area: f32 = surface
                     .spots
                     .iter()
