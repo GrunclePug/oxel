@@ -1061,6 +1061,63 @@ fn the_compass_agrees_with_the_sun() {
     }
 }
 
+/// Leave room for the worker's back between the nuts and the camera,
+/// both when starting here and after walking up to the bench.
+#[test]
+fn the_bench_keeps_the_worker_out_of_the_sightline() {
+    for site in ["wheel", "flange"] {
+        let mut d = Driver::with(&["--map", "hall", "--site", site]);
+        for returning in [false, true] {
+            if returning {
+                for leaving in [true, false] {
+                    d.input(tap(Key::E));
+                    d.advance();
+                    d.show();
+                    assert_eq!(d.game.here().card.is_person(), leaving);
+                    for _ in 0..40 {
+                        d.advance();
+                        d.show();
+                    }
+                }
+            } else {
+                d.advance();
+                d.show();
+            }
+            assert_eq!(d.game.here().card.key, site);
+            let camera = &d.game.desk.camera;
+            let worker = d.game.crafts.iter().find(|c| c.card.is_person()).unwrap();
+            let [x, _, z] = worker.at.relative_to(camera.target);
+            let [dx, _, dz] = camera.eye().relative_to(camera.target);
+            let clear = (dx * z - dz * x).abs() / dx.hypot(dz);
+            assert!(
+                clear > 0.4,
+                "{site}, returning {returning}, only {clear} m clear"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_bench_marks_the_selected_fastener() {
+    for (site, count) in [("wheel", 5), ("flange", 8)] {
+        let mut d = Driver::with(&["--map", "hall", "--site", site]);
+        for expected in 0..count {
+            if expected > 0 {
+                d.input(vec![key(Key::A, Key::A, true, Modifiers::NONE)]);
+            }
+            d.advance();
+            d.show();
+            let dots = &d.game.here().dots;
+            assert_eq!(dots.len(), count, "{site} bolt circle");
+            assert_eq!(dots.iter().filter(|d| d.chosen).count(), 1);
+            assert!(dots[expected].chosen, "{site} nut {expected}");
+            d.input(vec![key(Key::A, Key::A, false, Modifiers::NONE)]);
+            d.advance();
+            d.show();
+        }
+    }
+}
+
 /// The dashboard and the keys, for everything one can be in.
 #[test]
 fn every_craft_has_a_dashboard_that_can_be_read() {
@@ -1080,7 +1137,8 @@ fn every_craft_has_a_dashboard_that_can_be_read() {
         assert_eq!(card.key, craft);
         let pixels = Easel::new(&mut d).draw(&mut d);
         keep(&format!("dash-{craft}"), pixels);
-        for size in [[1440, 900], [1280, 720], [960, 540], [800, 480]] {
+        let sizes = [[1440, 900], [1280, 720], [960, 540], [800, 480]];
+        for size in sizes.into_iter().chain(card.bench.then_some([620, 550])) {
             texts(&mut d, size);
             let all = texts(&mut d, size);
             let has = |word: &str| all.iter().any(|(t, _)| t.contains(word));

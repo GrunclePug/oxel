@@ -212,6 +212,8 @@ fn heading(ui: &Ui, d: &Desk, x: f32, y: f32) {
         AMBER,
     );
 }
+const CAMERA_WIDTH: f32 = 195.;
+
 impl Hud {
     pub fn new(ctx: &Context) -> Self {
         let mut fonts = FontDefinitions::default();
@@ -344,7 +346,11 @@ impl Hud {
             let diag = g.diagnostics;
             let width = r.width();
             let height = r.height();
-            let margin = if height < 550. { 8. } else { 20. };
+            let margin = if height < 550. || d.craft.bench && width < 700. {
+                8.
+            } else {
+                20.
+            };
             let compact = width < 955. || height < 510.;
             // On a very wide screen they stay where one can read them without turning the head.
             let side = margin + 0.5 * (width - d.comfort.interface.spread as f32 * height).max(0.);
@@ -486,7 +492,7 @@ impl Hud {
                 let bench = here.card.bench;
                 let taken = side
                     + match () {
-                        _ if bench => Self::bench_width(here, compact),
+                        _ if bench && width >= 620. => Self::bench_width(here, compact),
                         _ if compact => 0.,
                         _ if here.exhibit.is_some() => 372.,
                         _ if here.flight.is_some() => 364.,
@@ -499,8 +505,12 @@ impl Hud {
                 }
                 // From a seat they would lie over the wheel and the hands. A key still takes one.
                 let hidden = d.looks_out().is_some() && d.brush.tool == Tool::Drive;
-                let tools = Self::tools(ui, d, r, margin, compact, taken, digs && !hidden);
+                let mut tools = Self::tools(ui, d, r, margin, compact, taken, digs && !hidden);
                 if bench {
+                    // The bolt circle takes space beside the gauges. Leave the
+                    // opposite corner clear for the camera controls.
+                    let right = width - side - if compact { 0. } else { CAMERA_WIDTH + 8. };
+                    tools.max.x = tools.right().min(right);
                     Self::hints(ui, here.card, tools);
                 }
                 if d.brush.tool != Tool::Drive && (self.panel.is_none() || menu) {
@@ -769,7 +779,7 @@ impl Hud {
         }
     }
     fn camera(ui: &Ui, d: &mut Desk, right: f32, bottom: f32) {
-        let r = bounds(right - 195., bottom - 73., 195., 73.);
+        let r = bounds(right - CAMERA_WIDTH, bottom - 73., CAMERA_WIDTH, 73.);
         panel(ui, r, "view");
         let p = ui.painter();
         let line = |offset: f32| bounds(r.left() + 4., r.top() + offset, r.width() - 8., 31.);

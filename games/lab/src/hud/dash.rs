@@ -259,7 +259,7 @@ impl Hud {
             (false, true) => 50.,
             (false, false) => 93.,
         };
-        LOW + ring
+        WIDE + ring
     }
     /// What a bench measures, and its bolts seen from the front.
     pub(super) fn bench(ui: &Ui, craft: &Shown, x: f32, bottom: f32, compact: bool) {
@@ -275,7 +275,7 @@ impl Hud {
         let row = bounds(
             x + 9.,
             r.bottom() - if compact { 32. } else { 48. },
-            LOW - 18.,
+            WIDE - 18.,
             26.,
         );
         Self::gauges(p, craft, row, false);
@@ -322,7 +322,11 @@ impl Hud {
                 FontId::new(11., FontFamily::Name("bold".into())),
                 INK,
             );
-            let cap = Rect::from_min_size(pos2(left, y - 9.), vec2(line.size().x + 10., 18.));
+            let height = (high - 1.).min(18.);
+            let cap = Rect::from_min_size(
+                pos2(left, y - 0.5 * height),
+                vec2(line.size().x + 10., height),
+            );
             p.rect_filled(cap, 4, AMBER);
             p.galley(cap.center() - 0.5 * line.size(), line, INK);
             text(

@@ -113,6 +113,14 @@ world snapshot, propagation paths and mixer as a live game.
   30, 60 or 144 Hz.
   `pipe_flange_drops_onto_braces_after_last_nut` checks the final stop.
 
+- `the_bench_keeps_the_worker_out_of_the_sightline` checks the view on
+  arrival and return. A parked pickup must leave the bench accessible
+  on foot. `the_bench_marks_the_selected_fastener` cycles
+  through both bolt circles. `every_craft_has_a_dashboard_that_can_be_read`
+  checks all three gauges and the key labels from 620 to 1440 pixels wide.
+- `eyelet_counts_read_as_whole_numbers` keeps counts legible beside the
+  measured force on the storm board.
+
 - `deposits_stop_at_the_box_even_inside_a_resident_tile` checks every side
   of the edit boundary and the water added to the box as snow.
 - `snowfall_leaves_the_packed_floor_and_buried_tread_in_place` and

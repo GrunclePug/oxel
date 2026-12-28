@@ -170,11 +170,17 @@ pub fn chase(craft: &Shown) -> Orbit {
         };
     }
     let super::craft::Camera { range, behind, .. } = craft.card.camera;
-    Orbit {
+    let mut view = Orbit {
         range,
         align: behind,
         ..Orbit::chase(craft.subject())
+    };
+    if craft.card.bench {
+        // The worker stands to one side. Look past their shoulder.
+        view.yaw = craft.heading() + 0.8;
+        view.pitch = 0.45;
     }
+    view
 }
 
 /// What the player turns that is not of the world.

@@ -367,9 +367,15 @@ impl Game {
             let way = to.target.relative_to(d.camera.target);
             d.camera.target = d.camera.target.translated(way.map(|w| w * share));
             d.camera.range += (to.range - d.camera.range) * share;
-            if here.card.is_person() {
-                // Behind their back, or the first step goes into what they got out of.
-                let turn = here.heading() - d.camera.yaw;
+            if here.card.is_person() || here.card.bench {
+                // Behind a walker, but off to one side of a worker at the bench.
+                let yaw = if here.card.bench {
+                    d.camera.pitch += (to.pitch - d.camera.pitch) * share;
+                    to.yaw
+                } else {
+                    here.heading()
+                };
+                let turn = yaw - d.camera.yaw;
                 d.camera.yaw += turn.sin().atan2(turn.cos()) * share;
             }
         } else if elapsed > 0. {
@@ -455,10 +461,14 @@ impl Game {
                 let [x, _, z] = at.relative_to(here.at);
                 (card, x.hypot(z) - card.reach - here.card.reach)
             });
-        let nearest = others
-            .chain(parked)
-            .filter(|o| o.1 < 0.)
-            .min_by(|a, b| a.1.total_cmp(&b.1));
+        // A bench is only in reach at arm's length. Give it priority there,
+        // or the pickup's wider boarding area can cover the whole bench.
+        let working = |card: &Card| here.card.is_person() && card.bench;
+        let nearest = others.chain(parked).filter(|o| o.1 < 0.).min_by(|a, b| {
+            working(b.0)
+                .cmp(&working(a.0))
+                .then_with(|| a.1.total_cmp(&b.1))
+        });
         d.near = nearest.map(|o| o.0).filter(|_| !here.sealed());
         d.sealed = here.sealed() || here.rolls;
     }

@@ -94,7 +94,7 @@ fn readout(v: f64) -> String {
         "0".into()
     } else if a < 0.001 {
         format!("{v:.5}")
-    } else if a >= 100. {
+    } else if a >= 100. || v.fract() == 0. {
         format!("{v:.0}")
     } else if a >= 10. {
         format!("{v:.1}")
@@ -466,6 +466,13 @@ impl Hud {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eyelet_counts_read_as_whole_numbers() {
+        for n in 0..=14 {
+            assert_eq!(readout(f64::from(n)), n.to_string());
+        }
+    }
 
     #[test]
     fn the_last_heave_sample_is_distinct_from_zero() {
