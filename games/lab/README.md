@@ -23,7 +23,7 @@ Select a world with `--map`, a starting site with `--site` (alias `--scenario`),
 - `grounds`: soil strips — `dirt` (default), `gravel`, `sand`, `wet-sand`, `mud`, `flooded`
 - `snow`: snow strips, slope, and bank — `start` (default), `powder`, `settled`, `old`, `slab`, `wet`, `deep`, `slope`, `bank`
 - `planet`: `bay` (first visit generates and caches the planet, which takes several minutes)
-- `hall`: 21 published-experiment scenes from `oxel-validation-scenes` (`floating-sphere`, `drop-into-sand`, `tarpaulin-in-a-storm`, `puff-in-wind`, `ridges-under-snowfall`, `rut-in-loose-sand`, `column-collapse`, `waves-on-a-beach`, `ruts-of-trucks`, `plate-on-tilled-loam`, `bolted-joint`, `strapped-crate`, `breached-dam`, `run-ashore`, `into-shallow-water`, `winched-into-a-pond`, `raft-under-sail`, `days-of-thaw`, `pull-and-tow-on-clay`, `dam-break-profile`, `dam-break-box`) plus interactive benches (`wheel`, `flange`)
+- `hall`: [23 live experiments](../../docs/fixture-hall.md) from `oxel-validation-scenes` (`floating-sphere`, `drop-into-sand`, `pipe-flange`, `tarpaulin-in-a-storm`, `puff-in-wind`, `motorcycle-lean-and-balance`, `ridges-under-snowfall`, `rut-in-loose-sand`, `column-collapse`, `waves-on-a-beach`, `ruts-of-trucks`, `plate-on-tilled-loam`, `bolted-joint`, `strapped-crate`, `breached-dam`, `run-ashore`, `into-shallow-water`, `winched-into-a-pond`, `raft-under-sail`, `days-of-thaw`, `pull-and-tow-on-clay`, `dam-break-profile`, `dam-break-box`) plus interactive benches (`wheel`, `flange`)
 
 Crafts (`--craft`): `pickup` (default), `person`, `crate`, `boat`, `wheel`, `flange`, and on `lake` only: `lander`, `rocket`, `orbiter`. Any craft without a berth on the map spawns beside the current craft.
 
@@ -82,7 +82,7 @@ Craft-specific controls:
 - Crates (`crate`): `Shift` push harder, `B` bob downward
 - Boat (`boat`): `Q`/`Z` tilt engines up/down, release controls to restart stalled engines, `G` tow/release tree
 - Ships (`lander`, `rocket`, `orbiter`): `Space`/`Shift` climb/descend or throttle, `Z`/`X` yaw spin, `T` hover/rocket mode, `N` nose-hold mode, `Q` autopilot (orbit/land), `B` drop stage, `G` legs, `.`/`,` time warp, `Y` refill tanks, `Backspace` engines off
-- Benches (`wheel`, `flange`): `Q` next tool, `Shift` both arms, `G` pull wheel/flange off when unbolted
+- Benches (`wheel`, `flange`): `Q` next tool, `Shift` both arms, `G` pull wheel/flange off when unbolted. The amber circle marks the selected nut. A fuller dot means more bolt tension.
 
 ## Parameters
 
