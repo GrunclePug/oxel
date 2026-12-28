@@ -613,9 +613,11 @@ impl Trail {
     }
 }
 
-/// How many times higher a wave must be to count, so far [m] from everybody.
+/// How many times higher a wave must be to count, so far [m] from everybody. It looks
+/// smaller with the distance, and lower still, because the eye meets the water at an
+/// angle that shrinks as well.
 pub(crate) fn faded(distance: f64) -> f64 {
-    (distance / CLOSE).max(1.)
+    (distance / CLOSE).max(1.).powi(2)
 }
 /// Whether water this deep and this fast carries a wave that somebody could feel
 /// or, where the surface leans as much as `lean`, see. `far` is what [`faded`]
