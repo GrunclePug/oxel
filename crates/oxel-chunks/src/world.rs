@@ -751,6 +751,15 @@ impl WorldStore {
         tx.commit().map_err(io::Error::other)
     }
 
+    /// Give pages without content back to the file system. Rewrites much of
+    /// the file, so call it while nobody plays.
+    pub fn compact(&mut self) -> io::Result<()> {
+        self.db
+            .compact(Default::default())
+            .map(|_| ())
+            .map_err(io::Error::other)
+    }
+
     /// Run off the tick, between import batches. Keep the current head and
     /// every explicit pin. A parent reference alone does not pin history.
     pub fn collect(&self, keep: &[Commit]) -> io::Result<usize> {

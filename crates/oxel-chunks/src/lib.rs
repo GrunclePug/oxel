@@ -37,6 +37,8 @@ pub use writer::{Completion, Writer};
 mod ray;
 pub use ray::*;
 pub mod ray_history;
+mod ray_pages;
+pub use ray_pages::{RayPages, RayPatch, RayWords};
 
 #[cfg(feature = "disk")]
 mod ray_store;
