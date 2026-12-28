@@ -113,6 +113,17 @@ impl Face {
         p[self.axis()] = self.end(self.axis(), self.up) + self.sign() * off;
         p
     }
+    /// When two boxes overlap, the surface of the body in this direction
+    /// is on the outermost box. Each such step advances along the normal.
+    pub fn covering(self, from: [f64; 2]) -> Option<Self> {
+        let end = |face: Self| face.sign() * face.end(face.axis(), face.up);
+        holding(self.at(from, Self::STEP_M))
+            .map(|i| Self {
+                panel: i as u8,
+                ..self
+            })
+            .max_by(|&a, &b| end(a).total_cmp(&end(b)))
+    }
     /// Where the side ends for somebody who goes from a place on it along the first or
     /// second of its axes, up or down, and what is there.
     pub fn beyond(self, m: usize, up: bool, from: [f64; 2]) -> (f64, Next) {

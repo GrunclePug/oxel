@@ -211,9 +211,9 @@ impl Wet {
 
     /// The part of the side that this water wets when it arrives. It spreads at once until
     /// it is no thicker than a puddle.
-    fn under(p: &Pour) -> [[f64; 2]; 2] {
-        let along = p.face.along();
-        let ends = along.map(|k| [false, true].map(|up| p.face.end(k, up)));
+    fn footprint(face: Face, p: &Pour) -> [[f64; 2]; 2] {
+        let along = face.along();
+        let ends = along.map(|k| [false, true].map(|up| face.end(k, up)));
         let mut wet =
             [0, 1].map(|m| [0, 1].map(|end| p.over[end][along[m]].clamp(ends[m][0], ends[m][1])));
         // Both sides grow by as much, `more`, so that (a + more) (b + more) = area.
@@ -227,18 +227,46 @@ impl Wet {
                 (wet[m][1] + by).min(ends[m][1]),
             ];
         }
-        // What stands on the side ends it.
-        let middle = wet.map(|[a, b]| 0.5 * (a + b));
-        [0, 1].map(|m| {
-            let [low, high] = [false, true].map(|up| p.face.beyond(m, up, middle).0);
-            let [low, high] = [wet[m][0].max(low), wet[m][1].min(high)];
-            // Something may have come to lie where another panel covers this one.
-            if high - low < 1e-3 {
-                [middle[m] - 5e-4, middle[m] + 5e-4]
-            } else {
-                [low, high]
+        wet
+    }
+
+    /// A wide splash can straddle a seam or be assigned to a face
+    /// inside the union of the boxes. Clip it to an exposed part of that
+    /// face, or follow its normal to the box that covers it. The buried
+    /// side has no outlets and must never hold the water.
+    fn under(p: &Pour) -> (Face, [[f64; 2]; 2]) {
+        let mut face = p.face;
+        loop {
+            let wet = Self::footprint(face, p);
+            let middle = wet.map(|[lo, hi]| 0.5 * (lo + hi));
+            let clip = |at| {
+                let part = [0, 1].map(|m| {
+                    let [low, high] = [false, true].map(|up| face.beyond(m, up, at).0);
+                    [wet[m][0].max(low), wet[m][1].min(high)]
+                });
+                part.iter().all(|[a, b]| b - a >= 1e-6).then_some(part)
+            };
+            if let Some(part) = clip(middle) {
+                return (face, part);
             }
-        })
+            let mut cover = face.covering(middle);
+            for corner in 0..4 {
+                let at = [0, 1].map(|m| {
+                    let [a, b] = wet[m];
+                    a + (b - a) * if corner & (1 << m) == 0 { 0.025 } else { 0.975 }
+                });
+                if let Some(other) = face.covering(at) {
+                    cover = cover.or(Some(other));
+                } else if let Some(part) = clip(at) {
+                    return (face, part);
+                }
+            }
+            let Some(next) = cover else {
+                // A narrow open edge between coplanar panels.
+                return (face, wet);
+            };
+            face = next;
+        }
     }
     fn take(&mut self, p: &Pour, more: [[f64; 2]; 2]) {
         for (wet, new) in self.wet.iter_mut().zip(more) {
@@ -315,7 +343,22 @@ impl Wet {
         }
         self.seen = self.wet;
         self.rims = std::array::from_fn(|k| {
-            let beyond = |share| self.face.beyond(k / 2, k % 2 == 1, self.on_edge(k, share));
+            let beyond = |share| {
+                let (m, up) = (k / 2, k % 2 == 1);
+                let mut at = self.on_edge(k, share);
+                let end = self.face.beyond(m, up, at);
+                if end.1 == Next::Covered {
+                    // After two streams meet, a rectangular patch can
+                    // extend past a step on just part of its width. Find
+                    // the ledge from the exposed side of that same strip.
+                    at[m] = 0.5 * (self.wet[m][0] + self.wet[m][1]);
+                    let step = self.face.beyond(m, up, at);
+                    if matches!(step.1, Next::Corner(_)) {
+                        return step;
+                    }
+                }
+                end
+            };
             let parts: [_; PARTS] =
                 std::array::from_fn(|part| beyond((part as f64 + 0.5) / PARTS as f64));
             // Where two parts of a side lie apart, as in the wheel arches, one stands for both.
@@ -826,10 +869,10 @@ impl Film {
         });
     }
     fn pour(&mut self, p: &Pour) -> usize {
-        let more = Wet::under(p);
+        let (side, more) = Wet::under(p);
         let mut nearest = (f64::INFINITY, 0);
         let mut patches = 0;
-        let face = usize::from(p.face.number());
+        let face = usize::from(side.number());
         if self.sides.len() <= face {
             self.sides.resize(face + 1, [0; PIECES]);
         }
@@ -857,7 +900,7 @@ impl Film {
             self.patches[nearest.1].take(p, more);
             return nearest.1;
         }
-        let mut patch = Wet::new(p.face);
+        let mut patch = Wet::new(side);
         patch.take(p, more);
         self.patches.push(patch);
         self.sides[face][patches] = self.patches.len() as u32;
@@ -1165,6 +1208,48 @@ mod tests {
             );
             assert!(left < 0.00006);
             assert!((s.fallen() + s.dried + left - 0.000393).abs() < 1e-12);
+        }
+    }
+
+    /// A wide stream on the tailgate can run farther down beside the
+    /// bumper than above it. The water in the middle drains onto the step.
+    #[test]
+    fn the_tailgate_drains_onto_the_bumper() {
+        for hz in [15., 30., 60., 144.] {
+            let mut s = Stand::new();
+            let mut patch = Wet::new(Face {
+                panel: 28,
+                axis: 2,
+                up: false,
+            });
+            patch.wet = [[-0.982, -0.106], [-0.034, 0.56]];
+            patch.volume = 308e-6;
+            s.film.patches.push(patch);
+            s.runs(12., hz);
+            let thick = s.film.patches.iter().map(Wet::thick).fold(0., f64::max);
+            assert!(thick < 4. * WETS_M, "{hz} Hz: {thick} m behind the bumper");
+            assert!((s.fallen() + s.dried + s.film.water() - 308e-6).abs() < 1e-12);
+        }
+    }
+
+    /// A stream that reaches the overlapping boxes of the chassis and
+    /// the cab cannot stay between their inner faces.
+    #[test]
+    fn a_stream_at_the_overlap_finds_the_outer_panel() {
+        for hz in [30., 60., 144.] {
+            let mut s = Stand::new();
+            let inside = Face {
+                panel: 2,
+                axis: 0,
+                up: true,
+            };
+            s.wet(inside, [-0.10, 0.44], 0.01, [0.; 3]);
+            s.runs(10., hz);
+            let depth = s.film.patches.iter().map(Wet::thick).fold(0., f64::max);
+            assert!(depth < 4. * WETS_M, "{hz} Hz: {depth} m on the hidden side");
+            assert!((s.fallen() + s.dried + s.film.water() - 1e-5).abs() < 1e-12);
+            let cargo = s.film.cargo().map(mud).sum::<f64>();
+            assert!((s.film.left[1] + cargo - 2e-7).abs() < 1e-12);
         }
     }
 

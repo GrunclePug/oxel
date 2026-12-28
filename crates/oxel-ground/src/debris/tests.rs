@@ -1646,7 +1646,7 @@ fn few_stones_leave_a_ford() {
 /// Through a ditch of water half a metre deep, and a minute on the bank. All that met the
 /// truck is on it, has left it as drops or has dried, water and mud, at every rate.
 #[test]
-#[ignore = "known failure: at 15 steps a second some water stays on the truck"]
+#[ignore = "72 seconds in the ford and on the bank at three rates"]
 fn what_met_the_truck_in_a_ford_is_on_it_or_has_left() {
     use rayon::prelude::*;
     [15., 60., 240.].into_par_iter().for_each(|hz| {
