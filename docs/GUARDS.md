@@ -80,3 +80,13 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-ground | `pressure_on_a_seam_is_integrated_once_per_face` | A body at a chunk boundary gets the same impulse and moment in one advance or four. Each face needs one ownership check for all its hydraulic substeps. |
 | oxel-ground | `floats_alone_need_no_vehicle_pressure_search` | A float without a vehicle needs no ownership search. A vehicle alongside gets its exact share of the pressure across a tile boundary. |
 | oxel-ground | `a_distant_pool_can_rest_at_an_invisible_turn` | A half-millimetre lean still runs nearby and rests at 40 m after the same elapsed time at two step sizes. A centimetre rise keeps running. Depth and horizontal momentum stay in each column. |
+
+# Driving guards
+
+| Crate | Test | What it checks |
+| --- | --- | --- |
+| oxel-vehicle | `an_engine_revs_against_the_brakes` | Gas and brake are two pedals: the engine revs up and the car stays. |
+| oxel-vehicle | `the_pedal_back_brakes_the_rear_axle_and_then_reverses` | On the move it holds the rear axle alone, and near a stand it is the reverse gear. |
+| oxel-vehicle | `an_engine_without_a_driver_stops_and_starts_again` | Every engine of the fleet runs down once nobody runs it, and starts within three seconds. |
+| oxel-lab | `the_wheel_zooms_out_of_a_craft_and_back` | One step beyond the whole field of view leaves the cab, and one nearer than the window goes in. |
+| oxel-lab | `both_pedals_work_at_once` | W with S is gas against the rear brake, and W with Space gas against all of them. |
