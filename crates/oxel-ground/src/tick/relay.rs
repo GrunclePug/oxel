@@ -1,6 +1,9 @@
 //! Leave the long waves, current, shores and contact water with the flow.
 //! Split off travelling short waves while the coarse grid still sees them.
-use crate::{WaterDetail, atlas::Atlas};
+use crate::{
+    WaterDetail,
+    atlas::{Atlas, tile},
+};
 use oxel_sea::swell::{
     Swell, Waves,
     transfer::{Handoff, Sample},
@@ -18,6 +21,10 @@ pub(super) fn relay(map: &mut Atlas, swell: &mut Swell, gravity: &dyn Fn(crate::
             continue;
         }
         let dx = t.spacing();
+        // Adjacent six-point stencils keep reading the same neighbours.
+        // The widest cells have two to a side, so the stencil can reach
+        // two tiles either way. Longer trains can still look further.
+        let neighbours = [const { [const { std::cell::OnceCell::new() }; 5] }; 2];
         for (i, c) in t.data.iter().enumerate() {
             if c.env.water.depth < 2. * dx {
                 continue;
@@ -28,11 +35,21 @@ pub(super) fn relay(map: &mut Atlas, swell: &mut Swell, gravity: &dyn Fn(crate::
                 gifts.visit(at, t.level, axis, g, |j| {
                     let mut pos = at.cell;
                     pos[axis] += i128::from(j) << t.level;
-                    let (p, n) = map.index(pos)?;
-                    let other = &map.patches[p];
-                    if !other.active || other.level != t.level || other.split.is_some() {
-                        return None;
-                    }
+                    let key = tile(pos);
+                    let find = || {
+                        let other = &map.patches[*map.ids.get(&key)?];
+                        (other.active && other.level == t.level && other.split.is_none())
+                            .then_some(other)
+                    };
+                    let offset = (key[axis] - t.key[axis] + 2) as usize;
+                    let other = if offset == 2 {
+                        t
+                    } else if let Some(slot) = neighbours[axis].get(offset) {
+                        (*slot.get_or_init(find))?
+                    } else {
+                        find()?
+                    };
+                    let n = other.index(pos);
                     let e = &other.data[n].env;
                     let w = &e.water;
                     (e.displacement == 0.).then(|| Sample {
