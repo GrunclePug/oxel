@@ -231,6 +231,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_breach_rate_depends_on_the_flow_and_not_the_frame_clock() {
+        let at_rate = |hz: f64| {
+            let Scene {
+                mut world,
+                mut play,
+            } = overtopped();
+            while play.step(&mut world, 1. / hz) {}
+            [10., 20., 32.].map(|seconds| {
+                play.seen
+                    .graph
+                    .ours
+                    .iter()
+                    .min_by(|a, b| (a[0] - seconds).abs().total_cmp(&(b[0] - seconds).abs()))
+                    .unwrap()[1]
+            })
+        };
+        let heights = [30., 60., 144.].map(at_rate);
+        println!("crest at 10, 20, 32 s, at 30, 60, 144 Hz: {heights:.5?}");
+        for i in 0..3 {
+            let h = heights.map(|row| row[i]);
+            let range = h.into_iter().fold(f64::NEG_INFINITY, f64::max)
+                - h.into_iter().fold(f64::INFINITY, f64::min);
+            // Less than half a cell of uncertainty along either 1:2 face.
+            assert!(range < 0.5 * CELL / FACE, "spread {range} m in {h:?}");
+        }
+    }
+
+    #[test]
     fn dam_comparison_starts_at_overflow_and_follows_the_crest() {
         let Scene {
             mut world,

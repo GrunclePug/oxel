@@ -84,6 +84,11 @@ world snapshot, propagation paths and mixer as a live game.
 - `the_board_compares_at_the_same_point_and_never_extrapolates` rejects
   invented values outside the recording and ambiguous thresholds.
   `the_last_heave_sample_is_distinct_from_zero` keeps 0.15 mm legible.
+- `a_submerged_slope_rolls_the_same_sand_in_the_same_time` compares bed
+  transport at a single submerged face over 1/30 s, split four ways.
+  `the_breach_rate_depends_on_the_flow_and_not_the_frame_clock` repeats
+  the 32 s overflow at 30, 60 and 144 Hz. These check clock dependence,
+  independently of the discrepancy from the measured crest.
 
 - `only_socket_contact_transmits_the_limited_torque` disconnects the socket,
   halves the torque and raises friction. Clamp force must respond to each.
