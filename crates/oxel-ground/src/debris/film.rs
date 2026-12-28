@@ -23,8 +23,8 @@ pub const WETS_M: f64 = 60e-6;
 const TRACK_M: f64 = 0.6e-3;
 /// A rolled bottom edge can hold a few tenths of a millilitre after the sheet
 /// has passed. Feed one pendant drop at a time as the supply dwindles.
-const IN_LIP: f64 = 0.55e-6;
-const DRAIN_S: f64 = 10.;
+const IN_LIP: f64 = 0.75e-6;
+const DRAIN_S: f64 = 14.;
 /// Water on a level panel draws together until it is this thick in m: twice the capillary
 /// length times the sine of half the angle at which it meets paint, some 60 degrees (de
 /// Gennes, Brochard-Wyart and Quéré 2004, eq. 2.7).
@@ -114,6 +114,10 @@ pub(super) struct Film {
     pub patches: Vec<Wet>,
     #[serde(skip)]
     hits: Vec<Impact>,
+    /// Indices plus one of the streams on each side, rebuilt at the
+    /// start of a step. Most incoming spray hits a side already wet.
+    #[serde(skip)]
+    sides: Vec<[u32; PIECES]>,
     /// How fast the body went and turned at the end of the last tick.
     rode: Option<[Vec3; 2]>,
     /// Water that came, left for drops or the surface mesh, and dried, and its mud, m³.
@@ -251,6 +255,41 @@ impl Wet {
             .iter_mut()
             .zip(p.cargo)
             .for_each(|(sum, more)| *sum += more);
+    }
+    /// When streams meet, an area cannot pin two layers or support
+    /// two sets of drops. Avoid spanning dry corners between oblique runs.
+    fn joins(&mut self, other: &Self) -> bool {
+        if self.volume <= 0. || other.volume <= 0. {
+            return false;
+        }
+        let ends = [0, 1].map(|k| {
+            [
+                self.wet[k][0].min(other.wet[k][0]),
+                self.wet[k][1].max(other.wet[k][1]),
+            ]
+        });
+        let area = |wet: [[f64; 2]; 2]| wet.into_iter().map(|[a, b]| b - a).product::<f64>();
+        if area(ends) > self.area() + other.area()
+            || (0..2)
+                .any(|k| self.wet[k][1] <= other.wet[k][0] || other.wet[k][1] <= self.wet[k][0])
+        {
+            return false;
+        }
+        let pour = Pour {
+            face: self.face,
+            over: other.corners(),
+            volume: other.volume,
+            cargo: other.cargo,
+            velocity: other.velocity,
+        };
+        self.take(&pour, other.wet);
+        for k in 0..=DRIPS {
+            if other.due[k] > self.due[k] {
+                self.since[k] = other.since[k];
+            }
+            self.due[k] += other.due[k];
+        }
+        true
     }
     /// Take some of the water out, with its share of all that it carries.
     fn part(&mut self, volume: f64) -> [f64; 16] {
@@ -517,6 +556,7 @@ impl Wet {
         sweep: &Sweep,
         wind: f64,
         dt: f64,
+        lowest: f64,
         throw: &mut impl FnMut(Spray),
     ) {
         let middle = shell.turned(self.middle());
@@ -546,7 +586,12 @@ impl Wet {
             } else {
                 shell.axis(self.face.axis())[1] * self.face.sign() < -0.65
             };
-            let held = if low { IN_LIP } else { 0. };
+            // A last pendant drop needs an exposed bottom seam. A
+            // short splash on an upper panel drains with the main sheet.
+            let low_corner = [0, 1].map(|j| self.wet[j][usize::from(across[j][1] < 0.)]);
+            let bottom = shell.turned(self.face.at(low_corner, 0.))[1];
+            let seam = low && bottom < lowest + 0.08 && self.area() > 0.02;
+            let held = if seam { IN_LIP } else { 0. };
             let (emit, wait) = if due > held + bulb {
                 (due - held, EVERY_S)
             } else {
@@ -613,6 +658,11 @@ impl Wet {
                 }
             }
             if count == 0 {
+                // A tyre can move in front of an outlet, or a widening
+                // stream can reach the next panel. Let gravity and shear
+                // route the impounded water again on the next step.
+                self.due[lip] = 0.;
+                self.since[lip] = 0.;
                 continue;
             }
             self.draw();
@@ -643,7 +693,36 @@ impl Wet {
 impl Film {
     pub(super) fn begin(&mut self) {
         self.hits.clear();
-        self.patches.retain(|p| p.volume > 0. || mud(&p.cargo) > 0.);
+        if self.patches.is_empty() {
+            return;
+        }
+        self.sides.fill([0; PIECES]);
+        let mut n = 0;
+        for k in 0..self.patches.len() {
+            if self.patches[k].volume <= 0. && mud(&self.patches[k].cargo) <= 0. {
+                continue;
+            }
+            let face = usize::from(self.patches[k].face.number());
+            if self.sides.len() <= face {
+                self.sides.resize(face + 1, [0; PIECES]);
+            }
+            let (before, rest) = self.patches.split_at_mut(k);
+            let merged = self.sides[face]
+                .iter()
+                .take_while(|&&i| i > 0)
+                .any(|&i| before[i as usize - 1].joins(&rest[0]));
+            if merged {
+                continue;
+            }
+            if n != k {
+                self.patches[n] = self.patches[k];
+            }
+            n += 1;
+            if let Some(index) = self.sides[face].iter_mut().find(|i| **i == 0) {
+                *index = n as u32;
+            }
+        }
+        self.patches.truncate(n);
     }
 
     /// Transfer the pinned layer to exposed paint at actual contacts. The
@@ -750,10 +829,13 @@ impl Film {
         let more = Wet::under(p);
         let mut nearest = (f64::INFINITY, 0);
         let mut patches = 0;
-        for (k, patch) in self.patches.iter_mut().enumerate() {
-            if patch.face != p.face {
-                continue;
-            }
+        let face = usize::from(p.face.number());
+        if self.sides.len() <= face {
+            self.sides.resize(face + 1, [0; PIECES]);
+        }
+        for &id in self.sides[face].iter().take_while(|&&i| i > 0) {
+            let k = id as usize - 1;
+            let patch = &mut self.patches[k];
             let gaps = [0, 1].map(|m| {
                 (patch.wet[m][0] - more[m][1])
                     .max(more[m][0] - patch.wet[m][1])
@@ -778,6 +860,7 @@ impl Film {
         let mut patch = Wet::new(p.face);
         patch.take(p, more);
         self.patches.push(patch);
+        self.sides[face][patches] = self.patches.len() as u32;
         self.patches.len() - 1
     }
     /// One step of all of it. Drops go to `throw`, in the chart of the shell. Returns what
@@ -817,6 +900,15 @@ impl Film {
                 self.pour(&p);
             }
         }
+        // Height of the lowest corner of the chassis in the current pose.
+        let up = [0, 1, 2].map(|j| shell.axis(j)[1]);
+        let lowest = oxel_vehicle::rigid::HULL_BOXES
+            .iter()
+            .map(|ends| {
+                let corner = [0, 1, 2].map(|j| ends[usize::from(up[j] < 0.)][j]);
+                dot(corner, up)
+            })
+            .fold(f64::INFINITY, f64::min);
         let left = &mut self.left;
         for patch in &mut self.patches {
             let wind = norm(sub(
@@ -827,7 +919,7 @@ impl Film {
                 ),
             ));
             dried += patch.dries(dt, wind);
-            patch.lets_go(shell, sweep, wind, dt, &mut |s| {
+            patch.lets_go(shell, sweep, wind, dt, lowest, &mut |s| {
                 *left = [left[0] + s.volume, left[1] + mud(&s.cargo)];
                 throw(s);
             });
@@ -1053,6 +1145,54 @@ mod tests {
 
     /// A narrow strip at the outside of the rear arch has a clear path
     /// down. The centre of the wetted patch is inside the sill.
+    #[test]
+    fn a_stream_cornered_behind_the_wheel_can_run_down_the_side() {
+        for hz in [30., 60., 144.] {
+            let mut s = Stand::new();
+            // The rear sill ends at the wheel arch. Water reached its
+            // edge as the pickup pitched in the ford, then the tyre
+            // came up and closed that outlet.
+            let mut patch = Wet::new(Face::numbered(0));
+            patch.wet = [[-0.18, 0.057], [-1.82, -0.80]];
+            patch.volume = 0.000393;
+            patch.due[2] = 0.000378;
+            s.film.patches.push(patch);
+            s.runs(8., hz);
+            let left = s.film.water();
+            println!(
+                "{hz} Hz covered side kept {:.2} ml out of 393 ml",
+                left * 1e6
+            );
+            assert!(left < 0.00006);
+            assert!((s.fallen() + s.dried + left - 0.000393).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn meeting_streams_have_one_wet_area_and_one_lip() {
+        let mut s = Stand::new();
+        for (k, (a, b)) in [(-0.5, 0.5), (-0.2, 0.5), (0., 0.4)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut patch = Wet::new(BELOW);
+            patch.wet = [[0.1, 0.6], [a, b]];
+            patch.volume = 0.00005;
+            patch.cargo[4] = 0.01 * patch.volume;
+            patch.velocity = [k as f64, 0., 0.];
+            patch.due[DRIPS] = 1e-6;
+            s.film.patches.push(patch);
+        }
+        s.film.begin();
+        assert_eq!(s.film.patches.len(), 1);
+        let one = s.film.patches[0];
+        assert_eq!(one.area(), 0.5);
+        assert!((one.volume - 0.00015).abs() < 1e-12);
+        assert!((one.cargo[4] - 1.5e-6).abs() < 1e-12);
+        assert!((one.velocity[0] - 1.).abs() < 1e-12);
+        assert!((one.due[DRIPS] - 3e-6).abs() < 1e-12);
+    }
+
     #[test]
     fn a_lip_with_a_blocked_centre_uses_its_clear_end() {
         let mut s = Stand::new();
