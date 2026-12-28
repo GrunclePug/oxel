@@ -19,6 +19,17 @@ fn water_sunlit(w:Water, ray:vec3f, path:f32, thin:f32)->f32 {
     }
     return w.sky_open*sum/f32(count);
 }
+// The bed and a bright object in front of it sometimes share the
+// colour filter. Use its centre sample on the wet side of an edge.
+fn under_sample(uv:vec2f,surface:f32)->vec3f {
+    let p=uv*frame.viewport.xy-0.5;
+    let z=textureGather(behind_z,behind_sampler,(floor(p)+1.)*frame.viewport.zw);
+    let f=fract(p);
+    let row=select(z.wx,z.zy,f.x>=0.5);
+    let near=max(max(z.x,z.y),max(z.z,z.w));
+    let at=select(uv,(floor(p+0.5)+0.5)*frame.viewport.zw,near>=surface);
+    return vec3f(at,select(row.x,row.y,f.y>=0.5));
+}
 /// March the transmitted ray to the first surface between it and the bed.
 fn water_reach(w:Water, ray:vec3f, path:f32, level:u32)->f32 {
     if level<2u || path<0.025 || w.pixel>0.08 { return path; }
@@ -144,7 +155,8 @@ fn style_water(w:Water) -> vec3f {
     // Snell refraction spread across the underwater bed (1 - 1/n_water ≈ 0.25).
     let bed_cone=0.25*path*sqrt(max(cone_tot.x+cone_tot.y,0.));
     let refr_px=max(length(dpdx(lookup)*frame.viewport.xy),length(dpdy(lookup)*frame.viewport.xy));
-    let z=behind_depth(lookup);
+    let sample=under_sample(lookup,w.z);
+    let z=sample.z;
     var l=path;
     var bottom=hit_bed;
     var under=vec3f(0.);
@@ -159,7 +171,7 @@ fn style_water(w:Water) -> vec3f {
         let tolerance=max(2.*q.z*frame.focus.w*frame.viewport.w,0.02*reach);
         if along>0. && dot(w.p-hit,n)>0. && miss<tolerance {
             visible=water_visible(lookup);
-            under=water_radiance(lookup,hit);
+            under=water_radiance(sample.xy,hit);
             l=mix(path,along,visible);
             bottom=mix(hit_bed,hit,visible);
         }
@@ -205,9 +217,10 @@ fn style_water(w:Water) -> vec3f {
         for(var i=1;i<=6;i++) {
             let turn=2.39996*f32(i);
             let at=lookup+wide*sqrt(f32(i)*(1./6.))*vec2f(cos(turn),sin(turn))*frame.viewport.zw;
-            let there=behind_depth(at);
+            let pick=under_sample(at,w.z);
+            let there=pick.z;
             if there>0. && there<w.z && water_visible(at)>0. && abs(1.-z/there)*q.z<max(0.02,0.1*l) {
-                sum+=behind_at(at); taps+=1.;
+                sum+=behind_at(pick.xy); taps+=1.;
             }
         }
         under=mix(under,sum/taps,visible*blur_share);

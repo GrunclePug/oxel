@@ -1536,3 +1536,138 @@ fn rain_raises_small_rings_instead_of_pits() {
         "slopes {high:.3} and {tail:.3}"
     );
 }
+
+/// The ray to the bed can pass the edge of a bright marker in front
+/// of the water. Its colour must not leak into the transmitted image.
+#[test]
+fn an_airborne_marker_cannot_appear_in_the_bed() {
+    let mut stage = pool(0.9);
+    stage
+        .renderer
+        .set_style(
+            &stage.gpu,
+            Style {
+                sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(0.);}".into(),
+                ..marker_style()
+            },
+            &mut (),
+        )
+        .unwrap();
+    let mut solids = mark(&stage, 0.18, [0.05, 0.06], 0.);
+    for pitch in [0.29, 0.345, 0.42] {
+        let camera = view(pitch, 4.65);
+        let (image, lens) =
+            draw_settings(&mut stage, &camera, SIZE, Settings::default(), &mut solids);
+        let at = Location::new(0., 0.06, 0.).relative_to(stage.mesh.anchor);
+        let top = project_px(lens.view_proj_f64, at.into(), SIZE).unwrap().y;
+        let mut above = 0;
+        let mut mark = 0;
+        let mut brightest = 0;
+        for y in 0..SIZE[1] {
+            for x in SIZE[0] / 2 - 22..SIZE[0] / 2 + 22 {
+                let [r, g, b, _] = image.get_pixel(x, y).0;
+                let red = r.saturating_sub(g.max(b));
+                if f64::from(y) < top - 3. {
+                    above += usize::from(red > 12);
+                    brightest = brightest.max(red);
+                } else {
+                    mark += usize::from(red > 80);
+                }
+            }
+        }
+        println!("pitch {pitch}, {mark} on the mark, {above} in the bed, excess red {brightest}");
+        assert!(
+            mark >= 12 && above <= 2,
+            "{mark} direct, {above} false red samples"
+        );
+    }
+}
+
+/// A bright thin bar in front of a wall. The reflected bar must be
+/// as thin as the bar and cover the visible ends that stick out.
+#[test]
+fn a_thin_rail_has_a_thin_reflection() {
+    let mut stage = pool(0.9);
+    stage
+        .renderer
+        .set_style(
+            &stage.gpu,
+            Style {
+                sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(0.);}".into(),
+                water: "fn style_water(w:Water)->vec3f {
+            return water_reflect(w.p,w.n,reflect(-w.view,w.n),0.,w.pixel,w.uv*frame.viewport.xy);
+        }"
+                .into(),
+                ..marker_style()
+            },
+            &mut (),
+        )
+        .unwrap();
+    let mut verts = vec![];
+    let mut indices = vec![];
+    for (half, low, high, z, colour) in [
+        (0.13, 0., 0.30, -0.06, [0., 1., 0.]),
+        (0.24, 0.05, 0.06, -0.18, [1., 0., 0.]),
+    ] {
+        let a = verts.len() as u32;
+        verts.extend(
+            [(-half, low), (half, low), (half, high), (-half, high)].map(|(x, y)| SolidVertex {
+                position: [x, y, z],
+                normal: [0., 0., -1.],
+                colour,
+                rough: 1.,
+                ..Default::default()
+            }),
+        );
+        indices.extend_from_slice(&[a, a + 1, a + 2, a, a + 2, a + 3]);
+    }
+    let mut solids = Solids::default();
+    let shape = solids.shape(&stage.gpu, &verts, &indices);
+    solids.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
+    solids.show([Part {
+        key: 1,
+        shape,
+        at: Location::ZERO,
+        turn: [0., 0., 0., 1.],
+    }]);
+    for pitch in [0.09, 0.10, 0.12] {
+        let camera = Orbit {
+            target: Location::new(0., 0.05, 0.),
+            ..view(pitch, 1.4)
+        };
+        let (image, lens) =
+            draw_settings(&mut stage, &camera, SIZE, Settings::default(), &mut solids);
+        let project = |x: f64, y: f64| {
+            let at = Location::new(x, y, -0.18).relative_to(stage.mesh.anchor);
+            project_px(lens.view_proj_f64, at.into(), SIZE).unwrap()
+        };
+        let lo = project(0., -0.05).y;
+        let hi = project(0., -0.06).y;
+        let mut total = 0;
+        let mut seen = 0;
+        let mut excess = 0;
+        for i in -22..=22 {
+            let x = project(0.01 * f64::from(i), -0.055).x as u32;
+            let mut found = false;
+            for y in lo as u32 - 8..hi as u32 + 12 {
+                let [r, g, _, _] = image.get_pixel(x, y).0;
+                if r > 130 && r > g {
+                    if (lo - 1.5..hi + 1.5).contains(&(f64::from(y) + 0.5)) {
+                        found = true;
+                    } else {
+                        excess += 1;
+                    }
+                }
+            }
+            seen += usize::from(found);
+            total += 1;
+        }
+        println!(
+            "pitch {pitch}, predicted rows {lo:.1} to {hi:.1}, {seen}/{total} columns found, {excess} outside"
+        );
+        assert!(
+            seen > 40 && excess < 10,
+            "{seen} of {total} columns, {excess} samples outside the reflected rail"
+        );
+    }
+}
