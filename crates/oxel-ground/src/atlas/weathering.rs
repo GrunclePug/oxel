@@ -644,7 +644,12 @@ impl Weathering {
         t.fresh = Fresh::ALL;
     }
     /// One cell of ground that nobody works on.
-    pub(super) fn read(&self, map: &Atlas, c: Key) -> GroundCell {
+    pub(super) fn read(
+        &self,
+        map: &Atlas,
+        c: Key,
+        originals: Option<&crate::site::Originals>,
+    ) -> GroundCell {
         let (key, i) = (tile(c), super::local(c));
         if let Some(t) = map.ids.get(&key).map(|&k| &map.patches[k]) {
             let mut s = t.data[i];
@@ -653,7 +658,7 @@ impl Weathering {
             }
             return s;
         }
-        let (raw, rise) = map.site.lying(c);
+        let (raw, rise) = map.site.lying_with(c, originals);
         let lie = Lie::new(&raw, rise);
         let mut s = raw;
         let archive = map.archived(key);

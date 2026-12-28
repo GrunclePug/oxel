@@ -123,7 +123,7 @@ impl Source<'_> {
         if a.weather.is_some() || matches!(self, Self::Stored) {
             return Cover::of(&a.full(c));
         }
-        let mut raw = a.map.site.initial(c);
+        let mut raw = a.map.site.initial_with(c, a.originals);
         if let Self::Dormant(r) = self {
             raw = r.point(raw, local(c));
         }
@@ -367,6 +367,7 @@ mod tests {
         let saved = Archive::encode(&mut t, &site, 100, 0.).unwrap();
         a.dormant.insert(k, saved);
         let look = Look {
+            originals: None,
             map: &a,
             weather: None,
         };
@@ -406,6 +407,7 @@ mod tests {
             a.patches.push(t);
         }
         let look = Look {
+            originals: None,
             map: &a,
             weather: None,
         };

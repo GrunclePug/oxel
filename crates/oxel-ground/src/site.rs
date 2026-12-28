@@ -2,6 +2,8 @@
 use crate::ground::GroundCell;
 use crate::{CELL, Geology, Location, atlas::Key, geology::Inlet};
 use std::sync::{Arc, OnceLock};
+mod originals;
+pub(crate) use originals::Originals;
 
 #[derive(Clone)]
 pub struct Site {
@@ -131,27 +133,46 @@ impl Site {
     /// Undisturbed ground at one cell. The base solid altitude is independent
     /// of soil packing and snow cover.
     pub fn initial(&self, c: [i128; 2]) -> GroundCell {
-        self.repeated().copied().unwrap_or_else(|| self.generate(c))
+        self.initial_with(c, None)
+    }
+    pub(crate) fn initial_with(&self, c: Key, originals: Option<&Originals>) -> GroundCell {
+        self.repeated()
+            .copied()
+            .unwrap_or_else(|| self.generate(c, originals))
     }
     /// The generator alone can promise a repeated starting column.
     /// Keep it separate from weather, stored changes and live patches.
     pub(crate) fn repeated(&self) -> Option<&GroundCell> {
         self.repeated
             .as_ref()
-            .map(|cell| cell.get_or_init(|| self.generate([0, 0])))
+            .map(|cell| cell.get_or_init(|| self.generate([0, 0], None)))
     }
-    fn generate(&self, c: Key) -> GroundCell {
+    #[inline]
+    fn original(&self, c: Key, kept: Option<&Originals>) -> (GroundCell, f64) {
+        kept.map_or_else(|| self.ground(c), |columns| columns.ground(self, c))
+    }
+    #[inline]
+    fn height(&self, c: Key, kept: Option<&Originals>) -> f64 {
+        kept.map_or_else(
+            || self.ground(c).0.layer.height(),
+            |columns| columns.height(self, c),
+        )
+    }
+    fn generate(&self, c: Key, kept: Option<&Originals>) -> GroundCell {
         let [x, z] = c;
-        self.settled(c, self.ground(c), |dx, dz| {
-            self.ground([x + dx, z + dz]).0.layer.height()
+        self.settled(c, self.original(c, kept), |dx, dz| {
+            self.height([x + dx, z + dz], kept)
         })
     }
     /// The same, and how much its ground rises for each metre towards +X and +Z.
     pub fn lying(&self, c: [i128; 2]) -> (GroundCell, [f32; 2]) {
+        self.lying_with(c, None)
+    }
+    pub(crate) fn lying_with(&self, c: Key, kept: Option<&Originals>) -> (GroundCell, [f32; 2]) {
         let near = [[1, 0], [-1, 0], [0, 1], [0, -1]]
-            .map(|[dx, dz]| self.ground([c[0] + dx, c[1] + dz]).0.layer.height());
+            .map(|[dx, dz]| self.height([c[0] + dx, c[1] + dz], kept));
         let of = |dx: i128, dz: i128| near[usize::from(dx == 0) * 2 + usize::from(dx + dz < 0)];
-        (self.settled(c, self.ground(c), of), rise(of))
+        (self.settled(c, self.original(c, kept), of), rise(of))
     }
     /// The same for the 256 cells of a tile, row by row.
     pub fn tile(&self, key: [i128; 2]) -> Vec<GroundCell> {
@@ -254,6 +275,33 @@ impl Site {
 mod tests {
     use super::*;
     use crate::{Brush, Column, Controls, Tool, divide::Scenario};
+
+    #[test]
+    fn neighbouring_samples_share_their_original_slopes() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let site = Site::new(Arc::new(move |[x, z]: [f64; 2]| {
+            count.fetch_add(1, Relaxed);
+            Column {
+                height: x * x + 0.3 * z,
+                soil: [0., 0.5, 0., 0.],
+                ..Column::default()
+            }
+        }));
+        let at = [[0, 0], [0, -1], [-1, 0], [1, 0], [0, 1]];
+        let start = calls.load(Relaxed);
+        let originals = super::Originals::new([0, 0], 5.);
+        let sample = at.map(|key| site.initial_with(key, Some(&originals)));
+        let work = calls.load(Relaxed) - start;
+        // Each slope uses its own column and its four neighbours. These
+        // five crosses together cover a diamond of thirteen columns.
+        assert!(work <= 13, "made {work} columns for five slopes");
+        for (key, cell) in at.into_iter().zip(sample) {
+            assert_eq!(cell, site.lying(key).0);
+        }
+    }
 
     /// Cells whose loose cover lies steeper than it can rest, in tiles
     /// scattered over the land. Every cell counts, on its steepest side.

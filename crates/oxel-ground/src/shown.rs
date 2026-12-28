@@ -56,14 +56,22 @@ impl Domain {
         }
         let weather = map.weather.as_ref().map(Weathering::portrait);
         let finer = if detail >= 2 { map.split.0 as usize } else { 0 };
-        let fresh = out.fresh.get_or_insert_with(|| {
+        // A comparison built on the same grid reads the generator directly.
+        let keep = map.site.repeated().is_none();
+        #[cfg(test)]
+        let keep = keep && out.cache.stands.is_none();
+        let mut fresh = out.fresh.take().unwrap_or_else(|| {
             Box::new(Fresh {
                 map: Atlas::new(map.site.clone()),
+                originals: keep.then(|| crate::site::Originals::new(origin.cell, radius_m)),
                 index: StampIndex::default(),
                 finer,
                 news: Default::default(),
             })
         });
+        if let Some(originals) = &mut fresh.originals {
+            originals.follow(origin.cell);
+        }
         fresh.finer = finer;
         fresh.index.follow(&index);
         fresh.map.weather = weather.clone();
@@ -75,6 +83,7 @@ impl Domain {
         let stop = out.stop.clone();
         let shown = Shown {
             look: Look {
+                originals: fresh.originals.as_ref(),
                 map,
                 weather: weather.as_ref(),
             },
@@ -90,10 +99,8 @@ impl Domain {
         if out.discard_if_closed() {
             return;
         }
-        out.fresh
-            .as_mut()
-            .expect("it is there since the start")
-            .news = news.into_inner().expect("no holder of the lock panicked");
+        fresh.news = news.into_inner().expect("no holder of the lock panicked");
+        out.fresh = Some(fresh);
     }
 }
 impl Mesh {
@@ -140,6 +147,7 @@ impl Mesh {
                 self,
                 &Shown {
                     look: Look {
+                        originals: fresh.originals.as_ref(),
                         map,
                         weather: map.weather.as_ref(),
                     },
@@ -160,6 +168,7 @@ impl Mesh {
 /// The land where nobody has ever changed anything, as the world has it in the
 /// same weather. To make it takes long, and the next tick need not wait for that.
 pub(crate) struct Fresh {
+    originals: Option<crate::site::Originals>,
     map: Atlas,
     index: StampIndex,
     finer: usize,
