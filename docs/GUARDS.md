@@ -3,6 +3,9 @@
 [Listening tests](../crates/oxel-machine-sound/tests/listen.rs) use the
 [truck recordings and measurement windows](../crates/oxel-machine-sound/engines/README.md#truck-comparisons).
 
+- `recorded_pickup_follows_the_crank_through_start_and_stop` checks starter, firing, fuel cut and silence.
+- `the_two_recorded_ranges_are_sorted_and_never_repeat_a_grain` checks the microphone bank and transitions at both RPM limits.
+- The following V6 spectral and pitch references exercise the simulated pickup. The cycle variation and allocation tests exercise the live recordings.
 - `pickup_keeps_the_low_orders_and_the_open_air_detail` checks the 7 m
   rear view at 4300, 4800 and 5250 rpm. Between 25% and 70% of power
   must fall below 200 Hz. The power centroid must stay between 200 and

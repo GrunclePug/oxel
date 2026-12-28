@@ -9,6 +9,7 @@ mod head;
 mod knocks;
 mod motor;
 mod pipe;
+mod recording;
 pub mod tools;
 pub use fire::Fire;
 mod tyres;
@@ -124,6 +125,7 @@ impl Drive {
         // Estimate a single 52 mm outlet on the 4.3 L, area scaled with size.
         let area = 0.002124 * make.size / 0.0043;
         Self {
+            recorded: engine == Engine::Pickup,
             hz: (crank.abs() * make.cylinders / (2. * std::f64::consts::TAU)) as f32,
             cycle: Cycle {
                 cut: cut as f32,

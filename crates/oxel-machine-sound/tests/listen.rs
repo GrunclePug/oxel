@@ -78,7 +78,7 @@ fn pickup_banks_at_3000_rpm_and_four_octaves_lower() {
     assert_eq!(machine.drive.hz, 150.);
     // The block rocks at half the firing rate.
     for (speed, expected) in [(1., 75), (0.0625, 5)] {
-        let pcm = render(60, speed, |_, _| {});
+        let pcm = render(60, speed, |_, m| m.drive.recorded = false);
         let tone = strongest(&pcm);
         assert!(tone.abs_diff(expected) <= 1, "{tone} Hz");
     }
@@ -111,6 +111,7 @@ fn tick_rate_and_a_pedal_step_do_not_click_or_change_loudness() {
 fn a_passing_source_drops_in_pitch() {
     for speed in [-34.3, 34.3] {
         let pcm = render(60, 1., |t, m| {
+            m.drive.recorded = false;
             m.path = Path::new(
                 &Listener::default(),
                 -DVec3::Z * (88. + speed * f64::from(t)),
@@ -317,11 +318,15 @@ fn spectrum(pcm: &[f32]) -> (f64, f64, f64, f64) {
 #[test]
 fn idle_has_overtones_and_load_keeps_detail_without_hiss() {
     let idle = render(60, 1., |_, m| {
+        m.drive.recorded = false;
         m.drive.hz = 30.;
         m.drive.cycle = Default::default();
         m.drive.load = 0.;
     });
-    let pull = render(60, 1., |_, m| m.drive.load = 1.);
+    let pull = render(60, 1., |_, m| {
+        m.drive.recorded = false;
+        m.drive.load = 1.
+    });
     let (centre, _, _, _) = spectrum(&idle);
     let (_, high, _, _) = spectrum(&pull);
     println!("Idle centre {centre:.1} Hz, loaded power above 2 kHz {high:.1} dB");
@@ -473,6 +478,7 @@ fn pickup_keeps_the_low_orders_and_the_open_air_detail() {
         let drive = Machine::vehicle(Path::default(), &v).drive;
         let pull = render(60, 1., |_, m| {
             m.drive = drive;
+            m.drive.recorded = false;
             m.engine_paths = Some(paths);
         });
         let (centre, _, band, bass) = spectrum(&pull);
@@ -532,4 +538,25 @@ fn pickup_pulses_vary_between_two_turns_of_the_crank() {
     let variation = change / power;
     println!("Cycle variation {variation:.4}");
     assert!((0.10..0.90).contains(&variation));
+}
+
+#[test]
+fn recorded_pickup_follows_the_crank_through_start_and_stop() {
+    let m = running();
+    assert!(m.drive.recorded);
+    let pcm = render(60, 1., |t, m| {
+        m.drive.hz = if t < 0.4 {
+            7.5
+        } else if t < 1.4 {
+            30.
+        } else {
+            0.
+        };
+        m.drive.cycle.starter = t < 0.4;
+        m.drive.cycle.cut = f32::from(t < 0.4 || t > 1.2);
+        m.drive.load = 0.;
+    });
+    let level = |n: usize| rms(&pcm[n * 4800..(n + 1) * 4800]);
+    assert!(level(2) > 0.0001 && level(8) > level(2));
+    assert!(level(13) < level(8) * 0.3 && level(18) == 0.);
 }

@@ -75,6 +75,8 @@ pub struct Cycle {
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Drive {
     pub cycle: Cycle,
+    /// Use the microphone bank when one exists for this engine.
+    pub recorded: bool,
     /// Keep this bank for the lifetime of an active voice.
     pub engine: Engine,
     /// Compression strokes per second, even when ignition is off.
@@ -111,6 +113,7 @@ impl Smoother {
 
 pub struct Motor {
     target: Drive,
+    player: crate::recording::Player,
     speed: Smoother,
     charge: Smoother,
     seed: u32,
@@ -132,6 +135,7 @@ impl Motor {
     pub fn new(seed: u32) -> Self {
         Self {
             target: Drive::default(),
+            player: Default::default(),
             speed: Smoother::new(0.010, 0.015),
             charge: Smoother::new(0.014, 0.025),
             seed: (seed ^ 0x9e37_79b9).max(1),
@@ -158,6 +162,9 @@ impl Motor {
         }
         if self.target.engine != drive.engine {
             self.head = Head::new(drive.engine, self.seed);
+        }
+        if self.target.recorded != drive.recorded || self.target.engine != drive.engine {
+            self.player = Default::default();
         }
         self.target = drive;
         let c = &mut self.target.cycle;
@@ -204,6 +211,7 @@ impl Motor {
             // No pressure transient should survive a long stop.
             self.mean = [0.; 3];
             self.pipe.reset();
+            self.player = Default::default();
             self.head = Head::new(self.target.engine, self.seed);
             self.exhaust = Exhaust::new(self.seed);
             self.submerged = 0.0;
@@ -215,6 +223,16 @@ impl Motor {
         let mut cycle = self.target.cycle;
         follow(&mut self.induction, cycle.induction);
         cycle.induction = self.induction;
+        if self.target.recorded && self.target.engine == Engine::Pickup {
+            let mut sound =
+                self.player
+                    .sample(self.phase, self.hz, self.load, cycle, &mut self.seed);
+            for (x, mean) in sound.iter_mut().zip(&mut self.mean) {
+                *mean += 0.0016 * (*x - *mean);
+                *x = self.gain * (*x - *mean);
+            }
+            return sound;
+        }
         let stroke = self.head.sample(previous, self.phase, self.load, cycle);
         let gas = self.target.engine.sample(self.hz, self.load, stroke.phase);
         let burst = self.exhaust.afterfire(cycle, stroke.opening);

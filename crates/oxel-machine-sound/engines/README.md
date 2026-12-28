@@ -1,5 +1,11 @@
 # Engine recordings
 
+The live pickup uses the Chevrolet recordings credited in [NOTICES.md](NOTICES.md).
+The six-cylinder driveline still sets crank speed. The player follows each
+720-degree cycle of the donor, including on fuel cut. Setting `Drive::recorded`
+to false selects the simulated pickup described below. The other engines
+use the simulated banks.
+
 Generate all seven dry exhaust banks from the workspace root with
 
 ```sh
