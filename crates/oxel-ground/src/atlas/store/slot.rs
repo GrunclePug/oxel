@@ -69,6 +69,21 @@ impl crate::Domain {
         generator: u32,
         limit_bytes: u64,
     ) -> io::Result<Option<PathBuf>> {
+        self.open_slot_until(path, world, seed, generator, limit_bytes, &Arc::default())
+    }
+
+    /// As `open_slot`, with a stop flag for a world still on its opening
+    /// screen. Interruption leaves the domain unattached and unmodified.
+    /// Once the slot is attached the flag has no effect on saves.
+    pub fn open_slot_until(
+        &mut self,
+        path: impl AsRef<Path>,
+        world: u64,
+        seed: u64,
+        generator: u32,
+        limit_bytes: u64,
+        stop: &Arc<AtomicBool>,
+    ) -> io::Result<Option<PathBuf>> {
         if self.store_enabled() {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -79,7 +94,7 @@ impl crate::Domain {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let (db, previous) = WorldStore::open_slot(
+        let (db, previous) = WorldStore::open_slot_until(
             path,
             world,
             seed,
@@ -87,14 +102,14 @@ impl crate::Domain {
             &clouds::schema(),
             // A wet trail touches thousands of scattered pages at once.
             // Keep up to one quarter of the slot in memory while it is open.
-            (limit_bytes / 4).clamp(PAGE_CACHE_BYTES as u64, 256 << 20) as usize,
-            limit_bytes,
+            (
+                (limit_bytes / 4).clamp(PAGE_CACHE_BYTES as u64, 256 << 20) as usize,
+                limit_bytes,
+            ),
+            stop,
         )?;
-        self.attach_store(Store::from_db(
-            self.bed.map.site.clone(),
-            db,
-            clouds::CLOUD,
-        )?)?;
+        let store = Store::from_db(self.bed.map.site.clone(), db, clouds::CLOUD, stop)?;
+        self.attach_store(store, stop)?;
         Ok(previous)
     }
 

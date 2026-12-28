@@ -524,6 +524,7 @@ impl Play {
         let _ = grows.send(crate::stage::First::new(&field.report, wood));
         land.begin(Job::Tick);
         let mut files = Files::new(opts, None);
+        files.opening = opts.join.is_none().then(|| CLOSING.clone());
         files.last = game.last_save.clone();
         land.begin(Job::Mesh);
         let live = Live::start(field, cores::near_the_cache);

@@ -9,7 +9,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
 };
 
@@ -159,7 +159,7 @@ impl StorageBackend for Limited {
     }
 }
 
-fn compatible(file: &File, root: Digest, cache: usize) -> io::Result<bool> {
+fn compatible(file: &File, root: Digest, cache: usize, stop: &Arc<AtomicBool>) -> io::Result<bool> {
     if file.metadata()?.len() == 0 {
         return Ok(false);
     }
@@ -167,10 +167,10 @@ fn compatible(file: &File, root: Digest, cache: usize) -> io::Result<bool> {
     let db = Database::builder()
         .set_cache_size(cache)
         .set_check_integrity_on_open(true)
-        .open_read_only_with_backend(FileBackend::new(file.try_clone()?));
+        .open_read_only_with_backend(recovery::Preview::new(file, stop)?);
     match db {
         Ok(db) => matches(&db, root),
-        Err(DatabaseError::RepairAborted) => recovery::probe(file, root, cache),
+        Err(DatabaseError::RepairAborted) => recovery::probe(file, root, cache, stop),
         Err(
             DatabaseError::UpgradeRequired(_) | DatabaseError::Storage(StorageError::Corrupted(_)),
         ) => Ok(false),
@@ -198,7 +198,33 @@ impl WorldStore {
         cache_bytes: usize,
         limit_bytes: u64,
     ) -> io::Result<(Self, Option<PathBuf>)> {
+        Self::open_slot_until(
+            path,
+            world,
+            seed,
+            generator,
+            schema,
+            (cache_bytes, limit_bytes),
+            &Arc::default(),
+        )
+    }
+
+    /// As `open_slot`, with (cache bytes, file limit) and a stop flag
+    /// for the initial scan. Set it once to interrupt verification.
+    /// It cannot cancel any write to a live world.
+    pub fn open_slot_until(
+        path: impl AsRef<Path>,
+        world: u64,
+        seed: u64,
+        generator: u32,
+        schema: &[Quantity],
+        (cache_bytes, limit_bytes): (usize, u64),
+        stop: &Arc<AtomicBool>,
+    ) -> io::Result<(Self, Option<PathBuf>)> {
         let path = path.as_ref();
+        if stop.load(Relaxed) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let mut staged = None;
         let mut occupied = None;
         let capacity = Arc::new(Capacity {
@@ -207,9 +233,18 @@ impl WorldStore {
             ceiling: AtomicU64::new(limit_bytes),
         });
         let mut store = Self::connect(world, seed, generator, schema, false, |root| {
+            let check = |file: &File| {
+                let result = compatible(file, root, cache_bytes, stop);
+                // A cancelled scan is neither a bad file nor a mismatched
+                // identity. Never replace the occupant on this path.
+                if stop.load(Relaxed) {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                result
+            };
             let current = match regular(path)? {
                 None => None,
-                Some(f) if compatible(&f, root, cache_bytes)? => Some(exclusive(f)?),
+                Some(f) if check(&f)? => Some(exclusive(f)?),
                 Some(f) => {
                     occupied = Some(exclusive(f)?);
                     None
@@ -240,6 +275,9 @@ impl WorldStore {
         // allocation must leave the old slot and all backups untouched.
         let mut previous = None;
         if let Some(temp) = staged {
+            if stop.load(Relaxed) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             if occupied.is_some() {
                 previous = Some(backup(path)?);
                 temp.persist(path).map_err(|e| e.error)?;

@@ -1,7 +1,11 @@
 //! A terrain slot per map. Starting places on the same ground share every edit.
 use super::*;
 use crate::{making::Making, options::Options};
-use std::{io, path::PathBuf};
+use std::{
+    io,
+    path::PathBuf,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 params! {
     #[derive(Clone, Debug)]
@@ -75,6 +79,8 @@ pub(crate) struct LastSave(Arc<std::sync::Mutex<Option<String>>>);
 #[derive(Default)]
 pub(crate) struct Files {
     pub(crate) last: LastSave,
+    /// Only the opening screen has no previous world or active contacts.
+    pub(crate) opening: Option<Arc<AtomicBool>>,
     failed: bool,
     dir: Destination,
     previous: Option<Making<()>>,
@@ -91,6 +97,7 @@ impl Files {
             dir,
             previous,
             last: LastSave::default(),
+            opening: None,
             failed: false,
         }
     }
@@ -115,6 +122,7 @@ impl Files {
     pub(crate) fn at(dir: &std::path::Path, previous: Option<Making<()>>) -> Self {
         Self {
             last: LastSave::default(),
+            opening: None,
             failed: false,
             dir: Destination::Directory(dir.to_owned()),
             previous,
@@ -208,6 +216,7 @@ impl Field {
         // Experiments always run on their measured bed. Away from the map
         // the visitor's temporary landing ground has no save of its own.
         files.released();
+        let stop = files.opening.take().unwrap_or_default();
         files.failed = false;
         if let Some(error) = files.last.0.lock().expect("last save").take() {
             self.report.save_error = Some(error.into());
@@ -234,7 +243,13 @@ impl Field {
         let (file, id) = identity(map, site);
         let id = terrain_id(map, id, self.terrain_cover);
         let path = dir.join(&file);
-        match world.open_slot(&path, id, u64::from(self.seed), GENERATOR, bytes) {
+        match world.open_slot_until(&path, id, u64::from(self.seed), GENERATOR, bytes, &stop) {
+            Err(error)
+                if error.kind() == io::ErrorKind::Interrupted && stop.load(Ordering::Relaxed) =>
+            {
+                // No contact has run. Keep it that way while the clock stops.
+                self.files = None;
+            }
             Ok(previous) => {
                 if let Some(air) = changes.as_ref() {
                     world.save_clouds(Some(air));
@@ -399,6 +414,7 @@ mod tests {
             dir: Files::directory(&play, || None),
             previous: None,
             last: LastSave::default(),
+            opening: None,
             failed: false,
         });
         assert!(field.report.save_error.is_some());
@@ -449,6 +465,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn closing_before_the_opening_slot_skips_first_contact() -> io::Result<()> {
+        let dir = tempdir()?;
+        let map = maps::find("grounds").unwrap();
+        let site = &map.sites[0];
+        let mut field = Field::pending(map, site, 42, None, Configuration::default());
+        let mut files = Files::at(dir.path(), None);
+        files.opening = Some(Arc::new(AtomicBool::new(true)));
+        field.finish_arrival(files);
+        assert!(field.files.is_none());
+        assert!(!field.world.store_enabled());
+        assert!(field.report.save_error.is_none());
+        assert_eq!(field.world.diagnostics().time, 0.);
+        Ok(())
     }
 
     #[test]

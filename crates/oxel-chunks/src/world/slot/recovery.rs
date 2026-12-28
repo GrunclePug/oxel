@@ -5,7 +5,8 @@ use super::*;
 use std::sync::Mutex;
 
 #[derive(Debug)]
-struct Preview {
+pub(super) struct Preview {
+    stop: Arc<AtomicBool>,
     source: FileBackend,
     changes: Mutex<Changes>,
 }
@@ -15,6 +16,23 @@ struct Changes {
     original: u64,
     len: u64,
     writes: Vec<(u64, Vec<u8>)>,
+}
+
+impl Preview {
+    pub(super) fn new(file: &File, stop: &Arc<AtomicBool>) -> io::Result<Self> {
+        let source = exclusive(file.try_clone()?)?;
+        let len = source.len()?;
+        let changes = Mutex::new(Changes {
+            original: len,
+            len,
+            writes: Vec::new(),
+        });
+        Ok(Self {
+            source,
+            changes,
+            stop: stop.clone(),
+        })
+    }
 }
 
 impl StorageBackend for Preview {
@@ -35,6 +53,10 @@ impl StorageBackend for Preview {
         Ok(())
     }
     fn read(&self, at: u64, out: &mut [u8]) -> Result<(), BackendError> {
+        if self.stop.load(Relaxed) {
+            // A backend error must unwind the verifier rather than retry.
+            return Err(io::Error::other("slot verification cancelled").into());
+        }
         let view = self.changes.lock().expect("recovery");
         let end = at
             .checked_add(out.len() as u64)
@@ -71,18 +93,29 @@ impl StorageBackend for Preview {
     }
 }
 
-pub(super) fn probe(file: &File, root: Digest, cache: usize) -> io::Result<bool> {
-    let source = exclusive(file.try_clone()?)?;
-    let len = source.len()?;
-    let changes = Mutex::new(Changes {
-        original: len,
-        len,
-        writes: Vec::new(),
-    });
+pub(super) fn probe(
+    file: &File,
+    root: Digest,
+    cache: usize,
+    stop: &Arc<AtomicBool>,
+) -> io::Result<bool> {
     let db = Database::builder()
         .set_cache_size(cache)
         .set_check_integrity_on_open(true)
-        .create_with_backend(Preview { source, changes })
+        .create_with_backend(Preview::new(file, stop)?)
         .map_err(io::Error::other)?;
     matches(&db, root)
+}
+
+#[test]
+fn closing_during_verification_stops_between_pages() -> io::Result<()> {
+    let file = tempfile::tempfile()?;
+    file.set_len(8192)?;
+    let stop = Arc::default();
+    let scan = Preview::new(&file, &stop)?;
+    let mut page = [0; 4096];
+    scan.read(0, &mut page)?;
+    stop.store(true, Relaxed);
+    assert!(scan.read(4096, &mut page).is_err());
+    Ok(())
 }

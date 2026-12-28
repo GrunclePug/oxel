@@ -135,8 +135,10 @@ terrain. A host decides which roots its readers still need.
   projected file size it leaves history collection for the next visit.
   A server keeps its own cadence.
 - Open reads the step-8 prefix for each changed tile. The full sheets
-  on the active rings and eight recent sheets are separate. The database
-  page cache has a 4 MiB budget. Local slots use a quarter of their
+  on the active rings and eight recent sheets are separate.
+  `open_slot_until` can interrupt a startup scan or the reads for that
+  first view before attaching the slot. A later stop leaves writes alone.
+  The database page cache has a 4 MiB budget. Local slots use a quarter of their
   opening size limit, bounded to 4–256 MiB. The writer keeps up to
   96 MiB of generated values for comparison across successive edits.
   A quantity that has the same bits throughout a tile occupies one word.

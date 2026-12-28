@@ -155,13 +155,14 @@ fn address([x, z]: Key) -> Address {
 }
 
 impl Writer {
-    fn keys(&self) -> io::Result<Vec<Key>> {
+    fn keys(&self, stop: &AtomicBool) -> io::Result<Vec<Key>> {
         let mut keys = Vec::new();
         let start = self
             .db
             .at(0)?
             .ok_or_else(|| invalid("missing first world commit"))?;
         self.db.walk(start.root, self.db.head()?.root, |a| {
+            check_open(stop)?;
             if clouds::owns(a) {
                 return Ok(());
             }
@@ -357,16 +358,28 @@ pub(super) struct Store {
     waits: std::sync::atomic::AtomicU64,
 }
 
+fn check_open(stop: &AtomicBool) -> io::Result<()> {
+    if stop.load(Ordering::Relaxed) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    Ok(())
+}
+
 impl Store {
     fn open(site: Site, path: &Path, world: u64, seed: u64, generator: u32) -> io::Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let (db, cloud_band) = clouds::open(path, world, seed, generator)?;
-        Self::from_db(site, db, cloud_band)
+        Self::from_db(site, db, cloud_band, &AtomicBool::new(false))
     }
 
-    fn from_db(site: Site, db: WorldStore, cloud_band: oxel_chunks::Band) -> io::Result<Self> {
+    fn from_db(
+        site: Site,
+        db: WorldStore,
+        cloud_band: oxel_chunks::Band,
+        stop: &AtomicBool,
+    ) -> io::Result<Self> {
         let writer = Arc::new(Writer {
             #[cfg(test)]
             disk: Mutex::new(()),
@@ -385,7 +398,8 @@ impl Store {
         let mut far = far::Index::default();
         let mut amounts = KeyMap::default();
         let head = writer.db.head()?;
-        for k in writer.keys()? {
+        for k in writer.keys(stop)? {
+            check_open(stop)?;
             let prefix = writer
                 .db
                 .read_prefix(head.root, address(k), far::BAND.step)?;
@@ -863,13 +877,14 @@ impl crate::Domain {
             ));
         }
         let store = Store::open(map.site.clone(), path.as_ref(), world, seed, generator)?;
-        self.attach_store(store)
+        self.attach_store(store, &AtomicBool::new(false))
     }
 
-    fn attach_store(&mut self, store: Store) -> io::Result<()> {
+    fn attach_store(&mut self, store: Store, stop: &AtomicBool) -> io::Result<()> {
         let map = &mut self.bed.map;
         let mut found = Vec::new();
         for (i, t) in map.patches.iter().enumerate() {
+            check_open(stop)?;
             if !t.altered
                 && let Some(tile) = store.read(t.key)?
             {
@@ -888,6 +903,8 @@ impl crate::Domain {
                 found.push((i, tile));
             }
         }
+        // From here on the restored patches belong to this world.
+        check_open(stop)?;
         if !found.is_empty() {
             let serial = map.serial + 1;
             map.serial = serial;
