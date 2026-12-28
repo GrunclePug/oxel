@@ -38,13 +38,17 @@ fn a_falling_drop_covers_its_disc_even_when_it_travels_or_fits_inside_a_pixel() 
         .renderer
         .set_style(&stage.gpu, style, &mut ())
         .unwrap();
-    let mut measure = |distance, diameter, velocity| {
+    let mut measure = |distance, diameter, velocity, centred| {
         let camera = camera(distance, 1000. / distance);
         let clear = stage.seen(&camera, SIZE, &[]).unwrap();
-        let drop = Particle {
+        let mut drop = Particle {
             velocity,
             ..drip(&camera, diameter)
         };
+        if centred {
+            // Otherwise the optical axis lies between four pixels.
+            drop.position = drop.position.translated([0.0005, 0.0005, 0.]);
+        }
         let image = stage.seen(&camera, SIZE, &[drop]).unwrap();
         let mut area = 0.;
         let mut extent = [0.; 2];
@@ -60,10 +64,17 @@ fn a_falling_drop_covers_its_disc_even_when_it_travels_or_fits_inside_a_pixel() 
         }
         (area, extent)
     };
-    let still = measure(1., 0.004, [0.; 3]);
-    let moving = measure(1., 0.004, [0., -3., 0.]);
-    let fine = measure(2., 0.001, [0.; 3]);
-    let slant = measure(2., 0.001, [1., -1., 0.]);
+    let still = measure(1., 0.004, [0.; 3], false);
+    let centred = measure(1., 0.0015, [0.; 3], true);
+    let between = measure(1., 0.0015, [0.; 3], false);
+    eprintln!("1.5 px, centred {centred:?}, between {between:?}");
+    assert!(
+        (centred.0 / between.0 - 1.).abs() < 0.1,
+        "{centred:?}, {between:?}"
+    );
+    let moving = measure(1., 0.004, [0., -3., 0.], false);
+    let fine = measure(2., 0.001, [0.; 3], false);
+    let slant = measure(2., 0.001, [1., -1., 0.], false);
     assert!(
         (slant.0 / fine.0 - 1.).abs() < 0.1 && slant.1[0] > 1. && slant.1[1] > 1.,
         "{fine:?} and {slant:?}"

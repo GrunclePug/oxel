@@ -587,21 +587,20 @@ fn noise_flat(q:vec2f, layer:f32)->vec4f {
     }
     return sum/all;
 }
-/// A drop smaller than a pixel shares its actual area between neighbouring
-/// pixels. Integrate the linear filter over its path along the longer axis,
-/// then share each column between the two rows beside the centreline.
-/// These weights still add to one at a slant and between pixel centres.
+/// Below a pixel, use a square of the same area in screen axes. Sweep
+/// it over the longer axis of the path and divide each column between the
+/// rows it crosses, or vice versa. This also avoids saturating the centre
+/// as a drop grows just large enough to hide a whole pixel.
 fn fine_disc(at:vec4f,along:vec2f)->f32 {
     let pixel=along*at.x+vec2f(-along.y,along.x)*at.y;
     let vertical=abs(along.y)>abs(along.x);
     let p=select(pixel,pixel.yx,vertical);
     let d=select(along,along.yx,vertical);
-    let span=max(abs(d.x)*at.z,1e-4);
-    let u=clamp(p.x+vec2f(span,-span),vec2f(-1.),vec2f(1.));
-    let area=u*(1.-0.5*abs(u));
-    let w=(area.x-area.y)/(2.*span);
+    let span=abs(d.x)*at.z;
+    let half=0.88622693*at.w; // sqrt(pi) * radius / 2
+    let share=shutter(p.x+vec2f(half,-half),span);
     let y=p.y-(d.y/d.x)*clamp(p.x,-span,span);
-    return 3.14159265*at.w*at.w*w*max(0.,1.-abs(y));
+    return (share.x-share.y)*clamp(half+0.5-abs(y),0.,min(1.,2.*half));
 }
 /// Integral from zero to x of a one-pixel box swept from -way to +way.
 /// The density is constant in the middle, with two linear ramps at the ends.
