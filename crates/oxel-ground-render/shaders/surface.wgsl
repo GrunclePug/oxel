@@ -684,6 +684,7 @@ struct Wet {
     @location(8) state:vec4f,
     @location(9) cover:vec4f,    // loose soil, asphalt, snow, share of the label left
     @location(10) rim:vec2f,     // height of the floor on the wet side times its weight, weight
+    @location(11) level:f32,     // before displacing the vertex with wind and wakes
 }
 /// At the open side of a tank the next dry post may be metres below
 /// the floor. The triangle carries a cut through the water, down to the
@@ -758,7 +759,8 @@ fn wet_previous(c:PostCorner)->vec3f {
     return Wet(frame.view_proj*vec4f(p,1.),vec4f(p,depth),vec4f(a.solid.xyz,liquid),
         a.water.xyz,a.sediment*liquid,a.flow.xy,
         land.mineral,land.label,land.snow,land.state,
-        vec4f(land.p.w,land.normal.w,land.snow_cover,label_left(land.rest.xyz)),wet_rim(a.point.y,depth));
+        vec4f(land.p.w,land.normal.w,land.snow_cover,label_left(land.rest.xyz)),
+        wet_rim(a.point.y,depth),a.point.y+a.point.w);
 }
 // The pixel at hand, for `bed_at`, and how far its neighbours are.
 var<private> wet_here:Wet;
@@ -927,11 +929,14 @@ fn stirred_at(p:vec2f, pixel:f32, steps:mat2x2f, here:vec4f, share:f32)->Lace {
     return out;
 }
 /// The water surface at a pixel, from the derivatives of its position.
-fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32, geo_var:f32)->Water {
+fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32, geo_var:f32, level:vec2f)->Water {
     var w:Water;
     w.p=s.p.xyz;
     let wake=wake_at(w.p.xz,true);
-    let normal=wet_normal(s.normal,dx,dy);
+    // Find creases on the original surface. The wind and wake slopes
+    // are sampled separately at the pixel. A displaced triangle would
+    // add its own copy of the wave and put facets in the reflection.
+    let normal=wet_normal(s.normal,vec3f(dx.x,level.x,dx.z),vec3f(dy.x,level.y,dy.z));
     w.n=normal.xyz;
     let calm=smoothstep(0.02,0.5,s.p.w)*smoothstep(0.3,0.72,w.n.y);
     w.n=normalize(vec3f(w.n.x,w.n.y,w.n.z)-w.n.y*calm*vec3f(wake.y,0.,wake.z));
@@ -993,6 +998,7 @@ fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32, geo_var:f32)->W
     let dn_y=dpdy(s.normal);
     let geo_var=min(0.25*(dot(dn_x,dn_x)+dot(dn_y,dn_y)),0.08);
     let edge=fwidth(s.p.w);
+    let level=vec2f(dpdx(s.level),dpdy(s.level));
     let runs=mat2x2f(dpdx(s.flow),dpdy(s.flow));
     let brush=brush_at(s.p.xyz);
     // Dry land. A `discard` would switch off the early depth test and shade
@@ -1003,7 +1009,7 @@ fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32, geo_var:f32)->W
         let left=select(dry.a,dry.a*cloud.a,frame.picture.upscale!=0u && frame.settings.x==0.);
         return vec4f(dry.rgb*cloud.a+cloud.rgb,left);
     }
-    let w=water_seen(s,dx,dy,runs,edge,geo_var);
+    let w=water_seen(s,dx,dy,runs,edge,geo_var,level);
     wet_here=s;
     wet_steps=array<vec3f,2>(dx,dy);
     if inspect_material() {

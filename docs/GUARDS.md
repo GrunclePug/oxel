@@ -333,6 +333,7 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-sea | `foam_floats_on_a_shallow_wash_until_it_drains` | Follow foam in 4, 9 and 11 mm of water and on dry sand at 30, 60 and 144 Hz. Only dry cells should lose the entire raft. |
 | oxel-ground-render | `foam_fades_across_a_cell_without_a_step` | Between two steps in a patch of ageing foam, measure changes across individual cell boundaries and the transition to the second map. |
 | oxel-ground-render | `still_water_has_no_unresolved_waves_even_in_a_puddle` | Look into 6 mm and 1.4 m of calm water from 3 and 100 m. The bed must stay behind the surface, with no slope or hidden ripple variance. |
+| oxel-ground-render | `wind_bends_a_reflection_only_once` | On a level pond with a 4.6 m/s wind, the mirror takes its slope from the wave field only once. |
 | oxel-ground-render | `a_smooth_curve_has_no_steps_at_triangle_edges` | Check the slope of resolved depth across a curved panel for seams between nearly tangent faces. |
 | oxel-ground-render | `a_small_still_pool_has_one_level_surface`, `a_cutaway_looks_through_the_side_of_the_pool` | Two shallow bowls show a single level surface without froth. At a cut in a tank the wall ends at its floor and a submerged mark stays on the line of sight. |
 | oxel-ground-render | `a_falling_sheet_has_moving_detail_down_its_face`, `the_lip_of_a_drop_does_not_tilt_the_pool_below` | Eddies vary down a three-metre spill and travel with the water. The faces at its foot keep their own slopes. |

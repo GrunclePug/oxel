@@ -183,9 +183,10 @@ fn depths_lobe(mu:f32)->f32 {
     let dn_y=dpdy(s.normal);
     let geo_var=min(0.25*(dot(dn_x,dn_x)+dot(dn_y,dn_y)),0.08);
     let edge=fwidth(s.p.w);
+    let level=vec2f(dpdx(s.level),dpdy(s.level));
     let runs=mat2x2f(dpdx(s.flow),dpdy(s.flow));
     let brush=brush_at(s.p.xyz);
-    var w=water_seen(s,dx,dy,runs,edge,geo_var);
+    var w=water_seen(s,dx,dy,runs,edge,geo_var,level);
     if wet_ends(s.p.y,s.p.w,s.rim) { discard; }
     wet_here=s;
     // At a flat angle a pixel is far longer than wide. What it is too long for would

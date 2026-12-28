@@ -680,6 +680,36 @@ fn the_lip_of_a_drop_does_not_tilt_the_pool_below() {
     );
 }
 
+/// Wind displaces the mesh and contributes one analytic slope per pixel.
+/// Those triangles must not put a second slope into the level pond.
+#[test]
+fn wind_bends_a_reflection_only_once() {
+    let mut stage = pool(1.5);
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
+            let r=water_ripples(w);
+            return vec3f(10.*length(w.n.xz),4.*length(r.slope),1.);
+        }",
+    );
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    stage.wind = [4.6, 0.];
+    stage.time = 0.5;
+    let image = stage.seen(&view(0.26, 6.), SIZE, &[]).unwrap();
+    let (mut water, mut waves, mut twice) = (0, 0, 0);
+    for p in image.pixels().filter(|p| p[2] > 220) {
+        water += 1;
+        waves += usize::from(p[1] > 50);
+        twice += usize::from(p[0] > 50);
+    }
+    assert!(
+        water > 40_000 && waves > water / 4 && twice < water / 1000,
+        "{water} wet samples, {waves} in wind and {twice} bent twice"
+    );
+}
+
 /// Reflected at a grazing angle, a nearly horizontal surface changes
 /// depth by many pixel widths between consecutive rows of the picture.
 #[test]
