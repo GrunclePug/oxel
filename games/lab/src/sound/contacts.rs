@@ -41,6 +41,7 @@ pub(super) struct Contacts {
     pub events: Events,
     pub screens: [oxel_audio::occlusion::Screen; FLEET.len()],
     pub surroundings: super::air::Surroundings,
+    pub animals: super::animals::Animals,
     previous: Option<Time>,
     steps: Option<(u64, [bool; 2])>,
     // The outboards share one lever at the helm.

@@ -8,6 +8,9 @@ use oxel_ground::systems::CELL;
 #[derive(Default)]
 pub(super) struct Banks {
     wet: Vec<Patch>,
+    pub surveyed: Option<(f64, [i128; 2])>,
+    pub grass: Vec<Location>,
+    pub shore: Vec<Location>,
     pub plants: Vec<(Location, f64, f64)>,
     screens: [f32; 8],
 }
@@ -58,6 +61,9 @@ impl Banks {
             .on(at.chart)
         };
         let samples = std::array::from_fn::<_, { SIDE * SIDE }, _>(|i| world.sample(position(i)));
+        self.surveyed = Some((world.graph().now().seconds(), origin));
+        self.grass.clear();
+        self.shore.clear();
         self.wet.clear();
         self.plants.clear();
         let mut nearest = [None; 8];
@@ -86,6 +92,9 @@ impl Banks {
                 } else {
                     report.falling.rain.max(0.).sqrt() as f32
                 };
+                if edge && flow < 0.65 && bed.snow < 0.01 {
+                    self.shore.push(p);
+                }
                 self.wet.push(Patch {
                     at: p,
                     flow,
@@ -102,6 +111,9 @@ impl Banks {
                 let grass = (bed.turf[0] + bed.turf[1]).min(1.);
                 if grass <= 0. && bed.crowns <= 0. {
                     continue;
+                }
+                if grass > 0.20 && bed.snow < 0.01 && bed.crowns < 0.65 {
+                    self.grass.push(p);
                 }
                 self.plants.push((p, grass, bed.crowns));
             }

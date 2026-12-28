@@ -8,7 +8,7 @@ pub(super) struct Surroundings {
     last: Option<(Time, Location)>,
     eye: Option<(Time, Location)>,
     shelter: f64,
-    banks: super::banks::Banks,
+    pub banks: super::banks::Banks,
 }
 
 // Test a segment in a part's own axes. A body containing either end
@@ -31,6 +31,15 @@ fn crosses(from: DVec3, to: DVec3, bounds: [[f64; 3]; 2]) -> bool {
 }
 
 pub(super) fn blocked(world: &Domain, report: &Report, from: Location, to: Location) -> bool {
+    blocked_over(report, from, to, |at| world.sample(at).height)
+}
+
+pub(super) fn blocked_over(
+    report: &Report,
+    from: Location,
+    to: Location,
+    mut height: impl FnMut(Location) -> f64,
+) -> bool {
     let delta = DVec3::from(to.relative_to(from));
     for body in report.obstacles.iter().filter(|o| o.at.chart == from.chart) {
         let inverse = DQuat::from_array(body.turn).inverse();
@@ -54,7 +63,7 @@ pub(super) fn blocked(world: &Domain, report: &Report, from: Location, to: Locat
     let n = (delta.length() / 0.65).ceil().min(80.) as usize;
     (1..n).any(|i| {
         let at = from.translated((delta * (i as f64 / n as f64)).to_array());
-        world.sample(at).height > at.local[1]
+        height(at) > at.local[1]
     })
 }
 

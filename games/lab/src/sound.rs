@@ -1,6 +1,7 @@
 //! Connect the ears of the current window to the ticking world. Replays and
 //! background worlds have no connection and never open an audio device.
 mod air;
+mod animals;
 mod banks;
 mod contacts;
 #[cfg(test)]
@@ -174,6 +175,17 @@ impl Ears {
             })
         };
         let now = world.graph().now().seconds();
+        tick.calls = contacts.animals.hear(
+            &contacts.surroundings.banks,
+            animals::View {
+                world,
+                report,
+                eye: at,
+                listener: &self.listener,
+                velocity: velocity * self.velocity_scale,
+                underwater: mix.underwater,
+            },
+        );
         let mut nearest_wake = f64::INFINITY;
         for ((card, craft), shown) in crafts.iter().zip(report.crafts.iter()) {
             if shown.at.chart != at.chart || airless(shown) {
