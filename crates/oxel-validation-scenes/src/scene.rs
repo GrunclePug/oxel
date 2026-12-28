@@ -66,9 +66,26 @@ pub struct Seen {
     /// Surrounding outdoor meadow where real grass tufts grow outside the testing pad.
     pub meadow: Option<Meadow>,
     pub bodies: Vec<Body>,
+    /// Live trees use the normal bark, needles and moving branch surfaces.
+    pub trees: Option<Trees>,
     /// Lines through what was measured, where it lies in this world now.
     pub outlines: Vec<Vec<Location>>,
     pub graph: Graph,
+}
+
+#[derive(Clone)]
+pub struct Trees(pub Arc<oxel_plants::woods::Seen>);
+impl PartialEq for Trees {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl std::fmt::Debug for Trees {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Trees")
+            .field("pieces", &self.0.pieces.len())
+            .finish()
+    }
 }
 
 /// Surrounding proving-ground meadow outside an exhibit's paved apron and gravel curb.
@@ -463,6 +480,7 @@ impl Scene {
             view,
             meadow: None,
             bodies: vec![],
+            trees: None,
             outlines: vec![],
             graph,
         };

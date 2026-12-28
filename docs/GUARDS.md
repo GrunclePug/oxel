@@ -190,6 +190,7 @@ Run these with the simulation profile of nextest.
 
 | Crate | Test | What it checks |
 | --- | --- | --- |
+| oxel-validation-scenes | `the_winch_displays_a_live_spruce_without_solid_leaf_sheets` | The post and cable are the only solid props. The measured forest supplies exactly one spruce as tension takes hold. |
 | oxel-plants | `grass_cuts_only_drop_blades_that_have_closed` | The four grasses have opaque strips with separate edge normals. At every change of index count, the omitted strips have already shrunk to their roots. |
 | oxel-plants | `the_outer_tiles_have_the_same_stones` | Asking for stones alone yields the same packed instances as asking for the whole tile. |
 | oxel-plants-render | `stones_keep_their_places_in_every_tile` | Every level of the tile cache keeps the entire stone population. |

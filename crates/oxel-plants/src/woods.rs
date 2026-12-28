@@ -278,6 +278,11 @@ impl Woods {
         for (tree, at, yaw) in (plan.single)() {
             forest.plant(world, tree, at, yaw);
         }
+        Self::with_forest(forest, plan)
+    }
+    /// Follow a forest already owned by a rig. Its trees, cables and simulation
+    /// ports stay in that world, just like those of a newly settled grove.
+    pub fn with_forest(forest: Forest, plan: &'static Plan) -> Self {
         Self {
             plan,
             forest,

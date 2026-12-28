@@ -922,24 +922,39 @@ impl Stage {
             .props
             .show_with(gpu, things, snow, self.patient, things::Settings::default());
         self.renderer.meter.lap("props");
-        if let Some(seen) = woods {
-            let cold = winter(report.map);
-            let moment = Moment {
-                epoch: report.epoch,
-                winter: cold,
-                laden: if cold { 0.8 } else { 0. },
-                eye: desk.camera.eye(),
-                wait: self.patient,
-                picture: *desk.picture,
-            };
-            self.cast.grown.show(gpu, seen, &moment);
-            if let Some(carpet) = &mut self.cast.carpet {
-                self.cast.hall.clear_meadow(&mut carpet.floor);
-                carpet.show(gpu, seen, &moment);
+        let exhibit = crafts.iter().find_map(|craft| {
+            let trees = &craft.exhibit.as_ref()?.trees.as_ref()?.0;
+            if let Some((first, t)) = &craft.exhibit_from
+                && let Some(from) = &first.trees
+            {
+                return Some(from.0.towards(trees, f64::from(*t)));
             }
+            Some((**trees).clone())
+        });
+        let cold = winter(report.map);
+        let mut moment = Moment {
+            epoch: report.epoch,
+            winter: cold,
+            laden: if cold { 0.8 } else { 0. },
+            eye: desk.camera.eye(),
+            wait: self.patient,
+            picture: *desk.picture,
+        };
+        if let Some(seen) = woods.or(exhibit.as_ref()) {
+            // A rig has only its planted trees. Skip the empty distant forest.
+            if woods.is_none() {
+                moment.picture.woods.far = 100.;
+                moment.picture.woods.horizon = 100.;
+            }
+            self.cast.grown.show(gpu, seen, &moment);
         } else {
             self.cast.grown.clear();
-            if let Some(carpet) = &mut self.cast.carpet {
+        }
+        if let Some(carpet) = &mut self.cast.carpet {
+            if let Some(seen) = woods {
+                self.cast.hall.clear_meadow(&mut carpet.floor);
+                carpet.show(gpu, seen, &moment);
+            } else {
                 carpet.clear();
                 self.cast
                     .hall
