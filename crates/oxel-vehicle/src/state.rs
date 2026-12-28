@@ -8,7 +8,7 @@ use oxel_systems::state::{self, invalid};
 use serde::{Deserialize, Deserializer};
 use std::{io, sync::LazyLock};
 
-const VERSION: u16 = 7;
+const VERSION: u16 = 8;
 
 static NAMES: LazyLock<Vec<&str>> = LazyLock::new(|| fleet::all().map(|b| b.name).into());
 
@@ -34,6 +34,7 @@ fn check(v: &Vehicle) -> io::Result<()> {
         || v.wheels.len() != n
         || v.leans.len() != v.build.body.points.len()
         || !v.is_sound()
+        || !(-1. ..=1.).contains(&v.feels.aims)
         || !v.power.valid_intake()
         || !v.power.fuel_kg.is_finite()
         || v.power.fuel_kg < 0.

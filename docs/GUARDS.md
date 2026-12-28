@@ -92,6 +92,13 @@ Run these with the simulation profile of nextest.
 | oxel-burn | `a_sudden_load_releases_the_converter_before_the_engine_stalls` | When spinning tyres take hold under a limited pedal, the converter releases and the box finds first. |
 | oxel-vehicle | `road_automatics_shift_earlier_for_keys_but_honour_a_full_trigger` | First upshift of the pickup, sedan and six-wheeler with both inputs. |
 | oxel-lab | `the_dashboard_explains_a_flooded_pickup_and_its_restart` | Submerge the inlet at the slipway, see the warning, recover, see the drain and check the engine stays off while draining. |
+| oxel-vehicle | `a_short_press_takes_the_motorcycle_towards_the_requested_side` | Both directions on asphalt and dirt from rest to 35 m/s. Bound the initial countersteer and check lean, heading and lateral travel at half a second at 30, 60 and 144 Hz. |
+| oxel-vehicle | `walking_back_uses_the_requested_side_and_so_does_the_supporting_boot` | Stop on either foot, then back the rear axle towards the requested side. |
+| oxel-vehicle | `the_rider_picks_up_the_old_lean_when_changing_sides` | A quick change of side reverses both the lean and the bend on asphalt and dirt. |
+| oxel-vehicle | `a_turn_in_the_air_exchanges_spin_but_does_not_change_course` | A steering request does not push the bike sideways during a jump. |
+| oxel-vehicle | `rider_and_motorcycle_keep_their_combined_spin_during_a_jump` | In the air the rider can roll the motorcycle only by taking the opposite angular momentum. |
+| oxel-vehicle-render | `the_rider_looks_into_the_bend_while_pressing_the_inside_bar` | Gaze and shoulders lead the turn while both hands stay on the grips. |
+| oxel-lab | `keys_and_the_stick_steer_the_motorcycle_into_the_requested_bend` | In the dirt lane a keyboard turn and a gamepad turn produce the requested lean and heading. |
 | oxel-vehicle | `an_engine_revs_against_the_brakes` | Gas and brake are two pedals: the engine revs up and the car stays. |
 | oxel-vehicle | `the_pedal_back_brakes_the_rear_axle_and_then_reverses` | On the move it holds the rear axle alone, and near a stand it is the reverse gear. |
 | oxel-vehicle | `an_engine_without_a_driver_stops_and_starts_again` | Every engine of the fleet runs down once nobody runs it, and starts within three seconds. |

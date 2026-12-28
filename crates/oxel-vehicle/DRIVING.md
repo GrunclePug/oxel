@@ -18,6 +18,19 @@ Hold B (A and B together on the pad) for the rear brake. Or floor the throttle,
 lift and floor it again within 0.4 seconds. Either gives direct control until
 released. Space or A alone is the ordinary service brake.
 
+## Steering the motorcycle
+
+Ask for the side you want to go to. The rider looks and leans that way.
+At a walk they point the bars into the bend and can put a boot down.
+When walking backwards the rear wheel backs towards the requested side
+and the front swings out. At speed the rider briefly presses the inside
+grip forward to start the roll, then steers under the falling weight.
+This is the [press and lean described by the Motorcycle Safety Foundation](https://msf-usa.org/wp-content/uploads/2021/07/Street_Motorcycle_Tips.pdf#page=21).
+The front contact can move outwards at first. The rider knows which lean
+they asked for, so they do not plant a boot to undo it. In the air the
+hands line up the front tyre for landing. Moving the torso exchanges
+angular momentum with the machine until the wheels take load again.
+
 ## What is fitted in Some
 
 * **Rally car** — mechanical only. [FIA Appendix J, article 254A](https://argent.fia.com/web/fia-public.nsf/AA14B02E46310FC5C1257A8A00392E92/%24FILE/254A%20%2812-13%29-%2828.09.2012%29.pdf)

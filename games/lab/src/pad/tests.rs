@@ -347,6 +347,50 @@ fn the_view_turns_by_the_second_and_not_by_the_frame() {
     }
 }
 #[test]
+fn keys_and_the_stick_steer_the_motorcycle_into_the_requested_bend() {
+    for (keys, steer) in [(true, 1.), (false, -1.)] {
+        let mut rig = Rig::new(&[
+            "--map",
+            "grounds",
+            "--site",
+            "dirt",
+            "--craft",
+            "motorcycle",
+        ]);
+        if keys {
+            rig.keys(&[(Key::W, true)]);
+        } else {
+            rig.frame(FRAME, &[Comes, Moves(GAS, 0.55)]);
+        }
+        for _ in 0..60 {
+            rig.tick();
+        }
+        rig.show();
+        let heading = rig.game.here().heading();
+        if keys {
+            rig.keys(&[(Key::A, true)]);
+        } else {
+            rig.frame(FRAME, &[Moves(Axis::LeftX, 1.)]);
+        }
+        for _ in 0..30 {
+            let c = rig.tick();
+            assert_eq!(c.keys, keys);
+            assert!(steer * c.steer > 0., "{c:?}");
+        }
+        rig.show();
+        let bike = rig.game.here();
+        let [x, y, z, w] = bike.turn;
+        assert!(steer * (-x * y - z * w) > 0., "lean {:?}", bike.turn);
+        let delta = bike.heading() - heading;
+        assert!(
+            steer * delta.sin() > 0.,
+            "turn {} degrees",
+            delta.to_degrees()
+        );
+    }
+}
+
+#[test]
 fn the_dashboard_explains_a_flooded_pickup_and_its_restart() {
     let mut rig = Rig::new(&["--map", "lake", "--site", "slip", "--craft", "pickup"]);
     rig.field

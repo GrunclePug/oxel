@@ -12,6 +12,7 @@ use oxel_vehicle::{
 };
 use std::sync::Arc;
 mod ford;
+mod steering;
 
 /// A level plain of one material, which sums up what stands on it.
 #[derive(Default)]

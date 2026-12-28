@@ -465,20 +465,24 @@ impl Rig {
                     toes[i] = 0.25 * out[i];
                 }
                 let speed = v.speed();
+                // The hands follow the real bar, even for the brief press
+                // away from the bend. The eyes and shoulders lead into it.
+                let lead = v.feels.aims;
+                let free = (1. - steer.abs() / v.build.steering.lock).max(0.);
                 seat::Seat {
                     hips: find("seat", [0., 0.1, -0.25]) + DVec3::X * 0.05 * (out[0] - out[1]),
                     // They duck from the wind, keep their head up in a bend, and follow
                     // bars that they turn far, or one of them would be out of reach.
                     leans: [
                         0.22 + 0.012 * speed.min(40.) + 0.55 * steer.abs(),
-                        -0.15 * lean - 0.2 * steer,
+                        0.16 * free * lead - 0.15 * lean - 0.2 * steer,
                     ],
                     hands: pair("grip_left", [0.4, 0.27, 0.3], 0.).map(held),
                     palms: [turn * -DVec3::Y; 2],
                     feet,
                     toes,
                     gaze: DQuat::from_rotation_z(0.6 * lean)
-                        * DQuat::from_rotation_y(0.5 * steer + 0.3 * lean)
+                        * DQuat::from_rotation_y(0.4 * lead + 0.3 * lean)
                         * DVec3::Z,
                 }
             }
@@ -718,6 +722,28 @@ mod tests {
             assert!(turn.angle_between(DQuat::from_rotation_z(TAU * 0.36)) < 0.0001);
         }
     }
+    #[test]
+    fn the_rider_looks_into_the_bend_while_pressing_the_inside_bar() {
+        let kind = &crate::MOTORCYCLE;
+        let mut v = Vehicle::new(kind.build());
+        for side in [-1., 1.] {
+            v.feels.aims = side;
+            for bar in [-0.07, 0., 0.11, 0.3, v.build.steering.lock] {
+                v.wheels[0].steer = side * bar;
+                let seat = kind.rig().seat(&v, kind.sits);
+                assert!(side * seat.gaze.x > 0.);
+                if bar <= 0. {
+                    assert!(side * seat.leans[1] > 0.);
+                }
+                assert!(
+                    seat.gaps().into_iter().all(|gap| gap < 0.01),
+                    "{bar}: {:?}",
+                    seat.gaps()
+                );
+            }
+        }
+    }
+
     /// Lean and steering do not take the bars or the wheel out of the hands of anybody.
     #[test]
     fn every_driver_holds_on_to_the_wheel_however_it_is_turned() {
