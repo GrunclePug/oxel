@@ -467,6 +467,13 @@ impl Wardrobe {
                     worn.moved();
                 }
             }
+            if pickup
+                && dt.is_some()
+                && !moved
+                && let Some(Some(body)) = dress.worn.first_mut()
+            {
+                world.wet_pickup(&mut body.coat);
+            }
             dress.runoff.join(panels);
             let due = dt.and_then(|dt| dress.trades(craft, dt, moved));
             if !craft.away()

@@ -168,6 +168,12 @@ impl Discharge {
 }
 
 impl Domain {
+    /// Give the pickup's body coat its share of this step's spray hits.
+    /// Its surface and the collision hull share the pickup's body axes.
+    pub fn wet_pickup(&mut self, coat: &mut Coat) {
+        self.bed.debris.coat_pickup(coat);
+    }
+
     /// Take this step's discharge from splash impacts on the pickup panels.
     pub fn take_pickup_runoff(&mut self) -> Discharge {
         std::mem::take(&mut self.bed.debris.runoff)
@@ -547,7 +553,7 @@ impl Coupling {
                 // crumbs that leave.
                 run.iter().for_each(|piece| crowd.join(piece));
                 if crowd.kg >= CRUMB {
-                    self.loose(origin, &std::mem::take(&mut crowd));
+                    self.loose(origin, &std::mem::take(&mut crowd), &mut runoff);
                 }
                 continue;
             }
@@ -567,12 +573,12 @@ impl Coupling {
             self.debris.splash(origin, spray);
         }
         if crowd.kg > 0. {
-            self.loose(origin, &crowd);
+            self.loose(origin, &crowd, &mut runoff);
         }
         self.debris.emission_offset = 0.;
         runoff
     }
-    fn loose(&mut self, origin: Location, crowd: &Crowd) {
+    fn loose(&mut self, origin: Location, crowd: &Crowd, runoff: &mut Discharge) {
         self.debris.emission_offset = crowd.when;
         let mut kg = crowd.by_stuff;
         // Account for shed carbon soot with fine clay/mud grains so it never vanishes or turns to water.
@@ -580,7 +586,23 @@ impl Coupling {
         kg[SOOT] = 0.;
         let volumes: [f64; 4] = std::array::from_fn(|n| kg[n] / BULK_DENSITY[n]);
         let soil: f64 = kg[..4].iter().sum();
-        let pores = volumes.iter().sum::<f64>() - soil / GRAIN_KG_M3;
+        let pores = (volumes.iter().sum::<f64>() - soil / GRAIN_KG_M3).max(0.);
+        // Only pore water goes into a grain. A slurry or a melting clump
+        // may also carry free water, which must arrive in its own right.
+        let extra = kg[WATER] / WATER_DENSITY - pores;
+        if extra > 0. {
+            let spray = Spray {
+                position: crowd.at(),
+                velocity: crowd.velocity(),
+                volume: extra,
+                diameter: crowd.wide().clamp(0.0005, 0.0045),
+                spray_spread: crowd.sides().map(|side| EVEN * side),
+                scatter_mps: crowd.scatter(),
+                ..Spray::default()
+            };
+            runoff.add_spray(origin, &spray);
+            self.debris.splash(origin, spray);
+        }
         if soil > 0. {
             let mut grain = Grain::new(crowd.at(), crowd.velocity(), volumes);
             grain.moisture = (kg[WATER] / WATER_DENSITY / pores.max(1e-12)).min(1.);
@@ -949,6 +971,39 @@ impl Bed for Reach<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loose_water_outside_the_pores_goes_back_as_drops() {
+        let mut w = Domain::new_empty(|_: [f64; 2]| crate::Column::default());
+        for solid in [0, 2, ICE, SNOW] {
+            let mut steps = [0; STUFFS];
+            steps[solid] = 20;
+            steps[WATER] = 40;
+            let mut piece = Piece {
+                at: [0., 1., 0.],
+                unit: 0.001,
+                steps,
+                wide: 0.003,
+                ..Piece::default()
+            };
+            let pores = if solid < 4 {
+                0.02 * (BULK_DENSITY[solid].recip() - GRAIN_KG_M3.recip())
+            } else {
+                0.
+            };
+            let before = w.bed.debris.water();
+            let drops = w
+                .bed
+                .scatter(Location::ZERO, std::slice::from_mut(&mut piece));
+            let excess = 0.04 - pores * WATER_DENSITY;
+            assert!(
+                (drops.kg - excess).abs() < 1e-10,
+                "material {solid} {:.5} kg out, expected {excess:.5}",
+                drops.kg
+            );
+            assert!(((w.bed.debris.water() - before) * WATER_DENSITY - excess).abs() < 1e-10);
+        }
+    }
 
     #[test]
     fn one_sync_per_leaf_preserves_each_exchange_and_both_grids() {

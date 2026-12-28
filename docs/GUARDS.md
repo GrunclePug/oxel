@@ -50,6 +50,8 @@ world snapshot, propagation paths and mixer as a live game.
   the distinction between a moving crank and a firing engine.
 # Vehicle coats
 
+- `oxel-ground` → `two_splashes_leave_the_dry_paint_between_them`, `a_real_impact_pays_for_the_wet_paint_only_once` and `loose_water_outside_the_pores_goes_back_as_drops` check the contact footprint, the transfer of liquid from a panel to visible paint and the water in a falling clump of soil or snow.
+- `oxel-ground` → `water_soon_leaves_the_floor_at_a_few_low_points` weighs the discharge before and after five seconds, counts late outlets and checks the last drop at 30, 60 and 144 Hz. `a_lip_with_a_blocked_centre_uses_its_clear_end` reproduces a flooded rear sill. The other film tests check the bed, slopes, wind, drop sizes and conservation of water, mud and momentum.
 - `oxel-coat` → `clean_glass_holds_less_than_paint_or_trim` weighs the water left by a slow dip of a clean vertical plate. `oxel-vehicle-render` → `the_pickup_keeps_its_glass_trim_and_metal_separate` measures the areas of the finishes on the actual body and wheel.
 - `oxel-coat` → `a_shoreline_stops_at_the_last_wet_spot`, `crossing_the_waterline_again_only_tops_up_the_film` and `moving_out_of_a_pond_releases_the_drying_mask` check the waterline, the mass removed and drying after a move. `mist_reaches_only_the_exposed_side_within_the_cloud` checks the direction and footprint of incoming mist.
 - `oxel-lab` → `a_drip_reports_the_water_that_left_only_once` matches the amount, interval, diameter and origin reported to sound to the lost mass, excluding evaporation. A paused update must not repeat it.

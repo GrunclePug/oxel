@@ -1037,6 +1037,7 @@ impl Debris {
         centre: Option<Location>,
     ) {
         self.runoff = crate::Discharge::default();
+        self.film.begin();
         self.focus = centre.unwrap_or_else(|| chart.translated(truck.position));
         self.particles.begin();
         if !self.grounding.is_empty() {
@@ -1172,6 +1173,9 @@ impl Debris {
             minerals,
             ..haze::Puff::new(origin, at, [0.; 3], id)
         });
+    }
+    pub(crate) fn coat_pickup(&mut self, coat: &mut oxel_coat::Coat) {
+        self.film.coat(coat);
     }
     pub(crate) fn wet(&self) -> &[film::Wet] {
         &self.film.patches
