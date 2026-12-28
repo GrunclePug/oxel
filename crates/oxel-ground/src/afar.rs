@@ -40,8 +40,9 @@ impl Untouched {
         let across = 2. * CELL * (1_u64 << level) as f64;
         out.reserve(size[0] * size[1] * TEXEL);
         for z in 1..deep - 1 {
-            for i in z * wide + 1..(z + 1) * wide - 1 {
-                out.extend(looks(&cells[i]));
+            let row = cells.iter().enumerate().skip(z * wide + 1);
+            for (i, cell) in row.take(size[0]) {
+                out.extend(looks(cell));
                 for rise in [
                     height(i + 1) - height(i - 1),
                     height(i + wide) - height(i - wide),

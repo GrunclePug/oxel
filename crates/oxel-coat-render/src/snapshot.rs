@@ -1,5 +1,6 @@
 //! Only the tiles that show. Each tick owns the tiles that changed and borrows the rest.
 use super::{Coat, HashMap, LAYERS, TEXELS, Texel, texel};
+use rayon::prelude::*;
 use std::sync::Arc;
 
 mod stains;
@@ -18,6 +19,19 @@ struct Tiles {
     tiles: HashMap<u32, Arc<Tile>>,
 }
 
+/// Fewer tiles than this are not worth a second thread.
+const SHARE: usize = 16;
+/// The tiles that changed since a revision, as they look now.
+fn drawn(coat: &Coat, since: u64) -> Vec<(u32, Arc<Tile>)> {
+    let changed: Vec<_> = coat.changed(since).map(|(place, _)| place).collect();
+    let draw = |&place: &u32| {
+        let first = place * TEXELS as u32;
+        let pixels = std::array::from_fn(|i| texel(coat, first + i as u32));
+        (place, Arc::new(Tile { pixels }))
+    };
+    changed.par_iter().with_min_len(SHARE).map(draw).collect()
+}
+
 /// The appearance of one coat at one tick, independent of later changes to the coat.
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot(Arc<Tiles>);
@@ -33,19 +47,11 @@ impl Snapshot {
         let mut tiles = if self.0.revision > 0 && self.0.revision < revision {
             let mut tiles = self.0.tiles.clone();
             tiles.retain(|&place, _| coat.has_tile(place));
-            for (place, _) in coat.changed(self.0.revision) {
-                let first = place * TEXELS as u32;
-                let pixels = std::array::from_fn(|i| texel(coat, first + i as u32));
-                tiles.insert(place, Arc::new(Tile { pixels }));
-            }
+            tiles.extend(drawn(coat, self.0.revision));
             tiles
         } else {
             let mut tiles = HashMap::with_capacity(self.0.tiles.len().max(coat.stats().coated));
-            for (place, _) in coat.changed(0) {
-                let first = place * TEXELS as u32;
-                let pixels = std::array::from_fn(|i| texel(coat, first + i as u32));
-                tiles.insert(place, Arc::new(Tile { pixels }));
-            }
+            tiles.extend(drawn(coat, 0));
             tiles
         };
         tiles.shrink_to(tiles.len() * 2);

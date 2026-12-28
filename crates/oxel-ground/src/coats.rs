@@ -129,6 +129,10 @@ impl Domain {
     pub fn release_coat_scratch(&mut self) {
         self.bed.shed = Vec::new();
     }
+    /// Run work with many parallel parts on the threads that step the worlds.
+    pub fn share<R: Send>(body: impl FnOnce() -> R + Send) -> R {
+        crate::workers::inside(body)
+    }
     /// Step several worn coats together: ground/debris exchange serially, coat physics in parallel,
     /// and shed scatter serially in deterministic order.
     pub fn wear_many(&mut self, items: &mut [(&mut Worn, Location, Quat)], dt: f64) {

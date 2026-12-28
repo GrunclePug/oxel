@@ -453,22 +453,24 @@ impl Wardrobe {
                 }
                 world.wear_many(&mut batch, dt);
             }
-            for (part, worn) in dress.worn.iter_mut().enumerate() {
-                let Some(worn) = worn else { continue };
-                let Some(old) = &dress.coats[part] else {
-                    continue;
-                };
-                if moved || !old.snapshot.current(&worn.coat) {
-                    let part = Arc::make_mut(&mut dress.coats)[part]
-                        .as_mut()
-                        .expect("a coat");
-                    let coated = Arc::make_mut(part);
-                    if moved {
-                        coated.layer = Arc::new(());
+            Domain::share(|| {
+                for (part, worn) in dress.worn.iter_mut().enumerate() {
+                    let Some(worn) = worn else { continue };
+                    let Some(old) = &dress.coats[part] else {
+                        continue;
+                    };
+                    if moved || !old.snapshot.current(&worn.coat) {
+                        let part = Arc::make_mut(&mut dress.coats)[part]
+                            .as_mut()
+                            .expect("a coat");
+                        let coated = Arc::make_mut(part);
+                        if moved {
+                            coated.layer = Arc::new(());
+                        }
+                        coated.update(&mut worn.coat);
                     }
-                    coated.update(&mut worn.coat);
                 }
-            }
+            });
             craft.coats = Some(dress.coats.clone());
         }
         if let Some(dt) = dt {

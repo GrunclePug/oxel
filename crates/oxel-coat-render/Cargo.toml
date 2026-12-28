@@ -16,6 +16,7 @@ half.workspace = true
 oxel-coat.workspace = true
 oxel-ground.workspace = true
 oxel-ground-render.workspace = true
+rayon.workspace = true
 wgpu = { workspace = true, features = ["metal", "dx12", "noop"] }
 
 [dev-dependencies]

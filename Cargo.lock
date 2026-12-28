@@ -2706,6 +2706,7 @@ dependencies = [
  "oxel-ground",
  "oxel-ground-render",
  "oxel-systems",
+ "rayon",
  "wgpu",
 ]
 
