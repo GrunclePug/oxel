@@ -77,10 +77,10 @@ class Tuft:
                   for t in along]
         self.strip(centre, [width * f for f in profile], yaw, tone, widen=0.1 if broad else 1.)
 
-    def pack(self):
+    def pack(self, ranks=(1.01, 0.43, 0.15, 0.01)):
         self.ends.append((self.rank, len(self.indices)))
         levels = [(0, max(n for rank, n in self.ends if rank <= keep), 0, keep)
-                  for keep in (1.01, 0.43, 0.15, 0.01)]
+                  for keep in ranks]
         assert len(self.indices) <= 900, len(self.indices) // 3
         look = [self.radius, self.tall, self.cover, *self.colour]
         return 0, look, self.vertices, pack(f'<{len(self.indices)}H', *self.indices), levels
@@ -225,6 +225,94 @@ def herb(yarrow):
                 plant.leaf(foot, yaw + k * 1.36, u(.063, .17), u(.055, .14), .042,
                            u(.014, .037), plant.rng.randrange(225), broad=True)
     return plant.pack()
+
+
+def nettle(source):
+    """Six opposite leaf pairs per shoot. Reuse the serrated blades in the scan."""
+    from struct import unpack_from
+
+    # Atlas coordinates in the original 208 x 492 crop. Each row runs
+    # from petiole to tip, with the two margins at each station.
+    leaves = (((99, 147, 158), (48, 112, 149), (0, 106, 186)),
+              ((103, 145, 161), (144, 108, 139), (208, 104, 168)),
+              ((107, 368, 386), (71, 359, 400), (35, 358, 417)))
+    # A fresh pack starts at the lower left of the whole scan. When
+    # rebuilding the existing mesh its first vertex is on the stalk.
+    u0, v0 = unpack_from('<2H', source, 12)
+    pixel = 65536 // 2048
+    if len(source) == 6 * 8 * 24:
+        left, top = u0, v0 - 492 * pixel
+    else:
+        left, top = u0 - 111.5 * pixel, v0 - 387 * pixel
+    # Area and mean linear colour measured with floor_pack.seen_from_above at 1 mm.
+    plant = Tuft('stinging nettle', .50, (.060344283, .089021109, .020583184), .068195)
+    u = plant.rng.uniform
+
+    def point(p, normal, uv, t):
+        plant.radius = max(plant.radius, hypot(p[0], p[2]))
+        plant.tall = max(plant.tall, p[1])
+        x, _, z = plant.foot
+        t = min(1., max(0., t))
+        plant.vertices.extend(pack(
+            '<6h2H4b4B', *(round(v * 8192) for v in p), round(plant.rank * 32767),
+            round(x * 8192), round(z * 8192),
+            round(left + pixel * uv[0]), round(top + pixel * uv[1]),
+            *(round(127 * v / hypot(*normal)) for v in normal), round(127 * remainder(yaw, tau) / pi),
+            round(128 * t ** 1.5), round(65 + 190 * t), tone, source[23]))
+
+    def quad():
+        n = len(plant.vertices) // 24
+        plant.indices.extend([n - 4, n - 3, n - 1, n - 4, n - 1, n - 2])
+
+    # Rank, direction and relative height. The central shoot lasts longest.
+    shoots = ((0., 0., 1.), (.08, 2.42, .90), (.29, .50, .81), (.60, 4.52, .95))
+    for i, (rank, yaw, size) in enumerate(shoots):
+        c, s = cos(yaw), sin(yaw)
+        r = .102 if i else .004
+        plant.start((r * c, 0., r * s), rank)
+        lean = u(.012, .046)
+        tone = round(u(91, 164))
+        nodes = []
+        for y in (-.012, .082, .165, .250, .329, .397, .466):
+            y += u(-.009, .009)
+            t = y / plant.high
+            nodes.append((r * c + c * lean * t * t, y * size, r * s + s * lean * t * t, t))
+        # Cross two narrow strips along the stem between successive nodes.
+        for dx, dz in ((c, s), (-s, c)):
+            for k, (x, y, z, t) in enumerate(nodes):
+                for sign in (-1, 1):
+                    half = (.0032 - .00165 * t) * sign
+                    point((x + dx * half, y, z + dz * half), (-dz, .32, dx),
+                          (113 + 1.5 * sign, 387 - 8 * (k % 2)), t)
+                if k:
+                    quad()
+
+        first = yaw + u(-.32, .32)
+        for j, (x, y, z, t) in enumerate(nodes[1:]):
+            angle = first + j * pi / 2 + u(-.18, .18)
+            span = (.083, .105, .116, .112, .096, .070)[j] * 1.26 * size
+            for side in (0, 1):
+                a = angle + pi * side
+                cx, cz = cos(a), sin(a)
+                length = span * u(.90, 1.09)
+                breadth = length * 1.1 * u(.47, .62)
+                roll = u(-.54, .54)
+                tilt = (j * .125 - .40 + u(-.18, .18)) * 1.50
+                tilt += .30 if j == 5 else 0.
+                blade = leaves[(j + i + side) % 3]
+                for k, (along, lo, hi) in enumerate(blade):
+                    f = (0., .52, 1.)[k]
+                    run = length * f * cos(tilt)
+                    rise = length * (f * sin(tilt) + .16 * (k == 1))
+                    bend = .35 * f - .9 * sin(tilt)
+                    normal = (cx * bend + cz * roll, 1., cz * bend - cx * roll)
+                    for sign, edge in ((-1, lo), (1, hi)):
+                        q = sign * breadth * (.12, .42, .68)[k]
+                        point((x + cx * run - cz * q, y + rise + q * roll, z + cz * run + cx * q),
+                              normal, (along, edge), t + .04 * f)
+                    if k:
+                        quad()
+    return plant.pack((1.01, .50, .17, .01))
 
 
 def fern(name, source):
