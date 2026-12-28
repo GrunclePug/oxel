@@ -53,21 +53,21 @@ jobs:
           if-no-files-found: ignore
 
   # The simulation crates and the lab. They are built with optimization, which
-  # takes most of the time, so four machines share the tests.
+  # takes most of the time, so eight machines share the tests.
   simulation:
-    name: simulation (${{ matrix.part }} of 4)
+    name: simulation (${{ matrix.part }} of 8)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain
         run: rustup toolchain install stable --profile minimal && rustup default stable
-      - name: Lavapipe and udev
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1 libudev-dev pkg-config
+      - name: Lavapipe, ALSA and udev
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1 libasound2-dev libudev-dev pkg-config
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -82,7 +82,7 @@ jobs:
           echo '1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4  nextest.tar.gz' | sha256sum --check
           tar -xzf nextest.tar.gz -C "$HOME/.cargo/bin" cargo-nextest
       - name: Test
-        run: make test-sim ARGS='--partition hash:${{ matrix.part }}/4'
+        run: make test-sim ARGS='--partition hash:${{ matrix.part }}/8'
       - name: Test the examples in the documentation
         if: matrix.part == 1
         run: make test-sim-doc

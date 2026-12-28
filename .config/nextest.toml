@@ -37,3 +37,9 @@ filter = """(package(oxel-ground) & binary(stream)) | (package(oxel-systems) & b
     | (package(oxel-lab) & test(/(^|::)thousands_of_stones_cost_next_to_nothing$/))"""
 threads-required = "num-test-threads"
 retries = 3
+
+# Drawing without a graphics card takes gigabytes for each test. Two of them
+# at a time fit into a machine of four threads and 16 GB.
+[[profile.sim.overrides]]
+filter = "package(oxel-ground-render)"
+threads-required = 2
