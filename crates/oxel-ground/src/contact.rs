@@ -28,12 +28,12 @@ use oxel_systems::{
 use oxel_vehicle::{self as rig, Road, Rolling, Tread};
 use std::collections::BTreeMap;
 
-/// Snow that slipping lugs carry off, for a depth in m of snow too loose to carry them.
-/// They press with so many Pa on a share of the cell. They only polish what does. Melt water stays in the cell.
+/// Slipping lugs lift loose snow. Empty grooves can also tear packed snow.
+/// The cut is in metres and pressure in Pa. Melt water stays in the cell.
 fn take_snow(
     cell: &mut crate::ground::GroundCell,
     depth: f64,
-    [pressure, covered, before]: [f64; 3],
+    [pressure, covered, before, empty]: [f64; 4],
     area: f64,
     now: f64,
     soil: &oxel_soil::SoilParams,
@@ -46,7 +46,10 @@ fn take_snow(
     let loose = 0.5
         * (loose_at(before)
             + loose_at(snow.carries_with(covered, &soil.snow_press, &soil.snow_bonds)));
-    let ice = cell.lift_snow(depth * loose / cell.env.snow_depth);
+    // An empty groove tears snow out by its bonds even when it bears the load.
+    let pores = 1. - snow.density() / oxel_soil::snow::ICE;
+    let torn = empty * pores * loose_at(snow.tensile_pa_with(&soil.snow_bonds));
+    let ice = cell.lift_snow(depth * loose.max(torn) / cell.env.snow_depth);
     if ice <= 0. {
         return Default::default();
     }
@@ -1083,7 +1086,7 @@ impl Coupling {
                     take_snow(
                         cell,
                         depth,
-                        [lugs, covered / area, carried],
+                        [lugs, covered / area, carried, 1. - bare],
                         area,
                         now,
                         &self.soil,
