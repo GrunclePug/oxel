@@ -82,9 +82,6 @@ impl Head {
             Engine::SixWheeler => (8., 0.51, 8.35),
             Engine::Outboard => (4., 0.24, 3.90),
         };
-        // The long pickup duct has strong higher modes near 600 Hz
-        // and 1 kHz when the throttle opens.
-        let mouth = if engine == Engine::Pickup { 2.2 } else { 1. };
         let quarter = 343. / (4. * duct);
         let helmholtz = 343. / TAU * (0.0035_f32 / (litres * 0.001 * duct)).sqrt();
         Self {
@@ -103,15 +100,19 @@ impl Head {
             intake: [
                 Mode::new(helmholtz, 8., 0.04),
                 Mode::new(quarter, 4.8, 0.08),
-                Mode::new(3. * quarter, 2.4, 0.22 * mouth),
-                Mode::new(5. * quarter, 1.5, 0.14 * mouth),
+                Mode::new(3. * quarter, 2.4, 0.22),
+                Mode::new(5. * quarter, 1.5, 0.14),
                 // Shorter modes radiate the opening transient most
                 // strongly with the throttle plate clear of the duct.
                 Mode::new(11. * quarter, 0.72, 0.065),
                 Mode::new(15. * quarter, 0.48, 0.080),
             ],
             casting: [
-                Mode::new(114., 9., 0.16),
+                if engine == Engine::Pickup {
+                    Mode::new(78., 7.5, 0.19)
+                } else {
+                    Mode::new(114., 9., 0.16)
+                },
                 Mode::new(327., 4.1, 0.31),
                 Mode::new(733., 2.8, 0.35),
                 Mode::new(1580., 1.2, 0.23),
@@ -193,7 +194,13 @@ impl Head {
                 Engine::Buggy => [1., 1., -1., -1.][index],
                 _ => 0.,
             };
-            rocking = side * thrust * (0.25 + 1.65 * load);
+            // The pickup body radiates the two banks unevenly. Vary the
+            // impulse passed to the mounts without changing the crank.
+            rocking = if self.engine == Engine::Pickup {
+                side * thrust * (0.50 + 1.85 * load) * (1. + 0.63 * noise(&mut self.seed))
+            } else {
+                side * thrust * (0.25 + 1.65 * load)
+            };
         }
         // Smooth timing over a firing. Even the V8's worst 5° change
         // over its 90° interval perturbs the read rate by less than 6%.
@@ -265,8 +272,15 @@ impl Head {
             }
         }
         let force = thrust + compression;
-        let body = self.casting[0].excite(force + rocking) + sum(&mut self.casting[1..], force);
-        let block = scale * (body + 1.65 * steel) + sum(&mut self.starter, tooth);
+        let low = self.casting[0].excite(force + rocking);
+        let body = sum(&mut self.casting[1..], force);
+        // The hood screens the higher casting and valve sounds.
+        let block = if self.engine == Engine::Pickup {
+            low + 0.55 * (body + 1.65 * steel)
+        } else {
+            low + body + 1.65 * steel
+        };
+        let block = scale * block + sum(&mut self.starter, tooth);
         Stroke {
             phase: phase + f64::from(self.timing),
             charge: self.pressure,

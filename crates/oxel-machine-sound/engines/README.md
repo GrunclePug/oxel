@@ -34,8 +34,10 @@ and even numbers.
 The [road designs](../../oxel-vehicle/src/fleet/mod.rs) set idle and
 limiter speeds independently of the nearest recorded band. Inertia
 includes the flywheel and is estimated. Each head has one collector.
-The live exhaust uses two expansion chambers and a tailpipe scaled
-to the distance from intake to outlet. The outboard also has a submerged
+The live exhaust uses two chambers and a tailpipe scaled to the
+distance from intake to outlet. The pickup uses a longer return path
+and models the two chambers as lossy volumes. The outboard also has a
+submerged
 hub and an idle relief.
 
 ## What the dyno solves
@@ -154,8 +156,13 @@ The pickup follows the [GM LV3](https://gmauthority.com/blog/gm/gm-engines/lv3/)
 Its two heads alternate. The lateral reaction at the mounts repeats every
 two firings, or 1.5 times crank speed. Both heads still excite the higher
 casting modes in phase. The V8 and boxer follow their own bank sequences.
-The strength of the mounting response, intake modes and outlet noise are
-estimates. An upshift changes sound through the crank and the charge.
+On the pickup a 78 Hz body mode carries this motion to the cab. The
+outlet reflects a damped wave back through the pipe. Each of the two
+chambers rolls off at about 140 Hz, leaving the faster flow fluctuations
+audible above the exhaust note. Pressure pulses modulate the wake, and
+the air box admits more of the turbulent sound with the throttle open.
+These gains, losses and dimensions are estimates. An upshift changes
+sound through the crank and the charge.
 The gear number alone no longer cuts the sound during a loaded shift.
 
 These Freesound recordings are listening references only. Each row gives

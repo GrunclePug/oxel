@@ -73,10 +73,11 @@ fn strongest(pcm: &[f32]) -> usize {
 }
 
 #[test]
-fn six_cylinders_at_3000_rpm_and_four_octaves_lower() {
+fn pickup_banks_at_3000_rpm_and_four_octaves_lower() {
     let machine = running();
     assert_eq!(machine.drive.hz, 150.);
-    for (speed, expected) in [(1., 150), (0.0625, 9)] {
+    // The block rocks at half the firing rate.
+    for (speed, expected) in [(1., 75), (0.0625, 5)] {
         let pcm = render(60, speed, |_, _| {});
         let tone = strongest(&pcm);
         assert!(tone.abs_diff(expected) <= 1, "{tone} Hz");
@@ -118,7 +119,7 @@ fn a_passing_source_drops_in_pitch() {
             );
         });
         let tone = strongest(&pcm);
-        let expected = 150. * 343. / (343. + speed);
+        let expected = 75. * 343. / (343. + speed);
         assert!(
             (tone as f64 - expected).abs() < 1.5,
             "{tone} Hz, expected {expected}"
@@ -508,4 +509,27 @@ fn cruising_in_the_pickup_cab_keeps_the_firing_note_and_overtones() {
     assert!((145. ..=290.).contains(&centre));
     assert!((0.25..=0.78).contains(&bass));
     assert!((-35. ..=-23.).contains(&high));
+}
+
+#[test]
+fn pickup_pulses_vary_between_two_turns_of_the_crank() {
+    let offsets = Machine::engine_offsets(&Vehicle::new(fleet::pickup()));
+    let paths =
+        offsets.map(|p| Path::new(&Listener::default(), p + 7. * DVec3::Z, DVec3::ZERO, false));
+    let pcm = render(60, 1., |_, m| {
+        m.engine_paths = Some(paths);
+    });
+    // At 3000 rpm the whole firing pattern repeats every 40 ms.
+    // Compare pressure at matching crank angles across successive cycles.
+    let period = RATE / 25;
+    let x = &pcm[RATE..];
+    let mut change = 0.;
+    let mut power = 0.;
+    for (&a, &b) in x.iter().zip(&x[period..]) {
+        change += (a - b) * (a - b);
+        power += a * a + b * b;
+    }
+    let variation = change / power;
+    println!("Cycle variation {variation:.4}");
+    assert!((0.10..0.90).contains(&variation));
 }

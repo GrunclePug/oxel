@@ -218,19 +218,30 @@ impl Motor {
         let stroke = self.head.sample(previous, self.phase, self.load, cycle);
         let gas = self.target.engine.sample(self.hz, self.load, stroke.phase);
         let burst = self.exhaust.afterfire(cycle, stroke.opening);
-        let pressure = self.pipe.sample(
-            gas * stroke.charge + stroke.pumping + burst,
-            self.target.pipe,
-        );
-        // A stock truck outlet radiates less jet noise than the open
-        // exhaust used to calibrate the fast sweep.
-        let jet = self.exhaust.jet(cycle.jet, pressure);
-        let pressure = pressure
-            + match self.target.engine {
-                Engine::Pickup | Engine::SixWheeler => 0.75 * jet,
-                _ => jet,
-            };
-        let mut emitted = [pressure, stroke.mouth * (1. + self.induction), stroke.block];
+        let source = gas * stroke.charge + stroke.pumping + burst;
+        let mut mouth = stroke.mouth * (1. + self.induction);
+        let pressure = if self.target.engine == Engine::Pickup {
+            let (pipe, air) = self.pipe.truck(
+                source,
+                self.target.pipe,
+                stroke.charge,
+                cycle.jet,
+                &mut self.seed,
+            );
+            let fan = 0.03 * (self.hz / 30.).min(1.);
+            mouth = 0.4 * mouth + air * (fan + self.load + self.induction);
+            pipe
+        } else {
+            let pressure = self.pipe.sample(source, self.target.pipe);
+            let jet = self.exhaust.jet(cycle.jet, pressure);
+            pressure
+                + if self.target.engine == Engine::SixWheeler {
+                    0.75 * jet
+                } else {
+                    jet
+                }
+        };
+        let mut emitted = [pressure, mouth, stroke.block];
         if self.target.engine == Engine::Outboard {
             // On immersion, most of the coherent pressure stays in the
             // water. The gas breaking out and the bypass reach the air.
@@ -308,30 +319,32 @@ mod tests {
 
     #[test]
     fn load_and_stall_change_pressure_but_a_gear_number_alone_does_not() {
-        let mut motor = Motor::new(21);
         let mut drive = Drive {
             hz: 150.0,
             pipe: 2.85,
             gear: 1,
+            load: 1.,
             ..Drive::default()
         };
-        motor.tune(drive);
-        pressure(&mut motor);
-        let idle = pressure(&mut motor);
-        drive.load = 1.0;
-        motor.tune(drive);
-        pressure(&mut motor);
-        let pulling = pressure(&mut motor);
-        assert!(pulling > 2.0 * idle);
-        drive.gear = 2;
-        motor.tune(drive);
-        // A change of gear under uninterrupted torque should not cut the sound.
-        assert!(pressure(&mut motor) > 0.75 * pulling);
-        for _ in 0..5 {
+        // Compare the same firings. Turbulent flow can change the
+        // level substantially over a single 33 ms window.
+        let loaded = || {
+            let mut motor = Motor::new(21);
+            motor.tune(Drive { load: 0., ..drive });
+            pressure(&mut motor);
+            let idle = pressure(&mut motor);
             motor.tune(drive);
             pressure(&mut motor);
+            assert!(pressure(&mut motor) > 2.0 * idle);
+            motor
+        };
+        let mut steady = loaded();
+        let mut motor = loaded();
+        drive.gear = 2;
+        motor.tune(drive);
+        for _ in 0..9600 {
+            assert_eq!(motor.sample(), steady.sample());
         }
-        assert!(pressure(&mut motor) > 0.85 * pulling);
         motor.tune(Drive::default());
         for _ in 0..3 {
             pressure(&mut motor);

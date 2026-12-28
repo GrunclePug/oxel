@@ -1,6 +1,6 @@
 //! One-dimensional travelling pressure waves, from the collector through
 //! two expansion chambers to the tip. Distance in metres, hot gas at 480 m/s.
-use super::motor::RATE;
+use super::motor::{RATE, noise};
 
 struct Tube<const N: usize> {
     waves: [[f32; 2]; N],
@@ -48,6 +48,9 @@ pub(super) struct Pipe {
     delay: f32,
     lip: f32,
     low: f32,
+    drift: f32,
+    wind: f32,
+    air: f32,
 }
 
 impl Pipe {
@@ -61,6 +64,9 @@ impl Pipe {
             delay: 0.,
             lip: 0.,
             low: 0.,
+            drift: 0.,
+            wind: 0.,
+            air: 0.,
         }
     }
 
@@ -73,6 +79,43 @@ impl Pipe {
         self.delay = 0.;
         self.lip = 0.;
         self.low = 0.;
+        self.wind = 0.;
+        self.air = 0.;
+        self.drift = 0.;
+    }
+
+    // The bends and the return through the pickup silencer add about
+    // 28% to the run. Two lossy volumes roll off the upper orders at
+    // roughly 140 Hz each. The reflected wave makes the round trip.
+    pub fn truck(
+        &mut self,
+        pressure: f32,
+        metres: f32,
+        charge: f32,
+        speed: f32,
+        seed: &mut u32,
+    ) -> (f32, f32) {
+        let length = metres * (1.28 * RATE / 480.);
+        if self.delay == 0. {
+            self.delay = length;
+        }
+        self.delay += (length - self.delay) * 0.001;
+        let [out, returning] = self.feed.ends(self.delay);
+        self.lip += 0.018 * (out - self.lip);
+        self.low += 0.018 * (self.lip - self.low);
+        self.feed.put(pressure + 0.4 * returning, -self.low);
+        // Pressure pulses modulate the turbulent wake. Slow eddies
+        // carry the rumble. The air box radiates the faster ones.
+        let air = noise(seed);
+        self.air += 0.125 * (air - self.air);
+        self.drift += 0.018 * (self.air - self.drift);
+        self.wind += 0.15 * (self.air - self.wind);
+        let flow = (0.64 * charge + speed * 0.005).min(1.8) * (0.32 + 6. * self.low.abs());
+        let wake = flow * (1.55 * self.drift + 0.55 * (self.wind - self.drift));
+        (
+            0.43 * self.low + wake,
+            0.75 * (self.wind - self.drift + 0.40 * (self.air - self.wind)),
+        )
     }
 
     pub fn sample(&mut self, pressure: f32, metres: f32) -> f32 {
