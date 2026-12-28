@@ -119,7 +119,7 @@ def solid(name, points, faces, levels):
     raw = np.frombuffer(points, np.uint8).reshape(-1, 24)
     position = raw[:, :6].view('<i2').astype(np.float32) / 8192
     if name.startswith(b'stone-'):
-        return rounded(raw, position, index, ((64, 0.0035), (28, 0.011), (20, 0.017)))
+        return rounded(raw, position, index, ((64, 0.0035), (28, 0.011), (12, 0.024)))
     if name == b'cone':
         return rounded(raw, position, index, ((48, 0.0035), (20, 0.006)))
     normal = raw[:, 16:19].view(np.int8).astype(np.float32) / 127

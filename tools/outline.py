@@ -19,6 +19,61 @@ def directions():
     return rays / np.linalg.norm(rays, axis=1, keepdims=True)
 
 
+def match_area(place, points, rays):
+    """Balance outline and visible area on a shell of only a few facets."""
+    from scipy.spatial import ConvexHull
+
+    # Work in units of the longest side. A 10% loss of projected area
+    # matters as much on the narrow end as on the broad face.
+    wide = np.ptp(place, axis=0).max()
+    rays = rays.astype(np.float64)
+    top = (place @ rays.T).max(0) / wide
+    original = points / wide
+    current = original
+    n = len(points)
+
+    def projected(x, faces):
+        # Signed projections. A closed convex hull covers each point
+        # once on either side, hence half of each triangle's area.
+        a, b, c = x[faces].transpose(1, 0, 2)
+        return (np.cross(b - a, c - a) @ rays.T) / 4
+
+    target = abs(projected(place.astype(np.float64) / wide, ConvexHull(place).simplices)).sum(0)
+    best = np.inf
+    scale = 1.4
+    for step in range(12):
+        faces = ConvexHull(current).simplices
+        areas = projected(current, faces)
+        share = 1. - abs(areas).sum(0) / target
+        dots = current @ rays.T
+        loss = top - dots.max(0)
+        span = loss + loss[::-1]
+        delta = np.hstack((loss * scale, span * scale, share))
+        error = abs(delta).max()
+        if error < best:
+            best, points = error, current
+
+        # Linearize each measure for one step. The derivative of a
+        # projected triangle's area at one point uses its opposite edge.
+        reach = np.zeros((len(rays), n, 3))
+        reach[np.arange(len(rays)), dots.argmax(0)] = rays
+        area = np.zeros_like(reach)
+        sign = np.sign(areas) / target / 4.
+        for k in range(3):
+            edge = current[faces[:, (k + 1) % 3]] - current[faces[:, (k + 2) % 3]]
+            slope = sign[:, :, None] * np.cross(edge[:, None, :], rays)
+            np.add.at(area.transpose(1, 0, 2), faces[:, k], slope)
+        jac = np.vstack((reach * scale, (reach + reach[::-1]) * scale, area)).reshape(-1, n * 3)
+        # Put more weight on the worst ray as the fit settles. Keep
+        # each corner close to the scan that gives it its UV and normal.
+        weight = 1. + (abs(delta) * 9.) ** (2 if step < 3 else 4)
+        h = jac.T * weight
+        shift = np.linalg.solve(h @ jac + 0.55 * np.eye(3 * n),
+                                h @ delta + 0.55 * (original - current).ravel())
+        current = current + 0.65 * shift.reshape(n, 3)
+    return points * wide
+
+
 def shell(place, triangles):
     """Fit a closed shell to the outline of a small rounded solid."""
     from scipy.spatial import ConvexHull
@@ -53,6 +108,8 @@ def shell(place, triangles):
         np.add.at(rhs, winner, rays * (weight * top)[:, None])
         points = np.linalg.solve(lhs, rhs[:, :, None])[:, :, 0]
 
+    if triangles <= 12:
+        points = match_area(place, points, rays)
     points = np.rint(points * 8192).astype('<i2')
     xyz = points.astype(np.float32) / 8192
     hull = ConvexHull(xyz)
