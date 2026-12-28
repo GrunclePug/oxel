@@ -4,7 +4,7 @@
 mod fleet;
 use crate::{
     CELL, Location,
-    atlas::{Atlas, Key, add},
+    atlas::{Atlas, Key, KeyMap, add},
 };
 pub(crate) use fleet::{Fleet, check_contact};
 use oxel_systems::{ground::Reaction, math::cross};
@@ -24,6 +24,10 @@ pub struct Afloat {
 pub(crate) struct Floats {
     /// In the order of their cells.
     cells: Vec<Afloat>,
+    /// A face keeps asking for both columns during contact and the
+    /// hydraulic substeps. The sorted cells alone survive a checkpoint.
+    #[serde(skip)]
+    slots: KeyMap<usize>,
     /// What the water did to each since they last asked, N s: on its faces towards
     /// -X, -Z, +X and +Z. A face between two of them counts for the first.
     felt: Vec<[f64; 4]>,
@@ -33,10 +37,14 @@ pub(crate) struct Floats {
 impl Floats {
     pub fn new(cells: Vec<Afloat>, mut before: Self) -> (Self, Vec<Afloat>) {
         let left = before.take();
+        let mut slots = before.slots;
+        slots.clear();
+        slots.extend(cells.iter().enumerate().map(|(i, f)| (f.cell, i)));
         (
             Self {
                 felt: Vec::new(),
                 cells,
+                slots,
                 left,
             },
             before.cells,
@@ -52,7 +60,11 @@ impl Floats {
         self.felt = Vec::new();
     }
     fn find(&self, cell: Key) -> Option<usize> {
-        self.cells.binary_search_by_key(&cell, |f| f.cell).ok()
+        if self.slots.is_empty() {
+            self.cells.binary_search_by_key(&cell, |f| f.cell).ok()
+        } else {
+            self.slots.get(&cell).copied()
+        }
     }
     pub fn at(&self, cell: Key) -> Option<Afloat> {
         self.find(cell).map(|i| self.cells[i])
@@ -144,8 +156,9 @@ pub(crate) fn owner(holders: &[Holder], place: Location) -> usize {
     };
     holders
         .iter()
-        .min_by(|a, b| far(a).total_cmp(&far(b)))
-        .map_or(0, |h| h.first)
+        .map(|h| (h.first, far(h)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(0, |(first, _)| first)
 }
 /// What is left of `all` without a part. The sum of both was rounded.
 pub(crate) fn rest(all: f64, part: f64) -> f64 {

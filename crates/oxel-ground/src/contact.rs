@@ -592,9 +592,6 @@ impl Coupling {
                 if held == [0.; 2] {
                     continue;
                 }
-                if shared && !self.fleet.owns(holders, t.point(i), party) {
-                    continue;
-                }
                 // What floats stays where its own turn has put it.
                 let float = if t.level == 0 {
                     floats.at([
@@ -605,7 +602,7 @@ impl Coupling {
                     None
                 };
                 let depth = float.map_or(0., |f| f.depth);
-                if held == [depth; 2] {
+                if held == [depth; 2] || shared && !self.fleet.owns(holders, t.point(i), party) {
                     continue;
                 }
                 changed.mark_block(i, t.level);
