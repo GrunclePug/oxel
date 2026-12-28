@@ -74,10 +74,10 @@ fn choose<'a>(cards: &'a [Card], kind: Kind, t: &Tuft) -> Option<(&'a Card, f64)
 }
 /// The tip, two pairs of shoulders, and the heel of a spray of
 /// leaves. The sheet can be markedly asymmetric about its midrib.
-pub(super) fn profile(cards: &[Card], t: &Tuft, flat: bool) -> [DVec3; 6] {
+pub(super) fn profile(cards: &[Card], kind: Kind, t: &Tuft, flat: bool) -> [DVec3; 6] {
     let [across, up] = t.sides().map(DVec3::from);
     let (foot, width) =
-        choose(cards, Kind::Leafy, t).map_or((0.5, 0.68), |(card, w)| (f64::from(card.foot[0]), w));
+        choose(cards, kind, t).map_or((0.5, 0.68), |(card, w)| (f64::from(card.foot[0]), w));
     let reverse = if t.dice(6) < 0.5 { -1. } else { 1. };
     let left = -foot * reverse * width * t.long;
     let right = (1. - foot) * reverse * width * t.long;
@@ -262,12 +262,26 @@ pub fn nut(skin: &mut Skin, bud: V3, index: usize, seed: u32) {
 }
 
 /// Snow along a bare twig, one triangle on edge.
-pub fn line(skin: &mut Skin, t: &Tuft, depth: f64) {
-    let high = scale(UP, depth.min(0.10 * t.long));
+pub fn line(skin: &mut Skin, t: &Tuft, depth: f64, flat: bool) {
+    // In the distance the narrow ridge represents the sides of the
+    // snow and some of its top. Leave a sloping face visible from above.
+    let high = depth.min(0.1 * t.long);
+    let side = if !flat {
+        0.
+    } else if t.seed & 1 == 0 {
+        0.50
+    } else {
+        -0.50
+    };
+    let high = add(scale(UP, high), scale(cross(t.out, UP), side * high));
     (skin.tone, skin.open) = (t.tone, t.open);
     let n = unit(add(UP, scale(t.away, 0.3)));
     let p = [t.at, add(t.axis(0.45), high), t.axis(0.92)];
-    let v = p.map(|p| skin.vertex(p, n, [0.; 2], t.hangs, t.limb, 0.35));
+    let v = p.map(|p| {
+        let i = skin.vertex(p, n, [0.; 2], t.hangs, t.limb, 0.35);
+        skin.part.vertices[i as usize].rim = t.rim;
+        i
+    });
     skin.face(v[0], v[1], v[2]);
 }
 /// Triangles of a cushion with so many pieces along it.
@@ -285,7 +299,14 @@ pub fn pad(skin: &mut Skin, cards: &[Card], t: &Tuft, depth: f64, rows: usize) {
         up = scale(up, -1.);
     }
     // A flat sheet has no sides that show, so it is a little wider.
-    let half = if rows < 2 { 0.42 } else { 0.36 } * broad * t.long;
+    let half = if rows < 2 {
+        0.70
+    } else if rows == 2 {
+        0.42
+    } else {
+        0.36
+    } * broad
+        * t.long;
     // No higher than it is wide, and little on what is steep.
     let high = depth.min(0.55 * half) * (0.6 + 0.4 * up[1]);
     (skin.tone, skin.open) = (t.tone, t.open);

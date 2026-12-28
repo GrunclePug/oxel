@@ -231,11 +231,19 @@ impl Skin {
         let axis = unit(sub(ends[1], ends[0]));
         let side = unit(cross(axis, [0.13, 0.31, 0.94]));
         let other = cross(axis, side);
-        let tip = self.vertex(ends[1], axis, [0., 0.], hangs, limb, 0.);
+        let long = norm(sub(ends[1], ends[0]));
+        let tip = self.vertex(ends[1], axis, [r, hangs + long], hangs, limb, 0.);
         let foot = [0., 1., 2.].map(|k| {
             let a = 2. * PI * k / 3.;
             let n = add(scale(side, a.cos()), scale(other, a.sin()));
-            self.vertex(add(ends[0], scale(n, r)), n, [0., 0.], hangs, limb, 0.)
+            self.vertex(
+                add(ends[0], scale(n, r)),
+                n,
+                [k * r, hangs],
+                hangs,
+                limb,
+                0.,
+            )
         });
         for k in 0..3 {
             self.face(foot[k], foot[(k + 1) % 3], tip)
@@ -305,8 +313,8 @@ struct Plan {
     stem: [usize; 2],
     /// Triangles for limbs, on a tree in leaf and on a bare one.
     wood: [usize; 2],
-    /// Twigs at most, in summer and under snow, and how they are cut.
-    twigs: [usize; 2],
+    /// Twigs at most, and how they are cut.
+    twigs: usize,
     cut: Cut,
     /// Cushions of snow and pieces of each, and ridges on limbs.
     pads: [usize; 2],
@@ -330,15 +338,15 @@ fn plan(tree: &Tree, detail: Detail) -> Plan {
             p(
                 [sides, rings],
                 [17_000, 26_000],
-                [3600, 2600],
+                3600,
                 cut(3, true),
                 [340, 3],
                 400,
             )
         }
-        Detail::Middle => p([8, 11], [900, 2400], [900, 520], cut(2, false), [190, 2], 0),
-        Detail::Far => p([3, 4], [18, 60], [132, 70], cut(1, false), [66, 1], 0),
-        Detail::Distant => p([3, 2], [3, 6], [25, 12], cut(1, false), [6, 1], 0),
+        Detail::Middle => p([8, 11], [900, 2400], 900, cut(2, false), [190, 2], 0),
+        Detail::Far => p([3, 4], [18, 60], 132, cut(1, false), [66, 1], 0),
+        Detail::Distant => p([3, 2], [3, 6], 25, cut(1, false), [6, 1], 0),
     }
 }
 
@@ -393,6 +401,13 @@ impl TreeModel {
         let tufts = tufts(&growth, &stand);
         let outline = super::crown::Crown::of(
             surface::cards(shape),
+            if dead {
+                Kind::Dead
+            } else if full < 0.5 {
+                Kind::Bare
+            } else {
+                Kind::Leafy
+            },
             if tree.kind.palm > 0. { &[] } else { &tufts },
         );
         Self {
@@ -435,7 +450,30 @@ fn build_mesh(model: &TreeModel, detail: Detail, mut emitted: Option<&mut Vec<Tu
     let mut dry = Skin::new(surface::dry());
     let mut bare_twigs = Skin::new(surface::twigs(shape));
     let mut white = Skin::new(surface::SNOW);
-    let plan = plan(tree, detail);
+    let mut plan = plan(tree, detail);
+    let bare = full < 0.5;
+    let wintry = snow > 0.02;
+    if bare && (!palm || tufts.is_empty()) && tufts.len() < 90 {
+        // On a snag the limbs and stem are the outline.
+        let spare = detail.budget().saturating_sub(2 * tufts.len());
+        match detail {
+            Detail::Middle => {
+                plan.wood[1] = 3700;
+                plan.stem = [14, 17];
+            }
+            Detail::Far => {
+                plan.wood[1] = spare.saturating_sub(94).max(60);
+                plan.stem = [5, 5];
+            }
+            Detail::Distant => {
+                plan.wood[1] = spare.saturating_sub(24).max(9);
+                if palm {
+                    plan.stem = [5, 4];
+                }
+            }
+            _ => {}
+        }
+    }
 
     // A bend needs more rings, or it has corners.
     let [sides, rings] = plan.stem;
@@ -451,7 +489,43 @@ fn build_mesh(model: &TreeModel, detail: Detail, mut emitted: Option<&mut Vec<Tu
     }
     let hangs = |limb, y| hanging(stand, growth, limb, y);
     let room = plan.wood[usize::from(full < 0.5)];
-    let shown = pick(&growth.boughs, detail, room);
+    let mut shown = pick(&growth.boughs, detail, room);
+    if bare && (detail == Detail::Far || detail == Detail::Distant) && tufts.len() < 90 {
+        snag(&growth.boughs, &mut shown);
+    }
+    // The silhouette of a cone with three sides is narrower than
+    // that of a round, gently tapering branch. Match the visible area
+    // of bare wood, including the fine tips between the retained limbs.
+    let spike_scale = if bare && matches!(detail, Detail::Far | Detail::Distant) {
+        let area = growth
+            .boughs
+            .iter()
+            .skip(1)
+            .flat_map(|b| b.knots.windows(2).zip(b.radii.windows(2)))
+            .map(|(k, r)| (r[0] + r[1]) * k[0].distance(k[1]))
+            .sum::<f64>();
+        let represented = shown
+            .iter()
+            .map(|&(i, _)| {
+                let b = &growth.boughs[i];
+                b.radii[0]
+                    * b.knots[0].distance(*b.knots.last().expect("each branch ends in a tip"))
+            })
+            .sum::<f64>();
+        let cap = match (stand.shrub(), detail) {
+            (true, Detail::Distant) if tufts.len() < 90 => 5.,
+            (_, Detail::Distant) => 3.1,
+            _ => 2.35,
+        };
+        let gain = if stand.shrub() && tufts.len() < 90 {
+            1.12
+        } else {
+            1.
+        };
+        (gain * area / represented.max(1e-5)).clamp(1., cap)
+    } else {
+        1.
+    };
     let mut ridges = 0;
     for (i, sides) in shown {
         let b = &growth.boughs[i];
@@ -467,7 +541,12 @@ fn build_mesh(model: &TreeModel, detail: Detail, mut emitted: Option<&mut Vec<Tu
         };
         let ends = [b.knots[0], b.knots[b.knots.len() - 1]].map(|p| p.to_array());
         if matches!(detail, Detail::Far | Detail::Distant) {
-            skin.spike(ends, b.radii[0], hangs(b.carrier, ends[0][1]), limb);
+            skin.spike(
+                ends,
+                spike_scale * b.radii[0],
+                hangs(b.carrier, ends[0][1]),
+                limb,
+            );
             continue;
         }
         let path = path(b, stand, detail);
@@ -514,13 +593,26 @@ fn build_mesh(model: &TreeModel, detail: Detail, mut emitted: Option<&mut Vec<Tu
                 foliage::frond(&mut leaf, cards, Kind::Leafy, t, rib as u8, rows, entire);
             }
         }
-        if detail == Detail::Near && tree.height > 5. {
+        if !dead && detail == Detail::Near && tree.height > 5. {
             (0..9).for_each(|i| foliage::nut(&mut twig, stand.stem(stand.top()), i, seed));
         }
     } else {
-        let few = plan.twigs[usize::from(snow > 0.)];
-        let pads = if snow <= 0.02 { 0 } else { plan.pads[0] };
-        let each = foliage::cushion(plan.pads[1]);
+        let few = plan.twigs;
+        let each = if bare {
+            1
+        } else {
+            foliage::cushion(plan.pads[1])
+        };
+        let pads = if !wintry {
+            0
+        } else {
+            let budget = room / (each + plan.cut.triangles());
+            if detail == Detail::Distant {
+                budget.min(tufts.len())
+            } else {
+                plan.pads[0].min(budget).min(tufts.len())
+            }
+        };
         let crown = &model.outline;
         let available = room.saturating_sub(pads * each);
         let mut cut = plan.cut;
@@ -530,11 +622,14 @@ fn build_mesh(model: &TreeModel, detail: Detail, mut emitted: Option<&mut Vec<Tu
                 folded: true,
             };
         }
-        if detail == Detail::Far && cut.triangles() == 2 && shape != "hazel" {
+        if !wintry && detail == Detail::Far && cut.triangles() == 2 && shape != "hazel" {
             cut.folded = true;
         }
         let all_folded = detail == Detail::Far && tufts.len() * cut.triangles() <= available;
-        let rim = crown.rim(detail);
+        let mut rim = crown.rim(detail);
+        if wintry && detail == Detail::Far {
+            rim = &rim[..14.min(rim.len())];
+        }
         let rim = &rim[..rim.len().min(available / cut.triangles())];
         let mut kept = vec![false; tufts.len()];
         for &i in rim {
@@ -608,7 +703,7 @@ fn build_mesh(model: &TreeModel, detail: Detail, mut emitted: Option<&mut Vec<Tu
                 if kind == Kind::Leafy {
                     foliage::pad(&mut white, cards, &t, snow, plan.pads[1]);
                 } else {
-                    foliage::line(&mut white, &t, snow);
+                    foliage::line(&mut white, &t, snow, detail == Detail::Distant);
                 }
             }
         }
@@ -618,6 +713,44 @@ fn build_mesh(model: &TreeModel, detail: Detail, mut emitted: Option<&mut Vec<Tu
         .map(|s| s.part)
         .filter(|p| !p.indices.is_empty())
         .collect()
+}
+
+/// After it loses its leaves, even a thin limb can be the highest
+/// point of a tree. Favour the paths to such tips along with the thickest wood.
+fn snag(boughs: &[Bough], shown: &mut [(usize, usize)]) {
+    if shown.len() + 1 >= boughs.len() || shown.is_empty() {
+        return;
+    }
+    let mut votes = vec![0u32; boughs.len()];
+    for &axis in super::crown::SIDES.iter() {
+        let mut reach = f64::NEG_INFINITY;
+        let mut tip = 0;
+        for (i, b) in boughs.iter().enumerate() {
+            let d = b.knots.last().expect("each branch ends in a tip").dot(axis);
+            if d > reach {
+                tip = i;
+                reach = d;
+            }
+        }
+        while tip > 0 {
+            votes[tip] += 1;
+            tip = boughs[tip].parent;
+        }
+    }
+    // The longest cracks between canes are closed by their thicker
+    // branches. On the sides prefer any outstanding tips.
+    let mut order: Vec<usize> = (1..boughs.len()).collect();
+    let score = |i: usize| boughs[i].radii[0] * (1. + f64::from(votes[i]).sqrt());
+    order.sort_by(|&a, &b| score(b).total_cmp(&score(a)).then(a.cmp(&b)));
+    order.truncate(shown.len());
+    order.sort_by(|&a, &b| {
+        boughs[b].radii[0]
+            .total_cmp(&boughs[a].radii[0])
+            .then(a.cmp(&b))
+    });
+    for (piece, index) in shown.iter_mut().zip(order) {
+        piece.0 = index;
+    }
 }
 
 /// Which boughs a level shows, the thickest first, and with how many sides.
@@ -878,6 +1011,14 @@ fn stem(skin: &mut Skin, stand: &Stand, [sides, count]: [usize; 2]) {
     for i in 0..=count {
         let y = high(i);
         let (middle, r) = (stand.stem(y), stem_radius(stand, y));
+        // On a bare palm nearly all the projected area belongs to
+        // the trunk. Match its mean width by preserving circumference.
+        let r = if tree.kind.palm > 0. && tree.dead > 0. && sides <= 5 {
+            let half = PI / sides as f64;
+            r * half / half.sin()
+        } else {
+            r
+        };
         let (turns, whole) = around(y);
         if i > 0 {
             // The picture shrinks along the stem as it does around it.
@@ -887,7 +1028,13 @@ fn stem(skin: &mut Skin, stand: &Stand, [sides, count]: [usize; 2]) {
         let row = (0..=sides).map(|k| {
             let a = 2. * PI * (k % sides) as f64 / sides as f64;
             let r = r * if i == count && !broken {
-                0.6
+                // At the stump of an old palm the whole terminal whorl
+                // is visible. Only its last few centimetres taper.
+                if tree.kind.palm > 0. && tree.dead > 0. && count < 10 {
+                    1.
+                } else {
+                    0.6
+                }
             } else {
                 stand.outline(y, -a)
             };
@@ -902,6 +1049,14 @@ fn stem(skin: &mut Skin, stand: &Stand, [sides, count]: [usize; 2]) {
                 turns * k as f64 / sides as f64
             } else {
                 turns / (2. * PI) * mirrored(k, sides)
+            };
+            let r = if tree.dead > 0. && sides <= 6 {
+                r * match sides {
+                    3 => 1.22,
+                    _ => 1.07,
+                }
+            } else {
+                r
             };
             let p = add(middle, [r * a.cos(), -down, -r * a.sin()]);
             (p, [u, along])

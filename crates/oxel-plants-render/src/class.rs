@@ -143,6 +143,7 @@ impl Class {
             let (parts, baked) = if pine_live {
                 let (parts, tufts) = model.with_tufts(detail);
                 if detail == Detail::Near
+                    && wanted == Levels::Finest
                     && let Some(number) = parts
                         .iter()
                         .position(|p| p.material.surface == Surface::Leaf)
@@ -184,20 +185,39 @@ impl Class {
                 least: if palm { 1. } else { least },
             }
         };
+        let snow = winter && tree.kind.palm == 0. && tree.dead == 0. && wanted != Levels::Finest;
+        let snag = tree.kind.palm == 0.
+            && tree.dead > 0.
+            && tree.dead < 10.
+            && matches!(wanted, Levels::Afar | Levels::Most);
+        let reference = snow.then(|| level(Detail::Near, 0., 0., 1.));
+        let bare = (snag && wanted == Levels::Afar).then(|| level(Detail::Middle, 0., 0., 1.));
         let mut levels = vec![];
         if wanted == Levels::Finest {
-            levels.push(level(Detail::Near, 0.032, 0.015, 0.3));
+            let until = if winter && sheds { 0.04 } else { 0.032 };
+            levels.push(level(Detail::Near, until, 0.015, 0.3));
         }
         if matches!(wanted, Levels::Most | Levels::Middle) {
             // A five-metre frond reduced to two arches differs from
             // the full curve by up to 16 cm between the joints.
-            let until = if tree.kind.palm > 0. { 0.17 } else { 0.13 };
+            let until = if tree.kind.palm > 0. {
+                0.17
+            } else if tree.dead > 0. || winter {
+                // The few exposed tips of a snag or a bare winter
+                // branch stay visible to a greater distance.
+                if tree.dead > 0. { 0.24 } else { 0.21 }
+            } else {
+                0.13
+            };
             levels.push(level(Detail::Middle, until, 0.07, 0.4));
         }
         if matches!(wanted, Levels::Most | Levels::Afar) {
             // A hazel stool is broad and nearly round, with little
             // overlap between its several leaders from above.
             let until = match tree.kind.shape {
+                _ if tree.dead > 0. => 0.76,
+                _ if winter && sheds => 0.78,
+                _ if winter => 0.65,
                 "hazel" => 0.65,
                 "spruce" => 0.55,
                 _ => 0.5,
@@ -205,11 +225,26 @@ impl Class {
             let far = level(Detail::Far, until, 0.4, 0.3);
             // These last sprays have already replaced most of the
             // crown. Dropping more of them spreads the rest past its edge.
-            let mut last = level(Detail::Distant, f32::INFINITY, 1., 1.);
-            if tree.kind.palm == 0. && tree.dead == 0. && !winter {
-                canopy::fit(&far, &mut last, &coats);
-            }
+            let last = level(Detail::Distant, f32::INFINITY, 1., 1.);
+
             levels.extend([far, last]);
+        }
+        if let Some(full) = reference {
+            canopy::snow::fit(&full, &mut levels, &coats, wanted != Levels::Afar);
+        } else if snag {
+            let at = levels.len() - 2;
+            let (middle, last) = levels.split_at_mut(at);
+            let bark = middle
+                .first()
+                .or(bare.as_ref())
+                .expect("a snag has a middle level");
+            canopy::snow::fit(bark, last, &coats, false);
+        } else if tree.kind.palm == 0. && !winter && matches!(wanted, Levels::Most | Levels::Afar) {
+            let (last, more) = levels.split_last_mut().expect("last crown");
+            let far = more.last().expect("far crown");
+            if tree.dead == 0. || last.corners.iter().filter(|v| v.cut).count() >= 24 {
+                canopy::fit(far, last, &coats)
+            }
         }
         Drawing {
             shoots,

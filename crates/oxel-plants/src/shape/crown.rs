@@ -2,7 +2,10 @@
 //! Work on the axis of each twig and the widest part of its spray.
 //! Nothing here depends on the camera or on the order in which the
 //! levels are made.
-use super::{Detail, Tuft, foliage, pictures::Card};
+use super::{
+    Detail, Tuft, foliage,
+    pictures::{Card, Kind},
+};
 use crate::math::DVec3;
 use std::sync::LazyLock;
 
@@ -39,7 +42,7 @@ impl Spray {
 /// Around the tree, with some looks from above and below. The tips
 /// which stand out from several sides come first, then other sprigs in
 /// the order they grew.
-static SIDES: LazyLock<Vec<DVec3>> = LazyLock::new(|| {
+pub(super) static SIDES: LazyLock<Vec<DVec3>> = LazyLock::new(|| {
     let mut out = vec![DVec3::Y, -DVec3::Y];
     for rise in [0., 0.35, -0.35, 0.85, -0.85, 2., -2.] {
         for k in 0..24 {
@@ -52,20 +55,21 @@ static SIDES: LazyLock<Vec<DVec3>> = LazyLock::new(|| {
 
 pub(super) struct Crown {
     cards: &'static [Card],
+    kind: Kind,
     rim: Vec<usize>,
     far: Vec<usize>,
     sides: Vec<f64>,
 }
 
 impl Crown {
-    pub fn of(cards: &'static [Card], tufts: &[Tuft]) -> Self {
+    pub fn of(cards: &'static [Card], kind: Kind, tufts: &[Tuft]) -> Self {
         let mut votes = vec![0u16; tufts.len()];
         let mut sides = vec![f64::NEG_INFINITY; SIDES.len()];
         let mut owners = vec![0; SIDES.len()];
         let mut runners = vec![(f64::NEG_INFINITY, 0); SIDES.len()];
         let sprays: Vec<_> = tufts
             .iter()
-            .map(|t| Spray::new(foliage::profile(cards, t, false)))
+            .map(|t| Spray::new(foliage::profile(cards, kind, t, false)))
             .collect();
         for (i, spray) in sprays.iter().enumerate() {
             for (k, &axis) in SIDES.iter().enumerate() {
@@ -117,6 +121,7 @@ impl Crown {
         }
         Self {
             cards,
+            kind,
             rim: select(&votes, 112),
             far,
             sides,
@@ -131,7 +136,12 @@ impl Crown {
     }
     /// Move a large interior spray inwards if it would stick out.
     pub fn fit(&self, t: &mut Tuft, detail: Detail) {
-        let spray = Spray::new(foliage::profile(self.cards, t, detail != Detail::Middle));
+        let spray = Spray::new(foliage::profile(
+            self.cards,
+            self.kind,
+            t,
+            detail != Detail::Middle,
+        ));
         let mut shift = DVec3::ZERO;
         // The margins between samples also contain leaves. Leave a
         // little space for them where large interior sprays are used.
