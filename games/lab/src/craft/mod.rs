@@ -340,6 +340,18 @@ pub struct Dot {
     pub chosen: bool,
 }
 
+/// Liquid water that actually left a craft during one coat update.
+#[derive(Clone, Copy, Debug)]
+pub struct Runoff {
+    /// Centre of the discharged mass in the world.
+    pub at: Location,
+    pub kg: f64,
+    /// Representative drop diameter in metres.
+    pub diameter: f64,
+    /// Elapsed simulation time covered by this discharge.
+    pub seconds: f64,
+}
+
 /// What frames see of a craft at a tick.
 #[derive(Clone, Debug)]
 pub struct Shown {
@@ -392,6 +404,8 @@ pub struct Shown {
     pub slots: Vec<oxel_ground::systems::Slot>,
     /// What sticks to each part, or to the craft where it has none.
     pub coats: Option<coats::Parts>,
+    /// Only the current discharge, absent between coat updates.
+    pub runoff: Option<Runoff>,
     /// The other end and fraction of the same blend as the parts.
     pub coat_from: Option<(coats::Parts, f32)>,
 }
@@ -432,6 +446,7 @@ impl Shown {
             held: None,
             slots: vec![],
             coats: None,
+            runoff: None,
             coat_from: None,
         }
     }
