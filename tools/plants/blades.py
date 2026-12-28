@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from plants.meadow import litter, moss, varieties
+from plants.meadow import litter, moss, nettle, varieties
 
 
 def tuft(name, height, radius):
@@ -149,6 +149,8 @@ def blades(data, solids=False):
         if name in (b'grass-short', b'grass-tall', b'grass-dry', b'marram'):
             points, faces, cuts = tuft(name, look[1], look[0])
             levels = [(0, size, 0, until) for size, until in cuts]
+        elif name == b'nettle':
+            _, look, points, faces, levels = nettle(points)
         elif name in (b'moss-a', b'moss-b'):
             look[1], points, faces, levels = moss(name, points)
         elif name in (b'needles', b'litter-birch', b'litter-oak'):

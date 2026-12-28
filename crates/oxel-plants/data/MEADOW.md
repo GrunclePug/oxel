@@ -5,7 +5,7 @@ occur together. The species in the last column illustrate growth habits
 found on several continents. The links go to regional floras
 and extension descriptions. Only the measurements and growth habits
 informed the geometry. The generator builds every stem, blade and
-flower in code and reuses the existing fern and moss textures.
+flower in code and reuses the existing fern, moss and nettle textures.
 
 Height is the nominal height in centimetres of one unbent model,
 including flower stems. Blade width is the full width, before folding.
@@ -55,6 +55,17 @@ summer pasture has yarrow and plantain among the grasses. A shaded
 wet bank favours ostrich fern. The hot understory has arching sword
 fern. Winter favours dry tufts, and the dry layer tints blades straw.
 The season applies to the whole stand.
+
+In a dense nettle patch the model uses 270 shoots per square metre,
+the summer count on a disturbed meadow in
+[*Preslia* 70, 1–19](https://www.preslia.cz/archive/Preslia_70_1998_1-19.pdf#page=9).
+A young shoot has six pairs of opposite serrated leaves cut from the
+existing nettle scan. The [Burke Herbarium](https://burkeherbarium.org/imagecollection/taxon.php?Taxon=Urtica+dioica)
+gives 7–15 cm for the leaves. Four shoots share a clump. At the bank
+edge the local share raised to 0.70 sets the fraction of that density.
+This exponent is an estimate from the appearance of thin fringes.
+Counting shoots avoids sowing thousands of them to fill the small
+area that a vertical sheet covers when viewed from above.
 
 ## Distance
 

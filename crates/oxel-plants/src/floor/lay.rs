@@ -170,7 +170,9 @@ static SPREADS: &[Spread] = &[
     Spread {
         kinds: &[Kind::Nettle],
         size: TALL,
-        count: |f, h| h.count(f.nettle, Kind::Nettle, TALL),
+        // Summer stands reach 270 shoots/m² (data/MEADOW.md). Each clump
+        // has four shoots. Thin them gradually along the edge of the bank.
+        count: |f, _| (270. / 4.) * f.nettle.powf(0.70),
     },
     Spread {
         kinds: &[Kind::Fir],
@@ -413,4 +415,55 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
         }
     }
     all
+}
+
+#[test]
+fn a_nettle_bank_has_a_summer_stand_of_shoots() {
+    use super::VERTEX;
+    use std::collections::BTreeSet;
+
+    let spread = SPREADS
+        .iter()
+        .find(|s| s.kinds == [Kind::Nettle])
+        .expect("nettle spread");
+    let hides = Hides::new();
+    let clumps = |nettle| {
+        (spread.count)(
+            &Floor {
+                nettle,
+                ..Floor::default()
+            },
+            &hides,
+        )
+    };
+    assert_eq!(clumps(0.), 0.);
+    let models = Models::get();
+    let look = models.look(Kind::Nettle);
+    let shoots: Vec<_> = look
+        .cuts
+        .iter()
+        .map(|cut| {
+            let first = cut.first as usize;
+            let mut feet = BTreeSet::new();
+            for &index in &models.indices[first..first + cut.count as usize] {
+                let start = (cut.base as usize + usize::from(index)) * VERTEX;
+                feet.insert(&models.corners[start + 8..start + 12]);
+            }
+            feet.len()
+        })
+        .collect();
+    let dense = clumps(1.) * shoots[0] as f64;
+    assert!(
+        (260. ..=280.).contains(&dense),
+        "{dense} shoots per square metre"
+    );
+    // The bank still has individual shoots between the bare soil and
+    // the continuous stand. Check the thin edge independently of its peak.
+    let fringe = clumps(0.1) * shoots[0] as f64;
+    assert!(
+        (45. ..=60.).contains(&fringe),
+        "{fringe} shoots on the fringe"
+    );
+    assert_eq!(shoots, [4, 3, 2, 1]);
+    assert!((0.05..=0.08).contains(&look.hides));
 }
