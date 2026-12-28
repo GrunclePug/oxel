@@ -326,6 +326,7 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-ground | `pressure_on_a_seam_is_integrated_once_per_face` | A body at a chunk boundary gets the same impulse and moment in one advance or four. Each face needs one ownership check for all its hydraulic substeps. |
 | oxel-ground | `floats_alone_need_no_vehicle_pressure_search` | A float without a vehicle needs no ownership search. A vehicle alongside gets its exact share of the pressure across a tile boundary. |
 | oxel-ground | `a_distant_pool_can_rest_at_an_invisible_turn` | A half-millimetre lean still runs nearby and rests at 40 m after the same elapsed time at two step sizes. A centimetre rise keeps running. Depth and horizontal momentum stay in each column. |
+| oxel-ground | `landing_on_dry_sand_does_not_pump_the_aquifer`, `a_cut_into_the_water_table_seeps_at_the_rate_of_sand` | Drop a pickup nose first at 14 m/s onto a beach 985 mm above the water table. A rut should stay dry. Cut 20 mm below the table and check the first inflow against the conductivity of clean sand. Both conserve water at 30, 60 and 144 Hz. |
 | oxel-ground-render | `dry_triangles_do_not_make_a_second_wet_edge` | Look down at an oblique sand bank and check for glossy dry triangles above the water. `beach_wet_band_stays_dark_and_dries_over_time` checks the film left by a receding wave. |
 
 # Driving guards

@@ -1995,6 +1995,10 @@ impl Coupling {
             let on_snow = wheel.on_snow || s.env.snow_depth > 0.004;
             let reach = if on_snow {
                 None
+            } else if c.wheel.is_none() {
+                // A rigid body's bearing pressure can exceed the static
+                // strength of the whole column. It only sweeps this far.
+                Some(c.sinkage)
             } else {
                 self.reach(&wheel, Spot { sheet: t, cell: i })
             };
