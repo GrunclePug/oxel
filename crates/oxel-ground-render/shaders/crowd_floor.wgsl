@@ -108,13 +108,13 @@ fn floor_press_in(at:vec2f, layer:i32, tex:texture_2d_array<f32>)->vec4f {
     let c=vec4f(rc.xyz,rc.w-2.*floor(0.5*rc.w));
     let d=vec4f(rd.xyz,rd.w-2.*floor(0.5*rd.w));
     var s=mix(mix(a,b,t.x),mix(c,d,t.x),t.y);
-    // Do not smear FREE (1 m) across the sharp rim of a body currently resting on the grass.
+    // Do not smear free space across the sharp rim of a body currently resting on the grass.
     if touched { s.x=min(s.x,min(min(a.x,b.x),min(c.x,d.x))); }
     return s;
 }
 /// What presses there: how high something may stand, which way it lies, and the share that lies.
 fn floor_press_at(p:vec2f, maps:FloorMaps, tex:texture_2d_array<f32>)->vec4f {
-    var s=vec4f(1.,0.,0.,0.);
+    var s=vec4f(FREE,0.,0.,0.);
     let wide=maps.pressed[1];
     let last=0.5*wide.w-1.;
     let q=(p-wide.xy)*wide.z;
@@ -143,7 +143,7 @@ fn floor_pressed_near(p:vec2f, radius:f32)->bool {
 /// How high something so tall stands there, m. Of what lies some hold the others up a little.
 fn floor_stands(press:vec4f, tall:f32)->f32 {
     let up=1.-saturate(press.w/0.72);
-    return min(press.x,tall*mix(0.06,1.,up*up));
+    return min(floor_height(press.x),tall*mix(0.06,1.,up*up));
 }
 /// Ranks near the edge are on their way out, over so much of those that are left.
 const FLOOR_SOFT=0.2;
@@ -432,7 +432,7 @@ fn floor_place_at(a:FloorIn, own:Picked, maps:FloorMaps, ground_map:texture_2d_a
     if !plant { n=normalize(vec3f(n.x-own.tilt.x*n.y,n.y,n.z-own.tilt.y*n.y)); }
     // What touches it lays it over: its stems keep their length.
     let free=(own.bits&FLOOR_FREE)!=0u;
-    var press=vec4f(1.,0.,0.,0.);
+    var press=vec4f(FREE,0.,0.,0.);
     if !free { press=floor_press_at(own.at.xz+foot,maps,pressure); }
     let tall=max(kind.size.y*own.more.y,0.01);
     let stands=clamp(floor_stands(press,tall)/tall,0.,1.);

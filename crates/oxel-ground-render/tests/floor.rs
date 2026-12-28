@@ -390,6 +390,51 @@ fn floor_motion_follows_wind_pressure_and_new_tiles() {
     }
 }
 
+/// A metre of headroom is enough for grass, but most of a reed
+/// stands above that. Its tip must stop at the actual underside.
+#[test]
+fn reeds_stand_above_a_metre_until_something_presses_them() {
+    let mut stage = Stage::new(&[at(4.5, 4.5, 0.)], [100., 200.], 0..1);
+    let mut camera = stage.beside();
+    camera.target = Location::new(4.5, 1.15, 4.5);
+    camera.pitch = 0.;
+    let set = |stage: &mut Stage, height: f32| {
+        let (mut corners, indices) = sheet();
+        for v in corners.as_chunks_mut::<24>().0 {
+            let h = f32::from(i16::from_le_bytes([v[2], v[3]]));
+            v[2..4].copy_from_slice(&((2. * height * h) as i16).to_le_bytes());
+        }
+        let mut kind = sheets([100., 200.], [1000., 2000.]);
+        kind.high = height;
+        stage
+            .meadow
+            .floor
+            .shapes(&stage.gpu, &corners, &indices, &[kind]);
+    };
+    // When bent the same plant also spreads, so measure the rows
+    // containing green rather than their total area.
+    let rows = |stage: &mut Stage| {
+        stage
+            .picture(&camera)
+            .rows()
+            .filter(|r| r.clone().any(|p| p[1] > 100))
+            .count() as f64
+    };
+    set(&mut stage, 0.5);
+    let unit = rows(&mut stage) * 2.;
+    assert!(unit > 0.);
+    set(&mut stage, 2.3);
+    let tall = rows(&mut stage) / unit;
+    stage.go_on(0.2, 30., Some(1.5));
+    let bent = rows(&mut stage) / unit;
+    stage.go_on(8., 5., None);
+    let up = rows(&mut stage) / unit;
+    eprintln!("reed height {tall:.2} m, pressed {bent:.2} m, free {up:.2} m");
+    assert!((2.15..2.45).contains(&tall));
+    assert!((1.36..1.64).contains(&bent));
+    assert!((2.15..2.45).contains(&up));
+}
+
 /// Whatever comes down on plants presses them flat, and they rise again: quickly where they
 /// were only bent, and hardly where they were crushed. How often pictures are drawn makes no
 /// difference.

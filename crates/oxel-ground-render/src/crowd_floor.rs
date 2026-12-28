@@ -55,7 +55,19 @@ const BLOCK: u32 = 4;
 const BLOCKS: u32 = PRESS_SIDE / BLOCK;
 /// The same for the shaders. A bit answers also for so much around its block, m.
 fn blocks() -> String {
-    format!("const BLOCK={BLOCK}.; const BLOCKS={BLOCKS}; const BLOCK_NEAR=1.5;")
+    // Keep 0..0.75 m at the original scale for short grass and ruts,
+    // including their spring time and the averaging in the coarse map.
+    // The top quarter of the range opens smoothly out to 4 m for reeds.
+    format!(
+        "const BLOCK={BLOCK}.; const BLOCKS={BLOCKS}; const BLOCK_NEAR=1.5;
+         const FREE=1.;
+         const ROOM=4.;
+         const CURVE=(ROOM-FREE)/0.0625;
+         fn floor_height(x:f32)->f32 {{
+             let above=max(x-0.75,0.);
+             return x+CURVE*above*above;
+         }}"
+    )
 }
 /// Bodies count from so far below the eye, m, and up to as far above it.
 const DEEP: f32 = 60.;
