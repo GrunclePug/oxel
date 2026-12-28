@@ -30,7 +30,7 @@ fn dry_triangles_do_not_make_a_second_wet_edge() {
             return vec3f(m.film,0.,0.);
         }"
         .into(),
-        water: "fn style_water(w:Water)->vec3f { return vec3f(0.,0.,1.); }".into(),
+        water: "fn style_water(w:Water)->vec3f { return vec3f(0.,behind_at(w.uv).r,1.); }".into(),
         finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
         ..Style::natural()
     };
@@ -44,6 +44,7 @@ fn dry_triangles_do_not_make_a_second_wet_edge() {
     );
     let mut dry = 0;
     let mut wet = 0;
+    let mut double = 0;
     for i in -80..=80 {
         let x = f64::from(i) * 0.01;
         for j in -12..45 {
@@ -54,14 +55,17 @@ fn dry_triangles_do_not_make_a_second_wet_edge() {
             if bed(x, z) > 0.028 && pixel[0] > 25 {
                 dry += 1;
             }
+            if pixel[2] > 160 && pixel[1] > 25 && bed(x, z) < -0.005 {
+                double += 1;
+            }
             if bed(x, z) < -0.01 && pixel[2] > 160 {
                 wet += 1;
             }
         }
     }
     assert!(
-        wet > 500 && dry < 10,
-        "{wet} water samples, {dry} glossy dry samples"
+        wet > 500 && dry < 10 && double < 10,
+        "{wet} water samples, {dry} glossy dry samples, {double} film under water"
     );
 }
 

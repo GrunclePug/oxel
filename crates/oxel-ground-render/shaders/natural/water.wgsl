@@ -156,9 +156,9 @@ fn style_water(w:Water) -> vec3f {
     let clouds=water_clouds(w,n);
     let through=(under+water_out(body.shine*(1.-trans)*(1.-cloud.sent)+cloud.sent)*inside*0.31831)*clouds.a+clouds.rgb;
     let reflected=water_reflect_aniso(w.p,n,reflect(-v,n),v,var_uc,ripples.cone_var_uc,w.pixel,w.uv*frame.viewport.xy);
-    let sandy=w.soil*(1.-w.paved);
-    let thin_fade=smoothstep(0.,max(1e-5,max(0.024*sandy,w.edge*1.25)),d_eff);
-    let coverage=smoothstep(1e-5,1e-5+max(1e-5,w.edge*0.75),d)*stand*mix(1.,thin_fade,sandy);
+    // water_stands already measures the exposed area between grains.
+    // Only filter the crossing of the waterline within this pixel.
+    let coverage=smoothstep(1e-5,1e-5+max(1e-5,w.edge*0.75),d)*stand;
     var whole=mix(through,reflected,water_mirrors(nv,view_var.x))+water_glint_aniso(w,n,var_uc+ripples.cone_var_uc)+local_w.glint;
     if foam.x>0.001 {
         // Light meets some 4 mm of the water in its films before it comes back, by

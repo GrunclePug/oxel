@@ -818,13 +818,14 @@ fn style_ground(g:Ground)->Material {
     // where vertices are metres apart, only rain makes a film (`weathered.wgsl`).
     let coarse=(1.-smoothstep(0.25,0.6,g.mineral.w+0.5*g.mineral.z))*g.soil;
     let wide=max(coarse,smoothstep(0.4,1.2,g.spacing));
-    let open=1.-smoothstep(0.002,0.012,g.water);
+    let rise=0.002724/max(frame.ripples[2].w,0.05);
+    let open=1.-smoothstep(0.,rise,g.water);
     // Capillary suction darkens a few centimetres of sand. Free water only
-    // climbs about one capillary length. It breaks up on individual grains.
+    // climbs about one capillary length. The wider pores of coarse
+    // soil take it in. Under a pool the free surface owns the glint.
     let damp_sheen=0.6*swash_soil*smoothstep(mix(0.65,0.92,wide),1.,cap_wet)*open*(1.-g.rained)*(1.-mat);
     layer.rough=mix(layer.rough,min(layer.rough,0.56),damp_sheen);
-    let rise=0.002724/max(frame.ripples[2].w,0.05);
-    let meniscus=smoothstep(-rise,0.,g.water)*saturate(0.8-0.3*d.n);
+    let meniscus=smoothstep(-rise,0.,g.water)*saturate(0.8-0.3*d.n)*(1.-wide);
     var film=0.85*swash_soil*max(swash_film,meniscus*cap_wet)*open*(1.-g.rained)*(1.-mat);
     layer.rough=mix(layer.rough,0.22,film);
     if g.rained>0. {
