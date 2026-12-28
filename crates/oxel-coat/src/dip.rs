@@ -308,32 +308,26 @@ impl Floor {
         self.tops.clear();
         let mut all_bare = true;
         self.columns.clear();
-        // With no guarantee of constant-height cells, samples at widely
-        // spaced centres cannot rule out a narrow stream between them.
-        if bed.grid().is_none() {
-            self.grid = None;
+        self.grid = bed.grid().and_then(|(side, offset)| {
+            let start = [0, 1].map(|k| ((lo[k] + offset[k]) / side).floor() * side - offset[k]);
+            let count = [0, 1].map(|k| ((hi[k] - start[k]) / side).floor() as usize + 1);
+            // Keep the scratch bounded on very large objects.
+            (count[0].saturating_mul(count[1]) <= 8192).then_some(Grid {
+                side,
+                low: start,
+                count,
+            })
+        });
+        // Coarse samples can miss a narrow stream, including when a
+        // very fine grid will not fit. Fall back to exact spot queries.
+        let Some(grid) = self.grid else {
             self.max_ceiling = f64::INFINITY;
             self.all_bare = false;
             self.ceilings.clear();
             self.ceilings
                 .resize(self.count[0] * self.count[1], f64::INFINITY);
             return lowest;
-        }
-        self.grid = bed.grid().and_then(|(side, offset)| {
-            let start = [0, 1].map(|k| ((lo[k] + offset[k]) / side).floor() * side - offset[k]);
-            let count = [0, 1].map(|k| ((hi[k] - start[k]) / side).floor() as usize + 1);
-            // Keep the scratch bounded on very large objects.
-            (count[0].saturating_mul(count[1]) <= 4096).then_some(Grid {
-                side,
-                low: start,
-                count,
-            })
-        });
-        let grid = self.grid.unwrap_or(Grid {
-            side: self.side,
-            low: self.low,
-            count: self.count,
-        });
+        };
         self.tops
             .resize(self.count[0] * self.count[1], f64::NEG_INFINITY);
         for z in 0..grid.count[1] {
@@ -341,13 +335,11 @@ impl Floor {
                 let [x, z] =
                     [(x, 0), (z, 1)].map(|(n, k)| grid.low[k] + (n as f64 + 0.5) * grid.side);
                 let sample = bed.bare_under([x, mid_y, z]);
-                if self.grid.is_some() {
-                    self.columns.push(sample.map(|(mut u, _)| {
-                        u.ground += mid_y;
-                        u.water += mid_y;
-                        u
-                    }));
-                }
+                self.columns.push(sample.map(|(mut u, _)| {
+                    u.ground += mid_y;
+                    u.water += mid_y;
+                    u
+                }));
                 if let Some((u, bare)) = sample {
                     all_bare &= bare && u.water.is_infinite();
                     let cell = self.index([x, mid_y, z]);

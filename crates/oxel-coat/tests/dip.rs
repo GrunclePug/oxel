@@ -554,3 +554,65 @@ fn a_gentle_current_picks_up_sand_before_clay_or_gravel() {
         assert!(losses[1] < 0.002 && losses[2] < 0.0001);
     }
 }
+
+/// At a diagonal a pickup's horizontal box can cover more than four
+/// thousand cells even though only one narrow channel holds water.
+#[test]
+fn one_wet_row_survives_a_wide_sweep() {
+    struct Channel {
+        bed: Flat,
+        grid: Option<f64>,
+    }
+    impl Bed for Channel {
+        fn grid(&self) -> Option<(f64, [f64; 2])> {
+            self.grid.map(|side| (side, [0.; 2]))
+        }
+        fn under(&self, at: Vec3) -> Option<Under> {
+            let mut u = self.bed.under(at)?;
+            if !(0.07..0.14).contains(&at[2]) {
+                u.water = f64::NEG_INFINITY;
+            }
+            Some(u)
+        }
+        fn top(&self, at: Vec3, deep: f32) -> (Stock, f32) {
+            self.bed.top(at, deep)
+        }
+        fn take(&mut self, at: Vec3, kg: [f64; STUFFS]) -> [f64; STUFFS] {
+            assert!((0.07..0.14).contains(&at[2]), "{at:?}");
+            self.bed.take(at, kg)
+        }
+        fn give(&mut self, at: Vec3, v: Vec3, kg: [f64; STUFFS]) {
+            self.bed.give(at, v, kg);
+        }
+    }
+    let skin = surface(&Mesh::block([5., 0.08, 5.], 0.5), 0.039);
+    let picked_up = |grid| {
+        let mut coat = Coat::new(skin.clone(), Base::PAINT);
+        let mut pond = Channel {
+            bed: Flat {
+                water: 0.6,
+                ..Flat::soil(Stuff::Sand, 0.)
+            },
+            grid,
+        };
+        for y in [0.45, 0.85] {
+            let motion = Motion {
+                at: [0., y, 0.],
+                velocity: [0., 1., 0.],
+                ..Motion::default()
+            };
+            dip(&mut coat, &motion, &mut pond, 1. / 60.);
+        }
+        assert!(coat.kg() > 0.002, "missed the channel at {grid:?} m");
+        assert_eq!(
+            on(&coat, |s| !(0.07..0.14).contains(&f64::from(s.at[2])))[0],
+            0.
+        );
+        assert!((coat.kg() + pond.bed.sum()).abs() < 1e-9);
+        coat.steps()
+    };
+    let exact = picked_up(None);
+    assert_eq!(picked_up(Some(0.07)), exact);
+    // Even when the fine grid exceeds the scratch budget.
+    assert_eq!(picked_up(Some(0.01)), exact);
+}
