@@ -1,5 +1,6 @@
 //! Connect the ears of the current window to the ticking world. Replays and
 //! background worlds have no connection and never open an audio device.
+mod air;
 mod contacts;
 #[cfg(test)]
 mod tests;
@@ -152,17 +153,17 @@ impl Ears {
         let below = world.sample(at);
         let above = at.local[1] - below.height - below.water;
         mix.underwater = below.water > 0. && above < 0.;
-        let wind = DVec3::from(world.wind_at(at, above.max(0.))) - velocity;
-        tick.weather = Weather {
-            wind: if mix.underwater || mix.cab {
-                0.
-            } else {
-                wind.length() as f32
-            },
-            rain: report.falling.rain as f32,
-            roof: mix.cab || report.falling.misses(at),
-            water: below.water > 0.,
-        };
+        tick.weather = contacts.surroundings.weather(
+            world,
+            report,
+            &self.listener,
+            at,
+            self.follows
+                .filter(|(card, _)| *card == here.card)
+                .map(|_| velocity),
+            mix.cab,
+            mix.underwater,
+        );
         let mut nearest_wake = f64::INFINITY;
         for ((card, craft), shown) in crafts.iter().zip(report.crafts.iter()) {
             if shown.at.chart != at.chart || airless(shown) {

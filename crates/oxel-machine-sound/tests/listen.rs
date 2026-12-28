@@ -134,10 +134,11 @@ fn several_engines_in_rain_take_no_memory_and_cannot_overload() {
     let mut tick = Tick {
         machines: [running(); 12],
         weather: Weather {
-            wind: 25.,
+            wind: glam::Vec3::Z * 25.,
             rain: 0.02,
             roof: true,
             water: false,
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -246,9 +247,10 @@ fn knocks_rain_wake_and_rockets_share_the_callback_without_allocating() {
         }; 3],
         weather: Weather {
             rain: 0.01,
-            wind: 20.,
+            wind: glam::Vec3::Z * 20.,
             water: true,
             roof: false,
+            ..Default::default()
         },
         ..Default::default()
     };

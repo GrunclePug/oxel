@@ -39,6 +39,7 @@ fn floor(world: &Domain, at: Location) -> Material {
 #[derive(Default)]
 pub(super) struct Contacts {
     pub events: Events,
+    pub surroundings: super::air::Surroundings,
     previous: Option<Time>,
     steps: Option<(u64, [bool; 2])>,
     // The outboards share one lever at the helm.

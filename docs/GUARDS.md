@@ -47,3 +47,8 @@ Run these with the simulation profile of nextest.
 | oxel-vehicle | `an_engine_without_a_driver_stops_and_starts_again` | Every engine of the fleet runs down once nobody runs it, and starts within three seconds. |
 | oxel-lab | `the_wheel_zooms_out_of_a_craft_and_back` | One step beyond the whole field of view leaves the cab, and one nearer than the window goes in. |
 | oxel-lab | `both_pedals_work_at_once` | W with S is gas against the rear brake, and W with Space gas against all of them. |
+
+## Wind at the listener
+
+- `a_turn_exchanges_windward_and_lee_ears_and_a_cab_shields_both` checks both wind directions and the energy behind closed glass.
+- `a_wall_shelters_the_ear_but_its_own_body_does_not` checks a crossing, a miss and an endpoint inside a solid.
