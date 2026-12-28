@@ -240,7 +240,10 @@ fn floor_put(p:Picked) {
         let pixels=0.010*grown*frame.picture.undergrowth_detail_of_plants/max(floor_view.base.w*depth,1e-6);
         let share=smoothstep(0.18,1.35,pixels);
         pieces=share*share;
-        spread=1./(0.085+0.915*pieces);
+        // The tuft itself also spreads. A broad blade must still be narrow
+        // beside its height, even where only five stand for the whole tuft.
+        let widest=0.16*kind.size.y*high/max(0.016*across,1e-5);
+        spread=min(widest,1./(0.085+0.915*pieces));
     }
     let first=u32(kind.size.w);
     let last=u32(kind.lush.w)-1u;
@@ -257,8 +260,8 @@ fn floor_put(p:Picked) {
         seen=seen && dot(floor_view.sides[i],vec4f(middle,1.))>-radius;
     }
     if !seen && flat>=30. { return; }
-    let even=far>60. || (blade && pieces<0.2);
-    if kind.size.z>0.5 || even {
+    let even=select(far>60.,pieces<=0.2,blade);
+    if kind.size.z>0.5 || even || (blade && pieces<0.4) {
         let e=clamp(0.5*kind.size.x*grown,0.15,0.8);
         p.bits|=select(0u,FLOOR_EVEN,even);
         let x=floor_lies(at+vec2f(e,0.));
@@ -419,7 +422,12 @@ fn floor_place_at(a:FloorIn, own:Picked, maps:FloorMaps, ground_map:texture_2d_a
         ground+=dot(own.tilt,foot);
     } else {
         let lies=floor_lies_on(own.at.xz+foot,maps,ground_map);
-        if lies.w<0. { ground=lies.x; }
+        if lies.w<0. {
+            ground=lies.x;
+            if kind.size.z<0. && own.more.z<0.4 {
+                ground=mix(own.at.y+dot(own.tilt,foot),ground,smoothstep(0.2,0.4,own.more.z));
+            }
+        }
     }
     if !plant { n=normalize(vec3f(n.x-own.tilt.x*n.y,n.y,n.z-own.tilt.y*n.y)); }
     // What touches it lays it over: its stems keep their length.
