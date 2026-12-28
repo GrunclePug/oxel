@@ -29,6 +29,10 @@ fn mix() -> Mix {
 }
 
 fn render(hz: usize, speed: f32, change: impl Fn(f32, &mut Machine)) -> Vec<f32> {
+    render_mix(hz, Mix { speed, ..mix() }, change)
+}
+
+fn render_mix(hz: usize, settings: Mix, change: impl Fn(f32, &mut Machine)) -> Vec<f32> {
     let (mut tx, mut play) = Playback::new(Traffic::<1>::default());
     let mut pcm = vec![0.; 4 * RATE];
     let mut machine = running();
@@ -38,7 +42,7 @@ fn render(hz: usize, speed: f32, change: impl Fn(f32, &mut Machine)) -> Vec<f32>
             machines: [machine],
             ..Default::default()
         };
-        tx.write((tick, Mix { speed, ..mix() }));
+        tx.write((tick, settings));
         play.fill(block);
     }
     pcm.into_iter().step_by(2).collect()
@@ -263,7 +267,7 @@ fn knocks_rain_wake_and_rockets_share_the_callback_without_allocating() {
 }
 
 /// Integrate one-sided power in 25 Hz bins over the settled second.
-fn spectrum(pcm: &[f32]) -> (f64, f64, f64) {
+fn spectrum(pcm: &[f32]) -> (f64, f64, f64, f64) {
     const N: usize = RATE / 25;
     let windowed: Vec<_> = pcm[RATE..]
         .iter()
@@ -276,6 +280,7 @@ fn spectrum(pcm: &[f32]) -> (f64, f64, f64) {
     let mut total = 0_f64;
     let mut high = 0.;
     let mut presence = 0.;
+    let mut bass = 0.;
     let mut moment = 0.;
     for bin in 1..=N / 2 {
         let hz = (bin * 25) as f64;
@@ -287,6 +292,9 @@ fn spectrum(pcm: &[f32]) -> (f64, f64, f64) {
                 (a, b) = (cos * a - sin * b + sample, sin * a + cos * b);
             }
             let power = a * a + b * b;
+            if hz < 200. {
+                bass += power;
+            }
             if hz > 2000. {
                 high += power;
                 if hz <= 4000. {
@@ -301,6 +309,7 @@ fn spectrum(pcm: &[f32]) -> (f64, f64, f64) {
         moment / total,
         10. * libm::log10(high / total),
         10. * libm::log10(presence / total),
+        bass / total,
     )
 }
 
@@ -312,8 +321,8 @@ fn idle_has_overtones_and_load_keeps_detail_without_hiss() {
         m.drive.load = 0.;
     });
     let pull = render(60, 1., |_, m| m.drive.load = 1.);
-    let (centre, _, _) = spectrum(&idle);
-    let (_, high, _) = spectrum(&pull);
+    let (centre, _, _, _) = spectrum(&idle);
+    let (_, high, _, _) = spectrum(&pull);
     println!("Idle centre {centre:.1} Hz, loaded power above 2 kHz {high:.1} dB");
     assert!(centre > 125.);
     // Stay near the V6 acceleration median in engines/README.md. A
@@ -448,14 +457,55 @@ fn starter_overrun_and_limiter_follow_fuel_without_losing_speed() {
 }
 
 #[test]
-fn fast_pull_has_exhaust_energy_between_two_and_four_khz() {
+fn pickup_keeps_the_low_orders_and_the_open_air_detail() {
     let mut v = Vehicle::new(fleet::pickup());
-    v.power.drive.crank = oxel_burn::piston::rpm(4800.);
-    v.power.drive.motor.p = 0.94 * v.power.drive.motor.air.pressure;
-    v.power.drive.motor.pedal.gas = 1.;
-    let drive = Machine::vehicle(Path::default(), &v).drive;
-    let pull = render(60, 1., |_, m| m.drive = drive);
-    let (_, _, band) = spectrum(&pull);
-    println!("Fast pull 2–4 kHz {band:.1} dB");
-    assert!((-16. ..=-8.).contains(&band), "{band}");
+    let offsets = Machine::engine_offsets(&v);
+    let paths =
+        offsets.map(|p| Path::new(&Listener::default(), p + 7. * DVec3::Z, DVec3::ZERO, false));
+    // The pass in engines/README.md has 49–53% below 200 Hz, and
+    // −19 to −15 dB between 2 and 4 kHz. Allow for the moving mic
+    // position relative to the truck and the unknown gear.
+    for rpm in [4300., 4800., 5250.] {
+        v.power.drive.crank = oxel_burn::piston::rpm(rpm);
+        v.power.drive.motor.p = 0.94 * v.power.drive.motor.air.pressure;
+        v.power.drive.motor.pedal.gas = 1.;
+        let drive = Machine::vehicle(Path::default(), &v).drive;
+        let pull = render(60, 1., |_, m| {
+            m.drive = drive;
+            m.engine_paths = Some(paths);
+        });
+        let (centre, _, band, bass) = spectrum(&pull);
+        println!("{rpm} rpm, {centre:.0} Hz, 2–4 kHz {band:.1} dB, bass {bass:.2}");
+        assert!((0.25..=0.70).contains(&bass));
+        assert!((200. ..=610.).contains(&centre));
+        assert!((-24. ..=-12.).contains(&band));
+    }
+}
+
+#[test]
+fn cruising_in_the_pickup_cab_keeps_the_firing_note_and_overtones() {
+    let offsets = Machine::engine_offsets(&Vehicle::new(fleet::pickup()));
+    let paths = offsets.map(|p| {
+        Path::new(
+            &Listener::default(),
+            p - DVec3::new(-0.35, 0.68, 0.12),
+            DVec3::ZERO,
+            false,
+        )
+    });
+    let cruise = render_mix(60, Mix { cab: true, ..mix() }, |_, m| {
+        m.engine_paths = Some(paths);
+        m.drive = Drive {
+            hz: 67.5,
+            pipe: 4.11,
+            load: 0.18,
+            ..Default::default()
+        };
+    });
+    let (centre, high, _, bass) = spectrum(&cruise);
+    println!("Cruise {centre:.0} Hz, treble {high:.1} dB, bass {bass:.2}");
+    // Open-window V6 cab recording, with room for the closed cab filter.
+    assert!((145. ..=290.).contains(&centre));
+    assert!((0.25..=0.78).contains(&bass));
+    assert!((-35. ..=-23.).contains(&high));
 }
