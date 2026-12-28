@@ -21,7 +21,6 @@
   of identical pulses gives zero and uncorrelated noise approaches one.
 - `starter_overrun_and_limiter_follow_fuel_without_losing_speed` checks
   the distinction between a moving crank and a firing engine.
-||||||| parent of 803403b5 (Draw curved grass and keep visible stones)
 # Rendering guards
 
 Run these with the simulation profile of nextest.
@@ -34,3 +33,13 @@ Run these with the simulation profile of nextest.
 | oxel-props-render | `a_pixel_wide_rock_is_whole_even_at_the_side_of_the_picture` | A one-pixel diameter remains outside the fade band at the centre and edge of a 5120 × 1440 view, including beyond the shadow rays. |
 | oxel-ground-render | `floor_motion_follows_wind_pressure_and_new_tiles` | Wind and pressure move the previous positions of both opaque blades and cutouts. A new tile starts without history. |
 | oxel-lab | `every_surface_has_motion_and_a_picture_test` | The solid floor writes motion, and its shadow fragment only writes depth. |
+
+# Driving guards
+
+| Crate | Test | What it checks |
+| --- | --- | --- |
+| oxel-vehicle | `an_engine_revs_against_the_brakes` | Gas and brake are two pedals: the engine revs up and the car stays. |
+| oxel-vehicle | `the_pedal_back_brakes_the_rear_axle_and_then_reverses` | On the move it holds the rear axle alone, and near a stand it is the reverse gear. |
+| oxel-vehicle | `an_engine_without_a_driver_stops_and_starts_again` | Every engine of the fleet runs down once nobody runs it, and starts within three seconds. |
+| oxel-lab | `the_wheel_zooms_out_of_a_craft_and_back` | One step beyond the whole field of view leaves the cab, and one nearer than the window goes in. |
+| oxel-lab | `both_pedals_work_at_once` | W with S is gas against the rear brake, and W with Space gas against all of them. |
