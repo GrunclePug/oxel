@@ -595,9 +595,18 @@ impl Fluid {
                     let limit = supply.min(flat + fall * s.length / (8. * dt));
                     rate.clamp(-limit, limit)
                 };
-                let q = rate(a, b, s.a);
-                let r = rate(b, a, s.b);
-                let volume = dt * s.length * (q.max(0.) + r.min(0.));
+                // A column can only give to the face downstream of it.
+                let q = if [a.water.vx, a.water.vz][edge.axis] > 0. {
+                    rate(a, b, s.a)
+                } else {
+                    0.
+                };
+                let r = if [b.water.vx, b.water.vz][edge.axis] < 0. {
+                    rate(b, a, s.b)
+                } else {
+                    0.
+                };
+                let volume = dt * s.length * (q + r);
                 if volume == 0. {
                     continue;
                 }

@@ -154,6 +154,12 @@ impl Column {
         if self.soil[1] <= 0. || self.snow_depth > 0. || w.depth <= 0. || u == 0. {
             return 0.;
         }
+        // In water at least 100 grains deep the logarithmic drag is
+        // below 1/200. On a grade of at most 1 in 4 the threshold is
+        // still above half its level value. Most of a wake is weaker.
+        if w.depth >= 100. * diameter && fall.abs() <= 0.25 && speed2 <= 100. * critical {
+            return 0.;
+        }
         let drag = bed_drag(w.depth, diameter / 12.);
         let pull = drag * speed2;
         let down = fall * u.signum();
