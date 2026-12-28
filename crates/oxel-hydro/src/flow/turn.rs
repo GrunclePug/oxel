@@ -44,6 +44,8 @@ pub struct Out {
     crosses: Vec<Cross>,
     /// Loads that go along, m³, where any do.
     loads: Vec<Cargo>,
+    /// Pressure impulses in face order, drained before collection.
+    pub(super) presses: Vec<super::Press>,
 }
 /// The part of the step for which the water of each cell of a chunk runs, by the
 /// slot of the chunk, where some cell would lose too much.
