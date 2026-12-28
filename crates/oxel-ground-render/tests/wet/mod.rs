@@ -1671,3 +1671,50 @@ fn a_thin_rail_has_a_thin_reflection() {
         );
     }
 }
+
+/// A fold in a pressed sill can join a face seen almost edge-on to
+/// another facing the eye. Inverse depth changes slope there without
+/// jumping at the point halfway between two pixel centres.
+#[test]
+fn depth_stays_continuous_where_two_faces_meet() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|[x, z]: [f64; 2]| Column {
+        height: -0.09 + (z + 0.05 * x).clamp(-1., 0.),
+        water_level: Some(0.),
+        ..Column::default()
+    });
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
+            let p=floor(w.uv*frame.viewport.xy)+0.5;
+            let d=vec2f(0.,1.);
+            let a=behind_depth((p-d)*frame.viewport.zw);
+            let b=behind_depth(p*frame.viewport.zw);
+            let c=behind_depth((p+d)*frame.viewport.zw);
+            let e=behind_depth((p+2.*d)*frame.viewport.zw);
+            let slope=c-b;
+            if a<=0. || slope<0.006*c || slope>0.1*c || b<=a || e<=c {
+                return vec3f(0.);
+            }
+            let lo=min(b-a,e-c);
+            let hi=max(b-a,e-c);
+            if lo>0.2*slope || hi<0.65*slope || hi>1.5*slope { return vec3f(0.); }
+            let x=water_depth((p+0.49*d)*frame.viewport.zw);
+            let y=water_depth((p+0.51*d)*frame.viewport.zw);
+            return vec3f(select(0.,1.,abs(y-x)>0.08*slope),1.,1.);
+        }",
+    );
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .expect("a view of the fold");
+    for pitch in [0.08, 0.11, 0.14] {
+        let image = stage.seen(&view(pitch, 4.), SIZE, &[]).expect("a picture");
+        let (mut jumps, mut n) = (0, 0);
+        for p in image.pixels().filter(|p| p[1] > 230 && p[2] > 230) {
+            jumps += usize::from(p[0] > 180);
+            n += 1;
+        }
+        println!("pitch {pitch} shows {jumps} jumps at {n} folds");
+        assert!(n > 30 && jumps * 100 < n, "{jumps} jumps at {n} folds");
+    }
+}
