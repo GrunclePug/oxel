@@ -84,6 +84,8 @@ Run these with the simulation profile of nextest.
 | oxel-ground | `leaving_stops_even_the_first_row_of_far_land` | An abandoned read stops before another column, even mid-row, and appends no partial rectangle. |
 | oxel-ground-render | `all_the_boxes_let_go_when_the_picture_leaves` | Leaving a world cancels work in progress and waiting requests before the loaders join. In a live High view of Planet at River bay, drive, quit while the land loads and reopen the same store. Check exit within two seconds and probe the last stretch of ruts after reloading. |
 | oxel-ground-render | `closing_during_the_first_scan_skips_the_rest` | When the window closes in the opening view, stop decoding scans between layers. Repeat the live Planet exit during the first picture, shader compilation and handover. |
+| oxel-ground | `closing_during_the_first_look_leaves_the_next_rows_unread`, `closing_between_read_and_draw_discards_the_unfinished_grid` | Closing a live grid stops both passes before taking more rows and leaves no partly updated picture. |
+| oxel-lab | `closing_either_prevents_the_first_save_or_waits_for_it`, `the_starting_wheel_loads_before_the_first_contact` | Closing during startup either prevents the slot from opening or waits for it. Also quit just after travelling and reopen each visited slot. Even with a cold shader cache the Linux process must return success within two seconds. |
 | oxel-ground | `a_live_print_sends_only_its_changed_cells` | One new tyre mark changes just its cell. A veil keeps the existing allocation and changes no shape. Removing a mark still clears the old shape. |
 | oxel-lab | `every_surface_has_motion_and_a_picture_test` | The solid floor writes motion, and its shadow fragment only writes depth. |
 

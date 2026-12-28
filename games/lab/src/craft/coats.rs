@@ -308,6 +308,11 @@ pub struct Wardrobe {
 }
 impl Drop for Wardrobe {
     fn drop(&mut self) {
+        // These jobs only cut unused shapes from their own geometry. They
+        // hold neither the live coats nor the writer nor a graphics device.
+        if crate::desktop::closing() {
+            return;
+        }
         let refits = self.fitted.values_mut().filter_map(|f| f.making.take());
         for job in self
             .asked

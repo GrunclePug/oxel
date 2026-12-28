@@ -24,10 +24,18 @@ impl Deref for Landscape {
     }
 }
 
-#[derive(Default)]
 pub struct Draft {
     mesh: Mesh,
     detail: Detail,
+}
+
+impl Default for Draft {
+    fn default() -> Self {
+        Self {
+            mesh: Mesh::until(crate::desktop::CLOSING.clone()),
+            detail: Detail::Opening,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -101,7 +109,7 @@ impl Draft {
             self.detail = Detail::Ready;
             return;
         }
-        let mut fine = Mesh::default();
+        let mut fine = Mesh::until(crate::desktop::CLOSING.clone());
         view.world
             .look(view.centre, view.radius_m, view.detail, &mut fine);
         let stop = Arc::<AtomicBool>::default();

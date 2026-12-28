@@ -5,7 +5,7 @@ use crate::{
     display::Display,
     field::{Command, Field, Files},
     game::Game,
-    making::{Job, Land, Making, Place, Step, Steps, Travels},
+    making::{Job, Making, Place, Step, Steps, Travels},
     options::Options,
     pad::Reader,
     stage::{Picture, begin},
@@ -27,7 +27,8 @@ use std::{
     mem::replace,
     panic::resume_unwind,
     sync::{
-        Arc,
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, Sender, channel},
     },
     time::{Duration, Instant},
@@ -43,6 +44,14 @@ use winit::{
 
 /// Between two pictures of the opening, which leave the processors to those who make the world.
 const CALM: Duration = Duration::from_millis(33);
+
+// There is one event loop per process. Only its final close can leave
+// speculative CPU work behind, never a change of map or settings.
+pub(crate) static CLOSING: LazyLock<Arc<AtomicBool>> = LazyLock::new(Arc::default);
+
+pub(crate) fn closing() -> bool {
+    CLOSING.load(Ordering::Relaxed)
+}
 
 pub fn run(mut options: Options) -> Result<()> {
     // The time of the start counts from here.
@@ -62,7 +71,7 @@ pub fn run(mut options: Options) -> Result<()> {
         let (options, habits, steps) = (options.clone(), habits.clone(), steps.clone());
         let nursery = nursery.clone();
         move || {
-            let world = Play::world(&options, &habits, &nursery, &grows, &steps.land);
+            let world = Play::world(&options, &habits, &nursery, &grows, &steps);
             steps.done(Step::Ground);
             world
         }
@@ -86,7 +95,7 @@ pub fn run(mut options: Options) -> Result<()> {
     // arrival owns the previous world's farewell until the slot is released.
     app.leave();
     if let Some(last) = app.farewell.take() {
-        drop(last.take());
+        last.take().unwrap_or_else(|panic| resume_unwind(panic));
     }
     if let Some(begun) = app.begun.take() {
         drop(begun.instance.take());
@@ -115,31 +124,39 @@ struct Application {
     options: Options,
     begun: Option<Begun>,
     active: Option<Session>,
-    /// The window is gone, and somebody waits for those who still use the card.
+    /// The window is gone. The last tick and its save must finish.
     farewell: Option<Making<()>>,
     error: Option<anyhow::Error>,
 }
 impl Application {
-    /// Closes the window at once. The driver crashes when the program ends while one of our
-    /// threads has it compile shaders, so the end waits for them without a window.
+    /// No draw owns a save. Let the world close while the last shaders are
+    /// still compiling. The card stays with the renderer right to the end.
     fn leave(&mut self) {
         let Some(Session { phase, gpu, .. }) = self.active.take() else {
             return;
         };
+        CLOSING.store(true, Ordering::Relaxed);
         gpu.stop_loading();
         self.farewell = Some(Making::start("lab-farewell", move || {
             match phase {
                 Phase::Opening(opening) => {
-                    opening.steps.give_up();
-                    // What it says is of no use to anybody now.
-                    drop(opening.play.map(Making::take));
+                    if opening.steps.give_up() {
+                        // The slot may already be saving its first contact.
+                        drop(opening.play.map(Making::take));
+                    }
                 }
                 Phase::Playing(mut play) => {
                     play.note();
-                    play.stage.rest();
+                    let mut stage = play.stage;
+                    let _graphics = Making::start("lab-release", move || {
+                        stage.rest();
+                        drop(stage);
+                        drop(gpu);
+                    });
+                    // Dropping the rest of Play joins the clock and the
+                    // writers of this world and any it travelled through.
                 }
             }
-            drop(gpu);
         }));
     }
 }
@@ -489,10 +506,12 @@ impl Play {
         habits: &Habits,
         nursery: &Nursery,
         grows: &Sender<crate::stage::First>,
-        land: &Land,
+        steps: &Steps,
     ) -> Result<World> {
+        let land = &steps.land;
         let site = opts.site()?;
         let (game, mut field) = Game::start(opts, site, Some((habits, land)))?;
+        anyhow::ensure!(!steps.are_over(), "nobody waits for this world");
         field.measured = opts.session_log.is_some();
         // Keep the chosen sight distance even in the first, coarser picture.
         field.sees = (game.desk.sees(), game.desk.drawing.quality);
@@ -510,6 +529,7 @@ impl Play {
         let live = Live::start(field, cores::near_the_cache);
         // The opening mesh is ready. Restore the slot before the first
         // contact, without holding back the window or its first picture.
+        anyhow::ensure!(steps.claim_slot(), "nobody waits for this world");
         live.send(vec![Command::Arrive(files)]);
         Ok((game, live))
     }

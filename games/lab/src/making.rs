@@ -74,10 +74,17 @@ impl Default for Steps {
     }
 }
 impl Steps {
+    const SLOT: u8 = 1 << 6;
     const OVER: u8 = 1 << 7;
-    /// Nobody waits for the rest any more.
-    pub fn give_up(&self) {
-        self.done.fetch_or(Self::OVER, Ordering::Relaxed);
+    /// Opening the save and closing the window can race. Exactly one goes
+    /// first, on the same atomic. No other data crosses here.
+    pub fn claim_slot(&self) -> bool {
+        self.done.fetch_or(Self::SLOT, Ordering::Relaxed) & Self::OVER == 0
+    }
+    /// Nobody waits for the rest any more. If the world got the slot first,
+    /// the window must still join it and its writers.
+    pub fn give_up(&self) -> bool {
+        self.done.fetch_or(Self::OVER, Ordering::Relaxed) & Self::SLOT != 0
     }
     pub fn are_over(&self) -> bool {
         self.done.load(Ordering::Relaxed) & Self::OVER != 0
@@ -105,7 +112,7 @@ impl Steps {
     }
     /// The first one that is still open, and the share of all that is done.
     pub fn now(&self) -> (Step, f32) {
-        let done = self.done.load(Ordering::Relaxed);
+        let done = self.done.load(Ordering::Relaxed) & !(Self::SLOT | Self::OVER);
         let open = Step::ALL
             .into_iter()
             .find(|&step| done & 1 << step as u8 == 0);
@@ -473,6 +480,19 @@ mod tests {
         );
     }
 
+    #[test]
+    fn closing_either_prevents_the_first_save_or_waits_for_it() {
+        let first = Steps::default();
+        assert!(!first.give_up());
+        assert!(!first.claim_slot());
+        let second = Steps::default();
+        assert!(second.claim_slot());
+        assert!(second.give_up());
+        for start in [first, second] {
+            assert!(start.are_over());
+            assert_eq!(start.now(), (Step::Ground, 0.));
+        }
+    }
     #[test]
     fn steps_count_up_to_the_first_picture_also_when_nobody_waits() {
         let steps = Steps::default();

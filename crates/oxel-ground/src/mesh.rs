@@ -69,7 +69,7 @@ pub(crate) trait Land {
     fn finer(&self) -> usize {
         0
     }
-    /// Only speculative pictures may be abandoned before all rows are ready.
+    /// A closed view can discard a grid before all rows are ready.
     fn cancelled(&self) -> bool {
         false
     }

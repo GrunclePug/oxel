@@ -61,6 +61,37 @@ where
 fn plain(_: Location, _: usize, centre: Optics) -> Optics {
     centre
 }
+
+#[test]
+fn closing_during_the_first_look_leaves_the_next_rows_unread() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Last<'a, L>(&'a AtomicUsize, L);
+    impl<L: Land> Land for Last<'_, L> {
+        type News = ();
+        fn cancelled(&self) -> bool {
+            self.0.load(Ordering::Relaxed) > 0
+        }
+        fn reader(&self) -> impl Reads {
+            self.1.reader()
+        }
+        fn serial(&self) -> u64 {
+            1
+        }
+        fn news(&self, _: [[i128; 2]; 2], _: [u64; 2]) {}
+        fn ask(&self, (): &(), _: u64, _: &mut Asks) {}
+    }
+    let read = AtomicUsize::default();
+    let land = still(0, |_| {
+        read.fetch_add(1, Ordering::Relaxed);
+        TerrainSample::default()
+    });
+    let mut mesh = Mesh::default();
+    look_at(Location::ZERO, 800., 2, &mut mesh, None, &Last(&read, land));
+    let read = read.into_inner();
+    // At most one row per part could have started before the first sample.
+    assert!(read > 0 && read <= MAX_STRIDE * 128, "{read} samples");
+}
 fn bring<S, R, P>(origin: Location, radius_m: f64, detail: u8, out: &mut Mesh, land: &Made<S, R, P>)
 where
     Made<S, R, P>: Land + Sync,

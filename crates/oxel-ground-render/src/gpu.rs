@@ -207,8 +207,8 @@ impl Gpu {
         Arc::downgrade(&self.users)
     }
     /// The last window has closed. Skip further loading on every copy of this
-    /// device, including background styles. Calls already in the driver finish
-    /// normally and the owner still waits for [`Self::users`].
+    /// device, including background styles. Calls already in the driver
+    /// cannot be interrupted. Wait for [`Self::users`] before unloading it.
     pub fn stop_loading(&self) {
         self.closing.store(true, Ordering::Relaxed);
     }

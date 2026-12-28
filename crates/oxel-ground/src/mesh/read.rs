@@ -49,11 +49,11 @@ impl Part<'_> {
     fn read(&mut self, land: &impl Land, late: bool) {
         let mut eye = land.reader();
         for k in 0..self.asks.len() {
+            if land.cancelled() {
+                return;
+            }
             let (row, columns) = (&self.asks[k], self.columns);
             if late {
-                if land.cancelled() {
-                    return;
-                }
                 row.late
                     .and(columns)
                     .into_iter()
@@ -276,7 +276,7 @@ pub(super) fn read(
             p.iter_mut().for_each(|p| p.read(land, late));
         },
     );
-    if late && land.cancelled() {
+    if land.cancelled() {
         return;
     }
     let count = parts.iter().flatten().map(|p| p.found.len()).sum();
