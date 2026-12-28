@@ -199,6 +199,7 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
     let uv = s.uv * thing.size.xy;
     let range = distance(s.p, frame.eye.xyz);
     let pixel = max(length(fwidth(s.own)), 1e-5);
+    if !front && thing.size.z == -2. { discard; }
     var body = textureSampleLevel(coat_maps, coat_sampler, uv, 0, 0.);  // thickness, water on top, wet, snow
     var more = textureSampleLevel(coat_maps, coat_sampler, uv, 2, 0.);  // ice, soil cover, soot cover, heat sear
     if over && body.x <= 0. && body.y <= 0. && body.w <= 0. && more.x <= 0. && more.y <= 0. && more.z <= 0. && more.w <= 0. {

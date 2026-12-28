@@ -261,6 +261,8 @@ fn reach(model: &Pickup) -> [f32; 2] {
 struct Pipelines {
     opaque: RenderPipeline,
     opaque_gbuf: RenderPipeline,
+    wheel: RenderPipeline,
+    wheel_gbuf: RenderPipeline,
     holes: RenderPipeline,
     holes_gbuf: RenderPipeline,
     glass: RenderPipeline,
@@ -813,7 +815,7 @@ impl Actors for Truck {
                     fragment: Option<&str>,
                     samples,
                     depth: DepthStencilState,
-                    glass,
+                    single_sided,
                     holes: bool,
                     gbuf: bool| {
             let constants = [("has_holes", f64::from(u8::from(holes)))];
@@ -846,7 +848,7 @@ impl Actors for Truck {
                         compilation_options: Default::default(),
                     },
                     primitive: PrimitiveState {
-                        cull_mode: if glass { Some(Face::Back) } else { None },
+                        cull_mode: if single_sided { Some(Face::Back) } else { None },
                         ..Default::default()
                     },
                     depth_stencil: Some(depth),
@@ -861,7 +863,7 @@ impl Actors for Truck {
                             &GBUFFER_TARGETS[1..2]
                         } else if gbuf {
                             &GBUFFER_TARGETS
-                        } else if glass {
+                        } else if entry == "model_glass_fs" {
                             const {
                                 &[Some(ColorTargetState {
                                     format: HDR,
@@ -904,51 +906,26 @@ impl Actors for Truck {
         };
         let shade = Some("model_fs");
         let shade_gbuf = Some("model_gbuf_fs");
+        let opaque = |label, gbuf: bool, wheel, holes| {
+            make(
+                label,
+                kit.scene,
+                if gbuf { "model_gbuf_vs" } else { "model_vs" },
+                if gbuf { shade_gbuf } else { shade },
+                if gbuf { 1 } else { SAMPLES },
+                depth(true, GreaterEqual, flat),
+                wheel,
+                holes,
+                gbuf,
+            )
+        };
         self.look = Some(checked(kit.gpu, "Pickup", || Pipelines {
-            opaque: make(
-                "Chassis and wheels",
-                kit.scene,
-                "model_vs",
-                shade,
-                SAMPLES,
-                depth(true, GreaterEqual, flat),
-                false,
-                false,
-                false,
-            ),
-            opaque_gbuf: make(
-                "Chassis and wheels (G-buffer)",
-                kit.scene,
-                "model_gbuf_vs",
-                shade_gbuf,
-                1,
-                depth(true, GreaterEqual, flat),
-                false,
-                false,
-                true,
-            ),
-            holes: make(
-                "Cut-out parts",
-                kit.scene,
-                "model_vs",
-                shade,
-                SAMPLES,
-                depth(true, GreaterEqual, flat),
-                false,
-                true,
-                false,
-            ),
-            holes_gbuf: make(
-                "Cut-out parts (G-buffer)",
-                kit.scene,
-                "model_gbuf_vs",
-                shade_gbuf,
-                1,
-                depth(true, GreaterEqual, flat),
-                false,
-                true,
-                true,
-            ),
+            opaque: opaque("Chassis", false, false, false),
+            opaque_gbuf: opaque("Chassis (G-buffer)", true, false, false),
+            wheel: opaque("Wheels", false, true, false),
+            wheel_gbuf: opaque("Wheels (G-buffer)", true, true, false),
+            holes: opaque("Cut-out parts", false, false, true),
+            holes_gbuf: opaque("Cut-out parts (G-buffer)", true, false, true),
             glass_motion: make(
                 "Window motion",
                 kit.scene,
@@ -1161,7 +1138,9 @@ impl Actors for Truck {
     fn opaque(&self, pass: &mut RenderPass<'_>) {
         if self.visible && self.eye.contains(&true) {
             self.bind(pass, |p| &p.opaque, false);
-            self.draw_parts(pass, |p| !p.clear && !p.holes, None);
+            self.draw_parts(pass, |p| !p.wheel && !p.clear && !p.holes, None);
+            self.bind(pass, |p| &p.wheel, false);
+            self.draw_parts(pass, |p| p.wheel, None);
             self.bind(pass, |p| &p.holes, false);
             self.draw_parts(pass, |p| p.holes, None);
         }
@@ -1170,7 +1149,9 @@ impl Actors for Truck {
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
         if self.visible && self.eye.contains(&true) {
             self.bind(pass, |p| &p.opaque_gbuf, true);
-            self.draw_parts(pass, |p| !p.clear && !p.holes, None);
+            self.draw_parts(pass, |p| !p.wheel && !p.clear && !p.holes, None);
+            self.bind(pass, |p| &p.wheel_gbuf, true);
+            self.draw_parts(pass, |p| p.wheel, None);
             self.bind(pass, |p| &p.holes_gbuf, true);
             self.draw_parts(pass, |p| p.holes, None);
         }

@@ -106,6 +106,7 @@ Run these with the simulation profile of nextest.
 | oxel-ground | `a_leaning_motorcycle_prints_only_the_loaded_strip` | Neither the unloaded shoulder nor the point below the hub takes the load. |
 | oxel-ground | `packed_grooves_cannot_stamp_the_clean_pattern` | A clogged tyre leaves a mark without its clean relief. |
 | oxel-ground | `rolling_lugs_repeat_at_the_tyre_pitch_and_full_slip_scrapes_a_groove` | Check the pitch of the rolling print and the continuous groove under full slip. |
+| oxel-lab | `python3 tools/vehicles/wheel_views.py BINARY OUTPUT` | With Pillow, look out through each of 24 sidewalls. A reversed surface blocks the lane. Also inspect each rim, inboard face and loaded tread. Repeat with `--rain` in a second directory for the wet coat. |
 | oxel-vehicle | `an_engine_revs_against_the_brakes` | Gas and brake are two pedals: the engine revs up and the car stays. |
 | oxel-vehicle | `the_pedal_back_brakes_the_rear_axle_and_then_reverses` | On the move it holds the rear axle alone, and near a stand it is the reverse gear. |
 | oxel-vehicle | `an_engine_without_a_driver_stops_and_starts_again` | Every engine of the fleet runs down once nobody runs it, and starts within three seconds. |

@@ -313,10 +313,16 @@ impl Coats {
     /// Only what lies on a thing of a shape, for things that somebody else draws. It has
     /// to be drawn after them.
     pub fn layer(&mut self, gpu: &Gpu, shape: usize) -> usize {
+        self.layer_on(gpu, shape, false)
+    }
+    /// Match the visible sides of the underlying mesh, even if its vertices
+    /// bend under load or the overlay is only a thin film.
+    pub fn layer_on(&mut self, gpu: &Gpu, shape: usize, single_sided: bool) -> usize {
         let none = Paint {
             colour: [0.; 3],
             rough: 0.5,
-            metal: -1.,
+            // The two overlay tags in the Thing uniform.
+            metal: if single_sided { -2. } else { -1. },
         };
         self.thing(gpu, shape, none)
     }

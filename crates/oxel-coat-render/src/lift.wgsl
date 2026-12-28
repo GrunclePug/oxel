@@ -1,7 +1,7 @@
 struct Thing {
     paint: vec4f,  // colour, linear, and roughness
     // 1/width, 1/height of the picture in texels, metal, width of a texel in m. Metal below
-    // zero means that somebody else draws the thing, and here comes only what lies on it.
+    // zero means that somebody else draws the thing. -1 covers both sides, -2 the outside.
     size: vec4f,
 }
 @group(1) @binding(0) var coat_maps: texture_2d_array<f32>;

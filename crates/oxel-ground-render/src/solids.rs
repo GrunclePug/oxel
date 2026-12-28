@@ -62,6 +62,7 @@ struct Shape {
     exterior: u32,
     shown: u32,
     sort: Sort,
+    single_sided: bool,
     caster: Option<Caster>,
 }
 
@@ -83,6 +84,8 @@ struct PrevInstance {
 struct Pipelines {
     opaque: RenderPipeline,
     opaque_gbuf: RenderPipeline,
+    shell: RenderPipeline,
+    shell_gbuf: RenderPipeline,
     lid: RenderPipeline,
     lid_gbuf: RenderPipeline,
     shadow: RenderPipeline,
@@ -166,6 +169,13 @@ impl Solids {
             .push(upload(gpu, vertices, indices, Sort::Solid, None));
         self.shapes.len() - 1
     }
+    /// A shell whose triangles wind outwards. Looking through an opening
+    /// must show the world behind the shell, not the back of its skin.
+    pub fn shell(&mut self, gpu: &Gpu, vertices: &[SolidVertex], indices: &[u32]) -> usize {
+        let shape = self.shape(gpu, vertices, indices);
+        self.shapes[shape].single_sided = true;
+        shape
+    }
     /// A shape that is not seen itself but hides the ground and the water behind
     /// it, though no solid. Laid over an open hull, it keeps the lake out.
     pub fn lid(&mut self, gpu: &Gpu, vertices: &[SolidVertex], indices: &[u32]) -> usize {
@@ -193,6 +203,7 @@ impl Solids {
             !vertices.is_empty() && vertices.len() == drawn.0.len() && indices == drawn.1;
         let prev = same_topology.then_some(drawn.0.as_slice());
         let mut next = upload(gpu, vertices, indices, old.sort, prev);
+        next.single_sided = old.single_sided;
         next.prev_vert_valid = same_topology;
         next.drawn = Some(drawn);
         next.dirty_prev = true;
@@ -232,13 +243,26 @@ impl Solids {
         if wanted.peek().is_none() {
             return;
         }
-        pass.set_pipeline(pipeline(look));
+        // Keep the order of the indirect commands. Only change pipeline
+        // between batches with different winding requirements.
+        let mut shell = None;
         pass.set_vertex_buffer(1, instances.slice(..));
         if gbuf && let Some(prev) = &self.prev_instances {
             pass.set_vertex_buffer(3, prev.slice(..));
         }
         for (shape, range) in wanted {
             let shape = &self.shapes[*shape];
+            let outside = camera.is_some() && shape.single_sided;
+            if shell != Some(outside) {
+                pass.set_pipeline(if !outside {
+                    pipeline(look)
+                } else if gbuf {
+                    &look.shell_gbuf
+                } else {
+                    &look.shell
+                });
+                shell = Some(outside);
+            }
             pass.set_vertex_buffer(0, shape.vertices.slice(..));
             if gbuf {
                 pass.set_vertex_buffer(2, shape.prev_positions.slice(..));
@@ -319,6 +343,7 @@ fn upload(
         ),
         count: indices.len() as u32,
         sort,
+        single_sided: false,
         caster: None,
     }
 }
@@ -367,7 +392,8 @@ impl Actors for Solids {
                     samples,
                     compare,
                     bias,
-                    gbuf: bool| {
+                    gbuf: bool,
+                    cull_mode| {
             // Glass covers a part of what is behind it and does not hide what comes after it.
             let glass = fragment == Some("solid_glass_fs");
             let motion = fragment == Some("solid_motion_fs");
@@ -439,7 +465,10 @@ impl Actors for Solids {
                         buffers: if gbuf { &gbuf_buffers } else { &base_buffers },
                         compilation_options: Default::default(),
                     },
-                    primitive: PrimitiveState::default(),
+                    primitive: PrimitiveState {
+                        cull_mode,
+                        ..Default::default()
+                    },
                     depth_stencil: Some(DepthStencilState {
                         format: DEPTH,
                         depth_write_enabled: Some(!glass),
@@ -471,29 +500,25 @@ impl Actors for Solids {
         let shade = Some("solid_fs");
         let shade_gbuf = Some("solid_gbuf_fs");
         use CompareFunction::{GreaterEqual, LessEqual};
+        let opaque = |label, gbuf: bool, cull| {
+            make(
+                label,
+                kit.scene,
+                if gbuf { "solid_gbuf_vs" } else { "solid_vs" },
+                if gbuf { shade_gbuf } else { shade },
+                ColorWrites::ALL,
+                if gbuf { 1 } else { SAMPLES },
+                GreaterEqual,
+                level,
+                gbuf,
+                cull,
+            )
+        };
         self.look = Some(checked(kit.gpu, "Solids", || Pipelines {
-            opaque: make(
-                "Solids",
-                kit.scene,
-                "solid_vs",
-                shade,
-                ColorWrites::ALL,
-                SAMPLES,
-                GreaterEqual,
-                level,
-                false,
-            ),
-            opaque_gbuf: make(
-                "Solids (G-buffer)",
-                kit.scene,
-                "solid_gbuf_vs",
-                shade_gbuf,
-                ColorWrites::ALL,
-                1,
-                GreaterEqual,
-                level,
-                true,
-            ),
+            opaque: opaque("Solids", false, None),
+            opaque_gbuf: opaque("Solids (G-buffer)", true, None),
+            shell: opaque("Shells", false, Some(Face::Back)),
+            shell_gbuf: opaque("Shells (G-buffer)", true, Some(Face::Back)),
             lid: make(
                 "Lids",
                 kit.scene,
@@ -504,6 +529,7 @@ impl Actors for Solids {
                 GreaterEqual,
                 level,
                 false,
+                None,
             ),
             lid_gbuf: make(
                 "Lids (G-buffer)",
@@ -515,6 +541,7 @@ impl Actors for Solids {
                 GreaterEqual,
                 level,
                 true,
+                None,
             ),
             shadow: make(
                 "Shadows of solids",
@@ -526,6 +553,7 @@ impl Actors for Solids {
                 LessEqual,
                 raised,
                 false,
+                None,
             ),
             glass_motion: make(
                 "Pane motion",
@@ -537,6 +565,7 @@ impl Actors for Solids {
                 GreaterEqual,
                 level,
                 true,
+                None,
             ),
             glass: make(
                 "Panes",
@@ -548,6 +577,7 @@ impl Actors for Solids {
                 GreaterEqual,
                 level,
                 false,
+                None,
             ),
         })?);
         if !kit.rays {

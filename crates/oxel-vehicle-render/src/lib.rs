@@ -80,6 +80,8 @@ impl Shape {
             solids.lid(gpu, &self.corners, &self.indices)
         } else if self.glass {
             solids.glass(gpu, &self.corners, &self.indices)
+        } else if self.rubber {
+            solids.shell(gpu, &self.corners, &self.indices)
         } else {
             solids.shape(gpu, &self.corners, &self.indices)
         }

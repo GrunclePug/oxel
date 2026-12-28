@@ -269,7 +269,9 @@ impl Layers {
                 self.cuts.push((own, shape));
                 shape
             });
-            let layer = coats.layer(gpu, shape);
+            // Rubber boots have no tread map. Only wheel skins follow the
+            // single-sided wheel geometry.
+            let layer = coats.layer_on(gpu, shape, !coated.cut.tread.is_empty());
             self.layers.push((coated.layer.clone(), layer));
             layer
         };
