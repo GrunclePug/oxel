@@ -18,6 +18,7 @@ pollster.workspace = true
 rayon.workspace = true
 oxel-experimental.workspace = true
 oxel-path.workspace = true
+oxel-chunks.workspace = true
 oxel-camera = { workspace = true, features = ["ground"] }
 oxel-coat.workspace = true
 oxel-ground.workspace = true

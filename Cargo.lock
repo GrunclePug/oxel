@@ -2877,6 +2877,7 @@ dependencies = [
  "half",
  "image",
  "oxel-camera",
+ "oxel-chunks",
  "oxel-coat",
  "oxel-divide",
  "oxel-experimental",

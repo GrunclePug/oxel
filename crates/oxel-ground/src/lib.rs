@@ -3,6 +3,7 @@
 /// bring its own copy of every type.
 #[cfg(test)]
 extern crate self as oxel_ground;
+mod afar;
 mod api;
 mod archive;
 mod atlas;
@@ -73,6 +74,7 @@ pub use pressure::Afloat;
 mod blown;
 mod sunk;
 mod wade;
+pub use afar::{STEEPEST, TEXEL, Untouched};
 pub use api::*;
 pub use blown::{Cover, Covering};
 pub use contact::Marks;

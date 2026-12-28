@@ -161,6 +161,7 @@ impl Style {
             Cow::Owned(self.prelude(rays)),
             wgsl!("ground.wgsl"),
             wgsl!("surface.wgsl"),
+            wgsl!("afar.wgsl"),
             wgsl!("billows.wgsl"),
             wgsl!("marks.wgsl"),
             // Without rays nobody runs it, but a look that it cannot use is refused at once.

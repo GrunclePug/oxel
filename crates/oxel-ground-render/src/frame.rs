@@ -134,6 +134,7 @@ pub struct Frame {
     pub(super) wind_meta: [Vec4; 4],
     pub(super) wind_gusts: [Vec4; 2],
     pub(super) lee_grid: [[u32; 4]; 64],
+    pub(super) afar: [Vec4; 2 * crate::afar::LAYERS],
     tuning: [[f32; 4]; 8],
 }
 
@@ -343,6 +344,7 @@ impl Frame {
             wind_meta: [Vec4::ZERO; 4],
             wind_gusts: [Vec4::ZERO; 2],
             lee_grid: [[u32::MAX; 4]; 64],
+            afar: [Vec4::ZERO; 2 * crate::afar::LAYERS],
             settings: Vec4::new(
                 settings.view as f32,
                 settings.quality as f32,

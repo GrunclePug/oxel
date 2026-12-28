@@ -6,6 +6,7 @@
 //! go through [`Renderer::draw`].
 mod access;
 mod actors;
+mod afar;
 mod bodies;
 pub use oxel_camera as camera;
 mod churn;
@@ -754,6 +755,8 @@ pub struct Renderer {
     thrown: thrown::Thrown,
     haze: haze::Haze,
     prints: prints::Prints,
+    /// Since somebody asked for it, and whether frames wait for it.
+    afar: Option<(afar::Afar, bool)>,
     water: Option<WaterGpu>,
     dry_water: [TextureView; 6],
     /// Fetch-limited wind waves and drifting gust field from the active simulation.
@@ -1071,6 +1074,7 @@ impl Renderer {
                 thrown: thrown::Thrown::new(device),
                 haze,
                 prints,
+                afar: None,
                 water: None,
                 dry_water,
                 sea_state: None,
@@ -1177,6 +1181,19 @@ impl Renderer {
     pub fn mark(&mut self, gpu: &Gpu, marks: &[Mark]) {
         self.tables.marks = marks::upload(gpu, marks);
         self.bind(gpu);
+    }
+    /// Show the looks of far land as finely as the picture can. With `wait` a frame waits for
+    /// all of them, so that each run gives the same pictures.
+    pub fn sharpen(&mut self, gpu: &Gpu, wait: bool) -> Result<()> {
+        if let Some((_, waits)) = &mut self.afar {
+            *waits = wait;
+            return Ok(());
+        }
+        let afar = afar::Afar::new(&gpu.device)?;
+        self.tables.afar = afar.view();
+        self.afar = Some((afar, wait));
+        self.bind(gpu);
+        Ok(())
     }
     /// Hand changed tables to the shaders.
     fn bind(&mut self, gpu: &Gpu) {
@@ -1520,6 +1537,12 @@ impl Renderer {
         let mut frame = frame.with_actors(lens.anchor, actors);
         let focus = lens.anchor.translated(lens.focus.as_dvec3().to_array());
         frame.imprint = self.prints.update(gpu, s.imprints, focus);
+        if let Some((afar, wait)) = &mut self.afar {
+            let eye = lens.anchor.translated(lens.eye.as_dvec3().to_array());
+            let shown = s.settings.picture.ground.sharp > 0.;
+            afar.update(gpu, s.mesh.untouched().filter(|_| shown), eye, *wait);
+            frame.afar = afar.describe(lens.anchor);
+        }
         self.meter.lap("prints");
         let lag = s.settings.lag_s;
         let water_look = s.settings.picture.water.look;

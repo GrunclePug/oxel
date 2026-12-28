@@ -71,6 +71,7 @@ pub fn scene_layout(gpu: &Gpu, traced: bool) -> BindGroupLayout {
         everywhere(texture_entry(27, FLOAT, TextureViewDimension::D2)),
         coloured(texture_entry(28, FLOAT, TextureViewDimension::D2Array)),
         super::marks::entry(29),
+        coloured(texture_entry(32, FLOAT, TextureViewDimension::D2Array)),
         rays,
         material(30),
         material(31),
@@ -134,6 +135,7 @@ pub struct Tables {
     pub clouds: Option<[TextureView; 3]>,
     pub shroud: Option<TextureView>,
     weather: TextureView,
+    pub afar: TextureView,
 }
 
 pub struct Shadows {
@@ -278,6 +280,7 @@ impl Tables {
             shroud: None,
             marks: super::marks::upload(gpu, &[]),
             weather,
+            afar: super::afar::nothing(device),
         };
         Ok((
             tables,
@@ -417,6 +420,7 @@ impl Tables {
             (23, view(&self.sheets)),
             (24, view(&self.swells)),
             (29, view(&self.marks)),
+            (32, view(&self.afar)),
         ];
         if let Some((scene, ground, paint)) = casters {
             entries.extend([

@@ -49,6 +49,7 @@ impl Domain {
         {
             out.invalidate();
             out.owner = self.id;
+            out.untouched = crate::Untouched::of(&map.site);
         }
         let weather = map.weather.as_ref().map(Weathering::portrait);
         let finer = if detail >= 2 { map.split.0 as usize } else { 0 };

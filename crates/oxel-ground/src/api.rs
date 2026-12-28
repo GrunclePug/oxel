@@ -488,6 +488,7 @@ pub struct TerrainSample {
 #[derive(Default)]
 pub struct Mesh {
     pub(crate) owner: u64,
+    pub(crate) untouched: Option<crate::Untouched>,
     pub(crate) cache: crate::mesh::Cache,
     pub(crate) fresh: Option<Box<crate::shown::Fresh>>,
     /// Of what this is a copy, see [`Self::apply`].
@@ -508,6 +509,11 @@ impl Mesh {
     pub fn owner(&self) -> u64 {
         self.owner
     }
+    /// The land of that world before anything happened to it, if there is more of it to
+    /// see than the vertices show.
+    pub fn untouched(&self) -> Option<&crate::Untouched> {
+        self.untouched.as_ref()
+    }
     /// How many places the latest picture read in the world: new ones, and those where
     /// something has changed. The next tick waits for them, so this tells what a
     /// picture costs on any machine.
@@ -518,6 +524,7 @@ impl Mesh {
     /// revisions. Domain changes trigger this automatically.
     pub fn invalidate(&mut self) {
         self.owner = 0;
+        self.untouched = None;
         self.cache = Default::default();
         self.fresh = None;
         self.pieces.clear();

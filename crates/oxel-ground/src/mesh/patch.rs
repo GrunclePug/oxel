@@ -10,6 +10,7 @@ use std::ops::Range;
 #[derive(Default)]
 pub struct MeshPatch {
     owner: u64,
+    untouched: Option<crate::Untouched>,
     anchor: Location,
     revision: u64,
     /// How many vertices the mesh has, which of them are new, and those.
@@ -24,6 +25,7 @@ impl Mesh {
     pub fn write_patch(&self, out: &mut MeshPatch) {
         let MeshPatch {
             owner,
+            untouched,
             anchor,
             revision,
             count,
@@ -33,6 +35,7 @@ impl Mesh {
         } = out;
         (*owner, *anchor, *revision, *count) =
             (self.owner, self.anchor, self.revision, self.vertices.len());
+        untouched.clone_from(&self.untouched);
         vertices.clear();
         for span in &self.changed {
             vertices.extend_from_slice(&self.vertices[span.clone()]);
@@ -51,6 +54,7 @@ impl Mesh {
             if p.owner != self.owner {
                 self.invalidate();
                 self.owner = p.owner;
+                self.untouched.clone_from(&p.untouched);
             }
             new |= std::mem::replace(&mut self.follows, p.revision) != p.revision;
             self.anchor = p.anchor;

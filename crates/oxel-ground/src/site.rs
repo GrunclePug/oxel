@@ -60,6 +60,10 @@ impl Site {
             ..self
         }
     }
+    /// Whether both have their land from the same source.
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.geology, &other.geology)
+    }
     /// The corners of a closed box.
     pub fn corners(&self) -> Option<[Location; 2]> {
         self.walls

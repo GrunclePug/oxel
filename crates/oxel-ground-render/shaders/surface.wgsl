@@ -397,6 +397,7 @@ fn ground_material(g:Ground)->Material {
 /// Shares of the distance to which somebody draws trees, between which their crowns turn into
 /// a colour of the ground.
 const TREES_END=vec2f(0.82,1.);
+fn crowns_seen(range:f32)->f32 { return smoothstep(TREES_END.x,TREES_END.y,range/frame.picture.woods_trees_in_sight); }
 /// All of the ground at a point but what depends on its neighbours in the
 /// picture: `dx`, `dy`, `pixel`, `label_fit` and `snow_fit`.
 fn ground_of(s:Land)->Ground {
@@ -428,7 +429,7 @@ fn ground_of(s:Land)->Ground {
     g.packed=clamp(s.state.z,0.,1.);
     g.rut=s.state.w;
     g.turf=saturate(s.turf);
-    g.crowns=saturate(s.crowns)*smoothstep(TREES_END.x,TREES_END.y,g.range/frame.picture.woods_trees_in_sight);
+    g.crowns=saturate(s.crowns)*crowns_seen(g.range);
     return g;
 }
 /// Share of the soil's own texture that is left at a point.
@@ -471,7 +472,7 @@ fn ground_at(s:Land)->Ground {
     let sx=dpdx(s.snow.xy);
     let sy=dpdy(s.snow.xy);
     g.snow_fit=chart_fit(vec3f(sx.x,0.,sx.y),vec3f(sy.x,0.,sy.y),flat_x,flat_y,vec3f(0.,1.,0.),facing);
-    return rained_on(g);
+    return rained_on(afar_seen(g));
 }
 /// The same with the drops of rain that have just fallen there.
 fn rained_on(dry:Ground)->Ground {

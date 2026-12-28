@@ -100,6 +100,7 @@ struct Frame {
     wind_meta: array<vec4f,4>,   // [u10, fetch_ramp, dir_x, dir_z], [active, var_u, var_c, cutoff_m], [lee_ox, lee_oz, 1/lee_w, side], [drift_u, time_s, 0, 0]
     wind_gusts: array<vec4f,2>,  // 8 f64-anchored phases of oxel_sky::wind::GUSTS
     lee_grid: array<vec4u,64>,   // 32x32 packed u8 upwind lee-shelter grid
+    afar: array<vec4f,20>,       // for each box of far land its low corner, how wide its texels are and one if it is there, then where it begins in the images
     tuning: array<vec4f,8>, // free parameters of the active style
     picture: Picture,       // numbers that a player can turn, by name, see picture.rs
 }
@@ -149,6 +150,8 @@ struct Frame {
 @group(0) @binding(16) var veils: texture_2d_array<f32>;
 // How dark and rough tracks are from afar, above zero on the ground and below on snow.
 @group(0) @binding(17) var tracks: texture_2d<f32>;
+// How far land looks, four images for each box, see afar.wgsl.
+@group(0) @binding(32) var afar_images: texture_2d_array<f32>;
 fn rotate_frame(v:vec3f, q:vec4f)->vec3f {
     let t=2.*cross(q.xyz,v);
     return v + q.w*t + cross(q.xyz,t);

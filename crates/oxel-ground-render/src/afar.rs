@@ -1,0 +1,371 @@
+//! What far land looks like between the vertices of the mesh. Boxes of texels
+//! lie around the eye, each with texels twice as wide as those of the one
+//! inside. A pixel reads the one whose texels are as wide as itself, blended
+//! with the next, so no box has an edge that shows, see `afar.wgsl`.
+//!
+//! A thread for each box reads the land. While the eye moves it reads only the
+//! rows that are new, and only those go to the card. What is late stays coarse
+//! for a moment.
+use crate::Gpu;
+use glam::Vec4;
+use oxel_chunks::Loader;
+use oxel_ground::{CELL, Location, TEXEL, Untouched};
+use wgpu::*;
+
+pub(crate) const LAYERS: usize = 10;
+/// Texels along a box.
+const WIDE: i128 = 1024;
+/// It moves by so many of them at once.
+const HOP: i128 = 16;
+/// Images that hold one layer, four shares in each.
+const PLANES: usize = TEXEL / 4;
+/// Rows that go to the card in one piece.
+const ROWS: i128 = 64;
+/// Bytes that a frame sends of boxes that nobody sees yet.
+const BYTES: usize = 8 << 20;
+const FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
+
+type Key = [i128; 2];
+
+/// Texels from `low` up to but without `high`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Area {
+    low: Key,
+    high: Key,
+}
+
+struct Request {
+    land: Untouched,
+    level: u32,
+    low: Key,
+    /// Nothing of it was there before.
+    whole: bool,
+    areas: Vec<Area>,
+}
+/// A piece of a box, where it goes in the images, and its bytes for each.
+struct Piece {
+    at: [u32; 2],
+    size: [u32; 2],
+    planes: [Vec<u8>; PLANES],
+}
+struct Coming {
+    low: Key,
+    whole: bool,
+    pieces: std::vec::IntoIter<Piece>,
+}
+struct Layer {
+    loader: Loader<Request, (), Vec<Piece>>,
+    asked: Option<Key>,
+    busy: bool,
+    coming: Option<Coming>,
+    placed: Option<Key>,
+}
+impl Layer {
+    fn settled(&self) -> bool {
+        !self.busy && self.coming.is_none()
+    }
+}
+
+pub(crate) struct Afar {
+    land: Option<Untouched>,
+    images: Texture,
+    layers: Vec<Layer>,
+}
+
+fn image(device: &Device, side: u32, layers: u32) -> Texture {
+    device.create_texture(&TextureDescriptor {
+        label: Some("Looks of far land"),
+        size: Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: layers,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: FORMAT,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+fn view(image: &Texture) -> TextureView {
+    image.create_view(&TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::D2Array),
+        ..Default::default()
+    })
+}
+/// For a picture without any of this.
+pub(crate) fn nothing(device: &Device) -> TextureView {
+    view(&image(device, 1, 1))
+}
+
+impl Afar {
+    pub fn new(device: &Device) -> std::io::Result<Self> {
+        let layer = |_| {
+            Ok(Layer {
+                loader: Loader::new(1, 1, || (), |ask: &Request, ()| read(ask))?,
+                asked: None,
+                busy: false,
+                coming: None,
+                placed: None,
+            })
+        };
+        Ok(Self {
+            land: None,
+            images: image(device, WIDE as u32, (LAYERS * PLANES) as u32),
+            layers: (0..LAYERS).map(layer).collect::<std::io::Result<_>>()?,
+        })
+    }
+    pub fn view(&self) -> TextureView {
+        view(&self.images)
+    }
+    /// Take what is finished and ask for what the eye needs next. Only with `wait` it
+    /// stays until all of that is there.
+    pub fn update(&mut self, gpu: &Gpu, land: Option<&Untouched>, eye: Location, wait: bool) {
+        let same = match (&self.land, land) {
+            (Some(a), Some(b)) => a.same(b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.land = land.cloned();
+            for layer in &mut self.layers {
+                (layer.asked, layer.placed, layer.coming) = (None, None, None);
+            }
+        }
+        let Some(land) = &self.land else { return };
+        loop {
+            let mut budget = if wait { usize::MAX } else { BYTES };
+            for (l, layer) in self.layers.iter_mut().enumerate() {
+                layer.go_on(gpu, &self.images, land, l as u32, eye.cell, &mut budget);
+            }
+            if !wait || self.layers.iter().all(Layer::settled) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    /// Two vectors for each box as `afar_box` in the shader has them.
+    pub fn describe(&self, anchor: Location) -> [Vec4; 2 * LAYERS] {
+        let mut out = [Vec4::ZERO; 2 * LAYERS];
+        for (l, layer) in self.layers.iter().enumerate() {
+            let Some(low) = layer.placed else { continue };
+            let texel = CELL * (1_u64 << l) as f64;
+            let [x, _, z] = Location::at_cell(low[0] << l, low[1] << l).relative_to(anchor);
+            out[2 * l] = Vec4::new(x as f32, z as f32, texel as f32, 1.);
+            let [u, v] = low.map(|k| k.rem_euclid(WIDE) as f32 / WIDE as f32);
+            out[2 * l + 1] = Vec4::new(u, v, 0., 0.);
+        }
+        out
+    }
+}
+
+impl Layer {
+    fn go_on(
+        &mut self,
+        gpu: &Gpu,
+        images: &Texture,
+        land: &Untouched,
+        level: u32,
+        eye: Key,
+        budget: &mut usize,
+    ) {
+        if let Some(done) = self.loader.poll() {
+            self.busy = false;
+            // Another land may have come since.
+            if done.request.land.same(land) && self.asked == Some(done.request.low) {
+                self.coming = Some(Coming {
+                    low: done.request.low,
+                    whole: done.request.whole,
+                    pieces: done.result.into_iter(),
+                });
+            }
+        }
+        if let Some(coming) = &mut self.coming {
+            if coming.whole {
+                self.placed = None;
+            }
+            // Rows that take the place of others have to come in the same frame as the box
+            // moves. There are few of them.
+            while !coming.whole || *budget > 0 {
+                let Some(piece) = coming.pieces.next() else {
+                    break;
+                };
+                *budget = budget.saturating_sub(piece.planes.iter().map(Vec::len).sum());
+                piece.send(gpu, images, level);
+            }
+            if coming.pieces.as_slice().is_empty() {
+                self.placed = Some(coming.low);
+                self.coming = None;
+            }
+        }
+        let low = eye.map(|c| (c >> level).div_euclid(HOP) * HOP - WIDE / 2);
+        if self.busy || self.coming.is_some() || self.placed.is_some_and(|p| p == low) {
+            return;
+        }
+        let areas = news(self.placed, low);
+        let whole = areas.len() == 1 && areas[0] == whole(low);
+        let ask = Request {
+            land: land.clone(),
+            level,
+            low,
+            whole,
+            areas,
+        };
+        if self.loader.try_submit(ask).is_ok() {
+            (self.asked, self.busy) = (Some(low), true);
+        }
+    }
+}
+
+fn whole(low: Key) -> Area {
+    Area {
+        low,
+        high: low.map(|k| k + WIDE),
+    }
+}
+
+/// What a box at `low` has that it did not have before.
+fn news(before: Option<Key>, low: Key) -> Vec<Area> {
+    let all = whole(low);
+    let Some(before) = before else {
+        return vec![all];
+    };
+    let moved = [0, 1].map(|k| low[k] - before[k]);
+    if moved.iter().any(|m| m.abs() > WIDE / 4) {
+        return vec![all];
+    }
+    // Full rows first, and then the columns beside those that stay.
+    let mut stays = all;
+    let mut out = vec![];
+    for k in [1, 0] {
+        let mut strip = stays;
+        if moved[k] > 0 {
+            strip.low[k] = stays.high[k] - moved[k];
+            stays.high[k] = strip.low[k];
+        } else {
+            strip.high[k] = stays.low[k] - moved[k];
+            stays.low[k] = strip.high[k];
+        }
+        if moved[k] != 0 {
+            out.push(strip);
+        }
+    }
+    out
+}
+
+/// Pieces that do not run over an edge of the images.
+fn pieces(area: Area) -> Vec<Area> {
+    let cuts = |k: usize, most: i128| {
+        let mut at = area.low[k];
+        std::iter::from_fn(move || {
+            let from = at;
+            at = area.high[k].min((from.div_euclid(most) + 1) * most);
+            (from < area.high[k]).then_some((from, at))
+        })
+    };
+    cuts(1, ROWS)
+        .flat_map(|(z0, z1)| {
+            cuts(0, WIDE).map(move |(x0, x1)| Area {
+                low: [x0, z0],
+                high: [x1, z1],
+            })
+        })
+        .collect()
+}
+
+fn read(ask: &Request) -> Vec<Piece> {
+    let mut texels = vec![];
+    ask.areas
+        .iter()
+        .flat_map(|&a| pieces(a))
+        .map(|a| {
+            let size = [0, 1].map(|k| (a.high[k] - a.low[k]) as usize);
+            texels.clear();
+            ask.land.read(ask.level, a.low, size, &mut texels);
+            Piece {
+                at: a.low.map(|k| k.rem_euclid(WIDE) as u32),
+                size: size.map(|n| n as u32),
+                planes: std::array::from_fn(|p| {
+                    texels
+                        .chunks_exact(TEXEL)
+                        .flat_map(|t| &t[4 * p..4 * p + 4])
+                        .copied()
+                        .collect()
+                }),
+            }
+        })
+        .collect()
+}
+
+impl Piece {
+    fn send(&self, gpu: &Gpu, images: &Texture, level: u32) {
+        let [width, height] = self.size;
+        for (p, bytes) in self.planes.iter().enumerate() {
+            gpu.queue.write_texture(
+                TexelCopyTextureInfo {
+                    origin: Origin3d {
+                        x: self.at[0],
+                        y: self.at[1],
+                        z: level * PLANES as u32 + p as u32,
+                    },
+                    ..images.as_image_copy()
+                },
+                bytes,
+                TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * width),
+                    rows_per_image: None,
+                },
+                Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whatever way a box moves, each texel it shows is of the place it stands for.
+    #[test]
+    fn a_box_that_moves_reads_what_is_new_and_nothing_twice() {
+        let mut held = std::collections::HashMap::new();
+        let mut before = None;
+        for low in [[-512, 40], [-496, 40], [-480, 8], [-512, 72], [3000, 72]] {
+            let areas = news(before, low);
+            let mut read = std::collections::HashSet::new();
+            for a in areas.into_iter().flat_map(pieces) {
+                for z in a.low[1]..a.high[1] {
+                    for x in a.low[0]..a.high[0] {
+                        assert!(read.insert([x, z]), "twice");
+                        held.insert([x, z].map(|k| k.rem_euclid(WIDE)), [x, z]);
+                    }
+                }
+            }
+            if before == Some([-512, 40]) {
+                assert_eq!(read.len() as i128, HOP * WIDE);
+            }
+            for z in (low[1]..low[1] + WIDE).step_by(7) {
+                for x in (low[0]..low[0] + WIDE).step_by(3) {
+                    assert_eq!(held[&[x, z].map(|k| k.rem_euclid(WIDE))], [x, z]);
+                }
+            }
+            before = Some(low);
+        }
+    }
+
+    #[test]
+    fn no_piece_runs_over_an_edge() {
+        for a in pieces(whole([-500, 1000])) {
+            for k in 0..2 {
+                assert!(a.low[k] < a.high[k]);
+                assert_eq!(a.low[k].div_euclid(WIDE), (a.high[k] - 1).div_euclid(WIDE));
+            }
+        }
+    }
+}

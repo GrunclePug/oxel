@@ -789,6 +789,7 @@ impl Stage {
         self.renderer
             .follow_clouds(gpu, Some(&sky), self.patient, report.features.clouds);
         self.renderer.weather(gpu, lately);
+        self.renderer.sharpen(gpu, self.patient)?;
         self.renderer.wind_sea(sea.0, sea.1);
         self.renderer.meter.lap("weather");
         let (wakes, churns, flames) = (wakes(crafts), churns(crafts), flames(crafts));

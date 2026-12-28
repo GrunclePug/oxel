@@ -77,6 +77,9 @@ params! {
         pub flat: f64 = 70., "depth ends at" [1.0..=600., "m", 1.];
         /// How high lumps and stones are, beside the ground that was scanned.
         pub rough: f64 = 1., "height of lumps" [0.0..=2.5, "×", 0.05];
+        /// How far away land shows more than the corners of its triangles know: 0 blurs it
+        /// between them, 1 shows all that a pixel can.
+        pub sharp: f64 = 1., "sharp far land" [0.0..=1., unit::PERCENT, 0.1];
         /// Prints of boots, tyres and whatever else pressed on it.
         pub prints: Prints = Prints::default(), "prints";
         /// Walls and steep slopes.
