@@ -2,7 +2,7 @@
 //! The game supplies the current coat for each part and a stable layer identity.
 use crate::{Shape, truck};
 use glam::Vec3;
-use oxel_coat::{Base, Coat, Load, Spot, Surface, shapes::Mesh};
+use oxel_coat::{Base, Coat, Finish, Load, Spot, Surface, shapes::Mesh};
 use oxel_coat_render::{Bend, Coats, Sample, Snapshot};
 use oxel_ground::Location;
 use oxel_ground_render::Gpu;
@@ -74,7 +74,7 @@ fn metres(cm: u32) -> f64 {
 }
 impl Cut {
     /// With texels of this width, m.
-    fn new(shape: &Shape, pitch: f64) -> Option<Self> {
+    fn new(shape: &Shape, pitch: f64, finishes: Vec<Finish>) -> Option<Self> {
         if 1e4 * area(shape) < f64::from(SMALL) {
             return None;
         }
@@ -94,7 +94,12 @@ impl Cut {
             normals: shape.corners.iter().map(|c| c.normal).collect(),
         };
         let metal: f32 = shape.corners.iter().map(|c| c.metal).sum();
-        let surface = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, pitch));
+        let surface = Arc::new(Surface::with_finishes(
+            &mesh.corners,
+            &mesh.triangles,
+            pitch,
+            finishes,
+        ));
         let far = |[_, y, z]: [f32; 3]| y.hypot(z);
         let rim = surface.spots.iter().map(|s| far(s.at)).fold(0., f32::max);
         let on_tread = |s: &Spot| {
@@ -128,21 +133,16 @@ pub type Cuts = Arc<[Option<Arc<Cut>>]>;
 
 /// The pickup uses one cut for the body, including its glass, and one shared by four tyres.
 pub fn pickup() -> Cuts {
-    let body = truck::body().ok();
-    let cut = body.and_then(|(body, glass)| {
-        Some(Cut {
-            glass,
-            ..Cut::new(&body, metres(BODY))?
-        })
-    });
-    let wheel = truck::wheel().ok();
-    let wheel = wheel.and_then(|w| {
-        Some(Cut {
-            bends: true,
-            ..Cut::new(&w, metres(WHEEL))?
-        })
-    });
-    Arc::new([cut, wheel].map(|c| c.map(Arc::new)))
+    let Ok([body, wheel]) = truck::skins() else {
+        return Arc::new([None, None]);
+    };
+    let cut = |skin: truck::Skin, pitch, bends| {
+        let mut cut = Cut::new(&skin.shape, metres(pitch), skin.finishes)?;
+        cut.glass = skin.glass;
+        cut.bends = bends;
+        Some(Arc::new(cut))
+    };
+    Arc::new([cut(body, BODY, false), cut(wheel, WHEEL, true)])
 }
 /// The same for any shapes, with the old ones of those that stay as they are. Two that are
 /// alike, such as a lamp that is on and one that is off, have the same.
@@ -158,7 +158,7 @@ pub fn recut(shapes: &[Shape], old: &[Option<Arc<Cut>>]) -> Cuts {
         let same = mark(shape);
         let known = old.iter().chain(&new).flatten().find(|c| c.mark == same);
         let cut = known.cloned();
-        new.push(cut.or_else(|| Cut::new(shape, pitch).map(Arc::new)));
+        new.push(cut.or_else(|| Cut::new(shape, pitch, Vec::new()).map(Arc::new)));
     }
     new.into()
 }
@@ -280,6 +280,43 @@ impl Layers {
         let mut all = self.layers.iter();
         if let Some((_, layer)) = all.find(|(c, _)| Arc::ptr_eq(c, &coated.layer)) {
             self.coats.bend(*layer, bend);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn the_pickup_keeps_its_glass_trim_and_metal_separate() {
+        let cuts = pickup();
+        for (piece, expected) in [
+            (
+                0,
+                &[
+                    Finish::Glass,
+                    Finish::Paint,
+                    Finish::Plastic,
+                    Finish::Steel,
+                    Finish::Rubber,
+                ][..],
+            ),
+            (1, &[Finish::Rubber, Finish::Steel][..]),
+        ] {
+            let cut = cuts[piece].as_ref().unwrap();
+            let surface = &cut.surface;
+            assert_eq!(surface.faces.len(), cut.mesh.triangles.len());
+            for &finish in expected {
+                let area: f32 = surface
+                    .spots
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, _)| surface.base_at(*k, Base::CLOTH) == finish.base())
+                    .map(|(_, s)| s.area)
+                    .sum();
+                println!("piece {piece}, {finish:?} area {area:.3} m²");
+                assert!(area > 0.005);
+            }
         }
     }
 }

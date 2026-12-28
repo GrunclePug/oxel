@@ -441,3 +441,45 @@ fn moving_out_of_a_pond_releases_the_drying_mask() {
     }
     assert!(coat.dried() > 0, "a moved coat dried nothing");
 }
+
+/// Wet a clean plate slowly enough for the retained drops to dominate.
+#[test]
+fn clean_glass_holds_less_than_paint_or_trim() {
+    let panel = surface(&Mesh::block([0.4, 0.5, 0.015], 0.1), 0.01);
+    let retained = |base| {
+        let mut pond = Flat {
+            water: 1.,
+            ..Flat::soil(Stuff::Sand, 0.)
+        };
+        let mut c = Coat::new(panel.clone(), base);
+        for y in [0.5, 1.5] {
+            dip(
+                &mut c,
+                &Motion {
+                    at: [0., y, 0.],
+                    ..Motion::default()
+                },
+                &mut pond,
+                1. / 60.,
+            );
+        }
+        let side = |s: &Spot| s.out[2].abs() > 0.99;
+        let area = panel
+            .spots
+            .iter()
+            .filter(|s| side(s))
+            .map(|s| f64::from(s.area))
+            .sum::<f64>();
+        assert!((c.kg() + pond.sum()).abs() < 1e-9);
+        1000. * on(&c, side)[0] / area
+    };
+    let [glass, paint, rubber, steel] =
+        [Base::GLASS, Base::PAINT, Base::RUBBER, Base::STEEL].map(retained);
+    println!(
+        "vertical panel g/m² glass {glass:.2}, paint {paint:.2}, tyre {rubber:.2}, steel {steel:.2}"
+    );
+    assert!((25.0..36.0).contains(&glass));
+    assert!((40.0..78.0).contains(&paint));
+    assert!((55.0..100.0).contains(&rubber));
+    assert!((36.0..80.0).contains(&steel));
+}

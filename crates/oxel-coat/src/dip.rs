@@ -581,7 +581,8 @@ impl Hand<'_> {
                 continue;
             }
             let state = |base| both.state(base, self.coat.habits(), celsius);
-            let here = state(self.coat.base());
+            let base = self.surface.base_at(spot, *self.coat.base());
+            let here = state(&base);
             // Weight holds on to what lies on the ground.
             let weighs = here.mass * gravity;
             let other = weighs
@@ -659,7 +660,7 @@ impl Hand<'_> {
     /// over what was already there can be drawn out of the same cell.
     fn wet(&mut self, spot: usize, at: Vec3, under: Under, bed: &mut impl Bed) {
         let speed = sub(velocity(&self.motion, at), under.flow)[1].abs() as f32;
-        let base = self.coat.base();
+        let base = self.surface.base_at(spot, *self.coat.base());
         let retains = base.beads * self.coat.habits().beads;
         let film = film(speed, norm(self.motion.pull) as f32);
         let layer = film.max(retains).min(0.2) * self.surface.uneven[spot];
@@ -716,7 +717,11 @@ impl Hand<'_> {
             };
             let mut full = stock;
             full.kg[Stuff::Water as usize] += dry;
-            let state = full.state(self.coat.base(), self.coat.habits(), 0.);
+            let state = full.state(
+                &self.surface.base_at(spot as usize, *self.coat.base()),
+                self.coat.habits(),
+                0.,
+            );
             let room = (dry - state.free).max(0.);
             *want = steps(room.min(SOAKS * span), 9);
             soaks[Stuff::Water as usize] += u64::from(*want);

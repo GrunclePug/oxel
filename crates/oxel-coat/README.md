@@ -24,6 +24,22 @@ No object has code of its own for any of this. A wheel throws mud because it tur
 - `Coat::tune` with `Base` and `Habits`, the parameters of the surface and of everything that sticks. Both can be turned while the game runs.
 - `oxel-coat-render` draws any coated thing in the picture of `oxel-ground-render`, or only the coat over things that somebody else draws.
 
+## Water on a mixed surface
+
+`Surface::with_finishes` keeps the pickup's material per triangle, even where a window and its seal share one mesh. Where several triangles contribute to a texel, the largest contribution supplies its finish. A material boundary leaves the atlas and the paths across it in place. `Surface::new` keeps the coat's single configurable base.
+
+The contact angle describes a cap's shape. The amount left after draining also depends on roughness, pinning and contact angle hysteresis. The model sets those two inputs separately. A retained gram per square metre is equivalent to a uniform micrometre of water.
+
+| Finish | Static angle | Residual g/m² upright | Basis |
+| --- | ---: | ---: | --- |
+| Glass | 25° | 30 | [Water adhesion tests, table 1](https://urbanphysics.net/2006_BAE_meas_accuracy_Preprint.pdf#page=18) report 24.9° and 30 ± 4 g/m² on ordinary glass. |
+| Paint | 70° | 55 | [Vehicle panels, table 4](https://d-nb.info/1241532567/34#page=10) give 57° on painted aluminium. [Clear coat measurements](https://www.kruss-scientific.com/files/kruss-ar258-en.pdf#page=2) span 70–81°. Retention is an estimate near that of acrylic. |
+| Plastic trim | 94° | 65 | The adhesion tests give 93.5° on PVC, with 60–70 g/m² across acrylic and PVC. Actual trim varies. |
+| Exposed metal | 84° | 60 | [Stainless steel measurements](https://iopscience.iop.org/article/10.1149/2.1271702jes/pdf#page=6) give 81–87°. Retention is an estimate for clean uncoated metal. |
+| Rubber | 103° | 78 | [Elastomer measurements, table 4](https://www.mdpi.com/2076-3417/7/10/1029) give 101–108° for SBR and EPDM. Retention is an estimate for rough rubber. |
+
+A pass through water tops up the film at the actual immersed spots. Vertical withdrawal can entrain more. Repeated passes draw only the shortfall. A local bed can supply its grid spacing to share lookups within the same column. Without a grid, the waterline is sampled directly at contact.
+
 ## Why whole numbers
 
 What one side loses the other gains, to the last step, in any order. A graphics card can only add to a texture in parallel in 32-bit whole numbers, and it gets the same sums as the processor. Moves smaller than a step happen by chance with the right mean, by dice that depend on nothing but the texel and the tick.

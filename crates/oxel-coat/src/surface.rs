@@ -6,6 +6,7 @@
 //! surface it covers, to the last sliver, and which others it touches and how
 //! widely, also where the surface goes on in another chart. So what moves over the
 //! surface never meets a seam.
+use crate::Base;
 use oxel_systems::math::{Vec3, add, cross, dot, norm, scale, sub};
 use std::collections::{BTreeMap, HashMap};
 
@@ -77,6 +78,40 @@ pub struct Group {
     pub tiles: std::ops::Range<usize>,
 }
 
+/// The finish of an individual triangle on a mixed surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Finish {
+    Paint,
+    Glass,
+    Plastic,
+    Steel,
+    Rubber,
+}
+
+impl Finish {
+    pub const fn base(self) -> Base {
+        match self {
+            Self::Paint => Base::PAINT,
+            Self::Glass => Base::GLASS,
+            Self::Plastic => Base::PLASTIC,
+            Self::Steel => Base::STEEL,
+            Self::Rubber => Base::RUBBER,
+        }
+    }
+
+    /// Approximate static water contact angle, in degrees. It sets the
+    /// shape of the beads, independently of how much water stays pinned.
+    pub const fn angle(self) -> f32 {
+        match self {
+            Self::Paint => 70.,
+            Self::Glass => 25.,
+            Self::Plastic => 94.,
+            Self::Steel => 84.,
+            Self::Rubber => 103.,
+        }
+    }
+}
+
 /// The texture of one shape. All objects of that shape share it.
 #[derive(Clone, Debug)]
 pub struct Surface {
@@ -86,6 +121,10 @@ pub struct Surface {
     pub size: [usize; 2],
     /// By tile, and row by row in it.
     pub spots: Vec<Spot>,
+    /// The finish that covers the largest part of each spot on mixed meshes.
+    finishes: Vec<Finish>,
+    /// One entry per triangle or empty for a single user-specified base.
+    pub faces: Vec<Finish>,
     links: Vec<Link>,
     first: Vec<u32>,
     /// Middle and radius of what each tile covers.
@@ -171,6 +210,8 @@ struct Chart {
 }
 #[derive(Clone, Copy, Default)]
 struct Cell {
+    largest: f32,
+    face: u32,
     area: f64,
     at: Vec3,
     out: Vec3,
@@ -225,6 +266,7 @@ impl Face {
                         area: area * pitch * pitch / lean,
                         at: self.back(middle, pitch),
                         out: self.out,
+                        ..Cell::default()
                     };
                     all.push(([u, v], cell));
                 }
@@ -277,6 +319,18 @@ impl Surface {
     /// Lay a texture over these triangles, whose corners go against the clock seen
     /// from outside. `pitch` is about the width of a texel in m, see [`pitch_near`].
     pub fn new(corners: &[[f32; 3]], triangles: &[[u32; 3]], pitch: f64) -> Self {
+        Self::with_finishes(corners, triangles, pitch, Vec::new())
+    }
+
+    /// As [`Self::new`], with the material of each triangle on mixed meshes.
+    /// The atlas and therefore existing saves do not move at material seams.
+    pub fn with_finishes(
+        corners: &[[f32; 3]],
+        triangles: &[[u32; 3]],
+        pitch: f64,
+        finishes: Vec<Finish>,
+    ) -> Self {
+        assert!(finishes.is_empty() || finishes.len() == triangles.len());
         let pitch = pitch_near(pitch);
         let welded = weld(corners);
         let mut kept = vec![];
@@ -328,6 +382,8 @@ impl Surface {
             pitch,
             size,
             spots: vec![Spot::default(); size[0] * size[1] * TEXELS],
+            faces: finishes,
+            finishes: Vec::new(),
             links: vec![],
             first: vec![],
             balls: vec![],
@@ -360,6 +416,10 @@ impl Surface {
             for (&cell, own) in &chart.cells {
                 let to = of[&cell];
                 let sum = &mut sums[place(to) as usize];
+                if own.largest > sum.largest {
+                    sum.face = own.face;
+                    sum.largest = own.largest;
+                }
                 sum.area += own.area;
                 sum.at = add(sum.at, own.at);
                 sum.out = add(sum.out, own.out);
@@ -381,6 +441,12 @@ impl Surface {
                 area: sum.area as f32,
             };
         }
+        if !surface.faces.is_empty() && !kept.is_empty() {
+            surface.finishes = sums
+                .iter()
+                .map(|s| surface.faces[kept[s.face as usize]])
+                .collect();
+        }
         surface.open = Things::new(&faces).open(&surface.spots, pitch);
         for (spot, open) in surface.spots.iter_mut().zip(&surface.open) {
             if *open == 0 {
@@ -399,6 +465,13 @@ impl Surface {
         surface.join(&charts, &owner, &faces, &of, &edges, pitch);
         surface.finish(&charts, &owner);
         surface
+    }
+
+    /// Local response to water and soil, or the coat's configurable base on
+    /// a mesh with one finish.
+    #[inline]
+    pub fn base_at(&self, spot: usize, uniform: Base) -> Base {
+        self.finishes.get(spot).map_or(uniform, |f| f.base())
     }
 
     /// Find who touches whom.
@@ -1229,6 +1302,10 @@ fn charts(faces: &[Face], beside: &[Vec<usize>], pitch: f64) -> (Vec<Chart>, Vec
             chart.faces.push(f);
             for (cell, new) in cells {
                 let sum = chart.cells.entry(cell).or_default();
+                if new.area as f32 > sum.largest {
+                    sum.face = f as u32;
+                    sum.largest = new.area as f32;
+                }
                 sum.area += new.area;
                 sum.at = add(sum.at, scale(new.at, new.area));
                 sum.out = add(sum.out, scale(new.out, new.area));

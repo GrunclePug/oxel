@@ -47,7 +47,10 @@ pub fn driver(pose: &TruckPose, steer: f64) -> oxel_walker::skeleton::Pose {
 /// The body in the axes of its physics, without what moves with a wheel, for what sticks
 /// to it. Its triangles from that number on are windows.
 pub fn body() -> Result<(Shape, usize)> {
-    let model = Pickup::load()?;
+    Ok(body_shape(&Pickup::load()?))
+}
+
+fn body_shape(model: &Pickup) -> (Shape, usize) {
     let corners = model.points.iter().map(|p| SolidVertex {
         position: p.position,
         normal: p.normal,
@@ -68,12 +71,15 @@ pub fn body() -> Result<(Shape, usize)> {
         indices,
         ..Shape::default()
     };
-    Ok((shape, windows))
+    (shape, windows)
 }
 
 /// One wheel in the axes in which it is drawn, see [`wheel_turn`].
 pub fn wheel() -> Result<Shape> {
-    let model = Pickup::load()?;
+    Ok(wheel_shape(&Pickup::load()?))
+}
+
+fn wheel_shape(model: &Pickup) -> Shape {
     let corners = model.points.iter().map(|p| SolidVertex {
         position: p.position,
         normal: p.normal,
@@ -81,13 +87,53 @@ pub fn wheel() -> Result<Shape> {
     });
     let own = model.pieces.iter().filter(|p| p.wheel && !p.clear);
     let own = own.flat_map(|p| &model.indices[p.original.start as usize..p.original.end as usize]);
-    Ok(Shape {
+    Shape {
         corners: corners.collect(),
         indices: own.copied().collect(),
         rubber: true,
         ..Shape::default()
-    })
+    }
 }
+
+/// Triangle order matches each piece of the embedded model, including
+/// the split between glazing and opaque bodywork.
+pub(super) struct Skin {
+    pub shape: Shape,
+    pub glass: usize,
+    pub finishes: Vec<oxel_coat::Finish>,
+}
+
+pub(super) fn skins() -> Result<[Skin; 2]> {
+    use oxel_coat::Finish;
+    let model = Pickup::load()?;
+    let (body, glass) = body_shape(&model);
+    let wheel = wheel_shape(&model);
+    let wheel_faces = wheel.indices.len() / 3;
+    Ok([(body, glass), (wheel, wheel_faces)].map(|(shape, glass)| {
+        let finishes = shape
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| {
+                let part = model.points[t[0] as usize].finish[3] as usize;
+                match part {
+                    pickup::SHELL | 30 | 46 => Finish::Paint,
+                    7 | 8 | 28 => Finish::Glass,
+                    2 | 4 | 5 | 19 | 20 | 48 | 49 => Finish::Rubber,
+                    1 | 9..=18 | 39..=45 | 47 | 54 => Finish::Steel,
+                    _ => Finish::Plastic,
+                }
+            })
+            .collect();
+        Skin {
+            shape,
+            glass,
+            finishes,
+        }
+    }))
+}
+
 /// How that is turned on the wheel of this number.
 pub fn wheel_turn(wheel: usize, turn: [f64; 4]) -> [f64; 4] {
     wheel_rotation(wheel, turn).to_array().map(f64::from)

@@ -1261,7 +1261,6 @@ impl Coat {
     /// Warmth, drying, frost and thaw of a tile since it was last looked at.
     fn weather(&mut self, surface: &Surface, felt: &Felt, air: &Air, t: usize) {
         let tick = self.tick;
-        let warms_skin = self.base.warms;
         let tile = &mut self.tiles[t];
         let span = std::mem::take(&mut tile.since);
         if span <= 0. {
@@ -1286,6 +1285,7 @@ impl Coat {
                 .map(|s| weight(tile.heaps[s as usize][i]) as f32 * per);
             phase |= water > 0. || ice > 0. || snow > 0.;
             let soil: f32 = (0..4).map(|k| weight(tile.heaps[k][i]) as f32 * per).sum();
+            let warms_skin = surface.base_at(first + i, self.base).warms;
             skin += area * (warms_skin + 4200. * water + 2100. * (ice + snow) + 800. * soil);
             if water > 0. {
                 // Soil gives its last water away slowly.
@@ -1547,7 +1547,8 @@ impl Coat {
             // more than this.
             let level = press * deep / surface.pitch as f32;
             let most = 2. * (size(slope) + size(drag) + 2. * level);
-            let stands = 0.2 * firm * self.habits.beads * beads(&self.base, most);
+            let stands =
+                0.2 * firm * self.habits.beads * beads(&surface.base_at(spot, self.base), most);
             if state.mass <= 0. && state.free < stands {
                 continue;
             }
@@ -1566,7 +1567,7 @@ impl Coat {
             let holds = if state.mass > 0.02 {
                 0.01
             } else {
-                firm * self.habits.beads * beads(&self.base, floats)
+                firm * self.habits.beads * beads(&surface.base_at(spot, self.base), floats)
             };
             let water = state.free;
             let speed = runs(water, floats);
@@ -1972,7 +1973,7 @@ impl Coat {
                 let drops = if state.mass > 0.02 {
                     0.01
                 } else {
-                    0.2 * firm * self.habits.beads * self.base.beads
+                    0.2 * firm * self.habits.beads * surface.base_at(spot, self.base).beads
                 };
                 let bears = STANDARD_GRAVITY as f32 * (drops / state.free).powi(2);
                 holds = holds.min(bears - slides);
@@ -2023,7 +2024,11 @@ impl Coat {
                 let stock = tile.stock(i, per);
                 let deep = thick(&stock);
                 self.deep[first + i] = deep;
-                tile.states[i] = stock.state(&self.base, &self.habits, tile.celsius);
+                tile.states[i] = stock.state(
+                    &surface.base_at(first + i, self.base),
+                    &self.habits,
+                    tile.celsius,
+                );
                 let water = stock.kg[Stuff::Water as usize] > 5e-3;
                 self.wet[place] |= u64::from(water) << i;
                 sinks = sinks.max(before - deep);
