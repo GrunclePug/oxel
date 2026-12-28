@@ -121,8 +121,9 @@ world snapshot, propagation paths and mixer as a live game.
 - `eyelet_counts_read_as_whole_numbers` keeps counts legible beside the
   measured force on the storm board.
 
-- `deposits_stop_at_the_box_even_inside_a_resident_tile` checks every side
-  of the edit boundary and the water added to the box as snow.
+- `deposits_stop_at_the_box_even_inside_a_resident_tile` checks both
+  directions across the wall and the water added to the box as snow.
+  `soil_that_lands_beyond_a_wall_stays_there` keeps the apron editable.
 - `snowfall_leaves_the_packed_floor_and_buried_tread_in_place` and
   `fresh_snow_preserves_a_track_pressed_into_old_snow` compare soil, rut
   profile and the stored tread across 5, 10 and 20 cm of fresh snow. The

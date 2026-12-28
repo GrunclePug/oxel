@@ -355,8 +355,8 @@ fn cells(map: &mut Atlas, at: Location, r: f64, solid: bool) -> Reach {
     let (pitch, first) = (grid.pitch(), grid.at(at));
     let half = pitch / 2.;
     let n = (r / pitch).ceil() as i128 + 1;
-    // A resident tile may straddle the wall. Editing it beyond the box
-    // puts material outside both the solver and the inventory.
+    // A resident tile may straddle a wall. A deposit can start on either
+    // side, but the footprint must stay on the same side as the tool.
     let walls = if grid.0 == 0 {
         map.site.walls()
     } else {
@@ -364,13 +364,17 @@ fn cells(map: &mut Atlas, at: Location, r: f64, solid: bool) -> Reach {
             .corners()
             .map(|corners| corners.map(|p| grid.at(p)))
     };
+    let inside = |k: Key| {
+        walls.is_some_and(|[low, high]| {
+            (0..2).all(|axis| (low[axis]..high[axis]).contains(&k[axis]))
+        })
+    };
+    let from_inside = inside(first);
     let mut list = Vec::new();
     for z in -n..=n {
         for x in -n..=n {
             let k = add(first, x, z);
-            if let Some([low, high]) = walls
-                && (0..2).any(|axis| k[axis] < low[axis] || k[axis] >= high[axis])
-            {
+            if inside(k) != from_inside {
                 continue;
             }
             let [dx, _, dz] = grid.centre(k).relative_to(at);
@@ -798,6 +802,11 @@ mod tests {
         assert_eq!(snow([0, -3]), 0.);
         let added = 16. * CELL * CELL * 0.1 * 0.15;
         assert!((w.diagnostics().edit_water_m3 - added).abs() < 1e-9);
+        // A second pour centred on the apron must leave the box alone.
+        let outside = Location::new(2.5 * CELL, 0., 0.5 * CELL);
+        w.release_column(outside, 1.5 * CELL, 0.2, Material::Snow);
+        assert!((w.physics_cell([2, 0]).env.snow_depth - 0.2).abs() < 1e-6);
+        assert!((w.physics_cell([1, 0]).env.snow_depth - 0.1).abs() < 1e-6);
     }
 
     /// A second of each tool does the same at any number of ticks, and a blast throws
