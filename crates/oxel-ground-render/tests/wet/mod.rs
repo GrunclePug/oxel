@@ -1718,3 +1718,58 @@ fn depth_stays_continuous_where_two_faces_meet() {
         assert!(n > 30 && jumps * 100 < n, "{jumps} jumps at {n} folds");
     }
 }
+
+/// The inside wall of a tank and its floor meet at a right angle.
+/// A ray over the flat part of the floor must not follow the wall
+/// normal when it reaches the bottom outside the picture.
+#[test]
+fn a_tank_wall_does_not_tilt_the_floor() {
+    let mut stage = Stage::new();
+    let corners = [[-6.5, -4.22], [6.5, 4.22]];
+    stage.observer = Some(Location::ZERO);
+    stage.world = Domain::new_box(
+        |[x, z]: [f64; 2]| {
+            let wet = x.abs() < 6.5 && z.abs() < 4.22;
+            Column {
+                height: if wet { 0. } else { 1.05 },
+                water_level: wet.then_some(0.9),
+                hardness: 1.,
+                ..Column::default()
+            }
+        },
+        corners,
+    );
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
+            let ray=refract(-w.view,w.n,1./1.333);
+            let floor=w.p.y-w.depth;
+            let flat=abs(floor)<0.0001 && fwidth(floor)<0.0001;
+            if !flat || w.cut || w.p.z> -3.1 { return vec3f(0.); }
+            let path=w.depth*w.bed.y/max(-dot(ray,w.bed),0.06);
+            let miss=abs(w.p.y+path*ray.y-floor);
+            return vec3f(select(0.,1.,miss>0.005),1.,1.);
+        }",
+    );
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .expect("a view of the tank floor");
+    for pitch in [0.29, 0.42] {
+        let camera = Orbit {
+            target: Location::new(0., 0.9, 0.),
+            yaw: 0.54,
+            ..view(pitch, 6.35)
+        };
+        let image = stage.seen(&camera, SIZE, &[]).expect("a picture");
+        let (mut misses, mut n) = (0, 0);
+        for p in image.pixels().filter(|p| p[1] > 230 && p[2] > 230) {
+            misses += usize::from(p[0] > 180);
+            n += 1;
+        }
+        println!("pitch {pitch} shows {misses} misses at {n} points on the floor");
+        assert!(
+            n > 500 && misses * 100 < n,
+            "{misses} of {n} rays missed the floor"
+        );
+    }
+}
