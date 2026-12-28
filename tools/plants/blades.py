@@ -9,6 +9,8 @@ import struct
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 
 def tuft(name, height, radius):
     rng = random.Random(name)
@@ -52,42 +54,84 @@ def tuft(name, height, radius):
     return vertices, struct.pack(f'<{len(indices)}H', *indices), cuts
 
 
-def blades(data):
+def unpack(data):
     models, count, vertices, triangles = struct.unpack_from('<4I', data, 4)
     table = 24 + models * 56
     start = table + count * 20
     split = start + vertices * 24
-    header = bytearray(data[:start])
-    points, faces = bytearray(), bytearray()
     for i in range(models):
-        name, first, many, _, radius, height = struct.unpack_from('<16s3I2f', data, 24 + i * 56)
-        name = name.rstrip(b'\0')
+        name, first, many, stands, *look = struct.unpack_from('<16s3I6f', data, 24 + i * 56)
         at = table + first * 20
         index, _, base = struct.unpack_from('<3I', data, at)
+        end, top = triangles * 3, vertices
+        if first + many < count:
+            end, _, top = struct.unpack_from('<3I', data, at + many * 20)
+        cuts = []
+        for j in range(many):
+            k, size, b, _, until = struct.unpack_from('<4If', data, at + j * 20)
+            cuts.append((k - index, size, b - base, until))
+        points = data[start + base * 24:start + top * 24]
+        faces = data[split + index * 2:split + end * 2]
+        yield name.rstrip(b'\0'), (stands, look, points, faces, cuts)
+
+
+def pack(models):
+    table, cuts, points, faces = (bytearray() for _ in range(4))
+    for name, (stands, look, own, indices, levels) in models.items():
+        table += struct.pack('<16s3I6fI', name, len(cuts) // 20, len(levels), stands, *look, 0)
+        for first, size, base, until in levels:
+            cuts += struct.pack('<4If', first + len(faces) // 2, size, base + len(points) // 24, 0, until)
+        points.extend(own)
+        faces.extend(indices)
+    return (struct.pack('<4s5I', b'FLOR', len(models), len(cuts) // 20,
+                        len(points) // 24, len(faces) // 6, 0) + table + cuts + points + faces)
+
+
+def solid(name, points, faces, levels):
+    # Use the near scan itself. Decimating three independent copies moves
+    # the ends of logs and even loses whole branches. Only the indices
+    # vary between cuts, so all surviving corners also keep their UVs.
+    import numpy as np
+    from outline import thin
+
+    size = levels[0][1]
+    index = np.frombuffer(faces[:2 * size], '<u2').reshape(-1, 3)
+    points = points[:24 * (1 + int(index.max()))]
+    raw = np.frombuffer(points, np.uint8).reshape(-1, 24)
+    position = raw[:, :6].view('<i2').astype(np.float32) / 8192
+    normal = raw[:, 16:19].view(np.int8).astype(np.float32) / 127
+    uv = raw[:, 12:16].view('<u2').astype(np.float32) / 65535
+    # Narrow branches need a few more faces than a stone of the same size.
+    long = name.startswith((b'log', b'branch', b'drift'))
+    spacing = (0.008, 0.028) if long or name == b'stump' else (0.0035, 0.012)
+    targets = (len(index), len(index) // 4, max(24, len(index) // (8 if long else 14)))
+    if name.startswith(b'bark-'):
+        spacing, targets = (0.004,), (len(index), 36)
+    faces, cuts = bytearray(), []
+    for j, (count, until) in enumerate(zip(targets, (*spacing, 1e9))):
+        kept = index if not j else thin(position, normal, uv, index, count, 0.42 * spacing[j - 1])
+        if cuts and kept.size >= cuts[-1][1]:
+            # A hard seam may have stopped the collapse early. Keep the
+            # more accurate cut longer instead of drawing a duplicate.
+            cuts[-1] = (*cuts[-1][:3], until)
+            continue
+        cuts.append((len(faces) // 2, kept.size, 0, until))
+        faces.extend(kept.astype('<u2').tobytes())
+    return points, faces, cuts
+
+
+def blades(data, solids=False):
+    models = dict(unpack(data))
+    for name, (stands, look, points, faces, levels) in models.items():
         if name in (b'grass-short', b'grass-tall', b'grass-dry', b'marram'):
-            p, f, cuts = tuft(name, height, radius)
-            assert many == len(cuts)
-            for j, (size, until) in enumerate(cuts):
-                struct.pack_into('<4If', header, at + j * 20, len(faces) // 2, size,
-                                 len(points) // 24, 0, until)
-        else:
-            # Other models keep their own vertices, triangles and relative offsets.
-            end, top = triangles * 3, vertices
-            if first + many < count:
-                end, _, top = struct.unpack_from('<3I', data, at + many * 20)
-            p = data[start + base * 24:start + top * 24]
-            f = data[split + index * 2:split + end * 2]
-            for j in range(many):
-                pos = at + j * 20
-                k, size, b = struct.unpack_from('<3I', data, pos)
-                struct.pack_into('<3I', header, pos, len(faces) // 2 + k - index,
-                                 size, len(points) // 24 + b - base)
-        points.extend(p)
-        faces.extend(f)
-    struct.pack_into('<2I', header, 12, len(points) // 24, len(faces) // 6)
-    return header + points + faces
+            points, faces, cuts = tuft(name, look[1], look[0])
+            levels = [(0, size, 0, until) for size, until in cuts]
+        elif stands == 2 and solids:
+            points, faces, levels = solid(name, points, faces, levels)
+        models[name] = (stands, look, points, faces, levels)
+    return pack(models)
 
 
 if __name__ == '__main__':
     path = Path(sys.argv[1])
-    path.write_bytes(blades(path.read_bytes()))
+    path.write_bytes(blades(path.read_bytes(), '--solids' in sys.argv))

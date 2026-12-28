@@ -194,6 +194,7 @@ Run these with the simulation profile of nextest.
 | oxel-validation-scenes | `the_winch_displays_a_live_spruce_without_solid_leaf_sheets` | The post and cable are the only solid props. The measured forest supplies exactly one spruce as tension takes hold. |
 | oxel-plants | `coconut_leaves_mature_before_the_trunk_gains_height`, `seedlings_do_not_get_the_crown_of_a_taller_tree` | Count and measure modelled fronds at five ages, in the open and in a stand. Check juvenile spread on all six other kinds. |
 | oxel-plants-render | `palm_fronds_keep_their_ends_when_the_lens_moves` | All fronds retain their length and number from the nearest to the last level. |
+| oxel-lab | `every_rock_and_prop_keeps_its_profile`, `every_floor_shape_keeps_its_profile` | Five orthographic views of every embedded shape and detail compare both spans and edges at the first visible distance (1.25 px), covered area (15%) and mean linear colour (0.06). Cutout leaves which fold away first are compared at the handover. A log used to lose 46 pixels in width and signs lost their footing. |
 | oxel-plants | `grass_cuts_only_drop_blades_that_have_closed` | The four grasses have opaque strips with separate edge normals. At every change of index count, the omitted strips have already shrunk to their roots. |
 | oxel-plants | `the_outer_tiles_have_the_same_stones` | Asking for stones alone yields the same packed instances as asking for the whole tile. |
 | oxel-plants-render | `stones_keep_their_places_in_every_tile` | Every level of the tile cache keeps the entire stone population. |

@@ -28,9 +28,14 @@ use wgpu::{util::DeviceExt, *};
 
 /// How many pixels a thing is wide where its next detail takes over, twice, and where it
 /// goes. An edge of a stone is about 9 pixels long then.
-const FADES: [f32; 3] = [160., 45., 0.8];
+const FADES: [f32; 3] = [136., 39., 0.8];
 /// Two details share a stretch in which the distance grows by this factor to both sides.
 const BAND: f32 = 1.25;
+/// Largest projected diameter in pixels at which a coarser level can
+/// first show. Two-level props use the later of the two changes.
+pub fn detail_pixels(levels: usize, level: usize) -> f32 {
+    FADES[level + 2 - levels] * BAND
+}
 /// No detail before this one.
 const NONE: u32 = 3;
 /// Rays find what is this close, m. The renderer follows them to 125 m.
@@ -661,7 +666,7 @@ impl Props {
             }
             for level in 0..=last {
                 let [begins, ends] = model.spans(level);
-                let come = begins == NONE || pixels < FADES[begins as usize] * BAND;
+                let come = begins == NONE || pixels < detail_pixels(model.levels.len(), level);
                 let left = pixels <= FADES[ends as usize] / BAND;
                 if come && !left {
                     let whole = (begins == NONE || pixels <= FADES[begins as usize] / BAND)

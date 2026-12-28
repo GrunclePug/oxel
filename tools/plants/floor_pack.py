@@ -1,6 +1,6 @@
 """Packs the pictures and models of the forest floor.
 
-uv run --with numpy --with pillow --with scipy --with rectpack floor_pack.py SCANS REPOSITORY
+uv run --with numpy --with pillow --with scipy --with rectpack --with meshoptimizer==0.2.30a0 floor_pack.py SCANS REPOSITORY
 
 Reads what floor_pictures.py and floor_solids.py left in SCANS/pictures and writes, below
 REPOSITORY/crates/oxel-plants, assets/floor-{1,2}-{colour,relief}.jpg, assets/floor.bin and the
@@ -459,7 +459,7 @@ def main():
         Image.fromarray(colour).save(crate / "assets" / f"floor-{i}-colour.jpg", quality=87, optimize=True)
         Image.fromarray(relief).save(crate / "assets" / f"floor-{i}-relief.jpg", quality=80, subsampling=0, optimize=True)
         Image.fromarray(colour).resize((1024, 1024)).save(HERE / f"page-{i}.png")
-    (crate / "assets" / "floor.bin").write_bytes(blades(binary(models(where, sizes, solids), pages)))
+    (crate / "assets" / "floor.bin").write_bytes(blades(binary(models(where, sizes, solids), pages), solids=True))
     rust = crate / "src" / "shape" / "pictures.rs"
     text = re.sub(r"\n/// What grows and lies on the ground.*", "", rust.read_text(), flags=re.S).rstrip() + "\n"
     text += "\n/// What grows and lies on the ground. `tools/plants/floor_pack.py` writes this and all below.\n"
