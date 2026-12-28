@@ -70,7 +70,7 @@ impl Parking {
         let limits = v.build.aids;
         let moves = v.speed().max(norm(v.angular_velocity));
         let falls = !v.chassis_grounded && v.wheels.iter().all(|w| !w.grounded);
-        if limits.sleep_after <= 0. || moves > limits.still || falls {
+        if limits.sleep_after <= 0. || moves > limits.still || falls || v.power.has_water() {
             self.wake();
             return;
         }

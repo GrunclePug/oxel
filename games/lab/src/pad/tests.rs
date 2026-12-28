@@ -347,6 +347,33 @@ fn the_view_turns_by_the_second_and_not_by_the_frame() {
     }
 }
 #[test]
+fn the_dashboard_explains_a_flooded_pickup_and_its_restart() {
+    let mut rig = Rig::new(&["--map", "lake", "--site", "slip", "--craft", "pickup"]);
+    rig.field
+        .world
+        .relocate(oxel_ground::Location::new(-3.4, 0., 22.), 0.);
+    rig.keys(&[(Key::Space, true)]);
+    for _ in 0..12 {
+        rig.tick();
+    }
+    rig.show();
+    let messages = rig.draw(FRAME, &[], &[]);
+    assert!(
+        messages.iter().any(|s| s.contains("Intake flooded")),
+        "{messages:?}"
+    );
+    rig.keys(&[(Key::R, true)]);
+    rig.tick();
+    rig.show();
+    let messages = rig.draw(FRAME, &[], &[]);
+    assert!(
+        messages.iter().any(|s| s.contains("Draining")),
+        "{messages:?}"
+    );
+    assert!(rig.game.here().engine.unwrap().stalled);
+}
+
+#[test]
 fn buttons_do_what_their_keys_do() {
     let mut rig = Rig::truck();
     let press = |rig: &mut Rig, b| rig.frame(FRAME, &[Down(b), Up(b)]);

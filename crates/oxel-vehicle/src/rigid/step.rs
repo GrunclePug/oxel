@@ -432,8 +432,7 @@ impl Vehicle {
         let mean = driven().map(|i| self.wheels[i].omega).sum::<f64>() / count;
         let around = Around {
             air: self.air,
-            // A switch turns the engine of a motorcycle off when it lies down.
-            drowns: self.fallen || self.drowns(ground),
+            intake_flow: self.intake_flow(ground),
             walking_back: build.rider.is_some() && hands.controls.throttle < 0.,
             eases: hands.eases,
             bears: hands.bears,
@@ -485,12 +484,23 @@ impl Vehicle {
         }
         hands
     }
-    /// Whether water stands where the engine draws its air.
-    fn drowns(&self, ground: &impl Road) -> bool {
+    /// Water through the submerged part of the air duct, m³/s. A splash
+    /// over a wheel or the tailpipe alone cannot reach this point.
+    fn intake_flow(&self, ground: &impl Road) -> f64 {
         let intake = rotate(self.orientation, self.build.body.intake);
         let [x, y, z] = add(self.position, intake);
         let s = ground.sample(x, z);
-        s.water_depth > 0. && y < s.height + s.water_depth + ground.wave(x, z).height
+        if s.water_depth <= 0. {
+            return 0.;
+        }
+        let head = s.height + s.water_depth + ground.wave(x, z).height - y;
+        if head <= 0. {
+            return 0.;
+        }
+        // Torricelli at the centre of the wetted opening. Estimate a
+        // 70 × 60 mm duct with a sharp-edged entrance (Cd ≈ 0.62).
+        let height = head.min(0.06);
+        0.62 * 0.07 * height * (2. * self.gravity * (head - 0.5 * height)).sqrt()
     }
     /// What somebody at the wheel does with what is asked of them.
     pub(super) fn drives(&self, mut controls: Controls) -> Hands {

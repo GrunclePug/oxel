@@ -12,6 +12,17 @@ use std::sync::Arc;
 /// a share of its idle speed.
 const COMPRESSES: f64 = 0.25;
 
+/// Estimated free space below the air filter, m³. Once it fills, the
+/// engine stays off until this pocket drains.
+const SUMP: f64 = 0.45e-3;
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+enum Intake {
+    Breathing,
+    Submerged,
+    Draining,
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Power {
     pub make: Arc<Make>,
@@ -25,8 +36,9 @@ pub struct Power {
     creeps: f64,
     /// The low range is in.
     low: bool,
-    /// Seconds until an engine that drew water runs again.
-    wet: f64,
+    /// Water held below the air filter, m³.
+    water: f64,
+    intake: Intake,
     pub(super) pull: Pull,
     /// Total mass of fuel burned since starting this engine, kg.
     pub fuel_kg: f64,
@@ -37,8 +49,8 @@ pub struct Power {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Around {
     pub air: Air,
-    /// It would draw water.
-    pub drowns: bool,
+    /// Water entering the air box, m³/s.
+    pub intake_flow: f64,
     /// A motorcycle has no reverse gear. The rider pushes it in neutral.
     pub walking_back: bool,
     /// Mean speed of the driven wheels, rad/s.
@@ -56,7 +68,7 @@ pub(super) struct Around {
 impl PartialEq for Power {
     fn eq(&self, o: &Self) -> bool {
         (self.drive, self.pull, self.governed) == (o.drive, o.pull, o.governed)
-            && (self.low, self.wet) == (o.low, o.wet)
+            && (self.low, self.water, self.intake) == (o.low, o.water, o.intake)
             && self.fuel_kg == o.fuel_kg
             && Arc::ptr_eq(&self.make, &o.make)
             && Arc::ptr_eq(&self.gears, &o.gears)
@@ -84,7 +96,8 @@ impl Power {
             governed,
             creeps,
             low: false,
-            wet: 0.,
+            water: 0.,
+            intake: Intake::Breathing,
             pull: Pull::default(),
             fuel_kg: 0.,
             turned: 0.,
@@ -113,7 +126,39 @@ impl Power {
     }
     /// It drew water and stands.
     pub fn drowned(&self) -> bool {
-        self.wet > 0.
+        self.intake != Intake::Breathing
+    }
+    /// The inlet is clear but the air filter cannot yet breathe.
+    pub fn draining(&self) -> bool {
+        self.intake == Intake::Draining
+    }
+    pub(crate) fn valid_intake(&self) -> bool {
+        (0. ..=SUMP).contains(&self.water)
+            && if self.drowned() {
+                self.water > 0.
+            } else {
+                self.water < SUMP
+            }
+    }
+    pub(super) fn has_water(&self) -> bool {
+        self.water > 0.
+    }
+    fn breathe(&mut self, around: Around, dt: f64) {
+        if around.intake_flow > 0. {
+            self.water = (self.water + around.intake_flow * dt).min(SUMP);
+            if self.water >= SUMP || self.drowned() {
+                self.intake = Intake::Submerged;
+            }
+        } else if self.water > 0. {
+            self.water = (self.water - SUMP * dt / around.dries.max(dt)).max(0.);
+            if self.drowned() {
+                self.intake = if self.water > 0. {
+                    Intake::Draining
+                } else {
+                    Intake::Breathing
+                };
+            }
+        }
     }
     /// One step. Without the pedal a gear stays in as long as the wheels turn the engine. Then it lets go, for
     /// nobody holds the brake of a car that creeps.
@@ -121,11 +166,7 @@ impl Power {
         let Around { air, wheels, .. } = around;
         self.turned = wheels;
         self.low = input.low_gear && (self.low || wheels.abs() < self.creeps);
-        self.wet = if around.drowns {
-            around.dries
-        } else {
-            (self.wet - dt).max(0.)
-        };
+        self.breathe(around, dt);
         // Gas and brake are two pedals. Only a gear against the brake is not worth a shift.
         let asked = if around.walking_back || input.engine_off {
             0.
@@ -156,7 +197,7 @@ impl Power {
                 asks: asks * around.unhurried,
                 bears: around.bears,
             },
-            self.wet == 0. && !input.engine_off,
+            !self.drowned() && !input.engine_off,
             self.low,
             air,
             wheels,

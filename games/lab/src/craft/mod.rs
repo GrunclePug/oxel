@@ -376,6 +376,8 @@ pub struct Shown {
     pub gauges: Vec<(&'static str, String)>,
     /// What drives it.
     pub engine: Option<Engine>,
+    /// Why the engine is off, in compact and full dashboard sizes.
+    pub engine_note: Option<(&'static str, &'static str)>,
     pub dots: Vec<Dot>,
     /// The experiment that this is.
     pub exhibit: Option<Arc<Seen>>,
@@ -432,6 +434,7 @@ impl Shown {
             title: None,
             gauges: vec![],
             engine: None,
+            engine_note: None,
             dots: vec![],
             exhibit: None,
             exhibit_from: None,

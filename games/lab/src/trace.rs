@@ -9,10 +9,31 @@ use oxel_plants::woods::{Seen, Woods};
 use serde_json::{Value, json};
 
 fn drive_input(control: &Controls) -> Value {
-    json!({"throttle":control.throttle,"steer":control.steer,"brake":control.brake,
+    json!({"throttle":control.throttle,"steer":control.steer,"brake":control.brake,"keys":control.keys,
         "handbrake":control.handbrake,"drivingHelp":format!("{:?}", control.help).to_lowercase(),
         "fourWheelDrive":control.four_wheel_drive,"diffLock":control.diff_lock,"lowGear":control.low_gear,
         "tyre":entry(crate::options::TYRES,control.tyre).key})
+}
+
+// The top-level wheel and pose readings always describe the ground's pickup.
+// Keep them available while also reporting the craft actually being driven.
+fn driver(game: &Game) -> Value {
+    let c = game.here();
+    let [x, y, z, w] = c.turn;
+    let lean = (-2. * (x * y + z * w)).atan2(1. - 2. * (x * x + z * z));
+    let mut row = json!({"position":c.at.relative_to(game.anchor),"velocity":c.velocity,
+        "heading":c.heading(),"lean":lean});
+    if let Some(e) = c.engine {
+        row["rpm"] = json!(e.turns * 30. / std::f64::consts::PI);
+        row["stalled"] = json!(e.stalled);
+        if let Some(gear) = e.gear {
+            row["gear"] = json!(gear);
+        }
+        if let Some((reason, _)) = c.engine_note {
+            row["reason"] = json!(reason);
+        }
+    }
+    row
 }
 
 pub fn desktop(game: &Game, frame: &Frame<'_, Field>, elapsed: f64) -> Value {
@@ -26,7 +47,7 @@ pub fn desktop(game: &Game, frame: &Frame<'_, Field>, elapsed: f64) -> Value {
         .collect();
     json!({
         "map":frame.states[1].map.key,"site":d.site.key,
-        "craft":d.craft.key,"epoch":frame.states[1].epoch,"dt":elapsed,"steps":applied.len(),"behind":d.debt,
+        "craft":d.craft.key,"driver":driver(game),"epoch":frame.states[1].epoch,"dt":elapsed,"steps":applied.len(),"behind":d.debt,
         "time":frame.time,"rate":frame.pace.rate,"step_ms":frame.pace.step_ms,
         "wait_ms":frame.pace.wait_ms,"look_ms":frame.pace.look_ms,"tick_ms":frame.pace.tick_ms,"ticks":frame.pace.ticks,
         // Of each tick since the last picture, as in the timings of a replay.
@@ -149,7 +170,7 @@ pub fn row(game: &Game, w: &Domain, mesh: &Mesh, tick: u32) -> Value {
         .map(|u| json!({"at":relative(u.at),"why":u.why,"depth":u.depth,"speed":u.speed,"cells":u.cells}))
         .collect();
     let sky = game.desk.outside.map(|o| json!({"day":o.day,"hour":o.hour,"celsius":o.celsius,"wind":o.wind,"rain":o.rain,"snow":o.snow,"cloud":o.cloud}));
-    json!({"tick":tick,"sky":sky.unwrap_or(json!({})),"craft":game.here().card.key,"crafts":crafts,"input":input,"time":d.time,"position":relative(pose.position),"cell":pose.position.cell.map(|n|n.to_string()),
+    json!({"tick":tick,"sky":sky.unwrap_or(json!({})),"craft":game.here().card.key,"crafts":crafts,"driver":driver(game),"input":input,"time":d.time,"position":relative(pose.position),"cell":pose.position.cell.map(|n|n.to_string()),
         "orientation":pose.orientation,"velocity":pose.velocity,"angular_velocity":pose.angular_velocity,
         "wheels":wheels,"diagnostics":diagnostics,"unrest":unrest,"probe":game.probe.map(|p|field(w.sample(p))),
         "probes":probes,"position_local":pose.position.local,

@@ -1,8 +1,6 @@
 //! The reference pickup. The world steps it, so all it does here is pass the
 //! controls on. The lab draws it with its own model and shows its switches.
-use super::{
-    Camera, Card, Craft, Eye, Helm, Shown, Switch, bumps::Moves, coats::Coated, wheels::engine,
-};
+use super::{Camera, Card, Craft, Eye, Helm, Shown, Switch, bumps::Moves, coats::Coated};
 use crate::truck;
 use egui::Key;
 use glam::DVec3;
@@ -134,10 +132,8 @@ impl Craft for Pickup {
     }
     fn show(&self, world: &Domain) -> Shown {
         let pose = world.pose();
-        Shown {
-            engine: Some(engine(world.power())),
-            ..show(&pose, self.controls.steer, self.manned, world.placements())
-        }
+        show(&pose, self.controls.steer, self.manned, world.placements())
+            .driven(world.power(), false)
     }
 }
 

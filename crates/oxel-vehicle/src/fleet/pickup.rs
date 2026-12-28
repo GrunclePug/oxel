@@ -127,8 +127,9 @@ fn build() -> Build {
             .to_vec(),
             // Below the rear bumper. By assumption, the model of the body has none.
             pipe: [0.6, -0.24, -2.35],
-            // Behind a headlamp, as high as the makers let it wade.
-            intake: [0.6, 0.1, 1.75],
+            // Lower lip of the duct behind the left projector. The lens on
+            // the model spans y = 0.218..0.310 m, z = 1.986..2.029 m.
+            intake: [0.6, 0.23, 1.90],
             // Ahead: with `loss` fitted from 22 to 100 mph to how five pickups with four
             // driven wheels roll out (Chevrolet Colorado and Toyota Tacoma, EPA, test
             // cars of 2012 and 2016). What their tyres lose more at speed is in it. The

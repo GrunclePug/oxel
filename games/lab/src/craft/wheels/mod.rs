@@ -126,13 +126,26 @@ road_fleet! {
     };
 }
 
-/// What the dashboard shows of an engine.
-pub fn engine(power: &Power) -> Engine {
-    Engine {
-        turns: power.drive.crank,
-        limit: power.make.limit,
-        gear: Some(power.drive.gear),
-        stalled: !power.drive.motor.fires,
+impl Shown {
+    pub(super) fn driven(mut self, power: &Power, fallen: bool) -> Self {
+        self.engine = Some(Engine {
+            turns: power.drive.crank,
+            limit: power.make.limit,
+            gear: Some(power.drive.gear),
+            stalled: !power.drive.motor.fires,
+        });
+        self.engine_note = if fallen {
+            Some(("Bike down · R", "Bike down · R to recover"))
+        } else if power.draining() {
+            Some(("Draining", "Draining · restarts automatically"))
+        } else if power.drowned() {
+            Some(("Intake flooded", "Intake flooded · R to recover"))
+        } else if !power.drive.motor.fires && power.drive.motor.pedal.starter {
+            Some(("Starting", "Starting engine"))
+        } else {
+            None
+        };
+        self
     }
 }
 
@@ -340,12 +353,12 @@ impl Craft for Rolls {
                 .then(|| self.kind.rig().driver(v, at, self.kind.sits))
                 .into_iter()
                 .collect(),
-            engine: Some(engine(&v.power)),
             ..Shown::new(
                 Card::find(self.kind.key).expect("every kind has a card in the fleet"),
                 at,
             )
         }
+        .driven(&v.power, v.fallen)
     }
 }
 impl Guest for Rolls {

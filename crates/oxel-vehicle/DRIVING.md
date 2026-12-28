@@ -38,3 +38,25 @@ released. Space or A alone is the ordinary service brake.
   and a 2016 compact four-door
   as references. The pickup uses the existing brake intervention. Neither
   simulates a manufacturer's complete stability programme.
+
+## Water and the automatic gearbox
+
+A [Hilux](https://mag.toyota.co.uk/hilux-wading-water/) has a published
+wading depth of 700 mm. A [standard Ranger](https://www.fromtheroad.ford.com/content/dam/fordmediasite/eur/en/library/2026/ready-set-ford-ranger-super-duty/2026_Ford_Ranger_Super_Duty_spec_sheet_EUR.pdf)
+is rated for 800 mm. These are reference operating depths. Waves, pitch
+and the height of the air inlet all matter.
+
+On the model the left headlamp lens sits 0.22–0.31 m above the body origin.
+The lower lip of the inlet behind it stands about 0.93 m over level ground.
+We estimate a 70 × 60 mm opening, a discharge coefficient of 0.62 and a
+0.45 litre pocket below the filter. Water flows in under the head over the
+wet part of the opening. When the pocket fills, ignition cuts out. Once the
+inlet clears it takes two seconds to drain a full pocket. The starter then
+tries again. This models a blocked air supply and assumes no internal damage.
+**R** looks for nearby dry ground. Moving the truck preserves the water
+already in the box.
+
+When a spinning tyre catches, a locked torque converter releases below its
+lock speed, even during a shift. With power requested the box can then drop
+several gears. The pickup, sedan and six-wheeler all request earlier shifts
+on keys with full help. A full trigger can still request the late upshift.

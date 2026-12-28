@@ -122,6 +122,8 @@ impl Vehicle {
                 controls: Controls {
                     throttle: 0.,
                     brake: true,
+                    // The tip-over switch is independent of the air inlet.
+                    engine_off: true,
                     ..input
                 },
                 angle: front.steer,

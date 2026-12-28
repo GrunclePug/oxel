@@ -110,7 +110,7 @@ params! {
         pub floats: Vec<Float> = vec![];
         /// End of the exhaust pipe.
         pub pipe: Vec3 = [0.; 3];
-        /// Where the engine draws its air. Under water it dies.
+        /// Lower lip of the engine air inlet, in body coordinates.
         pub intake: Vec3 = [0.; 3];
         /// How much air it holds up: from the side, from above and from ahead.
         pub areas: Sides = Sides([5., 8., 1.]), "drag area" [0.0..=100., "m²", 0.05];

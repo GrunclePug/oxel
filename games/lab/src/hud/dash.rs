@@ -144,7 +144,20 @@ impl Hud {
                 bold(p, at, A::CENTER_CENTER, gear(now), size, AMBER);
                 right = at.x - 0.6 * size;
             }
-            if compact {
+            if let Some((short, full)) = craft.engine_note {
+                if compact {
+                    bold(p, pos2(right, y), A::RIGHT_CENTER, short, 11., AMBER);
+                } else {
+                    bold(
+                        p,
+                        pos2(x + 12., r.top() + 56.),
+                        A::LEFT_CENTER,
+                        full,
+                        12.,
+                        AMBER,
+                    );
+                }
+            } else if compact {
                 text(p, pos2(right, y), A::RIGHT_CENTER, rpm(engine), 11., DIM);
             } else {
                 revs(p, bounds(x + 12., r.top() + 53., w - 86., 6.), engine);
