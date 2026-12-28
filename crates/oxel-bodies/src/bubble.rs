@@ -245,6 +245,20 @@ impl Bubble {
         .angvel(v(&state.twist[3..]))
         .additional_mass_properties(weight)
         .user_data(u128::from(slot.index()))
+        // Small parts can cross their own thickness before the next floor contact.
+        .soft_ccd_prediction(
+            if entry
+                .solid
+                .parts
+                .iter()
+                .filter(|p| p.touches)
+                .all(|p| norm(sub(p.at, entry.com)) + p.shape.reach() < oxel_ground::CELL)
+            {
+                oxel_ground::CELL
+            } else {
+                0.
+            },
+        )
         .sleeping(asleep)
         .build();
         entry.handle = self.world.insert_body(body);
