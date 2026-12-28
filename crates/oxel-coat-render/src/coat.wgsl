@@ -12,7 +12,7 @@ struct CoatIn {
     @location(6) offset: vec3f,
     @location(7) last_turn: vec4f,
     @location(8) last: vec4f,
-    @location(12) contact: vec2f,
+    @location(12) contact: vec3f,
     @location(9) plane: vec4f,   // for a tyre that the ground presses, see `Rubber`
     @location(10) other: vec4f,
     @location(11) pressed: vec4f, // how far by each, 1 if it is pressed, and its size
@@ -25,7 +25,7 @@ struct CoatOut {
     @location(3) @interpolate(perspective,centroid) own: vec3f,
     @location(4) prev_p: vec3f,
     @location(5) @interpolate(flat) known: f32,
-    @location(6) @interpolate(flat) contact: vec2f,
+    @location(6) @interpolate(flat) contact: vec3f,
     @location(7) drive: vec3f,
 }
 @group(1) @binding(3) var track_map: texture_2d<f32>;
@@ -135,12 +135,15 @@ fn coat_drops(q: vec2f, depth: f32, pitch: f32, pixel: f32, cap: f32, salt: u32)
 /// A winding track grows downhill behind its head. Each track starts at
 /// a fixed point on the panel. A change of wind can bend the end, without
 /// sliding the whole pattern over the surface.
-fn coat_streaks(q: vec2f, pull: vec2f, water: f32, cap: f32, pixel: f32) -> Drops {
+fn coat_streaks(q: vec2f, pull: vec2f, excess: f32, cap: f32, pixel: f32) -> Drops {
     let force = length(pull);
     let dir = pull / max(force, 0.001);
     let side = vec2f(-dir.y, dir.x);
     let drawn = smoothstep(0.9, 6., force);
-    let slides = smoothstep(0.000075, 0.00018, water * sqrt(force * 0.102));
+    // Compare the resolved amount with what this finish can hold under
+    // the current pull. A patch that has stopped leaves its old tracks.
+    let held = excess * sqrt(force / 9.80665);
+    let slides = smoothstep(1., 1.36, held);
     let pitch = 0.04;
     let at = q / pitch;
     let turn = sign(fract(at) - 0.5);
@@ -150,7 +153,7 @@ fn coat_streaks(q: vec2f, pull: vec2f, water: f32, cap: f32, pixel: f32) -> Drop
         let c = vec2u(vec2i(cell));
         let dice = fall_dice(c.x * 0x94d049bbu + c.y * 0x65d200ceu);
         let offset = (at - cell - 0.25 - 0.5 * dice.xy) * pitch;
-        let span = 0.013 + 0.022 * dice.z;
+        let span = 0.017 + 0.034 * dice.z;
         let along = dot(offset, dir) / span + 0.5;
         let phase = fract(frame.settings.z * (0.71 + 1.1 * dice.x) + dice.y);
         let head = phase;
@@ -161,20 +164,20 @@ fn coat_streaks(q: vec2f, pull: vec2f, water: f32, cap: f32, pixel: f32) -> Drop
         let age = fract(phase - along);
         let wake = smoothstep(0., 0.08, age) * (1. - smoothstep(0.25, 1., age));
         let tail = smoothstep(-0.06, 0.16, along) * (1. - smoothstep(0.78, 1., along));
-        let trail = mix(0.62, 0.6 + 0.4 * wake, slides);
-        let width = (0.00067 + 0.00125 * dice.z) * mix(0.67, 1., trail);
+        let trail = mix(0.66, 0.79 + 0.21 * wake, slides);
+        let width = (0.0008 + 0.0015 * dice.z) * mix(0.67, 1., trail);
         let veil = 1. - smoothstep(width - pixel * 0.6, width + pixel * 0.6, abs(across));
-        let rad = 0.001 + 0.0016 * dice.z;
+        let rad = 0.00105 + 0.00195 * dice.z;
         let x = vec2f(across, 0.75 * span * (along - head)) / rad;
         let bulb = max(0., 1. - dot(x, x));
-        let strength = drawn * smoothstep(0.000015, 0.00010, water) * smoothstep(0.22, 0.77, dice.z);
+        let strength = drawn * smoothstep(0.28, 0.99, held) * smoothstep(0.22, 0.77, dice.z);
         let flow = strength * slides * smoothstep(0., 0.14, phase) * (1. - smoothstep(0.8, 1., phase));
         let ridge = flow * sqrt(bulb);
         let mark = strength * tail * veil * trail;
         let height = 0.00022 * mark + cap * rad * 0.55 * ridge;
         if height > drops.high {
             let cap_slope = -(side * x.x + 0.75 * dir * x.y) * (cap * 0.55 * flow * inverseSqrt(max(bulb, 0.17)));
-            let tail_slope = -side * clamp(across / width, -1., 1.) * 0.48 * mark;
+            let tail_slope = -side * clamp(across / width, -1., 1.) * 0.83 * mark;
             drops.slope = mix(tail_slope, cap_slope, smoothstep(0., 0.21, ridge));
             drops.high = height;
         }
@@ -189,6 +192,7 @@ struct CoatSurface {
     alpha: f32,
     clear: f32,
     reflection: f32,
+    spread: f32,
 }
 fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
     let over = thing.size.z < 0.;
@@ -359,6 +363,7 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
     let slides = s.drive - local * dot(s.drive, local);
     var clear = 0.;
     var gloss = 0.;
+    var polish = 0.;
     if water > 0. {
         // Retreat around local roughness. Thinner areas break up first.
         let open = 1. - max(hidden, white);
@@ -367,7 +372,10 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
         let damp = water * clamp(1. + 0.28 * clods.w * mid + 0.17 * grit.w * near, 0.23, 2.1);
         let sheet = smoothstep(0.00010, 0.0005, damp / max(cap, 0.32));
         let film_edge = smoothstep(0.000002, 0.000040, damp);
-        let veil_water = mix(0.43, 0.76, porous) * film_edge;
+        // A film hanging below a lip draws into separate pendant drops.
+        // The amount between them falls as the surface turns under.
+        let hanging = smoothstep(0.12, 0.82, -normalize(s.normal).y);
+        let veil_water = mix(0.43, 0.76, porous) * film_edge * (1. - 0.86 * hanging);
         var cover = 0.;
         // Principal projection in undeformed object metres. No packing seams,
         // and no dependence on where the viewer or the world origin moved.
@@ -390,7 +398,8 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
             }
             var track = Drops(0., 0., vec2f(0.));
             if damp > 0.000015 && dot(drive, drive) > 0.81 {
-                track = coat_streaks(q, drive, damp, cap, pixel);
+                let excess = water / max(0.00001, s.contact.z);
+                track = coat_streaks(q, drive, excess, cap, pixel);
             }
             small.slope = vec2f(0.8 * small.slope.x - 0.6 * small.slope.y, 0.6 * small.slope.x + 0.8 * small.slope.y);
             let beads = join_caps(larger, small);
@@ -412,7 +421,8 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
         // still shows the sky and the sun when the substrate is transparent.
         colour *= 1. - covers * mix(0.035 + 0.4 * porous, 0.22, hidden);
         film = max(film, covers);
-        gloss = mix(0.32 + 0.45 * porous, 1., max(sheet, cover));
+        polish = max(sheet, cover);
+        gloss = mix(0.32 + 0.45 * porous, 1., polish);
         clear = covers * open;
         rough = mix(rough, mix(0.15, 0.28, hidden), covers);
     }
@@ -445,10 +455,18 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
     m.open = clamp(1. + 0.18 * min(0., rough_n) * hidden * smoothstep(0., 0.004, soil_deep), 0.6, 1.);
     m.coat = mix(0.53, 0.11, hidden) * film;
     let wet = clear * (1. - there);
-    let reflection = fresnel_schlick(max(dot(n, view), 0.), vec3f(0.0204)).x;
-    let absorb = mix(0.028, 0.43, s.contact.y);
+    // At grazing angles roughness masks the thin water between the
+    // high spots. Rounded caps and a deep sheet stay in view.
+    let nv = clamp(dot(n, view), 0., 1.);
+    let a2 = 0.19 * (1. - polish);
+    let visible = 2. * nv / max(0.001, nv + sqrt(a2 + (1. - a2) * nv * nv));
+    let reflection = visible * fresnel_schlick(nv, vec3f(0.0204)).x;
+    // A curved meniscus also turns light from the substrate away
+    // from the eye. Keep that contrast on clear paint and glass.
+    let meniscus = polish * smoothstep(0.012, 0.20, 1. - dot(n, outer));
+    let absorb = mix(0.028 + 0.21 * meniscus, 0.43, s.contact.y);
     let alpha = there + wet * min(0.49, absorb + (1. - absorb) * reflection);
-    return CoatSurface(m, there, alpha, wet * gloss, reflection);
+    return CoatSurface(m, there, alpha, wet * gloss, reflection, mix(0.038, 0.025, polish));
 }
 
 fn coat_light(face: CoatSurface, p: vec3f) -> vec4f {
@@ -459,7 +477,7 @@ fn coat_light(face: CoatSurface, p: vec3f) -> vec4f {
     if face.clear > 0. {
         let n = face.finish.n;
         let way = reflect(normalize(p - frame.eye.xyz), n);
-        let sky = sky_smeared(p, way, 0.025);
+        let sky = sky_smeared(p, way, face.spread);
         // Water has about half the reflectance of the varnish in film_sun.
         let sun = film_sun(n, p, sun_on(face.finish, p), 0.105);
         result += face.clear * (face.reflection * sky + 0.51 * sun);

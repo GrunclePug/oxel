@@ -72,8 +72,9 @@ struct Corner {
     uv: [f32; 2],
     home: [f32; 2],
     /// Height/radius of a water cap at rest and how much light reaches
-    /// the rough substrate through its wet pores.
-    contact: [f32; 2],
+    /// the rough substrate through its wet pores, then the pinning
+    /// thickness on a vertical panel, m.
+    contact: [f32; 3],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -189,7 +190,11 @@ impl Coats {
                 Finish::Steel => 0.08,
                 Finish::Glass => 0.,
             };
-            let contact = [(0.5 * finish.angle().to_radians()).tan(), porous];
+            let contact = [
+                (0.5 * finish.angle().to_radians()).tan(),
+                porous,
+                finish.base().beads * 1e-3,
+            ];
             for (i, uv) in t.iter().zip(places) {
                 let index = *known
                     .entry((*i, uv.map(f32::to_bits), finish))
@@ -663,7 +668,7 @@ impl Actors for Coats {
                             Some(VertexBufferLayout {
                                 array_stride: size_of::<Corner>() as u64,
                                 step_mode: VertexStepMode::Vertex,
-                                attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Float32x2,4=>Float32x2,12=>Float32x2],
+                                attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Float32x2,4=>Float32x2,12=>Float32x3],
                             }),
                             Some(VertexBufferLayout {
                                 array_stride: size_of::<Place>() as u64,

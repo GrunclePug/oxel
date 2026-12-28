@@ -67,6 +67,7 @@ world snapshot, propagation paths and mixer as a live game.
 - `oxel-coat-render` → `rain_darkens_trim_before_it_glitters` reads the rendered panels back on the card. It measures the area of darkening and bright glints, compares motion on a pinned film and running water, distinguishes wet and dry mud, and lets a patch evaporate to expose the dry surface again. Set `OXEL_WET_PANELS` to an existing directory to keep the pictures.
 - `oxel-ground` → `a_stream_at_the_overlap_finds_the_outer_panel` follows water and mud where two hull boxes overlap at 30, 60 and 144 Hz. `the_tailgate_drains_onto_the_bumper` follows a broad stream that passes the end of a step. `what_met_the_truck_in_a_ford_is_on_it_or_has_left` (ignored, long replay) drives a pickup through half a metre of water, then parks it. It balances both masses every step, checks the water left in the world, and limits the thickest patch after 72 seconds at 15, 60 and 240 Hz.
 - `oxel-coat` → `one_wet_row_survives_a_wide_sweep` compares the exact water uptake on a seven-centimetre channel across a wide body, with and without a cached grid, including one that exceeds the cache limit.
+- `oxel-coat-render` → `a_streak_on_paint_moves_before_a_deep_sheet_forms` checks motion at 75 g/m² on a vertical painted panel. `a_wet_underside_keeps_its_shape_at_grazing_angles` measures how much of the lower face of a wet plastic lip becomes a bright patch.
 
 # Rendering guards
 

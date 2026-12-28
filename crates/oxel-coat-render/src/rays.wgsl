@@ -5,7 +5,7 @@ struct CoatCorner {
     lift: array<f32, 3>,
     uv: array<f32, 2>,
     home: array<f32, 2>,
-    contact: array<f32, 2>,
+    contact: array<f32, 3>,
 }
 @group(0) @binding(0) var<storage, read> corners: array<CoatCorner>;
 @group(0) @binding(1) var<storage, read_write> lifted: array<vec4f>;
