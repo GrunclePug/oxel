@@ -86,6 +86,8 @@ world snapshot, propagation paths and mixer as a live game.
   `the_last_heave_sample_is_distinct_from_zero` keeps 0.15 mm legible.
 - `a_submerged_slope_rolls_the_same_sand_in_the_same_time` compares bed
   transport at a single submerged face over 1/30 s, split four ways.
+  `a_wide_cell_shares_its_last_sand_across_a_split_face` checks supply,
+  the distribution to both smaller cells and conservation across the join.
   `the_breach_rate_depends_on_the_flow_and_not_the_frame_clock` repeats
   the 32 s overflow at 30, 60 and 144 Hz. These check clock dependence,
   independently of the discrepancy from the measured crest.

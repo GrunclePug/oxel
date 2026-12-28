@@ -176,9 +176,17 @@ struct Block {
     /// Its waves ask for cells of another size.
     refit: bool,
     /// Allocated only where grains travel along the bed.
-    sand: Vec<f64>,
+    sand: Vec<MovingSand>,
     moved: CellMask,
     rolls: bool,
+}
+
+#[derive(Default, Clone, Copy)]
+struct MovingSand {
+    /// Total demand from all downstream faces, m³.
+    wanted: f64,
+    /// Net change of mobile thickness, m.
+    change: f64,
 }
 
 /// Signed sand fluxes (m³/s) across one span and the time for which
@@ -610,6 +618,165 @@ impl Fluid {
         while left > 0. {
             left -= self.roll_part(map, network, left, shortest.min(left), left == dt);
         }
+        self.finish_rolling(map, network);
+    }
+
+    fn roll_part(
+        &mut self,
+        map: &mut Atlas,
+        network: &Network,
+        left: f64,
+        shortest: f64,
+        first: bool,
+    ) -> f64 {
+        let blocks = &mut self.blocks;
+        // Read the bed in parallel. Each face has one owner, even at a
+        // change of pitch. Apply its two shares in the original span order.
+        self.transfers
+            .resize_with(network.spans.len(), Rolling::default);
+        workers::each(&mut self.transfers, 4, |index, transfers| {
+            transfers.rates.clear();
+            transfers.step = left;
+            let s = &network.spans[index];
+            if !(blocks[s.a].rolls || blocks[s.b].rolls) || !(blocks[s.a].runs && blocks[s.b].runs)
+            {
+                return;
+            }
+            // Only a face touching a cell changed by a previous pass
+            // can have started rolling since we last visited it.
+            let [ma, mb] = [s.a, s.b].map(|k| blocks[k].moved);
+            if !first && !ma.any() && !mb.any() {
+                return;
+            }
+            for edge in &network.edges[s.edges.clone()] {
+                if !first && !ma.contains(edge.a) && !mb.contains(edge.b) {
+                    continue;
+                }
+                let ends = [(s.a, edge.a), (s.b, edge.b)];
+                let [a, b] = ends.map(|(k, i)| &map.patches[k].data[i].env);
+                // A hull raises the hydraulic bed, not the sand beneath it.
+                let tilt = (a.water.bed - b.water.bed) / s.distance;
+                let diameter = map.water.sand_mm * 1e-3;
+                let load =
+                    |c: &oxel_hydro::Column, tilt| c.bed_load(edge.axis, tilt, diameter, GRAVITY);
+                let mut step = left;
+                let mut rate = |c: &oxel_hydro::Column, other: &oxel_hydro::Column| {
+                    if c.head() <= other.hydraulic_bed() || other.snow_depth > 0. {
+                        return 0.;
+                    }
+                    let rate = load(c, tilt);
+                    if rate == 0. {
+                        return 0.;
+                    }
+                    // The part driven by the bed slope must not reverse it
+                    // in one update. Four neighbours, two sides per face.
+                    let flat = load(c, 0.).abs();
+                    let fall = (c.water.bed - other.water.bed).max(0.);
+                    let area = fall * s.length / 8.;
+                    let extra = rate.abs() - flat;
+                    if extra > 0. && area > 0. {
+                        step = step.min(area / extra);
+                    }
+                    // Keep the same monotonicity bound even if a very
+                    // short-lived front exhausts the subdivision budget.
+                    let limit = flat + area / shortest;
+                    rate.clamp(-limit, limit)
+                };
+                // A column can only give to the face downstream of it.
+                let q = if [a.water.vx, a.water.vz][edge.axis] > 0. {
+                    rate(a, b)
+                } else {
+                    0.
+                };
+                let r = if [b.water.vx, b.water.vz][edge.axis] < 0. {
+                    rate(b, a)
+                } else {
+                    0.
+                };
+                let flux = s.length * (q + r);
+                if flux == 0. {
+                    continue;
+                }
+                // A current can scour around a buried body, but cannot pack
+                // sand into the space it occupies. Leave that sand upstream.
+                let (k, i) = ends[usize::from(flux > 0.)];
+                if map.patches[k]
+                    .stands
+                    .get(i)
+                    .is_some_and(|&up| f64::from(up) > crate::skin::STAND)
+                {
+                    continue;
+                }
+                transfers.step = transfers.step.min(step);
+                transfers.rates.push((edge.a, edge.b, flux));
+            }
+        });
+        let dt = self
+            .transfers
+            .iter()
+            .map(|s| s.step)
+            .fold(left, f64::min)
+            .max(shortest);
+        // A corner and a split face can have several exits. Share the
+        // available sand in proportion to the flow through each. Reserving
+        // half for each axis leaves half the sand behind on a straight run.
+        let donor = |s: &super::Span, a: usize, b: usize, flux: f64| {
+            if flux > 0. { (s.a, a) } else { (s.b, b) }
+        };
+        for (s, transfers) in network.spans.iter().zip(&self.transfers) {
+            for &(a, b, flux) in &transfers.rates {
+                let (k, i) = donor(s, a, b, flux);
+                let sand = &mut blocks[k].sand;
+                sand.resize(map.patches[k].data.len(), MovingSand::default());
+                sand[i].wanted += dt * flux.abs();
+            }
+        }
+        for (s, transfers) in network.spans.iter().zip(&self.transfers) {
+            for &(a, b, flux) in &transfers.rates {
+                let (k, i) = donor(s, a, b, flux);
+                let tile = &map.patches[k];
+                let stock = tile.data[i].env.soil[1] * tile.area();
+                let wanted = blocks[k].sand[i].wanted;
+                let mut volume = dt * flux;
+                if wanted > stock {
+                    volume *= stock / wanted;
+                }
+                for (k, i, v) in [(s.a, a, -volume), (s.b, b, volume)] {
+                    let block = &mut blocks[k];
+                    let tile = &map.patches[k];
+                    block.sand.resize(tile.data.len(), MovingSand::default());
+                    block.sand[i].change += v / tile.area();
+                    block.moved.mark(i);
+                }
+            }
+        }
+        for (block, t) in blocks.iter_mut().zip(&mut map.patches) {
+            if !block.moved.any() {
+                continue;
+            }
+            for i in block.moved.iter() {
+                let change = std::mem::take(&mut block.sand[i]).change;
+                let c = &mut t.data[i];
+                let before = c.layer.height();
+                if change < 0. {
+                    c.layer.lose([0., -change, 0., 0.]);
+                } else if change > 0. {
+                    c.layer
+                        .deposit_moist([0., change, 0., 0.], 1., [0.; 2], c.layer.travel, 1.);
+                } else {
+                    continue;
+                }
+                if c.env.soak > 0. {
+                    c.env.front = (c.env.front + c.layer.height() - before).max(0.);
+                }
+                crate::edit::expel_excess_pores(c, &mut t.wet);
+                c.tear(change.abs());
+            }
+        }
+        dt
+    }
+
+    fn finish_rolling(&mut self, map: &mut Atlas, network: &Network) {
         let blocks = &mut self.blocks;
         // The picture and the bank solver need only the final terrain.
         for (block, t) in blocks.iter().zip(&mut map.patches) {
@@ -650,142 +817,6 @@ impl Fluid {
         for block in blocks {
             block.moved = CellMask::default();
         }
-    }
-    fn roll_part(
-        &mut self,
-        map: &mut Atlas,
-        network: &Network,
-        left: f64,
-        shortest: f64,
-        first: bool,
-    ) -> f64 {
-        let blocks = &mut self.blocks;
-        // Read the bed in parallel. Each face has one owner, even at a
-        // change of pitch. Apply its two shares in the original span order.
-        self.transfers
-            .resize_with(network.spans.len(), Rolling::default);
-        workers::each(&mut self.transfers, 4, |index, transfers| {
-            transfers.rates.clear();
-            transfers.step = left;
-            let s = &network.spans[index];
-            if !(blocks[s.a].rolls || blocks[s.b].rolls) || !(blocks[s.a].runs && blocks[s.b].runs)
-            {
-                return;
-            }
-            // Only a face touching a cell changed by a previous pass
-            // can have started rolling since we last visited it.
-            let [ma, mb] = [s.a, s.b].map(|k| blocks[k].moved);
-            if !first && !ma.any() && !mb.any() {
-                return;
-            }
-            for edge in &network.edges[s.edges.clone()] {
-                if !first && !ma.contains(edge.a) && !mb.contains(edge.b) {
-                    continue;
-                }
-                let ends = [(s.a, edge.a), (s.b, edge.b)];
-                let [a, b] = ends.map(|(k, i)| &map.patches[k].data[i].env);
-                // A hull raises the hydraulic bed, not the sand beneath it.
-                let tilt = (a.water.bed - b.water.bed) / s.distance;
-                let diameter = map.water.sand_mm * 1e-3;
-                let load =
-                    |c: &oxel_hydro::Column, tilt| c.bed_load(edge.axis, tilt, diameter, GRAVITY);
-                let mut step = left;
-                let mut rate = |c: &oxel_hydro::Column, other: &oxel_hydro::Column, k: usize| {
-                    if c.head() <= other.hydraulic_bed() || other.snow_depth > 0. {
-                        return 0.;
-                    }
-                    let rate = load(c, tilt);
-                    if rate == 0. {
-                        return 0.;
-                    }
-                    // One outgoing face per axis, possibly split into
-                    // several parts. Each axis gets at most half the stock.
-                    let supply = c.soil[1] * map.patches[k].spacing() / (2. * left);
-                    // The part driven by the bed slope must not reverse it
-                    // in one update. Four neighbours, two sides per face.
-                    let flat = load(c, 0.).abs();
-                    let fall = (c.water.bed - other.water.bed).max(0.);
-                    let area = fall * s.length / 8.;
-                    let extra = rate.abs().min(supply) - flat;
-                    if extra > 0. && area > 0. {
-                        step = step.min(area / extra);
-                    }
-                    // Keep the same monotonicity bound even if a very
-                    // short-lived front exhausts the subdivision budget.
-                    let limit = supply.min(flat + area / shortest);
-                    rate.clamp(-limit, limit)
-                };
-                // A column can only give to the face downstream of it.
-                let q = if [a.water.vx, a.water.vz][edge.axis] > 0. {
-                    rate(a, b, s.a)
-                } else {
-                    0.
-                };
-                let r = if [b.water.vx, b.water.vz][edge.axis] < 0. {
-                    rate(b, a, s.b)
-                } else {
-                    0.
-                };
-                let flux = s.length * (q + r);
-                if flux == 0. {
-                    continue;
-                }
-                // A current can scour around a buried body, but cannot pack
-                // sand into the space it occupies. Leave that sand upstream.
-                let (k, i) = ends[usize::from(flux > 0.)];
-                if map.patches[k]
-                    .stands
-                    .get(i)
-                    .is_some_and(|&up| f64::from(up) > crate::skin::STAND)
-                {
-                    continue;
-                }
-                transfers.step = transfers.step.min(step);
-                transfers.rates.push((edge.a, edge.b, flux));
-            }
-        });
-        let dt = self
-            .transfers
-            .iter()
-            .map(|s| s.step)
-            .fold(left, f64::min)
-            .max(shortest);
-        for (s, transfers) in network.spans.iter().zip(&self.transfers) {
-            for &(a, b, flux) in &transfers.rates {
-                let volume = dt * flux;
-                for (k, i, v) in [(s.a, a, -volume), (s.b, b, volume)] {
-                    let block = &mut blocks[k];
-                    let tile = &map.patches[k];
-                    block.sand.resize(tile.data.len(), 0.);
-                    block.sand[i] += v / tile.area();
-                    block.moved.mark(i);
-                }
-            }
-        }
-        for (block, t) in blocks.iter_mut().zip(&mut map.patches) {
-            if !block.moved.any() {
-                continue;
-            }
-            for i in block.moved.iter() {
-                let change = std::mem::take(&mut block.sand[i]);
-                let c = &mut t.data[i];
-                let before = c.layer.height();
-                if change < 0. {
-                    c.layer.lose([0., -change, 0., 0.]);
-                } else if change > 0. {
-                    c.layer
-                        .deposit_moist([0., change, 0., 0.], 1., [0.; 2], c.layer.travel, 1.);
-                } else {
-                    continue;
-                }
-                if c.env.soak > 0. {
-                    c.env.front = (c.env.front + c.layer.height() - before).max(0.);
-                }
-                crate::edit::expel_excess_pores(c, &mut t.wet);
-                c.tear(change.abs());
-            }
-        }
-        dt
     }
 
     /// Hand the columns what moved.
@@ -1030,6 +1061,11 @@ mod tests {
         donor.sync();
         donor.env.pore_water = donor.env.pore_capacity();
         donor.env.water.vx = 3.;
+        let dt = 1. / 60.;
+        // There is no current on the other axis. This one can carry
+        // the entire layer over the width of the cell in a single step.
+        let carries = donor.env.bed_load(0, 0., map.water.sand_mm * 1e-3, GRAVITY) * dt;
+        assert!(carries > donor.env.soil[1] * map.patches[left].spacing());
         let total = |map: &Atlas| {
             let mut all = [0., 0.];
             for t in &map.patches {
@@ -1049,12 +1085,13 @@ mod tests {
             b.runs = true;
         }
         flow.blocks[left].rolls = true;
-        flow.roll(&mut map, &network, 1. / 60.);
+        flow.roll(&mut map, &network, dt);
         let tile = &map.patches[right];
         let received = |j: usize| tile.data[j].env.soil[1];
         assert!(received(0) > 0.);
         assert_eq!(received(0), received(SIDE));
         let donor = &map.patches[left].data[i].env;
+        assert!(donor.soil[1] < 1e-14, "{} m left behind", donor.soil[1]);
         assert!(donor.pore_water <= donor.pore_capacity());
         assert!(donor.water.depth > 0.02);
         for (a, b) in before.into_iter().zip(total(&map)) {
