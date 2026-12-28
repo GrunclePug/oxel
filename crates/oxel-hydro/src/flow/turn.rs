@@ -28,13 +28,15 @@ impl<'a> World<'a> {
     }
 }
 /// What crosses a face to the cell of another chunk, for as long as the face runs.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct Cross {
     /// m³.
     volume: f64,
     /// Over the density, m³ m/s, along the axis and across it.
     push: f64,
     aside: f64,
+    /// Index in the outgoing loads, or usize::MAX on a clean face.
+    load: usize,
 }
 /// What a chunk has for others, in the order of [`ties::Link::first`].
 #[derive(Default)]
@@ -254,6 +256,7 @@ impl Turn {
                         volume: into * f.flux[k],
                         push: f.push[usize::from(tie.behind)][k],
                         aside: into * f.aside[k],
+                        load: usize::MAX,
                     }
                 }));
             }
@@ -316,7 +319,11 @@ impl Turn {
         mix: &[[f64; FACES]; 2],
     ) {
         let per = 1. / me.width(world.cell).powi(2);
-        if let Some(cargo) = &me.cargo {
+        // On a shorter neighbour's turn only the shared faces run.
+        // Leave the interior and its load in place.
+        if let Some(cargo) = &me.cargo
+            && self.due.is_some()
+        {
             let drift = Drift {
                 faces,
                 mix,
@@ -331,7 +338,10 @@ impl Turn {
         }
         for (k, link) in ties.links.iter().enumerate() {
             let other = world.chunk(link.slot);
-            let runs = self.out.links[k] > 0. && (me.cargo.is_some() || other.cargo.is_some());
+            if self.out.links[k] <= 0. || me.cargo.is_none() && other.cargo.is_none() {
+                continue;
+            }
+            let mut at = link.first as usize;
             for axis in 0..2 {
                 for tie in &link.faces[axis] {
                     let f = usize::from(tie.face);
@@ -345,18 +355,19 @@ impl Turn {
                     };
                     let (q, mixes) = (faces[axis].flux[f], mix[axis][f]);
                     let (out, into) = (q.max(0.) + mixes, mixes - q.min(0.));
-                    fn part(runs: bool, volume: f64, (c, i): (&Chunk, usize)) -> (f64, &Cargo) {
+                    fn part(volume: f64, (c, i): (&Chunk, usize)) -> (f64, &Cargo) {
                         match c.cargo(i) {
-                            Some(load) if runs && volume != 0. => (volume / c.depth(i), load),
+                            Some(load) if volume != 0. => (volume / c.depth(i), load),
                             _ => (0., &[0.; 16]),
                         }
                     }
-                    let ((out, front), (into, back)) =
-                        (part(runs, out, front), part(runs, into, back));
-                    let mut sum = Cargo::default();
-                    if out != 0. || into != 0. {
-                        sum = (world.kernel.cross)([out, into], [front, back], TRACE / per);
+                    let ((out, front), (into, back)) = (part(out, front), part(into, back));
+                    let face = at;
+                    at += 1;
+                    if out == 0. && into == 0. {
+                        continue;
                     }
+                    let sum = (world.kernel.cross)([out, into], [front, back], TRACE / per);
                     // Clean water crosses long before any sediment does. Keep
                     // the same sparse boundary on both sides of the face.
                     if sum.iter().any(|v| *v != 0.) {
@@ -365,8 +376,9 @@ impl Turn {
                             .zip(&sum)
                             .for_each(|(g, s)| *g += way * per * s);
                         self.moved.set(i);
+                        self.out.crosses[face].load = self.out.loads.len();
+                        self.out.loads.push(sum);
                     }
-                    self.out.loads.push(sum);
                 }
             }
         }
@@ -392,7 +404,7 @@ impl Turn {
                     self.lost[i] -= cross.volume.min(0.);
                     self.push[axis][i] += cross.push;
                     self.push[1 - axis][i] += cross.aside;
-                    if let Some(load) = out.loads.get(at).filter(|l| l.iter().any(|v| *v != 0.)) {
+                    if let Some(load) = out.loads.get(cross.load) {
                         let way = if tie.behind { 1. } else { -1. };
                         let got = &mut self.begin_load(me)[i];
                         got.iter_mut()
@@ -461,4 +473,25 @@ impl Turn {
         }
         self.chunk = Some(chunk);
     }
+}
+
+#[test]
+fn a_clean_seam_between_loaded_chunks_needs_no_cargo() {
+    use super::Place;
+    let mut flow = super::speed::sea(2);
+    let mut load = Cargo::default();
+    load[4] = 0.01;
+    for x in 0..2 {
+        for z in 0..2 {
+            let place = Place {
+                level: 0,
+                key: [x, z],
+            };
+            flow.load(place, [(8 * SIDE + 8, load)]);
+        }
+    }
+    // In one short advance the load is still well inside each chunk.
+    flow.advance(flow.now().after(0.025), &super::Alone);
+    assert!(flow.turns.iter().any(|t| !t.out.crosses.is_empty()));
+    assert!(flow.turns.iter().all(|t| t.out.loads.is_empty()));
 }
