@@ -93,6 +93,7 @@ Run these with the simulation profile of nextest.
 | oxel-burn | `a_sudden_load_releases_the_converter_before_the_engine_stalls` | When spinning tyres take hold under a limited pedal, the converter releases and the box finds first. |
 | oxel-vehicle | `braking_digs_with_the_square_of_skid_between_the_samples` | Through 74% skid, doubling skid on loose sand displaces four times as much soil under a road tyre. |
 | oxel-validation | `tyre/braked-to-a-stop-on-dry-sand` | Match drag and sinkage from light braking through the wedge a nearly locked tyre pushes at 94% skid (Smith and Turnage, table II). |
+| oxel-ground | `a_nearly_locked_wheel_digs_itself_into_sand` | At 30, 60 and 144 Hz, match absolute depth at 94% skid in the same sand and under the same load as the braking rig. |
 | oxel-ground | `a_brake_digs_little_until_the_wheel_nearly_locks` | At 30, 60 and 144 Hz check actual skid within one point at 0 and 20%. Compare the highway tyre at 20, 45 and 71% skid with the measured extra sinkage at 94%. |
 | oxel-vehicle | `road_automatics_shift_earlier_for_keys_but_honour_a_full_trigger` | First upshift of the pickup, sedan and six-wheeler with both inputs. |
 | oxel-lab | `the_dashboard_explains_a_flooded_pickup_and_its_restart` | Submerge the inlet at the slipway, see the warning, recover, see the drain and check the engine stays off while draining. |

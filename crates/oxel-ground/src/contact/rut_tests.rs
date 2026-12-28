@@ -285,10 +285,15 @@ fn dry_sand() -> Column {
 }
 #[test]
 fn a_nearly_locked_wheel_digs_itself_into_sand() {
-    // Smith and Turnage 1975, as in that rig: 0.117 of the diameter, and another run a tenth
-    // more.
-    let depth = sits(dry_sand(), 1. / 60., [1.5, -0.94], 9205.) / (2. * RADIUS);
-    assert!((0.0975..0.134).contains(&depth), "{depth} of the diameter");
+    // Smith and Turnage 1975, table II, test 7. Use the same allowance
+    // as the instrumented soil bin around 0.1173 of the diameter.
+    for hz in [30., 60., 144.] {
+        let depth = sits(dry_sand(), 1. / hz, [1.5, -0.94], 9205.) / (2. * RADIUS);
+        assert!(
+            (0.1006..0.134).contains(&depth),
+            "{hz} Hz, {depth} of the diameter"
+        );
+    }
 }
 #[test]
 fn a_brake_digs_little_until_the_wheel_nearly_locks() {

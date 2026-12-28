@@ -44,13 +44,15 @@ fn dug(slip: f64) -> f64 {
 /// braked rigid wheel met loose dry sand at 5 to 74 % of skid (AD0451678, 1964, figures 27 to
 /// 37). They are read to some 1.5 degrees, which gives 4 to 5. The nearly locked pneumatic
 /// tyre in table II still sinks farther. Beyond the last measured arc,
-/// interpolate to the full wedge on the denser bed. Its size at lock
-/// already accounts for the skid over the whole arc.
+/// interpolate to the full wedge. Its size at lock already accounts for
+/// the skid over the whole arc. The loose-bed fit gives six times the
+/// rolling depth. Fit the packed endpoint to both drag and sinkage of
+/// the pneumatic tyre at 94% skid in table II, test 7.
 fn shoved(skid: f64, packed: f64) -> f64 {
     const LAST: f64 = 0.74;
     let sliding = skid.min(LAST);
     let locking = (skid - sliding) / (1. - LAST);
-    lerp(1. + 4.5 * sliding * sliding, 6. + 0.25 * packed, locking)
+    lerp(1. + 4.5 * sliding * sliding, 6. + packed, locking)
 }
 
 /// Dry sand carries a wheel better at speed. The sand number of the same pull at
