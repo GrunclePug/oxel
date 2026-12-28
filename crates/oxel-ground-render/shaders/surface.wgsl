@@ -399,7 +399,9 @@ fn land_of(a:Post) -> Land {
         a.solid,
         a.mineral,
         vec4f(vec3f(p.x,a.water.w+a.travel.w,p.z)-a.travel.xyz,a.snow.w),
-        vec4f(a.label,a.point.w),
+        // Zero is the mesh sentinel for dry land beyond the bank. Interpolating
+        // back to zero from a negative margin draws a second, triangular shore.
+        vec4f(a.label,select(a.point.w,-0.1,a.point.w==0.)),
         vec4f(p.xz-a.substrate_snow.zw,density,a.snow.x),
         vec4f(a.substrate_snow.xy,a.flow.zw),
         a.coverage.y,

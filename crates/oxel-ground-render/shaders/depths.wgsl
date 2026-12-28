@@ -36,7 +36,10 @@ struct ChartPoint {
     // In little water most bubbles have come up, see `water_bubbles`.
     let depth=max(s.depth,0.);
     let air=clamp(s.load.x,0.,1.)*depth*(1.-exp(-depth/BUBBLES_HANG_M));
-    return vec4f(s.land+depth,dot(size,vec3f(1.)),dot(size,GRAINS_PALE),select(-1.,air,depth>0.));
+    // Preserve the sub-texel crossing on the dry side of the bank for the
+    // history pass. Negative values still mean no water and no bubbles.
+    let dry=select(-1.,clamp(s.depth/max(fwidth(s.depth),1e-5),-1.,-1e-4),s.depth<0.);
+    return vec4f(s.land+depth,dot(size,vec3f(1.)),dot(size,GRAINS_PALE),select(dry,air,depth>0.));
 }
 
 @group(1) @binding(0) var<uniform> swash_step: vec4f; // texel shift xz, decay damp, decay film (negative when dry)
@@ -58,24 +61,13 @@ struct SwashOut {
         prev=textureLoad(swash_was,prev_at,0).rg*decay;
     }
     var covered=0.;
-    var wet=0.;
     if !dry_frame {
-        let here=textureLoad(swash_now,at,0);
-        covered=select(0.,1.,here.w>=0.);
-        wet=covered;
-        // Capillary fringe: water wicks into adjacent dry sand cells along the waterline.
-        if covered<=0. {
-            var near=0.;
-            for(var k=0;k<4;k++) {
-                let off=vec2i(select(0,select(-1,1,k==0),k<2),select(0,select(-1,1,k==2),k>=2));
-                let q=clamp(at+off,vec2i(0),size-vec2i(1));
-                if textureLoad(swash_now,q,0).w>=0. { near=1.; }
-            }
-            wet=0.55*near;
-        }
+        covered=saturate(1.+textureLoad(swash_now,at,0).w);
     }
-    let next=vec2f(max(prev.x,wet),max(prev.y,covered));
-    return SwashOut(next,vec4f(next,0.,0.));
+    // The present margin and capillary fringe come from the signed mesh in the
+    // ground shader. Only show the part of this texel the water has left.
+    let next=max(prev,vec2f(covered));
+    return SwashOut(next,vec4f(next-covered,0.,0.));
 }
 
 const NET_GRID=256.;
