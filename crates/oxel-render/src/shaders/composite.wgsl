@@ -304,14 +304,18 @@ fn optical_depth(dir: vec3<f32>, t: f32) -> f32 {
     if len <= 0.0 {
         return 0.0;
     }
-    // Density where the ray enters the fog.
-    let at_start = comp.fog.w * exp(falloff * (comp.fog2.y - dir.y * start));
-    let k = falloff * dir.y * len;
-    var integral = 1.0;
+    // Logarithms of the relative density where the ray enters the fog and
+    // where it ends. From far above, the density at the eye is zero in f32
+    // and its growth down the ray infinite, so only the ends' own densities
+    // are taken. The bound keeps a ray that runs below the world finite.
+    let enter = min(falloff * (comp.fog2.y - dir.y * start), 60.0);
+    let end = min(falloff * (comp.fog2.y - dir.y * t), 60.0);
+    let k = enter - end;
+    var mean = exp(enter);
     if abs(k) > 1e-4 {
-        integral = (1.0 - exp(-k)) / k;
+        mean = (exp(enter) - exp(end)) / k;
     }
-    return at_start * len * integral;
+    return comp.fog.w * len * mean;
 }
 
 // Light scattered towards the eye along ray `dir` from the fog's start out
