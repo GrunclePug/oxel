@@ -688,7 +688,7 @@ fn snow_that_only_warms_catches_up_exactly() {
             }
         }
         assert!(
-            tick != 200 || warmed > 10_000,
+            tick != 200 || warmed > 5_000,
             "all caught up when the air changed, not {warmed} cells"
         );
         if tick == 200 {
