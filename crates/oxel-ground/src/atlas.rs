@@ -1709,11 +1709,8 @@ impl Atlas {
                     }
                     // Water that nobody is close to runs on in wider cells. Loose
                     // ground and melt keep their face at every distance.
-                    let close = t.far == 1.
-                        || t.soil_active
-                        || t.snow_active
-                        || t.draining
-                        || t.film.any();
+                    let close =
+                        t.far == 1. || t.soil_active || t.snow_active || t.draining || t.film.any();
                     let receiver = fine && close && (!local || t.reaches(x, z));
                     if receiver || x == 0 || z == 0 {
                         set(add(t.key, x, z), if receiver { 0 } else { waves });

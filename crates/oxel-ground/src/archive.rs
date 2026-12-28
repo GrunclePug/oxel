@@ -1746,7 +1746,6 @@ mod tests {
                 let Some(a) = w.bed.map.dormant.get(k).cloned() else {
                     continue;
                 };
-                visits += 1;
                 go(&mut w, Location::at_cell(k[0] * 16, k[1] * 16));
                 assert!(w.bed.map.ids.contains_key(k));
                 assert_eq!(look(&w, *k), was);
@@ -1757,7 +1756,12 @@ mod tests {
                 }
                 let held = books(&mut held).map(|n| *n);
                 go(&mut w, Location::at_cell(1 << 60, -(1 << 61)));
-                let same = a.stamp == w.bed.map.dormant.get(k).unwrap().stamp;
+                // Or this visit has.
+                let Some(again) = w.bed.map.dormant.get(k) else {
+                    continue;
+                };
+                visits += 1;
+                let same = a.stamp == again.stamp;
                 // Only snow that has cooled meanwhile is another ground.
                 assert_eq!(
                     same,

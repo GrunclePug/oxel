@@ -69,6 +69,7 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 - `a_solid_screen_costs_twelve_db_and_passes_low_notes` checks the full-cover 800 Hz filter and intermediate attenuation.
 - `a_wall_dulls_the_middle_blip_and_the_last_one_is_clear_again` compares the same walk with and without a wall through the pickup mixer and automatic level control.
 - `a_ridge_and_a_body_screen_the_same_sound` checks a terrain ridge, an open path and a rotated rigid body.
+
 # Water guards
 
 | Crate | Test | What it checks |
@@ -90,7 +91,6 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-vehicle | `an_engine_without_a_driver_stops_and_starts_again` | Every engine of the fleet runs down once nobody runs it, and starts within three seconds. |
 | oxel-lab | `the_wheel_zooms_out_of_a_craft_and_back` | One step beyond the whole field of view leaves the cab, and one nearer than the window goes in. |
 | oxel-lab | `both_pedals_work_at_once` | W with S is gas against the rear brake, and W with Space gas against all of them. |
-||||||| parent of e6223e71 (Guard caller timing and render outdoor scenes)
 
 
 ## Animal calls
