@@ -6782,3 +6782,63 @@ fn wind_runs_across_a_meadow_and_its_skyline_two_hundred_metres_away() {
         "parallel bands in pasture"
     );
 }
+
+/// A steep face shares its upper vertices with the slope behind it.
+/// Blades, distant tree cover and soil labels stop at that edge.
+#[test]
+fn turf_crowns_and_labels_stop_at_the_cut() {
+    let mut stage = Stage::new();
+    let style = Style {
+        name: "Crowned pasture".into(),
+        ground: "fn style_ground(g:Ground)->Material {
+            return material(vec3f(g.turf.x,g.crowns,g.label_fit),1.,0.,g.n);
+        }".into(),
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return m.albedo; }".into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
+        ..Style::natural()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, style, &mut ())
+        .unwrap();
+    stage.picture.woods.far = 200.;
+    stage.world = Domain::new_empty(|[x, _]: [f64; 2]| Column {
+        height: if x > 0. { 1.2 + 0.22 * x.min(6.) } else { 0. },
+        soil: [0., 0., 0.35, 0.],
+        turf: [0.78, 0., 0., 0.],
+        crowns: 0.87,
+        ..Column::default()
+    });
+    let mut sample = |x, y, pitch| {
+        let camera = Orbit {
+            target: Location::new(x, y, 0.),
+            yaw: 0.5 * PI,
+            pitch,
+            range: 224.,
+            fov: 0.011,
+            following: false,
+            align: false,
+            glance: 0.,
+            ..Orbit::default()
+        };
+        let image = stage.seen(&camera, SIZE, &[]).expect("a picture");
+        let mut sums = [0u32; 3];
+        let [cx, cy] = SIZE.map(|n| n / 2);
+        let (w, h) = (42, 15);
+        for y in cy - h..cy + h {
+            for x in cx - w..cx + w {
+                let colour = image[(x, y)];
+                for (total, channel) in sums.iter_mut().zip(colour.0) {
+                    *total += u32::from(channel);
+                }
+            }
+        }
+        sums.map(|s| s / (4 * w * h))
+    };
+    let face = sample(0., 0.6, 0.04);
+    let pasture = sample(3., 1.86, 0.27);
+    eprintln!("turf crowns labels on rock {face:?}, on the slope {pasture:?}");
+    assert!(face.iter().all(|&v| v < 20));
+    assert!(pasture.iter().all(|&v| v > 120));
+}
