@@ -406,6 +406,55 @@ fn still_water_has_no_unresolved_waves_even_in_a_puddle() {
     }
 }
 
+/// At a cell boundary the rate of ageing should vary as smoothly
+/// as the amount of foam. The first change of map should be continuous.
+#[test]
+fn foam_fades_across_a_cell_without_a_step() {
+    let mut pond = Pond::new();
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
+            let p=w.uv*vec2f(2.,1.125)+vec2f(-0.5,0.9);
+            let fading=abs(foam_since(p,0.).share);
+            let step=abs(foam_lies(p,0.499).x-foam_lies(p,0.501).x);
+            return vec3f(80.*fading,step,1.);
+        }",
+    );
+    pond.stage
+        .renderer
+        .set_style(&pond.stage.gpu, chart, &mut ())
+        .unwrap();
+    let mut foam = oxel_ground::foam::Foam::default();
+    // The patch ends at x=0 where the next tile has its own clock.
+    let at = Location::ZERO.translated([0.44, 0., 1.5]);
+    foam.add(
+        at,
+        at,
+        0.44,
+        oxel_ground::systems::Froth {
+            foam: 0.45,
+            ..Default::default()
+        },
+    );
+    foam.follow(0.11, &|_: Location| [0., 0., 3.]);
+    let image = foamy(&mut pond, &foam, 2.);
+    let mut peak = 0.;
+    let mut seam = 0.;
+    let mut switch = 0.;
+    for (x, y, p) in image.enumerate_pixels() {
+        if x == 0 || p[2] < 200 || image.get_pixel(x - 1, y)[2] < 200 {
+            continue;
+        }
+        let rate = linear(p[0]);
+        peak = f64::max(peak, rate);
+        seam = f64::max(seam, (rate - linear(image.get_pixel(x - 1, y)[0])).abs());
+        switch = f64::max(switch, linear(p[1]));
+    }
+    assert!(
+        peak > 0.1 && seam < 0.08 * peak && switch < 0.002,
+        "fading at {peak:.3}, jumps of {seam:.3} at a cell edge and {switch:.3} between maps"
+    );
+}
+
 /// A chart of old foam can outlast the wash that carried it.
 #[test]
 fn a_drained_edge_does_not_stand_in_white_foam() {

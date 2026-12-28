@@ -824,7 +824,7 @@ fn foam_lies(p:vec2f, level:f32)->vec4f {
     let last=maps.w-1.;
     let l=clamp(level,0.,last);
     let q=maps.xy+p*maps.z;
-    let near=foam_map(q,i32(l),level<0.5);
+    let near=foam_map(q,i32(l),i32(l)==0);
     return mix(near,foam_map(q,min(i32(l)+1,i32(last)),false),fract(l));
 }
 /// What the maps know of the time since they were written, near the eye.
@@ -835,23 +835,42 @@ struct Since {
 }
 /// Beats after which their count starts again in the maps.
 const FOAM_BEATS=1024.;
-fn foam_since(p:vec2f, level:f32)->Since {
+/// Clocks count from 1 and wrap. A missing tile reads 0. Nothing
+/// waits longer than 32 beats unless the world stands still.
+fn foam_beats(stamp:vec4f)->vec4f {
+    let gone=(frame.sheets[1].w+1.-stamp+FOAM_BEATS)%FOAM_BEATS;
+    return select(min(gone,vec4f(32.)),vec4f(0.),stamp==vec4f(0.));
+}
+fn foam_between(p:vec2f,l:i32)->Since {
     let maps=frame.sheets[0];
+    let q=(maps.xy+p*maps.z)*exp2(-f32(l));
+    let layer=i32(maps.w)+l;
+    let uv=q*(1./1024.);
+    // Apply each tile's clock before blending its rates into the
+    // neighbouring cells. Gather order is lower left round to upper left.
+    let f=fract(q-0.5);
+    let weight=vec4f(1.-f.x,f.x,f.x,1.-f.x)*vec4f(f.y,f.y,1.-f.y,1.-f.y);
+    let here=textureSampleLevel(foam_maps,pack_sampler,uv,layer,0.);
+    let carried=foam_beats(textureGather(3,foam_maps,pack_sampler,uv,layer));
+    let aged=foam_beats(textureGather(3,foam_maps,pack_sampler,uv,layer+2));
+    let change=textureGather(0,foam_maps,pack_sampler,uv,layer+2);
+    var way=carried.x*here.yz;
+    if any(carried!=vec4f(carried.x)) {
+        let x=textureGather(1,foam_maps,pack_sampler,uv,layer);
+        let z=textureGather(2,foam_maps,pack_sampler,uv,layer);
+        way=vec2f(dot(weight*carried,x),dot(weight*carried,z));
+    }
+    return Since(way,dot(weight*aged,change),here.x);
+}
+fn foam_since(p:vec2f, level:f32)->Since {
     let near=1.-smoothstep(1.7,2.,level);
     if near<=0. { return Since(vec2f(0.),0.,0.); }
-    let l=i32(clamp(level,0.,1.));
-    let q=(maps.xy+p*maps.z)*exp2(-f32(l));
-    let here=textureSampleLevel(foam_maps,pack_sampler,q*(1./1024.),i32(maps.w)+l,0.);
-    // A tile counts its own beats, so these are not mixed with those beside it.
-    let cell=vec2i(floor(q))&vec2i(1023);
-    let carried=textureLoad(foam_maps,cell,i32(maps.w)+l,0).w;
-    let aged=textureLoad(foam_maps,cell,i32(maps.w)+l+2,0);
-    // They count from 1. Where there is no tile it is 0, and nothing goes on.
-    let since=vec2f(carried,aged.w);
-    let gone=(frame.sheets[1].w+1.-since+FOAM_BEATS)%FOAM_BEATS;
-    // Nothing waits longer than 32 beats, unless the world stands still.
-    let beats=select(min(gone,vec2f(32.)),vec2f(0.),since==vec2f(0.));
-    return Since(near*beats.x*here.yz,near*beats.y*aged.x,near*here.x);
+    if level<=0. { return foam_between(p,0); }
+    let wide=foam_between(p,1);
+    if level>=1. { return Since(near*wide.way,near*wide.share,near*wide.churned); }
+    let fine=foam_between(p,0);
+    return Since(mix(fine.way,wide.way,level),mix(fine.share,wide.share,level),
+                 mix(fine.churned,wide.churned,level));
 }
 /// How foam was drawn out that has come so far here, and at a place `e` metres further
 /// along each axis, all times its share there.

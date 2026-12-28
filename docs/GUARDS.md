@@ -330,6 +330,8 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-ground | `a_boot_with_no_measured_sinkage_still_presses_sand` | Apply the pressure of a rider’s boot with no prescribed penetration. It must still leave a print. |
 | oxel-ground-render | `dry_triangles_do_not_make_a_second_wet_edge` | Check an oblique sand bank for glossy dry triangles and a second layer of gloss under water. `beach_wet_band_stays_dark_and_dries_over_time` checks the film left by a receding wave. |
 | oxel-ground-render | `a_drained_edge_does_not_stand_in_white_foam` | Draw the same three layers of foam in a 20 mm wash and in the film of 0.3 mm it leaves on the bank. Check that the white rafts break up. |
+| oxel-sea | `foam_floats_on_a_shallow_wash_until_it_drains` | Follow foam in 4, 9 and 11 mm of water and on dry sand at 30, 60 and 144 Hz. Only dry cells should lose the entire raft. |
+| oxel-ground-render | `foam_fades_across_a_cell_without_a_step` | Between two steps in a patch of ageing foam, measure changes across individual cell boundaries and the transition to the second map. |
 | oxel-ground-render | `still_water_has_no_unresolved_waves_even_in_a_puddle` | Look into 6 mm and 1.4 m of calm water from 3 and 100 m. The bed must stay behind the surface, with no slope or hidden ripple variance. |
 | oxel-ground-render | `a_smooth_curve_has_no_steps_at_triangle_edges` | Check the slope of resolved depth across a curved panel for seams between nearly tangent faces. |
 | oxel-ground-render | `a_small_still_pool_has_one_level_surface`, `a_cutaway_looks_through_the_side_of_the_pool` | Two shallow bowls show a single level surface without froth. At a cut in a tank the wall ends at its floor and a submerged mark stays on the line of sight. |

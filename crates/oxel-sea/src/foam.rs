@@ -763,8 +763,11 @@ fn carry(
     }
     let (speed, rest) = speed.split_at_mut(2 * PLANE);
     let (wet, turns) = rest.split_at_mut(PLANE);
+    // A shallow sheet can still carry a raft. Only a dry cell stops
+    // it here. The picture resolves how much of each bubble can stand
+    // above the grains as the last film drains.
     wet.iter_mut()
-        .for_each(|w| *w = if *w > 0.01 { 1. } else { 0. });
+        .for_each(|w| *w = if *w > 0. { 1. } else { 0. });
     stir(
         key,
         beat as f64 * BEAT,
@@ -1270,6 +1273,40 @@ mod tests {
                     "{what} at {speed} m/s leaps by {goes_on}, and by {stands} standing still"
                 );
             }
+        }
+    }
+    /// A centimetre is several bubbles deep. Crossing it cannot
+    /// clear the whole cell on one side of a gently sloping beach.
+    #[test]
+    fn foam_floats_on_a_shallow_wash_until_it_drains() {
+        let left = |hz: u32, depth: f64| {
+            let mut foam = Foam::default();
+            let at = Location::new(2., 0., 2.);
+            foam.add(
+                at,
+                at,
+                0.5,
+                Froth {
+                    foam: 0.5,
+                    ..Default::default()
+                },
+            );
+            for _ in 0..hz / 3 {
+                foam.follow(1. / f64::from(hz), &|_| [0., 0., depth]);
+            }
+            foam.sums()[0]
+        };
+        let wide = left(60, 0.011);
+        assert!(wide > 0.3);
+        for hz in [30, 60, 144] {
+            for depth in [0.009, 0.004] {
+                let shallow = left(hz, depth);
+                assert!(
+                    (shallow - wide).abs() < 0.01 * wide,
+                    "{hz} Hz at {depth} m, {shallow} m² of foam instead of {wide}"
+                );
+            }
+            assert_eq!(left(hz, 0.), 0.);
         }
     }
     /// A second boat through the same water leaves twice the foam, and nobody the first.
