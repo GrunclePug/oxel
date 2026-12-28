@@ -40,6 +40,33 @@ fn line(p: vec2f, width: f32, blur: f32) -> f32 {
     return max(on.x, on.y);
 }
 
+// Brightness that differs from cell to cell, in every size of cell. The sizes
+// under a pixel fade one after another, so there is always a next one to see
+// and no distance at which the pattern ends. `blur` is in smallest cells.
+fn grain(at: vec3f, blur: f32) -> f32 {
+    let x = log2(max(blur, 1e-3));
+    let first = max(ceil(x), 0.);
+    var sum = 0.;
+    for (var o = first; o < first + 6.; o += 1.) {
+        let up = i32(o) - i32(view.level);
+        // The low bits agree in every box.
+        var home = (vec3i(floor(at)) + view.base) >> vec3u(u32(max(up, 0)));
+        if up < 0 {
+            home = vec3i(floor(at * exp2(-f32(up)))) + (view.base << vec3u(u32(-up)));
+        }
+        let seen = (1. - smoothstep(0.25, 1., blur / exp2(o))) * clamp(x + 6. - o, 0., 1.);
+        let shown = select(seen, 1. - smoothstep(0.25, 1., blur / exp2(o)), x < 0.);
+        sum += 0.32 * pow(0.72, o) * shown * (hash((home & vec3i(0xffff)) + i32(o) * 70001) - 0.5);
+    }
+    return sum;
+}
+
+// Between 0 and 1, evenly spread over neighbours and over pictures.
+fn scatter(p: vec2u) -> f32 {
+    let q = vec2f(p) + 5.588238 * view.spare.x;
+    return fract(52.9829189 * fract(dot(q, vec2f(0.06711056, 0.00583715))));
+}
+
 fn leave(start: vec3f, dir: vec3f) -> f32 {
     let bound = select(view.low, view.low + WIDTH, dir > vec3f(0.));
     let t = select((bound - start) / dir, vec3f(1e30), abs(dir) < vec3f(1e-12));
@@ -55,8 +82,10 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
     if past < 0. { return; }
     let uv = (vec2f(id.xy) + 0.5 + view.jitter) / vec2f(view.size) * 2. - 1.;
     let dir = normalize(view.forward + uv.x * view.right + uv.y * view.down);
-    // Cells from here on. Distances along the ray stay in metres outside.
-    let out = min(leave(view.eye, dir) * view.pitch, view.reach);
+    // Neighbouring pixels change boxes at different distances, and settle into
+    // a gradual blend of both. Cells from here on. Distances along the ray stay in metres outside.
+    let out = min(leave(view.eye, dir) * view.pitch,
+        view.reach * mix(0.55, 1., scatter(id.xy)));
     if out <= past { image[i] = vec4f(vec3f(0.), past); return; }
     let start = view.eye + dir * (past / view.pitch);
     let r = walk(Ray(start, 0., dir, (out - past) / view.pitch));
@@ -74,19 +103,14 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
         if a.z > max(a.x, a.y) { side = select(5u, 4u, dir.z < 0.); }
     }
     let normal = normals[side];
-    let cell = vec3i(floor(at - normal * 0.5));
-    let world = cell + view.base;
     // Size of a pixel on the surface, in cells.
     let blur = far * view.cone / view.pitch / max(0.08, abs(dot(dir, normal)));
-    // Only the smallest cells differ in brightness, and only while they are
-    // wider than a pixel. So nothing changes where one box takes over.
-    let calm = select(0., 1. - smoothstep(0.25, 1., blur), view.level == 0u);
-
-    var colour = paint(r.hit.z) * (1. + calm * 0.45 * (hash(world) - 0.5));
+    let edge = exp2(f32(view.level));
+    var colour = paint(r.hit.z) * (1. + grain(at - normal * (0.5 / edge), blur * edge));
     let face = select(select(at.xy, at.xz, abs(normal.y) > 0.5), at.yz, abs(normal.x) > 0.5);
-    if view.level == 0u {
-        colour *= 1. - 0.35 * calm * line(face, 0.02, max(blur, 0.02));
-    }
+    // Lines thinner than a pixel leave the shade that they have on average.
+    let seam = mix(line(face * edge, 0.02, max(blur * edge, 0.02)), 0.078, smoothstep(0.25, 1., blur * edge));
+    colour *= 1. - 0.35 * seam;
 
     let deep = (view.depth - dot(dir, vec3f(0., 0., 1.)) * far);
     let sky = exp(-max(deep, 0.) / 5.);

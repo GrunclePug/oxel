@@ -343,6 +343,33 @@ fn sample(level: usize, cube: Cell, c: Cell) -> Cell {
     [low(0) + edge / 2, low(1) + edge / 2, low(2) + edge - 1]
 }
 
+/// Whether at least half of a coarser cell is rock. A hole then keeps its
+/// size at every distance, neither grown nor eaten away.
+fn mostly(level: usize, cube: Cell, c: Cell, edits: &Edits) -> bool {
+    let edge = 1_i128 << level;
+    let low: Cell = std::array::from_fn(|k| (cube[k] * N + c[k]) * edge);
+    let mut home = rock::cube_of(low);
+    let mut drilled = edits.get(&home);
+    let solid = (0..8).filter(|corner| {
+        let at: Cell = std::array::from_fn(|k| {
+            low[k]
+                + if corner >> k & 1 == 0 {
+                    edge / 4
+                } else {
+                    edge - 1 - edge / 4
+                }
+        });
+        if rock::cube_of(at) != home {
+            home = rock::cube_of(at);
+            drilled = edits.get(&home);
+        }
+        drilled.map_or(at[2] < 0, |d| {
+            d[rock::index(at.map(|v| v.rem_euclid(N)))] != 0
+        })
+    });
+    solid.count() >= 4
+}
+
 fn cells(level: usize, cube: Cell, edits: &Edits) -> Arc<Brick> {
     if level == 0
         && let Some(brick) = edits.get(&cube)
@@ -354,16 +381,17 @@ fn cells(level: usize, cube: Cell, edits: &Edits) -> Arc<Brick> {
     let mut brick = [0; size_of::<Brick>()];
     for c in rock::cells() {
         let cell = sample(level, cube, c);
+        if level > 0 && !mostly(level, cube, c, edits) {
+            continue;
+        }
         let home = rock::cube_of(cell);
         let drilled = match last {
             Some((held, drilled)) if held == home => drilled,
             _ => edits.get(&home),
         };
         last = Some((home, drilled));
-        brick[rock::index(c)] = match drilled {
-            Some(drilled) => drilled[rock::index(cell.map(|v| v.rem_euclid(N)))],
-            None => rock::rock(cell),
-        };
+        let left = drilled.map_or(0, |d| d[rock::index(cell.map(|v| v.rem_euclid(N)))]);
+        brick[rock::index(c)] = if left == 0 { rock::rock(cell) } else { left };
     }
     Arc::new(brick)
 }

@@ -288,6 +288,7 @@ impl Picture {
             cone: 2. * half / size[1] as f32,
             size,
             first: 2,
+            spare: [(turn % 64) as f32, 0., 0., 0., 0., 0., 0.],
             jitter: [2, 3].map(|base| halton(turn as u32 % 16 + 1, base)),
             ..View::zeroed()
         };
