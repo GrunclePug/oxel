@@ -281,178 +281,61 @@ fn deck_clear(from_high:f32, ray:vec3f, far:f32)->vec3f {
     return exp(-frame.extinction.rgb*(far*mean));
 }
 
-const DECK_MIRROR_STEPS=48;
-/// So little light from behind a cloud counts as none.
-const DECK_MIRROR_LEFT=0.02;
-/// What a cell takes out of a ray in a mirror, 1/m: as much as is left of it at the edges,
-/// on the whole.
-fn deck_soft(thick:f32)->f32 {
-    return deck_dense()*saturate(deck_crisp()*thick*deck_full()-0.5*deck_trims());
-}
-/// Blue between the clouds, as `sky_at` has it, and not the mean of a sky with clouds. Near the
-/// horizon there is no telling them apart.
-fn sky_between(ray:vec3f)->vec3f {
-    let blue=(1.-deck_higher())*smoothstep(0.,0.06,ray.y);
-    var light=vec3f(0.);
-    if blue<1. { light=(1.-blue)*style_sky(ray); }
-    if blue>0. {
-        let as_ever=sky_clear;
-        sky_clear=1.;
-        light+=blue*style_sky(ray);
-        sky_clear=as_ever;
-    }
-    return light;
-}
-/// Radiance of the sky with its clouds, as water or something shiny at `p` shows it along
-/// `ray`. A short walk through the same cells, without their small shapes.
-fn sky_mirrored(p:vec3f, ray:vec3f)->vec3f {
-    if frame.deck[2].w<=0. || ray.y<=0.005 { return style_sky(ray); }
-    let clear=sky_between(ray);
-    let off=p-frame.eye.xyz;
-    let here=frame.deck[0].w+off.y;
-    let span=deck_span(here,ray);
-    // Along a flat ray the first clouds hide the rest.
-    let end=min(min(span.y,span.x+1.5e4),4e4);
-    if span.x>=end { return clear; }
-    // Between clouds, and near them. Each cell knows of a cloud that is two cells away.
-    let wide=max(260.,(end-span.x)/40.);
-    let turns=deck_turns(dot(ray,frame.solar.xyz));
-    var light=vec3f(0.);
-    var through=1.;
-    var far=0.;
-    var t=span.x;
-    // The last step, m, and what the place before it took and sent.
-    var step=0.;
-    var was=0.;
-    var shone=vec3f(0.);
-    for(var i=0;i<DECK_MIRROR_STEPS && t<end && through>DECK_MIRROR_LEFT;i++) {
-        let level=off.xz+ray.xz*t;
-        let high=deck_height(here,ray,t);
-        let place=deck_place(level,high);
-        let quilt=quilt_at(level,high);
-        var cell=deck_at(quilt,place);
-        var takes=deck_soft(cell.r);
-        if was<=0. && takes>0. {
-            // Back to where it begins, and all steps in it count from there. Those of the
-            // way there would show as stacked slices.
-            var clear_at=t-step;
-            for(var k=0;k<6 && step>0.;k++) {
-                let middle=0.5*(clear_at+t);
-                let at=deck_at(quilt,deck_place(off.xz+ray.xz*middle,deck_height(here,ray,middle)));
-                let some=deck_soft(at.r);
-                if some>0. { t=middle; takes=some; cell=at; } else { clear_at=middle; }
-            }
-            step=0.;
-        }
-        let shines=frame.deck[4].rgb*deck_sunlit(turns,cell.g)
-            +frame.deck[5].rgb*(0.318309886*deck_sky()/(1.+0.3*cell.b))
-            +frame.deck[6].rgb*0.08;
-        let weight=through*(1.-exp(-0.5*(was+takes)*step));
-        light+=weight*0.5*(shone+shines);
-        far+=weight*(t-0.5*step);
-        through-=weight;
-        was=takes;
-        shone=shines;
-        step=wide;
-        if cell.a>0.01 {
-            step=max(70.,0.012*t);
-        } else if step>100. && deck_wide_at(quilt,place,2.).r>1e-4 {
-            // A compressed region can cross 1.46 cells per 100 m.
-            step=min(step,select(150.,100.,frame.deck[15].z<0.));
-        }
-        // Short ones where little light gets through.
-        if takes>0. { step=clamp(0.7/takes,10.,step); }
-        t+=step;
-    }
-    through=max(through-DECK_MIRROR_LEFT,0.)/(1.-DECK_MIRROR_LEFT);
-    if through>=1. { return clear; }
-    let haze=deck_clear(here,ray,far/(1.-through));
-    return style_clouds(ray,clear,vec4f(light*haze+clear*((1.-haze)*(1.-through)),through));
-}
-const DECK_SMEAR_STEPS=10;
-/// The walk begins with steps as if it had come this far already, m.
-const DECK_SMEAR_FROM=50.;
 /// The last of the copies, `COPIES` in `deck.rs`.
 const DECK_COPY=4.;
 /// How wide the lumps of a cloud are, m. Light gets through between them.
 const DECK_LUMPS=40.;
 /// What a wide cell takes out of a ray, 1/m, of which a share is cloud.
 fn deck_lumpy(share:f32)->f32 { return deck_dense()*share/(1.+DECK_LUMPS*deck_dense()*(1.-share)); }
-/// The same for a mirror that spreads each ray by `wide` radians to all sides: a walk through
-/// copies of the clouds with wider and wider cells. Nothing in it is left to chance, so it
-/// has no grain and stands still in the world.
-fn sky_smeared(p:vec3f, ray:vec3f, wide:f32)->vec3f {
-    if frame.deck[2].w<=0. || ray.y<=0.005 { return style_sky(ray); }
-    let clear=sky_between(ray);
-    let off=p-frame.eye.xyz;
-    let here=frame.deck[0].w+off.y;
-    let span=deck_span(here,ray);
-    let end=min(min(span.y,span.x+1.5e4),4e4);
-    if span.x>=end { return clear; }
-    let turns=deck_turns(dot(ray,frame.solar.xyz));
-    let cell=1./(frame.deck[0].z*f32(textureDimensions(cloud_air).x));
-    // Each step is longer than the last one, as the cells are.
-    let grows=pow((end+DECK_SMEAR_FROM)/(span.x+DECK_SMEAR_FROM),1./f32(DECK_SMEAR_STEPS));
-    var light=vec3f(0.);
-    var through=1.;
-    var far=0.;
-    var t=span.x;
-    for(var i=0;i<DECK_SMEAR_STEPS && through>DECK_MIRROR_LEFT;i++) {
-        let step=(t+DECK_SMEAR_FROM)*(grows-1.);
-        let middle=t+0.5*step;
-        t+=step;
-        // Cells that are as wide as what the ray spreads to, and that no step leaps over.
-        let copy=clamp(log2(max(max(1.3*wide*middle,0.3*step)/cell,1.)),1.,DECK_COPY);
-        let level=off.xz+ray.xz*middle;
-        let high=deck_height(here,ray,middle);
-        var place=deck_place(level,high);
-        // The volume repeats upwards, too, but the sky does not.
-        let rim=0.5*exp2(copy)/frame.deck[2].z;
-        place.z=clamp(place.z,rim,1.-rim);
-        let some=deck_wide_at(quilt_at(level,high),place,copy);
-        if some.r<1e-4 { continue; }
-        let takes=deck_lumpy(some.r);
-        let depths=some.gb/some.r;
-        let weight=through*(1.-exp(-takes*step));
-        light+=weight*(frame.deck[4].rgb*deck_sunlit(turns,depths.x)
-            +frame.deck[5].rgb*(0.318309886*deck_sky()/(1.+0.3*depths.y))
-            +frame.deck[6].rgb*0.08);
-        far+=weight*middle;
-        through-=weight;
-    }
-    if through>=1. { return clear; }
-    let haze=deck_clear(here,ray,far/(1.-through));
-    return style_clouds(ray,clear,vec4f(light*haze+clear*((1.-haze)*(1.-through)),through));
+
+/// The same clear gaps in the direct view and in all reflections.
+fn sky_between(ray:vec3f)->vec3f {
+    let around=style_sky(ray);
+    if frame.deck[2].w<=0. { return around; }
+    let previous=sky_clear;
+    sky_clear=1.;
+    let blue=style_sky(ray);
+    sky_clear=previous;
+    // Far away nobody tells one cloud from the next, and rain hangs before
+    // the gaps of a closed sky as before its clouds.
+    let here=frame.deck[0].w;
+    let gaps=select(0.,deck_span(here,ray).x,here<frame.deck[3].x);
+    let through=mix(vec3f(1.),deck_clear(here,ray,min(gaps,2e4)),frame.deck[1].x);
+    return mix(around,blue,through*((1.-deck_higher())*smoothstep(0.,0.06,ray.y)));
 }
-/// Slopes of three ripples, towards the eye and across, in the measure of all of them: for a
-/// flat look, which meets hardly any that turn away, and for one from above.
-const DECK_RIPPLES=array<vec4f,3>(vec4f(0.45,-0.9,1.3,0.),vec4f(1.05,0.9,-0.65,1.1),vec4f(1.75,0.,-0.65,-1.1));
-/// The sky as water shows it along `ray`, when the slopes of ripples finer than a pixel vary
-/// by `hidden` along each axis, and `gusts` times as much here. Each of them mirrors another
-/// part of the sky. Together they smear it, over flat water mostly upwards. As long as the
-/// longest of them still show, those break up the picture by themselves. Glass and puddles
-/// have none.
+
+/// The four upper faces of the octahedron unfold into one square. Its
+/// boundary is the horizon. There is no cut through the reflected sky.
+fn mirror_uv(ray:vec3f)->vec2f {
+    return vec2f(0.5)+0.5*vec2f(ray.x+ray.z,ray.x-ray.z)
+        /max(1e-5,abs(ray.x)+max(ray.y,0.)+abs(ray.z));
+}
+
+/// Radiance seen by a mirror whose rays spread by `wide` radians. Use
+/// the solid angle of a texel here on the octahedron to choose its mip.
+fn sky_smeared(p:vec3f, ray:vec3f, wide:f32)->vec3f {
+    if ray.y<0. || (frame.deck[2].w<=0. && (frame.deck[6].w<=0. || frame.globe.x<=0.)) {
+        return style_sky(ray);
+    }
+    let side=f32(textureDimensions(reflected_sky).x);
+    let sum=abs(ray.x)+abs(ray.z)+ray.y;
+    // The binomial mip filter and bilinear lookup together spread a
+    // texel to about 1.5 texels at half maximum. Never sample finer
+    // than the two-pixel sky reconstruction in the direct view.
+    let foot=1.65*frame.focus.w*frame.viewport.w;
+    let spread=max(wide*0.68,foot)*side*inverseSqrt(max(2.*sum*sum*sum,1e-6));
+    let level=log2(max(spread,1.));
+    // A shared cloud height keeps an edge from splitting on a boundary.
+    let off=p-frame.eye.xyz;
+    let way=ray+(off+frame.mirror_origin.xyz)*(ray.y/max(frame.mirror_origin.w-off.y,100.));
+    return textureSampleLevel(reflected_sky,optical_sampler,mirror_uv(way),level).rgb;
+}
+fn sky_mirrored(p:vec3f, ray:vec3f)->vec3f {
+    return sky_smeared(p,ray,0.);
+}
 fn sky_on_water(p:vec3f, ray:vec3f, hidden:f32, gusts:f32)->vec3f {
     // A slope turns what it mirrors by twice as much.
-    let wide=2.*sqrt(hidden*gusts);
-    let smears=smoothstep(1e-3,3e-3,hidden);
-    let glass=1.-smoothstep(0.,1e-4,hidden);
-    var light=vec3f(0.);
-    if glass>0. { light=glass*sky_mirrored(p,ray); }
-    if glass>=1. { return light; }
-    if smears<1. { light+=(1.-smears-glass)*sky_smeared(p,ray,0.55*wide); }
-    if smears<=0. { return light; }
-    let flat=length(ray.xz);
-    let along=select(vec2f(1.,0.),ray.xz/max(flat,1e-4),flat>1e-4);
-    let high=asin(clamp(ray.y,0.,1.));
-    let steep=smoothstep(0.1,0.5,ray.y);
-    for(var i=0;i<3;i++) {
-        let one=wide*mix(DECK_RIPPLES[i].xy,DECK_RIPPLES[i].zw,steep);
-        let up=clamp(high+one.x,0.02,1.5);
-        let way=along+one.y*ray.y/max(cos(up),0.3)*vec2f(-along.y,along.x);
-        light+=smears/3.*sky_smeared(p,normalize(vec3f(way.x*cos(up),sin(up),way.y*cos(up))),0.6*wide);
-    }
-    return light;
+    return sky_smeared(p,ray,2.*sqrt(max(0.,hidden*gusts)));
 }
 /// Place in the weather map for a unit direction in the planet's axes.
 fn shroud_place(q:vec3f)->vec2f {

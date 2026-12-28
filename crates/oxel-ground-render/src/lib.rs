@@ -161,6 +161,7 @@ struct PrevCamera {
 struct Layouts {
     scene: BindGroupLayout,
     cloud_cells: BindGroupLayout,
+    cloud_filter: BindGroupLayout,
     cascade: BindGroupLayout,
     behind: BindGroupLayout,
     covered: BindGroupLayout,
@@ -181,6 +182,8 @@ struct Layouts {
 /// Every pipeline that contains the style's code.
 struct Pipelines {
     clouds_march: RenderPipeline,
+    cloud_mirror: RenderPipeline,
+    cloud_filter: RenderPipeline,
     clouds_full: RenderPipeline,
     clouds_over: RenderPipeline,
     clouds_motion: RenderPipeline,
@@ -331,6 +334,30 @@ impl Pipelines {
                     ..spec
                 }
                 .create_for(device, &gbuf_formats),
+                cloud_mirror: Pipeline {
+                    label: "Sky in mirrors",
+                    layouts: &[Some(&at.scene), None, None, Some(&at.cloud_cells)],
+                    buffers: &[],
+                    vertex: "full_vs",
+                    fragment: Some("mirror_sky_fs"),
+                    depth: None,
+                    cull: None,
+                    samples: 1,
+                    ..spec
+                }
+                .create(device),
+                cloud_filter: Pipeline {
+                    label: "Sky filter",
+                    layouts: &[None, Some(&at.cloud_filter)],
+                    buffers: &[],
+                    vertex: "full_vs",
+                    fragment: Some("mirror_filter_fs"),
+                    depth: None,
+                    cull: None,
+                    samples: 1,
+                    ..spec
+                }
+                .create(device),
                 clouds_march: Pipeline {
                     label: "Clouds",
                     layouts: &[
@@ -731,7 +758,8 @@ pub struct Renderer {
     weathered: weathered::Weathered,
     deck: Option<deck::Deck>,
     cloud_reproj: deck::reproject::Pipelines,
-    cloud_cells: BindGroup,
+    cloud_cells: deck::cells::Detail,
+    mirror: Option<deck::mirror::Mirror>,
     cloud_mix: deck::MixPipelines,
     shroud: shroud::Shroud,
     pipelines: Pipelines,
@@ -881,6 +909,7 @@ impl Renderer {
         let layouts = Layouts {
             scene: scene_layout(gpu, false),
             cloud_cells: deck::cells::layout(device),
+            cloud_filter: deck::mirror::layout(device),
             cascade: cascade_layout(device),
             behind: device.create_bind_group_layout(&BindGroupLayoutDescriptor {
                 label: Some("Image and depth behind"),
@@ -993,7 +1022,7 @@ impl Renderer {
             samples: 1,
         }
         .create(device);
-        let plain = tables.group(device, &layouts.scene, None);
+        let plain = tables.group(device, &layouts.scene, None, None);
         let track_view = texture(
             device,
             "Drawn ground heights",
@@ -1057,6 +1086,7 @@ impl Renderer {
                 deck: None,
                 cloud_reproj,
                 cloud_cells,
+                mirror: None,
                 cloud_mix,
                 shroud: shroud::Shroud::new(),
                 resolve,
@@ -1200,12 +1230,20 @@ impl Renderer {
     }
     /// Hand changed tables to the shaders.
     fn bind(&mut self, gpu: &Gpu) {
-        let group = |way| self.tables.group(&gpu.device, &self.layouts.scene, way);
-        self.plain = group(self.rays.as_ref().map(|r| r.shading(false)));
+        let group = |way, sky| {
+            self.tables
+                .group(&gpu.device, &self.layouts.scene, way, sky)
+        };
+        let shadow = self.rays.as_ref().map(|r| r.shading(false));
+        if let Some(mirror) = &mut self.mirror {
+            mirror.source = group(shadow, None);
+        }
+        let sky = self.mirror.as_ref().map(|m| &m.view);
+        self.plain = group(shadow, sky);
         self.lit = self
             .rays
             .as_ref()
-            .map_or_else(|| self.plain.clone(), |r| group(Some(r.shading(true))));
+            .map_or_else(|| self.plain.clone(), |r| group(Some(r.shading(true)), sky));
     }
     fn relight(&mut self, gpu: &Gpu) {
         self.tables.sky = daylight::table(gpu, &self.survey);
@@ -1231,6 +1269,9 @@ impl Renderer {
         if (!enabled || sky.is_none()) && self.deck.take().is_some() {
             self.shroud = shroud::Shroud::new();
             self.tables.clouds = None;
+            self.cloud_cells
+                .bind(&gpu.device, &self.layouts.cloud_cells, None);
+            self.mirror = None;
             self.tables.shroud = None;
             self.screen.billows = None;
             self.bind(gpu);
@@ -1243,7 +1284,17 @@ impl Renderer {
                 .deck
                 .get_or_insert_with(|| deck::Deck::new(gpu, self.cloud_mix.clone()));
             if deck.select(gpu, &sky.look) || new {
-                self.tables.clouds = Some(deck.views());
+                let views = deck.views();
+                self.cloud_cells
+                    .bind(&gpu.device, &self.layouts.cloud_cells, Some(&views[1]));
+                self.tables.clouds = Some(views);
+                self.mirror.get_or_insert_with(|| {
+                    deck::mirror::Mirror::new(
+                        &gpu.device,
+                        &self.layouts.cloud_filter,
+                        self.plain.clone(),
+                    )
+                });
                 if let Some(clouds) = &mut self.screen.billows {
                     clouds.history.invalidate();
                 }
@@ -1802,9 +1853,12 @@ impl Renderer {
             let rests = same && rays.rests();
             if rays.build(gpu, cmd) || resized || repainted {
                 self.bounce = None;
-                self.lit =
-                    self.tables
-                        .group(&gpu.device, &self.layouts.scene, Some(rays.shading(true)));
+                self.lit = self.tables.group(
+                    &gpu.device,
+                    &self.layouts.scene,
+                    Some(rays.shading(true)),
+                    self.mirror.as_ref().map(|m| &m.view),
+                );
             }
             // Negative reach reserves the diffuse sky term for the bounce.
             if path.samples != 0 && rays.complete {
@@ -2075,6 +2129,17 @@ impl Renderer {
                 motion: billows.map_or_else(Default::default, deck::Deck::motion),
             });
             self.cloud_reproj.upload(gpu, &step.uniform);
+            if let Some(mirror) = &mut self.mirror {
+                let layer = frame.deck[3];
+                let height = layer.x + 0.35 * (layer.y - layer.x) - frame.deck[0].w;
+                let sweep = mirror.advance(eye, s.settings.time, height, &step);
+                gpu.queue.write_buffer(
+                    &self.uniform,
+                    std::mem::offset_of!(Frame, mirror_origin) as u64,
+                    bytemuck::bytes_of(&sweep.origin),
+                );
+                mirror.draw(cmd, &mut self.meter, &self.cloud_cells.group, look, sweep);
+            }
             if wants_targets {
                 let drift = step
                     .uniform
@@ -2262,7 +2327,7 @@ impl Renderer {
                         billows_tex: &clouds.texture,
                         billows_view: &clouds.view,
                         plain_light,
-                        cloud_cells: &self.cloud_cells,
+                        cloud_cells: &self.cloud_cells.group,
                         march_pipeline: &look.clouds_march,
                         full_pipeline: &look.clouds_full,
                         msaa_depth: false,
@@ -2361,7 +2426,7 @@ impl Renderer {
                         billows_tex: &clouds.texture,
                         billows_view: &clouds.view,
                         plain_light,
-                        cloud_cells: &self.cloud_cells,
+                        cloud_cells: &self.cloud_cells.group,
                         march_pipeline: &look.clouds_march,
                         full_pipeline: &look.clouds_full,
                         msaa_depth: true,

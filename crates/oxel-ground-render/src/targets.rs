@@ -67,7 +67,7 @@ pub fn scene_layout(gpu: &Gpu, traced: bool) -> BindGroupLayout {
         super::weathered::entry(22),
         coloured(texture_entry(23, FLOAT, TextureViewDimension::D2Array)),
         everywhere(texture_entry(24, FLOAT, TextureViewDimension::D2Array)),
-        everywhere(texture_entry(26, FLOAT, TextureViewDimension::D3)),
+        everywhere(texture_entry(26, FLOAT, TextureViewDimension::D2)),
         everywhere(texture_entry(27, FLOAT, TextureViewDimension::D2)),
         coloured(texture_entry(28, FLOAT, TextureViewDimension::D2Array)),
         super::marks::entry(29),
@@ -214,7 +214,10 @@ impl Tables {
             min_filter: FilterMode::Linear,
             ..Default::default()
         };
-        let lookup = device.create_sampler(&linear);
+        let lookup = device.create_sampler(&SamplerDescriptor {
+            mipmap_filter: MipmapFilterMode::Linear,
+            ..linear.clone()
+        });
         let groups = std::array::from_fn(|layer| {
             let index = util::DeviceExt::create_buffer_init(
                 device,
@@ -383,10 +386,11 @@ impl Tables {
         device: &Device,
         layout: &BindGroupLayout,
         casters: Option<(&Tlas, &Buffer, &Buffer)>,
+        mirror: Option<&TextureView>,
     ) -> BindGroup {
         let view = BindingResource::TextureView;
         // In clear weather the shader skips these. Share compatible bindings.
-        let [air, rain, fields] = self
+        let [air, _, fields] = self
             .clouds
             .as_ref()
             .map_or([&self.noise, &self.noise, &self.reflectance], |views| {
@@ -413,7 +417,7 @@ impl Tables {
             (19, view(&self.net)),
             (20, view(&self.churns)),
             (21, view(air)),
-            (26, view(rain)),
+            (26, view(mirror.unwrap_or(&self.reflectance))),
             (27, view(fields)),
             (28, view(self.shroud.as_ref().unwrap_or(&self.packs))),
             (22, view(&self.weather)),

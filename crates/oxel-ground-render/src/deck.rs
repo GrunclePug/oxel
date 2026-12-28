@@ -29,6 +29,7 @@ use turns::{Moment, Studio, Turns};
 use wgpu::*;
 
 pub(super) mod cells;
+pub(super) mod mirror;
 mod quilt;
 pub(crate) mod reproject;
 mod store;

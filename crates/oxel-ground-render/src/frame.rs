@@ -93,6 +93,7 @@ pub struct Frame {
     pub(super) previous_origin: Vec4,
     sampling: Vec4,
     pub(super) cloud_drift: Vec4,
+    pub(super) mirror_origin: Vec4,
     pub(super) light: [Mat4; CASCADES],
     eye: Vec4,
     sun: Vec4,
@@ -287,6 +288,7 @@ impl Frame {
             prev_planet: Vec4::W,
             previous_origin: Vec4::ZERO,
             cloud_drift: Vec4::ZERO,
+            mirror_origin: Vec4::ZERO,
             sampling: Vec4::new(
                 settings.jitter[0],
                 settings.jitter[1],

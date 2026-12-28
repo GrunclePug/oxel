@@ -20,6 +20,7 @@ struct Frame {
     previous_origin: vec4f, // previous anchor in the current frame, elapsed seconds
     sampling: vec4f, // jitter and output pixels per rendered pixel
     cloud_drift:vec4f, // displacement in metres and a valid previous layer
+    mirror_origin:vec4f, // eye relative to the drifting sky image, metres
     light: array<mat4x4f,CASCADES>,
     eye: vec4f,
     sun: vec4f,        // direction, unit multiplier (direct irradiance in insolation.rgb)
@@ -138,7 +139,7 @@ struct Frame {
 @group(0) @binding(24) var swell_maps: texture_2d_array<f32>;
 // Clouds over the land, see deck.wgsl.
 @group(0) @binding(21) var cloud_air: texture_3d<f32>;
-@group(0) @binding(26) var cloud_rain: texture_3d<f32>;
+@group(0) @binding(26) var reflected_sky: texture_2d<f32>;
 @group(0) @binding(27) var cloud_fields: texture_2d<f32>;
 @group(0) @binding(28) var cloud_shroud: texture_2d_array<f32>;
 // Bindings 18 and 19 are the chart of the water around the lens and the

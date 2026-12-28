@@ -4,6 +4,7 @@
 // What is smaller comes from noise that eats into the edges, where the air mixes.
 
 @group(3) @binding(0) var cloud_cells: texture_3d<f32>;
+@group(3) @binding(1) var cloud_rain: texture_3d<f32>;
 
 const BILLOWS_STEPS=400;
 /// A ray gives up when so little gets through.
@@ -779,4 +780,35 @@ fn billows_over(f: Fullscreen) -> VeilSample {
     let ray = normalize(unproject(f.uv,0.001)-frame.eye.xyz);
     let p = frame.eye.xyz + ray*(1000.*cloud.km) - frame.cloud_drift.xyz;
     return motion_px(f.clip.xy, p, frame.cloud_drift.w>0. && cloud.km>0.);
+}
+
+/// Every reflective material sees the same clouds, including clouds behind
+/// the camera. The subpixel sun is handled by the materials' own glints.
+@fragment fn mirror_sky_fs(f:Fullscreen)->@location(0) vec4f {
+    let q=2.*f.uv-1.;
+    // Inverse of the lookup in sky_smeared. Keep every row in the
+    // same moving coordinates, even as cloud and camera travel.
+    let way=vec3f(0.5*(q.x+q.y),1.-max(abs(q.x),abs(q.y)),0.5*(q.x-q.y));
+    let at=frame.mirror_origin;
+    let ray=normalize(way-at.xyz*(way.y/max(at.w+at.y,100.)));
+    let clouds=billows_on(ray,cloud_limit(),0.5);
+    let sky=sky_between(ray);
+    let open=select(1.,1.-deck_higher(),frame.deck[2].w>0.);
+    let clear=sky+globe_stars(ray,sky)*open;
+    let light=style_clouds(ray,clear,vec4f(clouds.light,clouds.through));
+    return vec4f(light,1.);
+}
+
+@group(1) @binding(0) var mirror_level:texture_2d<f32>;
+@group(1) @binding(1) var mirror_sampler:sampler;
+
+/// Separable 1-3-3-1 filter. Its overlapping footprints leave no hard
+/// boundaries between blocks of the broader paint reflections.
+@fragment fn mirror_filter_fs(f:Fullscreen)->@location(0) vec4f {
+    let d=vec2f(0.75)/vec2f(textureDimensions(mirror_level));
+    let across=vec2f(d.x,-d.y);
+    return 0.25*(textureSampleLevel(mirror_level,mirror_sampler,f.uv+d,0.)+
+                 textureSampleLevel(mirror_level,mirror_sampler,f.uv-d,0.)+
+                 textureSampleLevel(mirror_level,mirror_sampler,f.uv+across,0.)+
+                 textureSampleLevel(mirror_level,mirror_sampler,f.uv-across,0.));
 }

@@ -44,7 +44,7 @@ fn mirror_light(p:vec3f,n:vec3f,way:vec3f,sky:vec3f)->vec3f {
         if share>0. && back.y>0. {
             let blocked=ray_meets(top,back,0.002,REACH,RAY_GROUND|ray_group(0),RAY_ANY);
             if blocked==0u {
-                light=mix(light,style_sky(back),share);
+                light=mix(light,sky_mirrored(top,back),share);
             }
         }
     }

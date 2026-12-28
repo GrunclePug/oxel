@@ -984,15 +984,8 @@ fn sky_at(f:Fullscreen, ray:vec3f)->vec3f {
         if frame.deck[6].w<=0. || frame.globe.x<=0. { return clear; }
         return style_clouds(ray,clear,billows_sky_at(f.uv));
     }
-    let around=style_sky(ray);
-    sky_clear=1.;
-    // Far away nobody tells one cloud from the next, and rain hangs before the gaps of a
-    // closed sky as before its clouds.
-    let here=frame.deck[0].w;
-    let gaps=select(0.,deck_span(here,ray).x,here<frame.deck[3].x);
-    let through=mix(vec3f(1.),deck_clear(here,ray,min(gaps,2e4)),frame.deck[1].x);
+    let sky=sky_between(ray);
     let open=1.-deck_higher();
-    let sky=mix(around,style_sky(ray),through*(open*smoothstep(0.,0.06,ray.y)));
     let cloud=billows_sky_at(f.uv);
     return style_clouds(ray,sky+(solar_disc(ray)+globe_stars(ray,sky))*open,cloud);
 }
