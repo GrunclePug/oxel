@@ -125,6 +125,7 @@ pub struct WheelPose {
     pub load: f64,
     pub slip: f64,
     pub grounded: bool,
+    /// Unloaded radius in metres. Zero marks a vacant wheel slot.
     pub radius: f64,
     pub width: f64,
     /// Radial deflection in metres. Coating is area coverage in [0,1].

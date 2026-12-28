@@ -2470,20 +2470,33 @@ pub(crate) mod tests {
         assert!(field.world.has_pickup() && field.step(DT));
     }
 
-    /// The world of a wheel in a soil bin is one with a pickup, of which only that
-    /// wheel is there.
+    /// The pickup has a slot even in an empty world. Only actual tyres can go
+    /// to the renderer, including on the first picture after changing site.
     #[test]
-    fn only_a_whole_pickup_shows_in_the_hall() {
+    fn only_the_wheels_in_each_fixture_reach_the_picture() {
         let map = crate::maps::find("hall").unwrap();
-        let shows = |site| {
-            Field::new(map, map.site(Some(site)).unwrap(), 42, None)
-                .state()
-                .pickup
-        };
-        assert_eq!(
-            ["strapped-crate", "rut-in-loose-sand", "dam-break-profile"].map(shows),
-            [true, false, false]
-        );
+        for site in &map.sites {
+            let count = match site.key {
+                "strapped-crate" | "wheel" | "flange" => 4,
+                "rut-in-loose-sand"
+                | "ruts-of-trucks"
+                | "pull-and-tow-on-clay"
+                | "days-of-thaw" => 1,
+                _ => 0,
+            };
+            let mut field = Field::new(map, site, 42, None);
+            for _ in 0..2 {
+                assert_eq!(field.state().pickup, count == 4, "{}", site.key);
+                let wheels = field.world.pose().wheels;
+                assert_eq!(
+                    wheels.map(|w| w.radius > 0.),
+                    std::array::from_fn(|i| i < count),
+                    "{}",
+                    site.key
+                );
+                field.step(DT);
+            }
+        }
     }
 
     #[test]

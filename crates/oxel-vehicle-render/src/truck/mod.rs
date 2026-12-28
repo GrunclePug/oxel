@@ -288,7 +288,7 @@ pub struct State {
     pub paint: [f32; 3],
     /// Snow on its level tops, kg/m2.
     pub laden: f32,
-    /// Not only its wheels.
+    /// Whether the body is present. A free wheel can appear on its own.
     pub whole: bool,
 }
 
@@ -577,6 +577,11 @@ impl Truck {
         if model.casters.is_none() {
             self.casters = None;
         }
+    }
+
+    fn present(&self) -> [bool; 5] {
+        let [a, b, c, d] = self.pose.wheels.each_ref().map(|w| w.radius > 0.);
+        [self.whole, a, b, c, d]
     }
 
     pub fn update(&mut self, state: State) {
@@ -976,12 +981,18 @@ impl Actors for Truck {
 
     fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {
         let origin = scene.mesh.anchor;
-        self.visible = self
-            .pose
-            .position
-            .relative_to(origin)
-            .into_iter()
-            .all(|v| v.abs() < FAR + 5.);
+        let present = self.present();
+        self.visible = present.contains(&true)
+            && self
+                .pose
+                .position
+                .relative_to(origin)
+                .into_iter()
+                .all(|v| v.abs() < FAR + 5.);
+        if !self.visible {
+            self.loaded = [0; 4];
+            return;
+        }
         let body = Self::body_data(
             &self.pose,
             origin,
@@ -992,9 +1003,10 @@ impl Actors for Truck {
         let [a, b, c, d] = [0, 1, 2, 3].map(|i| self.wheel_data(i, scene));
         self.placed = [body, a, b, c, d];
         let eye = View::new(&scene.lens.view_proj);
-        self.eye =
-            std::array::from_fn(|i| !scene.settings.culling.view || eye.sees(self.bounds(i)));
-        self.shadow = [[true; 5]; 4];
+        self.eye = std::array::from_fn(|i| {
+            present[i] && (!scene.settings.culling.view || eye.sees(self.bounds(i)))
+        });
+        self.shadow = [present; 4];
         gpu.queue
             .write_buffer(&self.instances, 0, bytemuck::cast_slice(&self.placed));
         if scene.settings.wants_targets() {
@@ -1025,6 +1037,7 @@ impl Actors for Truck {
         if !self.visible {
             return;
         }
+        let present = self.present();
         let shapes = self.casters.get_or_insert_with(|| {
             let corners = Corners {
                 buffer: &self.vertices,
@@ -1053,12 +1066,7 @@ impl Actors for Truck {
                 )
             })
         });
-        for (i, at) in self
-            .placed
-            .iter()
-            .enumerate()
-            .skip(usize::from(!self.whole))
-        {
+        for (i, at) in self.placed.iter().enumerate().filter(|(i, _)| present[*i]) {
             let [x, y, z, scale] = at.offset;
             let place = Affine3A::from_scale_rotation_translation(
                 Vec3::splat(scale),
@@ -1095,9 +1103,10 @@ impl Actors for Truck {
     fn light(&mut self, _: &Gpu, scene: &Scene<'_>, maps: &[Mat4; 4]) {
         if self.visible && scene.settings.culling.view {
             let water = scene.mesh.pieces.iter().any(|p| p.wet != 0);
+            let present = self.present();
             self.shadow = maps.each_ref().map(|map| {
                 let view = View::new(map);
-                std::array::from_fn(|i| view.lit(self.bounds(i), water))
+                std::array::from_fn(|i| present[i] && view.lit(self.bounds(i), water))
             });
         }
     }
@@ -1107,8 +1116,12 @@ impl Actors for Truck {
         if !self.visible {
             return counts;
         }
-        for part in self.parts.iter().filter(|p| self.whole || p.wheel) {
+        let present = self.present();
+        for part in self.parts.iter() {
             for i in if part.wheel { 1..5 } else { 0..1 } {
+                if !present[i] {
+                    continue;
+                }
                 let mut triangles = part.indices.len() / 3;
                 if let Some(arcs) = &part.arcs {
                     triangles = 0;
@@ -1135,7 +1148,7 @@ impl Actors for Truck {
     fn touch(&self, pass: &mut RenderPass<'_>, _: bool) {
         if self.visible {
             self.bind(pass, |p| &p.shadow, false);
-            self.draw_parts(pass, |p| !p.clear, Some([true; 5]));
+            self.draw_parts(pass, |p| !p.clear, Some(self.present()));
         }
     }
 

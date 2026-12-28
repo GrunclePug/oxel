@@ -1022,7 +1022,8 @@ impl Domain {
     pub fn placements(&self) -> u64 {
         self.placements
     }
-    /// Pose of the reference pickup. Meaningless without one.
+    /// Pose of the reference pickup. A soil bin has only its first wheel.
+    /// Empty worlds keep a vehicle for later use but expose no wheels.
     pub fn pose(&self) -> TruckPose {
         let origin = self.bed.origin;
         let t = &self.truck;
@@ -1032,6 +1033,12 @@ impl Domain {
             velocity: t.velocity,
             angular_velocity: t.angular_velocity,
             wheels: std::array::from_fn(|i| {
+                if !self.pickup || (i > 0 && t.carriage.is_some()) {
+                    return WheelPose {
+                        orientation: [0., 0., 0., 1.],
+                        ..WheelPose::default()
+                    };
+                }
                 let w = &t.wheels[i];
                 WheelPose {
                     patches: w.patches.map(|p| crate::PatchPlane {

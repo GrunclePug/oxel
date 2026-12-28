@@ -71,6 +71,12 @@ world snapshot, propagation paths and mixer as a live game.
 - `oxel-coat` → `one_wet_row_survives_a_wide_sweep` compares the exact water uptake on a seven-centimetre channel across a wide body, with and without a cached grid, including one that exceeds the cache limit.
 - `oxel-coat-render` → `a_streak_on_paint_moves_before_a_deep_sheet_forms` checks motion at 75 g/m² on a vertical painted panel. `a_wet_underside_keeps_its_shape_at_grazing_angles` measures how much of the lower face of a wet plastic lip becomes a bright patch.
 
+# Hall guards
+
+- `only_the_wheels_in_each_fixture_reach_the_picture` checks the body and all
+  four wheel slots at every hall site on entry and after the first step. Empty
+  rigs must contribute no tyres, soil bins one and full vehicles four.
+
 # Rendering guards
 
 Run these with the simulation profile of nextest.
