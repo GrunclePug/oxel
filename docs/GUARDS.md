@@ -205,6 +205,7 @@ Run these with the simulation profile of nextest.
 | oxel-validation-scenes | `meadow_varies_far_and_keeps_pad_clear_of_tufts` | The exhibit apron stays clear. Count live grass in the surrounding meadow and in its 54–70 m ring. |
 | oxel-ground-render | `reeds_stand_above_a_metre_until_something_presses_them` | Measure a 2.3 m reed beside a half-metre scale, under a board at 1.5 m and after it rises. Clear air used to cut off everything above one metre. |
 | oxel-ground-render | `wind_runs_across_a_meadow_and_its_skyline_two_hundred_metres_away` | Through a long lens at 200 m, turf alone has to break the soil skyline and catch moving light under wind. Both measured differences used to be zero. |
+| oxel-ground-render | `turf_crowns_and_labels_stop_at_the_cut` | Read turf, crown cover and soil label strength in separate colour channels at 224 m. All three appear on a grassy slope and end at its cut face. |
 | oxel-plants | `the_outer_tiles_have_the_same_stones` | Asking for stones alone yields the same packed instances as asking for the whole tile. |
 | oxel-plants-render | `stones_keep_their_places_in_every_tile` | Every level of the tile cache keeps the entire stone population. |
 | oxel-props-render | `a_pixel_wide_rock_is_whole_even_at_the_side_of_the_picture` | A one-pixel diameter remains outside the fade band at the centre and edge of a 5120 × 1440 view, including beyond the shadow rays. |
