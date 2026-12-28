@@ -337,11 +337,11 @@ fn wake_at(p:vec2f, smoothly:bool)->vec4f {
     }
     return sum;
 }
-/// How far such a wave lifts water of this depth. It breaks where it gets too
-/// high for the shallows, and wets a hand's breadth of the bank.
+/// Depth-limited breaking: a wave from trough to crest is at most
+/// 0.78 times the water depth. The flow solver carries the swash.
 fn wake_lift(height:f32, depth:f32)->f32 {
-    let room=max(depth,0.);
-    return select(clamp(height,-0.7*room,0.4*room+0.04),0.,depth==0.);
+    let crest=0.39*max(depth,0.);
+    return clamp(height,-crest,crest);
 }
 
 struct Land {

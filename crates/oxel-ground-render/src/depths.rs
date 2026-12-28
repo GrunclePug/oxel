@@ -122,8 +122,9 @@ impl Dip {
                 };
                 // Apply the same combined breaking cap (`wake_lift` in surface.wgsl) as the drawn mesh.
                 let raw_lift = lift + waves[0] + wind_h;
-                let lift = raw_lift.clamp(-0.7 * depth, 0.4 * depth + 0.04);
-                let ride = (ride + waves[1] + wind_ride).min(0.7 * depth + 0.04);
+                let crest = 0.39 * depth;
+                let lift = raw_lift.clamp(-crest, crest);
+                let ride = (ride + waves[1] + wind_ride).min(crest);
                 let over = level - at.local[1];
                 dip.above |= over < ride + CLIMB;
                 dip.below |= over > -ride - CLIMB;

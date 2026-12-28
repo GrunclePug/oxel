@@ -410,3 +410,76 @@ fn a_reflected_ramp_has_no_stripes_of_sky() {
         );
     }
 }
+
+/// A propagating wave breaks before it can pinch the shallows into
+/// points. Its positive and negative excursions together are the height.
+#[test]
+fn a_wake_cannot_stand_up_in_a_puddle() {
+    let mut stage = pool(0.006);
+    let look = Style {
+        water: "fn style_water(w:Water)->vec3f {
+            let crest=wake_lift(0.2,w.depth);
+            let trough=wake_lift(-0.2,w.depth);
+            return vec3f((crest-trough)/w.depth,20.*abs(wake_lift(0.2,-w.depth)),1.);
+        }"
+        .into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f {return c;}".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f {return behind_at(uv);}".into(),
+        ..Style::natural()
+    };
+    stage.renderer.set_style(&stage.gpu, look, &mut ()).unwrap();
+    let image = stage.seen(&view(0.85, 2.), SIZE, &[]).unwrap();
+    let p = image.get_pixel(SIZE[0] / 2, SIZE[1] / 2);
+    let ratio = linear(p[0]);
+    assert!(
+        p[2] > 230 && p[1] < 2 && (0.74..0.82).contains(&ratio),
+        "breaking height/depth {ratio:.3}, lift over dry sand {:.3} m",
+        linear(p[1]) / 20.
+    );
+}
+
+/// Tiny sharp rings can blanket an otherwise still pond in pinpricks.
+/// Check the steepest one percent of the surface under a steady shower.
+#[test]
+fn rain_raises_small_rings_instead_of_pits() {
+    let mut stage = pool(0.4);
+    let look = Style {
+        water: "fn style_water(w:Water)->vec3f {
+            let r=water_ripples(w);
+            return vec3f(2.*length(r.slope),0.,1.);
+        }"
+        .into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f {return c;}".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f {return behind_at(uv);}".into(),
+        ..Style::natural()
+    };
+    stage.renderer.set_style(&stage.gpu, look, &mut ()).unwrap();
+    let mut slopes = Vec::new();
+    for time in [0.3, 0.39, 0.48] {
+        let settings = Settings {
+            time,
+            falling: Falling {
+                rain: 15. / 3600.,
+                from: 1000.,
+                ..Default::default()
+            },
+            ..Settings::default()
+        };
+        let (image, _) = draw_settings(&mut stage, &view(1.25, 1.05), SIZE, settings, &mut ());
+        slopes.extend(
+            image
+                .pixels()
+                .filter(|p| p[2] > 225 && p[1] < 40)
+                .map(|p| p[0]),
+        );
+    }
+    slopes.sort_unstable();
+    assert!(slopes.len() > 30000);
+    let high = linear(slopes[slopes.len() * 99 / 100]) * 0.5;
+    let tail = linear(slopes[slopes.len() * 999 / 1000]) * 0.5;
+    println!("ring slope, 99th percentile {high:.3}, 99.9th {tail:.3}");
+    assert!(
+        (0.008..0.085).contains(&high) && tail < 0.14,
+        "slopes {high:.3} and {tail:.3}"
+    );
+}

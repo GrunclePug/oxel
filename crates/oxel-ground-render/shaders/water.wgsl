@@ -567,7 +567,7 @@ fn water_ripples(w:Water)->Ripples {
         }
     }
 
-    let rings=drops_ring(w.p,w.depth,w.pixel);
+    let rings=drops_ring(w.p,w.depth,pixel);
     slope+=rings.slope;
     hidden_uc+=vec2f(rings.hidden);
     return Ripples(slope,hidden_uc,0.5*(hidden_uc.x+hidden_uc.y),cone_var_uc);
@@ -602,20 +602,16 @@ fn water_stands(p:vec3f, depth:f32, pixel:f32, soil:f32, paved:f32)->f32 {
     let shore=smoothstep(-soft,soft,level-n/sqrt(ALL));
     return mix(share,shore,known);
 }
-/// Seconds in which one sees a ring, by assumption, and how fast it grows: the
-/// slowest that waves on water go is 0.23 m/s.
-const RING_S=0.375;
-const RING_MPS=0.25;
-/// From crest to crest of its two or three waves, m, and their steepest slope.
-const RING_M=0.02;
-const RING_STEEP=0.35;
-/// Rings in the rain on water of some depth, and the variance of slopes along one axis
-/// of those too fine to see.
 /// Where water with slope variance `variance` looks on average: higher up at grazing angles.
 fn water_leans(ray:vec3f,variance:f32)->vec3f {
     let up=max(ray.y,0.);
     return normalize(vec3f(ray.x,sqrt(up*up+1.5*variance),ray.z));
 }
+/// Measured ring waves of 2–3 mm drops peak near 200 radians/m.
+/// With gravity and surface tension the group travels at 0.182 m/s
+/// and the crests at 0.252 m/s. Fade the packet before it leaves the
+/// four cells around the pixel.
+const RING_S=0.42;
 fn drops_ring(p:vec3f, depth:f32, pixel:f32)->Ripples {
     var out=Ripples(vec2f(0.),vec2f(0.),0.,vec2f(0.));
     let rate=drops_land();
@@ -623,32 +619,34 @@ fn drops_ring(p:vec3f, depth:f32, pixel:f32)->Ripples {
     // A film as thin as the drops has no waves.
     let free=smoothstep(0.0005,0.003,depth);
     let g_root=clamp(frame.ripples[2].w,0.35,2.5);
-    let ring_m=RING_M/g_root;
-    let ring_mps=RING_MPS*sqrt(g_root);
-    let seen=smoothstep(1.4,3.5,ring_m/pixel);
+    let k_m=200.*g_root;
+    let speed=sqrt(g_root);
+    let seen=smoothstep(2.5,6.,6.2831853/(k_m*pixel));
     const LAYERS=4;
     let odds=rate*DROPS_CELL*DROPS_CELL*RING_S/f32(LAYERS);
     if seen>0. {
         let q=fine(p).xz;
         let base=floor(q/DROPS_CELL-0.5);
-        let spread=0.014/g_root;
-        let reach=0.035/g_root;
+        let spread=0.018/g_root;
         for(var layer=0;layer<LAYERS;layer++) { for(var k=0;k<4;k++) {
             let drop=drop_lands(base+vec2f(f32(k&1),f32(k>>1u)),u32(layer),RING_S,odds);
             if drop.w>=1. { continue; }
             let off=q-drop.xy;
             let r=length(off);
-            let x=r-ring_mps*RING_S*drop.z;
-            if abs(x)>reach { continue; }
-            let left=1.-drop.z;
-            let steep=RING_STEEP*left*sqrt(left)*smoothstep(0.,0.06,drop.z)*exp(-x*x/(spread*spread));
-            out.slope+=(steep*cos(6.2832/ring_m*x)/max(r,1e-4))*off;
+            let t=RING_S*drop.z;
+            let x=r-0.182*speed*t;
+            if abs(x)>2.5*spread { continue; }
+            let crest=cos(k_m*(r-0.252*speed*t));
+            let life=smoothstep(0.,0.03,t)*(1.-smoothstep(0.27,RING_S,t));
+            let steep=0.12*life*inverseSqrt(1.+(t/0.07)*(t/0.07));
+            let envelope=exp(-x*x/(spread*spread))*smoothstep(0.,0.004/g_root,r);
+            out.slope+=(steep*envelope*crest/max(r,1e-4))*off;
         } }
         out.slope*=free*seen;
     }
-    // The mean square of the slopes above, over all places and all ages, for a drop per
-    // m2 and s: 1.2e-5, half of it along each axis.
-    out.hidden=0.6e-5*rate*free*(1.-seen*seen*min(1.,1./odds));
+    // Integrating pi * radius * slope² over radius and age gives this
+    // variance on each axis for one drop per square metre per second.
+    out.hidden=7.14e-7*rate*free*free*(1.-seen*seen*min(1.,1./odds));
     return out;
 }
 /// The border nearest to a place between two cells of a net, as holes leave it
