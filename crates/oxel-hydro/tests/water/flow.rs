@@ -1090,3 +1090,32 @@ fn a_ditch_fills_from_a_lake_without_help() {
     }
     assert!(highest < 0.45, "it stands {highest} m over the lake");
 }
+
+#[test]
+fn a_current_only_loads_chunks_the_sediment_reaches() {
+    let mut flow = basin(0.14, [2, 1], |_| Water {
+        depth: 1.,
+        speed: [-0.3, 0.],
+        ..Water::default()
+    });
+    let [left, right] = [0, 1].map(|x| Place {
+        level: 0,
+        key: [x, 0],
+    });
+    let mut load = Cargo::default();
+    load[4] = 0.01;
+    flow.load(right, [(CELLS - 1, load)]);
+    let before = flow.volume();
+    run(&mut flow, 0.025);
+    assert!(flow.done.crossed > 0.);
+    assert!(flow.chunk(left).unwrap().cargo(0).is_none());
+    flow.load(right, [(0, load)]);
+    run(&mut flow, 0.025);
+    assert!(flow.chunk(left).unwrap().cargo(SIDE - 1).unwrap()[4] > 0.);
+    let total = flow
+        .chunks()
+        .flat_map(|c| (0..CELLS).map(move |i| c.cargo(i).unwrap()[4]))
+        .sum::<f64>();
+    assert!((total - 0.02).abs() < 1e-12);
+    assert!((flow.volume() - before).abs() < 1e-12);
+}

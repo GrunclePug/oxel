@@ -351,6 +351,10 @@ impl Turn {
                     let mut sum = Cargo::default();
                     if out != 0. || into != 0. {
                         sum = (world.kernel.cross)([out, into], [&front, &back], TRACE / per);
+                    }
+                    // Clean water crosses long before any sediment does. Keep
+                    // the same sparse boundary on both sides of the face.
+                    if sum.iter().any(|v| *v != 0.) {
                         let got = &mut self.begin_load(me)[i];
                         got.iter_mut()
                             .zip(&sum)
