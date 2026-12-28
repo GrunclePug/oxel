@@ -33,13 +33,16 @@ const EARLY: f64 = 12.;
 fn reach(kind: Kind) -> ([f32; 2], [f32; 2]) {
     use Kind::*;
     match kind {
-        GrassTall | GrassDry | Marram => ([34., 205.], [30., 65.]),
-        GrassShort => ([30., 150.], [30., 60.]),
-        Fern | FernSmall => ([45., 205.], [30., 70.]),
+        GrassTall | GrassDry | Marram | Fescue | Bent | Timothy | HairGrass | Cocksfoot | Sedge
+        | Rush | Cogon => ([34., 205.], [30., 65.]),
+        Reed | Cattail => ([64., 205.], [54., 118.]),
+        GrassShort | MeadowGrass | Plantain | Yarrow => ([30., 150.], [30., 60.]),
+        Fern | FernSmall | Bracken | OstrichFern | SwordFern => ([45., 205.], [30., 70.]),
         Bilberry | Heather => ([32., 205.], [30., 60.]),
         Nettle | Fir | Birchling | Oakling => ([45., 170.], [30., 90.]),
         // They are the colour of the ground, and go last.
-        MossA | MossB | Needles | LitterBirch | LitterOak | Wrack => ([36., 205.], [30., 60.]),
+        MossA | MossB | Wrack => ([36., 205.], [30., 60.]),
+        Needles | LitterBirch | LitterOak => ([36., 205.], [0.; 2]),
         Sorrel | Celandine | Dandelion => ([30., 110.], [30., 70.]),
         LeavesBirch | LeavesOak => ([30., 70.], [30., 60.]),
         Cone | BarkA | BarkB => ([30., 60.], [1., 2.]),
@@ -62,33 +65,45 @@ fn keeps(kind: Kind, far: f64) -> f64 {
 pub fn stands(kind: Kind) -> Stands {
     use Kind::*;
     match Models::get().look(kind).stands {
-        _ if matches!(kind, GrassTall | GrassShort | GrassDry | Marram) => Stands::Blades,
+        _ if kind.blades() => Stands::Blades,
         _ if matches!(kind, StoneA | StoneB | StoneC) => Stands::Stone,
         floor::Stands::Plant => Stands::Plant,
         floor::Stands::Cloth => Stands::Cloth,
         floor::Stands::Solid => Stands::Solid,
     }
 }
-fn looks(winter: bool) -> Vec<Look> {
+/// Common material and distance rules for wild ground and the fixture meadow.
+pub fn looks(winter: bool) -> Vec<Look> {
     use Kind::*;
     let models = Models::get();
     let one = |kind: Kind| {
         let look = models.look(kind);
         let (shows, whole) = reach(kind);
         let leafy = match kind {
-            GrassTall | GrassShort => 0.9,
-            Fern | FernSmall => 0.65,
-            GrassDry | Marram => 0.6,
+            _ if kind.fern() => 0.65,
+            GrassDry | Marram | Reed | Cattail | Rush => 0.6,
+            _ if kind.blades() => 0.9,
             Bilberry | Nettle | Birchling | Oakling | Sorrel | Celandine => 0.7,
             Dandelion | Heather | Fir => 0.3,
             _ => 0.,
         };
         let stands = stands(kind);
         let (dyes, lush) = match kind {
-            GrassTall | GrassShort if winter => ([[3.0, 1.75, 2.4], [3.9, 2.3, 3.2]], [0.9; 3]),
-            GrassTall | GrassShort => ([[0.62, 0.88, 0.9], [1.08, 1.12, 0.95]], [0.80, 1.0, 0.85]),
+            _ if kind.blades() && winter && !matches!(kind, GrassDry | Marram) => {
+                ([[3.0, 1.75, 2.4], [3.9, 2.3, 3.2]], [0.9; 3])
+            }
+            GrassTall | GrassShort | Fescue | Bent | Timothy | HairGrass | MeadowGrass | Sedge
+            | Cocksfoot | Rush | Reed | Cattail | Cogon => {
+                ([[0.62, 0.88, 0.9], [1.08, 1.12, 0.95]], [2.55, 1.06, 1.25])
+            }
             GrassDry => ([[0.8, 0.8, 0.8], [1.3, 1.25, 1.2]], [0.75; 3]),
-            Fern | FernSmall => ([[0.85, 0.95, 0.9], [1.25, 1.2, 0.9]], [0.95, 1.05, 0.9]),
+            _ if kind.fern() && winter && kind != SwordFern => {
+                ([[1.4, 0.64, 0.45], [2.2, 1., 0.72]], [1.; 3])
+            }
+            Bracken => ([[1.02, 1.03, 0.75], [1.53, 1.31, 0.82]], [0.96, 1.06, 0.9]),
+            OstrichFern => ([[0.9, 1.21, 1.15], [1.42, 1.6, 1.18]], [0.92, 1.11, 1.]),
+            SwordFern => ([[0.56, 0.86, 1.24], [0.86, 1.15, 1.36]], [0.95, 1.08, 0.98]),
+            _ if kind.fern() => ([[0.85, 0.95, 0.9], [1.25, 1.2, 0.9]], [0.95, 1.05, 0.9]),
             Bilberry => ([[0.75, 0.52, 0.8], [1.5, 0.8, 1.1]], [0.85, 0.95, 0.9]),
             Sorrel => ([[0.7, 0.55, 0.6], [1.0, 0.75, 0.75]], [0.85, 0.95, 0.9]),
             MossA | MossB => ([[0.6, 0.8, 1.0], [1.15, 1.2, 1.6]], [0.75, 0.95, 0.9]),
@@ -122,8 +137,8 @@ fn looks(winter: bool) -> Vec<Look> {
             grows: match stands {
                 // Few stand in snow, and wide ones would show on it as shards.
                 Stands::Plant | Stands::Blades if winter => 1.5,
-                Stands::Plant | Stands::Blades => 4.,
-                Stands::Cloth => 4.,
+                Stands::Blades => 2.4,
+                Stands::Plant | Stands::Cloth => 1.6,
                 Stands::Solid | Stands::Stone => 1.,
             },
             dyes: if stands == Stands::Blades {
@@ -136,7 +151,8 @@ fn looks(winter: bool) -> Vec<Look> {
     };
     Kind::ALL.iter().copied().map(one).collect()
 }
-fn pictures(gpu: &Gpu) -> Result<Pictures> {
+/// The floor pages are shared with the fixture meadow.
+pub fn pictures(gpu: &Gpu) -> Result<Pictures> {
     let read = |bytes| image::load_from_memory(bytes).map(|i| i.into_rgb8());
     let pages = FLOOR
         .iter()

@@ -90,10 +90,11 @@ fn plant(cut: floor::Cut, kind: Kind, pieces: f32) -> Model {
                 let mut arm = at - foot;
                 if raw[23] & 127 == 127 {
                     let edge = |i| f32::from(word(i) as u16) - 32768.;
-                    let width = (1. / (0.085 + 0.915 * pieces)).min(10. * look.high);
+                    let width = (1. / (0.16 + 0.84 * pieces))
+                        .clamp(1., (0.068 / 0.009 * look.high).max(1.));
                     arm += Vec3::new(edge(6), 0., edge(7)) * ((width - 1.) / 1048576.);
                 } else {
-                    arm *= Vec3::new(1.7 - 0.7 * pieces, 1., 1.7 - 0.7 * pieces);
+                    arm *= Vec3::new(1.15 - 0.15 * pieces, 1., 1.15 - 0.15 * pieces);
                 }
                 at = foot + arm * left;
             } else if !solid && rank > 0. {
@@ -105,7 +106,16 @@ fn plant(cut: floor::Cut, kind: Kind, pieces: f32) -> Model {
             }
             let uv = [6, 7].map(|i| f32::from(word(i) as u16) / 65535.);
             let page = raw[23] & 127;
-            let tint = if page == 127 {
+            let tint = if page == 127 && raw[22] >= 252 {
+                Vec3::from(
+                    [
+                        [0.36, 0.28, 0.095],
+                        [0.085, 0.035, 0.009],
+                        [0.70, 0.69, 0.53],
+                        [0.32, 0.18, 0.065],
+                    ][(raw[22] - 252) as usize],
+                )
+            } else if page == 127 {
                 Vec3::from(atlas.look(kind).colour) * (0.78 + 0.47 * f32::from(raw[22]) / 255.)
             } else {
                 Vec3::ONE
@@ -149,7 +159,11 @@ fn every_floor_shape_keeps_its_profile() {
     }
     for &kind in Kind::ALL {
         let look = Models::get().look(kind);
-        if look.stands == floor::Stands::Solid {
+        let bed = matches!(kind, Kind::Needles | Kind::LitterBirch | Kind::LitterOak);
+        if look.stands == floor::Stands::Solid || bed {
+            if bed {
+                assert!(look.cuts.last().unwrap().count <= 10 * 3, "{}", look.name);
+            }
             if matches!(
                 kind,
                 Kind::Cone | Kind::StoneA | Kind::StoneB | Kind::StoneC

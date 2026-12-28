@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from plants.meadow import litter, moss, varieties
 
 
 def tuft(name, height, radius):
@@ -27,9 +28,11 @@ def tuft(name, height, radius):
         c, s = math.cos(yaw), math.sin(yaw)
         high = height * rng.uniform(0.62, 1.0) * (1 - 0.23 * r)
         bend = min(radius * 0.47, high * rng.uniform(0.22, 0.92))
-        width = rng.uniform(0.006, 0.011) * (0.78 if name == b'grass-short' else 1)
+        width = rng.uniform(0.002, 0.0048)
+        if name in (b'grass-short', b'marram'):
+            width *= 0.72
         rank = max(0, i - 4) / 56
-        tone = rng.randrange(256)
+        tone = rng.randrange(242)
         base = len(vertices) // 24
         # The two margins roll away from the midrib. UV stores their offset
         # in metres so the shader can widen a blade without changing its arc.
@@ -146,9 +149,14 @@ def blades(data, solids=False):
         if name in (b'grass-short', b'grass-tall', b'grass-dry', b'marram'):
             points, faces, cuts = tuft(name, look[1], look[0])
             levels = [(0, size, 0, until) for size, until in cuts]
+        elif name in (b'moss-a', b'moss-b'):
+            look[1], points, faces, levels = moss(name, points)
+        elif name in (b'needles', b'litter-birch', b'litter-oak'):
+            points, faces, levels = litter(points)
         elif stands == 2 and solids:
             points, faces, levels = solid(name, points, faces, levels)
         models[name] = (stands, look, points, faces, levels)
+    models.update(varieties(models[b'fern'][2]))
     return pack(models)
 
 

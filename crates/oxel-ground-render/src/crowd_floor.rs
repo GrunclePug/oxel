@@ -438,7 +438,8 @@ pub struct Kind {
     pub cuts: Vec<Cut>,
     /// All of them are there up to the first distance, m, and none from the second one on.
     pub shows: [f32; 2],
-    /// The same for the pieces of one.
+    /// The same for the pieces of one. Zero for a continuous sheet
+    /// that changes its tessellation by pixel size like a solid.
     pub whole: [f32; 2],
     pub rough: f32,
     /// Light that its leaves let through over the light that they send back, 0 for what is solid.
@@ -470,7 +471,7 @@ pub struct Cut {
     pub first: u32,
     pub count: u32,
     pub base: u32,
-    /// Of something solid, metres on it that a pixel covers where the next one takes over. Of
+    /// Of a solid or continuous sheet, metres covered by a pixel at the next cut. Of
     /// others the highest rank of a piece in it.
     pub until: f32,
 }

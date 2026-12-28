@@ -20,7 +20,7 @@ pub struct Cut {
     pub first: u32,
     pub count: u32,
     pub base: u32,
-    /// Of a solid, metres on it that a pixel covers where the next one takes over. Of others,
+    /// Of a solid or unbroken leaf bed, metres per pixel at the next cut. Of others,
     /// the highest rank of the pieces that it has.
     pub until: f32,
 }
@@ -69,6 +69,10 @@ kinds! {
     Stump "stump", Log "log", StoneA "stone-a", StoneB "stone-b", StoneC "stone-c",
     BranchA "branch-a", BranchB "branch-b", BranchC "branch-c", BarkA "bark-a", BarkB "bark-b",
     Wrack "wrack", Marram "marram", DriftA "drift-a", DriftB "drift-b",
+    Fescue "fescue", Bent "bent", MeadowGrass "meadow-grass", HairGrass "hair-grass",
+    Cocksfoot "cocksfoot", Timothy "timothy", Sedge "sedge", Rush "rush",
+    Reed "reed", Cattail "cattail", Cogon "cogon", Yarrow "yarrow", Plantain "plantain",
+    Bracken "fern-bracken", OstrichFern "fern-ostrich", SwordFern "fern-sword",
 }
 
 /// Reads one value after another.

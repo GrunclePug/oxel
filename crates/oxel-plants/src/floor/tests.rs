@@ -552,3 +552,154 @@ fn the_outer_tiles_have_the_same_stones() {
     );
     assert_eq!(all, outer);
 }
+
+#[test]
+fn varied_meadow_and_fern_growth_forms_are_present() {
+    let models = Models::get();
+    let mut grasses = 0;
+    let mut ferns = 0;
+    for &kind in Kind::ALL {
+        let look = models.look(kind);
+        if !kind.blades() && !kind.fern() {
+            continue;
+        }
+        let full = look.cuts[0];
+        let at = |n: u32| {
+            let i = (full.base as usize + models.indices[n as usize] as usize) * VERTEX;
+            &models.corners[i..i + VERTEX]
+        };
+        if kind.fern() {
+            ferns += 1;
+            let mut roots = std::collections::BTreeSet::new();
+            for i in full.first..full.first + full.count {
+                let v = at(i);
+                assert!(v[23] >= 128, "{} lost its divided leaflets", look.name);
+                if v[6..8] == [0, 0] {
+                    roots.insert(&v[8..12]);
+                }
+            }
+            assert!(roots.len() >= 3, "{} loses its spreading fronds", look.name);
+            continue;
+        }
+        grasses += 1;
+        for cut in &look.cuts {
+            // A flowering stem and its attached parts have to close together.
+            assert_eq!((full.first, full.base), (cut.first, cut.base));
+            for i in full.first + cut.count..full.first + full.count {
+                let v = at(i);
+                assert_eq!(v[23], 127);
+                let rank = i16::from_le_bytes([v[6], v[7]]);
+                assert!(f32::from(rank + 1) / 32767. >= cut.until, "{}", look.name);
+            }
+        }
+    }
+    assert!(
+        grasses >= 12 && ferns >= 4,
+        "only {grasses} meadow forms and {ferns} ferns"
+    );
+    for kind in [Kind::MossA, Kind::MossB] {
+        let m = models.look(kind);
+        let start = m.cuts[0].base as usize * VERTEX;
+        for v in models.corners[start..].chunks_exact(VERTEX).take(7 * 7) {
+            let axis = |a| f32::from(i16::from_le_bytes([v[a], v[a + 1]])) / 8192.;
+            if axis(0).hypot(axis(4)) > 0.32 {
+                assert!(axis(2) < 0.005, "exposed ledge on {}", m.name);
+            }
+        }
+        assert!(
+            m.high > 0.075 && m.cuts[0].count / 3 > 120,
+            "flat {}",
+            m.name
+        );
+    }
+}
+
+#[test]
+fn a_bank_a_pasture_and_a_hot_glade_do_not_share_the_same_grasses() {
+    use Kind::*;
+    let meadow = Site {
+        grown: Some([0.76, 0.11, 0.05, 0.02]),
+        ..LOAM
+    };
+    let marsh = Site {
+        above: 0.32,
+        moisture: 0.81,
+        ..meadow
+    };
+    let hot = Site {
+        warm: 26.,
+        ..meadow
+    };
+    let count = |site: Site, season| {
+        let mut seen = [0usize; Kind::ALL.len()];
+        let ask = Lay {
+            seed: 27,
+            site: &|_| site,
+            stems: &[],
+            season,
+            keep: &|_| 1.,
+        };
+        for i in -2..=2 {
+            for k in lay([i, 1], &ask) {
+                seen[k.looks[0] as usize] += 1;
+            }
+        }
+        move |k: Kind| seen[k as usize]
+    };
+    let cool = count(meadow, Season::Summer);
+    let wet = count(marsh, Season::Summer);
+    let warm = count(hot, Season::Summer);
+    let bare = count(meadow, Season::Winter);
+    for k in [
+        Fescue,
+        Bent,
+        MeadowGrass,
+        Timothy,
+        Cocksfoot,
+        Yarrow,
+        Plantain,
+    ] {
+        assert!(cool(k) > 2, "missing {k:?}");
+    }
+    assert_eq!(cool(Cogon) + cool(Cattail) + cool(Reed), 0);
+    assert_eq!(bare(Plantain) + bare(Yarrow), 0);
+    assert!(warm(Cogon) > 20 && wet(Cattail) > 20 && wet(Reed) > 20 && wet(Sedge) > 20);
+    assert_eq!(wet(Cogon), 0);
+    assert_eq!(
+        meadow::choose(meadow::FERNS, &hot, Season::Summer, 0.8, 0., 0.5),
+        SwordFern
+    );
+    assert_eq!(
+        meadow::choose(meadow::FERNS, &marsh, Season::Summer, 0.8, 0., 0.5),
+        OstrichFern
+    );
+    assert_eq!(
+        meadow::choose(meadow::FERNS, &meadow, Season::Summer, 0.2, 0., 0.5),
+        Bracken
+    );
+}
+
+#[test]
+fn sparser_meadows_keep_the_same_plants_in_the_same_places() {
+    let sparse = |k: Kind| if k.blades() { 0.18 } else { 0. };
+    for tile in [[-5, 2], [9, -15]] {
+        let plot = |keep: &dyn Fn(Kind) -> f64| {
+            lay(
+                tile,
+                &Lay {
+                    site: &|_| LOAM,
+                    keep,
+                    stems: &[],
+                    seed: 73,
+                    season: Season::Summer,
+                },
+            )
+        };
+        let subset = plot(&sparse);
+        let choose =
+            |p: &Plant| f64::from(p.rank) / 65535. < sparse(Kind::ALL[usize::from(p.looks[0])]);
+        let full: Vec<_> = plot(&|_| 1.).into_iter().filter(choose).collect();
+        assert!(!subset.is_empty());
+        assert_eq!(subset, full);
+    }
+}

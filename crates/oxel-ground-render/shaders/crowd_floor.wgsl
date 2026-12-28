@@ -222,7 +222,7 @@ fn floor_put(p:Picked) {
     let stands=kind.size.z<0.5;
     let gone=1./max(keep,0.01);
     let across=left*min(pow(gone,select(0.5,0.7,stands)),kind.look.w);
-    let high=left*select(1.,min(pow(gone,0.2),1.5),stands);
+    let high=left;
     if stays<=0.01 || lies.y>kind.size.y*grown*bent { return; }
     var p:Picked;
     p.bits=number|((b>>24u)<<8u)|(c&0xffff0000u);
@@ -232,18 +232,17 @@ fn floor_put(p:Picked) {
     // How many of its pieces show there, or how fine a stiff thing is.
     let coarse=far*zoom/frame.picture.undergrowth_detail_of_plants;
     var pieces=1.-saturate((coarse-kind.reach.z)/max(kind.reach.w-kind.reach.z,1.));
-    var spread=mix(1.7,1.,pieces);
+    var spread=mix(1.15,1.,pieces);
     if blade {
-        // A 16 mm ribbon at a random angle shows about 10 mm of its width.
-        // As edges run together, double the spacing in both directions
-        // for each doubling of a pixel. The surviving blades grow wider.
-        let pixels=0.010*grown*frame.picture.undergrowth_detail_of_plants/max(floor_view.base.w*depth,1e-6);
+        // As the narrowest blades merge, one curved strip stands
+        // for a few neighbours. Keep the height and the arch unchanged.
+        let pixels=0.007*grown*frame.picture.undergrowth_detail_of_plants/max(floor_view.base.w*depth,1e-6);
         let share=smoothstep(0.18,1.35,pixels);
         pieces=share*share;
         // The tuft itself also spreads. A broad blade must still be narrow
         // beside its height, even where only five stand for the whole tuft.
-        let widest=0.16*kind.size.y*high/max(0.016*across,1e-5);
-        spread=min(widest,1./(0.085+0.915*pieces));
+        let widest=0.068*kind.size.y*high/max(0.009*across,1e-5);
+        spread=clamp(1./(0.16+0.84*pieces),1.,max(widest,1.));
     }
     let first=u32(kind.size.w);
     let last=u32(kind.lush.w)-1u;
@@ -251,7 +250,11 @@ fn floor_put(p:Picked) {
     for(var i=0u;i<last;i++) {
         let until=floor_cuts[first+i+1u].until;
         if kind.size.z>1.5 { cut+=u32(pixel>floor_cuts[first+i].until*grown); }
-        else { cut+=u32(pieces*(1.+FLOOR_SOFT)<=until); }
+        else if kind.reach.w==0. {
+            // An unbroken mat of fallen needles or leaves. Its folds
+            // merge, but the picture on the soil keeps its full area.
+            cut+=u32(far>30. && pixel>floor_cuts[first+i].until*max(grown,across));
+        } else { cut+=u32(pieces*(1.+FLOOR_SOFT)<=until); }
     }
     let middle=foot+vec3f(0.,0.5*kind.size.y*high,0.);
     let radius=max(kind.size.x*across,0.5*kind.size.y*high)*1.2+0.2;
@@ -480,8 +483,11 @@ fn floor_place_at(a:FloorIn, own:Picked, maps:FloorMaps, ground_map:texture_2d_a
             let gust=0.6*floor_waves(q*0.16)+0.4*floor_waves(q*0.47+17.);
             let blows=wind*(0.35+1.5*gust);
             let pushed=blows*blows/(blows*blows+45.);
-            let own_beat=6.2832*(f32(a.dice.z)*(1./255.)+f32((own.bits>>8u)&255u)*0.37);
-            let shakes=0.10*pushed*sin(time*(7.+0.02*f32(a.dice.z))+own_beat)+0.05*min(blows,3.)*0.3*sin(time*2.3+own_beat);
+            // Flowers and pinnae on one stem share its phase, even
+            // when their colours differ.
+            let phase=fract(dot(root,vec2f(7.13,13.7)));
+            let own_beat=6.2832*(phase+f32((own.bits>>8u)&255u)*0.37);
+            let shakes=0.10*pushed*sin(time*(7.+5.*phase)+own_beat)+0.05*min(blows,3.)*0.3*sin(time*2.3+own_beat);
             let blast_flat=saturate((wind-f32(18))/f32(30));
             let out=bends*tall*stands*min(0.75*pushed+shakes+0.25*blast_flat,1.);
             flat+=way*out;
@@ -513,7 +519,7 @@ fn floor_place_at(a:FloorIn, own:Picked, maps:FloorMaps, ground_map:texture_2d_a
     } else {
         up*=mix(1.,stands,step(0.03,tall));
         // Far away the ground and a cloth on it would flicker through each other.
-        up+=0.004+0.0012*distance(own.at.xyz,eye);
+        up+=0.002+min(0.011,0.00015*distance(own.at.xyz,eye));
     }
     return FloorPlace(vec3f(own.at.x+flat.x,ground+up,own.at.z+flat.y),n,lying);
 }
@@ -609,6 +615,12 @@ fn floor_material(s:FloorOut)->Material {
     }
     colour*=mix(kind.dyes[0].rgb,kind.dyes[1].rgb,saturate(tint+0.35*(piece-0.5)));
     colour*=mix(vec3f(1.),kind.lush.rgb,damp);
+    // Chaff, dark seed, pale flowers and reed plumes on opaque stems.
+    if page==127 && (s.page>>8u)>=252u {
+        let head=array<vec3f,4>(vec3f(.36,.28,.095),vec3f(.085,.035,.009),
+                            vec3f(.70,.69,.53),vec3f(.32,.18,.065));
+        colour=head[(s.page>>8u)-252u]*mix(.77,1.16,tint);
+    }
     // As on a mown lawn: blades that lie away from the eye show it their shiny faces, and those
     // that lie towards it their tips and the shade between them.
     let lying=length(s.laid);

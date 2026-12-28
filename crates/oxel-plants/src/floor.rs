@@ -7,6 +7,7 @@
 //! 1985, Esseen et al. 1997, Hedwall et al. 2013, Tonteri et al. 2016). Below dense spruce there
 //! are hardly any but needles, grass wants light, ferns and moss want water.
 mod lay;
+mod meadow;
 mod model;
 mod noise;
 #[cfg(test)]

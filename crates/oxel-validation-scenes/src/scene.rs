@@ -144,7 +144,7 @@ impl Meadow {
             ..Site::of(&col, WARM)
         }
     }
-    /// Pack nearby grass, clover, moss and stone tufts within ~42 m of `around` for GPU drawing.
+    /// Pack nearby grass, clover, moss and stone tufts within 72 m of `around` for GPU drawing.
     pub fn lay_tiles(&self, around: Location) -> Vec<([i128; 2], Vec<[u32; 3]>)> {
         let here = tile_of(around);
         let wide = SIDE as f64 * CELL;
@@ -154,13 +154,13 @@ impl Meadow {
             Season::Summer
         };
         let mut out = Vec::new();
-        for dz in -4..=4 {
-            for dx in -4..=4 {
+        for dz in -8..=8 {
+            for dx in -8..=8 {
                 let tile = [here[0] + dx, here[1] + dz];
                 let corner = tile_corner(tile).translated([0.5 * wide, 0., 0.5 * wide]);
                 let [rx, _, rz] = corner.relative_to(around);
                 let far = (rx.hypot(rz) - 0.7 * wide).max(0.);
-                if far >= 42. {
+                if far >= 72. {
                     continue;
                 }
                 let plants = lay(
@@ -185,16 +185,16 @@ impl Meadow {
 fn meadow_keep(kind: Kind, far: f64) -> f64 {
     use Kind::*;
     let base = match kind {
-        GrassTall | GrassShort | GrassDry => 0.72,
+        _ if kind.blades() && !kind.fern() => 0.72,
         Dandelion => 0.85,
         MossA | MossB => 0.45,
         StoneA | StoneB | StoneC => 0.40,
         _ => return 0.,
     };
-    if far >= 42. {
+    if far >= 72. {
         return 0.;
     }
-    base * (18. / far.max(18.)).powf(1.5)
+    base * (34. / far.max(34.)).powi(2) * ((72. - far) / 19.).clamp(0., 1.)
 }
 
 /// Smooth hash value noise in `[0, 1]` at scale `size` m, rotated by `angle` so no grid shows.
@@ -909,5 +909,19 @@ mod tests {
         assert!(!tiles.is_empty(), "expected nearby meadow tuft tiles");
         let total: usize = tiles.iter().map(|(_, p)| p.len()).sum();
         assert!(total > 100, "expected real nearby tufts, got {total}");
+        // Beyond the old ring even the furthest corner of a tile was
+        // bare. Count blades, not stones or leaves lying on the turf.
+        let distant = tiles
+            .iter()
+            .filter(|(tile, _)| {
+                let half = 0.5 * SIDE as f64 * CELL;
+                let [x, _, z] = tile_corner(*tile).translated([half, 0., half]).relative_to(Location::ZERO);
+                (54. ..70.).contains(&x.hypot(z))
+            })
+            .flat_map(|(_, plants)| plants)
+            .filter(|p| Kind::ALL[(p[1] & 255) as usize].blades())
+            .count();
+        assert!(distant > 300, "only {distant} distant blades in the hall");
+
     }
 }

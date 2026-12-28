@@ -1,5 +1,5 @@
 //! Puts single plants, leaves and stones where the rule has them.
-use super::{Crowns, Floor, Kind, Models, Season, Site, cover, smooth};
+use super::{Crowns, Floor, Kind, Models, Season, Site, cover, meadow, noise::Field, smooth};
 use crate::{grove::Stem, math::*};
 use oxel_ground::{CELL, Location};
 
@@ -27,7 +27,8 @@ pub struct Plant {
     pub rank: u16,
     /// Share of the sky that the crowns above leave open.
     pub sky: u8,
-    /// How long it has been wet there, which makes it lush, 0 to 255.
+    /// Strength of the site colour, from 0 to 255. Straw for the
+    /// meadow grasses, moisture on stones, lush growth elsewhere.
     pub lush: u8,
 }
 
@@ -122,22 +123,22 @@ static SPREADS: &[Spread] = &[
         count: |f, _| (0.6 * f.leaves + 0.12 * f.moss) * f.oak,
     },
     Spread {
-        kinds: &[Kind::GrassTall],
+        kinds: meadow::HIGH,
         size: TALL,
         count: |f, h| h.count(0.75 * high(f) * f.green, Kind::GrassTall, TALL),
     },
     Spread {
-        kinds: &[Kind::GrassShort],
+        kinds: meadow::LOW,
         size: SHORT,
         count: |f, h| h.count((1. - 0.6 * high(f)) * f.green, Kind::GrassShort, SHORT),
     },
     Spread {
-        kinds: &[Kind::GrassDry],
+        kinds: meadow::DRY,
         size: TALL,
         count: |f, h| h.count(f.dry, Kind::GrassDry, TALL),
     },
     Spread {
-        kinds: &[Kind::Fern, Kind::Fern, Kind::FernSmall],
+        kinds: meadow::FERNS,
         size: WHOLE,
         count: |f, h| h.count(f.fern, Kind::Fern, WHOLE),
     },
@@ -263,7 +264,7 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
     let stones_only = Kind::ALL.iter().all(|&kind| {
         matches!(kind, Kind::StoneA | Kind::StoneB | Kind::StoneC) || (ask.keep)(kind) <= 0.
     });
-    let posts: Vec<(Floor, f64)> = (0..POSTS * POSTS)
+    let posts: Vec<(Floor, f64, f64)> = (0..POSTS * POSTS)
         .map(|i| {
             let p = place(i);
             let crowns = Crowns::over(near.iter().map(|(q, s, _)| (&s.tree, apart(p, *q))));
@@ -281,17 +282,28 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
             } else {
                 cover(at, &site, &crowns, ask.season, 0.)
             };
-            (floor, crowns.shade)
+            let patch = if stones_only {
+                0.
+            } else {
+                Field::new(at, 7.7, 41, 0.).value()
+            };
+            (floor, crowns.shade, patch)
         })
         .collect();
     let hides = Hides::new();
     let mut all = Vec::new();
     let mut counts = [0.; POSTS * POSTS];
     for (number, spread) in SPREADS.iter().enumerate() {
-        if spread.kinds.iter().all(|&kind| (ask.keep)(kind) <= 0.) {
+        let most_wanted = spread
+            .kinds
+            .iter()
+            .copied()
+            .map(ask.keep)
+            .fold(0., f64::max);
+        if most_wanted <= 0. {
             continue;
         }
-        for (count, (floor, _)) in counts.iter_mut().zip(&posts) {
+        for (count, (floor, ..)) in counts.iter_mut().zip(&posts) {
             *count = (spread.count)(floor, &hides);
         }
         let most = counts.iter().copied().fold(0., f64::max);
@@ -309,9 +321,8 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
         for square in 0..(across * across) as usize {
             let [a, b, takes, turn, size, tint, rank, which] = std::array::from_fn(|_| dice.next());
 
-            let kind = spread.kinds[(which * spread.kinds.len() as f64) as usize];
             // Of most tiles far away only few are wanted, and nothing more is asked about the rest.
-            if rank > (ask.keep)(kind) {
+            if rank > most_wanted {
                 continue;
             }
             let row = across as usize;
@@ -328,6 +339,19 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
                 row(j) * (1. - v) + row(j + 1) * v
             };
             if takes * most > mean(&|k| counts[k]) * chance {
+                continue;
+            }
+            let post = (j + v.round() as usize) * POSTS + i + u.round() as usize;
+            let shade = mean(&|k| posts[k].1);
+            let kind = meadow::choose(
+                spread.kinds,
+                &sites[post],
+                ask.season,
+                shade,
+                mean(&|k| posts[k].2),
+                which,
+            );
+            if rank > (ask.keep)(kind) {
                 continue;
             }
             let [low, top] = spread.size;
@@ -351,7 +375,6 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
             // Water lays weed and wood along its edge, which is as high everywhere.
             let turn = match kind {
                 Kind::Wrack | Kind::DriftA | Kind::DriftB => {
-                    let post = (j + v.round() as usize) * POSTS + i + u.round() as usize;
                     let [x, z] = [rise(post, 1, post % POSTS), rise(post, POSTS, post / POSTS)];
                     let loose = if kind == Kind::Wrack { 0.1 } else { 0.25 };
                     let side = 0.5 * f64::from(turn > 0.5);
@@ -360,7 +383,6 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
                 }
                 _ => turn,
             };
-            let shade = mean(&|k| posts[k].1);
             let part = |v: f64| (v.clamp(0., 1.) * 255.).round() as u8;
             all.push(Plant {
                 at: p.map(|v| (v / WIDE * 65536.).min(65535.) as u16),
@@ -375,6 +397,14 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
                 lush: part(
                     if matches!(kind, Kind::StoneA | Kind::StoneB | Kind::StoneC) {
                         mean(&|k| sites[k].moisture)
+                    } else if kind.blades() {
+                        // Some species occur in both the green and the
+                        // standing dead layer. Preserve which one grew it.
+                        if spread.kinds[0] == Kind::GrassDry {
+                            0.8 + 0.2 * tint
+                        } else {
+                            0.
+                        }
                     } else {
                         mean(&|k| posts[k].0.moss + posts[k].0.fern)
                     },
