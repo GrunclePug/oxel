@@ -1,5 +1,6 @@
 //! Check what actually appears at a change of detail. No graphics driver needed.
 mod project;
+mod trees;
 use glam::Vec3;
 use oxel_ground_render::crowd::Picture;
 use oxel_plants::{
@@ -169,7 +170,11 @@ fn every_floor_shape_keeps_its_profile() {
                 Kind::Cone | Kind::StoneA | Kind::StoneB | Kind::StoneC
             ) {
                 let limit = if kind == Kind::Cone { 24 } else { 12 };
-                assert!(look.cuts.last().unwrap().count <= limit * 3, "{}", look.name);
+                assert!(
+                    look.cuts.last().unwrap().count <= limit * 3,
+                    "{}",
+                    look.name
+                );
             }
             let near = plant(look.cuts[0], kind, 1.);
             let rest: Vec<_> = look

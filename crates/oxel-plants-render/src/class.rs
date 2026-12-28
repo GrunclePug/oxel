@@ -10,13 +10,15 @@ use oxel_plants::{
     forest::{Bow, PLAIN},
     math::{AIR, STANDARD_GRAVITY},
     shape::{
-        Detail, Dress, Material, Part, ROOT, SECOND, Surface, Vertex, mesh,
+        Detail, Dress, Material, Part, ROOT, SECOND, Surface, TreeModel, Vertex,
         pictures::{BARK, LEAVES, Page},
     },
     stand::StandTree,
     sway::Sway,
 };
 use std::collections::HashMap;
+
+mod canopy;
 
 /// Steps of height and of slenderness, as logarithms: a sixth up or down in height at most, a
 /// fourth across. A small tree may be stretched by a fourth both ways, for nobody has seen how it
@@ -131,15 +133,15 @@ impl Class {
         let mut coats = vec![];
         let mut shoots = vec![];
         let pine_live = tree.kind.shape == "pine" && tree.dead == 0.;
+        // As much snow as it can hold. Less of it shows less.
+        let dress = Dress {
+            leaves: if winter && sheds { 0. } else { 1. },
+            snow: if winter { 0.12 } else { 0. },
+        };
+        let model = TreeModel::new(&tree, looks, dress);
         let mut level = |detail, until, whole, least| {
-            // As much snow as it can hold. Less of it shows less.
-            let dress = Dress {
-                leaves: if winter && sheds { 0. } else { 1. },
-                snow: if winter { 0.12 } else { 0. },
-            };
             let (parts, baked) = if pine_live {
-                let (parts, tufts) =
-                    oxel_plants::shape::mesh_with_tufts(&tree, looks, detail, dress);
+                let (parts, tufts) = model.with_tufts(detail);
                 if detail == Detail::Near
                     && let Some(number) = parts
                         .iter()
@@ -149,7 +151,7 @@ impl Class {
                         .iter()
                         .enumerate()
                         .map(|(i, t)| {
-                            crate::shoots::place(t, sheet_rank(number, i), limb_rank(t.limb))
+                            crate::shoots::place(t, shoot_rank(t, number, i), limb_rank(t.limb))
                         })
                         .collect();
                 }
@@ -157,11 +159,12 @@ impl Class {
                 let inflate = match detail {
                     Detail::Near => 1.0,
                     Detail::Middle => 1.06,
-                    Detail::Far | Detail::Distant => 1.15,
+                    Detail::Far => 1.035,
+                    Detail::Distant => 1.12,
                 };
                 (parts, Some((tufts, crossed, inflate)))
             } else {
-                (mesh(&tree, looks, detail, dress), None)
+                (model.mesh(detail), None)
             };
             let palm = tree.kind.palm > 0.;
             let (corners, indices) = corners_with_baked(
@@ -186,11 +189,27 @@ impl Class {
             levels.push(level(Detail::Near, 0.032, 0.015, 0.3));
         }
         if matches!(wanted, Levels::Most | Levels::Middle) {
-            levels.push(level(Detail::Middle, 0.13, 0.07, 0.4));
+            // A five-metre frond reduced to two arches differs from
+            // the full curve by up to 16 cm between the joints.
+            let until = if tree.kind.palm > 0. { 0.17 } else { 0.13 };
+            levels.push(level(Detail::Middle, until, 0.07, 0.4));
         }
         if matches!(wanted, Levels::Most | Levels::Afar) {
-            levels.push(level(Detail::Far, 0.5, 0.4, 0.3));
-            levels.push(level(Detail::Distant, f32::INFINITY, 1., 0.25));
+            // A hazel stool is broad and nearly round, with little
+            // overlap between its several leaders from above.
+            let until = match tree.kind.shape {
+                "hazel" => 0.65,
+                "spruce" => 0.55,
+                _ => 0.5,
+            };
+            let far = level(Detail::Far, until, 0.4, 0.3);
+            // These last sprays have already replaced most of the
+            // crown. Dropping more of them spreads the rest past its edge.
+            let mut last = level(Detail::Distant, f32::INFINITY, 1., 1.);
+            if tree.kind.palm == 0. && tree.dead == 0. && !winter {
+                canopy::fit(&far, &mut last, &coats);
+            }
+            levels.extend([far, last]);
         }
         Drawing {
             shoots,
@@ -226,6 +245,13 @@ pub struct Drawing {
 
 /// All pictures of bark and of twigs, which takes as long as some frames.
 pub fn pictures(gpu: &Gpu) -> Result<Pictures> {
+    let (tiles, pages) = read_pictures()?;
+    Pictures::new(&gpu.device, &gpu.queue, &tiles, &pages)
+}
+
+/// Bark tiles and leaf pages, including the pine shoots. The projection
+/// checks use the same cutouts on machines without a graphics device.
+pub fn read_pictures() -> Result<(Vec<Picture>, Vec<Picture>)> {
     fn read(page: &Page) -> image::ImageResult<Picture> {
         let picture = |bytes| image::load_from_memory(bytes).map(|i| i.into_rgb8());
         Ok(Picture {
@@ -233,11 +259,20 @@ pub fn pictures(gpu: &Gpu) -> Result<Pictures> {
             relief: picture(page.relief)?,
         })
     }
-    let all = |pages: Vec<&'static Page>| -> Result<Vec<Picture>> {
+    let all = |pages: Vec<&'static Page>, leaves: bool| -> Result<Vec<Picture>> {
         std::thread::scope(|threads| {
             let reads: Vec<_> = pages
                 .into_iter()
-                .map(|page| threads.spawn(move || read(page)))
+                .enumerate()
+                .map(|(i, page)| {
+                    threads.spawn(move || {
+                        let picture = read(page)?;
+                        if leaves {
+                            canopy::remember(i, &picture.relief);
+                        }
+                        Ok::<_, image::ImageError>(picture)
+                    })
+                })
                 .collect();
             reads
                 .into_iter()
@@ -245,14 +280,17 @@ pub fn pictures(gpu: &Gpu) -> Result<Pictures> {
                 .collect()
         })
     };
-    let (tiles, pages) = std::thread::scope(|threads| -> Result<(Vec<Picture>, Vec<Picture>)> {
-        let baked = threads.spawn(crate::shoots::bake::page);
-        let tiles = all(BARK.iter().collect())?;
-        let mut pages = all(LEAVES.iter().map(|(page, _)| page).collect())?;
+    std::thread::scope(|threads| -> Result<(Vec<Picture>, Vec<Picture>)> {
+        let baked = threads.spawn(|| {
+            let page = crate::shoots::bake::page();
+            canopy::remember(LEAVES.len(), &page.relief);
+            page
+        });
+        let tiles = all(BARK.iter().collect(), false)?;
+        let mut pages = all(LEAVES.iter().map(|(page, _)| page).collect(), true)?;
         pages.push(baked.join().expect("baking pine shoots does not panic"));
         Ok((tiles, pages))
-    })?;
-    Pictures::new(&gpu.device, &gpu.queue, &tiles, &pages)
+    })
 }
 /// Whether a surface is cut out of a page.
 fn is_cut(surface: Surface) -> bool {
@@ -288,6 +326,13 @@ fn dice(n: u32) -> f32 {
     let mut h = n.wrapping_mul(0x9e37_79b9) ^ 0x5bd1_e995;
     h = (h ^ (h >> 15)).wrapping_mul(0x85eb_ca6b);
     (h ^ (h >> 13)) as f32 / u32::MAX as f32
+}
+/// The sheet and its live needles change places together. An outer
+/// spray still needs a distinct rank for that change. At 30% retention,
+/// ranks below 0.216 remain whole through the 12% soft edge.
+pub(crate) fn shoot_rank(t: &oxel_plants::shape::Tuft, number: usize, piece: usize) -> f32 {
+    let rank = sheet_rank(number, piece);
+    if t.rim { 0.20 * rank } else { rank }
 }
 pub(crate) fn sheet_rank(number: usize, piece: usize) -> f32 {
     dice(piece as u32 + 7919 * number as u32)
@@ -410,11 +455,11 @@ fn corners_with_baked(
                     _ => std::array::from_fn(|i| v.position[i] - sum[i] / n),
                 },
                 rank: match () {
-                    () if still => 0.,
+                    () if still || v.rim => 0.,
                     () if sheet => sheet_rank(number, k),
                     () => 0.05 + 0.95 * (since + k) as f32 / all as f32,
                 },
-                grows: sheet && !still && !lies,
+                grows: sheet && !still && !lies && !v.rim,
                 normal: v.normal,
                 uv: v.uv,
                 tone: v.tone,
@@ -423,7 +468,7 @@ fn corners_with_baked(
                 hangs: v.hangs,
                 flutter: v.flutter,
                 limb: if rib {
-                    f32::from(v.limb) / 255.
+                    f32::from(v.rib.expect("a leaf of a palm")) / 255.
                 } else if firm || still && !(soil && v.limb > 0) {
                     0.
                 } else {
@@ -491,6 +536,7 @@ fn pieces(part: &Part) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxel_plants::shape::mesh;
     use oxel_plants::{shape::Stand, species::*};
 
     #[test]
@@ -605,6 +651,25 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn outer_pine_shoots_change_one_at_a_time() {
+        let class = Class::of(&Tree::aged(&PINE, 40.), 2, false);
+        let near = class.draw(Levels::Finest);
+        let leaves = near.levels[0].corners.iter().filter(|c| c.cut).step_by(8);
+        let mut outer = vec![];
+        assert_eq!(leaves.clone().count(), near.shoots.len());
+        for (leaf, shoot) in leaves.zip(&near.shoots) {
+            assert_eq!(leaf.rank, shoot.rank);
+            if !leaf.grows {
+                assert!(leaf.rank <= 0.20);
+                outer.push(leaf.rank);
+            }
+        }
+        outer.sort_unstable_by(f32::total_cmp);
+        outer.dedup();
+        assert!(outer.len() > 8, "only {} switching ranks", outer.len());
+    }
+
     /// Or the thin ones would be left with their lower ends in the air.
     #[test]
     fn thick_limbs_go_last() {
@@ -620,11 +685,13 @@ mod tests {
                 },
             );
             let (corners, _) = corners(&parts, &mut vec![], Some(&bow));
-            // Stem, skirt, thick limbs and thin ones come in this order. What is a single
-            // triangle grows.
+            // Stem, skirt, thick limbs and thin ones come in this order.
+            // A spray on the rim keeps its size and is present from the
+            // first rank. Its removal order is independent of the wood.
+            assert!(corners.iter().any(|c| c.cut && !c.grows && c.rank == 0.));
             let ranks: Vec<f32> = corners
                 .iter()
-                .filter(|c| !c.core && !c.grows && !c.firm)
+                .filter(|c| !c.cut && !c.core && !c.grows && !c.firm)
                 .map(|c| c.rank)
                 .collect();
             assert!(ranks.len() > 100 && ranks.is_sorted(), "{}", kind.name);

@@ -5,6 +5,7 @@ use super::{
     pictures::{Card, Kind},
     stand::{dice, unit},
 };
+use crate::math::DVec3;
 
 pub const UP: V3 = [0., 1., 0.];
 /// Golden angle.
@@ -29,6 +30,8 @@ pub struct Tuft {
     pub away: V3,
     /// Which of its colours, 0 to 1.
     pub tone: f64,
+    /// Outer spray that keeps the outline when fewer are drawn.
+    pub rim: bool,
 }
 impl Tuft {
     fn dice(&self, i: usize) -> f64 {
@@ -68,6 +71,33 @@ fn choose<'a>(cards: &'a [Card], kind: Kind, t: &Tuft) -> Option<(&'a Card, f64)
     let card = some().nth(which)?;
     let [wide, high] = card.size.map(f64::from);
     Some((card, wide / (f64::from(card.foot[1]) * high)))
+}
+/// The tip, two pairs of shoulders, and the heel of a spray of
+/// leaves. The sheet can be markedly asymmetric about its midrib.
+pub(super) fn profile(cards: &[Card], t: &Tuft, flat: bool) -> [DVec3; 6] {
+    let [across, up] = t.sides().map(DVec3::from);
+    let (foot, width) =
+        choose(cards, Kind::Leafy, t).map_or((0.5, 0.68), |(card, w)| (f64::from(card.foot[0]), w));
+    let reverse = if t.dice(6) < 0.5 { -1. } else { 1. };
+    let left = -foot * reverse * width * t.long;
+    let right = (1. - foot) * reverse * width * t.long;
+    let drop = (left.abs() * (1. - foot) + right.abs() * foot) * 0.30;
+    let on = |s: f64, side: f64| {
+        let (mid, down) = if flat {
+            (DVec3::from(t.at).lerp(t.axis(1.).into(), s), drop)
+        } else {
+            (DVec3::from(t.axis(s)), 0.30 * side.abs())
+        };
+        mid + side * across - down * up
+    };
+    [
+        on(0.98, 0.),
+        on(0.07, 0.),
+        on(0.32, left * 0.83),
+        on(0.32, right * 0.83),
+        on(0.66, left * 0.91),
+        on(0.66, right * 0.91),
+    ]
 }
 /// One of the cards of a page, as a strip along its twig that droops and hangs down on both
 /// sides. Its first two corners are its foot.
@@ -116,6 +146,7 @@ pub fn card(skin: &mut Skin, cards: &[Card], kind: Kind, t: &Tuft, cut: Cut) {
                 top + (1. - share) * foot[1] * (bottom - top),
             ];
             now[k] = skin.vertex(p, n, uv, t.hangs, t.limb, 0.35 + 0.65 * share);
+            skin.part.vertices[now[k] as usize].rim = t.rim;
         }
         if row > 0 {
             if cut.folded {
@@ -137,7 +168,15 @@ pub fn card(skin: &mut Skin, cards: &[Card], kind: Kind, t: &Tuft, cut: Cut) {
 
 /// A frond of a coconut palm: a card that arches under its weight and folds its leaflets
 /// down on both sides of the rib.
-pub fn frond(skin: &mut Skin, cards: &[Card], kind: Kind, t: &Tuft, rows: usize, entire: bool) {
+pub fn frond(
+    skin: &mut Skin,
+    cards: &[Card],
+    kind: Kind,
+    t: &Tuft,
+    number: u8,
+    rows: usize,
+    entire: bool,
+) {
     let some = || cards.iter().filter(|c| c.kind == kind);
     let Some(card) = some().nth((t.dice(3) * some().count() as f64) as usize) else {
         return;
@@ -174,7 +213,9 @@ pub fn frond(skin: &mut Skin, cards: &[Card], kind: Kind, t: &Tuft, rows: usize,
                 x
             };
             let uv = [left + x * (right - left), bottom + share * (top - bottom)];
-            skin.vertex(p, n, uv, t.hangs, t.limb, 0.5 * share)
+            let vertex = skin.vertex(p, n, uv, t.hangs, t.limb, 0.5 * share);
+            skin.part.vertices[vertex as usize].rib = Some(number);
+            vertex
         });
         if row > 0 {
             for [a, b, c, d] in [

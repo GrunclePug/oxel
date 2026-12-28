@@ -59,12 +59,16 @@ pub struct Vertex {
     /// The limb of order 1 that carries it, 0 for the stem, [`SECOND`] or [`ROOT`]. A limb that
     /// broke takes its vertices along.
     pub limb: u16,
+    /// In a palm, the leaf index in growing order, starting at the bud.
+    pub rib: Option<u8>,
     /// How far it moves in wind, 0 for wood to 1.
     pub flutter: f32,
     /// Which of its colours a piece has, 0 to 1, and how far out in the crown it hangs, 0
     /// deep inside to 1.
     pub tone: f32,
     pub open: f32,
+    /// This shoot keeps its length when it stands for fewer of its neighbours.
+    pub rim: bool,
 }
 
 /// Triangles of one surface. Leaves are single sheets: draw both sides.
@@ -121,9 +125,11 @@ impl Skin {
             uv: uv.map(|v| v as f32),
             hangs: hangs as f32,
             limb,
+            rib: None,
             flutter: flutter as f32,
             tone: self.tone as f32,
             open: self.open as f32,
+            rim: false,
         });
         self.part.vertices.len() as u32 - 1
     }
@@ -332,7 +338,7 @@ fn plan(tree: &Tree, detail: Detail) -> Plan {
         }
         Detail::Middle => p([8, 11], [900, 2400], [900, 520], cut(2, false), [190, 2], 0),
         Detail::Far => p([3, 4], [18, 60], [132, 70], cut(1, false), [66, 1], 0),
-        Detail::Distant => p([3, 2], [3, 6], [18, 12], cut(1, false), [6, 1], 0),
+        Detail::Distant => p([3, 2], [3, 6], [25, 12], cut(1, false), [6, 1], 0),
     }
 }
 
@@ -340,7 +346,7 @@ fn plan(tree: &Tree, detail: Detail) -> Plan {
 /// The same arguments give the same mesh, and all details of one tree have
 /// the same limbs.
 pub fn mesh(tree: &Tree, seed: u32, detail: Detail, dress: Dress) -> Vec<Part> {
-    build_mesh(tree, seed, detail, dress, None)
+    TreeModel::new(tree, seed, dress).mesh(detail)
 }
 
 /// Same as [`mesh`], also returning the selected and enlarged leafy [`Tuft`]s at the
@@ -351,34 +357,80 @@ pub fn mesh_with_tufts(
     detail: Detail,
     dress: Dress,
 ) -> (Vec<Part>, Vec<Tuft>) {
-    let mut emitted = Vec::new();
-    let parts = build_mesh(tree, seed, detail, dress, Some(&mut emitted));
-    (parts, emitted)
+    TreeModel::new(tree, seed, dress).with_tufts(detail)
 }
 
-fn build_mesh(
-    tree: &Tree,
-    seed: u32,
-    detail: Detail,
-    dress: Dress,
-    mut emitted: Option<&mut Vec<Tuft>>,
-) -> Vec<Part> {
-    let stand = Stand::new(tree, seed);
-    let shape = tree.kind.shape;
-    let (dead, palm) = (tree.dead > 0., shape == "palm");
-    let full = if dead {
-        0.
+/// The limbs and crown of one size and form. A nursery can request
+/// several levels without growing the same tree for each one.
+pub struct TreeModel {
+    stand: Stand,
+    growth: Growth,
+    full: f64,
+    snow: f64,
+    tufts: Vec<Tuft>,
+    outline: super::crown::Crown,
+}
+
+impl TreeModel {
+    pub fn new(tree: &Tree, seed: u32, dress: Dress) -> Self {
+        let stand = Stand::new(tree, seed);
+        let shape = tree.kind.shape;
+        let dead = tree.dead > 0.;
+        let full = if dead {
+            0.
+        } else {
+            f64::from(dress.leaves.clamp(0., 1.))
+        };
+        let snow = f64::from(dress.snow.max(0.));
+        // Evergreens bend under it.
+        let laden = if matches!(shape, "spruce" | "pine") && !dead {
+            smooth(0., 0.12, snow)
+        } else {
+            0.
+        };
+        let growth = grow(&stand, laden);
+
+        let tufts = tufts(&growth, &stand);
+        let outline = super::crown::Crown::of(
+            surface::cards(shape),
+            if tree.kind.palm > 0. { &[] } else { &tufts },
+        );
+        Self {
+            stand,
+            growth,
+            full,
+            snow,
+            tufts,
+            outline,
+        }
+    }
+
+    pub fn mesh(&self, detail: Detail) -> Vec<Part> {
+        build_mesh(self, detail, None)
+    }
+
+    pub fn with_tufts(&self, detail: Detail) -> (Vec<Part>, Vec<Tuft>) {
+        let mut emitted = Vec::new();
+        let parts = build_mesh(self, detail, Some(&mut emitted));
+        (parts, emitted)
+    }
+}
+
+fn hanging(stand: &Stand, growth: &Growth, limb: usize, y: f64) -> f64 {
+    if stand.shrub() {
+        y.max(0.)
+    } else if limb == 0 {
+        y.clamp(0., stand.tree.height)
     } else {
-        f64::from(dress.leaves.clamp(0., 1.))
-    };
-    let snow = f64::from(dress.snow.max(0.));
-    // Evergreens bend under it.
-    let laden = if matches!(shape, "spruce" | "pine") && !dead {
-        smooth(0., 0.12, snow)
-    } else {
-        0.
-    };
-    let growth = grow(&stand, laden);
+        growth.boughs[limb].knots[0].y.max(0.)
+    }
+}
+
+fn build_mesh(model: &TreeModel, detail: Detail, mut emitted: Option<&mut Vec<Tuft>>) -> Vec<Part> {
+    let (stand, growth, tufts) = (&model.stand, &model.growth, &model.tufts);
+    let (full, snow) = (model.full, model.snow);
+    let (tree, seed) = (&stand.tree, stand.seed);
+    let (shape, dead, palm) = (tree.kind.shape, tree.dead > 0., tree.kind.palm > 0.);
     let [mut bark, mut twig, mut leaf] = surface::of(shape, tree.height, dead).map(Skin::new);
     let mut dry = Skin::new(surface::dry());
     let mut bare_twigs = Skin::new(surface::twigs(shape));
@@ -392,19 +444,12 @@ fn build_mesh(
     } else {
         0
     });
-    stem(&mut bark, &stand, [sides, rings]);
-    if detail == Detail::Near {
-        roots(&mut bark, &stand);
+    stem(&mut bark, stand, [sides, rings]);
+    match detail {
+        Detail::Near | Detail::Middle => roots(&mut bark, stand),
+        Detail::Far | Detail::Distant => root_ridges(&mut bark, stand, detail),
     }
-    let hangs = |limb: usize, y: f64| {
-        if stand.shrub() {
-            y.max(0.)
-        } else if limb == 0 {
-            y.clamp(0., tree.height)
-        } else {
-            growth.boughs[limb].knots[0].y.max(0.)
-        }
-    };
+    let hangs = |limb, y| hanging(stand, growth, limb, y);
     let room = plan.wood[usize::from(full < 0.5)];
     let shown = pick(&growth.boughs, detail, room);
     let mut ridges = 0;
@@ -425,7 +470,7 @@ fn build_mesh(
             skin.spike(ends, b.radii[0], hangs(b.carrier, ends[0][1]), limb);
             continue;
         }
-        let path = path(b, &stand, detail);
+        let path = path(b, stand, detail);
         // All of a branch goes with the height at which its limb leaves the stem.
         skin.winds(&path, sides, &|y| hangs(b.carrier, y), limb);
         for w in path.windows(2) {
@@ -447,20 +492,26 @@ fn build_mesh(
         .into_iter()
         .map(|s| s.triangles());
     let room = detail.budget().saturating_sub(wood.sum::<usize>());
-    let tufts = tufts(&growth, &stand, &hangs, detail);
     if palm {
         let rows = match detail {
-            Detail::Near => 12,
-            Detail::Middle => 6,
+            Detail::Near | Detail::Middle => 12,
             Detail::Far | Detail::Distant => 2,
         };
         let cards = surface::cards(shape);
         let entire = tree.fronds().years < 1.;
-        for t in &tufts {
+        for (rib, t) in tufts.iter().enumerate() {
             if dead || t.out[1] < -0.85 {
-                foliage::frond(&mut bare_twigs, cards, Kind::Dead, t, rows, entire);
+                foliage::frond(
+                    &mut bare_twigs,
+                    cards,
+                    Kind::Dead,
+                    t,
+                    rib as u8,
+                    rows,
+                    entire,
+                );
             } else {
-                foliage::frond(&mut leaf, cards, Kind::Leafy, t, rows, entire);
+                foliage::frond(&mut leaf, cards, Kind::Leafy, t, rib as u8, rows, entire);
             }
         }
         if detail == Detail::Near && tree.height > 5. {
@@ -470,15 +521,67 @@ fn build_mesh(
         let few = plan.twigs[usize::from(snow > 0.)];
         let pads = if snow <= 0.02 { 0 } else { plan.pads[0] };
         let each = foliage::cushion(plan.pads[1]);
+        let crown = &model.outline;
+        let available = room.saturating_sub(pads * each);
+        let mut cut = plan.cut;
+        if detail == Detail::Middle || (detail == Detail::Far && tufts.len() * 12 <= available) {
+            cut = Cut {
+                rows: 3,
+                folded: true,
+            };
+        }
+        if detail == Detail::Far && cut.triangles() == 2 && shape != "hazel" {
+            cut.folded = true;
+        }
+        let all_folded = detail == Detail::Far && tufts.len() * cut.triangles() <= available;
+        let rim = crown.rim(detail);
+        let rim = &rim[..rim.len().min(available / cut.triangles())];
+        let mut kept = vec![false; tufts.len()];
+        for &i in rim {
+            kept[i] = true;
+        }
+        let inside = available - rim.len() * cut.triangles();
         let count = tufts
             .len()
             .min(few)
-            .min(room.saturating_sub(pads * each) / plan.cut.triangles());
-        let fewer = tufts.len() as f64 / count.max(1) as f64;
+            .min(rim.len() + inside / plan.cut.triangles());
+        let drawn = spread(tufts.len())
+            .filter(|&i| !kept[i])
+            .take(count.saturating_sub(rim.len()))
+            .collect::<Vec<_>>();
+        // The large sprays hide more. Scale the selected sprays by the
+        // share of leaf area they represent, not just their number.
+        let area = |i: usize| tufts[i].long.powi(2);
+        let whole = (0..tufts.len())
+            .filter(|&i| !kept[i])
+            .map(area)
+            .sum::<f64>();
+        let shown = drawn.iter().copied().map(area).sum::<f64>();
+        let fewer = whole / shown.max(1e-9);
         let mut lies = 0;
-        for i in spread(tufts.len()).take(count) {
+        for i in rim.iter().copied().chain(drawn) {
             let mut t = tufts[i];
-            enlarge(&mut t, fewer, &stand, detail);
+            t.rim = kept[i];
+            // The outermost sprays also stand for the shaded ones inside.
+            if matches!(detail, Detail::Far | Detail::Distant) {
+                t.open *= 0.95;
+            }
+            if !t.rim {
+                enlarge(&mut t, fewer, stand, detail);
+                if detail == Detail::Distant && shape == "spruce" && fewer > 2. {
+                    // A single flat plane replaces a folded, drooping
+                    // spray. Vary its roll or it vanishes seen edge on.
+                    let angle = if t.seed & 1 == 0 { 0.42 } else { -0.42 };
+                    t.face = (crate::math::DQuat::from_axis_angle(
+                        DVec3::from(t.out).normalize(),
+                        angle,
+                    ) * DVec3::from(t.face))
+                    .to_array();
+                }
+                if detail != Detail::Near {
+                    crown.fit(&mut t, detail);
+                }
+            }
             let own = i as u32;
             // A half-bare tree has leaves on some of its twigs.
             let (skin, kind) = match () {
@@ -487,7 +590,13 @@ fn build_mesh(
                 () => (&mut bare_twigs, Kind::Bare),
             };
             let cards = surface::cards(shape);
-            foliage::card(skin, cards, kind, &t, plan.cut);
+            foliage::card(
+                skin,
+                cards,
+                kind,
+                &t,
+                if t.rim || all_folded { cut } else { plan.cut },
+            );
             if kind == Kind::Leafy
                 && let Some(out) = emitted.as_deref_mut()
             {
@@ -617,12 +726,7 @@ pub(super) fn path(b: &Bough, stand: &Stand, detail: Detail) -> Vec<(DVec3, f64)
 }
 
 /// The twigs of a tree with their light.
-fn tufts(
-    growth: &Growth,
-    stand: &Stand,
-    hangs: &dyn Fn(usize, f64) -> f64,
-    detail: Detail,
-) -> Vec<Tuft> {
+fn tufts(growth: &Growth, stand: &Stand) -> Vec<Tuft> {
     let palm = stand.tree.kind.palm > 0.;
     let tip = |s: &super::grow::Sprig| (s.foot + s.long * s.out).to_array();
     let tips: Vec<V3> = growth.sprigs.iter().map(tip).collect();
@@ -638,12 +742,6 @@ fn tufts(
     let squat = stand.radius / high.max(0.1);
     // Bent stems carry their crowns aside.
     let heart = stand.stem(outline.low + 0.35 * high);
-    // Those that are drawn from afar stand for the ones deeper inside too.
-    let bright = if matches!(detail, Detail::Far | Detail::Distant) {
-        0.95
-    } else {
-        1.
-    };
     let count = growth.sprigs.len() as f64;
     let each = growth.sprigs.iter().zip(&tips).enumerate();
     each.map(|(i, (s, tip))| {
@@ -657,21 +755,16 @@ fn tufts(
             unit([from[0], from[1] * 2. * squat + 0.15 * stand.radius, from[2]])
         };
         Tuft {
+            rim: false,
             at: s.foot.to_array(),
             out: s.out.to_array(),
             face: s.face.to_array(),
             long: s.long,
             sags: s.sags,
             seed: hash(stand.seed, own) as u32,
-            hangs: hangs(carrier, s.foot.y),
-            // A frond is a limb at the bud, indexed in growing order
-            // even when dry and green leaves use different materials.
-            limb: if palm { i } else { carrier } as u16,
-            open: if palm {
-                1.
-            } else {
-                bright * outline.open(beside(tip))
-            },
+            hangs: hanging(stand, growth, carrier, s.foot.y),
+            limb: carrier as u16,
+            open: if palm { 1. } else { outline.open(beside(tip)) },
             away,
             // Fronds yellow with age. The first are the youngest.
             tone: if palm {
@@ -702,21 +795,44 @@ fn enlarge(t: &mut Tuft, fewer: f64, stand: &Stand, detail: Detail) {
     if fewer <= 1.01 {
         return;
     }
-    let share = if stand.shrub() { 0.95 } else { 1.15 };
+    let share = match (stand.shrub(), detail) {
+        (true, Detail::Distant) => 1.39,
+        (true, _) => 0.95,
+        _ => 1.15,
+    };
     let most = share * stand.radius.max(0.3) + 0.2;
     // Canes hide a good part of what a shrub does, and far ones have few.
     let more = match (detail, stand.tree.kind.shape) {
-        (Detail::Far | Detail::Distant, "hazel") => 1.15,
+        (Detail::Far, "hazel") => 1.21 + 0.19 * smooth(4., 16., fewer),
+        (Detail::Far, "birch") => 1.08 + 0.04 * stand.tree.open,
+        (Detail::Distant, "hazel") => 1.15,
         // Tufts of needles overlap less when they are fewer.
         (Detail::Far | Detail::Distant, "pine") => 1.02,
         // Low limbs hang behind one another.
-        (Detail::Far | Detail::Distant, "birch") => 1.08 + 0.06 * stand.tree.open,
+        (Detail::Distant, "birch") => 1.08 + 0.06 * stand.tree.open,
         // Its cone is shut where light reaches all of it.
         (Detail::Far | Detail::Distant, "spruce") => 1.09 - 0.07 * stand.tree.open,
         (Detail::Far | Detail::Distant, _) => 1.07,
         _ => 1.,
     };
-    let long = (more * t.long * fewer.sqrt()).min(most.max(t.long));
+    let lanky = (stand.tree.height / stand.radius.max(0.1) - 4.).clamp(0., 8.) / 8.;
+    let extra = match (detail, stand.tree.kind.shape) {
+        (Detail::Distant, "spruce") => 1.04 + 0.36 * lanky,
+        (Detail::Distant, "birch") => 1.2 + 0.38 * lanky,
+        (Detail::Distant, "pine") => 1.18 + 0.32 * lanky,
+        (Detail::Distant, "oak") => 0.98,
+        (Detail::Distant, _) => 1.03,
+        (Detail::Far, "spruce") => 1.005 + 0.028 * stand.tree.open,
+        (Detail::Far, "hazel") => 1.035 + 0.075 * smooth(4., 12., fewer),
+        (Detail::Far, "birch") => {
+            1. + 0.06 * smooth(3., 5., fewer)
+                + 0.10 * smooth(5., 17., fewer)
+                + 0.08 * smooth(22., 48., fewer)
+        }
+        (Detail::Far, _) => 1.02,
+        _ => 1.,
+    };
+    let long = extra * (more * t.long * fewer.sqrt()).min(most.max(t.long));
     let back = match detail {
         Detail::Near => 0.,
         Detail::Middle => 0.6,
@@ -868,6 +984,60 @@ pub(super) fn course(stand: &Stand, i: usize) -> (impl Fn(f64) -> (DVec3, f64), 
         )
     };
     (at, thick)
+}
+/// Preserve the visible backs of surface roots in the middle distance.
+/// By the last view of a root even the thickest usually spans one pixel.
+/// Keep the ridge between its two shoulders until it dives into the ground.
+fn root_ridges(skin: &mut Skin, stand: &Stand, detail: Detail) {
+    for (i, root) in stand.roots.iter().enumerate() {
+        let (at, thick) = course(stand, i);
+        let aside = thick * DVec3::new(-root.way.sin(), 0., root.way.cos());
+        if detail == Detail::Distant {
+            let (end, _) = at(if root.again { 0.84 } else { root.dives });
+            if end.with_y(0.).length() > 0.45 {
+                let base = at(0.).0.with_y(0.35 * thick);
+                let a = skin.vertex((base - aside).to_array(), UP, [0., 0.], 0., ROOT, 0.);
+                let b = skin.vertex(
+                    (base + aside).to_array(),
+                    UP,
+                    [0., 2. * thick],
+                    0.,
+                    ROOT,
+                    0.,
+                );
+                let c = skin.vertex(
+                    end.with_y(0.).to_array(),
+                    UP,
+                    [base.distance(end), thick],
+                    0.,
+                    ROOT,
+                    0.,
+                );
+                skin.face(a, b, c);
+            }
+            continue;
+        }
+        let mut ridge = |a: f64, b: f64| {
+            let (first, _) = at(a);
+            let (last, _) = at(b);
+            if first.distance(last) < 0.09 {
+                return;
+            }
+            let vert = |skin: &mut Skin, p: DVec3, t, u| {
+                skin.vertex(p.to_array(), UP, [t, u], 0., ROOT, 0.)
+            };
+            let l = vert(skin, first.with_y(0.) - aside, 0., 0.);
+            let r = vert(skin, first.with_y(0.) + aside, 0., 2. * thick);
+            let top = vert(skin, first.with_y(thick), 0., thick);
+            let end = vert(skin, last.with_y(0.), first.distance(last), thick);
+            skin.face(l, top, end);
+            skin.face(top, r, end);
+        };
+        ridge(0., root.dives);
+        if root.again {
+            ridge(0.66, 0.84);
+        }
+    }
 }
 /// Roots that run out from the ridges of the foot and dive into the ground while they are
 /// still thick, so nobody sees one end.

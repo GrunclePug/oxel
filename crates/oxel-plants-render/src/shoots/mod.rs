@@ -3,7 +3,7 @@
 //! bakes the multi-view sheets used beyond the near range.
 pub(crate) mod bake;
 
-use crate::class::{limb_rank, sheet_rank};
+use crate::class::{limb_rank, shoot_rank};
 use oxel_ground_render::{
     Crowd, Gpu,
     crowd::{Coat, Corner, Level, Model, Shoot as Placement, Skin},
@@ -96,13 +96,13 @@ pub(crate) fn baked_corners(
     let y1 = bake::BOTTOM + bake::EXTENT[1];
     for (i, t) in tufts.iter().enumerate() {
         let (x, y, z, base_scale) = frame(t);
-        let scale = base_scale * inflate;
+        let scale = base_scale * if t.rim { 1. } else { inflate };
         let at = DVec3::from(t.at);
         let away = DVec3::from(t.away);
         let form = t.seed as usize % FORMS;
         let v0 = (t.seed as usize / FORMS) % 2;
         let views: &[usize] = if crossed { &[v0, v0 + 2] } else { &[v0] };
-        let rank = sheet_rank(part_number, i);
+        let rank = shoot_rank(t, part_number, i);
         let limb = limb_rank(t.limb);
         let u0 = (form * bake::WIDTH) as f32 / atlas + 0.5 / atlas;
         let u1 = ((form + 1) * bake::WIDTH) as f32 / atlas - 0.5 / atlas;
@@ -133,7 +133,7 @@ pub(crate) fn baked_corners(
                     position: p.as_vec3().to_array(),
                     arm: arm.as_vec3().to_array(),
                     rank,
-                    grows: true,
+                    grows: !t.rim,
                     normal,
                     uv,
                     tone: 0.5,
