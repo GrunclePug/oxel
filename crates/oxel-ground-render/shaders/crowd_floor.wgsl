@@ -214,10 +214,14 @@ fn floor_put(p:Picked) {
     let under=lies.y/max(kind.size.y*grown,0.01);
     // Half-metre prairie grass settles to 10–20 cm as snow accumulates
     // (The Cryosphere 10, 329, 2016). Old stems vary in stiffness.
+    // A low cloth catches snow among its shoots and loses its rim first.
+    let cloth=kind.size.z>0.5 && kind.size.z<1.5 && kind.size.y<0.16;
     var cover=0.;
     if blade {
         cover=(0.86-0.14*dice)*under/(0.015+0.044*dice+under);
         if under>=1.-cover { return; }
+    } else if cloth {
+        cover=smoothstep(0.,0.30,under);
     }
     let bent=select(1.-smoothstep(0.25,0.6,under+0.3*(dice-0.5)),1.,blade || kind.size.z>1.5);
     let stays=grown*torn*dry*bent;
@@ -544,9 +548,17 @@ fn floor_place_at(a:FloorIn, own:Picked, maps:FloorMaps, ground_map:texture_2d_a
             }
         }
     } else {
-        up*=mix(1.,stands,step(0.03,tall));
+        up*=mix(1.,upright,step(0.03,tall));
         // Far away the ground and a cloth on it would flicker through each other.
-        up+=0.002+min(0.011,0.00015*distance(own.at.xyz,eye));
+        let over=0.002+min(0.011,0.00015*distance(own.at.xyz,eye));
+        up+=over;
+        if cover>0. {
+            // The lowest shoots at the edge of a clump go under
+            // first. Vary that edge in the coordinates of the mat.
+            let hollow=fract(dot(raw.xz,vec2f(4.17,2.41))+turn.x);
+            let settles=0.041+0.047*hollow-0.031*saturate(raw.y*10.);
+            up-=cover*(over+settles);
+        }
     }
     return FloorPlace(vec3f(own.at.x+flat.x,ground+up,own.at.z+flat.y),n,lying);
 }
@@ -649,9 +661,16 @@ fn floor_material(s:FloorOut)->Material {
                             vec3f(.70,.69,.53),vec3f(.32,.18,.065));
         colour=head[(s.page>>8u)-252u]*mix(.77,1.16,tint);
     }
+    var cap=0.;
     if weather>0. {
-        let straw=vec3f(0.42,0.30,0.145)*mix(0.6,1.3,tint)*mix(0.65,1.,s.open);
-        colour=mix(colour,straw,saturate(1.75*weather*(1./128.)));
+        let load=weather*(1./128.);
+        if kind.size.z<0. {
+            let straw=vec3f(0.42,0.30,0.145)*mix(0.6,1.3,tint)*mix(0.65,1.,s.open);
+            colour=mix(colour,straw,saturate(1.75*load));
+        } else {
+            cap=saturate(1.57*load+1.5*(n.y-1.)+0.55*(0.5-tint));
+            colour=mix(colour,vec3f(0.76,0.82,0.89),cap);
+        }
     }
     // As on a mown lawn: blades that lie away from the eye show it their shiny faces, and those
     // that lie towards it their tips and the shade between them.
@@ -665,7 +684,7 @@ fn floor_material(s:FloorOut)->Material {
     m.outer=outer;
     // Between the blades it is dark, but nothing stands around those that lie.
     let open=mix(s.open,1.,lying);
-    m.open=mix(0.45,1.,sky)*mix(0.35,1.,open);
+    m.open=mix(mix(0.45,1.,sky)*mix(0.35,1.,open),1.,cap);
     m.wet=rain_on(n.y);
     let through=kind.look.y;
     if through>0. {

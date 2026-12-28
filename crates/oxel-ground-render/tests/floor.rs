@@ -626,6 +626,49 @@ fn snow_bends_the_grass_and_leaves_pale_straw() {
     assert!((0.11..0.21).contains(&top) && buried[0] == 0.);
 }
 
+/// A low cushion with two sloping sides. Snow covers the sides first
+/// and settles among the shoots that are still visible at the top.
+#[test]
+fn thin_snow_breaks_the_green_rim_of_moss() {
+    let mut stage = Stage::new(&[at(4.5, 4.5, 0.)], [100., 200.], 0..1);
+    let (mut corners, indices) = sheet();
+    for v in corners.as_chunks_mut::<24>().0 {
+        let z = i16::from_le_bytes([v[2], v[3]]) - 2048;
+        let up = if z == 0 { 680_i16 } else { 0 };
+        v[2..4].copy_from_slice(&up.to_le_bytes());
+        v[4..6].copy_from_slice(&z.to_le_bytes());
+        v[6..8].fill(0);
+    }
+    let mut kind = sheets([100., 200.], [1000., 2000.]);
+    kind.high = 0.084;
+    kind.stands = Stands::Cloth;
+    stage
+        .meadow
+        .floor
+        .shapes(&stage.gpu, &corners, &indices, &[kind]);
+    let camera = Orbit {
+        pitch: 1.53,
+        range: 1.7,
+        ..stage.beside()
+    };
+    let mut see = |depth| {
+        stage.snow(depth);
+        let view = stage.picture(&camera);
+        let mut area = 0_f64;
+        let mut blue = 0.;
+        for p in view.pixels().filter(|p| p[1] > 20) {
+            area += 1.;
+            blue += f64::from(p[2]);
+        }
+        [area, blue / (255. * area.max(1.))]
+    };
+    let [bare, thin, thick] = [0., 0.012, 0.085].map(&mut see);
+    eprintln!("moss bare {bare:?}, thin {thin:?}, thick {thick:?}");
+    assert!(bare[0] > 100. && bare[1] < 0.02);
+    assert!(thin[0] > 0.20 * bare[0] && thin[0] < 0.85 * bare[0]);
+    assert!(thin[1] > 0.1 && thick[0] == 0.);
+}
+
 /// Tips of all grass looked out of a field of snow, as evenly as pins, and shards of moss. Snow
 /// bends soft stems down long before it is as deep as they are high, and it fills moss.
 #[test]

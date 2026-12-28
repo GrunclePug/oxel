@@ -80,3 +80,7 @@ unloaded height sets the bend. Stiffness varies between tufts. The
 surviving tips turn the colour of straw. The response to a shallow dusting
 and the colour transition are estimates. Tyres and bodies may bend them
 farther.
+
+On moss, snow gathers among the low shoots. The sides of the bed settle
+by different amounts on the fixed grid of the clump. The high shoots
+still show through, with snow remaining on their upward faces.
