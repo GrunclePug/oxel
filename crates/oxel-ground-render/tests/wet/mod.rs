@@ -190,6 +190,18 @@ fn pool(depth: f64) -> Stage {
     stage
 }
 
+/// Keep the wall visible through clear water against a black floor.
+fn marker_style() -> Style {
+    Style {
+        light:
+            "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {return m.albedo;}"
+                .into(),
+        ground: "fn style_ground(g:Ground)->Material {return material(vec3f(0.),1.,0.,g.n);}"
+            .into(),
+        ..chart_style()
+    }
+}
+
 /// A red rectangle across the view at z, from low to high.
 fn mark(stage: &Stage, half: f32, [low, high]: [f32; 2], z: f32) -> Solids {
     let verts =
@@ -801,17 +813,9 @@ fn a_section_stops_at_the_other_side_of_the_tank() {
         water_level: (0. ..1.5).contains(&z).then_some(1.),
         ..Default::default()
     });
-    let chart = Style {
-        light:
-            "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {return m.albedo;}"
-                .into(),
-        ground: "fn style_ground(g:Ground)->Material {return material(vec3f(0.),1.,0.,g.n);}"
-            .into(),
-        ..chart_style()
-    };
     stage
         .renderer
-        .set_style(&stage.gpu, chart, &mut ())
+        .set_style(&stage.gpu, marker_style(), &mut ())
         .unwrap();
     let camera = Orbit {
         target: Location::new(0., 0.5, 0.),
@@ -827,6 +831,63 @@ fn a_section_stops_at_the_other_side_of_the_tank() {
     assert!(
         near[0] > 170 && near[0].abs_diff(far[0]) <= 8 && near[1] >= 15,
         "wall just behind the tank {near:?}, five metres farther {far:?}"
+    );
+}
+
+/// Look up through the exposed side of a muddy flume, just before
+/// the drop. The chart averages both sides of the ledge in one texel.
+/// The incoming light still passes through the full entry column.
+#[test]
+fn mud_reaches_the_last_cell_of_a_spill() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|[x, z]: [f64; 2]| {
+        let inside = x < 0. && z >= 0.;
+        Column {
+            height: if inside { 0. } else { -4. },
+            water_level: inside.then_some(0.16),
+            ..Default::default()
+        }
+    });
+    stage
+        .renderer
+        .set_style(&stage.gpu, marker_style(), &mut ())
+        .unwrap();
+    let camera = Orbit {
+        yaw: 0.28,
+        target: Location::new(-0.3, 0.08, 0.07),
+        ..view(-0.27, 2.1)
+    };
+    stage.world.mesh(Location::ZERO, 1800., 2, &mut stage.mesh);
+    for v in &mut stage.mesh.vertices {
+        if v.liquid > 0. {
+            v.sediment[1] = 0.015;
+        }
+    }
+    let mut wall = mark(&stage, 1., [0.03, 0.52], 0.45);
+    let (image, lens) = draw_prepared(
+        &mut stage,
+        &camera,
+        SIZE,
+        Settings::default(),
+        &mut wall,
+        &[],
+    );
+    let red = |x: f64, y: f64| {
+        let at = Location::new(x, y, 0.07).relative_to(stage.mesh.anchor);
+        let pos = project_px(lens.view_proj_f64, at.into(), SIZE).unwrap();
+        let p = image.get_pixel(pos.x as u32, pos.y as u32);
+        p[0] > 200 && p[1] < 50
+    };
+    let mut visible = 0;
+    let mut through = 0;
+    for i in 0..100 {
+        let x = -0.078 - 0.004 * f64::from(i);
+        visible += usize::from(red(x, 0.23));
+        through += usize::from(red(x, 0.08));
+    }
+    assert!(
+        visible >= 95 && through <= 1,
+        "{visible} red above, {through} through the mud"
     );
 }
 

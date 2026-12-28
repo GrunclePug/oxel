@@ -63,7 +63,14 @@ fn water_section(w:Water, ray:vec3f, path:f32, wall:vec3f)->vec3f {
     for (var i=0;i<16 && start<path;i++) {
         let stride=min(step,path-start);
         let at=w.p+ray*(start+0.5*stride);
-        let pool=pool_at(at.xz);
+        var pool=pool_at(at.xz);
+        if i==0 {
+            // The chart filters the drop into the cell just before
+            // it. At the entry we still know the actual wet column.
+            let level=w.p.y-w.depth+wet_here.bed.w;
+            pool.x=max(pool.x,level-frame.eye.y);
+            pool.w=max(pool.w,0.);
+        }
         let height=pool.x-(at.y-frame.eye.y);
         let wet=saturate(0.5+height/max(0.015,abs(ray.y)*stride))*saturate(1.+pool.w);
         start+=stride;
