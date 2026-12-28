@@ -30,7 +30,7 @@ impl<T: WaterDomain> WaterDomain for Local<'_, T> {
     fn water_lattice(&self) -> Option<V> {
         Some(self.grid)
     }
-    #[inline]
+    #[inline(always)]
     fn water_cell(&mut self, x: f64, z: f64) -> Option<(&mut Column, f64)> {
         let dx = self.grid[2];
         let (u, v) = ((x - self.first[0]) / dx, (z - self.first[1]) / dx);
@@ -51,6 +51,7 @@ impl<T: WaterDomain> WaterDomain for Local<'_, T> {
 }
 impl<T: WaterDomain> Local<'_, T> {
     /// A column that is not here yet, or that does not belong here.
+    #[inline(never)]
     fn fetch(&mut self, u: f64, v: f64) -> Option<(&mut Column, f64)> {
         let dx = self.grid[2];
         let (ix, iz) = (u.floor(), v.floor());
