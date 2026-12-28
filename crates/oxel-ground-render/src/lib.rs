@@ -2306,12 +2306,14 @@ impl Renderer {
                 leaves.edges(&mut p, self.pyramid.as_ref(), true);
             }
         } else {
-            let sky = |actors: &mut dyn Actors, p: &mut RenderPass<'_>| {
+            let sky = |actors: &mut dyn Actors,
+                       p: &mut RenderPass<'_>,
+                       pyramid: Option<&occlusion::Pyramid>| {
                 p.set_pipeline(&look.sky);
                 p.set_bind_group(1, billowed, &[]);
                 p.draw(0..3, 0..1);
                 if let Some(leaves) = actors.foliage() {
-                    leaves.against_sky(p);
+                    leaves.against_sky(p, pyramid);
                 }
             };
             {
@@ -2329,7 +2331,7 @@ impl Renderer {
                     self.planet.land(&mut p, planet);
                 }
                 if cloud_step.is_none() && !enabled {
-                    sky(actors, &mut p);
+                    sky(actors, &mut p, None);
                 }
             }
             if let Some(pyramid) = &mut self.pyramid {
@@ -2344,7 +2346,7 @@ impl Renderer {
                 );
                 draw_opaque(actors, &mut p, Some(pyramid), true);
                 if cloud_step.is_none() {
-                    sky(actors, &mut p);
+                    sky(actors, &mut p, Some(pyramid));
                 }
             }
             if let Some((step, clouds)) = cloud_step.zip(clouds) {
@@ -2372,7 +2374,7 @@ impl Renderer {
                     false,
                 );
                 p.set_bind_group(0, lit, &[]);
-                sky(actors, &mut p);
+                sky(actors, &mut p, self.pyramid.as_ref());
             }
             let shelter = self
                 .shelter

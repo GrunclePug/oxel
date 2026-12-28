@@ -667,6 +667,31 @@ fn distant_mountain_pines_do_not_flash_on_a_slow_pan() {
     stage
         .crowd
         .set_far_tile(&stage.gpu, [0, 0], Location::new(-128., 0., -128.), &row);
+    mountain_pan(stage);
+}
+
+// The same ridge may still be among the regular copies on high settings.
+#[test]
+fn resident_mountain_pines_do_not_flash_on_a_slow_pan() {
+    let mut stage = pine(true);
+    let plot = Arc::into_inner(stage.crowd.plots.pop().unwrap()).unwrap();
+    let shape = plot.into_copies()[0].shape;
+    let row = (0..22_u16)
+        .map(|i| Copy {
+            at: [f32::from(1500 + 2950 * i) * (256. / 65535.) - 128., 68., 0.],
+            size: [2.4, 4.],
+            shape,
+            ..Copy::default()
+        })
+        .collect();
+    stage
+        .crowd
+        .plots
+        .push(Arc::new(Plot::new(Location::ZERO, row, vec![])));
+    mountain_pan(stage);
+}
+
+fn mountain_pan(mut stage: Stage) {
     let camera = |i: i32| {
         let mut eye = lens(560.);
         let pixel = 2. * eye.range * (0.5 * eye.fov).tan() / f64::from(VIEW[1]);

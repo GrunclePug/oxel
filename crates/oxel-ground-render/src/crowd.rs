@@ -1080,20 +1080,26 @@ impl Crowd {
         }
         &self.cover.as_ref().expect("leaf mask allocated above").view
     }
+    fn confirmed<'p>(
+        &self,
+        pyramid: Option<&'p crate::occlusion::Pyramid>,
+    ) -> Option<crate::Indirect<'p>> {
+        let first = self.first_leaf.load(std::sync::atomic::Ordering::Relaxed);
+        // Wrappers that draw directly through opaque or opaque_gbuffer have no
+        // candidates in the pyramid, even when terrain is culled.
+        pyramid.filter(|_| first != u32::MAX).map(|p| {
+            let mut draws = p.confirmed();
+            draws.rewind(first);
+            draws
+        })
+    }
     pub(crate) fn edges(
         &self,
         pass: &mut RenderPass<'_>,
         pyramid: Option<&crate::occlusion::Pyramid>,
         motion: bool,
     ) {
-        let first = self.first_leaf.load(std::sync::atomic::Ordering::Relaxed);
-        // Wrappers that draw directly through opaque_gbuffer have no
-        // candidates in the pyramid, even when terrain is culled.
-        let mut draws = pyramid.filter(|_| first != u32::MAX).map(|p| {
-            let mut draws = p.confirmed();
-            draws.rewind(first);
-            draws
-        });
+        let mut draws = self.confirmed(pyramid);
         let group = if motion {
             &self
                 .cover
@@ -1118,7 +1124,9 @@ impl Crowd {
                 group,
             );
         }
-        self.draw_bound(pass, 0, draws.as_mut(), group, |l| &l.edges[step..=step]);
+        self.draw_bound(pass, 0, draws.as_mut(), group, false, |l| {
+            &l.edges[step..=step]
+        });
     }
     fn draw_far(&self, pass: &mut RenderPass<'_>, gbuf: bool) {
         let Some(look) = &self.look else { return };
@@ -1137,12 +1145,26 @@ impl Crowd {
         };
         self.far.draw(pass, steps, &self.pages, &self.shapes, None);
     }
-    pub(crate) fn against_sky(&self, pass: &mut RenderPass<'_>) {
+    pub(crate) fn against_sky(
+        &self,
+        pass: &mut RenderPass<'_>,
+        pyramid: Option<&crate::occlusion::Pyramid>,
+    ) {
         if self.distant_light
             && let Some(look) = &self.look
         {
             self.far
                 .draw(pass, &look.distant, &self.pages, &self.shapes, None);
+            if let Some(group) = &self.group {
+                self.draw_bound(
+                    pass,
+                    0,
+                    self.confirmed(pyramid).as_mut(),
+                    group,
+                    true,
+                    |l| &l.distant,
+                );
+            }
         }
     }
     fn draw(
@@ -1153,7 +1175,7 @@ impl Crowd {
         steps: impl Fn(&Pipelines) -> &[(bool, RenderPipeline)],
     ) {
         if let Some(group) = &self.group {
-            self.draw_bound(pass, which, indirect, group, steps);
+            self.draw_bound(pass, which, indirect, group, false, steps);
         }
     }
     fn draw_bound(
@@ -1162,6 +1184,7 @@ impl Crowd {
         which: usize,
         mut indirect: Option<&mut crate::Indirect<'_>>,
         group: &BindGroup,
+        after_sky: bool,
         steps: impl Fn(&Pipelines) -> &[(bool, RenderPipeline)],
     ) {
         let (Some(look), Some(instances)) = (&self.look, &self.instances) else {
@@ -1190,6 +1213,19 @@ impl Crowd {
                 let level = &self.shapes[shape].levels[level];
                 let count = level.cuts[part][cut];
                 if count == 0 {
+                    continue;
+                }
+                // Each cut-out in the confirmed list belongs to just one
+                // of the two passes. Keep the indirect cursor over all
+                // candidates even when this group goes in the other pass.
+                if self.distant_light
+                    && which == 0
+                    && *cut_out
+                    && (self.ready[range.start as usize].more[0] < 0.) != after_sky
+                {
+                    if let Some(draws) = &mut indirect {
+                        draws.rewind(draws.mark() + range.len() as u32);
+                    }
                     continue;
                 }
                 if page != Some(level.page) {
@@ -1416,6 +1452,9 @@ impl Crowd {
                 if across.min(up) <= 0. {
                     continue;
                 }
+                // A crown's apparent width depends on its horizontal
+                // stretch. Use the same filter for a long trunk as for a short one.
+                let ridge = pixel >= 0.13 * across;
                 let pixel = pixel / across.max(up);
                 for (level, keep, grows) in shape.levels(pixel) {
                     let cut = (keep * (1. + SOFT) * CUTS as f32).ceil().min(CUTS as f32) as usize;
@@ -1426,7 +1465,17 @@ impl Crowd {
                         cut.next_multiple_of(CUTS / 2)
                     };
                     let high = shape.high * up;
-                    let place = (LEVELS * copy.shape + level) * (CUTS + 1) + cut;
+                    // A ridge can still be in the regular forest. Once
+                    // a pixel spans a whole spray, use the same coverage
+                    // as the far band. Cuts are even, so the preceding
+                    // slot is free for those copies of the same shape.
+                    let distant = which == 0
+                        && ridge
+                        && cut > 0
+                        && copy.joints.is_empty()
+                        && shape.levels[level].crowned;
+                    let place =
+                        (LEVELS * copy.shape + level) * (CUTS + 1) + cut - usize::from(distant);
                     if bins.len() <= place {
                         bins.resize_with(place + 1, Vec::new);
                     }
@@ -1459,7 +1508,11 @@ impl Crowd {
                         show: [across, keep, grows, copy.laden],
                         sway: [copy.bend[0], copy.bend[1], 1. / high, copy.bows],
                         more: [
-                            (joints + copy.joints.start) as f32,
+                            if distant {
+                                -1.
+                            } else {
+                                (joints + copy.joints.start) as f32
+                            },
                             copy.joints.len() as f32,
                             copy.tint,
                             copy.sky,
@@ -2283,7 +2336,7 @@ impl Actors for Crowd {
         }
     }
     fn selected(&self, pass: &mut RenderPass<'_>, draws: &mut crate::Indirect<'_>, gbuf: bool) {
-        if self.filter {
+        if self.filter || self.distant_light {
             self.first_leaf
                 .store(draws.mark(), std::sync::atomic::Ordering::Relaxed);
         }
