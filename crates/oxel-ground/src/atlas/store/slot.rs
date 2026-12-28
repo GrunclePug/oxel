@@ -13,11 +13,15 @@ impl Space {
     // Copy-on-write pages are shared by successive roots. Count incoming
     // objects as well as file growth. A wet trail can write hundreds of
     // megabytes of history in the usual 64 revisions.
-    fn due(&self, version: u64, bytes: u64, limit: u64, incoming: u64) -> bool {
+    fn due(&self, version: u64, bytes: u64, limit: u64, incoming: u64, closing: bool) -> bool {
         let growth = bytes.saturating_sub(self.collected_at);
         let pressure = incoming.saturating_mul(4);
+        let next = bytes.saturating_add(pressure);
+        // A collection rewrites pages across the file. Leave it to the
+        // next visit if even doubling the projected use fits this slot.
         version > 1
-            && bytes.saturating_add(pressure) >= (limit / 4).min(128 << 20)
+            && (!closing || next > limit / 2)
+            && next >= (limit / 4).min(128 << 20)
             && (self.collected_at == 0
                 || growth > limit / 64
                 || pressure >= limit - bytes
@@ -30,6 +34,7 @@ impl Space {
         db: &WorldStore,
         version: u64,
         incoming: usize,
+        closing: bool,
     ) -> io::Result<()> {
         let Some((bytes, limit)) = db.capacity() else {
             return Ok(());
@@ -40,7 +45,7 @@ impl Space {
                 "world save limit reached",
             ));
         }
-        if self.due(version, bytes, limit, incoming as u64) {
+        if self.due(version, bytes, limit, incoming as u64, closing) {
             let generated = db
                 .at(0)?
                 .ok_or_else(|| invalid("missing generated world"))?;
@@ -142,12 +147,12 @@ fn a_wet_trail_releases_old_roots_before_the_next_large_allocation() {
     let small = 68 << 20;
     let larger = 136 << 20;
     let incoming = 6 << 20;
-    assert!(!space.due(17, small, limit, incoming));
-    assert!(space.due(18, larger, limit, incoming));
+    assert!(!space.due(17, small, limit, incoming, false));
+    assert!(space.due(18, larger, limit, incoming, false));
     space.collected_at = larger;
-    assert!(!space.due(19, larger, limit, incoming));
+    assert!(!space.due(19, larger, limit, incoming, false));
     space.written = 6 * incoming;
-    assert!(space.due(24, larger, limit, incoming));
+    assert!(space.due(24, larger, limit, incoming, false));
 }
 
 #[test]
@@ -174,10 +179,24 @@ fn pressure_releases_intermediate_ticks_before_the_first_64() -> io::Result<()> 
     assert!(head.version >= 2 && head.version < 64);
     let (bytes, _) = writer.db.capacity().unwrap();
     writer.db.set_limit(bytes * 3)?;
-    Space::default().make_room(&writer.db, head.version, 1000)?;
+    Space::default().make_room(&writer.db, head.version, 1000, false)?;
     assert_eq!(writer.db.head()?, head);
     assert!(writer.db.at(0)?.is_some());
     assert!(writer.db.at(1)?.is_none());
     writer.db.set_limit(16_000_000)?;
     Ok(())
+}
+
+#[test]
+fn closing_a_busy_slot_leaves_optional_collection_for_next_time() {
+    let space = Space {
+        collected_at: 142_610_432,
+        written: 35_000_000,
+    };
+    let bytes = 213_409_792;
+    let incoming = 6 << 20;
+    let limit = 750_000_000;
+    assert!(space.due(177, bytes, limit, incoming, false));
+    assert!(!space.due(177, bytes, limit, incoming, true));
+    assert!(space.due(177, bytes, bytes + 15_000_000, incoming, true));
 }

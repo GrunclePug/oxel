@@ -93,6 +93,7 @@ Run these with the simulation profile of nextest.
 | oxel-ground (store) | `a_long_trail_reuses_the_unchanged_start_of_each_tile`, `a_generated_comparison_keeps_every_bit_of_the_ground` | Saving 1,024 terrain tiles twice needs no second visit to the generator. Check each scalar, including signed zero, and the space for 1,600 Divide tiles. |
 | oxel-ground (store) | `closing_and_explicit_saves_do_not_wait_for_the_slot_timer` | A flush covers all queued changes at once. Closing the channel with a pending edit still delivers that edit. Repeat the live quit check after driving for a minute on wet ground and reopening the slot. |
 | oxel-ground (store) | `a_wet_trail_releases_old_roots_before_the_next_large_allocation`, `pressure_releases_intermediate_ticks_before_the_first_64` | Bound old history by the bytes written as well as by file growth. Keep both the generated and the latest published ground. |
+| oxel-ground (store) | `closing_a_busy_slot_takes_the_last_snapshot_once`, `closing_a_busy_slot_leaves_optional_collection_for_next_time` | Close while an automatic save falls behind. Write the remaining edits together. Defer history collection only if doubling the estimated use fits. |
 | oxel-lab | `every_surface_has_motion_and_a_picture_test` | The solid floor writes motion, and its shadow fragment only writes depth. |
 
 # Driving guards

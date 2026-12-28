@@ -130,7 +130,10 @@ terrain. A host decides which roots its readers still need.
   written the latest pending version wins. An old acknowledgement can
   release only the revision it covered. A local slot groups automatic
   writes that start less than a second apart. An explicit flush or
-  orderly exit bypasses the wait. A server keeps its own cadence.
+  orderly exit bypasses the wait. When closing, the writer combines
+  pending edits with the last live sheets. With room for twice the
+  projected file size it leaves history collection for the next visit.
+  A server keeps its own cadence.
 - Open reads the step-8 prefix for each changed tile. The full sheets
   on the active rings and eight recent sheets are separate. The database
   page cache has a 4 MiB budget. Local slots use a quarter of their

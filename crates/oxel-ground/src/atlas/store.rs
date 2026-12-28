@@ -6,7 +6,10 @@ use oxel_chunks::{Address, Edit, WorldStore};
 use std::{
     io,
     path::Path,
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -103,12 +106,26 @@ enum Work {
 
 // Coalesce automatic saves of a local slot while the previous publication
 // is still recent. An explicit flush or a closing channel cuts the wait short.
-fn next_work(rx: &mpsc::Receiver<Work>, after: Option<Instant>) -> Option<Work> {
+fn next_work(
+    rx: &mpsc::Receiver<Work>,
+    after: Option<Instant>,
+    closing: &AtomicBool,
+) -> Option<Work> {
     let mut job = rx.recv().ok()?;
     if let Some(due) = after {
         while matches!(job, Work::Dirty)
             && let Some(wait) = due.checked_duration_since(Instant::now())
             && let Ok(next) = rx.recv_timeout(wait)
+        {
+            job = next;
+        }
+    }
+    // A slot that is leaving will send the final live sheets and a
+    // flush. An earlier save may have used the whole interval already.
+    // If the last read fails, disconnection still delivers pending edits.
+    if closing.load(Ordering::Relaxed) {
+        while matches!(job, Work::Dirty)
+            && let Ok(next) = rx.recv()
         {
             job = next;
         }
@@ -123,6 +140,7 @@ struct Writer {
     cloud_band: oxel_chunks::Band,
     site: Site,
     state: Mutex<State>,
+    closing: AtomicBool,
 }
 
 #[derive(Default)]
@@ -230,9 +248,12 @@ impl Writer {
         };
         if !edits.is_empty() || !sources.is_empty() {
             let root = self.db.prepare(parent, &edits, &sources)?;
-            writing
-                .space
-                .make_room(&self.db, parent.version, root.bytes())?;
+            writing.space.make_room(
+                &self.db,
+                parent.version,
+                root.bytes(),
+                self.closing.load(Ordering::Relaxed),
+            )?;
             self.db.publish(root)?;
         }
         if let Some((cursor, next)) = advance {
@@ -245,7 +266,7 @@ impl Writer {
         let mut cursor = clouds::Cursor::default();
         let mut writing = Writing::default();
         let mut after = None;
-        while let Some(job) = next_work(&rx, after) {
+        while let Some(job) = next_work(&rx, after, &self.closing) {
             #[cfg(test)]
             let _gate = self.disk.lock().expect("disk gate");
             // A signal covers all current dirty keys. Another change while
@@ -352,6 +373,7 @@ impl Store {
             db,
             cloud_band,
             site,
+            closing: AtomicBool::new(false),
             state: Mutex::new(State {
                 pending: KeyMap::default(),
                 air: None,
@@ -971,6 +993,11 @@ impl crate::Domain {
 
 impl Drop for Atlas {
     fn drop(&mut self) {
+        if let Some(store) = &self.store
+            && store.writer.db.capacity().is_some()
+        {
+            store.writer.closing.store(true, Ordering::Relaxed);
+        }
         if let Err(e) = self.flush() {
             eprintln!("Could not finish saving ground: {e}");
             if let Some(report) = self.store.as_mut().and_then(|s| s.close_error.take()) {
@@ -1018,16 +1045,20 @@ fn a_deferred_change_above_a_permanent_leaf_is_saved() -> io::Result<()> {
 #[test]
 fn closing_and_explicit_saves_do_not_wait_for_the_slot_timer() {
     let (sender, rx) = mpsc::channel();
+    let active = AtomicBool::new(false);
     let later = Some(Instant::now() + Duration::from_secs(60));
     let (done, _) = mpsc::channel();
     sender.send(Work::Dirty).unwrap();
     sender.send(Work::Dirty).unwrap();
     sender.send(Work::Flush(done)).unwrap();
-    assert!(matches!(next_work(&rx, later), Some(Work::Flush(_))));
+    assert!(matches!(
+        next_work(&rx, later, &active),
+        Some(Work::Flush(_))
+    ));
     sender.send(Work::Dirty).unwrap();
     drop(sender);
-    assert!(matches!(next_work(&rx, later), Some(Work::Dirty)));
-    assert!(next_work(&rx, later).is_none());
+    assert!(matches!(next_work(&rx, later, &active), Some(Work::Dirty)));
+    assert!(next_work(&rx, later, &active).is_none());
 }
 
 #[test]
@@ -1512,4 +1543,24 @@ fn a_cold_shore_keeps_its_level_while_the_reader_is_busy() -> io::Result<()> {
     assert!((actual[0].env.water.depth - t.data[0].env.water.depth - 0.02).abs() < 1e-12);
     assert_eq!(actual[1..], t.data[1..]);
     Ok(())
+}
+
+#[test]
+fn closing_a_busy_slot_takes_the_last_snapshot_once() {
+    let closing = AtomicBool::new(true);
+    let (sender, rx) = mpsc::channel();
+    let (done, _) = mpsc::channel();
+    sender.send(Work::Dirty).expect("previous tick");
+    sender.send(Work::Dirty).expect("last frame");
+    sender.send(Work::Flush(done)).expect("final flush");
+    assert!(matches!(
+        next_work(&rx, None, &closing),
+        Some(Work::Flush(_))
+    ));
+    // If loading the last sheets failed, there is no final flush. The
+    // original signal must still cover the queued edits on disconnection.
+    sender.send(Work::Dirty).expect("pending frame");
+    drop(sender);
+    assert!(matches!(next_work(&rx, None, &closing), Some(Work::Dirty)));
+    assert!(next_work(&rx, None, &closing).is_none());
 }
