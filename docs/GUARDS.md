@@ -149,6 +149,13 @@ world snapshot, propagation paths and mixer as a live game.
 - `each_flume_photograph_compares_the_same_moment` checks that both
   profiles stay at the shutter time and verifies the mean depth error.
 
+- `the_beach_gauges_have_a_smooth_flume_of_their_own` checks both beds
+  and the barrier between them. A pair of antiphase waves must cancel in
+  `the_wave_gauge_averages_by_phase_before_it_reads_the_crest` at 30, 60
+  and 144 Hz. `the_beach_compares_at_the_four_stations` checks the largest
+  discrepancy against the four plotted gauge positions and keeps the
+  frames and readings together until the next complete wave.
+
 # Rendering guards
 
 Run these with the simulation profile of nextest.

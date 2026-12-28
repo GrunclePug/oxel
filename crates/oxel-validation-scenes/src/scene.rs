@@ -554,6 +554,43 @@ mod tests {
     }
 
     #[test]
+    fn the_beach_compares_at_the_four_stations() {
+        let Scene {
+            mut world,
+            mut play,
+        } = crate::beach::surf();
+        while play.seen.time < 3. * crate::beach::period() {
+            play.step(&mut world, 1. / 30.);
+        }
+        // A reading compares entire waves at all four stations. It must
+        // stay paired with its profile until another wave is complete.
+        let complete = play.seen.graph.ours.clone();
+        let gauges = play.seen.gauges;
+        let outlines = play.seen.outlines.clone();
+        while play.seen.time < 3.75 * crate::beach::period() {
+            play.step(&mut world, 1. / 30.);
+        }
+        assert_eq!(play.seen.graph.ours, complete);
+        assert_eq!(play.seen.gauges, gauges);
+        assert_eq!(play.seen.outlines, outlines);
+        let [(station, _), (error, _)] = play.seen.gauges.expect("largest gap and where");
+        let g = &play.seen.graph;
+        let (x, peak) = g.measured[0]
+            .iter()
+            .map(|&[x, y]| {
+                let p = g
+                    .ours
+                    .iter()
+                    .find(|p| (p[0] - x).abs() < 1e-8)
+                    .expect("gauge position");
+                (x, (p[1] - y).abs() * 1000.)
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap();
+        assert!((station - x).abs() < 1e-6 && (peak - error).abs() < 1e-6);
+    }
+
+    #[test]
     fn the_flange_times_the_fall_between_two_known_heights() {
         let Scene {
             mut world,
