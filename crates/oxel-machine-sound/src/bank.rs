@@ -50,8 +50,14 @@ fn equal_power(fraction: f32) -> [f32; 2] {
     if fraction >= 1. {
         return [0., 1.];
     }
-    let (sin, cos) = libm::sincosf(FRAC_PI_2 * fraction);
-    [cos, sin]
+    // Both angles lie in the first quadrant. Expand around the midpoint
+    // so that the largest argument is pi/4, even during a fast sweep.
+    let x = FRAC_PI_2 * (fraction - 0.5);
+    let z = x * x;
+    let sin = x * (1. + z * (-1. / 6. + z * (1. / 120. - z / 5040.)));
+    let cos = 1. + z * (-0.5 + z * (1. / 24. + z * (-1. / 720. + z / 40320.)));
+    let k = std::f32::consts::FRAC_1_SQRT_2;
+    [(cos - sin) * k, (cos + sin) * k]
 }
 
 #[derive(Clone, Copy)]
@@ -60,13 +66,17 @@ struct Band {
     #[cfg(test)]
     cylinders: u8,
     firings: f64,
+    frames_per_firing: f64,
     frames: &'static [[u8; 4]],
 }
 
 impl Band {
     fn sample(self, phase: f64, [off, on]: [f32; 2]) -> f32 {
         let n = self.frames.len();
-        let pos = (phase % self.firings) * (n as f64 / self.firings);
+        // Phase counts forward from zero. Subtract whole loops before
+        // scaling so a wrap lands exactly on the first frame.
+        let loops = (phase / self.firings) as i64;
+        let pos = (phase - loops as f64 * self.firings) * self.frames_per_firing;
         let i = (pos as usize).min(n - 1);
         let mix = |[a, b, c, d]: [u8; 4]| {
             f32::from(i16::from_le_bytes([a, b])) * off + f32::from(i16::from_le_bytes([c, d])) * on
@@ -85,6 +95,7 @@ const fn index<const N: usize>(mut bytes: &'static [u8]) -> [Band; N] {
         #[cfg(test)]
         cylinders: 0,
         firings: 0.,
+        frames_per_firing: 0.,
         frames: &[],
     }; N];
     let mut i = 0;
@@ -103,6 +114,7 @@ const fn index<const N: usize>(mut bytes: &'static [u8]) -> [Band; N] {
             #[cfg(test)]
             cylinders,
             firings: cycles as f64 * cylinders as f64,
+            frames_per_firing: len as f64 / (cycles as f64 * cylinders as f64),
             frames: samples.as_chunks().0,
         };
         bytes = tail;
@@ -129,7 +141,10 @@ mod tests {
         assert_eq!(equal_power(0.), [1., 0.]);
         assert_eq!(equal_power(1.), [0., 1.]);
         for i in 0..=100 {
-            let [a, b] = equal_power(i as f32 / 100.);
+            let fraction = i as f32 / 100.;
+            let [a, b] = equal_power(fraction);
+            let (sin, cos) = libm::sincosf(FRAC_PI_2 * fraction);
+            assert!((a - cos).abs() < 1e-6 && (b - sin).abs() < 1e-6);
             assert!((a * a + b * b - 1.).abs() < 1e-6);
         }
     }
