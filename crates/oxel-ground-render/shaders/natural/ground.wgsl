@@ -804,8 +804,10 @@ fn style_ground(g:Ground)->Material {
     let swash_film=saturate(swash.y*1.3-0.3*d.n*smoothstep(0.,0.3,swash.y))*smoothstep(0.,0.05,swash.y);
     let shore_wick=swash_soil*smoothstep(-0.05,0.,g.water)*saturate(0.85-0.25*d.n);
     let wet_pore=max(g.wet,max(max(swash_damp*swash_soil,shore_wick),0.6*swash.y*g.paved));
-    // Break up straight contour edges of static capillary moisture along soil micro-relief.
-    let cap_wet=saturate(wet_pore-0.16*d.n*smoothstep(0.1,0.9,wet_pore)*swash_soil);
+    // The hollows stay wet as sand drains. Spread the water over
+    // them without changing the mean. Once all pores are full there
+    // is no dry patch left on top of a grain.
+    let cap_wet=nat_dust(wet_pore,low,0.35*swash_soil*smoothstep(0.1,0.9,wet_pore));
     layer.color*=mix(vec3f(1.),NAT_WET,(1.-exp(-4.*cap_wet))*(1./0.981684));
     if mat>0. {
         let beyond=layer.beyond;

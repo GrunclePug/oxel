@@ -34,6 +34,58 @@ fn water_chart(water: &'static str) -> Style {
     }
 }
 
+/// The top of the sand can be as wet as it can get with the table a
+/// hand's breadth below it. Relief changes the colour, slope and shade
+/// of the grains, but cannot sort a uniform layer into wet and dry islands.
+#[test]
+fn saturated_sand_keeps_one_sheen_across_its_grains() {
+    let mut stage = Stage::new();
+    let chart = Style {
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {
+            return vec3f(m.roughness,m.film,m.porous);
+        }"
+        .into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column {
+        height: 0.12,
+        soil: [0., 3.5, 0., 0.],
+        compaction: 0.25,
+        moisture: 1.,
+        water_level: Some(0.),
+        ..Default::default()
+    });
+    for range in [2.2, 6.] {
+        let camera = Orbit {
+            target: Location::new(0., 0.12, 0.),
+            yaw: 2.15,
+            ..view(0.39, range)
+        };
+        let image = stage.seen(&camera, SIZE, &[]).unwrap();
+        let mut rough = Vec::new();
+        let mut wet = 0;
+        for (_, y, p) in image.enumerate_pixels() {
+            if y < SIZE[1] / 3 {
+                continue;
+            }
+            rough.push(p[0]);
+            wet += i32::from(p[1] > 25);
+        }
+        rough.sort_unstable();
+        let q = |percent: usize| linear(rough[rough.len() * percent / 100]);
+        let (low, high) = (q(5), q(95));
+        println!("{range} m: roughness {low:.3}..{high:.3}, {wet} samples of free water");
+        assert!(
+            wet == 0 && high - low < 0.06 && high < 0.85,
+            "{range} m: roughness {low:.3}..{high:.3}, {wet} samples of free water"
+        );
+    }
+}
+
 #[test]
 fn dry_triangles_do_not_make_a_second_wet_edge() {
     let mut stage = Stage::new();
