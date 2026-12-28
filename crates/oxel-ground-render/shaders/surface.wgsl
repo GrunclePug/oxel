@@ -34,6 +34,7 @@ struct Ground {
     water: f32,         // depth of standing water, negative beside it
     packed: f32,        // compaction by traffic
     rut: f32,           // height moved by traffic, below zero in a rut
+    ahead: vec4f,       // change of cover towards the eye per metre
     turf: vec4f,        // shares under grass, dry grass, moss and litter, torn where soil has moved
     crowns: f32,        // share under trees that nobody draws at this distance
 }
@@ -360,12 +361,32 @@ struct Land {
 }
 @vertex fn land_vs(c:PostCorner) -> Land { return land_corner(c); }
 fn land_corner(c:PostCorner)->Land {
-    var s=land_of(weathered(post_of(c)));
+    var s=land_of(sward(weathered(post_of(c))));
     // The fine mesh inserts a midpoint between columns. Its averaged
     // depths are not the start of another exposed face.
     let grid=(s.p.xz-c.place.xy)/max(CELL,c.place.z);
     s.trees_grid=vec3f(s.trees_grid.x,grid);
     return s;
+}
+/// As the individual tufts thin out, draw the surface of the sward.
+/// The water pass, roots and soil labels still use the earth below it.
+fn sward(v:Post)->Post {
+    var a=v;
+    let far=smoothstep(24.,74.,length(a.point.xyz-frame.eye.xyz));
+    let blades=saturate(a.turf.x+a.turf.y);
+    let cover=far*saturate(blades*frame.picture.undergrowth_how_much_of_it);
+    if cover>0. {
+        let free=(1.-saturate(a.solid.w+a.coverage.y))*(1.-smoothstep(0.01,0.09,a.point.w))
+            *(1.-smoothstep(0.02,0.08,abs(a.flow.w)))*(1.-smoothstep(0.05,0.3,length(a.travel.xyz)));
+        // Patches a few metres across. Vary the orientation between
+        // patches but keep whole periods across the origin shift.
+        let p=coarse(a.point.xyz).xz*(6.2831853/72.);
+        let bend=sin(dot(p,vec2f(-2.,3.)));
+        let tall=0.295+0.074*sin(dot(p,vec2f(3.,5.))+1.7*bend)
+                      +0.069*sin(dot(p,vec2f(13.,-7.))-3.8*bend);
+        a.point.y+=free*cover*tall;
+    }
+    return a;
 }
 fn land_of(a:Post) -> Land {
     let p=a.point.xyz;
@@ -507,6 +528,7 @@ fn exposed(s:Land, face:vec3f, ground:Ground)->Ground {
     // Plants, tyres, road surfacing and transported surface labels end at the lip.
     g.paved*=1.-cut;
     g.turf*=1.-cut;
+    g.ahead*=1.-cut;
     g.crowns*=1.-cut;
     g.rut*=1.-cut;
     g.label_fit*=1.-cut;
@@ -520,6 +542,9 @@ fn ground_at(s:Land)->Ground {
     let face=face_of(g.n,dpdx(s.normal.xyz),dpdy(s.normal.xyz),g);
     g.n=normalize(mix(g.n,face.xyz,face.w));
     g.pixel=max(1e-5,sqrt(length(cross(g.dx,g.dy))));
+    let here=dot(g.dx,g.view);
+    let there=dot(g.dy,g.view);
+    g.ahead=(dpdx(g.turf)*here+dpdy(g.turf)*there)/max(here*here+there*there,1e-5);
     let facing=sign(cross(g.dx,g.dy).y);
     let rest2=dot(s.rest.xyz,s.rest.xyz);
     g.label_fit=chart_fit(dpdx(g.label),dpdy(g.label),g.dx,g.dy,
@@ -631,7 +656,7 @@ struct PrintedGbuf {
     return PrintedGbuf(out.colour,out.motion,out.normal,out.albedo,depth);
 }
 @vertex fn ground_shadow(c:PostCorner) -> @builtin(position) vec4f {
-    return shadow_clip(weathered(post_of(c)).point.xyz);
+    return shadow_clip(sward(weathered(post_of(c))).point.xyz);
 }
 
 struct Wet {
@@ -664,7 +689,7 @@ struct DrawnPiece { place:vec4f, away:vec4f, ids:vec4u }
     let a=weathered(post_of(PostCorner(id.x,c.place,c.away,c.ids)));
     var height=a.point.y;
     if a.point.w!=0. {height=wet_position(a).y;}
-    drawn_surface[289u*c.ids.x+id.x]=vec4f(a.point.xyz,height);
+    drawn_surface[289u*c.ids.x+id.x]=vec4f(sward(a).point.xyz,height);
 }
 struct WetHistory {
     @builtin(position) clip:vec4f,

@@ -6716,3 +6716,69 @@ fn water_kinds_match_measured_spectral_hues() {
         "muddy not warm brown: {muddy:?}"
     );
 }
+
+/// At 200 m the individual floor meshes have almost all gone. Test the
+/// turf alone through a long lens, with a crest at the horizontal centre.
+#[test]
+fn wind_runs_across_a_meadow_and_its_skyline_two_hundred_metres_away() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|[_, z]: [f64; 2]| Column {
+        height: -0.5 * z.max(0.),
+        soil: [0., 0., 0.48, 0.],
+        turf: [0.82, 0.13, 0., 0.],
+        ..Column::default()
+    });
+    stage.wind = [8., -3.];
+    let camera = Orbit {
+        target: Location::ZERO,
+        yaw: 0.,
+        pitch: 0.08,
+        range: 200.,
+        fov: 0.08,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    let mut render = |dense: f64, time: f64| {
+        stage.picture.undergrowth.dense = dense;
+        stage.time = time;
+        stage.seen(&camera, SIZE, &[]).expect("a picture")
+    };
+    let flat = render(0., 0.);
+    let full = render(1., 0.);
+    let breeze = render(1., 0.21);
+    let mean = |a: &image::RgbaImage, b: &image::RgbaImage, rows: std::ops::Range<u32>| {
+        let n = rows.len() as f64 * f64::from(SIZE[0]);
+        let mut delta = 0.;
+        for y in rows {
+            for x in 0..SIZE[0] {
+                delta += f64::from(a[(x, y)][1].abs_diff(b[(x, y)][1]));
+            }
+        }
+        delta / n
+    };
+    // New coverage above the soil. The second strip is below the crest
+    // and looks across the sunlit tops of the distant grass.
+    let skyline = mean(&flat, &full, 128..134);
+    let light = mean(&full, &breeze, 150..235);
+    let contrast = |image: &image::RgbaImage, dx: u32, dy: u32| {
+        let mut change = 0.;
+        for y in 150..235 {
+            for x in 0..SIZE[0] - 1 {
+                change += f64::from(image[(x, y)][1].abs_diff(image[(x + dx, y + dy)][1]));
+            }
+        }
+        change / (85. * f64::from(SIZE[0] - 1))
+    };
+    let stripes = |image| contrast(image, 0, 1) / contrast(image, 1, 0);
+    println!(
+        "skyline {skyline:.3}, moving light {light:.3}, stripes {:.3} to {:.3}",
+        stripes(&flat),
+        stripes(&full)
+    );
+    assert!(skyline > 2. && light > 0.8);
+    assert!(
+        stripes(&full) < 0.65 * stripes(&flat),
+        "parallel bands in pasture"
+    );
+}

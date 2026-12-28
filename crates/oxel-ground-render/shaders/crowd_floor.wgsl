@@ -28,7 +28,7 @@ struct FloorKind {
 struct FloorCut { first:u32, count:u32, base:i32, until:f32 }
 struct Picked {
     at: vec4f,     // its foot and its size across
-    more: vec4f,   // turn, size along Y, share of its pieces that is left, how much wider those are
+    more: vec4f,   // turn and gust, height, share of pieces left, their spread
     tilt: vec2f,   // rise of the ground along x and z
     bits: u32,     // kind with `FLOOR_FREE` and `FLOOR_EVEN`, dice of its colour, open sky, damp
     bin: u32,      // low 9 bits are the bin, above that the slot in floor_plants
@@ -227,7 +227,6 @@ fn floor_put(p:Picked) {
     var p:Picked;
     p.bits=number|((b>>24u)<<8u)|(c&0xffff0000u);
     p.tilt=vec2f(0.);
-    let turn=f32((b>>8u)&255u)*(6.2831853/256.);
 
     // How many of its pieces show there, or how fine a stiff thing is.
     let coarse=far*zoom/frame.picture.undergrowth_detail_of_plants;
@@ -272,6 +271,15 @@ fn floor_put(p:Picked) {
         if x.w<0. && z.w<0. { p.tilt=clamp((vec2f(x.x,z.x)-lies.x)/e,vec2f(-1.5),vec2f(1.5)); }
     }
     if stone || !floor_pressed_near(at,kind.size.x*max(across,grown)) { p.bits|=FLOOR_FREE; }
+    // All vertices of a plant feel the same gust. Keep it with the
+    // plant for its shadow and for the previous frame too. A float
+    // holds its 8 bits of turn and 16 bits of wind exactly.
+    var turn=f32((b>>8u)&255u);
+    if stands {
+        let q=at-floor_view.base.xy-floor_view.wind.zw;
+        let gust=0.6*floor_waves(q*0.16)+0.4*floor_waves(q*0.47+17.);
+        turn+=256.*round(gust*65535.);
+    }
     if seen {
         p.at=vec4f(foot,across);
         p.more=vec4f(turn,high,pieces,spread);
@@ -383,9 +391,10 @@ fn floor_waves(p:vec2f)->f32 {
 const FLOOR_SPREADS=0.75;
 struct FloorPlace { p:vec3f, n:vec3f, laid:vec2f }
 fn floor_place_at(a:FloorIn, own:Picked, maps:FloorMaps, ground_map:texture_2d_array<f32>,
-                  pressure:texture_2d_array<f32>, base:vec2f, air:vec4f, blasts:array<vec4f,4>, time:f32, eye:vec3f)->FloorPlace {
+                  pressure:texture_2d_array<f32>, air:vec4f, blasts:array<vec4f,4>, time:f32, eye:vec3f)->FloorPlace {
     let kind=floor_kinds[own.bits&FLOOR_KIND];
-    let turn=vec2f(cos(own.more.x),sin(own.more.x));
+    let angle=f32(u32(own.more.x)&255u)*(6.2831853/256.);
+    let turn=vec2f(cos(angle),sin(angle));
     let raw=vec3f(a.place.xyz)*(1./8192.);
     var root=vec2f(a.foot)*(1./8192.);
     let rank=f32(a.place.w)*(1./32767.);
@@ -445,7 +454,7 @@ fn floor_place_at(a:FloorIn, own:Picked, maps:FloorMaps, ground_map:texture_2d_a
         lying=press.yz*(1.-stands);
         if laid>0.05 && tall>0.05 && dot(press.yz,press.yz)>0.01 {
             // It turns on its foot, so that it lies on its face along the way it was pushed.
-            let off=atan2(press.z,press.y)-own.more.x-3.1415927*a.normal.w;
+            let off=atan2(press.z,press.y)-angle-3.1415927*a.normal.w;
             let by=(off-3.1415927*round(off/3.1415927))*laid;
             let arm=flat-foot;
             flat=vec2f(cos(by)*arm.x-sin(by)*arm.y,sin(by)*arm.x+cos(by)*arm.y);
@@ -479,8 +488,7 @@ fn floor_place_at(a:FloorIn, own:Picked, maps:FloorMaps, ground_map:texture_2d_a
         let bends=f32(a.dice.x)*(1./255.)*left;
         if wind>0.05 && bends>0. {
             let way=local_wind/wind;
-            let q=own.at.xz-base-air.zw;
-            let gust=0.6*floor_waves(q*0.16)+0.4*floor_waves(q*0.47+17.);
+            let gust=f32(u32(own.more.x)>>8u)*(1./65535.);
             let blows=wind*(0.35+1.5*gust);
             let pushed=blows*blows/(blows*blows+45.);
             // Flowers and pinnae on one stem share its phase, even
@@ -525,7 +533,7 @@ fn floor_place_at(a:FloorIn, own:Picked, maps:FloorMaps, ground_map:texture_2d_a
 }
 fn floor_place(a:FloorIn, own:Picked)->FloorPlace {
     return floor_place_at(a,own,floor_maps,floor_ground,floor_pressed,
-                          floor_view.base.xy,floor_view.wind,floor_view.blasts,frame.settings.z,frame.eye.xyz);
+                          floor_view.wind,floor_view.blasts,frame.settings.z,frame.eye.xyz);
 }
 fn floor_own(i:u32)->Picked { return floor_shown[floor_sorted[floor_firsts[8u+FLOOR_BINS+floor_bin.x]+i]]; }
 fn floor_corner(a:FloorIn, own:Picked)->FloorOut {
@@ -552,7 +560,7 @@ fn floor_corner(a:FloorIn, own:Picked)->FloorOut {
     let old=floor_poses[id-1u];
     if old.bin!=own.bin || floor_piece(old.more.z,f32(a.place.w)/32767.)<=0. { return o; }
     let place=floor_place_at(a,old,prev.maps,floor_old_ground,floor_old_pressed,
-                             prev.base.xy,prev.wind,prev.blasts,frame.prev_info.y,prev.eye.xyz);
+                             prev.wind,prev.blasts,frame.prev_info.y,prev.eye.xyz);
     o.previous=vec4f(place.p+frame.previous_origin.xyz,1.);
     return o;
 }
