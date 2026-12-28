@@ -27,13 +27,8 @@ struct Sheet {
 @group(1) @binding(0) var<storage,read_write> thrown_dark:array<Drops>;
 
 const THROWN_CROWD=16u;   // quads per instance
-/// Seconds for which the picture is exposed. A drop shows its way past the eye meanwhile.
-const EXPOSURE=0.0015;
-/// Width of the lens in m, 24 mm at f/4, which is sharp from so many metres on.
-const APERTURE=0.006;
-const SHARP=4.;
-/// Metres from the lens within which drops do not show, and from which on they all do.
-const CLOSE=vec2f(0.5,1.5);
+/// Smoothing time in seconds for the noise in a veil of mist.
+const VEIL_SMOOTH=0.0015;
 /// Pixels of the picture for each of the veils', as in thrown.rs.
 fn veil_pitch()->f32 { return max(1.,floor(frame.viewport.y/720.+0.5)); }
 /// How fast something at `p` with this velocity passes an eye that goes and turns, m/s.
@@ -246,33 +241,42 @@ fn drop_corner(parcel:u32, i:u32, corner:u32)->ThrownOut {
     let d=&thrown[parcel];
     if i>=(*d).tag.w { return thrown_none(); }
     let dice=body_dice((*d).tag.x+0x3d2c1b7u,i);
-    // Their number falls e times with each third of the mean size. The largest comes
-    // first, so that a closer look only adds smaller ones.
-    let wet=min(-(*d).velocity.w*log(min((f32(i)+dice.y)/(*d).crowd.x,1.)),LARGEST_DROP);
-    let shown=smoothstep((*d).crowd.y,1.5*(*d).crowd.y,wet)*(*d).silt.w;
-    if shown<=0. { return thrown_none(); }
-    // Drag slows a drop by its size to the power -1.3 between Stokes' law and
-    // Newton's. Large ones fly on, small ones stay behind and are sorted out.
-    let sorted=clamp(pow(max(wet,1e-6)/(*d).place.w,-1.3)-1.,-0.6,0.8);
-    let p=drop_place(parcel,i)+(*d).drift.xyz*sorted;
+    // A single drip has its measured diameter and follows its simulated path.
+    // Only a parcel of spray has a spread of sizes and a spread of paths.
+    var wet=(*d).place.w;
+    var shown=(*d).silt.w;
+    var p=(*d).place.xyz;
+    if (*d).crowd.y>0. {
+        // Their number falls e times with each third of the mean size. The
+        // largest comes first, so a closer look only adds smaller ones.
+        wet=min(-(*d).velocity.w*log(min((f32(i)+dice.y)/(*d).crowd.x,1.)),LARGEST_DROP);
+        shown*=smoothstep((*d).crowd.y,1.5*(*d).crowd.y,wet);
+        if shown<=0. { return thrown_none(); }
+        // Drag slows a drop by its size to the power -1.3 between Stokes'
+        // law and Newton's. Large ones fly on, small ones stay behind.
+        let sorted=clamp(pow(max(wet,1e-6)/(*d).place.w,-1.3)-1.,-0.6,0.8);
+        p=drop_place(parcel,i)+(*d).drift.xyz*sorted;
+    }
     let px=pixels_at(p);
     if px<=0. { return thrown_none(); }
     let r=0.5*wet*px;
-    // One that passes close by is out of focus.
-    let blur=0.5*APERTURE*max(1.-distance(p,frame.eye.xyz)/SHARP,0.)*px;
-    let wide=max(length(vec2f(r,blur)),0.5);
-    let way=past_eye(p,(*d).velocity.xyz)*(0.5*EXPOSURE);
-    let quad=bar(corner,p-way,p+way,wide+0.75,wide+0.75);
+    let way=past_eye(p,(*d).velocity.xyz)*(0.5*water_exposure());
+    // Keep the entire last pixel in the quad. Only the physical radius
+    // enters the coverage in thrown_fs.
+    let pad=max(1.415,r+0.75);
+    let quad=bar(corner,p-way,p+way,pad,pad);
     var out:ThrownOut;
     out.clip=quad.clip;
-    out.at=vec4f(quad.at.xy,quad.at.z-wide-0.75,wide);
+    out.at=vec4f(quad.at.xy,quad.at.z-pad,r);
+    out.strip=vec4f(quad.along,0.,0.);
     out.p=p;
     out.haze=haze_before(p);
     let light=thrown_light(parcel,p,clamp(dot(p-(*d).place.xyz,(*d).arc.xyz)/max(dot((*d).arc.xyz,(*d).arc.xyz),1e-6),-0.5,0.5));
-    // It hides each place on its way for only a part of the exposure.
-    let share=min(3.14159265*r*r/(3.14159265*wide*wide+4.*out.at.z*wide),1.)*shown*(*d).lit.w*smoothstep(CLOSE.x,CLOSE.y,distance(p,frame.eye.xyz));
-    out.color=vec4f(thrown_look(parcel,p,light,dice.z)*drop_glint(dice.w),share);
-    out.normal=vec3f(r,thrown_alone(parcel)*(1.-smoothstep(0.3,1.,blur/max(r,1e-3))),0.);
+    let share=shown*(*d).lit.w;
+    var mean=light.rgb;
+    if r<1. { mean=thrown_look(parcel,p,light,dice.z); }
+    out.color=vec4f(mean,share);
+    out.normal=vec3f(r,thrown_alone(parcel),0.);
     out.tag=vec4u(0u,parcel,0u,0u);
     out.tint=vec4f(water_tint((*d).silt.xyz,(*d).velocity.w*2.),light.w);
     if inspect_material() { out.color=vec4f(vec3f(0.05,0.53,0.96)+(*d).silt.xyz,share); }
@@ -361,7 +365,7 @@ fn veil_corner(parcel:u32, corner:u32)->ThrownOut {
     let pace=length(goes);
     let drawn=select(vec2f(1.,0.),goes/max(pace,1e-6),pace>1e-3);
     out.strip=vec4f((*d).lit.xy,dot(flat,drawn),dot(flat,vec2f(-drawn.y,drawn.x)));
-    out.normal=vec3f(px,pace*EXPOSURE*px,(*d).strip.w);
+    out.normal=vec3f(px,pace*VEIL_SMOOTH*px,(*d).strip.w);
     out.tag=vec4u(1u,parcel,(*d).tag.x,0u);
     return out;
 }
@@ -411,9 +415,26 @@ fn sheet_corner(v:u32, parcel:u32, index:u32)->ThrownOut {
     return out;
 }
 
+/// A drop can be millimetres in front of a panel, even when looking up.
+/// At the depth of the background, try the picture along the bent ray.
+/// A ray that goes back out of view sees the sky or the ground.
+fn drop_ray(p:vec3f,ray:vec3f,away:f32,blur:f32)->vec3f {
+    let step=dot(ray,transpose(frame.view_proj)[3].xyz);
+    if step>0. {
+        let q=water_project(p+ray*(away/max(step,0.01)));
+        if all(q.xy>=vec2f(0.)) && all(q.xy<=vec2f(1.)) {
+            let z=behind_depth(q.xy);
+            if z>0. && frame.phase.w>=(q.z-away)*z { return behind_at(q.xy); }
+        }
+    }
+    if ray.y>=0.05 { return sky_smeared(p,ray,blur); }
+    let floor=drop_floor(p);
+    if ray.y<=-0.05 { return floor; }
+    return mix(floor,style_sky(ray),smoothstep(-0.05,0.05,ray.y));
+}
 /// Radiance through and off a smooth body of water whose far side curves as
 /// the near one does, as in a drop or a thread. `r` is its radius in pixels.
-fn water_traced(p:vec3f, n:vec3f, view:vec3f, tint:vec3f, sun_share:f32, r:f32)->vec3f {
+fn water_traced(p:vec3f, n:vec3f, view:vec3f, tint:vec3f, sun_share:f32, r:f32, drop:bool)->vec3f {
     let nv=clamp(dot(n,view),0.02,1.);
     let mirror=0.02+0.98*pow(1.-nv,5.);
     let sun=frame.insolation.rgb*(frame.sun.w*sun_share);
@@ -421,14 +442,21 @@ fn water_traced(p:vec3f, n:vec3f, view:vec3f, tint:vec3f, sun_share:f32, r:f32)-
     let blur=0.8/max(r,1.);
     let bounce=reflect(-view,n);
     let shine=exp((dot(bounce,frame.sun.xyz)-1.)/(2.*blur*blur))/(12.566*blur*blur);
-    var light=(style_sky(bounce)+sun*min(shine,40.))*mirror;
+    let away=behind_away(p,1.6);
+    var reflected:vec3f;
+    if drop { reflected=drop_ray(p,bounce,away,blur); }
+    else { reflected=style_sky(bounce); }
+    var light=(reflected+sun*min(shine,40.))*mirror;
     // Into the drop, across it and out at the far side.
     let within=refract(-view,n,1./1.333);
     let far=n-2.*dot(n,within)*within;
     var beyond=refract(within,-far,1.333);
     if dot(beyond,beyond)<0.5 { beyond=reflect(within,-far); }
     let glow=exp((dot(beyond,frame.sun.xyz)-1.)/(1.2*blur*blur+0.01))/(3.77*blur*blur+0.0314);
-    light+=tint*(scene_along(p,beyond,behind_away(p,1.6))+sun*min(glow,12.))*(1.-mirror)*(1.-mirror);
+    var through:vec3f;
+    if drop { through=drop_ray(p,beyond,away,blur); }
+    else { through=scene_along(p,beyond,away); }
+    light+=tint*(through+sun*min(glow,12.))*(1.-mirror)*(1.-mirror);
     return style_spray(vec3f(1.),light);
 }
 /// Metres from a point to what the picture shows behind it, at most `far`.
@@ -557,22 +585,64 @@ fn noise_flat(q:vec2f, layer:f32)->vec4f {
     }
     return sum/all;
 }
+/// A drop smaller than a pixel shares its actual area between neighbouring
+/// pixels. Integrate the linear filter over its path along the longer axis,
+/// then share each column between the two rows beside the centreline.
+/// These weights still add to one at a slant and between pixel centres.
+fn fine_disc(at:vec4f,along:vec2f)->f32 {
+    let pixel=along*at.x+vec2f(-along.y,along.x)*at.y;
+    let vertical=abs(along.y)>abs(along.x);
+    let p=select(pixel,pixel.yx,vertical);
+    let d=select(along,along.yx,vertical);
+    let span=max(abs(d.x)*at.z,1e-4);
+    let u=clamp(p.x+vec2f(span,-span),vec2f(-1.),vec2f(1.));
+    let area=u*(1.-0.5*abs(u));
+    let w=(area.x-area.y)/(2.*span);
+    let y=p.y-(d.y/d.x)*clamp(p.x,-span,span);
+    return 3.14159265*at.w*at.w*w*max(0.,1.-abs(y));
+}
+/// Integral from zero to x of a one-pixel box swept from -way to +way.
+/// The density is constant in the middle, with two linear ramps at the ends.
+fn shutter(x:vec2f,way:f32)->vec2f {
+    let big=max(0.5,way);
+    let small=clamp(way,1e-5,0.5);
+    let t=min(abs(x),vec2f(big+small));
+    let ramp=max(t-(big-small),vec2f(0.));
+    return sign(x)*(t-ramp*ramp/(4.*small))/(2.*big);
+}
+/// The part of this pixel covered by a moving disc, averaged over the
+/// exposure. Across the streak use the RMS chord over the part of the pixel
+/// within the disc. Along it integrate the time spent over that chord.
+fn swept_disc(at:vec4f)->f32 {
+    let y=abs(at.y);
+    let lo=max(y-0.5,-at.w);
+    let hi=min(y+0.5,at.w);
+    let width=max(hi-lo,0.);
+    let mid=0.5*(lo+hi);
+    let half=sqrt(max(at.w*at.w-mid*mid-width*width/12.,0.));
+    let share=shutter(at.x+vec2f(half,-half),at.z);
+    return width*(share.x-share.y);
+}
 @fragment fn thrown_fs(s:ThrownOut)->@location(0) vec4f {
     if s.tag.x==2u { return sheet_seen(s); }
-    let r=s.normal.x;
-    let q=vec2f(sign(s.at.x)*max(abs(s.at.x)-s.at.z,0.),s.at.y);
-    let away=length(q);
-    let cover=clamp(s.at.w-away+0.5,0.,1.)*s.color.w;
+    let r=s.at.w;
+    var area=swept_disc(s.at);
+    if r<1. { area=mix(fine_disc(s.at,s.strip.xy),area,smoothstep(0.5,1.,r)); }
+    let cover=min(area,1.)*s.color.w;
+    if cover<=0. { return vec4f(0.); }
     var color=s.color.rgb;
-    if r>1. && !inspect_material() {
-        let flat=q/max(r,away+1e-4)*min(1.,(r-0.05)/max(r,1e-4));
-        // Its way across the picture, for the lens that the drop is.
-        let along=normalize(vec2f(dpdx(s.at.x),dpdy(s.at.x))+vec2f(1e-6,0.));
+    if r>0.5 && !inspect_material() {
+        // Trace from the midpoint of the chord that passes this pixel.
+        let x=sign(s.at.x)*max(abs(s.at.x)-s.at.z,0.);
+        let q=vec2f(x,s.at.y);
+        let flat=q/max(r,length(q)+0.05);
+        let along=s.strip.xy;
         let e=flat.x*along+flat.y*vec2f(-along.y,along.x);
         let view=normalize(frame.eye.xyz-s.p);
         let right=normalize(cross(vec3f(0.,1.,0.),view)+vec3f(1e-6,0.,0.));
         let n=normalize(right*e.x-cross(view,right)*e.y+view*sqrt(max(0.,1.-dot(e,e))));
-        color=mix(color,style_air(s.p,water_traced(s.p,n,view,s.tint.rgb,s.tint.w,r)),smoothstep(1.,2.,r)*s.normal.y);
+        let traced=water_traced(s.p,n,view,s.tint.rgb,s.tint.w,r,true);
+        color=mix(color,style_air(s.p,traced),smoothstep(0.5,1.,r)*s.normal.y);
     }
     return vec4f(color*s.haze.a+s.haze.rgb,1.)*cover;
 }
@@ -642,7 +712,7 @@ fn sheet_seen(s:ThrownOut)->vec4f {
     let tint=s.tint.rgb;
     let sun=frame.insolation.rgb*(frame.sun.w*s.tint.w);
     // The thread and the rim bend light as a drop does.
-    let beads=water_traced(s.p,face,view,tint,s.tint.w,rim/pixel);
+    let beads=water_traced(s.p,face,view,tint,s.tint.w,rim/pixel,false);
     // The film lets it through, turned a little by its wedges. Ripples too fine to see
     // keep it from being a mirror where it is seen from the edge.
     let nv=clamp(dot(face,view),0.3,1.);

@@ -17,6 +17,12 @@ fn fall_leaves(which:u32,far:f32)->f32 {
     let reach=0.7*FALL_SIDES[which];
     return smoothstep(0.55*reach,reach,far);
 }
+/// The shutter time in seconds for water in flight. Reduce it in a storm
+/// or when driving through rain so the largest drops travel at most 36 mm.
+fn water_exposure()->f32 {
+    let past=length(frame.falls[6].xyz-vec3f(0.,frame.falls[2].w,0.));
+    return min(1./240.,0.036/max(past,1e-5));
+}
 @vertex fn fall_vs(@builtin(vertex_index) i:u32, @builtin(instance_index) id:u32)->FallOut {
     let slot=id>>20u;
     let k=id&0xfffffu;
@@ -46,8 +52,7 @@ fn fall_leaves(which:u32,far:f32)->f32 {
     // against a car, it opens for a shorter time, as whoever takes a picture of rain would
     // have it: the same light on a shorter line. An eye that sees many pictures adds them
     // up. It follows flakes, and sees them as dots.
-    let past=length(vec3f(air.x,air.y-frame.falls[2].w,air.z));
-    let v=vec3f(air.x,air.y-way.w,air.z)*select(min(1./240.,0.036/past),0.002,snow);
+    let v=vec3f(air.x,air.y-way.w,air.z)*select(water_exposure(),0.002,snow);
     let size=FALL_SIZES[sort]*select(1.,frame.falls[11].x,snow);
     let wide=max(size,1.5*air.w*far);
     let ray=p/max(far,1e-3);

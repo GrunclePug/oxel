@@ -81,6 +81,7 @@ struct Seen {
     /// that all of them cover.
     wants: f32,
     area: f32,
+    single: bool,
     seam: oxel_ground::Seam,
     joined: f32,
     /// Share of it that shows as drops.
@@ -182,12 +183,20 @@ fn project(view: &View, lens: &Lens, p: &Particle) -> Option<Seen> {
     let near = depth.hypot(0.3 * reach).max(NEAR as f32);
     let pixels = view.focal / near;
     let volume = 4. / 3. * PI * p.radius.powi(3);
-    let scale = scale(volume, d);
-    let all = all(volume, scale);
-    let least = 2. * SINGLE / (pixels * scale);
-    let wants = above(all, least).min(PER_PARCEL);
+    // A drop that leaves a panel can be the whole parcel. Its size and
+    // motion are already known. Applying the spray distribution would
+    // divide it into several drops and then another veil of mist.
+    let single = p.seam.edge == 0 && d <= 0.006 && 2. * p.radius <= d * (1. + 1e-5);
     let loose = loose(joined);
-    let area = covers(volume, scale) * loose;
+    let (scale, all, wants, area) = if single {
+        (d / 3., 1., 1., PI * p.radius * p.radius)
+    } else {
+        let scale = scale(volume, d);
+        let all = all(volume, scale);
+        let least = 2. * SINGLE / (pixels * scale);
+        let wants = above(all, least).min(PER_PARCEL);
+        (scale, all, wants, covers(volume, scale) * loose)
+    };
     let thick = (volume / strip.cross(arc).length().max(1e-6))
         .min((volume / strip.length().max(1e-3)).sqrt());
     let with = |v: [f32; 3], w: f32| [v[0], v[1], v[2], w];
@@ -203,6 +212,7 @@ fn project(view: &View, lens: &Lens, p: &Particle) -> Option<Seen> {
         depth,
         wants,
         area,
+        single,
         seam,
         joined,
         loose,
@@ -210,7 +220,7 @@ fn project(view: &View, lens: &Lens, p: &Particle) -> Option<Seen> {
         reach: 0.6 * reach,
         sheet: None,
         parcel: Parcel {
-            place: with(place, d),
+            place: with(place, if single { 2. * p.radius } else { d }),
             strip: with(p.strip, p.scatter),
             arc: with(p.arc, (p.age_s - lag).max(0.)),
             fan: with(p.fan, p.air),
@@ -598,16 +608,17 @@ impl Choice {
                 let i = parcels.len() as u32;
                 let mut parcel = s.parcel;
                 let singles = if s.loose > 1e-3 { s.wants * share } else { 0. };
-                // Drops from this size on are drawn one by one. What is finer is a veil.
-                let least = (parcel.crowd[0] / singles.max(1e-9)).ln().max(0.);
-                let [finer, typical] = below(1.2 * least);
-                let scale = parcel.velocity[3];
-                let hides = s.area * finer;
                 parcel.lit = self.shade.around(&s.lump());
                 parcel.lit[3] = self.shade.passes(s.edges()[0], lens.eye);
-                parcel.crowd[1] = (least * scale).max(1e-6);
-                parcel.crowd[2] = hides;
-                parcel.crowd[3] = typical * scale * scale;
+                // A zero cutoff means one whole drop with no finer spray.
+                if !s.single {
+                    let least = (parcel.crowd[0] / singles.max(1e-9)).ln().max(0.);
+                    let [finer, typical] = below(1.2 * least);
+                    let scale = parcel.velocity[3];
+                    parcel.crowd[1] = (least * scale).max(1e-6);
+                    parcel.crowd[2] = s.area * finer;
+                    parcel.crowd[3] = typical * scale * scale;
+                }
                 parcel.tag[3] = singles.ceil() as u32;
                 parcel.silt[3] = s.loose;
                 batches.extend(s.sheet.map(|k| Batch {
@@ -908,10 +919,23 @@ mod tests {
 
     #[test]
     fn a_drip_is_one_drop_and_not_a_sixth_of_one() {
-        let mean = 0.004_f32;
-        let one = PI / 6. * mean.powi(3);
-        assert!(all(one, scale(one, mean)) > 3.);
-        assert!((scale(1e4 * one, mean) / mean - 1.).abs() < 0.01);
+        let mut drops = Choice::new();
+        for d in [0.001, 0.0025, 0.005] {
+            let one = Particle {
+                position: Location::new(0., 1., 0.),
+                water: true,
+                radius: d * 0.5,
+                drop_diameter: d,
+                ..Default::default()
+            };
+            drops.fill(&lens(), Vec3::Y, &[one], 0.);
+            let parcel = drops.ready[0];
+            assert_eq!(parcel.tag[3], 1);
+            assert_eq!(parcel.place[3], d);
+            assert_eq!(parcel.crowd, [1., 0., 0., 0.]);
+            let area = PI * one.radius * one.radius;
+            assert!((drops.seen[0].area / area - 1.).abs() < 1e-5);
+        }
     }
 
     #[test]

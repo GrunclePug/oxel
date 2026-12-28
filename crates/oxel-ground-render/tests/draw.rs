@@ -1,4 +1,5 @@
 //! Draws real frames offscreen, on a graphics card or on Mesa's lavapipe.
+mod drops;
 mod film;
 
 use oxel_divide::{Scenario, open};
