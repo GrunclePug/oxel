@@ -73,14 +73,7 @@ impl Floats {
     pub fn others(&self, cell: Key, all: f64) -> f64 {
         rest(all, self.at(cell).map_or(0., |f| f.depth))
     }
-    /// The share of the step between two cells that is theirs, and with it that
-    /// of the pressure on it.
-    pub fn share(&self, cells: [Key; 2], all: [f64; 2]) -> f64 {
-        if self.cells.is_empty() {
-            return 0.;
-        }
-        self.part(cells.map(|c| self.find(c)), all)
-    }
+    /// Share of the pressure that belongs to these floating bodies.
     fn part(&self, at: [Option<usize>; 2], all: [f64; 2]) -> f64 {
         let own = at.map(|i| i.map_or(0., |i| self.cells[i].depth));
         if own == [0.; 2] {
@@ -209,10 +202,8 @@ fn footprint(map: &Atlas, fleet: &mut Fleet, centre: Location, first: usize) -> 
             }
             debug_assert_eq!(t.level, 0);
             let p = t.point(i);
-            if shared && !fleet.owns(holders, p, first) {
-                continue;
-            }
-            let arm = p.relative_to(centre);
+            let here = map.floats.find(p.cell);
+            let mut arm = None;
             for (dx, dz, axis) in [(-1, 0, 0), (1, 0, 0), (0, -1, 1), (0, 1, 1)] {
                 // Most faces are inside this tile. Only the outer ring
                 // needs the map, including a change of pitch at a seam.
@@ -228,6 +219,23 @@ fn footprint(map: &Atlas, fleet: &mut Fleet, centre: Location, first: usize) -> 
                 if !plus && other.displacement != 0. {
                     continue;
                 }
+                // Most faces of a floating hull have nothing to do
+                // with the vehicle. Ask who owns the rest only once.
+                let own = if map.floats.cells.is_empty() {
+                    1.
+                } else {
+                    1. - map.floats.part(
+                        [here, map.floats.find(neighbour)],
+                        [c.env.displacement, other.displacement],
+                    )
+                };
+                if own == 0. {
+                    continue;
+                }
+                if arm.is_none() && shared && !fleet.owns(holders, p, first) {
+                    break;
+                }
+                let mut r = *arm.get_or_insert_with(|| p.relative_to(centre));
                 let (a, b) = if plus {
                     (&c.env, other)
                 } else {
@@ -237,13 +245,7 @@ fn footprint(map: &Atlas, fleet: &mut Fleet, centre: Location, first: usize) -> 
                 if f == 0. && m == 0. {
                     continue;
                 }
-                let own = 1.
-                    - map.floats.share(
-                        [p.cell, neighbour],
-                        [c.env.displacement, other.displacement],
-                    );
                 let (f, m) = (f * own, m * own);
-                let mut r = arm;
                 r[axis * 2] += if plus { 0.5 * CELL } else { -0.5 * CELL };
                 load.add(axis, CELL, [f, m], r);
             }
@@ -298,6 +300,65 @@ impl Prediction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn floats_alone_need_no_vehicle_pressure_search() {
+        let mut map = Atlas::new(crate::site::Site::new(std::sync::Arc::new(
+            crate::TestBed::default(),
+        )));
+        // A floating body ends just before the boundary of a tile.
+        let k = map.ensure([-1, 0], 0);
+        let n = map.ensure([0, 0], 0);
+        let cell = [-1, 1];
+        let body = Afloat {
+            cell,
+            depth: 0.1,
+            level: 1.,
+        };
+        map.floats = Floats::new(vec![body], Floats::default()).0;
+        for k in [k, n] {
+            let t = &mut map.patches[k];
+            t.contacted = true;
+            for c in t.data.iter_mut() {
+                *c = Default::default();
+                c.env.water.depth = 1.;
+            }
+        }
+        let i = map.patches[k].index(cell);
+        let a = &mut map.patches[k].data[i].env;
+        a.displacement = body.depth;
+        a.displacement_level_m = Some(body.level);
+        map.holders.extend([0, 4].map(|first| Holder {
+            first,
+            at: Location::at_cell(10 * first as i128, 0),
+            tick: 0,
+        }));
+        let mut fleet = Fleet::default();
+        fleet.select(&map, None);
+        let before = footprint(&map, &mut fleet, Location::ZERO, 0);
+        assert_eq!([before.force, before.torque], [[0.; 3]; 2]);
+        assert_eq!(
+            fleet.comparisons.load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        // At the seam the float owns the negative side, the pickup the
+        // positive. Their common face still contributes to both.
+        let j = map.patches[n].index([0, 1]);
+        let b = &mut map.patches[n].data[j].env;
+        b.displacement = 0.25;
+        b.displacement_level_m = Some(body.level);
+        let after = footprint(&map, &mut fleet, Location::ZERO, 0);
+        let [a, b, c] = [
+            &map.patches[k].data[i].env,
+            &map.patches[n].data[j].env,
+            &map.patches[n].data[j + 1].env,
+        ];
+        let (left, _) = oxel_hydro::column_pressure_moment(a, b);
+        let (right, _) = oxel_hydro::column_pressure_moment(b, c);
+        let share = b.displacement / (a.displacement + b.displacement);
+        assert_ne!(left, 0.);
+        assert!((after.force[0] - 1000. * CELL * (left * share + right)).abs() < 1e-12);
+    }
 
     #[test]
     fn stopping_flow_frees_pressure_scratch_and_keeps_the_last_push_once() {
