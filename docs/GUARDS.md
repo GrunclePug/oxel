@@ -124,6 +124,8 @@ world snapshot, propagation paths and mixer as a live game.
 - `deposits_stop_at_the_box_even_inside_a_resident_tile` checks both
   directions across the wall and the water added to the box as snow.
   `soil_that_lands_beyond_a_wall_stays_there` keeps the apron editable.
+- `the_tyre_and_carved_pad_leave_distinct_prints` checks for tread
+  relief and the central ridge of the other pad before any snow falls.
 - `snowfall_leaves_the_packed_floor_and_buried_tread_in_place` and
   `fresh_snow_preserves_a_track_pressed_into_old_snow` compare soil, rut
   profile and the stored tread across 5, 10 and 20 cm of fresh snow. The

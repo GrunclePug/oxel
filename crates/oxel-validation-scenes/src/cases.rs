@@ -773,10 +773,10 @@ pub fn print_under_snow() -> Scene {
     let pad = world.tread(0).clone();
     let mut print = Print { world, pad };
     print.wait(0.5);
-    print.press_at(at(-0.3, 0., 0.), 0.);
+    print.press_pad(0, at(-0.3, 0., 0.), 0.);
     print.wait(0.5);
     let mut print = print.carve(prints::ridges(SPACING));
-    print.press_at(at(0.3, 0., 0.), 0.);
+    print.press_pad(1, at(0.3, 0., 0.), 0.);
     print.wait(0.5);
     let world = print.world;
     let bare = prints::rise(&world, 0.3, SPACING);
@@ -1126,6 +1126,23 @@ mod tests {
             heights.extend(texels.iter().map(|v| v.height()));
         }
         heights
+    }
+
+    #[test]
+    fn the_tyre_and_carved_pad_leave_distinct_prints() {
+        let Scene { world, .. } = print_under_snow();
+        // A line down a continuous rib can miss every groove.
+        let tyre = (-6..=6)
+            .map(|i| prints::rise(&world, -0.3 + f64::from(i) * 0.018, 0.249))
+            .fold(0., f64::max);
+        assert!(tyre > 0.001, "tyre relief {tyre} m");
+        // The second tool has a 20 mm central groove, with flat land
+        // 80 mm either side. The pressed ridge keeps over half its height.
+        let [left, top, right] = [-0.08, 0., 0.08].map(|z| world.imprints().relief(at(0.3, 0., z)));
+        assert!(
+            top - left.max(right) > 0.010,
+            "carved pad profile in metres: {left}, {top}, {right}"
+        );
     }
 
     /// A track cut into old snow is itself a packed snow surface. In

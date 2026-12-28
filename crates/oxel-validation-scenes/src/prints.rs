@@ -46,6 +46,11 @@ impl Bed {
         self.wait(0.5);
     }
     pub fn press_at(&mut self, at: Location, turn: f64) {
+        self.press_pad(0, at, turn);
+    }
+    /// Give each physical pad its own contact history. A groove carved
+    /// into a copy of a tyre does not change the name of its casting.
+    pub(crate) fn press_pad(&mut self, slot: usize, at: Location, turn: f64) {
         let load = 6000.;
         let (length, width) = (0.5, oxel_vehicle::rigid::WIDTH);
         let pad = &self.pad;
@@ -53,7 +58,7 @@ impl Bed {
             let [x, _, z] = at.relative_to(origin);
             ground.roll(
                 Contact {
-                    wheel: Some(0),
+                    wheel: Some(slot),
                     point: [x, ground.sample(x, z).height, z],
                     normal: [0., 1., 0.],
                     forward: [turn.sin(), 0., turn.cos()],
@@ -67,7 +72,8 @@ impl Bed {
                 },
                 Rolling {
                     patch_angle: std::f64::consts::PI,
-                    coverage: 1.,
+                    // Both pads are clean. Filled grooves would leave a smooth band.
+                    coverage: 0.,
                     ..Rolling::default()
                 },
                 Some(pad),
