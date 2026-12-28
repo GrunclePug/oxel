@@ -798,7 +798,12 @@ pub fn print_under_snow() -> Scene {
     let packed = world.sample(at(-0.3, 0., 0.)).height;
     let datum = [-1., 1.].map(|sign| {
         let z = sign * 5.5 * CELL;
-        vec![at(-0.55, packed, z), at(0.55, packed, z)]
+        vec![
+            at(-0.55, 0., z),
+            at(-0.55, packed, z),
+            at(0.55, packed, z),
+            at(0.55, 0., z),
+        ]
     });
     let graph = Graph {
         axes: ["millimetres of new snow", "share of the ridge left to see"],
@@ -808,9 +813,9 @@ pub fn print_under_snow() -> Scene {
     let mut last_sampled = 0.;
     let mut scene = Scene::new(
         world,
-        "The amber line marks the packed soil. Snow builds on the print and ridge, then is dug away. Each stripe on the stake is 5 cm.",
+        "The amber frames mark the packed soil. Snow builds on the print and ridge, then is dug away. Each stripe on the stake is 5 cm.",
         LASTS,
-        view(at(0.05, surface + 0.10, 0.), 1.75, -0.82, 0.42),
+        view(at(0.05, surface + 0.10, 0.), 1.68, -0.36, 0.72),
         graph,
         move |world, seen, dt| {
             let [starts, ends, digs] = TIMES;
@@ -868,7 +873,7 @@ pub fn print_under_snow() -> Scene {
     }
     scene.play.seen.bodies = vec![Body {
         form: skin(&stake, 1.),
-        at: at(0.38, surface, -0.32),
+        at: at(-0.51, surface, 0.48),
         turn: FLAT,
     }];
     scene.play.seen.outlines = datum.into();
@@ -1173,6 +1178,19 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let first = bed(&world);
+        let datum = play.seen.outlines.clone();
+        let packed = world.sample(at(-0.3, 0., 0.)).height;
+        for frame in &datum {
+            let ys: Vec<_> = frame
+                .iter()
+                .map(|p| p.relative_to(Location::ZERO)[1])
+                .collect();
+            assert_eq!(
+                ys,
+                [0., packed, packed, 0.],
+                "datum needs two feet on the apron"
+            );
+        }
         let tread = tread_heights(&world);
         assert!(tread.iter().any(|&y| y.abs() > 0.001));
         assert!(first.iter().any(|&y| y < 0.297));
@@ -1192,6 +1210,7 @@ mod tests {
                 .map(|(a, b)| (a - b).abs())
                 .fold(0., f64::max);
             assert!(worst < 1e-5, "soil moved {worst} m under {depth} m");
+            assert_eq!(play.seen.outlines, datum, "the soil datum moved");
             assert!(
                 tread_heights(&world) == tread,
                 "tread changed under {depth} m"

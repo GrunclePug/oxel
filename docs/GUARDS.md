@@ -116,7 +116,7 @@ world snapshot, propagation paths and mixer as a live game.
 - `snowfall_leaves_the_packed_floor_and_buried_tread_in_place` and
   `fresh_snow_preserves_a_track_pressed_into_old_snow` compare soil, rut
   profile and the stored tread across 5, 10 and 20 cm of fresh snow. The
-  first also checks the same floor after excavation.
+  first also checks the feet of the fixed marker and the floor after excavation.
 - `the_ridge_sinks_into_the_snow_as_in_its_rig_and_comes_back` checks
   the independent 249 mm spacing after 255 mm of snow and after digging.
 
