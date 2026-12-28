@@ -401,3 +401,104 @@ fn tyres_reach_the_far_ear_and_obey_a_screen() {
     assert!((3. ..6.).contains(&(right / left)));
     assert!(power(1.)[1] < 0.07 * right);
 }
+
+#[test]
+#[ignore = "set OXEL_LISTEN to an existing directory"]
+fn pickup_leaving_the_ford() {
+    use std::io::Write;
+    let options = Options::parse_from(["lab", "--map", "lake", "--site", "ford"]);
+    let mut field = Field::new(options.map, options.site().unwrap(), 42, None);
+    field.patient = true;
+    let pickup = &FLEET[0];
+    let crafts = [(pickup, (pickup.build)())];
+    let mut contacts = Contacts::default();
+    let mut trace = std::fs::File::create(out().join("ford.tsv")).unwrap();
+    writeln!(trace, "time\tx\ty\tz\twater\trpm\thits\timpulse\tkg\tdiameter\tseconds\twet_ns\tstones\twheels\tmix\tengine\tspray\trunoff\tlake").unwrap();
+    let mut players = ["ford", "engine", "spray", "runoff", "lake"].map(|name| {
+        let (tx, mixer) = Playback::new(Traffic::<SLOTS>::default());
+        (name, tx, mixer, Vec::new())
+    });
+    let Command::Orders(mut drive) = orders(false) else {
+        unreachable!()
+    };
+    drive.helm.controls.tyre = oxel_ground::TyreKind::OffRoad;
+    drive.helm.controls.four_wheel_drive = true;
+    let mut previous = field.world.diagnostics();
+    let mut last_discharge = None;
+    for i in 0..1200 {
+        drive.helm.controls.throttle = f64::from(i < 360);
+        drive.helm.controls.brake = i >= 360;
+        drive.helm.controls.engine_off = i >= 900;
+        field.command(vec![Command::Orders(drive)]);
+        assert!(field.step(1. / 60.));
+        let report = field.state();
+        let shown = &report.crafts[report.helm];
+        let centre = shown.at;
+        assert!(report.obstacles[shown.obstacle.expect("pickup body")].own);
+        let mut ear = eye(centre, DQuat::from_array(shown.turn), 6.5, 0.24, -0.31);
+        ear.follows = Some((pickup, ear.at.relative_to(centre)));
+        let (tick, mix) = ear.hear(&field.world, &crafts, &report, None, &mut contacts);
+        let [x, y, z] = centre.relative_to(Location::ZERO);
+        let d = field.world.diagnostics();
+        let dp = DVec3::from(d.spray_impulse_ns) - DVec3::from(previous.spray_impulse_ns);
+        let [kg, diameter, seconds] = shown
+            .runoff
+            .map_or([0.; 3], |r| [r.kg, r.diameter, r.seconds]);
+        if kg > 0. {
+            last_discharge = Some(i);
+        }
+        write!(
+            trace,
+            "{:.6}\t{x:.4}\t{y:.4}\t{z:.4}\t{:.5}\t{:.1}\t{}\t{:.8}\t{kg:.10}\t{diameter:.8}\t{seconds:.7}",
+            (i+1) as f64 / 60., field.world.sample(centre).water,
+            tick.machines[0].drive.hz*20., d.spray_hits-previous.spray_hits, dp.length()
+        ).unwrap();
+        write!(
+            trace,
+            "\t{:.7}\t{}\t{}",
+            d.wet_ns - previous.wet_ns,
+            d.solid_hits - previous.solid_hits,
+            d.wheel_hits - previous.wheel_hits
+        )
+        .unwrap();
+        previous = d;
+        for (name, tx, playback, pcm) in &mut players {
+            let mut tick = tick;
+            if *name != "lake" {
+                tick.sound.animals = 0.;
+                tick.sound.weather = 0.;
+                tick.weather = Weather::default();
+            }
+            if !matches!(*name, "ford" | "lake") {
+                tick.sound.tyres = 0.;
+                tick.sound.engine = f64::from(*name == "engine");
+                tick.sound.knocks = f64::from(*name == "spray");
+                tick.sound.water = f64::from(*name != "engine");
+            }
+            tx.write((tick, mix));
+            let mut block = [0.; 1600];
+            playback.fill(&mut block);
+            pcm.extend(block);
+            write!(trace, "\t{:.3}", power(&block)).unwrap();
+        }
+        writeln!(trace).unwrap();
+    }
+    let tail = |i: usize| power(&players[i].3[2 * RATE * 12..2 * RATE * 15]);
+    let difference = tail(1) - tail(2);
+    if last_discharge.is_some_and(|i| i >= 300) {
+        assert!(
+            players[3].3[2 * RATE * 5..]
+                .iter()
+                .any(|x| x.abs() > 0.0001),
+            "silent runoff"
+        );
+    }
+    for (name, _, _, pcm) in players {
+        wav::write(&out().join(format!("{name}.wav")), &pcm).unwrap();
+        println!("{name} tail {:.2} dBFS", power(&pcm[2 * RATE * 8..]));
+    }
+    assert!(
+        difference >= 16.,
+        "spray only {difference:.1} dB below the idling engine"
+    );
+}

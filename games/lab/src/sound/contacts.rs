@@ -42,6 +42,7 @@ pub(super) struct Contacts {
     pub screens: [oxel_audio::occlusion::Screen; FLEET.len()],
     pub surroundings: super::air::Surroundings,
     pub animals: super::animals::Animals,
+    pub drips: [super::runoff::Drips; FLEET.len()],
     previous: Option<Time>,
     steps: Option<(u64, [bool; 2])>,
     // The outboards share one lever at the helm.
@@ -120,35 +121,31 @@ impl Contacts {
         }
     }
 
-    pub fn pickup(&mut self, world: &Domain, path: Path) {
+    /// Return the force of entry and drag while water hits the pickup.
+    pub fn pickup(&mut self, world: &Domain, path: Path) -> f64 {
         let d = world.diagnostics();
         let Some(old) = self.debris.replace(d) else {
-            return;
+            return 0.;
         };
-        let change = |j: [f64; 3], was: [f64; 3]| (DVec3::from(j) - DVec3::from(was)).length();
         let panels = |d: Diagnostics| d.solid_hits.saturating_sub(d.wheel_hits);
-        for (water, count, impulse) in [
-            (
-                false,
-                panels(d).saturating_sub(panels(old)),
-                change(d.solid_impulse_ns, old.solid_impulse_ns),
-            ),
-            (
-                true,
-                d.spray_hits.saturating_sub(old.spray_hits),
-                change(d.spray_impulse_ns, old.spray_impulse_ns),
-            ),
-        ] {
-            if count > 0 {
-                self.events.record(
-                    path,
-                    Event::Debris {
-                        water,
-                        count,
-                        impulse,
-                    },
-                );
-            }
+        let count = panels(d).saturating_sub(panels(old));
+        if count > 0 {
+            let impulse = DVec3::from(d.solid_impulse_ns) - DVec3::from(old.solid_impulse_ns);
+            self.events.record(
+                path,
+                Event::Debris {
+                    water: false,
+                    count,
+                    impulse: impulse.length(),
+                },
+            );
+        }
+        // Recoil includes the weight of the film and particles can hit
+        // the panels repeatedly long after the wheels leave the water.
+        if d.spray_hits > old.spray_hits && d.time > old.time {
+            (d.wet_ns - old.wet_ns) / (d.time - old.time)
+        } else {
+            0.
         }
     }
 

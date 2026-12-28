@@ -76,9 +76,30 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 - `field_recordings_join_without_allocating_in_playback` runs all layers through their first overlaps on the audio thread.
 - `depth_and_speed_choose_the_water_at_each_patch` checks quiet water, a brook, a deep current, rapids and falling water.
 - `a_turn_exchanges_windward_and_lee_ears_and_a_cab_shields_both` checks 5, 16 and 32 m/s from either side. The near ear has a 1 to 4 dB advantage, a little more at high frequencies. Closed glass shields both ears.
-- `a_single_patch_at_the_side_reaches_both_ears` checks a single lateral source such as a brook or reeds. The far ear hears it and total power is preserved. `a_river_surrounds_a_near_ear_and_shrinks_in_the_distance` checks the direction and energy of a half-screened river.
+- `a_single_patch_at_the_side_reaches_both_ears` checks a single lateral source such as a brook or reeds. The far ear hears it and total power is preserved.
 - `the_first_gust_has_no_sharp_click` checks for a two-millisecond snap in the windward ear as the wind rises.
 - `a_wall_shelters_the_ear_but_its_own_body_does_not` checks a crossing, a miss and an endpoint inside a solid.
+
+### Water leaving a vehicle
+
+- `drops_and_trickles_start_and_stop_in_silence` checks the ends, levels,
+  duration and size of both banks. `recorded_water_uses_the_water_control_and_allocates_nothing`
+  switches takes, mutes the water and counts allocations in playback.
+- [Water on the bodywork](../games/lab/src/sound/runoff.rs) has five checks.
+  `size_and_elapsed_discharge_set_the_drops` compares releases in batches
+  of a quarter second and at 30, 60 and 144 Hz, from single drops to mist.
+  `a_stream_never_repeats_the_same_take_twice_running` checks variation.
+  `a_release_is_heard_once_and_fades_on_dry_ground` checks a pause, the
+  fall, stereo direction and the end of the sound.
+  `crossing_a_ford_keeps_the_same_rhythm_at_each_step_rate` dates each
+  join in a continuous wash. `the_same_water_reaches_the_listener_at_each_step_rate`
+  compares energy and the loudest sample at 30, 60 and 144 Hz.
+- Set `OXEL_LISTEN` to an existing directory and run the ignored
+  `pickup_leaving_the_ford` from the lab. The pickup accelerates for
+  six seconds on Lake, brakes for nine, then switches off for five.
+  From seconds 12 to 15 the water and impacts together must be at least
+  16 dB below idle. The test saves the drive, the surrounding sounds,
+  isolated tracks and a table of discharges, hits and levels.
 
 ## Sound around obstacles
 

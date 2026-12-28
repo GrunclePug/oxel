@@ -8,6 +8,9 @@ use crate::{
 };
 use glam::Vec3;
 
+/// Source credits and licences for the wind and water banks.
+pub const CREDIT: &str = include_str!("../recordings/NOTICES.md");
+
 #[derive(Clone, Copy, Default)]
 pub struct Weather {
     /// Relative air velocity in head axes (right, up, forward), m/s.

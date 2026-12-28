@@ -197,7 +197,7 @@ pub struct Options {
     pub no_hud: bool,
     #[command(flatten)]
     pub film: Film,
-    /// Print the credits of the embedded models and animal calls and exit.
+    /// Print the credits of the embedded models and field recordings and exit.
     #[arg(long)]
     pub credits: bool,
 }

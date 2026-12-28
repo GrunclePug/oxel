@@ -1,5 +1,5 @@
 //! Short mono field recordings, each on its own moving path to the listener.
-//! Habitat, activity and the choice of take belong to the simulation.
+//! Timing, activity and the choice of take belong to the simulation.
 use super::{Path, RATE, Route};
 
 /// Source credits and licences for the embedded calls.
@@ -24,6 +24,8 @@ pub enum Kind {
     Cricket,
     Grasshopper,
     Wings,
+    Drip,
+    Trickle,
 }
 
 impl Kind {
@@ -44,6 +46,8 @@ impl Kind {
             Self::Cricket => include_bytes!("../../recordings/calls/cricket.bank"),
             Self::Grasshopper => include_bytes!("../../recordings/calls/grasshopper.bank"),
             Self::Wings => include_bytes!("../../recordings/calls/wings.bank"),
+            Self::Drip => include_bytes!("../../recordings/drips.bank"),
+            Self::Trickle => include_bytes!("../../recordings/trickles.bank"),
         }
     }
 
@@ -250,6 +254,25 @@ mod tests {
             }
         }
         assert!(size < 5_000_000, "{size} bytes");
+    }
+
+    #[test]
+    fn drops_and_trickles_start_and_stop_in_silence() {
+        assert!(Drip.bank().len() + Trickle.bank().len() < 400_000);
+        for kind in [Drip, Trickle] {
+            assert!(kind.variants() >= 10);
+            for i in 0..kind.variants() {
+                let take = kind.take(i);
+                assert_eq!(take.pressure(0), 0.);
+                assert_eq!(take.pressure(take.frames() - 1), 0.);
+                let seconds = if kind == Drip { 0.1..0.2 } else { 0.4..0.6 };
+                assert!(seconds.contains(&take.seconds()));
+                let peak = (0..take.frames())
+                    .map(|n| take.pressure(n).abs())
+                    .fold(0., f32::max);
+                assert!((0.3..0.9).contains(&peak), "{kind:?} {i} peak {peak}");
+            }
+        }
     }
 
     #[test]

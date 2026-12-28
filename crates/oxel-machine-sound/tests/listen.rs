@@ -782,3 +782,38 @@ fn changing_and_stopping_animal_calls_never_allocates() {
     assert_eq!(stats.count_total, 0);
     assert!(peak > 0.01 && block.iter().all(|&x| x == 0.));
 }
+
+#[test]
+fn recorded_water_uses_the_water_control_and_allocates_nothing() {
+    use oxel_audio::live::calls::{Calls, Kind};
+    let (mut tx, mut playback) = Playback::new(Traffic::<1>::default());
+    let path = Path::new(&Listener::default(), DVec3::X * 5., DVec3::ZERO, false);
+    let mut tick = Tick::default();
+    tick.sound.animals = 0.;
+    tick.sound.knocks = 0.;
+    let mut block = [0.; 1600];
+    let mut peak = [0_f32; 2];
+    let stats = allocation_counter::measure(|| {
+        for i in 0..120 {
+            tick.runoff = Calls::default();
+            for (j, kind) in [Kind::Drip, Kind::Trickle].into_iter().enumerate() {
+                tick.runoff.push(
+                    i / 15 * 2 + j as u64,
+                    path,
+                    kind.take((i / 15) as u8),
+                    0.,
+                    0.02,
+                );
+            }
+            tick.sound.water = f64::from(i < 60);
+            tx.write((tick, mix()));
+            playback.fill(&mut block);
+            if !(60..70).contains(&i) {
+                let p = &mut peak[usize::from(i >= 70)];
+                *p = block.iter().fold(*p, |a, x| a.max(x.abs()));
+            }
+        }
+    });
+    assert_eq!(stats.count_total, 0);
+    assert!(peak[0] > 0.001 && peak[1] == 0., "{peak:?}");
+}

@@ -46,6 +46,7 @@ fn main() -> anyhow::Result<()> {
             truck::pickup::CREDIT,
             oxel_vehicle_render::CREDIT,
             oxel_walker::draw::CREDIT,
+            oxel_audio::weather::CREDIT,
             oxel_audio::live::calls::CREDIT,
         ];
         println!("{}", own.join("\n"));

@@ -4,6 +4,7 @@ mod air;
 mod animals;
 mod banks;
 mod contacts;
+mod runoff;
 #[cfg(test)]
 mod tests;
 mod water;
@@ -233,6 +234,21 @@ impl Ears {
                     fire.add(&jet.plume);
                 }
             }
+            if let Some(i) = slot {
+                let spray = if card.is_pickup() {
+                    contacts.pickup(world, path(shown.at, false))
+                } else {
+                    0.
+                };
+                contacts.drips[i].hear(
+                    now,
+                    i,
+                    shown,
+                    spray,
+                    |p| path(p, submerged(world, p)),
+                    &mut tick.runoff,
+                );
+            }
             match craft.source(world) {
                 Some(Source::Boots(who)) => contacts.boots(world, who, path),
                 Some(Source::Bench(wrench)) => contacts.wrench(card, wrench, path(shown.at, false)),
@@ -263,9 +279,6 @@ impl Ears {
                             }
                         }
                         tick.machines[i] = machine;
-                        if card.is_pickup() {
-                            contacts.pickup(world, route);
-                        }
                     }
                 }
                 Some(Source::Water(boat)) => {

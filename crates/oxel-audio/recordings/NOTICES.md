@@ -28,3 +28,19 @@ each take.
 To rebuild, decode each preview in a separate directory named for its
 Freesound number with `ffmpeg -i source.mp3 -ar 24000 -ac 1 -f f32le source.raw`.
 Run [pack.py](pack.py) with NumPy and SciPy from the parent of those directories.
+
+## Water leaving vehicles
+
+The `drips` and `trickles` banks use
+[Carwash at night, just after washing with water burble running off, drops](https://freesound.org/people/felix.blume/sounds/685236/)
+by felix.blume, [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
+We took twelve individual drops and eleven short runs of water from the
+first 47 seconds of the [MP3 preview](https://cdn.freesound.org/previews/685/685236_1661766-hq.mp3).
+We mixed to mono, reduced the traffic and cricket sounds, faded the ends
+and adjusted levels. These banks use the same signed 16-bit PCM and
+offset table as the animal calls.
+
+To rebuild, decode the preview into `685236/source.raw` with
+`ffmpeg -i 685236/source.mp3 -ar 24000 -ac 1 -f f32le 685236/source.raw`.
+Run [runoff.py](runoff.py) with NumPy and SciPy from the parent of
+`685236`. It lists the exact cuts.

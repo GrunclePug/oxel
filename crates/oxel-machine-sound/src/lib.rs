@@ -51,7 +51,7 @@ params! {
         pub tyres: f64 = 1., "tyres" [0.0..=2., unit::PERCENT, 0.05];
         /// Knocks, boots, gear levers, breaking wood and tools.
         pub knocks: f64 = 1., "impacts and steps" [0.0..=2., unit::PERCENT, 0.05];
-        /// Bow wave, splashes and wake.
+        /// Bow wave, splashes, runoff and wake.
         pub water: f64 = 1., "water" [0.0..=2., unit::PERCENT, 0.05];
         /// Rockets and flames.
         pub fire: f64 = 1., "rockets and fire" [0.0..=2., unit::PERCENT, 0.05];
@@ -314,6 +314,8 @@ pub struct Tick<const N: usize> {
     pub machines: [Machine; N],
     pub weather: Weather,
     pub calls: calls::Calls,
+    /// Water leaving the bodywork, on the water level control.
+    pub runoff: calls::Calls,
     pub enclosed: bool,
     pub events: Events,
     pub water: Water,
@@ -326,6 +328,7 @@ impl<const N: usize> Default for Tick<N> {
             machines: [Machine::default(); N],
             weather: Weather::default(),
             calls: Default::default(),
+            runoff: Default::default(),
             enclosed: false,
             events: Events::default(),
             water: Water::default(),
@@ -391,6 +394,7 @@ pub struct Traffic<const N: usize> {
     slots: Box<[Running]>,
     air: Air,
     calls: calls::Voices,
+    runoff: calls::Voices,
     echoes: outdoors::Return,
     gains: [f32; 7],
     target: [f32; 7],
@@ -415,6 +419,7 @@ impl<const N: usize> Default for Traffic<N> {
             slots,
             air: Air::default(),
             calls: Default::default(),
+            runoff: Default::default(),
             echoes: Default::default(),
             gains: [0.; 7],
             target: [0.; 7],
@@ -449,6 +454,7 @@ impl<const N: usize> Scene for Traffic<N> {
         if self.knocks.tune(&tick.events) {
             self.air = Air::default();
             self.calls = Default::default();
+            self.runoff = Default::default();
             self.echoes.reset();
             self.water.reset();
             for fire in &mut self.fires {
@@ -485,6 +491,7 @@ impl<const N: usize> Scene for Traffic<N> {
         }
         self.air.tune(tick.weather);
         self.calls.tune(&tick.calls);
+        self.runoff.tune(&tick.runoff);
         if self.water.aim(tick.water.path) {
             self.surf = Surf::default();
         }
@@ -504,6 +511,7 @@ impl<const N: usize> Scene for Traffic<N> {
         let [engine, road, weather, knocks, water, fire, animals] = self.gains;
         let mut frame = self.air.mix(weather, water);
         self.calls.mix(&mut frame, animals);
+        self.runoff.mix(&mut frame, water);
         for (ear, hit) in frame.iter_mut().zip(self.knocks.sample()) {
             *ear += knocks * hit;
         }
