@@ -189,10 +189,13 @@ const TRADES: [f64; 2] = [0.25, 1. / 31.];
 /// Slower than this it hardly moves, m/s and rad/s.
 const STANDS: f64 = 0.3;
 
+/// Where a part is and how it is turned.
+type Stand = (Location, [f64; 4]);
+
 struct Dress {
     /// Seconds since its coats last changed, and where its parts were in the last tick.
     waits: f64,
-    was: Vec<(Location, [f64; 4])>,
+    was: Vec<Stand>,
     card: &'static Card,
     placed: u64,
     /// One for each part, where that has a surface.
@@ -260,7 +263,7 @@ impl Dress {
     fn trades(&mut self, craft: &Shown, dt: f64, moved: bool) -> Option<f64> {
         let now = (0..self.worn.len()).map(|part| craft.place(part));
         let now: Vec<_> = now.collect();
-        let goes = |(a, b): (&(Location, [f64; 4]), &(Location, [f64; 4]))| {
+        let goes = |(a, b): (&Stand, &Stand)| {
             let way = DVec3::from(a.0.relative_to(b.0)).length();
             let turn = DQuat::from_array(a.1).angle_between(DQuat::from_array(b.1));
             way.max(turn) > STANDS * dt

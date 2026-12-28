@@ -288,7 +288,9 @@ fn read(ask: &Request) -> Vec<Piece> {
                 size: size.map(|n| n as u32),
                 planes: std::array::from_fn(|p| {
                     texels
-                        .chunks_exact(TEXEL)
+                        .as_chunks::<TEXEL>()
+                        .0
+                        .iter()
                         .flat_map(|t| &t[4 * p..4 * p + 4])
                         .copied()
                         .collect()
