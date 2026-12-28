@@ -106,7 +106,7 @@ fn upright(q: Quat) -> Quat {
 
 /// A whole number near `n` that averages to it over many parcels. The same
 /// parcel gets the same one in every frame.
-fn whole(n: f32, id: u32) -> f32 {
+pub(super) fn whole(n: f32, id: u32) -> f32 {
     let dice = (id.wrapping_mul(0x9e37_79b9) >> 8) as f32 / (1 << 24) as f32;
     (n + dice).floor()
 }

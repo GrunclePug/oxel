@@ -241,12 +241,14 @@ fn drop_corner(parcel:u32, i:u32, corner:u32)->ThrownOut {
     let d=&thrown[parcel];
     if i>=(*d).tag.w { return thrown_none(); }
     let dice=body_dice((*d).tag.x+0x3d2c1b7u,i);
-    // A single drip has its measured diameter and follows its simulated path.
-    // Only a parcel of spray has a spread of sizes and a spread of paths.
+    // A falling drip or row of drips already has a measured size.
+    // Only spray from the breakup of a sheet needs the size distribution.
     var wet=(*d).place.w;
     var shown=(*d).silt.w;
     var p=(*d).place.xyz;
-    if (*d).crowd.y>0. {
+    if (*d).crowd.y==0. {
+        if (*d).crowd.x>1. { p=drop_place(parcel,i); }
+    } else {
         // Their number falls e times with each third of the mean size. The
         // largest comes first, so a closer look only adds smaller ones.
         wet=min(-(*d).velocity.w*log(min((f32(i)+dice.y)/(*d).crowd.x,1.)),LARGEST_DROP);
