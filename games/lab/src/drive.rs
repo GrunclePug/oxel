@@ -485,7 +485,7 @@ impl Desk {
     /// The sky of its own that the player wants, if any.
     pub fn passes(&self) -> Option<Passes> {
         let w = &*self.weather;
-        w.passes.then(|| Passes {
+        w.passes.then_some(Passes {
             day: w.day,
             hour: w.hour / HOUR.one,
             pace: w.pace,

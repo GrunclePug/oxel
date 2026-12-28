@@ -159,7 +159,7 @@ pub fn sides(points: &[[f64; 3]]) -> Vec<Side> {
             let middle = from + 0.5 * step;
             let hits = edges().filter_map(|[a, b]| {
                 let ([u, v], [s, t]) = (flat(a), flat(b));
-                ((u < middle) != (s < middle)).then(|| v + (t - v) * (middle - u) / (s - u))
+                ((u < middle) != (s < middle)).then_some(v + (t - v) * (middle - u) / (s - u))
             });
             let ends = hits.fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], v| {
                 [a.min(v), b.max(v)]

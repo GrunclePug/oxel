@@ -134,7 +134,7 @@ pub fn strewn(
     });
     let mut laid: Vec<Thing> = vec![];
     let mut near: BTreeMap<[i64; 2], Vec<usize>> = BTreeMap::new();
-    let most = wanted.first().map_or(1., &size);
+    let most = wanted.first().map_or(1., size);
     let square = |at: [f64; 2]| at.map(|v| (v / (2. * most)).floor() as i64);
     for thing in wanted {
         let [i, k] = square(thing.at);
