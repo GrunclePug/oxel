@@ -658,6 +658,38 @@ pub(crate) fn falls(t: &Patch, i: usize, inside: impl Fn(&Patch, usize) -> bool)
         .fold(0., f64::max)
         / t.spacing()
 }
+/// In an open pool a small gradient need not last a whole turn.
+/// Even if all the local kinetic energy went into lifting the water,
+/// would the crests and their reflections still be below sight?
+fn below_sight(t: &Patch, gravity: f64) -> bool {
+    let Some(pool) = t.pool else { return false };
+    if t.far == 1.
+        || t.contacted
+        || t.wake.is_some()
+        || t.forcing_site
+        || t.draining
+        || t.film.any()
+    {
+        return false;
+    }
+    let mut low = f64::INFINITY;
+    let mut high = f64::NEG_INFINITY;
+    for (i, c) in t.data.iter().enumerate() {
+        let w = &c.env.water;
+        if w.depth <= FILM || w.cargo[0] > FROTH {
+            return false;
+        }
+        let rise = t.stage(i) - pool;
+        let height = (t.far * FELT[0]).min(w.depth * FELT[1]);
+        if rise * rise + w.depth * (w.vx * w.vx + w.vz * w.vz) / gravity > height * height {
+            return false;
+        }
+        low = low.min(rise);
+        high = high.max(rise);
+    }
+    high - low <= t.spacing() * LEAN * t.far
+}
+
 /// Mean depth and level of the pool in a tile, and how much the plane through its
 /// surface leans.
 fn tilt(t: &Patch, inside: impl Fn(&Patch, usize) -> bool) -> (f64, f64, f64) {
@@ -1510,7 +1542,8 @@ impl Dynamics {
                 }
                 let mark = *tile.mark.get_or_insert(level);
                 let turns = tile.still < 2. * water.turn_s
-                    && carries_wave(deep, water.turn_s * gravity * lean, tile.far, || 0.);
+                    && carries_wave(deep, water.turn_s * gravity * lean, tile.far, || 0.)
+                    && !(pool && !precipitating && !inlet && below_sight(tile, gravity));
                 if turns || deep > 0. && (level - mark).abs() > FELT[0] * tile.far {
                     stirs = if turns {
                         crate::unrest::Stirs::Turn
@@ -1889,6 +1922,52 @@ mod tests {
         c.env.begin_contact();
         assert_eq!(c.env.head(), 0.);
         assert_eq!(c.env.previous_displacement, 0.2);
+    }
+
+    #[test]
+    fn a_distant_pool_can_rest_at_an_invisible_turn() {
+        // The clock sees the same small lean at every visit. Multiplying
+        // it by the whole turn time would predict a much larger wave.
+        for (distance, rise, rests) in
+            [(0., 0.0005, false), (40., 0.0005, true), (40., 0.01, false)]
+        {
+            for dt in [1. / 60., 0.037] {
+                let mut map = Atlas::new(Site::new(std::sync::Arc::new(|_: [f64; 2]| {
+                    crate::Column {
+                        height: -4.,
+                        water_level: Some(0.),
+                        ..Default::default()
+                    }
+                })));
+                let k = map.ensure([0, 0], 3);
+                let t = &mut map.patches[k];
+                assert_eq!(t.pool, Some(0.));
+                t.runs = true;
+                t.still = 0.;
+                t.far = faded(distance);
+                t.rouse();
+                for (i, c) in t.data.iter_mut().enumerate() {
+                    let w = &mut c.env.water;
+                    w.depth += if i % 2 == 0 { -rise } else { rise };
+                    w.vz = 0.001;
+                }
+                t.touch(1);
+                let mut dynamics = Dynamics::default();
+                let mut d = Diagnostics::default();
+                while map.now < Patch::AWAKE + 2. * dt {
+                    dynamics.sources(&mut map, Environment::default(), dt, &mut d);
+                    map.now += dt;
+                }
+                let t = &map.patches[k];
+                assert_eq!(t.rests(), rests, "{distance} m, rise {rise}, dt {dt}");
+                assert_eq!(d.dynamic_tiles, usize::from(!rests));
+                for (i, c) in t.data.iter().enumerate() {
+                    let h = 4. + if i % 2 == 0 { -rise } else { rise };
+                    let w = &c.env.water;
+                    assert_eq!([w.depth, w.vx, w.vz], [h, 0., 0.001]);
+                }
+            }
+        }
     }
 
     #[test]
