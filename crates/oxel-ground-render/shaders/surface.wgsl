@@ -954,7 +954,11 @@ fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32, geo_var:f32, le
     w.bed=normalize(s.bed.xyz);
     w.depth=min(s.p.w,w.p.y-s.rim.x/max(s.rim.y,1e-6));
     w.edge=edge;
-    w.cut=s.rim.y<0.99999 && w.n.y<0.3;
+    // At a front the mesh lowers a partly filled cell towards the
+    // bed. Either sign of its remaining depth sees the same cut.
+    // Compare before adding wind and wakes, which can also lower it.
+    let shown=(s.level-s.p.y)+s.p.w;
+    w.cut=w.n.y<0.3 && (s.rim.y<0.99999 || shown<s.bed.w-1e-5);
     if w.cut {
         w.n=normalize(vec3f(w.n.x,0.,w.n.z));
         w.bed=vec3f(0.,1.,0.);

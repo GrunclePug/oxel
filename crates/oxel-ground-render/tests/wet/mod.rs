@@ -735,6 +735,41 @@ fn a_cutaway_looks_through_the_side_of_the_pool() {
     );
 }
 
+/// At a wall over a level bed the outermost post is half full. The
+/// front ends close to the floor. A small eddy cannot turn a strip
+/// of the section into a waterfall.
+#[test]
+fn a_flat_tank_has_one_continuous_section() {
+    let mut stage = Stage::new();
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
+        return vec3f(select(0.,1.,w.cut),abs(w.n.z),1.);
+    }",
+    );
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let camera = Orbit {
+        target: Location::new(0., 0.5, 0.),
+        ..view(0., 2.)
+    };
+    stage.world = Domain::new_empty(|[x, z]: [f64; 2]| Column {
+        height: 0.,
+        water_level: (z >= 0.).then_some(1. + 0.004 * (8. * x).sin()),
+        ..Default::default()
+    });
+    let image = stage.seen(&camera, SIZE, &[]).unwrap();
+    let cut = (40..SIZE[0] - 40)
+        .map(|x| image.get_pixel(x, SIZE[1] / 2))
+        .filter(|p| p[0] > 230 && p[1] > 230 && p[2] > 220)
+        .count();
+    assert!(
+        cut > 390,
+        "{cut} of 400 pixels show the cut through the tank"
+    );
+}
+
 /// Water going over a ledge used to draw its full pattern in a single
 /// cell and stretch that cell down the whole drop.
 #[test]
