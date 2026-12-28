@@ -74,3 +74,4 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | Crate | Test | What it checks |
 | --- | --- | --- |
 | oxel-hydro | `a_current_only_loads_chunks_the_sediment_reaches` | Clean water crossing a seam leaves the receiving chunk without sediment storage. A real load crosses, with water and sediment conserved. |
+| oxel-ground | `only_a_nearby_ripple_needs_the_finer_grid` | A 1 cm ripple needs finer cells nearby and can widen at 80 m without losing water. |

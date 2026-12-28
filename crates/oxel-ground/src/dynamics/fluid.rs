@@ -755,7 +755,9 @@ impl Fluid {
             let bend = spread.bend(t.spacing() * (n - 1) as f64);
             t.pace.bend = bend.max(t.pace.bend * (1. - dt).max(0.));
             // It must be twice as bent to get its finer cells back.
-            let most = BEND * if t.level > 2 { 2. } else { 1. };
+            // A chord can miss as much of the crest as a ripple that
+            // would be invisible here. Keep the near limit at every shore.
+            let most = BEND * t.far * if t.level > 2 { 2. } else { 1. };
             let deep = t.data.iter().all(|c| c.env.water.depth > super::FILM);
             let smooth = deep && !t.contacted && t.pace.bend < most;
             block.refit |= t.level > 1 && smooth != t.pace.smooth;
@@ -964,6 +966,37 @@ mod tests {
             flow.advance(map, &graph, Location::ZERO, 1. / 60., &mut trace);
         }
         trace
+    }
+
+    #[test]
+    fn only_a_nearby_ripple_needs_the_finer_grid() {
+        for (distance, smooth) in [(0., false), (80., true)] {
+            let mut map = Atlas::new(Site::new(Arc::new(|_: [f64; 2]| crate::Column {
+                height: -2.,
+                water_level: Some(0.),
+                ..Default::default()
+            })));
+            let k = map.ensure([0, 0], 2);
+            let t = &mut map.patches[k];
+            t.far = super::super::faded(distance);
+            t.rouse();
+            t.data[5].env.water.depth += 0.01;
+            let volume =
+                |t: &Patch| t.area() * t.data.iter().map(|c| c.env.water.depth).sum::<f64>();
+            let before = volume(t);
+            let d = evolve(&mut map, 2);
+            assert!(d.transferred_m3 > 0.);
+            let t = &mut map.patches[k];
+            assert_eq!(
+                t.pace.smooth, smooth,
+                "at {distance} m, bend {}",
+                t.pace.bend
+            );
+            if smooth {
+                t.adapt(3);
+            }
+            assert!((volume(t) - before).abs() < 1e-12);
+        }
     }
 
     #[test]
