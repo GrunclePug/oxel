@@ -48,6 +48,11 @@ world snapshot, propagation paths and mixer as a live game.
   of identical pulses gives zero and uncorrelated noise approaches one.
 - `starter_overrun_and_limiter_follow_fuel_without_losing_speed` checks
   the distinction between a moving crank and a firing engine.
+# Vehicle coats
+
+- `oxel-lab` → `a_drip_reports_the_water_that_left_only_once` matches the amount, interval, diameter and origin reported to sound to the lost mass, excluding evaporation. A paused update must not repeat it.
+- `oxel-coat-render` → `a_frame_touches_each_changing_tile_once` and `the_card_keeps_both_endpoints_and_writes_all_gutters` count changed tiles and read the texture back on the card. Two parts blend forwards and backwards, become clean and regain a skipped state. Reusing endpoints sends no pixels. `snow_reprojects_to_the_last_picture_on_paint_and_glass` checks motion across the same transfer.
+
 # Rendering guards
 
 Run these with the simulation profile of nextest.

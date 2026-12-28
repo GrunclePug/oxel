@@ -107,7 +107,8 @@ impl Meter {
             end_of_pass_write_index: end,
         })
     }
-    pub(crate) fn compute(
+    /// Timestamp an application compute pass in the same frame as the terrain.
+    pub fn compute(
         &mut self,
         label: &'static str,
     ) -> Option<ComputePassTimestampWrites<'_>> {

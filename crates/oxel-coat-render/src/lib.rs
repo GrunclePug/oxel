@@ -19,6 +19,7 @@
 //! # Ok(()) }
 //! ```
 
+mod blend;
 mod rays;
 mod snapshot;
 pub use snapshot::{Sample, Snapshot};
@@ -29,7 +30,7 @@ use glam::{Affine3A, Mat4, Quat, Vec3};
 use oxel_coat::{Coat, Stuff, Surface, TEXELS, TILE, shapes::Mesh};
 use oxel_ground::Location;
 use oxel_ground_render::{
-    Actors, Ball, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, MOTION,
+    Actors, Ball, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, MOTION, Meter,
     OCCLUDERS, SAMPLES, Scene, View, Visibility, camera::FAR, checked,
 };
 use std::{collections::HashMap, sync::Arc};
@@ -100,14 +101,12 @@ struct Shape {
     /// Its corners and triangles, for whoever refines them.
     raw: (Vec<Corner>, Vec<u32>),
     caster: Option<Caster>,
-    /// The texel that each place of the picture shows, or none.
-    shows: Vec<u32>,
-    /// Tiles that show texels of a tile besides itself.
-    beside: HashMap<u32, Vec<u32>>,
+    /// For each real spot, where else a filtered sample reads it.
+    aliases: Buffer,
 }
 struct Thing {
-    /// Largest lift in each uploaded tile, including aliases and half-float rounding.
-    depth: Vec<f32>,
+    next: Option<Sample>,
+    blend: blend::Layer,
     lift: f32,
     bounds: Ball,
     eye: bool,
@@ -155,7 +154,7 @@ pub struct Coats {
     places: Option<Buffer>,
     placed: Vec<Place>,
     drawn: Vec<usize>,
-    due: Vec<u32>,
+    blend: blend::Batch,
     look: Option<Pipelines>,
 }
 
@@ -193,20 +192,6 @@ impl Coats {
                 indices.push(index);
             }
         }
-        let none = u32::MAX;
-        let there = surface.spots.iter().enumerate();
-        let mut shows: Vec<u32> = there
-            .map(|(i, s)| if s.area > 0. { i as u32 } else { none })
-            .collect();
-        let mut beside: HashMap<u32, Vec<u32>> = HashMap::new();
-        for (place, from) in &surface.aliases {
-            shows[*place as usize] = *from;
-            let [to, of] = [*place, *from].map(|i| i / TEXELS as u32);
-            let others = beside.entry(of).or_default();
-            if to != of && !others.contains(&to) {
-                others.push(to);
-            }
-        }
         let make = |label, usage, contents: &[u8]| {
             gpu.device.create_buffer_init(&util::BufferInitDescriptor {
                 label: Some(label),
@@ -234,8 +219,11 @@ impl Coats {
             vertices: corners.len() as u32,
             soft: None,
             caster: None,
-            shows,
-            beside,
+            aliases: make(
+                "Coat gutters",
+                BufferUsages::STORAGE,
+                bytemuck::cast_slice(&blend::aliases(surface)),
+            ),
             raw: (corners, indices),
         };
         let free = self.shapes.iter().position(Option::is_none);
@@ -329,10 +317,13 @@ impl Coats {
             dimension: TextureDimension::D2,
             format: TextureFormat::Rgba16Float,
             usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::STORAGE_BINDING
                 | TextureUsages::COPY_DST
                 | TextureUsages::COPY_SRC,
             view_formats: &[],
         });
+        let free = self.things.iter().position(Option::is_none);
+        let i = free.unwrap_or(self.things.len());
         let [r, g, b] = paint.colour;
         let numbers = [
             r,
@@ -343,6 +334,10 @@ impl Coats {
             1. / height as f32,
             paint.metal,
             surface.pitch as f32,
+            i as f32,
+            0.,
+            0.,
+            0.,
         ];
         let paint = gpu.device.create_buffer_init(&util::BufferInitDescriptor {
             label: Some("Paint"),
@@ -350,7 +345,8 @@ impl Coats {
             contents: bytemuck::cast_slice(&numbers),
         });
         let new = Thing {
-            depth: vec![0.; surface.tiles()],
+            next: None,
+            blend: blend::Layer::default(),
             lift: 0.,
             bounds: Ball::default(),
             eye: true,
@@ -368,8 +364,6 @@ impl Coats {
             at: None,
             bend: None,
         };
-        let free = self.things.iter().position(Option::is_none);
-        let i = free.unwrap_or(self.things.len());
         if free.is_none() {
             self.things.push(None);
         }
@@ -390,81 +384,35 @@ impl Coats {
     /// that changed since the last time go to the card.
     pub fn show(&mut self, gpu: &Gpu, thing: usize, coat: &Coat, at: Location, turn: [f64; 4]) {
         if let Some(old) = &self.things[thing] {
-            self.show_sample(gpu, thing, old.shown.next(coat), at, turn);
+            let last = old.next.as_ref().unwrap_or(&old.shown);
+            self.show_sample(gpu, thing, last.next(coat), at, turn);
         }
     }
 
     /// Show the snapshot or the blend selected by the same clock as the pose.
     pub fn show_sample(
         &mut self,
-        gpu: &Gpu,
+        _gpu: &Gpu,
         thing: usize,
         sample: Sample,
         at: Location,
         turn: [f64; 4],
     ) {
-        let Some(thing) = &mut self.things[thing] else {
-            return;
-        };
-        let shape = self.shapes[thing.shape].as_ref().expect(KNOWN);
-        thing.at = Some((at, turn));
-        let due = &mut self.due;
-        due.clear();
-        sample.changes(&thing.shown, due);
-        thing.shown = sample;
-        if due.is_empty() {
-            return;
+        if let Some(thing) = &mut self.things[thing] {
+            thing.at = Some((at, turn));
+            thing.next = Some(sample);
+            self.blend.pending = true;
         }
-        thing.changed = true;
-        if let Some(raised) = &mut thing.raised {
-            raised.dirty = true;
-        }
-        for i in 0..due.len() {
-            if let Some(others) = shape.beside.get(&due[i]) {
-                due.extend_from_slice(others);
-            }
-        }
-        due.sort_unstable();
-        due.dedup();
-        let wide = shape.surface.size[0];
-        for &place in due.iter() {
-            let mut texels = [[[half::f16::ZERO; 4]; TEXELS]; LAYERS as usize];
-            for i in 0..TEXELS {
-                let from = shape.shows[place as usize * TEXELS + i];
-                if from != u32::MAX {
-                    for (layer, texel) in texels.iter_mut().zip(thing.shown.pixel(from)) {
-                        layer[i] = texel;
-                    }
-                }
-            }
-            thing.depth[place as usize] = texels[0]
-                .iter()
-                .map(|t| t[0].to_f32().abs())
-                .fold(0., f32::max);
-            gpu.queue.write_texture(
-                TexelCopyTextureInfo {
-                    origin: Origin3d {
-                        x: (place as usize % wide * TILE) as u32,
-                        y: (place as usize / wide * TILE) as u32,
-                        z: 0,
-                    },
-                    ..thing.maps.as_image_copy()
-                },
-                bytemuck::cast_slice(&texels),
-                TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some((TILE * size_of::<Texel>()) as u32),
-                    rows_per_image: Some(TILE as u32),
-                },
-                Extent3d {
-                    width: TILE as u32,
-                    height: TILE as u32,
-                    depth_or_array_layers: LAYERS,
-                },
-            );
-        }
-        thing.lift = thing.depth.iter().copied().fold(0., f32::max);
     }
+
+    /// Send changed endpoints from all parts together. Applications may
+    /// do this explicitly to time the work. Otherwise `prepare` does it.
+    pub fn upload(&mut self, gpu: &Gpu) {
+        if self.blend.pending {
+            self.blend.upload(gpu, &self.shapes, &mut self.things);
+        }
+    }
+
     fn draw(
         &self,
         pass: &mut RenderPass<'_>,
@@ -616,6 +564,7 @@ impl Actors for Coats {
             }
         }
         let device = &kit.gpu.device;
+        self.blend.init(device);
         let occluders = format!("const OCCLUDERS={OCCLUDERS}u;");
         let code = [
             kit.prelude,
@@ -888,7 +837,11 @@ impl Actors for Coats {
         });
         Ok(())
     }
+    fn resolve(&mut self, cmd: &mut CommandEncoder, meter: &mut Meter) {
+        self.blend.resolve(cmd, meter, &mut self.things);
+    }
     fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {
+        self.upload(gpu);
         let Some(look) = &self.look else {
             return;
         };
@@ -898,6 +851,9 @@ impl Actors for Coats {
         for (i, thing) in self.things.iter_mut().enumerate() {
             let Some(thing) = thing else { continue };
             thing.eye = false;
+            if thing.over && thing.shown.clean() {
+                continue;
+            }
             let Some((at, turn)) = thing.at else {
                 continue;
             };

@@ -37,7 +37,7 @@ impl Snapshot {
             }
             let (colours, area) = &mut sums[cell(surface, spot.at, bins)];
             *area += spot.area;
-            let Some(tile) = self.0.tiles.get(&((i / TEXELS) as u32)) else {
+            let Some(tile) = self.0.tiles.get(i / TEXELS).and_then(Option::as_ref) else {
                 continue;
             };
             let [a, b, c] = tile.pixels[i % TEXELS].map(|pixel| pixel.map(half::f16::to_f32));
@@ -98,15 +98,17 @@ impl Snapshot {
                 ICE => pixel[2][0] = x,
                 _ => continue,
             }
-            let tile = tiles.tiles.entry((i / TEXELS) as u32).or_insert_with(|| {
-                Arc::new(Tile {
-                    pixels: [CLEAR; TEXELS],
-                })
-            });
-            Arc::get_mut(tile).expect("unpublished tile").pixels[i % TEXELS] =
-                pixel.map(|p| p.map(half::f16::from_f32));
+            if tiles.tiles.is_empty() {
+                tiles.tiles.resize_with(surface.tiles(), || None);
+            }
+            let tile =
+                tiles.tiles[i / TEXELS].get_or_insert_with(|| Arc::new(Tile::new([CLEAR; TEXELS])));
+            let tile = Arc::get_mut(tile).expect("unpublished tile");
+            let pixel = pixel.map(|p| p.map(half::f16::from_f32));
+            tile.lift = tile.lift.max(pixel[0][0].to_f32());
+            tile.pixels[i % TEXELS] = pixel;
         }
-        Self(Arc::new(tiles))
+        tiles.finish()
     }
 }
 

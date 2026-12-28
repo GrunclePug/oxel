@@ -1,5 +1,5 @@
 //! Only the tiles that show. Each tick owns the tiles that changed and borrows the rest.
-use super::{Coat, HashMap, LAYERS, TEXELS, Texel, texel};
+use super::{Coat, LAYERS, TEXELS, Texel, texel};
 use rayon::prelude::*;
 use std::sync::Arc;
 
@@ -9,28 +9,52 @@ type Pixel = [Texel; LAYERS as usize];
 const CLEAR: Pixel = [[half::f16::ZERO; 4]; LAYERS as usize];
 
 #[derive(Debug)]
-struct Tile {
-    pixels: [Pixel; TEXELS],
+pub(super) struct Tile {
+    pub pixels: [Pixel; TEXELS],
+    lift: f32,
+}
+
+impl Tile {
+    fn new(pixels: [Pixel; TEXELS]) -> Self {
+        // Positive finite halves have the same order as their unsigned bits.
+        let bits = pixels
+            .iter()
+            .map(|p| p[0][0].to_bits() & 0x7fff)
+            .max()
+            .unwrap_or(0);
+        Self {
+            pixels,
+            lift: half::f16::from_bits(bits).to_f32(),
+        }
+    }
 }
 
 #[derive(Default, Debug)]
 struct Tiles {
     revision: u64,
-    tiles: HashMap<u32, Arc<Tile>>,
+    // Small dense index into the shared, sparse pixel data. A linear pass
+    // compares even unrelated snapshots without hashing the same tile four times.
+    tiles: Vec<Option<Arc<Tile>>>,
+    lift: f32,
+}
+
+impl Tiles {
+    fn finish(mut self) -> Snapshot {
+        self.lift = self
+            .tiles
+            .iter()
+            .flatten()
+            .map(|tile| tile.lift)
+            .fold(0., f32::max);
+        while self.tiles.last().is_some_and(Option::is_none) {
+            self.tiles.pop();
+        }
+        Snapshot(Arc::new(self))
+    }
 }
 
 /// Fewer tiles than this are not worth a second thread.
 const SHARE: usize = 16;
-/// The tiles that changed since a revision, as they look now.
-fn drawn(coat: &Coat, since: u64) -> Vec<(u32, Arc<Tile>)> {
-    let changed: Vec<_> = coat.changed(since).map(|(place, _)| place).collect();
-    let draw = |&place: &u32| {
-        let first = place * TEXELS as u32;
-        let pixels = std::array::from_fn(|i| texel(coat, first + i as u32));
-        (place, Arc::new(Tile { pixels }))
-    };
-    changed.par_iter().with_min_len(SHARE).map(draw).collect()
-}
 
 /// The appearance of one coat at one tick, independent of later changes to the coat.
 #[derive(Clone, Debug, Default)]
@@ -44,18 +68,50 @@ impl Snapshot {
         if revision == self.0.revision {
             return self.clone();
         }
-        let mut tiles = if self.0.revision > 0 && self.0.revision < revision {
-            let mut tiles = self.0.tiles.clone();
-            tiles.retain(|&place, _| coat.has_tile(place));
-            tiles.extend(drawn(coat, self.0.revision));
-            tiles
+        let since = if self.0.revision < revision {
+            self.0.revision
         } else {
-            let mut tiles = HashMap::with_capacity(self.0.tiles.len().max(coat.stats().coated));
-            tiles.extend(drawn(coat, 0));
-            tiles
+            0
         };
-        tiles.shrink_to(tiles.len() * 2);
-        Self(Arc::new(Tiles { revision, tiles }))
+        let mut tiles = if since > 0 {
+            self.0.tiles.clone()
+        } else {
+            vec![]
+        };
+        for (i, tile) in tiles.iter_mut().enumerate() {
+            if tile.is_some() && !coat.has_tile(i as u32) {
+                *tile = None;
+            }
+        }
+        let changed: Vec<_> = coat.changed(since).map(|(place, _)| place).collect();
+        let draw = |&place: &u32| {
+            let first = place * TEXELS as u32;
+            let pixels = std::array::from_fn(|i| texel(coat, first + i as u32));
+            // Temperature, drying remainders and small mass changes can all
+            // leave the binary16 picture completely unchanged.
+            let old = tiles.get(place as usize).and_then(Option::as_ref);
+            let tile = if let Some(old) = old.filter(|t| t.pixels == pixels) {
+                Some(old.clone())
+            } else if pixels == EMPTY.pixels {
+                None
+            } else {
+                Some(Arc::new(Tile::new(pixels)))
+            };
+            (place as usize, tile)
+        };
+        let drawn: Vec<_> = changed.par_iter().with_min_len(SHARE).map(draw).collect();
+        if !drawn.is_empty() {
+            tiles.resize_with(coat.surface().tiles(), || None);
+            for (place, tile) in drawn {
+                tiles[place] = tile;
+            }
+        }
+        Tiles {
+            revision,
+            tiles,
+            lift: 0.,
+        }
+        .finish()
     }
 
     /// Is this still the latest revision of this coat?
@@ -91,7 +147,7 @@ impl Snapshot {
 pub struct Sample {
     from: Snapshot,
     to: Snapshot,
-    t: f32,
+    pub(super) t: f32,
 }
 
 impl Sample {
@@ -99,17 +155,48 @@ impl Sample {
         self.to.next(coat).sample()
     }
 
-    fn tiles(&self, place: u32) -> [&Tile; 2] {
-        [&self.from, &self.to].map(|s| s.0.tiles.get(&place).map_or(&EMPTY, Arc::as_ref))
+    pub(super) fn tiles(&self, place: u32) -> [&Tile; 2] {
+        [&self.from, &self.to].map(|s| {
+            s.0.tiles
+                .get(place as usize)
+                .and_then(Option::as_deref)
+                .unwrap_or(&EMPTY)
+        })
     }
 
+    // A bilinear sample of either endpoint or their blend cannot lift a corner farther.
+    pub(super) fn lift(&self) -> f32 {
+        self.from.0.lift.max(self.to.0.lift)
+    }
+
+    pub(super) fn clean(&self) -> bool {
+        self.from.0.tiles.is_empty() && self.to.0.tiles.is_empty()
+    }
+
+    /// Compare to the picture on the card, even when several ticks or pictures intervened.
+    pub(super) fn changes(&self, old: &Self, due: &mut Vec<u32>) {
+        let same = |a: &Snapshot, b: &Snapshot| Arc::ptr_eq(&a.0, &b.0);
+        if same(&self.from, &old.from) && same(&self.to, &old.to) && self.t == old.t {
+            return;
+        }
+        let bound = |s: &Self| s.from.0.tiles.len().max(s.to.0.tiles.len());
+        for place in 0..bound(self).max(bound(old)) as u32 {
+            let [a, b] = self.tiles(place);
+            let [c, d] = old.tiles(place);
+            if !std::ptr::eq(a, c)
+                || !std::ptr::eq(b, d)
+                || (self.t != old.t && !std::ptr::eq(a, b))
+            {
+                due.push(place);
+            }
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn pixel(&self, spot: u32) -> Pixel {
         let [a, b] = self.tiles(spot / TEXELS as u32);
         let i = spot as usize % TEXELS;
         let first = a.pixels[i];
-        if self.t == 0. || std::ptr::eq(a, b) {
-            return first;
-        }
         let last = b.pixels[i];
         std::array::from_fn(|k| {
             std::array::from_fn(|j| {
@@ -119,40 +206,34 @@ impl Sample {
             })
         })
     }
-
-    /// Compare to the picture on the card, even when several ticks or pictures intervened.
-    pub(super) fn changes(&self, old: &Self, due: &mut Vec<u32>) {
-        let same = |a: &Snapshot, b: &Snapshot| Arc::ptr_eq(&a.0, &b.0);
-        if same(&self.from, &old.from) && same(&self.to, &old.to) && self.t == old.t {
-            return;
-        }
-        let snapshots = [&self.from, &self.to, &old.from, &old.to];
-        for (i, s) in snapshots.iter().enumerate() {
-            if snapshots[..i].iter().any(|prev| same(prev, s)) {
-                continue;
-            }
-            for &place in s.0.tiles.keys() {
-                let [a, b] = self.tiles(place);
-                let [c, d] = old.tiles(place);
-                if !std::ptr::eq(a, c)
-                    || !std::ptr::eq(b, d)
-                    || (self.t != old.t && !std::ptr::eq(a, b))
-                {
-                    due.push(place);
-                }
-            }
-        }
-    }
 }
 
-static EMPTY: Tile = Tile {
+pub(super) static EMPTY: Tile = Tile {
     pixels: [CLEAR; TEXELS],
+    lift: 0.,
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use oxel_coat::{Base, Stuff, Surface, shapes::Mesh};
+
+    #[test]
+    fn a_frame_touches_each_changing_tile_once() {
+        let mesh = Mesh::block([0.3; 3], 0.1);
+        let surface = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, 0.03));
+        let mut coat = Coat::new(surface, Base::PAINT);
+        coat.spread(Stuff::Water, 0.1, 1., |_| true);
+        let damp = Snapshot::default().next(&coat);
+        coat.spread(Stuff::Water, 0.1, 1., |_| true);
+        let wet = damp.next(&coat);
+        let mut due = vec![];
+        damp.towards(&wet, 0.75)
+            .changes(&damp.towards(&wet, 0.25), &mut due);
+        assert_eq!(due.len(), coat.places().count());
+        due.sort_unstable();
+        assert!(due.windows(2).all(|pair| pair[0] != pair[1]));
+    }
 
     #[test]
     fn later_ticks_cannot_change_a_picture_or_erase_its_fading_tiles() {

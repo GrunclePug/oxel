@@ -283,6 +283,11 @@ impl Actors for Cast {
         }
         Ok(())
     }
+    fn resolve(&mut self, cmd: &mut CommandEncoder, meter: &mut oxel_ground_render::Meter) {
+        if let Some(layers) = &mut self.layers {
+            layers.coats.resolve(cmd, meter);
+        }
+    }
     fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {
         for truck in self.trucks_mut() {
             truck.prepare(gpu, scene);
@@ -901,6 +906,7 @@ impl Stage {
                 tree_coats,
                 within,
             );
+            layers.coats.upload(gpu);
         }
         self.renderer.meter.lap("coats");
         let snow = if winter(report.map) { 0.8 } else { 0. };

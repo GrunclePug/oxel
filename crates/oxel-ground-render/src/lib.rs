@@ -1739,6 +1739,7 @@ impl Renderer {
         let upload = self.ground.upload(gpu, &self.layouts.ground, s.mesh);
         self.meter.lap("upload");
         self.meter.begin_frame();
+        actors.resolve(cmd, &mut self.meter);
         if let Some(deck) = &mut self.deck {
             deck.mix(gpu, cmd, &mut self.meter);
         }

@@ -64,6 +64,8 @@ pub trait Actors {
     }
     /// Upload this frame's state.
     fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {}
+    /// Compute maps shared by the shadow, ray and raster passes, after `prepare`.
+    fn resolve(&mut self, cmd: &mut CommandEncoder, meter: &mut crate::Meter) {}
     /// Comes after `prepare` with the way from the scene to each shadow map, for
     /// those with so many parts that they leave out what a map does not see.
     fn light(&mut self, gpu: &Gpu, scene: &Scene<'_>, maps: &[Mat4; CASCADES]) {}
