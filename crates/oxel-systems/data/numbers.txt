@@ -303,6 +303,7 @@
    3 crates/oxel-sky/src/billows/shine.rs
   27 crates/oxel-sky/src/billows/wakes.rs
   56 crates/oxel-sky/src/body.rs
+  14 crates/oxel-sky/src/climate.rs
   17 crates/oxel-sky/src/cover.rs
   64 crates/oxel-sky/src/gas.rs
   34 crates/oxel-sky/src/ground.rs

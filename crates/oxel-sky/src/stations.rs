@@ -680,7 +680,7 @@ impl Floor {
     }
 }
 /// The four stations of a row that such a slope lies between, and their shares.
-fn corners(rise: [f64; 2]) -> ([usize; 4], [f64; 4]) {
+pub(crate) fn corners(rise: [f64; 2]) -> ([usize; 4], [f64; 4]) {
     let [(i, s), (j, t)] = rise.map(|r| {
         let r = r.clamp(RISES[0], RISES[N - 1]);
         let i = RISES.partition_point(|&k| k <= r).clamp(1, N - 1) - 1;
