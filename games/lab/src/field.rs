@@ -321,6 +321,7 @@ fn begin(
         ship::prepare();
     }
     let mut world = map.world_with(site, seed, covering);
+    world.set_sampling_seed(u64::from(seed));
     if let Some(land) = progress {
         land.begin(Job::Trees);
     }

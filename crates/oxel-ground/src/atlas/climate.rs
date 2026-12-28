@@ -1,11 +1,13 @@
-//! Off-graph sensible heat for a dry, immobile snowpack. Under the same weather it
+//! Off-graph heat for an immobile snowpack. Under the same weather it
 //! nears the temperature of the air as an exponential of the time, so one step over
 //! any time is as good as all the ticks in it, however long each was. Schedule the
-//! first possible phase transition before removing the hydraulic stencil. No water or
-//! ice moves here.
+//! first possible discharge before removing the hydraulic stencil. Ice may
+//! melt in place but neither water nor ice may cross a face here.
 use super::{GroundCell, Key, Patch, Places};
 use oxel_hydro::{Forcing, dry_snow_temperature};
 use std::collections::BTreeSet;
+mod retained;
+mod sampling;
 
 /// Snow that may begin to melt within this many seconds stays awake. That is longer
 /// than any tick of a game, and none knows how long the next one will be.
@@ -77,6 +79,7 @@ fn capacity(swe: f64) -> f64 {
 pub(super) struct Interval {
     air: Air,
     seconds: f64,
+    held_j_m2: Option<f64>,
 }
 impl Interval {
     /// The temperature of dry snow below zero after all that time.
@@ -84,6 +87,7 @@ impl Interval {
         dry_snow_temperature(swe, t, self.air.forcing(), self.seconds)
     }
     pub(super) fn apply(self, t: &mut Patch) {
+        t.thermal |= self.held_j_m2.is_some();
         if self.seconds <= 0. {
             return;
         }
@@ -93,11 +97,14 @@ impl Interval {
         }
     }
     pub(super) fn advance(self, c: &mut GroundCell) {
-        let e = &mut c.env;
-        if self.seconds <= 0. || e.snow_swe <= 0. || e.snow_liquid > 0. || e.water.depth > 0. {
+        if self.seconds <= 0. || c.env.snow_swe <= 0. || c.env.water.depth > 0. {
             return;
         }
-        e.snow_temp_c = self.temperature(e.snow_swe, e.snow_temp_c);
+        if let Some(heat) = self.held_j_m2 {
+            self.warm(c, heat);
+        } else if c.env.snow_liquid == 0. {
+            c.env.snow_temp_c = self.temperature(c.env.snow_swe, c.env.snow_temp_c);
+        }
     }
 }
 
@@ -112,6 +119,11 @@ pub(super) struct Clock {
     start: Places<(f64, f64)>,
     /// The latter by its bits, which sort positive numbers as their values do.
     wake: BTreeSet<(u64, Key)>,
+    // The versioned checkpoint appendix follows the older fixed clock.
+    #[serde(skip)]
+    packs: retained::Packs,
+    #[serde(skip)]
+    ahead: f64,
 }
 impl Clock {
     pub(super) fn changed(&self, air: Air) -> bool {
@@ -121,16 +133,17 @@ impl Clock {
         debug_assert!(self.start.is_empty());
         self.air = air;
     }
-    pub(super) fn record(&mut self, air: Air, dt: f64) -> bool {
+    pub(super) fn record(&mut self, air: Air, dt: f64, centre: Key) -> bool {
         debug_assert!(self.start.is_empty() || !self.changed(air));
         self.air = air;
+        self.packs.step(self.now, self.now + dt, centre, air);
         self.now += dt;
         self.due().is_some()
     }
     pub(super) fn due(&self) -> Option<Key> {
-        self.wake
-            .first()
-            .and_then(|&(time, k)| (f64::from_bits(time) <= self.now + AHEAD_S).then_some(k))
+        self.wake.first().and_then(|&(time, k)| {
+            (f64::from_bits(time) <= self.now + self.ahead.max(AHEAD_S)).then_some(k)
+        })
     }
     pub(super) fn retire(&mut self, t: &Patch) {
         debug_assert_eq!(t.level, 0);
@@ -142,10 +155,13 @@ impl Clock {
         // The time that it still waits to make up for has begun before.
         let since = self.now - t.pace.waits;
         let due = (since + wait).max(self.now);
+        self.register(t.key, since, due);
+    }
+    fn register(&mut self, key: Key, since: f64, due: f64) {
         if due.is_finite() {
-            self.wake.insert((due.to_bits(), t.key));
+            self.wake.insert((due.to_bits(), key));
         }
-        let old = self.start.insert(t.key, (since, due));
+        let old = self.start.insert(key, (since, due));
         debug_assert!(old.is_none());
     }
     pub(super) fn interval(&self, k: Key) -> Interval {
@@ -153,6 +169,7 @@ impl Clock {
         Interval {
             air: self.air,
             seconds,
+            held_j_m2: self.packs.heat(k, self.now, self.air),
         }
     }
     pub(super) fn resume(&mut self, k: Key) -> Interval {
@@ -162,10 +179,59 @@ impl Clock {
         if due.is_finite() {
             self.wake.remove(&(due.to_bits(), k));
         }
+        let held_j_m2 = self.packs.heat(k, self.now, self.air);
+        if held_j_m2.is_some() {
+            self.packs.remove(k);
+        }
         Interval {
             air: self.air,
             seconds: self.now - then,
+            held_j_m2,
         }
+    }
+}
+
+impl super::Atlas {
+    /// A time jump must reserve receiving faces before any discharge.
+    pub(crate) fn prepare_climate(&mut self, f: Forcing, dt: f64) {
+        self.climate.ahead = 2. * dt;
+        self.replan |= self.climate.due().is_some();
+        self.begin_climate(f);
+    }
+
+    pub(crate) fn samples_heat(&self) -> bool {
+        let draws = &self.climate.packs.draws;
+        draws.seed != 0 || !draws.keys().is_empty()
+    }
+
+    pub(crate) fn write_heat(&self, out: Vec<u8>) -> std::io::Result<Vec<u8>> {
+        if self.samples_heat() {
+            postcard::to_extend(&self.climate.packs, out).map_err(crate::checkpoint::invalid)
+        } else {
+            Ok(out)
+        }
+    }
+
+    pub(crate) fn read_heat(&mut self, input: &mut &[u8]) -> std::io::Result<()> {
+        self.climate.packs = crate::checkpoint::take(input)?;
+        self.climate.reindex()
+    }
+}
+
+impl crate::Domain {
+    /// The last step's quiet work, including exhaustion of the draw budget.
+    pub fn sampling(&self) -> crate::GroundSampling {
+        self.bed.map.climate.packs.stats
+    }
+
+    pub(crate) fn sampling_seed(&self) -> u64 {
+        self.bed.map.climate.packs.draws.seed
+    }
+
+    /// Key the service order of quiet land by the world's seed. The order
+    /// uses simulated time, independently of worker count and display rate.
+    pub fn set_sampling_seed(&mut self, seed: u64) {
+        self.bed.map.climate.packs.draws.seed = seed;
     }
 }
 
@@ -224,7 +290,7 @@ impl Temperatures {
             heat / e.snow_swe
         } else {
             // The branch of Column::snow in which no ice or water changes.
-            let Interval { air, seconds } = self.over;
+            let Interval { air, seconds, .. } = self.over;
             if e.snow_swe == 0. || swe_heat(e) + seconds * air.heat() >= 0. {
                 return None;
             }
@@ -312,6 +378,7 @@ impl Patch {
             over: Interval {
                 air: Air::new(f),
                 seconds,
+                held_j_m2: None,
             },
             turn: TURN + AHEAD_S.max(2. * dt),
             ahead: AHEAD_S.max(2. * dt),
@@ -399,3 +466,6 @@ mod clock_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

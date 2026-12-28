@@ -6,7 +6,10 @@ use oxel_systems::state;
 use std::io;
 
 const KIND: [u8; 4] = *b"OXGD";
-use crate::GROUND_ROW_VERSION as VERSION;
+const VERSION: u16 = 5;
+// Only the portable domain envelope gains a ledger. The column bands of
+// an existing WorldStore are unchanged.
+const WITH_HEAT: u16 = 6;
 const SEPARATE: &[&str] = &["ground", "pickup", "faces", "orders"];
 
 // The session owns every slot in these ports and restores complete contact
@@ -42,10 +45,11 @@ impl Domain {
             .map
             .freeze(self.checkpoint_prefix(WITH_BODY_ROWS)?)?;
         let dynamics = self.write_dynamics(Vec::new())?;
+        let version = self.checkpoint_version();
         Ok(move || {
             let mut out = terrain()?;
             out.extend_from_slice(&dynamics);
-            state::envelope(KIND, VERSION, &out)
+            state::envelope(KIND, version, &out)
         })
     }
 
@@ -53,7 +57,15 @@ impl Domain {
         let out = self.checkpoint_prefix(separate)?;
         let out = self.bed.map.write_fields(out)?;
         let out = self.bed.map.write_sleeping(out)?;
-        state::envelope(KIND, VERSION, &self.write_dynamics(out)?)
+        state::envelope(KIND, self.checkpoint_version(), &self.write_dynamics(out)?)
+    }
+
+    fn checkpoint_version(&self) -> u16 {
+        if self.bed.map.samples_heat() {
+            WITH_HEAT
+        } else {
+            VERSION
+        }
     }
 
     fn checkpoint_prefix(&self, separate: &[&str]) -> io::Result<Vec<u8>> {
@@ -91,7 +103,8 @@ impl Domain {
     fn write_dynamics(&self, out: Vec<u8>) -> io::Result<Vec<u8>> {
         let out = postcard::to_extend(&**self.tick.graph.look(&self.tick.dynamics), out)
             .map_err(invalid)?;
-        postcard::to_extend(&self.bed.map.resolution, out).map_err(invalid)
+        let out = postcard::to_extend(&self.bed.map.resolution, out).map_err(invalid)?;
+        self.bed.map.write_heat(out)
     }
 
     fn can_snapshot(&self) -> io::Result<()> {
@@ -122,9 +135,12 @@ impl Domain {
                 "close the ground store before replacing the world",
             ));
         }
-        let (mut input, legacy) = match state::payload(KIND, VERSION, bytes) {
-            Ok(data) => (data, false),
-            Err(_) => (state::payload(KIND, 3, bytes)?, true),
+        let (mut input, version) = match state::payload(KIND, WITH_HEAT, bytes) {
+            Ok(data) => (data, WITH_HEAT),
+            Err(_) => match state::payload(KIND, VERSION, bytes) {
+                Ok(data) => (data, VERSION),
+                Err(_) => (state::payload(KIND, 3, bytes)?, 3),
+            },
         };
         let site = &self.bed.map.site;
         let (walls, fine, pickup): (Option<[Location; 2]>, bool, bool) = take(&mut input)?;
@@ -160,13 +176,16 @@ impl Domain {
         bed.map.imprints.guest = !pickup;
         bed.map.pickup = pickup;
         let dynamics: Dynamics = take(&mut input)?;
-        if legacy {
+        if version == 3 {
             bed.map.resolution.heights.resize(bed.map.centres.len(), 0.);
         } else {
             bed.map.resolution = take(&mut input)?;
             if !bed.map.resolution.valid(bed.map.centres.len()) {
                 return Err(invalid("invalid ground step table or centres"));
             }
+        }
+        if version == WITH_HEAT {
+            bed.map.read_heat(&mut input)?;
         }
         if !input.is_empty() {
             return Err(invalid("trailing ground checkpoint bytes"));
@@ -180,8 +199,16 @@ impl Domain {
             &mut *self.tick.graph.edit(&self.tick.ports.air),
             Self::air_field(air_law),
         );
+        // Restore separately saved inputs before the graph restores each
+        // reader's last seen revision. A later edit would dirty those readers.
+        **self.tick.graph.edit(&self.tick.dynamics) = dynamics;
+        let previous_detail = std::mem::replace(
+            &mut self.tick.graph.edit(&self.tick.orders).detail,
+            if distant { Detail::Far } else { Detail::Full },
+        );
         if let Err(error) = self.tick.graph.load_except(graph, separate) {
             self.tick.flow(water);
+            self.tick.graph.edit(&self.tick.orders).detail = previous_detail;
             *self.tick.graph.edit(&self.tick.ports.air) = previous_air;
             **self.tick.graph.edit(&self.tick.dynamics) = previous;
             self.tick
@@ -190,7 +217,6 @@ impl Domain {
                 .map_err(invalid)?;
             return Err(invalid(error));
         }
-        **self.tick.graph.edit(&self.tick.dynamics) = dynamics;
         self.tick.guest_steps = guest_steps;
         self.id = Self::next_id();
         self.bed = bed;
@@ -200,8 +226,6 @@ impl Domain {
         self.laden = laden;
         self.centre = centre;
         self.focus = focus;
-        self.tick.graph.edit(&self.tick.orders).detail =
-            if distant { Detail::Far } else { Detail::Full };
         self.placements = placements;
         self.safe = safe;
         self.air_law = air_law;
@@ -212,6 +236,17 @@ impl Domain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fresh_domain_restores_the_same_system_clocks() -> io::Result<()> {
+        let make = || Domain::new_empty(|_: [f64; 2]| crate::Column::default());
+        let a = make();
+        let bytes = a.checkpoint()?;
+        let mut b = make();
+        b.restore(&bytes)?;
+        assert!(b.checkpoint()? == bytes);
+        Ok(())
+    }
 
     #[test]
     fn version_three_had_default_rings_and_no_altitudes() {

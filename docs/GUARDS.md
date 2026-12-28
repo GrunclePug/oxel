@@ -247,6 +247,7 @@ Run these with the simulation profile of nextest.
 | oxel-lab | `closing_either_prevents_the_first_save_or_waits_for_it`, `the_starting_wheel_loads_before_the_first_contact` | Closing during startup either prevents the slot from opening or waits for it. Also quit just after travelling and reopen each visited slot. Even with a cold shader cache the Linux process must return success within two seconds. |
 | oxel-chunks (disk), oxel-lab | `closing_during_verification_stops_between_pages`, `closing_during_open_never_replaces_the_existing_slot`, `closing_after_verification_still_publishes_the_last_write`, `closing_before_the_opening_slot_skips_first_contact` | Close during a cold read of a large existing Planet slot. Stop the opening scan within two seconds. Reopen the slot and verify the previous edits. A stop flag after opening cannot cancel any write. |
 | oxel-ground | `a_live_print_sends_only_its_changed_cells` | One new tyre mark changes just its cell. A veil keeps the existing allocation and changes no shape. Removing a mark still clears the old shape. |
+| oxel-ground | `a_fresh_domain_restores_the_same_system_clocks` | Restore a fresh world before its first step. Saving again must keep the same bytes, including which systems have seen their inputs. |
 | oxel-ground (store) | `successive_saves_compare_against_the_same_generated_ground` | Fill, drain and empty a cell. Read the published depth after each save. The writer must visit the generator only on the first edit. |
 | oxel-ground (store) | `a_long_trail_reuses_the_unchanged_start_of_each_tile`, `a_generated_comparison_keeps_every_bit_of_the_ground` | Saving 1,024 terrain tiles twice needs no second visit to the generator. Check each scalar, including signed zero, and the space for 1,600 Divide tiles. |
 | oxel-ground (store) | `closing_and_explicit_saves_do_not_wait_for_the_slot_timer` | A flush covers all queued changes at once. Closing the channel with a pending edit still delivers that edit. Repeat the live quit check after driving for a minute on wet ground and reopening the slot. |
@@ -254,6 +255,17 @@ Run these with the simulation profile of nextest.
 | oxel-ground (store) | `closing_a_busy_slot_takes_the_last_snapshot_once`, `closing_a_busy_slot_leaves_optional_collection_for_next_time` | Close while an automatic save falls behind. Write the remaining edits together. Defer history collection only if doubling the estimated use fits. |
 | oxel-lab | [Final blind trace](../games/lab/REPLAY.md) | On two copies of a long Divide drive, take a grid of probes across saved tracks at the edge of the active terrain. Run `--blind --frames 1 --store DIR` three times on each. The last record must agree on soil, height, ruts, water and pitch, even with reads still pending at frame zero. |
 | oxel-lab | `every_surface_has_motion_and_a_picture_test` | The solid floor writes motion, and its shadow fragment only writes depth. |
+
+# Quiet ground
+
+| Crate | Test | What it checks |
+| --- | --- | --- |
+| oxel-hydro | `retained_melt_stops_at_the_shrinking_capacity` | Compare ice, depth, retained water and heat with the full column just before and after the first drop. Cover both pore space and capillary retention. |
+| oxel-ground | `retained_melt_leaves_the_flow_graph_until_the_first_possible_drop`, `the_first_overflow_preempts_the_draw_order` | Warm and cold cells in one tile need no faces while every drop stays in the snow. Restore the tile before 4.25 s when the first cell spills. |
+| oxel-ground | `retained_ice_and_liquid_follow_the_column_until_a_wheel_returns`, `a_distant_wheel_compresses_todays_snow` | At 30, 60 and 144 Hz check a mixed pack every second for 57 s. Allow 0.2 nm of water equivalent per cell and 2 nm of depth. Catch up before a returning contact or remote wheel changes it. |
+| oxel-ground | `a_new_sky_or_a_large_step_closes_the_old_heat_interval`, `a_checkpoint_preserves_the_draw_order_and_the_unbooked_tail` | End a warm interval under its original forcing. Restoring mid-round must keep the same stocks, contact surface and checkpoint bytes. |
+| oxel-ground (store) | `durable_snow_includes_the_tail_without_advancing_the_live_clock` | Write all heat through the barrier, leave the live simulation unchanged and recover all phases when reopening the slot. |
+| oxel-ground | `the_budget_is_flat_and_every_tile_gets_a_turn_at_every_tick_rate`, `service_resumes_in_order_after_removals_and_reload`, `heat_rows_cost_one_budget_and_book_both_sides_of_the_exchange` | Draw 1,024 times a second at 200 and 2,000 tiles. Each address occurs once per round, within four seconds. Compare elapsed heat, latent transfer and grouping into serial and parallel batches. |
 
 # Driving guards
 

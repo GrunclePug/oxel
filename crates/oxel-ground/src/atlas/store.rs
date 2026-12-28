@@ -350,6 +350,9 @@ pub(super) struct Store {
     // Sheets that left while a dirty neighbour was waiting for its detail.
     // They can be read immediately, but cannot be published on their own.
     staged: KeyMap<Tile>,
+    // A coarse preview cannot reconstruct the onset of individual drips.
+    // Keep a reference to the exact sheet for the duration of its heat row.
+    held: KeyMap<Tile>,
     amounts: KeyMap<balance::Amounts>,
     captured: KeyMap<Revision>,
     pub(super) candidates: Vec<usize>,
@@ -421,6 +424,7 @@ impl Store {
             far,
             air: clouds::Air::default(),
             staged: Default::default(),
+            held: Default::default(),
             amounts,
             captured: Default::default(),
             candidates: Vec::new(),
@@ -430,8 +434,12 @@ impl Store {
         })
     }
 
+    pub(super) fn complete(&self, key: Key) -> bool {
+        !self.reads.active.contains_key(&key)
+    }
+
     fn read(&self, key: Key) -> io::Result<Option<Tile>> {
-        if let Some(t) = self.staged.get(&key) {
+        if let Some(t) = self.held.get(&key).or_else(|| self.staged.get(&key)) {
             return Ok(Some(t.clone()));
         }
         if self.far.get(key).is_none() {
@@ -600,6 +608,13 @@ impl Atlas {
         self.dormant
             .get(&key)
             .cloned()
+            .or_else(|| {
+                self.store
+                    .as_ref()?
+                    .held
+                    .get(&key)
+                    .map(|t| t.archive.clone())
+            })
             .or_else(|| self.store.as_ref()?.distant(key))
     }
 
@@ -704,8 +719,11 @@ impl Atlas {
             })
             .collect();
         let store = self.store.as_mut().expect("attached");
-        for (key, _) in &batch {
+        for (key, tile) in &batch {
             store.captured.remove(key);
+            if self.climate.held(*key) {
+                store.held.insert(*key, tile.clone());
+            }
         }
         if let Some((frame, sheets)) = measured {
             // The neighbour receiving a retiring tile's water can still
@@ -851,9 +869,37 @@ impl Atlas {
         let store = self.store.as_mut().expect("attached");
         store.captured.clear();
         store.air.force();
+        // A durable slot is usable without the running simulation's
+        // clock. Book the exact tail on private copies. Saving must not
+        // advance the live draw order or activate a single solver face.
+        let mut held: Vec<_> = store.held.iter().map(|(&k, t)| (k, t.clone())).collect();
+        held.sort_unstable_by_key(|&(key, _)| key);
+        let (clock, serial) = (&self.climate, self.serial);
+        crate::workers::each(&mut held, 4, |_, (key, tile)| {
+            tile.page = Default::default();
+            let interval = clock.interval(*key);
+            let archive = Arc::make_mut(&mut tile.archive);
+            let sheet = archive
+                .exact
+                .as_mut()
+                .expect("retained snow has exact columns");
+            for cell in &mut sheet.data {
+                interval.advance(cell);
+            }
+            // The writer independently adds the original cells in row
+            // order. Applying a summed transfer would round differently.
+            let stocks = crate::Inventory::from_cells(&sheet.data, CELL * CELL);
+            let [ice, liquid] = clock.initial_snow(*key);
+            sheet.difference.snow_swe_m3 = stocks.snow_swe_m3 - ice;
+            sheet.difference.snow_liquid_m3 = stocks.snow_liquid_m3 - liquid;
+            archive.stamp = serial;
+        });
         let live = self.changed_live();
-        let (frame, sheets) = self.measure(&live, std::iter::empty());
-        self.publish(&live, Vec::new(), frame, sheets);
+        let (frame, sheets) = self.measure(
+            &live,
+            held.iter().map(|(k, t)| (*k, t.archive.difference())),
+        );
+        self.publish(&live, held, frame, sheets);
         self.store.as_ref().expect("attached").flush()
     }
 }
@@ -880,7 +926,7 @@ impl crate::Domain {
         self.attach_store(store, &AtomicBool::new(false))
     }
 
-    fn attach_store(&mut self, store: Store, stop: &AtomicBool) -> io::Result<()> {
+    fn attach_store(&mut self, mut store: Store, stop: &AtomicBool) -> io::Result<()> {
         let map = &mut self.bed.map;
         let mut found = Vec::new();
         for (i, t) in map.patches.iter().enumerate() {
@@ -966,6 +1012,11 @@ impl crate::Domain {
                     fine: None,
                 },
             ));
+        }
+        for (key, tile) in &prior {
+            if map.climate.held(*key) {
+                store.held.insert(*key, tile.clone());
+            }
         }
         map.exact_retirement = true;
         map.store = Some(store);

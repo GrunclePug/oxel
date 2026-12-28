@@ -135,6 +135,7 @@ fn effort(field: &Field, tick: u32, physics: f64) -> Value {
     json!({"tick":tick,"step":d.tick,"physics_ms":physics,
         "particles":d.particles,"active_cells":d.active_cells,
         "active_tiles":d.active_tiles,"dynamic_tiles":d.dynamic_tiles,
+        "sampling":field.world.sampling(),
         "offscreen_tiles":d.offscreen_tiles,"soil_steps":d.soil_steps,"cut_steps":d.cut_steps,"snow_steps":d.snow_steps,
         "substeps":d.substeps,"water_cells":d.water_cells,"systems_ms":field.took(),
     })

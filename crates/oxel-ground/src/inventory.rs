@@ -80,6 +80,9 @@ impl Domain {
             inv.offset_bed(&t.difference(), 1.);
             inv.sky_m3 -= t.sky.as_ref().map_or(0., |s| s.gave);
         }
+        let melted = self.bed.map.retained_melt_m3();
+        inv.snow_swe_m3 -= melted;
+        inv.snow_liquid_m3 += melted;
         inv.sky_m3 -= self.bed.map.weather.as_ref().map_or(0., |w| w.lost);
         let debris = &self.bed.debris;
         inv.spray_m3 = debris.water();

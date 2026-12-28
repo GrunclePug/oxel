@@ -188,6 +188,9 @@ impl Store {
     pub(super) fn wake(&mut self, key: Key) -> Option<Tile> {
         let ahead = self.reads.preview.remove(&key);
 
+        if let Some(tile) = self.held.remove(&key) {
+            return Some(tile);
+        }
         if let Some(t) = self.staged.get(&key) {
             return Some(t.clone());
         }
