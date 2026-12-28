@@ -14,6 +14,8 @@
 // Texels per metre of terrain maps: a 512-texel map spans 4 m, which divides
 // every patch's 32 m origin, so maps continue across patches.
 const TERRAIN_RHO: f32 = 128.0;
+// Over how many levels the texels of two levels mix, at most one.
+const LOD_SPREAD: f32 = 0.8;
 // How far below the highest blended height a surface still shows.
 const HEIGHT_DEPTH: f32 = 0.2;
 // How much of the second projection is needed before it is sampled.
@@ -121,14 +123,15 @@ fn tri_bitangent(axis: u32) -> vec3<f32> {
     return vec3<f32>(0.0, -1.0, 0.0);
 }
 
-// The whole mip level of projection `axis` (sign `s`) where the surface
+// The whole mip level at map coordinates `uv` (texels) of projection `axis`
+// (sign `s`) where the surface
 // through `p` (camera-relative, normal `n`) meets the ray from the eye: from
 // the eye and the surface, as world.wgsl's `view_footprint` and MIP_BIAS
 // pick it, not from screen derivatives, which change with the canvas's
 // anchor. The texels one pixel spans, at most: along the view's slant in the
 // surface the footprint stretches by 1 / (n . v); square to it, it doesn't.
 // The map coordinates of a surface vector are its projection along `axis`.
-fn terrain_lod(p: vec3<f32>, n: vec3<f32>, axis: u32, s: f32) -> u32 {
+fn terrain_lod(p: vec3<f32>, n: vec3<f32>, axis: u32, s: f32, uv: vec2<f32>) -> u32 {
     if frame.settings.y == 0u {
         return 0u;
     }
@@ -145,7 +148,23 @@ fn terrain_lod(p: vec3<f32>, n: vec3<f32>, axis: u32, s: f32) -> u32 {
     let rho_m = length(tri_uv(m, axis, s)) * TERRAIN_RHO * across / nv;
     let rho_w = length(tri_uv(w, axis, s)) * TERRAIN_RHO * across;
     let rho = max(rho_m, rho_w);
-    return min(u32(max(floor(log2(max(rho, 1e-6)) + MIP_BIAS + 0.5), 0.0)), MATERIAL_MAX_LOD);
+    // One level would start along a line that runs around the eye. Instead
+    // each coarse texel takes over from the four below it at a distance of
+    // its own, fixed in the world: more and more of them, until all have.
+    let x = log2(max(rho, 1e-6)) + MIP_BIAS + 0.5;
+    let coarse = floor(x + 0.5 * LOD_SPREAD);
+    let own = lod_scatter(vec2<i32>(floor(uv / exp2(max(coarse, 0.0)))), u32(max(coarse, 0.0)));
+    return min(u32(max(floor(x + (own - 0.5) * LOD_SPREAD), 0.0)), MATERIAL_MAX_LOD);
+}
+
+// Between 0 and 1 for a texel of a level. Patches start 32 m apart, so only
+// the texel's place within 32 m counts and neighbouring patches agree.
+fn lod_scatter(texel: vec2<i32>, level: u32) -> f32 {
+    let t = vec2<u32>(texel & vec2<i32>((4096 >> level) - 1));
+    var h = t.x * 1597334673u ^ t.y * 3812015801u ^ (level + 1u) * 2798796415u;
+    h = (h ^ (h >> 15u)) * 2246822519u;
+    h = (h ^ (h >> 13u)) * 3266489917u;
+    return f32((h ^ (h >> 16u)) >> 8u) / 16777216.0;
 }
 
 struct MapTexel {
@@ -287,7 +306,7 @@ fn fs_terrain(in: TerrainOut) -> FragmentOut {
     let uv = tri_uv(in.local, axis, sign0) * TERRAIN_RHO;
     let duv_dx = tri_uv(dp_dx, axis, sign0) * TERRAIN_RHO;
     let duv_dy = tri_uv(dp_dy, axis, sign0) * TERRAIN_RHO;
-    let lod = terrain_lod(in.rel_pos, n0, axis, sign0);
+    let lod = terrain_lod(in.rel_pos, n0, axis, sign0, uv);
     let cell = f32(1u << lod);
 
     // The screen offset to the texel's centre, along the triangle's plane.
@@ -357,7 +376,7 @@ fn fs_terrain(in: TerrainOut) -> FragmentOut {
     let sign2 = select(-1.0, 1.0, geo_n[axis2] >= 0.0);
     let uv1 = tri_uv(local, axis, sign0) * TERRAIN_RHO;
     let uv2 = tri_uv(local, axis2, sign2) * TERRAIN_RHO;
-    let lod2 = terrain_lod(in.rel_pos, n0, axis2, sign2);
+    let lod2 = terrain_lod(in.rel_pos, n0, axis2, sign2, uv2);
     let t1 = normalize(tri_tangent(axis, sign0) - geo_n * dot(tri_tangent(axis, sign0), geo_n));
     let bt1 = normalize(tri_bitangent(axis) - geo_n * dot(tri_bitangent(axis), geo_n));
     let t2 = normalize(tri_tangent(axis2, sign2) - geo_n * dot(tri_tangent(axis2, sign2), geo_n));
