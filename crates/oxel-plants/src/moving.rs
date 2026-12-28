@@ -17,7 +17,7 @@ use crate::{
     water,
 };
 use fronds::Crown;
-pub use fronds::Frond;
+pub use fronds::{Frond, Release};
 
 const MOST: usize = 12;
 const SIZE: usize = 3 + 3 * MOST;
@@ -876,6 +876,9 @@ impl Moving {
     /// Count metres from another origin, which lies at `by`.
     pub fn shift(&mut self, by: DVec3) {
         self.at -= by;
+        if let Some(crown) = &mut self.fronds {
+            crown.shift(by);
+        }
         if let Some(plate) = &mut self.plate {
             plate.home -= by;
         }
@@ -1054,7 +1057,7 @@ impl Moving {
                 self.face_fronds(0, DQuat::IDENTITY);
             }
             if let Some(crown) = &mut self.fronds {
-                crown.advance(dt, self.gravity, self.tree.height);
+                crown.advance(dt, self.gravity);
             }
         }
         self.comb(guests);
@@ -2239,12 +2242,15 @@ impl Moving {
             books.guests += j;
             let from = p.foot[c.link] + c.arm;
             g.take([-j, -(from - g.at).cross(j)]);
-            if let Contact::Frond(i) = c.contact {
+            if matches!(c.contact, Contact::Frond(_)) {
                 let relative = c.speed - p.point(c.link, c.arm).1;
+                let turn = p.turn[c.link];
+                let at = p.foot[c.link] - turn * (self.links[c.link].from * DVec3::Y);
+                let bed = around.bed(self.spot(From::Limbs(c.link, 0)));
                 self.fronds
                     .as_mut()
                     .expect("a frond contact has a crown")
-                    .press(i, &c, deep, x.f, relative, dt);
+                    .press(&c, deep, x.f, relative, dt, (at, turn, bed));
             }
             if let Contact::Limbs([rung, way]) = c.contact {
                 if c.lever > 0. {

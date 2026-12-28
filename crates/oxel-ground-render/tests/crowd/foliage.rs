@@ -467,12 +467,7 @@ fn pine_contrast_in_the_first_fifteen_metres() {
     assert!(missed.is_empty(), "missing needle contrast: {missed:?}");
 }
 
-/// The near geometry has its own pigment. Green in the gap would mean
-/// that the sheet behind the blade was still being drawn.
-#[test]
-fn a_shoot_replaces_its_sheet_by_apparent_width() {
-    use oxel_ground_render::crowd::{Needles, Shoot};
-    let mut stage = Stage::against("0.", true);
+fn green_sheet(stage: &mut Stage) -> Level {
     let white = Picture {
         colour: image::RgbImage::from_pixel(1, 1, image::Rgb([255; 3])),
         relief: image::RgbImage::from_pixel(1, 1, image::Rgb([128, 128, 255])),
@@ -488,6 +483,69 @@ fn a_shoot_replaces_its_sheet_by_apparent_width() {
     for v in &mut sheet.corners {
         v.position = [v.arm[0], 3.7 + v.arm[1], 0.];
     }
+    sheet
+}
+
+#[test]
+fn a_detached_frond_does_not_move_with_the_trunk() {
+    let mut stage = Stage::against("0.", true);
+    let mut sheet = green_sheet(&mut stage);
+    for v in &mut sheet.corners {
+        v.hangs = 3.7;
+        v.limb = 0.;
+        v.rank = 0.;
+    }
+    let shape = stage.crowd.shape(&stage.gpu, &[sheet]);
+    let mut centre = |at: f32, broken: bool| {
+        let stem = Joint {
+            span: [0., 4.],
+            reach: -1.,
+            at: [at, 0., 0.],
+            ..Joint::default()
+        };
+        let mut rib = Joint::default();
+        if broken {
+            // Released upright at x=0, then fallen ten centimetres.
+            rib.press[1] = [0., -0.1, 0.];
+            rib.press[3] = [1., 0., 1.];
+        }
+        let copy = Copy {
+            shape,
+            joints: 0..1,
+            ..Copy::default()
+        };
+        stage.crowd.plots = vec![Arc::new(Plot::new(
+            Location::ZERO,
+            vec![copy],
+            vec![stem, rib],
+        ))];
+        let (image, _) = stage.frame(lens(10.), VIEW, settings(Upscale::Off));
+        let mut count = 0.;
+        let mut sum = 0.;
+        for (x, _, p) in image.enumerate_pixels() {
+            if p[1] > 150 {
+                sum += f64::from(x);
+                count += 1.;
+            }
+        }
+        assert!(count > 120., "the frond covered {count} pixels");
+        sum / count
+    };
+    let attached = (centre(0., false) - centre(1., false)).abs();
+    let detached = (centre(0., true) - centre(1., true)).abs();
+    assert!(
+        attached > 35. && detached < 0.5,
+        "attached {attached} px, detached {detached} px"
+    );
+}
+
+/// The near geometry has its own pigment. Green in the gap would mean
+/// that the sheet behind the blade was still being drawn.
+#[test]
+fn a_shoot_replaces_its_sheet_by_apparent_width() {
+    use oxel_ground_render::crowd::{Needles, Shoot};
+    let mut stage = Stage::against("0.", true);
+    let sheet = green_sheet(&mut stage);
     let tree = stage.crowd.shape(&stage.gpu, &[sheet]);
     let mut blade = bush(stage.coat, 1, 0.5, f32::INFINITY);
     for v in &mut blade.corners {
@@ -542,21 +600,7 @@ fn a_shoot_replaces_its_sheet_by_apparent_width() {
 fn a_subpixel_needle_fades_into_coverage_without_vanishing() {
     use oxel_ground_render::crowd::{Needles, Shoot};
     let mut stage = Stage::against("0.", true);
-    let white = Picture {
-        colour: image::RgbImage::from_pixel(1, 1, image::Rgb([255; 3])),
-        relief: image::RgbImage::from_pixel(1, 1, image::Rgb([128, 128, 255])),
-    };
-    stage.crowd.wear(
-        Pictures::new(&stage.gpu.device, &stage.gpu.queue, &[], &[white]).expect("one white sheet"),
-    );
-    let green = stage.crowd.coat(&Coat {
-        skin: Some(Skin::Page(0)),
-        ..GREEN
-    });
-    let mut sheet = leafy(green, 1, 0.5, f32::INFINITY);
-    for v in &mut sheet.corners {
-        v.position = [v.arm[0], 3.7 + v.arm[1], 0.];
-    }
+    let sheet = green_sheet(&mut stage);
     let tree = stage.crowd.shape(&stage.gpu, &[sheet]);
 
     let make_needle = |stage: &mut Stage, width: f32| {

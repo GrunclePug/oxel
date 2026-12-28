@@ -1,15 +1,29 @@
 //! A palm carries individual ribs, all at its bud. Its crown is built only
 //! for a moving tree near a body. A rib shares its centreline with the leaf.
-use super::{Comb, Contact, Moving};
+use super::{Bed, Comb, Contact, Moving};
 use crate::{around::Guest, math::*, shape};
 use std::sync::Arc;
+
+/// The frame the stalk had when it parted from the stem. The plane
+/// under it is kept in this frame even if the stem goes on to fall.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Release {
+    /// Position of the origin of the original shape, in plot axes, m.
+    pub at: DVec3,
+    pub turn: DQuat,
+    /// Bed normal divided by its Y coordinate. The vertical distance
+    /// of a point above the bed is (point - at) · up - ground.
+    pub up: DVec3,
+    pub ground: f64,
+    high: f64,
+}
 
 /// Tip displacement and translation after the stalk parts, in world axes, m.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Frond {
     pub bend: DVec3,
     pub travel: DVec3,
-    pub broken: bool,
+    pub release: Option<Release>,
 }
 
 impl Frond {
@@ -17,7 +31,7 @@ impl Frond {
         Self {
             bend: self.bend.lerp(next.bend, share),
             travel: self.travel.lerp(next.travel, share),
-            broken: next.broken,
+            release: next.release,
         }
     }
 }
@@ -31,6 +45,7 @@ struct Tip {
 #[derive(Clone, Debug)]
 pub(super) struct Crown {
     ribs: Arc<[shape::Rib]>,
+    turn: DQuat,
     tips: Vec<Tip>,
 }
 
@@ -53,6 +68,7 @@ impl Crown {
         Self {
             tips: vec![Tip::default(); ribs.len()],
             ribs: ribs.into(),
+            turn,
         }
     }
 
@@ -62,34 +78,40 @@ impl Crown {
             .any(|t| t.speed.length_squared() > 1e-5 || t.at.bend.length_squared() > 1e-5)
     }
     pub(super) fn damaged(&self) -> bool {
-        self.tips.iter().any(|t| t.at.broken)
+        self.tips.iter().any(|t| t.at.release.is_some())
+    }
+
+    pub(super) fn shift(&mut self, by: DVec3) {
+        for released in self.tips.iter_mut().filter_map(|t| t.at.release.as_mut()) {
+            released.at -= by;
+        }
     }
 
     /// Exact free response of a damped spring between two observations.
     /// A broken stalk falls under local gravity. Its separate translation
     /// leaves the rest of the crown on the tree.
-    pub(super) fn advance(&mut self, dt: f64, gravity: f64, high: f64) {
+    pub(super) fn advance(&mut self, dt: f64, gravity: f64) {
         let (sin, cos) = (10. * dt).sin_cos();
         let decay = (-7. * dt).exp();
-        for (blade, tip) in self.ribs.iter().zip(&mut self.tips) {
-            if tip.at.broken {
+        for tip in &mut self.tips {
+            if let Some(released) = tip.at.release {
                 tip.at.bend *= decay;
-                let floor = -high - blade.long;
-                let gap = tip.at.travel.y - floor;
-                if gap <= 0. {
+                // Stop when the last point reaches the plane under the
+                // broken stalk. A sloping bed also sees its sideways speed.
+                let gap = released.high + tip.at.travel.dot(released.up);
+                if gap <= 1e-8 {
+                    tip.speed = DVec3::ZERO;
                     continue;
                 }
                 let fall = dt * (tip.speed - 0.5 * gravity * dt * DVec3::Y);
-                if fall.y > -gap {
+                if fall.dot(released.up) > -gap {
                     tip.at.travel += fall;
                     tip.speed.y -= gravity * dt;
                 } else {
-                    // Integrate only to impact, also along the ground. A
-                    // longer last observation must not throw it farther.
-                    let down = (tip.speed.y.powi(2) + 2. * gravity * gap).sqrt();
-                    let time = 2. * gap / (down - tip.speed.y);
-                    tip.at.travel += tip.speed * time;
-                    tip.at.travel.y = floor;
+                    let speed = tip.speed.dot(released.up);
+                    let down = (speed.powi(2) + 2. * gravity * gap).sqrt();
+                    let time = 2. * gap / (down - speed);
+                    tip.at.travel += time * (tip.speed - 0.5 * gravity * time * DVec3::Y);
                     tip.speed = DVec3::ZERO;
                 }
                 continue;
@@ -112,7 +134,7 @@ impl Crown {
             base += l.long * l.axis();
         }
         for (index, (blade, tip)) in self.ribs.iter().zip(&self.tips).enumerate() {
-            if tip.at.broken || blade.hangs > last.from + last.long {
+            if tip.at.release.is_some() || blade.hangs > last.from + last.long {
                 continue;
             }
             // Ribs come from the youngest to the oldest, down the collar.
@@ -199,15 +221,21 @@ impl Crown {
     }
     pub(super) fn press(
         &mut self,
-        i: usize,
         c: &Comb,
         deep: f64,
         force: DVec3,
         relative: DVec3,
         dt: f64,
+        frame: (DVec3, DQuat, &Bed),
     ) {
+        let Contact::Frond(i) = c.contact else {
+            unreachable!("a palm leaf")
+        };
         let blade = &self.ribs[i];
         let tip = &mut self.tips[i];
+        if tip.at.release.is_some() {
+            return;
+        }
         let w = flex((c.lever / blade.long).min(1.)).max(0.03);
         let along = relative.dot(c.out);
         let slide = relative - along * c.out;
@@ -215,7 +243,24 @@ impl Crown {
         let target = tip.at.bend + c.out * (deep / w - tip.at.bend.dot(c.out)) + drag / w;
         let moment = force.dot(c.out) * c.lever * c.across.max(0.25);
         if moment >= 0.999 * BREAKS * blade.scale().powi(3) || target.length() > 0.88 * blade.long {
-            tip.at.broken = true;
+            let (at, turn, bed) = frame;
+            let n = bed.normal;
+            let up = dvec3(n.x, n.y.max(0.25), n.z) / n.y.max(0.25);
+            let ground = (bed.at - at).dot(up);
+            // Leave room on either side of the centreline for the fan.
+            let top = blade
+                .points
+                .iter()
+                .map(|p| (turn * *p).dot(up))
+                .fold(f64::NEG_INFINITY, f64::max);
+            let high = top - ground + 0.48 * blade.scale() * up.length();
+            tip.at.release = Some(Release {
+                at,
+                turn: turn * self.turn,
+                up,
+                ground,
+                high,
+            });
             tip.speed = (0.45 * relative).clamp_length_max(5.);
         } else {
             tip.at.bend = target;
@@ -255,26 +300,36 @@ fn a_frond_follows_the_car_then_recovers_or_breaks_at_the_stalk() {
             guest: 0,
         };
         let force = crown.load(blade, &hit, hit.deep)[0];
-        crown.press(blade, &hit, hit.deep, force * hit.out, hit.speed, 0.02);
+        let ground = Bed::flat(0.);
+        let frame = (DVec3::ZERO, DQuat::IDENTITY, &ground);
+        crown.press(&hit, hit.deep, force * hit.out, hit.speed, 0.02, frame);
         let tip = &crown.tips[blade].at;
-        assert!(!tip.broken && tip.bend.z >= hit.deep && tip.bend.x > 0.01);
+        assert!(tip.release.is_none() && tip.bend.z >= hit.deep && tip.bend.x > 0.01);
         let dt = 1. / f64::from(hz);
         for _ in 0..hz {
-            crown.advance(dt, STANDARD_GRAVITY, tree.height);
+            crown.advance(dt, STANDARD_GRAVITY);
         }
         let back = crown.tips[blade].at.bend;
         assert!(back.length() < 0.001, "{back:?}");
         let stalk = Comb { lever: 0.55, ..hit };
         let load = crown.load(blade, &stalk, hit.deep)[0];
         assert!(load > 10. * force);
-        crown.press(blade, &stalk, hit.deep, load * hit.out, hit.speed, 0.02);
-        assert!(crown.tips[blade].at.broken);
+        crown.press(&stalk, hit.deep, load * hit.out, hit.speed, 0.02, frame);
+        assert!(crown.tips[blade].at.release.is_some());
         for _ in 0..2 * hz {
-            crown.advance(dt, STANDARD_GRAVITY, tree.height);
+            crown.advance(dt, STANDARD_GRAVITY);
         }
         let fallen = crown.tips[blade].at.travel;
         assert!(fallen.y < -tree.height && fallen.x > 0.5);
-        assert!(!crown.moving() && crown.tips.iter().filter(|t| t.at.broken).count() == 1);
+        assert!(
+            !crown.moving() && crown.tips.iter().filter(|t| t.at.release.is_some()).count() == 1
+        );
+        // Shifting the origin must not send the leaf after the tree.
+        let by = dvec3(120., 8., -96.);
+        crown.shift(by);
+        let moved = crown.tips[blade].at;
+        assert_eq!(moved.release.expect("cut stalk").at, -by);
+        assert_eq!(moved.travel, fallen);
         (back, fallen)
     };
     let (back, fallen) = during(30);

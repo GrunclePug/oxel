@@ -1333,22 +1333,26 @@ impl Grown {
             joints: 0..parts.1.len() as u32,
             ..Copy::default()
         };
-        // Only a moving palm has these. Keep the range of actual joints
-        // unchanged and follow them with pairs of tip bend and travel.
-        // Negative reach selects this layout in crowd_place_at, including
-        // for shadows, the previous pose and ray geometry.
+        // Only a moving palm has these. Two fronds share one extra
+        // record, outside the range of the joints that bend the stem.
         if !piece.fronds.is_empty() {
-            let floor = piece.home.map_or(0., |h| (h.y - first.at.y) as f32);
             for joint in &mut parts.1 {
-                joint.reach = -(piece.fronds.len().div_ceil(4) as f32);
+                joint.reach = -(piece.fronds.len().div_ceil(2) as f32);
                 joint.keeps = 1.;
-                joint.turned = floor;
             }
-            for group in piece.fronds.chunks(4) {
+            for group in piece.fronds.chunks(2) {
                 let mut extra = Joint::default();
-                for (tip, pair) in group.iter().zip(extra.press.chunks_exact_mut(2)) {
-                    pair[0] = tip.bend.as_vec3().to_array();
-                    pair[1] = tip.travel.as_vec3().to_array();
+                for (i, tip) in group.iter().enumerate() {
+                    let v = &mut extra.press[4 * i..];
+                    v[0] = tip.bend.as_vec3().to_array();
+                    if let Some(release) = tip.release {
+                        let offset = release.at - first.at;
+                        v[1] = (offset + tip.travel).as_vec3().to_array();
+                        let [x, y, z, w] = release.turn.as_quat().to_array();
+                        v[2] = [x, y, z];
+                        v[3] = [w, (release.ground + offset.dot(release.up)) as f32, 1.];
+                        extra.bow[i] = [release.up.x as f32, release.up.z as f32];
+                    }
                 }
                 parts.1.push(extra);
             }

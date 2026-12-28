@@ -140,6 +140,24 @@ fn crowd_place_at(a:CrowdIn, local_tan:vec3f, time:f32, prev:bool)->CrowdPlace {
             // Gone, with all of its corners in one point.
             return CrowdPlace(a.offset.xyz+own.at.xyz,n,vec3f(0.));
         }
+        var folded=vec3f(0.);
+        if own.more.z<0. && (a.kind&1024u)!=0u {
+            // A released palm leaf follows the frame the stalk had
+            // when it parted. Only the stem still sways in the wind.
+            let i=u32(round(a.dice.y*255.));
+            let ribs=crowd_joint(last+1u+i/2u,prev);
+            let j=4u*(i%2u);
+            let s=min(2.*a.dice.x,1.);
+            folded=ribs.press[j].xyz*(s*s*(1.5-0.5*s));
+            let release=ribs.press[j+3u].xyz;
+            if release.z>0. {
+                let turn=vec4f(ribs.press[j+2u].xyz,release.x);
+                p=rotate_frame(p,turn)+ribs.press[j+1u].xyz+folded;
+                let slope=select(ribs.bow.xy,ribs.bow.zw,j>0u);
+                p.y=max(p.y,release.y-dot(slope,p.xz)+0.015+0.04*s);
+                return CrowdPlace(p+a.offset.xyz,rotate_frame(n,turn),rotate_frame(tan,turn));
+            }
+        }
         // Between the middles of two joints the bend is shared out.
         let middle=0.5*(own.at.w+own.more.x);
         let long=max(own.more.x-own.at.w,1e-4);
@@ -150,18 +168,7 @@ fn crowd_place_at(a:CrowdIn, local_tan:vec3f, time:f32, prev:bool)->CrowdPlace {
         let next=crowd_joint(other,prev);
         let share=abs(way);
         let aside=mix(crowd_aside(own,p),crowd_aside(next,p),share)*select(1.,0.,core);
-        p=mix(crowd_put(own,p),crowd_put(next,p),share)+aside;
-        if own.more.z<0. && (a.kind&1024u)!=0u {
-            // Four palm ribs per extra joint beyond the articulated stem.
-            // A detached rib falls and settles on the ground at the foot.
-            let i=u32(round(a.dice.y*255.));
-            let ribs=crowd_joint(last+1u+i/4u,prev);
-            let pair=2u*(i%4u);
-            let travel=ribs.press[pair+1u].xyz;
-            let s=min(2.*a.dice.x,1.);
-            p+=ribs.press[pair].xyz*(s*s*(1.5-0.5*s))+travel;
-            if travel.y<0. { p.y=max(p.y,own.more.w+0.015+0.04*s); }
-        }
+        p=mix(crowd_put(own,p),crowd_put(next,p),share)+aside+folded;
         n=normalize(mix(rotate_frame(n,own.turn),rotate_frame(n,next.turn),share));
         tan=mix(rotate_frame(tan,own.turn),rotate_frame(tan,next.turn),share);
     } else {

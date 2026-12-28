@@ -275,8 +275,9 @@ pub struct Joint {
     /// the plot, m, on eight sides that begin at X and go on towards Z, `turned` by an angle
     /// against the axes of the shape. What is nearer to the core gives way less.
     /// On a palm, negative reach counts the extra records after the stem,
-    /// each holding four pairs of rib bend and travel. Then `turned` holds
-    /// ground height above the foot instead of an angle.
+    /// two ribs to a record. Each uses four entries of `press` for
+    /// bend, translation, rotation XYZ, and [W, ground, released].
+    /// `bow` holds the two ground normals' XZ components with Y=1.
     pub reach: f32,
     pub press: [[f32; 3]; 8],
     pub turned: f32,

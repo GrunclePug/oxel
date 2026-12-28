@@ -1338,7 +1338,13 @@ fn the_pickup_carries_a_frond_with_it_without_touching_the_trunk() {
             for tip in &piece.fronds {
                 bend = bend.max(tip.bend.length());
             }
-            broken = broken.max(piece.fronds.iter().filter(|tip| tip.broken).count());
+            broken = broken.max(
+                piece
+                    .fronds
+                    .iter()
+                    .filter(|tip| tip.release.is_some())
+                    .count(),
+            );
         }
         if world.pose().position.relative_to(at(0., 0.))[2] > 20. {
             break;
