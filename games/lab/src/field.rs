@@ -1105,6 +1105,7 @@ impl Field {
             }
             self.coats_ms = 0.;
         }
+        self.report.obstacles = self.obstacles(&mut crafts);
         self.report.crafts = crafts.into();
         self.report.poles = self.poles.see(&self.world, self.bodies.as_ref());
         self.report.helm = self.helm;
@@ -1132,7 +1133,6 @@ impl Field {
             .graph()
             .look(&self.world.ports().gravity)
             .down(here, self.world.graph().now());
-        self.report.obstacles = self.obstacles();
         if !self.orders.is_some_and(|o| o.tuning) {
             (self.report.board, self.stale) = (None, true);
         } else if std::mem::take(&mut self.stale) {
@@ -1148,8 +1148,8 @@ impl Field {
         }
     }
     /// Whatever is solid within [`AROUND`] of the player, but for an experiment.
-    fn obstacles(&self) -> Arc<[Obstacle]> {
-        let here = self.here();
+    fn obstacles(&self, crafts: &mut [Shown]) -> Arc<[Obstacle]> {
+        let here = &crafts[self.helm];
         if here.away() || here.exhibit.is_some() {
             return Arc::default();
         }
@@ -1166,13 +1166,17 @@ impl Field {
                 (way < AROUND).then_some((k, body, pieces, way))
             })
             .collect();
-        let slot = if here.card.is_pickup() {
-            Some(Domain::PICKUP)
-        } else {
-            // One that is made of bodies of the world has its place from one of them.
-            let first = near.iter().find(|n| n.3 < 1e-3);
-            self.bumps.slot(here.card).or(first.map(|n| n.0))
+        // A mover's solid can still be at the start of the step. Match
+        // its slot, even when it has travelled a body length since then.
+        let chassis = |card: &Card| {
+            if card.is_pickup() {
+                Some(Domain::PICKUP)
+            } else {
+                self.bumps.slot(card)
+            }
         };
+        // One that is made of bodies of the world has its place from one of them.
+        let slot = chassis(here.card).or_else(|| near.iter().find(|n| n.3 < 1e-3).map(|n| n.0));
         let own = near.iter().find(|n| Some(n.0) == slot);
         let all = near.iter().map(|&(k, body, pieces, way)| Obstacle {
             at: body.at,
@@ -1183,7 +1187,12 @@ impl Field {
                 // A bench is all that stands there.
                 || here.card.bench && way + reach(pieces) < here.card.reach,
         });
-        all.collect()
+        let obstacles = all.collect();
+        for craft in crafts {
+            craft.obstacle =
+                chassis(craft.card).and_then(|slot| near.iter().position(|n| n.0 == slot));
+        }
+        obstacles
     }
     /// What each system of the last tick took, in milliseconds. One that slept took nothing.
     pub fn took(&self) -> BTreeMap<String, f64> {

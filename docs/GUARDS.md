@@ -1,5 +1,18 @@
 # Engine sound checks
 
+[Lab listening tests](../games/lab/src/sound/tests/listening.rs) use the same
+world snapshot, propagation paths and mixer as a live game.
+
+- `no_vehicle_screens_its_own_engine_or_tyres` casts all five rays at
+  72 bearings around each of the six chassis, both parked and moving.
+  Other vehicles, trailers and walls must still obstruct sound.
+- `circling_an_engine_keeps_the_exhaust_a_little_stronger` checks 12 bearings
+  at 3, 7 and 20 m, at two heights, with the same firing cycles. The pipe
+  side must be strongest, with at most 3 dB variation around the vehicle.
+- Set `OXEL_LISTEN` to an existing directory and run the ignored
+  `a_slow_orbit_and_a_turn_in_the_wind` for a continuous orbit, open and
+  screened comparisons, the lake boat trailer and a full turn in a crosswind.
+
 [Listening tests](../crates/oxel-machine-sound/tests/listen.rs) use the
 [truck recordings and measurement windows](../crates/oxel-machine-sound/engines/README.md#truck-comparisons).
 

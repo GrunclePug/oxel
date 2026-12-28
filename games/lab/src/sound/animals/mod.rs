@@ -186,9 +186,13 @@ impl Animals {
             };
             let cover = c.screen.update(now, || {
                 obstruction(listener, offset, |_, end| {
-                    blocked_over(report, c.at, eye.translated(end.to_array()), |point| {
-                        self.ground.height(world, point, now)
-                    })
+                    blocked_over(
+                        report,
+                        None,
+                        c.at,
+                        eye.translated(end.to_array()),
+                        |point| self.ground.height(world, point, now),
+                    )
                 })
             });
             voices.push(

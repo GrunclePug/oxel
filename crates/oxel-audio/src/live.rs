@@ -7,6 +7,7 @@ use glam::DVec3;
 
 const RATE: f32 = SAMPLE_RATE as f32;
 const AIR: f32 = 343.;
+const UNDERWATER: f32 = 480.;
 const HISTORY: usize = 65_536;
 pub const REACH: f64 = 300.;
 
@@ -23,6 +24,19 @@ pub struct Path {
 impl Path {
     pub fn audible(&self) -> bool {
         self.gains != [0.; 2]
+    }
+
+    /// Several outlets can share a flight path while differing in
+    /// radiated pressure and whether the outlet is under water.
+    pub fn emitted(mut self, pressure: f32, submerged: bool) -> Self {
+        if !pressure.is_finite() || pressure <= 0. {
+            return Self::default();
+        }
+        self.gains = self.gains.map(|gain| gain * pressure);
+        if submerged {
+            self.filter = self.filter.min(low_pass(UNDERWATER));
+        }
+        self
     }
 
     /// Full cover costs 12 dB and rolls off above 800 Hz. Leave a
@@ -66,7 +80,7 @@ impl Path {
         let radial = (offset.normalize_or_zero().dot(relative_velocity) as f32).clamp(-110., 110.);
         let delay = RATE * distance / (AIR + radial);
         let cutoff = if muffled {
-            480.
+            UNDERWATER
         } else {
             16_000. / (1. + distance * 0.035)
         };

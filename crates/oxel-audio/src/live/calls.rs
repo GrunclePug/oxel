@@ -277,7 +277,7 @@ mod tests {
             levels
         };
         let [left, right] = play(0.);
-        assert!(left > 0. && right > 3. * left);
+        assert!((3. ..6.).contains(&(right / left)));
         assert!(play(1.)[1] < 0.01 * right);
     }
 }

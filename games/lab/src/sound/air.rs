@@ -31,17 +31,24 @@ fn crosses(from: DVec3, to: DVec3, bounds: [[f64; 3]; 2]) -> bool {
 }
 
 pub(super) fn blocked(world: &Domain, report: &Report, from: Location, to: Location) -> bool {
-    blocked_over(report, from, to, |at| world.sample(at).height)
+    blocked_over(report, None, from, to, |at| world.sample(at).height)
 }
 
 pub(super) fn blocked_over(
     report: &Report,
+    emitter: Option<usize>,
     from: Location,
     to: Location,
     mut height: impl FnMut(Location) -> f64,
 ) -> bool {
     let delta = DVec3::from(to.relative_to(from));
-    for body in report.obstacles.iter().filter(|o| o.at.chart == from.chart) {
+    // The compound chassis can have several panels between its centre
+    // and an ear. Omit that one body only. Cargo and trailers can screen
+    // the sound, even when the camera counts them as the player's own.
+    for (index, body) in report.obstacles.iter().enumerate() {
+        if Some(index) == emitter || body.at.chart != from.chart {
+            continue;
+        }
         let inverse = DQuat::from_array(body.turn).inverse();
         let a = inverse * DVec3::from(from.relative_to(body.at));
         let b = a + inverse * delta;

@@ -165,13 +165,19 @@ impl Ears {
                 .map(|_| velocity),
             mix,
         );
-        let probe = |source: Location| {
+        let probe = |source: Location, emitter| {
             let offset = DVec3::from(source.relative_to(at));
             if !(1. ..oxel_audio::live::REACH).contains(&offset.length()) {
                 return 0.;
             }
             oxel_audio::occlusion::obstruction(&self.listener, offset, |_, end| {
-                air::blocked(world, report, source, at.translated(end.to_array()))
+                air::blocked_over(
+                    report,
+                    emitter,
+                    source,
+                    at.translated(end.to_array()),
+                    |p| world.sample(p).height,
+                )
             })
         };
         let now = world.graph().now().seconds();
@@ -195,10 +201,10 @@ impl Ears {
             let relative = (DVec3::from(shown.velocity) - velocity) * self.velocity_scale;
             // Keep the three engine outlets and wheels behind the same
             // screen. A gear change or a new contact cannot move it.
-            let cover = FLEET
-                .iter()
-                .position(|c| c == *card)
-                .map_or(0., |i| contacts.screens[i].update(now, || probe(shown.at)));
+            let slot = FLEET.iter().position(|c| c == *card);
+            let cover = slot.map_or(0., |i| {
+                contacts.screens[i].update(now, || probe(shown.at, shown.obstacle))
+            });
             let path = |source: Location, wet| {
                 Path::new(&self.listener, source.relative_to(at).into(), relative, wet)
                     .occluded(cover)
@@ -222,14 +228,21 @@ impl Ears {
                 Some(Source::Boots(who)) => contacts.boots(world, who, path),
                 Some(Source::Bench(wrench)) => contacts.wrench(card, wrench, path(shown.at, false)),
                 Some(Source::Road(v)) => {
-                    if let Some(i) = FLEET.iter().position(|c| c == *card) {
+                    if let Some(i) = slot {
                         let route = path(shown.at, false);
                         let mut machine = Machine::vehicle(route, v);
                         let turn = glam::DQuat::from_array(shown.turn);
-                        machine.engine_paths = Some(Machine::engine_offsets(v).map(|offset| {
-                            let point = shown.at.translated((turn * offset).to_array());
-                            path(point, submerged(world, point))
-                        }));
+                        let outlet =
+                            |offset: DVec3| shown.at.translated((turn * offset).to_array());
+                        if mix.cab && *card == here.card {
+                            machine.engine_paths = Some(Machine::engine_offsets(v).map(|offset| {
+                                let point = outlet(offset);
+                                path(point, submerged(world, point))
+                            }));
+                        } else {
+                            let local = turn.inverse() * DVec3::from(at.relative_to(shown.at));
+                            machine.radiate(v, local, |p| submerged(world, outlet(p)));
+                        }
                         if route.audible() {
                             for (foot, wheel) in machine.feet.iter_mut().zip(&v.wheels) {
                                 if foot.load > 0. {
@@ -316,7 +329,7 @@ impl Ears {
                 DVec3::ZERO,
                 !surface && submerged(world, point),
             )
-            .occluded(probe(point))
+            .occluded(probe(point, None))
         });
         tick.events = contacts.events;
         (tick, mix)

@@ -166,7 +166,9 @@ fn the_sedan_is_audible_from_the_cab_and_behind() {
             ears.sound.knocks = 0.;
             field.command(vec![Command::Orders(drive), Command::Listen(ears)]);
             assert!(field.step(1. / 60.));
-            field.state();
+            let report = field.state();
+            let body = report.crafts[report.helm].obstacle.expect("sedan body");
+            assert!(report.obstacles[body].own);
             let mut block = [0.; 1600];
             play.fill(&mut block);
             pcm.extend(block);
@@ -210,3 +212,5 @@ fn a_ridge_and_a_body_screen_the_same_sound() {
     .into();
     assert!(air::blocked(&world, &report, high(from), high(to)));
 }
+
+mod listening;

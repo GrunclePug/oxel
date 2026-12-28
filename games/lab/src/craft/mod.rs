@@ -356,6 +356,8 @@ pub struct Runoff {
 #[derive(Clone, Debug)]
 pub struct Shown {
     pub card: &'static Card,
+    /// Main body in this report's obstacles, even when another craft is driven.
+    pub obstacle: Option<usize>,
     pub at: Location,
     pub turn: [f64; 4],
     pub velocity: [f64; 3],
@@ -420,6 +422,7 @@ impl Shown {
     pub fn new(card: &'static Card, at: Location) -> Self {
         Self {
             card,
+            obstacle: None,
             at,
             turn: [0., 0., 0., 1.],
             velocity: [0.; 3],
