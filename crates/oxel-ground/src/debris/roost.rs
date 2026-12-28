@@ -415,31 +415,13 @@ impl Debris {
             };
             let extent = [(travel * over).max(roost.lump_m), w.width];
             let volume: f64 = load.soil.iter().sum();
-            let gravel = if volume > 0. {
-                load.soil[0] / volume
-            } else {
-                0.
-            };
             let spread = roost.launch_spread * throw_of_dice(seed, 5);
-            // Cohesive clods packed between lugs leave near three quarters of rim
-            // speed; loose stones slip against rubber and leave slower (Bless et al. 1983).
-            let soil_velocity = scale(
-                speed,
-                roost.launch_speed
-                    + (roost.stone_launch_speed - roost.launch_speed) * gravel
-                    + spread,
-            );
-            let snow_velocity = scale(speed, roost.launch_speed + spread);
+            let packed = scale(speed, roost.launch_speed + spread);
             // Part of the contact flies as whole chunks, not all of it as a
             // film.
             let flown = (volume + load.snow[1]) / load.cut.max(f64::MIN_POSITIVE);
             let area = flown * w.width * w.length.max(0.1);
             if volume > 0. {
-                let mass: f64 = load.soil.iter().zip(BULK_DENSITY).map(|(v, d)| v * d).sum();
-                self.aloft.flung_kg[0] += mass;
-                let mut lump = Grain::new(place, soil_velocity, load.soil);
-                lump.moisture = load.wet / volume;
-                trace.thrown_ns = add(trace.thrown_ns, scale(soil_velocity, lump.mass()));
                 let tread = TreadRelease {
                     omega: w.omega * through,
                     radius,
@@ -448,18 +430,46 @@ impl Debris {
                     tangent,
                     stress_pa: 0.,
                 };
-                self.burst(chart, lump, tread, area, Self::LETS_GO, left);
+                // Loose stones slip against rubber. Even in a mixed load
+                // they do not turn with the tread like a packed clod.
+                let [gravel, sand, dirt, mud] = load.soil;
+                let loose = TreadRelease { omega: 0., ..tread };
+                for (soil, velocity, release) in [
+                    (
+                        [gravel, 0., 0., 0.],
+                        scale(packed, roost.stone_launch_speed / roost.launch_speed),
+                        loose,
+                    ),
+                    ([0., sand, dirt, mud], packed, tread),
+                ] {
+                    let bulk: f64 = soil.iter().sum();
+                    if bulk <= 0. {
+                        continue;
+                    }
+                    let mut lump = Grain::new(place, velocity, soil);
+                    lump.moisture = load.wet / volume;
+                    self.aloft.flung_kg[0] += lump.mass();
+                    trace.thrown_ns = add(trace.thrown_ns, scale(lump.velocity, lump.mass()));
+                    self.burst(
+                        chart,
+                        lump,
+                        release,
+                        area * (bulk / volume),
+                        Self::LETS_GO,
+                        left,
+                    );
+                }
             }
             let [kg, bulk, heat, bond, grain] = load.snow;
             if kg > 0. {
                 self.aloft.flung_kg[1] += kg;
-                trace.thrown_ns = add(trace.thrown_ns, scale(snow_velocity, kg));
+                trace.thrown_ns = add(trace.thrown_ns, scale(packed, kg));
                 self.shed_snow_from(
                     chart,
                     Cargo {
                         wheel: i,
                         point: place,
-                        velocity: snow_velocity,
+                        velocity: packed,
                         snow_kg: kg,
                         snow_density: kg / bulk,
                         snow_temperature: heat / kg,
