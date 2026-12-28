@@ -166,6 +166,10 @@ world snapshot, propagation paths and mixer as a live game.
   braking runs and the cut-off of the no-slip criterion with the strap.
   `brakes_and_webbing_respond_between_pictures` compares peak slip and
   the release time at three rates.
+- `the_gust_loads_the_sheet_over_the_whole_step` checks the wind ramp
+  at the midpoint of each force evaluation.
+  `torn_eyelets_show_the_force_that_tore_them` requires each failure to
+  coincide with an overload and ends the run within the observation window.
 
 # Rendering guards
 

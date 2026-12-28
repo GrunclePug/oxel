@@ -659,6 +659,27 @@ mod tests {
     }
 
     #[test]
+    fn the_gust_loads_the_sheet_over_the_whole_step() {
+        for rate in [30., 60., 144.] {
+            let Scene {
+                mut world,
+                mut play,
+            } = crate::tarp::scene();
+            let dt = 1. / rate;
+            play.step(&mut world, dt);
+            let [(wind, _), _] = play.seen.gauges.unwrap();
+            // The average of a linear ramp occurs at the middle of
+            // each force evaluation. A long step is split in two.
+            let midpoint = dt - 0.5 * dt.min(1. / 60.);
+            let expected = 3. + (46. - 3.) * midpoint / 16.;
+            assert!(
+                (wind - expected).abs() < 1e-9,
+                "sampled the end of the gust: {wind} m/s"
+            );
+        }
+    }
+
+    #[test]
     fn the_landing_compares_both_reactions_over_the_same_interval() {
         let Scene {
             mut world,
@@ -708,6 +729,37 @@ mod tests {
         let time = off.expect("the strap comes off before the second run");
         assert!((play.seen.graph.measured[0][1][0] - time).abs() <= 1. / 60. + 1e-6);
         assert!(largest > 0.2, "even the loose crate moved only {largest} m");
+    }
+
+    #[test]
+    fn torn_eyelets_show_the_force_that_tore_them() {
+        for rate in [30., 60., 144.] {
+            let Scene {
+                mut world,
+                mut play,
+            } = crate::tarp::scene();
+            let mut peak = 0_f64;
+            let mut torn = 0.;
+            while play.step(&mut world, 1. / rate) {
+                let seen = &play.seen;
+                peak = peak.max(seen.graph.ours.last().unwrap()[1]);
+                if let Some([(_, _), (count, _)]) = seen.gauges
+                    && count > torn
+                {
+                    torn = count;
+                    assert!(
+                        seen.graph.ours.last().unwrap()[1] >= seen.graph.measured[0][0][1],
+                        "tear {count} below the limit at {rate} Hz"
+                    );
+                }
+            }
+            assert!(torn > 0., "no tear at {rate} Hz, highest reading {peak} N");
+            assert!(
+                play.seen.time <= crate::tarp::PASSED + crate::tarp::LEFT + 1e-7,
+                "{rate} Hz, clock ran off the chart at {} s",
+                play.seen.time
+            );
+        }
     }
 
     #[test]
