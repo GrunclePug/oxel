@@ -76,11 +76,12 @@ pub struct Style {
     pub tuning: [[f32; 4]; 8],
 }
 
+static FOLDER: LazyLock<Option<PathBuf>> =
+    LazyLock::new(|| std::env::var_os("OXEL_SHADERS").map(PathBuf::from));
+
 /// A shader of this crate, or with `OXEL_SHADERS` the file of that name in the folder it
 /// says, so that whoever works on one sees it without a build.
 fn wgsl_of(name: &str, embedded: &'static str) -> Wgsl {
-    static FOLDER: LazyLock<Option<PathBuf>> =
-        LazyLock::new(|| std::env::var_os("OXEL_SHADERS").map(PathBuf::from));
     let Some(folder) = &*FOLDER else {
         return Cow::Borrowed(embedded);
     };
@@ -102,10 +103,16 @@ impl Style {
         Self {
             name: "Natural".into(),
             light: wgsl!("natural/light.wgsl"),
-            ground: Cow::Borrowed(concat!(
-                include_str!("../shaders/natural/asphalt.wgsl"),
-                include_str!("../shaders/natural/ground.wgsl")
-            )),
+            ground: if FOLDER.is_some() {
+                [wgsl!("natural/asphalt.wgsl"), wgsl!("natural/ground.wgsl")]
+                    .concat()
+                    .into()
+            } else {
+                Cow::Borrowed(concat!(
+                    include_str!("../shaders/natural/asphalt.wgsl"),
+                    include_str!("../shaders/natural/ground.wgsl")
+                ))
+            },
             water: wgsl!("natural/water.wgsl"),
             depths: wgsl!("natural/depths.wgsl"),
             sky: wgsl!("natural/sky.wgsl"),
@@ -195,6 +202,36 @@ mod tests {
         fs,
         path::{Path, PathBuf},
     };
+
+    #[test]
+    fn natural_ground_uses_the_selected_shader_folder() {
+        // The shader folder is read once per process. Setting it in a
+        // child neither races the other tests nor needs unsafe code.
+        if std::env::var_os("OXEL_SHADERS").is_some() {
+            let style = super::Style::natural();
+            let read = |name| super::wgsl_of(name, "");
+            let ground = [read("natural/asphalt.wgsl"), read("natural/ground.wgsl")].concat();
+            assert!(style.ground == ground, "the ground ignored OXEL_SHADERS");
+            return;
+        }
+        let dir = tempfile::tempdir().expect("scratch shaders");
+        let natural = dir.path().join("natural");
+        fs::create_dir(&natural).unwrap();
+        for entry in fs::read_dir("shaders/natural").unwrap() {
+            let file = entry.unwrap();
+            fs::write(
+                natural.join(file.file_name()),
+                file.file_name().to_str().unwrap(),
+            )
+            .unwrap();
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("natural_ground_uses_the_selected_shader_folder")
+            .env("OXEL_SHADERS", dir.path())
+            .status()
+            .expect("the shader test");
+        assert!(status.success());
+    }
 
     #[test]
     fn soil_has_one_colour_in_the_shaders_and_here() {
