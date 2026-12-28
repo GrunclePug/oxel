@@ -24,7 +24,7 @@ drive audio capture ground ground-render input machine-sound vehicle vehicle-ren
 engine-bake
 experimental
 ground burn chunks coat hydro sea sky soil systems
-ground-render camera coat experimental ground hydro path upscale
+ground-render camera chunks coat experimental ground hydro path upscale
 hydro soil systems
 input
 inventory asset core
