@@ -135,7 +135,6 @@ fn train(fit: Fit, level: usize, axis: usize, row: [Sample; 6], gravity: f64) ->
     })
 }
 
-type Key = (u32, [i128; 2]);
 struct Exchange {
     ends: [Location; 2],
     dx: f64,
@@ -148,7 +147,6 @@ struct Exchange {
 pub struct Handoff {
     fit: Fit,
     links: Vec<Exchange>,
-    weights: BTreeMap<Key, f64>,
 }
 
 impl Handoff {
@@ -215,7 +213,6 @@ impl Handoff {
         let ends = [lo, hi].map(|i| {
             let mut p = at;
             p.cell[axis] += i128::from(i) << level;
-            *self.weights.entry((p.chart, p.cell)).or_default() += wave.weight;
             p
         });
         self.links.push(Exchange {
@@ -227,16 +224,29 @@ impl Handoff {
         });
     }
 
+    /// Join visits from adjacent rows of the same pass, in row order.
+    /// A train may straddle the boundary, so its cells share one budget.
+    pub fn append(&mut self, mut other: Self) {
+        assert_eq!(self.fit, other.fit);
+        self.links.append(&mut other.links);
+    }
+
     /// Each cell gives at most half its difference to all partners
     /// together. This is a convex average even if several wavelengths
     /// meet. A regular train has two neighbours and gives 1/4 to each.
     pub fn give(self, swell: &mut Swell, mut apply: impl FnMut(Location, [f64; 3])) {
+        let mut weights = BTreeMap::<_, f64>::new();
+        for link in &self.links {
+            for p in link.ends {
+                *weights.entry((p.chart, p.cell)).or_default() += link.weight;
+            }
+        }
         let mut gifts = Gifts::default();
         for link in self.links {
             let [a, b] = link.ends;
             let scale = self.fit.share.clamp(0., 0.5) * link.weight
-                / self.weights[&(a.chart, a.cell)]
-                    .max(self.weights[&(b.chart, b.cell)])
+                / weights[&(a.chart, a.cell)]
+                    .max(weights[&(b.chart, b.cell)])
                     .max(2.);
             let change = link.change.map(|v| scale * v);
             apply(a, change.map(|v| -v));
