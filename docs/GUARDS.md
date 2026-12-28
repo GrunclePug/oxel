@@ -64,6 +64,7 @@ world snapshot, propagation paths and mixer as a live game.
 - `oxel-lab` → `time_the_soaked_pickup` (ignored) times the real pickup with dirt and water on every part, on a prescribed course on land and in a ford. Use the play profile and an idle machine. The output gives average step time and median and p95 on the steps that trade material.
 - `oxel-lab` → `the_wheel_arch_keeps_vertical_rain_off_the_tread` lifts the pickup clear of ground and spray and compares the rain reaching its body and tyres. Only the shoulders project past the wheel arches.
 - `oxel-coat` → `a_gentle_current_picks_up_sand_before_clay_or_gravel` weighs the loss of each mineral under 1.83 Pa against the loose-grain and cohesive laws at 30, 60 and 144 Hz. It balances each deposit with the bed.
+- `oxel-coat-render` → `rain_darkens_trim_before_it_glitters` reads the rendered panels back on the card. It measures the area of darkening and bright glints, compares motion on a pinned film and running water, distinguishes wet and dry mud, and lets a patch evaporate to expose the dry surface again. Set `OXEL_WET_PANELS` to an existing directory to keep the pictures.
 
 # Rendering guards
 

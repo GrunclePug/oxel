@@ -13,6 +13,12 @@ The thickness of a coat raises the shape and bends the light. Soils, snow and ic
 - When simulation runs ahead, keep a `Snapshot` for each tick with `snapshot.next(&coat)`. Give `show_sample` the result of `before.towards(&after, t)` with the same fraction as the pose. Snapshots share unchanged tiles. Each picture sends one batch of changed tile indices and missing endpoints for all the parts. The card keeps both endpoints and blends each real spot once, also writing its aliases. A new interpolation fraction costs no pixel upload. Call `upload` after all the parts to time this transfer, or let `prepare` do it.
 - An actor containing `Coats` forwards `resolve` before any shadow, ray or raster work, and `opaque_gbuffer`, `selected`, `transparent_motion`, `cast` and `finish_picture` too. After the last view, `finish_picture` saves the pose and the depth of the coat for motion in the next picture.
 
+## Rain and runoff
+
+The finish comes from the triangle. It gives the contact angle and the amount by which the underlying rough surface darkens. A clear layer over an existing material absorbs part of its light and adds a Fresnel reflection of sky and sun, with water's normal-incidence reflectance of 0.0204. On an opaque deposit the concentration of water in the pores darkens and smooths the mud. The clod and grain normals use the slopes stored in the noise texture.
+
+The simulation supplies mass per area and the movement of the panel. Details smaller than a texel are reconstructed in the resting mesh's local metres. Two populations of caps have a broad distribution of radii. Their scales follow spherical-cap volume, and a smooth maximum joins overlapping caps. Features smaller than a pixel fade into the sheen. The transport model moves water between texels. Inside one texel, short winding trails respond to gravity and the relative airflow, arriving at a moving head and fading in its wake. Pinned caps stay in the same places and shrink as their water evaporates. These are sub-texel estimates. Individual drops do not have identities across texels.
+
 ## Look at it
 
 ```sh
@@ -24,4 +30,4 @@ cargo run --release -p oxel-coat-render --example look -- target/captures/coat d
 ## Limits
 
 - No pass of its own for the surfaces that light from the screen needs, so coats take no part in reflections of the screen.
-- Water on a thing that somebody else draws is shine without the bent light below it.
+- The clear layer over a separately drawn thing reflects the sky and sunlight. It does not refract the underlying image or reflect nearby objects.

@@ -27,7 +27,7 @@ pub use snapshot::{Sample, Snapshot};
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Mat4, Quat, Vec3};
-use oxel_coat::{Coat, Stuff, Surface, TEXELS, TILE, shapes::Mesh};
+use oxel_coat::{Coat, Finish, Stuff, Surface, TEXELS, TILE, shapes::Mesh};
 use oxel_ground::Location;
 use oxel_ground_render::{
     Actors, Ball, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, MOTION, Meter,
@@ -71,6 +71,9 @@ struct Corner {
     lift: [f32; 3],
     uv: [f32; 2],
     home: [f32; 2],
+    /// Height/radius of a water cap at rest and how much light reaches
+    /// the rough substrate through its wet pores.
+    contact: [f32; 2],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -177,18 +180,30 @@ impl Coats {
             }
         }
         let (mut corners, mut indices, mut known) = (vec![], vec![], HashMap::new());
-        for (t, places) in mesh.triangles.iter().zip(&surface.places) {
+        for (id, (t, places)) in mesh.triangles.iter().zip(&surface.places).enumerate() {
+            let finish = surface.faces.get(id).copied().unwrap_or(Finish::Paint);
+            let porous = match finish {
+                Finish::Rubber => 1.,
+                Finish::Plastic => 0.92,
+                Finish::Paint => 0.14,
+                Finish::Steel => 0.08,
+                Finish::Glass => 0.,
+            };
+            let contact = [(0.5 * finish.angle().to_radians()).tan(), porous];
             for (i, uv) in t.iter().zip(places) {
-                let index = *known.entry((*i, uv.map(f32::to_bits))).or_insert_with(|| {
-                    corners.push(Corner {
-                        position: mesh.corners[*i as usize],
-                        normal: mesh.normals[*i as usize],
-                        lift: lifts[&key(*i)].normalize_or_zero().to_array(),
-                        uv: *uv,
-                        home: homes[&key(*i)],
+                let index = *known
+                    .entry((*i, uv.map(f32::to_bits), finish))
+                    .or_insert_with(|| {
+                        corners.push(Corner {
+                            position: mesh.corners[*i as usize],
+                            normal: mesh.normals[*i as usize],
+                            lift: lifts[&key(*i)].normalize_or_zero().to_array(),
+                            uv: *uv,
+                            home: homes[&key(*i)],
+                            contact,
+                        });
+                        corners.len() as u32 - 1
                     });
-                    corners.len() as u32 - 1
-                });
                 indices.push(index);
             }
         }
@@ -495,6 +510,7 @@ fn refined(corners: &[Corner], indices: &[u32]) -> (Vec<Corner>, Vec<u32>) {
                         lift: mean(a.lift, b.lift).normalize_or_zero().to_array(),
                         uv,
                         home: *homes.entry(key).or_insert(uv),
+                        contact: a.contact,
                     });
                     corners.len() as u32 - 1
                 }))
@@ -647,7 +663,7 @@ impl Actors for Coats {
                             Some(VertexBufferLayout {
                                 array_stride: size_of::<Corner>() as u64,
                                 step_mode: VertexStepMode::Vertex,
-                                attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Float32x2,4=>Float32x2],
+                                attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Float32x2,4=>Float32x2,12=>Float32x2],
                             }),
                             Some(VertexBufferLayout {
                                 array_stride: size_of::<Place>() as u64,
