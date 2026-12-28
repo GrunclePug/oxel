@@ -754,3 +754,31 @@ fn a_wall_dulls_the_middle_blip_and_the_last_one_is_clear_again() {
     };
     assert!(treble(&covered) < treble(&clear) - 7.);
 }
+
+#[test]
+fn changing_and_stopping_animal_calls_never_allocates() {
+    use oxel_audio::live::calls::{Calls, Kind};
+    let (mut tx, mut playback) = Playback::new(Traffic::<1>::default());
+    let path = Path::new(&Listener::default(), DVec3::X * 5., DVec3::ZERO, false);
+    let mut tick = Tick::default();
+    let mut block = [0.; 1600];
+    let mut peak = 0_f32;
+    let stats = allocation_counter::measure(|| {
+        for i in 0..100 {
+            tick.calls = Calls::default();
+            for j in 0..16 {
+                tick.calls
+                    .push(i / 20 * 16 + j, path, Kind::Robin.take(j as u8), 0.25, 0.1);
+            }
+            tx.write((tick, mix()));
+            playback.fill(&mut block);
+            peak = block.iter().fold(peak, |a, x| a.max(x.abs()));
+        }
+        tx.write((Tick::default(), mix()));
+        for _ in 0..6 {
+            playback.fill(&mut block);
+        }
+    });
+    assert_eq!(stats.count_total, 0);
+    assert!(peak > 0.01 && block.iter().all(|&x| x == 0.));
+}

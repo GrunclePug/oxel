@@ -19,7 +19,7 @@ pub use water::{Surf, Water};
 
 use glam::DVec3;
 use oxel_audio::{
-    live::{Path, Scene, Voice, impacts::Events},
+    live::{Path, Scene, Voice, calls, impacts::Events},
     weather::{Air, Weather},
 };
 use oxel_burn::piston::{Make, Motor as Piston};
@@ -57,6 +57,8 @@ params! {
         pub fire: f64 = 1., "rockets and fire" [0.0..=2., unit::PERCENT, 0.05];
         /// Gusts at the ears and rain on the roof, ground or water.
         pub weather: f64 = 1., "wind and rain" [0.0..=2., unit::PERCENT, 0.05];
+        /// Birds, frogs and insects in the landscape.
+        pub animals: f64 = 1., "animal calls" [0.0..=2., unit::PERCENT, 0.05];
     }
 }
 
@@ -300,6 +302,7 @@ impl Machine {
 pub struct Tick<const N: usize> {
     pub machines: [Machine; N],
     pub weather: Weather,
+    pub calls: calls::Calls,
     pub enclosed: bool,
     pub events: Events,
     pub water: Water,
@@ -311,6 +314,7 @@ impl<const N: usize> Default for Tick<N> {
         Self {
             machines: [Machine::default(); N],
             weather: Weather::default(),
+            calls: Default::default(),
             enclosed: false,
             events: Events::default(),
             water: Water::default(),
@@ -368,9 +372,10 @@ struct Running {
 pub struct Traffic<const N: usize> {
     slots: Box<[Running]>,
     air: Air,
+    calls: calls::Voices,
     echoes: outdoors::Return,
-    gains: [f32; 6],
-    target: [f32; 6],
+    gains: [f32; 7],
+    target: [f32; 7],
     knocks: knocks::Knocks,
     water: Voice,
     surf: Surf,
@@ -391,9 +396,10 @@ impl<const N: usize> Default for Traffic<N> {
         Self {
             slots,
             air: Air::default(),
+            calls: Default::default(),
             echoes: Default::default(),
-            gains: [0.; 6],
-            target: [0.; 6],
+            gains: [0.; 7],
+            target: [0.; 7],
             knocks: knocks::Knocks::default(),
             water: Voice::default(),
             surf: Surf::default(),
@@ -413,6 +419,7 @@ impl<const N: usize> Scene for Traffic<N> {
             sound.knocks,
             sound.water,
             sound.fire,
+            sound.animals,
         ]
         .map(|v| {
             if v.is_finite() {
@@ -423,6 +430,7 @@ impl<const N: usize> Scene for Traffic<N> {
         });
         if self.knocks.tune(&tick.events) {
             self.air = Air::default();
+            self.calls = Default::default();
             self.echoes.reset();
             self.water.reset();
             for fire in &mut self.fires {
@@ -458,6 +466,7 @@ impl<const N: usize> Scene for Traffic<N> {
             slot.tyres.tune(source.surface());
         }
         self.air.tune(tick.weather);
+        self.calls.tune(&tick.calls);
         if self.water.aim(tick.water.path) {
             self.surf = Surf::default();
         }
@@ -474,8 +483,9 @@ impl<const N: usize> Scene for Traffic<N> {
                 *gain = 0.;
             }
         }
-        let [engine, road, weather, knocks, water, fire] = self.gains;
+        let [engine, road, weather, knocks, water, fire, animals] = self.gains;
         let mut frame = self.air.mix(weather, water);
+        self.calls.mix(&mut frame, animals);
         for (ear, hit) in frame.iter_mut().zip(self.knocks.sample()) {
             *ear += knocks * hit;
         }

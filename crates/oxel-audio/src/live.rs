@@ -1,5 +1,6 @@
 //! Continuous sound. Only the audio thread touches the generators and their delay lines.
 //! The simulation replaces a complete snapshot. A late callback takes the newest one.
+pub mod calls;
 pub mod impacts;
 use crate::{Falloff, Listener, SAMPLE_RATE, spatial_gains};
 use glam::DVec3;
@@ -91,6 +92,42 @@ pub(crate) fn low_pass(hz: f32) -> f32 {
 /// One mono generator's way to both ears. Allocate once, before playback starts.
 pub struct Voice {
     history: Box<[f32]>,
+    route: Route,
+}
+
+impl Default for Voice {
+    fn default() -> Self {
+        Self {
+            history: vec![0.; HISTORY].into_boxed_slice(),
+            route: Route::default(),
+        }
+    }
+}
+
+impl Voice {
+    /// Forget the old world without replacing the delay buffer.
+    pub fn reset(&mut self) {
+        self.route.reset();
+    }
+
+    /// Returns true when the generator should start afresh.
+    pub fn aim(&mut self, path: Path) -> bool {
+        self.route.aim(path)
+    }
+
+    pub fn mix(&mut self, out: &mut [f32; 2], generate: impl FnOnce() -> f32) {
+        let history = &mut self.history;
+        self.route.mix(out, move |now| {
+            history[now % HISTORY] = generate();
+            move |then: usize| history[then % HISTORY]
+        });
+    }
+}
+
+// Generated sound needs a ring of past pressures. A recording already
+// has that history. Both use the same path, delay and moving taps.
+#[derive(Default)]
+struct Route {
     written: usize,
     path: Path,
     delay: f64,
@@ -101,34 +138,15 @@ pub struct Voice {
     active: bool,
 }
 
-impl Default for Voice {
-    fn default() -> Self {
-        Self {
-            history: vec![0.; HISTORY].into_boxed_slice(),
-            written: 0,
-            path: Path::default(),
-            gains: [0.; 2],
-            delay: 0.,
-            lag: 0.,
-            low: [0.; 2],
-            filter: 0.,
-            active: false,
-        }
-    }
-}
-
-impl Voice {
-    /// Forget the old world without replacing the delay buffer.
-    pub fn reset(&mut self) {
+impl Route {
+    fn reset(&mut self) {
         self.active = false;
         self.gains = [0.; 2];
         self.low = [0.; 2];
         self.written = 0;
     }
 
-    /// No generator work for an absent source once the fade has finished.
-    /// Returns true when the generator should start afresh.
-    pub fn aim(&mut self, path: Path) -> bool {
+    fn aim(&mut self, path: Path) -> bool {
         let starts = !self.active && path.audible();
         if starts {
             self.delay = f64::from(path.delay);
@@ -141,7 +159,7 @@ impl Voice {
         starts
     }
 
-    pub fn mix(&mut self, out: &mut [f32; 2], generate: impl FnOnce() -> f32) {
+    fn mix<R: Fn(usize) -> f32>(&mut self, out: &mut [f32; 2], source: impl FnOnce(usize) -> R) {
         if !self.active {
             return;
         }
@@ -156,13 +174,12 @@ impl Voice {
             self.gains = [0.; 2];
             return;
         }
-        let i = self.written % HISTORY;
-        self.history[i] = generate();
+        let pressure = source(self.written);
         let read = |age: usize| {
             if age > self.written {
                 0.
             } else {
-                self.history[(i + HISTORY - age) % HISTORY]
+                pressure(self.written - age)
             }
         };
         self.filter += 0.004 * (path.filter - self.filter);
