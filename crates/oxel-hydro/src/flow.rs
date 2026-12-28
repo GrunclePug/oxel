@@ -193,8 +193,13 @@ impl<T> std::ops::DerefMut for Pool<T> {
         &mut self.all[..self.used]
     }
 }
-/// Index of each face in the pressure integral for the current advance.
-type PressureSlots = Option<Box<[[usize; FACES]; 2]>>;
+
+enum PressureSlots {
+    /// The caller needs each part in its own right.
+    Separate,
+    /// Index of each face in the pressure integral for this advance.
+    Integral(Option<Box<[[usize; FACES]; 2]>>),
+}
 
 /// For each chunk, what a step wants of it.
 #[derive(Default)]
@@ -340,7 +345,8 @@ impl Flow {
         self.crowded = crowded;
     }
     /// What pushed on those bodies since the last call, integrated once
-    /// per face in each advance. Bodies may change between advances.
+    /// per face in each advance unless asked for individual steps.
+    /// Bodies may change between advances.
     pub fn presses(&mut self) -> std::vec::Drain<'_, Press> {
         self.presses.drain(..)
     }
@@ -416,6 +422,16 @@ impl Flow {
     }
     /// Run up to a moment.
     pub fn advance(&mut self, end: Time, crew: &impl Crew) {
+        self.advance_with_pressure(end, crew, |_| false);
+    }
+    /// As [`Self::advance`], keeping the pressure impulses of individual
+    /// steps on faces owned by the requested chunks.
+    pub fn advance_with_pressure(
+        &mut self,
+        end: Time,
+        crew: &impl Crew,
+        separate: impl Fn(Place) -> bool,
+    ) {
         if !self.changed.is_empty() {
             let changed = std::mem::take(&mut self.changed);
             ties::renew(
@@ -438,7 +454,13 @@ impl Flow {
         // nobody has collected their impulses yet.
         self.list.pressure.clear();
         if self.crowded {
-            self.list.pressure.resize_with(self.chunks.len(), || None);
+            self.list.pressure.extend(self.chunks.iter().map(|c| {
+                if c.as_ref().is_some_and(|c| separate(c.place)) {
+                    PressureSlots::Separate
+                } else {
+                    PressureSlots::Integral(None)
+                }
+            }));
         }
         while let Some(next) = self.agenda.soonest().filter(|t| *t <= end) {
             self.now = next.max(self.now);
@@ -730,17 +752,19 @@ fn press(world: &World, turns: &[Turn], slots: &mut [PressureSlots], presses: &m
             if push == 0. && moment == 0. {
                 return;
             }
-            let at = &mut slots[work.slot as usize]
-                .get_or_insert_with(|| Box::new([[usize::MAX; FACES]; 2]))[axis][f];
             let push = [push, moment].map(|p| p * width * time);
-            if *at != usize::MAX {
-                let earlier = &mut presses[*at];
-                debug_assert_eq!(earlier.bodies, [front.body, back.body]);
-                earlier.push[0] += push[0];
-                earlier.push[1] += push[1];
-                return;
+            if let PressureSlots::Integral(slot) = &mut slots[work.slot as usize] {
+                let at =
+                    &mut slot.get_or_insert_with(|| Box::new([[usize::MAX; FACES]; 2]))[axis][f];
+                if *at != usize::MAX {
+                    let earlier = &mut presses[*at];
+                    debug_assert_eq!(earlier.bodies, [front.body, back.body]);
+                    earlier.push[0] += push[0];
+                    earlier.push[1] += push[1];
+                    return;
+                }
+                *at = presses.len();
             }
-            *at = presses.len();
             let long = SIDE + 1 - axis;
             presses.push(Press {
                 level: me.place.level,

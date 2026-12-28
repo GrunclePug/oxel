@@ -90,9 +90,14 @@ impl Floats {
             1.
         }
     }
-    /// Books their share of a push in N s on the face between two cells, and answers
-    /// with it.
-    pub fn feel(&mut self, cells: [Key; 2], all: [f64; 2], axis: usize, push: f64) -> f64 {
+    /// Book their share of the impulses in N s on one face, and return it.
+    pub fn feel(
+        &mut self,
+        cells: [Key; 2],
+        all: [f64; 2],
+        axis: usize,
+        pushes: impl IntoIterator<Item = f64>,
+    ) -> f64 {
         if self.cells.is_empty() {
             return 0.;
         }
@@ -104,10 +109,13 @@ impl Floats {
         if self.felt.is_empty() {
             self.felt.resize(self.cells.len(), [0.; 4]);
         }
-        match at {
-            [Some(front), _] => self.felt[front][2 + axis] += push * share,
-            [_, Some(back)] => self.felt[back][axis] += push * share,
-            _ => {}
+        let total = match at {
+            [Some(front), _] => &mut self.felt[front][2 + axis],
+            [_, Some(back)] => &mut self.felt[back][axis],
+            _ => return 0.,
+        };
+        for push in pushes {
+            *total += push * share;
         }
         share
     }
@@ -369,7 +377,7 @@ mod tests {
         };
         let (mut floats, _) = Floats::new(vec![body], Floats::default());
         assert_eq!(floats.felt.capacity(), 0);
-        let push = |floats: &mut Floats| floats.feel([[0, 0], [1, 0]], [0.1, 0.], 0, 2.);
+        let push = |floats: &mut Floats| floats.feel([[0, 0], [1, 0]], [0.1, 0.], 0, [1.5, 0.5]);
         assert_eq!(push(&mut floats), 1.);
         floats.stop();
         assert_eq!(floats.felt.capacity(), 0);

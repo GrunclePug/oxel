@@ -1122,7 +1122,7 @@ fn a_current_only_loads_chunks_the_sediment_reaches() {
 
 #[test]
 fn pressure_on_a_seam_is_integrated_once_per_face() {
-    let impulse = |parts: i64| {
+    let impulse = |parts: i64, separate: bool| {
         let mut flow = basin(0.125, [2, 1], |_| Water {
             depth: 1.,
             ..Water::default()
@@ -1143,24 +1143,33 @@ fn pressure_on_a_seam_is_integrated_once_per_face() {
         flow.stand(place, [(i, (0.5, Some(1.)))]);
         let start = flow.now();
         for k in 1..=parts {
-            flow.advance(start.after(0.125 * k as f64 / parts as f64), &Alone);
+            let end = start.after(0.125 * k as f64 / parts as f64);
+            if separate {
+                flow.advance_with_pressure(end, &Alone, |_| true);
+            } else {
+                flow.advance(end, &Alone);
+            }
         }
         flow.presses().collect::<Vec<_>>()
     };
-    let together = impulse(1);
-    let apart = impulse(4);
+    let together = impulse(1, false);
+    let apart = impulse(4, false);
+    let steps = impulse(1, true);
+    assert!(steps.len() > apart.len());
     assert_eq!(together.len(), 4);
     assert_eq!(apart.len(), 16);
     assert!(together.iter().any(|p| p.cell == [SIDE as i128, 1]));
     for p in together {
         assert_ne!(p.push[0], 0.);
         for k in 0..2 {
-            let sum: f64 = apart
-                .iter()
-                .filter(|q| p.cell == q.cell && p.axis == q.axis)
-                .map(|q| q.push[k])
-                .sum();
-            assert!((sum - p.push[k]).abs() < 1e-12, "{p:?} against {sum}");
+            for pieces in [&apart, &steps] {
+                let sum: f64 = pieces
+                    .iter()
+                    .filter(|q| p.cell == q.cell && p.axis == q.axis)
+                    .map(|q| q.push[k])
+                    .sum();
+                assert!((sum - p.push[k]).abs() < 1e-12, "{p:?} against {sum}");
+            }
         }
     }
 }

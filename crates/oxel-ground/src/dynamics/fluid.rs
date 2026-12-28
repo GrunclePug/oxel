@@ -238,25 +238,29 @@ impl Fluid {
 const REACH: f64 = 4.;
 /// Book the push of the water on what stands in it: on the truck, and on what else
 /// floats by the cell in front of each face.
-fn press(
-    presses: impl Iterator<Item = Press>,
-    map: &mut Atlas,
-    truck: Location,
-    d: &mut Diagnostics,
-) {
+fn press(presses: &[Press], dt: f64, map: &mut Atlas, truck: Location, d: &mut Diagnostics) {
     let mut load = Load::default();
-    for Press {
-        level,
-        cell,
-        axis,
-        push: [p, m],
-        bodies,
-    } in presses
-    {
+    // Find the two owners and the moment arm once. Add the individual
+    // impulses in their original order, including on a shared face.
+    for parts in presses.chunk_by(|a, b| {
+        a.level == b.level && a.cell == b.cell && a.axis == b.axis && a.bodies == b.bodies
+    }) {
+        let Press {
+            level,
+            cell,
+            axis,
+            bodies,
+            ..
+        } = parts[0];
         let mut front = cell;
         front[axis] -= 1;
         let theirs = if level == 0 {
-            map.floats.feel([front, cell], bodies, axis, p * 1000.)
+            map.floats.feel(
+                [front, cell],
+                bodies,
+                axis,
+                parts.iter().map(|p| p.push[0] * dt * 1000.),
+            )
         } else {
             0.
         };
@@ -273,7 +277,9 @@ fn press(
         // vehicle holds back beside it.
         let near = arm[0].hypot(arm[2]) <= REACH;
         if near && crate::pressure::owner(&map.holders, face) == 0 {
-            load.add(axis, 1., [p * ours, m * ours], arm);
+            for p in parts {
+                load.add(axis, 1., p.push.map(|v| v * dt * ours), arm);
+            }
         }
     }
     for k in 0..3 {
@@ -304,7 +310,15 @@ impl Fluid {
         self.enter(map);
         self.give(map, dt);
         let was = self.flow.done;
-        self.flow.advance(self.ladder.after(now, 1), &Pool);
+        // Keep every term in the pressure correction here and on
+        // neighbouring hulls. Regrouping a nearly cancelling sum can
+        // change the next contact, including through an incident wave.
+        let centre = crate::atlas::tile(truck.cell);
+        let reach = (super::CLOSE / crate::atlas::TILE).ceil() as i128;
+        self.flow
+            .advance_with_pressure(self.ladder.after(now, 1), &Pool, |place| {
+                place.level > 0 || crate::atlas::distance(centre, place.key) <= reach
+            });
         if let Some(crate::Sea(meet)) = &mut map.sea {
             d.tide_m3 += meet(&mut self.flow, dt);
         }
@@ -312,11 +326,7 @@ impl Fluid {
         self.take(map, dt);
         self.roll(map, network, dt);
         self.push(map, dt);
-        let whole = |p: &Press| Press {
-            push: p.push.map(|v| v * dt),
-            ..*p
-        };
-        press(self.pushes.iter().map(whole), map, truck, d);
+        press(&self.pushes, dt, map, truck, d);
         let done = self.flow.done;
         d.substeps += (done.steps - was.steps) as usize;
         d.water_cells += (done.cells - was.cells) as usize;
