@@ -617,7 +617,11 @@ impl Trail {
 /// smaller with the distance, and lower still, because the eye meets the water at an
 /// angle that shrinks as well.
 pub(crate) fn faded(distance: f64) -> f64 {
-    (distance / CLOSE).max(1.).powi(2)
+    // Even at a grazing angle the crest itself shows against the
+    // horizon once its height subtends a minute of arc.
+    let distance = distance.max(CLOSE);
+    let visible = distance * (1_f64.to_radians() / 60.);
+    (distance / CLOSE).powi(2).min(visible / FELT[0])
 }
 /// Whether water this deep and this fast carries a wave that somebody could feel
 /// or, where the surface leans as much as `lean`, see. `far` is what [`faded`]
