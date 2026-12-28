@@ -1116,13 +1116,19 @@ fn the_pedal_back_brakes_the_rear_axle_and_then_reverses() {
     let mut v = stands(&build, &g);
     let gas = |throttle| Controls {
         throttle,
+        // The shaft between the axles would share the brake.
+        four_wheel_drive: false,
         ..Controls::default()
     };
     drive(&mut v, &mut g, TICK, 5., gas(1.));
     let mut all = v.clone();
     let fast = v.speed();
     drive(&mut v, &mut g, TICK, 1., gas(-1.));
-    drive(&mut all, &mut g, TICK, 1., brake());
+    let every = Controls {
+        four_wheel_drive: false,
+        ..brake()
+    };
+    drive(&mut all, &mut g, TICK, 1., every);
     let [rear, whole] = [&v, &all].map(|v| fast - v.speed());
     assert!(v.pressed && v.braking < 1e-9, "the front brakes stay off");
     assert!(

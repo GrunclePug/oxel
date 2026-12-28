@@ -257,7 +257,9 @@ fn steering_brake_and_reverse_taps_survive_only_until_the_next_tick() {
             .collect(),
     );
     let counter = d.advance().unwrap();
-    assert_eq!((counter.steer, counter.throttle), (0., 0.));
+    // Gas against the rear brake. Left and right cancel.
+    assert_eq!((counter.steer, counter.throttle), (0., 1.));
+    assert!(counter.handbrake && !counter.brake);
 }
 #[test]
 fn reset_focus_loss_and_pause_drop_pending_taps() {
