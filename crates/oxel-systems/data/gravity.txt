@@ -1,4 +1,5 @@
    3 crates/oxel-boat/src/body.rs
+   2 crates/oxel-boat/src/craft/cruise.rs
    2 crates/oxel-boat/src/foil.rs
    1 crates/oxel-boat/src/prop.rs
    2 crates/oxel-boat/src/waves.rs
@@ -15,7 +16,7 @@
    3 crates/oxel-ground/src/debris/snow.rs
    1 crates/oxel-ground/src/debris/water.rs
    2 crates/oxel-ground/src/domain.rs
-   8 crates/oxel-ground/src/dynamics.rs
+   4 crates/oxel-ground/src/dynamics.rs
    3 crates/oxel-ground/src/dynamics/fluid.rs
    2 crates/oxel-ground/src/dynamics/soil_flow.rs
    2 crates/oxel-ground/src/edit.rs
@@ -47,8 +48,9 @@
    2 crates/oxel-sea/src/foam.rs
    5 crates/oxel-sea/src/lip.rs
    3 crates/oxel-sea/src/surf.rs
-   6 crates/oxel-sea/src/swell.rs
+   3 crates/oxel-sea/src/swell.rs
    6 crates/oxel-sea/src/wind.rs
+   2 crates/oxel-sea/src/wind_sea.rs
    4 crates/oxel-soil/src/bank.rs
    2 crates/oxel-soil/src/contact.rs
    4 crates/oxel-soil/src/depth.rs
@@ -70,6 +72,7 @@
    3 crates/oxel-whitewater/src/air.rs
    4 crates/oxel-whitewater/src/block.rs
    3 crates/oxel-whitewater/src/leap.rs
+   1 games/lab/src/craft/boat/trials.rs
    1 games/lab/src/craft/wheels/mod.rs
    2 games/lab/src/film/scenes.rs
    1 games/lab/src/hud/flight.rs
