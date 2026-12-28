@@ -1,7 +1,7 @@
 //! Integrate sound power over a line or area on the world thread. The
 //! average arrival direction shortens as the source surrounds the head.
 //! Use the remaining power for independent sound in the two ears.
-use crate::{Falloff, Listener, live::low_pass, spatial_gains};
+use crate::{Falloff, Listener, ambience::Tape, spatial_gains};
 use glam::{DVec3, Vec3};
 
 #[derive(Default, Clone, Copy)]
@@ -77,62 +77,53 @@ impl Source {
     }
 }
 
-#[derive(Default)]
-struct Stream {
-    low: f32,
-    high: f32,
-    screened: f32,
-}
-impl Stream {
-    fn sample(&mut self, seed: &mut u32, band: f32, cover: f32) -> f32 {
-        *seed ^= *seed << 13;
-        *seed ^= *seed >> 17;
-        *seed ^= *seed << 5;
-        let noise = *seed as i32 as f32 / 2147483648.;
-        self.low += band * (noise - self.low);
-        self.high += 0.023 * (self.low - self.high);
-        let sample = self.low - self.high;
-        self.screened += 0.09942 * (sample - self.screened);
-        sample + cover * (self.screened - sample)
-    }
-}
-
-#[derive(Default)]
 pub(crate) struct Rustle {
-    seed: u32,
     target: [f32; 4],
     level: [f32; 4],
-    band: f32,
-    streams: [Stream; 3],
+    streams: [Tape; 3],
+    gain: f32,
     tone: f32,
     velocity: f32,
     step: f32,
     cover: f32,
     blocked: f32,
+    screened: [f32; 2],
 }
+
 impl Rustle {
-    pub fn tune(&mut self, source: Source, i: usize) {
-        if self.seed == 0 {
-            self.seed = 0xb257_8451 ^ ((i as u32 + 1) * 14791);
+    pub fn new(bank: &'static [u8], gain: f32, seed: usize) -> Self {
+        Self {
+            streams: std::array::from_fn(|i| Tape::new(bank, 3 * seed + i)),
+            gain,
+            target: [0.; 4],
+            level: [0.; 4],
+            tone: 0.,
+            velocity: 0.,
+            step: 0.,
+            cover: 0.,
+            blocked: 0.,
+            screened: [0.; 2],
         }
+    }
+
+    pub fn tune(&mut self, source: Source) {
         let total = source.power.iter().sum::<f32>().max(1e-10);
         let direct = (source.arrival.length() / total).min(1.);
         self.blocked = source.covered / total;
         let diffuse = (1. - direct * direct).sqrt();
         for side in 0..2 {
-            let level = source.power[side].sqrt().min(0.65);
+            let level = source.power[side].sqrt().min(0.65) * self.gain;
             self.target[side] = direct * level;
             self.target[2 + side] = diffuse * level;
         }
-        let speed = source.speed / total;
-        self.band = low_pass([2100., 5300., 1400., 1050., 4300., 650., 3350.][i]);
+    }
+
+    pub fn wire(&mut self, source: Source) {
+        self.tune(source);
+        let speed = source.speed / source.power.iter().sum::<f32>().max(1e-10);
         // Vortex shedding across a roughly 9 mm wire.
-        self.step = if i == 2 {
-            (speed * 0.2 / 0.009).clamp(55., 1500.) * std::f32::consts::TAU
-                / crate::SAMPLE_RATE as f32
-        } else {
-            0.
-        };
+        self.step = (speed * 0.2 / 0.009).clamp(55., 1500.) * std::f32::consts::TAU
+            / crate::SAMPLE_RATE as f32;
     }
 
     pub fn mix(&mut self, out: &mut [f32; 2]) {
@@ -146,15 +137,20 @@ impl Rustle {
             }
         }
         self.cover += 0.0005 * (self.blocked - self.cover);
-        let mut common = self.streams[0].sample(&mut self.seed, self.band, self.cover);
+        if self.cover < 1e-8 {
+            self.cover = 0.;
+        }
+        let mut common = self.streams[0].sample();
         if self.step > 0. {
             self.velocity = 0.997 * self.velocity - self.step * self.tone + 0.035 * common;
             self.tone += self.step * self.velocity;
             common += self.tone;
         }
         for (i, x) in out.iter_mut().enumerate() {
-            let side = self.streams[i + 1].sample(&mut self.seed, self.band, self.cover);
-            *x += self.level[i] * common + self.level[i + 2] * side;
+            let side = self.streams[i + 1].sample();
+            let sample = self.level[i] * common + self.level[i + 2] * side;
+            self.screened[i] += 0.09942 * (sample - self.screened[i]);
+            *x += sample + self.cover * (self.screened[i] - sample);
         }
     }
 }
@@ -173,8 +169,8 @@ mod tests {
                 2.,
                 |p| f32::from(mask && p.x > 0.),
             );
-            let mut r = Rustle::default();
-            r.tune(s, 3);
+            let mut r = Rustle::new(crate::ambience::RIVER, 1., 0);
+            r.tune(s);
             r.target
         };
         let near = river(-1., false);
@@ -183,5 +179,33 @@ mod tests {
         assert!(near[2] > 10. * far[0]);
         let hidden = river(-1., true);
         assert!(hidden[0] > 2. * hidden[1]);
+    }
+
+    #[test]
+    fn a_wide_bank_keeps_separate_sound_in_each_ear_across_joins() {
+        let mut bank = Source::default();
+        bank.line(
+            &Listener::default(),
+            [DVec3::new(-18., 0., -1.), DVec3::new(18., 0., -1.)],
+            0.03,
+            2.,
+            |_| 0.,
+        );
+        let mut river = Rustle::new(crate::ambience::RIVER, 1., 6);
+        river.tune(bank);
+        // Play for longer than the take. A copy of the same sound in
+        // both ears would collapse a whole section of river to a point.
+        for _ in 0..48 {
+            let (mut left, mut right, mut both) = (0., 0., 0.);
+            for _ in 0..crate::SAMPLE_RATE {
+                let mut out = [0.; 2];
+                river.mix(&mut out);
+                let [l, r] = out;
+                left += l * l;
+                right += r * r;
+                both += l * r;
+            }
+            assert!(both.abs() < 0.6 * (left * right).sqrt());
+        }
     }
 }

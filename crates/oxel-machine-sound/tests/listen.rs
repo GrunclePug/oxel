@@ -270,11 +270,14 @@ fn knocks_rain_wake_and_rockets_share_the_callback_without_allocating() {
     assert_eq!(stats.count_total, 0);
 }
 
-/// Integrate one-sided power in 25 Hz bins over the settled second.
+/// Integrate one-sided power in 25 Hz bins after a second to settle.
 fn spectrum(pcm: &[f32]) -> (f64, f64, f64, f64) {
     const N: usize = RATE / 25;
-    let windowed: Vec<_> = pcm[RATE..]
+    let frames = pcm[RATE..].as_chunks::<N>().0;
+    let windowed: Vec<_> = frames
         .iter()
+        .step_by((frames.len() / 32).max(4))
+        .flatten()
         .enumerate()
         .map(|(i, &sample)| {
             let phase = std::f64::consts::TAU * (i % N) as f64 / N as f64;
@@ -290,7 +293,7 @@ fn spectrum(pcm: &[f32]) -> (f64, f64, f64, f64) {
         let hz = (bin * 25) as f64;
         let angle = std::f64::consts::TAU * hz / RATE as f64;
         let (sin, cos) = (libm::sin(angle), libm::cos(angle));
-        for frame in windowed.as_chunks::<N>().0.iter().step_by(4) {
+        for frame in windowed.as_chunks::<N>().0 {
             let (mut a, mut b) = (0., 0.);
             for &sample in frame {
                 (a, b) = (cos * a - sin * b + sample, sin * a + cos * b);
@@ -629,4 +632,97 @@ fn lifting_off_keeps_the_recorded_burble_until_idle() {
             );
         }
     }
+}
+
+#[test]
+fn gusts_and_water_keep_the_colour_and_rhythm_of_the_field_recordings() {
+    let measure = |weather: Weather| {
+        let mut air = oxel_audio::weather::Air::default();
+        air.tune(weather);
+        let mono: Vec<_> = (0..24 * RATE).map(|_| air.sample()[0]).collect();
+        let (centre, _, _, bass) = spectrum(&mono);
+        let levels: Vec<_> = mono[RATE..]
+            .as_chunks::<{ RATE / 8 }>()
+            .0
+            .iter()
+            .map(|part| 20. * libm::log10f(rms(part)))
+            .collect();
+        let mean = levels.iter().sum::<f32>() / levels.len() as f32;
+        let variance =
+            levels.iter().map(|x| (x - mean) * (x - mean)).sum::<f32>() / levels.len() as f32;
+        println!(
+            "{centre:.0} Hz, {bass:.2} below 200 Hz, {:.2} dB modulation",
+            variance.sqrt()
+        );
+        (centre, bass, variance.sqrt())
+    };
+    // Sources and intervals in oxel-audio/recordings/NOTICES.md. Use the
+    // standard deviation of successive 125 ms levels to distinguish real
+    // changes in intensity from a constant wash with the same spectrum.
+    let (wind, low, gusts) = measure(Weather {
+        wind: glam::Vec3::Z * 16.,
+        ..Default::default()
+    });
+    // Braddons Lookout, after trimming rumble, 159 Hz and 4.22 dB.
+    assert!((55. ..260.).contains(&wind) && low > 0.75 && (2.7..5.6).contains(&gusts));
+    let mut point = oxel_audio::weather::Source::default();
+    point.add(&Listener::default(), -DVec3::Z * 2., 0.15, 3.);
+    let (river, _, rush) = measure(Weather {
+        river: point,
+        ..Default::default()
+    });
+    // River rapids at 1173 Hz and 1.20 dB, small brook at 2000 Hz and 3.71 dB.
+    assert!((900. ..1450.).contains(&river) && (0.75..1.65).contains(&rush));
+    let (brook, _, gurgle) = measure(Weather {
+        brook: point,
+        ..Default::default()
+    });
+    assert!((1550. ..2600.).contains(&brook) && (2.5..5.1).contains(&gurgle));
+    let (rain, _, _) = measure(Weather {
+        rain: 0.01,
+        rain_on_water: point,
+        water: true,
+        ..Default::default()
+    });
+    assert!(rain > river * 1.6);
+}
+
+#[test]
+fn field_recordings_join_without_allocating_in_playback() {
+    let (mut tx, mut playback) = Playback::new(Traffic::<0>::default());
+    let mut point = oxel_audio::weather::Source::default();
+    point.line(
+        &Listener::default(),
+        [-DVec3::X * 6., DVec3::X * 6.],
+        0.02,
+        6.,
+        |_| 0.,
+    );
+    let tick = Tick::<0> {
+        weather: Weather {
+            wind: glam::Vec3::X * 16.,
+            crowns: point,
+            grass: point,
+            wires: point,
+            brook: point,
+            river: point,
+            shore: point,
+            falls: point,
+            rain_on_water: point,
+            rain: 0.008,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut block = [0.; 1600];
+    let stats = allocation_counter::measure(|| {
+        // Pass the first overlap on all three heads of every take.
+        for _ in 0..(10 * RATE / (block.len() / 2)) {
+            tx.write((tick, mix()));
+            playback.fill(&mut block);
+            assert!(block.iter().all(|x| x.abs() < 1.));
+        }
+    });
+    assert!(rms(&block) > 0.001);
+    assert_eq!(stats.count_total, 0);
 }

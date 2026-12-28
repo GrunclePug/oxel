@@ -15,8 +15,24 @@ struct Patch {
     at: Location,
     flow: f32,
     edge: bool,
-    drop: f32,
+    current: [f32; 3],
     rain: f32,
+}
+
+// Divide sound power between a shallow brook, a deep current and
+// breaking water. Waves can no longer run upstream at a Froude number
+// of one. Ease in the sound over rocks on either side of that speed.
+fn current(speed: f32, depth: f32, drop: f32, gravity: f32) -> [f32; 3] {
+    let deep = ((depth - 0.12) / 0.8).clamp(0., 1.);
+    let wave = (gravity * depth).max(0.01).sqrt();
+    let broken = (speed / wave - 0.55).clamp(0., 1.);
+    let rush = 0.036 * speed;
+    let steady = rush * (1. - broken).sqrt();
+    [
+        steady * (1. - deep).sqrt(),
+        steady * deep.sqrt(),
+        rush * broken.sqrt() + 0.09 * (speed * drop).sqrt(),
+    ]
 }
 
 fn sector(offset: DVec3) -> usize {
@@ -64,6 +80,7 @@ impl Banks {
                     }
                 }
                 let [x, z] = bed.flow;
+                let flow = x.hypot(z).min(8.) as f32;
                 let rain = if report.falling.misses(p) {
                     0.
                 } else {
@@ -71,9 +88,14 @@ impl Banks {
                 };
                 self.wet.push(Patch {
                     at: p,
-                    flow: x.hypot(z).min(8.) as f32,
+                    flow,
                     edge,
-                    drop: (drop - 0.3).clamp(0., 8.) as f32,
+                    current: current(
+                        flow,
+                        bed.water as f32,
+                        (drop - 0.3).clamp(0., 8.) as f32,
+                        report.gravity as f32,
+                    ),
                     rain,
                 });
             } else {
@@ -109,35 +131,44 @@ impl Banks {
         for patch in &self.wet {
             let offset = DVec3::from(patch.at.relative_to(at));
             let cover = self.cover(offset);
-            let wind = DVec3::from(world.wind_at(patch.at, 2.)).length() as f32;
             // Fade the boundary as a new strip enters the survey.
             let edge = (1.
                 - ((offset.x.abs().max(offset.z.abs()) / (32. * CELL)) - 2.).clamp(0., 1.))
                 as f32;
             let gain = edge * if weather.cab { 0.22 } else { 1. };
-            let lap = if patch.edge {
-                0.004 * wind.min(18.)
-            } else {
-                0.
-            };
-            let rush = 0.036 * patch.flow;
-            let plunge = (patch.flow * patch.drop).sqrt();
-            weather
-                .river
-                .part(listener, offset, gain * (lap + rush), patch.flow, cover);
+            if patch.edge {
+                let wind = DVec3::from(world.wind_at(patch.at, 2.)).length() as f32;
+                let lap = 0.004 * wind.min(18.) / (1. + patch.flow * patch.flow);
+                weather
+                    .shore
+                    .part(listener, offset, gain * lap, wind, cover);
+            }
+            for (sound, level) in [&mut weather.brook, &mut weather.river, &mut weather.falls]
+                .into_iter()
+                .zip(patch.current)
+            {
+                sound.part(listener, offset, gain * level, patch.flow, cover);
+            }
             weather
                 .rain_on_water
                 .part(listener, offset, gain * 0.22 * patch.rain, 0., cover);
-            weather.spray.part(
-                listener,
-                offset,
-                gain * (0.012 * plunge + 0.25 * lap),
-                patch.flow,
-                cover,
-            );
-            weather
-                .falls
-                .part(listener, offset, gain * 0.09 * plunge, patch.flow, cover);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn depth_and_speed_choose_the_water_at_each_patch() {
+        assert_eq!(current(0., 1., 1., 9.81), [0.; 3]);
+        let [small, large, rough] = current(0.5, 0.1, 0., 9.81);
+        assert!(small > 0. && large == 0. && rough == 0.);
+        let [small, large, rough] = current(0.5, 1., 0., 9.81);
+        assert!(small == 0. && large > 0. && rough == 0.);
+        let [small, large, rough] = current(2., 0.1, 0., 9.81);
+        assert!(small == 0. && large == 0. && rough > 0.);
+        assert!(current(2., 0.1, 1., 9.81)[2] > rough);
     }
 }

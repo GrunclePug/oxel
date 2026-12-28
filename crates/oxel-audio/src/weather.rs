@@ -1,6 +1,11 @@
-//! Wind at the ears and the patter of rain, independent in the two ears.
+//! Recorded wind and water, wire vibration and the patter of rain.
 pub use crate::rustle::Source;
-use crate::{SAMPLE_RATE, live::low_pass, rustle::Rustle};
+use crate::{
+    SAMPLE_RATE,
+    ambience::{self, Tape},
+    live::low_pass,
+    rustle::Rustle,
+};
 use glam::Vec3;
 
 #[derive(Clone, Copy, Default)]
@@ -11,8 +16,9 @@ pub struct Weather {
     pub crowns: Source,
     pub grass: Source,
     pub wires: Source,
+    pub brook: Source,
     pub river: Source,
-    pub spray: Source,
+    pub shore: Source,
     pub falls: Source,
     pub rain_on_water: Source,
     /// Liquid precipitation, kg/(m² s).
@@ -21,10 +27,38 @@ pub struct Weather {
     pub water: bool,
 }
 
-#[derive(Default)]
 pub struct Air {
     ears: [Ear; 2],
-    nearby: [Rustle; 7],
+    gusts: Tape,
+    field: [Tape; 2],
+    rain: [Tape; 2],
+    plants: [Rustle; 2],
+    wires: Rustle,
+    pond: Rustle,
+    water: [Rustle; 4],
+}
+
+impl Default for Air {
+    fn default() -> Self {
+        Self {
+            ears: Default::default(),
+            gusts: Tape::new(ambience::GUSTS, 0),
+            field: [Tape::new(ambience::FIELD, 1), Tape::new(ambience::FIELD, 2)],
+            rain: [Tape::new(ambience::RAIN, 0), Tape::new(ambience::RAIN, 1)],
+            plants: [
+                Rustle::new(ambience::LEAVES, 0.16, 1),
+                Rustle::new(ambience::GRASS, 0.12, 2),
+            ],
+            wires: Rustle::new(ambience::FIELD, 0.08, 3),
+            pond: Rustle::new(ambience::POND, 0.12, 4),
+            water: [
+                Rustle::new(ambience::BROOK, 0.14, 5),
+                Rustle::new(ambience::RIVER, 0.13, 6),
+                Rustle::new(ambience::SHORE, 0.12, 7),
+                Rustle::new(ambience::ROCKS, 0.15, 8),
+            ],
+        }
+    }
 }
 
 impl Air {
@@ -35,19 +69,16 @@ impl Air {
         if !weather.rain.is_finite() {
             weather.rain = 0.;
         }
-        for (i, source) in [
-            weather.crowns,
-            weather.grass,
-            weather.wires,
-            weather.river,
-            weather.spray,
-            weather.falls,
-            weather.rain_on_water,
-        ]
-        .into_iter()
-        .enumerate()
+        self.plants[0].tune(weather.crowns);
+        self.plants[1].tune(weather.grass);
+        self.wires.wire(weather.wires);
+        self.pond.tune(weather.rain_on_water);
+        for (sound, source) in
+            self.water
+                .iter_mut()
+                .zip([weather.brook, weather.river, weather.shore, weather.falls])
         {
-            self.nearby[i].tune(source, i);
+            sound.tune(source);
         }
         for (side, ear) in self.ears.iter_mut().enumerate() {
             if ear.seed == 0 {
@@ -59,15 +90,17 @@ impl Air {
             let facing = if side == 0 { direction.x } else { -direction.x };
             let strength = speed / 25.;
             let shelter = if weather.cab { 0.13 } else { 1. };
-            ear.wind =
-                (strength * strength).min(2.) * shelter * (1. + 0.55 * facing - 0.1 * direction.z);
+            ear.wind = 0.034
+                * (strength * strength).min(2.)
+                * shelter
+                * (1. + 0.55 * facing - 0.1 * direction.z);
             ear.band = low_pass(
                 (120. + 14. * speed) * (1. + 0.58 * facing) * if weather.cab { 0.38 } else { 1. },
             );
             ear.edge = if weather.cab {
                 0.
             } else {
-                0.024 * (1. + 0.95 * facing)
+                (0.07 + 0.016 * speed).min(0.45) * (1. + 0.65 * facing)
             };
             // Nearby strikes on about 0.15 square metres per ear. Assume
             // drops of 2 mg. Distant strikes merge into a softer wash.
@@ -90,14 +123,24 @@ impl Air {
     }
 
     pub fn mix(&mut self, weather: f32, water: f32) -> [f32; 2] {
-        let mut air = self.ears.each_mut().map(Ear::sample);
+        // The same gust crosses the head. Higher speeds bring out the
+        // more local rush of the open field, strongest on the windward ear.
+        let gust = if self.ears.iter().any(|e| e.wind > 0. || e.speed > 1e-8) {
+            self.gusts.sample()
+        } else {
+            0.
+        };
+        let mut air = std::array::from_fn(|i| {
+            self.ears[i].sample(gust, &mut self.field[i], &mut self.rain[i])
+        });
+        for plants in &mut self.plants {
+            plants.mix(&mut air);
+        }
+        self.wires.mix(&mut air);
+        self.pond.mix(&mut air);
         let mut wet = [0.; 2];
-        for (i, source) in self.nearby.iter_mut().enumerate() {
-            source.mix(if (3..6).contains(&i) {
-                &mut wet
-            } else {
-                &mut air
-            });
+        for current in &mut self.water {
+            current.mix(&mut wet);
         }
         std::array::from_fn(|i| air[i] * weather + wet[i] * water)
     }
@@ -113,7 +156,6 @@ struct Ear {
     rough: f32,
     filter: f32,
     gust: f32,
-    bass: f32,
     rate: f32,
     rain: f32,
     drops: [f32; 2],
@@ -129,24 +171,35 @@ impl Ear {
         self.seed as f32 / u32::MAX as f32
     }
 
-    fn sample(&mut self) -> f32 {
-        let hiss = self.noise() - 0.5;
+    fn sample(&mut self, gust: f32, field: &mut Tape, rain: &mut Tape) -> f32 {
         self.speed += 0.001 * (self.wind - self.speed);
-        self.filter += 0.001 * (self.band - self.filter);
-        self.rough += 0.001 * (self.edge - self.rough);
-        self.gust += self.filter * (hiss - self.gust);
-        self.bass += 0.004 * (self.gust - self.bass);
-        let wind = self.speed * (self.gust - self.bass + self.rough * hiss);
+        let wind = if self.speed < 1e-8 && self.wind == 0. {
+            self.speed = 0.;
+            0.
+        } else {
+            self.filter += 0.001 * (self.band - self.filter);
+            self.rough += 0.001 * (self.edge - self.rough);
+            if self.rough < 1e-8 {
+                self.rough = 0.;
+            }
+            self.gust += self.filter * (gust - self.gust);
+            self.speed * (self.gust + self.rough * field.sample())
+        };
         self.rain += 0.001 * (self.rate - self.rain);
+        if self.rain < 1e-8 && self.rate == 0. {
+            self.rain = 0.;
+            self.drops = [0.; 2];
+            return wind;
+        }
         let hit = if self.noise() < self.rain {
-            0.009 * hiss
+            0.009 * (self.noise() - 0.5)
         } else {
             0.
         };
         let [last, before] = self.drops;
         let drop = hit + self.resonance * last - self.loss * before;
         self.drops = [drop, last];
-        wind + drop + 0.4 * self.rain.sqrt() * hiss
+        wind + drop + 0.12 * self.rain.sqrt() * rain.sample()
     }
 }
 

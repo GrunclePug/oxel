@@ -49,14 +49,21 @@ Run these with the simulation profile of nextest.
 | oxel-lab | `the_wheel_zooms_out_of_a_craft_and_back` | One step beyond the whole field of view leaves the cab, and one nearer than the window goes in. |
 | oxel-lab | `both_pedals_work_at_once` | W with S is gas against the rear brake, and W with Space gas against all of them. |
 
-## Wind at the listener
+## Wind and water
 
+The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the source and interval of each take.
+
+- `gusts_and_water_keep_the_colour_and_rhythm_of_the_field_recordings` measures the centre of spectral power and variation in successive 125 ms levels against the wind, brook and river takes. Rain on a pond must sound brighter than the river.
+- `each_join_preserves_the_old_wave_then_follows_a_different_section` checks both ends of the two-second overlaps on every recording.
+- `field_recordings_join_without_allocating_in_playback` runs all layers through their first overlaps on the audio thread.
+- `depth_and_speed_choose_the_water_at_each_patch` checks quiet water, a brook, a deep current, rapids and falling water.
 - `a_turn_exchanges_windward_and_lee_ears_and_a_cab_shields_both` checks both wind directions and the energy behind closed glass.
 - `a_wall_shelters_the_ear_but_its_own_body_does_not` checks a crossing, a miss and an endpoint inside a solid.
 
 ## Sound around obstacles
 
 - `a_river_surrounds_a_near_ear_and_shrinks_in_the_distance` checks near and far stereo spread and partial cover on one bank.
+- `a_wide_bank_keeps_separate_sound_in_each_ear_across_joins` checks the correlation between ears for twice the length of the river recording.
 - `a_doorway_covers_part_of_the_head_and_probes_follow_elapsed_time` checks five probes, a paused clock and the 100 ms interval.
 - `a_solid_screen_costs_twelve_db_and_passes_low_notes` checks the full-cover 800 Hz filter and intermediate attenuation.
 - `a_ridge_and_a_body_screen_the_same_sound` checks a terrain ridge, an open path and a rotated rigid body.
