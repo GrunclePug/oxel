@@ -30,6 +30,7 @@ egui-winit.workspace = true
 glam = { version = "0.33.12", features = ["bytemuck"] }
 oxel-vehicle-render.workspace = true
 image.workspace = true
+rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 oxel-camera = { workspace = true, features = ["ground"] }

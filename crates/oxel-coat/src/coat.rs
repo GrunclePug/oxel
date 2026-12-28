@@ -51,6 +51,9 @@ const AIR: f32 = 1.2;
 /// Spinning wheels and sharp acceleration always get the full calculation.
 const GENTLE: f32 = 12.;
 const BREEZE: f32 = 5.;
+/// Upper bound on the pull for the second shedding mask, m/s². Wind
+/// drives a film along a panel but does not pull a drop off it.
+const LIFT: f32 = 2. * GENTLE;
 
 fn dot3(a: V3, b: V3) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -412,6 +415,8 @@ struct Tile {
     /// grains a stream can wash away.
     mobile: u64,
     drops: u64,
+    /// What can detach under LIFT, even on a fast drive.
+    detachable: u64,
     occupied: u64,
     deepest: f32,
     washable: u64,
@@ -458,6 +463,7 @@ impl Tile {
             warmer: false,
             mobile: 0,
             drops: 0,
+            detachable: 0,
             occupied: 0,
             deepest: 0.,
             washable: 0,
@@ -601,6 +607,9 @@ fn shear(delta: f32, speed: f32) -> f32 {
 }
 
 impl Felt {
+    fn strongest(&self, reach: f32) -> f32 {
+        size(self.pull) + (self.swirl + size(self.twist)) * reach
+    }
     fn breeze(&self, at: V3) -> V3 {
         along(self.wind, self.velocity(at), -1.)
     }
@@ -737,6 +746,7 @@ pub struct Coat {
     revision: u64,
     /// By batch of tiles.
     moves: Vec<Vec<Move>>,
+    departures: Vec<Vec<Piece>>,
     /// Steps so far, by which the tiles take turns.
     turns: u32,
     last_motion: Option<(Vec3, f32)>,
@@ -778,6 +788,7 @@ impl Coat {
             dried: 0,
             revision: 0,
             moves: vec![],
+            departures: vec![],
             turns: 0,
             last_motion: None,
             calm: None,
@@ -1264,7 +1275,7 @@ impl Coat {
         let span = every * dt;
         let mut felt = Felt::new(motion, air.wind, dt, span);
         let reach = surface.reach as f32;
-        let force = size(felt.pull) + (felt.swirl + size(felt.twist)) * reach;
+        let force = felt.strongest(reach);
         let airspeed = size(along(felt.wind, felt.velocity, -1.)) + size(felt.spin) * reach;
         // How much the load can still change within the cached bounds.
         felt.gentle = (GENTLE - force).min(shear(BREEZE - airspeed, 0.5 * (BREEZE + airspeed)));
@@ -1724,10 +1735,14 @@ impl Coat {
 
     /// Everything that creeps and runs along the surface.
     fn flow(&mut self, surface: &Surface, felt: &Felt, going: &mut [Going]) {
-        let mut moves = std::mem::take(&mut self.moves);
-        moves.resize(moves.len().max(going.len().div_ceil(BATCH)), vec![]);
+        let mut scratch = std::mem::take(&mut self.moves);
+        let batches = going.len().div_ceil(BATCH);
+        scratch.resize_with(scratch.len().max(batches), Vec::new);
+        let moves = &mut scratch[..batches];
+        let mut changed = Vec::new();
         let mut round = 0;
-        while going.iter().any(|g| g.rounds > round) {
+        let mut active = going.len();
+        while active != 0 {
             let coat = &*self;
             let work = |(batch, moves): (&mut [Going], &mut Vec<Move>)| {
                 for go in batch.iter_mut().filter(|g| g.rounds > round) {
@@ -1743,22 +1758,26 @@ impl Coat {
                     }
                 }
             };
-            if going.len() > 2 * BATCH {
-                let batches = going.par_chunks_mut(BATCH).zip(&mut moves);
+            // A handful of fast tiles can take several more turns after
+            // the rest have stopped. Keep the same batches and move order.
+            if active > 2 * BATCH {
+                let batches = going.par_chunks_mut(BATCH).zip(&mut *moves);
                 batches.for_each(work);
             } else {
-                going.chunks_mut(BATCH).zip(&mut moves).for_each(work);
+                going.chunks_mut(BATCH).zip(&mut *moves).for_each(work);
             }
+            active = 0;
             for go in going.iter().filter(|g| g.rounds > round) {
                 let tile = &mut self.tiles[go.tile as usize];
                 (tile.pace, tile.idle) = (go.pace, 0.);
                 self.stats.rounds += 1;
+                active += usize::from(go.rounds > round + 1);
             }
-            self.apply(&mut moves);
+            self.apply(moves, &mut changed);
             round += 1;
             self.tick = self.tick.wrapping_add(1);
         }
-        self.moves = moves;
+        self.moves = scratch;
     }
 
     fn holds(&self, surface: &Surface, spot: usize, state: State) -> f32 {
@@ -1955,9 +1974,20 @@ impl Coat {
         }
         fastest / dt
     }
-    fn apply(&mut self, moves: &mut [Vec<Move>]) {
+    fn apply(&mut self, moves: &mut [Vec<Move>], changed: &mut Vec<usize>) {
+        let count: usize = moves.iter().map(Vec::len).sum();
+        if count == 0 {
+            return;
+        }
+        // Each round starts with up-to-date tiles. For sparse transfers
+        // only the two ends of each move can have changed.
+        let sparse = count <= 2 * BATCH && count * 4 < self.tiles.len();
+        changed.clear();
         for m in moves.iter().flatten() {
             let t = self.of[m.from as usize / TEXELS] as usize;
+            if sparse {
+                changed.push(t);
+            }
             self.tiles[t].take(m.from as usize % TEXELS, m.kind as usize, m.steps);
         }
         for m in moves.iter_mut().flat_map(|m| m.drain(..)) {
@@ -1977,8 +2007,17 @@ impl Coat {
                 // No room, so it stays where it was.
                 self.put(m.from, ALL[k], over, packs(u32::from(m.pack) << 24));
             }
+            if sparse {
+                changed.push(self.of[place] as usize);
+            }
         }
-        self.refresh();
+        if sparse {
+            changed.sort_unstable();
+            changed.dedup();
+            self.refresh_tiles(changed.iter().copied());
+        } else {
+            self.refresh();
+        }
     }
 
     /// What the pull tears off.
@@ -1991,27 +2030,42 @@ impl Coat {
         going: &[Going],
         gone: &mut Vec<Piece>,
     ) {
-        for go in going {
-            let t = go.tile as usize;
-            let place = self.tiles[t].place as usize;
-            if !self.lets_go(surface, felt, place) {
-                continue;
-            }
+        // A tile can only release its own material. Keep the relief and
+        // contact masks fixed until every departure has been collected.
+        let mut tiles = std::mem::take(&mut self.tiles);
+        let mut departures = std::mem::take(&mut self.departures);
+        // Leave room for rounding of the surface normals and the bound.
+        let bounded = felt.strongest(surface.reach as f32) < 0.999 * LIFT;
+        let shed_tile = |tile: &mut Tile, go: &Going, gone: &mut Vec<Piece>| {
+            let place = tile.place as usize;
             let first = place * TEXELS;
             // Lumps of up to four by four texels, and the water from each. A tile may have
             // parts of the surface that lie far from each other.
             let eligible = if felt.gentle > 0. {
-                self.tiles[t].drops | self.tiles[t].loose
+                tile.drops | tile.loose
             } else {
-                self.tiles[t].occupied
+                tile.occupied
             };
-            if eligible == 0 {
-                continue;
+            let pressed = self.dips.get(place).map_or(0, |d| d.ground | d.water);
+            let mut possible = eligible & !pressed;
+            if bounded {
+                possible &= tile.detachable | tile.loose;
+            }
+            if possible == 0 || !self.lets_go(surface, felt, place) {
+                return;
             }
             for quarter in 0..4 {
                 let mut active = eligible & (0x0f0f_0f0f << (quarter / 2 * 32 + quarter % 2 * 4));
-                if active == 0 {
+                if active & possible == 0 {
                     continue;
+                }
+                // A quarter less than six pitches across can never split.
+                // Otherwise keep the old boundaries even where the first
+                // spot in a group is itself pinned.
+                let compact =
+                    surface.quarter_balls[place * 4 + quarter].1 < 2.99 * surface.pitch as f32;
+                if compact {
+                    active &= possible;
                 }
                 let mut lumps = [Lump::default(); 2];
                 let mut from = None;
@@ -2022,16 +2076,49 @@ impl Coat {
                     if spot.area <= 0. {
                         continue;
                     }
-                    let start = *from.get_or_insert(spot.at);
-                    if size(along(spot.at, start, -1.)) > 6. * surface.pitch as f32 {
-                        self.let_go(motion, dt, first + i, &mut lumps, gone);
-                        from = Some(spot.at);
+                    if !compact {
+                        let start = *from.get_or_insert(spot.at);
+                        if size(along(spot.at, start, -1.)) > 6. * surface.pitch as f32 {
+                            self.let_go(motion, dt, first + i, &mut lumps, gone);
+                            from = Some(spot.at);
+                        }
                     }
-                    self.shed_spot(surface, felt, t, first + i, go.span, &mut lumps);
+                    if possible >> i & 1 != 0 {
+                        self.shed_spot(surface, felt, tile, first + i, go.span, &mut lumps);
+                    }
                 }
                 self.let_go(motion, dt, first + quarter, &mut lumps, gone);
             }
+        };
+        if going.len() > 8 * BATCH {
+            let count = tiles.len().div_ceil(BATCH);
+            departures.resize_with(departures.len().max(count), Vec::new);
+            // Awake tiles are in ascending order. A worker borrows just
+            // its range, then the batches leave in that same order.
+            tiles
+                .par_chunks_mut(BATCH)
+                .zip(&mut departures)
+                .enumerate()
+                .for_each(|(n, (tiles, pieces))| {
+                    let start = n * BATCH;
+                    let first = going.partition_point(|go| (go.tile as usize) < start);
+                    for go in &going[first..] {
+                        let Some(tile) = tiles.get_mut(go.tile as usize - start) else {
+                            break;
+                        };
+                        shed_tile(tile, go, pieces);
+                    }
+                });
+            for pieces in &mut departures[..count] {
+                gone.append(pieces);
+            }
+        } else {
+            for go in going {
+                shed_tile(&mut tiles[go.tile as usize], go, gone);
+            }
         }
+        self.departures = departures;
+        self.tiles = tiles;
     }
     /// Whether the pull goes away from any part of a tile, or hardly towards it.
     fn lets_go(&self, surface: &Surface, felt: &Felt, place: usize) -> bool {
@@ -2073,24 +2160,16 @@ impl Coat {
         }
     }
     fn shed_spot(
-        &mut self,
+        &self,
         surface: &Surface,
         felt: &Felt,
-        t: usize,
+        tile: &mut Tile,
         spot: usize,
         dt: f32,
         lumps: &mut [Lump; 2],
     ) {
         let i = spot % TEXELS;
         if self.deep(spot as u32) <= 0. {
-            return;
-        }
-        // A patch still pressed against the ground cannot fly off until it clears contact.
-        if self
-            .dips
-            .get(spot / TEXELS)
-            .is_some_and(|d| (d.ground | d.water) & (1 << i) != 0)
-        {
             return;
         }
         let here = surface.spots[spot];
@@ -2101,7 +2180,7 @@ impl Coat {
             return;
         }
         let per = self.per(spot);
-        let state = self.tiles[t].states[i];
+        let state = tile.states[i];
         let firm = surface.uneven[spot];
         let slope = size(along(pull, here.out, -out));
         // What is pulled along the surface creeps there and leaves at its end, or where it
@@ -2124,9 +2203,9 @@ impl Coat {
         if slips && !creeps && !at_edge {
             return;
         }
-        let leave = |coat: &mut Self, lump: &mut Lump, k: usize, kg: f32, wide: f32, salt: u32| {
-            let due = kg / per + chance([coat.tick, spot as u32, 30 + salt, k as u32]);
-            let steps = coat.tiles[t].take(i, k, due as u32);
+        let leave = |tile: &mut Tile, lump: &mut Lump, k: usize, kg: f32, wide: f32, salt: u32| {
+            let due = kg / per + chance([self.tick, spot as u32, 30 + salt, k as u32]);
+            let steps = tile.take(i, k, due as u32);
             let kg = f64::from(steps) * surface.unit();
             lump.steps[k] += steps;
             lump.kg += kg;
@@ -2150,7 +2229,7 @@ impl Coat {
                 let takes = (2. * wide / pull).sqrt();
                 let part = 1. - (-dt / takes).exp();
                 leave(
-                    self,
+                    tile,
                     &mut lumps[1],
                     Stuff::Water as usize,
                     (state.free - keeps) * part,
@@ -2162,7 +2241,7 @@ impl Coat {
         if state.mass <= 0. || (slips && !creeps) {
             return;
         }
-        let loose = !slips && self.tiles[t].loose >> i & 1 == 1;
+        let loose = !slips && tile.loose >> i & 1 == 1;
         let (keeps, takes) = if loose {
             (0., (2. * state.deep / out).sqrt())
         } else if slips {
@@ -2179,8 +2258,8 @@ impl Coat {
             let takes = takes.max(1e-3);
             if self.dice(spot as u32, 22, 0) < 1. - (-dt / takes).exp() {
                 let share = off / state.mass;
-                self.tiles[t].loose &= !(1 << i);
-                let stock = self.tiles[t].stock(i, per);
+                tile.loose &= !(1 << i);
+                let stock = tile.stock(i, per);
                 for (k, &kg) in stock.kg.iter().enumerate() {
                     let all = if k == Stuff::Water as usize {
                         kg - state.free
@@ -2189,7 +2268,7 @@ impl Coat {
                     };
                     if all > 0. {
                         leave(
-                            self,
+                            tile,
                             &mut lumps[0],
                             k,
                             share * all,
@@ -2268,14 +2347,14 @@ impl Coat {
             let out = dot3(pull, here.out);
             let press = (-out).max(0.);
             let slope = along(pull, here.out, -out);
-            let mut sum = 0.;
-            for link in surface.links(spot) {
-                let level = press * (deep - self.deep(link.to)) / link.apart;
-                let drive = dot3(slope, link.way) + level;
-                sum += drive.max(0.).powi(2);
-            }
-            let slides = sum.sqrt();
             if state.mass > 0. {
+                let mut sum = 0.;
+                for link in surface.links(spot) {
+                    let level = press * (deep - self.deep(link.to)) / link.apart;
+                    let drive = dot3(slope, link.way) + level;
+                    sum += drive.max(0.).powi(2);
+                }
+                let slides = sum.sqrt();
                 let more = -state.excess(slides / firm, press) * firm;
                 holds = holds.min(more / (1. + state.rubs * state.rubs).sqrt());
                 // Dust that holds by itself is thinner under more pull.
@@ -2307,10 +2386,14 @@ impl Coat {
 
     /// Bring what follows from the weights up to date.
     pub(crate) fn refresh(&mut self) {
+        self.refresh_tiles(0..self.tiles.len());
+    }
+    fn refresh_tiles(&mut self, indices: impl Iterator<Item = usize> + Clone) {
         // Keep the revision order stable even when tiles update in parallel.
         // The inputs are per tile. Neighbours only read the finished relief.
         let mut spots = 0;
-        for tile in &mut self.tiles {
+        for index in indices.clone() {
+            let tile = &mut self.tiles[index];
             if tile.stale != 0 {
                 self.revision += 1;
                 tile.revision = self.revision;
@@ -2344,6 +2427,7 @@ impl Coat {
             tile.mobile &= !looks;
             tile.occupied &= !looks;
             tile.drops &= !looks;
+            tile.detachable &= !looks;
             while looks != 0 {
                 let i = looks.trailing_zeros() as usize;
                 looks &= looks - 1;
@@ -2401,6 +2485,17 @@ impl Coat {
                             > 0.6 * drips(GENTLE)[0]);
                 tile.drops |= u64::from(paste || falls) << i;
                 tile.mobile |= u64::from(paste || runs) << i;
+                // Against any heading the whole pull bounds both creep and
+                // tearing. A pendant drop needs the pinned film plus at least
+                // the smallest neck allowed by shed_spot.
+                let tears = state.mass > 0.
+                    && state.stays.min(state.sticks).min(state.tears) * firm <= state.mass * LIFT;
+                let drips_off = state.free > 0.
+                    && (pins == 0.
+                        || (state.free - pins * (STANDARD_GRAVITY as f32 / LIFT).sqrt())
+                            * spot.area
+                            >= 0.6 * drips(LIFT)[0]);
+                tile.detachable |= u64::from(tears || drips_off) << i;
                 relief.wet |= u64::from(water > 5e-3) << i;
                 sinks = sinks.max(before - deep);
             }
@@ -2413,10 +2508,12 @@ impl Coat {
                 .zip(&mut self.relief)
                 .for_each(update);
         } else {
-            self.tiles.iter_mut().zip(&mut self.relief).for_each(update);
+            for index in indices.clone() {
+                update((&mut self.tiles[index], &mut self.relief[index]));
+            }
         }
         // What lies beside may have lost its hold.
-        for index in 0..self.tiles.len() {
+        for index in indices {
             let tile = &mut self.tiles[index];
             if tile.sunk <= LEVEL {
                 continue;
@@ -2495,4 +2592,111 @@ struct Lump {
     at: Vec3,
     wide: f64,
     area: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shapes::Mesh;
+
+    #[test]
+    fn sparse_rounds_refresh_both_ends_in_tile_order() {
+        let mesh = Mesh::block([0.45, 0.13, 0.32], 0.09);
+        let surface = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, 0.012));
+        let mut coat = Coat::new(surface.clone(), Base::PAINT);
+        let spots: Vec<_> = surface
+            .spots
+            .as_chunks::<TEXELS>()
+            .0
+            .iter()
+            .enumerate()
+            .filter_map(|(place, row)| {
+                row.iter()
+                    .position(|p| p.area > 0.)
+                    .map(|i| (place * TEXELS + i) as u32)
+            })
+            .take(33)
+            .collect();
+        for &spot in &spots[..32] {
+            coat.put(spot, Stuff::Water, 1200, 1.);
+        }
+        coat.refresh();
+        let mut full = coat.clone();
+        let mut moves = Vec::new();
+        // In reverse order, twice from one source, to both a new and an old tile.
+        for (a, b) in [(25, 32), (25, 2), (7, 2)] {
+            let (from, to) = (spots[a], spots[b]);
+            let steps = full.take(from, Stuff::Water, 100);
+            full.put(to, Stuff::Water, steps, 1.);
+            moves.push(Move {
+                from,
+                to,
+                steps,
+                kind: Stuff::Water as u8,
+                pack: 255,
+                set: 0,
+            });
+        }
+        full.refresh();
+        let mut changed = vec![];
+        coat.apply(&mut [moves], &mut changed);
+        assert_eq!(changed, [2, 7, 25, 32]);
+        assert_eq!(state::encode(&coat).unwrap(), state::encode(&full).unwrap());
+        for spot in spots {
+            assert_eq!(coat.state_surface(spot), full.state_surface(spot));
+        }
+    }
+
+    #[test]
+    fn skipping_pinned_spots_keeps_each_departure_in_order() {
+        let mesh = Mesh::block([1., 0.25, 0.7], 0.15);
+        let surface = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, 0.012));
+        let mut coat = Coat::new(surface.clone(), Base::PAINT);
+        coat.spread(Stuff::Water, 0.03, 1., |_| true);
+        coat.spread(Stuff::Mud, 0.05, 0.55, |p| p[0] < 0.);
+        coat.spread(Stuff::Water, 2., 1., |p| p[2] < 0.);
+        assert!(coat.tiles.iter().any(|t| t.occupied & !t.detachable != 0));
+        // Force the serial reference to check every possible group boundary,
+        // including the quarters known to fit inside one lump.
+        let mut full = surface.as_ref().clone();
+        for (_, radius) in &mut full.quarter_balls {
+            *radius = f32::INFINITY;
+        }
+        let mut released = 0;
+        for dt in [1. / 30., 1. / 60., 1. / 144.] {
+            for pull in [
+                [0., -9.81, 0.],
+                [17., -12., 6.],
+                [-6., 9., -20.],
+                [0., 35., 0.],
+            ] {
+                let motion = Motion {
+                    pull,
+                    ..Motion::default()
+                };
+                let felt = Felt::new(&motion, [20., 0., 0.], dt, dt);
+                let mut fast = coat.clone();
+                let mut going = Vec::new();
+                for tile in &mut fast.tiles {
+                    tile.idle = dt as f32;
+                }
+                fast.awake(&surface, &felt, pull, 1, &mut going);
+                let mut all = fast.clone();
+                for tile in &mut all.tiles {
+                    tile.detachable = u64::MAX;
+                }
+                let mut exact = Vec::new();
+                let mut filtered = Vec::new();
+                assert!(going.len() > 8 * BATCH);
+                for serial in going.chunks(BATCH) {
+                    all.shed(&full, &felt, &motion, dt, serial, &mut exact);
+                }
+                fast.shed(&surface, &felt, &motion, dt, &going, &mut filtered);
+                assert_eq!(filtered, exact);
+                assert!(state::encode(&fast).unwrap() == state::encode(&all).unwrap());
+                released += filtered.len();
+            }
+        }
+        assert!(released > 0);
+    }
 }

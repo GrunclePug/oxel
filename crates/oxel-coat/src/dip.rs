@@ -1,7 +1,7 @@
 //! What a thing takes along from where it dips in, and what it leaves there.
 use crate::{
     coat::{Coat, DEEPER, DRAG, Motion},
-    surface::{Surface, TEXELS, chance},
+    surface::{GROUP, Surface, TEXELS, chance},
     touch::{joined, keeps, later, velocity},
 };
 use oxel_matter::coating::{ALL, Base, POWDER, STUFFS, Stock, Stuff, film};
@@ -188,6 +188,7 @@ pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dip
     let looks = (norm(motion.spin) * dt / ARC).ceil().clamp(1., LOOKS);
     let span = dt / looks;
     let mut touched = 0usize;
+    let mut nearby = std::mem::take(&mut floor.nearby);
     let mut crossings = std::mem::take(&mut floor.crossings);
     let mut state_cache: Option<(Stock, f32, oxel_matter::coating::State)> = None;
     for look in 0..looks as usize {
@@ -212,37 +213,47 @@ pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dip
             touched: &mut touched,
             state_cache: &mut state_cache,
         };
-        // Reading the contact masks is independent. Exchanging matter with
-        // a finite bed still follows the surface order, including on a shore.
-        let parallel = floor.grid.is_some() && surface.order.len() >= 384;
+        // Cull whole groups before scanning individual tiles. Keep the previous
+        // contacts even when they are clear now, so they can leave the bed.
+        nearby.clear();
+        for (g, group) in surface.groups.iter().enumerate() {
+            let (middle, reach) = group.ball;
+            if dipped[g] || floor.near(hand.place(middle), f64::from(reach)) {
+                nearby.push(g);
+            }
+        }
+        // Only the masks are independent. Exchange matter with the finite
+        // bed in the same order, including on a shore.
+        let parallel = floor.grid.is_some() && nearby.len() * GROUP >= 384;
         if parallel {
-            crossings.resize(surface.order.len(), None);
+            crossings.resize(nearby.len() * GROUP, None);
             crossings
-                .par_iter_mut()
-                .with_min_len(64)
-                .zip(&surface.order)
-                .for_each(|(slot, &place)| {
-                    let mut missing = false;
-                    let hit = hand.scan(place as usize, &floor, |at| {
-                        let Some(column) = floor.column(at) else {
-                            missing = true;
-                            return None;
-                        };
-                        column.as_ref().map(|u| [u.ground - at[1], u.water - at[1]])
-                    });
-                    *slot = (!missing).then_some(hit);
+                .par_chunks_mut(GROUP)
+                .with_min_len(64 / GROUP)
+                .zip(&nearby)
+                .for_each(|(slots, &g)| {
+                    let tiles = &surface.order[surface.groups[g].tiles.clone()];
+                    for (slot, &place) in slots.iter_mut().zip(tiles) {
+                        let mut missing = false;
+                        let hit = hand.scan(place as usize, &floor, |at| {
+                            let Some(column) = floor.column(at) else {
+                                missing = true;
+                                return None;
+                            };
+                            column.as_ref().map(|u| [u.ground - at[1], u.water - at[1]])
+                        });
+                        *slot = (!missing).then_some(hit);
+                    }
                 });
         }
-        for (group, dips) in surface.groups.iter().zip(&mut dipped) {
-            let (middle, reach) = group.ball;
-            if !*dips && !floor.near(hand.place(middle), f64::from(reach)) {
-                continue;
-            }
+        for (n, &g) in nearby.iter().enumerate() {
+            let group = &surface.groups[g];
+            let dips = &mut dipped[g];
             *dips = false;
             for (i, &place) in surface.order[group.tiles.clone()].iter().enumerate() {
                 let place = place as usize;
                 let hit = if parallel {
-                    crossings[group.tiles.start + i]
+                    crossings[n * GROUP + i]
                 } else {
                     None
                 };
@@ -275,6 +286,7 @@ pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dip
     coat.any_ground = any_ground;
     coat.any_water = any_water;
     coat.add_dipped_texels(touched);
+    floor.nearby = nearby;
     floor.crossings = crossings;
     (coat.floor, coat.dipped) = (floor, dipped);
     books
@@ -293,6 +305,7 @@ pub(crate) struct Floor {
     all_bare: bool,
     grid: Option<Grid>,
     columns: Vec<Option<Under>>,
+    nearby: Vec<usize>,
     crossings: Vec<Option<Crossing>>,
 }
 
@@ -940,4 +953,66 @@ fn packing(stock: &Stock) -> [f32; STUFFS] {
         _ if stuff.is_soil() && stock.soil > 0. => soil / (stuff.density() * stock.soil),
         _ => stuff.loose(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shapes::Mesh;
+    use std::sync::Arc;
+
+    struct Pond {
+        grid: bool,
+    }
+    impl Bed for Pond {
+        fn grid(&self) -> Option<(f64, [f64; 2])> {
+            self.grid.then_some((0.125, [0.; 2]))
+        }
+        fn under(&self, at: Vec3) -> Option<Under> {
+            Some(Under {
+                ground: -1. - at[1],
+                water: -at[1],
+                flow: [0.; 3],
+                murk: [0.; 4],
+            })
+        }
+        fn top(&self, _: Vec3, _: f32) -> (Stock, f32) {
+            unreachable!("the bottom stays out of reach")
+        }
+        fn take(&mut self, _: Vec3, kg: [f64; STUFFS]) -> [f64; STUFFS] {
+            kg
+        }
+        fn give(&mut self, _: Vec3, _: Vec3, _: [f64; STUFFS]) {}
+    }
+
+    #[test]
+    fn skimming_water_leaves_the_roof_out_of_the_scan() {
+        let mesh = Mesh::block([0.75, 2., 0.75], 0.25);
+        let surface = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, 0.012));
+        assert!(surface.order.len() >= 384);
+        let mut fast = Coat::new(surface.clone(), Base::PAINT);
+        let mut direct = fast.clone();
+        let mut pond = Pond { grid: true };
+        let mut plain = Pond { grid: false };
+        for y in [0.97, 0.91, 1.25] {
+            let motion = Motion {
+                at: [0., y, 0.],
+                velocity: [1., 0., 0.],
+                ..Motion::default()
+            };
+            let actual = dip(&mut fast, &motion, &mut pond, 1. / 30.);
+            let expected = dip(&mut direct, &motion, &mut plain, 1. / 30.);
+            assert_eq!(actual, expected);
+            assert_eq!(fast.steps(), direct.steps());
+            assert_eq!(fast.any_water, y < 1.);
+            let scanned = fast.floor.nearby.len() * GROUP;
+            assert!(
+                scanned < surface.order.len() / 2,
+                "tested {scanned} of {} tiles with only the bottom in water",
+                surface.order.len(),
+            );
+            assert!(fast.floor.crossings.len() < surface.order.len() / 2);
+        }
+        assert!(fast.steps()[Stuff::Water as usize] > 0);
+    }
 }
