@@ -547,12 +547,17 @@ impl Patch {
                 (self.key[1] << 4) + (i / SIDE) as i128,
             ]);
         }
+        // A wide cell has an even number of fine cells on a side.
+        // Only a finest cell has its centre between lattice lines.
         let n = self.n();
-        Location::at_cell(self.key[0] * 16, self.key[1] * 16).translated([
-            (i % n) as f64 * self.spacing() + self.spacing() / 2.,
-            0.,
-            (i / n) as f64 * self.spacing() + self.spacing() / 2.,
-        ])
+        let step = 1_usize << self.level;
+        let at = |tile, k| tile * 16 + (k * step + step / 2) as i128;
+        let half = if self.level == 0 { CELL / 2. } else { 0. };
+        Location {
+            cell: [at(self.key[0], i % n), at(self.key[1], i / n)],
+            local: [half, 0., half],
+            ..Location::ZERO
+        }
     }
     pub fn adapt(&mut self, level: usize) {
         if level == self.level {
