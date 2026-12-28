@@ -619,8 +619,10 @@ impl Trail {
 pub(crate) fn faded(distance: f64) -> f64 {
     // Even at a grazing angle the crest itself shows against the
     // horizon once its height subtends a minute of arc.
+    const MINUTES_PER_DEGREE: u8 = 60;
+    let arcminute = 1_f64.to_radians() / f64::from(MINUTES_PER_DEGREE);
     let distance = distance.max(CLOSE);
-    let visible = distance * (1_f64.to_radians() / 60.);
+    let visible = distance * arcminute;
     (distance / CLOSE).powi(2).min(visible / FELT[0])
 }
 /// Whether water this deep and this fast carries a wave that somebody could feel
