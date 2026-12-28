@@ -2,7 +2,7 @@
 //! The simulation replaces a complete snapshot. A late callback takes the newest one.
 pub mod calls;
 pub mod impacts;
-use crate::{Falloff, Listener, SAMPLE_RATE, spatial_gains};
+use crate::{Falloff, Listener, SAMPLE_RATE, spatial::ear_gains};
 use glam::DVec3;
 
 const RATE: f32 = SAMPLE_RATE as f32;
@@ -54,13 +54,8 @@ impl Path {
             max: REACH,
             ..Default::default()
         };
-        let [l, r] = spatial_gains(listener, at, &falloff);
-        // The far ear still hears the exhaust. Narrow the equal-power pan,
-        // preserve the total energy and delay that ear by the extra way across
-        // the head (assume 18 cm between the ears).
-        let [a, b] = [l + 0.45 * r, r + 0.45 * l];
-        let norm = ((l * l + r * r) / (a * a + b * b).max(f32::MIN_POSITIVE)).sqrt();
-        let gains = [a * norm, b * norm];
+        let gains = ear_gains(listener, at, &falloff);
+        // Delay the far ear by the extra way across the head (18 cm).
         let side = offset
             .normalize_or_zero()
             .dot(listener.right)

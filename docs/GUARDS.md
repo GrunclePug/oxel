@@ -57,7 +57,8 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 - `each_join_preserves_the_old_wave_then_follows_a_different_section` checks both ends of the two-second overlaps on every recording.
 - `field_recordings_join_without_allocating_in_playback` runs all layers through their first overlaps on the audio thread.
 - `depth_and_speed_choose_the_water_at_each_patch` checks quiet water, a brook, a deep current, rapids and falling water.
-- `a_turn_exchanges_windward_and_lee_ears_and_a_cab_shields_both` checks both wind directions and the energy behind closed glass.
+- `a_turn_exchanges_windward_and_lee_ears_and_a_cab_shields_both` checks 5, 16 and 32 m/s from either side. The near ear has a 1 to 4 dB advantage, a little more at high frequencies. Closed glass shields both ears.
+- `a_single_patch_at_the_side_reaches_both_ears` checks a single lateral source such as a brook or reeds. The far ear hears it and total power is preserved. `a_river_surrounds_a_near_ear_and_shrinks_in_the_distance` checks the direction and energy of a half-screened river.
 - `the_first_gust_has_no_sharp_click` checks for a two-millisecond snap in the windward ear as the wind rises.
 - `a_wall_shelters_the_ear_but_its_own_body_does_not` checks a crossing, a miss and an endpoint inside a solid.
 

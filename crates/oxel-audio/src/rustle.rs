@@ -1,7 +1,7 @@
 //! Integrate sound power over a line or area on the world thread. The
 //! average arrival direction shortens as the source surrounds the head.
 //! Use the remaining power for independent sound in the two ears.
-use crate::{Falloff, Listener, ambience::Tape, spatial_gains};
+use crate::{Falloff, Listener, ambience::Tape, spatial::ear_gains};
 use glam::{DVec3, Vec3};
 
 #[derive(Default, Clone, Copy)]
@@ -23,7 +23,7 @@ impl Source {
         if !speed.is_finite() || !amplitude.is_finite() || amplitude <= 0. || !at.is_finite() {
             return;
         }
-        let gains = spatial_gains(
+        let gains = ear_gains(
             listener,
             at,
             &Falloff {
@@ -159,6 +159,18 @@ impl Rustle {
 mod tests {
     use super::*;
     #[test]
+    fn a_single_patch_at_the_side_reaches_both_ears() {
+        for side in [0, 1] {
+            let mut patch = Source::default();
+            let offset = [DVec3::NEG_X, DVec3::X][side] * 4.;
+            patch.add(&Listener::default(), offset, 1., 3.);
+            assert!((patch.power.iter().sum::<f32>() - 1.).abs() < 1e-6);
+            let ratio = patch.power[side] / patch.power[1 - side];
+            assert!((2. ..6.).contains(&ratio), "{:?}", patch.power);
+        }
+    }
+
+    #[test]
     fn a_river_surrounds_a_near_ear_and_shrinks_in_the_distance() {
         let river = |z, mask: bool| {
             let mut s = Source::default();
@@ -178,7 +190,12 @@ mod tests {
         assert!(near[2] > near[0] && far[2] < 0.2 * far[0]);
         assert!(near[2] > 10. * far[0]);
         let hidden = river(-1., true);
-        assert!(hidden[0] > 2. * hidden[1]);
+        // Half a bank behind a screen still reaches the far ear.
+        let ratio = hidden[0] / hidden[1];
+        assert!((1.4..2.2).contains(&ratio), "{ratio}");
+        let power = |levels: [f32; 4]| levels.iter().map(|x| x * x).sum::<f32>();
+        // Half at full power and half behind 12 dB of cover.
+        assert!((power(hidden) / power(near) - 0.532).abs() < 0.001);
     }
 
     #[test]

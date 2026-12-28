@@ -80,27 +80,26 @@ impl Air {
         {
             sound.tune(source);
         }
+        let speed = weather.wind.length().min(75.);
+        let direction = weather.wind.normalize_or_zero();
+        let strength = speed / 25.;
+        let shelter = if weather.cab { 0.13 } else { 1. };
+        let level = 0.034 * (strength * strength).min(2.) * shelter * (1. - 0.1 * direction.z);
+        let band = (120. + 14. * speed) * if weather.cab { 0.38 } else { 1. };
         for (side, ear) in self.ears.iter_mut().enumerate() {
             if ear.seed == 0 {
                 ear.seed = [0x4851_1935, 0x9a98_64ab][side];
             }
-            let speed = weather.wind.length().min(75.);
-            let direction = weather.wind.normalize_or_zero();
-            // Air moving to the right hits the left ear first.
+            // A rightward flow reaches the left ear first. The long waves
+            // wrap around the head (about 2 dB across the ears). Shadow
+            // the upper end of the gust and the local rush a little more.
             let facing = if side == 0 { direction.x } else { -direction.x };
-            let strength = speed / 25.;
-            let shelter = if weather.cab { 0.13 } else { 1. };
-            ear.wind = 0.034
-                * (strength * strength).min(2.)
-                * shelter
-                * (1. + 0.55 * facing - 0.1 * direction.z);
-            ear.band = low_pass(
-                (120. + 14. * speed) * (1. + 0.58 * facing) * if weather.cab { 0.38 } else { 1. },
-            );
+            ear.wind = level * (1. + 0.115 * facing);
+            ear.band = low_pass(band * (1. + 0.12 * facing));
             ear.edge = if weather.cab {
                 0.
             } else {
-                (0.07 + 0.016 * speed).min(0.45) * (1. + 0.65 * facing)
+                (0.07 + 0.016 * speed).min(0.45) * (1. + 0.16 * facing)
             };
             // Nearby strikes on about 0.15 square metres per ear. Assume
             // drops of 2 mg. Distant strikes merge into a softer wash.
@@ -279,18 +278,32 @@ mod direction {
                 cab,
                 ..Default::default()
             });
-            let mut p = [0.; 2];
-            for _ in 0..SAMPLE_RATE {
-                for (sum, x) in p.iter_mut().zip(air.sample()) {
-                    *sum += x * x;
+            let mut p = [0_f64; 2];
+            let mut high = [0_f64; 2];
+            let mut low = [0_f64; 2];
+            let k = f64::from(low_pass(1200.));
+            for _ in 0..12 * SAMPLE_RATE {
+                for (i, x) in air.sample().into_iter().map(f64::from).enumerate() {
+                    low[i] += k * (x - low[i]);
+                    p[i] += x * x;
+                    high[i] += (x - low[i]) * (x - low[i]);
                 }
             }
-            p
+            (p, high)
         };
-        let [a, b] = energy(Vec3::X * 16., false);
-        let [c, d] = energy(-Vec3::X * 16., false);
-        assert!(a > 6. * b && d > 6. * c);
-        let [e, f] = energy(Vec3::X * 16., true);
-        assert!(e + f < 0.02 * (a + b));
+        for speed in [5., 16., 32.] {
+            for side in [0, 1] {
+                let wind = [Vec3::X, Vec3::NEG_X][side] * speed;
+                let (power, high) = energy(wind, false);
+                let split = |p: [f64; 2]| 10. * libm::log10(p[side] / p[1 - side]);
+                let (all, treble) = (split(power), split(high));
+                assert!(
+                    (1. ..4.).contains(&all) && (all + 0.5..7.).contains(&treble),
+                    "{wind:?}: {all:.2} dB overall, {treble:.2} dB high"
+                );
+                let (cab, _) = energy(wind, true);
+                assert!(cab[0] + cab[1] < 0.02 * (power[0] + power[1]));
+            }
+        }
     }
 }
