@@ -9,7 +9,7 @@
 use crate::Gpu;
 use glam::Vec4;
 use oxel_chunks::Loader;
-use oxel_ground::{CELL, Location, TEXEL, Untouched};
+use oxel_ground::{CELL, Location, Mesh, TEXEL, Untouched};
 use std::sync::{Arc, Weak};
 use wgpu::*;
 
@@ -38,7 +38,7 @@ struct Area {
 struct Request {
     land: Weak<Untouched>,
     level: u32,
-    low: Key,
+    area: Area,
     /// Nothing of it was there before.
     whole: bool,
     areas: Vec<Area>,
@@ -50,7 +50,7 @@ struct Piece {
     planes: [Vec<u8>; PLANES],
 }
 struct Coming {
-    low: Key,
+    area: Area,
     whole: bool,
     pieces: std::vec::IntoIter<Piece>,
 }
@@ -58,7 +58,7 @@ struct Layer {
     loader: Loader<Request, (), Vec<Piece>>,
     busy: bool,
     coming: Option<Coming>,
-    placed: Option<Key>,
+    placed: Option<Area>,
 }
 impl Layer {
     fn settled(&self) -> bool {
@@ -122,7 +122,10 @@ impl Afar {
     }
     /// Take what is finished and ask for what the eye needs next. Only with `wait` it
     /// stays until all of that is there.
-    pub fn update(&mut self, gpu: &Gpu, land: Option<&Untouched>, eye: Location, wait: bool) {
+    pub fn update(&mut self, gpu: &Gpu, mesh: Option<&Mesh>, eye: Location, wait: bool) {
+        let land = mesh
+            .filter(|m| !m.pieces.is_empty())
+            .and_then(Mesh::untouched);
         let same = match (&self.land, land) {
             (Some(a), Some(b)) => a.same(b),
             (None, None) => true,
@@ -134,11 +137,17 @@ impl Afar {
                 (layer.placed, layer.coming) = (None, None);
             }
         }
-        let Some(land) = &self.land else { return };
+        let (Some(land), Some(mesh)) = (&self.land, mesh) else {
+            return;
+        };
+        let [x, z, half] = mesh.covers();
+        let centre = mesh.anchor.translated([x.into(), 0., z.into()]).cell;
+        let radius = (f64::from(half) / CELL).ceil() as i128;
         loop {
             let mut budget = if wait { usize::MAX } else { BYTES };
             for (l, layer) in self.layers.iter_mut().enumerate() {
-                layer.go_on(gpu, &self.images, land, l as u32, eye.cell, &mut budget);
+                let area = window(eye.cell, l as u32, centre, radius);
+                layer.go_on(gpu, &self.images, land, l as u32, area, &mut budget);
             }
             if !wait || self.layers.iter().all(Layer::settled) {
                 return;
@@ -150,12 +159,25 @@ impl Afar {
     pub fn describe(&self, anchor: Location) -> [Vec4; 2 * LAYERS] {
         let mut out = [Vec4::ZERO; 2 * LAYERS];
         for (l, layer) in self.layers.iter().enumerate() {
-            let Some(low) = layer.placed else { continue };
+            let Some(Area { low, high }) = layer.placed else {
+                continue;
+            };
             let texel = CELL * (1_u64 << l) as f64;
-            let [x, _, z] = Location::at_cell(low[0] << l, low[1] << l).relative_to(anchor);
-            out[2 * l] = Vec4::new(x as f32, z as f32, texel as f32, 1.);
+            let [x, _, z] = Location::at_cell(low[0] << l, low[1] << l)
+                .on(anchor.chart)
+                .relative_to(anchor);
+            let side = (high[0] - low[0]) as f64;
             let [u, v] = low.map(|k| k.rem_euclid(WIDE) as f32 / WIDE as f32);
-            out[2 * l + 1] = Vec4::new(u, v, 0., 0.);
+            let half = side * texel * 0.5;
+            // Stop at the centres of the first and last texels. Beyond
+            // them the card would interpolate with an unrelated row.
+            out[2 * l] = Vec4::new(
+                x as f32,
+                z as f32,
+                texel as f32,
+                (half - 0.5 * texel) as f32,
+            );
+            out[2 * l + 1] = Vec4::new(u, v, (x + half) as f32, (z + half) as f32);
         }
         out
     }
@@ -168,7 +190,7 @@ impl Layer {
         images: &Texture,
         land: &Arc<Untouched>,
         level: u32,
-        eye: Key,
+        area: Area,
         budget: &mut usize,
     ) {
         if let Some(done) = self.loader.poll() {
@@ -176,7 +198,7 @@ impl Layer {
             // Another land may have come since.
             if done.request.land.ptr_eq(&Arc::downgrade(land)) {
                 self.coming = Some(Coming {
-                    low: done.request.low,
+                    area: done.request.area,
                     whole: done.request.whole,
                     pieces: done.result.into_iter(),
                 });
@@ -196,21 +218,19 @@ impl Layer {
                 piece.send(gpu, images, level);
             }
             if coming.pieces.as_slice().is_empty() {
-                self.placed = Some(coming.low);
+                self.placed = Some(coming.area);
                 self.coming = None;
             }
         }
-        let low = eye.map(|c| (c >> level).div_euclid(HOP) * HOP - WIDE / 2);
-        if self.busy || self.coming.is_some() || self.placed.is_some_and(|p| p == low) {
+        if self.busy || self.coming.is_some() || self.placed == Some(area) {
             return;
         }
-        let areas = news(self.placed, low);
-        let whole = areas.len() == 1 && areas[0] == whole(low);
+        let areas = news(self.placed, area);
         let ask = Request {
             land: Arc::downgrade(land),
             level,
-            low,
-            whole,
+            area,
+            whole: areas == [area],
             areas,
         };
         if self.loader.try_submit(ask).is_ok() {
@@ -226,14 +246,31 @@ fn whole(low: Key) -> Area {
     }
 }
 
-/// What a box at `low` has that it did not have before.
-fn news(before: Option<Key>, low: Key) -> Vec<Area> {
-    let all = whole(low);
+/// Keep the full box around the eye until the entire mesh fits. Beyond
+/// that follow the mesh, with a hop in hand and room for the filter.
+/// The last full box would otherwise ask a planet for 74 km of ground.
+fn window(eye: Key, level: u32, centre: Key, radius: i128) -> Area {
+    let rim = ((radius - 1) >> level) + 1;
+    let hop = (rim / 8).clamp(1, HOP);
+    let half = rim + hop + 4;
+    if half >= WIDE / 2 {
+        return whole(eye.map(|c| (c >> level).div_euclid(HOP) * HOP - WIDE / 2));
+    }
+    let middle = centre.map(|c| (c >> level).div_euclid(hop) * hop);
+    Area {
+        low: middle.map(|v| v - half),
+        high: middle.map(|v| v + half),
+    }
+}
+
+/// What the next box has that it did not have before.
+fn news(before: Option<Area>, all: Area) -> Vec<Area> {
     let Some(before) = before else {
         return vec![all];
     };
-    let moved = [0, 1].map(|k| low[k] - before[k]);
-    if moved.iter().any(|m| m.abs() > WIDE / 4) {
+    let moved = [0, 1].map(|k| all.low[k] - before.low[k]);
+    let side = all.high[0] - all.low[0];
+    if side != before.high[0] - before.low[0] || moved.iter().any(|m| m.abs() > side / 4) {
         return vec![all];
     }
     // Full rows first, and then the columns beside those that stay.
@@ -343,6 +380,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn coarse_reads_end_just_beyond_the_mesh() {
+        // High, 1,800 m requested: the last rim is 64 squares of 256 cells.
+        let radius = 64 * 256;
+        for centre in [[0, 0], [-19, 37], [1 << 64, -(1 << 64)]] {
+            let eye = [centre[0] + 17, centre[1] - 131];
+            for level in 0..LAYERS as u32 {
+                let area = window(eye, level, centre, radius);
+                for k in 0..2 {
+                    let side = area.high[k] - area.low[k];
+                    assert!(side <= WIDE);
+                    if level <= 5 {
+                        assert_eq!(side, WIDE);
+                        assert_eq!(
+                            area.low[k],
+                            (eye[k] >> level).div_euclid(HOP) * HOP - WIDE / 2
+                        );
+                    } else {
+                        // Include the rim, the bilinear footprint and several more
+                        // samples, without asking the generator for another horizon.
+                        assert!((area.low[k] + 2) << level <= centre[k] - radius);
+                        assert!((area.high[k] - 2) << level >= centre[k] + radius);
+                        assert!(
+                            side << level <= 3 * radius,
+                            "level {level} reads {side} samples"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn all_the_boxes_let_go_when_the_picture_leaves() {
         use oxel_ground::{Column, Domain, Mesh};
         use std::sync::Mutex;
@@ -360,7 +429,7 @@ mod tests {
         let ask = Request {
             land: Arc::downgrade(&land),
             level: 9,
-            low: [0, 0],
+            area: whole([0, 0]),
             whole: true,
             areas: vec![Area {
                 low: [0, 0],
@@ -377,8 +446,19 @@ mod tests {
     fn a_box_that_moves_reads_what_is_new_and_nothing_twice() {
         let mut held = std::collections::HashMap::new();
         let mut before = None;
-        for low in [[-512, 40], [-496, 40], [-480, 8], [-512, 72], [3000, 72]] {
-            let areas = news(before, low);
+        for area in [
+            whole([-512, 40]),
+            whole([-496, 40]),
+            whole([-480, 8]),
+            whole([-512, 72]),
+            whole([3000, 72]),
+            window([0; 2], 9, [-800, -800], 16384),
+            window([0; 2], 9, [800, 800], 16384),
+            window([0; 2], 9, [800, 800], 8192),
+            window([0; 2], 9, [-4000, 800], 8192),
+            whole([0; 2]),
+        ] {
+            let areas = news(before, area);
             let mut read = std::collections::HashSet::new();
             for a in areas.into_iter().flat_map(pieces) {
                 for z in a.low[1]..a.high[1] {
@@ -388,15 +468,15 @@ mod tests {
                     }
                 }
             }
-            if before == Some([-512, 40]) {
+            if before == Some(whole([-512, 40])) {
                 assert_eq!(read.len() as i128, HOP * WIDE);
             }
-            for z in (low[1]..low[1] + WIDE).step_by(7) {
-                for x in (low[0]..low[0] + WIDE).step_by(3) {
+            for z in (area.low[1]..area.high[1]).step_by(7) {
+                for x in (area.low[0]..area.high[0]).step_by(3) {
                     assert_eq!(held[&[x, z].map(|k| k.rem_euclid(WIDE))], [x, z]);
                 }
             }
-            before = Some(low);
+            before = Some(area);
         }
     }
 

@@ -18,10 +18,12 @@ struct Afar {
 fn afar_add(a:Afar, b:Afar, w:f32)->Afar {
     return Afar(a.soil+b.soil*w,a.turf+b.turf*w,a.cover+b.cover*w,a.rise+b.rise*w);
 }
-/// The finest box from this one on that is there.
-fn afar_layer(l:i32)->i32 {
+/// A cropped box can lag the mesh after a jump. Never sample an unfilled
+/// part of it, even with a long filter tap across the rim.
+fn afar_layer(l:i32, p:vec2f, radius:vec2f)->i32 {
     for(var k=max(l,0);k<AFAR_LAYERS;k++) {
-        if frame.afar[2*k].w>0. { return k; }
+        let reach=frame.afar[2*k].w;
+        if all(abs(p-frame.afar[2*k+1].zw)+radius<vec2f(reach)) { return k; }
     }
     return AFAR_LAYERS;
 }
@@ -35,18 +37,23 @@ fn afar_read(l:i32, p:vec2f)->Afar {
         textureSampleLevel(afar_images,pack_sampler,uv,4*l+1,0.),
         textureSampleLevel(afar_images,pack_sampler,uv,4*l+2,0.),rise);
 }
-/// The land at a place as wide as a level, which is no whole number.
-fn afar_at(level:f32, p:vec2f)->Afar {
-    var none:Afar;
-    let low=i32(floor(level));
-    let a=afar_layer(low);
-    if a>=AFAR_LAYERS { return none; }
-    let one=afar_read(a,p);
+/// All taps of a filter use the same pair. Check its whole footprint once.
+struct AfarFilter {
+    a:i32,
+    b:i32,
+    share:f32,
+}
+fn afar_filter(level:f32, p:vec2f, radius:vec2f)->AfarFilter {
+    let a=afar_layer(i32(floor(level)),p,radius);
     let share=level-f32(a);
-    if share<=0. { return one; }
-    let b=afar_layer(a+1);
-    if b>=AFAR_LAYERS { return one; }
-    return afar_add(afar_add(none,one,1.-share),afar_read(b,p),share);
+    if share<=0. { return AfarFilter(a,AFAR_LAYERS,0.); }
+    return AfarFilter(a,afar_layer(a+1,p,radius),share);
+}
+fn afar_at(boxes:AfarFilter, p:vec2f)->Afar {
+    let one=afar_read(boxes.a,p);
+    if boxes.b>=AFAR_LAYERS { return one; }
+    var none:Afar;
+    return afar_add(afar_add(none,one,1.-boxes.share),afar_read(boxes.b,p),boxes.share);
 }
 /// The level whose texels are so wide, or the first one that reaches as far as a place.
 fn afar_level(wide:f32, p:vec2f)->f32 {
@@ -57,26 +64,27 @@ fn afar_level(wide:f32, p:vec2f)->f32 {
 /// The ground with all that shows between the vertices of the mesh.
 fn afar_seen(coarse:Ground)->Ground {
     var g=coarse;
-    let first=afar_layer(0);
     // Close by the world itself knows every cell.
     let wanted=frame.picture.ground_sharp_far_land
         *smoothstep(1.5,3.,g.spacing/g.pixel)*smoothstep(0.3,0.6,g.spacing);
-    if wanted<=0. || first>=AFAR_LAYERS { return g; }
+    if wanted<=0. { return g; }
     let p=g.p.xz;
     let long=select(g.dx.xz,g.dy.xz,dot(g.dy.xz,g.dy.xz)>dot(g.dx.xz,g.dx.xz));
     let level=afar_level(g.pixel,p);
     let texel=CELL*exp2(level);
     // Under a flat view a pixel is long.
     let taps=clamp(ceil(length(long)/(1.5*texel)),1.,4.);
+    let boxes=afar_filter(level,p,abs(long)*(0.5-0.5/taps));
+    if boxes.a>=AFAR_LAYERS { return g; }
     var fine:Afar;
     for(var i=0.;i<taps;i+=1.) {
-        fine=afar_add(fine,afar_at(level,p+long*((i+0.5)/taps-0.5)),1./taps);
+        fine=afar_add(fine,afar_at(boxes,p+long*((i+0.5)/taps-0.5)),1./taps);
     }
-    if fine.cover.w<0.5 { return g; }
     // The same as wide as a square of the mesh. Where that shows something else, weather or
     // somebody has changed the land since, and the mesh knows better.
-    let wide=afar_level(g.spacing,p);
     let e=0.5*g.spacing;
+    let wide=afar_filter(afar_level(g.spacing,p),p,vec2f(e));
+    if wide.a>=AFAR_LAYERS { return g; }
     var mean:Afar;
     mean=afar_add(mean,afar_at(wide,p+vec2f(e,0.3*e)),0.25);
     mean=afar_add(mean,afar_at(wide,p+vec2f(-0.3*e,e)),0.25);

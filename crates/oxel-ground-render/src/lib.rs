@@ -1540,7 +1540,7 @@ impl Renderer {
         if let Some((afar, wait)) = &mut self.afar {
             let eye = lens.anchor.translated(lens.eye.as_dvec3().to_array());
             let shown = s.settings.picture.ground.sharp > 0.;
-            afar.update(gpu, s.mesh.untouched().filter(|_| shown), eye, *wait);
+            afar.update(gpu, shown.then_some(s.mesh), eye, *wait);
             frame.afar = afar.describe(lens.anchor);
         }
         self.meter.lap("prints");
