@@ -331,3 +331,113 @@ fn a_wheel_is_no_conveyor_belt() {
     assert!(slow[1] > 2. * usual[1] && usual[1] > fast[1] && usual[1] > 0.3);
     assert!((0.1..6.).contains(&usual[0]) && fast[0] > usual[0] && fast[0] < 20.);
 }
+
+#[test]
+fn a_shoreline_stops_at_the_last_wet_spot() {
+    struct Shore(Flat);
+    impl Bed for Shore {
+        fn under(&self, at: Vec3) -> Option<Under> {
+            let mut u = self.0.under(at)?;
+            if self.0.side(at) == 1 {
+                u.water = f64::NEG_INFINITY;
+            }
+            Some(u)
+        }
+        fn top(&self, at: Vec3, deep: f32) -> (Stock, f32) {
+            self.0.top(at, deep)
+        }
+        fn take(&mut self, at: Vec3, kg: [f64; STUFFS]) -> [f64; STUFFS] {
+            self.0.take(at, kg)
+        }
+        fn give(&mut self, at: Vec3, v: Vec3, kg: [f64; STUFFS]) {
+            self.0.give(at, v, kg);
+        }
+    }
+    let mut pond = Shore(Flat {
+        water: 1.,
+        ends: -0.013,
+        ..Flat::soil(Stuff::Sand, 0.)
+    });
+    let mesh = Mesh::block([0.35; 3], 0.1);
+    let mut coat = Coat::new(surface(&mesh, 0.02), Base::PAINT);
+    for y in [0.55, 1.4] {
+        dip(
+            &mut coat,
+            &Motion {
+                at: [0., y, 0.],
+                velocity: [0., 1., 0.],
+                ..Motion::default()
+            },
+            &mut pond,
+            1. / 60.,
+        );
+    }
+    assert!(coat.kg() > 0.002);
+    assert_eq!(on(&coat, |s| f64::from(s.at[2]) > pond.0.ends)[0], 0.);
+    assert_eq!(pond.0.books[1][Stuff::Water as usize], 0.);
+    assert!((coat.kg() + pond.0.sum()).abs() < 1e-9);
+}
+
+#[test]
+fn crossing_the_waterline_again_only_tops_up_the_film() {
+    let mut pond = Flat {
+        water: 1.,
+        ..Flat::soil(Stuff::Sand, 0.)
+    };
+    let mut coat = Coat::new(surface(&Mesh::block([0.24; 3], 0.1), 0.02), Base::PAINT);
+    let mut first = 0.;
+    for pass in 0..8 {
+        for y in [0.5, 1.5] {
+            let motion = Motion {
+                at: [0., y, 0.],
+                velocity: [6., 0.9, 0.],
+                ..Motion::default()
+            };
+            dip(&mut coat, &motion, &mut pond, 1. / 30.);
+        }
+        if pass == 0 {
+            first = coat.kg();
+        }
+    }
+    let film = first / coat.surface().area();
+    assert!((0.04..0.23).contains(&film), "{film} kg per square metre");
+    assert!(coat.kg() <= first * 1.02, "{first} to {} kg", coat.kg());
+    assert!((coat.kg() + pond.sum()).abs() < 1e-9);
+}
+
+#[test]
+fn moving_out_of_a_pond_releases_the_drying_mask() {
+    let mut pond = Flat {
+        water: 1.,
+        ..Flat::soil(Stuff::Sand, 0.)
+    };
+    let mut coat = Coat::new(surface(&Mesh::block([0.24; 3], 0.1), 0.02), Base::PAINT);
+    coat.spread(Stuff::Water, 0.03, 1., |_| true);
+    let motion = Motion {
+        at: [0., 0.5, 0.],
+        ..Motion::default()
+    };
+    dip(&mut coat, &motion, &mut pond, 1. / 60.);
+    let dry = Air {
+        humidity: 0.2,
+        wind: [10., 0., 0.],
+        sun: 400.,
+        ..DAMP
+    };
+    let mut gone = vec![];
+    for _ in 0..60 {
+        coat.step(&motion, &dry, 1. / 60., &mut gone);
+    }
+    assert_eq!(coat.dried(), 0);
+    assert!(gone.is_empty());
+    coat.moved();
+    let motion = Motion {
+        at: [0., 3., 0.],
+        ..Motion::default()
+    };
+    dip(&mut coat, &motion, &mut pond, 1. / 60.);
+    for _ in 0..300 {
+        coat.step(&motion, &dry, 1. / 60., &mut gone);
+    }
+    assert!(coat.dried() > 0, "a moved coat dried nothing");
+}

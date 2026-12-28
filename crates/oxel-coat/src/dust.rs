@@ -7,7 +7,7 @@ use crate::{
     coat::{Coat, Motion},
     surface::{GROUP, STEP, Surface, TEXELS, chance, chances},
 };
-use oxel_matter::coating::{ALL, STUFFS};
+use oxel_matter::coating::{ALL, STUFFS, Stuff};
 use oxel_systems::math::{Vec3, add, dot, inverse, norm, scale, sub};
 
 /// A group looks this often whether it has saved up enough, s.
@@ -99,6 +99,89 @@ fn lees(surface: &Surface, own: Vec3, sigma: f64, flow: Vec3) -> [(usize, f64); 
 /// the nearest `behind` m there comes to its back. Dry dust adds up until no more clings. Returns the
 /// kg that stay, by [`Stuff`]. They show after the next steps of the coat.
 pub fn settle(
+    coat: &mut Coat,
+    motion: &Motion,
+    puff: &Puff,
+    [beside, above, behind]: [f64; 3],
+) -> [f64; STUFFS] {
+    let mut grains = *puff;
+    let water = std::mem::take(&mut grains.kg[Stuff::Water as usize]);
+    let mut kept = if grains.kg == [0.; STUFFS] {
+        [0.; STUFFS]
+    } else {
+        dust(coat, motion, &grains, [beside, above, behind])
+    };
+    if water > 0. && puff.sigma > 0. && beside + above > 0. {
+        kept[Stuff::Water as usize] = mist(coat, motion, puff, beside, above);
+    }
+    kept
+}
+
+/// Only droplets in the cloud can wet the part of the surface facing
+/// them. A recirculating wake transports fine dry dust much farther.
+fn mist(coat: &mut Coat, motion: &Motion, puff: &Puff, beside: f64, above: f64) -> f64 {
+    let surface = coat.surface().clone();
+    let at = inverse(motion.turn, sub(puff.at, motion.at));
+    let radius = f64::from(ENDS) * puff.sigma;
+    if dot(at, at) > (surface.reach + radius).powi(2) {
+        return 0.;
+    }
+    let water = puff.kg[Stuff::Water as usize];
+    let unit = surface.unit();
+    let all = (water / unit) as u64;
+    if all == 0 {
+        return 0.;
+    }
+    let up = inverse(motion.turn, [0., 1., 0.]);
+    let density = water / (std::f64::consts::TAU.sqrt() * puff.sigma).powi(3);
+    let tick = coat.count();
+    let mut left = all;
+    let mut hit = |spot: u32, scale: f64| {
+        let p = surface.spots[spot as usize];
+        let toward = sub(at, p.at.map(f64::from));
+        let range = dot(toward, toward);
+        let out = p.out.map(f64::from);
+        if range > radius * radius
+            || dot(out, toward) <= 0.
+            || surface.open[spot as usize] & crate::way(toward.map(|v| v as f32)) == 0
+        {
+            return;
+        }
+        let deep = beside + above * dot(up, out).max(0.);
+        let near = density * (-0.5 * range / puff.sigma.powi(2)).exp();
+        let kg = near * deep * f64::from(p.area) * scale;
+        let steps = (kg / unit + f64::from(chance([tick, spot, 28, 0]))) as u32;
+        let due = u64::from(steps).min(left) as u32;
+        if due > 0 {
+            left -= u64::from(due - coat.put(spot, Stuff::Water, due, 1.));
+        }
+    };
+    if radius < 12. * surface.pitch {
+        for spot in surface.within(at, radius) {
+            hit(spot, 1.);
+        }
+    } else {
+        // The density varies slowly across a tile of a wide cloud.
+        // Stratify by tile, rotating samples so all texels can collect mist.
+        for group in &surface.groups {
+            let (mid, reach) = group.ball;
+            let off = sub(at, mid.map(f64::from));
+            if dot(off, off) > (radius + f64::from(reach)).powi(2) {
+                continue;
+            }
+            for &tile in &surface.order[group.tiles.clone()] {
+                let first = tile * TEXELS as u32;
+                let phase = (chance([tick, tile, 27, 0]) * 16.) as u32;
+                for offset in (phase..TEXELS as u32).step_by(16) {
+                    hit(first + offset, 16.);
+                }
+            }
+        }
+    }
+    (all - left) as f64 * unit
+}
+
+fn dust(
     coat: &mut Coat,
     motion: &Motion,
     puff: &Puff,

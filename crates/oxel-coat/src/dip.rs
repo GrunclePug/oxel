@@ -48,6 +48,11 @@ pub struct Under {
 pub trait Bed {
     /// Nothing where nobody knows the ground.
     fn under(&self, at: Vec3) -> Option<Under>;
+    /// For piecewise constant beds, horizontal cell size and the position
+    /// of the origin within its cell. A dip may sample a whole cell once.
+    fn grid(&self) -> Option<(f64, [f64; 2])> {
+        None
+    }
     /// Same as [`Self::under`], plus whether the surface holds neither loose soil, snow nor water.
     fn bare_under(&self, at: Vec3) -> Option<(Under, bool)> {
         self.under(at).map(|u| (u, false))
@@ -217,6 +222,17 @@ pub(crate) struct Floor {
     ceilings: Vec<f64>,
     max_ceiling: f64,
     all_bare: bool,
+    grid: Option<Grid>,
+    columns: Vec<Option<Under>>,
+}
+
+/// Exact water and ground elevations on the finest horizontal grid under
+/// the body. Coordinates stay local even at distant world addresses.
+#[derive(Clone, Copy, Debug)]
+struct Grid {
+    side: f64,
+    low: [f64; 2],
+    count: [usize; 2],
 }
 impl Floor {
     /// Sample ground and water ceilings once over the full swept footprint of the step.
@@ -257,16 +273,52 @@ impl Floor {
         self.count = [0, 1].map(|n| ((hi[n] - lo[n]) / self.side) as usize + 1);
         self.tops.clear();
         let mut all_bare = true;
-        for z in 0..self.count[1] {
-            for x in 0..self.count[0] {
+        self.columns.clear();
+        // With no guarantee of constant-height cells, samples at widely
+        // spaced centres cannot rule out a narrow stream between them.
+        if bed.grid().is_none() {
+            self.grid = None;
+            self.max_ceiling = f64::INFINITY;
+            self.all_bare = false;
+            self.ceilings.clear();
+            self.ceilings
+                .resize(self.count[0] * self.count[1], f64::INFINITY);
+            return lowest;
+        }
+        self.grid = bed.grid().and_then(|(side, offset)| {
+            let start = [0, 1].map(|k| ((lo[k] + offset[k]) / side).floor() * side - offset[k]);
+            let count = [0, 1].map(|k| ((hi[k] - start[k]) / side).floor() as usize + 1);
+            // Keep the scratch bounded on very large objects.
+            (count[0].saturating_mul(count[1]) <= 4096).then_some(Grid {
+                side,
+                low: start,
+                count,
+            })
+        });
+        let grid = self.grid.unwrap_or(Grid {
+            side: self.side,
+            low: self.low,
+            count: self.count,
+        });
+        self.tops
+            .resize(self.count[0] * self.count[1], f64::NEG_INFINITY);
+        for z in 0..grid.count[1] {
+            for x in 0..grid.count[0] {
                 let [x, z] =
-                    [(x, 0), (z, 1)].map(|(n, k)| self.low[k] + (n as f64 + 0.5) * self.side);
-                let under = bed.bare_under([x, mid_y, z]);
-                let (top, bare) = under.map_or((f64::NEG_INFINITY, true), |(u, bare)| {
-                    (u.ground.max(u.water), bare && u.water.is_infinite())
-                });
-                all_bare &= bare;
-                self.tops.push(mid_y + top);
+                    [(x, 0), (z, 1)].map(|(n, k)| grid.low[k] + (n as f64 + 0.5) * grid.side);
+                let sample = bed.bare_under([x, mid_y, z]);
+                if self.grid.is_some() {
+                    self.columns.push(sample.map(|(mut u, _)| {
+                        u.ground += mid_y;
+                        u.water += mid_y;
+                        u
+                    }));
+                }
+                if let Some((u, bare)) = sample {
+                    all_bare &= bare && u.water.is_infinite();
+                    let cell = self.index([x, mid_y, z]);
+                    self.tops[cell] = self.tops[cell].max(mid_y + u.ground.max(u.water));
+                }
             }
         }
         self.all_bare = all_bare;
@@ -297,13 +349,30 @@ impl Floor {
         self.max_ceiling = max_ceiling;
         lowest
     }
+    #[inline]
+    fn index(&self, at: Vec3) -> usize {
+        let [x, z] = [0, 1]
+            .map(|n| (((at[2 * n] - self.low[n]) / self.side) as usize).min(self.count[n] - 1));
+        z * self.count[0] + x
+    }
+    #[inline]
+    fn under(&self, at: Vec3, bed: &impl Bed) -> Option<Under> {
+        let Some(g) = self.grid else {
+            return bed.under(at);
+        };
+        let [x, z] = [0, 1].map(|n| (at[2 * n] - g.low[n]) / g.side);
+        if x < 0. || z < 0. || x >= g.count[0] as f64 || z >= g.count[1] as f64 {
+            return bed.under(at);
+        }
+        let mut u = self.columns[z as usize * g.count[0] + x as usize]?;
+        u.ground -= at[1];
+        u.water -= at[1];
+        Some(u)
+    }
     /// Whether a sphere at `at` with radius `reach` may reach the ground or water.
     #[inline]
     fn near(&self, at: Vec3, reach: f64) -> bool {
-        let [x, z] = [(0, 0), (2, 1)].map(|(k, n)| {
-            (((at[k] - self.low[n]) / self.side).max(0.) as usize).min(self.count[n] - 1)
-        });
-        let ceiling = self.ceilings[z * self.count[0] + x];
+        let ceiling = self.ceilings[self.index(at)];
         at[1] - reach - f64::from(BITES[0]) < ceiling
     }
 }
@@ -347,25 +416,8 @@ impl Hand<'_> {
         let (middle, reach) = self.surface.balls[place];
         let was = self.coat.dips[place];
         let middle = self.place(middle);
-        let mut tile_under: Option<(Vec3, Under)> = None;
-        if (was.ground | was.water) == 0 {
-            let reach = f64::from(reach);
-            if !floor.near(middle, reach) {
-                return false;
-            }
-            // What lies flat reaches down less far than what stands. The ground may slope by
-            // 45 degrees, and what sticks to the thing gets there first.
-            let front = &self.surface.fronts[place];
-            let faces = self.up_component(front.out);
-            let stands = (1. - faces * faces).max(0.).sqrt() + f64::from(front.spread);
-            let deep = reach * (1. + stands.min(1.)) + f64::from(BITES[0]);
-            let Some(u) = bed.under(middle) else {
-                return false;
-            };
-            if u.ground.max(u.water) <= -deep {
-                return false;
-            }
-            tile_under = Some((middle, u));
+        if (was.ground | was.water) == 0 && !floor.near(middle, f64::from(reach)) {
+            return false;
         }
         let first = place * TEXELS;
         let mut new = Dip {
@@ -388,14 +440,16 @@ impl Hand<'_> {
             {
                 continue;
             }
-            self.quarter(first, quarter, was, &mut new, &mut tile_under, bed);
+            self.quarter(first, quarter, was, &mut new, floor, bed);
         }
         if new.ground == 0 {
             new.deep = 0.;
         }
         self.coat.dips[place] = new;
-        if new.water != 0 {
-            self.drown(place, new.water, middle, bed);
+        if new.water != 0 && self.coat.has_washable(place) {
+            let wet = first + new.water.trailing_zeros() as usize;
+            let at = self.place(self.surface.spots[wet].at);
+            self.drown(place, new.water, at, bed);
         }
         new.ground | new.water != 0
     }
@@ -406,55 +460,27 @@ impl Hand<'_> {
         n: usize,
         was: Dip,
         new: &mut Dip,
-        tile_under: &mut Option<(Vec3, Under)>,
+        floor: &Floor,
         bed: &mut impl Bed,
     ) {
         let texels: [usize; 16] =
             std::array::from_fn(|k| n / 2 * 32 + n % 2 * 4 + k / 4 * 8 + k % 4);
-        let there = |i: &&usize| self.surface.spots[first + **i].area > 0.;
-        let Some(start) = texels.iter().find(there) else {
-            return;
-        };
-        let start = self.surface.spots[first + start].at;
-        let q_middle = self.place(start);
-        let far_d = 10. * self.surface.pitch;
-        let far2 = far_d * far_d;
-        let share_d = 2. * self.surface.pitch;
-        let share2 = share_d * share_d;
-        let (middle, under) = if let Some((tm, tu)) = *tile_under {
-            let d = sub(q_middle, tm);
-            if dot(d, d) <= share2 {
-                (tm, tu)
-            } else {
-                let Some(u) = bed.under(q_middle) else {
-                    return;
-                };
-                (q_middle, u)
-            }
-        } else {
-            let Some(u) = bed.under(q_middle) else {
-                return;
-            };
-            *tile_under = Some((q_middle, u));
-            (q_middle, u)
-        };
-        let (mut parts, mut comes_out) = (0u64, 0u64);
-        for i in texels.iter().filter(there) {
-            *self.touched += 1;
+        let mut parts = 0;
+        let mut contact = [0.; 3];
+        for &i in &texels {
             let spot = first + i;
+            if self.surface.open[spot] == 0 {
+                continue;
+            }
+            *self.touched += 1;
             let here = self.surface.spots[spot];
             let at = self.place(here.at);
-            // Parts of the surface that lie far apart may share a tile.
-            let apart = sub(at, middle);
-            let far = dot(apart, apart) > far2;
-            let (under, down) = if far {
-                (bed.under(at).unwrap_or(under), 0.)
-            } else {
-                (under, apart[1])
+            let Some(under) = floor.under(at, bed) else {
+                continue;
             };
             let faces = -self.up_component(here.out);
             let thick = f64::from(self.coat.deep(spot as u32)) * faces.max(0.);
-            let [ground, water] = [under.ground - down + thick, under.water - down];
+            let ground = under.ground + thick;
             let bit = 1u64 << i;
             if ground > 0. {
                 new.ground |= bit;
@@ -470,22 +496,25 @@ impl Hand<'_> {
                 if was.ground & bit != 0 {
                     parts |= bit;
                 }
-                if water > 0. {
+                if under.water > 0. {
                     new.water |= bit;
-                } else if was.water & bit != 0 {
-                    comes_out |= bit;
+                    // Debit the water here while it can still supply the film.
+                    // On a lateral exit the following sample may be on dry land.
+                    if was.water & bit == 0 {
+                        self.wet(spot, at, under, bed);
+                    }
                 }
+            }
+            if parts & bit != 0 {
+                contact = [
+                    at[0],
+                    at[1] + under.ground.min(0.) - f64::from(BITES[1]),
+                    at[2],
+                ];
             }
         }
         if parts != 0 {
-            let deep = was.deep.max(new.deep);
-            // What has left the ground by now leaves some there, and not where it is.
-            let into = under.ground.min(0.) - f64::from(BITES[1]);
-            let ground = [middle[0], middle[1] + into, middle[2]];
-            self.part(first, &texels, parts, ground, deep, bed);
-        }
-        if comes_out != 0 {
-            self.wet(first, &texels, comes_out, middle, under, bed);
+            self.part(first, &texels, parts, contact, was.deep.max(new.deep), bed);
         }
     }
 
@@ -625,55 +654,39 @@ impl Hand<'_> {
         self.hand_back(bed, at, due[1]);
     }
 
-    /// A film of water stays on what comes out of it.
-    fn wet(
-        &mut self,
-        first: usize,
-        texels: &[usize; 16],
-        which: u64,
-        at: Vec3,
-        under: Under,
-        bed: &mut impl Bed,
-    ) {
-        let speed = norm(sub(velocity(&self.motion, at), under.flow));
-        let layer = film(speed as f32, norm(self.motion.pull) as f32);
-        let unit = self.surface.unit();
-        // Water, and the soil in it.
-        let share: [f64; STUFFS] = std::array::from_fn(|k| match k {
-            0..4 => under.murk[k],
-            _ => f64::from(u8::from(k == Stuff::Water as usize)),
-        });
-        let mut wants = [[0u64; STUFFS]; 16];
-        let mut due = [0u64; STUFFS];
-        for (want, i) in wants.iter_mut().zip(texels) {
-            if which >> i & 1 == 0 {
-                continue;
-            }
-            let spot = first + i;
-            let kg = f64::from(layer * self.surface.uneven[spot] * self.surface.spots[spot].area);
-            for (k, want) in want.iter_mut().enumerate().filter(|(k, _)| share[*k] > 0.) {
-                let dice = f64::from(chance([self.tick, spot as u32, 52, k as u32]));
-                *want = (kg * share[k] / unit + dice) as u64;
-                due[k] += *want;
+    /// Withdrawal entrains a film. Horizontal motion through a ford
+    /// shears the film but is not the withdrawal speed. Only the shortfall
+    /// over what was already there can be drawn out of the same cell.
+    fn wet(&mut self, spot: usize, at: Vec3, under: Under, bed: &mut impl Bed) {
+        let speed = sub(velocity(&self.motion, at), under.flow)[1].abs() as f32;
+        let base = self.coat.base();
+        let retains = base.beads * self.coat.habits().beads;
+        let film = film(speed, norm(self.motion.pull) as f32);
+        let layer = film.max(retains).min(0.2) * self.surface.uneven[spot];
+        let here = self.coat.stock(spot as u32).kg[Stuff::Water as usize];
+        let kg = f64::from((layer - here).max(0.) * self.surface.spots[spot].area);
+        let units = (kg / self.surface.unit()).round() as u64;
+        if units == 0 {
+            return;
+        }
+        let mut due = [0; STUFFS];
+        due[Stuff::Water as usize] = units;
+        for (k, share) in under.murk.into_iter().enumerate() {
+            due[k] = (share * units as f64).round() as u64;
+        }
+        let mut back = self.ask(bed, at, due);
+        for (k, stuff) in ALL.into_iter().enumerate() {
+            if back[k] > 0 {
+                let get = back[k].min(u64::from(u32::MAX)) as u32;
+                let excess = self.coat.put(spot as u32, stuff, get, stuff.loose());
+                back[k] -= u64::from(get - excess);
             }
         }
-        let came = self.ask(bed, at, due);
-        let mut left = came;
-        for (want, i) in wants.iter().zip(texels) {
-            for (k, stuff) in ALL.into_iter().enumerate().filter(|(k, _)| want[*k] > 0) {
-                let get = (want[k] * came[k]).div_ceil(due[k].max(1)).min(left[k]) as u32;
-                let over = self.coat.put((first + i) as u32, stuff, get, stuff.loose());
-                left[k] -= u64::from(get - over);
-            }
-        }
-        self.hand_back(bed, at, left);
+        self.hand_back(bed, at, back);
     }
 
     /// Water soaks into what it covers, and wears it off where it streams past.
     fn drown(&mut self, place: usize, which: u64, at: Vec3, bed: &mut impl Bed) {
-        if !self.coat.has_washable(place) {
-            return;
-        }
         let Some(under) = bed.under(at) else { return };
         let speed = norm(sub(velocity(&self.motion, at), under.flow)) as f32;
         // Skin friction plus bluff-body wake/impingement agitation when moving through water
@@ -686,11 +699,14 @@ impl Hand<'_> {
         let (mut soaks, mut gone) = ([0u64; STUFFS], [0u64; STUFFS]);
         let mut wants = [0u32; TEXELS];
         for (i, want) in wants.iter_mut().enumerate() {
+            if which >> i & 1 == 0 {
+                continue;
+            }
             let spot = (place * TEXELS + i) as u32;
             let stock = self.coat.stock(spot);
             let dry: f32 = stock.kg[..Stuff::Ice as usize].iter().sum::<f32>()
                 + stock.kg[Stuff::Soot as usize];
-            if which >> i & 1 == 0 || dry <= 0. {
+            if dry <= 0. {
                 continue;
             }
             let area = self.surface.spots[spot as usize].area;

@@ -398,3 +398,42 @@ fn single_drop_spreads_by_real_footprint_and_conserves_mass() {
         hit.len()
     );
 }
+
+#[test]
+fn mist_reaches_only_the_exposed_side_within_the_cloud() {
+    let mut coat = door();
+    let mut kg = [0.; STUFFS];
+    kg[Stuff::Water as usize] = 1e-4;
+    let puff = Puff {
+        at: [0.055, -0.21, 0.],
+        sigma: 0.031,
+        wind: [-2., 0., 0.],
+        kg,
+    };
+    let motion = Motion::default();
+    let kept = settle(&mut coat, &motion, &puff, [0.01, 0., 0.02])[Stuff::Water as usize];
+    assert!(kept > 0. && kept <= kg[Stuff::Water as usize]);
+    let air = Air {
+        humidity: 1.,
+        ..Air::default()
+    };
+    let mut gone = vec![];
+    for _ in 0..60 {
+        coat.step(&motion, &air, 1. / 60., &mut gone);
+    }
+    let mut seen = 0.;
+    for (i, spot) in coat.surface().spots.iter().enumerate() {
+        let amount = coat.stock(i as u32).kg[Stuff::Water as usize];
+        if amount == 0. {
+            continue;
+        }
+        seen += f64::from(spot.area * amount);
+        assert!(
+            spot.out[0] > 0.9 && norm(sub(puff.at, spot.at.map(f64::from))) <= 3. * puff.sigma,
+            "mist at {:?} reached {:?}",
+            puff.at,
+            spot.at
+        );
+    }
+    assert!((seen - kept).abs() < 1e-10, "{seen} of {kept} kg");
+}

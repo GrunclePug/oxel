@@ -697,6 +697,8 @@ impl Coat {
     /// Forget where it last dipped, after an instantaneous move.
     pub fn moved(&mut self) {
         self.dipped_at = None;
+        self.dips.clear();
+        self.dipped.clear();
         self.dipped_drift = 0.;
         self.dipped_age = 0.;
         self.any_ground = false;
@@ -1090,10 +1092,7 @@ impl Coat {
         let elapsed = dt as f32 + slept;
         for tile in &mut self.tiles {
             tile.idle += elapsed;
-            // Nothing dries under water.
-            let drowned = self.dips.get(tile.place as usize);
-            let drowned = drowned.is_some_and(|d| d.water != 0);
-            tile.since = if drowned { 0. } else { tile.since + elapsed };
+            tile.since += elapsed;
             if temp_changed && tile.waits.is_infinite() {
                 tile.waits = 0.;
             }
@@ -1151,11 +1150,7 @@ impl Coat {
             if still.rests.is_finite() {
                 waits = waits.min((still.rests - tile.idle).max(0.));
             }
-            let drowned = self
-                .dips
-                .get(tile.place as usize)
-                .is_some_and(|d| d.water != 0);
-            if !drowned && tile.waits.is_finite() {
+            if tile.waits.is_finite() {
                 waits = waits.min((tile.waits - tile.since).max(0.));
             }
         }
@@ -1269,6 +1264,10 @@ impl Coat {
         let warms_skin = self.base.warms;
         let tile = &mut self.tiles[t];
         let span = std::mem::take(&mut tile.since);
+        if span <= 0. {
+            return;
+        }
+        let immersed = self.dips.get(tile.place as usize).map_or(0, |d| d.water);
         let before = tile.celsius;
         let first = tile.place as usize * TEXELS;
         let (middle, _) = surface.balls[tile.place as usize];
@@ -1279,7 +1278,7 @@ impl Coat {
         let (mut heat, mut skin, mut changed) = (0f32, 0f32, false);
         for i in 0..TEXELS {
             let area = surface.spots[first + i].area;
-            if area <= 0. {
+            if area <= 0. || immersed >> i & 1 != 0 {
                 continue;
             }
             let per = (surface.unit() / f64::from(area)) as f32;
@@ -1517,7 +1516,11 @@ impl Coat {
         let tile = &self.tiles[t];
         let first = tile.place as usize * TEXELS;
         let mut fastest = 0f32;
+        let immersed = self.dips.get(tile.place as usize).map_or(0, |d| d.water);
         for i in 0..TEXELS {
+            if immersed >> i & 1 != 0 {
+                continue;
+            }
             let deep = self.deep[first + i];
             if deep <= 0. {
                 continue;
@@ -1799,7 +1802,7 @@ impl Coat {
         if self
             .dips
             .get(spot / TEXELS)
-            .is_some_and(|d| d.ground & (1 << i) != 0)
+            .is_some_and(|d| (d.ground | d.water) & (1 << i) != 0)
         {
             return;
         }

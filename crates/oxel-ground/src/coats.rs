@@ -793,6 +793,12 @@ fn murk(cell: &GroundCell) -> [f64; 4] {
 }
 
 impl Bed for Reach<'_> {
+    fn grid(&self) -> Option<(f64, [f64; 2])> {
+        Some((
+            self.land.map.split.pitch(),
+            [self.origin.local[0], self.origin.local[2]],
+        ))
+    }
     fn under(&self, at: Vec3) -> Option<Under> {
         self.bare_under(at).map(|(u, _)| u)
     }
