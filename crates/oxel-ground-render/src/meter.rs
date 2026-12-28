@@ -108,10 +108,7 @@ impl Meter {
         })
     }
     /// Timestamp an application compute pass in the same frame as the terrain.
-    pub fn compute(
-        &mut self,
-        label: &'static str,
-    ) -> Option<ComputePassTimestampWrites<'_>> {
+    pub fn compute(&mut self, label: &'static str) -> Option<ComputePassTimestampWrites<'_>> {
         let (query_set, [begin, end]) = self.slots(label)?;
         Some(ComputePassTimestampWrites {
             query_set,
