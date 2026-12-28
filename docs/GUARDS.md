@@ -190,6 +190,7 @@ Run these with the simulation profile of nextest.
 
 | Crate | Test | What it checks |
 | --- | --- | --- |
+| oxel-ground | `a_dry_beach_keeps_its_profile_when_the_rock_under_it_changes` | A sloping beach above a buried ledge keeps the same height and sand volume while asleep, during the read and after it. |
 | oxel-validation-scenes | `the_winch_displays_a_live_spruce_without_solid_leaf_sheets` | The post and cable are the only solid props. The measured forest supplies exactly one spruce as tension takes hold. |
 | oxel-plants | `coconut_leaves_mature_before_the_trunk_gains_height`, `seedlings_do_not_get_the_crown_of_a_taller_tree` | Count and measure modelled fronds at five ages, in the open and in a stand. Check juvenile spread on all six other kinds. |
 | oxel-plants-render | `palm_fronds_keep_their_ends_when_the_lens_moves` | All fronds retain their length and number from the nearest to the last level. |

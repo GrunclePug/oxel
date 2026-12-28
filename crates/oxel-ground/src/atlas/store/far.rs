@@ -151,7 +151,11 @@ impl Far {
     /// its mean depth up the bank makes the shoreline jump on reactivation.
     /// Use the same volume inversion as a live wide cell. The stored change
     /// in bed height is uniform over each quarter, so it shifts both levels.
-    fn fill(&self, q: usize, bed: f64, cell: &mut GroundCell, levels: &[f64; 4]) {
+    fn fill(&self, q: usize, bed: f64, cell: &mut GroundCell, level: impl FnOnce() -> f64) {
+        // The stocks are means over the quarter. The rock below them
+        // may be much higher at the sampled corner than under the sand.
+        // Keep the generated profile plus the measured change on dry
+        // ground too, without changing any stock.
         cell.layer.bed += bed + self.rise[q] - cell.env.water.bed;
         cell.sync();
         let water = &mut cell.env.water;
@@ -160,7 +164,7 @@ impl Far {
         if water.depth <= crate::dynamics::STRIKES {
             return;
         }
-        let depth = (levels[q] - bed).max(0.);
+        let depth = (level() - bed).max(0.);
         water.cargo = water.cargo.map(|v| v * (depth / water.depth));
         water.depth = depth;
     }
@@ -181,17 +185,17 @@ impl Far {
     /// with the same shoreline as a query while the tile slept.
     pub(super) fn preview(&self, site: &Site, key: Key) -> Arc<Archive> {
         let coarse = self.land.exact.as_ref().expect("four columns");
-        if coarse.data.iter().all(|c| c.env.water.depth == 0.) {
-            return self.land.clone();
-        }
         let mut data = site.tile(key);
-        let levels = self.levels.get_or_init(|| self.levels(&data));
+        let levels = coarse
+            .data
+            .iter()
+            .any(|c| c.env.water.depth > crate::dynamics::STRIKES)
+            .then(|| self.levels.get_or_init(|| self.levels(&data)));
         for (i, cell) in data.iter_mut().enumerate() {
             let bed = cell.env.water.bed;
-            *cell = coarse.data[quarter(i)];
-            if cell.env.water.depth > 0. {
-                self.fill(quarter(i), bed, cell, levels);
-            }
+            let q = quarter(i);
+            *cell = coarse.data[q];
+            self.fill(q, bed, cell, || levels.expect("a pool has a level")[q]);
         }
         Archive::from_columns(
             crate::archive::Exact {
@@ -284,14 +288,15 @@ impl Store {
         })
     }
 
-    pub(in crate::atlas) fn shore(&self, c: Key, bed: f64, cell: &mut GroundCell) {
+    pub(in crate::atlas) fn surface(&self, c: Key, bed: f64, cell: &mut GroundCell) {
         let key = tile(c);
         let page = self.far.get(key).expect("a stored quarter has a page");
         let far = self.overview(key, page);
-        let levels = far
-            .levels
-            .get_or_init(|| far.levels(&self.writer.site.tile(key)));
-        far.fill(quarter(local(c)), bed, cell, levels);
+        let q = quarter(local(c));
+        far.fill(q, bed, cell, || {
+            far.levels
+                .get_or_init(|| far.levels(&self.writer.site.tile(key)))[q]
+        });
     }
 
     pub(super) fn distant(&self, key: Key) -> Option<Arc<Archive>> {
@@ -414,5 +419,52 @@ fn distant_physics_reads_real_samples_and_accounts_for_off_grid_stock() -> io::R
         assert_eq!(c.layer.soil[2], 0.25 / 64.);
         assert!(distant.rise[q] > 0.);
     }
+    Ok(())
+}
+
+#[test]
+fn a_dry_beach_keeps_its_profile_when_the_rock_under_it_changes() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("beach");
+    let site = Site::new(Arc::new(|[x, z]: [f64; 2]| crate::Column {
+        height: 1. + 0.05 * z,
+        // The coarse column is a rock outcrop in a deep bed of sand.
+        soil: [0., if x < CELL { 0.1 } else { 2.5 }, 0., 0.],
+        ..Default::default()
+    }));
+    let key = [0, 0];
+    let mut tile = Patch::new(key, &site, 0);
+    for cell in &mut tile.data {
+        cell.layer.bed += 0.025;
+        cell.sync();
+    }
+    let open = || Store::open(site.clone(), &path, 7, 42, 1);
+    let mut map = Atlas::new(site.clone());
+    map.store = Some(open()?);
+    map.sleep_tiles(vec![(key, Archive::exact(&mut tile))], false);
+    map.flush()?;
+    drop(map);
+    let mut map = Atlas::new(site.clone());
+    map.store = Some(open()?);
+    let writer = map.store.as_ref().unwrap().writer.clone();
+    let gate = writer.disk.lock().unwrap();
+    let check = |map: &Atlas| {
+        let mut sand = 0.;
+        for (i, c) in tile.data.iter().enumerate() {
+            let p = tile.point(i).cell;
+            let got = map.full(p);
+            sand += got.layer.soil[1];
+            let error = got.env.water.bed - c.env.water.bed;
+            assert!(error.abs() < 1e-10, "{p:?} rose by {error} m");
+        }
+        let exact: f64 = tile.data.iter().map(|c| c.layer.soil[1]).sum();
+        assert!((sand - exact).abs() < 1e-9);
+    };
+    check(&map);
+    map.ensure(key, 0);
+    check(&map);
+    drop(gate);
+    map.flush()?;
+    check(&map);
     Ok(())
 }

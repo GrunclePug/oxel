@@ -1225,11 +1225,10 @@ impl Atlas {
         let mut cell = raw;
         a.restore_cell(&mut cell, local(c));
         #[cfg(feature = "store")]
-        if cell.env.water.depth > 0.
-            && a.exact.as_ref().is_some_and(|e| e.data.len() == 4)
+        if a.exact.as_ref().is_some_and(|e| e.data.len() == 4)
             && let Some(store) = &self.store
         {
-            store.shore(c, raw.env.water.bed, &mut cell);
+            store.surface(c, raw.env.water.bed, &mut cell);
         }
         cell
     }
