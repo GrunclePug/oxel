@@ -4,7 +4,8 @@ Run with a built oxel-lab and an empty directory for evidence. The probe
 sits just inside each tyre looking out at the open lane. A two-sided
 skin puts the dark lettering and rubber of the sidewall across the view.
 The next three images show the rim, the inboard wall and the loaded tread.
-Add --rain to let a film form before the same sequence.
+Add --rain to let a film form before the same sequence. With --trailer,
+inspect the two road tyres and the jockey wheel of the static trailer.
 """
 
 import argparse
@@ -14,7 +15,6 @@ import subprocess
 from pathlib import Path
 
 from PIL import Image, ImageStat
-
 
 # Side of each hub from centre, shift from the middle of the axles to the
 # body origin, then longitudinal offsets, radii and section widths in metres.
@@ -32,25 +32,60 @@ FLEET = {
 }
 
 
-def views(key):
-    spacing, shift, axles = FLEET[key]
-    scene = []
-
+def camera_path(scene):
     def at(camera, aim):
         delta = [b - a for a, b in zip(camera, aim)]
         length = math.hypot(*delta)
         x, y, z = delta
         scene.append(
-            dict(
-                tick=len(scene),
-                follow=False,
-                brake=True,
-                target=aim,
-                pitch=-math.asin(y / length),
-                yaw=math.atan2(x, z),
-                range=length,
-            )
+            {
+                "tick": len(scene),
+                "follow": False,
+                "brake": True,
+                "target": aim,
+                "pitch": -math.asin(y / length),
+                "yaw": math.atan2(x, z),
+                "range": length,
+            }
         )
+
+    return at
+
+
+def trailer_views():
+    # Last long bay at the lake. The prop's forward direction is +Z.
+    scene = []
+    point = camera_path(scene)
+    c, s = math.cos(0.05), math.sin(0.05)
+
+    def world(x, y, z):
+        return [-9.5 + c * x + s * z, 1.25 + y, -15.4 + c * z - s * x]
+
+    for x, y, z, half, side in [
+        (-0.86, 0.30, -0.80, 0.0825, -1),
+        (0.86, 0.30, -0.80, 0.0825, 1),
+        (-0.108, 0.10, 2.30, 0.028, -1),
+    ]:
+        # The first and second views look along the axle through opposite
+        # ends of the rubber. Then inspect both sides from outside.
+        for end in (1, -1):
+            r = z + end * 0.87 * y
+            point(world(x - 0.15 * side * half, y, r), world(x + side, y, r))
+        for out in (side, -side):
+            point(
+                world(x + out * (half + 1.4 * y), 0.85 * y, z + 0.55 * y),
+                world(x, y, z),
+            )
+    point(world(6.0, 3.0, -4.0), world(0.0, 0.35, 0.0))
+    point(world(-10.0, 4.0, 7.0), world(0.0, 0.35, 0.0))
+    return scene
+
+
+def views(key):
+    spacing, shift, axles = FLEET[key]
+    scene = []
+
+    at = camera_path(scene)
 
     # Guests start alongside the pickup on this lane.
     base = 37.5 if key == "pickup" else 43.5
@@ -80,15 +115,19 @@ def views(key):
 
 
 def check(exe, root, key, reuse, rain):
-    shots = root / f"inside_{key}-{key}-dirt"
-    scene = views(key)
+    trailer = key == "trailer"
+    craft, map_name, site = (
+        ("pickup", "lake", "slip") if trailer else (key, "grounds", "dirt")
+    )
+    shots = root / f"inside_{key}-{craft}-{site}"
+    scene = trailer_views() if trailer else views(key)
     start = 180 if rain else 0
     for view in scene:
         view["tick"] += start
     if not reuse:
         shots.mkdir(parents=True, exist_ok=True)
         script = shots / "views.json"
-        weather = [dict(tick=0, rain=90, brake=True)] if rain else []
+        weather = [{"tick": 0, "rain": 90, "brake": True}] if rain else []
         script.write_text(json.dumps(weather + scene))
         subprocess.run(
             [
@@ -98,11 +137,11 @@ def check(exe, root, key, reuse, rain):
                 "--script",
                 script,
                 "--map",
-                "grounds",
+                map_name,
                 "--site",
-                "dirt",
+                site,
                 "--craft",
-                key,
+                craft,
                 "--frames",
                 str(start + len(scene)),
                 "--from",
@@ -121,7 +160,7 @@ def check(exe, root, key, reuse, rain):
             check=True,
         )
     blocked = []
-    for i in range(0, len(scene), 4):
+    for i in range(0, 12 if trailer else len(scene), 4):
         image = shots / f"frame-{start + i:06}.png"
         with Image.open(image) as im:
             # Check a small cone away from the tread and the metal rim.
@@ -138,10 +177,11 @@ if __name__ == "__main__":
     cli.add_argument("out", type=Path)
     cli.add_argument("--reuse", action="store_true")
     cli.add_argument("--rain", action="store_true")
+    cli.add_argument("--trailer", action="store_true")
     args = cli.parse_args()
     dark = [
         path
-        for key in FLEET
+        for key in (["trailer"] if args.trailer else FLEET)
         for path in check(args.lab, args.out, key, args.reuse, args.rain)
     ]
     if dark:

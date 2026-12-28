@@ -107,6 +107,7 @@ Run these with the simulation profile of nextest.
 | oxel-ground | `packed_grooves_cannot_stamp_the_clean_pattern` | A clogged tyre leaves a mark without its clean relief. |
 | oxel-ground | `rolling_lugs_repeat_at_the_tyre_pitch_and_full_slip_scrapes_a_groove` | Check the pitch of the rolling print and the continuous groove under full slip. |
 | oxel-lab | `python3 tools/vehicles/wheel_views.py BINARY OUTPUT` | With Pillow, look out through each of 24 sidewalls. A reversed surface blocks the lane. Also inspect each rim, inboard face and loaded tread. Repeat with `--rain` in a second directory for the wet coat. |
+| oxel-props-render | `python3 tools/vehicles/wheel_views.py BINARY OUTPUT --trailer` | Look out through both road tyres and the jockey wheel of the parked boat trailer in the last long bay at the lake. Inspect both walls, the hub, and the full trailer at two distances. |
 | oxel-vehicle-render | `the_same_road_dirt_fills_more_of_the_shallower_grooves` | Spread dirt on one half of the pickup wheel. Switching between highway and mud tyres keeps the displaced volume and changes the share of packed grooves. |
 | oxel-vehicle-render | `the_loaded_tread_meets_the_ground_without_moving_the_rim` | Let each vehicle settle on a level road, project the drawn wheels onto their supports and check clearance to 2 mm. |
 | oxel-vehicle | `an_engine_revs_against_the_brakes` | Gas and brake are two pedals: the engine revs up and the car stays. |

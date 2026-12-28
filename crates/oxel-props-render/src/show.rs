@@ -88,6 +88,8 @@ fn read(kinds: &[&'static Kind]) -> Vec<Read> {
 /// The same on the card.
 struct Model {
     kind: &'static Kind,
+    /// A closed model has an inboard face of its own.
+    closed: bool,
     corners: Buffer,
     indices: Buffer,
     levels: Vec<Level>,
@@ -125,6 +127,9 @@ impl Model {
         };
         Self {
             kind,
+            // The boat trailer is a parked prop. Its tyres, rims, guards
+            // and frame have both walls, unlike sheets on other props.
+            closed: kind == &oxel_props::kinds::BOAT_TRAILER,
             corners: make(
                 "Corners of a thing",
                 BufferUsages::VERTEX | gpu.traced(),
@@ -190,10 +195,11 @@ fn image(gpu: &Gpu, levels: &[RgbaImage], format: TextureFormat) -> TextureView 
 }
 
 struct Pipelines {
-    opaque: RenderPipeline,
+    /// Two-sided sheets, then closed models drawn from the outside.
+    opaque: [RenderPipeline; 2],
     /// For those that turn into another detail.
-    part: RenderPipeline,
-    gbuffer: RenderPipeline,
+    part: [RenderPipeline; 2],
+    gbuffer: [RenderPipeline; 2],
     shadow: RenderPipeline,
 }
 struct Shared {
@@ -678,19 +684,30 @@ impl Props {
         &self,
         pass: &mut RenderPass<'_>,
         which: usize,
-        pipeline: [&RenderPipeline; 2],
+        gbuffer: bool,
         mut indirect: Option<&mut oxel_ground_render::Indirect<'_>>,
     ) {
-        let Some(numbers) = &self.numbers else { return };
+        let (Some(numbers), Some(look)) = (&self.numbers, &self.look) else {
+            return;
+        };
         pass.set_vertex_buffer(1, numbers.slice(..));
         let mut last = None;
         for (key, range) in &self.draws[which] {
             let model = &self.models[key / PARTS];
             let (level, part) = (key % PARTS / 2, key % 2);
             let Some(group) = &model.group else { continue };
-            if last != Some(part) {
-                last = Some(part);
-                pass.set_pipeline(pipeline[part]);
+            let closed = usize::from(which == 0 && model.closed);
+            if last != Some((part, closed)) {
+                last = Some((part, closed));
+                pass.set_pipeline(if which != 0 {
+                    &look.shadow
+                } else if gbuffer {
+                    &look.gbuffer[closed]
+                } else if part == 0 {
+                    &look.opaque[closed]
+                } else {
+                    &look.part[closed]
+                });
             }
             pass.set_bind_group(1, group, &[]);
             pass.set_vertex_buffer(0, model.corners.slice(..));
@@ -749,7 +766,13 @@ impl Actors for Props {
             blend: None,
             write_mask: ColorWrites::ALL,
         })];
-        let make = |label, scene, vertex, fragment: Option<&str>, samples, gbuffer: bool| {
+        let make = |label,
+                    scene,
+                    vertex,
+                    fragment: Option<&str>,
+                    samples,
+                    gbuffer: bool,
+                    cull_mode| {
             let shadow = fragment.is_none();
             let layouts = [Some(scene), Some(&shared.layout)];
             Gpu::render_pipeline(
@@ -778,7 +801,10 @@ impl Actors for Props {
                         ],
                         compilation_options: Default::default(),
                     },
-                    primitive: PrimitiveState::default(),
+                    primitive: PrimitiveState {
+                        cull_mode,
+                        ..Default::default()
+                    },
                     depth_stencil: Some(DepthStencilState {
                         format: DEPTH,
                         depth_write_enabled: Some(true),
@@ -813,25 +839,23 @@ impl Actors for Props {
                 },
             )
         };
-        let (scene, whole) = (kit.scene, Some("thing_fs"));
+        let pair = |label, fragment, samples, gbuffer| {
+            [None, Some(Face::Back)].map(|cull| {
+                make(
+                    label,
+                    kit.scene,
+                    "thing_vs",
+                    Some(fragment),
+                    samples,
+                    gbuffer,
+                    cull,
+                )
+            })
+        };
         self.look = Some(checked(kit.gpu, "Things", || Pipelines {
-            opaque: make("Things", scene, "thing_vs", whole, SAMPLES, false),
-            part: make(
-                "Things between details",
-                scene,
-                "thing_vs",
-                Some("thing_part_fs"),
-                SAMPLES,
-                false,
-            ),
-            gbuffer: make(
-                "Things (G-buffer)",
-                scene,
-                "thing_vs",
-                Some("thing_gbuf_fs"),
-                1,
-                true,
-            ),
+            opaque: pair("Things", "thing_fs", SAMPLES, false),
+            part: pair("Things between details", "thing_part_fs", SAMPLES, false),
+            gbuffer: pair("Things (G-buffer)", "thing_gbuf_fs", 1, true),
             shadow: make(
                 "Shadows of things",
                 kit.cascade,
@@ -839,6 +863,7 @@ impl Actors for Props {
                 None,
                 1,
                 false,
+                None,
             ),
         })?);
         Ok(())
@@ -1045,9 +1070,7 @@ impl Actors for Props {
         if !self.settings.enabled {
             return;
         }
-        if let Some(look) = &self.look {
-            self.draw(pass, cascade + 1, [&look.shadow; 2], None);
-        }
+        self.draw(pass, cascade + 1, false, None);
     }
 
     fn candidates(&self, list: &mut oxel_ground_render::Candidates) {
@@ -1082,35 +1105,20 @@ impl Actors for Props {
         draws: &mut oxel_ground_render::Indirect<'_>,
         gbuf: bool,
     ) {
-        if let Some(look) = &self.look {
-            self.draw(
-                pass,
-                0,
-                if gbuf {
-                    [&look.gbuffer; 2]
-                } else {
-                    [&look.opaque, &look.part]
-                },
-                Some(draws),
-            );
-        }
+        self.draw(pass, 0, gbuf, Some(draws));
     }
     fn opaque(&self, pass: &mut RenderPass<'_>) {
         if !self.settings.enabled {
             return;
         }
-        if let Some(look) = &self.look {
-            self.draw(pass, 0, [&look.opaque, &look.part], None);
-        }
+        self.draw(pass, 0, false, None);
     }
 
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
         if !self.settings.enabled {
             return;
         }
-        if let Some(look) = &self.look {
-            self.draw(pass, 0, [&look.gbuffer; 2], None);
-        }
+        self.draw(pass, 0, true, None);
     }
 }
 
