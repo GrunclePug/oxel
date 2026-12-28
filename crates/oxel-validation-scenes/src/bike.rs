@@ -2,41 +2,66 @@
 //! steady turn on dry asphalt, compared against Cossalter's equilibrium lean
 //! angle `tan(phi) = v * omega / g`.
 use crate::{
-    pace::cut,
     scene::{Body, Form, Graph, Meadow, Scene, Stand, View},
     skin,
 };
 use glam::{DQuat as Q, DVec3 as V};
 use oxel_bolts::mesh::{self, Shape, look};
 use oxel_ground::{
-    Column, Domain, Location,
+    Column, Domain, Guest, Location,
     systems::{
         ground::{Ground, Surface},
         math::dot,
     },
 };
-use oxel_vehicle::{Controls, Road, Vehicle, fleet, rigid::GRAVITY};
+use oxel_vehicle::{
+    Controls, Road, Vehicle, fleet,
+    rigid::{GRAVITY, Lent},
+};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 /// Total duration, s: straight acceleration + medium turn + steep turn.
 const LASTS: f64 = 13.;
-/// Fixed physics substep so 30, 60 and 144 Hz produce identical lean trajectories, s.
-const SUBSTEP: f64 = 1. / 120.;
-
 const START: [f64; 2] = [-38., -48.];
 const PAD: [[f64; 2]; 2] = [[-90., -90.], [90., 90.]];
 
-#[derive(Default)]
-struct DryAsphalt;
-impl Ground for DryAsphalt {
-    fn sample(&self, _: f64, _: f64) -> Surface {
+/// Initial suspension placement reads the displayed road, as for a ridden bike.
+struct Pad<'a>(&'a Domain, Location);
+impl Ground for Pad<'_> {
+    fn sample(&self, x: f64, z: f64) -> Surface {
+        let p = self.0.sample(self.1.translated([x, 0., z]));
         Surface {
-            material: 0,
+            height: p.height - self.1.local[1],
+            water_depth: p.water,
             ..Surface::default()
         }
     }
 }
-impl Road for DryAsphalt {}
+impl Road for Pad<'_> {}
+
+struct Rider {
+    bike: Vehicle,
+    origin: Location,
+    input: Controls,
+}
+impl Guest for Rider {
+    fn at(&self) -> Location {
+        self.origin.translated(self.bike.position)
+    }
+    fn supports(&self, hold: &mut dyn FnMut(Location)) {
+        for wheel in &self.bike.wheels {
+            hold(self.origin.translated(wheel.position));
+        }
+    }
+    fn meet(&mut self, _: &mut dyn Ground, _: Location, _: f64) {
+        unreachable!("a motorcycle uses the road through drive")
+    }
+    fn drive(&mut self, road: &mut dyn Road, origin: Location, dt: f64) {
+        self.bike.translate(self.origin.relative_to(origin));
+        self.origin = origin;
+        self.bike.step(dt, self.input, &mut Lent(road));
+    }
+}
 
 fn controls_at(t: f64) -> Controls {
     if t < 3.0 {
@@ -288,8 +313,7 @@ fn fork_form(pivot: V) -> Form {
 }
 
 /// Build the 4 bodies (chassis+rider, front fork, front wheel, rear wheel) from current state.
-fn bike_bodies(v: &Vehicle, forms: &[Form; 4]) -> Vec<Body> {
-    let origin = Location::new(START[0], 0., START[1]);
+fn bike_bodies(origin: Location, v: &Vehicle, forms: &[Form; 4]) -> Vec<Body> {
     let body_at = origin.translated(v.position);
     let body_turn = Q::from_array(v.orientation);
 
@@ -334,20 +358,25 @@ fn bike_bodies(v: &Vehicle, forms: &[Form; 4]) -> Vec<Body> {
 }
 
 /// Amber vertical plumb line + Cossalter equilibrium lean ray + angle arc right behind the bike.
-fn lean_guides(v: &Vehicle, eq_signed: f64) -> Vec<Vec<Location>> {
-    let origin = Location::new(START[0], 0., START[1]);
+fn lean_guides(
+    world: &Domain,
+    origin: Location,
+    v: &Vehicle,
+    eq_signed: f64,
+) -> Vec<Vec<Location>> {
     let fwd = V::from_array(v.forward()).with_y(0.).normalize_or(V::Z);
-    // Right vector in world XZ (`right = up x fwd` for right-handed +Y up, +Z forward).
-    let right = V::Y.cross(fwd).normalize_or(V::X);
+    // In vehicle coordinates, positive lean is towards +X.
+    let left = V::Y.cross(fwd).normalize_or(V::X);
     let base = origin.translated([
         v.position[0] - 1.35 * fwd.x,
         0.02,
         v.position[2] - 1.35 * fwd.z,
     ]);
+    let base = base.translated([0., world.sample(base).height - origin.local[1], 0.]);
     const LEN: f64 = 1.65;
     let plumb = vec![base, base.translated([0., LEN, 0.])];
     let (s, c) = eq_signed.sin_cos();
-    let tip = (right * (LEN * s) + V::Y * (LEN * c)).to_array();
+    let tip = (left * (LEN * s) + V::Y * (LEN * c)).to_array();
     let target = vec![base, base.translated(tip)];
     if eq_signed.abs() < 0.03 {
         return vec![plumb, target];
@@ -357,7 +386,7 @@ fn lean_guides(v: &Vehicle, eq_signed: f64) -> Vec<Vec<Location>> {
         .map(|i| {
             let a = eq_signed * i as f64 / STEPS as f64;
             let (sa, ca) = a.sin_cos();
-            let off = (right * (1.2 * sa) + V::Y * (1.2 * ca)).to_array();
+            let off = (left * (1.2 * sa) + V::Y * (1.2 * ca)).to_array();
             base.translated(off)
         })
         .collect();
@@ -365,10 +394,9 @@ fn lean_guides(v: &Vehicle, eq_signed: f64) -> Vec<Vec<Location>> {
 }
 
 /// Chase camera centred on the bike, angled so the sweeping left turn stays in 3/4 view.
-fn chase_view(v: &Vehicle) -> View {
-    let origin = Location::new(START[0], 0., START[1]);
+fn chase_view(origin: Location, v: &Vehicle) -> View {
     View {
-        middle: origin.translated([v.position[0], 0.95, v.position[2]]),
+        middle: origin.translated(v.position).translated([0., 0.35, 0.]),
         range: 5.6,
         yaw: -0.65,
         pitch: 0.22,
@@ -383,11 +411,11 @@ pub fn lean_and_balance() -> Scene {
         steepest: 0.,
         ..Column::default()
     };
-    let world = Domain::new_box(Stand::new(asphalt, PAD, 0.), PAD);
-
+    // Open ground streams with the rider, instead of keeping 180 m of
+    // asphalt at contact resolution even at the opposite end of the pad.
+    let world = Domain::new_empty(Stand::new(asphalt, PAD, 0.));
+    let origin = Location::new(START[0], 0., START[1]);
     let bike_build = fleet::motorcycle();
-    let mut road = DryAsphalt;
-    let mut v = Vehicle::new(bike_build.clone()).put(0., 0., 0., &road);
 
     let forms = [
         chassis_form(),
@@ -404,61 +432,51 @@ pub fn lean_and_balance() -> Scene {
         ),
     ];
 
-    let initial_bodies = bike_bodies(&v, &forms);
-    let initial_guides = lean_guides(&v, 0.);
-    let initial_view = chase_view(&v);
-    let mut eq_smooth = 0.;
-    let mut lean_smooth = 0.;
+    let bike = Vehicle {
+        first: 4,
+        ..Vehicle::new(bike_build)
+    }
+    .put(0., 0., 0., &Pad(&world, origin));
+    let initial_bodies = bike_bodies(origin, &bike, &forms);
+    let initial_guides = lean_guides(&world, origin, &bike, 0.);
+    let initial_view = chase_view(origin, &bike);
+    let mut rider = Rider {
+        bike,
+        origin,
+        input: Controls::default(),
+    };
 
     let mut scene = Scene::new(
         world,
-        "A motorcycle accelerates into a medium and a steep turn on dry asphalt. The amber ray behind it tilts to atan(v*omega/g); with finite tyre crowns the bike leans slightly further.",
+        "The ray predicts lean for a steady turn. Compare the bike as it steers into the bend, then holds it. Transient lean can cross the line.",
         LASTS,
         initial_view,
         Graph {
             axes: ["atan(v*omega/g), deg", "lean angle, deg"],
-            measured: vec![vec![[0., 0.], [40., 40.]]],
+            measured: vec![vec![[-5., -5.], [40., 40.]]],
             ours: vec![[0., 0.]],
         },
-        move |_world, seen, dt| {
-            let mut t = seen.time - dt;
-            let (steps, part) = cut(dt, SUBSTEP);
-            for _ in 0..steps {
-                t += part;
-                v.step(part, controls_at(t), &mut road);
+        move |world, seen, dt| {
+            rider.input = controls_at(seen.time - 0.5 * dt);
+            world.step_among(dt, Default::default(), Some(rider.at()), &mut [&mut rider]);
+            let v = &rider.bike;
+            let speed = dot(v.velocity, v.forward());
+            let eq = (speed * v.angular_velocity[1] / GRAVITY).atan();
+            // Keep the signed countersteer and transient roll. Only thin
+            // nearby samples, without changing the values shown.
+            let point = [eq.to_degrees(), v.lean()[0].to_degrees()];
+            if seen.graph.ours.last().is_none_or(|p| (point[0]-p[0]).hypot(point[1]-p[1]) >= 0.3)
+                || seen.time >= LASTS - 1e-6
+            {
+                seen.graph.ours.push(point);
             }
-            let speed = dot(v.velocity, v.forward()).max(0.);
-            let omega = v.angular_velocity[1];
-            let eq_raw = (speed * omega / GRAVITY).atan();
-            let lean_raw = v.lean()[0];
-            let alpha = 1. - (-dt / 0.18).exp();
-            eq_smooth += alpha * (eq_raw - eq_smooth);
-            lean_smooth += alpha * (lean_raw - lean_smooth);
-
-            // Plot points once the bike has roll authority so transient countersteer dips don't clutter 0 deg.
-            if speed > 3.5 && eq_smooth.abs().to_degrees() > 1.5 {
-                let pt = [
-                    eq_smooth.abs().to_degrees(),
-                    lean_smooth.abs().to_degrees(),
-                ];
-                let far = seen
-                    .graph
-                    .ours
-                    .last()
-                    .is_none_or(|p| (pt[0] - p[0]).hypot(pt[1] - p[1]) >= 0.6);
-                if far || seen.time >= LASTS - 1e-6 {
-                    seen.graph.ours.push(pt);
-                }
-            }
-            seen.bodies = bike_bodies(&v, &forms);
-            seen.outlines = lean_guides(&v, eq_smooth);
-            seen.view = chase_view(&v);
+            seen.bodies = bike_bodies(rider.origin, v, &forms);
+            seen.outlines = lean_guides(world, rider.origin, v, eq);
+            seen.view = chase_view(rider.origin, v);
         },
     )
     .cite("Cossalter 2006, tan(phi) = v*omega/g")
     .legend("Cossalter eq.", "simulated lean")
-    .x_bounds(Some(0.), Some(40.))
-    .y_bounds(Some(0.), Some(40.))
     .meadow(Meadow::around(PAD, 0.));
 
     scene.play.seen.bodies = initial_bodies;
@@ -471,12 +489,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn motorcycle_tracks_cossalter_equilibrium_into_steep_lean() {
+    fn the_motorcycle_rides_the_ground_on_display() {
         let Scene {
             mut world,
             mut play,
         } = lean_and_balance();
-        while play.step(&mut world, 1. / 60.) {
+        let time = world.graph().now();
+        let at = play.seen.bodies[0].at;
+        world.release_column(at, 3., 0.08, oxel_ground::Material::Asphalt);
+        for _ in 0..30 {
+            play.step(&mut world, 1. / 60.);
+        }
+        let rise = play.seen.bodies[0].at.relative_to(at)[1];
+        assert!(rise > 0.035, "the road rose 80 mm, the bike rose {rise} m");
+        assert!((world.graph().now().seconds() - time.seconds() - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn motorcycle_tracks_cossalter_equilibrium_into_steep_lean() {
+        let outcomes = [30., 60., 144.].map(ride);
+        for [angle, lean] in outcomes {
+            assert!(
+                (angle - outcomes[1][0]).abs() < 1. && (lean - outcomes[1][1]).abs() < 1.,
+                "last equilibrium and lean angles: {outcomes:?}"
+            );
+        }
+    }
+
+    fn ride(rate: f64) -> [f64; 2] {
+        let Scene {
+            mut world,
+            mut play,
+        } = lean_and_balance();
+        while play.step(&mut world, 1. / rate) {
             let [x, _, z] = play.seen.view.middle.relative_to(Location::ZERO);
             assert!(
                 x >= PAD[0][0] + 4.
@@ -495,7 +540,13 @@ mod tests {
         let ratio = peak_lean / peak_eq;
         assert!(
             (0.90..=1.22).contains(&ratio),
-            "lean/eq ratio {ratio:.3} outside Cossalter finite-tyre band"
+            "lean/eq ratio {ratio:.3} outside finite-tyre band"
         );
+        let [angle, lean] = *play.seen.graph.ours.last().unwrap();
+        assert!(
+            (angle - lean).abs() < 5. && angle > 18.,
+            "steady lean {lean}, predicted {angle}"
+        );
+        [angle, lean]
     }
 }

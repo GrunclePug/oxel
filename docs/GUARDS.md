@@ -101,6 +101,11 @@ world snapshot, propagation paths and mixer as a live game.
 - `the_ridge_sinks_into_the_snow_as_in_its_rig_and_comes_back` checks
   the independent 249 mm spacing after 255 mm of snow and after digging.
 
+- `the_motorcycle_rides_the_ground_on_display` changes the actual road
+  and checks the response of the bike and the clock of the world.
+  `motorcycle_tracks_cossalter_equilibrium_into_steep_lean` checks the steady
+  turn and compares 30, 60 and 144 Hz.
+
 # Rendering guards
 
 Run these with the simulation profile of nextest.
