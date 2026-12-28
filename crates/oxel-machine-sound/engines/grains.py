@@ -54,9 +54,14 @@ pull = grains(238847, list(zip(np.arange(3.25, 28), [
     2410,2560,2640,2770,2930,3270,3550,3920,4270,4570,4800,5080])))
 top = grains(238847, [(28.55,4800),(29.25,5160),(30,5410),(31,5560),(32.2,5670)])
 lift = grains(391671, [(12.85,1560),(13.25,1500),(13.75,1425),(14.25,1320),
-                       (14.75,1230),(15.25,1050),(15.75,975),(16.25,885)])
+                       (14.75,1230),(15.25,1050),(15.75,975),(16.25,885),(17.25,890)])
+# The 350 falls from 5700 rpm to the top of the Caprice coast in under
+# two seconds. Follow the third order at the top and the fourth lower down.
+decel = grains(238847, [(32.4,5670),(32.55,5120),(32.7,4680),(32.85,4240),
+                        (33,3840),(33.15,3440),(33.3,3080),(33.45,2775),
+                        (33.6,2470),(33.75,2180),(33.9,1920),(34.05,1640),(34.2,1440)])
 drive = sorted([*idle, *pull, *top])
-coast = sorted(lift)
+coast = sorted([*lift, *decel])
 with Path(__file__).with_name("chevy.bank").open("wb") as f:
     f.write(struct.pack("<HH", len(drive), len(coast)))
     offset = 4 + 8 * (len(drive) + len(coast))

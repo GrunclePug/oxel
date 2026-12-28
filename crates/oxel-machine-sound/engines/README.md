@@ -6,6 +6,17 @@ The six-cylinder driveline still sets crank speed. The player follows each
 to false selects the simulated pickup described below. The other engines
 use the simulated banks.
 
+The closed-throttle bank runs from about 875 to 5540 rpm. Follow the
+falling revs of the 350 into the slower Caprice, then the idle cycles.
+Fuel can come back while the throttle is still shut. The pressure of
+the last compressions falls with crank speed after ignition is off.
+
+For the lift test, use the Caprice from 12.80 to 16.25 seconds in mono at
+48 kHz. Measure RMS every 50 ms against the median of the 50 ms windows
+from 48 to 52.5 seconds. The quietest interval is 0.82 dB below idle
+and the largest step between adjacent intervals is 4.91 dB. Sliding the
+same pair one sample at a time gives 1.45 and 5.07 dB respectively.
+
 Generate all seven dry exhaust banks from the workspace root with
 
 ```sh

@@ -54,6 +54,8 @@ impl Ring {
 pub struct Cycle {
     /// Fraction of cylinder charges without fuel. Zero for a running dyno.
     pub cut: f32,
+    /// The throttle is shut or ignition is off. Fuel can return before idle.
+    pub coasting: bool,
     /// Air admitted on unfired strokes as a fraction of full flow.
     pub induction: f32,
     /// Starter pinion driving the flywheel.
@@ -204,8 +206,23 @@ impl Motor {
         self.load = self.charge.step(self.load, self.target.load);
         // More gas passes the pipe per second as the crank speeds up.
         let flow = 0.88 + 0.34 * (self.hz / 280.).min(1.);
-        let level = flow * (0.34 + 0.78 * self.load);
-        self.gain += 0.004 * (f32::from(running) * level - self.gain);
+        let mut level = flow * (0.34 + 0.78 * self.load);
+        let recorded = self.target.recorded && self.target.engine == Engine::Pickup;
+        let mut response = 0.004;
+        let c = self.target.cycle;
+        if recorded && running && c.coasting && !c.starter {
+            // The spinning crank still pumps air. The recorded coast was
+            // louder than idle, but lifting at light load must not swell.
+            let rpm = self.hz * 20.;
+            let pumping = 0.34 + 0.19 * ((rpm - 600.) / 700.).clamp(0., 1.);
+            level = level.max((flow * pumping).min(self.gain));
+            // The last unfired strokes slow and weaken together.
+            level *= 1. - c.cut * (1. - (rpm / 600.).min(1.));
+            if level < self.gain {
+                response = 1. / (0.16 * RATE);
+            }
+        }
+        self.gain += response * (f32::from(running) * level - self.gain);
         if !running && self.gain < 1e-6 {
             self.gain = 0.0;
             // No pressure transient should survive a long stop.
@@ -223,7 +240,7 @@ impl Motor {
         let mut cycle = self.target.cycle;
         follow(&mut self.induction, cycle.induction);
         cycle.induction = self.induction;
-        if self.target.recorded && self.target.engine == Engine::Pickup {
+        if recorded {
             let mut sound =
                 self.player
                     .sample(self.phase, self.hz, self.load, cycle, &mut self.seed);

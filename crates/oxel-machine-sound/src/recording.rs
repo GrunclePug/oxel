@@ -42,7 +42,9 @@ pub(super) struct Player {
     pair: [Grain; 2],
     previous: usize,
     turn: u64,
+    rpm: f32,
     burn: f32,
+    overlap: f32,
     low: f32,
     starter: f32,
     fan: f32,
@@ -52,6 +54,16 @@ pub(super) struct Player {
 
 impl Player {
     fn next(&mut self, rpm: f32, coast: bool, seed: &mut u32) {
+        let old = self.pair[1];
+        // The new grain reaches full weight after another two turns.
+        // On a fast lift the crank can lose 200 rpm in that time.
+        let loss = (self.rpm - rpm).clamp(0., 0.25 * rpm);
+        self.rpm = rpm;
+        let rpm = if coast || old.index >= word(0) {
+            rpm - loss
+        } else {
+            rpm
+        };
         let (a, b) = if coast {
             (word(0), word(0) + word(2))
         } else {
@@ -70,7 +82,12 @@ impl Player {
         }
         // Compare nearby overlaps only once per cycle. Prefer a matching
         // pressure wave, with enough variation to leave a steady note alive.
-        let old = self.pair[1];
+        let mut tail = [0.; 48];
+        if old.half != 0 {
+            for (j, sample) in tail.iter_mut().enumerate() {
+                *sample = old.sample(1. + j as f32 / 48.);
+            }
+        }
         let mut best = f32::NEG_INFINITY;
         let mut chosen = old;
         for i in lo.saturating_sub(8).max(a)..(lo + 8).min(b) {
@@ -79,15 +96,26 @@ impl Player {
             }
             let g = Grain::get(i);
             let mut score = noise(seed) * 0.23 - 3. * (rate(i) - rpm).abs() / rpm.max(600.);
+            let mut shared = 0.;
             if old.half != 0 {
-                for j in 0..48 {
+                for (j, sample) in tail.iter().enumerate() {
                     let t = j as f32 / 48.;
-                    score += old.sample(1. + t) * g.sample(t) / 48.;
+                    shared += sample * g.sample(t);
                 }
+                shared /= 48.;
+                score += shared;
             }
             if score > best {
                 chosen = g;
                 best = score;
+                // When crossing between takes, the two pressures can be
+                // unrelated. For two unrelated waves, half of each costs
+                // 3 dB. Bring the midpoint back up by a factor of sqrt(2).
+                self.overlap = if coast || old.index >= word(0) {
+                    4. * (std::f32::consts::SQRT_2 - 1.) * (1. - shared).clamp(0., 1.)
+                } else {
+                    0.
+                };
             }
         }
         self.previous = self.pair[0].index;
@@ -99,10 +127,11 @@ impl Player {
         let turn = cycle as u64;
         let t = ((cycle - turn as f64) as f32).min(0.9999998);
         let rpm = hz * 20.;
-        let coast = c.brake > 0. && c.cut > 0.5 && (920. ..1850.).contains(&rpm);
+        let coast = c.coasting && !c.starter && rpm >= 820.;
+        let cut = if c.starter || !c.coasting { c.cut } else { 0. };
         if self.pair[1].half == 0 {
             self.next(rpm, coast, seed);
-            self.burn = 1. - c.cut;
+            self.burn = 1. - cut;
         }
         if self.turn != turn || self.pair[0].half == 0 {
             self.next(rpm, coast, seed);
@@ -110,10 +139,12 @@ impl Player {
         }
         let [a, b] = self.pair;
         let fade = t * t * (3. - 2. * t);
+        // On the starter and the open-throttle limiter, missing charges
+        // quiet the exhaust but leave the pinion and fan turning.
+        self.burn += 0.005 * (1. - cut - self.burn);
         let note = a.sample(1. + t) * (1. - fade) + b.sample(t) * fade;
-        self.burn += 0.005 * (1. - c.cut - self.burn);
-        let pumping = (0.055 + 3.5 * c.brake).min(0.84);
-        let pressure = note * (pumping + (1. - pumping) * self.burn);
+        let pressure =
+            note * (1. + self.overlap * fade * (1. - fade)) * (0.055 + 0.945 * self.burn);
         self.low += 0.041 * (pressure - self.low);
         self.starter += 0.007 * (f32::from(c.starter) - self.starter);
         let pinion = (phase * 40.).fract() as f32;

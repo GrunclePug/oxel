@@ -1,4 +1,6 @@
 //! Headless listening checks. Fixed sample rate, with position in seconds.
+#[path = "support/neutral.rs"]
+mod neutral;
 use glam::{DVec3, Vec3};
 use oxel_audio::{
     SAMPLE_RATE,
@@ -9,6 +11,7 @@ use oxel_machine_sound::{Tick, Traffic};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::path::PathBuf::from(std::env::args_os().nth(1).ok_or("supply a directory")?);
     std::fs::create_dir_all(&dir)?;
+    oxel_audio::wav::write(&dir.join("neutral.wav"), &neutral::neutral())?;
     for name in ["wind", "river", "rock"] {
         let mut screen = oxel_audio::occlusion::Screen::default();
         let (mut send, mut playback) = Playback::new(Traffic::<1>::default());

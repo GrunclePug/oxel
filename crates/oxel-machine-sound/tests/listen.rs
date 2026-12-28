@@ -549,18 +549,24 @@ fn recorded_pickup_follows_the_crank_through_start_and_stop() {
     let pcm = render(60, 1., |t, m| {
         m.drive.hz = if t < 0.4 {
             7.5
-        } else if t < 1.4 {
-            30.
         } else {
-            0.
+            30. * ((1.7 - t) / 0.5).clamp(0., 1.)
         };
+        m.drive.cycle.coasting = true;
         m.drive.cycle.starter = t < 0.4;
         m.drive.cycle.cut = f32::from(t < 0.4 || t > 1.2);
         m.drive.load = 0.;
     });
     let level = |n: usize| rms(&pcm[n * 4800..(n + 1) * 4800]);
     assert!(level(2) > 0.0001 && level(8) > level(2));
-    assert!(level(13) < level(8) * 0.3 && level(18) == 0.);
+    assert!(level(13) > level(8) * 0.3);
+    println!(
+        "Crank, run, coast, last stroke, echo {:?}",
+        [2, 8, 13, 16, 19].map(level)
+    );
+    assert!(level(13) > level(16) && level(16) > 0.);
+    // The last stroke still has to travel, then the outdoor returns decay.
+    assert!(level(19) < 1e-6 && pcm[2 * RATE - RATE / 100..].iter().all(|&x| x == 0.));
 }
 
 #[test]
@@ -579,4 +585,48 @@ fn recorded_pull_keeps_air_at_seven_metres() {
     // detail. Leave room for a different gear and direction of travel.
     assert!((0.20..0.8).contains(&bass) && (240. ..650.).contains(&centre));
     assert!((-21. ..-11.).contains(&high));
+}
+
+#[path = "../examples/support/neutral.rs"]
+mod neutral;
+
+#[test]
+fn lifting_off_keeps_the_recorded_burble_until_idle() {
+    const WINDOW: usize = RATE / 20;
+    // Integrate once so we can try every possible 50 ms window, including
+    // a dip straddling the boundary between two consecutive windows.
+    let mut power = vec![0.];
+    let mut sum = 0.;
+    for pair in neutral::neutral().as_chunks::<2>().0 {
+        let x = 0.5 * f64::from(pair[0] + pair[1]);
+        sum += x * x;
+        power.push(sum);
+    }
+    let db = |i: usize| 10. * libm::log10((power[i + WINDOW] - power[i]) / WINDOW as f64);
+    let mut idle: Vec<_> = (32..45).map(|w| db(w * WINDOW)).collect();
+    idle.sort_by(f64::total_cmp);
+    let idle = idle[idle.len() / 2];
+    // From before the pedal comes up to the return to idle. The bounds
+    // are from the Caprice at 12.8–16.25 s, with idle at 48–52.5 s.
+    for (start, end) in [(54, 92), (140, 164)] {
+        let levels: Vec<_> = (start * WINDOW..=(end - 1) * WINDOW).map(db).collect();
+        for (stride, floor, limit) in [(WINDOW, -0.83, 4.92), (1, -1.46, 5.07)] {
+            let quietest = levels
+                .iter()
+                .step_by(stride)
+                .copied()
+                .fold(f64::INFINITY, f64::min)
+                - idle;
+            let step = levels
+                .iter()
+                .zip(&levels[WINDOW..])
+                .step_by(stride)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0., f64::max);
+            assert!(
+                quietest >= floor && step <= limit,
+                "low {quietest} dB, step {step} dB"
+            );
+        }
+    }
 }

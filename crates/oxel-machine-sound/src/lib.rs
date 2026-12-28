@@ -130,6 +130,7 @@ impl Drive {
             hz: (crank.abs() * make.cylinders / (2. * std::f64::consts::TAU)) as f32,
             cycle: Cycle {
                 cut: cut as f32,
+                coasting: !motor.pedal.on || motor.pedal.gas <= 0.,
                 // Throttle can stay wide open through a limiter cut.
                 induction: if motor.pedal.gas > 0. {
                     (cut * made.air / full.air.max(1e-12)) as f32
