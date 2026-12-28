@@ -23,6 +23,10 @@ world snapshot, propagation paths and mixer as a live game.
 
 - `recorded_pull_keeps_air_at_seven_metres` bounds the live 3000 rpm centroid, low orders and treble against the outdoor truck pass.
 - `recorded_pickup_follows_the_crank_through_start_and_stop` checks starter, firing, slowing compressions and silence.
+- `a_parked_pickup_finishes_stopping_and_starting_its_engine` runs the
+  actual pickup on the ground at 30, 60 and 144 Hz. Key-off must stop the
+  crank before the vehicle sleeps. On restart it must fire and let go of the
+  starter. The parked vehicle must reach sleep again in both cases.
 - `lifting_off_keeps_the_recorded_burble_until_idle` compares the quietest 50 ms and the largest step between neighbours with the Caprice recording. Test a free rev and a release from standing load, sliding the windows one sample at a time.
 - `the_two_recorded_ranges_are_sorted_and_never_repeat_a_grain` checks the microphone bank and transitions at both RPM limits.
 - The following V6 spectral and pitch references exercise the simulated pickup. The cycle variation and allocation tests exercise the live recordings.

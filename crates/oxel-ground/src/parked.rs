@@ -379,7 +379,11 @@ impl Parked {
             _ => pose.position,
         };
         self.ema = Some((bed.origin, mean));
-        let never = truck.carriage.is_some() || bed.map.restless;
+        // Still wheels say nothing about the crank. Let the starter
+        // disengage or the last compressions finish before freezing it.
+        let drive = &truck.power.drive;
+        let changing = drive.motor.pedal.starter || (controls.engine_off && drive.crank != 0.);
+        let never = truck.carriage.is_some() || bed.map.restless || changing;
         let r = reach(truck, self.limits.margin_m);
         let horiz = truck.velocity[0].hypot(truck.velocity[2]);
         let calm =
@@ -632,6 +636,36 @@ mod tests {
                 .map(|t| t.stamp)
                 .max()
                 .unwrap()
+    }
+
+    #[test]
+    fn a_parked_pickup_finishes_stopping_and_starting_its_engine() {
+        for hz in [30, 60, 144] {
+            let dt = 1. / f64::from(hz);
+            let mut world = field([0.; 4]);
+            let idle = drive(0.);
+            run_at(dt, &mut world, 3., idle);
+            assert!(world.diagnostics().pickup_asleep, "{hz} Hz: still settling");
+            let off = crate::Controls {
+                engine_off: true,
+                ..idle
+            };
+            for _ in 0..5 * hz {
+                world.step(dt, off);
+                let crank = world.truck.power.drive.crank;
+                assert!(
+                    !world.diagnostics().pickup_asleep || crank == 0.,
+                    "{hz} Hz: asleep with {crank:.2} rad/s left"
+                );
+            }
+            assert_eq!(world.truck.power.drive.crank, 0.);
+            assert!(world.diagnostics().pickup_asleep);
+            run_at(dt, &mut world, 3., idle);
+            let drive = &world.truck.power.drive;
+            assert!(drive.motor.fires && !drive.motor.pedal.starter);
+            assert!(drive.crank > 0.6 * world.truck.power.make.idle);
+            assert!(world.diagnostics().pickup_asleep);
+        }
     }
 
     #[test]
