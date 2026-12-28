@@ -82,10 +82,10 @@ Milliseconds a step at 60 steps a second, with `examples/cost.rs`, eight workers
 
 ## Limits
 
-- One object steps after the other. Workers share only what flows on one of them.
+- A finite bed supplies each contact in surface order. Workers can read its cached heights together, update the films on separate objects and share the tiles of a large object.
 - Objects are rigid. A person, a cloth or a tree needs a motion for each of its parts.
 - A shape shelters itself. A moving component can also supply a `Shelter` in the frame of its carrier. The pickup uses the body boxes for the path from the sky to its wheels. Separate objects in the wider scene do not cast these rain shadows.
-- Nobody has measured how mud holds on paint, how dried mud holds on metal or rubber, or at which speed mud leaves a wheel. `oxel_matter::coating` says where a number is an estimate.
+- Retention on rough or dirty finishes and the strength of dried mud are estimates. See the table above and `oxel_matter::coating` for the assumptions.
 
 ## Tests
 
