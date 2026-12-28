@@ -999,6 +999,70 @@ fn a_rough_reflection_averages_a_distant_shore() {
     );
 }
 
+/// Turn along a bank with closely spaced trunks. The reflected shore
+/// reaches both frame edges for a still pool and for short ripples.
+#[test]
+fn a_turn_keeps_the_shore_at_both_edges() {
+    let mut stage = pool(1.);
+    let chart = Style {
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {
+            let trunks=0.6+0.4*step(0.,sin(4.*p.x));
+            return vec3f(m.albedo.r*trunks,0.,0.);
+        }"
+        .into(),
+        water: "fn style_water(w:Water)->vec3f {
+            let ray=reflect(-w.view,w.n);
+            let px=w.uv*frame.viewport.xy;
+            let sharp=water_reflect(w.p,w.n,ray,0.,w.pixel,px);
+            let rough=water_reflect(w.p,w.n,ray,0.0016,w.pixel,px);
+            return vec3f(sharp.r,rough.r,1.);
+        }"
+        .into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(0.);}".into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .unwrap();
+    let mut solids = mark(&stage, 140., [-1., 9.], 45.);
+    let mut worst = 1.;
+    for yaw in [-0.18, -0.09, 0., 0.09, 0.18] {
+        let camera = Orbit {
+            yaw,
+            ..view(0.16, 18.)
+        };
+        let (image, _) = draw_settings(&mut stage, &camera, SIZE, Settings::default(), &mut solids);
+        for right in [false, true] {
+            for channel in [0, 1] {
+                let land = |start: u32| {
+                    let mut sum = 0.;
+                    for col in start..start + 8 {
+                        let x = if right { SIZE[0] - 1 - col } else { col };
+                        for y in 90..200 {
+                            let p = image.get_pixel(x, y);
+                            if p[2] > 230 {
+                                sum += linear(p[channel]);
+                            }
+                        }
+                    }
+                    sum
+                };
+                let (edge, inner) = (land(0), land(24));
+                println!(
+                    "yaw {yaw} right {right} channel {channel} edge {edge:.1} inner {inner:.1}"
+                );
+                assert!(inner > 50.);
+                worst = f64::min(worst, edge / inner);
+            }
+        }
+    }
+    assert!(
+        worst > 0.85,
+        "share of reflected shore at the edge {worst:.3}"
+    );
+}
+
 /// A rough wave turns its reflection towards the underside of a bumper.
 /// When the centre ray passes the bottom edge, only half the reflected
 /// cone should have lost sight of it.

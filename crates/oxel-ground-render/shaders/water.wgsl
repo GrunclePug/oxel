@@ -83,7 +83,11 @@ fn water_cone_integrate(
                 share*=0.5;
             }
             let uv=center+vec2f(wide*x,tall*y);
-            let visible=water_visible(uv);
+            // A distant bank continues beside the picture. Nearby
+            // objects have parallax and must keep their silhouette.
+            let last=smoothstep(0.,3.,min(uv.y,1.-uv.y)*frame.viewport.y)
+                *(1.-smoothstep(0.53,0.54,abs(uv.x-0.5)));
+            let visible=select(water_visible(uv),last,ref_z>12. || ref_z==0.);
             if visible<=0. { continue; }
             let z=behind_depth(uv);
             if z<=0. { continue; }
@@ -213,11 +217,11 @@ fn water_view_variance(view:vec3f, var_uc:vec2f)->vec2f {
     if water_down(hit)>0. {return vec4f(0.);}
     return vec4f(water_clears(colour/sum,hit),1.)*(0.25*sum);
 }
-/// The part of a broad sample still on screen. As the centre
-/// crosses the boundary, half the footprint can still see the shore.
+/// Use the last strip of the bank beside the picture. The sky
+/// takes over further out, where the land is no longer known.
 fn bank_edge(uv:vec2f,width:vec2f)->f32 {
     let edge=min(uv,vec2f(1.)-uv);
-    let weight=smoothstep(-width,width,edge);
+    let weight=smoothstep(-width,width,edge+vec2f(0.04,0.));
     return weight.x*weight.y;
 }
 /// Footprint of the reflected sky in the opaque picture. Keep the long
@@ -238,6 +242,17 @@ fn water_bank(center:vec2f,radius:vec2f)->vec4f {
     let bank=0.25*(a*bank_edge(center-step,width)+2.*b*bank_edge(center,width)+c*bank_edge(center+step,width));
     return vec4f(bank.rgb,1.-bank.a);
 }
+/// A vertical turn in a pitched camera pushes the bank past the
+/// picture's sides. Near the outer edge, continue the last strip of
+/// bank. Spread it over at most twice its width, preserving the order
+/// and the heights of the trees all the way to the last column.
+fn bank_bend(line:WaterRay)->f32 {
+    let x=line.start.x/max(1e-5,line.start.z);
+    let d=line.turn.x/max(1e-5,line.turn.z)-x;
+    let room=max(0.,0.5-sign(d)*x-2.*frame.viewport.z);
+    let k=max(0.,1.-0.25*room/max(1e-6,abs(d)));
+    return d*k*k*(1.-smoothstep(0.12,0.22,abs(d)));
+}
 // Follow a reflected ray to the first *visible* solid above the surface.
 // Gaps in the depth image fall back to the same sky as off-screen rays.
 fn water_reflect_aniso(p:vec3f,n:vec3f,toward:vec3f,view:vec3f,var_uc:vec2f,cone_var_uc:vec2f,w_pixel:f32,through:vec3f) -> vec3f {
@@ -252,14 +267,15 @@ fn water_reflect_aniso(p:vec3f,n:vec3f,toward:vec3f,view:vec3f,var_uc:vec2f,cone
     let t=toward.y/sigma;
     let above=water_phi(t);
     let mean=toward.y*(2.*above-1.)+0.79788456*sigma*exp(-0.5*t*t);
-    let ray=normalize(vec3f(toward.x,mean,toward.z));
+    let sky_ray=normalize(vec3f(toward.x,mean,toward.z));
+    var ray=sky_ray;
     // A second interface sends some light back up and lets the rest
     // through. Assume the bed changes little across one short wave.
     let second=water_fresnel(min(1.,sqrt(toward.y*toward.y+cone.x)));
     let open=above+(1.-above)*second;
     let level=frame.picture.water_mirrors_and_shadows;
     if level<=1u || frame.settings.y<=1.5 {
-        return mix(through,sky_smeared(p,ray,spread.x),open);
+        return mix(through,sky_smeared(p,sky_ray,spread.x),open);
     }
     let fast=level==2u;
     let near=frame.phase.w;
@@ -273,7 +289,12 @@ fn water_reflect_aniso(p:vec3f,n:vec3f,toward:vec3f,view:vec3f,var_uc:vec2f,cone
     let steps=select(28,8,fast);
     let refine=select(11,2,fast);
     let broad=select(0.,smoothstep(2.,6.,ellipse.x*frame.viewport.y),textureNumLevels(behind_clouds)>1u);
-    let line=water_line(p,ray);
+    var line=water_line(p,ray);
+    let bend=bank_bend(line)*smoothstep(2.,6.,line.start.z);
+    if bend!=0. {
+        ray=normalize(ray-col*(2.*line.turn.z*bend/dot(col,col)));
+        line=water_line(p,ray);
+    }
     // The prefiltered shore takes over at a camera depth of 24 m.
     // A forward ray cannot get back inside that plane.
     let limited=broad>=1. && line.turn.z>0.;
@@ -325,7 +346,7 @@ fn water_reflect_aniso(p:vec3f,n:vec3f,toward:vec3f,view:vec3f,var_uc:vec2f,cone
     // The unresolved part of the cone sees distant land and sky.
     if !fast && reflected.a>0.001 && ray.y<0.32+2.*spread.x {
         let hc=water_point(line,150.);
-        if hc.z>near && (water_visible(hc.xy)>0. || broad>0.) {
+        if hc.z>near && (abs(hc.x-0.5)<0.54 || broad>0.) {
             var distant=vec4f(0.,0.,0.,1.);
             if broad>0. {
                 let radius=min(ellipse.yx,vec2f(0.065,0.14));
@@ -341,7 +362,7 @@ fn water_reflect_aniso(p:vec3f,n:vec3f,toward:vec3f,view:vec3f,var_uc:vec2f,cone
     }
     var light=reflected.rgb;
     if reflected.a>0. {
-        light+=reflected.a*sky_smeared(p,ray,spread.x);
+        light+=reflected.a*sky_smeared(p,sky_ray,spread.x);
     }
     return mix(through,light,open);
 }
