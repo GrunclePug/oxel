@@ -85,7 +85,7 @@ impl Vehicle {
             wheels: carrier.omega / carrier.count,
             dries: build.aids.dries,
             idle_release: build.aids.idle_release,
-            unhurried: input.help.shifts(&build.aids),
+            unhurried: input.help.shifts(input.keys, &build.aids),
             eases: hands.eases,
             bears: hands.bears,
             ..Default::default()

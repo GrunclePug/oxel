@@ -440,7 +440,7 @@ impl Vehicle {
             wheels: mean,
             dries: build.aids.dries,
             idle_release: build.aids.idle_release,
-            unhurried: controls.help.shifts(&build.aids),
+            unhurried: controls.help.shifts(controls.keys, &build.aids),
         };
         self.power.step(hands.controls, around, h);
         self.substep::<W>(h, hands, build, ground)

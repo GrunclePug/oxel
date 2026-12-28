@@ -47,6 +47,8 @@ pub struct Controls {
     pub handbrake: bool,
     /// Nobody runs the engine.
     pub engine_off: bool,
+    /// The pedals are keys, which know only the floor.
+    pub keys: bool,
     pub help: oxel_vehicle::DrivingHelp,
     pub four_wheel_drive: bool,
     pub diff_lock: bool,
@@ -61,6 +63,7 @@ impl Default for Controls {
             brake: false,
             handbrake: false,
             engine_off: false,
+            keys: false,
             help: oxel_vehicle::DrivingHelp::Full,
             four_wheel_drive: true,
             diff_lock: false,

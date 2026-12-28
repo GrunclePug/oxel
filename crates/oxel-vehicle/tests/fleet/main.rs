@@ -1159,3 +1159,26 @@ fn an_engine_without_a_driver_stops_and_starts_again() {
         );
     }
 }
+
+/// A foot on the floor asks for every gear to its end. A key that is down asks for less.
+#[test]
+fn only_keys_change_gear_early() {
+    let build = fleet::pickup();
+    let most = |keys| {
+        let mut g = Plain::default();
+        let mut v = stands(&build, &g);
+        let gas = Controls {
+            throttle: 1.,
+            keys,
+            ..Controls::default()
+        };
+        let mut most = 0_f64;
+        for _ in 0..480 {
+            drive(&mut v, &mut g, TICK, TICK, gas);
+            most = most.max(v.power.drive.crank);
+        }
+        most
+    };
+    let [foot, key] = [false, true].map(most);
+    assert!(key < 0.85 * foot, "{key} against {foot} rad/s");
+}

@@ -91,6 +91,8 @@ pub struct Controls {
     /// Nobody is there to run the engine. It turns until its friction stops it, and the
     /// starter brings it back.
     pub engine_off: bool,
+    /// The pedals are keys, which know only the floor.
+    pub keys: bool,
     pub help: DrivingHelp,
     pub four_wheel_drive: bool,
     pub diff_lock: bool,
@@ -105,6 +107,7 @@ impl Default for Controls {
             brake: false,
             handbrake: false,
             engine_off: false,
+            keys: false,
             help: DrivingHelp::Full,
             four_wheel_drive: true,
             diff_lock: false,

@@ -711,6 +711,7 @@ impl Desk {
             brake: down(Key::Space) && !chord,
             handbrake: chord || both || rear_brake(self.craft) && down(Key::B),
             help: self.comfort.help.for_driver(self.pads.drives()),
+            keys: !self.pads.drives(),
             ..self.control
         }
     }
@@ -720,6 +721,7 @@ impl Desk {
         Helm {
             controls: Controls {
                 help: self.comfort.help.for_driver(self.pads.drives()),
+                keys: !self.pads.drives(),
                 handbrake: self.control.handbrake
                     || rear_brake(self.craft) && self.held.contains(&Key::B),
                 ..self.control

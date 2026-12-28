@@ -538,9 +538,9 @@ params! {
         pub corrects: f64 = 0.8, "countersteer on loose ground" [0.0..=1., unit::PERCENT, 0.05];
         /// Forward speed below which lateral motion needs less correction.
         pub slide_speed: f64 = 2., "countersteer speed floor" [0.1..=10., "m/s", 0.1];
-        /// The share of the pedal by which the gears change while the driver has all help. A
-        /// key has only a floored pedal, and nobody takes every gear to its limit. A second
-        /// quick press does.
+        /// The share of the pedal by which the gears change while the driver has all help and
+        /// drives with keys. A key has only a floored pedal, and nobody takes every gear to
+        /// its limit. A second quick press does.
         pub unhurried: f64 = 1., "revs before a shift" [0.0..=1., unit::PERCENT, 0.05];
         /// Times idle speed below which an engine without gas stops creeping.
         pub idle_release: f64 = 1.5, "release at idle" [1.0..=3., "×", 0.05];

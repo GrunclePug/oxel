@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 /// Below this an engine that is off no longer gets over its next compression, as
 /// a share of its idle speed.
-const COMPRESSES: f64 = 0.15;
+const COMPRESSES: f64 = 0.25;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Power {

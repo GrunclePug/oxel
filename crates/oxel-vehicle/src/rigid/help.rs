@@ -19,9 +19,9 @@ impl DrivingHelp {
     pub(super) fn traction(self, aids: &Aids) -> bool {
         self == Self::Full || self == Self::Some && aids.fitted == Equipment::Traction
     }
-    /// The share of the pedal by which the gears change.
-    pub(super) fn shifts(self, aids: &Aids) -> f64 {
-        if self == Self::Full {
+    /// The share of the pedal by which the gears change. A foot says itself how much it wants.
+    pub(super) fn shifts(self, keys: bool, aids: &Aids) -> f64 {
+        if self == Self::Full && keys {
             aids.unhurried
         } else {
             1.

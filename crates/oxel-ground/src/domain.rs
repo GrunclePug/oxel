@@ -138,6 +138,7 @@ impl From<Controls> for rig::Controls {
             brake: c.brake,
             handbrake: c.handbrake,
             engine_off: c.engine_off,
+            keys: c.keys,
             help: c.help,
             four_wheel_drive: c.four_wheel_drive,
             diff_lock: c.diff_lock,
