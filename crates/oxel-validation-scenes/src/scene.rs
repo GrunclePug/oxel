@@ -58,6 +58,8 @@ pub struct Seen {
     pub cite: &'static str,
     /// Legend names for the orange reference line and green simulated line.
     pub legend: [&'static str; 2],
+    /// Extra live instrument readings, with their units, beside the curve value.
+    pub gauges: Option<[(f64, &'static str); 2]>,
     /// Optional fixed `[low, high]` bounds for X and Y on the board.
     pub bounds: [[Option<f64>; 2]; 2],
     pub view: View,
@@ -316,6 +318,20 @@ pub struct Graph {
     pub ours: Vec<[f64; 2]>,
 }
 impl Graph {
+    /// Read the orange polyline at the same abscissa as the simulation.
+    /// Bands, vertical marks and separate points have no single reference value.
+    pub fn reference_at(&self, x: f64) -> Option<f64> {
+        let [line] = self.measured.as_slice() else {
+            return None;
+        };
+        if !line.windows(2).all(|pair| pair[0][0] < pair[1][0]) {
+            return None;
+        }
+        let pair = line.windows(2).find(|p| p[0][0] <= x && x <= p[1][0])?;
+        let ([a, left], [b, right]) = (pair[0], pair[1]);
+        Some(left + (right - left) * ((x - a) / (b - a)))
+    }
+
     /// Append `point` when the curve is empty, `force` is set, or the x step
     /// since the last stored sample is at least `min_step`. Keeps sample counts
     /// bounded and independent of tick rate.
@@ -442,6 +458,7 @@ impl Scene {
             what,
             cite: "",
             legend: ["measured", "simulated"],
+            gauges: None,
             bounds: [[None; 2]; 2],
             view,
             meadow: None,
@@ -500,6 +517,22 @@ impl Play {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_board_compares_at_the_same_point_and_never_extrapolates() {
+        let mut graph = Graph {
+            measured: vec![vec![[1., 5.], [2., 3.], [3., 2.]]],
+            ..Graph::default()
+        };
+        assert_eq!(graph.reference_at(1.5), Some(4.));
+        assert_eq!(graph.reference_at(3.), Some(2.));
+        assert_eq!(graph.reference_at(0.), None);
+        assert_eq!(graph.reference_at(4.), None);
+        graph.measured.push(vec![[1., 4.], [3., 4.]]);
+        assert_eq!(graph.reference_at(2.), None);
+        graph.measured = vec![vec![[1., 0.], [1., 4.]]];
+        assert_eq!(graph.reference_at(1.), None);
+    }
 
     #[test]
     fn meadow_varies_far_and_keeps_pad_clear_of_tufts() {

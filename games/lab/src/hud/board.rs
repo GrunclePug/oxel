@@ -426,14 +426,28 @@ impl Hud {
             );
             let vp = p.with_clip_rect(value_clip);
             vp.circle_filled(pos2(dot_x, x_axis_y), f32::from(3_u8), MINT);
-            text(
-                &vp,
-                pos2(dot_x + f32::from(7_u8), x_axis_y),
-                A::LEFT_CENTER,
-                readout(val[1]),
-                f32::from(10_u8),
-                MINT,
-            );
+            let mut cursor = dot_x + f32::from(7_u8);
+            let mut reading = |label: String, colour| {
+                let word = vp.text(
+                    pos2(cursor, x_axis_y),
+                    A::LEFT_CENTER,
+                    label,
+                    FontId::proportional(10.),
+                    colour,
+                );
+                cursor = word.right() + 10.;
+            };
+            reading(readout(val[1]), MINT);
+            if let Some(gauges) = seen.gauges {
+                for (value, unit) in gauges {
+                    reading(format!("{} {unit}", readout(value)), PAPER);
+                }
+            } else if let Some(reference) = graph.reference_at(val[0]) {
+                reading(format!("ref {}", readout(reference)), AMBER);
+                let gap = val[1] - reference;
+                let sign = if gap < 0. { "−" } else { "+" };
+                reading(format!("gap {sign}{}", readout(gap.abs())), PAPER);
+            }
         }
     }
 }

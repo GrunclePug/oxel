@@ -132,6 +132,7 @@ pub fn flow() -> f64 {
 }
 /// The tap runs into the pool until the water goes over the dam.
 pub fn overtopped() -> Scene {
+    const COMPARE: f64 = 32.;
     // Camera sits on the +X side (yaw = -1.05, 3/4 sunlit by the 165 deg sun), so leave out the +X rim.
     let (world, flume) = flume_with_rims(ground, [[true, true], [false, true]]);
     let mut log = mesh::Shape::default();
@@ -163,18 +164,17 @@ pub fn overtopped() -> Scene {
     let mut measured: Vec<[f64; 2]> = HIS
         .iter()
         .map(|[t, _]| t * (HIGH / HIS_HIGH).sqrt())
-        .filter(|t| *t < 32.)
+        .filter(|t| *t < COMPARE)
         .map(|t| [t, his(t)])
         .collect();
-    measured.push([32., his(32.)]);
+    measured.push([COMPARE, his(COMPARE)]);
     let graph = Graph {
         axes: ["seconds since it ran over", "metres of dam"],
         measured: vec![measured],
         ours: vec![],
     };
-    let crest_bar = |height: f64| {
+    let crest_bar = |z: f64, height: f64| {
         let half = 0.5 * ACROSS - 0.02;
-        let z = CREST + (HIGH - height).max(0.) * FACE + 0.15;
         vec![
             Location::new(-half, height, z),
             Location::new(half, height, z),
@@ -183,8 +183,8 @@ pub fn overtopped() -> Scene {
     let mut over = None;
     let mut scene = Scene::new(
         world,
-        "Water runs over a dam of sand and takes a raft along. The orange bar and line show the crest of a dam in Zurich, as if it were this large. Watch the crest retreat as grains roll down the far face.",
-        32.,
+        "Time starts at overflow. The bar marks the scaled flume height over the retreating crest. A negative gap means the sand eroded too fast.",
+        COMPARE,
         View {
             middle: Location::new(0., 0.55, 0.3),
             range: 6.8,
@@ -203,23 +203,52 @@ pub fn overtopped() -> Scene {
                     > 0.01
             {
                 over = Some(seen.time);
+                seen.lasts = seen.time + COMPARE;
             }
-            let since = over.map_or(0., |t| seen.time - t);
-            seen.outlines = vec![crest_bar(his(since))];
+            let (z, height) = crest_section(world);
+            let since = over.map_or(0., |t| (seen.time - t).min(COMPARE));
+            seen.outlines = vec![crest_bar(z, his(since))];
             if over.is_some() {
-                seen.graph
-                    .record([since, crest(world)], 0.1, seen.time >= 32. - 1e-6);
+                seen.graph.record([since, height], 0.1, since >= COMPARE - 1e-6);
             }
         },
     )
     .cite("Schmocker 2011, test 52 (5.49×)")
-    .x_bounds(Some(0.), Some(32.))
+    .legend("scaled flume", "crest")
+    .x_bounds(Some(0.), Some(COMPARE))
     .y_bounds(Some(0.), Some(1.2))
     .meadow(Meadow::around(
         [[-0.5 * ACROSS, ALONG[0]], [0.5 * ACROSS, ALONG[2]]],
         -PIT,
     ));
     scene.play.seen.bodies = first;
-    scene.play.seen.outlines = vec![crest_bar(his(0.))];
+    scene.play.seen.outlines = vec![crest_bar(crest_section(&scene.world).0, his(0.))];
     scene
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dam_comparison_starts_at_overflow_and_follows_the_crest() {
+        let Scene {
+            mut world,
+            mut play,
+        } = overtopped();
+        while play.step(&mut world, 1. / 60.) {}
+        let graph = &play.seen.graph;
+        let [time, y] = *graph.ours.last().unwrap();
+        assert_eq!(graph.ours.first().unwrap()[0], 0.);
+        assert!(
+            (time - graph.measured[0].last().unwrap()[0]).abs() < 1e-6,
+            "{time}"
+        );
+        let (z, actual) = crest_section(&world);
+        assert_eq!(y, actual);
+        for p in &play.seen.outlines[0] {
+            let [_, height, along] = p.relative_to(Location::ZERO);
+            assert!((along - z).abs() < 1e-6 && (height - his(time)).abs() < 1e-6);
+        }
+    }
 }

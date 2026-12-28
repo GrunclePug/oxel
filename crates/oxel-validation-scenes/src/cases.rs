@@ -674,27 +674,33 @@ pub fn ball_into_sand() -> Scene {
 pub fn ball_into_water() -> Scene {
     const DEEP: f64 = 0.9;
     const BALL: f64 = 0.15;
-    const START: f64 = 0.1494;
-    let mut world = wet([[-20. * CELL; 2], [20. * CELL; 2]], [1.05, 0.], ALL, |_| {
-        [0., DEEP]
-    });
+    // Use the actual wave basin. In the old 40-cell square, reflections
+    // reached the sphere well before the end of the recording.
+    let corners = [[-6.5, -4.22], [6.5, 4.22]];
+    let mut world = wet(corners, [1.05, 0.], ALL, |_| [0., DEEP]);
+    let trace: Vec<_> = crate::table(include_str!("../data/sphere-heave.csv"))
+        .iter()
+        .map(|row| [row[0], row[1]])
+        .collect();
+    let start = trace[0][1];
+    let crest = along(&trace, 1.602);
     let graph = Graph {
         axes: ["seconds", "metres above rest"],
-        measured: vec![vec![[0., START]], vec![[1.602, 0.055]]],
-        ours: vec![[0., START]],
+        measured: vec![trace],
+        ours: vec![[0., start]],
     };
     let show = drop_a_ball(
         &mut world,
         BALL,
         7.056,
-        at(0., DEEP + START, 0.),
+        at(0., DEEP + start, 0.),
         0.,
         Form::Ball { radius: BALL },
     );
     let first = show(&world);
     let mut scene = Scene::new(
         world,
-        "A ball of 30 cm is let go above the water. The ring marks where the ball's centre came back up to after two swings.",
+        "The ring marks the second crest of a 30 cm ball. The real ball settles within 6 s. Compare the remaining swing in this reflecting tank.",
         6.,
         view(at(0., DEEP, 0.), 2.6, 0.6, 0.3),
         graph,
@@ -711,9 +717,9 @@ pub fn ball_into_water() -> Scene {
     .cite("Kramer et al. 2021")
     .x_bounds(Some(0.), Some(6.))
     .y_bounds(Some(-0.18), Some(0.18))
-    .meadow(Meadow::around([[-20. * CELL; 2], [20. * CELL; 2]], 0.));
+    .meadow(Meadow::around(corners, 0.));
     scene.play.seen.bodies = first;
-    scene.play.seen.outlines = vec![ring([0., DEEP + 0.055, 0.], BALL + 0.03)];
+    scene.play.seen.outlines = vec![ring([0., DEEP + crest, 0.], BALL + 0.03)];
     scene
 }
 
@@ -903,6 +909,27 @@ pub fn puff_in_wind() -> Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ball_shows_the_measured_decay_all_the_way_to_rest() {
+        let Scene { world, play } = ball_into_water();
+        let reference = &play.seen.graph.measured[0];
+        assert!(reference.len() >= 151);
+        // Raw run 1, H0 = 0.5 D. A second crest by itself conceals later reflections.
+        for [time, expected] in [
+            [0., 0.149368],
+            [1.6, 0.0549985],
+            [4., 0.0053942],
+            [6., -0.0001511],
+        ] {
+            assert!((along(reference, time) - expected).abs() < 1e-6, "{time} s");
+        }
+        // The reference basin extends to 6.5 m and 4.22 m either side of the sphere.
+        for [x, z] in [[6.3, 0.], [0., 4.]] {
+            let sample = world.sample(at(x, 0., z));
+            assert!((sample.liquid - 0.9).abs() < 1e-6, "{x}, {z}");
+        }
+    }
 
     /// Two pads print there, and the second once printed what the first had.
     #[test]

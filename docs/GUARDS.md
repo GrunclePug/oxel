@@ -77,6 +77,13 @@ world snapshot, propagation paths and mixer as a live game.
   four wheel slots at every hall site on entry and after the first step. Empty
   rigs must contribute no tyres, soil bins one and full vehicles four.
 
+- `the_ball_shows_the_measured_decay_all_the_way_to_rest` checks the water
+  footprint and measured heave through 6 s, including the late swings.
+- `dam_comparison_starts_at_overflow_and_follows_the_crest` requires the full
+  32 s from overflow, with the reference over the actual retreating crest.
+- `the_board_compares_at_the_same_point_and_never_extrapolates` rejects
+  invented values outside the recording and ambiguous thresholds.
+
 # Rendering guards
 
 Run these with the simulation profile of nextest.
