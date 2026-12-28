@@ -72,7 +72,12 @@ pub(super) fn bite(grips: &Grips, tyre: TyreKind, bed: &Surface, fill: f64) -> f
     // In dry sand the grains shear first. Even smooth road tyres can
     // mobilise the full strength of the sand (Turnage 1972, TR 3-666).
     let dry = if bed.material == 2 { 1. } else { dry };
-    let t = ((bed.moisture - 0.44) / 0.56).clamp(0., 1.);
+    // Clay smears the rubber even while the pores still drain.
+    let t = if bed.material == 4 {
+        bed.moisture.clamp(0., 1.)
+    } else {
+        ((bed.moisture - 0.44) / 0.56).clamp(0., 1.)
+    };
     let bare = dry + (wet - dry) * t * t * (3. - 2. * t);
     let loss = if bed.material == 4 {
         0.5
