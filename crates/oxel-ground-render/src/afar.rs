@@ -10,6 +10,7 @@ use crate::Gpu;
 use glam::Vec4;
 use oxel_chunks::Loader;
 use oxel_ground::{CELL, Location, TEXEL, Untouched};
+use std::sync::{Arc, Weak};
 use wgpu::*;
 
 pub(crate) const LAYERS: usize = 10;
@@ -35,7 +36,7 @@ struct Area {
 }
 
 struct Request {
-    land: Untouched,
+    land: Weak<Untouched>,
     level: u32,
     low: Key,
     /// Nothing of it was there before.
@@ -55,7 +56,6 @@ struct Coming {
 }
 struct Layer {
     loader: Loader<Request, (), Vec<Piece>>,
-    asked: Option<Key>,
     busy: bool,
     coming: Option<Coming>,
     placed: Option<Key>,
@@ -67,7 +67,9 @@ impl Layer {
 }
 
 pub(crate) struct Afar {
-    land: Option<Untouched>,
+    // Drop the sole owner before joining any loader. A change of land
+    // releases it too, even when the next picture returns to this world.
+    land: Option<Arc<Untouched>>,
     images: Texture,
     layers: Vec<Layer>,
 }
@@ -104,7 +106,6 @@ impl Afar {
         let layer = |_| {
             Ok(Layer {
                 loader: Loader::new(1, 1, || (), |ask: &Request, ()| read(ask))?,
-                asked: None,
                 busy: false,
                 coming: None,
                 placed: None,
@@ -128,9 +129,9 @@ impl Afar {
             _ => false,
         };
         if !same {
-            self.land = land.cloned();
+            self.land = land.cloned().map(Arc::new);
             for layer in &mut self.layers {
-                (layer.asked, layer.placed, layer.coming) = (None, None, None);
+                (layer.placed, layer.coming) = (None, None);
             }
         }
         let Some(land) = &self.land else { return };
@@ -165,7 +166,7 @@ impl Layer {
         &mut self,
         gpu: &Gpu,
         images: &Texture,
-        land: &Untouched,
+        land: &Arc<Untouched>,
         level: u32,
         eye: Key,
         budget: &mut usize,
@@ -173,7 +174,7 @@ impl Layer {
         if let Some(done) = self.loader.poll() {
             self.busy = false;
             // Another land may have come since.
-            if done.request.land.same(land) && self.asked == Some(done.request.low) {
+            if done.request.land.ptr_eq(&Arc::downgrade(land)) {
                 self.coming = Some(Coming {
                     low: done.request.low,
                     whole: done.request.whole,
@@ -206,14 +207,14 @@ impl Layer {
         let areas = news(self.placed, low);
         let whole = areas.len() == 1 && areas[0] == whole(low);
         let ask = Request {
-            land: land.clone(),
+            land: Arc::downgrade(land),
             level,
             low,
             whole,
             areas,
         };
         if self.loader.try_submit(ask).is_ok() {
-            (self.asked, self.busy) = (Some(low), true);
+            self.busy = true;
         }
     }
 }
@@ -275,15 +276,23 @@ fn pieces(area: Area) -> Vec<Area> {
 }
 
 fn read(ask: &Request) -> Vec<Piece> {
+    // Keep the site, never the renderer's lease on it.
+    let Some(land) = ask.land.upgrade().map(|a| a.as_ref().clone()) else {
+        return vec![];
+    };
     let mut texels = vec![];
     ask.areas
         .iter()
         .flat_map(|&a| pieces(a))
-        .map(|a| {
+        .map_while(|a| {
             let size = [0, 1].map(|k| (a.high[k] - a.low[k]) as usize);
             texels.clear();
-            ask.land.read(ask.level, a.low, size, &mut texels);
-            Piece {
+            if !land.read_while(ask.level, a.low, size, &mut texels, || {
+                ask.land.strong_count() != 0
+            }) {
+                return None;
+            }
+            Some(Piece {
                 at: a.low.map(|k| k.rem_euclid(WIDE) as u32),
                 size: size.map(|n| n as u32),
                 planes: std::array::from_fn(|p| {
@@ -295,7 +304,7 @@ fn read(ask: &Request) -> Vec<Piece> {
                         .copied()
                         .collect()
                 }),
-            }
+            })
         })
         .collect()
 }
@@ -332,6 +341,36 @@ impl Piece {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_the_boxes_let_go_when_the_picture_leaves() {
+        use oxel_ground::{Column, Domain, Mesh};
+        use std::sync::Mutex;
+
+        // On the first column of the first request, leave this world.
+        let owner = Arc::new(Mutex::new(None));
+        let leave = owner.clone();
+        let world = Domain::new_empty(move |_: [f64; 2]| {
+            leave.lock().expect("owner").take();
+            Column::default()
+        });
+        let mut mesh = Mesh::default();
+        world.look(Location::ZERO, 1., 0, &mut mesh);
+        let land = Arc::new(mesh.untouched().expect("open land").clone());
+        let ask = Request {
+            land: Arc::downgrade(&land),
+            level: 9,
+            low: [0, 0],
+            whole: true,
+            areas: vec![Area {
+                low: [0, 0],
+                high: [32, 4],
+            }],
+        };
+        *owner.lock().expect("owner") = Some(land);
+        assert!(read(&ask).is_empty());
+        assert!(read(&ask).is_empty());
+    }
 
     /// Whatever way a box moves, each texel it shows is of the place it stands for.
     #[test]
