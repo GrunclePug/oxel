@@ -108,7 +108,9 @@ world snapshot, propagation paths and mixer as a live game.
   inertia before the operator picks up the driver and also checks both
   inertias, stiffness and release torque once the socket is on the nut.
 - `the_flange_times_the_fall_between_two_known_heights` times travel between
-  two marks on the pipe, allowing for the measured entry speed.
+  two marks on the pipe, allowing for the measured entry speed. A
+  solver catching up after contact must not accelerate free fall at
+  30, 60 or 144 Hz.
   `pipe_flange_drops_onto_braces_after_last_nut` checks the final stop.
 
 - `deposits_stop_at_the_box_even_inside_a_resident_tile` checks every side
@@ -148,7 +150,6 @@ world snapshot, propagation paths and mixer as a live game.
   airborne cloud and the spread shown at 100, 200 and 300 m.
 - `each_flume_photograph_compares_the_same_moment` checks that both
   profiles stay at the shutter time and verifies the mean depth error.
-
 - `the_beach_gauges_have_a_smooth_flume_of_their_own` checks both beds
   and the barrier between them. A pair of antiphase waves must cancel in
   `the_wave_gauge_averages_by_phase_before_it_reads_the_crest` at 30, 60

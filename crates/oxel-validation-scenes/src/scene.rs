@@ -518,8 +518,6 @@ impl Play {
 mod tests {
     use super::*;
 
-    /// Both posts across the wall and the whole corner carry the same
-    /// top. The interactive mesh has a continuous cap, also at each bend.
     #[test]
     fn the_puff_reaches_each_measured_cross_section() {
         for rate in [30., 60., 144.] {
@@ -592,16 +590,22 @@ mod tests {
 
     #[test]
     fn the_flange_times_the_fall_between_two_known_heights() {
-        let Scene {
-            mut world,
-            mut play,
-        } = crate::flange::pipe_flange();
-        while play.step(&mut world, 1. / 60.) {}
-        let [(time, _), (ideal, _)] = play.seen.gauges.expect("flight time and ballistic time");
-        assert!(
-            ideal > 70. && ideal < 240. && (time - ideal).abs() < 0.3 * ideal,
-            "through 25 cm: {time} ms, ballistic {ideal} ms"
-        );
+        for rate in [30., 60., 144.] {
+            let Scene {
+                mut world,
+                mut play,
+            } = crate::flange::pipe_flange();
+            while play.step(&mut world, 1. / rate) {}
+            let [(time, _), (ideal, _)] = play.seen.gauges.expect("flight time and ballistic time");
+            assert!(ideal > 70. && ideal < 240. && time < 1.3 * ideal);
+            // Sliding friction can delay the landing. The finite difference
+            // for entry speed is centred up to half a substep from the mark.
+            let uncertainty = 500. / rate.max(120.);
+            assert!(
+                time + uncertainty >= ideal,
+                "flange outran gravity at {rate} Hz: {time} ms, ballistic {ideal} ms"
+            );
+        }
     }
 
     #[test]
