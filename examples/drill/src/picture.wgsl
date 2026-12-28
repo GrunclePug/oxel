@@ -1,5 +1,6 @@
 // Runs once per box, finest first. A pixel keeps the distance it has come so
 // far until its ray meets something.
+// One box: what lies between the reach of the finer ones and its own.
 struct View {
     eye: vec3f, pitch: f32,
     forward: vec3f, level: u32,
@@ -7,13 +8,14 @@ struct View {
     down: vec3f, depth: f32,
     low: vec3f, cone: f32,
     base: vec3i, first: u32,
-    size: vec2u, pad: vec2u,
+    size: vec2u, jitter: vec2f,
+    reach: f32, spare: vec3f,
 }
 @group(0) @binding(4) var<uniform> view: View;
 @group(0) @binding(5) var<storage, read_write> image: array<vec4f>;
 
 const SUN = vec3f(0.42, 0.28, 0.86);
-const WIDTH = 576.;
+const WIDTH = 2112.;
 
 fn paint(material: u32) -> vec3f {
     var paints = array<vec3f, 10>(
@@ -51,10 +53,10 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
     var past = 0.;
     if view.first == 0u { past = image[i].w; }
     if past < 0. { return; }
-    let uv = (vec2f(id.xy) + 0.5) / vec2f(view.size) * 2. - 1.;
+    let uv = (vec2f(id.xy) + 0.5 + view.jitter) / vec2f(view.size) * 2. - 1.;
     let dir = normalize(view.forward + uv.x * view.right + uv.y * view.down);
     // Cells from here on. Distances along the ray stay in metres outside.
-    let out = leave(view.eye, dir) * view.pitch;
+    let out = min(leave(view.eye, dir) * view.pitch, view.reach);
     if out <= past { image[i] = vec4f(vec3f(0.), past); return; }
     let start = view.eye + dir * (past / view.pitch);
     let r = walk(Ray(start, 0., dir, (out - past) / view.pitch));
@@ -62,25 +64,34 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
 
     let at = start + dir * r.distance;
     let far = past + r.distance * view.pitch;
-    var normals = array<vec3f, 7>(vec3f(1.,0.,0.), vec3f(0.,1.,0.), vec3f(-1.,0.,0.),
-        vec3f(0.,-1.,0.), vec3f(0.,0.,1.), vec3f(0.,0.,-1.), -dir);
-    let normal = normals[min(r.hit.w, 6u)];
+    var normals = array<vec3f, 6>(vec3f(1.,0.,0.), vec3f(0.,1.,0.), vec3f(-1.,0.,0.),
+        vec3f(0.,-1.,0.), vec3f(0.,0.,1.), vec3f(0.,0.,-1.));
+    // A coarser cell can begin around the start of its stretch of the ray.
+    var side = r.hit.w;
+    if side > 5u {
+        let a = abs(dir);
+        side = select(select(2u, 0u, dir.x < 0.), select(3u, 1u, dir.y < 0.), a.y > a.x);
+        if a.z > max(a.x, a.y) { side = select(5u, 4u, dir.z < 0.); }
+    }
+    let normal = normals[side];
     let cell = vec3i(floor(at - normal * 0.5));
     let world = cell + view.base;
     // Size of a pixel on the surface, in cells.
     let blur = far * view.cone / view.pitch / max(0.08, abs(dot(dir, normal)));
-    let calm = clamp(1. - blur, 0., 1.);
+    // Only the smallest cells differ in brightness, and only while they are
+    // wider than a pixel. So nothing changes where one box takes over.
+    let calm = select(0., 1. - smoothstep(0.25, 1., blur), view.level == 0u);
 
     var colour = paint(r.hit.z) * (1. + calm * 0.45 * (hash(world) - 0.5));
     let face = select(select(at.xy, at.xz, abs(normal.y) > 0.5), at.yz, abs(normal.x) > 0.5);
-    if view.level < 3u && r.hit.w < 6u {
+    if view.level == 0u {
         colour *= 1. - 0.35 * calm * line(face, 0.02, max(blur, 0.02));
     }
 
     let deep = (view.depth - dot(dir, vec3f(0., 0., 1.)) * far);
     let sky = exp(-max(deep, 0.) / 5.);
     var sun = max(dot(normal, SUN), 0.);
-    if sun > 0. && view.level < 4u && deep > -0.1 {
+    if sun > 0. && view.level < 6u && deep > -0.1 {
         let up = at + normal * 0.02;
         if walk(Ray(up, 0., SUN, leave(up, SUN))).hit.x != 0u { sun = 0.; }
     }

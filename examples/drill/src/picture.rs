@@ -2,8 +2,8 @@
 //! sky, the haze and the text.
 use crate::{
     game::Game,
-    levels::{LEVELS, Part, Placed, WIDTH},
-    rock::{CUBE, N, PITCH},
+    levels::{LEVELS, Part, Placed, REACH, WIDTH},
+    rock::{CUBE, Cell, N, PITCH},
 };
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
@@ -27,7 +27,44 @@ struct View {
     base: [i32; 3],
     first: u32,
     size: [u32; 2],
-    pad: [u32; 2],
+    jitter: [f32; 2],
+    reach: f32,
+    // The shader aligns three numbers to four.
+    spare: [f32; 7],
+}
+
+/// The picture before, for the shader that settles this one on it.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Pod, Zeroable)]
+struct Past {
+    forward: [f32; 3],
+    known: f32,
+    right: [f32; 3],
+    a: f32,
+    down: [f32; 3],
+    b: f32,
+    moved: [f32; 3],
+    c: f32,
+}
+
+/// Two pictures that take turns, and where the last one was seen from.
+struct Memory {
+    pictures: [TextureView; 2],
+    size: [u32; 2],
+    turn: usize,
+    eye: Option<(Cell, [f64; 3])>,
+    past: Past,
+}
+
+/// A point of the Halton sequence, spread evenly over a pixel.
+fn halton(mut i: u32, base: u32) -> f32 {
+    let (mut f, mut v) = (1., 0.);
+    while i > 0 {
+        f /= base as f32;
+        v += f * (i % base) as f32;
+        i /= base;
+    }
+    v - 0.5
 }
 
 /// Buffers that move to a larger one when they are full.
@@ -112,6 +149,11 @@ pub struct Picture {
     image: Buffer,
     data: Vec<Data>,
     last: Buffer,
+    haze: ComputePipeline,
+    settle: ComputePipeline,
+    past: Buffer,
+    sampler: Sampler,
+    memory: Memory,
     text: Renderer,
     egui: egui::Context,
 }
@@ -137,15 +179,20 @@ impl Picture {
             })
         };
         let walk = shader("boxes", [RAY_WGSL, include_str!("picture.wgsl")].join("\n"));
-        let trace = device.create_compute_pipeline(&ComputePipelineDescriptor {
-            label: Some("boxes"),
-            layout: None,
-            module: &walk,
-            entry_point: Some("trace"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let compute = |module: &ShaderModule, entry| {
+            device.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: None,
+                module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let trace = compute(&walk, "trace");
         let screen = shader("screen", include_str!("screen.wgsl").into());
+        let haze = compute(&screen, "haze");
+        let settle = compute(&screen, "settle");
         let finish = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("screen"),
             layout: None,
@@ -183,6 +230,15 @@ impl Picture {
             image: gpu.buffer(16, ROCK),
             data,
             last: uniform(),
+            haze,
+            settle,
+            past: gpu.buffer(size_of::<Past>() as u64, BufferUsages::UNIFORM),
+            sampler: device.create_sampler(&SamplerDescriptor {
+                mag_filter: FilterMode::Linear,
+                min_filter: FilterMode::Linear,
+                ..Default::default()
+            }),
+            memory: Memory::new(&gpu, [1; 2]),
             text: Renderer::new(device, format, Default::default()),
             egui,
             gpu,
@@ -211,6 +267,11 @@ impl Picture {
     pub fn draw(&mut self, game: &Game, target: &Texture) {
         let gpu = &self.gpu;
         let size = [target.width(), target.height()];
+        if self.memory.size != size {
+            self.memory = Memory::new(gpu, size);
+        }
+        self.memory.turn += 1;
+        let turn = self.memory.turn;
         let pixels = u64::from(size[0]) * u64::from(size[1]) * 16;
         if self.image.size() != pixels {
             self.image = gpu.buffer(pixels, ROCK);
@@ -227,6 +288,7 @@ impl Picture {
             cone: 2. * half / size[1] as f32,
             size,
             first: 2,
+            jitter: [2, 3].map(|base| halton(turn as u32 % 16 + 1, base)),
             ..View::zeroed()
         };
         let mut commands = gpu.device.create_command_encoder(&Default::default());
@@ -262,9 +324,39 @@ impl Picture {
             .write_buffer(&self.last, 0, bytemuck::bytes_of(&last));
         let group = bind(
             gpu,
-            &self.finish.get_bind_group_layout(0),
+            &self.haze.get_bind_group_layout(0),
             &[(4, &self.last), (5, &self.image)],
         );
+        let past = self.memory.follow(game, &common);
+        gpu.queue
+            .write_buffer(&self.past, 0, bytemuck::bytes_of(&past));
+        let [before, now] = [1, 0].map(|back| &self.memory.pictures[(turn - back) % 2]);
+        let entry = |binding, resource| BindGroupEntry { binding, resource };
+        let settle = gpu.device.create_bind_group(&BindGroupDescriptor {
+            label: None,
+            layout: &self.settle.get_bind_group_layout(0),
+            entries: &[
+                entry(4, self.last.as_entire_binding()),
+                entry(5, self.image.as_entire_binding()),
+                entry(6, self.past.as_entire_binding()),
+                entry(7, BindingResource::TextureView(before)),
+                entry(8, BindingResource::Sampler(&self.sampler)),
+                entry(9, BindingResource::TextureView(now)),
+            ],
+        });
+        {
+            let mut pass = commands.begin_compute_pass(&Default::default());
+            for (pipeline, group) in [(&self.haze, &group), (&self.settle, &settle)] {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, group, &[]);
+                pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+            }
+        }
+        let group = gpu.device.create_bind_group(&BindGroupDescriptor {
+            label: None,
+            layout: &self.finish.get_bind_group_layout(0),
+            entries: &[entry(10, BindingResource::TextureView(now))],
+        });
 
         let shown = target.create_view(&Default::default());
         // The same size of text on every screen.
@@ -321,6 +413,56 @@ impl Picture {
     }
 }
 
+impl Memory {
+    fn new(gpu: &Gpu, size: [u32; 2]) -> Self {
+        let picture = || {
+            gpu.device
+                .create_texture(&TextureDescriptor {
+                    label: Some("settled"),
+                    size: Extent3d {
+                        width: size[0],
+                        height: size[1],
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format: TextureFormat::Rgba16Float,
+                    usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        Self {
+            pictures: [picture(), picture()],
+            size,
+            turn: 0,
+            eye: None,
+            past: Past::default(),
+        }
+    }
+
+    /// The view of the picture before, and this one kept for the next.
+    fn follow(&mut self, game: &Game, view: &View) -> Past {
+        let mut past = self.past;
+        if let Some((cube, at)) = self.eye.replace((game.cube, game.at)) {
+            let moved: [f64; 3] = std::array::from_fn(|k| {
+                (game.cube[k] - cube[k]) as f64 * CUBE + game.at[k] - at[k]
+            });
+            past.moved = moved.map(|v| v as f32);
+            // After a jump there is nothing to compare with.
+            past.known = f32::from(u8::from(moved.iter().all(|v| v.abs() < 1000.)));
+        }
+        self.past = Past {
+            forward: view.forward,
+            right: view.right,
+            down: view.down,
+            ..Past::default()
+        };
+        past
+    }
+}
+
 /// Subtract whole cubes first. What is left fits a 32-bit float anywhere.
 fn place(common: View, level: usize, placed: &Placed, game: &Game, first: bool) -> View {
     let pitch = PITCH * (1_u64 << level) as f64;
@@ -336,6 +478,8 @@ fn place(common: View, level: usize, placed: &Placed, game: &Game, first: bool) 
         // The colour of a cell only needs its low bits.
         base: placed.low.map(|v| (v.rem_euclid(1 << 20) * N) as i32),
         first: u32::from(first),
+        // The next box takes over where a cell of this one is as small as a pixel.
+        reach: pitch as f32 * REACH.min(1. / common.cone),
         ..common
     }
 }
@@ -356,4 +500,4 @@ fn bind(gpu: &Gpu, layout: &BindGroupLayout, buffers: &[(u32, &Buffer)]) -> Bind
 }
 
 // The shader has the same width.
-const _: () = assert!(WIDTH * N == 576);
+const _: () = assert!(WIDTH * N == 2112);

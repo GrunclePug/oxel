@@ -39,6 +39,7 @@ pub fn fly(game: Game, size: [u32; 2], folder: &Path) -> Result<()> {
     };
 
     t.go("start", 60, still)?;
+    t.calm()?;
     t.game.marks = true;
     t.go("chunks", 10, still)?;
     t.game.marks = false;
@@ -110,6 +111,92 @@ pub fn target(gpu: &Gpu, size: [u32; 2]) -> wgpu::Texture {
 }
 
 impl Tour<'_> {
+    fn shot(&mut self) -> Result<Vec<u8>> {
+        let picture = &mut self.picture;
+        self.game.stream(|level, part| picture.upload(level, part));
+        self.picture.draw(&self.game, &self.target);
+        let shot = self.picture.gpu.screenshot(&self.target)?;
+        Ok(image::DynamicImage::from(shot).into_luma8().into_raw())
+    }
+
+    /// Holes out to 500 m, seen from above. Crawl so slowly that hardly
+    /// anything moves by a pixel, then stand on both sides of the line where
+    /// the nearest box moves on. What changes strongly is flicker.
+    fn calm(&mut self) -> Result<()> {
+        self.game.help = false;
+        self.game.cube = [3, 2, 8];
+        self.game.pitch = -0.2;
+        let mut seed = 5_u32;
+        let mut next = |wide: f64| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            f64::from(seed >> 8) / f64::from(1 << 24) * wide
+        };
+        for _ in 0..2500 {
+            let at = [next(1000.) - 500., next(1000.) - 500., -33. + next(1.)];
+            self.game.dig(at, 1.5 + next(3.));
+        }
+        let settle = |t: &mut Self, at: f64| -> Result<Vec<u8>> {
+            t.game.at = [at, 1., 1.];
+            loop {
+                t.shot()?;
+                if t.game.levels.settled() {
+                    break;
+                }
+            }
+            for _ in 0..40 {
+                t.shot()?;
+            }
+            t.shot()
+        };
+        let report = |name: &str, a: &[u8], b: &[u8]| {
+            let over = |n: u8| {
+                let count = a
+                    .iter()
+                    .zip(b)
+                    .filter(|(a, b)| a.abs_diff(**b) >= n)
+                    .count();
+                100. * count as f64 / a.len() as f64
+            };
+            println!(
+                "flicker, {name}: {:.3} % of pixels by 8 of 255, {:.4} % by 24",
+                over(8),
+                over(24)
+            );
+        };
+        let left = settle(self, 3.9995)?;
+        let file = self.folder.join("calm.png");
+        self.picture.gpu.screenshot(&self.target)?.save(file)?;
+        for _ in 0..7 {
+            self.shot()?;
+        }
+        let again = self.shot()?;
+        report("standing still", &left, &again);
+        self.game.cube[0] = 4;
+        let right = settle(self, 0.0005)?;
+        report("box moves on", &left, &right);
+        // Two millimetres a picture.
+        let mut worst = (vec![], vec![], 0);
+        let mut before = settle(self, 1.)?;
+        for n in 1..=25 {
+            self.game.at[0] = 1. + 0.002 * f64::from(n);
+            let now = self.shot()?;
+            let sum = now
+                .iter()
+                .zip(&before)
+                .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                .sum();
+            if sum > worst.2 {
+                worst = (before, now.clone(), sum);
+            }
+            before = now;
+        }
+        report("crawling, worst picture", &worst.0, &worst.1);
+        self.game.help = true;
+        self.game.cube = [0; 3];
+        (self.game.at, self.game.yaw, self.game.pitch) = crate::game::START;
+        Ok(())
+    }
+
     /// Fly at 60 pictures a second. Report what the game itself took, what
     /// the card took, and how coarse the finest box around the eye was.
     #[expect(clippy::disallowed_methods, reason = "measures its own pictures")]

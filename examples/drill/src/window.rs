@@ -68,6 +68,19 @@ impl Drop for Hands {
 }
 
 impl Hands {
+    fn fly(&mut self, dt: f64) {
+        let axis = |plus, minus| {
+            f64::from(u8::from(self.held.contains(&plus)))
+                - f64::from(u8::from(self.held.contains(&minus)))
+        };
+        let input = Input {
+            go: [axis(KeyD, KeyA), axis(KeyW, KeyS), axis(Space, ControlLeft)],
+            fast: self.held.contains(&ShiftLeft),
+            drill: self.drill,
+        };
+        self.game.step(input, dt);
+    }
+
     fn grab(&mut self, on: bool) {
         self.mouse = on
             && self
@@ -160,24 +173,17 @@ impl Play for Hands {
         }
     }
 
-    fn step(&mut self, dt: f64) {
-        let axis = |plus, minus| {
-            f64::from(u8::from(self.held.contains(&plus)))
-                - f64::from(u8::from(self.held.contains(&minus)))
-        };
-        let input = Input {
-            go: [axis(KeyD, KeyA), axis(KeyW, KeyS), axis(Space, ControlLeft)],
-            fast: self.held.contains(&ShiftLeft),
-            drill: self.drill,
-        };
-        self.game.step(input, dt);
-    }
+    /// Each picture moves by the time that passed, see `draw`.
+    fn step(&mut self, _: f64) {}
 
     #[expect(clippy::disallowed_methods, reason = "shows how long pictures take")]
     fn draw(&mut self, target: &wgpu::Texture) -> Result<()> {
         let now = Instant::now();
         if let Some(last) = self.last.replace(now) {
-            self.frames.push_back((now - last).as_secs_f64() * 1e3);
+            let passed = (now - last).as_secs_f64();
+            // After a hitch the way goes on from here, not in one leap.
+            self.fly(passed.min(0.1));
+            self.frames.push_back(passed * 1e3);
             if self.frames.len() > 240 {
                 self.frames.pop_front();
             }

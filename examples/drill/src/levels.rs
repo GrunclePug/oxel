@@ -1,6 +1,7 @@
 //! Boxes of cubes around the eye, each twice as wide and half as fine as the
-//! one inside. Workers prepare a box and it is swapped as a whole, so what is
-//! late stays coarse for a moment and never leaves a gap.
+//! one inside. A ray samples the finest box whose cells are at least a pixel
+//! wide where it is, so the edge of a box never shows. Workers prepare a box
+//! and it is swapped as a whole. What is late stays coarse for a moment.
 use crate::rock::{self, Brick, Cell, Edits, N, PITCH};
 use oxel_chunks::{Address, ColumnSample, Loader, RayBrick, RayPages, RayPatch, RayWords, Voxel};
 use std::{
@@ -9,12 +10,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const LEVELS: usize = 11;
+pub const LEVELS: usize = 10;
 /// Level of the smallest cubes in an [`Address`]. A lower one is coarser.
 const FINEST: u8 = 16;
 /// A box is this many cubes wide and moves this many at once.
-pub const WIDTH: i128 = 36;
+pub const WIDTH: i128 = 132;
 const HOP: i128 = 4;
+/// Cells from the eye that a finished box always covers.
+pub const REACH: f32 = ((WIDTH - HOP) / 2 * N) as f32;
 /// Drilled holes are drawn in this many boxes, out to about 2 km.
 const DRILLED: usize = 6;
 pub fn address(level: usize, cube: Cell) -> Address {
@@ -47,6 +50,7 @@ struct Request {
 /// Kept from job to job by the worker of its level.
 struct Kept {
     pages: RayPages,
+    low: Option<Cell>,
     edits: Edits,
     /// Cubes that a hole opened to view, here and outside the box.
     open: BTreeSet<Cell>,
@@ -101,6 +105,7 @@ impl Levels {
                     1,
                     || Kept {
                         pages: RayPages::new(pitch),
+                        low: None,
                         edits: Edits::new(),
                         open: BTreeSet::new(),
                         held: BTreeMap::new(),
@@ -221,6 +226,7 @@ fn build(ask: &Request, kept: &mut Kept) -> Built {
     // Buried rock is never asked for. A drilled cube is open to view, and so
     // is each cube behind one of its six sides where the drill came through.
     let mut dirty = BTreeSet::new();
+    let mut fresh = vec![];
     for (cube, brick) in &ask.holes {
         kept.edits.insert(*cube, brick.clone());
         dirty.insert(cube.map(|v| v >> l));
@@ -228,7 +234,7 @@ fn build(ask: &Request, kept: &mut Kept) -> Built {
     for &cube in &dirty {
         let cells = cells(l, cube, &kept.edits);
         if cells.contains(&0) {
-            kept.open.insert(cube);
+            fresh.extend(kept.open.insert(cube).then_some(cube));
         }
         for k in 0..3 {
             for (side, layer) in [(-1, 0), (1, N - 1)] {
@@ -241,37 +247,47 @@ fn build(ask: &Request, kept: &mut Kept) -> Built {
                 if through {
                     let mut next = cube;
                     next[2 - k] += side;
-                    kept.open.insert(next);
+                    fresh.extend(kept.open.insert(next).then_some(next));
                 }
             }
         }
     }
 
-    // The top layer can always be seen.
-    let mut wanted = BTreeMap::new();
-    if (0..WIDTH).contains(&(-1 - low[2])) {
-        for j in 0..WIDTH {
-            wanted.extend((0..WIDTH).map(|i| ([low[0] + i, low[1] + j, -1], false)));
-        }
-    }
-    let slab = [low[0], i128::MIN, i128::MIN]..[low[0] + WIDTH, i128::MIN, i128::MIN];
-    let open = kept.open.range(slab).filter(|c| inside(c));
-    wanted.extend(open.map(|&c| (c, true)));
-
     let Kept {
-        pages, edits, held, ..
+        pages,
+        edits,
+        held,
+        open,
+        low: before,
     } = kept;
-    held.retain(|cube, _| {
-        let stays = wanted.contains_key(cube);
-        if !stays {
-            pages.remove(address(l, *cube));
+    let new: Vec<(Cell, bool)> = if *before == Some(low) {
+        // The box stands still, so only holes matter.
+        dirty.extend(fresh);
+        let seen = dirty.iter().filter(|&c| inside(c) && open.contains(c));
+        seen.map(|&c| (c, true)).collect()
+    } else {
+        // The top layer can always be seen.
+        let mut wanted = BTreeMap::new();
+        if (0..WIDTH).contains(&(-1 - low[2])) {
+            for i in 0..WIDTH {
+                wanted.extend((0..WIDTH).map(|j| ([low[0] + i, low[1] + j, -1], false)));
+            }
         }
-        stays
-    });
-    let new: Vec<_> = wanted
-        .into_iter()
-        .filter(|(c, volume)| held.get(c) != Some(volume) || (*volume && dirty.contains(c)))
-        .collect();
+        let slab = [low[0], i128::MIN, i128::MIN]..[low[0] + WIDTH, i128::MIN, i128::MIN];
+        wanted.extend(open.range(slab).filter(|c| inside(c)).map(|&c| (c, true)));
+        held.retain(|cube, _| {
+            let stays = wanted.contains_key(cube);
+            if !stays {
+                pages.remove(address(l, *cube));
+            }
+            stays
+        });
+        let missing = |&(ref c, volume): &(Cell, bool)| {
+            held.get(c) != Some(&volume) || (volume && dirty.contains(c))
+        };
+        wanted.into_iter().filter(missing).collect()
+    };
+    *before = Some(low);
     let edits = &*edits;
     // Somebody who comes back to a place full of holes needs thousands at once.
     std::thread::scope(|s| {
@@ -397,6 +413,7 @@ mod tests {
         let mut edits = Edits::new();
         let mut kept = Kept {
             pages: RayPages::new(1.),
+            low: None,
             edits: Edits::new(),
             open: BTreeSet::new(),
             held: BTreeMap::new(),
@@ -407,7 +424,7 @@ mod tests {
             build(
                 &Request {
                     level: 0,
-                    low: [-18, -18, -27],
+                    low: [-66, -66, -75],
                     holes,
                 },
                 &mut kept,
