@@ -380,7 +380,7 @@ fn solve(a: f64, b: f64, ha: f64, hb: f64, u: f64, w: f64) -> (f64, f64, f64) {
 /// `LONG` faces lie in a row of memory, in `LINES` rows. Nothing crosses between two
 /// dry rows of cells.
 #[inline(always)]
-fn faces<const NEXT: usize, const LONG: usize, const LINES: usize>(
+fn faces<const NEXT: usize, const LONG: usize, const LINES: usize, const WAVES: bool>(
     f: &Field,
     wet: &[bool; WIDE],
     s: &Slopes,
@@ -431,33 +431,39 @@ fn faces<const NEXT: usize, const LONG: usize, const LINES: usize>(
             let even = (a - b).abs() <= error([z[0][i], z[1][i], ha, hb]);
             let still = (ua == 0.) & (ub == 0.) & (a > 0.) & (b > 0.) & even;
             let b = pick(still, a, b);
-            // Upwinding eats what a cell cannot show of a wave. Where all is
-            // smooth both sides move together, as far as that stays stable.
-            let least = low(a, b);
-            let apart = high(G * (a - b) * (a - b), least * (ua - ub) * (ua - ub));
-            let held = HELD * low(f64::from(held[0][i]), f64::from(held[1][i]));
-            let smooth = (held > GENTLE) & (apart < held * held * G * least * least);
-            let share = low(
-                UPWIND * per * (0.5 * (ua + ub).abs() + (G * least).sqrt()),
-                1.,
-            );
-            let own = pick(smooth, 0.5 + 0.5 * share, 1.);
-            let mix = |mine: f64, other: f64| own * mine + (1. - own) * other;
-            // And the change to the next cell mends what the slopes get wrong.
-            let up = (z[1][i] - z[0][i]) + (h[1][i] - h[0][i]);
-            let up = pick(
-                up.abs() <= error([z[0][i], z[1][i], h[0][i], h[1][i]]),
-                0.,
-                up,
-            );
-            let mend =
-                |step: f64, slope: [f64; 2]| slope.map(|s| pick(smooth, THIRD * (step - s), 0.));
-            let ([ma, mb], [na, nb]) = (
-                mend(up, [level[0][i], level[1][i]]),
-                mend(u[1][i] - u[0][i], [du[0][i], du[1][i]]),
-            );
-            let (near, far) = (mix(a + ma, b - mb), mix(b - mb, a + ma));
-            let (us, ut) = (mix(ua + na, ub - nb), mix(ub - nb, ua + na));
+            let (near, far, us, ut) = if WAVES {
+                // Upwinding eats what a cell cannot show of a wave. Where all is
+                // smooth both sides move together, as far as that stays stable.
+                let least = low(a, b);
+                let apart = high(G * (a - b) * (a - b), least * (ua - ub) * (ua - ub));
+                let held = HELD * low(f64::from(held[0][i]), f64::from(held[1][i]));
+                let smooth = (held > GENTLE) & (apart < held * held * G * least * least);
+                let share = low(
+                    UPWIND * per * (0.5 * (ua + ub).abs() + (G * least).sqrt()),
+                    1.,
+                );
+                let own = pick(smooth, 0.5 + 0.5 * share, 1.);
+                let mix = |mine: f64, other: f64| own * mine + (1. - own) * other;
+                // And the change to the next cell mends what the slopes get wrong.
+                let up = (z[1][i] - z[0][i]) + (h[1][i] - h[0][i]);
+                let up = pick(
+                    up.abs() <= error([z[0][i], z[1][i], h[0][i], h[1][i]]),
+                    0.,
+                    up,
+                );
+                let mend = |step: f64, slope: [f64; 2]| {
+                    slope.map(|s| pick(smooth, THIRD * (step - s), 0.))
+                };
+                let ([ma, mb], [na, nb]) = (
+                    mend(up, [level[0][i], level[1][i]]),
+                    mend(u[1][i] - u[0][i], [du[0][i], du[1][i]]),
+                );
+                let (near, far) = (mix(a + ma, b - mb), mix(b - mb, a + ma));
+                let (us, ut) = (mix(ua + na, ub - nb), mix(ub - nb, ua + na));
+                (near, far, us, ut)
+            } else {
+                (a, b, ua, ub)
+            };
             let (q, l, r) = solve(near, far, ha, hb, us, ut);
             flux[i] = q;
             front[i] = l + 0.5 * G * (a - near) * (a + near);
@@ -523,8 +529,15 @@ fn run(f: &Field, cell: f64, dt: f64, slits: &mut [Slit], out: &mut [Faces; 2], 
     slopes::<WIDE>(f, wet, 1, cell, &mut s);
     advance(f, wet, 0.5 * dt / cell, &mut s);
     let [x, z] = out;
-    faces::<1, { SIDE + 1 }, SIDE>(f, wet, &s, 0, dt / cell, x);
-    faces::<WIDE, SIDE, { SIDE + 1 }>(f, wet, &s, 1, dt / cell, z);
+    // In the shallow-water solve no cell holds a dispersive wave.
+    // Check once per field, before the two vector loops over its faces.
+    if f.held.iter().all(|&v| v == 0.) {
+        faces::<1, { SIDE + 1 }, SIDE, false>(f, wet, &s, 0, dt / cell, x);
+        faces::<WIDE, SIDE, { SIDE + 1 }, false>(f, wet, &s, 1, dt / cell, z);
+    } else {
+        faces::<1, { SIDE + 1 }, SIDE, true>(f, wet, &s, 0, dt / cell, x);
+        faces::<WIDE, SIDE, { SIDE + 1 }, true>(f, wet, &s, 1, dt / cell, z);
+    }
     slits.iter_mut().for_each(|k| slit(f, &s, k, out));
     for (axis, lean) in lean.iter_mut().enumerate() {
         for row in 0..SIDE {
