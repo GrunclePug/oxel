@@ -911,7 +911,9 @@ const FOAM_SHOOTS=vec2f(0.2,0.45);
 const FOAM_HANGS=2.;
 /// Cross section over area of the bubbles below a place that are not in the cells of the
 /// water: those of a race, and those under what was churned.
-fn water_milk(w:Water)->f32 { return w.milk+FOAM_HANGS*w.churned*w.foam; }
+fn water_milk(w:Water)->f32 {
+    return (w.milk+FOAM_HANGS*w.churned*w.foam)*smoothstep(0.,BUBBLE_M,w.depth);
+}
 /// How far down a wash carries them, by assumption: a wheel's radius and some.
 const BUBBLES_DEEP_M=0.5;
 /// Volume share of bubbles that are still below the surface.
@@ -946,6 +948,13 @@ fn foam_kept(l:Lace, share:f32, w:Water)->vec4f {
 /// Foam on the water at a point, as `foam_at` has it.
 fn water_foam(w:Water)->vec4f {
     if w.cut { return vec4f(0.); }
+    // A foam map can outlive the wash. As the film drains below one
+    // bubble diameter, the rafts break on the grains underneath.
+    let left=smoothstep(0.,BUBBLE_M,w.depth);
+    let raft=water_rafts(w);
+    return vec4f(raft.xyz*left,raft.w);
+}
+fn water_rafts(w:Water)->vec4f {
     // Bubbles below the surface, of which a fifth has come up as foam.
     let risen=1.-exp(-0.2*1.5*w.air*max(w.depth,0.)/BUBBLE_M);
     if w.n.y<0.3 {

@@ -22,6 +22,18 @@ fn chart_style() -> Style {
     }
 }
 
+/// Show only quantities written by the water shader.
+fn water_chart(water: &'static str) -> Style {
+    Style {
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {
+            return vec3f(0.);
+        }"
+        .into(),
+        water: water.into(),
+        ..chart_style()
+    }
+}
+
 #[test]
 fn dry_triangles_do_not_make_a_second_wet_edge() {
     let mut stage = Stage::new();
@@ -362,14 +374,12 @@ fn water_and_paint_mirror_the_clouds_overhead() {
 #[test]
 fn still_water_has_no_unresolved_waves_even_in_a_puddle() {
     let mut stage = Stage::new();
-    let chart = Style {
-        light:"fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {return vec3f(0.);}".into(),
-        water:"fn style_water(w:Water)->vec3f {
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
             let r=water_ripples(w);
             return vec3f(100.*(length(w.n.xz)+length(r.slope)),100.*(r.hidden+w.geo_var),1.);
-        }".into(),
-        ..chart_style()
-    };
+        }",
+    );
     stage
         .renderer
         .set_style(&stage.gpu, chart, &mut ())
@@ -396,18 +406,49 @@ fn still_water_has_no_unresolved_waves_even_in_a_puddle() {
     }
 }
 
+/// A chart of old foam can outlast the wash that carried it.
+#[test]
+fn a_drained_edge_does_not_stand_in_white_foam() {
+    let mut pond = Pond::new();
+    let chart =
+        water_chart("fn style_water(w:Water)->vec3f {return vec3f(w.foam,water_foam(w).x,1.);}");
+    pond.stage
+        .renderer
+        .set_style(&pond.stage.gpu, chart, &mut ())
+        .unwrap();
+    let foam = layers(3.);
+    let [wet, drained] = [0.02, 0.0003].map(|depth| {
+        pond.stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
+            height: -depth,
+            water_level: Some(0.),
+            ..Default::default()
+        });
+        let image = foamy(&mut pond, &foam, 2.);
+        let mut n = 0;
+        let mut white = 0;
+        for p in image.pixels().filter(|p| p[2] > 220) {
+            n += 1;
+            white += usize::from(p[1] > 180);
+        }
+        assert!(n > 50_000, "only {n} wet samples at {depth} m");
+        white
+    });
+    assert!(
+        wet > 30_000 && drained < wet / 20,
+        "{wet} white under a wash, {drained} left in a 0.3 mm film"
+    );
+}
+
 #[test]
 fn a_small_still_pool_has_one_level_surface() {
     let mut stage = Stage::new();
-    let chart = Style {
-        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {return vec3f(0.);}".into(),
-        water: "fn style_water(w:Water)->vec3f {
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
             let r=water_ripples(w);
             let bad=max(length(w.n.xz+r.slope),max(r.hidden,w.geo_var));
             return vec3f(1000.*abs(w.p.y),100.*max(bad,max(w.foam,w.air)),1.);
-        }".into(),
-        ..chart_style()
-    };
+        }",
+    );
     stage
         .renderer
         .set_style(&stage.gpu, chart, &mut ())
@@ -453,11 +494,7 @@ fn a_cutaway_looks_through_the_side_of_the_pool() {
             }
         }
     });
-    let chart = Style {
-        light:"fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {return vec3f(0.);}".into(),
-        water:"fn style_water(w:Water)->vec3f {return vec3f(w.n.y,abs(w.n.z),1.);}".into(),
-        ..chart_style()
-    };
+    let chart = water_chart("fn style_water(w:Water)->vec3f {return vec3f(w.n.y,abs(w.n.z),1.);}");
     stage
         .renderer
         .set_style(&stage.gpu, chart, &mut ())
@@ -521,14 +558,12 @@ fn a_falling_sheet_has_moving_detail_down_its_face() {
     for _ in 0..6 {
         stage.world.step_empty(1. / 60., Location::ZERO);
     }
-    let chart = Style {
-        light:"fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return vec3f(0.); }".into(),
-        water:"fn style_water(w:Water)->vec3f {
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
             let r=water_ripples(w);
             return vec3f(0.5+2.*r.slope.y,abs(w.n.z),1.);
-        }".into(),
-        ..chart_style()
-    };
+        }",
+    );
     stage
         .renderer
         .set_style(&stage.gpu, chart, &mut ())
@@ -568,15 +603,13 @@ fn the_lip_of_a_drop_does_not_tilt_the_pool_below() {
     for _ in 0..6 {
         stage.world.step_empty(1. / 60., Location::ZERO);
     }
-    let chart=Style {
-        light:"fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {return vec3f(0.);}".into(),
-        water:"fn style_water(w:Water)->vec3f {
+    let chart = water_chart(
+        "fn style_water(w:Water)->vec3f {
             let face=normalize(cross(dpdy(w.p),dpdx(w.p)));
             let base=w.p.y<1. && abs(face.y)>0.92 && w.p.z> -0.28 && w.p.z< -0.071;
             return vec3f(length(cross(w.n,face)),0.,select(0.,1.,base));
-        }".into(),
-        ..chart_style()
-    };
+        }",
+    );
     stage
         .renderer
         .set_style(&stage.gpu, chart, &mut ())
