@@ -521,6 +521,39 @@ mod tests {
     /// Both posts across the wall and the whole corner carry the same
     /// top. The interactive mesh has a continuous cap, also at each bend.
     #[test]
+    fn the_puff_reaches_each_measured_cross_section() {
+        for rate in [30., 60., 144.] {
+            let Scene {
+                mut world,
+                mut play,
+            } = crate::cases::puff_in_wind();
+            while play.step(&mut world, 1. / rate) {}
+            let (x, t) = (play.seen.graph.ours.last().unwrap()[0], play.seen.time);
+            assert!((x - 300.).abs() < 1e-6, "stopped at {x} m after {t} s");
+            for [station, reference, spread] in
+                [[100., 4.2, 1.1], [200., 8.9, 2.4], [300., 13.8, 3.5]]
+            {
+                assert_eq!(play.seen.graph.reference_at(station), Some(reference));
+                let p = play
+                    .seen
+                    .graph
+                    .ours
+                    .iter()
+                    .find(|p| p[0] == station)
+                    .unwrap();
+                assert!(
+                    (p[1] - reference).abs() < spread,
+                    "at {station} m: {}",
+                    p[1]
+                );
+            }
+            let cloud = world.particles().first().expect("the measured cloud");
+            let [x, _, z] = cloud.position.relative_to(Location::ZERO);
+            assert!(x.hypot(z) >= 300. && x.hypot(z) <= 300. + 10. / rate);
+        }
+    }
+
+    #[test]
     fn the_flange_times_the_fall_between_two_known_heights() {
         let Scene {
             mut world,
@@ -534,6 +567,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn each_flume_photograph_compares_the_same_moment() {
+        let Scene {
+            mut world,
+            mut play,
+        } = crate::cases::dam_break_flume();
+        let mut last = Graph::default();
+        let mut photos = 0;
+        while play.step(&mut world, 1. / 30.) {
+            let seen = &play.seen;
+            if seen.graph.measured.is_empty() {
+                continue;
+            }
+            if last.measured == seen.graph.measured {
+                assert!(
+                    last.ours == seen.graph.ours,
+                    "the simulated profile moved between photographs"
+                );
+            } else {
+                photos += 1;
+                last = seen.graph.clone();
+            }
+        }
+        assert!(photos >= 3, "only {photos} photographs");
+    }
+
+    /// Both posts across the wall and the whole corner carry the same
+    /// top. The interactive mesh has a continuous cap, also at each bend.
     #[test]
     fn the_four_tank_corners_join_the_full_thickness_of_both_walls() {
         use oxel_ground::Mesh;

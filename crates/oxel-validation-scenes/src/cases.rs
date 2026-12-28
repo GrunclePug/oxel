@@ -5,7 +5,7 @@ use crate::{
     prints::{self, Bed as Print},
     scene::{Body, Corner, Form, Graph, Meadow, Scene, Seen, Skin, Stand, Triangles, View},
     skin,
-    soil_bin::{Bed, SoilBin},
+    soil_bin::{Bed, PITCH, Slip, SoilBin, drive_bin},
 };
 use glam::DVec3;
 use oxel_bodies::{Bodies, Pose, Shape, Solid};
@@ -13,7 +13,7 @@ use oxel_bolts::mesh;
 use oxel_ground::{
     Brush, CELL, Column, Contact, Controls, Domain, Location, Material, Tool, TyreKind, Wind,
 };
-use oxel_vehicle::rigid::{Carriage, RADIUS, WIDTH};
+use oxel_vehicle::rigid::{RADIUS, WIDTH};
 use std::{
     f64::consts::{FRAC_1_SQRT_2, PI, TAU},
     ops::Range,
@@ -135,7 +135,7 @@ pub fn dam_break_box() -> Scene {
     // Their clock starts with the gate, and a tenth of a second before the water does.
     let mut scene = Scene::new(
         world,
-        "Water breaks out of a tank and meets a box. Four frames show the measured height at each gauge; the double-barred frame is the one plotted.",
+        "Water breaks out of a tank and meets a box. Four frames show the measured depths. The graph follows the double bar at gauge H2.",
         7.,
         view(at(0., 0.1, 0.35), 4.4, -1.15, 0.8),
         graph,
@@ -241,18 +241,38 @@ pub fn dam_break_flume() -> Scene {
         measured: vec![],
         ours: sample_profile(&world),
     };
+    let mut next = 0;
     let mut scene = Scene::new(
         world,
-        "A dam breaks over a wet floor at 2.22× Froude scale. The line is the water surface from each photograph against 10 cm backboard bands.",
+        "A dam breaks over a wet floor, enlarged 2.22 times. The two curves freeze at each photograph. Compare depths at its measured points.",
         lasts,
         view(at(0., 0.14, 0.65), 2.35, -1.32, 0.30),
         graph,
         move |world, seen, dt| {
-            world.step_empty(dt, Location::ZERO);
-            seen.graph.ours = sample_profile(world);
-            if let Some((_, line)) = shots.iter().rfind(|shot| shot.0 <= seen.time) {
+            // Split at the shutter, even if a step straddles it. The two
+            // plotted profiles belong to the same instant between shots.
+            let mut from = seen.time - dt;
+            while let Some((t, line)) = shots.get(next)
+                && *t <= seen.time + 1e-10
+            {
+                if *t > from + 1e-10 {
+                    world.step_empty(*t - from, Location::ZERO);
+                }
+                from = *t;
+                seen.graph.ours = sample_profile(world);
                 seen.outlines = vec![line.iter().map(|p| at(side, p[1], p[0])).collect()];
+                let error = line.iter().map(|&[z, depth]| {
+                    (world.sample(at(0., 0., z)).liquid - depth).abs()
+                }).sum::<f64>() / line.len() as f64;
+                seen.gauges = Some([(*t, "s photo"), (error * 1000., "mm mean error")]);
                 seen.graph.measured = vec![line.clone()];
+                next += 1;
+            }
+            if seen.time > from + 1e-10 {
+                world.step_empty(seen.time - from, Location::ZERO);
+            }
+            if next == 0 {
+                seen.graph.ours = sample_profile(world);
             }
         },
     )
@@ -290,7 +310,7 @@ pub fn sand_column() -> Scene {
             Stand::new(column, [[-reach; 2], [reach; 2]], 0.),
             [[-reach; 2], [reach; 2]],
         ),
-        "A column of dry sand is let go. The ring is where the real one came to rest.",
+        "A cylinder of dry sand collapses. The ring marks the final radius predicted from the measured runout law.",
         7. * fall,
         view(at(0., 0.35, 0.), 9., 0.5, 0.42),
         graph,
@@ -306,7 +326,7 @@ pub fn sand_column() -> Scene {
         },
     )
     .cite("Lube et al. 2004 (a = 1)")
-    .legend("measured runout", "simulated")
+    .legend("runout law", "sand edge")
     .x_bounds(Some(0.), Some(7. * fall))
     .y_bounds(Some(0.), Some(3.6))
     .meadow(Meadow::around([[-reach; 2], [reach; 2]], 0.));
@@ -342,8 +362,8 @@ pub fn plate_on_loam() -> Scene {
         [0.104, 436.],
     ];
     let graph = Graph {
-        axes: ["metres deep", "kPa"],
-        measured: vec![table.to_vec()],
+        axes: ["pressure, kPa", "sinkage, m"],
+        measured: vec![table.map(|[d, p]| [p, d]).to_vec()],
         ours: vec![[0., 0.]],
     };
     let press = |seen: &mut Seen, deep: f64, start: f64| {
@@ -379,7 +399,7 @@ pub fn plate_on_loam() -> Scene {
     let first_target = target(0.);
     let mut scene = Scene::new(
         world,
-        "A plate of 15 by 30 cm goes into tilled loam. The rod collar matches the amber ring when it reaches the measured depth under the same load.",
+        "Pressure on the 15 by 30 cm plate rises to 436 kPa. The collar stays above the ring when the loam resists more than measured.",
         8.,
         view(at(0., start + 0.05, 0.), 1.7, 0.7, 0.35),
         graph,
@@ -403,30 +423,36 @@ pub fn plate_on_loam() -> Scene {
             });
             let deep = start - world.sample(Location::ZERO).height;
             seen.graph
-                .record([deep, pressure / 1000.], 0.0005, seen.time >= 8. - 1e-6);
+                .record([pressure / 1000., deep], 1., seen.time >= 8. - 1e-6);
             press(seen, deep, start);
             let measured = along(&table.map(|[d, p]| [p, d]), pressure / 1000.);
             seen.outlines = vec![target(measured)];
         },
     )
     .cite("Rashidi et al. 2012 (1460 kg/m³ loam)")
-    .x_bounds(Some(0.), Some(0.16))
-    .y_bounds(Some(0.), Some(480.))
+    .x_bounds(Some(0.), Some(480.))
+    .y_bounds(Some(0.), Some(0.16))
     .meadow(Meadow::around(corners, -0.4));
     press(&mut scene.play.seen, 0., start);
     scene.play.seen.outlines = vec![first_target];
     scene
 }
 
-/// The pickup's wheel on its carriage, and how deep a rut the real one left.
+/// Depth below undisturbed ground, either behind the tyre or while it
+/// bears the load. A rut cannot tell how far the wheel sank on soft clay.
+enum Reading {
+    Rut(f64),
+    Loaded(Range<f64>),
+}
+
 fn wheel(
     bed: Bed,
     load: f64,
-    slip: f64,
+    slip: Slip,
     tyre: TyreKind,
     what: &'static str,
     cite: &'static str,
-    rut: Range<f64>,
+    reading: Reading,
 ) -> Scene {
     const SPEED: f64 = 1.;
     const RUN: f64 = 4.2;
@@ -437,7 +463,6 @@ fn wheel(
         SoilBin::world_only(Stand::new(bed, corners, -0.3), [-1.1..1.1, -1.0..5.0], load);
     let start = world.sample(at(0.9, 0., 2.)).height;
     world.set_imprints_enabled(true);
-    *world.carriage_mut().expect("a wheel") = Carriage::slipping(load, SPEED / (1. - slip), slip);
     let controls = Controls {
         tyre,
         ..Controls::default()
@@ -455,14 +480,13 @@ fn wheel(
             turn,
         }]
     };
-    let lines = if rut.is_empty() {
-        vec![rut.start]
-    } else {
-        vec![rut.start, rut.end]
+    let (lines, label) = match &reading {
+        Reading::Rut(d) => (vec![*d], "rut depth, m"),
+        Reading::Loaded(range) => (vec![range.start, range.end], "loaded sinkage, m"),
     };
     let graph = Graph {
-        axes: ["metres along the bin", "metres deep"],
-        measured: lines.iter().map(|&d| vec![[0., d], [RUN, d]]).collect(),
+        axes: ["metres along the bin", label],
+        measured: lines.iter().map(|&d| vec![[0.8, d], [2.4, d]]).collect(),
         ours: vec![],
     };
     let top = lines.iter().copied().fold(0.06_f64, f64::max) * 1.55;
@@ -473,19 +497,37 @@ fn wheel(
         view(first, 3.4, -0.75, 0.42),
         graph,
         move |world, seen, dt| {
-            world.step(dt, controls);
-            seen.view.middle = middle(world);
-            seen.bodies = axle(seen.view.middle);
-            let deep = |i: i32| {
-                let z = (f64::from(i) + 0.5) * CELL;
-                [z, start - world.sample(at(0.5 * CELL, 0., z)).height]
-            };
-            // Skip the stationary settling pit at z = 0.
-            let first_cell = (0.45 / CELL).ceil() as i32;
-            let behind = seen.view.middle.relative_to(Location::ZERO)[2] - RADIUS;
-            seen.graph.ours = (first_cell..(behind.max(0.) / CELL) as i32)
-                .map(deep)
-                .collect();
+            drive_bin(world, controls, slip, dt);
+            let w = world.pose().wheels[0];
+            seen.view.middle = w.position;
+            seen.bodies = axle(w.position);
+            let [_, y, z] = w.position.relative_to(Location::ZERO);
+            match reading {
+                Reading::Loaded(ref band) => {
+                    seen.gauges = Some([(band.start, "m min"), (band.end, "m max")]);
+                    let sinkage = start + w.radius - w.compression - y;
+                    seen.graph
+                        .record([z, sinkage], 0.02, seen.time >= RUN / SPEED - 1e-6);
+                }
+                Reading::Rut(_) => {
+                    // Rescan each transverse cut after the wheel passes.
+                    // The deepest point can be off the centre line.
+                    seen.graph.ours.clear();
+                    for i in 0..((z - w.radius) / PITCH) as i32 {
+                        let at_z = (f64::from(i) + 0.5) * PITCH;
+                        if !(0.8..2.4).contains(&at_z) {
+                            continue;
+                        }
+                        let deepest = (-5..5)
+                            .map(|k| {
+                                let x = (f64::from(k) + 0.5) * PITCH;
+                                start - world.sample(at(x, 0., at_z)).height
+                            })
+                            .fold(f64::NEG_INFINITY, f64::max);
+                        seen.graph.ours.push([at_z, deepest]);
+                    }
+                }
+            }
         },
     )
     .cite(cite)
@@ -497,42 +539,35 @@ fn wheel(
         Meadow::around(corners, -0.3)
     });
     scene.play.seen.bodies = axle(first);
-    // Above-ground arches placed where the top of the tyre should pass, clear of the 0.45 m axle.
-    let side = 0.52;
-    let arch = |z: f64, d: f64| {
-        let top = start + 2. * RADIUS - d;
-        let leg = start + 0.04;
-        vec![
-            at(-side, leg, z),
-            at(-side, top, z),
-            at(side, top, z),
-            at(side, leg, z),
-        ]
-    };
-    scene.play.seen.outlines = [1., 2., 3.]
+    // A gauge beside each cut, in the same vertical datum as the soil.
+    // The tyre top is not a depth gauge: its carcass gives under load.
+    scene.play.seen.outlines = lines
         .iter()
-        .flat_map(|&z| {
-            if lines.len() == 2 {
-                vec![arch(z - 0.12, lines[0]), arch(z + 0.12, lines[1])]
-            } else {
-                vec![arch(z, lines[0])]
-            }
+        .flat_map(|d| {
+            [-1.25, 1.25].map(|x| {
+                vec![
+                    at(x, start, 0.8),
+                    at(x, start - d, 0.8),
+                    at(x, start - d, 2.4),
+                    at(x, start, 2.4),
+                ]
+            })
         })
         .collect();
     scene
 }
-/// `ruts/rut-in-loose-sand` at a fifth of slip.
+/// `ruts/rut-in-loose-sand` at the held-out 60% slip.
 pub fn wheel_in_sand() -> Scene {
     let size = 2. * RADIUS / 0.785;
-    let rut = 0.049 * size;
+    let rut = 0.039 * size;
     wheel(
         Bed::soil([0., 0.6, 0., 0.], 0.02),
         2000. * WIDTH / 0.211 * size.powf(2.1),
-        0.2,
+        Slip::Nominal(0.6),
         TyreKind::AllTerrain,
-        "A wheel slips by a fifth through loose sand. The tyre top passes under the amber frames at the measured rut depth.",
+        "The motor aims for 60% slip in loose sand. Compare the deepest rut across each cut with the measured depth marked beside the bin.",
         "Ravichandran 2024 (1.12× scaled)",
-        rut..rut,
+        Reading::Rut(rut),
     )
 }
 /// The first axle of the HMMWV in `snow/ruts-of-trucks`, on 15 cm of 200 kg/m³.
@@ -541,11 +576,11 @@ pub fn wheel_in_snow() -> Scene {
     wheel(
         Bed::snow(0.15, 200.),
         101.8e3 * 0.35 * 0.3,
-        0.,
+        Slip::Nominal(0.),
         TyreKind::AllTerrain,
-        "A wheel with the load of a military truck rolls through 15 cm of snow. The tyre top passes under the amber frames at the measured rut depth.",
+        "A truck wheel crosses 15 cm of snow. The bars beside the bin mark the 8 cm rut left by the first axle in the field.",
         "Richmond 1995 (HMMWV)",
-        0.08..0.08,
+        Reading::Rut(0.08),
     )
 }
 /// `tyre/pull-and-tow-on-clay` under 12 kN.
@@ -553,11 +588,11 @@ pub fn wheel_in_mud() -> Scene {
     wheel(
         Bed::soil([0., 0., 0., 0.6], 0.44),
         12000.,
-        0.2,
+        Slip::Loaded(0.2),
         TyreKind::Highway,
-        "A wheel under 12 kN slips by a fifth through wet clay. Real ones sank between the two amber tyre-top frames at each station.",
+        "The axle carries 12 kN at 20% target slip. The loaded tyre sinks less than measured. The bars mark the measured range.",
         "Turnage 1972 (12 kN clay)",
-        0.055 * 2. * RADIUS..0.12 * 2. * RADIUS,
+        Reading::Loaded(0.055 * 2. * RADIUS..0.12 * 2. * RADIUS),
     )
 }
 
@@ -593,18 +628,17 @@ fn smooth_ball(radius: f64, colour: [f32; 3], rough: f32) -> Form {
     }
     Form::Skin(Skin(Arc::new(mesh)))
 }
-/// Let a ball go that is this fast already. The answer shows it at any time.
+/// Release the ball from rest. Its pose always comes from the rigid body.
 fn drop_a_ball(
     world: &mut Domain,
     radius: f64,
     mass: f64,
     from: Location,
-    speed: f64,
     form: Form,
 ) -> impl Fn(&Domain) -> Vec<Body> + Send + 'static {
     let bodies = Bodies::join(world);
     let solid = Solid::new(Shape::ball(radius), 1.).weighing(mass);
-    let ball = bodies.throw(world, solid, Pose::at(from), [0., -speed, 0.], [0.; 3]);
+    let ball = bodies.add(world, solid, Pose::at(from));
     move |world| {
         let Pose { at, turn } = bodies.pose(world, ball).expect("nobody takes it away");
         vec![Body {
@@ -628,15 +662,7 @@ pub fn ball_into_sand() -> Scene {
     let corners = [[-2.25; 2], [2.25; 2]];
     let mut world = Domain::new_box(Stand::new(ground, corners, -0.3).rims(0.05, ALL), corners);
     let concrete = smooth_ball(BALL, [0.46, 0.45, 0.43], 0.92);
-    // Start inside the frame below the compass with the speed of a 3 m fall (5 m total).
-    let show = drop_a_ball(
-        &mut world,
-        BALL,
-        850.,
-        at(0.03, 2.0 + BALL, 0.02),
-        (2. * 9.81 * 3.0_f64).sqrt(),
-        concrete,
-    );
+    let show = drop_a_ball(&mut world, BALL, 850., at(0.03, 5. + BALL, 0.02), concrete);
     let first = show(&world);
     let graph = Graph {
         axes: ["seconds", "metres deep"],
@@ -647,12 +673,16 @@ pub fn ball_into_sand() -> Scene {
         world,
         "A concrete ball of 850 kg falls 5 m onto sand. Its middle stays inside the ring if it goes in as deep as the real one.",
         2.5,
-        view(at(0., 0.4, 0.), 6., 0.6, 0.35),
+        view(at(0., 2.4, 0.), 10.5, 0.6, 0.35),
         graph,
         move |world, seen, dt| {
             world.step_empty(dt, Location::ZERO);
             seen.bodies = show(world);
             let deep = BALL - height(&seen.bodies);
+            // Frame the real drop and then the pit.
+            let left = (-deep / 5.).clamp(0., 1.);
+            seen.view.middle = at(0., 0.4 + 2. * left, 0.);
+            seen.view.range = 6. + 4.5 * left;
             if deep > 0. {
                 if seen.graph.ours.is_empty() {
                     seen.graph.ours.push([(seen.time - dt).max(0.), 0.]);
@@ -694,7 +724,6 @@ pub fn ball_into_water() -> Scene {
         BALL,
         7.056,
         at(0., DEEP + start, 0.),
-        0.,
         Form::Ball { radius: BALL },
     );
     let first = show(&world);
@@ -846,7 +875,7 @@ pub fn print_under_snow() -> Scene {
     scene
 }
 
-/// The cloud of `dust/puff-in-wind`, followed for 120 m.
+/// The cloud of `dust/puff-in-wind`, followed through three stations.
 pub fn puff_in_wind() -> Scene {
     let ground = |_: [f64; 2]| Column {
         soil: [0., 0., 0.3, 0.],
@@ -862,54 +891,206 @@ pub fn puff_in_wind() -> Scene {
         roughness: 0.01,
     });
     world.release_dust(at(0., 2., 0.), 0.5, 6e-6, 0.3);
-    // It leaves the machine as a point.
-    let measured = [[0., 0.], [100., 4.2], [200., 8.9]];
+    // Stations measured in ten experiments. The simulated puff chooses
+    // when to cross them, including the effects of drag and settling.
+    const STATIONS: [[f64; 2]; 3] = [[100., 4.2], [200., 8.9], [300., 13.8]];
     let graph = Graph {
-        axes: ["metres down the wind", "metres of deviation"],
-        measured: vec![measured[..2].to_vec()],
+        axes: ["metres downwind", "crosswind deviation, m"],
+        measured: vec![STATIONS.to_vec()],
         ours: vec![],
     };
-    let markers: Vec<Vec<Location>> = [25., 50., 75., 100.]
-        .into_iter()
-        .map(|z| vec![at(-2., 0.05, z), at(2., 0.05, z)])
-        .collect();
-    let initial_markers = markers.clone();
-    let mut scene = Scene::new(
+    let bars = |z: f64| {
+        STATIONS
+            .into_iter()
+            .filter(|[station, _]| (station - z).abs() < 48.)
+            .map(|[station, sigma]| {
+                vec![
+                    at(-sigma, 0., station),
+                    at(-sigma, 2., station),
+                    at(sigma, 2., station),
+                    at(sigma, 0., station),
+                ]
+            })
+            .collect()
+    };
+    let mut previous = [0., 0.];
+    let mut next = 0;
+    Scene::new(
         world,
-        "Dust drifts away in the wind and spreads. The ring shows the measured 1-sigma crosswind spread; floor bars mark every 25 m.",
-        100. / 6.5,
+        "A puff spreads in the wind. At 100, 200 and 300 m the bars reach one measured standard deviation either side of the centre.",
+        80.,
         view(at(0., 2., 0.), 13., 0.9, 0.12),
         graph,
         move |world, seen, dt| {
             world.step_empty(dt, Location::ZERO);
-            let Some(cloud) = world.particles().first() else {
-                return;
-            };
-            let [x, y, z] = cloud.position.relative_to(Location::ZERO);
+            let Some(cloud) = world.particles().first() else { return; };
+            let [x, _, z] = cloud.position.relative_to(Location::ZERO);
+            let way = x.hypot(z);
+            let sample = [way, f64::from(cloud.scatter)];
             seen.view.middle = cloud.position;
-            seen.graph.record(
-                [z, f64::from(cloud.scatter)],
-                0.3,
-                seen.time >= 100. / 6.5 - 1e-6,
-            );
-            let out = along(&measured, z);
-            let mut outlines = Vec::with_capacity(1 + markers.len());
-            outlines.push(ring([x, y.max(0.25), z], out));
-            outlines.extend(markers.iter().cloned());
-            seen.outlines = outlines;
+            seen.view.range = 13. + 2. * sample[1];
+            seen.outlines = bars(z);
+            while let Some(&[station, _]) = STATIONS.get(next)
+                && way >= station
+            {
+                let sigma = along(&[previous, sample], station);
+                seen.graph.ours.push([station, sigma]);
+                next += 1;
+            }
+            if next == STATIONS.len() {
+                seen.lasts = seen.time;
+            } else {
+                seen.graph.record(sample, 0.6, false);
+            }
+            previous = sample;
         },
     )
-    .cite("Smith & Hay 1961 (sigma_y)")
-    .x_bounds(Some(0.), Some(100.))
-    .y_bounds(Some(0.), Some(6.))
-    .meadow(Meadow::around(corners, 0.));
-    scene.play.seen.outlines = initial_markers;
-    scene
+    .cite("Smith & Hay 1961 (spores, 10 runs)")
+    .x_bounds(Some(0.), Some(300.))
+    .y_bounds(Some(0.), Some(16.))
+    .meadow(Meadow::around(corners, 0.))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sand_impact_starts_at_rest_five_metres_up() {
+        for hz in [30., 60., 144.] {
+            let Scene {
+                mut world,
+                mut play,
+            } = ball_into_sand();
+            let bottom = |play: &crate::scene::Play| height(&play.seen.bodies) - 0.45;
+            assert!((bottom(&play) - 5.).abs() < 1e-6);
+            let dt = 1. / hz;
+            while play.seen.time < 0.9 - 1e-6 {
+                play.step(&mut world, dt);
+                let free = 5. - 0.5 * 9.81 * play.seen.time.powi(2);
+                assert!((bottom(&play) - free).abs() < 0.05);
+            }
+            while play.step(&mut world, dt) {}
+            let depth = -bottom(&play);
+            assert!((depth - 0.35).abs() < 0.05, "{hz} Hz: {depth}");
+        }
+    }
+
+    #[test]
+    fn every_live_soil_bin_drives_with_force_and_torque() {
+        use oxel_vehicle::rigid::Drive;
+        for (begin, expected) in [
+            (wheel_in_sand as fn() -> Scene, Slip::Nominal(0.6)),
+            (wheel_in_snow, Slip::Nominal(0.)),
+            (wheel_in_mud, Slip::Loaded(0.2)),
+            (crate::thaw::from_snow_to_mud, Slip::Nominal(0.2)),
+        ] {
+            for rate in [30., 60., 144.] {
+                let Scene {
+                    mut world,
+                    mut play,
+                } = begin();
+                let dt = 1. / rate;
+                play.step(&mut world, dt);
+                let drive = world.carriage().unwrap();
+                assert!(
+                    matches!((drive.travel, drive.spin), (Drive::Free(_), Drive::Free(_))),
+                    "{drive:?}"
+                );
+                let v = world.pose().velocity[2];
+                assert!(v > 0. && v < 0.6, "velocity jumped to {v} in {dt} s");
+                // Assess the speed and slip over the measured strip.
+                // Contact forces can fluctuate from one lug to the next.
+                let (mut axle, mut tread, mut seconds) = (0., 0., 0.);
+                while play.step(&mut world, dt) {
+                    let pose = world.pose();
+                    let w = pose.wheels[0];
+                    let z = w.position.relative_to(Location::ZERO)[2];
+                    if z >= 2.4 {
+                        break;
+                    }
+                    if z >= 0.8 {
+                        let radius = match expected {
+                            Slip::Nominal(_) => w.radius,
+                            Slip::Loaded(_) => w.radius - w.compression,
+                        };
+                        axle += pose.velocity[2] * dt;
+                        tread += w.omega * radius * dt;
+                        seconds += dt;
+                    }
+                }
+                let target = match expected {
+                    Slip::Nominal(target) | Slip::Loaded(target) => target,
+                };
+                let v = axle / seconds;
+                let slip = 1. - axle / tread;
+                assert!(
+                    (v - 1.).abs() < 0.02 && (slip - target).abs() < 0.03,
+                    "{} at {rate} Hz: speed {v} m/s, slip {slip}",
+                    play.seen.cite
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_clay_bin_reads_the_loaded_tyre_and_sand_the_deepest_rut() {
+        let Scene {
+            mut world,
+            mut play,
+        } = wheel_in_mud();
+        let level = world.sample(at(0.9, 0., 2.)).height;
+        while play.step(&mut world, 1. / 60.) {}
+        let w = world.pose().wheels[0];
+        let [_, y, z] = w.position.relative_to(Location::ZERO);
+        let expected = level + w.radius - w.compression - y;
+        let [along, got] = *play.seen.graph.ours.last().unwrap();
+        assert!(
+            (along - z).abs() < 1e-6 && (got - expected).abs() < 1e-6,
+            "loaded tyre {expected} m at {z} m, plotted {got} m at {along} m"
+        );
+        let Scene {
+            mut world,
+            mut play,
+        } = wheel_in_sand();
+        while play.step(&mut world, 1. / 60.) {}
+        let reference = &play.seen.graph.measured[0];
+        assert!(
+            (reference[0][1] - 0.039 * 2. * RADIUS / 0.785).abs() < 1e-6,
+            "independent 60% slip test: {reference:?}"
+        );
+        let pitch = crate::soil_bin::PITCH;
+        let cross = |z| {
+            (-5..5)
+                .map(|k| {
+                    let x = (f64::from(k) + 0.5) * pitch;
+                    level - world.sample(at(x, 0., z)).height
+                })
+                .fold(f64::NEG_INFINITY, f64::max)
+        };
+        for &[z, depth] in &play.seen.graph.ours {
+            assert!(
+                (depth - cross(z)).abs() < 1e-6,
+                "transverse cut at {z} m: {depth}, deepest {}",
+                cross(z)
+            );
+        }
+    }
+
+    #[test]
+    fn loam_compares_depth_at_the_applied_pressure() {
+        let Scene {
+            mut world,
+            mut play,
+        } = plate_on_loam();
+        let level = world.sample(Location::ZERO).height;
+        while play.step(&mut world, 1. / 60.) {}
+        let graph = &play.seen.graph;
+        let [load, depth] = *graph.ours.last().unwrap();
+        assert_eq!(load, 436.);
+        assert!((depth - level + world.sample(Location::ZERO).height).abs() < 1e-8);
+        assert_eq!(graph.reference_at(load), Some(0.104));
+    }
 
     #[test]
     fn the_ball_shows_the_measured_decay_all_the_way_to_rest() {

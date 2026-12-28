@@ -135,6 +135,18 @@ world snapshot, propagation paths and mixer as a live game.
   both axes. `the_four_tank_corners_join_the_full_thickness_of_both_walls`
   checks the two-cell rim, including all corner vertices.
 
+- `sand_impact_starts_at_rest_five_metres_up` checks the free fall all
+  the way from release before comparing penetration at three frame rates.
+- `loam_compares_depth_at_the_applied_pressure` checks the measured
+  abscissae and the hold at 436 kPa. `every_live_soil_bin_drives_with_force_and_torque`
+  checks motor controls and actual slip across the test section at three
+  rates. `the_clay_bin_reads_the_loaded_tyre_and_sand_the_deepest_rut`
+  reads the same dimensions back from the wheel and ground.
+- `the_puff_reaches_each_measured_cross_section` checks the path of the
+  airborne cloud and the spread shown at 100, 200 and 300 m.
+- `each_flume_photograph_compares_the_same_moment` checks that both
+  profiles stay at the shutter time and verifies the mean depth error.
+
 # Rendering guards
 
 Run these with the simulation profile of nextest.

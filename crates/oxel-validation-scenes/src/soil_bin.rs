@@ -69,6 +69,48 @@ pub struct SoilBin {
     hub: f64,
 }
 
+/// Slip is one minus axle speed over tread speed. Soil-bin protocols
+/// differ in which rolling radius converts turns to metres.
+#[derive(Clone, Copy)]
+pub(crate) enum Slip {
+    Nominal(f64),
+    Loaded(f64),
+}
+
+/// The load cells drive a carriage towards 1 m/s and the requested slip.
+/// Both motors have finite authority. Only the weight and soil contact
+/// determine the vertical motion. Returns mean pull / load over this span.
+pub(crate) fn drive_bin(world: &mut Domain, controls: Controls, slip: Slip, dt: f64) -> f64 {
+    use oxel_vehicle::rigid::{Drive, GRAVITY, SPIN_INERTIA};
+    let (steps, h) = crate::pace::cut(dt, 1. / 120.);
+    let mut pull = 0.;
+    for _ in 0..steps {
+        let pose = world.pose();
+        let wheel = pose.wheels[0];
+        let cart = world.carriage_mut().expect("a wheel");
+        let speed = pose.velocity[2];
+        let (slip, radius) = match slip {
+            Slip::Nominal(s) => (s, wheel.radius),
+            Slip::Loaded(s) => (s, wheel.radius - wheel.compression),
+        };
+        let target = 1. / ((1. - slip) * radius);
+        // Compensate the last measured ground reaction. Close the remaining
+        // speed errors with separate motor time constants and finite torque.
+        let approach = |tau: f64| -(-h / tau).exp_m1() / h;
+        let force =
+            cart.load / GRAVITY * ((1. - speed) * approach(0.04)).clamp(-5., 5.) - cart.pull;
+        let torque = SPIN_INERTIA * ((target - wheel.omega) * approach(0.012)).clamp(-100., 100.)
+            + cart.torque;
+        cart.travel = Drive::Free(force.clamp(-cart.load, cart.load));
+        let limit = cart.load * wheel.radius;
+        cart.spin = Drive::Free(torque.clamp(-limit, limit));
+        world.step(h, controls);
+        let cart = world.carriage().unwrap();
+        pull += cart.pull / cart.load;
+    }
+    pull / steps as f64
+}
+
 /// Width in m of a cell under the tyre, the finest that the ground has there.
 pub const PITCH: f64 = CELL / 2.;
 
