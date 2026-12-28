@@ -267,6 +267,16 @@ impl Chances {
                 * mix(0.35, 1., rich.max(wet)),
         }
     }
+    /// Beyond the turf only stones need to be placed. Their number does not depend on
+    /// which plants would have grown beside them.
+    fn stones(&self, at: Location, site: &Site, detail: f64) -> f64 {
+        if self.holds <= 0. {
+            return 0.8 * self.gravel * (1. - site.paved) * smooth(-0.1, 0.1, site.above);
+        }
+        self.holds
+            * (0.05 + 1.3 * self.gravel + 0.10 * Field::new(at, 7.3, 14, detail).share(0.25))
+            * (1. - 0.5 * site.trodden)
+    }
     /// What the sea leaves on its beach, and the first grass above it.
     fn shore(
         &self,
@@ -403,9 +413,8 @@ pub fn cover(at: Location, site: &Site, crowns: &Crowns, season: Season, detail:
         grows,
     } = chances;
     if holds <= 0. {
-        let stony = site.soil[0] / site.soil.iter().sum::<f64>().max(1e-6);
         return Floor {
-            stones: 0.8 * stony * (1. - site.paved) * smooth(-0.1, 0.1, site.above),
+            stones: chances.stones(at, site, detail),
             ..chances.shore(at, site, crowns, 0., 0., detail).0
         };
     }
@@ -490,9 +499,7 @@ pub fn cover(at: Location, site: &Site, crowns: &Crowns, season: Season, detail:
                 0.05 * gaps * (0.1 + oak),
             ]
         },
-        stones: holds
-            * (0.05 + 1.3 * gravel + 0.10 * field(7.3, 14).share(0.25))
-            * (1. - 0.5 * worn),
+        stones: chances.stones(at, site, detail),
         branches: holds * (1. - worn) * 0.22 * smooth(0.05, 0.5, crowns.shade),
         // 40 to 90 m³ lie on a hectare of old forest and 6 m³ in a managed one (Siitonen 2001,
         // Fridman and Walheim 2000). One of these holds 0.4 m³.

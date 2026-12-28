@@ -496,3 +496,24 @@ fn dunes_grow_marram_from_planet_turf() {
         "strand line carries wrack, not marram: {on_strand:?}"
     );
 }
+
+#[test]
+fn the_outer_tiles_have_the_same_stones() {
+    let stems = wood();
+    let tile = [2, 3];
+    let stone = |kind| matches!(kind, Kind::StoneA | Kind::StoneB | Kind::StoneC);
+    let mut all = on(tile, &stems, 1.);
+    all.retain(|p| stone(Kind::ALL[p.looks[0] as usize]));
+    assert!(!all.is_empty());
+    let outer = lay(
+        tile,
+        &Lay {
+            seed: 7,
+            site: &|_| LOAM,
+            stems: &stems,
+            season: Season::Summer,
+            keep: &|kind| if stone(kind) { 1. } else { 0. },
+        },
+    );
+    assert_eq!(all, outer);
+}

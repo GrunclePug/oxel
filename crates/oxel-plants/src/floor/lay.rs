@@ -260,6 +260,9 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
         let to = |k: usize| sites[i + k * along - at * along].height;
         (to(high) - to(low)) / ((high - low) as f64 * EVERY)
     };
+    let stones_only = Kind::ALL.iter().all(|&kind| {
+        matches!(kind, Kind::StoneA | Kind::StoneB | Kind::StoneC) || (ask.keep)(kind) <= 0.
+    });
     let posts: Vec<(Floor, f64)> = (0..POSTS * POSTS)
         .map(|i| {
             let p = place(i);
@@ -269,13 +272,25 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
                 ..sites[i]
             };
             let at = corner.translated([p[0], 0., p[1]]);
-            (cover(at, &site, &crowns, ask.season, 0.), crowns.shade)
+            let floor = if stones_only {
+                let chances = super::Chances::new(at, &site, &crowns, 0.);
+                Floor {
+                    stones: chances.stones(at, &site, 0.),
+                    ..Floor::default()
+                }
+            } else {
+                cover(at, &site, &crowns, ask.season, 0.)
+            };
+            (floor, crowns.shade)
         })
         .collect();
     let hides = Hides::new();
     let mut all = Vec::new();
     let mut counts = [0.; POSTS * POSTS];
     for (number, spread) in SPREADS.iter().enumerate() {
+        if spread.kinds.iter().all(|&kind| (ask.keep)(kind) <= 0.) {
+            continue;
+        }
         for (count, (floor, _)) in counts.iter_mut().zip(&posts) {
             *count = (spread.count)(floor, &hides);
         }
@@ -293,12 +308,7 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
         let chance = most * (WIDE / across).powi(2);
         for square in 0..(across * across) as usize {
             let [a, b, takes, turn, size, tint, rank, which] = std::array::from_fn(|_| dice.next());
-            // What stays longest are the large ones.
-            let rank = if spread.kinds.len() == 3 && spread.kinds[0] == Kind::StoneA {
-                (rank * (1.2 - size)).min(1.)
-            } else {
-                rank
-            };
+
             let kind = spread.kinds[(which * spread.kinds.len() as f64) as usize];
             // Of most tiles far away only few are wanted, and nothing more is asked about the rest.
             if rank > (ask.keep)(kind) {
@@ -362,7 +372,13 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
                 ],
                 rank: (rank * 65535.) as u16,
                 sky: part(1. - 0.75 * shade),
-                lush: part(mean(&|k| posts[k].0.moss + posts[k].0.fern)),
+                lush: part(
+                    if matches!(kind, Kind::StoneA | Kind::StoneB | Kind::StoneC) {
+                        mean(&|k| sites[k].moisture)
+                    } else {
+                        mean(&|k| posts[k].0.moss + posts[k].0.fern)
+                    },
+                ),
             });
         }
     }
