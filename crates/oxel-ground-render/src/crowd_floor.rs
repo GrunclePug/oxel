@@ -42,8 +42,10 @@ params! {
 }
 
 /// Texels along the maps of the ground, and how many of its cells one is wide in each.
-const GROUND_SIDE: u32 = 512;
-const GROUND_CELLS: [i128; 2] = [1, 6];
+const GROUND_SIDE: u32 = 1024;
+const GROUND_CELLS: [i128; 2] = [1, 9];
+/// Allow two texels for snapping to the grid and two for sampling a slope.
+pub const FLOOR_RADIUS: f64 = (GROUND_SIDE / 2 - 4) as f64 * GROUND_CELLS[1] as f64 * CELL;
 /// The same for the maps of what is pressed, with so many texels to a cell. The first reaches as
 /// far as the first of the others, and the second keeps tracks up to 140 m away.
 const PRESS_SIDE: u32 = 1024;
@@ -445,6 +447,10 @@ pub enum Stands {
     Cloth,
     /// It is stiff, and nothing presses it down.
     Solid,
+    /// A loose stone keeps its size and does not thin with the plants.
+    Stone,
+    /// An upright plant whose edges are triangles.
+    Blades,
 }
 /// Some of the triangles.
 #[derive(Clone, Copy, Debug)]
@@ -528,8 +534,8 @@ struct Pipelines {
     cover: RenderPipeline,
     /// Behind that, and for what is not cut out.
     lit: [RenderPipeline; 2],
-    gbuffer: RenderPipeline,
-    shadow: RenderPipeline,
+    gbuffer: [RenderPipeline; 2],
+    shadow: [RenderPipeline; 2],
     pick: ComputePipeline,
     count: ComputePipeline,
     sort: ComputePipeline,
@@ -655,7 +661,15 @@ impl Floor {
                 }));
                 let wide = |[r, g, b]: [f32; 3], w| [r, g, b, w];
                 PackedKind {
-                    size: [k.radius, k.high, k.stands as u8 as f32, first as f32],
+                    size: [
+                        k.radius,
+                        k.high,
+                        match k.stands {
+                            Stands::Blades => -1.,
+                            other => other as u8 as f32,
+                        },
+                        first as f32,
+                    ],
                     reach: [k.shows[0], k.shows[1], k.whole[0], k.whole[1]],
                     look: [k.rough, k.through, f32::from(u8::from(k.shades)), k.grows],
                     dyes: k.dyes.map(|d| wide(d, 1.)),
@@ -689,7 +703,10 @@ impl Floor {
                 bytemuck::cast_slice(&cuts),
                 BufferUsages::STORAGE,
             ),
-            solid: kinds.iter().map(|k| k.stands == Stands::Solid).collect(),
+            solid: kinds
+                .iter()
+                .map(|k| matches!(k.stands, Stands::Solid | Stands::Stone | Stands::Blades))
+                .collect(),
             shades: kinds.iter().map(|k| k.shades).collect(),
             count: kinds.iter().map(|k| k.cuts.len()).collect(),
         });
@@ -882,8 +899,12 @@ impl Floor {
             return;
         }
         let Some(look) = &self.look else { return };
-        pass.set_pipeline(&look.shadow);
-        self.draw(pass, 1, |shapes, kind| shapes.shades[kind]);
+        for solid in [true, false] {
+            pass.set_pipeline(&look.shadow[usize::from(solid)]);
+            self.draw(pass, 1, |shapes, kind| {
+                shapes.shades[kind] && shapes.solid[kind] == solid
+            });
+        }
     }
 }
 impl Kept {
@@ -976,7 +997,7 @@ impl Actors for Floor {
                 "Ground and view of plants",
                 &[
                     uniform(0, VISIBLE, false),
-                    uniform(1, VISIBLE, false),
+                    uniform(1, all, false),
                     buffer(2, all, read, false),
                     picture(3, TextureViewDimension::D2Array),
                     picture(4, TextureViewDimension::D2Array),
@@ -1134,26 +1155,30 @@ impl Actors for Floor {
                         true,
                     ),
                 ],
-                gbuffer: make(
-                    "Plants (G-buffer)",
-                    kit.scene,
-                    "floor_gbuf_vs",
-                    "floor_gbuf_fs",
-                    &GBUFFER_TARGETS,
-                    1,
-                    GreaterEqual,
-                    true,
-                ),
-                shadow: make(
-                    "Shade of plants",
-                    kit.cascade,
-                    "floor_shadow_vs",
-                    "floor_shadow_fs",
-                    &[],
-                    1,
-                    LessEqual,
-                    true,
-                ),
+                gbuffer: ["floor_gbuf_fs", "floor_gbuf_fs_solid"].map(|entry| {
+                    make(
+                        "Plants (G-buffer)",
+                        kit.scene,
+                        "floor_gbuf_vs",
+                        entry,
+                        &GBUFFER_TARGETS,
+                        1,
+                        GreaterEqual,
+                        true,
+                    )
+                }),
+                shadow: ["floor_shadow_fs", "floor_shadow_fs_solid"].map(|entry| {
+                    make(
+                        "Shade of plants",
+                        kit.cascade,
+                        "floor_shadow_vs",
+                        entry,
+                        &[],
+                        1,
+                        LessEqual,
+                        true,
+                    )
+                }),
                 pick: step("Picking plants", "floor_pick"),
                 count: step("Counting plants", "floor_count"),
                 sort: step("Sorting plants", "floor_sort"),
@@ -1402,8 +1427,10 @@ impl Actors for Floor {
         let Some(look) = self.look.as_ref().filter(|_| self.shows()) else {
             return;
         };
-        pass.set_pipeline(&look.gbuffer);
-        self.draw(pass, 0, |_, _| true);
+        for solid in [true, false] {
+            pass.set_pipeline(&look.gbuffer[usize::from(solid)]);
+            self.draw(pass, 0, |shapes, kind| shapes.solid[kind] == solid);
+        }
     }
 }
 /// What [`Actors::grow`] gets of a frame.

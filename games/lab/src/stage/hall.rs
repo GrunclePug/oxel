@@ -13,7 +13,7 @@ use oxel_ground_render::{
     crowd_floor::{Cut, Kind as FloorKind, Stands},
 };
 use oxel_plants::{
-    floor::{self, Kind as PlantKind, Models, SIDE},
+    floor::{Kind as PlantKind, Models, SIDE},
     shape::pictures::FLOOR,
 };
 use oxel_validation_scenes::scene::{Form, Meadow, Seen};
@@ -239,11 +239,7 @@ fn meadow_looks(winter: bool) -> Vec<FloorKind> {
                 Dandelion => pct(30),
                 _ => 0.,
             };
-            let stands = match look.stands {
-                floor::Stands::Plant => Stands::Plant,
-                floor::Stands::Cloth => Stands::Cloth,
-                floor::Stands::Solid => Stands::Solid,
-            };
+            let stands = oxel_plants_render::floor::stands(kind);
             let (dyes, lush) = match kind {
                 GrassTall | GrassShort if winter => (
                     [[pct(150), pct(110), pct(80)], [pct(190), pct(135), 1.]],
@@ -290,10 +286,14 @@ fn meadow_looks(winter: bool) -> Vec<FloorKind> {
                 through: leafy,
                 shades: false,
                 grows: match stands {
-                    Stands::Plant | Stands::Cloth => f32::from(3_u8),
-                    Stands::Solid => 1.,
+                    Stands::Plant | Stands::Blades | Stands::Cloth => f32::from(3_u8),
+                    Stands::Solid | Stands::Stone => 1.,
                 },
-                dyes,
+                dyes: if stands == Stands::Blades {
+                    dyes.map(|d| std::array::from_fn(|i| d[i] * look.colour[i]))
+                } else {
+                    dyes
+                },
                 lush,
             }
         })

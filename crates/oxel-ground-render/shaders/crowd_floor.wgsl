@@ -18,7 +18,7 @@ struct FloorView {
     blasts: array<vec4f,4>, // xz where a jet hits, radial speed scale m/s, outer reach m
 }
 struct FloorKind {
-    size: vec4f,   // radius, height, 0 for plants 1 for cloths 2 for stiff things, its first cut
+    size: vec4f,   // radius, height, -1 blades, 0 plants, 1 cloths, 2 stiff, 3 stones, its first cut
     reach: vec4f,  // whole up to this distance, gone at this one, m, and the same for its pieces
     look: vec4f,   // roughness, light let through over light sent back, 1 if it throws shadows,
                    // how much wider it may grow for those that went
@@ -155,7 +155,7 @@ fn floor_left(keep:f32, rank:f32)->f32 {
 fn floor_piece(keep:f32, rank:f32)->f32 {
     return select(floor_left(keep,rank),1.,rank<0.005);
 }
-/// The maps of the ground end there, so everything has to be gone by then.
+/// Beyond this the turf alone carries the colour of the plants.
 fn floor_end(far:f32)->f32 { return 1.-smoothstep(165.,205.,far); }
 /// Share of all that is left at a distance. What stays grows, so that it covers as much.
 fn floor_keeps(reach:vec4f, far:f32)->f32 {
@@ -188,12 +188,17 @@ fn floor_put(p:Picked) {
     let flat=distance(at,eye.xz);
     let away=flat*zoom;
     let ends=floor_end(flat);
-    if away>=kind.reach.y || rank>=floor_keeps(kind.reach,away)*ends*(1.+FLOOR_SOFT) { return; }
+    let stone=kind.size.z>2.5;
+    let blade=kind.size.z<0.;
+    if !stone && (away>=kind.reach.y || rank>=floor_keeps(kind.reach,away)*ends*(1.+FLOOR_SOFT)) { return; }
     let lies=floor_lies(at);
     if lies.w>=0. { return; }
     let foot=vec3f(at.x,lies.x,at.y);
     let far=distance(foot,eye);
-    let keep=floor_keeps(kind.reach,far*zoom)*ends;
+    let depth=max((frame.view_proj*vec4f(foot,1.)).w,0.1);
+    let pixel=floor_view.base.w*depth*min(1.,depth/max(far,0.1));
+    var keep=1.;
+    if !stone { keep=floor_keeps(kind.reach,far*zoom)*ends; }
     let dice=f32(b>>24u)/255.;
     let grown=f32((b>>16u)&255u)*0.01;
     // Where the ground was torn there is nothing left, but stones.
@@ -206,7 +211,12 @@ fn floor_put(p:Picked) {
     let under=lies.y/max(kind.size.y*grown,0.01);
     let bent=select(1.-smoothstep(0.25,0.6,under+0.3*(dice-0.5)),1.,kind.size.z>1.5);
     let stays=grown*torn*dry*bent;
-    let left=stays*floor_left(keep,rank);
+    var left=stays*floor_left(keep,rank);
+    if stone {
+        // A stone keeps its ground even on sparse settings. Only the last pixel fades.
+        left=stays*smoothstep(0.55,1.,2.*kind.size.x*grown/max(pixel,1e-6));
+    }
+    if left<=0.01 && flat>=30. { return; }
     // Those that stay cover for the others: a cloth for whoever looks down, and what stands also
     // for whoever looks at it from the side.
     let stands=kind.size.z<0.5;
@@ -218,10 +228,20 @@ fn floor_put(p:Picked) {
     p.bits=number|((b>>24u)<<8u)|(c&0xffff0000u);
     p.tilt=vec2f(0.);
     let turn=f32((b>>8u)&255u)*(6.2831853/256.);
-    let pixel=floor_view.base.w*far;
+
     // How many of its pieces show there, or how fine a stiff thing is.
     let coarse=far*zoom/frame.picture.undergrowth_detail_of_plants;
     var pieces=1.-saturate((coarse-kind.reach.z)/max(kind.reach.w-kind.reach.z,1.));
+    var spread=mix(1.7,1.,pieces);
+    if blade {
+        // A 16 mm ribbon at a random angle shows about 10 mm of its width.
+        // As edges run together, double the spacing in both directions
+        // for each doubling of a pixel. The surviving blades grow wider.
+        let pixels=0.010*grown*frame.picture.undergrowth_detail_of_plants/max(floor_view.base.w*depth,1e-6);
+        let share=smoothstep(0.18,1.35,pixels);
+        pieces=share*share;
+        spread=1./(0.085+0.915*pieces);
+    }
     let first=u32(kind.size.w);
     let last=u32(kind.lush.w)-1u;
     var cut=0u;
@@ -237,17 +257,18 @@ fn floor_put(p:Picked) {
         seen=seen && dot(floor_view.sides[i],vec4f(middle,1.))>-radius;
     }
     if !seen && flat>=30. { return; }
-    if kind.size.z>0.5 || far>60. {
+    let even=far>60. || (blade && pieces<0.2);
+    if kind.size.z>0.5 || even {
         let e=clamp(0.5*kind.size.x*grown,0.15,0.8);
-        p.bits|=select(0u,FLOOR_EVEN,far>60.);
+        p.bits|=select(0u,FLOOR_EVEN,even);
         let x=floor_lies(at+vec2f(e,0.));
         let z=floor_lies(at+vec2f(0.,e));
         if x.w<0. && z.w<0. { p.tilt=clamp((vec2f(x.x,z.x)-lies.x)/e,vec2f(-1.5),vec2f(1.5)); }
     }
-    if !floor_pressed_near(at,kind.size.x*max(across,grown)) { p.bits|=FLOOR_FREE; }
+    if stone || !floor_pressed_near(at,kind.size.x*max(across,grown)) { p.bits|=FLOOR_FREE; }
     if seen {
         p.at=vec4f(foot,across);
-        p.more=vec4f(turn,high,pieces,mix(1.7,1.,pieces));
+        p.more=vec4f(turn,high,pieces,spread);
         p.bin=number*4u+min(cut,last);
         // Keep the stable slot without changing the stride seen by occlusion.
         p.bin|=(u32(chunk.z)+own)*FLOOR_BINS;
@@ -258,8 +279,8 @@ fn floor_put(p:Picked) {
         let dark=stays*floor_left(1.-smoothstep(10.,30.,flat),rank);
         if dark>0.01 {
             p.at=vec4f(foot,dark);
-            p.more=vec4f(turn,dark,pieces,mix(1.7,1.,pieces));
-            p.bin=FLOOR_VIEW+number*4u+min(cut+1u+u32(flat>8.),last);
+            p.more=vec4f(turn,dark,pieces,spread);
+            p.bin=FLOOR_VIEW+number*4u+min(cut+1u+u32(flat>8.)+u32(blade),last);
             floor_put(p);
         }
     }
@@ -368,7 +389,12 @@ fn floor_place_at(a:FloorIn, own:Picked, maps:FloorMaps, ground_map:texture_2d_a
     if plant {
         // A piece shrinks to its foot, and those that stay get wider.
         let arm=raw-vec3f(root.x,0.,root.y);
-        p=vec3f(root.x,0.,root.y)+arm*vec3f(own.more.w,1.,own.more.w)*left;
+        if kind.size.z<0. {
+            let edge=(a.uv*65535.-32768.)/1048576.;
+            p=vec3f(root.x,0.,root.y)+(arm+vec3f(edge.x,0.,edge.y)*(own.more.w-1.))*left;
+        } else {
+            p=vec3f(root.x,0.,root.y)+arm*vec3f(own.more.w,1.,own.more.w)*left;
+        }
     } else {
         p.y*=select(1.,left,rank>0.);
         if rank>0. && left<=0. { return FloorPlace(own.at.xyz,vec3f(0.,1.,0.),vec2f(0.)); }
@@ -528,6 +554,7 @@ struct FloorShade {
 @fragment fn floor_shadow_fs(s:FloorShade) {
     if textureSample(floor_pages,floor_sampler,s.uv,i32(s.page)).a<0.5 { discard; }
 }
+@fragment fn floor_shadow_fs_solid() {}
 /// How much of a pixel it covers. An edge is as sharp as the pixels, wherever the eye is.
 fn floor_covers(s:FloorOut)->f32 {
     let a=textureSample(floor_pages,floor_sampler,s.uv,i32(s.page&255u)).a;
@@ -550,22 +577,28 @@ fn floor_material(s:FloorOut)->Material {
     let du=dpdx(s.uv); let dv=dpdy(s.uv);
     var n=normalize(s.normal);
     let outer=n;
-    // Schüler 2006, for either side of a sheet.
-    let across=cross(dy,n); let along=cross(n,dx);
-    let right=across*du.x+along*dv.x;
-    let down=across*du.y+along*dv.y;
-    let side=select(-1.,1.,dot(cross(dx,dy),n)>0.);
-    let scale=side*inverseSqrt(max(max(dot(right,right),dot(down,down)),1e-20));
-    let leaf=textureSample(floor_pages,floor_sampler,s.uv,page);
-    let solid=max(leaf.a,1./255.);
-    let slope=clamp((255.*textureSample(floor_slopes,floor_sampler,s.uv,page).xy-128.)/(127.*solid),vec2f(-1.),vec2f(1.));
-    let relief=mix(1.,0.35,smoothstep(8.,40.,far));
-    n=normalize(n+relief*scale*(slope.x*right-slope.y*down));
+    var colour=vec3f(1.);
+    if page!=127 {
+        // Schüler 2006, for either side of a sheet.
+        let across=cross(dy,n); let along=cross(n,dx);
+        let right=across*du.x+along*dv.x;
+        let down=across*du.y+along*dv.y;
+        let side=select(-1.,1.,dot(cross(dx,dy),n)>0.);
+        let scale=side*inverseSqrt(max(max(dot(right,right),dot(down,down)),1e-20));
+        let leaf=textureSampleGrad(floor_pages,floor_sampler,s.uv,page,du,dv);
+        let solid=max(leaf.a,1./255.);
+        let slope=clamp((255.*textureSampleGrad(floor_slopes,floor_sampler,s.uv,page,du,dv).xy-128.)/(127.*solid),vec2f(-1.),vec2f(1.));
+        let relief=mix(1.,0.35,smoothstep(8.,40.,far));
+        n=normalize(n+relief*scale*(slope.x*right-slope.y*down));
+        colour=leaf.rgb/solid;
+    }
     let tint=f32((s.bits>>8u)&255u)*(1./255.);
     let sky=f32((s.bits>>16u)&255u)*(1./255.);
     let damp=f32(s.bits>>24u)*(1./255.);
     let piece=f32(s.page>>8u)*(1./255.);
-    var colour=leaf.rgb/solid;
+    if page==127 {
+        colour*=mix(0.78,1.25,piece)*mix(0.85,1.25,s.open);
+    }
     colour*=mix(kind.dyes[0].rgb,kind.dyes[1].rgb,saturate(tint+0.35*(piece-0.5)));
     colour*=mix(vec3f(1.),kind.lush.rgb,damp);
     // As on a mown lawn: blades that lie away from the eye show it their shiny faces, and those
@@ -574,6 +607,7 @@ fn floor_material(s:FloorOut)->Material {
     let away=-dot(s.laid,eye.xz)/max(length(eye.xz),1e-3);
     colour*=1.+select(0.45,1.,away>0.)*away;
     var m=material(colour,mix(kind.look.x,0.42,lying),0.,n);
+    if page==127 { m.roughness=mix(m.roughness,0.92,smoothstep(0.02,0.09,far*floor_view.base.w)); }
     m.owner=OCCLUDERS;
     m.kind=SURFACE_TREE;
     m.outer=outer;
@@ -604,4 +638,7 @@ fn floor_material(s:FloorOut)->Material {
     let m=floor_material(s);
     if floor_covers(s)<0.5 { discard; }
     return gbuffer_out(m,s.p,s.previous.xyz,s.clip.xy,s.previous.w>0.9999,1.);
+}
+@fragment fn floor_gbuf_fs_solid(s:FloorOut)->GbufferOut {
+    return gbuffer_out(floor_material(s),s.p,s.previous.xyz,s.clip.xy,s.previous.w>0.9999,1.);
 }

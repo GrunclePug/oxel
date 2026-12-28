@@ -498,6 +498,41 @@ fn dunes_grow_marram_from_planet_turf() {
 }
 
 #[test]
+fn grass_cuts_only_drop_blades_that_have_closed() {
+    let models = Models::get();
+    for kind in [
+        Kind::GrassTall,
+        Kind::GrassShort,
+        Kind::GrassDry,
+        Kind::Marram,
+    ] {
+        let look = models.look(kind);
+        let full = look.cuts[0];
+        let corner = |i: usize| {
+            let at = (full.base as usize + i) * VERTEX;
+            &models.corners[at..at + VERTEX]
+        };
+        let word = |i, k: usize| i16::from_le_bytes(corner(i)[k..k + 2].try_into().unwrap());
+        let ranks: Vec<_> = (0..full.count as usize / 15)
+            .map(|i| {
+                let root = i * 7;
+                assert!((root..root + 7).all(|j| corner(j)[23] == 127));
+                assert_ne!(&corner(root)[16..19], &corner(root + 1)[16..19]);
+                assert!(word(root, 2) < word(root + 2, 2));
+                assert!(word(root + 2, 2) < word(root + 6, 2));
+                f32::from(word(root, 6)) / 32767.
+            })
+            .collect();
+        assert!(ranks.len() >= 40 && ranks.is_sorted());
+        for cut in &look.cuts[1..] {
+            assert_eq!((cut.first, cut.base), (full.first, full.base));
+            let dropped = &ranks[(cut.count / 15) as usize..];
+            assert!(dropped.iter().all(|r| *r + 1. / 32767. >= cut.until));
+        }
+    }
+}
+
+#[test]
 fn the_outer_tiles_have_the_same_stones() {
     let stems = wood();
     let tile = [2, 3];

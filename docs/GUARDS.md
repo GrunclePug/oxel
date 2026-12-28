@@ -21,3 +21,14 @@
   of identical pulses gives zero and uncorrelated noise approaches one.
 - `starter_overrun_and_limiter_follow_fuel_without_losing_speed` checks
   the distinction between a moving crank and a firing engine.
+||||||| parent of 803403b5 (Draw curved grass and keep visible stones)
+# Rendering guards
+
+Run these with the simulation profile of nextest.
+
+| Crate | Test | What it checks |
+| --- | --- | --- |
+| oxel-plants | `grass_cuts_only_drop_blades_that_have_closed` | The four grasses have opaque strips with separate edge normals. At every change of index count, the omitted strips have already shrunk to their roots. |
+| oxel-plants | `the_outer_tiles_have_the_same_stones` | Asking for stones alone yields the same packed instances as asking for the whole tile. |
+| oxel-plants-render | `stones_keep_their_places_in_every_tile` | Every level of the tile cache keeps the entire stone population. |
+| oxel-props-render | `a_pixel_wide_rock_is_whole_even_at_the_side_of_the_picture` | A one-pixel diameter remains outside the fade band at the centre and edge of a 5120 × 1440 view, including beyond the shadow rays. |

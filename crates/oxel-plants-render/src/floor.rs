@@ -7,7 +7,7 @@ use oxel_ground::{CELL, Location};
 use oxel_ground_render::{
     Floor, Gpu,
     crowd::{Picture, Pictures},
-    crowd_floor::{Cut, Kind as Look, Stands},
+    crowd_floor::{Cut, FLOOR_RADIUS, Kind as Look, Stands},
 };
 use oxel_plants::{
     floor::{self, Kind, Lay, Models, SIDE, Season, Tile, lay, tile_corner, tile_of},
@@ -23,7 +23,7 @@ use std::{
 };
 
 const HANDS: usize = 3;
-/// A tile that is so far away, m, holds only what shows from there on. The last is the end.
+/// A tile that is so far away, m, holds only what shows from there on. Only stones are left at the last level.
 const FAR: [f64; 6] = [0., 36., 64., 100., 150., 210.];
 /// A tile gets more before anybody sees that it has too little.
 const EARLY: f64 = 12.;
@@ -43,7 +43,7 @@ fn reach(kind: Kind) -> ([f32; 2], [f32; 2]) {
         Sorrel | Celandine | Dandelion => ([30., 110.], [30., 70.]),
         LeavesBirch | LeavesOak => ([30., 70.], [30., 60.]),
         Cone | BarkA | BarkB => ([30., 60.], [1., 2.]),
-        StoneA | StoneB | StoneC => ([30., 120.], [1., 2.]),
+        StoneA | StoneB | StoneC => ([f32::MAX; 2], [1., 2.]),
         BranchA | BranchB | BranchC => ([34., 110.], [1., 2.]),
         Stump | Log | DriftA | DriftB => ([150., 210.], [1., 2.]),
     }
@@ -57,6 +57,17 @@ fn keeps(kind: Kind, far: f64) -> f64 {
     }
     // Those on their way out count too.
     (whole / far.max(1e-3)).min(1.).powi(2) * 1.2
+}
+/// How the floor shader draws each shape, including in the fixture hall.
+pub fn stands(kind: Kind) -> Stands {
+    use Kind::*;
+    match Models::get().look(kind).stands {
+        _ if matches!(kind, GrassTall | GrassShort | GrassDry | Marram) => Stands::Blades,
+        _ if matches!(kind, StoneA | StoneB | StoneC) => Stands::Stone,
+        floor::Stands::Plant => Stands::Plant,
+        floor::Stands::Cloth => Stands::Cloth,
+        floor::Stands::Solid => Stands::Solid,
+    }
 }
 fn looks(winter: bool) -> Vec<Look> {
     use Kind::*;
@@ -72,11 +83,7 @@ fn looks(winter: bool) -> Vec<Look> {
             Dandelion | Heather | Fir => 0.3,
             _ => 0.,
         };
-        let stands = match look.stands {
-            floor::Stands::Plant => Stands::Plant,
-            floor::Stands::Cloth => Stands::Cloth,
-            floor::Stands::Solid => Stands::Solid,
-        };
+        let stands = stands(kind);
         let (dyes, lush) = match kind {
             GrassTall | GrassShort if winter => ([[3.0, 1.75, 2.4], [3.9, 2.3, 3.2]], [0.9; 3]),
             GrassTall | GrassShort => ([[0.62, 0.88, 0.9], [1.08, 1.12, 0.95]], [0.80, 1.0, 0.85]),
@@ -114,12 +121,16 @@ fn looks(winter: bool) -> Vec<Look> {
             shades: stands != Stands::Cloth && !matches!(kind, LeavesBirch | LeavesOak),
             grows: match stands {
                 // Few stand in snow, and wide ones would show on it as shards.
-                Stands::Plant if winter => 1.5,
-                Stands::Plant => 4.,
+                Stands::Plant | Stands::Blades if winter => 1.5,
+                Stands::Plant | Stands::Blades => 4.,
                 Stands::Cloth => 4.,
-                Stands::Solid => 1.,
+                Stands::Solid | Stands::Stone => 1.,
             },
-            dyes,
+            dyes: if stands == Stands::Blades {
+                dyes.map(|d| std::array::from_fn(|i| d[i] * look.colour[i]))
+            } else {
+                dyes
+            },
             lush,
         }
     };
@@ -585,7 +596,7 @@ impl Carpet {
         self.around = Some((here, zoom));
         let zoom = f64::from(zoom) / 8.;
         let wide = SIDE as f64 * CELL;
-        let end = FAR[FAR.len() - 1];
+        let end = FLOOR_RADIUS;
         let far = |tile: &Tile| {
             let [x, z] = [0, 1].map(|k| (tile[k] - here[k]) as f64 * wide);
             // From anywhere on the tile of the eye to the nearest corner of that one.
@@ -608,16 +619,17 @@ impl Carpet {
                 if away >= end {
                     continue;
                 }
-                let level = FAR
-                    .iter()
-                    .rposition(|f| *f <= (away - EARLY).max(0.) * zoom);
-                let level = level.unwrap_or(0);
+                let level = if away >= FAR[FAR.len() - 1] + EARLY {
+                    FAR.len() - 1
+                } else {
+                    FAR.iter()
+                        .rposition(|f| *f <= (away - EARLY).max(0.) * zoom)
+                        .unwrap_or(0)
+                };
                 // One that has more than it needs keeps it until it is two steps too much.
-                if self
-                    .tiles
-                    .get(&tile)
-                    .is_none_or(|&had| level < had || level > had + 1)
-                {
+                if self.tiles.get(&tile).is_none_or(|&had| {
+                    level < had || level > had + 1 || (level == FAR.len() - 1 && had != level)
+                }) {
                     missing.push(((away * 1000.) as u64, tile, level));
                 }
             }
@@ -660,6 +672,17 @@ mod tests {
         species::*,
     };
     use std::time::Duration;
+
+    #[test]
+    fn stones_keep_their_places_in_every_tile() {
+        let kinds = looks(false);
+        for stone in [Kind::StoneA, Kind::StoneB, Kind::StoneC] {
+            assert_eq!(kinds[stone as usize].stands, Stands::Stone);
+            for far in FAR {
+                assert!(keeps(stone, far) >= 1.);
+            }
+        }
+    }
 
     /// A full card ends one hand. A replay then waited for its pictures for ever, since the
     /// other hands went on waiting for jobs.
