@@ -235,8 +235,13 @@ fn floor_put(p:Picked) {
     // for whoever looks at it from the side.
     let stands=kind.size.z<0.5;
     let gone=1./max(keep,0.01);
-    let across=left*min(pow(gone,select(0.5,0.7,stands)),kind.look.w);
-    let high=left;
+    // A vertical sheet gains less projected area from growing wider
+    // than a horizontal mat does. Keep the tops of the thinnest leaves
+    // in the same pixel. A solid blade already keeps its full height.
+    let growth=select(0.7,0.84,stands && !blade);
+    let across=left*min(pow(gone,select(0.5,growth,stands)),kind.look.w);
+    let margin=min(0.5*left,pixel/max(kind.size.y,0.01));
+    let high=left+select(0.,margin*(1.-keep),stands && !blade);
     if stays<=0.01 || lies.y>kind.size.y*grown*bent { return; }
     var p:Picked;
     // Seven bits of moisture above freezing, or of snow load. Both
