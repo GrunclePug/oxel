@@ -20,7 +20,7 @@ Any caller time span is subdivided internally to at most `1/480 s` (`cluster::LO
 - `Assembly`: multi-bolt clamped plate (`Assembly::flange`, `Assembly::lapped`, `Assembly::wheel`, `take`, `push`, `squeeze`, `step`). In a lap joint (`Lap`) the lower flange is a body of its own: the pipe carries its lip, the lip carries the upper flange, and only the bolts, which are fixed in the lower flange, hold it up.
 - `Assembly::bring` and `guide`: a tool as a body in a hand, which stops at the pipe and at neighbouring nuts (`law::Posts`). `reach` says where a hand wants it on the way from its rack to the nut.
 - `Clamp` and `Kind`: lightweight tightened-bolt state (`Clamp::rest`, `check`, `slide`, `wake`).
-- `Works`, `Exhibit`, and `Hands`: wheel and flange workbenches mounted in a `oxel_ground::Domain`.
+- `Works`, `Exhibit`, and `Hands` mount a wheel or flange workbench in an `oxel_ground::Domain`. A loose part keeps its pose, speed and spin on entering the world. A hand still on a nut can keep pulling it clear of the bolt for a short distance.
 - `tuning::Tuning`: what a player can turn at a bench while it stands there, from the friction to the strength of an arm. `Works` holds it and implements `Params`.
 
 ```rust
@@ -49,5 +49,5 @@ Validation targets live in [data/expected.json](data/expected.json); full proven
 - On its way between the rack and the nut a tool is carried and touches nothing. It is a body from beside the nut on.
 - Hex-corner rounding uses an assumed confinement factor (`HELD = 1.5`) because no published torque-to-round measurements were available.
 - The impact driver's cam release torque is estimated, and its hammer inertia is fitted to one Makita DTW300 mode curve.
-- Gasket sealing pressure thresholds (`bench::tight`) use ASME VIII Appendix 2 values written from memory.
+- The gasket gauge shows the lowest computed contact stress. Predicting a leak would also require a sealing model.
 - `Bench` does not yet support checkpointing (`Keep::keep` refuses).

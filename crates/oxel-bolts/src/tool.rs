@@ -5,6 +5,7 @@ use crate::contact::Pile;
 use crate::hex::{Dogs, Hex, Jaws};
 use crate::law::{Hold, Law, Post, Posts, Turn};
 use crate::part::{Mass, Part, speed_at};
+use crate::tuning::Machine;
 use glam::{DQuat as Q, DVec3 as V};
 use std::f64::consts::{PI, TAU};
 
@@ -90,9 +91,11 @@ impl Driver {
     /// long. The hammer is fitted to one reading, the torque that the lowest
     /// step reaches on M12. Where the cam lets go is a guess.
     pub fn new(flats: f64) -> Self {
-        let m = crate::tuning::Machine::default();
+        Self::configured(1.01 * flats, &Machine::default())
+    }
+    pub(crate) fn configured(wide: f64, m: &Machine) -> Self {
         Self {
-            wide: 1.01 * flats,
+            wide,
             hammer: m.hammer,
             anvil: m.anvil,
             stiff: m.stiff,
@@ -455,6 +458,24 @@ impl Assembly {
     }
     pub fn tool(&self) -> Option<&Held> {
         self.held.as_ref()
+    }
+    /// Change the actual moving parts as well as the motor settings.
+    /// Their momenta stay the same through an inertia change.
+    pub(crate) fn tune_driver(&mut self, to: &Machine) {
+        let Some(held) = &mut self.held else { return };
+        let Tool::Driver(d) = &mut held.tool else {
+            return;
+        };
+        *d = Driver::configured(d.wide, to);
+        let Some(hammer) = held.hammer else { return };
+        for (index, spin) in [(held.part, d.anvil), (hammer, d.hammer)] {
+            if let Mass::Own(_, moments) = &mut self.all.parts[index].mass {
+                moments.y = spin;
+            }
+        }
+        if let Law::Dogs(dogs) = &mut self.all.links[held.dogs].law {
+            dogs.tune(d.stiff, d.jumps, [d.anvil, d.hammer]);
+        }
     }
     /// The hand pushes the end of the spanner with this force, N, at this
     /// speed at most, m/s. Positive turns the nut from +Z to +X, which loosens

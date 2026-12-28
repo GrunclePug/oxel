@@ -92,6 +92,17 @@ world snapshot, propagation paths and mixer as a live game.
 - `the_scene_tells_what_the_rig_reads` and `the_joints_do_not_count_ticks`
   check clamping and slip under shaking from 15 to 240 Hz.
 
+- `a_nut_leaves_the_tool_with_its_own_velocity` compares all six velocity
+  components as the flange and wheel workbenches pass a released nut to
+  the world. `selecting_an_impact_driver_applies_no_torque` separates
+  applied torque from residual preload and reads the weakest gasket stress.
+  `a_driver_from_the_rack_has_the_selected_hammer` changes the hammer
+  inertia before the operator picks up the driver and also checks both
+  inertias, stiffness and release torque once the socket is on the nut.
+- `the_flange_times_the_fall_between_two_known_heights` times travel between
+  two marks on the pipe, allowing for the measured entry speed.
+  `pipe_flange_drops_onto_braces_after_last_nut` checks the final stop.
+
 - `deposits_stop_at_the_box_even_inside_a_resident_tile` checks every side
   of the edit boundary and the water added to the box as snow.
 - `snowfall_leaves_the_packed_floor_and_buried_tread_in_place` and

@@ -521,6 +521,20 @@ mod tests {
     /// Both posts across the wall and the whole corner carry the same
     /// top. The interactive mesh has a continuous cap, also at each bend.
     #[test]
+    fn the_flange_times_the_fall_between_two_known_heights() {
+        let Scene {
+            mut world,
+            mut play,
+        } = crate::flange::pipe_flange();
+        while play.step(&mut world, 1. / 60.) {}
+        let [(time, _), (ideal, _)] = play.seen.gauges.expect("flight time and ballistic time");
+        assert!(
+            ideal > 70. && ideal < 240. && (time - ideal).abs() < 0.3 * ideal,
+            "through 25 cm: {time} ms, ballistic {ideal} ms"
+        );
+    }
+
+    #[test]
     fn the_four_tank_corners_join_the_full_thickness_of_both_walls() {
         use oxel_ground::Mesh;
         let corners = [[-4. * CELL; 2], [4. * CELL; 2]];

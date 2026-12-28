@@ -70,10 +70,15 @@ pub fn pipe_flange() -> Scene {
 
     let initial_bodies = bodies_of(&works, &world, &forms, first);
     let mut started = false;
+    // Time the ring between two marks below its seat. It can already
+    // be falling at the first mark or still rubbing against a bolt.
+    let mut entrance = None;
+    let mut previous = 0.;
+    let mut crossed = false;
 
     let mut scene = Scene::new(
         world,
-        "An impact driver backs off all eight M16 nuts of a 4-inch lap-joint pipe flange. The lower ring hangs until the last nut clears, then drops onto the braces at the amber ring.",
+        "Undo eight M16 nuts. Time the ring from 5 to 30 cm below its seat. Compare a free fall at its entry speed. The amber ring marks the braces.",
         LASTS,
         View {
             middle: Location::new(0., 0.54, 0.),
@@ -88,7 +93,7 @@ pub fn pipe_flange() -> Scene {
         },
         move |world, seen, dt| {
             let (steps, part) = cut(dt, SUBSTEP);
-            for _ in 0..steps {
+            for k in 0..steps {
                 let (remaining, cur_gone) = {
                     let bench = works.bench(world);
                     let all = &bench.on.all;
@@ -112,10 +117,30 @@ pub fn pipe_flange() -> Scene {
                         ..Hands::default()
                     }
                 } else {
-                    Hands::default()
+                    Hands { there: true, ..Hands::default() }
                 };
                 works.hands(world, hands);
                 world.step_empty(part, Location::ZERO);
+                let drop = works.bench(world).on.all.sunk();
+                let crossing = |mark: f64| {
+                    seen.time - dt + (k as f64 + (mark - previous) / (drop - previous)) * part
+                };
+                if previous < 0.05 && drop >= 0.05 {
+                    let speed = (drop - previous) / part;
+                    let g = oxel_vehicle::rigid::GRAVITY;
+                    let ideal = ((speed * speed + 2. * g * 0.25).sqrt() - speed) / g;
+                    entrance = Some((crossing(0.05), ideal));
+                }
+                if let Some((start, ideal)) = entrance
+                    && !crossed && previous < 0.30 && drop >= 0.30
+                {
+                    seen.gauges = Some([
+                        ((crossing(0.30) - start) * 1000., "ms fall"),
+                        (ideal * 1000., "ms ideal"),
+                    ]);
+                    crossed = true;
+                }
+                previous = drop;
             }
             let sunk = works.bench(world).on.all.sunk().max(0.);
             seen.graph
@@ -123,7 +148,7 @@ pub fn pipe_flange() -> Scene {
             seen.bodies = bodies_of(&works, world, &forms, first);
         },
     )
-    .cite("ASME B16.5 Class 150 lap joint, 8x M16, 4-brace stop")
+    .cite("ASME B16.5 4-inch Class 150 / M16 substitute")
     .legend("brace stop", "lower flange")
     .x_bounds(Some(0.), Some(LASTS))
     .y_bounds(Some(0.), Some(0.46))
