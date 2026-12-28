@@ -952,7 +952,7 @@ fn a_spill_crosses_the_air_in_profile() {
     let chart = water_chart(
         "fn style_water(w:Water)->vec3f {
         let falling=w.p.z< -0.16 && w.p.y< -0.25 && w.p.y> -2.6;
-        let wall=abs(w.p.z)<0.10 && w.p.y< -0.25 && w.p.y> -2.6 && abs(w.p.x)<0.49;
+        let wall=abs(w.p.z)<0.10 && w.p.y< -0.25 && w.p.y> -2.6;
         return vec3f(select(0.,1.,falling),select(0.,1.,wall),1.);
     }",
     );
@@ -960,27 +960,36 @@ fn a_spill_crosses_the_air_in_profile() {
         .renderer
         .set_style(&stage.gpu, chart, &mut ())
         .unwrap();
-    let camera = Orbit {
-        yaw: std::f64::consts::FRAC_PI_2,
-        target: Location::new(0., -1.25, -0.65),
-        ..view(0., 4.2)
-    };
-    let image = stage.seen(&camera, SIZE, &[]).unwrap();
-    let mut rows = 0;
-    let mut most = 0;
-    let mut area = 0;
-    for y in 0..SIZE[1] {
-        let span = (0..SIZE[0])
-            .filter(|&x| image.get_pixel(x, y)[0] > 220 && image.get_pixel(x, y)[2] > 220)
-            .count();
-        rows = if span >= 3 { rows + 1 } else { 0 };
-        most = most.max(rows);
-        area += span;
+    for sign in [-1., 1.] {
+        let camera = Orbit {
+            yaw: sign * std::f64::consts::FRAC_PI_2,
+            target: Location::new(0., -1.25, -0.65),
+            ..view(0., 4.2)
+        };
+        let image = stage.seen(&camera, SIZE, &[]).unwrap();
+        let mut rows = 0;
+        let mut most = 0;
+        let mut area = 0;
+        for y in 0..SIZE[1] {
+            let span = (0..SIZE[0])
+                .filter(|&x| image.get_pixel(x, y)[0] > 220 && image.get_pixel(x, y)[2] > 220)
+                .count();
+            rows = if span >= 3 { rows + 1 } else { 0 };
+            most = most.max(rows);
+            area += span;
+        }
+        assert!(
+            most >= 140,
+            "a sheet seen in profile covers {most} continuous rows and {area} samples"
+        );
+        // A cut through the last wet column must also end at the lip.
+        let edge = image.pixels().filter(|p| p[1] > 220 && p[2] > 220).count();
+        println!("side {sign}, {most} rows, {area} samples, {edge} samples on the wall");
+        assert!(
+            edge < 25,
+            "a line of water extends down the wall over {edge} pixels"
+        );
     }
-    assert!(
-        most >= 140,
-        "a sheet seen in profile covers {most} continuous rows and {area} samples"
-    );
     // Look back at the ledge from the air behind the stream. The
     // height field must not leave a second, vertical sheet on the wall.
     let under = Orbit {
