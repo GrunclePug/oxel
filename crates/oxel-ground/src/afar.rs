@@ -31,26 +31,50 @@ impl Untouched {
     /// and one that is always full, and last the rise towards +X and +Z in 16 bits each,
     /// high byte first.
     pub fn read(&self, level: u32, low: Key, size: [usize; 2], out: &mut Vec<u8>) {
+        self.read_while(level, low, size, out, || true);
+    }
+
+    /// Like [`Self::read`], but stop when the reader leaves. A cancelled
+    /// rectangle appends nothing.
+    pub fn read_while(
+        &self,
+        level: u32,
+        low: Key,
+        size: [usize; 2],
+        out: &mut Vec<u8>,
+        mut wanted: impl FnMut() -> bool,
+    ) -> bool {
         let [wide, deep] = size.map(|n| n + 2);
         let cell = |k: usize, i: usize| ((low[k] + i as i128 - 1) << level) + ((1 << level) >> 1);
-        let cells: Vec<GroundCell> = (0..wide * deep)
-            .map(|i| self.0.initial([cell(0, i % wide), cell(1, i / wide)]))
-            .collect();
-        let height = |i: usize| cells[i].layer.height() + cells[i].env.snow_depth;
         let across = 2. * CELL * (1_u64 << level) as f64;
+        let start = out.len();
         out.reserve(size[0] * size[1] * TEXEL);
-        for z in 1..deep - 1 {
-            let row = cells.iter().enumerate().skip(z * wide + 1);
-            for (i, cell) in row.take(size[0]) {
-                out.extend(looks(cell));
-                for rise in [
-                    height(i + 1) - height(i - 1),
-                    height(i + wide) - height(i - wide),
-                ] {
-                    out.extend(packed(rise / across).to_be_bytes());
+        // The centred slope only needs three rows. Keep the height and
+        // packed appearance, leaving the other state of each column behind.
+        let mut rows = [(); 3].map(|_| Vec::with_capacity(wide));
+        for z in 0..deep {
+            let [back, here, front] = &mut rows;
+            front.clear();
+            for x in 0..wide {
+                // On a planet even one row can cross many unmade regions.
+                if !wanted() {
+                    out.truncate(start);
+                    return false;
+                }
+                let c = self.0.initial([cell(0, x), cell(1, z)]);
+                front.push((c.layer.height() + c.env.snow_depth, looks(&c)));
+            }
+            if z >= 2 {
+                for x in 1..wide - 1 {
+                    out.extend(here[x].1);
+                    for rise in [here[x + 1].0 - here[x - 1].0, front[x].0 - back[x].0] {
+                        out.extend(packed(rise / across).to_be_bytes());
+                    }
                 }
             }
+            rows.rotate_left(1);
         }
+        true
     }
 }
 
@@ -90,6 +114,64 @@ fn looks(cell: &GroundCell) -> [u8; 12] {
 mod tests {
     use super::*;
     use crate::divide::Scenario;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn leaving_stops_even_the_first_row_of_far_land() {
+        #[derive(Default)]
+        struct Count(AtomicUsize);
+        impl crate::Geology for Count {
+            fn column(&self, _: Key) -> crate::Column {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                crate::Column::default()
+            }
+        }
+        let count = Arc::new(Count::default());
+        let land = Untouched::of(&Site::new(count.clone())).expect("open land");
+        let mut out = vec![7];
+        for limit in [3, 4096] {
+            count.0.store(0, Ordering::Relaxed);
+            let finished = land.read_while(9, [0, 0], [1024, 8], &mut out, || {
+                count.0.load(Ordering::Relaxed) < limit
+            });
+            assert_eq!(count.0.load(Ordering::Relaxed), limit);
+            assert!(!finished);
+            assert_eq!(out, [7]);
+        }
+    }
+
+    #[test]
+    fn every_box_keeps_the_column_and_its_two_centred_slopes() {
+        let land = Untouched::of(&Site::divide(Scenario::ProvingGround, 42)).expect("open land");
+        for level in 0..10 {
+            let low = [-3, 4];
+            let mut rectangle = vec![99];
+            land.read(level, low, [7, 5], &mut rectangle);
+            let mut expected = vec![99];
+            for z in low[1]..low[1] + 5 {
+                for x in low[0]..low[0] + 7 {
+                    let at = |x, z| {
+                        let centre = |v: i128| (v << level) + ((1 << level) >> 1);
+                        land.0.initial([centre(x), centre(z)])
+                    };
+                    let height = |x, z| {
+                        let c = at(x, z);
+                        c.layer.height() + c.env.snow_depth
+                    };
+                    expected.extend(looks(&at(x, z)));
+                    for slope in [
+                        height(x + 1, z) - height(x - 1, z),
+                        height(x, z + 1) - height(x, z - 1),
+                    ] {
+                        expected.extend(
+                            packed(slope / (2. * CELL * f64::from(1 << level))).to_be_bytes(),
+                        );
+                    }
+                }
+            }
+            assert_eq!(rectangle, expected);
+        }
+    }
 
     #[test]
     fn neighbouring_reads_agree_and_know_the_slope() {

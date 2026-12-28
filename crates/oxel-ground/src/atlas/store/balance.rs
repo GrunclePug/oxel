@@ -152,11 +152,18 @@ fn a_crossing_requires_both_sides_in_one_root() -> io::Result<()> {
     assert!(
         store
             .writer
-            .commit(&pair[..1], Transfer::default(), None)
+            .commit(
+                &pair[..1],
+                Transfer::default(),
+                None,
+                &mut Writing::default()
+            )
             .is_err()
     );
     assert_eq!(db.head()?, parent);
-    store.writer.commit(&pair, Transfer::default(), None)?;
+    store
+        .writer
+        .commit(&pair, Transfer::default(), None, &mut Writing::default())?;
     let next = db.head()?;
     assert_eq!(next.version, parent.version + 1);
     assert_eq!(next.parent, parent.root);

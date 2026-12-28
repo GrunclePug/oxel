@@ -65,7 +65,17 @@ fn main() -> anyhow::Result<()> {
         } else {
             // Nobody loses a game to one bad cell. Replays and tests stop at it.
             oxel_ground::mend::forgive();
-            desktop::run(opts)
+            desktop::run(opts)?;
+            // The last window, clock, settings and save are closed. Linux
+            // can now leave like a finished replay, without unloading the
+            // driver under a compiler thread. Errors and other platforms
+            // still go through memory::end and wait for every GPU user.
+            #[cfg(target_os = "linux")]
+            {
+                memory::check()?;
+                oxel_capture::finish_headless()?;
+            }
+            Ok(())
         }
     })?;
     if offscreen {

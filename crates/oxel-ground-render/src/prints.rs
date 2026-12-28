@@ -411,6 +411,10 @@ fn distant(texels: &[Texel], veil: &[[u8; 4]]) -> [[i8; 2]; FAR_EDGE * FAR_EDGE]
         let (x, z) = (i % FAR_EDGE, i / FAR_EDGE);
         let [relief, blur, mark, snow] =
             veil[z / part * TILE_CELLS as usize + x / part].map(f32::from);
+        // Both outputs vanish. Most of a tile lies beside the tyre tracks.
+        if relief == 0. && mark == 0. {
+            return [0; 2];
+        }
         let (mut marks, mut sum, mut squares) = (0., 0., 0.);
         for row in z * WIDE..(z + 1) * WIDE {
             for t in &texels[row * EDGE + x * WIDE..][..WIDE] {

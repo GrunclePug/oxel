@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use std::{
     sync::{
         Arc, Condvar, Mutex, PoisonError, Weak,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread::available_parallelism,
     time::{Duration, Instant},
@@ -68,6 +68,7 @@ pub struct Gpu {
     pub compiling: Arc<Compiling>,
     /// The same for [`Gpu::beside`].
     aside: Arc<Compiling>,
+    closing: Arc<AtomicBool>,
     cache: Arc<cache::Binding>,
     /// Drop last so shutdown waits for the cached texture as well.
     users: Arc<()>,
@@ -192,6 +193,7 @@ impl Gpu {
             adapter,
             rays,
             users: Arc::default(),
+            closing: Arc::default(),
             scans: Arc::default(),
             // The window and the rest of the machine go on meanwhile.
             compiling: Compiling::on(cores().saturating_sub(2)),
@@ -203,6 +205,19 @@ impl Gpu {
     /// so whoever waits until none is left has waited for all of them.
     pub fn users(&self) -> Weak<()> {
         Arc::downgrade(&self.users)
+    }
+    /// The last window has closed. Skip further loading on every copy of this
+    /// device, including background styles. Calls already in the driver
+    /// cannot be interrupted. Wait for [`Self::users`] before unloading it.
+    pub fn stop_loading(&self) {
+        self.closing.store(true, Ordering::Relaxed);
+    }
+    pub(crate) fn loading(&self) -> Result<()> {
+        anyhow::ensure!(
+            !self.closing.load(Ordering::Relaxed),
+            "the window has closed"
+        );
+        Ok(())
     }
     /// The same card for those who compile while others play, on a quarter of the cores for
     /// all of them together.
@@ -292,6 +307,7 @@ impl Gpu {
 /// Run GPU calls that depend on someone's shader, returning the first
 /// validation error instead of panicking.
 pub fn checked<T>(gpu: &Gpu, name: &str, make: impl FnOnce() -> T) -> Result<T> {
+    gpu.loading()?;
     let scope = gpu.device.push_error_scope(ErrorFilter::Validation);
     let made = make();
     match pollster::block_on(scope.pop()) {

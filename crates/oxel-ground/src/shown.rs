@@ -32,6 +32,9 @@ impl Domain {
     /// The first half of [`Self::mesh`], which reads the ground as it is now.
     /// [`Mesh::draw`] is the other one. The world may go on beside it.
     pub fn look(&self, origin: Location, radius_m: f64, detail: u8, out: &mut Mesh) {
+        if out.discard_if_closed() {
+            return;
+        }
         let map = &self.bed.map;
         // Whoever draws the same world at the same time has it as well. A thread
         // that held the lock while it waits for a part might pick up one of those.
@@ -69,6 +72,7 @@ impl Domain {
             serial: map.serial,
             time: self.bed.trace.time,
         };
+        let stop = out.stop.clone();
         let shown = Shown {
             look: Look {
                 map,
@@ -76,13 +80,16 @@ impl Domain {
             },
             index: &index,
             waits: true,
-            stop: None,
+            stop: [stop.as_deref(), None],
             finer,
             news: &news,
             #[cfg(feature = "store")]
             active: Default::default(),
         };
         crate::workers::inside(|| mesh::look_at(origin, radius_m, detail, out, Some(now), &shown));
+        if out.discard_if_closed() {
+            return;
+        }
         out.fresh
             .as_mut()
             .expect("it is there since the start")
@@ -90,17 +97,31 @@ impl Domain {
     }
 }
 impl Mesh {
+    fn discard_if_closed(&mut self) -> bool {
+        if !self
+            .stop
+            .as_ref()
+            .is_some_and(|s| s.load(Ordering::Relaxed))
+        {
+            return false;
+        }
+        self.invalidate();
+        self.vertices.clear();
+        self.changed.clear();
+        true
+    }
     /// Make triangles of what [`Domain::look`] has read. It does nothing without
     /// that. No tick waits for the threads that it takes.
     pub fn draw(&mut self) {
         self.finish(None);
+        self.discard_if_closed();
     }
     /// Like [`Self::draw`], leaving the workers that finish live pictures free.
     /// Run this on a background thread when refining a view that is still in use.
     /// Consumes the grid so a cancelled picture cannot escape half drawn.
     pub fn draw_background(mut self, stop: &AtomicBool) -> Option<Self> {
         self.finish(Some(stop));
-        (!stop.load(Ordering::Relaxed)).then_some(self)
+        (!stop.load(Ordering::Relaxed) && !self.discard_if_closed()).then_some(self)
     }
     /// Whether this grid was sampled from that world.
     pub fn belongs_to(&self, world: &Domain) -> bool {
@@ -111,6 +132,7 @@ impl Mesh {
             return;
         }
         let fresh = self.fresh.take().expect("whoever looks leaves it here");
+        let closing = self.stop.clone();
         crate::workers::beside(stop.is_some(), || {
             let map = &fresh.map;
             let news = Default::default();
@@ -123,7 +145,7 @@ impl Mesh {
                     },
                     index: &fresh.index,
                     waits: false,
-                    stop,
+                    stop: [closing.as_deref(), stop],
                     finer: fresh.finer,
                     news: &news,
                     #[cfg(feature = "store")]
@@ -152,7 +174,8 @@ struct Shown<'a> {
     index: &'a StampIndex,
     /// Whether what nobody has touched can wait.
     waits: bool,
-    stop: Option<&'a AtomicBool>,
+    /// A closed window or a background view that has been replaced.
+    stop: [Option<&'a AtomicBool>; 2],
     finer: usize,
     /// Room for what has changed.
     news: &'a Mutex<News>,
@@ -160,7 +183,10 @@ struct Shown<'a> {
 impl mesh::Land for Shown<'_> {
     type News = News;
     fn cancelled(&self) -> bool {
-        self.stop.is_some_and(|flag| flag.load(Ordering::Relaxed))
+        self.stop
+            .iter()
+            .flatten()
+            .any(|flag| flag.load(Ordering::Relaxed))
     }
     fn finer(&self) -> usize {
         self.finer
@@ -218,6 +244,19 @@ mod tests {
     use super::*;
     use crate::Controls;
     use crate::divide::Scenario;
+
+    #[test]
+    fn closing_between_read_and_draw_discards_the_unfinished_grid() {
+        let world = Domain::new_empty(|_: [f64; 2]| crate::Column::default());
+        let stop = std::sync::Arc::<AtomicBool>::default();
+        let mut grid = Mesh::until(stop.clone());
+        world.look(Location::ZERO, 100., 1, &mut grid);
+        assert!(grid.belongs_to(&world));
+        stop.store(true, Ordering::Relaxed);
+        grid.draw();
+        assert_eq!(grid.owner(), 0);
+        assert!(grid.vertices.is_empty() && grid.changed.is_empty() && grid.pieces.is_empty());
+    }
 
     fn drive(w: &mut Domain, tick: usize) {
         let steer = [0., 0.3, -0.3][tick / 20 % 3];

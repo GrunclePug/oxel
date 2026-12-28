@@ -128,11 +128,23 @@ terrain. A host decides which roots its readers still need.
   the writer. One signal wakes it. A full signal queue already promises a wake, so a later edit
   only replaces that sheet in the pending table. While a root is being
   written the latest pending version wins. An old acknowledgement can
-  release only the revision it covered.
+  release only the revision it covered. A local slot groups automatic
+  writes that start less than a second apart. An explicit flush or
+  orderly exit bypasses the wait. When closing, the writer combines
+  pending edits with the last live sheets. With room for twice the
+  projected file size it leaves history collection for the next visit.
+  A server keeps its own cadence.
 - Open reads the step-8 prefix for each changed tile. The full sheets
-  on the active rings, eight recent sheets and a 4 MiB database page cache
-  are separate. The overview index grows with the changed area. A writer
-  falling behind also needs one entry per distinct outstanding tile.
+  on the active rings and eight recent sheets are separate.
+  `open_slot_until` can interrupt a startup scan or the reads for that
+  first view before attaching the slot. A later stop leaves writes alone.
+  The database page cache has a 4 MiB budget. Local slots use a quarter of their
+  opening size limit, bounded to 4–256 MiB. The writer keeps up to
+  96 MiB of generated values for comparison across successive edits.
+  A quantity that has the same bits throughout a tile occupies one word.
+  Values that vary keep their full precision in column order.
+  The overview index grows with the changed area. A writer falling
+  behind also needs one entry per distinct outstanding tile.
 - As the driver changes tiles the reader looks ahead by 30 moves, up
   to 72 tiles along either axis. At most 32 speculative sheets occupy
   the 64-slot request queue. A turn can discard those requests. When a

@@ -45,6 +45,11 @@ pub fn desktop(game: &Game, frame: &Frame<'_, Field>, elapsed: f64) -> Value {
         .iter()
         .filter_map(|r| r.applied.as_ref())
         .collect();
+    let terrain = json!({
+        "active_tiles":diag.active_tiles,"active_cells":diag.active_cells,
+        "dynamic_tiles":diag.dynamic_tiles,"offscreen_tiles":diag.offscreen_tiles,
+        "refreshed_cells":diag.refreshed_cells,"substeps":diag.substeps
+    });
     json!({
         "map":frame.states[1].map.key,"site":d.site.key,
         "craft":d.craft.key,"driver":driver(game),"epoch":frame.states[1].epoch,"dt":elapsed,"steps":applied.len(),"behind":d.debt,
@@ -54,6 +59,7 @@ pub fn desktop(game: &Game, frame: &Frame<'_, Field>, elapsed: f64) -> Value {
         "systems_ms":frame.passed.iter().map(|r| &*r.took).collect::<Vec<_>>(),
         "applied":applied.iter().map(|h| drive_input(&h.controls)).collect::<Vec<_>>(),
         "mended":oxel_ground::mend::mended(),
+        "terrain":terrain,
         "tick":diag.tick,"speed":diag.speed,"position":game.pose.position.relative_to(game.anchor),
         "camera":d.camera.target.relative_to(game.anchor),
         "heading":heading(game.pose.orientation),

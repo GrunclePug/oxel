@@ -3,9 +3,40 @@
 use super::*;
 use std::path::PathBuf;
 
-impl Writer {
-    pub(super) fn make_room(&self, version: u64, incoming: usize) -> io::Result<()> {
-        let Some((bytes, limit)) = self.db.capacity() else {
+#[derive(Default)]
+pub(super) struct Space {
+    collected_at: u64,
+    written: u64,
+}
+
+impl Space {
+    // Copy-on-write pages are shared by successive roots. Count incoming
+    // objects as well as file growth. A wet trail can write hundreds of
+    // megabytes of history in the usual 64 revisions.
+    fn due(&self, version: u64, bytes: u64, limit: u64, incoming: u64, closing: bool) -> bool {
+        let growth = bytes.saturating_sub(self.collected_at);
+        let pressure = incoming.saturating_mul(4);
+        let next = bytes.saturating_add(pressure);
+        // A collection rewrites pages across the file. Leave it to the
+        // next visit if even doubling the projected use fits this slot.
+        version > 1
+            && (!closing || next > limit / 2)
+            && next >= (limit / 4).min(128 << 20)
+            && (self.collected_at == 0
+                || growth > limit / 64
+                || pressure >= limit - bytes
+                || self.written >= 32 << 20
+                || version.is_multiple_of(64))
+    }
+
+    pub(super) fn make_room(
+        &mut self,
+        db: &WorldStore,
+        version: u64,
+        incoming: usize,
+        closing: bool,
+    ) -> io::Result<()> {
+        let Some((bytes, limit)) = db.capacity() else {
             return Ok(());
         };
         if bytes > limit || incoming as u64 > limit {
@@ -14,27 +45,15 @@ impl Writer {
                 "world save limit reached",
             ));
         }
-        // Leave working room for copy-on-write pages. Collect on the
-        // first crossing, subsequent growth and large incoming batches.
-        // In a stable file also trim every 64 published revisions.
-        use std::sync::atomic::Ordering::Relaxed;
-        let last = self.collected_at.load(Relaxed);
-        let growth = bytes.saturating_sub(last);
-        let pressure = (incoming as u64).saturating_mul(4);
-        if version > 1
-            && bytes.saturating_add(pressure) >= limit / 4
-            && (last == 0
-                || growth > limit / 64
-                || pressure >= limit - bytes
-                || version.is_multiple_of(64))
-        {
-            let generated = self
-                .db
+        if self.due(version, bytes, limit, incoming as u64, closing) {
+            let generated = db
                 .at(0)?
                 .ok_or_else(|| invalid("missing generated world"))?;
-            self.db.collect(&[generated])?;
-            self.collected_at.store(bytes, Relaxed);
+            db.collect(&[generated])?;
+            self.collected_at = bytes;
+            self.written = 0;
         }
+        self.written = self.written.saturating_add(incoming as u64);
         Ok(())
     }
 }
@@ -50,6 +69,21 @@ impl crate::Domain {
         generator: u32,
         limit_bytes: u64,
     ) -> io::Result<Option<PathBuf>> {
+        self.open_slot_until(path, world, seed, generator, limit_bytes, &Arc::default())
+    }
+
+    /// As `open_slot`, with a stop flag for a world still on its opening
+    /// screen. Interruption leaves the domain unattached and unmodified.
+    /// Once the slot is attached the flag has no effect on saves.
+    pub fn open_slot_until(
+        &mut self,
+        path: impl AsRef<Path>,
+        world: u64,
+        seed: u64,
+        generator: u32,
+        limit_bytes: u64,
+        stop: &Arc<AtomicBool>,
+    ) -> io::Result<Option<PathBuf>> {
         if self.store_enabled() {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -60,20 +94,22 @@ impl crate::Domain {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let (db, previous) = WorldStore::open_slot(
+        let (db, previous) = WorldStore::open_slot_until(
             path,
             world,
             seed,
             generator,
             &clouds::schema(),
-            PAGE_CACHE_BYTES,
-            limit_bytes,
+            // A wet trail touches thousands of scattered pages at once.
+            // Keep up to one quarter of the slot in memory while it is open.
+            (
+                (limit_bytes / 4).clamp(PAGE_CACHE_BYTES as u64, 256 << 20) as usize,
+                limit_bytes,
+            ),
+            stop,
         )?;
-        self.attach_store(Store::from_db(
-            self.bed.map.site.clone(),
-            db,
-            clouds::CLOUD,
-        )?)?;
+        let store = Store::from_db(self.bed.map.site.clone(), db, clouds::CLOUD, stop)?;
+        self.attach_store(store, stop)?;
         Ok(previous)
     }
 
@@ -120,6 +156,21 @@ fn the_former_inventory_is_put_aside_before_reading_tiles() -> io::Result<()> {
 }
 
 #[test]
+fn a_wet_trail_releases_old_roots_before_the_next_large_allocation() {
+    let mut space = Space::default();
+    let limit = 2_000_000_000;
+    let small = 68 << 20;
+    let larger = 136 << 20;
+    let incoming = 6 << 20;
+    assert!(!space.due(17, small, limit, incoming, false));
+    assert!(space.due(18, larger, limit, incoming, false));
+    space.collected_at = larger;
+    assert!(!space.due(19, larger, limit, incoming, false));
+    space.written = 6 * incoming;
+    assert!(space.due(24, larger, limit, incoming, false));
+}
+
+#[test]
 fn pressure_releases_intermediate_ticks_before_the_first_64() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut world = crate::Domain::new_empty(|_: [f64; 2]| crate::Column {
@@ -143,10 +194,24 @@ fn pressure_releases_intermediate_ticks_before_the_first_64() -> io::Result<()> 
     assert!(head.version >= 2 && head.version < 64);
     let (bytes, _) = writer.db.capacity().unwrap();
     writer.db.set_limit(bytes * 3)?;
-    writer.make_room(head.version, 1000)?;
+    Space::default().make_room(&writer.db, head.version, 1000, false)?;
     assert_eq!(writer.db.head()?, head);
     assert!(writer.db.at(0)?.is_some());
     assert!(writer.db.at(1)?.is_none());
     writer.db.set_limit(16_000_000)?;
     Ok(())
+}
+
+#[test]
+fn closing_a_busy_slot_leaves_optional_collection_for_next_time() {
+    let space = Space {
+        collected_at: 142_610_432,
+        written: 35_000_000,
+    };
+    let bytes = 213_409_792;
+    let incoming = 6 << 20;
+    let limit = 750_000_000;
+    assert!(space.due(177, bytes, limit, incoming, false));
+    assert!(!space.due(177, bytes, limit, incoming, true));
+    assert!(space.due(177, bytes, bytes + 15_000_000, incoming, true));
 }

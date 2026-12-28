@@ -190,3 +190,39 @@ fn only_one_open_can_replace_a_foreign_slot() -> io::Result<()> {
     assert_eq!(fs::read(winners[0].1.as_ref().unwrap())?, b"foreign");
     Ok(())
 }
+
+#[test]
+fn closing_during_open_never_replaces_the_existing_slot() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("slot");
+    let (db, _) = open(&path)?;
+    write(&db, b"trail")?;
+    let head = db.head()?;
+    drop(db);
+    let before = fs::read(&path)?;
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    // A different seed would normally move this slot aside.
+    let result = WorldStore::open_slot_until(&path, 3, 8, 1, &SCHEMA, (1 << 20, LIMIT), &stop);
+    assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::Interrupted));
+    assert!(fs::read(&path)? == before);
+    assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+    assert_eq!(open(&path)?.0.head()?, head);
+    Ok(())
+}
+
+#[test]
+fn closing_after_verification_still_publishes_the_last_write() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("slot");
+    let stop = std::sync::Arc::default();
+    let (db, _) = WorldStore::open_slot_until(&path, 3, 7, 1, &SCHEMA, (1 << 20, LIMIT), &stop)?;
+    write(&db, b"before")?;
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    write(&db, b"last edit")?;
+    let head = db.head()?;
+    drop(db);
+    let (reopened, old) = open(&path)?;
+    assert!(old.is_none());
+    assert_eq!(reopened.head()?, head);
+    Ok(())
+}

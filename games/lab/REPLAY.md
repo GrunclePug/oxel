@@ -41,6 +41,8 @@ python3 tools/lab/compare.py old/oxel-lab target/play/oxel-lab
 
 Replays begin with generated terrain. `--store DIR` opens and updates slots under that directory. Use a new directory to record from scratch or reuse it to continue. `--no-store` explicitly disables saving. The [terrain film](README.md#watch-the-terrain-survive-a-restart) shows both runs.
 
+The last `--blind` trace includes the terrain detail loaded by the final save. Use `--frames 1` with probes to check a slot without driving. Earlier traces show what the simulation could see on that tick, including any coarse previews.
+
 A script is a list of changes. Each applies before its `tick` and holds until changed again.
 
 ```json

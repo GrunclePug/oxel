@@ -2,7 +2,10 @@
 //! Y up, +Z truck nose. Orientations are local-to-world [x,y,z,w].
 use oxel_hydro::Seam;
 pub use oxel_systems::Location;
-use std::ops::Range;
+use std::{
+    ops::Range,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u32)]
@@ -495,6 +498,7 @@ pub struct TerrainSample {
 /// into the next level is not in them, see [`Self::post`].
 #[derive(Default)]
 pub struct Mesh {
+    pub(crate) stop: Option<Arc<AtomicBool>>,
     pub(crate) owner: u64,
     pub(crate) untouched: Option<crate::Untouched>,
     pub(crate) cache: crate::mesh::Cache,
@@ -513,6 +517,14 @@ pub struct Mesh {
 }
 
 impl Mesh {
+    /// A grid for a view that can close while it is being read. Once set,
+    /// leave the flag set. The grid then discards any unfinished picture.
+    pub fn until(stop: Arc<AtomicBool>) -> Self {
+        Self {
+            stop: Some(stop),
+            ..Self::default()
+        }
+    }
     /// The world the samples came from, 0 before the first.
     pub fn owner(&self) -> u64 {
         self.owner

@@ -100,7 +100,7 @@ struct Frame {
     wind_meta: array<vec4f,4>,   // [u10, fetch_ramp, dir_x, dir_z], [active, var_u, var_c, cutoff_m], [lee_ox, lee_oz, 1/lee_w, side], [drift_u, time_s, 0, 0]
     wind_gusts: array<vec4f,2>,  // 8 f64-anchored phases of oxel_sky::wind::GUSTS
     lee_grid: array<vec4u,64>,   // 32x32 packed u8 upwind lee-shelter grid
-    afar: array<vec4f,20>,       // for each box of far land its low corner, how wide its texels are and one if it is there, then where it begins in the images
+    afar: array<vec4f,20>,       // low corner, texel width and reach in m (zero when absent), then image origin and box centre
     tuning: array<vec4f,8>, // free parameters of the active style
     picture: Picture,       // numbers that a player can turn, by name, see picture.rs
 }
