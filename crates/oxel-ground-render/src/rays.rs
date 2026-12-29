@@ -711,6 +711,11 @@ pub(crate) struct Rays {
     nothing: Tlas,
     /// Shape names in TLAS order, since instances keep the BLAS handle private.
     names: Vec<u64>,
+    /// A picture has traced `tlas` as the one before had built it.
+    reused: bool,
+    /// How many shapes wait for the card to be done with them.
+    #[cfg(test)]
+    held: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     ground: Vec<Option<Laid>>,
     faces: Buffer,
     /// Where each vertex of the ground shows, from the corner of its piece, and its mean colour.
@@ -771,6 +776,9 @@ impl Rays {
             tlas: room(&gpu.device, 1024),
             nothing: room(&gpu.device, 1),
             names: Vec::new(),
+            reused: false,
+            #[cfg(test)]
+            held: Default::default(),
             ground: Vec::new(),
             faces: triangles("Triangles of a piece for rays", &faces),
             places: None,
@@ -1052,6 +1060,7 @@ impl Rays {
             && self.same_instances()
         {
             self.casters.places.clear();
+            self.reused = true;
             return false;
         }
         let Casters {
@@ -1097,11 +1106,32 @@ impl Rays {
             .get_mut_slice(0..count.max(self.names.len()))
             .expect("room for all places");
         self.names.clear();
+        let reused = std::mem::take(&mut self.reused);
+        let mut left = Vec::new();
         let mut places = places.drain(..);
         for slot in slots {
-            *slot = places.next().map(|(name, instance)| {
+            let next = places.next().map(|(name, instance)| {
                 self.names.push(name);
                 instance
+            });
+            let before = std::mem::replace(slot, next);
+            if reused {
+                left.extend(before);
+            }
+        }
+        // wgpu 30 keeps shapes until the picture that built the scene is done, not those that
+        // reuse it. Building the same scene again would free what the card may still trace. The
+        // last picture has been submitted by now, so this waits for it.
+        if !left.is_empty() {
+            #[cfg(test)]
+            let held = {
+                self.held.store(left.len(), Ordering::Relaxed);
+                self.held.clone()
+            };
+            gpu.queue.on_submitted_work_done(move || {
+                drop(left);
+                #[cfg(test)]
+                held.store(0, Ordering::Relaxed);
             });
         }
         cmd.build_acceleration_structures(&entries, [&self.tlas]);
@@ -1122,4 +1152,67 @@ fn room(device: &Device, places: u32) -> Tlas {
         flags: AccelerationStructureFlags::PREFER_FAST_TRACE,
         update_mode: AccelerationStructureUpdateMode::Build,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picture(rays: &mut Rays, gpu: &Gpu, shape: &Caster) -> usize {
+        rays.casters.begin(Location::ZERO);
+        rays.casters.queue.begin(false);
+        rays.casters.place(shape, &Affine3A::IDENTITY);
+        let mut cmd = gpu.device.create_command_encoder(&Default::default());
+        rays.finish_actors(gpu, &mut cmd);
+        rays.build(gpu, &mut cmd);
+        let held = rays.held.load(Ordering::Relaxed);
+        gpu.queue.submit([cmd.finish()]);
+        held
+    }
+
+    #[test]
+    fn a_shape_stays_until_the_pictures_that_trace_it_are_done() {
+        let Ok(gpu) = Gpu::new(&Instance::default(), None) else {
+            return;
+        };
+        let Some(mut rays) = Rays::new(&gpu) else {
+            return;
+        };
+        let corners: [[f32; 3]; 3] = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+        let corners = util::DeviceExt::create_buffer_init(
+            &gpu.device,
+            &util::BufferInitDescriptor {
+                label: Some("Triangle"),
+                contents: bytemuck::cast_slice(&corners),
+                usage: BufferUsages::BLAS_INPUT | BufferUsages::STORAGE,
+            },
+        );
+        let shape = |rays: &mut Rays| {
+            let corners = Corners {
+                buffer: &corners,
+                stride: 12,
+                first: 0,
+                count: 3,
+            };
+            rays.casters.shape(&gpu, "Triangle", corners, &[0, 1, 2])
+        };
+        let mut now = shape(&mut rays);
+        for _ in 0..100 {
+            assert_eq!(
+                picture(&mut rays, &gpu, &now),
+                0,
+                "wgpu holds what it builds"
+            );
+            assert_eq!(picture(&mut rays, &gpu, &now), 0);
+            assert!(rays.reused);
+            now = shape(&mut rays);
+            assert_eq!(
+                picture(&mut rays, &gpu, &now),
+                1,
+                "freed while it is traced"
+            );
+            gpu.wait().unwrap();
+            assert_eq!(rays.held.load(Ordering::Relaxed), 0, "never freed");
+        }
+    }
 }
