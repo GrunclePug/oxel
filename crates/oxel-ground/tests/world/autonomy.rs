@@ -363,7 +363,8 @@ fn sub_repose_snow_restarts_equally_in_archive_and_cache() {
             (-1e-12..melts(TURN)).contains(&late),
             "{late} m of ice are left too long"
         );
-        assert!(away.diagnostics().offscreen_tiles > 0);
+        // Until its first drop the pack melts by itself, without the solver.
+        assert!(away.diagnostics().offscreen_tiles > 0 || away.sampling().held > 0);
     }
     for w in [&near, &away] {
         check_balance(w);
@@ -720,6 +721,19 @@ fn a_step_size_change_as_snow_leaves_the_window_cannot_skip_thaw() {
         (0..256).map(|i| w.sample(cell(i)).snow_swe).sum::<f64>() / 256.
     };
     let initial = mean(&parked);
+    let snowy = |w: &Domain| {
+        let corner = Location::at_cell(p.cell[0] & !15, p.cell[1] & !15);
+        let lies = |i: &i32| {
+            let at = [
+                ((i % 16) as f64 + 0.5) * CELL,
+                0.,
+                ((i / 16) as f64 + 0.5) * CELL,
+            ];
+            w.sample(corner.translated(at)).snow_swe > 0.
+        };
+        (0..256).filter(lies).count() as f64 / 256.
+    };
+    let share = snowy(&parked);
     let mut retired = None;
     let mut changed = None;
     let mut thaw = None;
@@ -759,10 +773,12 @@ fn a_step_size_change_as_snow_leaves_the_window_cannot_skip_thaw() {
     eprintln!("changed={changed:?} retired={retired:?} thaw={thaw:?} max dSWE={worst:e}");
     assert!(changed.is_some() && retired.is_some() && thaw.is_some());
     assert!(retired.unwrap() < thaw.unwrap());
-    // Less than what one of the short steps melts.
+    // The parked world still has the tile in its solver, which gives it its heat once in a
+    // turn. The other melts it evenly, so they are never further apart than one turn.
+    let turn = share * 250. * TURN / 334e6;
     assert!(
-        worst < 250. * DT / 4. / 334e6,
-        "variable-step thaw missed {worst:e} m"
+        worst < turn,
+        "variable-step thaw missed {worst:e} m of {turn:e}"
     );
     check_balance(&retreat);
     check_balance(&parked);

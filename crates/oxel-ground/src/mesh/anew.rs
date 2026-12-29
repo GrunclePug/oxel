@@ -81,7 +81,8 @@ impl Watcher {
                 };
                 if (0..4).any(|q| p.quarters >> q & 1 != 0 && shows(q)) {
                     let [a, b] = [kept, &anew].map(|m| m.post(p, at));
-                    if bytemuck::bytes_of(&a) != bytemuck::bytes_of(&b) {
+                    // Still water and level ground may differ in the sign of a zero.
+                    if a != b {
                         old.push((at, a, b));
                     }
                 }

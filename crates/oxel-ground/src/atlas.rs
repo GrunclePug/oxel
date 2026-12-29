@@ -1889,10 +1889,11 @@ impl Atlas {
         let exact = self.exact_retirement;
         #[cfg(feature = "store")]
         let saving = (self.store.is_some() && !retired.is_empty()).then(std::time::Instant::now);
+        let climate = &self.climate;
         crate::workers::each(&mut retired, 2, |_, (t, archive)| {
             // The heat ledger refers to these precise subcell masses and
             // volumes until the first spill. Rounding could move it earlier.
-            *archive = if exact || t.thermal {
+            *archive = if exact || climate.held(t.key) {
                 Some(Archive::exact(t))
             } else {
                 Archive::encode_with(t, site, next, now, &soil)

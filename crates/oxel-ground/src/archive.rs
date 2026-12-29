@@ -1769,7 +1769,8 @@ mod tests {
                         .all(|i| a.point(w.bed.map.site.initial(cell_key(*k, i)), i) == was[i])
                 );
                 if same {
-                    assert!(Arc::ptr_eq(&a, w.bed.map.dormant.get(k).unwrap()));
+                    // Snow that melts by itself lies here unrounded, copied anew each time.
+                    assert!(again.exact.is_some() || Arc::ptr_eq(&a, again));
                     assert_eq!(look(&w, *k), was);
                 }
                 let after = books(&mut w.inventory()).map(|n| *n);
