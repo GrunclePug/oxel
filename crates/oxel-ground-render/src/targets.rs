@@ -75,9 +75,11 @@ pub fn scene_layout(gpu: &Gpu, traced: bool) -> BindGroupLayout {
         rays,
         material(30),
         material(31),
+        texture_entry(33, FLOAT, TextureViewDimension::D2Array),
+        texture_entry(34, FLOAT, TextureViewDimension::D2),
     ];
-    // The scene and both of its material buffers travel together.
-    let entries = &entries[..entries.len() - 3 * usize::from(!traced)];
+    // The scene, material buffers and coverage maps travel together.
+    let entries = &entries[..entries.len() - 5 * usize::from(!traced)];
     gpu.device
         .create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("Frame and lighting"),
@@ -385,7 +387,7 @@ impl Tables {
         &self,
         device: &Device,
         layout: &BindGroupLayout,
-        casters: Option<(&Tlas, &Buffer, &Buffer)>,
+        casters: Option<super::rays::Shading<'_>>,
         mirror: Option<&TextureView>,
     ) -> BindGroup {
         let view = BindingResource::TextureView;
@@ -426,11 +428,20 @@ impl Tables {
             (29, view(&self.marks)),
             (32, view(&self.afar)),
         ];
-        if let Some((scene, ground, paint)) = casters {
+        if let Some(super::rays::Shading {
+            scene,
+            ground,
+            paint,
+            leaves,
+            grass,
+        }) = casters
+        {
             entries.extend([
                 (25, scene.as_binding()),
                 (30, ground.as_entire_binding()),
                 (31, paint.as_entire_binding()),
+                (33, view(leaves)),
+                (34, view(grass.unwrap_or(&self.reflectance))),
             ]);
         }
         let entries: Vec<_> = entries

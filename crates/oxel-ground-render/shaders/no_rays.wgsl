@@ -16,3 +16,4 @@ fn shade_solid(m: Material, p: vec3f, brush: f32) -> vec4f { return vec4f(shade_
 fn surface_guide(m:Material,n:vec3f,z:f32,share:f32)->vec4f { return vec4f(n,z); }
 fn mirror_light(p:vec3f,n:vec3f,way:vec3f,sky:vec3f)->vec3f {return sky;}
 fn glazing(p:vec3f,outer:vec3f,way:vec3f,sky:vec3f)->vec3f {return sky;}
+fn mirror_trace(p:vec3f,n:vec3f,way:vec3f,sky:vec3f,crowns:bool)->vec3f {return sky;}

@@ -1900,8 +1900,16 @@ impl Renderer {
                 .cast(gpu, cmd, &self.pipelines.bodies, &air, casters);
             let repainted = rays.finish_actors(gpu, cmd);
             let rests = same && rays.rests();
-            if rays.build(gpu, cmd) || resized || repainted {
+            let grass = path.samples != 0 && actors.floored();
+            let changed = grass != rays.grass.active;
+            if changed {
+                rays.grass = crowd_floor::Grass::new(&gpu.device, grass);
+            }
+            let rebuilt = rays.build(gpu, cmd) || resized || repainted;
+            if rebuilt {
                 self.bounce = None;
+            }
+            if rebuilt || changed {
                 self.lit = self.tables.group(
                     &gpu.device,
                     &self.layouts.scene,
@@ -2012,12 +2020,25 @@ impl Renderer {
             under.draw(cmd, &mut self.meter, ground, &around, |p, far| {
                 actors.touch(p, far)
             });
+            let grass = self
+                .rays
+                .as_ref()
+                .map(|r| &r.grass)
+                .filter(|map| frame.lens.w < 0. && map.active);
             let mut on = crowd_floor::Growth {
+                grass,
+                clear: true,
                 under,
                 scene: &self.plain,
                 meter: &mut self.meter,
             };
             actors.grow(gpu, cmd, &s, &mut on);
+            // Even an empty list must retire the previous draw's cover.
+            if on.clear
+                && let Some(map) = grass
+            {
+                drop(map.begin(cmd, on.meter, true));
+            }
         }
         self.meter.lap("grow");
         let plain_light = &self.plain;
@@ -3085,6 +3106,7 @@ mod switches {
             assert_eq!(renderer.shelter.is_some(), rays);
             let path = rays && samples > 0;
             assert_eq!(renderer.bounce.is_some(), path);
+            assert_eq!(renderer.rays.as_ref().is_some_and(|r| r.grass.active), path);
             assert_eq!(renderer.screen.gbuffer.is_some(), path);
             assert_eq!(renderer.screen.shelter.is_some(), rays && !path);
             assert_eq!(renderer.pipelines.laid.is_some(), rays);
@@ -3104,6 +3126,7 @@ mod switches {
                 assert_eq!(ran("Diffuse bounce"), path);
                 assert_eq!(ran("Diffuse finish"), path && samples == 1);
                 assert_eq!(ran("Actor coverage"), path);
+                assert_eq!(ran("Grass in mirrors"), path);
                 assert_eq!(ran("Clouds reproject"), reuse);
                 assert_eq!(ran("Ground for rays"), rays && !mesh.pieces.is_empty());
                 assert_eq!(ran("Pressing plants"), enabled);

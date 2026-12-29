@@ -108,7 +108,7 @@ fn light_base(m: Material, p: vec3f, vis: f32) -> vec3f {
     return light + m.emissive;
 }
 
-fn light_top(m: Material, p: vec3f, vis: f32, primary: bool, raw_light: vec3f) -> vec3f {
+fn light_top(m: Material, p: vec3f, vis: f32, primary: bool, gbuf: bool, raw_light: vec3f) -> vec3f {
     var light = raw_light;
     let outer = m.outer;
     if m.burst > 0. {
@@ -122,7 +122,7 @@ fn light_top(m: Material, p: vec3f, vis: f32, primary: bool, raw_light: vec3f) -
         // Paint is never as even as glass.
         let way = reflect(-view, outer);
         var mirrored = sky_smeared(p, way, 0.02);
-        if primary { mirrored = mirror_light(p, outer, way, mirrored); }
+        if primary { mirrored = mirror_trace(p, outer, way, mirrored, gbuf); }
         light = mix(light, mirrored, clearcoat * m.coat);
         path_weight *= 1. - clearcoat * m.coat;
         keep_mirror(mirrored, clearcoat * m.coat);
@@ -137,9 +137,10 @@ fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
         return globe_light(raw, p);
     }
     let m = surface_material(raw);
-    let primary = path_gloss || path_share > 0.;
+    let gbuf = path_share > 0.;
+    let primary = path_gloss || gbuf;
     let light = light_base(m, p, vis);
-    return light_top(m, p, vis, primary, light);
+    return light_top(m, p, vis, primary, gbuf, light);
 }
 
 /// Radiance leaving an opaque surface at `p`, through the air between `p` and the eye.
@@ -254,14 +255,15 @@ fn gbuffer_glazed(raw: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known:
     }
     let fraction = path_share;
     let vis = sun_across(m, p);
-    let primary = path_gloss || path_share > 0.;
+    let gbuf = path_share > 0.;
+    let primary = path_gloss || gbuf;
     var light = light_base(resolved, p, vis);
     if any(glaze_weight > vec3f(0.)) {
         let v = normalize(frame.eye.xyz - p);
         let way = reflect(-v, resolved.n);
         light += (glazing(p, resolved.outer, way, glaze_sky) - glaze_sky) * glaze_weight;
     }
-    light = style_air(p, light_top(resolved, p, vis, primary, light));
+    light = style_air(p, light_top(resolved, p, vis, primary, gbuf, light));
     if frame.lens.w < 0. {
         share = dot(path_weight * transmission(p - frame.eye.xyz), vec3f(0.2126, 0.7152, 0.0722));
         if share > 0. {
