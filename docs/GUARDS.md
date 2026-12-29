@@ -51,6 +51,7 @@ world snapshot, propagation paths and mixer as a live game.
 
 # Vehicle coats
 
+- `oxel-coat` → `an_outside_face_needs_no_shadow_rays` checks the open sky above a face and the shadow of a second plate added above it. `a_curved_skin_keeps_every_open_direction` checks a drum against tracing each ray.
 - `oxel-coat` → `skimming_water_leaves_the_roof_out_of_the_scan` compares a tall box entering and leaving a pond with direct queries. It checks the same transfer of water and bounds the number of tile masks used near the waterline.
 - `oxel-coat` → `skipping_pinned_spots_keeps_each_departure_in_order` compares a wet, muddy panel against a serial pass with all its spots examined at 30, 60 and 144 Hz. Every departing piece must have the same contents, position, velocity and time, in the same order.
 - `oxel-coat` → `sparse_rounds_refresh_both_ends_in_tile_order` compares the saved coat and surface thickness after a few transfers against a full refresh, including a new tile and repeated transfers in reverse order.
