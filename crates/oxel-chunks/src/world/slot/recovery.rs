@@ -9,6 +9,8 @@ pub(super) struct Preview {
     stop: Arc<AtomicBool>,
     source: FileBackend,
     changes: Mutex<Changes>,
+    #[cfg(test)]
+    reads: Arc<AtomicU64>,
 }
 
 #[derive(Debug)]
@@ -20,6 +22,33 @@ struct Changes {
 
 impl Preview {
     pub(super) fn new(file: &File, stop: &Arc<AtomicBool>) -> io::Result<Self> {
+        #[cfg(test)]
+        {
+            Self::counting(file, stop, Arc::default())
+        }
+        #[cfg(not(test))]
+        {
+            let source = exclusive(file.try_clone()?)?;
+            let len = source.len()?;
+            let changes = Mutex::new(Changes {
+                original: len,
+                len,
+                writes: Vec::new(),
+            });
+            Ok(Self {
+                source,
+                changes,
+                stop: stop.clone(),
+            })
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn counting(
+        file: &File,
+        stop: &Arc<AtomicBool>,
+        reads: Arc<AtomicU64>,
+    ) -> io::Result<Self> {
         let source = exclusive(file.try_clone()?)?;
         let len = source.len()?;
         let changes = Mutex::new(Changes {
@@ -31,6 +60,7 @@ impl Preview {
             source,
             changes,
             stop: stop.clone(),
+            reads,
         })
     }
 }
@@ -65,6 +95,8 @@ impl StorageBackend for Preview {
         let n = end.min(view.original).saturating_sub(at) as usize;
         if n > 0 {
             self.source.read(at, &mut out[..n])?;
+            #[cfg(test)]
+            self.reads.fetch_add(n as u64, Relaxed);
         }
         out[n..].fill(0);
         for (off, data) in &view.writes {
@@ -93,16 +125,11 @@ impl StorageBackend for Preview {
     }
 }
 
-pub(super) fn probe(
-    file: &File,
-    root: Digest,
-    cache: usize,
-    stop: &Arc<AtomicBool>,
-) -> io::Result<bool> {
+pub(super) fn probe_on(preview: Preview, root: Digest, cache: usize) -> io::Result<bool> {
     let db = Database::builder()
         .set_cache_size(cache)
         .set_check_integrity_on_open(true)
-        .create_with_backend(Preview::new(file, stop)?)
+        .create_with_backend(preview)
         .map_err(io::Error::other)?;
     matches(&db, root)
 }
