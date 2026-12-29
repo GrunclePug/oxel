@@ -133,9 +133,9 @@ fn trail_at(groups:u32, p:vec3f, torn:f32)->Trail {
                     out.haze=max(out.haze,vec2f(haze,-haze));
                     // Rotate the analytic eddy gradient from wind (east, north, up) into
                     // world (x, y, z) so protruding billows catch direct sunlight.
-                    let n=frame.deck[1].yz;
+                    let bearing=frame.deck[1].yz;
                     let grad=0.65*coarse.xyz+0.35*detail.xyz;
-                    let grad_w=vec3f(grad.y*n.x-grad.x*n.y,grad.z,grad.x*n.x+grad.y*n.y);
+                    let grad_w=vec3f(grad.y*bearing.x-grad.x*bearing.y,grad.z,grad.x*bearing.x+grad.y*bearing.y);
                     let bump=grad_w/(length(grad_w)+2.5);
                     let along=dot(offset/wide+0.65*bump,frame.solar.xyz);
                     let column=abs(load)*wide*1.77245*exp(min(0.,along*along-d*d));
