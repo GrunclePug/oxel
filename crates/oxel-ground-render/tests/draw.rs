@@ -885,6 +885,89 @@ fn cloud_rims_stay_bright_and_band_limited() {
     assert_eq!(good, image.pixels().len(), "rim or band-limit check failed");
 }
 
+/// Dense smoke and dust plumes must break up into turbulent clefts and lobes
+/// along their outer rim instead of presenting a smooth capsule or ball, while
+/// staying strictly inside their 2.5*wide bounding sphere.
+#[test]
+fn smoke_and_dust_edges_break_up_into_turbulent_billows() {
+    use oxel_ground::sky::billows::{Cargo, bricks::Changes};
+    let mut stage = Stage::new();
+    let style = Style {
+        name: "Smoke and dust billows".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f {
+            let a=frame.trail_puffs[0];
+            let has=frame.trail_puffs[1];
+            if a.w<=0. || abs(has.w)<=1e-6 { return vec3f(0.,0.,1.); }
+            let ang=6.2831853*uv.x;
+            let dy=(uv.y-0.5)*1.4*a.w;
+            let rad=sqrt(max(0.,1.55*1.55*a.w*a.w-dy*dy));
+            let p=a.xyz+vec3f(cos(ang)*rad,dy,sin(ang)*rad);
+            let hit=trail_at(1u,p,1.);
+            let miss=trail_at(1u,a.xyz+vec3f(2.6*a.w,0.,0.),1.);
+            let leak=select(0.,1.,miss.haze.x>1e-6 || miss.haze.y>1e-6);
+            let dens=select(hit.haze.x,hit.haze.y,has.w<0.);
+            return vec3f(
+                saturate(3.0*dens/max(abs(has.w),1e-4)),
+                saturate(hit.shade*0.15),
+                leak
+            );
+        }"
+        .into(),
+        ..Style::natural()
+    };
+    let gpu = stage.gpu.clone();
+    stage.renderer.set_style(&gpu, style, &mut ()).unwrap();
+    for (name, cargo, force, heat) in [
+        ("smoke", Cargo::Smoke(0.5), [0.; 3], 2e6),
+        ("dust", Cargo::Dust(40.), [0., 2e4, 0.], 0.),
+    ] {
+        let clouds = stage.world.clouds();
+        let mut local = Changes::new(clouds.pattern.age() - 1.);
+        let source = clouds.blow(Location::new(0., 60., 0.), force, 5., [heat, 0.]);
+        local.stir(
+            &clouds,
+            &Default::default(),
+            1.,
+            std::iter::once((source, cargo)),
+        );
+        let sky = Skylight {
+            day: None,
+            clouds,
+            pace: 1.,
+            blows: vec![],
+            changes: Some(std::sync::Arc::new(local)),
+            habit: Default::default(),
+            look: Default::default(),
+            snow: 0.,
+            shroud: None,
+            eye: Location::ZERO,
+            time: 0.,
+        };
+        stage.renderer.follow(&gpu, Some(&sky), true);
+        let image = stage.image();
+        let total = image.pixels().len();
+        let leaks = image.pixels().filter(|p| p.0[2] > 0).count();
+        let clefts = image.pixels().filter(|p| p.0[0] == 0).count();
+        let lobes = image.pixels().filter(|p| p.0[0] > 80).count();
+        let (mut g_min, mut g_max) = (255u8, 0u8);
+        for p in image.pixels() {
+            if p.0[0] > 0 {
+                g_min = g_min.min(p.0[1]);
+                g_max = g_max.max(p.0[1]);
+            }
+        }
+        assert_eq!(leaks, 0, "{name} leaked outside 2.5*wide bounding ball");
+        assert!(
+            clefts * 20 >= total && lobes * 20 >= total,
+            "{name} rim did not break into clefts ({clefts}/{total}) and lobes ({lobes}/{total})"
+        );
+        assert!(
+            g_max.saturating_sub(g_min) > 20,
+            "{name} billow self-shadowing relief too flat: {g_min}..{g_max}"
+        );
+    }
+}
+
 #[test]
 fn a_cloud_shows_before_water_and_not_behind_it() {
     // Haze ended at the bed and shone through whatever water lay before it.

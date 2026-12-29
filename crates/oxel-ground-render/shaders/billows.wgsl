@@ -111,23 +111,37 @@ fn trail_at(groups:u32, p:vec3f, torn:f32)->Trail {
             let dries=mix(has.xy,other.xy,s)*share;
             out.dries=select(out.dries,dries,abs(dries)>abs(out.dries));
             if load!=0. && far<2.5*wide {
-                // Roll the rim on the scale of a chimney. The wind chart
-                // carries the eddies with the plume as the eye moves.
+                // Multi-scale wind-advected billows matching plume width without
+                // wrap seams (32, 80 and 160 m all divide 3200 m evenly).
                 let at=deck_place(p.xz,p.y);
-                let eddy=select(128.,64.,load<0.);
-                let q=vec3f(at.xy*billows_wide(),p.y-6400.*frame.deck[3].z)/eddy;
-                let roll=textureSampleLevel(noise_volume,pack_sampler,q,0.);
-                let fine=textureSampleLevel(noise_volume,pack_sampler,2.6*q+0.04*roll.xyz,0.).w;
-                let r=far/wide;
-                let roll_out=select(1.,1.8,load<0.);
-                let d=max(0.,r+roll_out*(0.32*roll.w+0.17*fine));
-                let haze=load*exp(-d*d)*(1.-smoothstep(1.7,2.5,r));
-                out.haze=max(out.haze,vec2f(haze,-haze));
-                // The Gaussian column in front of this point is short
-                // on the sunny face and nearly complete on the back.
-                let along=dot(offset,frame.solar.xyz)/wide;
-                let column=abs(load)*wide*1.77245*exp(min(0.,along*along-d*d));
-                out.shade=max(out.shade,column*(1.-smoothstep(-1.3,1.3,along)));
+                let rise=select(16000.,6400.,load<0.)*frame.deck[3].z;
+                let base_p=vec3f(at.xy*billows_wide(),p.y-rise);
+                let w_hi=smoothstep(5.,18.,wide);
+                let n_fine=textureSampleLevel(noise_volume,pack_sampler,base_p/32.,0.);
+                let n_mid=textureSampleLevel(noise_volume,pack_sampler,base_p/80.,0.);
+                let n_wide=textureSampleLevel(noise_volume,pack_sampler,base_p/160.,0.);
+                let coarse=mix(n_mid,n_wide,w_hi);
+                let detail=mix(n_fine,n_mid,w_hi);
+                let shaped=select(offset,vec3f(offset.x,offset.y*1.25,offset.z),load<0.);
+                let r=length(shaped)/wide;
+                let turb=0.65*coarse.w+0.35*detail.w;
+                let amp=select(0.58,0.72,load<0.);
+                let d=max(0.,r+amp*turb);
+                let edge=(1.-smoothstep(1.05,2.05,d))*(1.-smoothstep(2.1,2.5,r));
+                let haze=load*exp(-1.15*d*d)*edge;
+                if abs(haze)>1e-6 {
+                    out.haze=max(out.haze,vec2f(haze,-haze));
+                    // Rotate the analytic eddy gradient from wind (east, north, up) into
+                    // world (x, y, z) so protruding billows catch direct sunlight.
+                    let n=frame.deck[1].yz;
+                    let grad=0.65*coarse.xyz+0.35*detail.xyz;
+                    let grad_w=vec3f(grad.y*n.x-grad.x*n.y,grad.z,grad.x*n.x+grad.y*n.y);
+                    let bump=grad_w/(length(grad_w)+2.5);
+                    let along=dot(offset/wide+0.65*bump,frame.solar.xyz);
+                    let column=abs(load)*wide*1.77245*exp(min(0.,along*along-d*d));
+                    let crevice=max(0.,0.65*turb);
+                    out.shade=max(out.shade,column*(1.-smoothstep(-1.3,1.3,along))+0.7*crevice);
+                }
             }
         }
     }
@@ -364,8 +378,8 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
             if haze>0. {
                 // Dry grains attenuate with the droplets but return less
                 // light. Coarse sand scatters more red than blue.
-                let tint=(trail.haze.x*vec3f(0.092,0.094,0.098)
-                         +trail.haze.y*vec3f(0.21,0.14,0.075))/haze;
+                let tint=(trail.haze.x*vec3f(0.11,0.112,0.118)
+                         +trail.haze.y*vec3f(0.25,0.18,0.105))/haze;
                 let shaft=frame.deck[4].rgb*deck_sunlit(turns,depth+trail.shade);
                 let diffuse=(above+0.25*below)/(1.+0.45*trail.shade);
                 sent=mix(sent,tint*(shaft+diffuse),haze/thick);

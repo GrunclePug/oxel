@@ -366,6 +366,98 @@ impl Wakes {
         }
     }
 
+    /// A ground blast throws a rolling radial skirt of dust around the crater
+    /// plus a shorter central plume, conserving total dust mass across step rates.
+    pub(super) fn blast_skirt(
+        &mut self,
+        lasts: f64,
+        blow: Blow,
+        kg_per_s: f64,
+        around: impl Fn(f64) -> Around,
+    ) {
+        let kg = kg_per_s * lasts;
+        if !(lasts > 0. && blow.wide > 0. && kg > 0.)
+            || !blow
+                .at
+                .into_iter()
+                .chain(blow.force)
+                .chain([lasts, blow.wide, kg_per_s, kg, blow.heat, blow.vapour])
+                .all(f64::is_finite)
+        {
+            return;
+        }
+        let z_center = blow.at[2] + (0.60 * blow.wide).max(0.5);
+        let z_skirt = blow.at[2] + (0.35 * blow.wide).max(0.4);
+        let center_air = around(z_center);
+        let skirt_air = around(z_skirt);
+        if center_air.density() < 1e-6 || skirt_air.density() < 1e-6 {
+            return;
+        }
+        let imp = long(blow.force) * lasts;
+
+        // Standalone central crater dome (25% of dust mass, rate-invariant impulse)
+        // capped near the skirt's upward speed so it crowns the blast without detaching.
+        let w_center = (0.55 * blow.wide).max(0.25);
+        let center_mass = center_air.density() * PI * NEAR * w_center * w_center * w_center;
+        let v_center = (0.12 * imp / center_mass).clamp(1.2, 4.2);
+        let mut center = Puff::new([blow.at[0], blow.at[1], z_center], w_center);
+        center.mass = center_mass;
+        center.push = [0., 0., center_mass * v_center];
+        center.heat = blow.heat * lasts;
+        center.vapour = blow.vapour * lasts;
+        center.cargo = Cargo::Dust(0.25 * kg);
+        self.rows.push(Row {
+            puffs: vec![center],
+            from: center.at,
+            filled: 0.,
+            blows: false,
+        });
+
+        // Rolling ground-hugging base-surge ring (75% of dust mass, 8 linked segments).
+        const SQRT_HALF: f64 = std::f64::consts::FRAC_1_SQRT_2;
+        const RING: [[f64; 2]; 8] = [
+            [1., 0.],
+            [SQRT_HALF, SQRT_HALF],
+            [0., 1.],
+            [-SQRT_HALF, SQRT_HALF],
+            [-1., 0.],
+            [-SQRT_HALF, -SQRT_HALF],
+            [0., -1.],
+            [SQRT_HALF, -SQRT_HALF],
+        ];
+        let r_ring = (0.65 * blow.wide).max(0.4);
+        let w_skirt = (0.40 * blow.wide).max(0.25);
+        let arc = 2. * PI * r_ring / RING.len() as f64;
+        let lobe_mass = skirt_air.density() * PI * w_skirt * w_skirt * arc;
+        let v_rad = (imp / (RING.len() as f64 * lobe_mass)).clamp(5., 22.);
+        let v_up = 0.22 * v_rad;
+        let lobes = RING.len() + 1;
+        let kg_lobe = 0.75 * kg / lobes as f64;
+        let mut puffs = Vec::with_capacity(lobes);
+        for k in 0..lobes {
+            let [cx, cy] = RING[k % RING.len()];
+            let mut puff = Puff::new(
+                [blow.at[0] + r_ring * cx, blow.at[1] + r_ring * cy, z_skirt],
+                w_skirt,
+            );
+            puff.linked = k + 1 < lobes;
+            puff.mass = lobe_mass;
+            puff.push = [
+                lobe_mass * v_rad * cx,
+                lobe_mass * v_rad * cy,
+                lobe_mass * v_up,
+            ];
+            puff.cargo = Cargo::Dust(kg_lobe);
+            puffs.push(puff);
+        }
+        self.rows.push(Row {
+            puffs,
+            from: [blow.at[0], blow.at[1], z_skirt],
+            filled: 0.,
+            blows: false,
+        });
+    }
+
     /// Keep unlike sources separate even at the same place. A ship can
     /// cross a cloud with its engines running and lift dust on landing.
     fn feed(&mut self, lasts: f64, blow: Blow, cargo: Cargo, air: Around) {
@@ -376,6 +468,9 @@ impl Wakes {
         let known = (0..self.rows.len())
             .filter(|&i| {
                 !self.rows[i].blows
+                    // Impulsive blast rows stay closed (filled == 0 with mass > 0)
+                    // so later dust sources never hijack or merge into their rings.
+                    && (self.rows[i].filled > 0. || self.rows[i].puffs[0].mass == 0.)
                     && self.rows[i].puffs[0].cargo.same(cargo)
                     && near(&self.rows[i]) < 100. + 3e3 * lasts
             })
@@ -494,7 +589,12 @@ impl Row {
             return;
         }
         let last = self.puffs.last().map_or(blow.at, |puff| puff.at);
-        if self.puffs.is_empty() || self.filled >= OFTEN || long(off(blow.at, last)) >= EACH {
+        let (often, each) = if matches!(cargo, Cargo::Smoke(_)) {
+            (0.6, (2.5 * blow.wide).clamp(6., EACH))
+        } else {
+            (OFTEN, EACH)
+        };
+        if self.puffs.is_empty() || self.filled >= often || long(off(blow.at, last)) >= each {
             if let Some(puff) = self.puffs.last_mut() {
                 puff.linked = true;
             }
@@ -522,6 +622,10 @@ impl Row {
         more.mass = density * area * long(apart).max(floor) * lasts;
         more.cargo = cargo.with_mass(cargo.mass() * lasts);
         more.push = blow.force.map(|f| f * lasts);
+        if force == 0. && blow.heat > 0. && matches!(cargo, Cargo::Smoke(_)) {
+            // Buoyant fire gas leaves the source moving upward at its plume speed.
+            more.push[2] += more.mass * speed;
+        }
         more.heat = blow.heat * lasts;
         more.vapour = blow.vapour * lasts;
         let puff = self.puffs.last_mut().expect("one was just added");
@@ -584,14 +688,21 @@ impl Row {
                 speed
             };
             let across = (speed * speed - along * along).max(0.).sqrt();
-            let mixes = ALONG * along + ACROSS * across + (air.stirs * puff.wide).cbrt();
-            puff.mass += density * 2. * PI * puff.wide * length * mixes * dt;
+            let shear = ALONG * along + ACROSS * across;
+            let turb = (air.stirs * puff.wide).cbrt();
+            let area = density * 2. * PI * puff.wide * length;
+            let m0 = puff.mass;
+            // Integrate shear entrainment (dm/dt ~ 1/m) analytically across dt so fast
+            // blast skirts stay rate-invariant across 15, 60 and 240 Hz steps.
+            let m1 = (m0 * m0 + 2. * m0 * area * shear * dt).sqrt() + area * turb * dt;
+            let m_eff = 0.5 * (m0 + m1);
+            puff.mass = m1;
             puff.push[2] += air.gravity * (puff.heat / (CP * air.t) + 0.61 * puff.vapour) * dt;
-            let rises = puff.push[2] / puff.mass * dt;
+            let rises = puff.push[2] / m_eff * dt;
             // What rises gets as cold as it would, and the air around it does not.
-            puff.heat -= puff.mass * CP * air.firm * rises;
+            puff.heat -= m_eff * CP * air.firm * rises;
             for k in 0..3 {
-                puff.at[k] += puff.push[k] / puff.mass * dt;
+                puff.at[k] += puff.push[k] / m_eff * dt;
             }
             if let Cargo::Dust(_) = puff.cargo {
                 // Coarse dust falls relative to the rising air and settles.
@@ -621,7 +732,12 @@ impl Row {
             // The last one is still being filled.
             let open = self.blows && i + 2 == self.puffs.len();
             let whole = a.fades.is_none() && b.fades.is_none();
-            if a.linked && !open && whole && long(off(a.at, b.at)) < NEAR * a.wide.min(b.wide) {
+            let near = if matches!(a.cargo, Cargo::Smoke(_)) {
+                0.45
+            } else {
+                NEAR
+            };
+            if a.linked && !open && whole && long(off(a.at, b.at)) < near * a.wide.min(b.wide) {
                 self.puffs[i] = a.joined(b);
                 self.puffs.remove(i + 1);
             } else {
@@ -945,5 +1061,171 @@ mod tests {
             last = now;
         }
         assert!(handed > 3, "{handed}");
+    }
+
+    /// A rising fire plume stays one linked column across frame rates instead of
+    /// snowballing into a single detached top ball.
+    #[test]
+    fn smoke_column_rises_continuously_without_lumping_into_one_top_ball() {
+        for wind in [0., 1.5] {
+            let mut tops = Vec::new();
+            for hz in [15, 60, 240] {
+                let dt = 1. / f64::from(hz);
+                let mut wakes = Wakes::default();
+                for step in 0..20 * hz {
+                    let fire = Blow {
+                        at: [-wind * f64::from(step + 1) * dt, 0., 0.5],
+                        wide: 3.,
+                        heat: 2e6,
+                        ..Blow::default()
+                    };
+                    wakes.gather(dt, std::iter::once((fire, Cargo::Smoke(0.2))), fair);
+                    wakes.live(dt, fair);
+                }
+                assert!(wakes.valid());
+                let puffs: Vec<_> = wakes.puffs().collect();
+                let smoke: f64 = puffs.iter().map(|p| p.cargo.mass()).sum();
+                assert!((smoke - 4.).abs() < 1e-9, "wind={wind} hz={hz}: {smoke}");
+                let linked = puffs.iter().filter(|p| p.linked).count();
+                let need = if wind == 0. { 10 } else { 7 };
+                assert!(
+                    linked >= need,
+                    "wind={wind} hz={hz}: only {linked} linked puffs"
+                );
+                let top = puffs[0];
+                assert!(top.at[2] > 15., "wind={wind} hz={hz}: top_z={}", top.at[2]);
+                assert!(top.wide < 16., "wind={wind} hz={hz}: top wide={}", top.wide);
+                tops.push(top.at[2]);
+            }
+            for &top_z in &tops[1..] {
+                assert!(
+                    (tops[0] / top_z - 1.).abs() < 0.05,
+                    "wind={wind}: 15/60/240 Hz top_z drifted {tops:?}"
+                );
+            }
+        }
+    }
+
+    /// A ground blast creates a closed linked rolling dust skirt around all four
+    /// quadrants plus a rate-invariant central plume while conserving total dust mass.
+    #[test]
+    fn blast_dust_forms_a_rolling_ground_skirt_and_conserves_mass() {
+        let mut radii = Vec::new();
+        let mut centers = Vec::new();
+        for hz in [15, 60, 240] {
+            let dt = 1. / f64::from(hz);
+            let mut wakes = Wakes::default();
+            let blast = Blow {
+                at: [0., 0., 0.],
+                wide: 4.,
+                force: [0., 0., 6000. / dt],
+                heat: 0.,
+                vapour: 0.,
+            };
+            wakes.blast_skirt(dt, blast, 40. / dt, fair);
+            wakes.live(dt, fair);
+            for _ in 1..(3 * hz / 2) {
+                wakes.live(dt, fair);
+            }
+            assert!(wakes.valid());
+            let puffs: Vec<_> = wakes.puffs().collect();
+            let mass: f64 = puffs.iter().map(|p| p.cargo.mass()).sum();
+            assert!((mass - 40.).abs() < 1e-9, "hz={hz}: mass={mass}");
+            let skirt: Vec<_> = puffs
+                .iter()
+                .filter(|p| p.at[0].hypot(p.at[1]) > 4.5 && p.haze() < 0.)
+                .collect();
+            assert!(skirt.len() >= 8, "hz={hz}: skirt len {}", skirt.len());
+            assert!(skirt.iter().any(|p| p.at[0] > 4.5));
+            assert!(skirt.iter().any(|p| p.at[0] < -4.5));
+            assert!(skirt.iter().any(|p| p.at[1] > 4.5));
+            assert!(skirt.iter().any(|p| p.at[1] < -4.5));
+            assert!(
+                skirt.iter().all(|p| p.at[2] < 4.5),
+                "skirt rose too high: {:?}",
+                skirt.iter().map(|p| p.at[2]).collect::<Vec<_>>()
+            );
+            let center = puffs
+                .iter()
+                .find(|p| p.at[0].hypot(p.at[1]) < 0.5 && p.haze() < 0.)
+                .expect("central crater plume");
+            let skirt_top = skirt.iter().map(|p| p.at[2] + p.wide).fold(0., f64::max);
+            assert!(
+                center.at[2] - center.wide <= skirt_top,
+                "hz={hz}: central dome ({:.2} ± {:.2}) detached above skirt top {skirt_top:.2}",
+                center.at[2],
+                center.wide
+            );
+            centers.push(center.at[2]);
+            let mean_r =
+                skirt.iter().map(|p| p.at[0].hypot(p.at[1])).sum::<f64>() / skirt.len() as f64;
+            radii.push(mean_r);
+        }
+        for &r in &radii[1..] {
+            assert!(
+                (radii[0] / r - 1.).abs() < 0.05,
+                "15/60/240 Hz skirt radius drifted: {radii:?}"
+            );
+        }
+        for &z in &centers[1..] {
+            assert!(
+                (centers[0] / z - 1.).abs() < 0.05,
+                "15/60/240 Hz central plume height drifted: {centers:?}"
+            );
+        }
+    }
+
+    /// Repeated blasts and concurrent nearby dust sources must never hijack or
+    /// link into an existing blast skirt ring, and non-finite inputs are ignored.
+    #[test]
+    fn repeated_blasts_and_nearby_dust_do_not_hijack_skirt_rings() {
+        let dt = 1. / 60.;
+        let mut wakes = Wakes::default();
+        let blast = Blow {
+            at: [0., 0., 0.],
+            wide: 4.,
+            force: [0., 0., 600. / dt],
+            heat: 0.,
+            vapour: 0.,
+        };
+        let bad = Blow {
+            force: [0., 0., f64::NAN],
+            ..blast
+        };
+        wakes.blast_skirt(dt, bad, 40. / dt, fair);
+        wakes.blast_skirt(f64::INFINITY, blast, 40. / dt, fair);
+        wakes.blast_skirt(dt, blast, f64::INFINITY, fair);
+        assert!(wakes.puffs().next().is_none());
+
+        // Two blasts in the same tick plus a nearby continuous dust source.
+        wakes.blast_skirt(dt, blast, 40. / dt, fair);
+        wakes.blast_skirt(dt, blast, 40. / dt, fair);
+        let nearby = Blow {
+            at: [1., 0., 1.],
+            wide: 3.,
+            force: [0., 0., 400.],
+            heat: 0.,
+            vapour: 0.,
+        };
+        wakes.gather(dt, std::iter::once((nearby, Cargo::Dust(6.))), fair);
+        wakes.live(dt, fair);
+
+        // Consecutive-tick blast at the same spot alongside the continuous dust.
+        wakes.blast_skirt(dt, blast, 40. / dt, fair);
+        wakes.gather(dt, std::iter::once((nearby, Cargo::Dust(6.))), fair);
+        wakes.live(dt, fair);
+
+        assert!(wakes.valid());
+        let expected_mass = 3. * 40. + 2. * 6. * dt;
+        let total: f64 = wakes.puffs().map(|p| p.cargo.mass()).sum();
+        assert!(
+            (total - expected_mass).abs() < 1e-9,
+            "mass mismatch: {total} vs {expected_mass}"
+        );
+        // Three blasts produce 3 rings (9 puffs each) + 3 standalone centers (1 puff each)
+        // + 1 continuous dust row (1 puff) = 7 rows, none merged across rings.
+        assert_eq!(wakes.rows.len(), 7, "rows merged or hijacked");
+        let rings = wakes.rows.iter().filter(|r| r.puffs.len() == 9).count();
+        assert_eq!(rings, 3, "expected 3 intact 9-puff rings, got {rings}");
     }
 }

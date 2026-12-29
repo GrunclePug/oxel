@@ -390,6 +390,7 @@ pub struct Field {
     heaven: Tuned<weather::Tuning>,
     pub(crate) fires: Vec<weather::Source>,
     sources: Vec<weather::Source>,
+    blasts: Vec<weather::Source>,
     /// What covers the planet, and what of that it has been told.
     planet: Tuned<Covering>,
     terrain_cover: Covering,
@@ -526,6 +527,7 @@ impl Field {
             heaven: Tuned::default(),
             fires: vec![],
             sources: vec![],
+            blasts: vec![],
             terrain_cover: *planet,
             planet,
             covered: 0,
@@ -639,6 +641,7 @@ impl Field {
     fn reset(&mut self, map: &'static Map, site: &'static Site) {
         self.fires.clear();
         self.sources.clear();
+        self.blasts.clear();
         self.link = None;
         self.report.remote = None;
         self.report.notice = None;
@@ -876,6 +879,7 @@ impl Field {
             }
         };
         self.sources.clear();
+        self.blasts.clear();
         let left = Left {
             fires: replace(&mut self.fires, next.fires),
             changes: replace(&mut self.report.changes, next.changes),
@@ -1033,7 +1037,7 @@ impl Field {
             self.sources
                 .push(weather::Source::dust(at, radius, push, dust));
         }
-        if self.sources.is_empty() && self.report.changes.is_none() {
+        if self.sources.is_empty() && self.blasts.is_empty() && self.report.changes.is_none() {
             return;
         }
         let mut clouds = weather::local(&self.world, &self.report.map.climate, &self.heaven);
@@ -1044,7 +1048,7 @@ impl Field {
             s.cargo != oxel_ground::sky::billows::Cargo::Passage
                 || clouds.cover > 0. && s.at.local[1] + s.radius >= clouds.base
         });
-        if self.sources.is_empty() && self.report.changes.is_none() {
+        if self.sources.is_empty() && self.blasts.is_empty() && self.report.changes.is_none() {
             return;
         }
         let local = self
@@ -1052,6 +1056,12 @@ impl Field {
             .changes
             .get_or_insert_with(|| Arc::new(Changes::new(clouds.pattern.age() - dt)));
         self.world.update_clouds(local, |air| {
+            for s in self.blasts.drain(..) {
+                let (blow, cargo) = s.chart(&clouds);
+                if let oxel_ground::sky::billows::Cargo::Dust(kg) = cargo {
+                    air.blast_dust(&clouds, &self.heaven.habit, dt, blow, kg);
+                }
+            }
             let inputs = self.sources.drain(..).map(|s| s.chart(&clouds));
             air.stir(&clouds, &self.heaven.habit, dt, inputs);
         });
@@ -1591,6 +1601,7 @@ impl Simulation for Field {
             return false;
         }
         self.sources.clear();
+        self.blasts.clear();
         // Clicks first, and what is left of the tick for a button that is down.
         // An experiment is only for the eyes.
         let on_foot = self.crafts[self.helm].0.is_person();
@@ -1629,8 +1640,8 @@ impl Simulation for Field {
                 let [kg, push] = self.world.brush_with_air(at, brush, time);
                 if kg > 0. {
                     let mut from = at;
-                    from.local[1] = self.world.sample(at).height + brush.radius;
-                    self.sources.push(weather::Source::dust(
+                    from.local[1] = self.world.sample(at).height;
+                    self.blasts.push(weather::Source::dust(
                         from,
                         brush.radius,
                         push / dt,
@@ -1843,6 +1854,57 @@ pub(crate) mod tests {
         let air = field.report.changes.as_ref().unwrap();
         assert!(air.wakes.puffs().any(|p| p.haze() < 0.));
         assert!(air.wakes.puffs().all(|p| p.haze() <= 0.));
+    }
+
+    #[test]
+    fn blast_on_dry_ground_raises_a_rolling_dust_skirt() {
+        let mut field = grounds();
+        let at = field.world.pose().position.translated([6., 0., 6.]);
+        let brush = Brush {
+            tool: Tool::Blast,
+            radius: 4.,
+            strength: 12.,
+            ..Brush::default()
+        };
+        let Command::Orders(mut orders) = driving(field.report.map) else {
+            unreachable!()
+        };
+        orders.stroke = Some((at, brush));
+        field.command(vec![Command::Orders(orders)]);
+        assert!(field.step(DT));
+        let Command::Orders(mut coast) = driving(field.report.map) else {
+            unreachable!()
+        };
+        coast.stroke = None;
+        field.command(vec![Command::Orders(coast)]);
+        for _ in 0..60 {
+            assert!(field.step(DT));
+        }
+        let air = field.report.changes.as_ref().unwrap();
+        let puffs: Vec<_> = air.wakes.puffs().filter(|p| p.haze() < 0.).collect();
+        let linked = puffs.iter().filter(|p| p.linked).count();
+        assert!(linked >= 8, "expected linked skirt ring, got {linked}");
+        let (x_lo, x_hi, y_lo, y_hi) = puffs.iter().fold(
+            (
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            ),
+            |(xl, xh, yl, yh), p| {
+                (
+                    xl.min(p.at[0]),
+                    xh.max(p.at[0]),
+                    yl.min(p.at[1]),
+                    yh.max(p.at[1]),
+                )
+            },
+        );
+        let (span_x, span_y) = (x_hi - x_lo, y_hi - y_lo);
+        assert!(
+            span_x > 8. && span_y > 8.,
+            "dust skirt span ({span_x:.2}, {span_y:.2}) m too narrow"
+        );
     }
 
     #[test]
