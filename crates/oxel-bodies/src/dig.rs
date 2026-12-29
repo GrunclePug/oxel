@@ -51,7 +51,7 @@ pub(crate) struct Pit {
 
 /// The slices of a body where it is now, upright as far as one way of cutting goes.
 fn slices(cuts: &Cuts, now: Motion) -> Vec<Placed> {
-    cuts.placed(upright(now.turn).0, now.turn)
+    cuts.placed(upright(now.turn).0, now)
 }
 fn cell(origin: Location, x: f64, z: f64) -> Cell {
     [

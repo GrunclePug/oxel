@@ -28,7 +28,7 @@ pub(crate) struct Born {
 
 /// Give a rod that stands in the ground its foot there.
 pub(crate) fn root(world: &mut engine::PhysicsWorld, origin: Location, entry: &mut Entry) {
-    let (handle, com, weight) = (entry.handle, entry.com, entry.weight);
+    let (handle, com, weight) = (entry.handle, entry.com(), entry.weight);
     let Some(frail) = &mut entry.frail else {
         return;
     };
@@ -40,8 +40,9 @@ pub(crate) fn root(world: &mut engine::PhysicsWorld, origin: Location, entry: &m
     let mut joint = engine::GenericJoint::new(engine::JointAxesMask::LOCKED_SPHERICAL_AXES);
     joint.set_contacts_enabled(false);
     joint.local_frame1.rotation = root.rest;
-    let arm = engine::Vector::from_array(sub([0., frail.rod.span[0], 0.], com));
-    joint.local_frame2.translation = arm;
+    let foot = [0., frail.rod.span[0], 0.];
+    let arm = engine::Vector::from_array(sub(foot, com));
+    joint.local_frame2.translation = engine::Vector::from_array(sub(foot, entry.frame));
     let own = weight.principal_inertia().max_element();
     let swings = (
         frail.rod.stuff.damping,
@@ -75,8 +76,8 @@ pub(crate) fn stand(
     }
     let body = &world.bodies[entry.handle];
     let (centre, turn) = (body.translation().to_array(), body.rotation().to_array());
-    let com = entry.com;
-    let on = |y: f64| add(centre, rotate(turn, sub([0., y, 0.], com)));
+    let frame = entry.frame;
+    let on = |y: f64| add(centre, rotate(turn, sub([0., y, 0.], frame)));
     let above = |at: Vec3| at[1] - (land.sample(place(at, origin)).height - origin.local[1]);
     let Some(frail) = &mut entry.frail else {
         return;
@@ -347,7 +348,7 @@ fn through(
     let (mut push, mut turns) = (inverse(now.turn, push), inverse(now.turn, turns));
     for (_, load) in loads.iter().filter(|l| l.0 == slot) {
         push = sub(push, load.force);
-        turns = sub(turns, cross(sub(load.at, entry.com), load.force));
+        turns = sub(turns, cross(sub(load.at, entry.com()), load.force));
     }
     let &[a, b] = points else {
         return [push, [0.; 3]];
@@ -358,7 +359,7 @@ fn through(
         return [scale(push, 0.5); 2];
     }
     // Nobody can tell how two share what pulls along the line between them.
-    let rest = sub(turns, cross(sub(a, entry.com), push));
+    let rest = sub(turns, cross(sub(a, entry.com()), push));
     let along = scale(arm, 0.5 * dot(push, arm) / long);
     let second = add(scale(cross(rest, arm), 1. / long), along);
     [sub(push, second), second]
@@ -375,7 +376,7 @@ pub(crate) fn breaks(
     loads: &mut Vec<Load>,
     m: &crate::tuning::Motion,
 ) -> Option<f64> {
-    let com = entry.com;
+    let com = entry.com();
     let frail = entry.frail.as_mut()?;
     let body = &world.bodies[entry.handle];
     let now = Motion::of(body);
@@ -403,7 +404,7 @@ pub(crate) fn breaks(
     // Hands that pull at it touch nothing as far as the engine knows.
     loads.extend(
         grip::pulls(world, entry.handle, m.hand_span).map(|(at, force)| Load {
-            at: add(at, com),
+            at: add(at, entry.frame),
             force: inverse(now.turn, force),
         }),
     );
@@ -439,7 +440,8 @@ impl Bubble {
     ) -> Option<Born> {
         let mut frail = entry.frail.take()?;
         let now = Motion::of(&self.world.bodies[entry.handle]);
-        let was = entry.com;
+        let was = entry.com();
+        let old_frame = entry.frame;
         self.basin.give(&entry.swim.holds);
         self.stirred |= !entry.swim.holds.is_empty();
         // The engine drops the joints of a body that goes, and they have to go on without a
@@ -474,7 +476,7 @@ impl Bubble {
         upper.fall = entry.fall;
         upper.over = entry.over;
         upper.swim = entry.swim.anew();
-        let above = state(upper.com);
+        let above = state(upper.com());
         *hold = Hold {
             grip: upper.foot.grip,
             clear: frail.root.is_some(),
@@ -491,7 +493,7 @@ impl Bubble {
         }
         entry.reform(low.solid(buried));
         entry.frail = Some(frail);
-        let below = state(entry.com);
+        let below = state(entry.com());
         self.embody(slot, entry, &below, false);
         self.before.enter(entry.handle, slot);
         // The top can report its own hits once Yard::bear gives it a slot.
@@ -503,12 +505,12 @@ impl Bubble {
                 if *end != whole {
                     continue;
                 }
-                let part = if frame.translation.y + was[1] > at {
+                let part = if frame.translation.y + old_frame[1] > at {
                     &upper
                 } else {
                     &*entry
                 };
-                frame.translation += engine::Vector::from_array(sub(was, part.com));
+                frame.translation += engine::Vector::from_array(sub(old_frame, part.frame));
                 *end = part.handle;
                 let body = &mut self.world.bodies[part.handle];
                 body.set_additional_solver_iterations(crate::yard::ROD_FIRM - 1);
@@ -537,7 +539,7 @@ impl Bubble {
             let handle = self.world.insert_impulse_joint(
                 entry.handle,
                 upper.handle,
-                joint.about(entry.com, upper.com),
+                joint.about(entry.frame, upper.frame),
             );
             for body in [entry.handle, upper.handle] {
                 self.world.bodies[body].set_additional_solver_iterations(crate::yard::ROD_FIRM - 1);

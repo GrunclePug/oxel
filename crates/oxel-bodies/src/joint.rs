@@ -91,11 +91,12 @@ impl Joint {
             ..self
         }
     }
-    /// The same between centres of mass, where the engine has its origins.
+    /// The same between the solver frames of the two bodies.
     pub(crate) fn about(&self, a: Vec3, b: Vec3) -> engine::GenericJoint {
         let mut joint = self.engine;
-        for (frame, com) in [(&mut joint.local_frame1, a), (&mut joint.local_frame2, b)] {
-            frame.translation = engine::Vector::from_array(sub(frame.translation.to_array(), com));
+        for (frame, origin) in [(&mut joint.local_frame1, a), (&mut joint.local_frame2, b)] {
+            frame.translation =
+                engine::Vector::from_array(sub(frame.translation.to_array(), origin));
         }
         joint
     }

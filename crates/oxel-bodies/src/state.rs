@@ -127,7 +127,7 @@ impl Loose {
         let g = world.graph_mut();
         let slot = g.edit(&bodies.ports.bodies).enter(vec![body]);
         g.edit(&bodies.ports.pieces)
-            .set(slot, e.solid.pieces_about(e.com));
+            .set(slot, e.solid.pieces_about(e.com()));
         g.edit(&bodies.yard).resume(slot, e, &body, asleep);
         if !asleep {
             world.hold(body.at);
@@ -142,9 +142,8 @@ impl Loose {
         if let Some(coat) = crate::inertia::Weight::from_load(e.coat.0, e.coat.1, e.coat.2) {
             let bare = e.solid.bare_weight();
             e.weight = crate::inertia::Weight::sum(&[bare, coat]).engine();
-            e.com = e.weight.local_com.to_array();
-            e.bases = crate::seat::bases(&e.solid, e.com);
         }
+        e.woke_load = e.load();
         if !positive(e.weight.mass()) {
             return Err(invalid("invalid body mass"));
         }
@@ -177,7 +176,8 @@ impl Loose {
         e.pit = self.pit;
         e.plate = self.plate;
         if e.dig.is_some() {
-            e.cuts.get_or_init(|| Arc::new(Cuts::new(&e.solid, e.com)));
+            e.cuts
+                .get_or_init(|| Arc::new(Cuts::new(&e.solid, e.frame)));
         }
         Ok((e, self.body, self.asleep))
     }
@@ -210,8 +210,9 @@ fn capture(bodies: &Bodies, world: &Domain, slot: Slot) -> io::Result<Loose> {
         slept,
         coat,
         // Derived from the solid and coat.
-        com: _,
+        frame: _,
         weight: _,
+        woke_load: _,
         round: _,
         drag: _,
         bases: _,
@@ -412,6 +413,18 @@ fn install(
             return Err(invalid("missing contact or body"));
         }
         e.handle = handle;
+        // Older snapshots moved the entire solver frame to the coated centre.
+        let local = home.world.bodies[handle].local_center_of_mass();
+        if !local.is_finite() {
+            return Err(invalid("invalid body centre"));
+        }
+        if local != e.solver_weight().local_com {
+            e.frame = (e.weight.local_com - local).to_array();
+            e.bases = crate::seat::bases(&e.solid, e.frame);
+            if e.dig.is_some() {
+                e.cuts = Arc::new(Cuts::new(&e.solid, e.frame)).into();
+            }
+        }
         entries.push((e, body, asleep));
     }
     // Validate every member before publishing any of them to the graph.
@@ -420,7 +433,8 @@ fn install(
     for (e, body, asleep) in entries {
         let g = world.graph_mut();
         let slot = g.edit(&bodies.ports.bodies).enter(vec![body]);
-        g.edit(&bodies.ports.pieces).set(slot, e.solid.pieces());
+        g.edit(&bodies.ports.pieces)
+            .set(slot, e.solid.pieces_about(e.com()));
         let label = u128::from(slot.index());
         let old = home.world.bodies[e.handle].user_data as u32;
         let groups = crate::guest::body_groups(

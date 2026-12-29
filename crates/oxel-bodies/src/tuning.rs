@@ -22,7 +22,7 @@ params! {
         /// Separation below which a resting body counts as touching the ground.
         pub touch: f64 = 2e-3, "ground touch gap" [5e-4..=0.02, unit::MILLIMETRE, 5e-4];
         /// Height change worth rebuilding a floor slab while soil settles.
-        pub floor_change: f64 = 2e-5, "floor height change" [1e-6..=1e-3, unit::MILLIMETRE, 1e-5];
+        pub floor_change: f64 = 2e-4, "floor height change" [1e-6..=1e-3, unit::MILLIMETRE, 1e-5];
         /// Bubble merge radius for nearby rigid bodies.
         pub bubble_near: f64 = 30., "bubble merge radius" [5.0..=100., "m", 1.];
         /// Distance at which moving guests enter a bubble.

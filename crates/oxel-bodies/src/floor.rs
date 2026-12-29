@@ -129,6 +129,15 @@ struct Slab {
     read: u64,
     heights: Box<[f64]>,
     top: f64,
+    /// Last tile stamp scanned for deferred height changes outside active footprints.
+    #[serde(skip)]
+    checked: (u64, u64),
+    /// Highest land vertex recorded at `checked`, so a rising mound is never culled by old `top`.
+    #[serde(skip)]
+    scanned_top: Option<f64>,
+    /// Bitmask of vertices (row z, bit x) whose current land height differs from `heights`.
+    #[serde(skip)]
+    dirty: [u32; FLOOR],
 }
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 pub(crate) struct Floor(BTreeMap<Key, Slab>);
@@ -155,14 +164,14 @@ impl Floor {
         })
     }
 
-    /// Bring a tile up to date for an awake body in `who` whose lowest point is at `low`.
+    /// Bring a tile up to date for an awake body in `who` spanning `low..=high`.
     pub fn lay(
         &mut self,
         world: &mut engine::PhysicsWorld,
         origin: Location,
         land: &Land,
         tile: Key,
-        (low, tol): (f64, f64),
+        (low, high, tol, seat): (Vec3, Vec3, f64, Option<&Held>),
         who: engine::Group,
     ) {
         let (stamp, now) = (land.stamp(tile), land.serial());
@@ -174,18 +183,100 @@ impl Floor {
             }
             // It may have changed again in the tick that read it.
             let same = slab.stamp == stamp && stamp < slab.read;
-            if same || low > slab.top + 1. {
+            if same {
                 return;
             }
-            let mut heights = Box::new([0.; FLOOR * FLOOR]);
-            land.floor(tile, &mut heights);
-            (slab.stamp, slab.read) = (stamp, now);
-            if heights
-                .iter()
-                .zip(slab.heights.iter())
-                .any(|(a, b)| (a - b).abs() >= tol)
-            {
+            let scanned = slab.checked.0 == stamp && stamp < slab.checked.1;
+            let mut fresh = None;
+            if scanned {
+                if let Some(peak) = slab.scanned_top
+                    && low[1] > slab.top.max(peak) - origin.local[1] + 1.
+                {
+                    return;
+                }
+            } else {
+                let mut heights = Box::new([0.; FLOOR * FLOOR]);
+                land.floor(tile, &mut heights);
+                let mut dirty = [0u32; FLOOR];
+                let mut any = false;
+                for (i, (a, b)) in heights.iter().zip(slab.heights.iter()).enumerate() {
+                    if (a - b).abs() >= tol {
+                        dirty[i / FLOOR] |= 1u32 << (i % FLOOR);
+                        any = true;
+                    }
+                }
+                let next_top = top(&heights[..]);
+                slab.checked = (stamp, now);
+                slab.scanned_top = Some(next_top);
+                slab.dirty = dirty;
+                if !any {
+                    (slab.stamp, slab.read) = (stamp, now);
+                    return;
+                }
+                if low[1] > slab.top.max(next_top) - origin.local[1] + 1. {
+                    return;
+                }
+                fresh = Some(heights);
+            }
+            let corner = Location::at_cell(tile[0] * SIDE, tile[1] * SIDE).relative_to(origin);
+            let range = |lo: f64, hi: f64, base: f64| {
+                let a =
+                    (((lo - base) / CELL - 0.5).floor() as isize).clamp(0, SIDE as isize) as usize;
+                let b =
+                    (((hi - base) / CELL - 0.5).ceil() as isize).clamp(0, SIDE as isize) as usize;
+                a..=b
+            };
+            let (xs, zs) = (
+                range(low[0], high[0], corner[0]),
+                range(low[2], high[2], corner[2]),
+            );
+            let x_mask = ((1u32 << (*xs.end() - *xs.start() + 1)) - 1) << *xs.start();
+            let mut needs_rebuild = false;
+            for z in zs {
+                let mut bits = slab.dirty[z] & x_mask;
+                while bits != 0 {
+                    let x = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    let idx = z * FLOOR + x;
+                    let old_y = slab.heights[idx] - origin.local[1];
+                    let new_y = match &fresh {
+                        Some(h) => h[idx] - origin.local[1],
+                        None => {
+                            land.bed([tile[0] * SIDE + x as i128, tile[1] * SIDE + z as i128])
+                                - origin.local[1]
+                        }
+                    };
+                    let peak_y = old_y.max(new_y);
+                    // Ground well below a raised body or hidden beneath its own seat plate
+                    // cannot contact the body on this heightfield.
+                    if peak_y < low[1] - 0.1 {
+                        continue;
+                    }
+                    if let Some(held) = seat {
+                        let vx = corner[0] + (x as f64 + 0.5) * CELL;
+                        let vz = corner[2] + (z as f64 + 0.5) * CELL;
+                        if held.covers([vx, peak_y, vz], [vx, peak_y, vz]) {
+                            continue;
+                        }
+                    }
+                    needs_rebuild = true;
+                    break;
+                }
+                if needs_rebuild {
+                    break;
+                }
+            }
+            if needs_rebuild {
+                let heights = fresh.unwrap_or_else(|| {
+                    let mut next = Box::new([0.; FLOOR * FLOOR]);
+                    land.floor(tile, &mut next);
+                    next
+                });
+                (slab.stamp, slab.read) = (stamp, now);
+                slab.checked = (stamp, now);
+                slab.dirty = [0; FLOOR];
                 slab.top = top(&heights[..]);
+                slab.scanned_top = Some(slab.top);
                 world.colliders[slab.collider].set_shape(shape(&heights));
                 slab.heights = heights;
             }
@@ -204,14 +295,18 @@ impl Floor {
                 corner[2] + middle,
             ));
         let collider = world.insert_collider(collider, None);
+        let peak = top(&heights[..]);
         self.0.insert(
             tile,
             Slab {
                 collider,
                 stamp,
                 read: now,
-                top: top(&heights[..]),
+                top: peak,
                 heights,
+                checked: (stamp, now),
+                scanned_top: Some(peak),
+                dirty: [0; FLOOR],
             },
         );
     }

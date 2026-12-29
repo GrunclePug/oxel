@@ -608,6 +608,19 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 - `oxel-camera` → `following_a_moving_pickup_does_not_surge_on_uneven_frames` checks linear-aim integration on uneven frames at 60–100 km/h.
 - `oxel-ground-render` → `prepared_ray_style_matches_synchronous_switch`, `no_pipeline_is_made_on_the_draw_thread_after_load`, and `oxel-lab` → `every_look_builds_without_a_graphics_card`, `live_stage_builds_no_pipelines_on_draw_thread_after_load` check that background-compiled ray, shelter, actor and `oxel-path` diffuse-bounce pipelines match the synchronous switch and that zero render or compute pipelines are created on the drawing thread after loading finishes (across first draws, resizes, resets, temporal upscaling, undergrowth, distant wood streaming, feature toggles, look switches and all bounce modes).
 
+# Bodies guards
+
+| Crate | Test | What it checks |
+| --- | --- | --- |
+| oxel-bodies | `a_coat_moves_the_balance_point_without_recutting_the_box` | A wet or muddy coat shifts a body's mass and balance point without discarding its buoyancy cuts or moving its colliders in the solver frame. |
+| oxel-bodies | `a_coated_box_keeps_its_skin_when_the_solver_is_restored` | Restoring a coated body from a saved solver keeps its collision pieces aligned with the solid frame. |
+| oxel-bodies | `a_coat_does_not_move_a_weld_on_the_box` | Adding a coat to one welded body leaves the joint anchor and relative spacing between welded bodies unchanged. |
+| oxel-bodies | `a_changing_coat_does_not_lift_a_stack` | Adding and removing an off-centre coat on a stacked upper box leaves the stack at the same height without stale contact-anchor jumps. |
+| oxel-bodies | `digging_in_the_far_corner_does_not_keep_a_ball_awake` | Terrain edits in another corner of a tile leave a resting body asleep while an edit under it still updates the heightfield and drops it. |
+| oxel-bodies | `a_stacked_box_and_zero_push_keep_sleep` | A zero impulse does not wake a sleeping stack, while a real push wakes the upper box onto fresh ground after the base is removed. |
+| oxel-bodies | `a_drying_crate_rests_beside_a_moving_body` | A drying crate on wet ground settles beside an active neighbour without coat-film wakes and still responds to a real shove. |
+| oxel-bodies | `a_box_on_the_bed_ignores_a_ripple_but_rises_in_a_flood` | A grounded wet sleeper ignores ripples well below its bearing margin and wakes when rising water approaches uplift. |
+
 ## Animal calls
 
 - `a_live_call_reads_its_copy_away_from_the_executable` checks the Linux memory map of every prepared call and runoff sample. `a_recording_keeps_one_exact_copy` and `live_loops_play_the_same_frames_from_their_own_storage` compare the copies and engine loops byte for byte with the originals.

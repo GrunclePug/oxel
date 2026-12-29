@@ -84,6 +84,54 @@ fn rests_in_time(bodies: &Bodies, pool: &mut Domain, body: Slot) -> bool {
     })
 }
 
+/// A film moving on one side of a grounded box is too light to lift it.
+/// Keep another body moving nearby so that the solver still runs.
+#[test]
+fn a_drying_crate_rests_beside_a_moving_body() {
+    for rate in [30, 60, 144] {
+        let mut world = Domain::new_box(
+            |_: [f64; 2]| Column {
+                hardness: 1.,
+                joints: 0.,
+                water_level: Some(0.05),
+                ..Column::default()
+            },
+            [[-3.; 2], [3.; 2]],
+        );
+        let bodies = Bodies::join(&mut world);
+        let wood = Solid::new(Shape::cuboid([0.5; 3]), 350.);
+        let slot = bodies.add(&mut world, wood, Pose::at(Location::new(-1., 0.5, 0.)));
+        let other = bodies.add(
+            &mut world,
+            Solid::new(Shape::ball(0.1), 100.),
+            Pose::at(Location::new(1., 1., 0.)),
+        );
+        bodies.lead(&mut world, other, Some([[0., 0., 0.1], [0.; 3]]));
+        let dt = 1. / f64::from(rate);
+        for tick in 0..3 * rate {
+            let kg = 0.003 - 0.001 * f64::from(tick) * dt;
+            bodies.weigh(
+                &mut world,
+                slot,
+                kg,
+                [kg * 0.5, 0., 0.],
+                [kg * 0.25, 0., 0., 0., 0., 0.],
+            );
+            world.step_empty(dt, Location::ZERO);
+            if tick >= 2 * rate {
+                assert!(
+                    bodies.rests(&world, slot),
+                    "still awake at {tick} of {rate} Hz"
+                );
+            }
+        }
+        let at = bodies.state(&world, slot).unwrap().at;
+        bodies.push(&mut world, slot, at, [175., 0., 0.]);
+        world.step_empty(dt, Location::ZERO);
+        assert!(bodies.state(&world, slot).unwrap().twist[0] > 0.1);
+    }
+}
+
 /// Once the water has made room, an empty one and a heavy one get a blow, in open
 /// water and beside a bank.
 #[test]
@@ -172,6 +220,47 @@ fn a_sleeper_wakes_when_the_water_moves() {
     });
     assert!(woke, "a drum fell into the water beside it");
 }
+/// A grounded box has spare bearing force. A ripple cannot lift it, a flood can.
+#[test]
+fn a_box_on_the_bed_ignores_a_ripple_but_rises_in_a_flood() {
+    let shelf = |_: [f64; 2]| Column {
+        hardness: 1.,
+        joints: 0.,
+        water_level: Some(0.05),
+        ..Column::default()
+    };
+    let mut world = Domain::new_box(shelf, [[-2.25; 2], [2.25; 2]]);
+    let bodies = Bodies::join(&mut world);
+    let slot = bodies.add(
+        &mut world,
+        Solid::new(Shape::cuboid([0.5; 3]), 350.),
+        Pose::at(Location::new(0., 0.5, 0.)),
+    );
+    for _ in 0..180 {
+        world.step_empty(TICK, Location::ZERO);
+    }
+    assert!(bodies.rests(&world, slot), "not settled on the shelf");
+    let pour = Brush {
+        tool: Tool::PourWater,
+        radius: 4.,
+        ..Brush::default()
+    };
+    world.brush(Location::ZERO, pour, 0.015);
+    for _ in 0..6 {
+        world.step_empty(TICK, Location::ZERO);
+        assert!(bodies.rests(&world, slot), "a ripple lifted a 350 kg box");
+    }
+    for _ in 0..20 {
+        world.brush(Location::ZERO, pour, 0.05);
+        world.step_empty(TICK, Location::ZERO);
+    }
+    for _ in 0..120 {
+        world.step_empty(TICK, Location::ZERO);
+    }
+    let up = height(&bodies, &world, slot);
+    assert!(up > 0.7, "still only {up} m above the bed after flooding");
+}
+
 /// Water that rises around a crate that sleeps on dry ground lifts it.
 #[test]
 fn a_flood_lifts_a_sleeper() {

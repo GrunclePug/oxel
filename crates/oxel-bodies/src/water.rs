@@ -21,7 +21,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-const DENSE: f64 = 1000.;
+pub(crate) const DENSE: f64 = 1000.;
 const AREA: f64 = CELL * CELL;
 /// Cells around a body whose water it does not displace, where it finds the
 /// level that it swims in.
@@ -81,7 +81,7 @@ impl Swim {
 }
 
 /// A thin slice of a body, from one end to the other, in its own axes from its
-/// centre of mass.
+/// solver frame.
 #[derive(Clone, Copy, Debug)]
 struct Slice {
     ends: [Vec3; 2],
@@ -202,7 +202,9 @@ pub(crate) struct Basin {
 /// How a body stands and moves.
 #[derive(Clone, Copy)]
 pub(crate) struct Motion {
+    /// World position of the centre of mass, and its offset in the solver frame.
     pub at: Vec3,
+    local: Vec3,
     pub turn: Quat,
     pub twist: Six,
 }
@@ -210,7 +212,8 @@ impl Motion {
     pub fn of(body: &engine::RigidBody) -> Self {
         let ([x, y, z], [a, b, c]) = (body.linvel().to_array(), body.angvel().to_array());
         Self {
-            at: body.translation().to_array(),
+            at: body.center_of_mass().to_array(),
+            local: body.local_center_of_mass().to_array(),
             turn: body.rotation().to_array(),
             twist: [x, y, z, a, b, c],
         }
@@ -341,20 +344,13 @@ impl Basin {
         &mut self,
         land: &mut Land,
         origin: Location,
-        (solid, com): (&Solid, Vec3),
+        (solid, frame): (&Solid, Vec3),
         cuts: &OnceLock<Arc<Cuts>>,
         swim: &mut Swim,
-        now: Motion,
+        (now, bounds): (Motion, Option<engine::Aabb>),
         dt: f64,
     ) -> Option<Raft> {
-        let boxes = solid.parts.iter().filter(|p| p.touches).map(|p| {
-            let pose = crate::solid::pose(
-                add(now.at, rotate(now.turn, sub(p.at, com))),
-                compose(now.turn, p.turn),
-            );
-            p.shape.engine().compute_aabb(&pose)
-        });
-        let all = boxes.reduce(|a, b| engine::BoundingVolume::merged(&a, &b))?;
+        let all = bounds?;
         let (low, high) = (all.mins.to_array(), all.maxs.to_array());
         let cell = |x: f64, k: usize| (x / CELL).floor() as i64 + origin.cell[k] as i64;
         let more = RING + (dt * now.twist[0].hypot(now.twist[2]) / CELL).ceil() as i64;
@@ -423,7 +419,9 @@ impl Basin {
             }
         }
         let shift = [0, 1].map(|k| (first[k] - origin.cell[k]) as f64 + 0.5);
-        let cuts = cuts.get_or_init(|| Arc::new(Cuts::new(solid, com))).clone();
+        let cuts = cuts
+            .get_or_init(|| Arc::new(Cuts::new(solid, frame)))
+            .clone();
         // The same one for longer, so that it does not go back and forth.
         let (way, rise) = upright(now.turn);
         let way = swim
@@ -517,8 +515,13 @@ fn less(all: &mut f64, part: f64) {
 
 impl Cuts {
     /// Twelve slices or more each way.
-    pub fn new(solid: &Solid, com: Vec3) -> Self {
-        let place = |p: &Part| (p.shape.engine(), crate::solid::pose(sub(p.at, com), p.turn));
+    pub fn new(solid: &Solid, frame: Vec3) -> Self {
+        let place = |p: &Part| {
+            (
+                p.shape.engine(),
+                crate::solid::pose(sub(p.at, frame), p.turn),
+            )
+        };
         let shapes: Vec<_> = solid
             .parts
             .iter()
@@ -619,8 +622,8 @@ impl Cuts {
         }
     }
     /// Where the slices of one way are when the body lies like this.
-    pub fn placed(&self, way: usize, turn: Quat) -> Vec<Placed> {
-        let axes = [X, Y, Z].map(|a| rotate(turn, a));
+    pub fn placed(&self, way: usize, now: Motion) -> Vec<Placed> {
+        let axes = [X, Y, Z].map(|a| rotate(now.turn, a));
         let whirl = |v: Vec3| {
             add(
                 add(scale(axes[0], v[0]), scale(axes[1], v[1])),
@@ -634,7 +637,7 @@ impl Cuts {
             let long = s.ends[1][way] - s.ends[0][way];
             // The same volume with an upright height.
             Placed {
-                low: whirl(s.ends[usize::from(rise < 0.)]),
+                low: whirl(sub(s.ends[usize::from(rise < 0.)], now.local)),
                 lean,
                 tall: long * rise.abs(),
                 area: s.area / rise.abs(),
@@ -686,7 +689,7 @@ impl Raft {
         ]
     }
     fn places(&self, now: Motion) -> Vec<Placed> {
-        self.cuts.placed(self.way, now.turn)
+        self.cuts.placed(self.way, now)
     }
     /// Displace the water where the body is now.
     pub fn displace(&mut self, basin: &mut Basin, now: Motion) {

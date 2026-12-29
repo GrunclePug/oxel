@@ -49,13 +49,21 @@ pub(crate) struct Outside<'a, 'p> {
     pub air: &'a Field<Air>,
     pub over: Span,
 }
+/// Water level and wake margins for a sleeper sitting in or on water.
+#[derive(Clone, Copy)]
+struct WaterWatch {
+    cell: Cell,
+    was: f64,
+    rise: f64,
+    drift: f64,
+}
 /// The ground under a sleeper, and the water around one that swims.
 struct Under {
     bed: [f64; 5],
     /// Lowest point of the sleeping body, m above the world origin. Used to ignore small
     /// ground changes far beneath a suspended rail while still waking it if ground rises up.
     low: f64,
-    water: Option<(Cell, f64)>,
+    water: Option<WaterWatch>,
     /// Of one that is dry: the cells under its middle and its corners, and how high the
     /// water has to rise in each to wake it.
     dry: Option<[(Cell, f64); 5]>,
@@ -261,8 +269,8 @@ impl Bubble {
     pub fn embody(&mut self, slot: Slot, entry: &mut Entry, state: &Body, asleep: bool) {
         let at = state.at.relative_to(self.origin);
         let v = |a: &[f64]| engine::Vector::new(a[0], a[1], a[2]);
-        let mut weight = entry.weight;
-        weight.local_com = engine::Vector::ZERO;
+        let weight = entry.solver_weight();
+        let at = solid::origin(at, state.turn, weight.local_com.to_array());
         let led = engine::RigidBodyType::KinematicVelocityBased;
         let body = engine::RigidBodyBuilder::new(if entry.led.is_some() {
             led
@@ -281,7 +289,7 @@ impl Bubble {
                 .parts
                 .iter()
                 .filter(|p| p.touches)
-                .all(|p| norm(sub(p.at, entry.com)) + p.shape.reach() < oxel_ground::CELL)
+                .all(|p| norm(sub(p.at, entry.com())) + p.shape.reach() < oxel_ground::CELL)
             {
                 oxel_ground::CELL
             } else {
@@ -365,7 +373,7 @@ impl Bubble {
             scale(entry.fall, h)
         };
         Body {
-            at: place(body.translation().to_array(), self.origin),
+            at: place(body.center_of_mass().to_array(), self.origin),
             turn,
             twist: [v[0], v[1], v[2], w[0], w[1], w[2]],
             mobility,
@@ -383,7 +391,7 @@ impl Bubble {
         tiles.extend(
             self.beds
                 .values()
-                .filter_map(|b| Some(b.water?.0.map(|c| c >> 4))),
+                .filter_map(|b| Some(b.water?.cell.map(|c| c >> 4))),
         );
     }
     /// Those that were awake in the last tick.
@@ -498,7 +506,7 @@ impl Bubble {
                     self.origin,
                     out.land,
                     now.turn,
-                    now.at,
+                    body.translation().to_array(),
                 );
             }
             if let Some(entry) = entries.get_mut(slot).filter(|e| {
@@ -508,7 +516,9 @@ impl Bubble {
                     .is_some_and(|b| b.is_sleeping())
             }) {
                 entry.slept.get_or_insert(out.over.from);
-                self.watch(slot, entry, out.land, out.motion);
+                entry.woke_load = entry.load();
+                let pull = out.gravity.down(self.place_of(entry), out.over.from);
+                self.watch(slot, entry, out.land, out.motion, pull);
             }
         }
         self.listen(entries, out.land, out.motion);
@@ -521,6 +531,7 @@ impl Bubble {
                 .for_each(|body| self.warn(entries, body, dt, out.motion.touch));
         }
         self.waves = false;
+        self.stirred = false;
         let mut awake: Vec<Slot> = std::mem::take(&mut self.awake);
         awake.clear();
         awake.extend(
@@ -543,7 +554,6 @@ impl Bubble {
                 .map(|m| &entries.get(*m).expect("every member has an entry").swim),
             out.waves,
         );
-        self.stirred = false;
         for &slot in &awake {
             self.forget(slot);
             let entry = entries.get_mut(slot).expect("every member has an entry");
@@ -619,19 +629,20 @@ impl Bubble {
             let swims = !entry.swim.holds.is_empty();
             let pull = out.gravity.down(place(now.at, self.origin), out.over.from);
             self.basin.pull = pull;
+            let bounds = self.body_aabb(&self.world.bodies[entry.handle]);
             let raft = self.basin.enter(
                 out.land,
                 self.origin,
-                (&entry.solid, entry.com),
+                (&entry.solid, entry.frame),
                 &entry.cuts,
                 &mut entry.swim,
-                now,
+                (now, bounds),
                 dt,
             );
             self.stirred |= swims || raft.is_some();
             let floating = raft.is_some()
                 && !(entry.foot.seat.is_some()
-                    && entry.foot.bears > 0.5 * entry.weight.mass() * pull);
+                    && entry.foot.bears > 0.1 * entry.weight.mass() * pull);
             let [mut slow, mut long] = if floating {
                 [out.motion.water_sleep_speed, out.motion.water_sleep_time]
             } else {
@@ -967,7 +978,9 @@ impl Bubble {
             let entry = entries.get_mut(slot).expect("every member has an entry");
             if self.world.bodies[entry.handle].is_sleeping() {
                 entry.slept.get_or_insert(out.over.to);
-                self.watch(slot, entry, out.land, out.motion);
+                entry.woke_load = entry.load();
+                let pull = out.gravity.down(self.place_of(entry), out.over.to);
+                self.watch(slot, entry, out.land, out.motion, pull);
             }
         }
         if !mobile_starts.is_empty() {
@@ -1115,6 +1128,16 @@ impl Bubble {
         }
         Some(self.show(entry, dt))
     }
+    /// Use the solver's shapes, including any convex hulls it already built.
+    /// A newly attached collider may not have followed its parent yet.
+    fn body_aabb(&self, body: &engine::RigidBody) -> Option<engine::Aabb> {
+        let own = body.colliders().iter().filter_map(|c| {
+            let collider = &self.world.colliders[*c];
+            let pose = body.position() * collider.position_wrt_parent()?;
+            Some(collider.shape().compute_aabb(&pose))
+        });
+        own.reduce(|a, b| engine::BoundingVolume::merged(&a, &b))
+    }
     /// Wakes the rods that a body can reach in this tick. Who wakes from a blow only feels it
     /// in the next one, and until then would neither bend nor break.
     fn warn(&mut self, entries: &Entries, by: engine::RigidBodyHandle, dt: f64, touch: f64) {
@@ -1123,14 +1146,10 @@ impl Bubble {
         if linvel.length_squared() < 1e-6 && angvel.length_squared() < 1e-6 {
             return;
         }
-        let own = body.colliders().iter().filter_map(|c| {
-            let collider = &self.world.colliders[*c];
-            let pose = body.position() * collider.position_wrt_parent()?;
-            Some(collider.shape().compute_aabb(&pose))
-        });
-        let Some(mut all) = own.reduce(|a, b| engine::BoundingVolume::merged(&a, &b)) else {
+        let Some(mut all) = self.body_aabb(body) else {
             return;
         };
+        let by_pos = body.center_of_mass();
         let speed = if let Some(entry) = self
             .members
             .iter()
@@ -1140,7 +1159,8 @@ impl Bubble {
         {
             goes(Motion::of(body), frail.rod.reach())
         } else {
-            linvel.length() + angvel.length() * all.half_extents().length()
+            let reach = (all.center() - by_pos).length() + all.half_extents().length();
+            linvel.length() + angvel.length() * reach
         };
         if speed < 0.5 {
             return;
@@ -1151,7 +1171,6 @@ impl Bubble {
         all.mins += goes.min(engine::Vector::ZERO) - engine::Vector::splat(pad);
         all.maxs += goes.max(engine::Vector::ZERO) + engine::Vector::splat(pad);
         let max_dist = speed * dt + touch;
-        let by_pos = body.position().translation;
         let by_colliders: Vec<_> = body
             .colliders()
             .iter()
@@ -1236,7 +1255,7 @@ impl Bubble {
             pushes.take(slot, over, |_, more| {
                 sum = oxel_systems::Linear::plus(sum, more)
             });
-            if sum == Push::default() {
+            if sum.six == [0.; 6] {
                 continue;
             }
             let entry = entries.get_mut(slot).expect("every member has an entry");
@@ -1270,11 +1289,18 @@ impl Bubble {
             }
             let bare = breaks || !holds[slot.index() as usize].clear;
             let who = crate::guest::slot_group(slot.index());
+            let seat = holds[slot.index() as usize].seat.as_ref();
             for tile in
                 floor::tiles(self.origin, [low[0], low[2]], [high[0], high[2]]).filter(|_| bare)
             {
-                self.floor
-                    .lay(&mut self.world, self.origin, land, tile, (low[1], tol), who);
+                self.floor.lay(
+                    &mut self.world,
+                    self.origin,
+                    land,
+                    tile,
+                    (low, high, tol, seat),
+                    who,
+                );
             }
             self.bounds = reach(reach(self.bounds, low), high);
         }
@@ -1341,7 +1367,9 @@ impl Bubble {
             let mut rest = &mut body[skip..];
             let body = &self.world.bodies[entry.handle];
             let (centre, turn) = (body.translation().to_array(), body.rotation().to_array());
-            rest.iter_mut().for_each(|t| t.1.at = add(t.1.at, centre));
+            // Contact arms start at the centre of mass, feet at the frame origin.
+            let com = body.center_of_mass().to_array();
+            rest.iter_mut().for_each(|t| t.1.at = add(t.1.at, com));
             // Carry the film from the point that bore most, even after lifting off.
             if out.friction.enabled
                 && entry.solid.surface.is_some()
@@ -1363,8 +1391,10 @@ impl Bubble {
                 .map(|t| dot(t.1.impulse, t.1.normal))
                 .sum::<f64>()
                 / dt;
-            let felt = out.motion.load_span;
-            entry.foot.bears += (now - entry.foot.bears) * (dt / felt).min(1.);
+            if !body.is_sleeping() {
+                let felt = out.motion.load_span;
+                entry.foot.bears += (now - entry.foot.bears) * (dt / felt).min(1.);
+            }
             let felt = if now > 0. { entry.foot.bears / now } else { 1. };
             let gave = if now > 0. {
                 std::mem::take(&mut entry.foot.gave)
@@ -1417,7 +1447,14 @@ impl Bubble {
         self.touches = touches;
     }
     /// Remember the ground under a body that falls asleep.
-    fn watch(&mut self, slot: Slot, entry: &Entry, land: &mut Land, m: &crate::tuning::Motion) {
+    fn watch(
+        &mut self,
+        slot: Slot,
+        entry: &Entry,
+        land: &mut Land,
+        m: &crate::tuning::Motion,
+        pull: f64,
+    ) {
         // The ground does not bear what is led. A wall in a lake would wake with all that
         // leans on it whenever the water moves the mud at its foot.
         if entry.led.is_some() {
@@ -1432,11 +1469,63 @@ impl Bubble {
             return;
         };
         let (low, high) = (all.mins, all.maxs);
-        let at = body.translation().to_array();
+        let at = body.center_of_mass().to_array();
         let cell = place(at, self.origin).cell;
         let swims = !entry.swim.holds.is_empty();
         let water = if swims {
-            surface(land, cell).map(|level| (cell, level))
+            surface(land, cell).map(|was| {
+                let bears = entry.foot.bears;
+                let (rise, drift) = if bears > 0. && entry.foot.seat.is_some() {
+                    let g = norm(entry.fall);
+                    let pull = if g > 0. { g } else { pull }.max(1e-3);
+                    let aabb_area = (high.x - low.x) * (high.z - low.z);
+                    // Upper bound on horizontal cross-section at any water height, without
+                    // AABB yaw inflation: sum of each collider's oriented box projection.
+                    let obb_area: f64 = body
+                        .colliders()
+                        .iter()
+                        .map(|c| {
+                            let col = &self.world.colliders[*c];
+                            let [dx, dy, dz] =
+                                col.shape().compute_local_aabb().extents().to_array();
+                            let up = col.position().rotation.inverse() * engine::Vector::Y;
+                            dy * dz * up.x.abs() + dx * dz * up.y.abs() + dx * dy * up.z.abs()
+                        })
+                        .sum();
+                    let area = obb_area.min(aabb_area).max(1e-4);
+                    // Wake well before rising buoyancy lifts a seated body off the bed.
+                    let rise =
+                        (0.5 * bears / (crate::water::DENSE * pull * area)).max(m.wake_swell);
+                    let span = (high.x - low.x).max(high.z - low.z).max(m.bed_close);
+                    let top_water = entry
+                        .swim
+                        .level
+                        .map_or(was, |l| was.max(l + self.origin.local[1]));
+                    let depth =
+                        (top_water + rise - (low.y + self.origin.local[1])).max(m.bed_close);
+                    let grip = entry
+                        .foot
+                        .grip
+                        .min(if entry.solid.surface.is_some() {
+                            0.1
+                        } else {
+                            entry.solid.friction
+                        })
+                        .max(0.);
+                    let drift = (0.25 * grip * bears / (crate::water::DENSE * span * depth))
+                        .sqrt()
+                        .max(m.wake_drift);
+                    (rise, drift)
+                } else {
+                    (m.wake_swell, m.wake_drift)
+                };
+                WaterWatch {
+                    cell,
+                    was,
+                    rise,
+                    drift,
+                }
+            })
         } else {
             None
         };
@@ -1489,13 +1578,22 @@ impl Bubble {
                         spots.into_iter().any(rises)
                     });
                     floods
-                        || under.water.is_some_and(|(cell, was)| {
+                        || under.water.is_some_and(|w| {
+                            let dry = !land.wet(w.cell.map(|c| c >> 4));
                             let fast = land
-                                .pool(cell)
-                                .is_none_or(|p| p.flow[0].hypot(p.flow[1]) > m.wake_drift);
-                            fast || surface(land, cell)
-                                .is_none_or(|now| (now - was).abs() > m.wake_swell)
+                                .pool(w.cell)
+                                .is_none_or(|p| p.flow[0].hypot(p.flow[1]) > w.drift);
+                            dry || fast
+                                || surface(land, w.cell)
+                                    .is_none_or(|now| (now - w.was).abs() > w.rise)
                         })
+                }));
+            } else {
+                // A tile that dried completely stops flowing; wake sleepers still holding water.
+                swept.extend(watch.sleepers.iter().filter(|s| {
+                    self.beds[s]
+                        .water
+                        .is_some_and(|w| !land.wet(w.cell.map(|c| c >> 4)))
                 }));
             }
             !watch.sleepers.is_empty()
@@ -1808,7 +1906,7 @@ fn dig(
     }
     let cuts = entry
         .cuts
-        .get_or_init(|| Arc::new(Cuts::new(&entry.solid, entry.com)));
+        .get_or_init(|| Arc::new(Cuts::new(&entry.solid, entry.frame)));
     if let Some(dig) = Dig::begin(land, origin, cuts, now, dt, motion) {
         entry.dig = Some(dig);
         entry.foot.seat = None;
@@ -1853,7 +1951,7 @@ fn gone(
         });
     }
     let pit = entry.pit.as_mut()?;
-    if pit.is_left(world.bodies[entry.handle].translation().to_array()) {
+    if pit.is_left(world.bodies[entry.handle].center_of_mass().to_array()) {
         world.remove_collider(pit.collider);
         entry.pit = None;
         return None;

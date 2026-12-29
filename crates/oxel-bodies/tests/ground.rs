@@ -832,6 +832,107 @@ fn a_wet_body_dries_while_sleeping() {
     );
 }
 
+/// The same two faces still touch after shifting the upper box's centre of mass.
+#[test]
+fn a_changing_coat_does_not_lift_a_stack() {
+    let mut world = soil([0.; 4]);
+    let bodies = Bodies::join(&mut world);
+    let wood = Solid::new(Shape::cuboid([0.5; 3]), 350.);
+    bodies.lay(&mut world, wood.clone(), at(0., 0.5, 0.), true);
+    let upper = bodies.add(&mut world, wood, at(0., 1.5, 0.));
+    run(&mut world, 1.);
+    let y = height(&world, &bodies, upper);
+    assert!((y - 1.5).abs() < 0.002);
+    for kg in [35., 0.] {
+        bodies.weigh(
+            &mut world,
+            upper,
+            kg,
+            [0., -0.5 * kg, 0.],
+            [0., 0.25 * kg, 0., 0., 0., 0.],
+        );
+        for _ in 0..12 {
+            world.step_empty(TICK, Location::ZERO);
+            let up = height(&world, &bodies, upper) - y;
+            assert!(up.abs() < 0.002, "a {kg} kg coat moved the box up {up} m");
+        }
+    }
+}
+
+/// Two corners of one heightfield. Nobody touches the cut until the second ball arrives.
+#[test]
+fn digging_in_the_far_corner_does_not_keep_a_ball_awake() {
+    use oxel_ground::{Brush, Tool};
+    let mut world = soil([0.; 4]);
+    let bodies = Bodies::join(&mut world);
+    let ball = Solid::new(Shape::ball(0.15), 2200.);
+    let first = bodies.add(&mut world, ball.clone(), at(0.4, 0.15, 0.4));
+    let far = Location::new(1.7, 0., 1.7);
+    let cut = Brush {
+        tool: Tool::Excavate,
+        radius: 0.5,
+        strength: 0.4,
+        ..Brush::default()
+    };
+    for _ in 0..90 {
+        world.brush(far, cut, TICK);
+        world.step_empty(TICK, Location::ZERO);
+    }
+    assert!(world.sample(far).height < -0.08);
+    assert!(
+        bodies.rests(&world, first),
+        "the far edge kept resetting sleep"
+    );
+    let second = bodies.add(&mut world, ball, at(1.7, 0.15, 1.7));
+    run(&mut world, 0.4);
+    assert!(
+        height(&world, &bodies, second) < 0.09,
+        "stale ground at the cut"
+    );
+    world.brush(Location::new(0.4, 0., 0.4), cut, 1.);
+    world.step_empty(TICK, Location::ZERO);
+    assert!(
+        !bodies.rests(&world, first),
+        "a cut under the ball must wake it"
+    );
+}
+
+/// A zero impulse with non-default chart axes must not wake a sleeping body,
+/// and a raised stacked box ignores shallow ground edits well below its base.
+#[test]
+fn a_stacked_box_and_zero_push_keep_sleep() {
+    use oxel_ground::{Brush, Tool};
+    let mut world = soil([0.; 4]);
+    let bodies = Bodies::join(&mut world);
+    let wood = Solid::new(Shape::cuboid([0.5; 3]), 350.);
+    let base = bodies.lay(&mut world, wood.clone(), at(0., 0.5, 0.), true);
+    let upper = bodies.add(&mut world, wood, at(0., 1.5, 0.));
+    let cut = Brush {
+        tool: Tool::Excavate,
+        radius: 0.9,
+        strength: 0.3,
+        ..Brush::default()
+    };
+    for _ in 0..90 {
+        world.brush(Location::new(0., 0., 0.), cut, TICK);
+        world.step_empty(TICK, Location::ZERO);
+    }
+    assert!(world.sample(Location::ZERO).height < -0.05);
+    assert!(bodies.rests(&world, upper), "ground 1 m below reset sleep");
+    let pos = bodies.state(&world, upper).unwrap().at;
+    bodies.push(&mut world, upper, pos, [0.; 3]);
+    world.step_empty(TICK, Location::ZERO);
+    assert!(bodies.rests(&world, upper), "zero push woke a sleeper");
+    bodies.remove(&mut world, base);
+    bodies.push(&mut world, upper, pos, [0., -1., 0.]);
+    run(&mut world, 1.0);
+    assert!(
+        height(&world, &bodies, upper) < 0.48,
+        "stale floor after removing base: y={}",
+        height(&world, &bodies, upper)
+    );
+}
+
 #[test]
 fn laying_floor_and_plates_does_not_wake_untouched_sleepers_or_stall_sleep() {
     use oxel_ground::{Brush, Tool};
