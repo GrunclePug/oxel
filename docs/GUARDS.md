@@ -299,6 +299,7 @@ Run these with the simulation profile of nextest.
 | oxel-chunks (disk) | `a_crash_mid_collection_keeps_the_committed_world` | End a process after the first sync of history collection. Reopen the same slot, check its generated and latest roots and every changed byte, then collect again. |
 | oxel-lab | [Final blind trace](../games/lab/REPLAY.md) | On two copies of a long Divide drive, take a grid of probes across saved tracks at the edge of the active terrain. Run `--blind --frames 1 --store DIR` three times on each. The last record must agree on soil, height, ruts, water and pitch, even with reads still pending at frame zero. |
 | oxel-lab | `every_surface_has_motion_and_a_picture_test` | The solid floor writes motion, and its shadow fragment only writes depth. |
+| oxel-lab | `host_install_leaves_no_pending_prediction_scan`, `moving_host_install_matches_unadvanced_cursor_and_avoids_rescans` | Advancing the client edit cursor past its own host installation inspects zero cells on a following empty delta while still reverting subsequent local predictions and matching unadvanced installs across moving windows, exits, and re-entry. |
 
 # Quiet ground
 
