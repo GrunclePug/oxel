@@ -362,6 +362,12 @@ impl UiContext {
         rects.iter().any(|&r| self.is_hovered(r))
     }
 
+    /// Keeps the pointer over `rect` from the world behind it, for a game that
+    /// draws a window of its own. Call it every frame the window shows.
+    pub fn claim(&mut self, rect: [f32; 4]) {
+        self.register_window_rect(rect);
+    }
+
     pub(crate) fn register_window_rect(&mut self, rect: [f32; 4]) {
         self.window_rects.push(rect);
     }

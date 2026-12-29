@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub mod container;
 #[cfg(feature = "events")]
 mod events;
 #[cfg(feature = "events")]

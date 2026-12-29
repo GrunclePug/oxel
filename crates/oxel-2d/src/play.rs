@@ -456,7 +456,10 @@ impl<S: Scene> App<'_, S> {
             table.values().flatten().any(|&i| i == Input::Key(code))
         };
         match code {
-            KeyCode::Escape if down => self.stop(),
+            KeyCode::Escape if down => match self.stage.scene.escape(&self.session.runner().game) {
+                Some(command) => self.session.command(command),
+                None => self.stop(),
+            },
             KeyCode::Minus | KeyCode::Equal if down && !taken() => {
                 let now = self.zoom_for(self.seen.map_or(720, |view| view.size.1));
                 let step = if code == KeyCode::Equal { 1 } else { -1 };

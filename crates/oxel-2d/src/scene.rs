@@ -6,7 +6,7 @@ use anyhow::Context as _;
 use oxel_app::Session;
 use oxel_asset::{FontData, FontDef};
 use oxel_audio::{AudioError, SoundBank};
-use oxel_core::{Action, Game, Sim};
+use oxel_core::{Action, Command, Game, Sim};
 use oxel_input::bindings::Input;
 use oxel_tiles::glam::DVec2;
 use oxel_tiles::{Aim, LightMap, TileSet};
@@ -84,6 +84,12 @@ pub trait Scene: Sized {
     /// who would rather not hold a button down.
     fn latches(&self, _game: &Self::Game, _action: ActionOf<Self>) -> bool {
         false
+    }
+
+    /// What Escape does instead of pausing, such as closing a window. The
+    /// command reaches the game like any other.
+    fn escape(&self, _game: &Self::Game) -> Option<Command> {
+        None
     }
 
     /// Draws the menu over a paused game and does what the player picks in it.
