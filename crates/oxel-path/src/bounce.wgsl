@@ -94,11 +94,13 @@ fn trace_to(p:vec3f,way:vec3f,what:u32,flags:u32,end:f32)->RayIntersection {
     if !(end>0.) { return hit; }
     var start=0.;
     var mode=flags;
+    // Declare outside the loop: naga zero-initializes loop-local vars with
+    // OpConstantNull, which is invalid SPIR-V for opaque ray_query handles.
+    var q:ray_query;
     // A relief hollow or deep print can sit below the coarse ray-scene triangles.
     // Advance `t_min` past immediate back-facing ground hits in one query site so
     // `hit.t` stays measured from `p`, closer actors are honoured, and register use stays flat.
     for (var step=0u; step<MAX_UNDERSIDE_STEPS; step++) {
-        var q:ray_query;
         rayQueryInitialize(&q,scene,RayDesc(mode,what,start,end,p,way));
         var i=0u;
         for (; i<MOST_CANDIDATES; i++) {

@@ -244,10 +244,39 @@ mod tests {
     }
 
     fn strip_comments(wgsl: &str) -> String {
-        wgsl.lines()
-            .map(|line| line.split("//").next().unwrap_or(""))
-            .collect::<Vec<_>>()
-            .join("\n")
+        let mut out = String::with_capacity(wgsl.len());
+        let bytes = wgsl.as_bytes();
+        let mut i = 0;
+        let mut block = 0u32;
+        while i < bytes.len() {
+            if block > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    block += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    block -= 1;
+                    i += 2;
+                    out.push(' ');
+                } else {
+                    if bytes[i] == b'\n' {
+                        out.push('\n');
+                    }
+                    i += 1;
+                }
+            } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                block = 1;
+                i += 2;
+            } else {
+                let ch = wgsl[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+        out
     }
 
     fn walk_wgsl(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -447,9 +476,10 @@ mod tests {
         None
     }
     /// What is wrong with the loops of a shader. Each has to count one way to a limit that nothing
-    /// in it moves. Beside rays that is a constant, and no turn is left early: NVIDIA's driver
-    /// 620.85 never got out of nine turns that skipped the middle one with `continue`, and the
-    /// whole card waited for it.
+    /// in it moves. Beside rays that is a constant and no turn is left early, so that anybody can
+    /// see where it ends. A `ray_query` is declared before the loop: naga 30 clears a variable of
+    /// a loop at every turn, and SPIR-V has no empty value for this one
+    /// (`VUID-VkShaderModuleCreateInfo-pCode-08737`).
     fn endless(code: &str) -> Vec<String> {
         let code = strip_comments(code);
         let mut wrong = Vec::new();
@@ -499,6 +529,9 @@ mod tests {
                     && fixed
                     && !words(limit).any(|w| w == name || changes(body, w))
             });
+            if words(body).any(|w| w == "ray_query") {
+                wrong.push("`ray_query` in a loop".into());
+            }
             if !counts || until.contains("||") || changes(body, name) {
                 wrong.push(format!("for({head})"));
             }
@@ -529,6 +562,7 @@ mod tests {
             "for(var word=0u;word*32u<sorted;word++) { sum+=f(word); }",
             "for(var side=32u;side>0u;side>>=1u) { x&=side; } ray_hit(p);",
             "for(var n=0;n<49 && i<SUN_RAYS;n++) { i+=4; } sun_rays(p);",
+            "var q:ray_query; for(var s=0u;s<4u;s++) { rayQueryInitialize(&q,a,d); }",
         ] {
             assert_eq!(endless(good), [""; 0], "{good}");
         }
@@ -536,6 +570,7 @@ mod tests {
             "loop { if a { break; } }",
             "while a<b { a++; }",
             "for(var i=0;i<9;i++) { if i==4 { continue; } b+=i; } ray_hit(p);",
+            "for(var s=0u;s<4u;s++) { var q:ray_query; rayQueryInitialize(&q,a,d); }",
             "for(var i=0;i<4;i++) { if a { i--; } }",
             "for(var i=0;i<4;i++) { i = 0; }",
             "for(var i=0;i<count;i++) { count+=1; }",
