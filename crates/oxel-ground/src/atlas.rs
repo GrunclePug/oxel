@@ -1581,6 +1581,8 @@ impl Atlas {
             && !self.replan
             && (self.travelling.is_some() || !self.patches.iter().any(|t| t.new_rim))
         {
+            #[cfg(feature = "store")]
+            self.drain_deferred();
             return;
         }
         self.driver = a;

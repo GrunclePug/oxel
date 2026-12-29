@@ -106,6 +106,11 @@ pub(crate) struct Saved {
 }
 
 impl Saved {
+    #[cfg(feature = "store")]
+    pub(crate) fn memory_bytes(&self) -> usize {
+        std::mem::size_of::<Self>() + self.cells.len() * std::mem::size_of::<Cell>()
+    }
+
     /// The ground can change after the last look. If it can now
     /// close or slide, it must not spend the whole dry interval doing
     /// that on return. Test the captured columns on the writer.

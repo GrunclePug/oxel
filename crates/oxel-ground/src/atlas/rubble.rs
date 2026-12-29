@@ -34,6 +34,12 @@ pub struct Stand {
 }
 
 impl Rubble {
+    #[cfg(feature = "store")]
+    pub(crate) fn memory_bytes(&self) -> usize {
+        self.0.len() * std::mem::size_of::<f64>()
+            + self.1.len() * std::mem::size_of::<f64>()
+            + self.2.len() * std::mem::size_of::<Stand>()
+    }
     pub(super) fn fits(&self, count: usize) -> bool {
         self.0.len() == count && self.1.len() == count && self.2.len() == count
     }

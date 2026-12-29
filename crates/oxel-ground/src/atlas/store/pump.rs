@@ -47,7 +47,7 @@ impl Read {
 
 pub(super) struct Reads {
     pub(super) active: KeyMap<Read>,
-    preview: KeyMap<Read>,
+    pub(super) preview: KeyMap<Read>,
     tx: Option<mpsc::SyncSender<Request>>,
     task: Option<thread::JoinHandle<()>>,
 }

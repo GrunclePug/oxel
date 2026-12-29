@@ -65,6 +65,14 @@ impl Tile {
             .as_ref()
             .map_or_else(Default::default, |a| a.difference())
     }
+
+    fn memory_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.archive.as_ref().map_or(0, |a| a.memory_bytes())
+            + self.reliefs.memory_bytes()
+            + self.fine.as_ref().map_or(0, |f| f.memory_bytes())
+            + self.prints.as_ref().map_or(0, |p| p.memory_bytes())
+    }
 }
 
 // The tick captures neighbours and shares fine columns. Reconstruction
@@ -77,6 +85,20 @@ struct Shapes {
 }
 
 impl Shapes {
+    fn memory_bytes(&self) -> usize {
+        let stored: usize = self
+            .stored
+            .values()
+            .map(|r| std::mem::size_of::<Key>() + r.memory_bytes())
+            .sum();
+        let live: usize = self
+            .live
+            .iter()
+            .map(|(_, s)| std::mem::size_of::<Key>() + s.memory_bytes())
+            .sum();
+        stored + live
+    }
+
     fn resolve(&self) -> leaf::Reliefs {
         let mut result = self.stored.clone();
         for (key, slope) in self.live.iter() {
@@ -97,6 +119,21 @@ struct FineBox {
     leaves: BTreeMap<Key, (Shared<Vec<GroundCell>>, Rubble)>,
 }
 
+impl FineBox {
+    fn memory_bytes(&self) -> usize {
+        let leaves: usize = self
+            .leaves
+            .values()
+            .map(|(cells, rubble)| {
+                std::mem::size_of::<Key>()
+                    + cells.len() * std::mem::size_of::<GroundCell>()
+                    + rubble.memory_bytes()
+            })
+            .sum();
+        std::mem::size_of::<Self>() + leaves
+    }
+}
+
 // The print clock counts time and rain while a tile is away. Keep one
 // pair for the world so a shower need not dirty every sleeping tile.
 const PRINT_CLOCK: Address = Address::flat(0, [0, 0, 1]);
@@ -106,9 +143,12 @@ const PAGE_CACHE_BYTES: usize = 4 * 1024 * 1024;
 const SLOT_INTERVAL: Duration = Duration::from_secs(1);
 // Generated columns kept for comparison across successive edits.
 const ORIGINAL_BYTES: usize = 96 << 20;
+// Cap on retired tiles staged in memory while the writer is busy or cooling.
+const STAGED_BYTES: usize = 32 << 20;
 
 struct State {
     pending: KeyMap<Tile>,
+    pending_bytes: usize,
     clock: Option<[f64; 2]>,
     air: Option<clouds::Snapshot>,
     ledger: balance::Transfer,
@@ -391,7 +431,10 @@ impl Writer {
                             .get(key)
                             .is_some_and(|t| Arc::ptr_eq(&t.page, &tile.page))
                         {
-                            state.pending.remove(key);
+                            if let Some(removed) = state.pending.remove(key) {
+                                state.pending_bytes =
+                                    state.pending_bytes.saturating_sub(removed.memory_bytes());
+                            }
                             state.remember(*key, tile);
                         }
                     }
@@ -442,9 +485,12 @@ pub(super) struct Store {
     scuffs: std::collections::BTreeSet<Key>,
     air: clouds::Air,
     clock: Option<[f64; 2]>,
-    // Sheets that left while a dirty neighbour was waiting for its detail.
-    // They can be read immediately, but cannot be published on their own.
+    // Sheets that left while a dirty neighbour was waiting for its detail
+    // or while the writer was busy or inside `SLOT_INTERVAL`.
+    // They can be read immediately, but publish together with live neighbours.
     staged: KeyMap<Tile>,
+    staged_bytes: usize,
+    staged_limit: usize,
     // A coarse preview cannot reconstruct the onset of individual drips.
     // Keep a reference to the exact sheet for the duration of its heat row.
     held: KeyMap<Tile>,
@@ -454,7 +500,7 @@ pub(super) struct Store {
     pub(super) candidates: Vec<usize>,
     reads: pump::Reads,
     stats: Loading,
-    waits: std::sync::atomic::AtomicU64,
+    waits: Arc<std::sync::atomic::AtomicU64>,
 }
 
 fn check_open(stop: &AtomicBool) -> io::Result<()> {
@@ -488,6 +534,7 @@ impl Store {
             closing: AtomicBool::new(false),
             state: Mutex::new(State {
                 pending: KeyMap::default(),
+                pending_bytes: 0,
                 clock: None,
                 air: None,
                 ledger: Default::default(),
@@ -592,6 +639,8 @@ impl Store {
             air: clouds::Air::default(),
             clock,
             staged: Default::default(),
+            staged_bytes: 0,
+            staged_limit: STAGED_BYTES,
             held: Default::default(),
             amounts,
             captured: Default::default(),
@@ -607,14 +656,27 @@ impl Store {
         !self.reads.active.contains_key(&key)
     }
 
-    /// Whether the background writer can start a live-only commit now without
+    /// Whether the background writer can start a new commit now without
     /// overwriting a still-pending snapshot or waiting out `SLOT_INTERVAL`.
-    fn writer_ready(&self) -> bool {
+    pub(super) fn writer_ready(&self) -> bool {
         let state = self.writer.state.lock().expect("store lock");
         state.error.is_some()
             || (!state.busy
                 && state.pending.is_empty()
                 && state.next_due.is_none_or(|due| Instant::now() >= due))
+    }
+
+    fn writer_pending_bytes(&self) -> (bool, usize) {
+        let state = self.writer.state.lock().expect("store lock");
+        (!state.pending.is_empty(), state.pending_bytes)
+    }
+
+    fn stage(&mut self, key: Key, tile: Tile) {
+        let added = tile.memory_bytes();
+        if let Some(old) = self.staged.insert(key, tile) {
+            self.staged_bytes = self.staged_bytes.saturating_sub(old.memory_bytes());
+        }
+        self.staged_bytes = self.staged_bytes.saturating_add(added);
     }
 
     fn read(&self, key: Key) -> io::Result<Option<Tile>> {
@@ -667,6 +729,7 @@ impl Store {
         }
         let mut ledger = balance::Transfer::default();
         let mut batch = std::mem::take(&mut self.staged);
+        self.staged_bytes = 0;
         batch.extend(tiles);
         if batch.len() != frame.len()
             || frame
@@ -678,6 +741,7 @@ impl Store {
                 .lock()
                 .expect("store lock")
                 .fail(invalid("incomplete ground frame"));
+            self.staged_bytes = batch.values().map(Tile::memory_bytes).sum();
             self.staged = batch;
             return;
         }
@@ -686,6 +750,7 @@ impl Store {
                 Ok(n) => n,
                 Err(e) => {
                     self.writer.state.lock().expect("store lock").fail(e);
+                    self.staged_bytes = batch.values().map(Tile::memory_bytes).sum();
                     self.staged = batch;
                     return;
                 }
@@ -714,9 +779,12 @@ impl Store {
                     self.scuffs.remove(&key);
                 }
                 state.recent.retain(|(k, _)| *k != key);
-                if state.pending.insert(key, tile).is_some() {
+                let added = tile.memory_bytes();
+                if let Some(old) = state.pending.insert(key, tile) {
+                    state.pending_bytes = state.pending_bytes.saturating_sub(old.memory_bytes());
                     self.stats.merged += 1;
                 }
+                state.pending_bytes = state.pending_bytes.saturating_add(added);
             }
             // Keep subsequent edits in memory if this disk has failed.
             if state.error.is_some() {
@@ -899,6 +967,9 @@ impl Atlas {
     }
 
     fn shapes(&self, key: Key) -> Shapes {
+        if self.leaf_ids.is_empty() && self.reliefs.is_empty() {
+            return Shapes::default();
+        }
         let mut stored = leaf::Reliefs::default();
         let mut live = Vec::new();
         let span = 1 << self.split.0;
@@ -924,6 +995,18 @@ impl Atlas {
         self.save_tiles(tiles, moved, 0..self.patches.len());
     }
 
+    /// Publish deferred live edits or staged retirements as soon as the writer
+    /// becomes ready, even if the driver stopped moving and no replan occurs.
+    pub(super) fn drain_deferred(&mut self) {
+        if self
+            .store
+            .as_ref()
+            .is_some_and(|s| (s.deferred_live || !s.staged.is_empty()) && s.writer_ready())
+        {
+            self.sleep_tiles(Vec::new(), false);
+        }
+    }
+
     pub(super) fn save_tiles(
         &mut self,
         tiles: Vec<(Key, Arc<Archive>)>,
@@ -947,12 +1030,18 @@ impl Atlas {
             }
             return;
         }
-        if tiles.is_empty() {
-            let store = self.store.as_mut().expect("attached");
-            if store.staged.is_empty() && !store.air.due() && !store.writer_ready() {
-                store.deferred_live = true;
-                return;
+        let ready = self.store.as_ref().expect("attached").writer_ready();
+        let air_due = self.store.as_ref().expect("attached").air.due();
+        if tiles.is_empty()
+            && !ready
+            && !air_due
+            && self.store.as_ref().expect("attached").staged_bytes
+                < self.store.as_ref().expect("attached").staged_limit
+        {
+            if moved {
+                self.store.as_mut().expect("attached").deferred_live = true;
             }
+            return;
         }
         let start = std::time::Instant::now();
         let blocked = self
@@ -966,13 +1055,6 @@ impl Atlas {
                 let t = &self.patches[self.ids[k]];
                 read.dirty(t) || self.imprints.dirty(*k)
             });
-        let live = if blocked {
-            vec![]
-        } else {
-            self.changed_slots(candidates)
-        };
-        let measured = (!blocked)
-            .then(|| self.measure(&live, tiles.iter().map(|(k, a)| (*k, a.difference()))));
         let batch: Vec<_> = tiles
             .into_iter()
             .map(|(key, archive)| {
@@ -992,6 +1074,7 @@ impl Atlas {
                 )
             })
             .collect();
+        let retiring_bytes: usize = batch.iter().map(|(_, t)| t.memory_bytes()).sum();
         let store = self.store.as_mut().expect("attached");
         for (key, tile) in &batch {
             store.captured.remove(key);
@@ -999,20 +1082,35 @@ impl Atlas {
                 store.held.insert(*key, tile.clone());
             }
         }
-        if let Some((frame, sheets)) = measured {
-            store.deferred_live = false;
-            // The neighbour receiving a retiring tile's water can still
-            // be live. Publish both sheets in the same root.
-            self.publish(&live, batch, frame, sheets);
-        } else {
-            if moved {
+        let over_limit = store.staged_bytes.saturating_add(retiring_bytes) >= store.staged_limit;
+        if blocked || (!ready && !air_due && !over_limit) {
+            if moved || !batch.is_empty() {
                 store.deferred_live = true;
             }
             for (key, tile) in batch {
+                store.scuffs.remove(&key);
+                store.reads.preview.remove(&key);
                 store.far.put(key, tile.page.clone());
-                store.staged.insert(key, tile);
+                store.stage(key, tile);
             }
+            store.stats.save_time += start.elapsed();
+            return;
         }
+        // When a slow disk lets staged or pending tiles reach the byte cap
+        // while a previous batch is still queued in `pending`, drain that
+        // pending batch before publishing another so uncommitted memory stays
+        // bounded (including when a periodic cloud save fires mid-stall).
+        let (has_pending, pending_bytes) = store.writer_pending_bytes();
+        if !ready && has_pending && (over_limit || pending_bytes >= store.staged_limit) {
+            let _ = store.flush();
+        }
+        let live = self.changed_slots(candidates);
+        let (frame, sheets, shapes) =
+            self.measure(&live, batch.iter().map(|(k, t)| (*k, t.difference())));
+        self.store.as_mut().expect("attached").deferred_live = false;
+        // The neighbour receiving a retiring tile's water can still
+        // be live. Publish both sheets in the same root.
+        self.publish(&live, batch, frame, sheets, shapes);
         self.store.as_mut().expect("attached").stats.save_time += start.elapsed();
     }
 
@@ -1101,9 +1199,10 @@ impl Atlas {
         mut batch: Vec<(Key, Tile)>,
         mut frame: balance::Frame,
         sheets: Vec<Arc<Archive>>,
+        shapes: Vec<Shapes>,
     ) {
         batch.reserve(live.len());
-        for (&i, archive) in live.iter().zip(sheets) {
+        for ((&i, archive), reliefs) in live.iter().zip(sheets).zip(shapes) {
             let t = &self.patches[i];
             let fine = self.site.is_fine().then(|| {
                 Arc::new(FineBox {
@@ -1130,11 +1229,6 @@ impl Atlas {
                         .collect(),
                 })
             });
-            let reliefs = if fine.is_some() {
-                Default::default()
-            } else {
-                self.shapes(t.key)
-            };
             batch.push((
                 t.key,
                 Tile {
@@ -1229,8 +1323,9 @@ impl Atlas {
         });
         held.extend(overhang);
         let live = self.changed_live();
-        let (frame, sheets) = self.measure(&live, held.iter().map(|(k, t)| (*k, t.difference())));
-        self.publish(&live, held, frame, sheets);
+        let (frame, sheets, shapes) =
+            self.measure(&live, held.iter().map(|(k, t)| (*k, t.difference())));
+        self.publish(&live, held, frame, sheets, shapes);
         self.store.as_ref().expect("attached").flush()
     }
 }
@@ -1544,9 +1639,9 @@ impl crate::Domain {
         map.serial += 1;
         if !prior.is_empty() {
             let live = map.changed_live();
-            let (frame, sheets) =
+            let (frame, sheets, shapes) =
                 map.measure(&live, prior.iter().map(|(k, t)| (*k, t.difference())));
-            map.publish(&live, prior, frame, sheets);
+            map.publish(&live, prior, frame, sheets, shapes);
         }
         self.id = Self::next_id();
         Ok(())
@@ -1784,8 +1879,8 @@ fn a_stopped_disk_cannot_hold_up_either_side_of_a_tick() -> io::Result<()> {
     }
     let store = map.store.as_ref().unwrap();
     assert_eq!(store.stats.requests, 1);
-    assert!(store.stats.coalesced > 0);
-    assert!(store.stats.merged > 0);
+    assert_eq!(store.staged.len(), 1);
+    assert_eq!(store.stats.merged, 0);
     assert_eq!(
         store
             .read(other)?
@@ -2210,8 +2305,8 @@ fn busy_writer_defers_live_captures_until_ready_or_retirement() -> io::Result<()
     assert_eq!(map.store.as_ref().unwrap().stats.merged, 0);
     assert!(map.store.as_ref().unwrap().deferred_live);
 
-    // Retiring a donor tile that transferred stock to the live recipient must
-    // still capture both sides immediately so they publish in one root.
+    // Retiring a donor tile while the writer is busy stages the donor without
+    // re-capturing live tiles, and publishes both sides together once ready.
     donor.data[15].env.water.depth -= 1. / 32.;
     donor.data[15].layer.soil[1] -= 1. / 64.;
     donor.data[15].sync();
@@ -2221,14 +2316,20 @@ fn busy_writer_defers_live_captures_until_ready_or_retirement() -> io::Result<()
     map.patches[slot].data[0] = recipient;
     map.patches[slot].touch_cell(22, 0);
     map.sleep_tiles(vec![(left, Archive::exact(&mut donor))], false);
-    assert!(!map.store.as_ref().unwrap().deferred_live);
-    assert_eq!(map.store.as_ref().unwrap().stats.merged, 1);
+    assert!(map.store.as_ref().unwrap().deferred_live);
+    assert!(map.store.as_ref().unwrap().staged.contains_key(&left));
+    assert_eq!(map.store.as_ref().unwrap().stats.merged, 0);
 
     let expected_bed = map.patches[slot].data[1].layer.bed;
     drop(gate);
     map.store.as_ref().unwrap().flush()?;
+    assert_eq!(writer.db.head()?.version, 1);
+    map.sleep_tiles(vec![], false);
+    assert!(!map.store.as_ref().unwrap().deferred_live);
+    assert!(map.store.as_ref().unwrap().staged.is_empty());
+    map.store.as_ref().unwrap().flush()?;
     let head = writer.db.head()?;
-    assert_eq!(head.version, 1);
+    assert_eq!(head.version, 2);
     let saved_left = bands::decode(&site, left, writer.db.read_cube(head.root, address(left))?)?;
     let saved_right = bands::decode(
         &site,
@@ -2291,7 +2392,7 @@ fn busy_writer_defers_live_captures_until_ready_or_retirement() -> io::Result<()
     assert!(!map.store.as_ref().unwrap().deferred_live);
     map.store.as_ref().unwrap().flush()?;
     let after_stop = writer.db.head()?;
-    assert_eq!(after_stop.version, 2);
+    assert_eq!(after_stop.version, 3);
     let saved_after = bands::decode(
         &site,
         right,
@@ -2546,6 +2647,407 @@ fn parallel_store_open_matches_saved_ground_and_stops_on_close() -> io::Result<(
             let slot = cancelled.bed.map.ids[&key];
             assert_eq!(*cancelled.bed.map.patches[slot].data, *cells);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn staged_retirements_defer_live_captures_and_stay_reachable() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("staged");
+    let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column {
+        water_level: Some(1.),
+        soil: [0., 0.5, 0., 0.],
+        ..Default::default()
+    }));
+    let mut map = Atlas::new(site.clone());
+    map.store = Some(Store::open(site.clone(), &path, 3, 2, 1)?);
+    let left = [-1, 0];
+    let right = [0, 0];
+
+    // Commit v1 on disk with an initial cut in `left`.
+    let mut donor = Patch::new(left, &site, 0);
+    donor.data[15].layer.bed -= 0.1;
+    donor.data[15].sync();
+    map.sleep_tiles(vec![(left, Archive::exact(&mut donor))], false);
+    map.flush()?;
+    let writer = map.store.as_ref().unwrap().writer.clone();
+    assert_eq!(writer.db.head()?.version, 1);
+
+    // Put `right` live and establish a cooldown so the writer is not ready.
+    let slot = map.ensure(right, 0);
+    map.driver = right;
+    map.replan = false;
+    {
+        let mut state = writer.state.lock().unwrap();
+        state.next_due = Some(Instant::now() + Duration::from_secs(60));
+    }
+
+    // Balanced water + soil transfer from retiring `left` (v2) to live `right` (v2).
+    let mut donor_v2 = Patch::new(left, &site, 0);
+    donor_v2.data[15].layer.bed -= 0.25;
+    donor_v2.data[15].env.water.depth -= 1. / 32.;
+    donor_v2.data[15].layer.soil[1] -= 1. / 64.;
+    donor_v2.data[15].sync();
+    let mut recipient_v2 = site.tile(right)[0];
+    recipient_v2.env.water.depth += 1. / 32.;
+    recipient_v2.layer.soil[1] += 1. / 64.;
+    recipient_v2.sync();
+    map.patches[slot].data[0] = recipient_v2;
+    map.patches[slot].touch_cell(2, 0);
+
+    map.sleep_tiles(vec![(left, Archive::exact(&mut donor_v2))], false);
+    {
+        let store = map.store.as_ref().unwrap();
+        assert!(
+            store.staged.contains_key(&left),
+            "retiring tile while writer is cooling must stage instead of publishing"
+        );
+        assert!(store.deferred_live);
+        assert_eq!(store.stats.merged, 0);
+        // Disk still holds v1; picture, client list and reader all see staged v2.
+        assert_eq!(writer.db.head()?.version, 1);
+        assert_eq!(
+            store
+                .read(left)?
+                .unwrap()
+                .archive
+                .unwrap()
+                .exact
+                .as_ref()
+                .unwrap()
+                .data[15],
+            donor_v2.data[15]
+        );
+    }
+    assert!(map.sleeping_keys().contains(&left));
+    let preview = map.archived(left).expect("staged tile visible to picture");
+    assert!(
+        (preview.difference().water_m3 - donor_v2.data[15].env.water.depth * CELL * CELL
+            + 1. * CELL * CELL)
+            .abs()
+            < 1e-6
+    );
+
+    // Driving back immediately wakes the staged v2 state, never older disk v1.
+    let woken = map.ensure(left, 0);
+    assert_eq!(map.patches[woken].data[15], donor_v2.data[15]);
+    // A further live edit in `left` (v3) then publishes with `right` once ready.
+    map.patches[woken].data[15].layer.bed -= 0.125;
+    map.patches[woken].data[15].sync();
+    map.patches[woken].touch_cell(3, 15);
+    let expected_left_v3 = map.patches[woken].data[15];
+
+    {
+        let mut state = writer.state.lock().unwrap();
+        state.next_due = Some(Instant::now());
+    }
+    map.replan = false;
+    map.activate_around(Location::ZERO);
+    assert!(map.store.as_ref().unwrap().staged.is_empty());
+    assert!(!map.store.as_ref().unwrap().deferred_live);
+    map.store.as_ref().unwrap().flush()?;
+    let head = writer.db.head()?;
+    assert_eq!(head.version, 2);
+    let saved_left = bands::decode(&site, left, writer.db.read_cube(head.root, address(left))?)?;
+    let saved_right = bands::decode(
+        &site,
+        right,
+        writer.db.read_cube(head.root, address(right))?,
+    )?;
+    assert_eq!(
+        saved_left
+            .archive
+            .as_ref()
+            .unwrap()
+            .exact
+            .as_ref()
+            .unwrap()
+            .data[15],
+        expected_left_v3
+    );
+    assert_eq!(
+        saved_right
+            .archive
+            .as_ref()
+            .unwrap()
+            .exact
+            .as_ref()
+            .unwrap()
+            .data[0],
+        recipient_v2
+    );
+    Ok(())
+}
+
+#[test]
+fn killing_between_staging_and_publishing_keeps_balanced_disk_and_publishes_after_interval()
+-> io::Result<()> {
+    let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column {
+        water_level: Some(1.),
+        soil: [0., 0.5, 0., 0.],
+        ..Default::default()
+    }));
+    let left = [-1, 0];
+    let right = [0, 0];
+
+    if let Ok(path) = std::env::var("OXEL_STAGE_CRASH_CHILD") {
+        let mut map = Atlas::new(site.clone());
+        let (db, _) = WorldStore::open_slot(&path, 3, 2, 1, &clouds::schema(), 1 << 20, 64 << 20)?;
+        let stop = AtomicBool::new(false);
+        map.store = Some(Store::from_db(site.clone(), db, clouds::CLOUD, &stop)?);
+        let slot = map.ensure(right, 0);
+        // Commit balanced v1.
+        let mut donor = Patch::new(left, &site, 0);
+        donor.data[15].env.water.depth -= 1. / 32.;
+        donor.data[15].sync();
+        map.patches[slot].data[0].env.water.depth += 1. / 32.;
+        map.patches[slot].data[0].sync();
+        map.patches[slot].touch_cell(1, 0);
+        map.sleep_tiles(vec![(left, Archive::exact(&mut donor))], false);
+        map.flush()?;
+        let writer = map.store.as_ref().unwrap().writer.clone();
+        {
+            let mut state = writer.state.lock().unwrap();
+            assert!(
+                state.next_due.is_some(),
+                "slot commit must arm SLOT_INTERVAL cooldown"
+            );
+            state.next_due = Some(Instant::now() + Duration::from_secs(60));
+        }
+
+        // Inside SLOT_INTERVAL cooldown, perform balanced v2 and retire `left`.
+        let mut donor_v2 = donor;
+        donor_v2.data[15].env.water.depth -= 1. / 16.;
+        donor_v2.data[15].layer.soil[1] -= 1. / 32.;
+        donor_v2.data[15].sync();
+        map.patches[slot].data[0].env.water.depth += 1. / 16.;
+        map.patches[slot].data[0].layer.soil[1] += 1. / 32.;
+        map.patches[slot].data[0].sync();
+        map.patches[slot].touch_cell(2, 0);
+        map.sleep_tiles(vec![(left, Archive::exact(&mut donor_v2))], false);
+        assert!(
+            map.store.as_ref().unwrap().staged.contains_key(&left),
+            "v2 retirement must be staged during SLOT_INTERVAL"
+        );
+        // Hard crash between staging and publishing (no Drop, no flush).
+        std::process::exit(137);
+    }
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("crash-slot");
+    let status = std::process::Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "atlas::store::killing_between_staging_and_publishing_keeps_balanced_disk_and_publishes_after_interval",
+            "--nocapture",
+        ])
+        .env("OXEL_STAGE_CRASH_CHILD", &path)
+        .status()?;
+    assert_eq!(status.code(), Some(137), "crash child status: {status:?}");
+
+    // Reopen after crash: v1 is intact and balanced, neither half of v2 leaked.
+    let (db, _) = WorldStore::open_slot(&path, 3, 2, 1, &clouds::schema(), 1 << 20, 64 << 20)?;
+    let stop = AtomicBool::new(false);
+    let mut map = Atlas::new(site.clone());
+    map.store = Some(Store::from_db(site.clone(), db, clouds::CLOUD, &stop)?);
+    let writer = map.store.as_ref().unwrap().writer.clone();
+    let head = writer.db.head()?;
+    assert_eq!(head.version, 1);
+    let saved_left = bands::decode(&site, left, writer.db.read_cube(head.root, address(left))?)?;
+    let saved_right = bands::decode(
+        &site,
+        right,
+        writer.db.read_cube(head.root, address(right))?,
+    )?;
+    let water_left = saved_left
+        .archive
+        .as_ref()
+        .unwrap()
+        .exact
+        .as_ref()
+        .unwrap()
+        .data[15]
+        .env
+        .water
+        .depth;
+    let water_right = saved_right
+        .archive
+        .as_ref()
+        .unwrap()
+        .exact
+        .as_ref()
+        .unwrap()
+        .data[0]
+        .env
+        .water
+        .depth;
+    assert!((water_left - (1. - 1. / 32.)).abs() < 1e-12);
+    assert!((water_right - (1. + 1. / 32.)).abs() < 1e-12);
+    assert!((water_left + water_right - 2.).abs() < 1e-12);
+
+    // Durability window: a staged retirement during cooldown or while busy
+    // publishes on the first non-moving tick once ready, with no extra wait.
+    let slot = map.ensure(right, 0);
+    map.arrive(true)?;
+    map.driver = right;
+    map.replan = false;
+    {
+        let mut state = writer.state.lock().unwrap();
+        state.busy = true;
+        state.next_due = Some(Instant::now() + Duration::from_secs(60));
+    }
+    let mut donor_v2 = Patch::new(left, &site, 0);
+    donor_v2.data[15].env.water.depth -= 3. / 32.;
+    donor_v2.data[15].sync();
+    map.patches[slot].data[0].env.water.depth = 1. + 3. / 32.;
+    map.patches[slot].data[0].sync();
+    map.patches[slot].touch_cell(2, 0);
+    map.sleep_tiles(vec![(left, Archive::exact(&mut donor_v2))], false);
+    assert!(map.store.as_ref().unwrap().staged.contains_key(&left));
+    assert_eq!(writer.db.head()?.version, 1);
+
+    // Writer finishes and cooldown expires: one non-moving activate publishes v2.
+    {
+        let mut state = writer.state.lock().unwrap();
+        state.busy = false;
+        state.next_due = Some(Instant::now());
+    }
+    map.replan = false;
+    map.activate_around(Location::ZERO);
+    assert!(map.store.as_ref().unwrap().staged.is_empty());
+    map.store.as_ref().unwrap().flush()?;
+    let head2 = writer.db.head()?;
+    assert_eq!(head2.version, 2);
+    let saved_left2 = bands::decode(&site, left, writer.db.read_cube(head2.root, address(left))?)?;
+    let saved_right2 = bands::decode(
+        &site,
+        right,
+        writer.db.read_cube(head2.root, address(right))?,
+    )?;
+    assert!(
+        (saved_left2
+            .archive
+            .as_ref()
+            .unwrap()
+            .exact
+            .as_ref()
+            .unwrap()
+            .data[15]
+            .env
+            .water
+            .depth
+            - (1. - 3. / 32.))
+            .abs()
+            < 1e-12
+    );
+    assert!(
+        (saved_right2
+            .archive
+            .as_ref()
+            .unwrap()
+            .exact
+            .as_ref()
+            .unwrap()
+            .data[0]
+            .env
+            .water
+            .depth
+            - (1. + 3. / 32.))
+            .abs()
+            < 1e-12
+    );
+    Ok(())
+}
+
+#[test]
+fn staged_retirements_bound_memory_when_writer_stalls() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("bounded");
+    let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column::default()));
+    let mut map = Atlas::new(site.clone());
+    map.store = Some(Store::open(site.clone(), &path, 3, 2, 1)?);
+    let writer = map.store.as_ref().unwrap().writer.clone();
+
+    let make = |x: i128| {
+        let mut t = Patch::new([x, 0], &site, 0);
+        t.data[0].layer.bed -= 0.01 * (x as f64 + 1.);
+        t.data[0].sync();
+        ([x, 0], Archive::exact(&mut t))
+    };
+    let one_bytes = make(0).1.memory_bytes();
+    assert!(one_bytes > 0);
+    map.store.as_mut().unwrap().staged_limit = one_bytes * 3;
+
+    // Part A: writer is busy with an empty pending table. Staging buffers up
+    // to the limit and then publishes into pending with zero disk wait.
+    let (locked_tx, locked_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let writer_bg = writer.clone();
+    let holder = thread::spawn(move || {
+        let _hold = writer_bg.disk.lock().unwrap();
+        let _ = locked_tx.send(());
+        let _ = release_rx.recv();
+    });
+    locked_rx.recv().unwrap();
+    {
+        let mut state = writer.state.lock().unwrap();
+        state.busy = true;
+        state.next_due = Some(Instant::now() + Duration::from_secs(60));
+    }
+    map.sleep_tiles(vec![make(0)], false);
+    map.sleep_tiles(vec![make(1)], false);
+    {
+        let store = map.store.as_ref().unwrap();
+        assert_eq!(store.staged.len(), 2);
+        assert!(store.staged_bytes >= one_bytes * 2 && store.staged_bytes < store.staged_limit);
+        assert_eq!(store.waits.load(Ordering::Relaxed), 0);
+    }
+    // Third tile hits `staged_limit`: publishes into empty `pending` without waiting.
+    map.sleep_tiles(vec![make(2)], false);
+    {
+        let store = map.store.as_ref().unwrap();
+        assert!(store.staged.is_empty());
+        assert_eq!(store.staged_bytes, 0);
+        assert_eq!(store.waits.load(Ordering::Relaxed), 0);
+        assert_eq!(writer.state.lock().unwrap().pending.len(), 3);
+    }
+
+    // Part B: pending is now non-empty while the disk is still held by the
+    // stalled writer. Retiring another full limit backpressures once to drain
+    // pending and keep staged bytes bounded, losing no tile.
+    map.sleep_tiles(vec![make(3)], false);
+    map.sleep_tiles(vec![make(4)], false);
+    assert_eq!(map.store.as_ref().unwrap().staged.len(), 2);
+    writer.state.lock().unwrap().busy = false;
+    let waits = map.store.as_ref().unwrap().waits.clone();
+    let releaser = thread::spawn(move || {
+        while waits.load(Ordering::Relaxed) == 0 {
+            thread::yield_now();
+        }
+        let _ = release_tx.send(());
+    });
+    map.sleep_tiles(vec![make(5)], false);
+    releaser.join().unwrap();
+    holder.join().unwrap();
+    {
+        let store = map.store.as_ref().unwrap();
+        assert!(store.staged.is_empty());
+        assert_eq!(store.staged_bytes, 0);
+        assert!(store.waits.load(Ordering::Relaxed) >= 1);
+    }
+    map.flush()?;
+    for x in 0..=5 {
+        let saved = map
+            .store
+            .as_ref()
+            .unwrap()
+            .read([x, 0])?
+            .expect("every retired tile durable");
+        let bed = saved.archive.as_ref().unwrap().exact.as_ref().unwrap().data[0]
+            .layer
+            .bed;
+        assert!((bed + 0.01 * (x as f64 + 1.)).abs() < 1e-12);
     }
     Ok(())
 }

@@ -680,6 +680,23 @@ pub(crate) struct Archive {
     bytes: Box<[u8]>,
 }
 
+#[cfg(feature = "store")]
+impl Archive {
+    pub(crate) fn memory_bytes(&self) -> usize {
+        let exact = self.exact.as_ref().map_or(0, |e| {
+            std::mem::size_of::<Exact>()
+                + e.data.len() * std::mem::size_of::<GroundCell>()
+                + e.rubble.memory_bytes()
+        });
+        let tracks = self
+            .tracks
+            .as_ref()
+            .map_or(0, |t| std::mem::size_of_val(&**t));
+        let sky = self.sky.as_ref().map_or(0, |s| std::mem::size_of_val(&**s));
+        std::mem::size_of::<Self>() + exact + tracks + sky + self.bytes.len()
+    }
+}
+
 /// A store-backed patch keeps every bit until its columns have reached disk.
 /// A sleeping patch in the ordinary in-memory archive uses the rounded form.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]

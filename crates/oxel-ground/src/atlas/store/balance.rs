@@ -91,12 +91,19 @@ fn exact_columns(patch: &Patch) -> (Shared<Vec<GroundCell>>, Rubble) {
     (data, rubble)
 }
 
+struct Measured {
+    key: Key,
+    stocks: crate::Inventory,
+    archive: Arc<Archive>,
+    reliefs: Shapes,
+}
+
 impl Atlas {
     pub(super) fn measure(
         &self,
         live: &[usize],
         retiring: impl Iterator<Item = (Key, crate::Inventory)>,
-    ) -> (Frame, Vec<Arc<Archive>>) {
+    ) -> (Frame, Vec<Arc<Archive>>, Vec<Shapes>) {
         let store = self.store.as_ref().expect("attached");
         let mut frame: Frame = store
             .staged
@@ -104,20 +111,20 @@ impl Atlas {
             .map(|(&k, t)| (k, t.difference()))
             .collect();
         frame.extend(retiring);
-        let mut sheets = Vec::with_capacity(live.len());
-        for &i in live {
+        let fine = self.site.is_fine();
+        let mut built: Vec<Option<Measured>> = (0..live.len()).map(|_| None).collect();
+        crate::workers::each(&mut built, 8, |n, out| {
             // Expand once without cloning solver-only buffers, count stocks once
             // and hand the very same columns and balance to the archive; the
             // writer still verifies them independently.
-            let patch = &self.patches[i];
+            let patch = &self.patches[live[n]];
             let (data, rubble) = exact_columns(patch);
             let mut stocks = crate::Inventory::from_cells(&data, CELL * CELL);
             stocks.offset_bed(&patch.baseline, -1.);
             let has_snow = data
                 .iter()
                 .any(|c| c.env.snow_swe > 0. || c.env.snow_liquid > 0.);
-            frame.insert(patch.key, stocks);
-            sheets.push(Archive::from_columns(
+            let archive = Archive::from_columns(
                 crate::archive::Exact {
                     data,
                     rubble,
@@ -126,9 +133,33 @@ impl Atlas {
                 has_snow,
                 patch.stamp,
                 patch.sky.as_ref().and_then(|s| s.keep()).map(Box::new),
-            ));
+            );
+            let reliefs = if fine {
+                Default::default()
+            } else {
+                self.shapes(patch.key)
+            };
+            *out = Some(Measured {
+                key: patch.key,
+                stocks,
+                archive,
+                reliefs,
+            });
+        });
+        let mut sheets = Vec::with_capacity(live.len());
+        let mut shapes = Vec::with_capacity(live.len());
+        for entry in built {
+            let Measured {
+                key,
+                stocks,
+                archive,
+                reliefs,
+            } = entry.expect("measured live patch");
+            frame.insert(key, stocks);
+            sheets.push(archive);
+            shapes.push(reliefs);
         }
-        (frame, sheets)
+        (frame, sheets, shapes)
     }
 }
 
@@ -273,6 +304,7 @@ fn retiring_donor_includes_the_live_recipient_even_if_saves_merge() -> io::Resul
         live.data[0] = recipient;
         live.touch_cell(map.serial, 0);
         assert_eq!(map.changed_live(), [slot]);
+        map.store.as_mut().unwrap().air.force_due();
         map.sleep_tiles(vec![(left, Archive::exact(&mut donor))], false);
         assert!(map.changed_live().is_empty());
     }
@@ -360,7 +392,7 @@ fn live_capture_matches_full_clone_and_expand_at_every_level() -> io::Result<()>
         slots.push(slot);
     }
 
-    let (frame, sheets) = map.measure(&slots, std::iter::empty());
+    let (frame, sheets, _) = map.measure(&slots, std::iter::empty());
     assert_eq!(sheets.len(), slots.len());
     for (&slot, got) in slots.iter().zip(&sheets) {
         let mut legacy = map.patches[slot].clone();

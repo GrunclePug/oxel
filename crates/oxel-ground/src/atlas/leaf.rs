@@ -46,6 +46,16 @@ pub(super) struct Slope {
 
 #[cfg(feature = "store")]
 impl Slope {
+    pub(super) fn memory_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.data.len() * std::mem::size_of::<GroundCell>()
+            + self
+                .host
+                .as_ref()
+                .map_or(0, |h| h.len() * std::mem::size_of::<GroundCell>())
+            + self.border.len() * std::mem::size_of::<GroundCell>()
+    }
+
     fn around(&self, key: Key) -> Vec<GroundCell> {
         let home = self.split.host(key);
         let mut edge = self.border.iter();
@@ -1109,6 +1119,22 @@ impl Atlas {
 /// Everything else follows from the cells above.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Relief([Option<Lane>; 5]);
+
+#[cfg(feature = "store")]
+impl Relief {
+    pub(super) fn memory_bytes(&self) -> usize {
+        let lanes: usize = self
+            .0
+            .iter()
+            .flatten()
+            .map(|l| match &l.values {
+                Steps::Small(_) => N * std::mem::size_of::<i8>(),
+                Steps::Large(_) => N * std::mem::size_of::<i16>(),
+            })
+            .sum();
+        std::mem::size_of::<Self>() + lanes
+    }
+}
 
 /// Differences in steps of a common size.
 #[derive(serde::Serialize, serde::Deserialize)]
