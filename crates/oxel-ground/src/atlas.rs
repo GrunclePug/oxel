@@ -1213,23 +1213,37 @@ impl Atlas {
         originals: Option<&crate::site::Originals>,
     ) -> GroundCell {
         let key = tile(c);
-        let mut s = match self.ids.get(&key) {
+        let s = match self.ids.get(&key) {
             Some(&k) if self.patches[k].active => return self.patches[k].fine(local(c)),
             _ if let Some(w) = weather => w.read(self, c, originals),
             Some(&k) => self.patches[k].fine(local(c)),
             None => {
                 let virgin = self.site.initial_with(c, originals);
-                self.archived(key).map_or(virgin, |a| {
-                    let mut cell = self.stored_column(&a, c, virgin);
-                    a.apply_track(&mut cell, local(c));
-                    cell
-                })
+                return self.archived_cell(c, virgin, self.archived(key).as_deref());
             }
         };
+        self.at_rest(key, s, weather.is_none())
+    }
+    /// Read a column outside the active window without a weather sheet.
+    /// Whole-tile readers share the same archive and generated slopes.
+    pub(crate) fn archived_cell(
+        &self,
+        c: Key,
+        virgin: GroundCell,
+        saved: Option<&Archive>,
+    ) -> GroundCell {
+        let mut cell = virgin;
+        if let Some(a) = saved {
+            cell = self.stored_column(a, c, cell);
+            a.apply_track(&mut cell, local(c));
+        }
+        self.at_rest(tile(c), cell, true)
+    }
+    fn at_rest(&self, key: Key, mut s: GroundCell, use_clock: bool) -> GroundCell {
         if let Some(drift) = self.drifts.get(&key) {
             drift.apply(&mut s, self.now);
         }
-        if weather.is_none() && s.env.snow_swe > 0. {
+        if use_clock && s.env.snow_swe > 0. {
             self.climate.interval(key).advance(&mut s);
         }
         s

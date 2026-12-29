@@ -53,28 +53,36 @@ pub enum Covering {
     },
 }
 
+/// A row of a wind sweep. On its first visit the wind also needs the
+/// original elevations to tell a new obstacle from the existing slope.
+pub struct WindTile {
+    pub key: Key,
+    pub covers: [Cover; CELLS],
+    pub original: Option<[f64; CELLS]>,
+}
+
+impl WindTile {
+    pub fn new(key: Key, original: bool) -> Self {
+        Self {
+            key,
+            covers: [Cover::default(); CELLS],
+            original: original.then_some([0.; CELLS]),
+        }
+    }
+}
+
 impl Land {
+    /// Read the independent surfaces of a sweep together. The wind still
+    /// moves grains and passes shelter downwind in its own order.
+    pub fn wind_tiles(&self, tiles: &mut [WindTile]) {
+        let map = &self.0.map;
+        crate::workers::each(tiles, 1, |_, row| {
+            map.wind_on(row.key, &mut row.covers, row.original.as_mut());
+        });
+    }
     /// What lies on a tile, wherever the pickup and the camera are.
     pub fn covers(&self, tile: Key, covers: &mut [Cover; CELLS]) {
-        let map = &self.0.map;
-        let patch = map.ids.get(&tile).map(|&k| &map.patches[k]);
-        if let Some(t) = patch.filter(|t| t.active && t.level == 0) {
-            for (i, (cover, cell)) in covers.iter_mut().zip(&t.data).enumerate() {
-                *cover = map.lies(cell, cell_of(tile, i));
-            }
-            return;
-        }
-        // Ground that nobody has touched comes as a whole. Cell by cell, each one asks
-        // for its four neighbours again to see how steep it is.
-        if patch.is_none() && map.weather.is_none() && map.archived(tile).is_none() {
-            for (i, (cover, cell)) in covers.iter_mut().zip(map.site.tile(tile)).enumerate() {
-                *cover = map.lies(&cell, cell_of(tile, i));
-            }
-            return;
-        }
-        for (i, cover) in covers.iter_mut().enumerate() {
-            *cover = self.cover(cell_of(tile, i));
-        }
+        self.0.map.wind_on(tile, covers, None);
     }
     /// The same for one cell.
     pub fn cover(&self, cell: Key) -> Cover {
@@ -246,6 +254,43 @@ fn loosen(t: &mut Patch, i: usize) {
 }
 
 impl Atlas {
+    fn wind_on(&self, key: Key, covers: &mut [Cover; CELLS], original: Option<&mut [f64; CELLS]>) {
+        let patch = self.ids.get(&key).map(|&k| &self.patches[k]);
+        let away = patch.is_none() && self.weather.is_none();
+        let saved = away.then(|| self.archived(key)).flatten();
+        // A full sheet already has every column. A coarse preview or a
+        // difference still needs the original ground under it.
+        let exact = saved
+            .as_ref()
+            .and_then(|a| a.exact.as_ref())
+            .filter(|e| e.data.len() == CELLS);
+        let generated =
+            (original.is_some() || (away && exact.is_none())).then(|| self.site.tile(key));
+        if let Some(tops) = original {
+            let cells = generated.as_ref().expect("requested original elevations");
+            for (top, cell) in tops.iter_mut().zip(cells) {
+                *top = lying(cell).top;
+            }
+        }
+        if away {
+            let base = generated
+                .as_deref()
+                .unwrap_or_else(|| &exact.expect("full sheet").data);
+            for (i, (cover, raw)) in covers.iter_mut().zip(base).enumerate() {
+                let c = cell_of(key, i);
+                *cover = self.lies(&self.archived_cell(c, *raw, saved.as_deref()), c);
+            }
+        } else if let Some(t) = patch.filter(|t| t.active && t.level == 0) {
+            for (i, (cover, cell)) in covers.iter_mut().zip(&t.data).enumerate() {
+                *cover = self.lies(cell, cell_of(key, i));
+            }
+        } else {
+            for (i, cover) in covers.iter_mut().enumerate() {
+                *cover = self.lies_at(cell_of(key, i));
+            }
+        }
+    }
+
     fn lies_at(&self, cell: Key) -> Cover {
         self.lies(&self.full(cell), cell)
     }
@@ -401,6 +446,53 @@ mod tests {
                 land.covers(tile, &mut covers);
                 for (i, cover) in covers.iter().enumerate() {
                     assert_eq!(*cover, land.cover(cell_of(tile, i)), "cell {i} of {tile:?}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn wind_reads_an_archived_slope_only_once() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering::Relaxed},
+        };
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let world = Domain::new_empty(move |[x, z]: [f64; 2]| {
+            count.fetch_add(1, Relaxed);
+            Column {
+                height: 0.2 * x + 0.3 * z,
+                soil: [0., 0.5, 0., 0.],
+                ..Column::default()
+            }
+        });
+        on(world, |land| {
+            let key = [26, -37];
+            let mut t = Patch::new(key, &land.0.map.site, 0);
+            t.data[35].env.water.depth = 0.1;
+            t.touch(2);
+            let saved = crate::archive::Archive::exact(&mut t);
+            land.0.map.dormant.insert(key, saved);
+            let mut covers = [Cover::default(); CELLS];
+            calls.store(0, Relaxed);
+            land.covers(key, &mut covers);
+            let made = calls.load(Relaxed);
+            assert_eq!(made, 0, "generated {made} columns despite an exact sheet");
+            assert_eq!(covers[35].what, Covering::Water);
+            for (i, cover) in covers.iter().enumerate() {
+                assert_eq!(*cover, land.cover(cell_of(key, i)));
+            }
+            let mut rows = [WindTile::new(key, true), WindTile::new([43, -21], true)];
+            calls.store(0, Relaxed);
+            land.wind_tiles(&mut rows);
+            let made = calls.load(Relaxed);
+            assert_eq!(made, 2 * (SIDE + 2).pow(2));
+            for row in rows {
+                assert_eq!(row.original, Some(land.untouched(row.key)));
+                for (i, cover) in row.covers.iter().enumerate() {
+                    assert_eq!(*cover, land.cover(cell_of(row.key, i)));
                 }
             }
         });
