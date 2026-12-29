@@ -126,7 +126,7 @@
    1 crates/oxel-ground-render/src/shroud.rs
    4 crates/oxel-ground-render/src/sides.rs
   25 crates/oxel-ground-render/src/skylight.rs
-   1 crates/oxel-ground-render/src/solids.rs
+   2 crates/oxel-ground-render/src/solids.rs
   12 crates/oxel-ground-render/src/style.rs
   34 crates/oxel-ground-render/src/thrown.rs
   11 crates/oxel-ground-render/src/wakes.rs
@@ -502,6 +502,7 @@
   58 games/lab/src/maps/bay.rs
   41 games/lab/src/maps/firs.rs
  208 games/lab/src/maps/grounds.rs
+  69 games/lab/src/maps/grounds/contact.rs
  380 games/lab/src/maps/lake.rs
  132 games/lab/src/maps/lakeside.rs
  147 games/lab/src/maps/mod.rs
