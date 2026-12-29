@@ -165,6 +165,15 @@ impl View {
         })
     }
 }
+/// A fragment can move either way within the relief. Include pieces that reach
+/// the eye's sphere even if their centre lies outside it.
+pub(crate) fn in_reach(p: &Piece, eye: Vec3, reach: f32) -> bool {
+    let side = QUADS as f32 * p.step;
+    let [x, z] = p.corner;
+    let low = Vec3::new(x, p.reach[0] - MORE, z);
+    let high = Vec3::new(x + side, p.reach[1] + MORE, z + side);
+    eye.distance_squared(eye.clamp(low, high)) < reach * reach
+}
 /// Since the mesh was made snow may have fallen, and waves ride on its water [m].
 const MORE: f32 = 3.;
 /// How far from its place light finds a point under water that lies as deep as that, at

@@ -386,8 +386,8 @@ impl Moving {
         let diffuse = (level + night).lerp(cloud, veils);
         let [here, paler] = overhead(over, luma(level + night), luma(cloud), luma(diffuse));
         let diffuse = (level + night).lerp(cloud * paler, here);
-        let night_side = night * irradiance::overcast_side();
-        let cloud_side = cloud * paler * irradiance::overcast_side();
+        let night_side = night * irradiance::OVERCAST_SIDE;
+        let cloud_side = cloud * paler * irradiance::OVERCAST_SIDE;
         let sky_dipole = irradiance::dipole(
             diffuse,
             (plus + night_side).lerp(cloud_side, here),

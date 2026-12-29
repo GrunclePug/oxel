@@ -114,8 +114,8 @@
   12 crates/oxel-ground-render/src/haze.rs
   10 crates/oxel-ground-render/src/haze/light.rs
   22 crates/oxel-ground-render/src/haze/steady.rs
-   6 crates/oxel-ground-render/src/irradiance.rs
-   8 crates/oxel-ground-render/src/lib.rs
+  13 crates/oxel-ground-render/src/irradiance.rs
+   9 crates/oxel-ground-render/src/lib.rs
    5 crates/oxel-ground-render/src/marks.rs
   13 crates/oxel-ground-render/src/murk.rs
    5 crates/oxel-ground-render/src/noise.rs

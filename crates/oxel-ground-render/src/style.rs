@@ -37,9 +37,9 @@ pub struct Style {
     /// Light leaving any opaque surface, including stones and actors.
     pub light: Wgsl,
     /// `fn style_ground(g:Ground) -> Material`. Soil, rock, pavement and snow. One
-    /// that shows prints with real depth sets `ground_beyond` to the metres along
-    /// the line of sight from the triangle to the point it shows, so that what
-    /// stands in them is seen. It also runs for each vertex that rays may meet, so it
+    /// that shows relief sets `ground_beyond` to signed metres along the ray
+    /// from the triangle to the visible point, negative towards the eye.
+    /// It also runs for each vertex that rays may meet, so it
     /// takes `g.dx` and `g.dy` and asks for no derivatives.
     pub ground: Wgsl,
     /// `fn style_water(w:Water) -> vec3f`. The composited water surface.

@@ -143,13 +143,14 @@ fn solid_share(alpha: f32) -> vec2f {
 }
 
 // Negative tags reserve the four-sample coverage resolve for opaque actors.
+const GROUND_SUN_PEAK: f32 = 3.;
 fn surface_guide(m:Material,n:vec3f,z:f32,share:f32)->vec4f {
     if frame.lens.w>=0. {return vec4f(n,z);}
     let plain = m.kind==SURFACE_PLAIN;
     // 15 actor slots, 6 bits of transmission and 5 bits of solar
     // attenuation. Stay within the normal finite range of binary16.
     let owner = select(10u+m.kind,1u+min(m.owner,9u),plain);
-    let sun_code = select(saturate(path_sun),sqrt(saturate(path_sun*(1./f32(3u)))),m.kind==SURFACE_GROUND);
+    let sun_code = select(saturate(path_sun),sqrt(saturate(path_sun/GROUND_SUN_PEAK)),m.kind==SURFACE_GROUND);
     let bits=1024u+((owner-1u)<<11u)+(u32(round(31.*sun_code))<<6u)
         +u32(round(63.*saturate(share)));
     let tag=unpack2x16float(bits).x;

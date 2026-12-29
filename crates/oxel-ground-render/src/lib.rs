@@ -321,15 +321,16 @@ impl Pipelines {
                 }
                 .create_for(device, &gbuf_formats),
                 printed: Pipeline {
-                    label: "Ground with deep prints",
+                    label: "Ground with relief",
+                    vertex: "land_printed_vs",
                     fragment: Some("land_printed_fs"),
                     ..spec
                 }
                 .create(device),
                 printed_gbuf: Pipeline {
-                    label: "Ground with deep prints (G-buffer)",
+                    label: "Ground with relief (G-buffer)",
                     layouts: &past,
-                    vertex: "land_history_vs",
+                    vertex: "land_printed_history_vs",
                     fragment: Some("land_printed_gbuf_fs"),
                     samples: 1,
                     ..spec
@@ -1960,14 +1961,26 @@ impl Renderer {
                 .write_buffer(&self.uniform, size_of::<Frame>() as u64, bytes);
         }
         self.meter.lap("rays and clouds");
+        // Pieces within near relief reach or holding deep prints write real depth.
+        const RELIEF_DEPTH_REACH: f32 = 16.;
         let deep = self.prints.deep_tiles(eye);
+        let reach = (s
+            .settings
+            .picture
+            .ground
+            .flat
+            .max(s.settings.picture.ground.deep + 1.) as f32)
+            .min(RELIEF_DEPTH_REACH);
         let ground = &mut self.ground;
         ground.begin();
         let pieces = &s.mesh.pieces[..];
-        // What the eye sees with deep prints in it, and without.
         let eyes = ground::View::of(&lens.view_proj);
-        let [printed, plain] = [true, false]
-            .map(|with| ground.see(pieces, eyes, |i| s.mesh.lies_on(&pieces[i], &deep) == with));
+        let [printed, plain] = [true, false].map(|with| {
+            ground.see(pieces, eyes, |i| {
+                (ground::in_reach(&pieces[i], lens.eye, reach) || s.mesh.lies_on(&pieces[i], &deep))
+                    == with
+            })
+        });
         let wet_seen = water_on.then(|| ground.see_wet(pieces, eyes));
         if s.settings.culling.near_first {
             for group in [&printed, &plain] {

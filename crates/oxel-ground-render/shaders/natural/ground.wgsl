@@ -9,6 +9,10 @@ const NAT_WET=vec3f(0.41,0.37,0.34);
 const NAT_LUMP=125.;
 /// Metres around a point of a print whose height counts as that of its walls, at least.
 const NAT_WALLS=0.03;
+/// Distance band over which near signed grain depth fades out before the 16 m split.
+const RELIEF_DEPTH_FADE=vec2f(12.,16.);
+/// Laser-profiled height RMS of smooth settled snow [m] (doi:10.3189/002214308786570863).
+const SNOW_SETTLED_RMS=0.0018;
 
 struct NatDetail {
     n: f32,       // resolved part of a unit-variance field
@@ -272,16 +276,25 @@ fn nat_trace(g:Ground, f:NatRelief, label:vec3f, near:f32)->NatHit {
     }
     var r:NatHit;
     r.offset=along*at;
-    r.beyond=max(0.,-at*slant);
     let here=q+r.offset;
     let p=g.p+r.offset;
     let h=nat_height(f,here,p);
     r.height=h;
+    // Even straight down, where there is no visible parallax to march,
+    // a stone can cover the edge of a sole or a tyre. Fade grain depth
+    // before the 16 m pipeline split while keeping deep-print recess inside
+    // the horizontal reach of `Prints::deep_tiles` (11 m).
+    let near_depth=1.-smoothstep(RELIEF_DEPTH_FADE.x,RELIEF_DEPTH_FADE.y,g.range);
+    let signed=-select(h,at,moves>0.7)*slant;
+    var far_recess=0.;
     // Lumps and stones shade the hollows between them.
     var lump=h;
     var walls=0.;
     if f.prints>0. {
         let print=print_under(f.veil,p.xz,f.dx.xz,f.dy.xz);
+        let horiz=length(g.p.xz-frame.eye.xz);
+        let deep_keep=smoothstep(0.03,0.04,f.veil.span.x)*(1.-smoothstep(9.,11.,horiz));
+        far_recess=max(0.,-print.x*slant)*deep_keep;
         r.mark=print.y;
         let e=max(0.0027,g.pixel*0.6);
         r.slope=vec3f(print_under(f.veil,p.xz+vec2f(e,0.),f.dx.xz,f.dy.xz).x-print_under(f.veil,p.xz-vec2f(e,0.),f.dx.xz,f.dy.xz).x,0.,
@@ -295,6 +308,7 @@ fn nat_trace(g:Ground, f:NatRelief, label:vec3f, near:f32)->NatHit {
         let sunk=max(0.,print_under(around,p.xz,f.dx.xz,f.dy.xz).x-print.x);
         walls=sunk*inverseSqrt(sunk*sunk+0.25*wide*wide);
     }
+    r.beyond=mix(far_recess,signed,near_depth);
     let lumps=top-bottom-f.veil.span.x-f.veil.span.y;
     r.open=1.-clamp(1.1*max(0.,-lump)/max(0.002,lumps)+walls,0.,0.6);
     r.sun=1.;
@@ -692,8 +706,14 @@ fn nat_snow(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     hit.sun*=1.-0.92*(1.-near)*print_shade(afar.y,dot(g.n,frame.sun.xyz));
     hit.sun*=1.-0.92*rut.shade;
     color*=1.-0.13*hit.mark;
-    let slope=(d.slope*0.028+drift*0.03+0.035*grain.xyz)*(1.-0.8*max(ice,even))*(1.-0.6*hit.mark)
-        +hit.slope+rut.slope;
+    // Smooth, settled snow measured by laser profilometry has a height RMS
+    // of 1.8 mm (https://doi.org/10.3189/002214308786570863). Keep its wind-shaped texture
+    // and use the height and derivative of the same unit-variance field.
+    let loose=(1.-0.8*max(ice,even))*(1.-0.6*hit.mark);
+    let amplitude=min(SNOW_SETTLED_RMS*frame.picture.ground_height_of_lumps,0.25*g.snow_depth)*loose;
+    let slope=d.rises*amplitude+(drift*0.03+0.035*grain.xyz)*loose+hit.slope+rut.slope;
+    let near_depth=1.-smoothstep(RELIEF_DEPTH_FADE.x,RELIEF_DEPTH_FADE.y,g.range);
+    hit.beyond-=near*near_depth*d.n*amplitude/max(0.2,dot(g.n,g.view));
     // Pressed grains are still grains. Under a low sun they send three times as much
     // forwards as to the sides, and only ice is a mirror.
     return NatLayer(color,mix(0.86-0.2*pressed,0.12,ice),slope,hit.open,hit.sun,hit.beyond);

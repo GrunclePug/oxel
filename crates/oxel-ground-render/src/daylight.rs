@@ -168,7 +168,7 @@ pub(super) fn conditions(survey: &Survey, over: Over) -> Conditions {
     let mean = luma(sky.lerp(cloud, veils));
     let [here, paler] = overhead(over, luma(sky), luma(cloud), mean);
     let diffuse = sky.lerp(cloud * paler, here);
-    let overcast = cloud * paler * crate::irradiance::overcast_side();
+    let overcast = cloud * paler * crate::irradiance::OVERCAST_SIDE;
     let sky_dipole = crate::irradiance::dipole(
         diffuse,
         plus.lerp(overcast, here),

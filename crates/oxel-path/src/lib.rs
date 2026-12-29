@@ -271,6 +271,11 @@ impl Bounce {
                     include_str!("guide.wgsl"),
                     full,
                     material_shader,
+                    if material_shader.contains("fn ground_underside(") {
+                        ""
+                    } else {
+                        "fn ground_underside(hit:RayIntersection)->bool { return false; }"
+                    },
                     if guides.is_some() { RAY_MATERIAL } else { "" },
                     if guides.is_some() { RAY_COVERAGE } else { "" },
                     if chart.is_some() { RAY_WATER } else { "" },

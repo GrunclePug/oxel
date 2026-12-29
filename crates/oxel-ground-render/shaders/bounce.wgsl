@@ -7,6 +7,9 @@ fn mask(dice: f32) -> u32 {
 struct Post { p: vec3f, colour: u32 }
 @group(0) @binding(5) var<storage,read> ray_posts: array<Post>;
 
+fn ground_underside(hit: RayIntersection) -> bool {
+    return !hit.front_face && (hit.instance_custom_data & 0x800000u) != 0u;
+}
 fn surface(hit: RayIntersection, p: vec3f, incoming: vec3f) -> Surface {
     let key = hit.instance_custom_data;
     if (key & 0x800000u) == 0u {
