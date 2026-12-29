@@ -9,6 +9,7 @@ use super::geometry::normal;
 use super::rubber::Rubber;
 use super::*;
 use crate::build::Rider;
+use oxel_systems::ground::Underside;
 
 /// What a rider feels of the machine and the ground, and keeps in mind.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -480,7 +481,7 @@ impl Vehicle {
                 inverse(self.orientation, turn),
             ));
             let (length, width) = (rider.sole, rider.boot);
-            ground.apply(Contact {
+            let contact = Contact {
                 wheel: None,
                 point,
                 normal: up,
@@ -498,7 +499,8 @@ impl Vehicle {
                 target_sinkage: None,
                 work: 0.,
                 dt,
-            });
+            };
+            ground.apply_shape(contact, &Underside::block(length, width));
         }
     }
     /// How far the left and the right foot of its rider are out to the ground, from 0 for on
