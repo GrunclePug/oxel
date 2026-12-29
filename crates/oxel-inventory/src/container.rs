@@ -29,6 +29,8 @@ pub struct Item<K> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Catalog<K> {
     items: Vec<Item<K>>,
+    /// The tags of each item, or nothing if no item has any.
+    tags: Vec<Vec<String>>,
 }
 
 /// Why a catalog can't be made.
@@ -63,7 +65,31 @@ impl<K> Catalog<K> {
                 return Err(CatalogError::NoStack(item.name.clone()));
             }
         }
-        Ok(Self { items })
+        Ok(Self {
+            items,
+            tags: Vec::new(),
+        })
+    }
+
+    /// Gives every item the tags that `tags` finds for it, for slots with a
+    /// [`Rule::Tag`]. They usually come from [`Item::kind`].
+    #[must_use]
+    pub fn tagged(mut self, tags: impl Fn(&Item<K>) -> Vec<String>) -> Self {
+        self.tags = self.items.iter().map(tags).collect();
+        self
+    }
+
+    /// The tags of an item.
+    pub fn tags(&self, id: ItemId) -> &[String] {
+        self.tags.get(id.0 as usize).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether `rule` lets an item in from outside.
+    pub fn takes(&self, rule: &Rule, id: ItemId) -> bool {
+        match rule {
+            Rule::Tag(tag) => self.tags(id).contains(tag),
+            _ => rule.takes(id),
+        }
     }
 
     /// The item with this ID.
@@ -136,15 +162,19 @@ pub enum Rule {
     Only(Vec<ItemId>),
     /// Nothing from outside. It is what a machine makes: see [`Container::make`].
     Output,
+    /// Whatever has this tag: see [`Catalog::tagged`]. A save keeps the tag, so
+    /// items that get it later go in as well.
+    Tag(String),
 }
 
 impl Rule {
-    /// Whether an item goes in from outside.
+    /// Whether an item goes in from outside. Only a catalog knows who has a
+    /// tag, so this is `false` for [`Rule::Tag`]: ask [`Catalog::takes`].
     pub fn takes(&self, item: ItemId) -> bool {
         match self {
             Self::Any => true,
             Self::Only(items) => items.contains(&item),
-            Self::Output => false,
+            Self::Output | Self::Tag(_) => false,
         }
     }
 }
@@ -190,6 +220,35 @@ pub enum TradeError {
     NoRoom,
 }
 
+impl From<NoRoom> for TradeError {
+    fn from(NoRoom: NoRoom) -> Self {
+        Self::NoRoom
+    }
+}
+
+/// Why two slots didn't swap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SwapError {
+    /// There is no such slot.
+    #[error("no such slot")]
+    NoSlot,
+    /// There is nothing to put in it.
+    #[error("nothing there")]
+    Empty,
+    /// The slot doesn't take the item.
+    #[error("{0:?} doesn't go there")]
+    Refused(ItemId),
+    /// Something doesn't fit, be it the item or what it replaces.
+    #[error("no room")]
+    NoRoom,
+}
+
+impl From<NoRoom> for SwapError {
+    fn from(NoRoom: NoRoom) -> Self {
+        Self::NoRoom
+    }
+}
+
 /// Slots of items, with an optional limit on their weight.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Container<D = ()> {
@@ -218,6 +277,11 @@ impl<D: Clone + PartialEq> Container<D> {
             loose: false,
             limit: None,
         }
+    }
+
+    /// `count` slots for anything, such as a chest's.
+    pub fn open(count: usize) -> Self {
+        Self::fixed((0..count).map(|_| Slot::new(Rule::Any, None)).collect())
     }
 
     /// Changes the most weight it holds. What is in it stays.
@@ -268,20 +332,23 @@ impl<D: Clone + PartialEq> Container<D> {
     }
 
     fn space<K>(&self, catalog: &Catalog<K>, stack: &Stack<D>, made: bool) -> u64 {
-        let Some(item) = catalog.get(stack.item) else {
-            return 0;
-        };
-        let light = match self.limit {
-            Some(limit) if item.weight > 0 => {
-                limit.saturating_sub(self.weight(catalog)) / item.weight
-            }
-            _ => u64::MAX,
-        };
+        let light = self.light(catalog, stack.item);
         if self.loose {
             return light;
         }
-        let free = |slot: &Slot<D>| slot.free(stack, item.stack, made);
+        let free = |slot: &Slot<D>| slot.free(catalog, stack, made);
         light.min(self.slots.iter().map(free).fold(0, u64::saturating_add))
+    }
+
+    /// How many more of `item` its weight allows, 0 if the catalog lacks it.
+    fn light<K>(&self, catalog: &Catalog<K>, item: ItemId) -> u64 {
+        match (catalog.get(item), self.limit) {
+            (None, _) => 0,
+            (Some(item), Some(limit)) if item.weight > 0 => {
+                limit.saturating_sub(self.weight(catalog)) / item.weight
+            }
+            _ => u64::MAX,
+        }
     }
 
     /// Puts all of `stack` in.
@@ -325,6 +392,23 @@ impl<D: Clone + PartialEq> Container<D> {
         count
     }
 
+    /// Puts in as many as fit in one slot and returns how many that is. Loose
+    /// goods have no places of their own, so there it is [`Self::put_some`].
+    pub fn put_in<K>(&mut self, catalog: &Catalog<K>, slot: usize, mut stack: Stack<D>) -> u64 {
+        if self.loose {
+            return self.put_some(catalog, stack);
+        }
+        let light = self.light(catalog, stack.item);
+        let Some(place) = self.slots.get_mut(slot) else {
+            return 0;
+        };
+        let free = place.free(catalog, &stack, false);
+        stack.count = stack.count.min(free).min(light);
+        let count = stack.count;
+        place.add(stack);
+        count
+    }
+
     /// Puts in a stack that is known to fit.
     fn fill<K>(&mut self, catalog: &Catalog<K>, mut stack: Stack<D>, made: bool) {
         if stack.count == 0 {
@@ -351,27 +435,18 @@ impl<D: Clone + PartialEq> Container<D> {
             self.slots.insert(at, slot);
             return;
         }
-        let most = catalog.get(stack.item).and_then(|item| item.stack);
         // Stacks that have begun come before empty slots.
         for begun in [true, false] {
             for slot in &mut self.slots {
                 if slot.stack.is_some() != begun {
                     continue;
                 }
-                let part = slot.free(&stack, most, made).min(stack.count);
-                if part == 0 {
-                    continue;
-                }
+                let part = slot.free(catalog, &stack, made).min(stack.count);
                 stack.count -= part;
-                match &mut slot.stack {
-                    Some(held) => held.count += part,
-                    empty => {
-                        *empty = Some(Stack {
-                            count: part,
-                            ..stack.clone()
-                        });
-                    }
-                }
+                slot.add(Stack {
+                    count: part,
+                    ..stack.clone()
+                });
             }
         }
     }
@@ -382,21 +457,39 @@ impl<D: Clone + PartialEq> Container<D> {
     ///
     /// Returns an error if there are fewer.
     pub fn take(&mut self, item: ItemId, count: u64) -> Result<(), TradeError> {
+        self.take_out(item, count).map(drop)
+    }
+
+    /// Takes `count` of `item` out like [`Self::take`] and returns the stacks
+    /// they were in, with their data.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if there are fewer.
+    pub fn take_out(&mut self, item: ItemId, count: u64) -> Result<Vec<Stack<D>>, TradeError> {
         if self.count(item) < count {
             return Err(TradeError::Lacks(item));
         }
         let mut left = count;
+        let mut out = Vec::new();
         for slot in &mut self.slots {
+            if left == 0 {
+                break;
+            }
             if let Some(stack) = &mut slot.stack
                 && stack.item == item
             {
                 let part = stack.count.min(left);
                 stack.count -= part;
                 left -= part;
+                out.push(Stack {
+                    count: part,
+                    ..stack.clone()
+                });
             }
         }
         self.tidy();
-        Ok(())
+        Ok(out)
     }
 
     /// Takes up to `count` out of a slot.
@@ -438,8 +531,7 @@ impl<D: Clone + PartialEq> Container<D> {
             after.take(item, count)?;
         }
         for stack in gives {
-            let put = after.put(catalog, stack.clone());
-            put.map_err(|NoRoom| TradeError::NoRoom)?;
+            after.put(catalog, stack.clone())?;
         }
         *self = after;
         Ok(())
@@ -484,6 +576,116 @@ impl<D: Clone + PartialEq> Container<D> {
         moved
     }
 
+    /// Moves up to `count` from one slot onto another of the same container and
+    /// returns how many that is. Different items change places if all of the
+    /// first one moves and both slots take what they get.
+    pub fn shift<K>(&mut self, catalog: &Catalog<K>, from: usize, to: usize, count: u64) -> u64 {
+        let (Some(held), Some(place)) = (self.get(from), self.slots.get(to)) else {
+            return 0;
+        };
+        if self.loose || from == to {
+            return 0;
+        }
+        let mut part = held.clone();
+        part.count = part.count.min(count);
+        let free = place.free(catalog, &part, false);
+        if free > 0 {
+            part.count = part.count.min(free);
+            let count = part.count;
+            self.slots[to].add(part);
+            self.take_from(from, count);
+            return count;
+        }
+        let Some(there) = &place.stack else {
+            return 0;
+        };
+        let swaps = part.count == held.count
+            && place.holds(catalog, part.item, false) >= part.count
+            && self.slots[from].holds(catalog, there.item, false) >= there.count;
+        if !swaps {
+            return 0;
+        }
+        let there = self.slots[to].stack.take();
+        self.slots[to].stack = self.slots[from].stack.take();
+        self.slots[from].stack = there;
+        part.count
+    }
+
+    /// Puts what is in slot `from` of `other` in `slot`, as many as it holds,
+    /// and what was there back in `other`. More of the same item only tops it
+    /// up. This is how a player drags one thing onto another.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the slot doesn't take the item or something has no
+    /// room.
+    pub fn swap<K>(
+        &mut self,
+        catalog: &Catalog<K>,
+        slot: usize,
+        other: &mut Self,
+        from: usize,
+    ) -> Result<(), SwapError> {
+        let place = self.slots.get(slot).filter(|_| !self.loose);
+        let place = place.ok_or(SwapError::NoSlot)?;
+        let new = other.get(from).ok_or(SwapError::Empty)?.clone();
+        if !catalog.takes(&place.rule, new.item) {
+            return Err(SwapError::Refused(new.item));
+        }
+        let tops_up = place.free(catalog, &new, false) > 0;
+        let (mut mine, mut theirs) = (self.clone(), other.clone());
+        let old = if tops_up {
+            None
+        } else {
+            mine.slots[slot].stack.take()
+        };
+        let count = mine.put_in(catalog, slot, new);
+        if count == 0 {
+            return Err(SwapError::NoRoom);
+        }
+        theirs.take_from(from, count);
+        if let Some(mut old) = old {
+            // Where the other came from first, if that is empty now.
+            old.count -= theirs.put_in(catalog, from, old.clone());
+            theirs.put(catalog, old)?;
+        }
+        (*self, *other) = (mine, theirs);
+        Ok(())
+    }
+
+    /// Merges stacks and puts them in order of `key`. Slots that only take
+    /// some items keep theirs, and loose goods are always in order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if they no longer all fit, as when a new catalog has
+    /// smaller stacks.
+    pub fn arrange<K, T: Ord>(
+        &mut self,
+        catalog: &Catalog<K>,
+        key: impl Fn(&Stack<D>) -> T,
+    ) -> Result<(), NoRoom> {
+        if self.loose {
+            return Ok(());
+        }
+        let any = |slot: &&mut Slot<D>| slot.rule == Rule::Any;
+        let mut after = self.clone();
+        let mut stacks: Vec<Stack<D>> = (after.slots.iter_mut().filter(any))
+            .filter_map(|slot| slot.stack.take())
+            .collect();
+        stacks.sort_by_key(key);
+        let open = after.slots.iter().filter(|slot| slot.rule == Rule::Any);
+        let mut open = Self::fixed(open.cloned().collect());
+        for stack in stacks {
+            open.put(catalog, stack)?;
+        }
+        for (slot, tidy) in after.slots.iter_mut().filter(any).zip(open.slots) {
+            *slot = tidy;
+        }
+        *self = after;
+        Ok(())
+    }
+
     /// Gives every item a new ID, for a save from before the catalog changed.
     /// Items that `id` knows nothing of are lost.
     pub fn renumber(&mut self, id: impl Fn(ItemId) -> Option<ItemId>) {
@@ -505,18 +707,35 @@ impl<D: Clone + PartialEq> Container<D> {
 }
 
 impl<D: PartialEq> Slot<D> {
-    /// How many like `stack` still fit, given the item's own limit.
-    fn free(&self, stack: &Stack<D>, limit: Option<u64>, made: bool) -> u64 {
-        if !(self.rule.takes(stack.item) || made && self.rule == Rule::Output) {
+    /// How many of `item` it holds when nothing is in it.
+    fn holds<K>(&self, catalog: &Catalog<K>, item: ItemId, made: bool) -> u64 {
+        let Some(limit) = catalog.get(item).map(|item| item.stack) else {
+            return 0;
+        };
+        if !(catalog.takes(&self.rule, item) || made && self.rule == Rule::Output) {
             return 0;
         }
-        let most = self.most.unwrap_or(u64::MAX).min(limit.unwrap_or(u64::MAX));
+        self.most.unwrap_or(u64::MAX).min(limit.unwrap_or(u64::MAX))
+    }
+
+    /// How many like `stack` still fit.
+    fn free<K>(&self, catalog: &Catalog<K>, stack: &Stack<D>, made: bool) -> u64 {
+        let most = self.holds(catalog, stack.item, made);
         match &self.stack {
             None => most,
             Some(held) if held.item == stack.item && held.data == stack.data => {
                 most.saturating_sub(held.count)
             }
             Some(_) => 0,
+        }
+    }
+
+    /// Adds a stack that is known to fit.
+    fn add(&mut self, stack: Stack<D>) {
+        match &mut self.stack {
+            Some(held) => held.count += stack.count,
+            empty if stack.count > 0 => *empty = Some(stack),
+            _ => {}
         }
     }
 }
@@ -619,5 +838,115 @@ mod tests {
         hold.renumber(new);
         let now: Vec<_> = hold.stacks().map(|s| (s.item.0, s.count)).collect();
         assert_eq!(now, [(0, 2), (1, 2)]);
+    }
+
+    #[test]
+    fn a_tag_says_what_goes_in_even_after_a_save() {
+        let all = catalog().tagged(|item| match item.name.as_str() {
+            "coal" => vec!["fuel".to_owned()],
+            _ => Vec::new(),
+        });
+        let fuel = Rule::Tag("fuel".to_owned());
+        assert!(all.takes(&fuel, COAL) && !all.takes(&fuel, ORE));
+        let mut stove: Container = Container::fixed(vec![Slot::new(fuel, Some(5))]);
+        assert_eq!(stove.put_some(&all, Stack::new(COAL, 9)), 5);
+        assert_eq!(stove.put(&all, Stack::new(ORE, 1)), Err(NoRoom));
+        let text = ron::to_string(&stove).unwrap();
+        assert_eq!(ron::from_str::<Container>(&text).unwrap(), stove);
+    }
+
+    #[test]
+    fn saves_from_before_still_read() {
+        let old = "(slots:[(rule:Only([(0)]),most:Some(20),stack:Some((item:(0),count:3))),(rule:Output),(rule:Any)],loose:false,limit:Some(9))";
+        let read: Container = ron::from_str(old).unwrap();
+        assert_eq!(read.count(ORE), 3);
+        assert_eq!(ron::to_string(&read).unwrap(), old);
+    }
+
+    /// What is in each slot, as item and count.
+    fn held(container: &Container<u8>) -> Vec<Option<(u32, u64)>> {
+        let held = |slot: &Slot<u8>| slot.stack.map(|stack| (stack.item.0, stack.count));
+        container.slots().iter().map(held).collect()
+    }
+
+    #[test]
+    fn stacks_move_between_slots() {
+        let all = catalog();
+        let mut chest: Container<u8> = Container::open(3);
+        assert_eq!(chest.put_in(&all, 2, Stack::new(BAR, 12)), 10);
+        assert_eq!(chest.put_in(&all, 0, Stack::new(ORE, 60)), 60);
+        assert_eq!(chest.put_in(&all, 7, Stack::new(ORE, 1)), 0);
+        // Part of a stack goes to an empty slot, or onto more of the same.
+        assert_eq!(chest.shift(&all, 0, 1, 20), 20);
+        assert_eq!(held(&chest), [Some((0, 40)), Some((0, 20)), Some((2, 10))]);
+        assert_eq!(chest.shift(&all, 1, 0, 5), 5);
+        // Onto something else, all of it changes places and a part stays.
+        assert_eq!(chest.shift(&all, 1, 2, 5), 0);
+        assert_eq!(chest.shift(&all, 1, 2, u64::MAX), 15);
+        assert_eq!(held(&chest), [Some((0, 45)), Some((2, 10)), Some((0, 15))]);
+        chest.arrange(&all, |stack| stack.item).unwrap();
+        assert_eq!(held(&chest), [Some((0, 60)), Some((2, 10)), None]);
+        let small = Catalog::new(vec![Item {
+            stack: Some(10),
+            ..all.get(ORE).unwrap().clone()
+        }]);
+        let before = chest.clone();
+        assert_eq!(
+            chest.arrange(&small.unwrap(), |stack| stack.item),
+            Err(NoRoom)
+        );
+        assert_eq!(chest, before);
+    }
+
+    #[test]
+    fn a_shift_keeps_to_the_rules_of_both_slots() {
+        let all = catalog();
+        let mut furnace = furnace();
+        furnace.put(&all, Stack::new(ORE, 4)).unwrap();
+        furnace.make(&all, Stack::new(BAR, 2)).unwrap();
+        let before = furnace.clone();
+        for (from, to) in [(0, 1), (0, 2), (2, 0), (1, 0), (0, 0), (0, 9), (9, 0)] {
+            assert_eq!(furnace.shift(&all, from, to, u64::MAX), 0, "{from} to {to}");
+        }
+        assert_eq!(furnace, before);
+    }
+
+    #[test]
+    fn a_swap_puts_back_what_was_there_or_does_nothing() {
+        let all = catalog();
+        let mut hand: Container<u8> =
+            Container::fixed(vec![Slot::new(Rule::Only(vec![BAR, COAL]), Some(1))]);
+        let mut pack: Container<u8> = Container::open(2);
+        let worn = Stack {
+            data: Some(7),
+            ..Stack::new(BAR, 1)
+        };
+        pack.put_in(&all, 0, Stack::new(BAR, 1));
+        pack.put_in(&all, 1, worn);
+        hand.swap(&all, 0, &mut pack, 0).unwrap();
+        assert_eq!(held(&pack), [None, Some((2, 1))]);
+        hand.swap(&all, 0, &mut pack, 1).unwrap();
+        assert_eq!(
+            (hand.get(0), pack.get(1)),
+            (Some(&worn), Some(&Stack::new(BAR, 1)))
+        );
+        // One of a pile leaves no slot for the worn bar.
+        pack.put_in(&all, 0, Stack::new(COAL, 3));
+        for (slot, from, error) in [
+            (0, 0, SwapError::NoRoom),
+            (0, 5, SwapError::Empty),
+            (3, 0, SwapError::NoSlot),
+        ] {
+            let before = (hand.clone(), pack.clone());
+            assert_eq!(hand.swap(&all, slot, &mut pack, from), Err(error));
+            assert_eq!((hand.clone(), pack.clone()), before);
+        }
+        pack.take(BAR, 1).unwrap();
+        pack.put_in(&all, 1, Stack::new(ORE, 1));
+        assert_eq!(
+            hand.swap(&all, 0, &mut pack, 1),
+            Err(SwapError::Refused(ORE))
+        );
+        assert_eq!(pack.take_out(COAL, 2), Ok(vec![Stack::new(COAL, 2)]));
     }
 }

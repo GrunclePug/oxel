@@ -11,10 +11,13 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub mod container;
+#[cfg(feature = "drops")]
+pub mod drops;
 #[cfg(feature = "events")]
 mod events;
 #[cfg(feature = "events")]
 pub use events::{ItemEvent, ItemLog};
+pub mod tank;
 #[cfg(feature = "visuals")]
 use oxel_core::glam;
 

@@ -9,7 +9,8 @@ publish.workspace = true
 repository.workspace = true
 
 [features]
-default = ["events", "visuals"]
+default = ["drops", "events", "visuals"]
+drops = ["dep:oxel-asset"]
 events = ["dep:oxel-core"]
 visuals = ["dep:oxel-asset", "dep:oxel-core"]
 
