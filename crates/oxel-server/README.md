@@ -1011,6 +1011,21 @@ through the handoff of all replies, including preparation of the ground
 checkpoint. Compression, network transit and disk sync run separately.
 A batch over 50 ms is late. Costs below are batch times divided by three.
 
+Each drive ends with a second of braking and then holds the marks still,
+while the simulation and the ordinary traffic go on. An error is visible
+if a print is off by more than a millimetre or shows the wrong mark or
+cover. The whole subscription lies within 20 m of its viewer. These are
+the worst seats of each drive, in simulated seconds, with the budget for
+corrections at 96 kB/s. No texel is wrong at the end.
+
+| Drive | Peak B/s, both ways | Longest unequal | Longest visible | Exact after the hold | Farthest corner |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| One buggy at 20 m/s | 96,950 | 0.80 s | 0.80 s | 0.30 s | 18.99 m |
+| Eight spread, dry | 95,299 | 7.95 s | 4.35 s | 4.20 s | 19.06 m |
+| Eight spread, rain | 95,086 | 8.55 s | 5.15 s | 4.75 s | 19.07 m |
+| Eight on 9 by 6 m, dry | 95,768 | 9.20 s | 6.35 s | 5.35 s | 19.07 m |
+| Eight on 9 by 6 m, rain | 96,037 | 9.50 s | 6.55 s | 5.65 s | 19.07 m |
+
 The earlier baseline below used a shared Linux worker with a Xeon E5-2680, the play profile
 and six Rayon threads. The ranges cover all seats. Times are milliseconds
 per simulation step.
