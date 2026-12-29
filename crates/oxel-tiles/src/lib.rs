@@ -15,7 +15,7 @@ mod noise;
 mod ray;
 
 pub use aim::Aim;
-pub use body::Body;
+pub use body::{Body, Floor};
 pub use dig::{Cut, Dig, Digs, Tool};
 pub use glam;
 pub use grid::{Cell, Edits, Grid, Kind, Run, Shape, TileDef, TileError, TilePos, TileSet};

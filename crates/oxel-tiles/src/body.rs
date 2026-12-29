@@ -14,6 +14,23 @@ const STRIDE: f64 = 0.4;
 /// How much of a climbed ledge the drawing still has to catch up on after a tick.
 const SETTLE: f64 = 0.7;
 
+/// How far feet may be from a moving floor and still stand on it, in tiles.
+const REST: f64 = 0.05;
+
+/// A floor that moves by itself, such as that of a lift. It holds bodies that
+/// come from above, like a platform. Places are in tiles.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Floor {
+    /// Where it begins.
+    pub left: f64,
+    /// Where it ends.
+    pub right: f64,
+    /// Its top.
+    pub y: f64,
+    /// Its top before it moved this tick.
+    pub was: f64,
+}
+
 /// An upright box that moves through a [`Grid`] and collides with it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Body {
@@ -97,6 +114,28 @@ impl Body {
             self.move_x(grid, set, self.vel.x * dt / parts, walking);
             self.move_y(grid, set, self.vel.y * dt / parts, drop);
         }
+    }
+
+    /// Stands on a floor that has just moved, and moves along with it. It has
+    /// to be called after [`Body::step`]. Returns whether the body is on the
+    /// floor: its feet were there or came down through it, it isn't on its way
+    /// up, and there is room for it where the floor is now.
+    pub fn stand_on(&mut self, floor: Floor, grid: &Grid, set: &TileSet) -> bool {
+        let over = self.pos.x + self.half.x > floor.left && self.pos.x - self.half.x < floor.right;
+        let above = self.prev.y + self.half.y - floor.was;
+        let stood = above.abs() <= REST;
+        let landed = above < 0.0 && self.pos.y + self.half.y >= floor.y;
+        if !over || self.vel.y < 0.0 || !(stood || landed) {
+            return false;
+        }
+        let to = DVec2::new(self.pos.x, floor.y - self.half.y);
+        if blocked(grid, set, to, self.half) {
+            return false;
+        }
+        self.pos = to;
+        self.vel.y = 0.0;
+        self.grounded = true;
+        true
     }
 
     fn move_x(&mut self, grid: &Grid, set: &TileSet, dx: f64, walking: bool) {
@@ -286,5 +325,44 @@ mod tests {
             b.step(&grid, &set, DT, false);
         }
         assert!(b.feet().y < 2.0, "rose through it: {}", b.feet().y);
+    }
+
+    #[test]
+    fn a_moving_floor_carries_what_stands_on_it() {
+        let (set, grid) = (set(), world(&["#....", "#....", "#....", "#....", "#...."]));
+        // Falls onto it, and goes down with it faster than it falls by itself.
+        let mut b = body(2.5, 1.9);
+        let mut floor = Floor {
+            left: 2.0,
+            right: 4.0,
+            y: 2.0,
+            was: 2.0,
+        };
+        let mut tick = |b: &mut Body, by: f64, vel: Option<f64>| {
+            floor.was = floor.y;
+            floor.y += by;
+            b.vel.y = vel.unwrap_or(b.vel.y + 40.0 * DT);
+            b.step(&grid, &set, DT, false);
+            let on = b.stand_on(floor, &grid, &set);
+            (on, b.feet().y - floor.y)
+        };
+        while !tick(&mut b, 0.0, None).0 {}
+        for _ in 0..6 {
+            assert_eq!(tick(&mut b, 0.4, None), (true, 0.0));
+        }
+        for _ in 0..6 {
+            assert_eq!(tick(&mut b, -0.4, None), (true, 0.0));
+        }
+        assert!(b.grounded && b.vel.y == 0.0);
+        // A jump leaves it, and beside it there is nothing to stand on.
+        assert!(!tick(&mut b, 0.0, Some(-12.0)).0);
+        let mut b = body(1.5, 2.0);
+        assert!(!tick(&mut b, 0.0, None).0);
+        // It takes along what it comes up under, but not what it passes on
+        // its way down.
+        let mut b = body(2.5, 1.9);
+        assert_eq!(tick(&mut b, -0.5, None), (true, 0.0));
+        let mut b = body(2.5, 3.0);
+        assert!(!tick(&mut b, 0.5, None).0);
     }
 }
