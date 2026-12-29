@@ -1990,7 +1990,6 @@ impl Atlas {
         }
         #[cfg(not(feature = "store"))]
         self.sleep_tiles(sleeping, moved);
-        let mut fresh = Vec::new();
         let Plan { known, new } = plan;
         let known: Vec<_> = known
             .into_iter()
@@ -2021,117 +2020,73 @@ impl Atlas {
                 self.refreshed += (SIDE >> l).pow(2);
             }
         }
-        #[cfg(feature = "store")]
-        {
-            struct FreshTile {
-                key: Key,
-                level: usize,
-                active: bool,
-                cold: Option<Arc<Archive>>,
-                preview: Option<store::PreviewPage>,
-                initial: Option<Arc<Archive>>,
-                age: climate::Interval,
-                patch: Option<Patch>,
-            }
-            let mut items = Vec::new();
-            for (key, want) in new {
-                let Some((level, active)) = want else {
-                    continue;
-                };
-                let age = if active {
-                    self.climate.resume(key)
-                } else {
-                    climate::Interval::default()
-                };
-                let (cold, preview) = self.wake_tile_plan(key);
-                items.push(FreshTile {
-                    key,
-                    level,
-                    active,
-                    cold,
-                    preview,
-                    initial: None,
-                    age,
-                    patch: None,
-                });
-            }
-            let serial = self.serial;
-            crate::workers::each(&mut self.patches, 16, |i, t| {
-                if t.level != known[i].0 {
-                    t.adapt(known[i].0);
-                    if t.altered && t.wet {
-                        t.shows.mark(serial, CellMask::ALL);
-                    }
-                }
-            });
-            let site = &self.site;
-            let weather = self.weather.as_ref();
-            crate::workers::each(&mut items, 2, |_, item| {
-                let (cold, base) = if let Some(page) = item.preview.as_ref() {
-                    let (archive, base) = store::preview_page(page, site, item.key);
-                    item.initial = Some(archive.clone());
-                    (Some(archive), Some(base))
-                } else {
-                    (item.cold.take(), None)
-                };
-                item.patch = Some(Patch::load_with_base(
-                    item.key,
-                    site,
-                    item.level,
-                    (cold, base),
-                    item.age,
-                    weather,
-                    item.active,
-                ));
-            });
-            for item in items {
-                if let Some(initial) = item.initial {
-                    self.finish_preview_wake(item.key, initial);
-                }
-                fresh.push((item.key, item.active, item.patch));
-            }
+        struct FreshTile {
+            key: Key,
+            level: usize,
+            active: bool,
+            cold: Option<Arc<Archive>>,
+            preview: Option<store::PreviewPage>,
+            initial: Option<Arc<Archive>>,
+            age: climate::Interval,
+            patch: Option<Patch>,
         }
-        #[cfg(not(feature = "store"))]
-        {
-            let mut items = Vec::new();
-            for (key, want) in new {
-                let Some((l, active)) = want else { continue };
-                let age = if active {
-                    self.climate.resume(key)
-                } else {
-                    climate::Interval::default()
-                };
-                items.push((key, l, active, self.wake_tile(key), age, None));
-            }
-            let serial = self.serial;
-            crate::workers::each(&mut self.patches, 16, |i, t| {
-                if t.level != known[i].0 {
-                    t.adapt(known[i].0);
-                    if t.altered && t.wet {
-                        t.shows.mark(serial, CellMask::ALL);
-                    }
-                }
+        let mut items = Vec::new();
+        for (key, want) in new {
+            let Some((level, active)) = want else {
+                continue;
+            };
+            let age = if active {
+                self.climate.resume(key)
+            } else {
+                climate::Interval::default()
+            };
+            let (cold, preview) = self.wake_tile_plan(key);
+            items.push(FreshTile {
+                key,
+                level,
+                active,
+                cold,
+                preview,
+                initial: None,
+                age,
+                patch: None,
             });
-            let site = &self.site;
-            let weather = self.weather.as_ref();
-            crate::workers::each(&mut items, 2, |_, (key, l, active, cold, age, t)| {
-                *t = Some(Patch::load(
-                    *key,
-                    site,
-                    *l,
-                    cold.take(),
-                    *age,
-                    weather,
-                    *active,
-                ));
-            });
-            for (key, _, active, _, _, t) in items {
-                fresh.push((key, active, t));
-            }
         }
         let serial = self.serial;
-        for (key, active, t) in fresh {
-            let mut t = t.expect("every fresh tile was loaded");
+        crate::workers::each(&mut self.patches, 16, |i, t| {
+            if t.level != known[i].0 {
+                t.adapt(known[i].0);
+                if t.altered && t.wet {
+                    t.shows.mark(serial, CellMask::ALL);
+                }
+            }
+        });
+        let site = &self.site;
+        let weather = self.weather.as_ref();
+        crate::workers::each(&mut items, 2, |_, item| {
+            let (cold, base) = if let Some(page) = item.preview.as_ref() {
+                let (archive, base) = store::preview_page(page, site, item.key);
+                item.initial = Some(archive.clone());
+                (Some(archive), Some(base))
+            } else {
+                (item.cold.take(), None)
+            };
+            item.patch = Some(Patch::load_with_base(
+                item.key,
+                site,
+                item.level,
+                (cold, base),
+                item.age,
+                weather,
+                item.active,
+            ));
+        });
+        for item in items {
+            if let Some(initial) = item.initial {
+                self.finish_preview_wake(item.key, initial);
+            }
+            let (key, active) = (item.key, item.active);
+            let mut t = item.patch.expect("every fresh tile was loaded");
             if let Some(reach) = self.water_reach
                 && active
                 && t.wet

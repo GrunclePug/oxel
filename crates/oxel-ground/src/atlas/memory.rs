@@ -2,6 +2,15 @@
 use super::*;
 
 pub(super) type Store = std::convert::Infallible;
+pub(super) type PreviewPage = std::convert::Infallible;
+
+pub(super) fn preview_page(
+    page: &PreviewPage,
+    _: &Site,
+    _: Key,
+) -> (Arc<Archive>, Vec<GroundCell>) {
+    match *page {}
+}
 
 impl Atlas {
     pub(crate) fn stored(&self, _: Key) -> bool {
@@ -15,6 +24,15 @@ impl Atlas {
     pub(super) fn wake_tile(&mut self, key: Key) -> Option<Arc<Archive>> {
         self.dormant.remove(&key)
     }
+
+    pub(super) fn wake_tile_plan(
+        &mut self,
+        key: Key,
+    ) -> (Option<Arc<Archive>>, Option<PreviewPage>) {
+        (self.wake_tile(key), None)
+    }
+
+    pub(super) fn finish_preview_wake(&mut self, _: Key, _: Arc<Archive>) {}
 
     pub(super) fn sleep_tiles(&mut self, tiles: Vec<(Key, Arc<Archive>)>, _moved: bool) {
         for (key, archive) in tiles {
