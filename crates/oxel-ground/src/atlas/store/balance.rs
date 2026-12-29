@@ -59,6 +59,38 @@ pub(super) fn verify(bands: &mut bands::Bands, balance: &crate::Inventory) -> io
 /// What belongs in a root, measured before choosing sheets for the writer.
 pub(super) type Frame = KeyMap<crate::Inventory>;
 
+/// Expand only the persisted columns and rubble to level 0 without cloning
+/// solver-only patch buffers or mutating the live patch.
+fn exact_columns(patch: &Patch) -> (Shared<Vec<GroundCell>>, Rubble) {
+    if patch.level == 0 {
+        return (patch.data.clone(), patch.rubble.clone());
+    }
+    let from = patch.level;
+    let m = SIDE >> from;
+    let pairs = (0..SIDE * SIDE).filter(|_| patch.soil_active).map(|k| {
+        let (i, j) = (k % SIDE, k / SIDE);
+        [(j >> from) * m + (i >> from), k]
+    });
+    let mut rubble = patch.rubble.at_level(SIDE * SIDE, pairs);
+    rubble.grows_from(
+        &patch.rubble,
+        (0..SIDE * SIDE).map(|k| {
+            let (i, j) = (k % SIDE, k / SIDE);
+            [(j >> from) * m + (i >> from), k]
+        }),
+    );
+    let mut data = patch.data.clone();
+    let mut level = from;
+    while level > 0 {
+        let idx = level - 1;
+        data = patch.finer[idx]
+            .clone()
+            .promote(&data, SIDE >> level, &patch.shapes[idx]);
+        level -= 1;
+    }
+    (data, rubble)
+}
+
 impl Atlas {
     pub(super) fn measure(
         &self,
@@ -74,14 +106,27 @@ impl Atlas {
         frame.extend(retiring);
         let mut sheets = Vec::with_capacity(live.len());
         for &i in live {
-            // Expand once. Measure before choosing bands and hand the very
-            // same columns to the writer, which counts them independently.
-            let mut columns = self.patches[i].clone();
-            columns.adapt(0);
-            let mut stocks = crate::Inventory::from_cells(&columns.data, CELL * CELL);
-            stocks.offset_bed(&columns.baseline, -1.);
-            frame.insert(columns.key, stocks);
-            sheets.push(Archive::exact(&mut columns));
+            // Expand once without cloning solver-only buffers, count stocks once
+            // and hand the very same columns and balance to the archive; the
+            // writer still verifies them independently.
+            let patch = &self.patches[i];
+            let (data, rubble) = exact_columns(patch);
+            let mut stocks = crate::Inventory::from_cells(&data, CELL * CELL);
+            stocks.offset_bed(&patch.baseline, -1.);
+            let has_snow = data
+                .iter()
+                .any(|c| c.env.snow_swe > 0. || c.env.snow_liquid > 0.);
+            frame.insert(patch.key, stocks);
+            sheets.push(Archive::from_columns(
+                crate::archive::Exact {
+                    data,
+                    rubble,
+                    difference: stocks,
+                },
+                has_snow,
+                patch.stamp,
+                patch.sky.as_ref().and_then(|s| s.keep()).map(Box::new),
+            ));
         }
         (frame, sheets)
     }
@@ -276,5 +321,102 @@ fn travel_submits_a_cut_before_it_retires() -> io::Result<()> {
     let store = map.store.as_ref().unwrap();
     store.flush()?;
     assert_eq!(store.writer.db.head()?, first);
+    Ok(())
+}
+
+#[test]
+fn live_capture_matches_full_clone_and_expand_at_every_level() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let site = Site::new(Arc::new(|[x, z]: [f64; 2]| crate::Column {
+        water_level: Some(0.4 + 0.05 * (x * 0.3).sin()),
+        soil: [0.1, 0.3, 0.2, 0.1],
+        snow_depth: if z > 0. { 0.15 } else { 0. },
+        ..Default::default()
+    }));
+    let mut map = Atlas::new(site.clone());
+    map.store = Some(Store::open(site, &dir.path().join("snap"), 1, 42, 7)?);
+    let mut slots = Vec::new();
+    for (idx, level) in [0usize, 1, 2, 3].into_iter().enumerate() {
+        let key = [idx as i128, 1];
+        let slot = map.ensure(key, 0);
+        {
+            let p = &mut map.patches[slot];
+            p.data[17].layer.bed -= 0.125 * (idx + 1) as f64;
+            p.data[17].layer.rut = 0.04;
+            p.data[17].env.water.depth += 0.2;
+            p.data[17].env.snow_swe += 0.03;
+            p.data[17].sync();
+            p.soil_active = true;
+            p.rubble.0[17] = 0.05;
+            p.rubble.breaks(17, p.data[17].layer.height(), 0.08);
+            p.touch_cell(idx as u64 + 1, 17);
+            p.adapt(level);
+            if level > 0 {
+                p.data[0].env.water.depth += 0.05;
+                p.data[0].sync();
+                p.touch_cell(idx as u64 + 10, 0);
+            }
+        }
+        slots.push(slot);
+    }
+
+    let (frame, sheets) = map.measure(&slots, std::iter::empty());
+    assert_eq!(sheets.len(), slots.len());
+    for (&slot, got) in slots.iter().zip(&sheets) {
+        let mut legacy = map.patches[slot].clone();
+        legacy.adapt(0);
+        let mut expected_stocks = crate::Inventory::from_cells(&legacy.data, CELL * CELL);
+        expected_stocks.offset_bed(&legacy.baseline, -1.);
+        let expected = Archive::exact(&mut legacy);
+        assert_eq!(frame[&legacy.key], expected_stocks);
+        assert_eq!(got.difference(), expected.difference());
+        assert_eq!(got.has_snow, expected.has_snow);
+        assert_eq!(got.stamp, expected.stamp);
+        let got_ex = got.exact.as_ref().expect("exact");
+        let exp_ex = expected.exact.as_ref().expect("exact");
+        assert_eq!(*got_ex.data, *exp_ex.data);
+        assert!(
+            got_ex
+                .rubble
+                .0
+                .iter()
+                .zip(&exp_ex.rubble.0)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        assert!(
+            got_ex
+                .rubble
+                .1
+                .iter()
+                .zip(&exp_ex.rubble.1)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        assert_eq!(got_ex.difference, exp_ex.difference);
+    }
+
+    // Paired micro-benchmark of live capture on fine + coarse patches.
+    let rounds = 80;
+    let t0 = std::time::Instant::now();
+    for _ in 0..rounds {
+        let mut legacy_sheets = Vec::with_capacity(slots.len());
+        for &i in &slots {
+            let mut columns = map.patches[i].clone();
+            columns.adapt(0);
+            let mut stocks = crate::Inventory::from_cells(&columns.data, CELL * CELL);
+            stocks.offset_bed(&columns.baseline, -1.);
+            std::hint::black_box(stocks);
+            legacy_sheets.push(Archive::exact(&mut columns));
+        }
+        std::hint::black_box(legacy_sheets);
+    }
+    let old_us = t0.elapsed().as_micros();
+
+    let t1 = std::time::Instant::now();
+    for _ in 0..rounds {
+        let out = map.measure(&slots, std::iter::empty());
+        std::hint::black_box(out);
+    }
+    let new_us = t1.elapsed().as_micros();
+    eprintln!("capture_bench rounds={rounds} old_us={old_us} new_us={new_us}");
     Ok(())
 }
