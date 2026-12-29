@@ -268,6 +268,30 @@ impl SaveFile {
         self.state[index].0 = new.into();
         Ok(())
     }
+
+    /// Reads a game-state entry during migration, as [`GameState::get`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SaveError::MissingState`] if there is none and
+    /// [`SaveError::Deserialize`] if it doesn't read as a `T`.
+    pub fn get_state<T: DeserializeOwned>(&self, name: &str) -> Result<T, SaveError> {
+        get(&self.state, name)
+    }
+
+    /// Adds a game-state entry during migration, as [`GameState::put`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SaveError::Serialize`] if it can't be written as RON, and
+    /// [`SaveError::DuplicateState`] if `name` is taken.
+    pub fn put_state<T: Serialize + ?Sized>(
+        &mut self,
+        name: &str,
+        value: &T,
+    ) -> Result<(), SaveError> {
+        put(&mut self.state, name, value)
+    }
 }
 
 /// What a save list shows about a save, written by the runner beside the
@@ -466,12 +490,7 @@ impl GameState {
     /// Returns [`SaveError::Serialize`] if it can't be written as RON, and
     /// [`SaveError::DuplicateState`] if `name` is taken.
     pub fn put<T: Serialize + ?Sized>(&mut self, name: &str, value: &T) -> Result<(), SaveError> {
-        if self.values.iter().any(|(n, _)| n == name) {
-            return Err(SaveError::DuplicateState(name.to_string()));
-        }
-        let value = raw(name, value)?;
-        self.values.push((name.to_string(), value));
-        Ok(())
+        put(&mut self.values, name, value)
     }
 
     /// Reads the value saved under `name`.
@@ -481,16 +500,32 @@ impl GameState {
     /// Returns [`SaveError::MissingState`] if there is none and
     /// [`SaveError::Deserialize`] if it doesn't read as a `T`.
     pub fn get<T: DeserializeOwned>(&self, name: &str) -> Result<T, SaveError> {
-        let (_, value) = self
-            .values
-            .iter()
-            .find(|(n, _)| n == name)
-            .ok_or_else(|| SaveError::MissingState(name.to_string()))?;
-        value.into_rust().map_err(|source| SaveError::Deserialize {
-            name: name.to_string(),
-            source: Box::new(source),
-        })
+        get(&self.values, name)
     }
+}
+
+fn put<T: Serialize + ?Sized>(
+    state: &mut Vec<(String, Box<RawValue>)>,
+    name: &str,
+    value: &T,
+) -> Result<(), SaveError> {
+    if state.iter().any(|(n, _)| n == name) {
+        return Err(SaveError::DuplicateState(name.to_string()));
+    }
+    let value = raw(name, value)?;
+    state.push((name.to_string(), value));
+    Ok(())
+}
+
+fn get<T: DeserializeOwned>(state: &[(String, Box<RawValue>)], name: &str) -> Result<T, SaveError> {
+    let (_, value) = state
+        .iter()
+        .find(|(n, _)| n == name)
+        .ok_or_else(|| SaveError::MissingState(name.to_string()))?;
+    value.into_rust().map_err(|source| SaveError::Deserialize {
+        name: name.to_string(),
+        source: Box::new(source),
+    })
 }
 
 fn raw<T: Serialize + ?Sized>(name: &str, value: &T) -> Result<Box<RawValue>, SaveError> {
