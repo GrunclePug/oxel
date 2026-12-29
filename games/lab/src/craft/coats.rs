@@ -206,7 +206,9 @@ struct Dress {
     worn: Vec<Option<Worn>>,
 }
 type TreeKey = (Slot, u64, u64);
-type TreeCoat = Option<(Worn, Arc<Coated>)>;
+/// The three inputs to Tree::diameter, besides the height along the stem.
+type Profile = [u64; 3];
+type TreeCoat = Option<(Worn, Arc<Coated>, Profile)>;
 
 type Regions = Vec<Option<(std::ops::Range<usize>, [usize; 3])>>;
 
@@ -572,6 +574,41 @@ impl Wardrobe {
             self.trees.clear();
             return Arc::new([]);
         }
+        // A single impact can introduce a whole chain. Prepare its dry
+        // surfaces together, before the first exchange of water or mud.
+        let mut fresh = Vec::new();
+        for piece in seen.pieces.iter() {
+            for link in &piece.links {
+                let [a, b] = link.span.map(f64::to_bits);
+                let key = (piece.slot, a, b);
+                if self.trees.contains_key(&key) {
+                    continue;
+                }
+                let tree = &piece.tree;
+                let profile = [tree.dbh, tree.grew(), tree.kind.taper].map(f64::to_bits);
+                // A split can move a link to another slot. Only share
+                // geometry. Each link wears a separate film.
+                let same = self
+                    .trees
+                    .iter()
+                    .filter_map(|(&(slot, u, v), coat)| {
+                        let (_, coated, p) = coat.as_ref()?;
+                        (a == u && b == v && *p == profile).then_some((slot, &coated.cut))
+                    })
+                    .min_by_key(|&(slot, _)| slot)
+                    .map(|(_, cut)| cut.clone());
+                fresh.push((key, piece, link, profile, same, None));
+            }
+        }
+        Domain::step_regions(&mut fresh, |(_, piece, link, profile, same, ready)| {
+            *ready = same.take().or_else(|| trunk_cut(piece, link)).map(|cut| {
+                let worn = Worn::new(Coat::new(cut.surface.clone(), cut.base));
+                (worn, Arc::new(Coated::new(cut)), *profile)
+            });
+        });
+        for (key, _, _, _, _, coat) in fresh {
+            self.trees.insert(key, coat);
+        }
         self.trees.retain(|&(slot, a, b), _| {
             seen.pieces.iter().any(|p| {
                 p.slot == slot
@@ -584,13 +621,7 @@ impl Wardrobe {
         for piece in seen.pieces.iter() {
             for link in &piece.links {
                 let key = (piece.slot, link.span[0].to_bits(), link.span[1].to_bits());
-                let entry = self.trees.entry(key).or_insert_with(|| {
-                    let cut = trunk_cut(piece, link)?;
-                    let worn = Worn::new(Coat::new(cut.surface.clone(), cut.base));
-                    let coated = Arc::new(Coated::new(cut));
-                    Some((worn, coated))
-                });
-                let Some((worn, coated)) = entry else {
+                let Some(Some((worn, coated, _))) = self.trees.get_mut(&key) else {
                     continue;
                 };
                 let (body_at, body_turn) = link.body;
@@ -1421,9 +1452,7 @@ mod tests {
         );
     }
 
-    /// A fallen tree trunk lying in mud picks up mud on its bark coat.
-    #[test]
-    fn fallen_tree_trunk_gets_muddy_in_mud() {
+    pub(super) fn felled_pine() -> (Domain, woods::Woods) {
         use oxel_ground::{Controls, Location};
         use oxel_plants::{
             Tree,
@@ -1441,13 +1470,41 @@ mod tests {
             site: |_| Site::of(&mud_column([0., 0.]), 0.5),
         };
         let mut world = Domain::new_box(mud_column, [[-10., -10.], [10., 10.]]);
-        let mut woods = Woods::new(&mut world, &MUD_PLAN);
+        let woods = Woods::new(&mut world, &MUD_PLAN);
         world.step_among(1. / 60., Controls::default(), Some(Location::ZERO), &mut []);
         let target = woods
             .find_saw(&world, Location::new(0., 0., -0.5), None)
             .unwrap();
         woods.cut(&mut world, target.which, 0.5, 0.);
+        (world, woods)
+    }
 
+    #[test]
+    fn a_moved_link_keeps_its_cut_and_wears_its_own_mud() {
+        let (mut world, mut woods) = felled_pine();
+        let mut wardrobe = Wardrobe::default();
+        let settings = Settings::default();
+        world.step_among(1. / 60., Default::default(), Some(Location::ZERO), &mut []);
+        let mut seen = woods.see(&world, false);
+        let before = wardrobe.dress_woods(&mut world, &seen, &settings, None);
+        assert!(!before.is_empty());
+        let mut copy = seen.pieces[0].clone();
+        copy.slot = Slot::fixed(u32::MAX);
+        copy.origin = copy.origin.translated([1., 0., 0.]);
+        seen.pieces = Arc::from([copy]);
+        let after = wardrobe.dress_woods(&mut world, &seen, &settings, None);
+        assert!(!after.is_empty());
+        for (a, b) in before.iter().zip(after.iter()) {
+            assert!(Arc::ptr_eq(&a.coated.cut, &b.coated.cut));
+            assert!(!Arc::ptr_eq(&a.coated.layer, &b.coated.layer));
+        }
+    }
+
+    /// A fallen tree trunk lying in mud picks up mud on its bark coat.
+    #[test]
+    fn fallen_tree_trunk_gets_muddy_in_mud() {
+        use oxel_ground::Controls;
+        let (mut world, mut woods) = felled_pine();
         let mut wardrobe = Wardrobe::default();
         let settings = Settings::default();
         let dt = 1. / 60.;
@@ -1466,7 +1523,7 @@ mod tests {
         for piece in seen.pieces.iter() {
             for link in &piece.links {
                 let key = (piece.slot, link.span[0].to_bits(), link.span[1].to_bits());
-                if let Some(Some((worn, coated))) = wardrobe.trees.get_mut(&key) {
+                if let Some(Some((worn, coated, _))) = wardrobe.trees.get_mut(&key) {
                     let (body_at, body_turn) = link.body;
                     let at = piece
                         .origin
