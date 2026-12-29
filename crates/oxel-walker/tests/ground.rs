@@ -1067,3 +1067,82 @@ fn who_starts_on_an_edge_gets_a_place_with_room() {
         assert!(y.abs() < 0.05 && x.abs() < 0.6, "at {x:.2} {y:.2}");
     }
 }
+
+/// Falling into deep water throws a splash crown, leaves bubbles and foam,
+/// and sends a ring wave outward; starting already afloat at rest does not.
+#[test]
+fn a_person_falling_into_deep_water_makes_splash_foam_and_ring_wave() {
+    use oxel_ground::Medium;
+    let basin = || {
+        strip(
+            |_| Column {
+                height: -3.5,
+                water_level: Some(0.),
+                ..rock()
+            },
+            16.,
+        )
+    };
+    let drop_at = |rate| {
+        let mut world = basin();
+        let mut who = Person::new(Location::ZERO, 0.);
+        let tilt = [0.5_f64.sin(), 0., 0., 0.5_f64.cos()];
+        who.release(
+            Location::new(0., 0.8, 0.),
+            0.,
+            [0.4, -0.5, 0.],
+            tilt,
+            [1., 0., 0.],
+        );
+        let (mut air_drops, mut bubbles, mut max_foam, mut max_wave2) =
+            (false, false, 0usize, 0.0_f64);
+        for _ in 0..3 * rate {
+            world.step_among(
+                1. / f64::from(rate),
+                Default::default(),
+                Some(who.at()),
+                &mut [&mut who],
+            );
+            for p in world.particles().iter().filter(|p| p.water) {
+                if matches!(p.within, Medium::Water { .. }) {
+                    bubbles = true;
+                } else {
+                    air_drops = true;
+                }
+            }
+            max_foam = max_foam.max(world.foam().len());
+            let w = world.swell().at(Location::new(2., 0., 0.)).height.abs();
+            max_wave2 = max_wave2.max(w);
+        }
+        println!("drop at {rate} Hz, peak at 2 m = {:.1} mm", max_wave2 * 1e3);
+        assert!(air_drops, "falling person made no airborne splash drops");
+        assert!(bubbles, "falling person drew no bubbles under");
+        assert!(max_foam > 0, "falling person left no surface foam");
+        assert!(
+            max_wave2 > 0.015,
+            "falling person wave at 2 m too small: {:.1} mm",
+            max_wave2 * 1e3
+        );
+        assert!(who.swims(), "person should recover to swimming after fall");
+
+        max_wave2
+    };
+    let peaks = [30, 60, 144].map(drop_at);
+    for peak in peaks {
+        assert!((peak - peaks[1]).abs() < 0.1 * peaks[1], "{peaks:?}");
+    }
+
+    // Resting already afloat produces neither splash nor ring wave.
+    let mut calm = basin();
+    let mut idle = Person::new(Location::ZERO, 0.);
+    let mut calm_wave = 0.0_f64;
+    for _ in 0..90 {
+        step(&mut calm, &mut idle);
+        calm_wave = calm_wave.max(calm.swell().at(Location::new(2., 0., 0.)).height.abs());
+    }
+    assert!(
+        calm_wave < 1e-4,
+        "floating at rest should not radiate waves: {:.2} mm",
+        calm_wave * 1e3
+    );
+}

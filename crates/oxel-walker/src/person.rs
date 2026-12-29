@@ -247,6 +247,13 @@ pub struct Person {
     /// Where hands and feet go through the surface in this tick, and how many ticks
     /// there have been, by which the sheets of water that they throw hang together.
     pub(crate) breaks: [Breaks; EDGES],
+    /// Where the trunk enters the surface in this tick.
+    #[serde(skip)]
+    pub(crate) body_entry: Breaks,
+    /// Vertical water-entry impulse (N s), impact energy (J) and footprint area (m²)
+    /// accumulated in this tick for surface ring waves and foam.
+    #[serde(skip)]
+    pub(crate) plunge: [f64; 3],
     pub(crate) ticks: u32,
     /// Length of the last tick, s.
     pub(crate) span: f64,
@@ -419,6 +426,8 @@ impl Person {
             kept: None,
             washed: [([0.; 3], [0.; 3], 0.); PARTS],
             breaks: [Breaks::default(); EDGES],
+            body_entry: Breaks::default(),
+            plunge: [0.; 3],
             ticks: 0,
             span: 0.,
             hold: 0.7,
@@ -480,6 +489,34 @@ impl Person {
         self.prints = old.prints;
         self.wind_left = old.wind_left;
         self.books = old.books;
+    }
+
+    /// Release this person already in motion (e.g. falling overboard or off a deck)
+    /// without snapping them to the ground or water surface.
+    pub fn release(&mut self, at: Location, yaw: f64, velocity: Vec3, turn: Quat, spin: Vec3) {
+        let tuning = (self.effort, self.water_body, self.reach);
+        let coat = (self.coat_kg, self.coat_first, self.coat_inertia);
+        self.relocate(at, yaw);
+        (self.effort, self.water_body, self.reach) = tuning;
+        (self.coat_kg, self.coat_first, self.coat_inertia) = coat;
+        self.placed = true;
+        self.hip = [0.; 3];
+        self.plant();
+        self.velocity = velocity;
+        self.fall = Some(Fall {
+            turn,
+            spin,
+            released: true,
+            time: 0.,
+            calm: 0.,
+            floor: -10.,
+            rise: None,
+        });
+        self.books.falls += 1;
+        for f in &mut self.feet {
+            f.down = false;
+        }
+        self.body_entry = Breaks::dry();
     }
     /// The hands go to what they hold, and back.
     pub(crate) fn grasp(&mut self, dt: f64) {
@@ -728,9 +765,29 @@ pub(crate) fn tips_toward(pitch: f64) -> f64 {
 }
 
 #[cfg(test)]
-mod coat_tests {
+mod tests {
     use super::*;
     use oxel_ground::{Column, Domain};
+
+    #[test]
+    fn release_starts_with_trailing_feet_and_the_given_tilt() {
+        let mut person = Person::new(Location::ZERO, 0.);
+        let tilt = turn(X, 1.);
+        person.release(Location::ZERO, 0., [0.; 3], tilt, [0.; 3]);
+        let saved = crate::state::encode(&person).unwrap();
+        let person = crate::state::decode(&saved).unwrap();
+        assert_eq!(person.body_entry, Breaks::dry());
+        let fall = person.fall.unwrap();
+        assert_eq!(fall.turn, tilt);
+        assert_eq!(fall.shows(), 1.);
+        assert_eq!(fall.limp(person.hip).trails, [1.; 2]);
+        assert!(
+            person
+                .feet
+                .iter()
+                .all(|f| !f.down && f.at[1] < person.hip[1])
+        );
+    }
 
     #[test]
     fn coat_weight_increases_mass_inertia_sinkage_and_lean() {
