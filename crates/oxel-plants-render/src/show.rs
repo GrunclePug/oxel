@@ -1635,7 +1635,7 @@ mod tests {
     /// Goes on from frame to frame until one says so. None takes more than its share.
     fn until(grown: &mut Grown, mut frame: impl FnMut(&mut Grown) -> bool) {
         let most = |g: &Grown| g.shapes.values().filter(|s| s.most).count();
-        let begun = Instant::now();
+        let mut moved = (Instant::now(), 0);
         loop {
             let had = most(grown);
             let done = frame(grown);
@@ -1644,8 +1644,15 @@ mod tests {
             if done {
                 return;
             }
-            // A busy machine lends its hands late.
-            assert!(begun.elapsed() < Duration::from_secs(60), "{had} came");
+            // A busy machine lends its hands late, so only a wood that stands still has failed.
+            let come = grown.shapes.len() + most(grown) + grown.patches.len();
+            if come != moved.1 {
+                moved = (Instant::now(), come);
+            }
+            assert!(
+                moved.0.elapsed() < Duration::from_secs(120),
+                "{had} came, and no more"
+            );
             sleep(Duration::from_millis(5));
         }
     }

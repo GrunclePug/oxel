@@ -3035,6 +3035,12 @@ mod switches {
             (true, &mesh, false, 1),
             (false, &mesh, false, 1),
         ] {
+            // See `a_card_behind_the_camera_shows_in_paint_and_glass`.
+            let info = gpu.adapter.get_info();
+            let crashes = info.driver == "llvmpipe" && info.driver_info.starts_with("Mesa 25.");
+            if enabled && samples != 0 && crashes {
+                continue;
+            }
             renderer.follow_clouds(&gpu, Some(&sky), true, enabled);
             assert!(renderer.moving.as_ref().unwrap().light.is_some());
             let mut cmd = gpu.device.create_command_encoder(&Default::default());

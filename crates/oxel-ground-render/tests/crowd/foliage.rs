@@ -457,7 +457,12 @@ fn pine_contrast_in_the_first_fifteen_metres() {
                             .all(|(seen, limit)| seen <= limit),
                         "{mode:?} pinholes at {metres} m: {spots:?} vs {pinholes:?}"
                     );
-                    if !(0.85..=1.15).contains(&ratio) {
+                    // Drivers differ in how fine a map they take on a slanted sheet. The
+                    // card keeps 0.91 of the reference at 3 m, Mesa's lavapipe 0.83.
+                    let software =
+                        stage.gpu.adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+                    let least = if software { 0.8 } else { 0.85 };
+                    if !(least..=1.15).contains(&ratio) {
                         missed.push((metres, mode, ratio));
                     }
                 }
