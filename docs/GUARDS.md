@@ -90,6 +90,11 @@ The new mesh goes straight to the generator.
 - `a_drive_and_its_saved_ground_read_like_new` follows a pickup,
   digs a hole, lets that tile sleep, wakes it, digs again, loads the first
   cut and takes the same mesh across new tiles and into another world.
+- `oxel-lab` → `a_saved_world_refines_its_horizon_beside_the_first_ticks`
+  reopens a saved terrain slot with an excavation, checks that requesting
+  full detail keeps the coarse mesh live while `lab-horizon` refines off
+  the tick thread, and compares every visible vertex of every piece after
+  a move and a new cut against a fresh `Domain::mesh`.
 - `a_changed_pool_reads_its_neighbours_only` counts 80 water and 32
   ground requests for a changed four-by-four pool.
   `the_half_cell_grid_reads_just_its_stencil` counts 17 water and 21
