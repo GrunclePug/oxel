@@ -36,7 +36,7 @@ impl Vehicle {
         let speed = dot(self.velocity, forward);
         // Locking one axle is an intentional skid. Keep the independent
         // rotors until the tread can actually roll again.
-        let mut hands = self.drives(input);
+        let hands = self.drives(input);
         let input = hands.controls;
         if input.handbrake && speed.abs() > contact::REST {
             return None;
@@ -50,12 +50,7 @@ impl Vehicle {
                 .filter(|a| a.pulls(input.four_wheel_drive))
                 .flat_map(|a| a.all())
         };
-        let limits_spin = input.help.traction(&build.aids)
-            && build.aids.limits_spin
-            && hands.controls.throttle != 0.;
-        if limits_spin {
-            hands = self.limit_spin(hands, driven());
-        }
+        let (hands, limits_spin) = self.loose_help(hands, driven());
         let rate = build.steering.rate * h;
         let bites = (h / build.aids.bites.max(h)).min(1.);
         let braking =

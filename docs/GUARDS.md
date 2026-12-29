@@ -490,3 +490,7 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 ### Loaded tyres at a distance
 
 - `distant_soft_tyres_carry_the_axle_load_past_the_crown` in `oxel-vehicle --test traffic` checks the rolling radius at 30, 60 and 144 Hz. The tyre used to stop compressing at the 30 mm tread crown even when the axle load called for 46 mm.
+
+### Low range in saturated mud
+
+- `cargo test -p oxel-vehicle --test traffic low_range_` compares the fuel used with the loose-ground throttle cut fitted and removed. Off, Some and Full must all let the tread clear with the reduction engaged. Full must still intervene in high range. `low_range_keeps_the_selected_countersteer` catches the throttle override accidentally switching off steering correction during a slide. Run both solvers at 30, 60 and 144 Hz.

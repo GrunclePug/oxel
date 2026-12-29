@@ -896,3 +896,71 @@ fn distant_soft_tyres_carry_the_axle_load_past_the_crown() {
         }
     }
 }
+
+#[test]
+fn low_range_lets_the_tread_clear_mud_with_help_on() {
+    use oxel_vehicle::DrivingHelp;
+    for detail in [Detail::Full, Detail::Far] {
+        for hz in [30, 60, 144] {
+            let dt = 1. / f64::from(hz);
+            let run = |help, limits_spin, low_gear| {
+                let mut build = fleet::sixwheeler();
+                std::sync::Arc::make_mut(&mut build).aids.limits_spin = limits_spin;
+                let truck = Vehicle::new(build);
+                let mut road = lane(4, &truck);
+                let mut truck = truck.put(0., 0., 0., &road);
+                let mut controls = Controls {
+                    help,
+                    low_gear,
+                    diff_lock: true,
+                    ..Default::default()
+                };
+                truck.step_at(detail, dt, controls, &mut road);
+                assert_eq!(truck.power.is_low(), low_gear);
+                controls.throttle = 1.;
+                for _ in 0..hz {
+                    truck.step_at(detail, dt, controls, &mut road);
+                }
+                assert_eq!(truck.detail(), detail);
+                truck.power.fuel_kg
+            };
+            for help in [DrivingHelp::Full, DrivingHelp::Some, DrivingHelp::Off] {
+                assert_eq!(
+                    run(help, true, true),
+                    run(help, false, true),
+                    "{detail:?} {help:?} {hz}"
+                );
+            }
+            assert_ne!(
+                run(DrivingHelp::Full, true, false),
+                run(DrivingHelp::Full, false, false),
+                "{detail:?} {hz}"
+            );
+        }
+    }
+}
+
+#[test]
+fn low_range_keeps_the_selected_countersteer() {
+    for detail in [Detail::Full, Detail::Far] {
+        for hz in [30, 60, 144] {
+            let mut build = fleet::sixwheeler();
+            std::sync::Arc::make_mut(&mut build).aids.corrects = 1.;
+            let truck = Vehicle::new(build);
+            let mut road = lane(4, &truck);
+            let mut truck = truck.put(0., 0., 0., &road);
+            let mut controls = Controls {
+                low_gear: true,
+                ..Default::default()
+            };
+            let dt = 1. / f64::from(hz);
+            truck.step_at(detail, dt, controls, &mut road);
+            assert!(truck.power.is_low());
+            truck.velocity = [1., 0., 2.];
+            controls.throttle = 1.;
+            truck.step_at(detail, dt, controls, &mut road);
+            assert_eq!(truck.detail(), detail);
+            assert!(truck.wheels[0].steer > 0., "{detail:?} {hz} Hz");
+        }
+    }
+}

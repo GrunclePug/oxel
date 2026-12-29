@@ -417,13 +417,7 @@ impl Vehicle {
         let hands = self.drives(controls);
         let hands = match &build.rider {
             Some(rider) => self.rides(rider, hands, ground, h),
-            None if controls.help.traction(&build.aids)
-                && build.aids.limits_spin
-                && hands.controls.throttle != 0. =>
-            {
-                self.limit_spin(hands, driven())
-            }
-            None => hands,
+            None => self.loose_help(hands, driven()).0,
         };
         let bites = h / build.aids.bites.max(h);
         let pressed = f64::from(u8::from(hands.controls.brake));
@@ -444,14 +438,26 @@ impl Vehicle {
         self.power.step(hands.controls, around, h);
         self.substep::<W>(h, hands, build, ground)
     }
-    // Braking the faster half-shaft cannot catch two wheels spinning together.
-    // Judge excess tread speed at each loaded patch, allowing for cornering.
-    pub(super) fn limit_spin(
+    /// Steering and throttle on loose ground, and whether to keep controlling
+    /// shaft speed between ground readings in the distant solver.
+    pub(super) fn loose_help(
         &self,
         mut hands: Hands,
         driven: impl Iterator<Item = usize>,
-    ) -> Hands {
+    ) -> (Hands, bool) {
         let aids = self.build.aids;
+        let input = hands.controls;
+        if !input.help.traction(&aids) || !aids.limits_spin || input.throttle == 0. {
+            return (hands, false);
+        }
+        // The reduction lets the lugs spin clear without losing steering
+        // help. Asking for low at speed or in a car without it does not count.
+        let cut = !(input.low_gear && self.power.is_low() && self.build.gears.low > 1.);
+        if !cut && aids.corrects == 0. {
+            return (hands, false);
+        }
+        // Braking the faster half-shaft cannot catch two wheels spinning together.
+        // Judge excess tread speed at each loaded patch, allowing for cornering.
         let direction = hands.controls.throttle.signum();
         let mut load = 0.;
         let mut excess = 0.;
@@ -479,10 +485,10 @@ impl Vehicle {
             let turn = slide.atan2(ahead.max(aids.slide_speed));
             hands.angle = (hands.angle + straight * aids.corrects * turn).clamp(-lock, lock);
         }
-        if excess > load {
+        if cut && excess > load {
             [hands.eases, hands.bears] = traction(excess / load, torque);
         }
-        hands
+        (hands, cut)
     }
     /// Water through the submerged part of the air duct, m³/s. A splash
     /// over a wheel or the tailpipe alone cannot reach this point.
