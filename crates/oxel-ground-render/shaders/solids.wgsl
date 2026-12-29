@@ -88,7 +88,7 @@ fn solid_material(s:SolidOut, front:bool)->Material {
 }
 @fragment fn solid_gbuf_fs(s:SolidGbufOut,@builtin(front_facing) front:bool)->GbufferOut {
     let base=SolidOut(s.clip,s.p,s.normal,s.colour,s.finish,s.at);
-    return gbuffer_glazed(solid_material(base,front),s.p,s.prev_p,s.clip.xy,s.has_prev>0.5,1.);
+    return gbuffer_out(solid_material(base,front),s.p,s.prev_p,s.clip.xy,s.has_prev>0.5,1.);
 }
 // A pane. What is behind it shows, in the share of light that the mean of `colour` lets
 // through. A tint would need a target that takes a share for each colour.

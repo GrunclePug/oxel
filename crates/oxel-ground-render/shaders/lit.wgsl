@@ -10,8 +10,6 @@ var<private> path_share: f32;
 var<private> path_gloss: bool;
 var<private> path_weight: vec3f;
 var<private> path_sun: f32;
-var<private> glaze_weight: vec3f;
-var<private> glaze_sky: vec3f;
 var<private> path_back: f32;
 
 fn globe_light(m: Material, p: vec3f) -> vec3f {
@@ -82,13 +80,19 @@ const GLASS_WAVES: f32 = 0.004;
 fn light_material(raw: Material, p: vec3f) -> vec3f {
     return light_with(raw, p, sun_on(raw, p));
 }
-fn light_base(m: Material, p: vec3f, vis: f32) -> vec3f {
+/// The same where `vis` of the sun arrives.
+fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
+    if raw.kind == SURFACE_GLOBE {
+        return globe_light(raw, p);
+    }
+    let m = surface_material(raw);
     let n = m.n;
     let outer = m.outer;
     let env = from_sky(p, n, outer, m.owner) * m.open;
     let at = select(p, frame.eye.xyz - n, m.kind == SURFACE_CROWN);
     path_weight=vec3f(0.);
     path_gloss=path_gloss || path_share>0.;
+    let primary=path_gloss;
     var light = style_light(m, at, n, vis * m.sun, env);
     path_gloss=false;
     let replaced=select(0.,path_share,any(path_weight>vec3f(0.)));
@@ -105,12 +109,7 @@ fn light_base(m: Material, p: vec3f, vis: f32) -> vec3f {
         let pass_m = material(m.through, 1., 0., frame.sun.xyz);
         light += style_light(pass_m, frame.eye.xyz - frame.sun.xyz, frame.sun.xyz, vis * m.through_sun, vec3f(0.));
     }
-    return light + m.emissive;
-}
-
-fn light_top(m: Material, p: vec3f, vis: f32, primary: bool, raw_light: vec3f) -> vec3f {
-    var light = raw_light;
-    let outer = m.outer;
+    light += m.emissive;
     if m.burst > 0. {
         let away = frame.eye.xyz - p;
         let range = length(away);
@@ -129,17 +128,6 @@ fn light_top(m: Material, p: vec3f, vis: f32, primary: bool, raw_light: vec3f) -
         light += m.coat * film_sun(outer, p, vis * m.sun, PAINT_WAVES);
     }
     return light;
-}
-
-/// The same where `vis` of the sun arrives.
-fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
-    if raw.kind == SURFACE_GLOBE {
-        return globe_light(raw, p);
-    }
-    let m = surface_material(raw);
-    let primary = path_gloss || path_share > 0.;
-    let light = light_base(m, p, vis);
-    return light_top(m, p, vis, primary, light);
 }
 
 /// Radiance leaving an opaque surface at `p`, through the air between `p` and the eye.
@@ -235,46 +223,8 @@ fn gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool
     return GbufferOut(colour, motion.xy, guide, vec4f(resolved.albedo, rough));
 }
 
-/// Opaque rigid shapes can carry polished dark glazing (such as the
-/// wheelhouse). Keep its multi-ray loop out of style_light so terrain,
-/// trees, grass and actor coverage pay no register cost.
-fn gbuffer_glazed(raw: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool, alpha: f32) -> GbufferOut {
-    var m = raw;
-    let glazed = frame.lens.w < 0. && m.roughness < 0.1 && m.metal < 0.5 && m.coat <= 0. && water_down(p) <= 0.;
-    if glazed { m.coat = -1.; }
-    let resolved = surface_material(m);
-    path_share = 0.;
-    path_sun = 0.;
-    glaze_weight = vec3f(0.);
-    var share = 1.;
-    var coverage = alpha;
-    if frame.lens.w < 0. && m.kind != SURFACE_CROWN && m.kind != SURFACE_TREE
-        && m.kind != SURFACE_GLOBE && m.kind != SURFACE_SKIN && water_down(p) <= 0. {
-        path_share = 1. - smoothstep(0.65, 1., distance(p, frame.eye.xyz) / (-frame.lens.w));
-    }
-    let fraction = path_share;
-    let vis = sun_across(m, p);
-    let primary = path_gloss || path_share > 0.;
-    var light = light_base(resolved, p, vis);
-    if any(glaze_weight > vec3f(0.)) {
-        let v = normalize(frame.eye.xyz - p);
-        let way = reflect(-v, resolved.n);
-        light += (glazing(p, resolved.outer, way, glaze_sky) - glaze_sky) * glaze_weight;
-    }
-    light = style_air(p, light_top(resolved, p, vis, primary, light));
-    if frame.lens.w < 0. {
-        share = dot(path_weight * transmission(p - frame.eye.xyz), vec3f(0.2126, 0.7152, 0.0722));
-        if share > 0. {
-            path_sun = resolved.sun * (1. - cloud_shade(p)) * sun_dimmed(p, resolved.outer, 0.);
-        }
-        if share > 0. && alpha == 1. { coverage = 1. - fraction; }
-    }
-    let colour = vec4f(light, coverage);
-    let motion = vertex_motion(clip_xy, prev_p, known);
-    let guide = surface_guide(m, resolved.n, motion.z, share);
-    return GbufferOut(colour, motion.xy, guide, vec4f(resolved.albedo, resolved.roughness));
-}
-
 fn pane_light(p:vec3f,outer:vec3f,way:vec3f)->vec3f {
-    return glazing(p,outer,way,sky_mirrored(p,way));
+    let sky=sky_mirrored(p,way);
+    if frame.lens.w>=0. || water_down(p)>0. {return sky;}
+    return mirror_light(p,outer,way,sky);
 }
