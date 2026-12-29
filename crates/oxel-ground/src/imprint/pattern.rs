@@ -7,7 +7,7 @@ pub(super) struct Pattern {
     // A tyre can lift and leave its last print after the mould is gone.
     // A later allocation at the same address need not have the same cuts.
     #[serde(skip)]
-    source: Option<(TreadDesign, TyreKind, bool)>,
+    pub(super) source: Option<(TreadDesign, TyreKind, bool)>,
     pub around: usize,
     pub across: usize,
     pub full: Relief,

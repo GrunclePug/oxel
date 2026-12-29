@@ -1,6 +1,8 @@
 //! Where prints are kept: 512 bytes for each cell that something touched,
 //! grouped by the tiles of the atlas.
 #[cfg(feature = "store")]
+pub(in crate::imprint) mod display;
+#[cfg(feature = "store")]
 pub(crate) mod packed;
 use super::held::{Held, Host, Rest, Veil};
 use super::stamp::Places;
@@ -121,7 +123,7 @@ fn empty_slots() -> Box<Slots> {
     Box::new([[0; CELLS]; 2])
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Tile {
     pub cells: Shared<Vec<Cell>>,
     #[serde(skip, default = "empty_slots")]

@@ -99,6 +99,9 @@ pub(crate) struct Sea(pub(crate) Box<Meet>);
 /// A simulated piece of world: ground, water, snow and what flies over it.
 pub struct Domain {
     pub(crate) id: u64,
+    // Outside the bed that moves into the simulation graph at each step.
+    #[cfg(feature = "store")]
+    remote_prints: Option<std::sync::Arc<crate::Imprints>>,
     pub(crate) bed: Coupling,
     pub(crate) truck: Vehicle,
     pub(crate) tick: Tick,
@@ -272,6 +275,8 @@ impl Domain {
         };
         let mut world = Self {
             id: Self::next_id(),
+            #[cfg(feature = "store")]
+            remote_prints: None,
             bed,
             truck,
             tick,
@@ -1264,7 +1269,17 @@ impl Domain {
     }
     /// Fine tread, slip and scrape prints for display. Never simulated.
     pub fn imprints(&self) -> &crate::Imprints {
+        #[cfg(feature = "store")]
+        if let Some(picture) = &self.remote_prints {
+            return picture;
+        }
         &self.bed.map.imprints
+    }
+    /// Substitute a remote display without changing local contacts, the
+    /// terrain solver or the ground saved with this domain.
+    #[cfg(feature = "store")]
+    pub fn show_prints(&mut self, prints: Option<std::sync::Arc<crate::Imprints>>) {
+        self.remote_prints = prints;
     }
     /// Recording is on by default. Off, existing prints stay unchanged.
     pub fn set_imprints_enabled(&mut self, enabled: bool) {

@@ -18,7 +18,13 @@ mod stamp;
 mod store;
 pub(crate) use store::MovingPrints;
 #[cfg(feature = "store")]
+pub use store::display::{PrintReader, PrintTile};
+#[cfg(feature = "store")]
+mod stroke;
+#[cfg(feature = "store")]
 pub(crate) use store::packed::Saved;
+#[cfg(feature = "store")]
+pub use stroke::{ContactEnd, Strokes};
 mod way;
 use crate::{
     CELL, Location,
@@ -877,23 +883,41 @@ impl Imprints {
         print: &Painting,
         join: impl Fn(Texel, Print) -> [f64; 2],
     ) {
+        self.paint_on(
+            print,
+            sheet.time,
+            sheet.next,
+            |cell| Some(sheet.map.full(cell)),
+            join,
+        );
+    }
+
+    fn paint_on(
+        &mut self,
+        print: &Painting,
+        time: f64,
+        next: u64,
+        surface: impl Fn(Key) -> Option<crate::GroundCell>,
+        join: impl Fn(Texel, Print) -> [f64; 2],
+    ) {
         for (&cell, new) in print.cells.iter().zip(&print.news) {
             if new.is_empty() {
                 continue;
             }
-            let ground = sheet.map.full(cell);
-            self.store
-                .press(cell, &ground, sheet.time, sheet.next, |held| {
-                    let mut touched = false;
-                    for &(texel, new) in new {
-                        let t = &mut held.texels[texel];
-                        let [h, mark] = join(*t, new);
-                        let new = Texel::new(h as f32, mark as f32);
-                        touched |= new != *t;
-                        *t = new;
-                    }
-                    touched
-                });
+            let Some(ground) = surface(cell) else {
+                continue;
+            };
+            self.store.press(cell, &ground, time, next, |held| {
+                let mut touched = false;
+                for &(texel, new) in new {
+                    let t = &mut held.texels[texel];
+                    let [h, mark] = join(*t, new);
+                    let new = Texel::new(h as f32, mark as f32);
+                    touched |= new != *t;
+                    *t = new;
+                }
+                touched
+            });
         }
     }
 

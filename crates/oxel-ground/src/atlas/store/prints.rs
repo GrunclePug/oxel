@@ -307,3 +307,27 @@ pub(crate) fn print_slot(
     drop(w);
     Ok(std::fs::metadata(path)?.len())
 }
+
+#[test]
+fn a_remote_picture_never_reaches_ground_or_either_save() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("visitor");
+    let mut w = world(&path)?;
+    let home = Texel::new(-0.001, 0.25);
+    let away = Texel::new(-0.045, 0.9);
+    mark(&mut w, KEY, 2, home);
+    let ground = w.physics_cell(KEY);
+    let before = w.checkpoint()?;
+    let mut remote = Imprints::default();
+    remote.press_sample(KEY, &ground, 2, away);
+    w.show_prints(Some(Arc::new(remote)));
+    assert_eq!(picture(w.imprints())[2], away);
+    assert_eq!(picture(&w.bed.map.imprints)[2], home);
+    assert_eq!(w.physics_cell(KEY).layer.height(), ground.layer.height());
+    assert!(w.checkpoint()? == before);
+    w.reset(dirt);
+    assert!(w.imprints().is_empty());
+    w.open_store(&path, 1, 42, 1)?;
+    assert_eq!(picture(w.imprints())[2], home);
+    Ok(())
+}
