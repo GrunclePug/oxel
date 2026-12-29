@@ -233,7 +233,7 @@ fn oar(skiff: &Skiff) -> Shape {
 pub fn shapes(boat: &Boat) -> Vec<Shape> {
     let skiff = boat.skiff().expect("a skiff has a design");
     let drive = &boat.vessel.drives[0];
-    let well = &boat.vessel.wells[0];
+    let well = &skiff.pool(boat.vessel.wells[0]);
     let mut all = vec![
         hull(skiff),
         outboard(drive),
@@ -269,7 +269,7 @@ pub fn parts(boat: &Boat) -> Vec<Part> {
         leg.pivot + lean * (leg.hub - leg.pivot),
         lean * DQuat::from_rotation_z(leg.shaft % TAU),
     );
-    let well = &boat.vessel.wells[0];
+    let well = &skiff.pool(boat.vessel.wells[0]);
     let up = pose.turn.inverse() * DVec3::Y;
     if up.y > 0. {
         put(cover, DVec3::ZERO, DQuat::IDENTITY);

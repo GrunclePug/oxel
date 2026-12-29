@@ -388,6 +388,12 @@ impl Skiff {
     pub fn lines(&self) -> Workboat {
         self.design.lines
     }
+    /// Water enters over the full gunwale. The floodable rectangle
+    /// between the buoyant sides is limited by the forward chine.
+    pub(crate) fn pool(&self, mut well: Well) -> Well {
+        well.half = self.lines().chine_half_width(well.front).min(well.half);
+        well
+    }
     pub fn seats(&self) -> &[[f64; 2]] {
         &self.design.seats
     }

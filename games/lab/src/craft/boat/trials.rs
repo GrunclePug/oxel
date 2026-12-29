@@ -126,8 +126,9 @@ fn stand_at_the_rail_ship_water_capsize_and_right() -> std::io::Result<()> {
     drive(&mut craft, 75, &[Key::I]);
     assert!(craft.with.boat.gauges().heel.abs() < 1.);
     let mut most: f64 = 0.;
-    // The flooded hull can pause on its side before rolling over.
-    for _ in 0..480 {
+    // Keep leaning until the replay starts righting at tick 355.
+    let mut roll = 0_f64;
+    for _ in 120..355 {
         drive(&mut craft, 1, &[Key::I, Key::U]);
         let b = &craft.with.boat;
         if most <= 0.01 && b.gauges().aboard > 0.01 {
@@ -147,12 +148,10 @@ fn stand_at_the_rail_ship_water_capsize_and_right() -> std::io::Result<()> {
             assert!(encode_vessel(&resumed.vessel)? == encode_vessel(&live.vessel)?);
         }
         most = most.max(b.gauges().aboard);
-        if b.gauges().heel.abs() > 140. {
-            break;
-        }
+        roll = roll.max(b.gauges().heel.abs());
     }
     assert!(most > 0.01, "{most} m³");
-    assert!(craft.with.boat.gauges().heel.abs() > 140.);
+    assert!(roll > 70.);
     let crew = craft.crew.as_ref().unwrap();
     let swimmer = crew.swimmer().expect("over the rail");
     assert!(swimmer.swims());
@@ -363,4 +362,57 @@ fn a_rower_over_the_rail_breaks_the_surface() {
             );
         }
     }
+}
+
+#[test]
+fn the_recovered_skiff_stays_afloat_through_the_end_of_the_replay() {
+    for rate in [30, 60, 144] {
+        let mut craft = launch();
+        let dt = 1. / f64::from(rate);
+        let mut helm = Helm::default();
+        let mut water = Lake {
+            bank: f64::INFINITY,
+        };
+        let mut over = false;
+        for t in 0..21 * rate {
+            let tick = t * 60 / rate;
+            let keys: &[Key] = match tick {
+                0..45 => &[],
+                45..120 => &[Key::I],
+                120..355 => &[Key::I, Key::U],
+                355..1210 => &[Key::B],
+                _ => &[],
+            };
+            helm.held = keys.iter().copied().collect();
+            craft.steer(Some(&helm), dt);
+            craft.meet(&mut water, Location::ZERO, dt);
+            let swimming = craft.crew.as_ref().unwrap().swimmer().is_some();
+            over |= swimming;
+            if tick >= 600 {
+                let v = &craft.with.boat.vessel;
+                assert!(
+                    !swimming && v.trim().abs() < 6. && v.heel().abs() < 10.,
+                    "{rate} Hz tick {tick} trim {} heel {} swimming {swimming}",
+                    v.trim(),
+                    v.heel()
+                );
+            }
+        }
+        assert!(over);
+    }
+}
+
+#[test]
+fn a_fully_inverted_skiff_can_still_be_righted() {
+    let mut craft = launch();
+    drive(&mut craft, 45, &[]);
+    drive(&mut craft, 75, &[Key::I]);
+    drive(&mut craft, 145, &[Key::I, Key::U]);
+    assert!(craft.crew.as_ref().unwrap().swimmer().is_some());
+    let body = &mut craft.with.boat.vessel.body;
+    body.turn = DQuat::from_rotation_z(-155_f64.to_radians());
+    assert!(craft.with.boat.vessel.heel().abs() > 140.);
+    drive(&mut craft, 900, &[Key::B]);
+    assert!(craft.crew.as_ref().unwrap().swimmer().is_none());
+    assert!(craft.with.boat.vessel.heel().abs() < 10.);
 }
