@@ -154,7 +154,7 @@ pub fn looks(winter: bool) -> Vec<Look> {
 /// The floor pages are shared with the fixture meadow.
 pub fn pictures(gpu: &Gpu) -> Result<Pictures> {
     let read = |bytes| image::load_from_memory(bytes).map(|i| i.into_rgb8());
-    let pages = FLOOR
+    let mut pages = FLOOR
         .iter()
         .map(|(page, _)| {
             Ok(Picture {
@@ -163,6 +163,14 @@ pub fn pictures(gpu: &Gpu) -> Result<Pictures> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    let side = pages[0].colour.width();
+    let (colour, relief) = oxel_plants::floor::bracken::bake_page(side, crate::shoots::bake::shown);
+    pages.push(Picture {
+        colour: image::RgbImage::from_raw(side, side, colour)
+            .ok_or_else(|| anyhow::anyhow!("bracken colour page dimensions mismatch"))?,
+        relief: image::RgbImage::from_raw(side, side, relief)
+            .ok_or_else(|| anyhow::anyhow!("bracken relief page dimensions mismatch"))?,
+    });
     Pictures::new(&gpu.device, &gpu.queue, &[], &pages)
 }
 

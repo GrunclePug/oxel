@@ -6,6 +6,7 @@
 //! shrubs and herbs 15 to 45 %, litter most of the rest, and bare soil less than 5 % (Kuusipalo
 //! 1985, Esseen et al. 1997, Hedwall et al. 2013, Tonteri et al. 2016). Below dense spruce there
 //! are hardly any but needles, grass wants light, ferns and moss want water.
+pub mod bracken;
 mod lay;
 mod meadow;
 mod model;

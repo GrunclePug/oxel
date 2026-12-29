@@ -389,4 +389,71 @@ mod tests {
         }
         assert!(count > 2000, "{count} trees");
     }
+    #[test]
+    fn lake_has_wild_bracken_at_woodland_edge() {
+        use oxel_ground::CELL;
+        use oxel_plants::{
+            floor::{Kind, Lay, SIDE, lay, tile_corner as floor_corner, tile_of as floor_tile},
+            grove::{Grove, Name, Stem, tile_of},
+        };
+        let singles = single();
+        let grove = Grove::new(11, cover).where_it_holds(holds);
+        let center = Location::new(MEADOW[0], 0., MEADOW[1]);
+        let ctile = floor_tile(center);
+        let wide = SIDE as f64 * CELL;
+        let mut stems: Vec<Stem> = singles
+            .into_iter()
+            .map(|(tree, at, yaw)| Stem {
+                name: Name {
+                    tile: tile_of(at),
+                    place: u32::MAX,
+                },
+                tree,
+                at,
+                yaw,
+                leans: [0.; 2],
+                seed: 0,
+            })
+            .collect();
+        let t0 = tile_of(center);
+        for dx in -2..=2 {
+            for dz in -2..=2 {
+                stems.extend(grove.stand([t0[0] + dx, t0[1] + dz]));
+            }
+        }
+        let mut brackens = Vec::new();
+        for dx in -2..=2 {
+            for dz in -2..=2 {
+                let tile = [ctile[0] + dx, ctile[1] + dz];
+                let corner = floor_corner(tile);
+                let plants = lay(
+                    tile,
+                    &Lay {
+                        site: &|at| site(at),
+                        keep: &|_| 1.,
+                        stems: &stems,
+                        seed: 11,
+                        season: Season::Summer,
+                    },
+                );
+                for p in plants {
+                    if Kind::ALL[usize::from(p.looks[0])] == Kind::Bracken {
+                        let px = f64::from(p.at[0]) / 65536. * wide;
+                        let pz = f64::from(p.at[1]) / 65536. * wide;
+                        let loc = corner.translated([px, 0., pz]);
+                        let [wx, wz] = metres(loc);
+                        let dist = (wx - MEADOW[0]).hypot(wz - MEADOW[1]);
+                        if (30. ..46.).contains(&dist) {
+                            brackens.push((wx, ground(loc), wz, dist));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            brackens.len() >= 10,
+            "expected wild bracken on lake meadow woodland rim, got {}",
+            brackens.len()
+        );
+    }
 }

@@ -675,7 +675,6 @@ and independent tyre/rim clearance against the authored concrete profile.
 - Ignored sweep `maps::grounds::contact::table` (`--run-ignored only`) tests
   pickup, buggy and motorcycle × all six Grounds wheel stops, step, loose/pinched
   solids, flooded strip and Lake slip/bank × 5–100 km/h × 30/60/144 Hz.
-
 # Panel knocks isolated from tyre impulses
 
 - `solid::tests::body_solid_impulse_excludes_wheel_hits_while_total_keeps_both` and `debris::solid_tests::simultaneous_wheel_strikes_leave_body_solid_impulse_unchanged` in `oxel-ground --lib`, plus `sound::contacts::tests::wheel_impulses_do_not_change_panel_knocks_or_stone_mass` in `oxel-lab`, guard GrunclePug/oxel#100: `Diagnostics::body_solid_impulse_ns` records sprung-body debris recoil separately from total `solid_impulse_ns`, so simultaneous wheel hits in any direction leave panel knock sound and inferred stone mass unchanged while total recoil and vehicle momentum keep both contributions.
@@ -695,3 +694,9 @@ and independent tyre/rim clearance against the authored concrete profile.
 # Disk-timing-independent saved terrain physics
 
 - `atlas::store::saved_drive_matches_across_reply_timing`, `atlas::store::periodic_and_cloud_saves_do_not_install_before_due`, `atlas::store::preview_edits_survive_and_balance_on_reveal`, and `atlas::store::open_and_rescue_load_exact_ground_without_dropping_vehicle` in `oxel-ground --features store --lib`, `ground_store::ruts_and_excavations_survive_return_and_restart` in `oxel-ground`, and `field::store::tests::person_and_rescue_on_stored_ground_stay_level_across_reveal` in `oxel-lab` guard GrunclePug/oxel#116: every non-`held` stored tile wakes on its step-8 preview and reveals exact detail at `due = now + REVEAL_S` (`0.25 s` elapsed simulated time, never a tick count) using a priority active/prefetch `ReaderQueue`, keeping per-step activation, water and snow transfers, poses and saved ground bit-identical across immediate, delayed, reordered and staged/flushed replies (including return visits and a second observer), never waiting for I/O on a simulation tick, counting replies arriving past `due` in `Loading::late_reads`, preserving preview tyre ruts / dug soil / moving water with balanced books, keeping periodic and cloud saves from installing early, and loading exact placement rings synchronously outside simulation steps via `Domain::load_ground_at` on open/rescue/spawn.
+
+# Woodland bracken
+
+- `oxel-plants` → `bracken_uses_sourced_fronds_and_keeps_cuts_ordered` verifies
+  pinna-by-pinna 3D bracken stays within 224 triangles, keeps scattered single-frond
+  roots and rank-ordered LOD cuts, and bakes four distinct tapering pinna cutouts on `BRACKEN_PAGE`.

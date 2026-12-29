@@ -128,7 +128,7 @@ impl Models {
                 }
             })
             .collect();
-        let looks = Kind::ALL
+        let mut looks: Vec<_> = Kind::ALL
             .iter()
             .map(|kind| {
                 let (name, own, stands, [radius, high, hides, r, g, b]) = raw
@@ -146,17 +146,28 @@ impl Models {
                 }
             })
             .collect();
-        let corners = from.take(corners * VERTEX);
-        let indices = from
+        let mut corners = from.take(corners * VERTEX).to_vec();
+        let mut indices: Vec<u16> = from
             .take(triangles * 6)
             .as_chunks::<2>()
             .0
             .iter()
             .map(|i| u16::from_le_bytes(*i))
             .collect();
+        let (mut bracken_look, bracken_corners, bracken_indices) = super::bracken::clump();
+        let base_vertex = (corners.len() / VERTEX) as u32;
+        let first_index = indices.len() as u32;
+        for cut in &mut bracken_look.cuts {
+            cut.base += base_vertex;
+            cut.first += first_index;
+        }
+        corners.extend_from_slice(&bracken_corners);
+        indices.extend_from_slice(&bracken_indices);
+        looks[Kind::Bracken as usize] = bracken_look;
         Self {
             looks,
-            corners,
+            // Cached once for the process lifetime inside `Models::get()`.
+            corners: Box::leak(corners.into_boxed_slice()),
             indices,
         }
     }

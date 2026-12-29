@@ -803,3 +803,89 @@ fn gravel_strews_graded_stones_on_shoulders_and_leaves_sand_mud_and_asphalt_bare
         "expected graded tail (small {small}, large {large})"
     );
 }
+
+#[test]
+fn bracken_uses_sourced_fronds_and_keeps_cuts_ordered() {
+    let models = Models::get();
+    let look = models.look(Kind::Bracken);
+    assert_eq!(look.stands, Stands::Plant);
+    assert_eq!(look.cuts.len(), 4);
+    assert!(look.cuts[0].count / 3 <= 224);
+    assert!(look.high > 0.5 && look.radius > 0.45);
+    let full = look.cuts[0];
+    let at = |n: u32| {
+        let i = (full.base as usize + usize::from(models.indices[n as usize])) * VERTEX;
+        &models.corners[i..i + VERTEX]
+    };
+    let mut roots = std::collections::BTreeSet::new();
+    for i in full.first..full.first + full.count {
+        let v = at(i);
+        assert_eq!(v[23], 128 | super::bracken::BRACKEN_PAGE);
+        if v[6..8] == [0, 0] {
+            roots.insert(&v[8..12]);
+        }
+    }
+    assert!(
+        roots.len() >= 3,
+        "expected >= 3 distinct scattered bracken frond roots, got {}",
+        roots.len()
+    );
+    for cut in &look.cuts[1..] {
+        assert_eq!((cut.first, cut.base), (full.first, full.base));
+        for i in full.first + cut.count..full.first + full.count {
+            let v = at(i);
+            let rank = f32::from(i16::from_le_bytes([v[6], v[7]])) / 32767.;
+            assert!(
+                rank >= cut.until,
+                "dropped bracken triangle rank {rank} below cut.until {}",
+                cut.until
+            );
+        }
+    }
+    let (colour, relief) =
+        super::bracken::bake_page(256, |v| (v.clamp(0., 1.) * 255.).round() as u8);
+    assert_eq!(colour.len(), 256 * 256 * 3);
+    assert_eq!(relief.len(), 256 * 256 * 3);
+    let covered = relief
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|px| px[2] >= 128)
+        .count();
+    let frac = covered as f32 / (256. * 256.);
+    assert!(
+        (0.18..=0.45).contains(&frac),
+        "pinna atlas coverage {frac:.3} should stay feathery and open"
+    );
+    // Every pinna quadrant tapers cleanly to a pointed tip and differs from its neighbours.
+    let quad_mask = |q: usize| -> Vec<bool> {
+        let (x0, y0) = ((q % 2) * 128, (q / 2) * 128);
+        let mut bits = Vec::with_capacity(128 * 112);
+        for y in 0..112 {
+            for x in 0..128 {
+                bits.push(relief[((y0 + y) * 256 + x0 + x) * 3 + 2] >= 128);
+            }
+        }
+        bits
+    };
+    let masks = [quad_mask(0), quad_mask(1), quad_mask(2), quad_mask(3)];
+    for q in 0..4 {
+        let top: usize = masks[q][..128 * 28].iter().filter(|&&b| b).count();
+        let bot: usize = masks[q][128 * 80..128 * 108].iter().filter(|&&b| b).count();
+        assert!(
+            top * 2 < bot,
+            "pinna quad {q} should taper toward its tip: top={top} bot={bot}"
+        );
+        for other in (q + 1)..4 {
+            let diff = masks[q]
+                .iter()
+                .zip(&masks[other])
+                .filter(|(a, b)| a != b)
+                .count();
+            assert!(
+                diff > 200,
+                "pinna quads {q} and {other} should be distinct (diff={diff})"
+            );
+        }
+    }
+}
