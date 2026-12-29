@@ -217,18 +217,7 @@ impl Writer {
         let parent = self.db.head()?;
         let sources = ledger.supplies();
         let mut saved = Vec::with_capacity(dirty.len());
-        let room = ORIGINAL_BYTES - writing.bytes;
-        if dirty.len() > room / size_of::<[GroundCell; SIDE * SIDE]>() {
-            // Drop cold entries before admitting a new stretch of trail.
-            originals.retain(|k, base| {
-                if dirty.binary_search_by_key(k, |(key, _)| *key).is_ok() {
-                    true
-                } else {
-                    writing.bytes -= base.bytes();
-                    false
-                }
-            });
-        }
+        let mut pruned = false;
         for (key, tile) in dirty {
             if tile.archive.is_none() {
                 saved.push((address(*key), bands::scuff(tile)?));
@@ -240,6 +229,19 @@ impl Writer {
             }
             let base = bands::Original::new(&self.site.tile(*key));
             saved.push((address(*key), bands::encode(&base, tile)?));
+            // Compare actual compressed sizes. A long active batch can
+            // still leave plenty of room for the sleeping part of a trail.
+            if !pruned && writing.bytes + base.bytes() > ORIGINAL_BYTES {
+                pruned = true;
+                originals.retain(|k, cold| {
+                    if dirty.binary_search_by_key(k, |(key, _)| *key).is_ok() {
+                        true
+                    } else {
+                        writing.bytes -= cold.bytes();
+                        false
+                    }
+                });
+            }
             if writing.bytes + base.bytes() <= ORIGINAL_BYTES {
                 writing.bytes += base.bytes();
                 originals.insert(*key, Box::new(base));
@@ -1352,11 +1354,16 @@ fn a_long_trail_reuses_the_unchanged_start_of_each_tile() -> io::Result<()> {
             ([x, 0], tile)
         })
         .collect();
-    for round in 0..2 {
+    // The middle save omits sleeping tiles. At exit the last interval
+    // of heat brings them back into the batch.
+    for (round, group) in [&dirty[..], &dirty[256..], &dirty[..]]
+        .into_iter()
+        .enumerate()
+    {
         calls.store(0, Ordering::Relaxed);
         store
             .writer
-            .commit(&dirty, Default::default(), None, None, &mut writing)?;
+            .commit(group, Default::default(), None, None, &mut writing)?;
         let visits = calls.load(Ordering::Relaxed);
         if round == 0 {
             assert!(visits > 0);
