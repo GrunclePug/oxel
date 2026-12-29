@@ -256,7 +256,7 @@
   11 crates/oxel-plants/src/beam.rs
   65 crates/oxel-plants/src/bits.rs
  144 crates/oxel-plants/src/floor.rs
-  49 crates/oxel-plants/src/floor/lay.rs
+  52 crates/oxel-plants/src/floor/lay.rs
   31 crates/oxel-plants/src/floor/meadow.rs
   22 crates/oxel-plants/src/floor/noise.rs
    9 crates/oxel-plants/src/forest/drawn.rs
