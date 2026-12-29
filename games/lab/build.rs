@@ -46,13 +46,7 @@ fn main() {
 
     // Whatever changes the game, and every commit and checkout. A path that does not exist
     // would build it anew each time.
-    for path in [
-        "build.rs",
-        "Cargo.toml",
-        "src",
-        "styles",
-        "../../crates",
-    ] {
+    for path in ["build.rs", "Cargo.toml", "src", "styles", "../../crates"] {
         println!("cargo:rerun-if-changed={path}");
     }
     if let Some(log) =
