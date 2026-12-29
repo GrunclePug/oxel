@@ -8,11 +8,13 @@ cargo run --profile play --locked -p oxel-lab -- --headless --no-hud \
   --capture target/captures/field --every 60 --metrics target/captures/field.json
 ```
 
-`--map` takes divide, lake, grounds, snow, planet or hall. `--site`, or `--scenario`, picks where on it to begin, and `--help` lists the names. `--craft` picks what the player is in.
+`--map` takes divide, lake, grounds, playground, snow, planet or hall. `--site`, or `--scenario`, picks where on it to begin, and `--help` lists the names. `--craft` picks what the player is in.
 
 `--map hall --site dam-break-box` shows one scene of `oxel-validation-scenes`, which begins at frame 0. `rescue` begins it again, and `--no-hud` leaves out the board with its curve.
 
 `--map grounds` has a strip each of dry dirt, gravel, dry sand, wet sand, mud and flooded mud: `--site` dirt, gravel, sand, wet-sand, mud or flooded.
+
+`--map playground` starts on foot at a [measured obstacle course](PLAYGROUND.md).
 
 `--map snow` has a strip for each kind of snow: `--site` powder, settled, old, slab, wet or deep, and a slope and a bank. The script `snow.json` is one drive for all of them: a pass at full throttle, the same way back, and rear wheels that spin from a standstill. To compare two builds, or two kinds:
 

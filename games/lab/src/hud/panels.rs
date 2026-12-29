@@ -170,8 +170,8 @@ pub(super) fn guides(d: &Desk, room: f32) -> Vec<(&'static str, Vec<(String, Str
     }
     all
 }
-/// Where the rows of the panel of places begin, as many as this map needs. A low
-/// screen has two columns of sites.
+/// Where the rows of the panel of places begin, as many as this map needs. Switches
+/// to two columns of sites on a low screen or whenever one column would scroll and two fit.
 struct Places {
     columns: usize,
     pitch: f32,
@@ -185,8 +185,11 @@ impl Places {
     const CHIP: f32 = 33.;
     /// The title above them and the line below.
     const FRAME: f32 = 44. + 32.;
-    fn new(screen: f32, d: &Desk, map: &'static Map) -> Self {
-        let (columns, pitch) = if screen < 500. { (2, 29.) } else { (1, 32.) };
+    fn room(screen: f32, margin: f32) -> f32 {
+        let above = if screen < 485. { 0. } else { 65. };
+        screen - 2. * margin - above
+    }
+    fn new(screen: f32, room: f32, d: &Desk, map: &'static Map) -> Self {
         let rows = |n: usize, columns: usize| n.div_ceil(columns) as f32;
         // Nobody drives through an experiment, and a craft is for the map one is on.
         let fleet: Vec<_> = FLEET
@@ -201,6 +204,19 @@ impl Places {
         let together =
             map == d.map && matches!(map.key, "grounds" | "lake") && d.site.show.is_none();
         let sites = rows(MAPS.len(), 3) * Self::CHIP + 7. + if together { Self::CHIP } else { 0. };
+        let crafts_h = if fleet.is_empty() {
+            0.
+        } else {
+            7. + rows(fleet.len(), 3) * Self::CHIP
+        };
+        let fits = |columns: usize, pitch: f32| {
+            sites + rows(map.sites.len(), columns) * pitch + crafts_h <= room - Self::FRAME
+        };
+        let (columns, pitch) = if screen < 500. || (!fits(1, 32.) && fits(2, 29.)) {
+            (2, 29.)
+        } else {
+            (1, 32.)
+        };
         let mut end = sites + rows(map.sites.len(), columns) * pitch;
         let crafts = end + 7.;
         if !fleet.is_empty() {
@@ -233,9 +249,9 @@ impl Hud {
     }
     /// The maps, the places on this one and what to get into there, `wide` points
     /// across. The bar beside them shows when there is more than fits.
-    fn places(&mut self, ui: &mut Ui, d: &mut Desk, view: Rect, wide: f32) {
+    fn places(&mut self, ui: &mut Ui, d: &mut Desk, view: Rect, wide: f32, room: f32) {
         let map = self.browsed(d);
-        let rows = Places::new(ui.max_rect().height(), d, map);
+        let rows = Places::new(ui.max_rect().height(), room, d, map);
         let opened = self.shown != Some(Panel::Sites);
         let mut ui = list(ui, view, "places");
         ScrollArea::vertical()
@@ -405,11 +421,10 @@ impl Hud {
             // Below the name of the place, and over it on a low screen. What does not
             // fit there scrolls.
             Panel::Sites => {
-                let above = if screen.height() < 485. { 0. } else { 65. };
-                let room = screen.height() - 2. * margin - above;
+                let room = Places::room(screen.height(), margin);
                 (
                     "Map, place and craft",
-                    (Places::FRAME + Places::new(screen.height(), d, self.browsed(d)).end)
+                    (Places::FRAME + Places::new(screen.height(), room, d, self.browsed(d)).end)
                         .min(room),
                 )
             }
@@ -460,7 +475,7 @@ impl Hud {
             Panel::Sites => {
                 let list =
                     Rect::from_min_max(pos2(x, top + 21.), pos2(r.right() - 4., r.bottom() - 32.));
-                self.places(ui, d, list, w);
+                self.places(ui, d, list, w, Places::room(screen.height(), margin));
                 let here = (d.map, d.site);
                 let footer = bounds(x, list.bottom() + 2., w, line(0.).height());
                 let caption =

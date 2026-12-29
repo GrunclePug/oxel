@@ -360,6 +360,15 @@ Run these with the simulation profile of nextest.
 | oxel-lab | `the_wheel_zooms_both_ways_while_running`, `the_pad_zooms_both_ways_while_running` | With either Shift and W held, or with the running button and stick, zoom both ways. A sideways swipe alone leaves the camera where it is. |
 | oxel-lab | `both_pedals_work_at_once` | W with S is gas against the rear brake, and W with Space gas against all of them. |
 
+## On foot
+
+| Crate | Test | What it checks |
+| --- | --- | --- |
+| oxel-lab | `the_playground_opens_on_foot_at_every_station` | Every start is on foot, outside all the solids. All the models and their hulls load. Twelve boards can move. |
+| oxel-lab | `the_solids_agree_with_the_signs`, `the_stones_are_measured_from_centre_to_centre` | Clear width and headroom, even beside the signs. Six ramp angles and the 1.33 m spacing between staggered stones. |
+| oxel-lab | `the_run_ups_are_level_and_use_the_ground_on_the_sign` | Real soils before the ramps. |
+| oxel-lab | `a_walker_goes_up_over_a_landing_and_down_the_other_flight` | Climb and descend the garden stairs without falling. |
+
 ## Wind and water
 
 The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the source and interval of each take.
