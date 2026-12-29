@@ -19,13 +19,23 @@ fn part(shape: Shape, above: f64, left: f64) -> Piece {
 /// Upright and round, so that nobody catches on an edge. The hips are 0.95 m over the
 /// soles. What is lower than half a metre their feet step onto, so for bodies they begin
 /// there. Nobody can stand on a trunk.
-static UPRIGHT: LazyLock<Pieces> = LazyLock::new(|| {
-    let round = |half| Shape::Capsule { radius: 0.21, half };
+fn upright(low: f64, top: f64) -> Pieces {
+    let from = |bottom| {
+        let capsule = Shape::Capsule {
+            radius: 0.21,
+            half: 0.5 * (top - bottom) - 0.21,
+        };
+        part(capsule, 0.5 * (top + bottom), 0.)
+    };
     Pieces::new([
-        part(round(0.415), 0.175, 0.).meets(Meets::BODIES),
-        part(round(0.615), -0.025, 0.).meets(Meets::TRUNKS.and(Meets::GRAINS)),
+        from(low).meets(Meets::BODIES),
+        from(-0.85).meets(Meets::TRUNKS.and(Meets::GRAINS)),
     ])
-});
+}
+static UPRIGHT: LazyLock<Pieces> = LazyLock::new(|| upright(-0.45, 0.8));
+// The spine bends too, and on a high step the knees come up beside the trunk.
+static LOW: LazyLock<Pieces> = LazyLock::new(|| upright(-0.45, 0.69));
+static OVER: LazyLock<Pieces> = LazyLock::new(|| upright(-0.21, 0.72));
 /// Somebody who fell: head, trunk and both legs. It turns, so it tips off what is narrow.
 static LYING: LazyLock<Pieces> = LazyLock::new(|| {
     let long = |radius, half| Shape::Capsule { radius, half };
@@ -63,6 +73,10 @@ impl Person {
             None => {
                 if let Some(floats) = who.floats() {
                     (turn, pieces) = (floats, &LYING);
+                } else if self.mount.is_some() && self.spring.is_none_or(|s| s.speed > 0.) {
+                    pieces = &OVER;
+                } else if self.limbs.crouches() > 0.68 {
+                    pieces = &LOW;
                 }
             }
         }

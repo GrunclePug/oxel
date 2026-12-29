@@ -1386,7 +1386,7 @@ mod tests {
             let dt = 1. / 60.;
             let active = (10..100).contains(&step);
             let bite = wield.step(&mut who, Some(target), active, dt).unwrap();
-            who.grasp(dt);
+            who.grasp(dt, 0.);
             if step > 20 {
                 let pose = who.shown().pose();
                 for (i, grip) in spec.grips.iter().enumerate() {
@@ -1430,7 +1430,7 @@ mod tests {
         for step in 0..90 {
             let dt = 1. / 60.;
             let bite = wield.step(&mut who, None, false, dt).unwrap();
-            who.grasp(dt);
+            who.grasp(dt, 0.);
             if bite.finished {
                 finished += 1;
             }
@@ -1467,7 +1467,7 @@ mod tests {
             let mut bar = [Location::ZERO; 2];
             for _ in 0..30 {
                 let b = wield.step(who, Some(trunk), false, 1. / 60.).unwrap();
-                who.grasp(1. / 60.);
+                who.grasp(1. / 60., 0.);
                 if let Some(seg) = b.bar {
                     bar = seg;
                 }

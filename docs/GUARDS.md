@@ -383,8 +383,11 @@ Run these with the simulation profile of nextest.
 | --- | --- | --- |
 | oxel-lab | `the_playground_opens_on_foot_at_every_station` | Every start is on foot, outside all the solids. All the models and their hulls load. Twelve boards can move. |
 | oxel-lab | `the_solids_agree_with_the_signs`, `the_stones_are_measured_from_centre_to_centre` | Clear width and headroom, even beside the signs. Six ramp angles and the 1.33 m spacing between staggered stones. |
-| oxel-lab | `the_run_ups_are_level_and_use_the_ground_on_the_sign` | Real soils before the ramps. |
-| oxel-lab | `a_walker_goes_up_over_a_landing_and_down_the_other_flight` | Climb and descend the garden stairs without falling. |
+| oxel-lab | `the_run_ups_are_level_and_use_the_ground_on_the_sign`, `the_slippery_patch_has_its_own_friction_under_a_boot` | Real soils before the ramps and the surface friction passed on to the walker. |
+| oxel-props | `a_box_keeps_the_height_of_its_underside` | The surface known to boots also has the right underside for a head to pass below. |
+| oxel-lab | `a_walker_goes_up_over_a_landing_and_down_the_other_flight`, `somebody_walking_towards_a_low_beam_stoops_in_time`, `under_a_ceiling_the_head_stays_low_until_it_is_clear` | Climb and descend the garden stairs, stoop without a key at 1.65 m, release Q inside a 1.38 m tunnel and stand up outside. |
+| oxel-lab | `space_and_a_step_forward_mount_a_waist_high_ledge` | One jump against a 0.95 m ledge puts both feet on top. |
+| oxel-walker | `a_hand_and_the_ledge_get_opposite_impulses`, `hands_need_a_free_palm_and_a_lip_in_reach` | Account for support before the first boot lands at 30, 60 and 144 Hz. No hand force when both hands are occupied, the surface is slick or the wall too high. |
 
 ## Wind and water
 
