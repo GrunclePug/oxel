@@ -27,6 +27,11 @@ const FINE: &[(&str, &str, &str)] = &[
         "numbers the sheets a hull has let go of, whose strips join into one by it",
     ),
     (
+        "oxel-walker/src/water.rs",
+        "self.tick = self.tick.wrapping_add(1)",
+        "numbers the sheets a falling body throws, whose strips join into one by it",
+    ),
+    (
         "oxel-sky/src/billows/fields.rs",
         "age.rem_euclid(300.)",
         "seconds since a map five minutes old",
