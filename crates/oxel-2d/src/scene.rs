@@ -1,7 +1,8 @@
 //! What a game supplies beyond its simulation.
 
+use anyhow::Context as _;
 use oxel_app::Session;
-use oxel_asset::FontData;
+use oxel_asset::{FontData, FontDef};
 use oxel_audio::{AudioError, SoundBank};
 use oxel_core::{Action, Game, Sim};
 use oxel_input::bindings::Input;
@@ -86,6 +87,9 @@ pub struct Client<A: 'static> {
     pub sounds: fn() -> Result<SoundBank, AudioError>,
     /// About how many tiles fit from top to bottom until the player zooms.
     pub rows: u32,
+    /// The interface's font, as an [`oxel_asset::FontDef`] of text rows in
+    /// RON. Without one it is Oxel's own.
+    pub font: Option<&'static str>,
 }
 
 impl<A: Action> Client<A> {
@@ -104,6 +108,7 @@ impl<A: Action> Client<A> {
             bindings: Vec::new(),
             sounds: || Ok(SoundBank::default()),
             rows: 45,
+            font: None,
         }
     }
 
@@ -126,6 +131,21 @@ impl<A: Action> Client<A> {
     pub fn rows(mut self, rows: u32) -> Self {
         self.rows = rows;
         self
+    }
+
+    /// Sets the interface's font.
+    #[must_use]
+    pub fn font(mut self, font: &'static str) -> Self {
+        self.font = Some(font);
+        self
+    }
+
+    pub(crate) fn typeface(&self) -> anyhow::Result<FontData> {
+        let Some(text) = self.font else {
+            return Ok(FontData::default_font());
+        };
+        let def: FontDef = ron::from_str(text).context("read the font")?;
+        FontData::from_def(self.name, &def).context("build the font")
     }
 
     pub(crate) fn art(&self) -> Result<Art, ArtError> {
@@ -157,10 +177,14 @@ pub(crate) struct Stage<S> {
 }
 
 impl<S: Scene> Stage<S> {
-    pub fn new(art: Art, session: &Session<S::Game>) -> anyhow::Result<Self> {
+    pub fn new(
+        client: &Client<<S::Game as Game>::Action>,
+        art: Art,
+        session: &Session<S::Game>,
+    ) -> anyhow::Result<Self> {
         let runner = session.runner();
         let scene = S::new(&art, &runner.game, &runner.sim)?;
-        let font = FontData::default_font();
+        let font = client.typeface()?;
         let mut ui = UiContext::new();
         ui.set_interactive(true);
         Ok(Self {

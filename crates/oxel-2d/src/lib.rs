@@ -6,9 +6,10 @@
 //!
 //! Art is text: a [`Sheet`] holds the palette, the sprites and how each kind
 //! of ground looks. The renderer packs it into one atlas and draws it at whole
-//! multiples of its size.
+//! multiples of its size. A [`Canvas`] draws the interface the same way.
 
 mod art;
+mod canvas;
 mod cli;
 mod frame;
 mod headless;
@@ -17,6 +18,7 @@ mod play;
 mod scene;
 
 pub use art::{Art, ArtError, Sheet, SpriteId, TileLook};
+pub use canvas::Canvas;
 pub use cli::{Cli, Command, HeadlessArgs, PlayArgs, ReplayArgs, Size};
 pub use frame::{Frame, Sprite, View};
 pub use oxel_app::Session;

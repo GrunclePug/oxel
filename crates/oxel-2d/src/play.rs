@@ -38,7 +38,7 @@ pub(crate) fn run<S: Scene>(
     let mut start = || {
         let art = client.art().context("read the sheet")?;
         listen(&mut session, client)?;
-        let stage = Stage::<S>::new(art, &session)?;
+        let stage = Stage::<S>::new(client, art, &session)?;
         let events = EventLoop::new().context("connect to the display")?;
         anyhow::Ok((stage, events))
     };

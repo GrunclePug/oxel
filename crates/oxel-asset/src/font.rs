@@ -6,7 +6,6 @@
 
 use std::collections::BTreeMap;
 
-#[cfg(feature = "pipeline")]
 use crate::format::Font as FontDef;
 
 /// Most glyphs one font may have.
@@ -280,10 +279,16 @@ impl FontData {
     /// # Errors
     /// The first rule the font breaks: line height, glyph count, a glyph's
     /// rows, offset or advance, a control or duplicate character, or a
-    /// fallback with no glyph.
-    #[cfg(feature = "pipeline")]
+    /// fallback with no glyph. A font with a PNG atlas needs
+    /// `FontData::from_def_with`.
     pub fn from_def(name: &str, def: &FontDef) -> Result<Self, FontError> {
-        Self::from_def_with(name, def, None)
+        if def.line_height == 0 || def.line_height > MAX_GLYPH_H {
+            return Err(FontError::LineHeight);
+        }
+        if let Some(atlas) = &def.atlas {
+            return Err(FontError::AtlasMissing(atlas.clone()));
+        }
+        Self::from_rows(name, def)
     }
 
     /// Validates either a text-row font or a PNG-backed atlas font.
@@ -384,6 +389,11 @@ impl FontData {
                 native_px: def.native_px,
             });
         }
+        Self::from_rows(name, def)
+    }
+
+    /// The part of [`Self::from_def`] that packs glyphs made of text rows.
+    fn from_rows(name: &str, def: &FontDef) -> Result<Self, FontError> {
         if !def.atlas_glyphs.is_empty() {
             return Err(FontError::MixedGlyphs);
         }

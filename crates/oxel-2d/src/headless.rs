@@ -34,7 +34,7 @@ pub(crate) fn run<S: Scene>(
     let zoom = args.zoom.unwrap_or_else(|| client.zoom(size.1, &art));
     let mut session = Session::<S::Game>::replay(script)?;
     session.set_sounds((client.sounds)().context("build the sound bank")?);
-    let mut stage = Stage::<S>::new(art, &session)?;
+    let mut stage = Stage::<S>::new(client, art, &session)?;
     let mut studio = None;
     let mut paths = Vec::new();
     loop {
