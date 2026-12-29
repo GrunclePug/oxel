@@ -158,18 +158,15 @@ fn bank_resolved(ray:vec3f, end:f32, heaps:Billows, face:f32, sunlit:f32)->Billo
     if t<=0. || t>=end { return heaps; }
     let weight=cloud_volume(t);
     let up=bank_up(ray,t);
-    let bank=bank_column(frame.eye.xyz+ray*t,up);
+    let bank=bank_column(frame.eye.xyz+ray*t,up,2.);
     let seen=1.-heaps.through;
     let detail=1.-smoothstep(9e3,6.2e4,t);
     // The march already includes its share of the transition. Its
     // gaps cut through the thinner edges before the core of a bank.
     let wet=saturate(seen/max(weight,1e-5));
     let holes=detail*mix(1.,0.38,smoothstep(0.16,0.74,bank.y));
-    // Sharpen the rims of resolved towers without cutting new
-    // gaps through the column where the march sees few drops.
     let near=1.-smoothstep(1.4e4,3.8e4,t);
-    let rim=max(wet,smoothstep(0.,0.55,wet));
-    let cover=weight*bank.x*mix(1.,mix(wet,rim,0.65*near),holes);
+    let cover=weight*bank.x*mix(1.,wet,holes);
     let cut=cover*bank_cut(bank.y);
     let local=(1.-chart)*seen;
     let blocked=chart*cut+local;
@@ -181,16 +178,20 @@ fn bank_resolved(ray:vec3f, end:f32, heaps:Billows, face:f32, sunlit:f32)->Billo
     let sky=globe_daylight(c);
     // Use the contrast of the resolved towers before atmospheric haze.
     // Thin edges do not receive the full contrast of an opaque face.
-    let crest=smoothstep(0.,0.75,wet);
+    let crest=smoothstep(0.1,0.85,wet);
     // Most faces point away from the beam. Deepening every shadow
     // would make a whole bank go dark as the eye approaches it.
     let relief=clamp(0.72*(face+0.5),0.,0.24);
-    let folds=1.+detail*(crest*(0.85*face+near*relief)+0.18*(crest-0.65));
+    let core_bank=detail*smoothstep(0.16,0.74,bank.y);
+    let gap_shade=mix(1.,0.72+0.28*crest,core_bank);
+    let folds=(1.+detail*crest*(0.85*face+near*relief+0.08))*gap_shade;
     // The folds already carry the brightness of the resolved cloud.
     // At grazing incidence let the lit faces see the reddened beam
-    // and the lee see blue sky. At a distance use the bank's slope.
+    // and the lee see blue sky. Keep gaps between nearby towers in
+    // sky shade instead of popping back to the bright sunlit deck.
     let grazing=smoothstep(0.,0.08,c)*(1.-smoothstep(0.24,0.54,c));
-    let direct=mix(bank.w,sunlit,crest*detail);
+    let trough=mix(1.,crest,core_bank);
+    let direct=mix(bank.w*trough,sunlit,crest*detail);
     let incident=beam*direct+sky;
     let level=beam+sky;
     let balanced=incident*sqrt(level.g/max(incident.g,1e-6));
@@ -201,6 +202,12 @@ fn bank_resolved(ray:vec3f, end:f32, heaps:Billows, face:f32, sunlit:f32)->Billo
     let light=cover*sent*folds*air.through+cut*air.light;
     let depth=mix(heaps.far,t,chart*cut/blocked);
     return Billows(mix(heaps.light,light,chart),1.-blocked,depth);
+}
+/// Only recessed patches inside the dense cloud core (positive base density)
+/// are shaded as creases. Outer wisps protruding past the rim stay bright.
+fn billows_recess(full:f32, fill:f32, t:f32)->f32 {
+    let core=saturate(deck_crisp()*full-deck_trims());
+    return core*(1.-fill)*(1.-smoothstep(3e4,BILLOWS_WIDE,t));
 }
 /// The clouds on a ray that ends at `end`. `dice` is a number of its own for each pixel.
 fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
@@ -242,7 +249,9 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
         if slow>0 { fine*=0.25; slow-=1; }
         if first {
             // The first cloud step can span a whole narrow trail.
-            t+=dice*select(fine,min(fine,0.25),groups!=0u && t+fine>=wakes.x);
+            let offset=dice*select(fine,min(fine,0.25),groups!=0u && t+fine>=wakes.x);
+            t+=offset;
+            since=offset;
             first=false;
         }
         let high=deck_height(frame.deck[0].w,ray,t);
@@ -295,10 +304,11 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
             fine=min(fine,trail.away);
             if cell.r>0. { cell.r=trail_thick(trail_water(cell.r)-trail.dries.x); }
         }
-        // Empty for two cells around.
+        // Empty for two cells (200 m) around. Keep the skip within that
+        // margin so wide steps at high resolution do not leap over thin rims.
         let haze=trail.haze.x+trail.haze.y;
         if cell.a<=0.01 && trail.dries.y>=-1e-6 && haze<=1e-6 {
-            var next=t+min(max(140.,2.*fine),trail.away);
+            var next=t+min(max(140.,min(2.*fine,max(200.,fine))),trail.away);
             if t<wakes.x { next=min(next,max(wakes.x,t+1.)); }
             // Keep the last gap for the entry search. A compressed
             // region can reach the rim in a single empty step.
@@ -307,9 +317,11 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
             was=0.;
             continue;
         }
-        var thick=billows_thick(cell.r,place,high,0.7*fine,cell.a);
+        let foot=2.*frame.focus.w*frame.viewport.w*t;
+        let scale=max(0.7*fine,foot);
+        var thick=billows_thick(cell.r,place,high,scale,cell.a);
         if trail.dries.y<-1e-6 && cell.r<=0. {
-            let torn=billows_bulges(place,high,0.7*fine,0.1);
+            let torn=billows_bulges(place,high,scale,0.1);
             thick=trail_thick(-trail.dries.y)*clamp(1.+0.8*torn,0.2,1.);
         }
         let fill=saturate(thick/deck_dense());
@@ -338,13 +350,11 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
                     let at=vec3f(ray.x*t+sun.x*away,up,ray.z*t+sun.z*away);
                     full=trail_thick(trail_water(full)-trail_at(groups,at,trail_torn(there,up)).dries.x);
                 }
-                depth+=billows_thick(full,there,up,max(0.32*away,0.7*fine),neighbour.a)*vec3f(30.,56.,90.)[k];
+                depth+=billows_thick(full,there,up,max(0.32*away,scale),neighbour.a)*vec3f(30.,56.,90.)[k];
             }
             let beyond=deck_at(quilt,deck_place(ray.xz*t+sun.xz*190.,high+sun.y*190.));
             depth+=beyond.g;
-            // A thin patch inside a wet cell is recessed. The surrounding
-            // droplets also intercept diffuse light from the sun.
-            let recess=saturate(cell.r*deck_full())*(1.-fill)*(1.-smoothstep(3e4,BILLOWS_WIDE,t));
+            let recess=billows_recess(cell.r*deck_full(),fill,t);
             let visible=1./(1.+deck_creases()*recess);
             let open=visible/(1.+0.55*cell.b);
             let deep=max(high-frame.deck[3].x,0.);

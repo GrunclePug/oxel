@@ -837,6 +837,54 @@ fn clouds_are_a_number_from_orbit() {
     }
 }
 
+/// Outer cloud rims must not be darkened as recessed creases, and sub-pixel bank
+/// octaves must fade out before aliasing into stippled dots at half resolution.
+#[test]
+fn cloud_rims_stay_bright_and_band_limited() {
+    let mut stage = Stage::new();
+    let style = Style {
+        name: "Cloud rims".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f {
+            let rim=billows_recess(0.44*uv.x,uv.y,2000.);
+            if rim>1e-5 { return vec3f(1.,0.,0.); }
+            let crease=billows_recess(0.9,0.1,2000.);
+            if crease<0.7 { return vec3f(1.,0.5,0.); }
+            let far=billows_recess(0.9,0.1,BILLOWS_WIDE);
+            if far>1e-5 { return vec3f(1.,0.,1.); }
+            let pixel=20.+200.*uv.y;
+            let aliased=bank_octave_weight(2.0*pixel*uv.x,pixel);
+            if aliased>1e-5 { return vec3f(0.,0.,1.); }
+            let resolved=bank_octave_weight(5.0*pixel+100.*uv.x,pixel);
+            if resolved<0.999 { return vec3f(0.,1.,1.); }
+            return vec3f(0.,1.,0.);
+        }"
+        .into(),
+        ..Style::natural()
+    };
+    let gpu = stage.gpu.clone();
+    stage.renderer.set_style(&gpu, style, &mut ()).unwrap();
+    let sky = Skylight {
+        day: None,
+        clouds: stage.world.clouds(),
+        pace: 1.,
+        blows: vec![],
+        changes: None,
+        habit: Default::default(),
+        look: Default::default(),
+        snow: 0.,
+        shroud: None,
+        eye: Location::ZERO,
+        time: 0.,
+    };
+    stage.renderer.follow(&gpu, Some(&sky), true);
+    let image = stage.image();
+    let good = image
+        .pixels()
+        .filter(|p| p.0[0] < 2 && p.0[1] > 253 && p.0[2] < 2)
+        .count();
+    assert_eq!(good, image.pixels().len(), "rim or band-limit check failed");
+}
+
 #[test]
 fn a_cloud_shows_before_water_and_not_behind_it() {
     // Haze ended at the bed and shone through whatever water lay before it.
