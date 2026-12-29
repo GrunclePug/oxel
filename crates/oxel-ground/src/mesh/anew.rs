@@ -6,9 +6,23 @@ use crate::{
     divide::{Scenario, open},
     sky::{Planet, Site, Sky, Spell},
 };
-use std::{collections::BTreeMap, sync::atomic::Ordering};
+use std::{
+    collections::BTreeMap,
+    sync::{RwLock, RwLockReadGuard, RwLockWriteGuard, atomic::Ordering},
+};
 
 const DT: f64 = 1. / 60.;
+
+/// Keeps tests that disable [`TELL_ALL`] from racing with concurrent [`Watcher`]s.
+static TELL_LOCK: RwLock<()> = RwLock::new(());
+
+struct QuietTell(RwLockWriteGuard<'static, ()>);
+impl Drop for QuietTell {
+    fn drop(&mut self) {
+        TELL_ALL.store(true, Ordering::Relaxed);
+        let _ = &self.0;
+    }
+}
 
 /// One who drives and looks, and compares now and then.
 struct Watcher {
@@ -18,9 +32,11 @@ struct Watcher {
     /// Looks since the start, and how many vertices of each level they changed.
     looks: usize,
     changed: BTreeMap<usize, usize>,
+    _tell: Option<RwLockReadGuard<'static, ()>>,
 }
 impl Watcher {
     fn new(radius: f64, detail: u8) -> Self {
+        let guard = TELL_LOCK.read().unwrap_or_else(|e| e.into_inner());
         TELL_ALL.store(true, Ordering::Relaxed);
         Self {
             mesh: Mesh::default(),
@@ -28,7 +44,14 @@ impl Watcher {
             detail,
             looks: 0,
             changed: BTreeMap::new(),
+            _tell: Some(guard),
         }
+    }
+    fn quiet(&mut self) -> QuietTell {
+        self._tell = None;
+        let guard = TELL_LOCK.write().unwrap_or_else(|e| e.into_inner());
+        TELL_ALL.store(false, Ordering::Relaxed);
+        QuietTell(guard)
     }
     fn look(&mut self, world: &Domain, at: Location) {
         world.mesh(at, self.radius, self.detail, &mut self.mesh);
@@ -781,4 +804,58 @@ fn a_wave_reaches_the_last_visible_pool() {
     t.data[i].env.water.depth += 0.125;
     t.stir_cell(map.serial, i);
     eye.compare(&w, at, "a wave outside the rim");
+}
+
+/// Only the first change selects the solver's pool over the authored
+/// fine water. An invisible edit must not hide that visible transition.
+#[test]
+fn a_quiet_edit_can_switch_the_water_to_pools() {
+    for mode in ["water", "soak", "heat"] {
+        let mut w = Domain::new_empty(move |[x, z]: [f64; 2]| {
+            if mode == "heat" && x > -1.12 {
+                Column {
+                    height: 1.,
+                    snow_depth: 0.2,
+                    snow_density: 200.,
+                    ..Column::default()
+                }
+            } else {
+                Column {
+                    height: -1. + 0.05 * (x + z).sin(),
+                    water_level: Some(0.03 * (x - z).sin()),
+                    ..Column::default()
+                }
+            }
+        });
+        let mut eye = Watcher::new(2., 0);
+        let at = Location::at_cell(-8, 8);
+        let i = w.bed.map.ensure([-1, 0], 2);
+        eye.look(&w, at);
+        // Use the display threshold, as in the live game.
+        let _quiet = eye.quiet();
+        let map = &mut w.bed.map;
+        map.serial += 1;
+        let t = &mut map.patches[i];
+        assert!(!t.altered);
+        match mode {
+            "soak" => t.soak(map.serial),
+            "water" => {
+                let mut mask = crate::atlas::CellMask::default();
+                mask.mark_block(5, t.level);
+                t.data[5].env.water.depth += 1e-12;
+                t.run_water(map.serial, mask, 1e-6);
+            }
+            "heat" => {
+                let f = oxel_hydro::Forcing {
+                    air_temp_c: -5.,
+                    heat_transfer_wm2k: 10.,
+                    ..Default::default()
+                };
+                let got = t.dry_conduction(3, map.serial, f, 1. / 60., 1. / 60.);
+                assert!(got.is_some_and(|c| c.changed));
+            }
+            _ => unreachable!(),
+        }
+        eye.compare(&w, at, &format!("quiet first edit ({mode})"));
+    }
 }

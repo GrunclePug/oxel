@@ -688,10 +688,10 @@ impl Patch {
         self.snow_released[i] = true;
         self.snow_active = true;
     }
-    /// Water moved in the ground. Nobody sees that, so nothing is drawn again.
+    /// Water moved in the ground. Only a change of pool size can show.
     pub fn soak(&mut self, epoch: u64) {
         self.pace.holds = None;
-        self.altered = true;
+        self.alter(epoch);
         self.edits += 1;
         self.comes(epoch);
     }
@@ -848,22 +848,21 @@ impl Patch {
         }
         self.runs_on(epoch, edited);
     }
-    fn runs_on(&mut self, epoch: u64, edited: CellMask) {
-        // The first alteration changes the pitch of every pool, even
-        // where the water itself stood still (see Patch::pool).
-        if !self.altered && self.level > 0 {
-            if self.shows.stamp == epoch {
-                self.shows.mark(epoch, CellMask::ALL);
-            } else {
-                self.unseen_water.1 = CellMask::ALL;
-            }
+    pub(crate) fn alter(&mut self, epoch: u64) {
+        // Even a change below the display threshold switches every pool
+        // from the authored fine water to the solver's pitch (Patch::pool).
+        if !self.altered && self.level > 0 && self.wet {
+            self.shows.mark(epoch, CellMask::ALL);
         }
+        self.altered = true;
+    }
+    fn runs_on(&mut self, epoch: u64, edited: CellMask) {
         self.stamp = epoch;
         self.unsent.extend(edited);
         self.news.extend(edited);
         self.edits += 1;
         self.pace.stir(edited);
-        self.altered = true;
+        self.alter(epoch);
     }
     /// What it kept of its finer cells may have been spoilt as well. That comes back
     /// from the authored ground, for the cells that hold no numbers.
