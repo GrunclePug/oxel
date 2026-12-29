@@ -290,10 +290,13 @@ pub struct Diagnostics {
     /// The reference pickup is resting and needs no solver slot.
     pub pickup_asleep: bool,
     /// Cumulative solid impacts on the vehicle, including the subset on
-    /// wheels. Signed vehicle recoil and momentum transferred to air (N s).
+    /// wheels. Signed total vehicle recoil, sprung-body recoil, and momentum
+    /// transferred to air (N s).
     pub solid_hits: u64,
     pub wheel_hits: u64,
     pub solid_impulse_ns: [f64; 3],
+    #[serde(skip)]
+    pub body_solid_impulse_ns: [f64; 3],
     pub solid_air_ns: [f64; 3],
     /// Accumulated incident spray impacts and recoil on the hull (N s).
     pub spray_hits: u64,
@@ -404,6 +407,7 @@ impl Diagnostics {
         .chain(self.cargo_impulse_ns)
         .chain(self.thrown_ns)
         .chain(self.solid_impulse_ns)
+        .chain(self.body_solid_impulse_ns)
         .chain(self.solid_air_ns)
         .chain(self.immersion_impulse_ns)
         .chain(self.pressure_impulse_ns)
