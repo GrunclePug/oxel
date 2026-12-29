@@ -4,7 +4,7 @@ include config.mk
 
 all: build
 
-.PHONY: example-game example-inventory example-terrain
+.PHONY: example-game example-inventory example-terrain example-tiles
 example-game: sweep
 	$(CARGO) run --locked -p oxel-core --example game
 
@@ -13,6 +13,10 @@ example-inventory: sweep
 
 example-terrain: sweep
 	$(CARGO) run --locked -p oxel-landscape --example terrain
+
+# Opens a window. Pass ARGS='headless --help' to draw without one.
+example-tiles: sweep
+	$(CARGO) run --profile play --locked -p oxel-2d --example tiles -- $(ARGS)
 
 .PHONY: crate-map crate-map-check
 crate-map crate-map-check:
@@ -61,11 +65,6 @@ run: sweep
 .PHONY: lab
 lab: sweep
 	$(CARGO) run --profile play --locked -p oxel-lab -- $(ARGS)
-
-# The 2D sandbox: a world of tiles to walk around and dig in.
-.PHONY: dig
-dig: sweep
-	$(CARGO) run --profile play --locked -p oxel-2d --features audio-device --example dig -- $(ARGS)
 
 # The simulation and the lab on it need optimization and minutes, so they are
 # tested by themselves with `make test-sim`.

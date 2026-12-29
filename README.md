@@ -53,6 +53,12 @@ make example-inventory   # pick up ten apples and leave two on the ground
 make example-terrain     # sample heights and biomes on a seeded island
 ```
 
+This one opens a window. Walk with A and D, jump with Space and dig with the left mouse button.
+
+```sh
+make example-tiles       # tunnel through a small 2D world
+```
+
 After `make build`, walk the gallery with WASD, look around with the mouse and press V to switch cameras. Use [`play --bindings`](docs/demo.md#rebinding-controls) to change the controls.
 
 ```sh
@@ -64,12 +70,6 @@ Drive, sail, walk or fly in the simulation lab. It needs a Vulkan, Metal or DX12
 
 ```sh
 make lab
-```
-
-Dig through a small 2D world.
-
-```sh
-make dig
 ```
 
 To render a frame and save the final state without a window, replay the bundled tour.

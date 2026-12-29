@@ -21,6 +21,7 @@ Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) 
 | `make test-sim-full` | Both, with the tests that drive for minutes |
 | `make example-inventory` | Inventory and stack limits |
 | `make example-terrain` | A seeded world with no window or GPU |
+| `make example-tiles` | A small 2D world in a window, or offscreen with `ARGS` |
 
 Use `make test` during development. It enables the engine features normally selected by the demo and tests the demo simulation without its client. The app and renderer still use lavapipe for short offscreen tests. Run `make test-modules` when changing crate boundaries or optional features. It also checks water saves and replays without the app's default features. CI runs these checks on every push to master and every pull request.
 

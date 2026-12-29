@@ -4,20 +4,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::grid::{Grid, Kind, TileDef, TilePos, TileSet};
 
-/// Ticks an untouched cut lasts before the tile is whole again.
-pub const HEAL_TICKS: u64 = 300;
-
-/// How much of its power a tool keeps on a tile one tier above it.
-pub const WEAK: f64 = 0.2;
-
 /// What a digger digs with.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tool {
     /// Hardness removed per second.
     pub power: f64,
-    /// The hardest tier it digs at full power. One tier higher it only has
-    /// [`WEAK`] of its power, and beyond that it does nothing.
+    /// The hardest tier it digs at full power.
     pub tier: u32,
+    /// The share of its power it keeps one tier higher, 0 for none. Beyond
+    /// that it does nothing.
+    pub weak: f64,
 }
 
 impl Tool {
@@ -25,7 +21,7 @@ impl Tool {
     pub fn speed(self, tile: &TileDef) -> f64 {
         match tile.tier.saturating_sub(self.tier) {
             0 => self.power,
-            1 => self.power * WEAK,
+            1 => self.power * self.weak,
             _ => 0.0,
         }
     }
@@ -93,10 +89,11 @@ impl Digs {
         Dig::Broke(cell.front)
     }
 
-    /// Drops cuts nobody has touched for [`HEAL_TICKS`]. Call it once a tick.
-    pub fn heal(&mut self, tick: u64) {
+    /// Makes tiles whole again that nobody has dug at for `after` ticks. Call
+    /// it once a tick, or never to keep every cut.
+    pub fn heal(&mut self, tick: u64, after: u64) {
         self.cuts
-            .retain(|_, cut| tick.saturating_sub(cut.tick) < HEAL_TICKS);
+            .retain(|_, cut| tick.saturating_sub(cut.tick) < after);
     }
 
     /// Every half-dug tile and how far gone it is, from 0 to 1.
@@ -159,20 +156,25 @@ mod tests {
             (4.0, 0, Ok(150)),
             (1000.0, 1, Ok(1)),
         ] {
-            assert_eq!(ticks(Tool { power, tier }), want, "{power} {tier}");
+            let tool = Tool {
+                power,
+                tier,
+                weak: 0.2,
+            };
+            assert_eq!(ticks(tool), want, "{power} {tier}");
         }
         let hard = TileDef {
             tier: 2,
             ..set().get(Kind(1)).clone()
         };
-        assert_eq!(
-            Tool {
-                power: 9.0,
-                tier: 0
-            }
-            .speed(&hard),
-            0.0
-        );
+        let tool = Tool {
+            power: 9.0,
+            tier: 0,
+            weak: 0.2,
+        };
+        assert_eq!(tool.speed(&hard), 0.0, "two tiers up");
+        let strict = Tool { weak: 0.0, ..tool };
+        assert_eq!(ticks(strict), Err(Dig::TooHard));
     }
 
     #[test]
@@ -182,16 +184,17 @@ mod tests {
         let tool = Tool {
             power: 1.0,
             tier: 1,
+            weak: 0.0,
         };
         let (a, b) = (TilePos::new(0, 0), TilePos::new(1, 0));
         digs.dig(&mut grid, &set, a, tool, 1.0, 0);
         digs.dig(&mut grid, &set, b, tool, 0.5, 10);
-        digs.heal(HEAL_TICKS - 1);
+        digs.heal(299, 300);
         assert_eq!(
             digs.iter(&grid, &set).collect::<Vec<_>>(),
             [(a, 0.5), (b, 0.25)]
         );
-        digs.heal(HEAL_TICKS);
+        digs.heal(300, 300);
         assert_eq!(digs.iter(&grid, &set).collect::<Vec<_>>(), [(b, 0.25)]);
         let outside = TilePos::new(5, 5);
         assert_eq!(

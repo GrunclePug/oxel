@@ -16,7 +16,7 @@ mod ray;
 
 pub use aim::Aim;
 pub use body::Body;
-pub use dig::{Cut, Dig, Digs, HEAL_TICKS, Tool, WEAK};
+pub use dig::{Cut, Dig, Digs, Tool};
 pub use glam;
 pub use grid::{Cell, Edits, Grid, Kind, Run, Shape, TileDef, TileError, TilePos, TileSet};
 pub use legs::{Legs, Steer, Stride};
