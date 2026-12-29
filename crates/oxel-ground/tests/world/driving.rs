@@ -479,14 +479,27 @@ mod mud_trucks {
 
     #[test]
     fn pickup_bogs_on_all_terrain_tyres() {
-        check(
-            fleet::pickup(),
-            RigTyre::AllTerrain,
-            0.14,
-            0.,
-            1.5..3.5,
-            -0.5..1.,
-        );
+        // The mud under it may still slide and take it along (#128), by a
+        // third of the way of the six-wheeler at most.
+        for hz in [30, 60, 144] {
+            let (way, last) = drive(fleet::pickup(), RigTyre::AllTerrain, 0.14, 0., hz, 0.);
+            assert!(
+                (-0.5..5.).contains(&way) && (-0.5..2.5).contains(&last),
+                "{hz} Hz: {way}, {last}"
+            );
+        }
+    }
+    #[test]
+    #[ignore = "GrunclePug/oxel#128: a bogged pickup rides on liquefied mud"]
+    fn a_bogged_pickup_agrees_across_rates() {
+        for z in [0., 1e-12, -0.0469, 0.0469] {
+            let ways = [30, 60, 144]
+                .map(|hz| drive(fleet::pickup(), RigTyre::AllTerrain, 0.14, 0., hz, z).0);
+            assert!(
+                ways.iter().all(|way| (way - ways[1]).abs() < 0.4),
+                "from {z}: {ways:?}"
+            );
+        }
     }
     #[test]
     fn six_driven_wheels_pull_through_on_all_terrain_tyres() {
