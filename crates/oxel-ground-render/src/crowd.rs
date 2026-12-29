@@ -769,13 +769,21 @@ fn unseen(sides: &[Vec4; 4], down: Vec3, middle: Vec3, radius: f32, beside: f32)
             .all(|v| p.truncate().dot(*v) + p.w < -radius - beside)
     })
 }
+fn valid_scale([across, up]: [f32; 2]) -> bool {
+    across > 0. && up > 0. && across.is_finite() && up.is_finite()
+}
 /// Where a copy with its foot there stands. Its trunk leans instead of bending, so in wind the
 /// shadow of its stem lies up to 19 cm beside where it would for each metre that the top gives
 /// way, while its crown bends in the maps. At the foot and at the top both agree.
 fn whole(copy: &Copy, foot: Vec3, high: f32) -> Affine3A {
     let [across, up] = copy.size;
     let size = Mat3A::from_diagonal(Vec3::new(across, up, across));
-    let [x, z] = copy.bend.map(|b| b / (high * up));
+    let span = high * up;
+    let [x, z] = if span > 0. {
+        copy.bend.map(|b| b / span)
+    } else {
+        [0.; 2]
+    };
     let lean = Mat3A::from_cols(Vec3::X.into(), Vec3::new(x, 1., z).into(), Vec3::Z.into());
     Affine3A {
         matrix3: lean * Mat3A::from_quat(Quat::from_array(copy.turn)) * size,
@@ -2219,8 +2227,12 @@ impl Actors for Crowd {
                 continue;
             }
             for copy in &plot.copies {
+                if !valid_scale(copy.size) {
+                    continue;
+                }
+                let [across, up] = copy.size;
                 let shape = &mut self.shapes[copy.shape];
-                let size = copy.size[0].max(copy.size[1]);
+                let size = across.max(up);
                 let foot = from + Vec3::from(copy.at);
                 // It may have fallen any way.
                 let radius =
@@ -2264,7 +2276,6 @@ impl Actors for Crowd {
                     if !copy.joints.is_empty() {
                         let held =
                             joints + copy.joints.start as usize..joints + copy.joints.end as usize;
-                        let [across, up] = copy.size;
                         let bent = BentCopy {
                             turn: copy.turn,
                             offset: foot.extend(up).to_array(),
@@ -2463,4 +2474,52 @@ fn tree_motion_uses_the_last_picture_even_across_shadow_views() {
     crowd.finish_picture(&mut encoder);
     crowd.reset();
     assert_eq!(view(&mut crowd, 0.3, 0.5), None);
+}
+
+#[test]
+fn degenerate_tree_scale_produces_finite_transform() {
+    for bad in [
+        [1., 0.],
+        [0., 1.],
+        [-1., 2.],
+        [1., -2.],
+        [f32::NAN, 1.],
+        [1., f32::NAN],
+        [f32::INFINITY, 1.],
+        [1., f32::INFINITY],
+    ] {
+        assert!(!valid_scale(bad), "expected reject for {bad:?}");
+    }
+    assert!(valid_scale([0.5, 2.]));
+
+    for (size, high) in [
+        ([1., 0.], 4.),
+        ([0., 1.], 4.),
+        ([1., -2.], 4.),
+        ([1., 2.], 0.),
+        ([1., 2.], f32::NAN),
+    ] {
+        let copy = Copy {
+            size,
+            bend: [0.3, -0.2],
+            ..Copy::default()
+        };
+        let at = whole(&copy, Vec3::new(1., 2., 3.), high);
+        assert!(at.is_finite(), "size={size:?} high={high} -> {at:?}");
+        let span = high * size[1];
+        if span <= 0. || span.is_nan() {
+            assert_eq!(at.matrix3.y_axis.x, 0.);
+            assert_eq!(at.matrix3.y_axis.z, 0.);
+        }
+    }
+
+    let copy = Copy {
+        size: [1., 2.],
+        bend: [0.8, -0.4],
+        ..Copy::default()
+    };
+    let at = whole(&copy, Vec3::new(1., 2., 3.), 4.);
+    assert!(at.is_finite());
+    assert!((at.matrix3.y_axis.x - 0.2).abs() < 1e-6);
+    assert!((at.matrix3.y_axis.z - (-0.1)).abs() < 1e-6);
 }
