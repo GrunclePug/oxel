@@ -46,14 +46,87 @@ pub(super) fn rowing(s: &Skiff) -> Seat {
     }
 }
 
+fn smooth(t: f64) -> f64 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+/// Once heel pushes the boat past comfortable footing, bend the torso, let the
+/// feet slip free of the tilted floor and reach both hands for the low gunwale.
+fn steady_or_grab(boat: &Boat, hip: DVec3, facing: DQuat, mut seat: Seat) -> Pose {
+    let hull = boat.pose();
+    let heel = boat.vessel.heel().abs();
+    let base_turn = hull.turn * facing;
+    let hips_at = hull.place(hip);
+    if heel <= 18. {
+        return sit(hips_at, base_turn, &seat);
+    }
+    let s = boat.skiff().expect("aboard a skiff");
+    let low_side = if (hull.turn * DVec3::X).y < 0. {
+        1.
+    } else {
+        -1.
+    };
+    let reach = smooth((heel - 18.) / 22.);
+    let slip = smooth((heel - 28.) / 28.);
+
+    let rail = DVec3::from(hull.place(s.rail_at(low_side, hip.z)).relative_to(hips_at));
+    let along = hull.turn * DVec3::Z;
+    // The rail passes under the hips during the roll. Keep facing downhill.
+    let toward = DVec3::Y.cross(along).normalize_or(DVec3::X) * low_side;
+    let yaw_rail = DQuat::from_rotation_y(toward.x.atan2(toward.z));
+    // Face toward the dipping rail and pitch forward over it instead of tipping
+    // sideways like a rigid board bolted to the hull.
+    let grab_turn = yaw_rail * DQuat::from_rotation_x(0.9 * slip);
+    let turn = base_turn.slerp(grab_turn, 0.85 * reach);
+    let crouch = toward * (0.12 * slip) - DVec3::Y * (0.32 * reach);
+    let clear = oxel_server::crew::overboard(&hull, s, hip) - hull.turn * (hip - hull.centre);
+    let at = crouch.lerp(clear, smooth((heel - 46.) / 24.));
+
+    let left = along * along.dot(yaw_rail * DVec3::X).signum();
+    let hand_base = seat.hands;
+    let palm_base = seat.palms;
+    let foot_base = seat.feet;
+    let up_hull = hull.turn * DVec3::Y;
+
+    seat.hips = DVec3::ZERO;
+    seat.leans[0] = seat.leans[0] * (1. - reach) + (0.45 * reach + 0.40 * slip);
+    seat.leans[1] *= 1. - reach;
+    seat.gaze = (turn.inverse() * (rail - at - DVec3::Y * 0.25))
+        .normalize_or(DVec3::Z)
+        .lerp(seat.gaze, 1. - reach);
+
+    for (i, side_sign) in SIDES.into_iter().enumerate() {
+        let base_hand = base_turn * hand_base[i];
+        let grasp = rail + left * (side_sign * 0.22);
+        let hand_world = base_hand.lerp(grasp, reach);
+        seat.hands[i] = turn.inverse() * (hand_world - at);
+        let base_palm = base_turn * palm_base[i];
+        seat.palms[i] = turn.inverse() * base_palm.lerp(DVec3::NEG_Y, reach);
+
+        // Release the uphill foot first, then both feet off the floor so the
+        // knees bend and trail behind as the person pitches toward the rail.
+        let base_foot = base_turn * foot_base[i];
+        let is_high = f64::from(base_foot.dot(toward) < 0.);
+        let lift = smooth((heel - (20. - 4. * is_high)) / 24.);
+        let trail = at
+            + yaw_rail
+                * dvec3(
+                    side_sign * 0.16,
+                    -0.58 + 0.12 * is_high,
+                    -0.34 - 0.10 * is_high,
+                )
+            + up_hull * (0.18 * lift);
+        let boot_world = base_foot.lerp(trail, lift);
+        seat.feet[i] = turn.inverse() * (boot_world - at);
+        seat.toes[i] = seat.toes[i] * (1. - lift) + 0.72 * lift;
+    }
+    sit(hips_at.translated(at.to_array()), turn, &seat)
+}
+
 pub(super) fn row(boat: &Boat) -> Pose {
     let s = boat.skiff().expect("rowing a skiff");
-    let hull = boat.pose();
-    sit(
-        hull.place(s.hip()),
-        hull.turn * DQuat::from_rotation_y(PI),
-        &rowing(s),
-    )
+    steady_or_grab(boat, s.hip(), DQuat::from_rotation_y(PI), rowing(s))
 }
 
 fn riding(s: &Skiff, hip: DVec3) -> Seat {
@@ -79,9 +152,8 @@ fn riding(s: &Skiff, hip: DVec3) -> Seat {
 }
 
 pub(super) fn passenger(boat: &Boat, hip: DVec3) -> Pose {
-    let hull = boat.pose();
     let s = boat.skiff().expect("aboard a skiff");
-    sit(hull.place(hip), hull.turn, &riding(s, hip))
+    steady_or_grab(boat, hip, DQuat::IDENTITY, riding(s, hip))
 }
 
 /// Hang vertically even off a capsized hull. Pull up first, then pivot on
@@ -198,6 +270,68 @@ mod tests {
                 for (a, b) in end.joints.iter().zip(seated.joints) {
                     assert!(DVec3::from(a.at).distance(DVec3::from(b.at)) < 1e-6);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn losing_balance_lifts_feet_bends_torso_and_reaches_the_low_rail() {
+        let mut boat = Design::example().launch(Location::ZERO, 0.3);
+        boat.crew(Orders {
+            stand: true,
+            side: 0.,
+            ..Orders::default()
+        });
+        for _ in 0..90 {
+            boat.vessel.step(&Sea::default(), 1. / 60.);
+        }
+        let s = boat.skiff().expect("skiff").clone();
+        for sign in [-1., 1.] {
+            let mut previous = None;
+            for deg in 50..=70 {
+                boat.vessel.body.turn = DQuat::from_rotation_z(sign * f64::from(deg).to_radians());
+                let pose = row(&boat);
+                if let Some(last) = previous {
+                    assert!(
+                        DVec3::from(pose.place.relative_to(last)).length() < 0.05,
+                        "hips jumped at {deg}°"
+                    );
+                }
+                previous = Some(pose.place);
+            }
+            boat.vessel.body.turn = DQuat::from_rotation_z(sign * 52_f64.to_radians());
+            let hull = boat.pose();
+            let pose = row(&boat);
+            assert!(
+                pose.joints
+                    .iter()
+                    .all(|j| DQuat::from_array(j.turn).is_normalized())
+            );
+            // Both feet must lift off the tilted floor rather than staying glued.
+            let floor_origin = hull.place(DVec3::new(0., s.floor(), s.hip().z));
+            let floor_up = hull.turn * DVec3::Y;
+            for joint in [Joint::FootL, Joint::FootR] {
+                let foot = pose.place.translated(pose.joints[joint as usize].at);
+                let above = DVec3::from(foot.relative_to(floor_origin)).dot(floor_up);
+                assert!(
+                    above > 0.12,
+                    "foot {joint:?} stayed glued to the floor at 52° heel: {above:.3} m"
+                );
+            }
+            // Both hands reach toward the low gunwale rail.
+            let low_side = if (hull.turn * DVec3::X).y < 0. {
+                1.
+            } else {
+                -1.
+            };
+            let rail = hull.place(s.rail_at(low_side, s.hip().z));
+            for joint in [Joint::HandL, Joint::HandR] {
+                let hand = pose.place.translated(pose.joints[joint as usize].at);
+                let far = DVec3::from(hand.relative_to(rail)).length();
+                assert!(
+                    far < 0.45,
+                    "hand {joint:?} did not reach for the low rail at 52° heel: {far:.3} m"
+                );
             }
         }
     }

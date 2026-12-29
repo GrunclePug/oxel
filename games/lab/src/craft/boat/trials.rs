@@ -294,3 +294,73 @@ fn both_views_agree_on_the_passenger_and_the_rowers_hands() {
         }
     }
 }
+
+#[test]
+fn a_rower_over_the_rail_breaks_the_surface() {
+    #[derive(Default)]
+    struct Entry {
+        spray: f64,
+        air: f64,
+        foam: bool,
+    }
+    impl Ground for Entry {
+        fn sample(&self, x: f64, z: f64) -> Surface {
+            Lake {
+                bank: f64::INFINITY,
+            }
+            .sample(x, z)
+        }
+        fn peel(&mut self, jet: &oxel_ground::Jet) -> [f64; 3] {
+            self.spray += jet.volume;
+            [0.; 3]
+        }
+        fn breathe(&mut self, _: [f64; 3], _: [f64; 3], air: f64, _: f64) {
+            self.air += air;
+        }
+        fn froth(&mut self, _: [f64; 3], _: [f64; 3], _: f64, _: oxel_ground::systems::Froth) {
+            self.foam = true;
+        }
+    }
+    let mut baseline = None;
+    for rate in [60, 30, 144] {
+        let dt = 1. / f64::from(rate);
+        let mut craft = launch();
+        let mut helm = Helm::default();
+        let mut entry = Entry::default();
+        // Observe just the person's water entry, separate from the hull's wash.
+        let mut released = false;
+        for tick in 0..7 * rate {
+            if tick == (3 * rate + 2) / 4 {
+                helm.held = [Key::I].into_iter().collect();
+            }
+            if tick == 2 * rate {
+                helm.held = [Key::I, Key::U].into_iter().collect();
+            }
+            craft.steer(Some(&helm), dt);
+            craft.with.meet(
+                &mut Lake {
+                    bank: f64::INFINITY,
+                },
+                Location::ZERO,
+                dt,
+            );
+            let crew = craft.crew.as_mut().unwrap();
+            crew.meet(&mut craft.with.boat, &mut entry, Location::ZERO, dt);
+            released |= crew.swimmer().is_some();
+        }
+        eprintln!(
+            "{rate} Hz spray {} L, air {} L, foam {}",
+            entry.spray * 1000.,
+            entry.air * 1000.,
+            entry.foam
+        );
+        assert!(released && entry.spray > 0. && entry.air > 0. && entry.foam);
+        let volumes = [entry.spray, entry.air];
+        for (got, reference) in volumes.into_iter().zip(*baseline.get_or_insert(volumes)) {
+            assert!(
+                (got - reference).abs() < 0.05 * reference,
+                "{rate} Hz: {got} vs {reference}"
+            );
+        }
+    }
+}
