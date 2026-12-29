@@ -1884,3 +1884,89 @@ fn the_fitted_rings_line_up_with_their_prints_in_soil() {
 
 #[cfg(feature = "store")]
 mod print_bytes;
+
+#[cfg(feature = "store")]
+#[test]
+fn moving_contacts_repeat_in_time_then_yield_to_exact_texels() -> std::io::Result<()> {
+    let domain = Domain::new_with_pickup(|_: [f64; 2]| crate::Column::default());
+    let speed = 60. / 3.6;
+    let start = Location::new(1., 0., -0.3);
+    for hz in [30, 60, 144] {
+        let dt = 1. / f64::from(hz);
+        let mut im = Imprints::default();
+        let mut a = (Strokes::default(), PrintReader::default());
+        let mut b = (Strokes::default(), PrintReader::default());
+        let mut expected = Vec::new();
+        let mut shown = Vec::new();
+        let mut frames = 0;
+        let mut end = 0.;
+        for k in 0..=hz {
+            let t = dt * f64::from(k);
+            let angle = 0.3 - speed * t / rig::rigid::RADIUS;
+            let (mut c, r) = contact([0., 1.], speed, 0., angle);
+            c.dt = dt;
+            im.note(c, r, start.translated([0., 0., speed * t]), dt, None);
+            im.update(
+                &domain.bed.map,
+                |_| Some(domain.tread(0)),
+                |_| DIRT,
+                [t, dt],
+                0.,
+            );
+            if t + 1e-9 < end {
+                continue;
+            }
+            end += 0.05;
+            let ends = im.contact_ends().collect::<Vec<_>>();
+            assert_eq!(ends.len(), 1);
+            let bytes = postcard::to_allocvec(&ends).unwrap();
+            let wire: Vec<ContactEnd> = postcard::from_bytes(&bytes).unwrap();
+            // A second client misses two endpoints.
+            a.0.replay(&mut a.1, &wire, |key| key[1] >= 0)?;
+            if ![4, 5].contains(&frames) {
+                b.0.replay(&mut b.1, &wire, |key| key[1] >= 0)?;
+            }
+            frames += 1;
+        }
+        assert_eq!(frames, 21);
+        for reader in [&mut a.1, &mut b.1] {
+            let preview = reader.picture();
+            assert!(preview.stamp([0, -1]).is_none());
+            assert!(preview.len() >= 5, "only {} visible tiles", preview.len());
+            for key in im.changed_since(0).filter(|k| k[1] >= 0) {
+                let Some(tile) = im.print_tile(key) else {
+                    continue;
+                };
+                reader.install(key, &tile.changes(0))?;
+                let mut source = vec![Texel::default(); AREA];
+                let mut copy = source.clone();
+                assert!(im.read(key, &mut source));
+                assert!(reader.picture().read(key, &mut copy));
+                assert_eq!(copy, source);
+                copy.fill(Texel::default());
+                preview.read(key, &mut copy);
+                expected.extend(source);
+                shown.extend(copy);
+            }
+        }
+        let marks = expected.iter().filter(|&&p| p != Texel::default()).count();
+        let common = expected
+            .iter()
+            .zip(&shown)
+            .filter(|(a, b)| **a != Texel::default() && **b != Texel::default())
+            .count();
+        let error = expected
+            .iter()
+            .zip(&shown)
+            .map(|(a, b)| (a.height() - b.height()).abs() as f64)
+            .sum::<f64>()
+            / marks as f64;
+        println!(
+            "{hz} Hz, {common}/{marks} marked texels reached by replay before repair, mean absolute relief error {:.3} mm",
+            error * 1000.
+        );
+        assert!(common * 100 > 99 * marks);
+        assert!(error < 0.00025);
+    }
+    Ok(())
+}

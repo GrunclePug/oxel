@@ -112,6 +112,7 @@ mod tests {
             tick: 42,
             seat: 0,
             dug: [0; SEATS],
+            prints: None,
             lag_ms: 0,
             cells: vec![],
             area: Window::new(Location::ZERO, [0; 32]),
@@ -137,7 +138,7 @@ mod tests {
                 );
                 let bytes = original.pages().next().expect("one page")?;
                 let mut page = None;
-                Frame::append(&mut page, &bytes)?;
+                Frame::append(&mut page, &bytes, &mut Default::default())?;
                 let mut f = page.expect("view");
                 assert_eq!(f.guests[0].pose.hubs.len(), 4);
                 assert_eq!(f.guests[1].pose.hubs.is_empty(), short);

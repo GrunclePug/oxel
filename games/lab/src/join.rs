@@ -99,6 +99,9 @@ pub struct Game {
     pub lagging: bool,
     tick: u64,
     dug: [u32; SEATS],
+    prints: Option<Arc<oxel_ground::Imprints>>,
+    area: oxel_server::Window,
+    tracks: Option<oxel_ground::LocalTracks>,
     initial: Option<(Vec<oxel_server::Cell>, oxel_server::Window)>,
 }
 
@@ -149,6 +152,9 @@ impl Game {
             latest: view.guests,
             models: BTreeMap::new(),
             ground: GroundView::default(),
+            prints: view.prints,
+            area: view.area,
+            tracks: None,
             initial: Some((view.cells, view.area)),
             correction: 0.,
             failed: None,
@@ -230,6 +236,15 @@ impl Game {
     }
 
     pub fn install(&mut self, world: &mut Domain, craft: &mut dyn Craft) -> Result<Arc<Remote>> {
+        // A film uses only host samples. In interactive play connect
+        // the last reply to locally predicted contacts until the next.
+        if self.film.is_some() {
+            world.set_imprints_enabled(false);
+        } else {
+            world.observe_print_contacts();
+            self.tracks = None;
+        }
+        world.show_prints(self.prints.clone());
         if let Some((cells, area)) = self.initial.take() {
             ensure!(
                 self.ground.install(world, cells, area),
@@ -347,6 +362,7 @@ impl Game {
         } else {
             self.live.as_ref().and_then(|player| player.sample(sample))
         };
+        let received = next.is_some();
         if let Some((view, reset)) = next {
             if reset {
                 let old: Vec<_> = self
@@ -369,6 +385,8 @@ impl Game {
             if !self.ground.install(world, view.cells, view.area) {
                 self.failed = Some("Rejected invalid ground batch".into());
             }
+            self.prints = view.prints;
+            self.area = view.area;
             self.tick = view.tick;
             self.dug = view.dug;
             let switched = mine.kind != self.target.kind;
@@ -377,18 +395,35 @@ impl Game {
             self.interval = self.received.elapsed().as_secs_f64().clamp(0.01, 0.25);
             self.received = Instant::now();
             self.lagging = view.lag_ms > 5000;
+            if switched || reset {
+                self.tracks = None;
+            }
             if switched {
+                world.show_prints(self.prints.clone());
                 return Default::default();
             }
         }
         self.correction = 0.;
         if self.film.is_some() {
+            world.show_prints(self.prints.clone());
             self.correct(world, craft, 0., 1.);
             return self.draw(world, 1., dt);
         }
         let age = self.received.elapsed().as_secs_f64();
         if age < 0.25 {
             self.correct(world, craft, age, blend(dt));
+            if let Some(host) = &self.prints
+                && let Err(error) =
+                    self.tracks
+                        .get_or_insert_default()
+                        .show(world, host, received, |key| self.area.contains(key))
+            {
+                self.failed = Some(format!("Invalid local contact: {error}"));
+                world.show_prints(self.prints.clone());
+            }
+        } else {
+            world.show_prints(self.prints.clone());
+            self.tracks = None;
         }
         self.draw(world, (age / self.interval).min(1.), dt)
     }

@@ -1,13 +1,29 @@
 //! The relief of a tyre, as it prints.
 use oxel_vehicle::{Tread, TyreKind, build::TreadDesign};
 
+/// The fitted size stays constant while the loaded rolling radius changes.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+pub(super) struct Mould {
+    pub source: (TreadDesign, TyreKind, bool),
+    pub size_mm: [u16; 2],
+}
+
+impl Mould {
+    fn fitted(t: &Tread) -> Self {
+        Self {
+            source: t.source,
+            size_mm: [t.radius, t.width].map(|v| (v * 1000.).round() as u16),
+        }
+    }
+}
+
 /// The unrolled ring of one wheel: open groove depth below the lug crest.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Pattern {
     // A tyre can lift and leave its last print after the mould is gone.
     // A later allocation at the same address need not have the same cuts.
     #[serde(skip)]
-    source: Option<(TreadDesign, TyreKind, bool)>,
+    pub(super) source: Option<Mould>,
     pub around: usize,
     pub across: usize,
     pub full: Relief,
@@ -32,7 +48,7 @@ pub(super) struct Relief {
 impl Pattern {
     /// Bring what a slot holds up to date with a tyre.
     pub fn keep(slot: &mut Option<Self>, t: &Tread) {
-        let key = Some(t.source);
+        let key = Some(Mould::fitted(t));
         if slot.as_ref().is_none_or(|p| p.source != key) {
             *slot = Some(Self::new(t));
         }
@@ -59,7 +75,7 @@ impl Pattern {
         let mut line = vec![];
         full.blend(&mut line);
         Self {
-            source: Some(t.source),
+            source: Some(Mould::fitted(t)),
             around: t.around,
             across: each,
             full,
