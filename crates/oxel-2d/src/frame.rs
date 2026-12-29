@@ -1,0 +1,324 @@
+//! One picture of a 2D world, as a list of quads.
+
+use bytemuck::{Pod, Zeroable};
+use oxel_core::libm;
+use oxel_tiles::glam::{DVec2, Vec2};
+use oxel_tiles::{Digs, Grid, Kind, Lamp, LightMap, Shape, TilePos, TileSet};
+
+use crate::art::{Art, Region, SpriteId};
+
+/// How bright a wall is next to the ground it is made of.
+const WALL: f32 = 0.34;
+
+/// A quad for the shader. Matches `Quad` in `quad.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub(crate) struct Quad {
+    /// Its middle, in screen pixels.
+    pub mid: [f32; 2],
+    /// Its size, in screen pixels.
+    pub size: [f32; 2],
+    pub uv: [f32; 4],
+    /// Linear colour along its top edge.
+    pub top: [f32; 4],
+    /// Linear colour along its bottom edge.
+    pub bottom: [f32; 4],
+    /// Cosine and sine of its turn.
+    pub turn: [f32; 2],
+    /// How much the world's light matters to it, 0 to 1.
+    pub lit: f32,
+    pub pad: f32,
+}
+
+const _: () = {
+    use std::mem::offset_of;
+    assert!(size_of::<Quad>() == 80);
+    assert!(offset_of!(Quad, uv) == 16);
+    assert!(offset_of!(Quad, top) == 32);
+    assert!(offset_of!(Quad, bottom) == 48);
+    assert!(offset_of!(Quad, turn) == 64);
+    assert!(offset_of!(Quad, lit) == 72);
+};
+
+/// Which part of the world a picture shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    /// The picture's size in pixels.
+    pub size: (u32, u32),
+    /// Pixels per tile. Always a whole number.
+    pub scale: f64,
+    /// The picture's top left corner, in pixels from the world's. Whole numbers.
+    corner: DVec2,
+}
+
+impl View {
+    /// A picture of `size` pixels with `middle` (in tiles) at its centre and
+    /// `scale` pixels per tile.
+    pub fn new(size: (u32, u32), middle: DVec2, scale: u32) -> Self {
+        let scale = f64::from(scale.max(1));
+        let half = DVec2::new(f64::from(size.0), f64::from(size.1)) / 2.0;
+        Self {
+            size,
+            scale,
+            corner: (middle * scale - half).round(),
+        }
+    }
+
+    /// The pixel that shows `point`, which is in tiles.
+    pub fn to_screen(&self, point: DVec2) -> Vec2 {
+        (point * self.scale - self.corner).as_vec2()
+    }
+
+    /// The place in the world under a pixel, in tiles.
+    pub fn to_world(&self, pixel: Vec2) -> DVec2 {
+        (pixel.as_dvec2() + self.corner) / self.scale
+    }
+
+    /// The first and last tiles that show.
+    pub fn tiles(&self) -> (TilePos, TilePos) {
+        // The far corner is the last pixel, not the one after it.
+        let far = Vec2::new(self.size.0 as f32, self.size.1 as f32) - 1.0;
+        (
+            TilePos::at(self.to_world(Vec2::ZERO)),
+            TilePos::at(self.to_world(far)),
+        )
+    }
+}
+
+/// How to draw a sprite. Start from `Sprite::default()`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sprite {
+    /// Mirrored left to right.
+    pub flip: bool,
+    /// Turned clockwise, in radians.
+    pub turn: f64,
+    /// Linear colour it is multiplied by.
+    pub tint: [f32; 4],
+    /// How much the world's light matters to it: 1 fully, 0 for things that shine.
+    pub lit: f32,
+    /// Size against its art, 1 for the same as the tiles.
+    pub scale: f64,
+}
+
+impl Default for Sprite {
+    fn default() -> Self {
+        Self {
+            flip: false,
+            turn: 0.0,
+            tint: [1.0; 4],
+            lit: 1.0,
+            scale: 1.0,
+        }
+    }
+}
+
+/// A picture being drawn. Later calls draw over earlier ones.
+pub struct Frame<'a> {
+    /// Which part of the world it shows.
+    pub view: View,
+    /// Light that reaches everywhere, 0 to 1.
+    pub ambient: f32,
+    pub(crate) art: &'a Art,
+    pub(crate) quads: Vec<Quad>,
+    pub(crate) light: LightMap,
+}
+
+impl<'a> Frame<'a> {
+    pub(crate) fn new(art: &'a Art, view: View, mut quads: Vec<Quad>, light: LightMap) -> Self {
+        quads.clear();
+        Self {
+            view,
+            ambient: 0.0,
+            art,
+            quads,
+            light,
+        }
+    }
+
+    /// Lights the picture: open sky of colour `sky`, the glow of the tiles, and `lamps`.
+    pub fn light(&mut self, grid: &Grid, set: &TileSet, sky: [f32; 3], lamps: &[Lamp]) {
+        let (first, last) = self.view.tiles();
+        let from = first.offset(-LightMap::MARGIN, -LightMap::MARGIN);
+        let side = |from: i32, to: i32| {
+            usize::try_from(to - from + 1 + LightMap::MARGIN).expect("a view has a size")
+        };
+        let (width, height) = (side(from.x, last.x), side(from.y, last.y));
+        self.light
+            .compute(grid, set, from, width, height, sky, lamps);
+    }
+
+    /// Fills the whole picture, unlit, from `top` to `bottom`. Linear colours.
+    pub fn backdrop(&mut self, top: [f32; 4], bottom: [f32; 4]) {
+        let size = [self.view.size.0 as f32, self.view.size.1 as f32];
+        self.quads.push(Quad {
+            mid: size.map(|s| s / 2.0),
+            size,
+            uv: self.art.white(),
+            top,
+            bottom,
+            turn: [1.0, 0.0],
+            lit: 0.0,
+            pad: 0.0,
+        });
+    }
+
+    /// A plain rectangle in screen pixels, unlit. Linear colour.
+    pub fn pixels(&mut self, min: Vec2, size: Vec2, color: [f32; 4]) {
+        self.quads.push(Quad {
+            mid: (min + size / 2.0).to_array(),
+            size: size.to_array(),
+            uv: self.art.white(),
+            top: color,
+            bottom: color,
+            turn: [1.0, 0.0],
+            lit: 0.0,
+            pad: 0.0,
+        });
+    }
+
+    /// A plain rectangle in the world, in tiles. Linear colour.
+    pub fn rect(&mut self, min: DVec2, size: DVec2, color: [f32; 4], lit: f32) {
+        let from = self.view.to_screen(min).round();
+        let to = self.view.to_screen(min + size).round();
+        self.pixels(from, to - from, color);
+        if let Some(quad) = self.quads.last_mut() {
+            quad.lit = lit;
+        }
+    }
+
+    /// A straight line in the world, `width` tiles thick. Linear colour.
+    pub fn line(&mut self, from: DVec2, to: DVec2, width: f64, color: [f32; 4], lit: f32) {
+        let way = to - from;
+        let long = way.length();
+        if long == 0.0 {
+            return;
+        }
+        let size = DVec2::new(long, width) * self.view.scale;
+        self.quads.push(Quad {
+            mid: self.view.to_screen(from.midpoint(to)).to_array(),
+            size: size.as_vec2().to_array(),
+            uv: self.art.white(),
+            top: color,
+            bottom: color,
+            turn: (way / long).as_vec2().to_array(),
+            lit,
+            pad: 0.0,
+        });
+    }
+
+    /// A sprite with its middle at `mid`, in tiles.
+    pub fn sprite(&mut self, id: SpriteId, mid: DVec2, how: Sprite) {
+        let Region { uv, size } = self.art.region(id);
+        let pixel = self.view.scale / f64::from(self.art.tile()) * how.scale;
+        let size = Vec2::new(size[0] as f32, size[1] as f32) * pixel as f32;
+        let mut at = self.view.to_screen(mid);
+        if how.turn == 0.0 {
+            // Unturned art lands on whole pixels, so all of its pixels are equal.
+            at = (at - size / 2.0).round() + size / 2.0;
+        }
+        let [u0, v0, u1, v1] = uv;
+        let (sin, cos) = (libm::sin(how.turn), libm::cos(how.turn));
+        self.quads.push(Quad {
+            mid: at.to_array(),
+            size: size.to_array(),
+            uv: if how.flip { [u1, v0, u0, v1] } else { uv },
+            top: how.tint,
+            bottom: how.tint,
+            turn: [cos as f32, sin as f32],
+            lit: how.lit,
+            pad: 0.0,
+        });
+    }
+
+    /// Every visible tile and the walls behind them.
+    pub fn tiles(&mut self, grid: &Grid, set: &TileSet) {
+        let (first, last) = self.view.tiles();
+        let bare = |pos: TilePos| !grid.solid(set, pos);
+        for y in first.y..=last.y {
+            for x in first.x..=last.x {
+                let pos = TilePos::new(x, y);
+                let Some(cell) = grid.get(pos) else {
+                    continue;
+                };
+                let open = |dx, dy| bare(pos.offset(dx, dy));
+                let solid = set.get(cell.front).shape == Shape::Solid;
+                let hidden = solid && !(open(0, -1) || open(1, 0) || open(0, 1) || open(-1, 0));
+                if cell.back != Kind::AIR
+                    && !hidden
+                    && let Some(region) = self.art.tile_region(cell.back, pos, |_, _| false)
+                {
+                    self.tile(pos, region, WALL);
+                }
+                if let Some(region) = self.art.tile_region(cell.front, pos, open) {
+                    self.tile(pos, region, 1.0);
+                }
+            }
+        }
+    }
+
+    /// Cracks over the half-dug tiles, from the first of `stages` to the last.
+    pub fn cracks(&mut self, digs: &Digs, grid: &Grid, set: &TileSet, stages: &[SpriteId]) {
+        let (first, last) = self.view.tiles();
+        for (pos, done) in digs.iter(grid, set) {
+            let seen = (first.x..=last.x).contains(&pos.x) && (first.y..=last.y).contains(&pos.y);
+            // Small and not negative, so the casts are exact.
+            let stage = (done * stages.len() as f64) as usize;
+            if seen && let Some(&id) = stages.get(stage.min(stages.len().saturating_sub(1))) {
+                self.sprite(id, pos.center(), Sprite::default());
+            }
+        }
+    }
+
+    /// One tile's picture. Sprites taller or shorter than a tile hang from its top.
+    fn tile(&mut self, pos: TilePos, region: Region, bright: f32) {
+        let corner = DVec2::new(f64::from(pos.x), f64::from(pos.y));
+        let pixel = (self.view.scale / f64::from(self.art.tile())) as f32;
+        let size = Vec2::new(region.size[0] as f32, region.size[1] as f32) * pixel;
+        let tint = [bright, bright, bright, 1.0];
+        self.quads.push(Quad {
+            mid: (self.view.to_screen(corner) + size / 2.0).to_array(),
+            size: size.to_array(),
+            uv: region.uv,
+            top: tint,
+            bottom: tint,
+            turn: [1.0, 0.0],
+            lit: 1.0,
+            pad: 0.0,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::art::tests::{SHEET, set};
+    use oxel_tiles::Cell;
+
+    #[test]
+    fn a_view_maps_pixels_and_tiles_both_ways() {
+        let view = View::new((320, 180), DVec2::new(100.3, 50.7), 24);
+        let middle = view.to_world(Vec2::new(160.0, 90.0));
+        assert!(middle.distance(DVec2::new(100.3, 50.7)) < 0.05);
+        let tile = view.to_screen(DVec2::new(101.0, 51.0));
+        assert_eq!(tile, tile.round(), "tiles start on whole pixels");
+        assert_eq!(view.to_world(tile), DVec2::new(101.0, 51.0));
+        let (first, last) = view.tiles();
+        // 13.3 by 7.5 tiles, starting partway into one.
+        assert_eq!((last.x - first.x, last.y - first.y), (13, 8));
+    }
+
+    #[test]
+    fn buried_walls_are_skipped() {
+        let (set, art) = (set(), Art::from_ron(SHEET, &set()).unwrap());
+        let grid = Grid::generate(9, 9, |p| Cell {
+            front: Kind(u16::from(p != TilePos::new(4, 4))),
+            back: Kind(1),
+        });
+        let view = View::new((72, 72), DVec2::splat(4.5), 8);
+        let mut frame = Frame::new(&art, view, Vec::new(), LightMap::default());
+        frame.tiles(&grid, &set);
+        // 80 tiles, the hole's wall, the walls behind its four neighbours and
+        // those behind the top row, which is open to the sky.
+        assert_eq!(frame.quads.len(), 80 + 1 + 4 + 9);
+    }
+}

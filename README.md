@@ -1,6 +1,6 @@
 # oxel
 
-A modular Rust engine for 3D pixel-art games.
+A modular Rust engine for pixel-art games in 3D and 2D.
 
 ![Oxel crate map grouped by foundation, world, characters, gameplay, presentation and tools. Gold diamonds mark crates that can run without other Oxel crates.](docs/crate-map.png)
 
@@ -8,13 +8,14 @@ A modular Rust engine for 3D pixel-art games.
 
 Oxel is a collection of Rust crates. Pick the systems your game needs, connect them in Rust and use the same simulation for live play and recorded input. The workspace includes a playable demo and the `oxel` command-line tool for working with assets.
 
-Start with a [minimal game](examples/game.rs), try [inventory](examples/inventory.rs) or [terrain](examples/terrain.rs) on its own, [choose crates for a game](docs/crates.md), or [explore the demo](docs/demo.md).
+Start with a [minimal game](examples/game.rs), try [inventory](examples/inventory.rs) or [terrain](examples/terrain.rs) on its own, [choose crates for a game](docs/crates.md), [make a 2D game](docs/2d.md), or [explore the demo](docs/demo.md).
 
 ![Third-person view of the demo gallery](docs/demo.png)
 
 ## Features
 
 * **Pixel art in 3D**: An anchored canvas keeps pixels attached to surfaces as the camera turns, with full-colour lighting, soft shadows and fog.
+* **2D games**: Build tile worlds to dig through, with sprites drawn as text, spreading light and a window of their own.
 * **Game systems**: Combine movement, combat, inventories, dialogue and quests independently of the renderer.
 * **Worlds**: Generate and stream terrain, navigate buildings and simulate water and weather.
 * **Simulation**: Drive on soil, snow and water that give way, checked against published measurements.
@@ -65,6 +66,12 @@ Drive, sail, walk or fly in the simulation lab. It needs a Vulkan, Metal or DX12
 make lab
 ```
 
+Dig through a small 2D world.
+
+```sh
+make dig
+```
+
 To render a frame and save the final state without a window, replay the bundled tour.
 
 ```sh
@@ -78,6 +85,7 @@ To render a frame and save the final state without a window, replay the bundled 
 | --- | --- |
 | Build a game from a few crates | [Crates, features and game data](docs/crates.md) |
 | Play, record or replay | [Demo controls and configuration](docs/demo.md) |
+| Make a 2D game | [Tiles, sprites and light](docs/2d.md) |
 | Create a scene or character | [Asset formats and previews](docs/assets.md) · [Bodies](docs/bodies.md) · [Creatures](docs/creatures.md) · [Animation events](docs/animation-events.md) |
 | Generate a world and find routes | [Terrain](docs/terrain.md) · [Navigation](docs/nav.md) |
 | Add life skills | [Crafting](docs/crafting.md) · [Gathering](docs/gathering.md) · [Fishing](docs/fishing.md) |

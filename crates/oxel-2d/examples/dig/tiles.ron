@@ -1,0 +1,17 @@
+// The kinds of tile, softest layer first. Hardness is seconds of digging for a
+// tool of power 1; a tool one tier too weak digs at a fifth of its power.
+[
+    (name: "air", shape: Open),
+    (name: "grass", hardness: 0.6),
+    (name: "dirt", hardness: 0.6),
+    (name: "stone", hardness: 1.8),
+    (name: "deepstone", hardness: 6.0, tier: 1),
+    (name: "granite", hardness: 20.0, tier: 2),
+    (name: "coal", hardness: 2.2),
+    (name: "copper", hardness: 2.6),
+    (name: "iron", hardness: 7.5, tier: 1),
+    (name: "gold", hardness: 9.0, tier: 1),
+    (name: "crystal", hardness: 26.0, tier: 2, glow: (0.25, 0.1, 0.42)),
+    (name: "ladder", shape: Ladder, hardness: 0.2),
+    (name: "torch", shape: Open, hardness: 0.1, glow: (1.0, 0.72, 0.36)),
+]

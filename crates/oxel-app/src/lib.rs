@@ -6,7 +6,7 @@ mod boot;
 mod cli;
 mod clock;
 #[cfg(feature = "audio-device")]
-mod device;
+pub mod device;
 mod headless;
 mod pause;
 mod profile;

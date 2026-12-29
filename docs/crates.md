@@ -23,6 +23,8 @@ Start with the smallest set your game uses. The [demo manifest](../games/demo/Ca
 | `oxel-chunks` | Cube addresses, loading and residency | `disk` for persistent world revisions |
 | `oxel-landscape` | Seeded continents, water, roads and settlements by cube address | |
 | `oxel-render` | Offscreen and windowed rendering with wgpu | |
+| `oxel-tiles` | 2D worlds of tiles: digging, collisions, walking, light and noise, without a renderer | |
+| `oxel-2d` | Sprites, tiles and light for [2D games](2d.md), with windowed and headless play | `audio-device` for windowed playback |
 | `oxel-audio` | Positional audio and deterministic mixing | |
 | `oxel-experimental` | The renderer’s opt-in to wgpu ray queries | |
 

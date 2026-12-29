@@ -31,7 +31,7 @@ pub use image::{Comparison, Image, Tolerance, check_golden, compare};
 pub use look::{Look, LookFog, Tonemap};
 pub use renderer::{
     CANVAS_FORMAT, CpuTimes, DisplayConfig, FrameInfo, GpuTimes, HeldPoser, ProfileOmit,
-    RenderConfig, Renderer, Shading, held_offsets,
+    RenderConfig, Renderer, Shading, held_offsets, read_texture,
 };
 pub use rt::{RtCaps, RtStats};
 pub use stabilize::{

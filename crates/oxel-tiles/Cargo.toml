@@ -1,0 +1,20 @@
+[package]
+name = "oxel-tiles"
+description = "Side-view tile worlds for Oxel: digging, movement, reach and light, without a window or GPU"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+glam.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+ron.workspace = true
+
+[lints]
+workspace = true

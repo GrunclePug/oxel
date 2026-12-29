@@ -62,6 +62,11 @@ run: sweep
 lab: sweep
 	$(CARGO) run --profile play --locked -p oxel-lab -- $(ARGS)
 
+# The 2D sandbox: a world of tiles to walk around and dig in.
+.PHONY: dig
+dig: sweep
+	$(CARGO) run --profile play --locked -p oxel-2d --features audio-device --example dig -- $(ARGS)
+
 # The simulation and the lab on it need optimization and minutes, so they are
 # tested by themselves with `make test-sim`.
 SIM_CRATES = oxel-ground oxel-soil oxel-hydro oxel-sea oxel-whitewater oxel-drift oxel-sky \
@@ -113,7 +118,7 @@ OPTIONAL_CRATES = oxel-asset oxel-inventory oxel-lifeskill oxel-core oxel-world 
 SINGLE_FEATURES = oxel-asset/runtime oxel-inventory/events oxel-inventory/visuals \
                   oxel-core/water oxel-core/weather oxel-app/audio oxel-app/audio-device oxel-app/generated-terrain \
                   oxel-npc/movement oxel-npc/hostile oxel-combat/physics oxel-character/swim \
-                  oxel-nav/doors oxel-physics/doors
+                  oxel-nav/doors oxel-physics/doors oxel-2d/audio-device
 
 # Exercise real saves without the client. The full suite also checks the expensive
 # search for an impossible stair contact.
@@ -288,6 +293,8 @@ modules:
 	check_deps oxel-app "cpal|alsa|alsa-sys|gltf|$$gameplay|oxel-(landscape|audio)|$$physics"; \
 	check_deps oxel-inventory 'oxel-(core|asset|lifeskill|quests|combat|character|world|npc)|gltf|png'; \
 	check_deps oxel-inventory 'oxel-(lifeskill|quests|combat|character|world|npc)|gltf|png' normal,build events,visuals; \
+	check_deps oxel-tiles "$$gameplay|$$client|$$physics|oxel-(core|asset|nav|landscape|water|weather)|gltf|png"; \
+	check_deps oxel-2d "$$gameplay|$$physics|oxel-(landscape|nav)|cpal|alsa|alsa-sys"; \
 	check_deps oxel-quests 'oxel-(inventory|lifeskill|core|asset)'; \
 	check_deps oxel-lifeskill 'oxel-(quests|landscape|water)|gltf|png'; \
 	check_deps oxel-lifeskill 'oxel-(quests|landscape)|gltf|png' normal,build fishing; \

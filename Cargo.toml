@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "games/*"]
 
 [workspace.package]
-version = "0.164.2"
+version = "0.165.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -17,6 +17,7 @@ oxel-combat = { path = "crates/oxel-combat" }
 oxel-nav = { path = "crates/oxel-nav" }
 oxel-net = { path = "crates/oxel-net" }
 oxel-npc = { path = "crates/oxel-npc" }
+oxel-tiles = { path = "crates/oxel-tiles" }
 oxel-ui = { path = "crates/oxel-ui" }
 oxel-water = { path = "crates/oxel-water" }
 oxel-weather = { path = "crates/oxel-weather" }
@@ -31,7 +32,7 @@ oxel-inventory = { path = "crates/oxel-inventory", default-features = false }
 oxel-lifeskill = { path = "crates/oxel-lifeskill" }
 oxel-quests = { path = "crates/oxel-quests" }
 oxel-render = { path = "crates/oxel-render" }
-oxel-app = { path = "crates/oxel-app" }
+oxel-app = { path = "crates/oxel-app", default-features = false }
 oxel-physics = { path = "crates/oxel-physics" }
 oxel-anim = { path = "crates/oxel-anim" }
 oxel-experimental = { path = "crates/oxel-experimental" }

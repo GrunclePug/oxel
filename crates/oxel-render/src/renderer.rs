@@ -6484,7 +6484,11 @@ pub(crate) fn buffer_init(
 }
 
 /// Copies a texture with `bpp` bytes per pixel to the CPU, rows unpadded.
-fn read_texture(gpu: &Gpu, texture: &wgpu::Texture, bpp: u32) -> Result<Vec<u8>, RenderError> {
+///
+/// # Errors
+///
+/// Returns [`RenderError::Map`] if the readback buffer can't be mapped.
+pub fn read_texture(gpu: &Gpu, texture: &wgpu::Texture, bpp: u32) -> Result<Vec<u8>, RenderError> {
     let (width, height) = (texture.width(), texture.height());
     let row = u64::from(width) * u64::from(bpp);
     let align = u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);

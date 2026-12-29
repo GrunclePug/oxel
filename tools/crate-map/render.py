@@ -124,7 +124,7 @@ def draw(groups, art, version, counts, standalone):
     pixels(50, 42, 10, logo, {"#": INK, ".": None})
     pixels(110, 42, 10, [row[6:11] for row in logo], {"#": "#77dfc6", ".": None})
     text(304, 109, f"v{version}", 21, "#85dcc9", 600, MONO, limit=210)
-    text(49, 159, "A modular Rust engine for 3D pixel art", 27, INK, 600)
+    text(49, 159, "A modular Rust engine for 3D and 2D pixel art", 27, INK, 600)
     text(50, 197, counts, 21, "#b7cbd2", 500, limit=COLUMN)
 
     top = 265

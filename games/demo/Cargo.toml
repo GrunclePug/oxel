@@ -22,7 +22,7 @@ client = ["dep:oxel-app", "dep:oxel-render"]
 [dependencies]
 oxel-chunks.workspace = true
 anyhow.workspace = true
-oxel-app = { workspace = true, optional = true }
+oxel-app = { workspace = true, features = ["audio", "generated-terrain"], optional = true }
 oxel-render = { workspace = true, optional = true }
 oxel-asset = { workspace = true, features = ["pipeline"] }
 oxel-core = { workspace = true, features = ["water", "weather"] }

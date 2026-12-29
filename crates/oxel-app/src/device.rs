@@ -8,13 +8,19 @@ use oxel_audio::{AudioError, CHANNELS, FRAMES_PER_TICK, Output};
 const SAMPLES: usize = FRAMES_PER_TICK * CHANNELS;
 type Block = [f32; SAMPLES];
 
-pub(crate) struct DeviceOutput {
+/// The default output device, fed one tick at a time.
+pub struct DeviceOutput {
     stream: Option<Device>,
     blocks: SyncSender<Block>,
 }
 
 impl DeviceOutput {
-    pub(crate) fn open() -> anyhow::Result<Self> {
+    /// Opens the default output.
+    ///
+    /// # Errors
+    ///
+    /// Fails when there is no output or it can't be opened.
+    pub fn open() -> anyhow::Result<Self> {
         // One full catch-up frame fits. Never let a slow device delay play.
         let (blocks, receiver) = sync_channel(crate::MAX_TICKS_PER_FRAME as usize);
         let mut reader = Reader::new(receiver);
