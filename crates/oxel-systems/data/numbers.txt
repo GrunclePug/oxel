@@ -496,7 +496,7 @@
  323 games/lab/src/hud/icons.rs
  159 games/lab/src/hud/mod.rs
   21 games/lab/src/hud/opening.rs
- 135 games/lab/src/hud/panels.rs
+ 138 games/lab/src/hud/panels.rs
  114 games/lab/src/hud/parameters.rs
    1 games/lab/src/join.rs
   58 games/lab/src/maps/bay.rs
@@ -506,6 +506,7 @@
  380 games/lab/src/maps/lake.rs
  132 games/lab/src/maps/lakeside.rs
  147 games/lab/src/maps/mod.rs
+ 229 games/lab/src/maps/playground.rs
  149 games/lab/src/maps/ray_probe/bounds.rs
   47 games/lab/src/maps/ray_probe/sides.rs
   20 games/lab/src/maps/ray_probe/stream.rs
