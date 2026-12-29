@@ -101,12 +101,27 @@ pub(super) fn unpack(input: &mut &[u8]) -> io::Result<[Texel; TEXELS]> {
 pub(crate) struct Saved {
     cells: Shared<Vec<Cell>>,
     followed: [f64; 2],
+    saved_at: [f64; 2],
     origin: [f64; 2],
 }
 
 impl Saved {
+    /// The ground can change after the last look. If it can now
+    /// close or slide, it must not spend the whole dry interval doing
+    /// that on return. Test the captured columns on the writer.
+    pub(crate) fn on_ground(&self, ground: &[GroundCell]) -> io::Result<Vec<u8>> {
+        let wears = |c: &Cell| c.held.wear(&ground[usize::from(c.at)], 1.) != [0.; 2];
+        if self.saved_at != self.followed && self.cells.iter().any(wears) {
+            return self.write(self.followed);
+        }
+        self.encode()
+    }
+
     pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
-        let [time, rain] = self.followed;
+        self.write(self.saved_at)
+    }
+
+    fn write(&self, [time, rain]: [f64; 2]) -> io::Result<Vec<u8>> {
         let clock = [time + self.origin[0], rain + self.origin[1]];
         let mut out = Vec::with_capacity(self.cells.len() * 256);
         out = postcard::to_extend(&(VERSION, clock, self.cells.len() as u16), out)
@@ -182,6 +197,7 @@ impl Saved {
         Ok(Self {
             cells: cells.into(),
             followed,
+            saved_at: followed,
             origin: [0.; 2],
         })
     }
@@ -189,11 +205,15 @@ impl Saved {
 
 impl Imprints {
     pub(crate) fn capture(&mut self, key: Key) -> Option<Saved> {
-        self.store.dirty.remove(&key);
-        let tile = self.store.tiles.get(&key)?;
+        let changed = self.store.dirty.remove(&key);
+        let tile = self.store.tiles.get_mut(&key)?;
+        if changed || !self.store.attached {
+            tile.saved_at = [tile.time, tile.rained];
+        }
         Some(Saved {
             cells: tile.cells.clone(),
             followed: [tile.time, tile.rained],
+            saved_at: tile.saved_at,
             origin: self.store.origin,
         })
     }
@@ -383,6 +403,114 @@ mod tests {
         saved.cells.pop();
         saved.cells[0].pressed = f64::NAN;
         assert!(Saved::decode(&saved.encode()?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn dry_checks_keep_the_last_print_band_and_its_cells() -> io::Result<()> {
+        let mut w = crate::Domain::new_empty(|_: [f64; 2]| crate::Column {
+            soil: [0., 0., 0.35, 0.],
+            ..Default::default()
+        });
+        let key = [0, 0];
+        let ground = w.physics_cell(key);
+        let map = &mut w.bed.map;
+        map.imprints.attach(None, 0.);
+        map.imprints
+            .press_sample(key, &ground, 17, Texel::new(-0.01, 0.4));
+        let first = map.imprints.capture(key).unwrap();
+        // A new ground edit can ask for this same band after many dry
+        // checks, while the writer still has the previous snapshot.
+        for t in 1..=60 {
+            map.imprints.store.due.insert(key, f64::from(t));
+            crate::imprint::flush(map, None, f64::from(t), 1., 0.);
+            assert!(!map.imprints.dirty(key));
+        }
+        assert_eq!(map.imprints.clock(), [60., 0.]);
+        let dry = map.imprints.capture(key).unwrap();
+        assert_eq!(first.cells.as_ptr(), dry.cells.as_ptr());
+        assert_eq!(first.encode()?, dry.encode()?);
+        // A small amount of rain matters before it changes the veil.
+        map.imprints.store.due.insert(key, 61.);
+        crate::imprint::flush(map, None, 61., 1., 1e-6);
+        assert!(map.imprints.dirty(key));
+        let wet = map.imprints.capture(key).unwrap();
+        assert_eq!(dry.cells[0].veil, wet.cells[0].veil);
+        assert_ne!(first.encode()?, wet.encode()?);
+        assert_eq!(first.encode()?, dry.encode()?);
+        Ok(())
+    }
+
+    // Save between a long unchanged interval and the first look at the
+    // new surface. Only the next second belongs to that surface.
+    fn exposure(shelter: bool, reopen: bool) -> io::Result<[u8; 4]> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("interval");
+        let open = || -> io::Result<_> {
+            let mut w = crate::Domain::new_empty(move |_: [f64; 2]| crate::Column {
+                soil: if shelter {
+                    [0., 0., 0.35, 0.]
+                } else {
+                    [0., 0., 0., 0.35]
+                },
+                moisture: 0.1,
+                ..Default::default()
+            });
+            w.open_store(&path, 1, 42, 1)?;
+            Ok(w)
+        };
+        let key = [0, 0];
+        let mut w = open()?;
+        let mut bare = w.physics_cell(key);
+        w.bed
+            .map
+            .imprints
+            .press_sample(key, &bare, 17, Texel::new(-0.01, 0.4));
+        if shelter {
+            let mut snow = bare;
+            snow.env.snow_depth = 0.5;
+            snow.env.snow_swe = 0.15;
+            assert!(w.replace_cells(&[(key, snow)]));
+        }
+        let check = |w: &mut crate::Domain, t, dt, rain| {
+            w.bed.map.imprints.store.due.insert(key, t);
+            crate::imprint::flush(&mut w.bed.map, None, t, dt, rain);
+        };
+        check(&mut w, 1., 1., 0.);
+        w.flush_store()?;
+        check(
+            &mut w,
+            3601.,
+            3600.,
+            if shelter { 0.01 / 3600. } else { 0. },
+        );
+        if !shelter {
+            bare.layer.moisture = 1.;
+        }
+        assert!(w.replace_cells(&[(key, bare)]));
+        if reopen {
+            drop(w);
+            w = open()?;
+        }
+        check(&mut w, if reopen { 1. } else { 3602. }, 1., 0.);
+        let mut veil = [[0; 4]; CELLS];
+        w.imprints().veil(key, &mut veil);
+        Ok(veil[0])
+    }
+
+    #[test]
+    fn rain_during_burial_stays_off_the_uncovered_print() -> io::Result<()> {
+        let bare = exposure(true, false)?;
+        assert_eq!(bare[0], 255);
+        assert_eq!(exposure(true, true)?, bare);
+        Ok(())
+    }
+
+    #[test]
+    fn dry_time_cannot_close_a_print_in_newly_wet_mud() -> io::Result<()> {
+        let bare = exposure(false, false)?;
+        assert_eq!(bare[0], 255);
+        assert_eq!(exposure(false, true)?, bare);
         Ok(())
     }
 }
