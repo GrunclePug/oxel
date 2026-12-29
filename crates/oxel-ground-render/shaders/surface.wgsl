@@ -895,24 +895,30 @@ fn foam_beats(stamp:vec4f)->vec4f {
 }
 fn foam_between(p:vec2f,l:i32)->Since {
     let maps=frame.sheets[0];
-    let q=(maps.xy+p*maps.z)*exp2(-f32(l));
+    let q=(maps.xy+p*maps.z)*exp2(-f32(l))-0.5;
     let layer=i32(maps.w)+l;
-    let uv=q*(1./1024.);
     // Apply each tile's clock before blending its rates into the
-    // neighbouring cells. Gather order is lower left round to upper left.
-    let f=fract(q-0.5);
-    let weight=vec4f(1.-f.x,f.x,f.x,1.-f.x)*vec4f(f.y,f.y,1.-f.y,1.-f.y);
-    let here=textureSampleLevel(foam_maps,pack_sampler,uv,layer,0.);
-    let carried=foam_beats(textureGather(3,foam_maps,pack_sampler,uv,layer));
-    let aged=foam_beats(textureGather(3,foam_maps,pack_sampler,uv,layer+2));
-    let change=textureGather(0,foam_maps,pack_sampler,uv,layer+2);
-    var way=carried.x*here.yz;
-    if any(carried!=vec4f(carried.x)) {
-        let x=textureGather(1,foam_maps,pack_sampler,uv,layer);
-        let z=textureGather(2,foam_maps,pack_sampler,uv,layer);
-        way=vec2f(dot(weight*carried,x),dot(weight*carried,z));
+    // neighbouring cells. Load them one by one. Drivers disagree about
+    // what a gather from these maps returns.
+    let f=fract(q);
+    let weight=vec4f(1.-f.x,f.x,1.-f.x,f.x)*vec4f(1.-f.y,1.-f.y,f.y,f.y);
+    let first=vec2i(floor(q));
+    var went:array<vec4f,4>;
+    var change:array<vec4f,4>;
+    for (var i=0;i<4;i++) {
+        let cell=(first+vec2i(i&1,i>>1u))&vec2i(1023);
+        went[i]=textureLoad(foam_maps,cell,layer,0);
+        change[i]=textureLoad(foam_maps,cell,layer+2,0);
     }
-    return Since(way,dot(weight*aged,change),here.x);
+    let carried=weight*foam_beats(vec4f(went[0].w,went[1].w,went[2].w,went[3].w));
+    let aged=weight*foam_beats(vec4f(change[0].w,change[1].w,change[2].w,change[3].w));
+    var out=Since(vec2f(0.),0.,0.);
+    for (var i=0;i<4;i++) {
+        out.way+=carried[i]*went[i].yz;
+        out.share+=aged[i]*change[i].x;
+        out.churned+=weight[i]*went[i].x;
+    }
+    return out;
 }
 fn foam_since(p:vec2f, level:f32)->Since {
     let near=1.-smoothstep(1.7,2.,level);

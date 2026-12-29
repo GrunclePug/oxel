@@ -6502,7 +6502,10 @@ fn calm_converges_to_a_supersampled_ground_and_forgets_cuts() {
 #[test]
 fn a_card_behind_the_camera_shows_in_paint_and_glass() {
     let mut stage = Stage::new();
-    if !stage.gpu.rays {
+    // Bounced light crashes inside lavapipe 25.2, which reads the instance of a ray that met
+    // nothing. Mesa 26.3 draws it.
+    let info = stage.gpu.adapter.get_info();
+    if !stage.gpu.rays || (info.driver == "llvmpipe" && info.driver_info.starts_with("Mesa 25.")) {
         return;
     }
     stage.world = Domain::new_empty(|_: [f64; 2]| Column::default());

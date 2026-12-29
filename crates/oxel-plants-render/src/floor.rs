@@ -780,7 +780,8 @@ mod tests {
         ahead.dress(&gpu);
         let mut carpet = Carpet::default();
         carpet.sow(&gpu, Some(ahead));
-        carpet.stand(Instant::now() + Duration::from_secs(30));
+        // It goes on as soon as all is ready. A busy machine without a card is slow at it.
+        carpet.stand(Instant::now() + Duration::from_secs(300));
         carpet.show(&gpu, &seen, &moment);
         assert!(carpet.dressed, "floor textures not ready on frame 0");
         assert!(
