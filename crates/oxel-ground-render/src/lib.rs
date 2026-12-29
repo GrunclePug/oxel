@@ -2548,7 +2548,7 @@ impl Renderer {
                 actors.opaque(&mut p);
             }
             let bounce = self.bounce.as_mut().expect("prepared with geometry");
-            bounce.illuminate(frame.sources());
+            bounce.illuminate(frame.sources(light.sky_dipole));
             let mut p = if let Some(filter) = bounce.filter() {
                 filter.begin(cmd, &screen.opaque.view, self.meter.pass("Diffuse bounce"))
             } else {

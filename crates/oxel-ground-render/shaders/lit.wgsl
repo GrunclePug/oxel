@@ -10,6 +10,7 @@ var<private> path_share: f32;
 var<private> path_gloss: bool;
 var<private> path_weight: vec3f;
 var<private> path_sun: f32;
+var<private> path_back: f32;
 
 fn globe_light(m: Material, p: vec3f) -> vec3f {
     let share = frame.globe.w;
@@ -189,6 +190,7 @@ fn gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool
     // Transmission, glints and the distant blend still use the material shader.
     path_share=0.;
     path_sun=0.;
+    path_back=1.;
     var share = 1.;
     var coverage = alpha;
     if frame.lens.w < 0. && m.kind != SURFACE_CROWN && m.kind != SURFACE_TREE
@@ -201,7 +203,8 @@ fn gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool
         // One scalar channel for the material and air transmission.
         share = dot(path_weight * transmission(p-frame.eye.xyz),vec3f(0.2126,0.7152,0.0722));
         if share>0. {
-            path_sun=resolved.sun*(1.-cloud_shade(p))*sun_dimmed(p,resolved.outer,0.);
+            path_sun=resolved.sun*(1.-cloud_shade(p))*sun_dimmed(p,resolved.outer,0.)
+                *select(1.,path_back,m.kind==SURFACE_GROUND);
         }
         // No second screen-space occlusion. Keep the brush above one.
         if share > 0. && alpha == 1. { coverage = 1. - fraction; }
@@ -209,7 +212,15 @@ fn gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool
     let colour = vec4f(light, coverage);
     let motion = vertex_motion(clip_xy,prev_p,known);
     let guide = surface_guide(m,resolved.n,motion.z,share);
-    return GbufferOut(colour, motion.xy, guide, vec4f(resolved.albedo, resolved.roughness));
+    var rough = resolved.roughness;
+    if frame.lens.w < 0. && m.kind == SURFACE_GROUND {
+        // Positive slot 11 in the combined pass. Binary16 represents every k/2048
+        // up to one. Keep roughness within 1/128 and the sky between grains in
+        // the four low bits. Filter the light before applying this local shade.
+        let bin = min(127.,floor(128.*saturate(rough)));
+        rough = (16.*bin + round(15.*saturate(resolved.open))) / 2048.;
+    }
+    return GbufferOut(colour, motion.xy, guide, vec4f(resolved.albedo, rough));
 }
 
 fn pane_light(p:vec3f,outer:vec3f,way:vec3f)->vec3f {

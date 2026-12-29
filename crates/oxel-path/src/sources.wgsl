@@ -3,6 +3,26 @@ struct Sources {
     lights: array<Emitter,8>,
     count: u32, rebased: u32, radius: f32, clear: f32,
     pools: array<vec4f,2>,
+    sky_scale: vec4f,
+    sky_along: vec4f,
+    sky_up: vec4f,
+}
+fn sky_light(way:vec3f)->vec3f {
+    let base=view.diffuse*INV_PI;
+    if all(view.sources.sky_scale.xyz<=vec3f(0.)) { return base; }
+    let h=vec2f(view.sun.x,view.sun.z);
+    let hl=dot(h,h);
+    let along=select(0.,dot(way.xz,h*inverseSqrt(max(hl,1e-12))),hl>1e-8);
+    let shape=max(vec3f(0.05),vec3f(1.)+view.sources.sky_along.xyz*along
+        +view.sources.sky_up.xyz*(way.y-2./3.));
+    return base*(shape*view.sources.sky_scale.xyz);
+}
+fn sky_peak()->vec3f {
+    if all(view.sources.sky_scale.xyz<=vec3f(0.)) { return vec3f(1.); }
+    let up=view.sources.sky_up.xyz;
+    let peak=max(vec3f(0.05),vec3f(1.)+abs(view.sources.sky_along.xyz)
+        +max(up*(1./3.),up*(-2./3.)));
+    return peak*view.sources.sky_scale.xyz;
 }
 struct Beam { way:vec3f, end:f32, energy:vec3f }
 fn lamp(p:vec3f,n:vec3f,id:u32)->Beam {

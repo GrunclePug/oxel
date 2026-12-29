@@ -10,7 +10,6 @@ use super::{
 };
 use glam::{DVec3, Vec3};
 use half::f16;
-use std::f64::consts::TAU;
 use wgpu::*;
 
 const WIDTH: u32 = 160;
@@ -86,28 +85,13 @@ pub(super) fn luma(rgb: DVec3) -> f64 {
     rgb.dot(LUMA.as_dvec3())
 }
 
-// Vertical irradiance, integrated independently for suspended particles.
-fn integrate(radiance: impl Fn(f64, f64) -> DVec3) -> DVec3 {
-    const N: usize = 48;
-    const M: usize = 96;
-    let mut h = DVec3::ZERO;
-    for i in 0..N {
-        let y = (i as f64 + 0.5) / N as f64;
-        let r = (1. - y * y).sqrt();
-        for j in 0..M {
-            let x = r * (TAU * (j as f64 + 0.5) / M as f64).cos();
-            let flux = radiance(x, y) * (TAU / (N * M) as f64);
-            h += flux * y;
-        }
-    }
-    h
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct Survey {
     pub sun: Vec3,
     pub column: Column,
     pub sky: DVec3,
+    pub plus: DVec3,
+    pub minus: DVec3,
     /// Under clouds that hold nothing back.
     pub cloud: DVec3,
 }
@@ -116,11 +100,15 @@ impl Survey {
         let (s, c) = at.azimuth.to_radians().sin_cos();
         let (e, h) = at.elevation.clamp(3., 90.).to_radians().sin_cos();
         let column = Column::new(f64::from(e), false);
-        let sky = integrate(|x, y| column.sky(y, x * f64::from(h) + y * f64::from(e)));
+        let [sky, plus, minus] = crate::irradiance::sides([1., 0.], |w| {
+            column.sky(w.y, w.x * f64::from(h) + w.y * f64::from(e))
+        });
         Self {
             sun: Vec3::new(s * h, e, c * h),
             column,
             sky,
+            plus,
+            minus,
             cloud: (sky + column.beam() * column.sine) * WHITE,
         }
     }
@@ -157,6 +145,8 @@ pub struct Conditions {
     pub near: f32,
     /// The sun goes on from frame to frame.
     pub moves: bool,
+    /// Directional sky dipole for traced skylight, matching `sky_integral`.
+    pub sky_dipole: crate::irradiance::SkyDipole,
 }
 
 /// The light of a sun that stands still, over or under clouds.
@@ -165,6 +155,8 @@ pub(super) fn conditions(survey: &Survey, over: Over) -> Conditions {
         sun,
         column,
         sky,
+        plus,
+        minus,
         cloud,
     } = *survey;
     let (direct, level) = (column.beam(), column.beam() * column.sine);
@@ -176,6 +168,12 @@ pub(super) fn conditions(survey: &Survey, over: Over) -> Conditions {
     let mean = luma(sky.lerp(cloud, veils));
     let [here, paler] = overhead(over, luma(sky), luma(cloud), mean);
     let diffuse = sky.lerp(cloud * paler, here);
+    let overcast = cloud * paler * crate::irradiance::overcast_side();
+    let sky_dipole = crate::irradiance::dipole(
+        diffuse,
+        plus.lerp(overcast, here),
+        minus.lerp(overcast, here),
+    );
     Conditions {
         sun,
         solar: sun,
@@ -194,6 +192,7 @@ pub(super) fn conditions(survey: &Survey, over: Over) -> Conditions {
         disc: disc(over.lit),
         near: 0.,
         moves: false,
+        sky_dipole,
     }
 }
 

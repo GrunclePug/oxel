@@ -82,6 +82,14 @@ the guide's w component as follows, reserving zero for sky.
 Actor slots are 1–15. Use different slots for adjacent moving actors where
 possible. Sun is local attenuation in 0–31. Share is material and air
 transmission in 0–63. Negate the resulting float for four-sample coverage.
+Reserve positive slot 11 for ground. Only in that slot of a combined
+draw, write `(16 * min(127, floor(128 * roughness)) + round(15 * open)) / 2048`
+to albedo alpha, where `open` is the visible fraction of sky in a hollow,
+and encode solar attenuation `sun` (including porous backscatter up to 3)
+in the five solar bits as `sqrt(sun / 3)`. This keeps roughness within 1/128
+for the filter. Both paths apply the opening to diffuse indirect light alone,
+after spatial filtering if used. Optional `Sources::sky_scale`, `sky_along`
+and `sky_up` give the hemispherical dipole of the sky relative to `View::diffuse / pi`.
 Raw draws carry world normals in xyz. For `Bounce::filtered` without
 direct light, w keeps the simpler signed `actor + share / 2` convention,
 where share is a fraction.

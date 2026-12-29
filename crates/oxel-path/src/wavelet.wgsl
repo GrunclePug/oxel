@@ -59,7 +59,7 @@ fn wave(pixel:vec2i,step:i32,last:bool)->vec4f {
         }
     }
     let light=sum/weights;
-    if last { return vec4f(light*base.rgb*tag.y,0.); }
+    if last { return vec4f(light*base.rgb*(tag.y*sky_share(guide.w,base.w)),0.); }
     return vec4f(light,max(1e-5,sqrt(variance)/weights));
 }
 @fragment fn fine(@builtin(position) xy:vec4f)->@location(0) vec4f {

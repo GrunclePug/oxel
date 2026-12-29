@@ -127,8 +127,10 @@ pub(super) fn ease(x: f64, [low, high]: [f64; 2]) -> f64 {
 struct Key {
     sky: Vec<Vec3>,
     moments: Vec<Moments>,
-    /// Light of the sky on level ground, and with the sun.
+    /// Light of the sky on level ground, and on vertical faces towards and away from the sun.
     level: DVec3,
+    plus: DVec3,
+    minus: DVec3,
     all: f64,
 }
 impl Key {
@@ -155,13 +157,16 @@ impl Key {
             }
         }
         let radiance = |up: f64, cos: f64| read(&sky, up.max(HILLS), cos).as_dvec3();
-        let level = irradiance::level(|way| radiance(way.y, way.dot(toward)));
+        let [level, plus, minus] =
+            irradiance::sides([0., 1.], |way| radiance(way.y, way.dot(toward)));
         let ground = level + DVec3::from_array(paint.sun(0., sun)) * above * sun.max(0.);
         let moments = irradiance::moments(ground, |way| radiance(way.y, way.dot(toward)));
         Self {
             sky,
             moments,
             level,
+            plus,
+            minus,
             all: luma(ground),
         }
     }
@@ -360,15 +365,20 @@ impl Moving {
         let night = NIGHT * NIGHTS * column::above();
         let up = s.sun[1].max(0.);
         let beam = sum(&|a| DVec3::from_array(a.paint().sun(0., s.sun[1]))) * column::above();
-        let level: DVec3 = airs
-            .iter()
-            .zip(parts)
-            .filter_map(|((_, air), part)| {
-                Some(
-                    air.as_ref()?.key(i).level * part[0] + air.as_ref()?.key(i + 1).level * part[1],
-                )
-            })
-            .sum();
+        let blend_key = |pick: fn(&Key) -> DVec3| -> DVec3 {
+            airs.iter()
+                .zip(parts)
+                .filter_map(|((_, air), part)| {
+                    Some(
+                        pick(air.as_ref()?.key(i)) * part[0]
+                            + pick(air.as_ref()?.key(i + 1)) * part[1],
+                    )
+                })
+                .sum()
+        };
+        let level = blend_key(|k| k.level);
+        let plus = blend_key(|k| k.plus);
+        let minus = blend_key(|k| k.minus);
         let veils = veils(over.cover);
         let bare = (level + beam * up + night) * WHITE * dulls(over.cover);
         let around = beam * (up * (1. - veils)) + (level + night).lerp(bare, veils);
@@ -376,6 +386,13 @@ impl Moving {
         let diffuse = (level + night).lerp(cloud, veils);
         let [here, paler] = overhead(over, luma(level + night), luma(cloud), luma(diffuse));
         let diffuse = (level + night).lerp(cloud * paler, here);
+        let night_side = night * irradiance::overcast_side();
+        let cloud_side = cloud * paler * irradiance::overcast_side();
+        let sky_dipole = irradiance::dipole(
+            diffuse,
+            (plus + night_side).lerp(cloud_side, here),
+            (minus + night_side).lerp(cloud_side, here),
+        );
         let around = beam * (up * (1. - veils)) + diffuse;
         let all = luma(around);
         let dark = ease(-all.log10(), TINTED.map(|p| -p));
@@ -405,6 +422,7 @@ impl Moving {
             // horizon is far away, and the haze nearby has the light from above it.
             near: (HILLS * (1. - ease(s.sun[1], [-0.02, 0.1]))) as f32,
             moves: true,
+            sky_dipole,
         });
         let azimuth = solar.x.atan2(solar.z);
         let cloud = cloud * gain;
