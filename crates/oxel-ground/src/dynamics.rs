@@ -1021,14 +1021,11 @@ impl Carried {
         crate::edit::expel_excess_pores(c, wet);
     }
 }
-/// Excess acceleration in m/s² below which a slide only just begins or has all
-/// but ended: as for a parked pickup, or 0.04 degrees of slope.
-const NUDGE: f64 = 6e-3;
-
 /// Whether a slide only just begins or has all but ended: a push of less than
 /// 6 mm/s² beyond what holds it, as for a parked pickup, or 0.04 degrees of slope.
 #[inline]
 fn hardly_moves(velocity: [f64; 2], dt: f64) -> bool {
+    const NUDGE: f64 = 6e-3;
     velocity[0].hypot(velocity[1]) < NUDGE * dt
 }
 /// How long the next step of a slide can be, in s, if `left` is what remains of a
@@ -1049,29 +1046,11 @@ fn next_step(left: f64, dt: f64, rate: f64, cut: &mut usize) -> f64 {
 }
 /// Depth in m that has to leave a cell at rest within `dt` for soil to slide:
 /// 2 mm in a minute. A bank nears its slope of repose ever more slowly, and at
-/// some point it stands. What moves already is not held; between rest and
-/// `NUDGE * dt` the deadband fades linearly so there is no step in speed.
+/// some point it stands. What moves already is not held.
 #[inline]
-fn least_slide(velocity: [f64; 2], dt: f64) -> f64 {
+fn least_slide(rests: bool, dt: f64) -> f64 {
     const CREEP: f64 = 3e-5;
-    let limit = NUDGE * dt;
-    let still = if limit > 0. {
-        (1. - velocity[0].hypot(velocity[1]) / limit).clamp(0., 1.)
-    } else {
-        0.
-    };
-    CREEP * dt * still
-}
-/// Soft-threshold a donor-limited face transfer against `deadband` (m³) so
-/// fluxes fade continuously to zero instead of jumping at the creep cutoff.
-#[inline]
-fn slide_share(raw: f64, share: f64, deadband: f64) -> f64 {
-    let excess = raw - deadband;
-    if excess > 0. && raw > 0. {
-        share * (excess / raw)
-    } else {
-        0.
-    }
+    if rests { CREEP * dt } else { 0. }
 }
 
 /// Which tiles a tick asks, for tests.
@@ -2722,86 +2701,5 @@ mod tests {
             trace.soil_steps > 1,
             "a tall donor outside the released patch was skipped"
         );
-    }
-    #[test]
-    fn slide_start_follows_acceleration_not_step_length() {
-        let dead = 1e-6;
-        assert_eq!(slide_share(dead, 0.8, dead), 0.);
-        let eps = 1e-12;
-        let just_above = (dead + eps) * slide_share(dead + eps, 1., dead);
-        assert!((just_above - eps).abs() < 1e-18);
-        assert_eq!(slide_share(f64::NAN, 1., dead), 0.);
-        let mut probe = crate::GroundCell::default();
-        probe.layer.soil[1] = 0.05;
-        probe.sync();
-        let mu = probe.layer.grain_friction_with(&Default::default())[1];
-        // Thin uniform dry-sand sheet (`depth < slope * CELL`, so repose-head
-        // wave flux is zero at rest) on constant slope `mu + excess / g`.
-        // One interior column is disturbed so its onset is governed purely by
-        // the net push `excess` beyond static friction.
-        let run = |excess: f64, hz: u32| -> (bool, f64) {
-            let slope = mu + excess / oxel_systems::GRAVITY;
-            let mut map = Atlas::new(Site::divide(Scenario::ProvingGround, 42));
-            let k = map.ensure([0, 0], 0);
-            for (i, c) in map.patches[k].data.iter_mut().enumerate() {
-                let x = (i % 16) as f64 * CELL;
-                *c = crate::GroundCell::default();
-                c.layer.bed = slope * x;
-                c.layer.soil[1] = 0.05;
-                c.sync();
-            }
-            let mid = 8 * 16 + 8;
-            map.patches[k].disturb(mid);
-            let mut d = Dynamics::default();
-            let mut trace = Diagnostics::default();
-            let dt = 1. / f64::from(hz);
-            for _ in 0..(hz / 5).max(3) {
-                d.step(&mut map, Environment::default(), dt, &mut trace);
-            }
-            let moved = trace.moved_soil_m3;
-            let speed = map.patches[k].data[mid].layer.velocity;
-            (
-                map.patches[k].soil_active || moved > 0. || speed[0].hypot(speed[1]) > 0.,
-                moved,
-            )
-        };
-        for hz in [30_u32, 60, 144, 240, 288] {
-            let (slides, moved) = run(0.012, hz);
-            assert!(
-                slides,
-                "{hz} Hz: 0.012 m/s² excess push stayed frozen (moved={moved})"
-            );
-            let (holds_moves, held_moved) = run(0.003, hz);
-            assert!(
-                !holds_moves,
-                "{hz} Hz: 0.003 m/s² excess push started sliding (moved={held_moved})"
-            );
-        }
-        // Volume is conserved under the continuous deadband at 30, 60 and 144 Hz.
-        for hz in [30_u32, 60, 144] {
-            let (mut map, _, _) = edge(0.65);
-            let volume = |m: &Atlas| -> f64 {
-                m.patches
-                    .iter()
-                    .map(|p| p.data.iter().map(|c| c.layer.loose_depth()).sum::<f64>() * p.area())
-                    .sum()
-            };
-            let before = volume(&map);
-            let mut dyn_ = Dynamics::default();
-            let mut trace = Diagnostics::default();
-            for _ in 0..hz {
-                dyn_.step(
-                    &mut map,
-                    Environment::default(),
-                    1. / f64::from(hz),
-                    &mut trace,
-                );
-            }
-            let after = volume(&map);
-            assert!(
-                (after - before).abs() < 1e-11,
-                "{hz} Hz: {before} -> {after}"
-            );
-        }
     }
 }

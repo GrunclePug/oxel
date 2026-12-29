@@ -271,12 +271,13 @@ impl Sheet {
                 (map.sheet(s.b), sides[1].facing(sides[0]), shares[q][j], j)
             };
             let (area, c) = (t.area(), &t.data[c]);
-            let raw = f.flux.volume.abs() * share;
-            let least = (4. * f64::EPSILON * donor.loose_depth())
-                .max(super::least_slide(donor.velocity, dt));
-            f.share = super::slide_share(raw, share, least * area);
-            let amount = f.flux.volume.abs() * f.share;
-            if amount <= 0. {
+            let amount = f.flux.volume.abs() * share;
+            let least = (4. * f64::EPSILON * donor.loose_depth()).max(super::least_slide(
+                super::hardly_moves(donor.velocity, dt),
+                dt,
+            ));
+            f.share = if amount <= least * area { 0. } else { share };
+            if f.flux.volume.abs() * f.share <= 0. {
                 continue;
             }
             if s.a == k {

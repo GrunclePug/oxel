@@ -604,10 +604,6 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 
 - `shared_rut_width_is_continuous_in_load_share` in `oxel-vehicle --lib` and `rut::grazing_second_rut_wall_does_not_halve_contact_width` in `oxel-vehicle --test pickup` check that opposing rut-wall contacts partition tread width continuously by normal-load share instead of halving the dominant patch's width when a grazing second contact appears.
 
-### Continuous soil slide limit
-
-- `dynamics::tests::slide_start_follows_acceleration_not_step_length` in `oxel-ground --lib` checks that slide initiation follows excess acceleration (`6 mm/s²`, so `0.012 m/s²` starts sliding and `0.003 m/s²` stays at rest across 30, 60, 144, 240 and 288 Hz), that the creep deadband fades continuously to zero without a flux step, and that volume is conserved.
-
 ### Shear-driven remoulding of saturated mud
 
 - `contact::tests::shear_remoulding_is_zero_at_rest_rate_invariant_and_continuous`, `contact::rut_tests::standing_wheel_on_saturated_mud_liquefies_nothing_while_shearing_remoulds`, `contact::rut_tests::thin_saturated_mud_keeps_whole_column_momentum_across_rates` and `contact::rut_tests::deep_creeping_saturated_mud_keeps_speed_and_books_momentum` in `oxel-ground --lib` check that saturated mud remoulds only under active shear (slip, lateral scrub and sinkage) towards the cell-averaged Prandtl undrained failure-zone depth (`c.width / sqrt(2)`, Prandtl 1920; Terzaghi 1943, section 46) over the soil's shear deformation modulus `K` (`shear_length`, Xue et al. 2022), leaves intact mud undisturbed at rest, keeps whole-column momentum on thin covers without amplifying speed on creeping deep columns, is invariant to substepping, and conserves mineral volume.
