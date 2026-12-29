@@ -47,9 +47,12 @@ fn style_light(m:Material, p:vec3f, n:vec3f, visibility:f32, env:vec3f) -> vec3f
     // On saturated mud a thin film lies over rough grains. Keep their
     // broad specular lobe and change just what its glossy fraction sees.
     let gloss=max(1.-smoothstep(0.22,0.5,r),smoothstep(0.4,0.9,m.film));
-    if path_gloss && m.coat<=0. && gloss>0. {
+    if path_gloss && m.coat==0. && gloss>0. {
         let returned=mirror_light(p,m.outer,reflection,seen);
         seen=mix(seen,returned,gloss);
+    } else if path_gloss && m.coat<0. && gloss>0. {
+        glaze_weight=(1.-r)*reflectance*gloss;
+        glaze_sky=seen;
     }
     let spec_light=mix(seen,env*0.318309886,r);
     let indirect=env*albedo*(1.-metal)*(1.-reflectance)*0.318309886;
