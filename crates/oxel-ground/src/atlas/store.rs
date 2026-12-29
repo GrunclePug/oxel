@@ -18,7 +18,7 @@ mod bands;
 mod clouds;
 mod far;
 #[cfg(test)]
-mod prints;
+pub(crate) mod prints;
 mod pump;
 mod slot;
 pub use bands::{GroundQuantity, SheetBands};

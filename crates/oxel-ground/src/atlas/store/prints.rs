@@ -268,3 +268,42 @@ fn an_overhanging_mark_keeps_its_sleeping_ground() -> io::Result<()> {
     assert_eq!(&picture(w.imprints())[..2], &[old, new]);
     Ok(())
 }
+
+/// Equal physical sheets and batch sizes for the two slot measurements.
+pub(crate) fn print_slot(
+    path: std::path::PathBuf,
+    rows: &[(Key, crate::imprint::Saved)],
+    tread: bool,
+) -> io::Result<u64> {
+    let mut w = Domain::new_empty(dirt);
+    w.open_slot(&path, 1, 42, 1, 2_000_000_000)?;
+    let store = w.bed.map.store.as_ref().unwrap();
+    let mut writing = Writing::default();
+    for group in rows.chunks(64) {
+        let mut batch = Vec::new();
+        for (key, prints) in group {
+            let mut patch = Patch::new(*key, &store.writer.site, 0);
+            patch.data[0].layer.rut = 0.015;
+            batch.push((
+                *key,
+                Tile {
+                    page: Default::default(),
+                    archive: Some(Archive::exact(&mut patch)),
+                    reliefs: Default::default(),
+                    fine: None,
+                    prints: tread.then(|| prints.clone()),
+                },
+            ));
+        }
+        batch.sort_unstable_by_key(|&(k, _)| k);
+        store.writer.commit(
+            &batch,
+            Default::default(),
+            tread.then_some([230., 0.]),
+            None,
+            &mut writing,
+        )?;
+    }
+    drop(w);
+    Ok(std::fs::metadata(path)?.len())
+}
