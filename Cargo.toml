@@ -185,11 +185,16 @@ strip = false
 lto = false
 debug = "line-tables-only"
 
-# One unit each, so that their speed does not depend on how rustc splits them.
-[profile.play.package.oxel-ground]
+# For a build that somebody measures or keeps. One unit each, so that their speed does not
+# depend on how rustc splits them. The ground alone then takes 80 of the 97 seconds of a
+# rebuild, so daily builds and tests go without.
+[profile.timed]
+inherits = "play"
+
+[profile.timed.package.oxel-ground]
 codegen-units = 1
 
-[profile.play.package.oxel-divide]
+[profile.timed.package.oxel-divide]
 codegen-units = 1
 
 # Their tests simulate seconds of a world and are unusable without optimization.

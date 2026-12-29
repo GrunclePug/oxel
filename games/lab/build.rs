@@ -44,12 +44,12 @@ fn main() {
     println!("cargo:rustc-env=BUILD_WHEN={when}");
     println!("cargo:rustc-env=BUILD_SECONDS={seconds}");
 
-    // Whatever changes the game, and every commit and checkout.
+    // Whatever changes the game, and every commit and checkout. A path that does not exist
+    // would build it anew each time.
     for path in [
         "build.rs",
         "Cargo.toml",
         "src",
-        "shaders",
         "styles",
         "../../crates",
     ] {
