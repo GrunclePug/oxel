@@ -26,7 +26,7 @@ oxel-nav = "Navigation meshes and pathfinding"
 oxel-npc = "Daily routines, movement and hostile AI"
 
 ["Gameplay"]
-oxel-inventory = "Item stacks, equipment, pickups and drops"
+oxel-inventory = "Containers, equipment, tanks and loot"
 oxel-quests = "Quests, dialogue, journals and progress"
 oxel-lifeskill = "Crafting, gathering and fishing"
 oxel-combat = "Health, damage, melee and projectiles"

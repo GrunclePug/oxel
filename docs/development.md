@@ -19,7 +19,7 @@ Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) 
 | `make test-sim` | The simulation crates and the lab, built with optimization. Takes the fastest graphics driver it finds and needs one |
 | `make test-sim-doc` | The doctests of the simulation crates |
 | `make test-sim-full` | Both, with the tests that drive for minutes |
-| `make example-inventory` | Inventory and stack limits |
+| `make example-inventory` | A container and its stack limits |
 | `make example-terrain` | A seeded world with no window or GPU |
 | `make example-tiles` | A small 2D world in a window, or offscreen with `ARGS` |
 

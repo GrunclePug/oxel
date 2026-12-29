@@ -114,7 +114,7 @@ test-workspace: sweep
 
 # Workspace builds unify features. Exercise each reduced build in its own Cargo invocation.
 OPTIONAL_CRATES = oxel-asset oxel-inventory oxel-lifeskill oxel-core oxel-world oxel-combat oxel-character oxel-physics oxel-nav oxel-npc
-SINGLE_FEATURES = oxel-asset/runtime oxel-inventory/drops oxel-inventory/events oxel-inventory/visuals \
+SINGLE_FEATURES = oxel-asset/runtime oxel-inventory/drops oxel-inventory/visuals \
                   oxel-core/water oxel-core/weather oxel-app/audio oxel-app/audio-device oxel-app/generated-terrain \
                   oxel-npc/movement oxel-npc/hostile oxel-combat/physics oxel-character/swim \
                   oxel-nav/doors oxel-physics/doors oxel-2d/audio-device
@@ -291,7 +291,7 @@ modules:
 	check_deps oxel-app 'cpal|alsa|alsa-sys' normal,build audio,generated-terrain; \
 	check_deps oxel-app "cpal|alsa|alsa-sys|gltf|$$gameplay|oxel-(landscape|audio)|$$physics"; \
 	check_deps oxel-inventory 'oxel-(core|asset|lifeskill|quests|combat|character|world|npc)|gltf|png'; \
-	check_deps oxel-inventory 'oxel-(lifeskill|quests|combat|character|world|npc)|gltf|png' normal,build events,visuals; \
+	check_deps oxel-inventory 'oxel-(lifeskill|quests|combat|character|world|npc)|gltf|png' normal,build drops,visuals; \
 	check_deps oxel-inventory 'oxel-(core|lifeskill|quests|combat|character|world|npc)|gltf|png' normal,build drops; \
 	check_deps oxel-tiles "$$gameplay|$$client|$$physics|oxel-(core|asset|nav|landscape|water|weather)|gltf|png"; \
 	check_deps oxel-2d "$$gameplay|$$physics|oxel-(landscape|nav)|cpal|alsa|alsa-sys"; \

@@ -2,12 +2,18 @@ use oxel_core::{
     glam::{DVec2, DVec3},
     *,
 };
-use oxel_inventory::{Inventory, ItemDef, ItemId, ItemLog, ItemTable, Stack};
+use oxel_inventory::{Catalog, ChangeLog, Container, Item, ItemId, Stack};
 use oxel_lifeskill::fishing::*;
 use oxel_water::{Area, Pool, Water, WaterBody};
 
-fn items() -> ItemTable<()> {
-    ItemTable::new([0, 1].map(|i| (ItemId(i), ItemDef::new(2, 1, ())))).expect("valid fish items")
+fn items() -> Catalog<()> {
+    let fish = |name: &str| Item {
+        name: name.to_owned(),
+        weight: 1,
+        stack: Some(2),
+        kind: (),
+    };
+    Catalog::new(["silver fish", "rock fish"].map(fish).into()).expect("valid fish items")
 }
 fn water() -> Water {
     Water {
@@ -50,9 +56,9 @@ fn tick(
     n: u64,
     reaction: u64,
     slots: usize,
-) -> (Inventory<()>, ItemLog, Vec<Stack<()>>) {
-    let mut pack = Inventory::fixed(slots, None);
-    let mut log = ItemLog::new();
+) -> (Container<()>, ChangeLog<EntityKey>, Vec<Stack<()>>) {
+    let mut pack = Container::open(slots);
+    let mut log = ChangeLog::new();
     let mut drops = vec![];
     for t in 1..=n {
         if let Some(s) = l
@@ -121,17 +127,17 @@ fn half_open_window_fixed_durations_and_full_pack() {
         let success = reaction == 5 || reaction == 6;
         assert_eq!(
             pack.count(ItemId(0)) + pack.count(ItemId(1)),
-            u32::from(success),
+            u64::from(success),
             "reaction {reaction}"
         );
-        assert_eq!(log.events().len(), usize::from(success));
+        assert_eq!(log.changes().len(), usize::from(success));
         assert!(drops.is_empty());
         assert_eq!(l.phase(), Phase::Done);
     }
     let mut l = line();
     let (pack, log, drops) = tick(&mut l, 7, 5, 0);
     assert!(pack.slots().is_empty());
-    assert!(log.events().is_empty());
+    assert!(log.changes().is_empty());
     assert_eq!(drops.len(), 1);
     assert_eq!(drops[0].count, 1);
     assert_eq!(l.phase(), Phase::Done);
@@ -159,15 +165,15 @@ fn movement_and_cancellation_end_every_active_phase() {
                 l.tick(
                     DVec3::X * 1.01,
                     false,
-                    &mut Inventory::<()>::fixed(2, None),
+                    &mut Container::<()>::open(2),
                     &items(),
-                    &mut ItemLog::new(),
+                    &mut ChangeLog::new(),
                 )
                 .unwrap();
             }
             assert_eq!(l.phase(), Phase::Done);
             assert!(l.bobber().is_none());
-            assert!(tick(&mut l, 20, 5, 2).1.events().is_empty());
+            assert!(tick(&mut l, 20, 5, 2).1.changes().is_empty());
         }
     }
 }
@@ -213,15 +219,15 @@ fn seeded_bites_are_local_and_weighted_catches_use_the_game_table() {
 fn delivery_error_leaves_cast_inventory_and_events_unchanged() {
     let mut l = line();
     tick(&mut l, 6, 5, 2);
-    let mut pack = Inventory::<()>::unbounded(None);
-    let mut log = ItemLog::new();
+    let mut pack = Container::<()>::loose(None);
+    let mut log = ChangeLog::new();
     let before = (l.clone(), pack.clone(), log.clone());
     assert!(
         l.tick(
             DVec3::ZERO,
             false,
             &mut pack,
-            &ItemTable::<()>::new([]).unwrap(),
+            &Catalog::<()>::new(vec![]).unwrap(),
             &mut log
         )
         .is_err()
@@ -230,7 +236,7 @@ fn delivery_error_leaves_cast_inventory_and_events_unchanged() {
     l.tick(DVec3::ZERO, false, &mut pack, &items(), &mut log)
         .unwrap();
     assert_eq!(l.phase(), Phase::Done);
-    assert_eq!(log.events().len(), 1);
+    assert_eq!(log.changes().len(), 1);
 }
 #[test]
 fn each_phase_saves_through_registry_and_continues_with_identical_dumps() {
@@ -249,7 +255,7 @@ fn each_phase_saves_through_registry_and_continues_with_identical_dumps() {
         sim.tick = Tick(t);
         let mut registry = Registry::engine();
         register(&mut registry);
-        registry.component::<Inventory<()>>("Inventory");
+        registry.component::<Container<()>>("Inventory");
         let kind = SaveKind {
             game: "fishing-test",
             version: 1,
@@ -270,12 +276,12 @@ fn each_phase_saves_through_registry_and_continues_with_identical_dumps() {
         let mut pack2 = loaded
             .sim
             .world
-            .query::<&Inventory<()>>()
+            .query::<&Container<()>>()
             .iter()
             .next()
             .unwrap()
             .clone();
-        let mut log2: ItemLog = loaded.state.get("log").unwrap();
+        let mut log2: ChangeLog<EntityKey> = loaded.state.get("log").unwrap();
         let mut drops2: Vec<Stack<()>> = loaded.state.get("drops").unwrap();
         assert_eq!(l, restored);
         let mut a = Dump::new(&sim);
@@ -298,19 +304,22 @@ fn each_phase_saves_through_registry_and_continues_with_identical_dumps() {
             }
         }
         *sim.world.get::<&mut FishingLine>(entity).unwrap() = l;
-        *sim.world.get::<&mut Inventory<()>>(entity).unwrap() = pack;
+        *sim.world.get::<&mut Container<()>>(entity).unwrap() = pack;
         let other = loaded.sim.entity(who).unwrap();
         *loaded.sim.world.get::<&mut FishingLine>(other).unwrap() = restored;
-        *loaded.sim.world.get::<&mut Inventory<()>>(other).unwrap() = pack2;
+        *loaded.sim.world.get::<&mut Container<()>>(other).unwrap() = pack2;
         sim.tick = Tick(12);
         loaded.sim.tick = Tick(12);
         let mut a = Dump::new(&sim);
         dump(&sim, &mut a).unwrap();
-        log.dump::<()>(&sim, &mut a).unwrap();
+        a.resource("items", &log).unwrap();
+        a.component::<Container<()>>(&sim, "Inventory").unwrap();
         a.resource("drops", &drops).unwrap();
         let mut b = Dump::new(&loaded.sim);
         dump(&loaded.sim, &mut b).unwrap();
-        log2.dump::<()>(&loaded.sim, &mut b).unwrap();
+        b.resource("items", &log2).unwrap();
+        b.component::<Container<()>>(&loaded.sim, "Inventory")
+            .unwrap();
         b.resource("drops", &drops2).unwrap();
         assert_eq!(a.finish(), b.finish(), "continued from phase at tick {t}");
     }
@@ -489,8 +498,8 @@ fn hook_then_begin_reel_in_delivers_item_deterministically() {
     assert_eq!(l.phase(), Phase::Bite);
     assert!(l.begin_reel_in(item));
     assert_eq!(l.phase(), Phase::Reeling);
-    let mut pack = Inventory::<()>::unbounded(None);
-    let mut log = ItemLog::new();
+    let mut pack = Container::<()>::loose(None);
+    let mut log = ChangeLog::new();
     for _ in 0..4 {
         l.tick(DVec3::ZERO, false, &mut pack, &items(), &mut log)
             .unwrap();

@@ -1,9 +1,9 @@
 //! Saved, deterministic harvesting, independent of render residency.
 mod format;
-use crate::SkillError;
+use crate::{SkillError, deliver};
 pub use format::{Kind, KindId, Yield, load, parse};
 use oxel_core::{Dump, DumpError, EntityKey, Registry, Sim, glam::DVec3};
-use oxel_inventory::{Inventory, ItemId, ItemLog, ItemTable, Stack};
+use oxel_inventory::{Catalog, ChangeLog, Container, ItemId, Stack};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -96,7 +96,7 @@ impl ResourceNode {
     }
     /// Advance one fixed tick. Leaving range cancels. A completed harvest consumes
     /// one charge and returns the stack that did not fit, for the game to drop.
-    /// The node, inventory and pick-up events commit together.
+    /// The node, inventory and changes commit together.
     ///
     /// # Errors
     /// Unknown runtime item or invalid tuning; completion changes nothing on error.
@@ -104,9 +104,9 @@ impl ResourceNode {
         &mut self,
         who: EntityKey,
         pos: DVec3,
-        inventory: &mut Inventory<D>,
-        table: &ItemTable<K>,
-        log: &mut ItemLog,
+        inventory: &mut Container<D>,
+        items: &Catalog<K>,
+        log: &mut ChangeLog<EntityKey>,
         mut item: impl FnMut(&str) -> Option<ItemId>,
     ) -> Result<Option<Stack<D>>, SkillError> {
         let Some(work) = self.active.as_ref() else {
@@ -148,14 +148,10 @@ impl ResourceNode {
         if entry.min == 0 || entry.max < entry.min || self.remaining == 0 {
             return Err(SkillError::InvalidGather);
         }
-        let count = entry.min
-            + u32::try_from(
-                mix(self.seed ^ mix(self.counter) ^ 1)
-                    % (u64::from(entry.max) - u64::from(entry.min) + 1),
-            )
-            .expect("count range fits u32");
+        let (min, max) = (u64::from(entry.min), u64::from(entry.max));
+        let count = min + mix(self.seed ^ mix(self.counter) ^ 1) % (max - min + 1);
         let id = item(&entry.item).ok_or(SkillError::InvalidGather)?;
-        let left = log.pick_up(table, who, inventory, Stack::new(id, count))?;
+        let left = deliver(who, inventory, items, log, id, count)?;
         self.remaining -= 1;
         self.counter = self.counter.wrapping_add(1);
         self.active = None;

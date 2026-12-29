@@ -1,9 +1,9 @@
 //! Deterministic fishing primitives. Games own tuning, water identities and catches.
-use crate::SkillError;
+use crate::{SkillError, deliver};
 use oxel_asset::{AssetSet, MeshData, ModelAsset, ModelId};
 use oxel_core::{Dump, DumpError, EntityKey, Registry, Rng, Sim, glam::DVec3};
 use oxel_core::{InstanceFlags, Line};
-use oxel_inventory::{Inventory, ItemError, ItemId, ItemLog, ItemTable, Stack};
+use oxel_inventory::{Catalog, ChangeLog, Container, ItemId, Stack};
 use oxel_water::Water;
 use serde::{Deserialize, Serialize};
 
@@ -43,10 +43,12 @@ impl CatchTable {
     ///
     /// # Errors
     /// Unknown item or invalid total weight.
-    pub fn new<K>(entries: Vec<(ItemId, u32)>, items: &ItemTable<K>) -> Result<Self, SkillError> {
+    pub fn new<K>(entries: Vec<(ItemId, u32)>, items: &Catalog<K>) -> Result<Self, SkillError> {
         let mut total = 0_u32;
         for (id, weight) in &entries {
-            items.get(*id)?;
+            if items.get(*id).is_none() {
+                return Err(SkillError::UnknownItem(*id));
+            }
             total = total
                 .checked_add(*weight)
                 .ok_or(SkillError::InvalidCatchTable)?;
@@ -814,19 +816,19 @@ impl FishingLine {
     }
     /// Advance one tick, then apply this tick's reaction. Early/late reactions
     /// lose the catch; moving too far cancels in every active phase. Reeling
-    /// delivers once through ItemLog and returns any remainder for the game to
+    /// delivers once through the log and returns any remainder for the game to
     /// retain or drop, even if nothing fits. Errors leave all state unchanged.
     ///
     /// # Errors
-    /// Delivery errors from the supplied item table.
+    /// The catalog lacks the caught item.
     pub fn tick<K, D: Clone + PartialEq>(
         &mut self,
         pos: DVec3,
         react: bool,
-        inventory: &mut Inventory<D>,
-        items: &ItemTable<K>,
-        log: &mut ItemLog,
-    ) -> Result<Option<Stack<D>>, ItemError> {
+        inventory: &mut Container<D>,
+        items: &Catalog<K>,
+        log: &mut ChangeLog<EntityKey>,
+    ) -> Result<Option<Stack<D>>, SkillError> {
         if self.phase == Phase::Done {
             return Ok(None);
         }
@@ -838,7 +840,7 @@ impl FishingLine {
         if self.phase == Phase::Reeling {
             if elapsed >= self.reel_end {
                 let id = self.caught.expect("reeling has a selected catch");
-                let left = log.pick_up(items, self.who, inventory, Stack::new(id, 1))?;
+                let left = deliver(self.who, inventory, items, log, id, 1)?;
                 self.elapsed = elapsed;
                 self.phase = Phase::Done;
                 return Ok(left);

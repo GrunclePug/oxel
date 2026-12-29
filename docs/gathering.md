@@ -16,7 +16,7 @@ errors across files are reported together with file, line, column and field.
 One weighted entry is chosen per harvest; counts include both endpoints. Weights
 must be positive and sum within u32, count ranges must be positive and ordered,
 and range and respawn hours must be finite and positive. Duration zero completes
-on the first tick. Item names resolve through the game table at completion.
+on the first tick. Item names resolve through the game's catalog at completion.
 
 `oxel_lifeskill::gather::ResourceNode` owns its tuning snapshot, position, seed,
 lifetime harvest counter, remaining charges, depletion time and active character
@@ -25,7 +25,7 @@ tick. Range is measured between the supplied character point and node position.
 Leaving range or `cancel` discards progress without yielding or consuming a charge.
 Only the active character can advance or cancel her work.
 
-Completion uses only the node seed and lifetime counter. `ItemLog::pick_up`
+Completion uses only the node seed and lifetime counter. The `ChangeLog`
 records what fits; the returned remainder belongs to the game and must be dropped
 or otherwise retained. Even a completely full pack consumes a charge. An invalid
 runtime item leaves the node, inventory and log unchanged. There is one selected

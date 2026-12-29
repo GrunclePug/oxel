@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use oxel_core::{InputFrame, Sim};
-use oxel_inventory::{Inventory, Stack};
+use oxel_inventory::{Container, Stack};
 use oxel_quests::story::{Condition, Effect, Objective};
 use oxel_quests::{
     dialogue::DialogueRunner,
@@ -11,7 +11,6 @@ use oxel_quests::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::item_names::ITEM_NAMES;
 use crate::outfit::{ITEMS, story_item};
 
 /// Persistent story state, exposed to the UI through the simulation world.
@@ -59,20 +58,18 @@ static STORY_ITEMS: LazyLock<BTreeSet<&'static str>> = LazyLock::new(|| {
 /// holds of each story item back for conditions and objectives. A grant that
 /// doesn't fit (the pack is full) stays queued, in order, and goes in on the
 /// first tick it fits; nothing is lost and nothing is counted before it's in.
-fn sync(quests: &mut QuestManager, pack: &mut Inventory<()>) {
+fn sync(quests: &mut QuestManager, pack: &mut Container) {
     quests.deliver(|name, n| {
-        let id = story_item(name).expect("the build checked story items against ITEM_NAMES");
-        match pack.add(&ITEMS, Stack::new(id, n)) {
-            Ok(rest) => rest.map_or(0, |s| s.count),
-            Err(_) => n,
-        }
+        let id = story_item(name).expect("the build checked story items against the catalog");
+        let put = pack.put_some(&ITEMS, Stack::new(id, u64::from(n)));
+        u32::try_from(u64::from(n) - put).unwrap_or(n)
     });
-    quests.items = ITEM_NAMES
+    quests.items = ITEMS
         .iter()
-        .filter(|(name, _)| STORY_ITEMS.contains(name))
-        .map(|(name, id)| (*name, pack.count(oxel_inventory::ItemId(*id))))
+        .filter(|(_, item)| STORY_ITEMS.contains(item.name.as_str()))
+        .map(|(id, item)| (item.name.clone(), pack.count(id)))
         .filter(|(_, n)| *n > 0)
-        .map(|(name, n)| (name.to_owned(), n))
+        .map(|(name, n)| (name, u32::try_from(n).unwrap_or(u32::MAX)))
         .collect();
 }
 
@@ -84,7 +81,7 @@ pub fn tick(
     sim: &mut Sim,
     player: oxel_core::EntityKey,
     input: &InputFrame<crate::Act>,
-    pack: &mut Inventory<()>,
+    pack: &mut Container,
 ) -> anyhow::Result<()> {
     let Some(entity) = sim.entity(player) else {
         return Ok(());
@@ -206,7 +203,7 @@ mod tests {
         assert!(state.dialogue.current(crate::assets::story()).is_none());
     }
 
-    fn accept(pack: &mut Inventory<()>) -> State {
+    fn accept(pack: &mut Container) -> State {
         let story = crate::assets::story();
         let mut state = State::default();
         state.dialogue.start(story, "welcome").unwrap();
@@ -232,16 +229,16 @@ mod tests {
     #[test]
     fn a_full_pack_keeps_the_gift_queued() {
         let story = crate::assets::story();
-        let mut pack = Inventory::fixed(2, None);
+        let mut pack = Container::open(2);
         for _ in 0..2 {
-            pack.add(&ITEMS, Stack::new(STAFF, 1)).unwrap();
+            pack.put(&ITEMS, Stack::new(STAFF, 1)).unwrap();
         }
         let mut state = accept(&mut pack);
         assert_eq!(pack.count(TOKEN), 0);
         assert_eq!(state.quests.gives, [("token".to_owned(), 1)]);
         assert!(!state.quests.items.contains_key("token"));
         assert_eq!(state.quests.quests["welcome"].status, Status::Active);
-        pack.remove(STAFF, 1).unwrap();
+        pack.take(STAFF, 1).unwrap();
         sync(&mut state.quests, &mut pack);
         state.quests.update(story, &Event::Refresh).unwrap();
         assert_eq!(pack.count(TOKEN), 1);

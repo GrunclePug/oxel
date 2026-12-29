@@ -1,7 +1,7 @@
 # Fishing
 
 Games create `oxel_lifeskill::fishing::CatchTable` from `(ItemId, weight)` pairs and
-their `ItemTable`. Empty, zero-total, overflowing and unknown-item tables fail.
+their item `Catalog`. Empty, zero-total, overflowing and unknown-item tables fail.
 Each entry represents one item. The game supplies the fish, balance and input.
 
 Call `FishingLine::cast` with a character key, character position, an above-target
@@ -19,7 +19,7 @@ duration; retain or drop the returned leftover stack. Cancellation or movement
 beyond the configured distance ends the cast without a catch, including reeling.
 
 Register `FishingLine` with `fishing::register`, dump it with `fishing::dump`, and
-save the inventory and item log through the normal game state. The component
+save the inventory and change log through the normal game state. The component
 retains all cast tuning and random state. Save decoding validates timing,
 weight totals and phase invariants. Malformed casts return a load error.
 

@@ -3,7 +3,7 @@ use oxel_core::{
     glam::{DVec2, DVec3},
     *,
 };
-use oxel_inventory::{Inventory, ItemDef, ItemId, ItemLog, ItemTable, Stack};
+use oxel_inventory::{Catalog, ChangeLog, Container, Item, Stack};
 use oxel_lifeskill::fishing::*;
 use oxel_water::{Area, Pool, Water, WaterBody, WaterScene};
 use serde::{Deserialize, Serialize};
@@ -28,11 +28,11 @@ pub struct State {
     /// Active or completed line.
     pub line: Option<FishingLine>,
     /// Small pack to exercise no-room handling on the second catch.
-    pub pack: Inventory<()>,
-    /// Ordered pick-up events.
-    pub log: ItemLog,
+    pub pack: Container,
+    /// What went in the pack, in order.
+    pub log: ChangeLog<EntityKey>,
     /// Catches left at the character's feet.
-    pub drops: Vec<Stack<()>>,
+    pub drops: Vec<Stack>,
     /// Fixed scenario tick.
     pub tick: u64,
     /// Independent cast seed sequence.
@@ -53,28 +53,21 @@ pub fn water() -> Water {
         })],
     }
 }
-fn items() -> ItemTable<()> {
-    ItemTable::new([0, 1].map(|i| {
-        (
-            ItemId(i),
-            ItemDef {
-                max_stack: 1,
-                weight: 1,
-                slots: vec![],
-                kind: (),
-                garments: vec![],
-                held: None,
-            },
-        )
-    }))
-    .expect("valid demo fish")
+fn items() -> Catalog<()> {
+    let fish = |name: &str| Item {
+        name: name.to_owned(),
+        weight: 1,
+        stack: Some(1),
+        kind: (),
+    };
+    Catalog::new(["silver fish", "rock fish"].map(fish).into()).expect("valid demo fish")
 }
 impl Default for State {
     fn default() -> Self {
         Self {
             line: None,
-            pack: Inventory::fixed(1, None),
-            log: ItemLog::new(),
+            pack: Container::open(1),
+            log: ChangeLog::new(),
             drops: vec![],
             tick: 0,
             casts: 0,

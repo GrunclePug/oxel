@@ -13,7 +13,8 @@ fn main() {
         }
     }
     println!("cargo::rerun-if-changed=src/item_names.rs");
-    let items: Vec<&str> = ITEM_NAMES.iter().map(|(name, _)| *name).collect();
+    let items = definitions(oxel_asset::ModelId(0), |_, _| ());
+    let items: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
     for result in [
         oxel_asset::build::compile_with_assets("assets")
             .and_then(|set| sole_tracks(&set).map_err(|e| format!("bake sole markers: {e}"))),

@@ -1,6 +1,6 @@
 [package]
 name = "oxel-inventory"
-description = "Item tables, inventories, equipment and item events for Oxel"
+description = "Containers, equipment, tanks and drop tables for Oxel"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,14 +9,13 @@ publish.workspace = true
 repository.workspace = true
 
 [features]
-default = ["drops", "events", "visuals"]
+default = ["drops", "visuals"]
 drops = ["dep:oxel-asset"]
-events = ["dep:oxel-core"]
 visuals = ["dep:oxel-asset", "dep:oxel-core"]
 
 [[test]]
 name = "items"
-required-features = ["events"]
+required-features = ["drops"]
 
 [dependencies]
 oxel-asset = { workspace = true, optional = true }

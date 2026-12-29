@@ -1,123 +1,102 @@
-//! A scripted run of item operations dumps the same text every time.
+//! A scripted run of item operations gives the same text every time.
 
-use oxel_core::{Dump, Sim};
-use oxel_inventory::{Equipment, Inventory, ItemDef, ItemId, ItemLog, ItemTable, Stack};
+use std::collections::BTreeMap;
 
-const COIN: ItemId = ItemId(1);
-const HOOD: ItemId = ItemId(2);
-const KNIFE: ItemId = ItemId(3);
+use oxel_inventory::drops::Rng;
+use oxel_inventory::{
+    Catalog, ChangeLog, Container, Drops, Equipment, Item, ItemId, Rule, Slot, Stack, Tables,
+};
 
-fn table() -> ItemTable<u8> {
-    let def = |max_stack, weight, slots: &[&str]| ItemDef {
-        slots: slots.iter().map(|s| (*s).to_string()).collect(),
-        ..ItemDef::new(max_stack, weight, 0)
+const COIN: ItemId = ItemId(0);
+const KNIFE: ItemId = ItemId(1);
+
+fn catalog() -> Catalog<&'static str> {
+    let item = |name: &str, weight, stack, kind| Item {
+        name: name.to_owned(),
+        weight,
+        stack: Some(stack),
+        kind,
     };
-    ItemTable::new([
-        (COIN, def(50, 1, &[])),
-        (HOOD, def(1, 100, &["head"])),
-        (KNIFE, def(1, 150, &["main hand"])),
-    ])
-    .expect("valid table")
+    let items = vec![
+        item("coin", 1, 50, "money"),
+        item("knife", 150, 1, "blade"),
+        item("gem", 5, 10, "money"),
+    ];
+    let all = Catalog::new(items).expect("valid items");
+    all.tagged(|item| vec![item.kind.to_owned()])
 }
 
-/// Runs the script for `ticks` ticks and returns the dump after each.
-fn run(ticks: u64) -> Vec<String> {
-    let t = table();
-    let mut sim = Sim::new(5);
-    let (_, hero) = sim.spawn((
-        Inventory::<u16>::fixed(3, Some(400)),
-        Equipment::<u16>::new(&["head", "main hand"]),
-    ));
-    let (_, chest) = sim.spawn((Inventory::<u16>::unbounded(None),));
-    let mut log = ItemLog::new();
-    let mut dumps = Vec::new();
+/// Runs the script for `ticks` ticks and returns the state after each.
+fn run(ticks: u8) -> Vec<String> {
+    let all = catalog();
+    let drops = r#"{"chest": All([
+        Items("coin", 10, 20),
+        Chance(0.5, Item("gem")),
+    ])}"#;
+    let drops: BTreeMap<String, Drops> = ron::from_str(drops).expect("valid drops");
+    let tables = Tables::new(&drops, &all).expect("the items exist");
+    let mut rng = Rng::new(5);
+    let mut chest: Container<u8> = Container::loose(None);
+    let mut pack: Container<u8> = Container::open(3);
+    pack.set_limit(Some(400));
+    let blade = Slot::new(Rule::Tag("blade".to_owned()), Some(1));
+    let mut worn: Equipment<u8> = Equipment::new([("hand", blade)]);
+    let mut log = ChangeLog::new();
+    let mut states = Vec::new();
     for tick in 0..ticks {
         log.clear();
-        let he = sim.entity(hero).expect("hero lives");
-        let ce = sim.entity(chest).expect("chest lives");
-        let get =
-            |e| Inventory::clone(&sim.world.get::<&Inventory<u16>>(e).expect("has inventory"));
-        let (mut inv, mut box_) = (get(he), get(ce));
-        let mut eq =
-            Equipment::clone(&sim.world.get::<&Equipment<u16>>(he).expect("has equipment"));
-        let (inv, box_) = (&mut inv, &mut box_);
         match tick % 4 {
             0 => {
-                let knife = Stack {
-                    item: KNIFE,
-                    count: 1,
-                    data: Some(u16::try_from(tick).expect("short run")),
-                };
-                let coins = log.pick_up(&t, hero, inv, Stack::new(COIN, 20));
-                assert_eq!(coins, Ok(None), "tick {tick}: coins fit");
-                let knife = log.pick_up(&t, hero, inv, knife);
-                assert_eq!(knife, Ok(None), "tick {tick}: knife fits");
+                let loot = tables.roll("chest", &mut rng).expect("there is a table");
+                for stack in loot {
+                    log.watch("chest", &mut chest, |chest| chest.put(&all, stack))
+                        .expect("loose goods have no limit");
+                }
             }
             1 => {
-                let moved = inv.move_to(&t, 0, Some(10), box_);
-                assert_eq!(moved, Ok(10), "tick {tick}");
+                let knife = Stack {
+                    data: Some(tick),
+                    ..Stack::new(KNIFE, 1)
+                };
+                log.watch("pack", &mut pack, |pack| pack.put(&all, knife))
+                    .expect("the knife fits");
+                log.watch("pack", &mut pack, |pack| {
+                    chest.move_to(&all, pack, COIN, 10)
+                });
             }
             2 => {
-                // The newest knife; from the second round on the hand is occupied.
-                let at = inv
-                    .slots()
-                    .iter()
-                    .rposition(|s| s.as_ref().is_some_and(|s| s.item == KNIFE))
-                    .expect("a knife was picked up");
-                assert_eq!(eq.get("main hand").is_some(), tick > 2, "tick {tick}");
-                eq.equip(&t, "main hand", inv, at)
-                    .expect("knife fits the hand");
+                let knife = |slot: &Slot<u8>| slot.stack.is_some_and(|held| held.item == KNIFE);
+                let at = pack.slots().iter().position(knife);
+                let at = at.expect("a knife was picked up");
+                log.watch("hand", &mut worn, |worn| {
+                    worn.equip(&all, "hand", &mut pack, at)
+                })
+                .expect("a knife goes in the hand");
             }
             _ => {
-                let dropped = log.drop_from(hero, box_, 0, 5);
-                assert_eq!(dropped, Ok(Stack::new(COIN, 5)), "tick {tick}");
-                inv.sort(&t, |s, _| s.item);
+                // The last knife is of no more use.
+                let old = pack.count(KNIFE);
+                pack.take(KNIFE, old).expect("it was counted");
+                pack.arrange(&all, |stack| stack.item)
+                    .expect("it all fitted before");
             }
         }
-        let (inv, box_) = (inv.clone(), box_.clone());
-        *sim.world
-            .get::<&mut Inventory<u16>>(he)
-            .expect("has inventory") = inv;
-        *sim.world
-            .get::<&mut Inventory<u16>>(ce)
-            .expect("has inventory") = box_;
-        *sim.world
-            .get::<&mut Equipment<u16>>(he)
-            .expect("has equipment") = eq;
-        sim.tick.0 += 1;
-        let mut dump = Dump::new(&sim);
-        log.dump::<u16>(&sim, &mut dump).expect("dumps");
-        dumps.push(dump.finish());
+        let state = (&chest, &pack, &worn, &log);
+        states.push(ron::to_string(&state).expect("it is plain data"));
     }
-    dumps
+    states
 }
 
 #[test]
 fn scripted_items_replay_identically() {
-    let a = run(12);
-    assert_eq!(a, run(12));
-    let last = a.last().expect("ran");
-    for want in [
-        "\"Inventory\":",
-        "\"Equipment\":",
-        "\"items\":",
-        "main hand",
-    ] {
-        assert!(last.contains(want), "{want} in\n{last}");
-    }
-    // Pinned so a behaviour change shows up as a diff.
-    let third = &a[2];
-    assert!(
-        third.contains("(name: \"main hand\", item: Some((item: (3), count: 1, data: Some(0))))"),
-        "{third}"
-    );
-    // Tick 10 swapped knife 8 into the hand; knives 0 and 4 went back to the pack.
-    assert!(
-        last.contains("(name: \"main hand\", item: Some((item: (3), count: 1, data: Some(8))))"),
-        "{last}"
-    );
-    for knife in [0, 4] {
-        let want = format!("Some((item: (3), count: 1, data: Some({knife})))");
-        assert!(last.contains(&want), "{want} in\n{last}");
-    }
+    let first = run(12);
+    assert_eq!(first, run(12));
+    // Pinned so a change in what happens or how it is saved shows up here.
+    let want = [
+        r#"(slots:[(rule:Any,stack:Some((item:(0),count:13)))],loose:true,limit:None)"#,
+        r#"(slots:[(rule:Any,stack:Some((item:(0),count:20))),(rule:Any,stack:Some((item:(1),count:1,data:Some(5)))),(rule:Any)],loose:false,limit:Some(400))"#,
+        r#"(names:["hand"],container:(slots:[(rule:Tag("blade"),most:Some(1),stack:Some((item:(1),count:1,data:Some(1))))],loose:false,limit:None))"#,
+        r#"(changes:[(who:"pack",item:(1),before:0,after:1),(who:"pack",item:(0),before:10,after:20)])"#,
+    ];
+    assert_eq!(first[5], format!("({})", want.join(",")));
 }

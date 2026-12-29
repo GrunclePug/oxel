@@ -19,6 +19,8 @@ fn staff(poser: &HeldPoser, clip: oxel_asset::AnimId, tick: f64) -> ((DVec3, DQu
     let held = ITEMS
         .get(STAFF)
         .expect("the staff is an item")
+        .kind
+        .look
         .held
         .clone()
         .expect("the staff is held");

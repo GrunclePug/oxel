@@ -198,13 +198,13 @@ use oxel_core::snapshot::Sky;
 use oxel_core::{
     Action, AnimState, Attached, BodyView, CameraState, Carry, Clip, Dump, DumpError, EntityKey,
     Environment, Game, GameState, InputFrame, Instance, InstanceFlags, PointLight, Registry,
-    SaveError, SaveKind, SceneSource, Sim, Skinned, Snapshot, SoundEvent, TICK_DT, Tick, flicker,
-    scene::EDGE,
+    SaveError, SaveFile, SaveKind, SceneSource, Sim, Skinned, Snapshot, SoundEvent, TICK_DT, Tick,
+    flicker, scene::EDGE,
 };
 use oxel_physics::{Capsule, Physics};
 use oxel_water::{Area, Pool, Water, WaterBody};
 use oxel_world::{Door, Indoors, InteriorSpace};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// A camera at `from` looking at `to`.
 pub fn look_at(from: DVec3, to: DVec3) -> CameraState {
@@ -580,9 +580,6 @@ struct DemoSave {
     /// Metres walked since the last footstep.
     #[serde(default)]
     stride: f64,
-    /// What she wears and carries; saves from before default to her travel clothes.
-    #[serde(default)]
-    outfit: outfit::Outfit,
     /// The village: `None` never visited, else whether she is there.
     #[serde(default)]
     village: Option<bool>,
@@ -591,9 +588,22 @@ struct DemoSave {
     village_clock: Option<npc::VillageClock>,
 }
 
+/// The outfit within `DemoSave` in saves of version 1. It is a state of its own
+/// since. Before that, saves had none and she wore her travel clothes.
+#[derive(Deserialize)]
+struct DemoSaveV1 {
+    #[serde(default, deserialize_with = "some")]
+    outfit: Option<outfit::OutfitV1>,
+}
+
+/// Reads a value that may be missing but isn't written as an option.
+fn some<'de, T: Deserialize<'de>, D: Deserializer<'de>>(input: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
+}
+
 const KIND: SaveKind = SaveKind {
     game: "oxel-demo",
-    version: 1,
+    version: 2,
 };
 
 /// The demo game.
@@ -955,11 +965,21 @@ impl Game for Demo {
                 swing: self.swing.clone(),
                 wet: self.wet,
                 stride: self.stride,
-                outfit: self.outfit.clone(),
                 village: self.village,
                 village_clock: self.village_clock,
             },
-        )
+        )?;
+        out.put("outfit", &self.outfit)
+    }
+
+    fn migrate(save: &mut SaveFile) -> Result<(), SaveError> {
+        if save.version == 1 {
+            let old: DemoSaveV1 = save.get_state("demo")?;
+            let outfit = old.outfit.map(outfit::Outfit::from).unwrap_or_default();
+            save.put_state("outfit", &outfit)?;
+            save.version = 2;
+        }
+        Ok(())
     }
 
     fn load(
@@ -1028,7 +1048,7 @@ impl Game for Demo {
             wet: save.wet,
             stride: save.stride,
             sounds: Vec::new(),
-            outfit: save.outfit,
+            outfit: state.get("outfit")?,
             village: save.village,
             indoors: Indoors::default(),
             light_scale: 1.0,
@@ -1259,7 +1279,7 @@ impl Game for Demo {
                 });
                 // What her equipment holds, in her hands. Keys count down
                 // from the top, where the simulation never reaches.
-                for (n, (_, held)) in (0u64..).zip(self.outfit.equipment.held(&outfit::ITEMS)) {
+                for (n, (_, held)) in (0u64..).zip(self.outfit.held()) {
                     out.attached.push(Attached {
                         instance: Instance {
                             key: EntityKey(u64::MAX - n),

@@ -88,6 +88,7 @@ To render a frame and save the final state without a window, replay the bundled 
 | Make a 2D game | [Tiles, sprites and light](docs/2d.md) |
 | Create a scene or character | [Asset formats and previews](docs/assets.md) · [Bodies](docs/bodies.md) · [Creatures](docs/creatures.md) · [Animation events](docs/animation-events.md) |
 | Generate a world and find routes | [Terrain](docs/terrain.md) · [Navigation](docs/nav.md) |
+| Hold items, fluids and loot | [Inventory](docs/inventory.md) |
 | Add life skills | [Crafting](docs/crafting.md) · [Gathering](docs/gathering.md) · [Fishing](docs/fishing.md) |
 | Drive on simulated ground, water and snow | [The lab](games/lab/README.md) · [Its crates](docs/crates.md#simulation-crates) |
 | Work on visuals | [Rendering, ray tracing and pixel stability](docs/rendering.md) |

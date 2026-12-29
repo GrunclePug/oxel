@@ -2,7 +2,7 @@
 use crate::SkillError;
 use crate::recipe::{Quantity, Recipe as AssetRecipe, RecipeId};
 use oxel_core::{Dump, DumpError, EntityKey, Registry, Sim};
-use oxel_inventory::{Inventory, ItemError, ItemId, ItemTable, Stack};
+use oxel_inventory::{Catalog, Container, ItemId, Stack, TradeError};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,16 +12,16 @@ pub struct Recipe {
     /// Asset identity, recorded in events.
     pub id: RecipeId,
     /// Ordered input quantities.
-    pub inputs: Vec<(ItemId, u32)>,
+    pub inputs: Vec<(ItemId, u64)>,
     /// Ordered output quantities.
-    pub outputs: Vec<(ItemId, u32)>,
+    pub outputs: Vec<(ItemId, u64)>,
     /// Required station kind.
     pub station: Option<String>,
     /// Ticks to completion.
     pub duration: u64,
 }
 impl Recipe {
-    /// Resolve text names through the game's authoritative table.
+    /// Resolve text names through the game's catalog.
     ///
     /// # Errors
     /// Returns the missing name, or a malformed recipe error.
@@ -59,12 +59,13 @@ impl Recipe {
             let mut total = BTreeMap::<ItemId, u64>::new();
             for &(id, count) in qs {
                 if count == 0 {
-                    return Err(ItemError::ZeroCount.into());
+                    return Err(SkillError::InvalidRecipe);
                 }
                 if !seen.insert(id) && index == 0 {
                     return Err(SkillError::InvalidRecipe);
                 }
-                *total.entry(id).or_default() += u64::from(count);
+                let sum = total.entry(id).or_default();
+                *sum = sum.saturating_add(count);
             }
             totals.push(total);
         }
@@ -73,53 +74,54 @@ impl Recipe {
         }
         Ok(())
     }
-    fn check<K>(&self, table: &ItemTable<K>, station: Option<&str>) -> Result<(), SkillError> {
+    fn check<K>(&self, items: &Catalog<K>, station: Option<&str>) -> Result<(), SkillError> {
         self.validate()?;
         if self.station.as_deref().is_some_and(|s| Some(s) != station) {
             return Err(SkillError::WrongStation);
         }
         for &(id, _) in self.inputs.iter().chain(&self.outputs) {
-            table.get(id)?;
+            if items.get(id).is_none() {
+                return Err(SkillError::UnknownItem(id));
+            }
         }
         Ok(())
     }
 }
 fn take<D: Clone + PartialEq>(
-    inv: &mut Inventory<D>,
+    inv: &mut Container<D>,
     recipe: &Recipe,
-) -> Result<Vec<Stack<D>>, SkillError> {
+) -> Result<Vec<Stack<D>>, TradeError> {
     let mut taken = Vec::new();
     for &(id, count) in &recipe.inputs {
-        taken.extend(inv.remove(id, count)?);
+        taken.extend(inv.take_out(id, count)?);
     }
     Ok(taken)
 }
 fn produce<K, D: Clone + PartialEq>(
-    inv: &mut Inventory<D>,
-    table: &ItemTable<K>,
+    inv: &mut Container<D>,
+    items: &Catalog<K>,
     recipe: &Recipe,
-) -> Result<(), SkillError> {
+) -> Result<(), TradeError> {
     for &(id, count) in &recipe.outputs {
-        if inv.add(table, Stack::new(id, count))?.is_some() {
-            return Err(ItemError::NoRoom.into());
-        }
+        inv.make(items, Stack::new(id, count))?;
     }
     Ok(())
 }
-/// Craft a whole recipe, counting capacity after input removal.
+/// Craft a whole recipe, counting capacity after input removal. Outputs may go
+/// to slots with [`oxel_inventory::Rule::Output`], as in a machine.
 ///
 /// # Errors
 /// Returns item, station or capacity errors; inventory stays byte-identical on failure.
 pub fn craft<K, D: Clone + PartialEq>(
-    inv: &mut Inventory<D>,
-    table: &ItemTable<K>,
+    inv: &mut Container<D>,
+    items: &Catalog<K>,
     recipe: &Recipe,
     station: Option<&str>,
 ) -> Result<(), SkillError> {
-    recipe.check(table, station)?;
+    recipe.check(items, station)?;
     let mut staged = inv.clone();
     take(&mut staged, recipe)?;
-    produce(&mut staged, table, recipe)?;
+    produce(&mut staged, items, recipe)?;
     *inv = staged;
     Ok(())
 }
@@ -132,7 +134,7 @@ pub struct Crafted {
     /// Recipe asset identity.
     pub recipe: RecipeId,
     /// Actual quantities produced.
-    pub outputs: Vec<(ItemId, u32)>,
+    pub outputs: Vec<(ItemId, u64)>,
 }
 /// Ordered crafting events, cleared by the game each tick.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,12 +164,12 @@ impl CraftLog {
     pub fn craft<K, D: Clone + PartialEq>(
         &mut self,
         crafter: EntityKey,
-        inv: &mut Inventory<D>,
-        table: &ItemTable<K>,
+        inv: &mut Container<D>,
+        items: &Catalog<K>,
         recipe: &Recipe,
         station: Option<&str>,
     ) -> Result<(), SkillError> {
-        craft(inv, table, recipe, station)?;
+        craft(inv, items, recipe, station)?;
         self.record(crafter, recipe);
         Ok(())
     }
@@ -210,15 +212,15 @@ impl<D: Clone + PartialEq> Crafting<D> {
     /// Busy, station, invalid recipe or missing input; no state changes on error.
     pub fn start<K>(
         &mut self,
-        inv: &mut Inventory<D>,
-        table: &ItemTable<K>,
+        inv: &mut Container<D>,
+        items: &Catalog<K>,
         recipe: &Recipe,
         station: Option<&str>,
     ) -> Result<(), SkillError> {
         if !matches!(self, Self::Idle) {
             return Err(SkillError::CraftBusy);
         }
-        recipe.check(table, station)?;
+        recipe.check(items, station)?;
         let mut staged = inv.clone();
         let taken = take(&mut staged, recipe)?;
         *inv = staged;
@@ -239,12 +241,12 @@ impl<D: Clone + PartialEq> Crafting<D> {
     /// Refunds are explicitly retried by the game with [`Self::refund`].
     ///
     /// # Errors
-    /// Capacity or unknown output item on completion; inputs remain in pending refund.
+    /// Capacity on completion; inputs remain in pending refund.
     pub fn tick<K>(
         &mut self,
         crafter: EntityKey,
-        inv: &mut Inventory<D>,
-        table: &ItemTable<K>,
+        inv: &mut Container<D>,
+        items: &Catalog<K>,
         log: &mut CraftLog,
     ) -> Result<(), SkillError> {
         let Self::Working {
@@ -260,9 +262,9 @@ impl<D: Clone + PartialEq> Crafting<D> {
             return Ok(());
         }
         let mut staged = inv.clone();
-        if let Err(error) = produce(&mut staged, table, recipe) {
+        if let Err(error) = produce(&mut staged, items, recipe) {
             *self = Self::Refund(std::mem::take(taken));
-            return Err(error);
+            return Err(error.into());
         }
         *inv = staged;
         log.record(crafter, recipe);
@@ -270,31 +272,17 @@ impl<D: Clone + PartialEq> Crafting<D> {
         Ok(())
     }
     /// Deliver as much pending refund as fits, retaining every leftover in order.
-    ///
-    /// # Errors
-    /// Unknown item or malformed stack; no inventory or progress changes on error.
-    pub fn refund<K>(
-        &mut self,
-        inv: &mut Inventory<D>,
-        table: &ItemTable<K>,
-    ) -> Result<(), SkillError> {
+    pub fn refund<K>(&mut self, inv: &mut Container<D>, items: &Catalog<K>) {
         let Self::Refund(stacks) = self else {
-            return Ok(());
+            return;
         };
-        let mut staged = inv.clone();
-        let mut pending = Vec::new();
-        for stack in stacks.iter() {
-            if let Some(left) = staged.add(table, stack.clone())? {
-                pending.push(left);
-            }
+        stacks.retain_mut(|stack| {
+            stack.count -= inv.put_some(items, stack.clone());
+            stack.count > 0
+        });
+        if stacks.is_empty() {
+            *self = Self::Idle;
         }
-        *inv = staged;
-        *self = if pending.is_empty() {
-            Self::Idle
-        } else {
-            Self::Refund(pending)
-        };
-        Ok(())
     }
 }
 /// Register a game's crafting component for exact saves.

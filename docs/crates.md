@@ -6,7 +6,7 @@ Start with the smallest set your game uses. The [demo manifest](../games/demo/Ca
 | --- | --- | --- |
 | `oxel-core` | Fixed ticks, ECS, seeded RNG, input, snapshots, saves and replays | `water` for snapshot bodies, `weather` for conditions and the weather process |
 | `oxel-asset` | Text types, typed IDs, scene data and RNG | `runtime` for built assets, `pipeline` (default) adds validation and glTF and PNG import |
-| `oxel-inventory` | Item tables, stacks and equipment | `events` for pickups, drops and dumps, `visuals` for garments and held models (both default) |
+| `oxel-inventory` | [Containers, equipment, tanks](inventory.md) and a log of what they gain and lose | `drops` for drop tables, `visuals` for garments and held models (both default) |
 | `oxel-quests` | Quest progress, dialogue, journals and story validation, usable on its own | |
 | `oxel-lifeskill` | Crafting and gathering with inventory | `fishing` (default) adds fishing and water |
 | `oxel-combat` | Health and ordered damage | `physics` for melee, projectiles and drawn weapons |
@@ -78,7 +78,7 @@ Run `make example-game`. The [counter](../examples/game.rs) implements `Game` wi
 
 ## Connecting systems
 
-For a standalone inventory, set `default-features = false` on `oxel-inventory`. Construct items with `ItemDef::new(max_stack, weight, kind)` so they work whether another crate enables equipment visuals or not. The [inventory example](../examples/inventory.rs) uses this build. For crafting and gathering without water, turn off default features on `oxel-lifeskill` too.
+For a standalone inventory, set `default-features = false` on `oxel-inventory`. The [inventory example](../examples/inventory.rs) uses this build. For crafting and gathering without water, turn off default features on `oxel-lifeskill` too.
 
 For a game with inventory and quests, depend on `oxel-inventory` and `oxel-quests`. The game passes item counts to `QuestManager` and delivers rewards through a callback. A game with location or dialogue objectives alone can use `oxel-quests` by itself.
 
@@ -106,7 +106,7 @@ For each kind of data you use, add the corresponding crate to both `[dependencie
 | Quests or dialogue | `oxel_quests::build::compile("assets", None)` | `quests.rs` |
 | Recipes or gathering | `oxel_lifeskill::build::compile("assets", &items, &stations)` | `lifeskill.rs` |
 
-Pass `Some(&items)` to the quest compiler to check item references against the game's table. The quest compiler reads NPC keys from `assets/story-catalog.ron`. With `None` it reads item names there too. For a quest with no NPCs or items the catalog is simply `(npcs: [])`. Inventory alone needs no build step.
+Pass `Some(&items)` to the quest compiler to check item references against the game's catalog. The quest compiler reads NPC keys from `assets/story-catalog.ron`. With `None` it reads item names there too. For a quest with no NPCs or items the catalog is simply `(npcs: [])`. Inventory alone needs no build step.
 
 ## Client features
 

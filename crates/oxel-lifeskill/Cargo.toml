@@ -16,7 +16,7 @@ fishing = ["dep:oxel-asset", "dep:oxel-water"]
 oxel-water = { workspace = true, optional = true }
 oxel-asset = { workspace = true, optional = true, features = ["runtime"] }
 oxel-core.workspace = true
-oxel-inventory = { workspace = true, features = ["events"] }
+oxel-inventory.workspace = true
 ron.workspace = true
 serde.workspace = true
 thiserror.workspace = true

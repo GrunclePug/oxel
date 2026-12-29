@@ -1,8 +1,8 @@
 use oxel_core::{Sim, glam::DVec3};
-use oxel_inventory::{Inventory, ItemDef, ItemId, ItemLog, ItemTable};
+use oxel_inventory::{Catalog, ChangeLog, Container, Item, ItemId};
 use oxel_lifeskill::gather::*;
 
-fn fixture() -> (ResourceNode, oxel_core::EntityKey, ItemTable<()>) {
+fn fixture() -> (ResourceNode, oxel_core::EntityKey, Catalog<()>) {
     let mut sim = Sim::new(1);
     let (_, who) = sim.spawn(());
     let kind = parse("node.ron", "(yields:[(item:\"berry\",weight:1,min:2,max:4)],range:2.0,duration:3,harvests:1,respawn_hours:2.0)", &["berry"]).expect("valid berry node");
@@ -16,16 +16,21 @@ fn fixture() -> (ResourceNode, oxel_core::EntityKey, ItemTable<()>) {
         kind,
         42,
     );
-    let table =
-        ItemTable::new([(ItemId(0), ItemDef::new(3, 1, ()))]).expect("valid berry item table");
+    let table = Catalog::new(vec![Item {
+        name: "berry".to_owned(),
+        weight: 1,
+        stack: Some(3),
+        kind: (),
+    }])
+    .expect("valid berry item");
     (node, who, table)
 }
 
 #[test]
 fn unresolved_yield_reports_gathering_error() {
     let (mut node, who, table) = fixture();
-    let mut inv = Inventory::<()>::unbounded(None);
-    let mut log = ItemLog::default();
+    let mut inv = Container::<()>::loose(None);
+    let mut log = ChangeLog::new();
     assert!(node.start(who, DVec3::ZERO, 0.0));
     for _ in 0..2 {
         node.tick(who, DVec3::ZERO, &mut inv, &table, &mut log, |_| None)
@@ -41,8 +46,8 @@ fn unresolved_yield_reports_gathering_error() {
 #[test]
 fn duration_seed_save_depletion_and_streaming() {
     let (mut node, who, table) = fixture();
-    let mut inv = Inventory::<()>::unbounded(None);
-    let mut log = ItemLog::default();
+    let mut inv = Container::<()>::loose(None);
+    let mut log = ChangeLog::new();
     assert!(node.start(who, DVec3::ZERO, 10.0));
     node.tick(who, DVec3::ZERO, &mut inv, &table, &mut log, |_| {
         Some(ItemId(0))
@@ -85,8 +90,9 @@ fn duration_seed_save_depletion_and_streaming() {
 #[test]
 fn range_cancel_partial_delivery_and_atomic_failure() {
     let (mut node, who, table) = fixture();
-    let mut inv = Inventory::<()>::fixed(1, Some(1));
-    let mut log = ItemLog::default();
+    let mut inv = Container::<()>::open(1);
+    inv.set_limit(Some(1));
+    let mut log = ChangeLog::new();
     assert!(!node.start(who, DVec3::X * 3.0, 0.0));
     assert!(node.start(who, DVec3::ZERO, 0.0));
     node.cancel(who);
@@ -94,7 +100,7 @@ fn range_cancel_partial_delivery_and_atomic_failure() {
         Some(ItemId(0))
     })
     .unwrap();
-    assert!(log.events().is_empty());
+    assert!(log.changes().is_empty());
     node.start(who, DVec3::ZERO, 0.0);
     node.tick(who, DVec3::X * 3.0, &mut inv, &table, &mut log, |_| {
         Some(ItemId(0))
@@ -124,7 +130,7 @@ fn range_cancel_partial_delivery_and_atomic_failure() {
         .unwrap();
     assert_eq!(inv.count(ItemId(0)), 1);
     assert!((1..=3).contains(&left.count));
-    assert_eq!(log.events().len(), 1);
+    assert_eq!(log.changes().len(), 1);
     assert_eq!(node.remaining, 0);
     node.refresh(2.0);
     node.start(who, DVec3::ZERO, 2.0);
@@ -141,14 +147,14 @@ fn range_cancel_partial_delivery_and_atomic_failure() {
         .unwrap()
         .unwrap();
     assert!((2..=4).contains(&left.count));
-    assert_eq!(log.events().len(), 1);
+    assert_eq!(log.changes().len(), 1);
 }
 
 #[test]
 fn registered_component_and_store_save_with_exact_dump() {
     let (mut node, who, table) = fixture();
-    let mut inv = Inventory::<()>::unbounded(None);
-    let mut log = ItemLog::default();
+    let mut inv = Container::<()>::loose(None);
+    let mut log = ChangeLog::new();
     node.start(who, DVec3::ZERO, 5.0);
     node.tick(who, DVec3::ZERO, &mut inv, &table, &mut log, |_| {
         Some(ItemId(0))

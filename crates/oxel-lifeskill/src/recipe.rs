@@ -8,13 +8,13 @@ use std::path::Path;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecipeId(pub u32);
 
-/// A quantity named by the game's item table.
+/// A quantity of an item, by its name in the game's catalog.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Quantity {
     /// Game item name.
     pub item: String,
     /// Positive number of items.
-    pub count: u32,
+    pub count: u64,
 }
 
 /// A recipe whose names are resolved by the game, independent of engine item IDs.
@@ -62,7 +62,8 @@ pub fn parse(path: &str, text: &str, items: &[&str], stations: &[&str]) -> Resul
             if !seen.insert(&q.item) && kind == "inputs" {
                 return Err(error(&format!("/{kind}/{i}/item"), "duplicate input"));
             }
-            *total.entry(&q.item).or_default() += u64::from(q.count);
+            let sum = total.entry(&q.item).or_default();
+            *sum = sum.saturating_add(q.count);
         }
         totals.push(total);
     }

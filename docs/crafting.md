@@ -22,20 +22,21 @@ and zero means instant. Repeated output items are allowed and added in file orde
 
 `assets::recipes()` returns the validated definitions in ID order. Resolve each
 with `oxel_lifeskill::crafting::Recipe::resolve(id, asset, lookup)`, where `lookup`
-uses the same item table that supplied build names. Runtime resolution avoids a
+uses the same item list that supplied build names. Runtime resolution avoids a
 second generated item ID mapping that could drift from game definitions.
 
 `crafting::craft` stages input removal and output addition on an inventory copy,
-then commits only when every output fits. It checks the station and item table
+then commits only when every output fits. It checks the station and items
 before mutating anything. It can apply any recipe immediately; games dispatch
 zero-duration recipes here and timed recipes through `Crafting::start`.
 `CraftLog::craft` also records the successful transaction. Produced stacks have
-no per-stack data; consumed stacks preserve data when held for refunds.
+no per-stack data; consumed stacks preserve data when held for refunds. The
+inventory can be any `Container`. A machine's outputs go to its `Rule::Output` slots.
 
 `Crafting<D>` is a component with `Idle`, `Working` and `Refund` states. Starting
 checks the station once and holds exact input stacks outside the pack. Call
 `tick` once per simulation tick. Completion stages all outputs; if they no longer
-fit, it returns `SkillError::Inventory(ItemError::NoRoom)`, commits no outputs
+fit, it returns `SkillError::Inventory(TradeError::NoRoom)`, commits no outputs
 and switches to a refund. `cancel`
 also switches to a refund. Call `refund` to return whatever fits. Leftovers stay
 in the component, with their data intact, until a later explicit retry succeeds.
@@ -46,7 +47,7 @@ keeps duration and outputs stable across balance changes.
 Use `crafting::register::<D>(&mut registry)` for saves and
 `log.dump::<D>(sim, dump)` for the `Crafting` components and `crafting` event
 resource. Save `CraftLog` through `GameState` if events must also survive a load;
-clear it at the start of each tick, like `ItemLog`.
+clear it at the start of each tick, like an inventory's `ChangeLog`.
 
 Craft a token at the hearth with the [demo script](../games/demo/data/craft-script.ron).
 `Craft` waits for a timed recipe to finish. `Start` exposes progress and refunds

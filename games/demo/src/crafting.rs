@@ -1,6 +1,6 @@
 //! A standalone hearth crafting scenario, driven by a saved text script.
 use oxel_core::{Dump, Sim};
-use oxel_inventory::{Inventory, Stack};
+use oxel_inventory::{Container, Stack, TradeError};
 use oxel_lifeskill::crafting::{CraftLog, Crafting, Recipe};
 use serde::Deserialize;
 
@@ -10,9 +10,9 @@ use crate::{assets, outfit};
 #[derive(Clone, Debug, Deserialize)]
 pub enum Step {
     /// Put a game item in the pack.
-    Add(String, u32),
+    Add(String, u64),
     /// Take an item out of the pack.
-    Remove(String, u32),
+    Remove(String, u64),
     /// Attempt a recipe, waiting its fixed ticks when timed.
     Craft(String),
     /// Start timed work at the hearth.
@@ -33,8 +33,8 @@ pub enum Step {
 pub fn run(script: &str) -> anyhow::Result<Vec<String>> {
     let steps: Vec<Step> = ron::from_str(script)?;
     let mut sim = Sim::new(100);
-    let (_, key) = sim.spawn((Inventory::<u32>::fixed(1, None), Crafting::<u32>::default()));
-    let mut inv = Inventory::<u32>::fixed(1, None);
+    let (_, key) = sim.spawn((Container::<u32>::open(1), Crafting::<u32>::default()));
+    let mut inv = Container::<u32>::open(1);
     let mut progress = Crafting::<u32>::default();
     let mut log = CraftLog::default();
     let mut dumps = Vec::new();
@@ -59,19 +59,9 @@ pub fn run(script: &str) -> anyhow::Result<Vec<String>> {
         };
         let result = match step {
             Step::Add(name, count) => inv
-                .add(&outfit::ITEMS, Stack::new(item(&name)?, count))
-                .and_then(|left| {
-                    if left.is_some() {
-                        Err(oxel_inventory::ItemError::NoRoom)
-                    } else {
-                        Ok(())
-                    }
-                })
-                .map_err(Into::into),
-            Step::Remove(name, count) => inv
-                .remove(item(&name)?, count)
-                .map(|_| ())
-                .map_err(Into::into),
+                .put(&outfit::ITEMS, Stack::new(item(&name)?, count))
+                .map_err(|full| TradeError::from(full).into()),
+            Step::Remove(name, count) => inv.take(item(&name)?, count).map_err(Into::into),
             Step::Craft(name) => {
                 anyhow::ensure!(
                     !matches!(progress, Crafting::Working { .. }),
@@ -119,16 +109,19 @@ pub fn run(script: &str) -> anyhow::Result<Vec<String>> {
                 progress.cancel();
                 Ok(())
             }
-            Step::Refund => progress.refund(&mut inv, &outfit::ITEMS),
+            Step::Refund => {
+                progress.refund(&mut inv, &outfit::ITEMS);
+                Ok(())
+            }
         };
         if let Err(e) = result {
             errors.push(e.to_string());
         }
         let entity = sim.entity(key).expect("scenario entity exists");
-        *sim.world.get::<&mut Inventory<u32>>(entity)? = inv.clone();
+        *sim.world.get::<&mut Container<u32>>(entity)? = inv.clone();
         *sim.world.get::<&mut Crafting<u32>>(entity)? = progress.clone();
         let mut dump = Dump::new(&sim);
-        dump.component::<Inventory<u32>>(&sim, "Inventory")?;
+        dump.component::<Container<u32>>(&sim, "Inventory")?;
         log.dump::<u32>(&sim, &mut dump)?;
         dump.resource("station", &"hearth")?;
         dump.resource("errors", &errors)?;

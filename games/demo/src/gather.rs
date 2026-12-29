@@ -1,8 +1,8 @@
 //! Isolated village resource scenario with a cumulative clock and saved node store.
 use crate::{assets, outfit};
 use oxel_core::glam::DVec3;
-use oxel_core::{Dump, Sim};
-use oxel_inventory::{Inventory, ItemLog};
+use oxel_core::{Dump, EntityKey, Sim};
+use oxel_inventory::{ChangeLog, Container, Stack};
 use oxel_lifeskill::gather::{NodeKey, NodeStore, ResourceNode};
 use serde::{Deserialize, Serialize};
 
@@ -38,9 +38,9 @@ pub enum Step {
 struct State {
     clock: GatherClock,
     store: NodeStore,
-    pack: Inventory<u32>,
-    log: ItemLog,
-    drops: Vec<oxel_inventory::Stack<u32>>,
+    pack: Container<u32>,
+    log: ChangeLog<EntityKey>,
+    drops: Vec<Stack<u32>>,
 }
 
 /// Replay two independently authored node kinds beside the village.
@@ -53,11 +53,13 @@ pub fn run(script: &str) -> anyhow::Result<Vec<String>> {
     let mut sim = Sim::new(101);
     let (_, who) = sim.spawn(());
     let pos = DVec3::new(2050.0, 0.0, 2.0);
+    let mut pack = Container::open(1);
+    pack.set_limit(Some(30));
     let mut state = State {
         clock: GatherClock::default(),
         store: NodeStore::default(),
-        pack: Inventory::fixed(1, Some(30)),
-        log: ItemLog::default(),
+        pack,
+        log: ChangeLog::new(),
         drops: Vec::new(),
     };
     let mut keys = Vec::new();

@@ -26,7 +26,7 @@ oxel-app = { workspace = true, features = ["audio", "generated-terrain"], option
 oxel-render = { workspace = true, optional = true }
 oxel-asset = { workspace = true, features = ["pipeline"] }
 oxel-core = { workspace = true, features = ["water", "weather"] }
-oxel-inventory = { workspace = true, features = ["events", "visuals"] }
+oxel-inventory = { workspace = true, features = ["visuals"] }
 oxel-lifeskill.workspace = true
 oxel-quests.workspace = true
 oxel-physics = { workspace = true, features = ["doors"] }
@@ -43,7 +43,7 @@ serde.workspace = true
 [build-dependencies]
 oxel-npc = { workspace = true, features = ["hostile"] }
 oxel-core.workspace = true
-oxel-inventory = { workspace = true, features = ["events", "visuals"] }
+oxel-inventory = { workspace = true, features = ["visuals"] }
 oxel-lifeskill.workspace = true
 oxel-quests.workspace = true
 oxel-asset = { workspace = true, features = ["pipeline"] }
