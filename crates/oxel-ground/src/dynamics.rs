@@ -1326,6 +1326,15 @@ impl Dynamics {
             let runs = |t: &Patch| {
                 t.awake > 0. || t.draining || t.jostled || t.received_drain || t.film.any()
             };
+            // Soil-free, snow-free tiles (level-invariant) can take liquid rain
+            // between exchange turns without decoupling infiltration or snow
+            // phase changes. Permeable ground and snow keep rain coupled with
+            // pores and heat on their quarter-second turn.
+            let liquid_only = precipitating
+                && forcing.snowfall_mps == 0.
+                && tile.data.iter().all(|c| {
+                    c.env.soil == [0.; 4] && c.env.snow_swe == 0. && c.env.snow_liquid == 0.
+                });
             let settled = steady
                 && !precipitating
                 && !runs(tile)
@@ -1338,6 +1347,7 @@ impl Dynamics {
             } else {
                 !steady
                     || forcing.snowfall_mps > 0.
+                    || supply.is_some_and(|s| s > 0.) && !liquid_only
                     || inlet
                     || tile.jostled
                     || tile.pace.hurries
@@ -1348,7 +1358,7 @@ impl Dynamics {
                 due || asks == Asks::All || asks == Asks::Still && settled && !tile.conducting;
             // Beside water that moves a wave may come in. That moves some of its own water.
             let known = tile.pace.holds.filter(|h| {
-                !due && !precipitating && !runs(tile) && (settled || !tile.runs || h.quiet)
+                !due && !liquid_only && !runs(tile) && (settled || !tile.runs || h.quiet)
             });
             #[cfg(test)]
             let known = known.filter(|_| asks == Asks::Few);
@@ -1368,7 +1378,8 @@ impl Dynamics {
             }
             if let Some(Holds { sums, .. }) = known {
                 [row.water, row.snow, row.sediment] = sums;
-                row.replan |= tile.rest_for(dt, precipitating);
+                let local_input = precipitating && (supply.is_some() || tile.pool.is_none());
+                row.replan |= tile.rest_for(dt, local_input);
                 tile.still += dt;
                 tile.coasts += dt;
                 row.active = !settled && (tile.thermal || tile.conducting);
@@ -1462,25 +1473,28 @@ impl Dynamics {
                         continue;
                     }
                 }
-                // The storm may move or stop before the next exchange.
-                // Charge just this step, even if heat and pores are
-                // catching up on a longer dry interval.
+                // Soil-free, snow-free tiles, snowfall and springs charge just
+                // this step; permeable or snowy ground couples accumulated rain
+                // with infiltration and heat across its quarter-second turn.
                 let at = |k: usize| {
                     let share = if on_fine || n == SIDE {
                         wx[k % SIDE] * wz[k / SIDE]
                     } else {
                         mean(&wx, k % n) * mean(&wz, k / n)
                     };
-                    let weight = share * (dt / over);
+                    let per_tick =
+                        liquid_only || forcing.snowfall_mps > 0. || supply.is_some_and(|s| s > 0.);
+                    let weight = if per_tick { share * (dt / over) } else { share };
                     Forcing {
                         rain_mps: forcing.rain_mps * weight,
                         snowfall_mps: forcing.snowfall_mps * weight,
                         ..forcing
                     }
                 };
-                // Rain enters the stock on its own clock. Between exchange
-                // turns it only dilutes the current. Pores and heat can
-                // still take the whole interval on their next turn.
+                // Soil-free, snow-free tiles take liquid rain between exchange
+                // turns without disturbing infiltration or snow phase changes.
+                // Permeable ground and snow wait for `due` so rain stays
+                // coupled with pores and heat.
                 let mut apply = |c: &mut crate::ground::GroundCell, k, area, boundary| {
                     let f = if precipitating { at(k) } else { forcing };
                     if !due {
@@ -1495,7 +1509,7 @@ impl Dynamics {
                     seeps |= c.env.soak != soak;
                     applied
                 };
-                if due || precipitating {
+                if due || liquid_only {
                     if on_fine {
                         changed |= tile.transform(i, |leaf, k| {
                             let boundary = stage.filter(|_| k % SIDE == SIDE - 1);

@@ -385,9 +385,12 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
   `a_light_shower_ends_before_the_next_weather_turn` checks station
   rain below the usual 0.01 mm weather update threshold.
 - `a_one_tick_storm_delivers_its_whole_footprint` ends the storm before the
-  next quarter-second exchange. Its volume is the rate times 729 m² times
-  the elapsed step. `the_same_storm_has_one_volume_with_a_separate_camera`
-  checks the moving footprint each step, through both rain and snow.
+  next quarter-second exchange on rock. Its volume is the rate times 729 m²
+  times the elapsed step. `rain_lies_evenly_on_a_slope_around_the_wheels` and
+  `a_tile_that_waits_for_its_turn_loses_nothing` guard that permeable soil and
+  snow keep rain coupled with infiltration and heat on their quarter-second
+  turn. `the_same_storm_has_one_volume_with_a_separate_camera` checks the moving
+  footprint across cameras through both rain and snow.
   `a_level_pool_collects_a_tapered_shower_without_starting_a_wave` checks
   the area integral over mixed pitches and the work of the face solver.
 - `a_lake_two_km_away_receives_rain_once_even_on_arrival` and

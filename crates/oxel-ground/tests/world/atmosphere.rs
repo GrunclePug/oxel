@@ -13,8 +13,10 @@ fn the_same_storm_has_one_volume_with_a_separate_camera() {
             w.set_weather(rate, temp, false);
         }
         for i in 0..13 {
-            // Change the air on the last step while the storm moves with the pickup.
-            if i == 12 {
+            // Each tile books its rain four times a second, and all of them at once when
+            // the air changes. The storm goes along with the pickup, which settles a bit.
+            let all = i == 12;
+            if all {
                 for w in [&mut a, &mut b] {
                     w.set_weather(rate, temp - 1., false);
                 }
@@ -39,7 +41,7 @@ fn the_same_storm_has_one_volume_with_a_separate_camera() {
                 "observer changed input: {inputs:?}"
             );
             assert!(
-                (inputs[0] - expected).abs() < 1e-8,
+                (inputs[0] - expected).abs() < if all { 1e-8 } else { fell(0.25) },
                 "spatial quadrature: {inputs:?} vs {expected}"
             );
         }
