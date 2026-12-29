@@ -88,14 +88,16 @@ fn trace_ray(p:vec3f,way:vec3f,what:u32,flags:u32)->RayIntersection {
 }
 const MAX_UNDERSIDE_EXIT = 1.;
 const UNDERSIDE_STEP = 0.001;
+const MAX_UNDERSIDE_STEPS = 4u;
 fn trace_to(p:vec3f,way:vec3f,what:u32,flags:u32,end:f32)->RayIntersection {
+    var hit:RayIntersection;
+    if !(end>0.) { return hit; }
     var start=0.;
     var mode=flags;
-    var hit:RayIntersection;
     // A relief hollow or deep print can sit below the coarse ray-scene triangles.
     // Advance `t_min` past immediate back-facing ground hits in one query site so
     // `hit.t` stays measured from `p`, closer actors are honoured, and register use stays flat.
-    for (var step=0u; step<4u; step++) {
+    for (var step=0u; step<MAX_UNDERSIDE_STEPS; step++) {
         var q:ray_query;
         rayQueryInitialize(&q,scene,RayDesc(mode,what,start,end,p,way));
         var i=0u;
@@ -107,18 +109,18 @@ fn trace_to(p:vec3f,way:vec3f,what:u32,flags:u32,end:f32)->RayIntersection {
         if i==MOST_CANDIDATES { rayQueryTerminate(&q); }
         hit=rayQueryGetCommittedIntersection(&q);
         if hit.kind!=RAY_QUERY_INTERSECTION_TRIANGLE
-            || hit.t>=MAX_UNDERSIDE_EXIT || !ground_underside(hit) {
+            || !(hit.t>=0. && hit.t<MAX_UNDERSIDE_EXIT) || !ground_underside(hit) {
             return hit;
         }
         if mode!=0u {
             // Switch to closest-hit from `start` so no closer actor is ever skipped.
             mode=0u;
-            continue;
-        }
-        start=hit.t+UNDERSIDE_STEP;
-        if start>=end {
-            var miss:RayIntersection;
-            return miss;
+        } else {
+            start=hit.t+UNDERSIDE_STEP;
+            if !(start>0. && start<end) {
+                var miss:RayIntersection;
+                return miss;
+            }
         }
     }
     return hit;
