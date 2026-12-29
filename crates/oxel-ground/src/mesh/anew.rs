@@ -122,6 +122,73 @@ fn drive(w: &mut Domain, throttle: f64, steer: f64) {
     );
 }
 
+/// One view follows every change, one misses a few, two pause long enough
+/// to miss the history and one of these sets off again while catching up.
+#[cfg(feature = "store")]
+#[test]
+fn a_long_saved_drive_refreshes_only_the_levels_that_fell_behind() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut w = Domain::new_empty(|_: [f64; 2]| Column::default());
+    w.open_store(dir.path().join("drive"), 7, 42, 1)?;
+    let [mut live, mut behind, mut parked, mut moving] = std::array::from_fn(|_| {
+        let mut eye = Watcher::new(120., 0);
+        eye.look(&w, Location::ZERO);
+        eye
+    });
+    let cold = live.mesh.cache.places();
+    let mut peak = 0;
+    // Move one tile at a time. Leave a raised line across the road in each row.
+    for z in 0..80 {
+        let map = &mut w.bed.map;
+        map.serial += 1;
+        for x in -8..8 {
+            let i = map.ensure([x, z], 0);
+            let t = &mut map.patches[i];
+            for c in &mut t.data[..16] {
+                c.layer.bed += 0.125;
+                c.env.water.bed += 0.125;
+            }
+            t.touch(map.serial);
+        }
+        let at = Location::at_cell(0, 16 * z);
+        live.look(&w, at);
+        peak = peak.max(live.mesh.cache.places());
+        if z % 5 == 4 {
+            behind.look(&w, at);
+            assert!(behind.mesh.cache.places() < cold, "lost five edits at {z}");
+        }
+    }
+    eprintln!("peak resampled {peak}, full {cold}");
+    assert!(peak < cold / 2, "live view rebuilt {peak} of {cold} places");
+    let end = Location::at_cell(0, 16 * 79);
+    live.compare(&w, end, "live");
+    behind.compare(&w, end, "five rows at a time");
+
+    let oldest = w.bed.map.stamps.lock().unwrap().reset_before;
+    assert!(oldest > parked.mesh.cache.serial());
+    let levels = parked.mesh.cache.levels.len();
+    let route = |n: usize| Location::at_cell(-17 * n as i128, 48 * n as i128);
+    for n in 1..=levels {
+        parked.look(&w, Location::ZERO);
+        moving.look(&w, route(n));
+        assert!(parked.mesh.cache.places() < cold / 2);
+        assert!(moving.mesh.cache.places() < cold);
+        assert_eq!(
+            parked
+                .mesh
+                .cache
+                .levels
+                .iter()
+                .map(|l| l.looked >= oldest)
+                .collect::<Vec<_>>(),
+            (0..levels).map(|i| i < n).collect::<Vec<_>>(),
+        );
+    }
+    parked.compare(&w, Location::ZERO, "parked");
+    moving.compare(&w, route(levels), "moved between expired rings");
+    Ok(())
+}
+
 /// Wheels dig in snow and soil, snow drifts, finer cells come and go, tiles go to
 /// sleep and wake up again. Then somebody jumps away and comes back.
 #[test]

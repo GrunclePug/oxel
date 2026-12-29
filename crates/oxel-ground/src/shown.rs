@@ -23,8 +23,9 @@ impl Domain {
     /// the ground as it is. What changes in the next ring shows within
     /// 1/30 s of the world's time, and in each ring after it within twice as
     /// long, up to 4/15 s. Nothing lags for longer, however rarely this is
-    /// called, and nothing at all while the world's clock stands still. Every
-    /// triangle shows one moment.
+    /// called, and nothing at all while the world's clock stands still.
+    /// If an observer misses the entire history of a saved world, it keeps
+    /// its picture and catches up one expired ring per call, innermost first.
     pub fn mesh(&self, origin: Location, radius_m: f64, detail: u8, out: &mut Mesh) {
         self.look(origin, radius_m, detail, out);
         out.draw();
@@ -46,10 +47,7 @@ impl Domain {
             index.clone()
         };
         out.draw();
-        if out.owner != self.id
-            || out.cache.serial() > map.serial
-            || out.cache.serial() < index.reset_before
-        {
+        if out.owner != self.id || out.cache.serial() > map.serial {
             out.invalidate();
             out.owner = self.id;
             out.untouched = crate::Untouched::of(&map.site);
@@ -212,6 +210,9 @@ impl mesh::Land for Shown<'_> {
     }
     fn serial(&self) -> u64 {
         self.index.serial()
+    }
+    fn history_start(&self) -> u64 {
+        self.index.reset_before
     }
     fn news(&self, cells: [[i128; 2]; 2], since: [u64; 2]) -> News {
         let room = std::mem::take(&mut *self.news.lock().expect("no holder of the lock panicked"));

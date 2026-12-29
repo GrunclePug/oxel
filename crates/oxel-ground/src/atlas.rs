@@ -2599,6 +2599,8 @@ impl Atlas {
 pub(crate) struct StampIndex {
     pub(crate) reset_before: u64,
     pub(crate) stored: bool,
+    /// Tiles left by the last trim. A single large revision stays together.
+    kept: usize,
     last: u64,
     all: Pyramid,
     /// Without what only moved water.
@@ -2625,15 +2627,29 @@ impl StampIndex {
         self.last
     }
     pub fn refresh(&mut self, map: &Atlas) {
-        if map.store.is_some()
-            && (self.all.levels[0].len() >= MAX_CHANGES || self.last < map.reset_before)
-        {
+        if self.last < map.reset_before {
+            // Retirements were lost before any picture collected them.
             *self = Self {
-                reset_before: map.serial,
+                reset_before: map.reset_before,
+                last: map.reset_before,
                 ..Self::default()
             };
         }
         self.stored = map.store.is_some();
+        let tiles = &self.all.levels[0];
+        if self.stored && tiles.len() >= MAX_CHANGES.max(self.kept + MAX_CHANGES / 2) {
+            // Keep the latest half-window, including every tile of the
+            // boundary revision. Each observer can still ask for the exact
+            // changes since its own last look at each level.
+            let mut stamps: Vec<_> = tiles.values().copied().collect();
+            let at = stamps.len() - MAX_CHANGES / 2;
+            let first = *stamps.select_nth_unstable(at).1;
+            self.reset_before = self.reset_before.max(first.saturating_sub(1));
+            for side in [&mut self.all, &mut self.solid] {
+                side.keep_after(self.reset_before);
+            }
+            self.kept = self.all.levels[0].len();
+        }
         if let Some(w) = &map.weather {
             self.land = w.paint;
         }
@@ -2709,6 +2725,16 @@ pub(crate) struct Changed {
     pub solid: u64,
 }
 impl Pyramid {
+    fn keep_after(&mut self, since: u64) {
+        let old = std::mem::take(self);
+        for (key, &stamp) in old.levels[0].iter().filter(|(_, s)| **s > since) {
+            self.record(key, stamp);
+            if let Some(cells) = old.cells.get(&key) {
+                self.cells.insert(key, cells.clone());
+            }
+        }
+    }
+
     fn note(&mut self, t: &Patch, change: Revision, last: u64) {
         // Most changes name their exact fine support. A skipped frame
         // or a change without it falls back to the whole-patch revision.
