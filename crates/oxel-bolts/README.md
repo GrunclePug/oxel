@@ -48,6 +48,6 @@ Validation targets live in [data/expected.json](data/expected.json); full proven
 - The bolts of the lap joint are fixed in the lower flange, so they need no second spanner and do not fall out one by one.
 - On its way between the rack and the nut a tool is carried and touches nothing. It is a body from beside the nut on.
 - Hex-corner rounding uses an assumed confinement factor (`HELD = 1.5`) because no published torque-to-round measurements were available.
-- The impact driver's cam release torque is estimated, and its hammer inertia is fitted to one Makita DTW300 mode curve. The time its cam takes to cock again is fitted to one measured blow rate under load.
+- The impact driver's cam release torque is estimated, and its hammer inertia is fitted to one Makita DTW300 mode curve.
 - The gasket gauge shows the lowest computed contact stress. Predicting a leak would also require a sealing model.
 - `Bench` does not yet support checkpointing (`Keep::keep` refuses).
