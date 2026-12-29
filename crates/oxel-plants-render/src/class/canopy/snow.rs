@@ -116,10 +116,49 @@ pub(in super::super) fn fit(full: &Level, levels: &mut [Level], coats: &[Coat], 
         let spans = pieces(level);
         let spread = super::spread::Spread::between(level, alpha, &bounds, spans.clone());
         let few = level.until.is_infinite();
+        let folded = few && crossed;
         let twigs = spans
             .iter()
             .any(|r| r.len() == 3 && level.corners[r.start].lies);
-        for _ in 0..if few { 4 } else { 3 } {
+        // When a crossed pair of needle sprays folds into a single distant
+        // card, the silhouette bound stops outer cards from growing back the
+        // lost dark foliage area. Measure each dark card's radius from the
+        // crown centre so inner cards can carry that dark-area deficit.
+        let inner = folded.then(|| {
+            let mut sum = DVec3::ZERO;
+            let mut count = 0usize;
+            for r in &spans {
+                let group = &level.corners[r.clone()];
+                if !group[0].lies {
+                    sum += group.iter().map(pos).sum::<DVec3>() / group.len() as f64;
+                    count += 1;
+                }
+            }
+            let mid = if count > 0 {
+                sum / count as f64
+            } else {
+                DVec3::ZERO
+            };
+            let reach = spans
+                .iter()
+                .filter(|r| !level.corners[r.start].lies)
+                .map(|r| {
+                    let group = &level.corners[r.clone()];
+                    let centre = group.iter().map(pos).sum::<DVec3>() / group.len() as f64;
+                    (centre - mid).length()
+                })
+                .fold(0_f64, f64::max)
+                .max(1e-3);
+            (mid, reach)
+        });
+        let rounds = if folded {
+            6
+        } else if few {
+            4
+        } else {
+            3
+        };
+        for _ in 0..rounds {
             let (from, seen) = project(level);
             let fix = |snow| {
                 let mut gain: [f64; 13] = std::array::from_fn(|i| {
@@ -127,9 +166,9 @@ pub(in super::super) fn fit(full: &Level, levels: &mut [Level], coats: &[Coat], 
                     if few && !bare {
                         // From overhead a flat pile hides all of the twig
                         // below it. Leave some of the gaps of a full crown.
-                        // A crossed pair of sprays folds into a single
-                        // one, so its loss of side area is greater.
-                        let loss = if crossed { 0.054 } else { 0.03 };
+                        // Folded crossed sprays recover dark area on inner
+                        // cards, so they need only a slight extra allowance.
+                        let loss = if crossed { 0.035 } else { 0.03 };
                         a.white *= 1. - loss * dirs[i].y.powi(2);
                     } else if twigs {
                         a.white *= 1.025;
@@ -137,11 +176,14 @@ pub(in super::super) fn fit(full: &Level, levels: &mut [Level], coats: &[Coat], 
                     let total = ratio(a.area, b.area);
                     if snow {
                         0.84 * ratio(a.white, b.white) + 0.16 * total
+                    } else if folded {
+                        let share = 0.1;
+                        (1. - share) * ratio(a.area - a.white, b.area - b.white) + share * total
                     } else {
                         0.45 * ratio(a.area - a.white, b.area - b.white) + 0.55 * total
                     }
                 });
-                let avg = gain.iter().sum::<f64>() / 13.;
+                let avg = gain.iter().sum::<f64>() / gain.len() as f64;
                 gain[1] += 0.85 * (gain[1] - avg);
                 let mut scale = correction(dirs, gain);
                 if few && !bare && !twigs {
@@ -160,7 +202,20 @@ pub(in super::super) fn fit(full: &Level, levels: &mut [Level], coats: &[Coat], 
                 if group[0].lies {
                     adjust(group, white)
                 } else if group[0].grows {
-                    adjust(group, dark)
+                    let by = if let Some((mid, reach)) = inner {
+                        let centre = group.iter().map(pos).sum::<DVec3>() / group.len() as f64;
+                        let frac = ((centre - mid).length() / reach).clamp(0., 1.);
+                        let extra = 1. + 1.5 * (1. - frac);
+                        let scaled = DMat3::IDENTITY + (dark - DMat3::IDENTITY) * extra;
+                        if scaled.determinant() > 0.25 {
+                            scaled
+                        } else {
+                            dark
+                        }
+                    } else {
+                        dark
+                    };
+                    adjust(group, by)
                 }
             }
             if let Some(ref form) = spread {
