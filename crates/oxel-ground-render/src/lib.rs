@@ -1954,7 +1954,8 @@ impl Renderer {
                 .write_buffer(&self.uniform, size_of::<Frame>() as u64, bytes);
         }
         self.meter.lap("rays and clouds");
-        // Pieces within near relief reach or holding deep prints write real depth.
+        // Pieces within near relief reach that carry soil or snow, or hold deep prints,
+        // write relief depth; bare rock and relief-free styles keep hardware per-sample depth.
         const RELIEF_DEPTH_REACH: f32 = 16.;
         let deep = self.prints.deep_tiles(eye);
         let reach = (s
@@ -1964,15 +1965,19 @@ impl Renderer {
             .flat
             .max(s.settings.picture.ground.deep + 1.) as f32)
             .min(RELIEF_DEPTH_REACH);
+        let style_relief = self.style.ground.contains("ground_beyond");
+        let lumps_on = s.settings.picture.ground.rough > 0.;
+        let snow_weather = frame.weather[0].w > 1.;
         let ground = &mut self.ground;
         ground.begin();
         let pieces = &s.mesh.pieces[..];
         let eyes = ground::View::of(&lens.view_proj);
-        let [printed, plain] = [true, false].map(|with| {
-            ground.see(pieces, eyes, |i| {
-                (ground::in_reach(&pieces[i], lens.eye, reach) || s.mesh.lies_on(&pieces[i], &deep))
-                    == with
-            })
+        let [printed, plain] = ground.see_relief(pieces, eyes, |piece, has_relief| {
+            style_relief
+                && (s.mesh.lies_on(piece, &deep)
+                    || (lumps_on
+                        && ground::in_reach(piece, lens.eye, reach)
+                        && (snow_weather || has_relief)))
         });
         let wet_seen = water_on.then(|| ground.see_wet(pieces, eyes));
         if s.settings.culling.near_first {

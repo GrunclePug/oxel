@@ -660,14 +660,15 @@ fn relief_front(s:Land)->Land {
 fn relief_hit(s:Land)->vec4f {
     let ray=s.p.xyz-frame.eye.xyz;
     let dist=sqrt(max(1e-12,dot(ray,ray)));
-    var shift=max(-0.5*dist,ground_beyond);
+    let finite=select(0.,ground_beyond,ground_beyond==ground_beyond && abs(ground_beyond)<1e4);
+    var shift=clamp(finite,-0.5*dist,10.);
     let clip=frame.view_proj*vec4f(s.p.xyz+ray*(shift/dist),1.);
-    var depth=saturate(clip.z/max(clip.w,1e-6));
+    var depth=select(0.,saturate(clip.z/max(clip.w,1e-6)),clip.w>1e-6);
     if depth>s.clip.z {
         // Solve reverse-Z `base_depth / (1 + shift / dist) = s.clip.z` so G-buffer
         // motion stays on the clamped depth surface when a near vertex capped clip.z.
         let base_clip=frame.view_proj*vec4f(s.p.xyz,1.);
-        let base_depth=saturate(base_clip.z/max(base_clip.w,1e-6));
+        let base_depth=select(0.,saturate(base_clip.z/max(base_clip.w,1e-6)),base_clip.w>1e-6);
         if shift<0. {
             shift=clamp(dist*(base_depth/max(s.clip.z,1e-6)-1.),shift,0.);
         }

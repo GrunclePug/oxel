@@ -243,7 +243,7 @@ fn nat_pressed(h:f32, print:vec2f)->f32 { return h*(1.-0.85*min(1.,1.4*print.y))
 /// Follow the view ray into the relief, then light what it meets.
 fn nat_trace(g:Ground, f:NatRelief, label:vec3f, near:f32)->NatHit {
     let q=fine(label);
-    let nv=max(dot(g.n,g.view),0.02);
+    let nv=clamp(dot(g.n,g.view),0.02,1.);
     // Metres along the line of sight for each metre of height.
     let slant=near/max(0.2,nv);
     let along=(g.view-g.n*nv)*slant;
@@ -251,10 +251,11 @@ fn nat_trace(g:Ground, f:NatRelief, label:vec3f, near:f32)->NatHit {
     let bottom=nat_joined(f,-f.mean*f.rise)-f.veil.span.x;
     var at=0.;
     // Where the relief moves nothing by a pixel there is nothing to follow.
-    let moves=(top-bottom)*slant*sqrt(1.-nv*nv)/g.pixel;
+    let moves=(top-bottom)*slant*sqrt(max(0.,1.-nv*nv))/max(g.pixel,1e-6);
     if near>0.001 && moves>0.7 {
         // A boot goes much deeper than a lug.
-        let steps=min(select(6,10,frame.settings.y>1.5)+i32(min(14.,120.*max(0.,top-bottom-0.05))),2+i32(0.5*moves));
+        let cap=select(6.,10.,frame.settings.y>1.5)+min(14.,120.*max(0.,top-bottom-0.05));
+        let steps=i32(clamp(min(cap,2.+0.5*moves),1.,24.));
         let dz=(top-bottom)/f32(steps);
         var above=top;
         var over=top-nat_height(f,q+along*top,g.p+along*top);
