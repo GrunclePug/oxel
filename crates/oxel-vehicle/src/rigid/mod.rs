@@ -28,7 +28,7 @@ mod rider;
 pub use rider::Feels;
 mod road;
 mod rubber;
-pub use road::{Lent, PLATE_PRESSURES, Road, Rolling};
+pub use road::{Lent, Obstacles, PLATE_PRESSURES, Road, Rolling};
 mod sizes;
 mod step;
 pub use step::{FullStep, Prepared, Solved};
@@ -156,7 +156,7 @@ pub struct Cargo {
 }
 
 /// Finite contact at the last mechanical impulse in the truck's local world
-/// frame. A zero load marks an unused slot. A rebase translates the point.
+/// frame. An unused slot has zero load and zero compression. A rebase translates the point.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct PatchPlane {
     /// Compressed surface witness in metres before any pressure centre shift.
@@ -628,7 +628,7 @@ impl Vehicle {
             w.position = add(w.position, offset);
             w.point = add(w.point, offset);
             for p in &mut w.patches {
-                if p.load > 0. {
+                if p.load > 0. || p.compression > 0. {
                     p.point = add(p.point, offset);
                 }
             }

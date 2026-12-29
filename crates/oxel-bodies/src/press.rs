@@ -445,6 +445,14 @@ impl engine::PhysicsHooks for Holds<'_> {
     /// Nobody else meets the pit or the plate of a body, and it meets the ground of
     /// the world only where it has none of its own.
     fn filter_contact_pair(&self, pair: &engine::PairFilterContext) -> Option<engine::SolverFlags> {
+        // Two bodies enter this hook only for a tyre. Its own suspension
+        // solver bears on fixed shapes. Keep vehicle pairs and loose props here.
+        if let (Some(a), Some(b)) = (pair.rigid_body1, pair.rigid_body2) {
+            let fixed = [a, b]
+                .into_iter()
+                .any(|h| crate::obstacles::fixed(&pair.bodies[h]));
+            return (!fixed).then_some(engine::SolverFlags::COMPUTE_RIGID_IMPULSES);
+        }
         let first = pair.rigid_body1.is_some();
         let body = &pair.bodies[pair.rigid_body1.or(pair.rigid_body2)?];
         // A sleeping body is already watched by `Bubble::listen` for ground motion under it;

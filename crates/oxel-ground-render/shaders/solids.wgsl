@@ -6,7 +6,7 @@ struct SolidIn {
     @location(3) finish:vec4f,  // roughness, metal, own light, clear coat
     @location(4) turn:vec4f,
     @location(5) offset:vec3f,
-    @location(9) load:vec4f,
+    @location(9) load:vec4u,
 }
 struct SolidOut {
     @builtin(position) clip:vec4f,
@@ -49,7 +49,7 @@ fn solid_eval(a:SolidIn)->SolidOut {
     @location(6) prev_position:vec3f,
     @location(7) prev_turn:vec4f,
     @location(8) prev_offset:vec4f,
-    @location(10) prev_load:vec4f,
+    @location(10) prev_load:vec4u,
 )->SolidGbufOut {
     let base=solid_eval(a);
     let prev_p=pressed_arm(prev_position,rotate_frame(prev_position,prev_turn),prev_load)+prev_offset.xyz;

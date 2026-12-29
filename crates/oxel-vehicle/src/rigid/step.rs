@@ -379,6 +379,7 @@ impl Vehicle {
             let way = &w.mount.spring;
             w.travel = w.travel.clamp(way.shortest, way.longest);
         }
+        geometry::set_down(self, ground);
         self.sync_wheels();
         self.gravity = ground.gravity();
         sized!(self, W => {

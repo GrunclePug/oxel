@@ -41,25 +41,36 @@ pub struct Part {
     pub turn: [f64; 4],
 }
 
-/// Support of a wheel at its hub, shared with the coat that rides on it.
-/// xyz is the outward unit normal times the radius of the rigid rim, w
-/// the signed distance to the plane. A zero normal means no contact.
+/// Both supports of a wheel, shared with the coat that rides on it.
+/// For each, xyz is the outward normal times the rigid rim radius, w the
+/// distance from the hub. A zero normal means no contact. Half precision
+/// leaves less than 0.25 mm error for a 0.5 m tyre.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
-pub struct WheelPress(pub [f32; 4]);
+pub struct WheelPress([[half::f16; 4]; 2]);
 
 impl WheelPress {
+    pub const SHADER: &str = include_str!("../shaders/press.wgsl");
+    pub fn new(planes: [[f32; 4]; 2]) -> Self {
+        Self(planes.map(|p| p.map(half::f16::from_f32)))
+    }
+    pub fn planes(self) -> [[f32; 4]; 2] {
+        self.0.map(|p| p.map(half::f16::to_f32))
+    }
     /// Interpolate a moving plane without changing the radius of the rim.
     pub fn towards(self, next: Self, t: f32) -> Self {
-        let a = Vec3::from_slice(&self.0);
-        let b = Vec3::from_slice(&next.0);
-        if a == Vec3::ZERO || b == Vec3::ZERO {
-            return next;
-        }
-        let rim = b.length();
-        let n = a.lerp(b, t).normalize_or(b / rim);
-        let d = self.0[3] + t * (next.0[3] - self.0[3]);
-        Self((n * rim).extend(d).to_array())
+        let (old, now) = (self.planes(), next.planes());
+        Self::new([0, 1].map(|i| {
+            let a = Vec3::from_slice(&old[i]);
+            let b = Vec3::from_slice(&now[i]);
+            if a == Vec3::ZERO || b == Vec3::ZERO || a.dot(b) < 0.9 * a.length() * b.length() {
+                return now[i];
+            }
+            let rim = b.length();
+            let n = a.lerp(b, t).normalize_or(b / rim);
+            let d = old[i][3] + t * (now[i][3] - old[i][3]);
+            (n * rim).extend(d).to_array()
+        }))
     }
 }
 
@@ -410,6 +421,7 @@ impl Actors for Solids {
         let code = [
             kit.prelude,
             &occluders,
+            WheelPress::SHADER,
             include_str!("../shaders/solids.wgsl"),
         ]
         .join("\n");
@@ -465,7 +477,7 @@ impl Actors for Solids {
                 Some(VertexBufferLayout {
                     array_stride: size_of::<Instance>() as u64,
                     step_mode: VertexStepMode::Instance,
-                    attributes: &vertex_attr_array![4=>Float32x4,5=>Float32x3,9=>Float32x4],
+                    attributes: &vertex_attr_array![4=>Float32x4,5=>Float32x3,9=>Uint32x4],
                 }),
             ];
             let gbuf_buffers = [
@@ -479,7 +491,7 @@ impl Actors for Solids {
                 Some(VertexBufferLayout {
                     array_stride: size_of::<PrevInstance>() as u64,
                     step_mode: VertexStepMode::Instance,
-                    attributes: &vertex_attr_array![7=>Float32x4,8=>Float32x4,10=>Float32x4],
+                    attributes: &vertex_attr_array![7=>Float32x4,8=>Float32x4,10=>Uint32x4],
                 }),
             ];
             Gpu::render_pipeline(

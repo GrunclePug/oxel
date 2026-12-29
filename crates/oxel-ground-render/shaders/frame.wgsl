@@ -157,15 +157,6 @@ fn rotate_frame(v:vec3f, q:vec4f)->vec3f {
     let t=2.*cross(q.xyz,v);
     return v + q.w*t + cross(q.xyz,t);
 }
-// Single support of a fleet wheel. The metal stays rigid even on a step.
-// The tyre and the film on it are drawn by separate actors.
-fn pressed_arm(at:vec3f,arm:vec3f,plane:vec4f)->vec3f {
-    let rim=length(plane.xyz);
-    if rim==0. {return arm;}
-    let n=plane.xyz/rim;
-    let stroke=max(length(at.yz)-rim,0.);
-    return arm+n*clamp(-dot(arm,n)-plane.w,0.,stroke);
-}
 /// A vertex of the ground as rays meet it: where, and its mean colour, see `laid_cs`.
 struct LaidPost { p:vec3f, colour:u32 }
 /// Loose bodies and drops end this many metres ahead of the eye. One of them would

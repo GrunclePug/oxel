@@ -945,7 +945,9 @@ pub(crate) fn system(
         if let Some(hits) = &mut yard.impacts {
             hits.all.clear();
         }
+        let mut blocks = crate::obstacles::Blocks::default();
         let mut outside = Outside {
+            blocks: &mut blocks,
             impacts: yard.impacts.as_mut(),
             land: &mut land,
             waves: &waves,
@@ -968,6 +970,7 @@ pub(crate) fn system(
             yard.stirred |= bubble.stirred;
             yard.stirs += u64::from(bubble.waves);
         }
+        land.set_obstacles(blocks.finish());
         if let Some(hits) = &mut yard.impacts {
             hits.all.sort_unstable_by(crate::Impact::strongest_first);
         }

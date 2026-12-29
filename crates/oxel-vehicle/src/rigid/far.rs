@@ -30,6 +30,14 @@ impl Vehicle {
     /// Refuse the step *before* advancing any state if the plane cannot
     /// support the vehicle. The full solver then owns the entire interval.
     pub(super) fn far(&mut self, h: f64, input: Controls, road: &impl Road) -> Option<Reaction> {
+        if road.obstacles().is_some_and(|(origin, solids)| {
+            solids.near(
+                origin.translated(self.position),
+                self.build.reach() + h * self.speed(),
+            )
+        }) {
+            return None;
+        }
         let build = &self.build;
         let gravity = road.gravity();
         let forward = self.forward();

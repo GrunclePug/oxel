@@ -89,6 +89,8 @@ pub(super) fn bite(grips: &Grips, tyre: TyreKind, bed: &Surface, fill: f64) -> f
 
 struct Patch<const W: usize> {
     hit: Hit,
+    /// A solid receives the reaction instead of the terrain under it.
+    solid: bool,
     /// Of the wheel that touches, and nothing of note for the body.
     tyre: Tyre,
     lat: Vec3,
@@ -285,6 +287,7 @@ impl<const W: usize> Patch<W> {
             reference_pressure: -1.,
             beside: 0.,
             dry: 1. - hit.wheel.map_or(0., |i| v.wheels[i].afloat),
+            solid: false,
             hit,
             tyre,
             track,
@@ -492,10 +495,28 @@ impl<const W: usize> Patch<W> {
         reports: &mut [WheelReport; W],
     ) {
         let load = self.normal.impulse / h;
+        let hit = &self.hit;
         if load <= 0. {
+            if self.solid
+                && hit.gap < 0.
+                && let Some(i) = hit.wheel
+            {
+                let patches = &mut v.wheels[i].patches;
+                let index = usize::from(patches[0].load > 0. || patches[0].compression > 0.);
+                if patches[index].load == 0. && patches[index].compression < -hit.gap {
+                    // Rebound can unload the dashpot before the last of the
+                    // rubber has cleared the edge. Keep the cut with no force.
+                    patches[index] = PatchPlane {
+                        point: hit.point,
+                        normal: hit.n,
+                        forward: hit.f,
+                        compression: (-hit.gap).min(self.tyre.deepest()),
+                        ..Default::default()
+                    };
+                }
+            }
             return;
         }
-        let hit = &self.hit;
         let hub = self.hub.speed(m);
         let side = self.side.speed(m);
         let tread = hub - self.long.speed(m);
@@ -555,7 +576,7 @@ impl<const W: usize> Patch<W> {
                 w.pressure = pressure;
                 w.material = hit.bed.material;
                 w.moisture = hit.bed.moisture;
-            } else {
+            } else if load > w.patches[1].load {
                 w.patches[1] = plane;
             }
             let arm = sub(hit.point, w.position);
@@ -566,6 +587,9 @@ impl<const W: usize> Patch<W> {
             w.torque += dot(axle, add(cross(arm, impulse), moment)) / h;
         } else {
             v.chassis_grounded = true;
+        }
+        if self.solid {
+            return;
         }
         // The impulse acts over a velocity change. Midpoint work
         // includes a stop, where the terminal velocity alone is zero.
@@ -668,6 +692,29 @@ impl<const W: usize> Contacts<W> {
             if a.hit.wheel == b.hit.wheel && a.lean * b.lean < 0. {
                 patches[k - 1].halved = true;
                 patches[k].halved = true;
+            }
+        }
+        if g.obstacles().is_some() {
+            for (i, w) in v.wheels.iter().enumerate().take(if bench { 1 } else { W }) {
+                let travel = h * (norm(w.velocity) + g.gravity() * h);
+                solid_hits(v, i, travel, g, |hit| {
+                    let Some(mut p) = Patch::new(v, hit, None, h, m, incoming, g) else {
+                        return;
+                    };
+                    p.solid = true;
+                    // Adjacent convex pieces may describe the same face. The
+                    // outermost one carries this strip of rubber only once.
+                    if let Some(other) = patches
+                        .iter_mut()
+                        .find(|q| q.hit.wheel == Some(i) && dot(q.hit.n, hit.n) > 1. - 1e-6)
+                    {
+                        if hit.gap < other.hit.gap {
+                            *other = p;
+                        }
+                    } else {
+                        patches.push(p);
+                    }
+                });
             }
         }
         if bench {

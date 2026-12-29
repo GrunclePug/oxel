@@ -523,3 +523,34 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 - `cargo test -p oxel-ground --test world mud_trucks -- --nocapture` puts both trucks on 0.8 m of saturated mud with all axles driven and locked. They wait one second on the brakes in low range with full help. On a 14% grade they get eight seconds at full throttle. With all-terrain tyres only the six-wheeler should climb. Fit open mud treads and both should climb. On the flat they get three seconds at 35% throttle on mud tyres under 0.55 m of standing water. Each drive starts on a fresh bed. Compare distances at 30 and 144 Hz with 60 Hz to 5% while moving and 0.4 m when bogged, with the open-lug pickup exception below. Measure the last two seconds separately to catch a truck that starts well and then stalls.
 - Turn on **air down for mud** in the six-wheeler’s tuning menu. Switch it off for the road. `airing_down_preserves_the_road_setup` checks all six tyres and restores a custom front pressure. The [6×6 technical sheet](https://www.scribd.com/document/428708740/Mercedes-G63-6x6) gives 0.5 bar on sand, 1.8 bar on road and a 1 m ford. [Ford](https://media.ford.com/content/dam/fordmedia/img/Ranger-e-Brochure-Ford%20Middle%20East%20Q1%202020.pdf#page=7) quotes 0.8 m at 7 km/h for the high-riding pickup. Its [off-road guide](https://www.me.ford.com/en/bhr/ownersite/discover-your-ford/everest/get-up-and-go-off-roading/) describes airing down and allowing slip to clear mud. The pressure in mud, spring rate and grade are simulation estimates. The ford ratings describe water over firm footing.
 - [Known gap #120](https://github.com/GrunclePug/oxel/issues/120). The pickup climbs on mud tyres at every rate. Its median distance from three starts spaced one third of a cell apart was 22.90, 26.76 and 26.77 m at 30, 60 and 144 Hz. Swept-area pass counting gave 22.68, 26.61 and 26.42 m. The ordinary check requires sustained progress at each rate. Run `cargo test -p oxel-ground --test world pickup_lug_climb_agrees_across_rates -- --ignored --nocapture` for the outstanding 5% comparison.
+
+# Wheels on hard edges and wheel stops
+
+[Grounds contact runs](../games/lab/src/maps/grounds/contact.rs) use the game's
+moving bodies and terrain together, with the engine stopped. The tests measure
+height and vertical speed at the centre of mass, pitch and roll about the body
+axes, energy balance across suspension, deformed rubber and spinning wheels,
+and independent tyre/rim clearance against the authored concrete profile.
+
+- `the_rear_tyres_rest_on_the_concrete` checks crown height, supporting plane,
+  tyre deflection at the measured load and stillness after brake release for
+  the pickup, buggy and motorcycle at 30, 60 and 144 Hz.
+  `a_rescue_on_a_kerb_does_not_preload_the_tyre` places the vehicle before the
+  concrete is gathered. `the_braked_boat_trailer_stays_on_its_tyres` sets down
+  the fixed-axle prop using its real hulls.
+- `the_approach_to_the_flood_does_not_launch_the_pickup` and
+  `an_unpowered_pickup_cannot_vault_off_a_wheel_stop` cross the 130 mm wheel
+  stop on one or both sides at 18 and 48 km/h at 30, 60 and 144 Hz, bounded by
+  [NCHRP 537, Tables 20–23](https://www.trb.org/publications/nchrp/nchrp_rpt_537.pdf#page=70)
+  and energy conservation.
+- `the_pickup_climbs_the_backfilled_kerb` checks the 18 km/h perpendicular
+  100 mm step against the 2.5 g / 131 mm C2500 limits and the 5°, 15° and 25°
+  oblique crossings at 70 and 100 km/h.
+- `oxel-coat-render` → `the_track_below_a_kerb_cannot_pull_the_tread_through_it`
+  executes the tread and coat shader on a raised plane over a valid track map,
+  on a two-plane road/edge intersection and at the metal rim.
+  `oxel-vehicle-render` → `rubber_clears_a_kerb_while_the_tyre_unloads` checks
+  that an unloading tyre keeps its support plane for the renderer.
+- Ignored sweep `maps::grounds::contact::table` (`--run-ignored only`) tests
+  pickup, buggy and motorcycle × all six Grounds wheel stops, step, loose/pinched
+  solids, flooded strip and Lake slip/bank × 5–100 km/h × 30/60/144 Hz.

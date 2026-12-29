@@ -57,8 +57,8 @@ pub struct Bend {
 
 #[derive(Clone, Copy)]
 enum Support {
-    Pair(Bend),
-    Single(WheelPress),
+    Pickup(Bend),
+    Fleet(WheelPress),
 }
 
 /// What a thing looks like where nothing sticks to it.
@@ -92,7 +92,7 @@ struct Place {
     prev_turn: [f32; 4],
     prev_offset: [f32; 4],
     planes: [[f32; 4]; 2],
-    /// Depths, mode (1 for two planes, -1 for one) and scale.
+    /// Depths, mode (1 for the pickup, -1 for the fleet) and scale.
     pressed: [f32; 4],
 }
 /// Layers of the texture, see `coat.wgsl`.
@@ -294,13 +294,13 @@ impl Coats {
     /// What presses a thing from now on.
     pub fn bend(&mut self, thing: usize, bend: Option<Bend>) {
         if let Some(thing) = &mut self.things[thing] {
-            thing.bend = bend.map(Support::Pair);
+            thing.bend = bend.map(Support::Pickup);
         }
     }
-    /// The one support of a wheel drawn by the solids renderer.
+    /// The supports of a wheel drawn by the solids renderer.
     pub fn press(&mut self, thing: usize, load: WheelPress) {
         if let Some(thing) = &mut self.things[thing] {
-            thing.bend = Some(Support::Single(load));
+            thing.bend = Some(Support::Fleet(load));
         }
     }
     /// No thing has this shape any more.
@@ -616,6 +616,7 @@ impl Actors for Coats {
         let code = [
             kit.prelude,
             &occluders,
+            WheelPress::SHADER,
             RUBBER,
             include_str!("lift.wgsl"),
             include_str!("coat.wgsl"),
@@ -699,7 +700,7 @@ impl Actors for Coats {
                             Some(VertexBufferLayout {
                                 array_stride: size_of::<Place>() as u64,
                                 step_mode: VertexStepMode::Instance,
-                                attributes: &vertex_attr_array![5=>Float32x4,6=>Float32x3,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4,11=>Float32x4],
+                                attributes: &vertex_attr_array![5=>Float32x4,6=>Float32x3,7=>Float32x4,8=>Float32x4,9=>Uint32x4,10=>Uint32x4,11=>Float32x4],
                             }),
                         ],
                         compilation_options: Default::default(),
@@ -950,13 +951,13 @@ impl Actors for Coats {
             let near = scene.lens.eye.distance(offset.into()) < SEEN;
             thing.soft = false;
             match thing.bend {
-                Some(Support::Pair(bend)) if near && shape.soft.is_some() => {
+                Some(Support::Pickup(bend)) if near && shape.soft.is_some() => {
                     thing.soft = true;
                     place.planes = bend.planes;
                     place.pressed = [bend.pressed[0], bend.pressed[1], 1., bend.size];
                 }
-                Some(Support::Single(load)) => {
-                    place.planes = [load.0, thing.last_load.0];
+                Some(Support::Fleet(load)) => {
+                    place.planes = bytemuck::cast([load, thing.last_load]);
                     place.pressed[2] = -1.;
                 }
                 _ => {}
@@ -1077,7 +1078,7 @@ impl Actors for Coats {
     fn finish_picture(&mut self, encoder: &mut CommandEncoder) {
         for thing in self.things.iter_mut().flatten() {
             thing.previous = if thing.eye { thing.at } else { None };
-            if let Some(Support::Single(load)) = thing.bend {
+            if let Some(Support::Fleet(load)) = thing.bend {
                 thing.last_load = load;
             }
             if thing.eye && std::mem::take(&mut thing.changed) {

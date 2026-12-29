@@ -13,9 +13,9 @@ struct CoatIn {
     @location(7) last_turn: vec4f,
     @location(8) last: vec4f,
     @location(12) contact: vec3f,
-    @location(9) plane: vec4f,   // for a tyre that the ground presses, see `Rubber`
-    @location(10) other: vec4f,
-    @location(11) pressed: vec4f, // depths, mode (1 two planes, -1 single), size
+    @location(9) plane: vec4u,   // a pair of full precision planes or two frames of fleet supports
+    @location(10) other: vec4u,
+    @location(11) pressed: vec4f, // depths, mode (1 pickup, -1 fleet), size
 }
 struct CoatOut {
     @builtin(position) clip: vec4f,
@@ -40,7 +40,7 @@ fn coat_arm(a: CoatIn, layer: i32, turn: vec4f, offset: vec3f) -> vec3f {
         return arm + rotate_frame(own - a.position, turn);
     }
     let size = a.pressed.w;
-    let tyre = Rubber(turn, vec4f(offset, size), a.plane, a.other, a.pressed.xy);
+    let tyre = Rubber(turn, vec4f(offset, size), bitcast<vec4f>(a.plane), bitcast<vec4f>(a.other), a.pressed.xy);
     let bent = rubber_point(tyre, a.position, rotate_frame(a.position * size, turn));
     return bent + rotate_frame(own - a.position, turn);
 }

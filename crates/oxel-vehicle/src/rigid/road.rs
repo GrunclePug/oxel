@@ -1,8 +1,8 @@
 //! What a ground gives to a truck beyond what it gives to everybody.
-use super::{Cargo, Tread, TyreKind, Vehicle, bed};
+use super::{Cargo, Mould, Tread, TyreKind, Vehicle, bed};
 use crate::build::Tyre;
 use oxel_systems::{
-    Body, Froth, Push,
+    Body, Froth, Location, Push,
     ground::{
         Contact, Ground, Immersion, Jet, Reaction, Strength, Surface, Underside, Wave, Waves,
     },
@@ -43,9 +43,30 @@ pub struct Rolling {
     pub patch_angle: f64,
 }
 
+/// Solids that can carry a wheel above the height field. They can present
+/// an edge, a vertical face or an underside in any chart.
+pub trait Obstacles: Send + Sync {
+    /// Can anything reach the box about this point with these half sides?
+    fn near(&self, at: Location, reach: f64) -> bool;
+    /// For each piece within `travel` metres of the rubber, give its witness
+    /// relative to the hub and its outward normal, both in chart axes.
+    fn contacts(
+        &self,
+        hub: Location,
+        tyre: &Mould,
+        axle: Vec3,
+        travel: f64,
+        send: &mut dyn FnMut(Vec3, Vec3),
+    );
+}
+
 /// A [`Ground`] with wheels on it. Everything here has an answer for a road that
 /// is hard, dry and clean.
 pub trait Road: Ground {
+    /// The origin of the local frame and the solid parts in reach this tick.
+    fn obstacles(&self) -> Option<(Location, &dyn Obstacles)> {
+        None
+    }
     /// Just the surface fields a sliding chassis needs: height, normal
     /// and snow cover. Other fields need not be reconstructed.
     fn chassis(&self, x: f64, z: f64) -> Surface {
@@ -289,6 +310,9 @@ impl Ground for Lent<'_> {
     }
 }
 impl Road for Lent<'_> {
+    fn obstacles(&self) -> Option<(Location, &dyn Obstacles)> {
+        self.0.obstacles()
+    }
     fn chassis(&self, x: f64, z: f64) -> Surface {
         self.0.chassis(x, z)
     }

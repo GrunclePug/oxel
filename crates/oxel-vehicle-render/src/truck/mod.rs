@@ -643,11 +643,11 @@ impl Truck {
         let mut data = InstanceData::zeroed();
         data.offset = offset(w.position, origin, (w.radius / 0.44) as f32);
         data.q = wheel_rotation(i, w.orientation).to_array();
-        if w.grounded {
+        if w.grounded || w.patches.iter().any(|p| p.compression > 0.) {
             // A witness is a point on the deformed rubber. Keep its actual
             // signed plane distance, including contacts on a shoulder.
             let [primary, secondary] = w.patches.map(|patch| {
-                if !patch.load.is_finite() || patch.load <= 0. {
+                if !patch.load.is_finite() || (patch.load <= 0. && patch.compression <= 0.) {
                     return None;
                 }
                 let normal = Vec3::from_array(patch.normal.map(|x| x as f32)).normalize_or(Vec3::Y);
@@ -682,12 +682,11 @@ impl Truck {
 
     fn wheel_data(&mut self, i: usize, scene: &Scene<'_>) -> InstanceData {
         let data = Self::wheel_instance(&self.pose, i, scene.mesh.anchor, -1., 0.);
-        let w = &self.pose.wheels[i];
         // The nearest rubber decides, half a metre before the hub.
         let hub = Vec3::from_slice(&data.offset);
         let away = (hub.distance(scene.lens.eye) - 0.5).max(0.1);
         self.level[i] = tyre::level(scene.lens.pixel_at(away));
-        self.loaded[i] = if self.visible && w.grounded {
+        self.loaded[i] = if self.visible && data.suspension[2] > 0. {
             let [x, _, z, scale] = data.offset;
             let radius = self.wheel.radius() * scale + 1e-4;
             self.wheel.loaded(
@@ -820,6 +819,7 @@ impl Actors for Truck {
         }
         let code = [
             kit.prelude,
+            oxel_ground_render::WheelPress::SHADER,
             oxel_coat_render::RUBBER,
             include_str!("../../shaders/truck.wgsl"),
         ]

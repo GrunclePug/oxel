@@ -303,6 +303,7 @@ impl Spoil {
 }
 
 pub struct Coupling {
+    pub(crate) obstacles: Option<Box<dyn rig::rigid::Obstacles>>,
     pub map: Atlas,
     pub origin: Location,
     /// The law at the start of this tick, sampled anew wherever a guest meets it.
@@ -366,6 +367,7 @@ impl Coupling {
         Self {
             map,
             origin,
+            obstacles: None,
             gravity_field: None,
             gravity: GRAVITY,
             marks: Marks::default(),
@@ -1744,6 +1746,9 @@ impl Ground for Coupling {
     }
 }
 impl Road for Coupling {
+    fn obstacles(&self) -> Option<(Location, &dyn rig::rigid::Obstacles)> {
+        Some((self.origin, self.obstacles.as_deref()?))
+    }
     fn chassis(&self, x: f64, z: f64) -> ground::Surface {
         let (height, normal, snow_depth) = self.map.chassis(self.origin.translated([x, 0., z]));
         ground::Surface {

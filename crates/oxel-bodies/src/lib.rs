@@ -37,6 +37,7 @@ mod guest;
 mod impact;
 mod inertia;
 mod joint;
+mod obstacles;
 mod press;
 mod rod;
 mod seat;

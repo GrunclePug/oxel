@@ -95,8 +95,8 @@ impl Default for Brush {
     }
 }
 
-/// Physical contact plane at the last mechanical impulse. A zero load
-/// means no contact. Forward and normal are world unit vectors, and the
+/// Physical contact plane at the last mechanical impulse. Empty when load
+/// and compression are zero. Forward and normal are world unit vectors, and the
 /// across direction is normal × forward, including with steering and roll.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PatchPlane {
