@@ -194,7 +194,10 @@ impl Store {
         if let Some(t) = self.staged.get(&key) {
             return Some(t.clone());
         }
-        let page = self.far.get(key)?;
+        let page = self.far.get(key);
+        if page.is_none() && !self.scuffs.contains(&key) {
+            return None;
+        }
         {
             let state = self.writer.state.lock().expect("store lock");
             if let Some(t) = state.pending.get(&key) {
@@ -217,14 +220,20 @@ impl Store {
             self.stats.requests += 1;
             request
         };
+        let Some(page) = page else {
+            // The generated terrain is already exact. Only the mark is in flight.
+            self.reads.active.insert(key, request);
+            return None;
+        };
         let archive = self.overview(key, page).preview(&self.writer.site, key);
         request.initial = Some(archive.clone());
         self.reads.active.insert(key, request);
         Some(Tile {
-            archive,
+            archive: Some(archive),
             page: page.clone(),
             reliefs: Default::default(),
             fine: None,
+            prints: None,
         })
     }
 }
@@ -266,8 +275,14 @@ impl Atlas {
         }
         ready.sort_unstable();
         // Activation also happens between ticks when observers move.
-        self.serial += 1;
-        let refined = self.before_detail(&ready);
+        let physical = |key: &Key| store.reads.active[key].initial.is_some();
+        self.serial += u64::from(ready.iter().any(physical));
+        let refined = if self.leaves.is_empty() || ready.iter().all(physical) {
+            self.before_detail(&ready)
+        } else {
+            let ground: Vec<_> = ready.iter().copied().filter(physical).collect();
+            self.before_detail(&ground)
+        };
         let store = self.store.as_mut().expect("attached");
         for key in ready {
             let reply = &store.reads.active[&key].reply;
@@ -291,17 +306,29 @@ impl Atlas {
             };
             let t = &mut self.patches[slot];
             let request = &store.reads.active[&key];
-            let coarse = request.initial.as_ref().expect("active read has a preview");
+            let Some(archive) = &tile.archive else {
+                let replaced = request.replaced;
+                store.reads.active.remove(&key);
+                self.imprints.load(key, tile.prints, replaced);
+                store.stats.completed += 1;
+                continue;
+            };
+            let coarse = request
+                .initial
+                .as_ref()
+                .ok_or_else(|| invalid("missing ground preview"))?;
             let level = t.level;
             t.adapt(0);
-            bands::refine(t, coarse, &tile.archive, request.replaced)?;
+            bands::refine(t, coarse, archive, request.replaced)?;
             t.wet = t.data.iter().any(|c| c.env.water.depth > 0.);
             t.seeping = t.data.iter().any(|c| c.env.pore_water > 0.);
             t.adapt(level);
             t.touch(self.serial);
             self.reliefs
                 .extend(tile.reliefs.resolve().iter().map(|(&k, v)| (k, v.clone())));
+            let replaced = request.replaced;
             store.reads.active.remove(&key);
+            self.imprints.load(key, tile.prints, replaced);
             store.stats.completed += 1;
             self.geometry += 1;
             self.replan = true;

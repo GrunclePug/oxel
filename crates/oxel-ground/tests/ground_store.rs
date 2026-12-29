@@ -1,7 +1,7 @@
 //! The pickup makes the ruts. A vehicle-free world then moves the simulation
 //! centre at 300 m/s and cuts a shallow, identifiable mark every 10 m.
 //! Only the terrain passes between worlds.
-use oxel_ground::{Brush, CELL, Column, Controls, Domain, Location, Tool};
+use oxel_ground::{Brush, CELL, Column, Controls, Domain, IMPRINT_TEXELS, Location, Texel, Tool};
 use oxel_soil::Layer;
 use std::{
     io,
@@ -95,6 +95,63 @@ fn wheel_ruts(path: &Path) -> io::Result<[Mark; 4]> {
     world.close_store()?;
     assert!(!world.store_enabled());
     Ok(ruts)
+}
+
+#[test]
+fn a_drive_keeps_every_tread_texel_when_the_map_reopens() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    for hz in [30, 60, 144] {
+        let path = dir.path().join(hz.to_string());
+        let mut world = Domain::new_with_pickup(ground);
+        open(&mut world, &path)?;
+        let start = world.pose().position;
+        for _ in 0..hz {
+            world.step(
+                1. / f64::from(hz),
+                Controls {
+                    throttle: 0.65,
+                    ..Default::default()
+                },
+            );
+        }
+        assert!(world.pose().position.relative_to(start)[2] > 0.1);
+        let prints = |world: &Domain| {
+            let mut tiles = Vec::new();
+            let im = world.imprints();
+            for key in im.changed_since(0) {
+                let mut texels = vec![Texel::default(); (16 * IMPRINT_TEXELS).pow(2)];
+                if im.read(key, &mut texels) {
+                    let mut veil = [[0; 4]; 256];
+                    im.veil(key, &mut veil);
+                    tiles.push((key, texels, veil));
+                }
+            }
+            tiles
+        };
+        let before = prints(&world);
+        let touched = before
+            .iter()
+            .flat_map(|(_, t, _)| t)
+            .filter(|&&t| t != Texel::default())
+            .count();
+        assert!(touched > 1000);
+        drop(world);
+        let mut resumed = Domain::new_empty(ground);
+        open(&mut resumed, &path)?;
+        let after = prints(&resumed);
+        eprintln!(
+            "{hz} Hz: {touched} touched texels in {} tiles, {} tiles on return",
+            before.len(),
+            after.len()
+        );
+        assert_eq!(before.len(), after.len());
+        for ((key, a, veil), (other, b, cover)) in before.iter().zip(&after) {
+            assert_eq!(key, other);
+            assert!(a == b, "tread changed in {key:?} at {hz} Hz");
+            assert!(veil == cover, "cover changed in {key:?} at {hz} Hz");
+        }
+    }
+    Ok(())
 }
 
 fn cut(world: &mut Domain, at: Location, strength: f64) -> Mark {

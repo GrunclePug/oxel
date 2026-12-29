@@ -12,6 +12,30 @@ const META: Band = Band {
     quantity: 0,
     step: 1,
 };
+// The schema is part of the immutable world identity. Step two of
+// metadata was unused, and lies below the startup overview at step eight.
+pub(super) const PRINTS: Band = Band {
+    quantity: 0,
+    step: 2,
+};
+// A generated tile can carry prints but no edits. Advertise this in
+// the startup prefix so it never enters the distant physics index.
+const SCUFF: Band = Band {
+    quantity: 0,
+    step: 16,
+};
+
+pub(super) fn is_scuff(prefix: &Bands) -> bool {
+    prefix.len() == 1 && prefix.get(&SCUFF).is_some_and(|bytes| bytes == &[1])
+}
+
+pub(super) fn scuff(t: &Tile) -> io::Result<Bands> {
+    let Some(prints) = &t.prints else {
+        return Ok(Bands::new());
+    };
+    Ok(Bands::from([(SCUFF, vec![1]), (PRINTS, prints.encode()?)]))
+}
+
 const STEPS: [u32; 5] = [16, 8, 4, 2, 1];
 
 macro_rules! quantities {
@@ -336,8 +360,11 @@ impl Original {
 }
 
 pub(super) fn encode(base: &Original, saved: &Tile) -> io::Result<Bands> {
-    let exact = saved
+    let archive = saved
         .archive
+        .as_ref()
+        .ok_or_else(|| invalid("missing ground"))?;
+    let exact = archive
         .exact
         .as_ref()
         .ok_or_else(|| invalid("expected exact ground"))?;
@@ -353,13 +380,23 @@ pub(super) fn encode(base: &Original, saved: &Tile) -> io::Result<Bands> {
     }
     balance::insert(&mut bands, &stocks)?;
     bands.insert(META, meta);
-    let header = far::Header::measure(base.bed(), &saved.archive);
-    saved.page.get_or_init(|| header.sample(&saved.archive));
+    if let Some(prints) = &saved.prints {
+        bands.insert(PRINTS, prints.encode()?);
+    }
+    let header = far::Header::measure(base.bed(), archive);
+    saved.page.get_or_init(|| header.sample(archive));
     bands.insert(far::BAND, postcard::to_allocvec(&header).map_err(invalid)?);
     Ok(bands)
 }
 
 pub(super) fn decode(site: &Site, key: Key, mut bands: Bands) -> io::Result<Tile> {
+    let prints = bands
+        .remove(&PRINTS)
+        .map(|v| crate::imprint::Saved::decode(&v))
+        .transpose()?;
+    if prints.is_some() && is_scuff(&bands) {
+        return Ok(Tile::scuff(prints));
+    }
     let header = far::Header::take(&mut bands)?;
     let meta = bands
         .remove(&META)
@@ -386,12 +423,13 @@ pub(super) fn decode(site: &Site, key: Key, mut bands: Bands) -> io::Result<Tile
     Arc::get_mut(&mut archive).expect("new archive").sky = header.sky;
     Ok(Tile {
         page: Arc::new(OnceLock::from(overview)),
-        archive,
+        archive: Some(archive),
         reliefs: Shapes {
             stored: reliefs,
             ..Default::default()
         },
         fine,
+        prints,
     })
 }
 
@@ -681,9 +719,10 @@ mod tests {
         }
         let saved = Tile {
             page: Default::default(),
-            archive: Archive::exact(&mut t),
+            archive: Some(Archive::exact(&mut t)),
             reliefs: Default::default(),
             fine: None,
+            prints: None,
         };
         let bands = encode(&Original::new(&site.tile(key)), &saved)?;
         for step in STEPS {
@@ -697,12 +736,12 @@ mod tests {
             );
         }
         let back = decode(&site, key, bands.clone())?;
-        let e = back.archive.exact.as_ref().unwrap();
+        let e = back.archive.as_ref().unwrap().exact.as_ref().unwrap();
         assert_eq!(
             postcard::to_allocvec(&(&t.data, &t.rubble)).unwrap(),
             postcard::to_allocvec(&(&e.data, &e.rubble)).unwrap()
         );
-        assert_eq!(back.archive.difference(), saved.archive.difference());
+        assert_eq!(back.difference(), saved.difference());
         assert_eq!(encode(&Original::new(&site.tile(key)), &back)?, bands);
         let mut corrupt = bands;
         let band = Band {
@@ -741,14 +780,19 @@ mod tests {
                     key,
                     Tile {
                         page: Default::default(),
-                        archive,
+                        archive: Some(archive),
                         reliefs: Default::default(),
                         fine: None,
+                        prints: None,
                     },
                 )],
                 frame,
+                None,
             );
-            assert_eq!(store.read(key)?.unwrap().archive.point(initial, 0), last);
+            assert_eq!(
+                store.read(key)?.unwrap().archive.unwrap().point(initial, 0),
+                last
+            );
             if i == 31 {
                 store.flush()?;
             }
@@ -766,7 +810,10 @@ mod tests {
         };
         assert!(db.read(head.root, address(key), water)?.is_none());
         assert!(db.read(head.parent, address(key), water)?.is_some());
-        assert_eq!(store.read(key)?.unwrap().archive.point(initial, 0), last);
+        assert_eq!(
+            store.read(key)?.unwrap().archive.unwrap().point(initial, 0),
+            last
+        );
         Ok(())
     }
 
@@ -806,12 +853,14 @@ mod tests {
                 key,
                 Tile {
                     page: Default::default(),
-                    archive,
+                    archive: Some(archive),
                     reliefs: Default::default(),
                     fine: None,
+                    prints: None,
                 },
             )],
             frame,
+            None,
         );
         store.flush()?;
         drop(store);
@@ -819,8 +868,8 @@ mod tests {
         let reopened = Store::open(site.clone(), &path, 19, 77, 1)?;
         let restored = reopened.read(key)?.expect("stored tile");
         let base = site.tile(key);
-        let c0 = restored.archive.point(base[0], 0);
-        let c1 = restored.archive.point(base[1], 1);
+        let c0 = restored.archive.as_ref().unwrap().point(base[0], 0);
+        let c1 = restored.archive.as_ref().unwrap().point(base[1], 1);
         assert_eq!(c0.layer.firmness.to_bits(), intact.to_bits());
         assert_eq!(c1.layer.firmness.to_bits(), loosened.to_bits());
         Ok(())

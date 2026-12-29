@@ -1,7 +1,10 @@
 //! Where prints are kept: 512 bytes for each cell that something touched,
 //! grouped by the tiles of the atlas.
+#[cfg(feature = "store")]
+pub(crate) mod packed;
 use super::held::{Held, Host, Rest, Veil};
 use super::stamp::Places;
+use crate::shared::Shared;
 use crate::{
     Location,
     atlas::{Atlas, CellMask, Key, Patch, SIDE, local, tile},
@@ -120,7 +123,7 @@ fn empty_slots() -> Box<Slots> {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Tile {
-    pub cells: Vec<Cell>,
+    pub cells: Shared<Vec<Cell>>,
     #[serde(skip, default = "empty_slots")]
     slots: Box<Slots>,
     /// Cells where the print in the snow shows, not the one in the ground.
@@ -141,7 +144,7 @@ pub(super) struct Tile {
 impl Tile {
     fn new(time: f64, rained: f64) -> Self {
         Self {
-            cells: Vec::new(),
+            cells: Shared::default(),
             slots: empty_slots(),
             front: [0; 4],
             stamp: 0,
@@ -317,6 +320,19 @@ pub(super) struct Store {
     passed: u64,
     /// Where shapes lay in tiles that went away since the atlas was last told.
     bared: Vec<(Key, CellMask)>,
+    // The slot has its own lifetime. Keep it out of portable checkpoints.
+    #[cfg(feature = "store")]
+    #[serde(skip)]
+    attached: bool,
+    #[cfg(feature = "store")]
+    #[serde(skip)]
+    dirty: std::collections::BTreeSet<Key>,
+    #[cfg(feature = "store")]
+    #[serde(skip)]
+    origin: [f64; 2],
+    #[cfg(feature = "store")]
+    #[serde(skip)]
+    now: f64,
 }
 
 fn indexed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<Key, Tile>, D::Error> {
@@ -354,6 +370,10 @@ impl Store {
         write: impl FnOnce(&mut Cell) -> bool,
     ) {
         let key = tile(cell);
+        #[cfg(feature = "store")]
+        if self.attached {
+            self.dirty.insert(key);
+        }
         let tile = self
             .tiles
             .entry(key)
@@ -366,8 +386,10 @@ impl Store {
         }
         if print.stamp == next {
             tile.stamp = next;
-            self.last = next;
         }
+        // Pressing through the last snow can change the front layer
+        // even if the ground underneath already has this shape.
+        self.last = self.last.max(tile.stamp);
         self.held += tile.cells.len();
         self.held -= before;
         self.removed.remove(&key);
@@ -401,12 +423,20 @@ impl Store {
         out
     }
     /// Make room by forgetting the tiles that changed least recently.
-    pub fn evict(&mut self, capacity: usize, next: u64) {
+    pub fn evict(&mut self, capacity: usize, next: u64, _map: &Atlas) {
         while self.held > capacity {
             let oldest = self
                 .tiles
                 .iter()
                 .filter(|(_, t)| t.stamp < next)
+                .filter(|(_key, _)| {
+                    // A resident or unsaved tile cannot be reread yet.
+                    #[cfg(feature = "store")]
+                    if self.attached {
+                        return !_map.ids.contains_key(*_key) && !self.dirty.contains(*_key);
+                    }
+                    true
+                })
                 .min_by_key(|(k, t)| (t.stamp, **k));
             let Some(key) = oldest.map(|(k, _)| *k) else {
                 return;
@@ -448,6 +478,10 @@ impl Store {
         places: &Places,
         next: u64,
     ) {
+        #[cfg(feature = "store")]
+        {
+            self.now = time;
+        }
         self.rained += rain;
         if self.tiles.is_empty() {
             return;
@@ -527,6 +561,10 @@ impl Store {
             })
             .collect();
         for (key, gone, empty, stamp, rest) in ends {
+            #[cfg(feature = "store")]
+            if self.attached {
+                self.dirty.insert(key);
+            }
             self.held -= gone;
             self.last = self.last.max(stamp);
             let again = match rest {
@@ -739,11 +777,11 @@ impl Store {
                 debug_assert_eq!(tile.cells.len(), new.kept.len());
             } else {
                 let mut fresh = new.cells.into_iter().peekable();
-                let mut old: Vec<Option<Cell>> = std::mem::take(&mut tile.cells)
+                let mut old: Vec<Option<Cell>> = std::mem::take(&mut *tile.cells)
                     .into_iter()
                     .map(Some)
                     .collect();
-                tile.cells = Vec::with_capacity(new.kept.len());
+                tile.cells = Vec::with_capacity(new.kept.len()).into();
                 for (at, host) in new.kept {
                     let mine = |c: &Cell| (c.at, c.held.host) == (at, host);
                     let cell = fresh.next_if(mine).or_else(|| {

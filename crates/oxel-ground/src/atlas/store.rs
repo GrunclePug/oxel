@@ -17,6 +17,8 @@ mod balance;
 mod bands;
 mod clouds;
 mod far;
+#[cfg(test)]
+mod prints;
 mod pump;
 mod slot;
 pub use bands::{GroundQuantity, SheetBands};
@@ -26,9 +28,30 @@ pub use pump::Loading;
 #[derive(Clone)]
 struct Tile {
     page: far::Page,
-    archive: Arc<Archive>,
+    // None for a print on untouched ground. It must not create a solver
+    // edit, a stock balance or a coarse approximation of the generator.
+    archive: Option<Arc<Archive>>,
     reliefs: Shapes,
     fine: Option<Arc<FineBox>>,
+    prints: Option<crate::imprint::Saved>,
+}
+
+impl Tile {
+    fn scuff(prints: Option<crate::imprint::Saved>) -> Self {
+        Self {
+            page: Default::default(),
+            archive: None,
+            reliefs: Default::default(),
+            fine: None,
+            prints,
+        }
+    }
+
+    fn difference(&self) -> crate::Inventory {
+        self.archive
+            .as_ref()
+            .map_or_else(Default::default, |a| a.difference())
+    }
 }
 
 // The tick captures neighbours and shares fine columns. Reconstruction
@@ -61,6 +84,9 @@ struct FineBox {
     leaves: BTreeMap<Key, (Shared<Vec<GroundCell>>, Rubble)>,
 }
 
+// The print clock counts time and rain while a tile is away. Keep one
+// pair for the world so a shower need not dirty every sleeping tile.
+const PRINT_CLOCK: Address = Address::flat(0, [0, 0, 1]);
 const QUEUE: usize = 1;
 const CACHE: usize = 8;
 const PAGE_CACHE_BYTES: usize = 4 * 1024 * 1024;
@@ -70,6 +96,7 @@ const ORIGINAL_BYTES: usize = 96 << 20;
 
 struct State {
     pending: KeyMap<Tile>,
+    clock: Option<[f64; 2]>,
     air: Option<clouds::Snapshot>,
     ledger: balance::Transfer,
     recent: std::collections::VecDeque<(Key, Tile)>,
@@ -163,7 +190,7 @@ impl Writer {
             .ok_or_else(|| invalid("missing first world commit"))?;
         self.db.walk(start.root, self.db.head()?.root, |a| {
             check_open(stop)?;
-            if clouds::owns(a) {
+            if clouds::owns(a) || a == PRINT_CLOCK {
                 return Ok(());
             }
             let [x, z, _] = a.ijh();
@@ -182,6 +209,7 @@ impl Writer {
         &self,
         dirty: &[(Key, Tile)],
         ledger: balance::Transfer,
+        clock: Option<[f64; 2]>,
         air: Option<(&mut clouds::Cursor, clouds::Snapshot)>,
         writing: &mut Writing,
     ) -> io::Result<()> {
@@ -202,6 +230,10 @@ impl Writer {
             });
         }
         for (key, tile) in dirty {
+            if tile.archive.is_none() {
+                saved.push((address(*key), bands::scuff(tile)?));
+                continue;
+            }
             if let Some(base) = originals.get(key) {
                 saved.push((address(*key), bands::encode(base, tile)?));
                 continue;
@@ -234,6 +266,17 @@ impl Writer {
                     });
                 }
             }
+        }
+        let clock = clock
+            .map(|stamp| postcard::to_allocvec(&stamp))
+            .transpose()
+            .map_err(invalid)?;
+        if let Some(bytes) = &clock {
+            edits.push(Edit {
+                address: PRINT_CLOCK,
+                band: bands::PRINTS,
+                values: Some(bytes),
+            });
         }
         let mut writes = Vec::new();
         let advance = if let Some((cursor, snapshot)) = air {
@@ -272,7 +315,7 @@ impl Writer {
             let _gate = self.disk.lock().expect("disk gate");
             // A signal covers all current dirty keys. Another change while
             // this snapshot is being written leaves its own signal behind.
-            let (mut dirty, ledger, air) = {
+            let (mut dirty, ledger, clock, air) = {
                 let mut state = self.state.lock().expect("store lock");
                 let dirty = if state.error.is_some() {
                     vec![]
@@ -280,16 +323,18 @@ impl Writer {
                     state.pending.iter().map(|(&k, t)| (k, t.clone())).collect()
                 };
                 let air = state.air.take().filter(|_| state.error.is_none());
-                (dirty, std::mem::take(&mut state.ledger), air)
+                let clock = state.clock.take().filter(|_| state.error.is_none());
+                (dirty, std::mem::take(&mut state.ledger), clock, air)
             };
             dirty.sort_unstable_by_key(|(k, _)| *k);
-            if !dirty.is_empty() || air.is_some() {
+            if !dirty.is_empty() || air.is_some() || clock.is_some() {
                 if self.db.capacity().is_some() {
                     after = Some(Instant::now() + SLOT_INTERVAL);
                 }
                 let result = self.commit(
                     &dirty,
                     ledger,
+                    clock,
                     air.map(|snapshot| (&mut cursor, snapshot)),
                     &mut writing,
                 );
@@ -346,7 +391,9 @@ pub(super) struct Store {
     tx: Option<mpsc::SyncSender<Work>>,
     task: Option<thread::JoinHandle<()>>,
     far: far::Index,
+    scuffs: std::collections::BTreeSet<Key>,
     air: clouds::Air,
+    clock: Option<[f64; 2]>,
     // Sheets that left while a dirty neighbour was waiting for its detail.
     // They can be read immediately, but cannot be published on their own.
     staged: KeyMap<Tile>,
@@ -392,6 +439,7 @@ impl Store {
             closing: AtomicBool::new(false),
             state: Mutex::new(State {
                 pending: KeyMap::default(),
+                clock: None,
                 air: None,
                 ledger: Default::default(),
                 recent: Default::default(),
@@ -399,13 +447,30 @@ impl Store {
             }),
         });
         let mut far = far::Index::default();
+        let mut scuffs = std::collections::BTreeSet::new();
         let mut amounts = KeyMap::default();
         let head = writer.db.head()?;
+        let clock = writer
+            .db
+            .read(head.root, PRINT_CLOCK, bands::PRINTS)?
+            .map(|bytes| {
+                let mut input = &bytes[..];
+                let clock: [f64; 2] = crate::checkpoint::take(&mut input)?;
+                if !input.is_empty() || !clock.into_iter().all(f64::is_finite) {
+                    return Err(invalid("invalid print clock"));
+                }
+                Ok(clock)
+            })
+            .transpose()?;
         for k in writer.keys(stop)? {
             check_open(stop)?;
             let prefix = writer
                 .db
                 .read_prefix(head.root, address(k), far::BAND.step)?;
+            if bands::is_scuff(&prefix) {
+                scuffs.insert(k);
+                continue;
+            }
             let summary = far::Far::read(&writer.site, k, prefix)?;
             amounts.insert(k, balance::count(&summary.land.difference())?);
             far.put(k, Arc::new(std::sync::OnceLock::from(summary)));
@@ -422,7 +487,9 @@ impl Store {
             tx: Some(tx),
             task: Some(task),
             far,
+            scuffs,
             air: clouds::Air::default(),
+            clock,
             staged: Default::default(),
             held: Default::default(),
             amounts,
@@ -442,7 +509,7 @@ impl Store {
         if let Some(t) = self.held.get(&key).or_else(|| self.staged.get(&key)) {
             return Ok(Some(t.clone()));
         }
-        if self.far.get(key).is_none() {
+        if self.far.get(key).is_none() && !self.scuffs.contains(&key) {
             return Ok(None);
         }
         {
@@ -477,19 +544,22 @@ impl Store {
 
     // Keep the solver's balance independently of the writer's encoded
     // stock. Coalescing A -> B and B -> C also combines both transfers.
-    fn batch(&mut self, tiles: Vec<(Key, Tile)>, frame: balance::Frame) {
-        if tiles.is_empty() && self.staged.is_empty() && frame.is_empty() && !self.air.due() {
+    fn batch(&mut self, tiles: Vec<(Key, Tile)>, frame: balance::Frame, clock: Option<[f64; 2]>) {
+        if tiles.is_empty()
+            && self.staged.is_empty()
+            && frame.is_empty()
+            && !self.air.due()
+            && clock.is_none()
+        {
             return;
         }
         let mut ledger = balance::Transfer::default();
         let mut batch = std::mem::take(&mut self.staged);
         batch.extend(tiles);
         if batch.len() != frame.len()
-            || frame.iter().any(|(key, stocks)| {
-                batch
-                    .get(key)
-                    .is_none_or(|t| t.archive.difference() != *stocks)
-            })
+            || frame
+                .iter()
+                .any(|(key, stocks)| batch.get(key).is_none_or(|t| t.difference() != *stocks))
         {
             self.writer
                 .state
@@ -514,12 +584,23 @@ impl Store {
         {
             let mut state = self.writer.state.lock().expect("store lock");
             state.ledger.include(ledger);
+            if clock.is_some() {
+                self.clock = clock;
+                state.clock = clock;
+            }
             // A notification covers the ground and wind from the same frame.
             if let Some(air) = self.air.take().filter(|_| state.error.is_none()) {
                 state.air = Some(air);
             }
             for (key, tile) in batch {
-                self.far.put(key, tile.page.clone());
+                if tile.archive.is_some() {
+                    self.scuffs.remove(&key);
+                    self.far.put(key, tile.page.clone());
+                } else if tile.prints.is_some() {
+                    self.scuffs.insert(key);
+                } else {
+                    self.scuffs.remove(&key);
+                }
                 state.recent.retain(|(k, _)| *k != key);
                 if state.pending.insert(key, tile).is_some() {
                     self.stats.merged += 1;
@@ -613,7 +694,7 @@ impl Atlas {
                     .as_ref()?
                     .held
                     .get(&key)
-                    .map(|t| t.archive.clone())
+                    .and_then(|t| t.archive.clone())
             })
             .or_else(|| self.store.as_ref()?.distant(key))
     }
@@ -626,10 +707,14 @@ impl Atlas {
         let start = std::time::Instant::now();
         let tile = store.wake(key);
         store.stats.load_time += start.elapsed();
+        if tile.is_some() && !store.complete(key) {
+            self.imprints.preview(key);
+        }
         let tile = tile?;
+        self.imprints.load(key, tile.prints, CellMask::default());
         self.reliefs
             .extend(tile.reliefs.resolve().iter().map(|(&k, v)| (k, v.clone())));
-        Some(tile.archive)
+        tile.archive
     }
 
     fn shapes(&self, key: Key) -> Shapes {
@@ -691,7 +776,7 @@ impl Atlas {
             .iter()
             .any(|(k, read)| {
                 let t = &self.patches[self.ids[k]];
-                read.dirty(t)
+                read.dirty(t) || self.imprints.dirty(*k)
             });
         let live = if blocked {
             vec![]
@@ -711,9 +796,10 @@ impl Atlas {
                     key,
                     Tile {
                         page: Default::default(),
-                        archive,
+                        archive: Some(archive),
                         reliefs,
                         fine: None,
+                        prints: self.imprints.capture(key),
                     },
                 )
             })
@@ -751,6 +837,13 @@ impl Atlas {
     // A portable checkpoint and a switch back to an in-memory world are
     // explicit requests for the entire world. The running tick never does this.
     pub(super) fn sleeping(&self) -> io::Result<(Places<Arc<Archive>>, leaf::Reliefs)> {
+        self.gather(|_, _| {})
+    }
+
+    fn gather(
+        &self,
+        mut prints: impl FnMut(Key, crate::imprint::Saved),
+    ) -> io::Result<(Places<Arc<Archive>>, leaf::Reliefs)> {
         let mut dormant = self.dormant.clone();
         let mut reliefs = self.reliefs.clone();
         if let Some(store) = &self.store {
@@ -760,12 +853,19 @@ impl Atlas {
                     "finish loading ground before checkpointing",
                 ));
             }
-            for key in store.far.keys() {
+            for key in store.far.keys().chain(store.scuffs.iter().copied()) {
                 if !self.ids.contains_key(&key)
                     && let Some(t) = store.read(key)?
                 {
-                    dormant.insert(key, t.archive);
-                    reliefs.extend(t.reliefs.resolve().iter().map(|(&k, v)| (k, v.clone())));
+                    if let Some(archive) = t.archive {
+                        dormant.insert(key, archive);
+                        reliefs.extend(t.reliefs.resolve().iter().map(|(&k, v)| (k, v.clone())));
+                    }
+                    if let Some(saved) = t.prints
+                        && self.imprints.stamp(key).is_none()
+                    {
+                        prints(key, saved);
+                    }
                 }
             }
         }
@@ -798,7 +898,7 @@ impl Atlas {
                                     .is_none_or(|&j| changed(&self.patches[j]))
                             })
                 };
-                changed(t) || new_slope()
+                changed(t) || new_slope() || self.imprints.dirty(t.key)
             })
             .collect()
     }
@@ -807,7 +907,7 @@ impl Atlas {
         &mut self,
         live: &[usize],
         mut batch: Vec<(Key, Tile)>,
-        frame: balance::Frame,
+        mut frame: balance::Frame,
         sheets: Vec<Arc<Archive>>,
     ) {
         batch.reserve(live.len());
@@ -847,14 +947,33 @@ impl Atlas {
                 t.key,
                 Tile {
                     page: Default::default(),
-                    archive,
+                    archive: Some(archive),
                     reliefs,
                     fine,
+                    prints: self.imprints.capture(t.key),
                 },
             ));
         }
+        // Changes to physical tiles were captured above, including
+        // deletion of a last print. A boot can also leave a mark on bare
+        // rock. Store just those prints on their generated tile.
         let store = self.store.as_mut().expect("attached");
-        store.batch(batch, frame);
+        let scuffs: Vec<_> = self
+            .imprints
+            .dirty_tiles()
+            .filter(|&k| store.far.get(k).is_none() && store.complete(k))
+            .collect();
+        for key in scuffs {
+            frame.insert(key, Default::default());
+            batch.push((key, Tile::scuff(self.imprints.capture(key))));
+        }
+        let now = self.imprints.clock();
+        let clock = (store.clock != Some(now)
+            && (store.clock.is_some()
+                || batch.iter().any(|(_, t)| t.prints.is_some())
+                || store.staged.values().any(|t| t.prints.is_some())))
+        .then_some(now);
+        store.batch(batch, frame, clock);
         for &i in live {
             let t = &self.patches[i];
             store.captured.insert(t.key, Revision::from(t));
@@ -869,6 +988,27 @@ impl Atlas {
         let store = self.store.as_mut().expect("attached");
         store.captured.clear();
         store.air.force();
+        // A long underside can reach past the last resident tile. At
+        // the barrier, merge any such mark with its actual sleeping sheet.
+        let outside: Vec<_> = self
+            .imprints
+            .dirty_tiles()
+            .filter(|k| !self.ids.contains_key(k) && store.far.get(*k).is_some())
+            .collect();
+        let mut overhang = Vec::new();
+        for key in outside {
+            let mut tile = store
+                .read(key)?
+                .ok_or_else(|| invalid("missing ground below print"))?;
+            self.imprints.load(key, tile.prints, CellMask::default());
+            tile.prints = self.imprints.capture(key);
+            tile.page = Default::default();
+            if let Some(retained) = store.held.get_mut(&key) {
+                retained.prints = tile.prints.clone();
+            } else {
+                overhang.push((key, tile));
+            }
+        }
         // A durable slot is usable without the running simulation's
         // clock. Book the exact tail on private copies. Saving must not
         // advance the live draw order or activate a single solver face.
@@ -878,7 +1018,7 @@ impl Atlas {
         crate::workers::each(&mut held, 4, |_, (key, tile)| {
             tile.page = Default::default();
             let interval = clock.interval(*key);
-            let archive = Arc::make_mut(&mut tile.archive);
+            let archive = Arc::make_mut(tile.archive.as_mut().expect("retained snow"));
             let sheet = archive
                 .exact
                 .as_mut()
@@ -894,11 +1034,9 @@ impl Atlas {
             sheet.difference.snow_liquid_m3 = stocks.snow_liquid_m3 - liquid;
             archive.stamp = serial;
         });
+        held.extend(overhang);
         let live = self.changed_live();
-        let (frame, sheets) = self.measure(
-            &live,
-            held.iter().map(|(k, t)| (*k, t.archive.difference())),
-        );
+        let (frame, sheets) = self.measure(&live, held.iter().map(|(k, t)| (*k, t.difference())));
         self.publish(&live, held, frame, sheets);
         self.store.as_ref().expect("attached").flush()
     }
@@ -951,6 +1089,12 @@ impl crate::Domain {
         }
         // From here on the restored patches belong to this world.
         check_open(stop)?;
+        map.imprints.attach(store.clock, self.bed.trace.time);
+        found.retain_mut(|(i, t)| {
+            map.imprints
+                .load(map.patches[*i].key, t.prints.take(), CellMask::default());
+            t.archive.is_some()
+        });
         if !found.is_empty() {
             let serial = map.serial + 1;
             map.serial = serial;
@@ -963,7 +1107,7 @@ impl crate::Domain {
                     t.key,
                     &map.site,
                     t.level,
-                    Some(tile.archive),
+                    tile.archive,
                     climate::Interval::default(),
                     map.weather.as_ref(),
                     t.active,
@@ -1007,9 +1151,10 @@ impl crate::Domain {
                 key,
                 Tile {
                     page: Default::default(),
-                    archive,
+                    archive: Some(archive),
                     reliefs,
                     fine: None,
+                    prints: map.imprints.capture(key),
                 },
             ));
         }
@@ -1023,10 +1168,8 @@ impl crate::Domain {
         map.serial += 1;
         if !prior.is_empty() {
             let live = map.changed_live();
-            let (frame, sheets) = map.measure(
-                &live,
-                prior.iter().map(|(k, t)| (*k, t.archive.difference())),
-            );
+            let (frame, sheets) =
+                map.measure(&live, prior.iter().map(|(k, t)| (*k, t.difference())));
             map.publish(&live, prior, frame, sheets);
         }
         self.id = Self::next_id();
@@ -1050,8 +1193,13 @@ impl crate::Domain {
         }
         self.flush_store()?;
         let map = &mut self.bed.map;
-        (map.dormant, map.reliefs) = map.sleeping()?;
+        let mut cold = Vec::new();
+        (map.dormant, map.reliefs) = map.gather(|key, prints| cold.push((key, prints)))?;
+        for (key, prints) in cold {
+            map.imprints.load(key, Some(prints), CellMask::default());
+        }
         map.store = None;
+        map.imprints.detach();
         map.serial += 1;
         map.exact_retirement = false;
         self.id = Self::next_id();
@@ -1059,11 +1207,10 @@ impl crate::Domain {
     }
 }
 
-impl Drop for Atlas {
-    fn drop(&mut self) {
-        if let Some(store) = &self.store
-            && store.writer.db.capacity().is_some()
-        {
+impl Atlas {
+    pub(crate) fn finish_store(&mut self) {
+        let Some(store) = &self.store else { return };
+        if store.writer.db.capacity().is_some() {
             store.writer.closing.store(true, Ordering::Relaxed);
         }
         if let Err(e) = self.flush() {
@@ -1072,6 +1219,14 @@ impl Drop for Atlas {
                 report(e);
             }
         }
+        self.store = None;
+        self.imprints.detach();
+    }
+}
+
+impl Drop for Atlas {
+    fn drop(&mut self) {
+        self.finish_store();
     }
 }
 
@@ -1158,7 +1313,7 @@ fn successive_saves_compare_against_the_same_generated_ground() -> io::Result<()
         let bands = writer.db.read_head_cube(address(key))?;
         let tile = bands::decode(&site, key, bands)?;
         assert_eq!(
-            tile.archive.exact.as_ref().unwrap().data[53]
+            tile.archive.as_ref().unwrap().exact.as_ref().unwrap().data[53]
                 .env
                 .water
                 .depth,
@@ -1187,9 +1342,10 @@ fn a_long_trail_reuses_the_unchanged_start_of_each_tile() -> io::Result<()> {
         .map(|x| {
             let tile = Tile {
                 page: Default::default(),
-                archive: sheet.clone(),
+                archive: Some(sheet.clone()),
                 reliefs: Default::default(),
                 fine: None,
+                prints: None,
             };
             ([x, 0], tile)
         })
@@ -1198,7 +1354,7 @@ fn a_long_trail_reuses_the_unchanged_start_of_each_tile() -> io::Result<()> {
         calls.store(0, Ordering::Relaxed);
         store
             .writer
-            .commit(&dirty, Default::default(), None, &mut writing)?;
+            .commit(&dirty, Default::default(), None, None, &mut writing)?;
         let visits = calls.load(Ordering::Relaxed);
         if round == 0 {
             assert!(visits > 0);
@@ -1254,6 +1410,7 @@ fn a_stopped_disk_cannot_hold_up_either_side_of_a_tick() -> io::Result<()> {
             .read(other)?
             .unwrap()
             .archive
+            .unwrap()
             .exact
             .as_ref()
             .unwrap()
@@ -1271,7 +1428,7 @@ fn a_stopped_disk_cannot_hold_up_either_side_of_a_tick() -> io::Result<()> {
     drop(writer);
     let store = Store::open(site, &path, 7, 42, 1)?;
     let restored = store.read(key)?.unwrap();
-    let e = restored.archive.exact.as_ref().unwrap();
+    let e = restored.archive.as_ref().unwrap().exact.as_ref().unwrap();
     assert_eq!(e.data[0], cut);
     assert_eq!(e.data[1], t.data[1]);
     assert_eq!(e.rubble.broken(0, 0.), 0.1);
@@ -1280,6 +1437,7 @@ fn a_stopped_disk_cannot_hold_up_either_side_of_a_tick() -> io::Result<()> {
             .read(other)?
             .unwrap()
             .archive
+            .unwrap()
             .exact
             .as_ref()
             .unwrap()

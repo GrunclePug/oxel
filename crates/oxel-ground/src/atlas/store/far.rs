@@ -284,7 +284,10 @@ impl Store {
         });
         page.get_or_init(|| {
             let tile = pending.expect("writer publishes the overview before releasing the sheet");
-            Far::reduce(&self.writer.site.tile(key), &tile.archive)
+            Far::reduce(
+                &self.writer.site.tile(key),
+                tile.archive.as_ref().expect("a stored quarter"),
+            )
         })
     }
 
@@ -395,15 +398,16 @@ fn distant_physics_reads_real_samples_and_accounts_for_off_grid_stock() -> io::R
         patch.data[i + 1].sync();
     }
     let tile = Tile {
-        archive: Archive::exact(&mut patch),
+        archive: Some(Archive::exact(&mut patch)),
         page: Default::default(),
         reliefs: Default::default(),
         fine: None,
+        prints: None,
     };
     let base = site.tile(key);
     let mut all = bands::encode(&bands::Original::new(&base), &tile)?;
     let mut damaged = all.clone();
-    let mut header = Header::measure(|i| base[i].env.water.bed, &tile.archive);
+    let mut header = Header::measure(|i| base[i].env.water.bed, tile.archive.as_ref().unwrap());
     header.volumes[0].water += 1.;
     damaged.insert(BAND, postcard::to_allocvec(&header).unwrap());
     assert!(bands::decode(&site, key, damaged).is_err());

@@ -102,6 +102,14 @@ pub(super) enum Rest {
 }
 
 impl Held {
+    #[cfg(feature = "store")]
+    pub fn valid(self) -> bool {
+        [self.level, self.thick, self.rain]
+            .into_iter()
+            .all(|x| x.is_finite() && x >= 0.)
+            && (0.0..=1.).contains(&self.keep)
+    }
+
     /// A print made now in the uppermost material of a cell.
     pub fn new(c: &GroundCell) -> Self {
         let mut held = Self {
