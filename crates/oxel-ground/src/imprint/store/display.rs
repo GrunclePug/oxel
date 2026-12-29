@@ -132,10 +132,10 @@ impl PrintTile {
                 out.extend([c.at, u8::from(snow) * SNOW]);
                 continue;
             }
-            let flags = u8::from(snow) * SNOW
-                | u8::from(c.shape) * SHAPE
-                | u8::from(c.veil != Veil::NONE) * COVER
-                | u8::from(same) * SAME;
+            let flags = (u8::from(snow) * SNOW)
+                | (u8::from(c.shape) * SHAPE)
+                | (u8::from(c.veil != Veil::NONE) * COVER)
+                | (u8::from(same) * SAME);
             out.extend([c.at, flags]);
             if c.veil != Veil::NONE {
                 let Veil {

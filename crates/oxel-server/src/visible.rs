@@ -119,7 +119,7 @@ impl Surface {
 #[derive(Default)]
 pub(crate) struct Previous {
     centre: Option<Key>,
-    samples: std::collections::HashMap<Key, Surface>,
+    samples: std::collections::BTreeMap<Key, Surface>,
 }
 
 impl Previous {
@@ -137,8 +137,8 @@ impl Previous {
             };
             // With no previous row both ends receive the absolute value.
             let old = match self.samples.entry(*key) {
-                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::hash_map::Entry::Vacant(slot) => {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(slot) => {
                     slot.insert(*value);
                     continue;
                 }

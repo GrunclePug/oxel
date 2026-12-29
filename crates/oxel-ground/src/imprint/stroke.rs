@@ -14,8 +14,28 @@ const CASTINGS: usize = TRACKS;
 // Preserve the centre to half a millimetre even on distant maps. The
 // phase wraps after 16 turns, so a quick wheel can pass a whole turn
 // between two observations without starting to roll backwards.
-const PHASE: f64 = 4096. / TAU;
-const YAW: f64 = 32767. / PI;
+const PHASE: f64 = (1 << 12) as f64 / TAU;
+const YAW: f64 = i16::MAX as f64 / PI;
+// Wire units shared by the two directions. The full byte represents a
+// strength of one, or an index into the subdivisions of a cell.
+const FULL: f64 = u8::MAX as f64;
+const SUBDIVISIONS: f64 = FULL + 1.;
+const HALF_EXTENT: f64 = 1000. / 2.; // two millimetres per step
+const RELIEF: f64 = 1000. / 0.25; // quarter millimetres
+const SLIDE: f64 = (1 << 2) as f64; // two fractional bits
+const SOFT: f64 = (1 << 4) as f64; // four fractional bits
+
+oxel_systems::params! {
+    /// Which contacts can be joined in a temporary picture.
+    struct Replay {
+        /// Slower contacts can go straight to their exact samples.
+        speed: f64 = 0.05, "minimum speed" [0.0..=1.0, "m/s", 0.01];
+        /// Start a fresh stroke after a gap this long.
+        gap: f64 = 0.2, "time between samples" [0.01..=1.0, "s", 0.01];
+        /// Ignore smaller changes of direction if the centre has not moved a millimetre.
+        turn: f64 = 0.002, "minimum turn" [0.0..=0.1, "rad", 0.001];
+    }
+}
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ContactEnd {
@@ -56,13 +76,17 @@ impl Imprints {
     }
 
     fn ends(tracks: &BTreeMap<usize, Track>) -> impl Iterator<Item = ContactEnd> + '_ {
-        tracks.iter().filter_map(|(&id, track)| {
+        let limits = Replay::default();
+        tracks.iter().filter_map(move |(&id, track)| {
             let t = track.way.last()?;
             if !t.shows()
-                || t.speed < 0.05
+                || t.speed < limits.speed
                 || t.radius < 0.001
                 || t.wide < 0.001
-                || t.patch.half.iter().any(|h| !(0.001..0.511).contains(h))
+                || t.patch
+                    .half
+                    .iter()
+                    .any(|h| !(0.001..(FULL + 0.5) / HALF_EXTENT).contains(h))
             {
                 return None;
             }
@@ -72,19 +96,19 @@ impl Imprints {
                 id,
                 at: t.at,
                 cell: centre.cell,
-                local: [0, 2].map(|i| (centre.local[i] * 256. / CELL) as u8),
+                local: [0, 2].map(|i| (centre.local[i] * SUBDIVISIONS / CELL) as u8),
                 yaw: (x.atan2(z) * YAW).round() as i16,
-                half: t.patch.half.map(|m| (m * 500.).round() as u8),
-                amp: (t.amp * 255.).round() as u8,
+                half: t.patch.half.map(|m| (m * HALF_EXTENT).round() as u8),
+                amp: (t.amp * FULL).round() as u8,
                 radius: (t.radius * 1000.).round() as u16,
                 phase: (t.angle * PHASE).round() as i64 as u16,
                 width: (t.wide * 1000.).round() as u16,
                 offset: (t.offset * 1000.).round() as i16,
-                slide: t.slide.map(|n| (n * 4.).round() as i16),
-                soft: t.soft.map(|n| (n * 16.).round() as u8),
-                mark: (t.mark * 255.).round() as u8,
-                lip: (t.lip * 4000.).round() as u8,
-                lug: (t.lug * 4000.).round() as u8,
+                slide: t.slide.map(|n| (n * SLIDE).round() as i16),
+                soft: t.soft.map(|n| (n * SOFT).round() as u8),
+                mark: (t.mark * FULL).round() as u8,
+                lip: (t.lip * RELIEF).round() as u8,
+                lug: (t.lug * RELIEF).round() as u8,
                 snow: t.snow,
                 mould: track.pattern.as_ref().and_then(|p| p.source),
             })
@@ -114,7 +138,9 @@ impl ContactEnd {
         {
             return Err(invalid("invalid contact endpoint"));
         }
-        let [x, z] = self.local.map(|v| (f64::from(v) + 0.5) * CELL / 256.);
+        let [x, z] = self
+            .local
+            .map(|v| (f64::from(v) + 0.5) * CELL / SUBDIVISIONS);
         let (sin, cos) = (f64::from(self.yaw) / YAW).sin_cos();
         let centre = Location {
             cell: self.cell,
@@ -127,18 +153,18 @@ impl ContactEnd {
             patch: Rect {
                 centre,
                 forward: [sin, cos],
-                half: self.half.map(|n| f64::from(n) / 500.),
+                half: self.half.map(|n| f64::from(n) / HALF_EXTENT),
             },
-            amp: f64::from(self.amp) / 255.,
+            amp: f64::from(self.amp) / FULL,
             radius: f64::from(self.radius) * 0.001,
             angle: f64::from(self.phase) / PHASE,
             wide: f64::from(self.width) * 0.001,
             offset: f64::from(self.offset) * 0.001,
-            slide: self.slide.map(|n| f64::from(n) * 0.25),
-            soft: self.soft.map(|n| f64::from(n) / 16.),
-            mark: f64::from(self.mark) / 255.,
-            lip: f64::from(self.lip) / 4000.,
-            lug: f64::from(self.lug) / 4000.,
+            slide: self.slide.map(|n| f64::from(n) / SLIDE),
+            soft: self.soft.map(|n| f64::from(n) / SOFT),
+            mark: f64::from(self.mark) / FULL,
+            lip: f64::from(self.lip) / RELIEF,
+            lug: f64::from(self.lug) / RELIEF,
             snow: self.snow,
         })
     }
@@ -195,6 +221,7 @@ impl Strokes {
         if ends.len() > TRACKS {
             return Err(invalid("too many contact endpoints"));
         }
+        let limits = Replay::default();
         let mut current = BTreeMap::new();
         for &end in ends {
             let mut new = end.touch()?;
@@ -207,10 +234,10 @@ impl Strokes {
             let old = previous.touch()?;
             let elapsed = new.at - old.at;
             let [distance, turn] = new.way_from(&old);
-            if !(0. < elapsed && elapsed <= 0.2)
+            if !(0. < elapsed && elapsed <= limits.gap)
                 || turn >= 1.
                 || distance > (0.1 + 100. * elapsed).min(REACH)
-                || distance < 0.001 && turn < 0.002
+                || distance < 0.001 && turn < limits.turn
             {
                 continue;
             }
