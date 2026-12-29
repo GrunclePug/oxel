@@ -48,6 +48,8 @@ pub(super) struct Below {
     pub here: Ground,
     home: &'static Home,
     coming: Option<Coming>,
+    #[cfg(test)]
+    pub(super) gate: Option<crate::craft::GroundGate>,
 }
 /// A ground that a thread makes, or moves to where the ship will need it.
 struct Coming {
@@ -56,9 +58,19 @@ struct Coming {
     work: JoinHandle<Domain>,
 }
 impl Coming {
-    fn new(home: &'static Home, ground: Ground, at: Location, old: Option<Domain>) -> Self {
+    fn new(
+        home: &'static Home,
+        ground: Ground,
+        at: Location,
+        old: Option<Domain>,
+        #[cfg(test)] gate: Option<crate::craft::GroundGate>,
+    ) -> Self {
         let sky = home.sky.clone();
         let work = thread::spawn(move || {
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                gate();
+            }
             // Else the first mesh would make it all, with everybody waiting.
             let about = sky.owner(at.chart);
             if let (Some(land), Some(planet)) = (&home.land, about)
@@ -99,11 +111,27 @@ impl Below {
             },
             home,
             coming: None,
+            #[cfg(test)]
+            gate: None,
         }
+    }
+    /// Switch to another home map while keeping any test gate intact.
+    pub fn reset(&mut self, home: &'static Home) {
+        self.here = Ground {
+            chart: home.chart.id,
+            map: true,
+        };
+        self.home = home;
+        self.coming = None;
     }
     /// Whether it makes another ground.
     pub fn is_busy(&self) -> bool {
         self.coming.is_some()
+    }
+    /// Whether an in-flight ground worker has finished and awaits handover.
+    #[cfg(test)]
+    pub fn is_ready(&self) -> bool {
+        self.coming.as_ref().is_some_and(|c| c.work.is_finished())
     }
     /// Whether this ship can touch what this world has.
     pub fn holds(&self, f: &Flight) -> bool {
@@ -178,7 +206,14 @@ impl Below {
             Some(c) => Some(c.work.join().expect("the ground of a planet")),
             None => None,
         };
-        self.coming = Some(Coming::new(self.home, needs, aim, old));
+        self.coming = Some(Coming::new(
+            self.home,
+            needs,
+            aim,
+            old,
+            #[cfg(test)]
+            self.gate.clone(),
+        ));
         None
     }
 }

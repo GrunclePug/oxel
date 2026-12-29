@@ -850,6 +850,18 @@ impl Field {
             world.set_soil_tuning(*self.soil);
         }
     }
+    #[cfg(test)]
+    pub(crate) fn set_ground_gate(&mut self, gate: Option<crate::craft::GroundGate>) {
+        self.crafts[self.helm].1.set_ground_gate(gate);
+    }
+    #[cfg(test)]
+    pub(crate) fn ground_busy(&self) -> bool {
+        self.crafts[self.helm].1.ground_busy()
+    }
+    #[cfg(test)]
+    pub(crate) fn ground_ready(&self) -> bool {
+        self.crafts[self.helm].1.ground_ready()
+    }
     /// The ship that the player flies has come to other ground. What is on the map
     /// waits there. What they leave elsewhere is gone.
     fn travel(&mut self, to: Move) {

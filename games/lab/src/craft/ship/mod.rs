@@ -193,7 +193,7 @@ pub struct Dials {
     pub heading: f64,
     pub legs: bool,
     pub stages: usize,
-    /// It stands, and its door may open.
+    /// It stands with its engines off. Opening the door also requires `!away`.
     pub stands: bool,
     pub about: &'static str,
     pub warp: f64,
@@ -348,7 +348,7 @@ impl Vessel {
         self.elapsed = 0.;
         self.ground_capped = false;
         self.home = home;
-        self.below = Below::home(home);
+        self.below.reset(home);
         self.said.clear();
         if home.rough {
             self.said.push_back((
@@ -455,7 +455,8 @@ impl Vessel {
         let mut next = next;
         next.go_on(f, at);
         self.flight = Some(Box::new(next));
-        (self.home, self.below) = (real, Below::home(real));
+        self.home = real;
+        self.below.reset(real);
         self.sync_params();
         self.said.clear();
         self.say("The planet is made. These are its coasts and mountains");
@@ -1157,6 +1158,18 @@ impl Craft for Vessel {
             ..Shown::new(card, com)
         }
     }
+    #[cfg(test)]
+    fn set_ground_gate(&mut self, gate: Option<crate::craft::GroundGate>) {
+        self.below.gate = gate;
+    }
+    #[cfg(test)]
+    fn ground_busy(&self) -> bool {
+        self.below.is_busy()
+    }
+    #[cfg(test)]
+    fn ground_ready(&self) -> bool {
+        self.below.is_ready()
+    }
 }
 impl Guest for Vessel {
     fn at(&self) -> Location {
@@ -1221,9 +1234,13 @@ mod tests {
     struct Hands {
         field: Field,
         orders: Orders,
+        dt: f64,
     }
     impl Hands {
         fn on(site: &str, craft: &str) -> Self {
+            Self::on_rate(site, craft, 60)
+        }
+        fn on_rate(site: &str, craft: &str, hz: u32) -> Self {
             let map = crate::maps::find("lake").unwrap();
             let field = Field::new(map, map.site(Some(site)).unwrap(), 42, Card::find(craft));
             let orders = Orders {
@@ -1241,7 +1258,11 @@ mod tests {
                 radius_m: 300.,
                 detail: 1,
             };
-            Self { field, orders }
+            Self {
+                field,
+                orders,
+                dt: 1. / f64::from(hz),
+            }
         }
         /// Hold these for so many seconds.
         fn hold(&mut self, seconds: f64, up: bool, ahead: f64, keys: &[Key]) -> Dials {
@@ -1254,7 +1275,8 @@ mod tests {
                 self.orders.helm.controls.throttle,
             ) = (up, ahead);
             self.field.command(vec![Command::Orders(self.orders)]);
-            (0..(seconds / TICK).round() as usize).for_each(|_| assert!(self.field.step(TICK)));
+            (0..(seconds / self.dt).round() as usize)
+                .for_each(|_| assert!(self.field.step(self.dt)));
             self.dials()
         }
         fn tap(&mut self, key: Key) {
@@ -1268,7 +1290,8 @@ mod tests {
             self.orders.helm = Helm::default();
             self.orders.helm.controls.throttle = ahead;
             self.field.command(vec![Command::Orders(self.orders)]);
-            (0..(seconds / TICK).round() as usize).for_each(|_| assert!(self.field.step(TICK)));
+            (0..(seconds / self.dt).round() as usize)
+                .for_each(|_| assert!(self.field.step(self.dt)));
         }
         fn on_foot(&mut self) -> Location {
             let report = self.field.state();
@@ -1484,10 +1507,56 @@ mod tests {
         panic!("still climbing: {:?}", h.dials());
     }
 
-    #[test]
-    fn from_orbit_it_lands_somewhere_else_and_somebody_walks_there() {
-        let mut h = Hands::on("meadow", "orbiter");
-        let start = h.hold(0.1, false, 0., &[]);
+    struct DelayGate {
+        state: Arc<(std::sync::Mutex<(usize, bool)>, std::sync::Condvar)>,
+    }
+    impl DelayGate {
+        fn new() -> Self {
+            Self {
+                state: Arc::new((std::sync::Mutex::new((0, false)), std::sync::Condvar::new())),
+            }
+        }
+        fn hook(&self) -> crate::craft::GroundGate {
+            let state = self.state.clone();
+            Arc::new(move || {
+                let (lock, cv) = &*state;
+                let mut guard = lock.lock().unwrap();
+                guard.0 += 1;
+                cv.notify_all();
+                while !guard.1 {
+                    guard = cv.wait(guard).unwrap();
+                }
+            })
+        }
+        fn entered(&self) -> usize {
+            self.state.0.lock().unwrap().0
+        }
+        fn release(&self) {
+            let (lock, cv) = &*self.state;
+            let mut guard = lock.lock().unwrap();
+            guard.1 = true;
+            cv.notify_all();
+        }
+    }
+    impl Drop for DelayGate {
+        fn drop(&mut self) {
+            self.release();
+        }
+    }
+
+    struct Handover {
+        dials: Dials,
+        sim_waited: f64,
+        steps: usize,
+        max_step: std::time::Duration,
+    }
+
+    /// De-orbit the orbiter over a dry stretch of the planet and step until it stands.
+    /// When `wait_aloft` is true, once the ground worker starts below 6 km we pause the
+    /// descent briefly so the worker finishes before touchdown (early-worker path).
+    fn deorbit_to_touchdown(h: &mut Hands, wait_aloft: bool) -> Dials {
+        // 1/6 s is an exact multiple of 1/30, 1/60 and 1/144 s.
+        let start = h.hold(1. / 6., false, 0., &[]);
         assert!(
             start.away && start.i.orbit.low - start.radius > 150e3,
             "{start:?}"
@@ -1512,19 +1581,99 @@ mod tests {
         (0..4).for_each(|_| h.tap(Key::Period));
         h.tap(Key::Q);
         let mut down = h.hold(10., false, 0., &[]);
-        for _ in 0..110 {
-            if down.stands {
-                break;
+        let mut descent_s = 10.;
+        while !down.stands && descent_s < 560. {
+            if wait_aloft && down.i.height < 6000. && down.away && h.field.ground_busy() {
+                let began = std::time::Instant::now();
+                while h.field.ground_busy()
+                    && !h.field.ground_ready()
+                    && began.elapsed() < std::time::Duration::from_secs(120)
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert!(h.field.step(h.dt));
+                descent_s += h.dt;
+                down = h.dials();
+                if down.stands {
+                    break;
+                }
             }
-            down = h.hold(5., false, 0., &[]);
+            let chunk = if wait_aloft && down.i.height < 12_000. {
+                1.
+            } else {
+                5.
+            };
+            down = h.hold(chunk, false, 0., &[]);
+            descent_s += chunk;
         }
-        assert!(
-            down.stands && !down.away && down.ground == down.chart,
-            "{down:?}"
-        );
+        assert!(down.stands, "did not touch down: {down:?}");
+        down
+    }
+
+    /// Continue stepping a landed orbiter by its elapsed step `dt` until the destination
+    /// ground has handed over (`stands && !away && ground == chart`), or fail within
+    /// bounded simulated and wall-clock time with full diagnostics.
+    fn wait_for_handover(
+        h: &mut Hands,
+        sim_limit_s: f64,
+        wall_limit: std::time::Duration,
+    ) -> Result<Handover, String> {
+        let wall_start = std::time::Instant::now();
+        let mut sim_waited = 0.;
+        let mut steps = 0usize;
+        let mut max_step = std::time::Duration::ZERO;
+        let mut down = h.dials();
+        loop {
+            if down.stands && !down.away && down.ground == down.chart {
+                return Ok(Handover {
+                    dials: down,
+                    sim_waited,
+                    steps,
+                    max_step,
+                });
+            }
+            let elapsed = wall_start.elapsed();
+            if sim_waited >= sim_limit_s || elapsed >= wall_limit {
+                let report = h.field.state();
+                let sealed = report.crafts[report.helm].sealed();
+                return Err(format!(
+                    "landing ground did not hand over after {sim_waited:.2} s sim \
+                     ({:.0} ms wall, {steps} steps): stands={} away={} chart={} ground={} \
+                     height={:.4} climb={:.4} busy={} sealed={} said={:?}",
+                    elapsed.as_secs_f64() * 1000.,
+                    down.stands,
+                    down.away,
+                    down.chart,
+                    down.ground,
+                    down.i.height,
+                    down.i.climb,
+                    h.field.ground_busy(),
+                    sealed,
+                    down.said,
+                ));
+            }
+            let began = std::time::Instant::now();
+            assert!(h.field.step(h.dt));
+            max_step = max_step.max(began.elapsed());
+            sim_waited += h.dt;
+            steps += 1;
+            down = h.dials();
+            if down.away {
+                std::thread::sleep(std::time::Duration::from_secs_f64(h.dt.min(0.02)));
+            }
+        }
+    }
+
+    /// Step out of a landed orbiter, walk on the new chart, board again and return home.
+    fn walk_and_return_home(h: &mut Hands) -> f64 {
         assert!(
             h.field.report.crafts.len() == 1,
             "everything else stays on the map"
+        );
+        let report = h.field.state();
+        assert!(
+            !report.crafts[report.helm].sealed(),
+            "hatch must unlock once landing ground has handed over"
         );
         h.field.command(vec![Command::Enter(&FLEET[1])]);
         h.hold_on_foot(1., 0.);
@@ -1532,10 +1681,8 @@ mod tests {
         h.hold_on_foot(4., 1.);
         let to = h.on_foot();
         let [x, y, z] = to.relative_to(from);
-        assert!(
-            x.hypot(z) > 2. && y.abs() < 3.,
-            "walked {x:.1} {y:.1} {z:.1}"
-        );
+        let walked = x.hypot(z);
+        assert!(walked > 2. && y.abs() < 3., "walked {x:.1} {y:.1} {z:.1}");
         assert!(
             (h.field.world.sample(to).height - to.local[1]).abs() < 1.5,
             "above {}",
@@ -1547,6 +1694,146 @@ mod tests {
         h.field.command(vec![Command::Rescue]);
         h.hold(0.2, false, 0., &[]);
         assert!(h.field.world.has_pickup() && h.field.report.crafts.len() > 1);
+        walked
+    }
+
+    fn assert_landed_on_chart(dials: &Dials, label: &str) {
+        assert!(
+            dials.stands
+                && !dials.away
+                && dials.ground == dials.chart
+                && dials.tilt < 0.15
+                && dials.i.climb.abs() < 0.1,
+            "{label}: expected stationary ship on its chart: {dials:?}"
+        );
+    }
+
+    #[test]
+    fn from_orbit_it_lands_somewhere_else_and_somebody_walks_there() {
+        let mut h = Hands::on("meadow", "orbiter");
+        let down = deorbit_to_touchdown(&mut h, true);
+        assert_landed_on_chart(&down, "early worker");
+        let handover =
+            wait_for_handover(&mut h, 180., std::time::Duration::from_secs(180)).unwrap();
+        assert_eq!(handover.steps, 0);
+        assert_eq!(handover.sim_waited, 0.);
+        let _ = walk_and_return_home(&mut h);
+    }
+
+    /// Touchdown while the landing-ground worker is still busy must keep the flight
+    /// loop free to advance, keep the hatch sealed until the chart arrives, and then
+    /// complete handover, walk and return home consistently at 30, 60 and 144 Hz.
+    #[test]
+    fn delayed_landing_ground_hands_over_across_rates() {
+        let mut charts = Vec::new();
+        let mut heights = Vec::new();
+        let mut walks = Vec::new();
+        for hz in [30u32, 60, 144] {
+            let mut h = Hands::on_rate("meadow", "orbiter", hz);
+            let gate = DelayGate::new();
+            h.field.set_ground_gate(Some(gate.hook()));
+
+            let down = deorbit_to_touchdown(&mut h, false);
+            assert!(
+                down.stands && down.away && down.ground != down.chart && h.field.ground_busy(),
+                "{hz} Hz: expected provisional touchdown while worker held: {down:?}"
+            );
+            assert!(
+                gate.entered() >= 1,
+                "{hz} Hz: ground worker should be waiting at the gate"
+            );
+            // The flight loop must stay free to advance while the worker is held, and
+            // stepping out must stay refused while the hatch is sealed.
+            let report = h.field.state();
+            assert!(
+                report.crafts[report.helm].sealed(),
+                "{hz} Hz: hatch must stay sealed before handover"
+            );
+            h.field.command(vec![Command::Enter(&FLEET[1])]);
+            let still = h.hold(0.5, false, 0., &[]);
+            let after_try = h.field.state();
+            assert!(
+                !after_try.crafts[after_try.helm].card.is_person(),
+                "{hz} Hz: pilot stepped out prematurely onto chart {} instead of {}",
+                still.ground,
+                still.chart
+            );
+            assert!(
+                still.stands && still.away && still.ground != still.chart,
+                "{hz} Hz: ship should still wait on provisional ground: {still:?}"
+            );
+
+            // Release the worker and verify bounded handover onto the expected chart.
+            gate.release();
+            let handover =
+                wait_for_handover(&mut h, 180., std::time::Duration::from_secs(180)).unwrap();
+            assert_landed_on_chart(&handover.dials, &format!("{hz} Hz delayed handover"));
+            assert!(
+                handover.steps > 0 && handover.sim_waited > 0.,
+                "{hz} Hz: delayed worker should hand over after touchdown"
+            );
+            assert!(
+                handover.max_step < std::time::Duration::from_secs(2),
+                "{hz} Hz: flight loop stalled during handover: {:?}",
+                handover.max_step
+            );
+            charts.push(handover.dials.chart);
+            heights.push(handover.dials.i.height);
+            let walked = walk_and_return_home(&mut h);
+            walks.push(walked);
+        }
+        assert!(
+            charts.iter().all(|&c| c == charts[0]),
+            "landing charts diverged across 30/60/144 Hz: {charts:?}"
+        );
+        for &height in &heights {
+            assert!(
+                (height - heights[1]).abs() < 0.5,
+                "standing heights diverged across 30/60/144 Hz: {heights:?}"
+            );
+        }
+        for &walk in &walks {
+            assert!(
+                walk > 2.,
+                "walk distances across 30/60/144 Hz too short: {walks:?}"
+            );
+        }
+    }
+
+    /// A ground-preparation worker that never finishes must fail the handover check
+    /// within a bounded time with actionable diagnostics.
+    #[test]
+    fn stalled_landing_ground_fails_within_bounded_time() {
+        let mut h = Hands::on("meadow", "orbiter");
+        let gate = DelayGate::new();
+        h.field.set_ground_gate(Some(gate.hook()));
+
+        let down = deorbit_to_touchdown(&mut h, false);
+        assert!(
+            down.stands && down.away && down.ground != down.chart && h.field.ground_busy(),
+            "expected provisional touchdown while worker stalled: {down:?}"
+        );
+
+        let began = std::time::Instant::now();
+        let err = wait_for_handover(&mut h, 2.0, std::time::Duration::from_secs(1))
+            .err()
+            .expect("stalled worker must fail handover within bounded time");
+        let waited = began.elapsed();
+        assert!(
+            waited < std::time::Duration::from_secs(5),
+            "timeout took too long: {waited:?}"
+        );
+        for needle in [
+            "stands=true",
+            "away=true",
+            &format!("chart={}", down.chart),
+            &format!("ground={}", down.ground),
+            "busy=true",
+            "sealed=true",
+        ] {
+            assert!(err.contains(needle), "diagnostic missing {needle:?}: {err}");
+        }
+        gate.release();
     }
 
     #[test]
