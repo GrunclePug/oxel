@@ -234,6 +234,17 @@ impl Column {
     }
 }
 
+/// A patch of a catchment that receives the world's precipitation even
+/// outside the local storm. This describes a supply, never a water stock.
+/// Rising groundwater enters uniformly across the tile, without momentum.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Catchment {
+    /// Horizontal address in 16 by 16 ground cells.
+    pub tile: [i128; 2],
+    /// Liquid spring discharge in cubic metres per second, independent of rain.
+    pub spring_m3_s: f64,
+}
+
 /// A source of undisturbed ground. Any `Fn([f64; 2]) -> Column` taking metres
 /// east and south of the origin is one, so a closure is enough to start:
 ///
@@ -292,6 +303,12 @@ pub trait Geology: Send + Sync {
     /// Tiles that are there from the start, wherever the vehicle and the camera are, and
     /// how coarse they are, from 0 for cells of [`CELL`] to 3 for eight times as wide.
     fn awake(&self) -> Vec<([i128; 2], usize)> {
+        vec![]
+    }
+    /// Source tiles to run even without an observer. Supply each tile once.
+    /// They start at the widest pitch. Resolution, fronts and contact can
+    /// request narrower cells. A still lake needs no permanent fine pin.
+    fn catchments(&self) -> Vec<Catchment> {
         vec![]
     }
     /// Where the tide comes in while [`Domain::set_weather`](crate::Domain::set_weather)

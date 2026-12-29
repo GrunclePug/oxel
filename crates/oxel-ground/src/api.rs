@@ -337,6 +337,7 @@ pub struct Diagnostics {
     pub moved_snow_m3: f64,
     pub moved_soil_m3: f64,
     pub clipped_ns: f64,
+    /// External water received from local precipitation and springs, m³.
     pub weather_m3: f64,
     pub tide_m3: f64,
     pub entry_ns: f64,

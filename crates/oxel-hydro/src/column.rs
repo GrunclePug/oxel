@@ -303,8 +303,10 @@ impl Column {
         }
     }
 
-    pub(crate) fn water_input(&mut self, d: f64) {
-        if d <= 0. {
+    /// Add a depth in metres at rest. The receiving column keeps its
+    /// horizontal momentum and all of its transported material.
+    pub fn water_input(&mut self, d: f64) {
+        if !d.is_finite() || d <= 0. {
             return;
         }
         let w = &mut self.water;

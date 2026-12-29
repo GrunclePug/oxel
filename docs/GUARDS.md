@@ -354,6 +354,39 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 - `the_first_gust_has_no_sharp_click` checks for a two-millisecond snap in the windward ear as the wind rises.
 - `a_wall_shelters_the_ear_but_its_own_body_does_not` checks a crossing, a miss and an endpoint inside a solid.
 
+### Water beyond the driver
+
+- In [catchment](../crates/oxel-ground/tests/catchment.rs),
+  `rain_reaches_an_unvisited_lake_before_the_player` compares the rise 2 km
+  away with two successive station readings. Reading twice and loading the
+  lake must each leave that total unchanged. `station_rain_spills_over_a_distant_sill`
+  checks that the rising lake wakes a dry receiver without a visit.
+  `a_live_spring_takes_each_station_reading_once` advances the sky twice
+  by half an hour between the normal staggered turns of the ground.
+  `a_light_shower_ends_before_the_next_weather_turn` checks station
+  rain below the usual 0.01 mm weather update threshold.
+- `a_one_tick_storm_delivers_its_whole_footprint` ends the storm before the
+  next quarter-second exchange. Its volume is the rate times 729 m² times
+  the elapsed step. `the_same_storm_has_one_volume_with_a_separate_camera`
+  checks the moving footprint each step, through both rain and snow.
+  `a_level_pool_collects_a_tapered_shower_without_starting_a_wave` checks
+  the area integral over mixed pitches and the work of the face solver.
+- `a_lake_two_km_away_receives_rain_once_even_on_arrival` and
+  `a_spring_feeds_its_neighbour_before_a_player_arrives` count the external
+  supply at 30, 60 and 144 Hz. `a_spring_resumes_on_the_same_rows_after_a_save`
+  splits the interval across a checkpoint.
+- `pass_a_filled_lake_in_both_directions_at_300_metres_per_second` checks
+  every column for a level jump or an invented current through all four
+  pitches. `a_tile_gives_back_flow_load_and_ice_after_a_flood` also checks both
+  components of momentum, suspended sediment, ice and its cold content.
+- In [reach](../crates/oxel-ground/tests/reach.rs),
+  `a_steady_river_carries_silt_across_three_changes_of_pitch` checks
+  discharge along a periodic channel and follows a pulse of silt for one
+  circuit. `a_breach_one_km_from_the_gauge` (ignored, long) compares the
+  first 5 cm rise with an all-fine reference. The arrival tolerance is 10%
+  and the volume tolerance is 0.1%. Run with
+  `RAYON_NUM_THREADS=8 cargo test --profile play -p oxel-ground --test reach a_breach_one_km_from_the_gauge -- --ignored --nocapture`.
+
 ### Water leaving a vehicle
 
 - `drops_and_trickles_start_and_stop_in_silence` checks the ends, levels,

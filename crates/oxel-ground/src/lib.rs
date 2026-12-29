@@ -113,7 +113,7 @@ mod geology;
 mod imprint;
 #[cfg(feature = "store")]
 pub use atlas::store::{GroundQuantity, Loading, SheetBands};
-pub use geology::{Column, Geology, Heightmap, Inlet};
+pub use geology::{Catchment, Column, Geology, Heightmap, Inlet};
 pub use ground::GroundCell;
 #[cfg(feature = "store")]
 pub use imprint::{ContactEnd, LocalTracks, PrintReader, PrintTile, Strokes};
