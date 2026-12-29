@@ -184,8 +184,17 @@ impl Far {
     /// The temporary solver sheet and the edits against it must start
     /// with the same shoreline as a query while the tile slept.
     pub(super) fn preview(&self, site: &Site, key: Key) -> Arc<Archive> {
+        self.preview_with_base(site, key).0
+    }
+
+    pub(super) fn preview_with_base(
+        &self,
+        site: &Site,
+        key: Key,
+    ) -> (Arc<Archive>, Vec<GroundCell>) {
         let coarse = self.land.exact.as_ref().expect("four columns");
-        let mut data = site.tile(key);
+        let base = site.tile(key);
+        let mut data = base.clone();
         let levels = coarse
             .data
             .iter()
@@ -197,15 +206,18 @@ impl Far {
             *cell = coarse.data[q];
             self.fill(q, bed, cell, || levels.expect("a pool has a level")[q]);
         }
-        Archive::from_columns(
-            crate::archive::Exact {
-                data: data.into(),
-                rubble: Rubble::new(SIDE * SIDE),
-                difference: coarse.difference,
-            },
-            self.land.has_snow,
-            self.land.stamp,
-            self.land.sky.clone(),
+        (
+            Archive::from_columns(
+                crate::archive::Exact {
+                    data: data.into(),
+                    rubble: Rubble::new(SIDE * SIDE),
+                    difference: coarse.difference,
+                },
+                self.land.has_snow,
+                self.land.stamp,
+                self.land.sky.clone(),
+            ),
+            base,
         )
     }
 

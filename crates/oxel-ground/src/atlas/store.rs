@@ -25,6 +25,19 @@ pub use bands::{GroundQuantity, SheetBands};
 pub(crate) use far::{Active, quarter};
 pub use pump::Loading;
 
+pub(super) struct PreviewPage(far::Page);
+
+pub(super) fn preview_page(
+    page: &PreviewPage,
+    site: &Site,
+    key: Key,
+) -> (Arc<Archive>, Vec<GroundCell>) {
+    page.0
+        .get()
+        .expect("published far overview")
+        .preview_with_base(site, key)
+}
+
 #[derive(Clone)]
 struct Tile {
     page: far::Page,
@@ -185,27 +198,39 @@ fn address([x, z]: Key) -> Address {
 }
 
 impl Writer {
-    fn keys(&self, stop: &AtomicBool) -> io::Result<Vec<Key>> {
-        let mut keys = Vec::new();
+    fn prefixes(
+        &self,
+        root: oxel_chunks::Digest,
+        stop: &AtomicBool,
+    ) -> io::Result<Vec<(Key, bands::Bands)>> {
+        let mut entries = Vec::new();
         let start = self
             .db
             .at(0)?
             .ok_or_else(|| invalid("missing first world commit"))?;
-        self.db.walk(start.root, self.db.head()?.root, |a| {
-            check_open(stop)?;
-            if clouds::owns(a) || a == PRINT_CLOCK {
-                return Ok(());
-            }
-            let [x, z, _] = a.ijh();
-            if a != address([x, z]) {
-                return Err(invalid("foreign ground tile"));
-            }
-            keys.push([x, z]);
-            Ok(())
-        })?;
-        keys.sort_unstable();
-        keys.dedup();
-        Ok(keys)
+        self.db.walk_prefixes(
+            start.root,
+            root,
+            far::BAND.step,
+            |a| {
+                check_open(stop)?;
+                if clouds::owns(a) || a == PRINT_CLOCK {
+                    return Ok(false);
+                }
+                let [x, z, _] = a.ijh();
+                if a != address([x, z]) {
+                    return Err(invalid("foreign ground tile"));
+                }
+                Ok(true)
+            },
+            |a, prefix| {
+                let [x, z, _] = a.ijh();
+                entries.push(([x, z], prefix));
+                Ok(())
+            },
+        )?;
+        entries.sort_unstable_by_key(|(k, _)| *k);
+        Ok(entries)
     }
 
     fn commit(
@@ -488,18 +513,68 @@ impl Store {
                 Ok(clock)
             })
             .transpose()?;
-        for k in writer.keys(stop)? {
-            check_open(stop)?;
-            let prefix = writer
-                .db
-                .read_prefix(head.root, address(k), far::BAND.step)?;
-            if bands::is_scuff(&prefix) {
-                scuffs.insert(k);
-                continue;
+        enum Opened {
+            Scuff,
+            Far(far::Far, balance::Amounts),
+        }
+        struct Prefix {
+            key: Key,
+            bands: Option<bands::Bands>,
+            result: Option<io::Result<Opened>>,
+        }
+        let mut items: Vec<Prefix> = writer
+            .prefixes(head.root, stop)?
+            .into_iter()
+            .map(|(key, bands)| Prefix {
+                key,
+                bands: Some(bands),
+                result: None,
+            })
+            .collect();
+        let failed = AtomicBool::new(false);
+        crate::workers::each(&mut items, 8, |_, item| {
+            if failed.load(Ordering::Relaxed) {
+                return;
             }
-            let summary = far::Far::read(&writer.site, k, prefix)?;
-            amounts.insert(k, balance::count(&summary.land.difference())?);
-            far.put(k, Arc::new(std::sync::OnceLock::from(summary)));
+            if let Err(e) = check_open(stop) {
+                failed.store(true, Ordering::Relaxed);
+                item.result = Some(Err(e));
+                return;
+            }
+            let prefix = item.bands.take().expect("prefix");
+            let parsed = if bands::is_scuff(&prefix) {
+                Ok(Opened::Scuff)
+            } else {
+                far::Far::read(&writer.site, item.key, prefix).and_then(|summary| {
+                    let counts = balance::count(&summary.land.difference())?;
+                    Ok(Opened::Far(summary, counts))
+                })
+            };
+            if parsed.is_err() {
+                failed.store(true, Ordering::Relaxed);
+            }
+            item.result = Some(parsed);
+        });
+        check_open(stop)?;
+        if failed.load(Ordering::Relaxed) {
+            if let Some(err) = items
+                .into_iter()
+                .find_map(|item| item.result.and_then(Result::err))
+            {
+                return Err(err);
+            }
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        for item in items {
+            match item.result.expect("opened prefix")? {
+                Opened::Scuff => {
+                    scuffs.insert(item.key);
+                }
+                Opened::Far(summary, counts) => {
+                    amounts.insert(item.key, counts);
+                    far.put(item.key, Arc::new(std::sync::OnceLock::from(summary)));
+                }
+            }
         }
         let (tx, rx) = mpsc::sync_channel(QUEUE);
         let reads = pump::Reads::start(writer.clone())?;
@@ -787,6 +862,40 @@ impl Atlas {
         self.reliefs
             .extend(tile.reliefs.resolve().iter().map(|(&k, v)| (k, v.clone())));
         tile.archive
+    }
+
+    pub(super) fn wake_tile_plan(
+        &mut self,
+        key: Key,
+    ) -> (Option<Arc<Archive>>, Option<PreviewPage>) {
+        if let Some(a) = self.dormant.remove(&key) {
+            return (Some(a), None);
+        }
+        let Some(store) = self.store.as_mut() else {
+            return (None, None);
+        };
+        let start = std::time::Instant::now();
+        let plan = store.wake_plan(key);
+        store.stats.load_time += start.elapsed();
+        match plan {
+            pump::Wake::None => (None, None),
+            pump::Wake::Preview(page) => (None, Some(PreviewPage(page))),
+            pump::Wake::Ready(tile) => {
+                self.imprints.load(key, tile.prints, CellMask::default());
+                self.reliefs
+                    .extend(tile.reliefs.resolve().iter().map(|(&k, v)| (k, v.clone())));
+                (tile.archive, None)
+            }
+        }
+    }
+
+    pub(super) fn finish_preview_wake(&mut self, key: Key, initial: Arc<Archive>) {
+        if let Some(store) = self.store.as_mut() {
+            store.set_preview_initial(key, initial);
+            if !store.complete(key) {
+                self.imprints.preview(key);
+            }
+        }
     }
 
     fn shapes(&self, key: Key) -> Shapes {
@@ -1150,25 +1259,113 @@ impl crate::Domain {
 
     fn attach_store(&mut self, mut store: Store, stop: &AtomicBool) -> io::Result<()> {
         let map = &mut self.bed.map;
+        let fine_site = map.site.is_fine();
         let mut found = Vec::new();
-        for (i, t) in map.patches.iter().enumerate() {
-            check_open(stop)?;
-            if !t.altered
-                && let Some(tile) = store.read(t.key)?
-            {
-                if let Some(fine) = &tile.fine
-                    && (fine.baseline != t.baseline
-                        || fine.split != map.split
-                        || fine.leaves.iter().any(|(&k, (data, rubble))| {
-                            map.split.host(k) != t.key
-                                || !map.leaf_ids.contains_key(&k)
-                                || data.len() != SIDE * SIDE
-                                || !rubble.fits(SIDE * SIDE)
-                        }))
-                {
-                    return Err(invalid("different fine ground in this box"));
+        let mut to_read = Vec::new();
+        let mut deferred = Vec::new();
+        {
+            let state = store.writer.state.lock().expect("store lock");
+            for (i, t) in map.patches.iter().enumerate() {
+                check_open(stop)?;
+                if t.altered {
+                    continue;
                 }
-                found.push((i, tile));
+                if let Some(tile) = store.held.get(&t.key).or_else(|| store.staged.get(&t.key)) {
+                    found.push((i, tile.clone(), None));
+                    continue;
+                }
+                if store.far.get(t.key).is_none() && !store.scuffs.contains(&t.key) {
+                    continue;
+                }
+                if let Some(tile) = state.pending.get(&t.key).or_else(|| {
+                    state
+                        .recent
+                        .iter()
+                        .find(|(k, _)| *k == t.key)
+                        .map(|(_, v)| v)
+                }) {
+                    found.push((i, tile.clone(), None));
+                } else if t.level == 0 || fine_site {
+                    to_read.push((i, t.key));
+                } else {
+                    deferred.push((i, t.key, t.level));
+                }
+            }
+        }
+        if !to_read.is_empty() {
+            struct Decoded {
+                index: usize,
+                key: Key,
+                bands: Option<bands::Bands>,
+                result: Option<io::Result<(Tile, Option<Vec<GroundCell>>)>>,
+            }
+            store
+                .waits
+                .fetch_add(to_read.len() as u64, Ordering::Relaxed);
+            let addresses: Vec<_> = to_read.iter().map(|(_, k)| address(*k)).collect();
+            let raw = store
+                .writer
+                .db
+                .read_head_cubes(&addresses, || check_open(stop))?;
+            let mut decoded: Vec<Decoded> = to_read
+                .into_iter()
+                .zip(raw)
+                .filter(|(_, data)| !data.is_empty())
+                .map(|((index, key), data)| Decoded {
+                    index,
+                    key,
+                    bands: Some(data),
+                    result: None,
+                })
+                .collect();
+            let failed = AtomicBool::new(false);
+            crate::workers::each(&mut decoded, 4, |_, item| {
+                if failed.load(Ordering::Relaxed) {
+                    return;
+                }
+                if let Err(e) = check_open(stop) {
+                    failed.store(true, Ordering::Relaxed);
+                    item.result = Some(Err(e));
+                    return;
+                }
+                let bands = item.bands.take().expect("cube bands");
+                let res = bands::decode_with_base(&store.writer.site, item.key, bands);
+                if res.is_err() {
+                    failed.store(true, Ordering::Relaxed);
+                }
+                item.result = Some(res);
+            });
+            check_open(stop)?;
+            if failed.load(Ordering::Relaxed) {
+                if let Some(err) = decoded
+                    .into_iter()
+                    .find_map(|item| item.result.and_then(Result::err))
+                {
+                    return Err(err);
+                }
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let mut state = store.writer.state.lock().expect("store lock");
+            for item in decoded {
+                let (tile, base) = item.result.expect("decoded")?;
+                state.remember(item.key, &tile);
+                found.push((item.index, tile, base));
+            }
+        }
+        found.sort_unstable_by_key(|(i, _, _)| *i);
+        for (i, tile, _) in &found {
+            let t = &map.patches[*i];
+            if let Some(fine) = &tile.fine
+                && (fine.baseline != t.baseline
+                    || fine.split != map.split
+                    || fine.leaves.iter().any(|(&k, (data, rubble))| {
+                        map.split.host(k) != t.key
+                            || !map.leaf_ids.contains_key(&k)
+                            || data.len() != SIDE * SIDE
+                            || !rubble.fits(SIDE * SIDE)
+                    }))
+            {
+                return Err(invalid("different fine ground in this box"));
             }
         }
         // From here on the restored patches belong to this world.
@@ -1181,29 +1378,117 @@ impl crate::Domain {
         // A slot may reopen with its original patches still in memory.
         map.site.beds.get_or_insert_with(Default::default);
         map.imprints.attach(store.clock, self.bed.trace.time);
-        found.retain_mut(|(i, t)| {
+        found.retain_mut(|(i, t, _)| {
             map.imprints
                 .load(map.patches[*i].key, t.prints.take(), CellMask::default());
             t.archive.is_some()
         });
+        if !deferred.is_empty() {
+            // Coarse outer tiles start from their step-eight overview and stream
+            // exact bands beside the first ticks, nearest level first.
+            deferred.sort_unstable_by_key(|&(_, key, level)| (level, key));
+            struct DeferredPreview {
+                index: usize,
+                key: Key,
+                page: far::Page,
+                out: Option<(Arc<Archive>, Vec<GroundCell>)>,
+            }
+            let mut previews = Vec::new();
+            let mut scuffs = Vec::new();
+            for (index, key, _) in deferred {
+                if let Some(page) = store.far.get(key).cloned() {
+                    let _ = store.overview(key, &page);
+                    previews.push(DeferredPreview {
+                        index,
+                        key,
+                        page,
+                        out: None,
+                    });
+                } else {
+                    scuffs.push(key);
+                }
+            }
+            let writer_site = &store.writer.site;
+            crate::workers::each(&mut previews, 4, |_, item| {
+                item.out = Some(
+                    item.page
+                        .get()
+                        .expect("published far overview")
+                        .preview_with_base(writer_site, item.key),
+                );
+            });
+            for item in previews {
+                let (archive, base) = item.out.expect("preview built");
+                let weather_joined = map.weather.is_some() && map.patches[item.index].active;
+                store.defer_attach(item.key, Some(archive.clone()), weather_joined);
+                map.imprints.preview(item.key);
+                found.push((
+                    item.index,
+                    Tile {
+                        page: item.page,
+                        archive: Some(archive),
+                        reliefs: Default::default(),
+                        fine: None,
+                        prints: None,
+                    },
+                    Some(base),
+                ));
+            }
+            for key in scuffs {
+                store.defer_attach(key, None, false);
+            }
+            found.sort_unstable_by_key(|(i, _, _)| *i);
+        }
         if !found.is_empty() {
+            struct Built {
+                index: usize,
+                key: Key,
+                level: usize,
+                active: bool,
+                tile: Option<Tile>,
+                base: Option<Vec<GroundCell>>,
+                out: Option<(Patch, Option<Arc<FineBox>>, Shapes)>,
+            }
             let serial = map.serial + 1;
             map.serial = serial;
             map.geometry += 1;
             map.replan = true;
-            let mut changed = BTreeMap::new();
-            for (i, tile) in found {
-                let t = &mut map.patches[i];
-                let mut next = Patch::load(
-                    t.key,
-                    &map.site,
-                    t.level,
-                    tile.archive,
+            let site = &map.site;
+            let weather = map.weather.as_ref();
+            let mut built: Vec<Built> = found
+                .into_iter()
+                .map(|(index, tile, base)| {
+                    let t = &map.patches[index];
+                    Built {
+                        index,
+                        key: t.key,
+                        level: t.level,
+                        active: t.active,
+                        tile: Some(tile),
+                        base,
+                        out: None,
+                    }
+                })
+                .collect();
+            crate::workers::each(&mut built, 4, |_, item| {
+                let tile = item.tile.take().expect("stored tile");
+                let archive = tile.archive.expect("retained archive");
+                let next = Patch::load_with_base(
+                    item.key,
+                    site,
+                    item.level,
+                    (Some(archive), item.base.take()),
                     climate::Interval::default(),
-                    map.weather.as_ref(),
-                    t.active,
+                    weather,
+                    item.active,
                 );
-                changed.insert(t.key, tile.fine);
+                item.out = Some((next, tile.fine, tile.reliefs));
+            });
+            let mut changed = BTreeMap::new();
+            for item in built {
+                let (mut next, fine, reliefs) = item.out.expect("loaded patch");
+                let t = &mut map.patches[item.index];
+                changed.insert(t.key, fine);
                 next.baseline = t.baseline;
                 next.covered = t.covered;
                 next.active = t.active;
@@ -1211,7 +1496,7 @@ impl crate::Domain {
                 next.since(serial);
                 *t = next;
                 map.reliefs
-                    .extend(tile.reliefs.resolve().iter().map(|(&k, v)| (k, v.clone())));
+                    .extend(reliefs.resolve().iter().map(|(&k, v)| (k, v.clone())));
             }
             for i in 0..map.leaves.len() {
                 let k = map.leaves[i].key;
@@ -2056,5 +2341,211 @@ fn busy_writer_defers_live_captures_until_ready_or_retirement() -> io::Result<()
             .bed,
         final_bed
     );
+    Ok(())
+}
+
+#[test]
+fn parallel_store_open_matches_saved_ground_and_stops_on_close() -> io::Result<()> {
+    use std::sync::atomic::AtomicUsize;
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("parallel-open");
+    let make = |calls: Arc<AtomicUsize>, trip: Option<(usize, Arc<AtomicBool>)>| {
+        crate::Domain::new_empty(move |p: [f64; 2]| {
+            let n = calls.fetch_add(1, Ordering::Relaxed) + 1;
+            if let Some((at, flag)) = &trip
+                && n >= *at
+            {
+                flag.store(true, Ordering::Relaxed);
+            }
+            let h = 0.03 * p[0] - 0.02 * p[1];
+            crate::Column {
+                height: h,
+                soil: [0.1, 0.25, 0.2, 0.15],
+                water_level: (p[0] > 20.).then_some(h + 0.35),
+                snow_depth: if p[1] > 10. { 0.18 } else { 0. },
+                steepest: 0.05,
+                ..Default::default()
+            }
+        })
+    };
+
+    let mut source = make(Arc::default(), None);
+    source.open_slot(&path, 9, 42, 1, 64 << 20)?;
+    let near_resident: Vec<Key> = (-1_i128..=1)
+        .flat_map(|x| (-1_i128..=1).map(move |z| [x, z]))
+        .collect();
+    let outer_resident: Vec<Key> = (-2_i128..=2)
+        .flat_map(|x| (-2_i128..=2).map(move |z| [x, z]))
+        .filter(|&[x, z]| x.abs() == 2 || z.abs() == 2)
+        .collect();
+    let distant: Vec<Key> = (20..44).map(|x| [x, 0]).collect();
+    for (idx, &key) in near_resident.iter().chain(&outer_resident).enumerate() {
+        let slot = source.bed.map.ensure(key, 0);
+        let t = &mut source.bed.map.patches[slot];
+        let cell = (idx * 7) % (SIDE * SIDE);
+        t.data[cell].layer.bed -= 0.12 + 0.005 * idx as f64;
+        t.data[cell].layer.rut += 0.04;
+        t.data[cell].sync();
+        t.rubble.0[cell] = 0.03;
+        t.touch_cell(1, cell);
+    }
+    for &key in &outer_resident {
+        let slot = source.bed.map.ids[&key];
+        source.bed.map.patches[slot].adapt(1);
+    }
+    let mut sleeping = Vec::new();
+    for (idx, &key) in distant.iter().enumerate() {
+        let mut t = Patch::new(key, &source.bed.map.site, 0);
+        let cell = (idx * 11) % (SIDE * SIDE);
+        t.data[cell].layer.bed += 0.08 + 0.002 * idx as f64;
+        t.data[cell].env.water.depth += 0.05;
+        t.data[cell].sync();
+        sleeping.push((key, Archive::exact(&mut t)));
+    }
+    source.bed.map.sleep_tiles(sleeping, false);
+    // Flush resident and distant ground, then capture expected state.
+    source.flush_store()?;
+    let snapshot = |domain: &crate::Domain, keys: &[Key]| {
+        keys.iter()
+            .map(|&key| {
+                let slot = domain.bed.map.ids[&key];
+                let t = &domain.bed.map.patches[slot];
+                (
+                    key,
+                    (
+                        t.data.to_vec(),
+                        postcard::to_allocvec(&t.rubble).unwrap(),
+                        t.baseline,
+                    ),
+                )
+            })
+            .collect::<BTreeMap<Key, (Vec<GroundCell>, Vec<u8>, crate::Inventory)>>()
+    };
+    let expected_near = snapshot(&source, &near_resident);
+    let expected_outer = snapshot(&source, &outer_resident);
+    let expected_far: BTreeMap<Key, (balance::Amounts, Vec<GroundCell>)> = {
+        let store = source.bed.map.store.as_ref().unwrap();
+        distant
+            .iter()
+            .map(|&key| {
+                let far = store.far.get(key).unwrap().get().unwrap();
+                let cells = far.land.exact.as_ref().unwrap().data.to_vec();
+                (key, (store.amounts[&key], cells))
+            })
+            .collect()
+    };
+    drop(source);
+
+    // Measure exact single-corner and single-tile generator cost for this site.
+    let probe_calls = Arc::new(AtomicUsize::new(0));
+    let probe = make(probe_calls.clone(), None);
+    probe_calls.store(0, Ordering::Relaxed);
+    let _ = probe.bed.map.site.initial(Location::ZERO.cell);
+    let per_corner = probe_calls.swap(0, Ordering::Relaxed);
+    let _ = probe.bed.map.site.tile([0, 0]);
+    let per_tile = probe_calls.swap(0, Ordering::Relaxed);
+    let total_tiles = near_resident.len() + outer_resident.len() + distant.len();
+    let far_calls = total_tiles * 4 * per_corner;
+    let expected_open_calls = far_calls + (near_resident.len() + outer_resident.len()) * per_tile;
+
+    // Reopening restores inner level-0 tiles synchronously, defers outer
+    // level>0 tiles to background reads, and generates each tile at most once.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut reopened = make(calls.clone(), None);
+    for &key in &near_resident {
+        reopened.bed.map.ensure(key, 0);
+    }
+    for &key in &outer_resident {
+        reopened.bed.map.ensure(key, 1);
+    }
+    calls.store(0, Ordering::Relaxed);
+    reopened.open_slot(&path, 9, 42, 1, 64 << 20)?;
+    let generated = calls.load(Ordering::Relaxed);
+    // Background reader threads may already be decoding deferred outer tiles;
+    // the all-level-0 reopen below verifies exact single-generation counts.
+    let loading = reopened.loading();
+    assert_eq!(loading.waits, near_resident.len() as u64);
+    assert_eq!(loading.pending_reads, outer_resident.len());
+    for (key, (cells, rubble, baseline)) in &expected_near {
+        let slot = reopened.bed.map.ids[key];
+        let t = &reopened.bed.map.patches[slot];
+        assert_eq!(*t.data, *cells);
+        assert_eq!(postcard::to_allocvec(&t.rubble).unwrap(), *rubble);
+        assert_eq!(t.baseline, *baseline);
+    }
+    {
+        let store = reopened.bed.map.store.as_ref().unwrap();
+        for (key, (amounts, cells)) in &expected_far {
+            assert_eq!(store.amounts[key], *amounts);
+            let far = store.far.get(*key).unwrap().get().unwrap();
+            assert_eq!(*far.land.exact.as_ref().unwrap().data, *cells);
+        }
+    }
+    // Flushing completes all deferred outer tiles bit for bit.
+    reopened.flush_store()?;
+    assert_eq!(reopened.loading().pending_reads, 0);
+    for (key, (cells, rubble, baseline)) in &expected_outer {
+        let slot = reopened.bed.map.ids[key];
+        let t = &reopened.bed.map.patches[slot];
+        assert_eq!(*t.data, *cells);
+        assert_eq!(postcard::to_allocvec(&t.rubble).unwrap(), *rubble);
+        assert_eq!(t.baseline, *baseline);
+    }
+    drop(reopened);
+
+    // With all tiles at level 0 (no background reader threads), generator calls
+    // match 4 corners per far tile plus exactly one tile per resident patch.
+    let exact_calls = Arc::new(AtomicUsize::new(0));
+    let mut all_near = make(exact_calls.clone(), None);
+    for &key in near_resident.iter().chain(&outer_resident) {
+        all_near.bed.map.ensure(key, 0);
+    }
+    exact_calls.store(0, Ordering::Relaxed);
+    all_near.open_slot(&path, 9, 42, 1, 64 << 20)?;
+    let actual_exact = exact_calls.load(Ordering::Relaxed);
+    assert_eq!(
+        actual_exact, expected_open_calls,
+        "reopening generated {actual_exact} columns, expected {expected_open_calls}"
+    );
+    assert!(generated <= expected_open_calls + outer_resident.len() * per_tile);
+    drop(all_near);
+
+    // Stopping mid-open inside Store::from_db AND inside attach_store returns
+    // Interrupted and leaves the world unattached and unmodified.
+    for trip_at in [per_corner * 2, far_calls + per_tile] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut cancelled = make(calls.clone(), Some((trip_at, stop.clone())));
+        for &key in &near_resident {
+            cancelled.bed.map.ensure(key, 0);
+        }
+        for &key in &outer_resident {
+            cancelled.bed.map.ensure(key, 1);
+        }
+        let before: BTreeMap<Key, Vec<GroundCell>> = near_resident
+            .iter()
+            .chain(&outer_resident)
+            .map(|&key| {
+                let slot = cancelled.bed.map.ids[&key];
+                (key, cancelled.bed.map.patches[slot].data.to_vec())
+            })
+            .collect();
+        calls.store(0, Ordering::Relaxed);
+        stop.store(false, Ordering::Relaxed);
+        let err = cancelled
+            .open_slot_until(&path, 9, 42, 1, 64 << 20, &stop)
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert!(!cancelled.store_enabled());
+        assert!(
+            calls.load(Ordering::Relaxed) < actual_exact,
+            "trip at {trip_at} did not stop early"
+        );
+        for (&key, cells) in &before {
+            let slot = cancelled.bed.map.ids[&key];
+            assert_eq!(*cancelled.bed.map.patches[slot].data, *cells);
+        }
+    }
     Ok(())
 }

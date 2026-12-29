@@ -337,6 +337,37 @@ impl WorldStore {
     pub fn read_head_cube(&self, address: Address) -> io::Result<BTreeMap<Band, Vec<u8>>> {
         self.prefix(None, address, 1)
     }
+    /// Pin the head and read every requested cube in one transaction across
+    /// history collection. `check` runs before each address and may stop early.
+    pub fn read_head_cubes(
+        &self,
+        addresses: &[Address],
+        mut check: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<Vec<BTreeMap<Band, Vec<u8>>>> {
+        if addresses.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tx = self.db.begin_read().map_err(io::Error::other)?;
+        let table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
+        let root = head(&tx.open_table(ROOTS).map_err(io::Error::other)?)?.root;
+        let forest = self.root(&table, root)?;
+        let mut out = Vec::with_capacity(addresses.len());
+        for &address in addresses {
+            check()?;
+            let bands = tree::bands(|id| load(&table, id), &forest, address)?
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(band, id)| {
+                    let Object::Values(bytes) = load(&table, id)? else {
+                        return Err(invalid("expected band values"));
+                    };
+                    Ok((band, bytes))
+                })
+                .collect::<io::Result<BTreeMap<_, _>>>()?;
+            out.push(bands);
+        }
+        Ok(out)
+    }
     fn prefix(
         &self,
         root: Option<Digest>,
@@ -404,6 +435,46 @@ impl WorldStore {
             &self.root(&table, new)?,
             None,
             |address, _, _| visit(address),
+        )
+    }
+
+    /// Visit every address that differs between `old` and `new`, reading bands
+    /// at `step` and wider for each wanted address in one read transaction and
+    /// one tree pass.
+    pub fn walk_prefixes(
+        &self,
+        old: Digest,
+        new: Digest,
+        step: u32,
+        mut want: impl FnMut(Address) -> io::Result<bool>,
+        mut visit: impl FnMut(Address, BTreeMap<Band, Vec<u8>>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if !step.is_power_of_two() {
+            return Err(invalid("invalid prefix step"));
+        }
+        let tx = self.db.begin_read().map_err(io::Error::other)?;
+        let table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
+        tree::difference(
+            |id| load(&table, id),
+            &self.root(&table, old)?,
+            &self.root(&table, new)?,
+            None,
+            |address, _, after| {
+                if !want(address)? {
+                    return Ok(());
+                }
+                let bands = after
+                    .into_iter()
+                    .filter(|(band, _)| band.step >= step)
+                    .map(|(band, id)| {
+                        let Object::Values(bytes) = load(&table, id)? else {
+                            return Err(invalid("expected band values"));
+                        };
+                        Ok((band, bytes))
+                    })
+                    .collect::<io::Result<BTreeMap<_, _>>>()?;
+                visit(address, bands)
+            },
         )
     }
 
@@ -1060,6 +1131,91 @@ mod tests {
         db.collect(&[origin])?;
         assert!(db.at(1)?.is_none());
         assert_eq!(db.read(head.root, address, band)?.unwrap(), [5; 4096]);
+        Ok(())
+    }
+
+    #[test]
+    fn walk_prefixes_and_read_head_cubes_match_single_reads_and_stop() -> io::Result<()> {
+        let schema = [Quantity {
+            id: 7,
+            merge: Merge::Replace,
+        }];
+        let dir = tempfile::tempdir()?;
+        let db = WorldStore::open(dir.path().join("batch"), 11, 0, 12, &schema)?;
+        let origin = db.head()?;
+        let kept = [Address::flat(0, [-2, 3, 0]), Address::flat(0, [5, -1, 0])];
+        let skipped = Address::flat(1, [0, 0, 0]);
+        let absent = Address::flat(0, [99, 99, 0]);
+        let edits = [
+            Edit {
+                address: kept[0],
+                band: Band {
+                    quantity: 7,
+                    step: 1,
+                },
+                values: Some(b"fine0"),
+            },
+            Edit {
+                address: kept[0],
+                band: Band {
+                    quantity: 7,
+                    step: 8,
+                },
+                values: Some(b"far0"),
+            },
+            Edit {
+                address: kept[1],
+                band: Band {
+                    quantity: 7,
+                    step: 16,
+                },
+                values: Some(b"top1"),
+            },
+            Edit {
+                address: skipped,
+                band: Band {
+                    quantity: 7,
+                    step: 8,
+                },
+                values: Some(b"skip"),
+            },
+        ];
+        let head = db.commit(origin, &edits, &[])?;
+        let mut batched = BTreeMap::new();
+        db.walk_prefixes(
+            origin.root,
+            head.root,
+            8,
+            |a| Ok(a != skipped),
+            |a, bands| {
+                batched.insert(a, bands);
+                Ok(())
+            },
+        )?;
+        let mut single = BTreeMap::new();
+        for a in kept {
+            single.insert(a, db.read_prefix(head.root, a, 8)?);
+        }
+        assert_eq!(batched, single);
+
+        let query = [kept[0], absent, kept[1]];
+        let batch_cubes = db.read_head_cubes(&query, || Ok(()))?;
+        let single_cubes: Vec<_> = query
+            .into_iter()
+            .map(|a| db.read_head_cube(a))
+            .collect::<io::Result<_>>()?;
+        assert_eq!(batch_cubes, single_cubes);
+
+        let mut seen = 0;
+        let stopped = db.read_head_cubes(&query, || {
+            seen += 1;
+            if seen == 2 {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "stop"));
+            }
+            Ok(())
+        });
+        assert_eq!(stopped.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(seen, 2);
         Ok(())
     }
 }
