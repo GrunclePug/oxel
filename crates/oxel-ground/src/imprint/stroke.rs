@@ -1,15 +1,15 @@
 //! The latest place where a moving contact met the surface. A connection
 //! samples the ends at its own cadence. Only a guest's temporary picture
 //! joins them. The real marks come from every contact of the solver.
+use super::pattern::Mould;
 use super::*;
 use crate::{GroundCell, checkpoint::invalid};
-use oxel_vehicle::{
-    TyreKind,
-    build::{TreadDesign, Tyre},
-};
+use oxel_vehicle::build::Tyre;
 use std::io;
 
-type Mould = (TreadDesign, TyreKind, bool);
+// One casting per supported moving contact. A peer can send new sizes
+// indefinitely, so evict old castings even if all contacts are in use.
+const CASTINGS: usize = TRACKS;
 
 // Preserve the centre to half a millimetre even on distant maps. The
 // phase wraps after 16 turns, so a quick wheel can pass a whole turn
@@ -93,6 +93,7 @@ impl ContactEnd {
             || self.half.contains(&0)
             || self.radius == 0
             || self.width == 0
+            || self.mould.is_some_and(|m| m.size_mm.contains(&0))
             || self
                 .cell
                 .iter()
@@ -130,12 +131,37 @@ impl ContactEnd {
     }
 }
 
+#[derive(Default)]
+struct Castings(Vec<Pattern>);
+
+impl Castings {
+    fn get(&mut self, key: Mould) -> &Pattern {
+        if let Some(i) = self.0.iter().position(|p| p.source == Some(key)) {
+            return &self.0[i];
+        }
+        if self.0.len() == CASTINGS {
+            self.0.remove(0);
+        }
+        let (design, kind, mirror) = key.source;
+        let [radius, width] = key.size_mm.map(|v| f64::from(v) * 0.001);
+        let size = Tyre {
+            design,
+            radius,
+            width,
+            ..Default::default()
+        };
+        self.0
+            .push(Pattern::new(&Tread::from_asset(kind, mirror, &size)));
+        self.0.last().expect("a mounted casting")
+    }
+}
+
 /// One short history per moving contact. Castings are shared between
 /// contacts, and never sent as an image of a tyre.
 #[derive(Default)]
 pub struct Strokes {
     last: BTreeMap<usize, ContactEnd>,
-    patterns: Vec<(Mould, Pattern)>,
+    patterns: Castings,
     paint: Painting,
 }
 
@@ -170,25 +196,7 @@ impl Strokes {
             }
             new.angle =
                 old.angle + f64::from(end.phase.wrapping_sub(previous.phase) as i16) / PHASE;
-            let rubber = end.mould.map(|key| {
-                let at = self
-                    .patterns
-                    .iter()
-                    .position(|(k, _)| *k == key)
-                    .unwrap_or_else(|| {
-                        let (design, kind, mirror) = key;
-                        let size = Tyre {
-                            design,
-                            radius: new.radius,
-                            width: new.wide,
-                            ..Default::default()
-                        };
-                        self.patterns
-                            .push((key, Pattern::new(&Tread::from_asset(kind, mirror, &size))));
-                        self.patterns.len() - 1
-                    });
-                &self.patterns[at].1
-            });
+            let rubber = end.mould.map(|key| self.patterns.get(key));
             roll(&mut self.paint, &[old, new], 0, false, rubber, false);
             let im = reader.edit();
             let next = im.revision + 1;
@@ -213,5 +221,32 @@ impl Strokes {
         }
         self.last = current;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxel_vehicle::{TyreKind, build::TreadDesign};
+
+    #[test]
+    fn fitted_sizes_have_distinct_bounded_castings() {
+        let mut cache = Castings::default();
+        let key = |radius, width| Mould {
+            source: (TreadDesign::Pickup, TyreKind::OffRoad, false),
+            size_mm: [radius, width],
+        };
+        for k in [key(420, 300), key(410, 300), key(410, 303), key(420, 300)] {
+            assert_eq!(cache.get(k).source, Some(k));
+        }
+        assert_eq!(cache.0.len(), 3);
+        for i in 0..2 * CASTINGS {
+            let k = key(450 + i as u16, 325);
+            assert_eq!(cache.get(k).source, Some(k));
+            assert!(cache.0.len() <= CASTINGS);
+        }
+        let first = key(420, 300);
+        assert_eq!(cache.get(first).source, Some(first));
+        assert_eq!(cache.0.len(), CASTINGS);
     }
 }
