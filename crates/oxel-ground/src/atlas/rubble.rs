@@ -50,6 +50,28 @@ impl Rubble {
             vec![Stand::default(); cells],
         )
     }
+    /// Bit-for-bit equality check used to verify read-only worker halo patches.
+    pub(crate) fn eq_bits(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self.1.len() == other.1.len()
+            && self.2.len() == other.2.len()
+            && self
+                .0
+                .iter()
+                .zip(&other.0)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+            && self
+                .1
+                .iter()
+                .zip(&other.1)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+            && self.2.iter().zip(&other.2).all(|(a, b)| {
+                a.steep.to_bits() == b.steep.to_bits()
+                    && a.rest.to_bits() == b.rest.to_bits()
+                    && a.deep.to_bits() == b.deep.to_bits()
+                    && a.loose.to_bits() == b.loose.to_bits()
+            })
+    }
     /// The upper `deep` metres of a column that is so high are broken from now on.
     #[inline]
     pub fn breaks(&mut self, i: usize, high: f64, deep: f64) {

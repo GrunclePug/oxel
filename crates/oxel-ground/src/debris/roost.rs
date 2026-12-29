@@ -145,7 +145,7 @@ impl Stones {
 
 /// What the lugs of one wheel hold until the next lump is full.
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
-struct Load {
+pub(super) struct Load {
     /// Loose volumes in m³ and the first moment of their moisture.
     soil: [f64; 4],
     wet: f64,
@@ -213,7 +213,81 @@ fn blow_out(spent: f64, new: f64, uses: f64) -> [f64; 2] {
     ]
 }
 
+/// Debris side effects deferred by a parallel vehicle worker and replayed in
+/// exact vehicle and wheel order so RNG seeds and particle IDs match serial.
+pub(super) enum DeferredDebris {
+    Wake {
+        first: usize,
+        wake: haze::Wake,
+    },
+    WheelSeed,
+    Dust {
+        emission_offset: f64,
+        puff: Puff,
+        kg: f64,
+        parts: [[f64; 4]; 3],
+    },
+    Squeeze {
+        emission_offset: f64,
+        chart: Location,
+        point: [f64; 3],
+        width: f64,
+        length: f64,
+        axle: [f64; 3],
+        up: [f64; 3],
+        ahead: [f64; 3],
+        volume: f64,
+        moisture: f64,
+        height_neg: f64,
+        height_pos: f64,
+    },
+    Lump {
+        emission_offset: f64,
+        chart: Location,
+        wheel: usize,
+        place: [f64; 3],
+        speed: [f64; 3],
+        load: Load,
+        left: Leaves,
+        extent: [f64; 2],
+        area: f64,
+        omega_through: f64,
+        radius: f64,
+        axle: [f64; 3],
+        tangent: [f64; 3],
+    },
+    Splash {
+        emission_offset: f64,
+        origin: Location,
+        drop: Spray,
+    },
+    Launch {
+        emission_offset: f64,
+        origin: Location,
+        water: Spray,
+        sheet: Sheet,
+    },
+    Tear {
+        emission_offset: f64,
+        origin: Location,
+        lump: Grain,
+        tread: TreadRelease,
+        area: f64,
+    },
+    ShedSnow {
+        emission_offset: f64,
+        origin: Location,
+        cargo: Cargo,
+    },
+    ResetOffset,
+}
+
 impl Debris {
+    #[inline]
+    fn scoop_slot(&self, wheel: usize) -> Option<usize> {
+        wheel.checked_sub(self.scoop_offset)
+    }
+
     /// Take the flung share of the soil in m³ and the snow that a wheel has
     /// cut out of the ground, to throw it when enough has come together.
     /// Returns what stays on the ground, which is all of it under a slow wheel.
@@ -225,8 +299,9 @@ impl Debris {
         snow: Cargo,
     ) -> ([f64; 4], Cargo) {
         let handful = self.roost.handful_kg;
+        let offset = self.scoop_offset;
         let Some((wheel, s)) = wheel
-            .and_then(|w| Some((w, self.scoops.get_mut(w)?)))
+            .and_then(|w| Some((w, self.scoops.get_mut(w.checked_sub(offset)?)?)))
             .filter(|(_, s)| s.share[3] > 0.)
         else {
             return (soil, snow);
@@ -281,7 +356,13 @@ impl Debris {
         wake.roll(dt * fastest.fold(0., f64::max));
         wake.speed = norm(truck.velocity);
         let wake = *wake;
-        let count = truck.first + truck.wheels.len();
+        if let Some(log) = &mut self.defer {
+            log.push(DeferredDebris::Wake {
+                first: truck.first,
+                wake,
+            });
+        }
+        let count = (truck.first + truck.wheels.len()).saturating_sub(self.scoop_offset);
         if self.scoops.len() < count {
             self.scoops.resize(count, Scoop::default());
         }
@@ -321,7 +402,12 @@ impl Debris {
             let sweep = contact_rim(0.).1;
             let slip = norm(sub(sweep, scale(surface_up, dot(sweep, surface_up))));
             let travel = norm(w.velocity).max((w.omega * radius).abs());
-            let seed = self.number();
+            let seed = if let Some(log) = &mut self.defer {
+                log.push(DeferredDebris::WheelSeed);
+                0
+            } else {
+                self.number()
+            };
             // A wheel that only drops or bounces raises nothing.
             let along = norm(sub(
                 w.velocity,
@@ -345,19 +431,55 @@ impl Debris {
                 let fanned = puff.blown(0., share * share * roost.lug_m * w.width);
                 self.dust_from(map, dt, (i, w), rolls, burst, fanned);
                 let side = if i & 1 == 0 { -1. } else { 1. };
-                // From under the truck to as far outside the wheel.
-                let [across, along] = [7, 8].map(|k| 0.5 * throw_of_dice(seed, k));
-                let off = scale(axle, side * w.width * (0.5 + 4. * across));
-                let back = scale(w.velocity, dt * along);
-                let there = chart.translated(add(w.point, add(off, back)));
-                self.powder_from(
-                    map,
-                    dt,
-                    there,
-                    [norm(w.velocity), rolls, slip],
-                    burst,
-                    fanned,
-                );
+                if self.defer.is_some() {
+                    // Wave slices are verified snow-free, but the real `seed` is only
+                    // drawn at replay time. Probe every cell reachable across the full
+                    // `throw_of_dice ∈ [-1, 1]` powder sample box so a wheel beside an
+                    // omitted or snowy tile always rolls back to serial execution.
+                    let mut lo = [i128::MAX; 2];
+                    let mut hi = [i128::MIN; 2];
+                    for across in [-0.5, 0.5] {
+                        for along in [-0.5, 0.5] {
+                            let off = scale(axle, side * w.width * (0.5 + 4. * across));
+                            let back = scale(w.velocity, dt * along);
+                            let c = chart.translated(add(w.point, add(off, back))).cell;
+                            lo[0] = lo[0].min(c[0]);
+                            lo[1] = lo[1].min(c[1]);
+                            hi[0] = hi[0].max(c[0]);
+                            hi[1] = hi[1].max(c[1]);
+                        }
+                    }
+                    if hi[0] - lo[0] > 32 || hi[1] - lo[1] > 32 {
+                        map.note_outside();
+                    } else {
+                        'probe: for cz in lo[1]..=hi[1] {
+                            for cx in lo[0]..=hi[0] {
+                                let Some((t, k)) = map.index([cx, cz]) else {
+                                    map.note_outside();
+                                    break 'probe;
+                                };
+                                if map.patches[t].data[k].env.snow_swe > 0. {
+                                    map.note_outside();
+                                    break 'probe;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // From under the truck to as far outside the wheel.
+                    let [across, along] = [7, 8].map(|k| 0.5 * throw_of_dice(seed, k));
+                    let off = scale(axle, side * w.width * (0.5 + 4. * across));
+                    let back = scale(w.velocity, dt * along);
+                    let there = chart.translated(add(w.point, add(off, back)));
+                    self.powder_from(
+                        map,
+                        dt,
+                        there,
+                        [norm(w.velocity), rolls, slip],
+                        burst,
+                        fanned,
+                    );
+                }
             }
             if w.grounded {
                 let rolled = (w.omega * radius)
@@ -403,7 +525,10 @@ impl Debris {
             } else {
                 [0.; 4]
             };
-            let Some((load, over)) = self.scoops[i].turn(dt, travel, share, roost.lump_m) else {
+            let Some(slot) = self.scoop_slot(i) else {
+                continue;
+            };
+            let Some((load, over)) = self.scoops[slot].turn(dt, travel, share, roost.lump_m) else {
                 continue;
             };
             // Half of it left before this moment and half after it.
@@ -415,12 +540,30 @@ impl Debris {
             };
             let extent = [(travel * over).max(roost.lump_m), w.width];
             let volume: f64 = load.soil.iter().sum();
+            let flown = (volume + load.snow[1]) / load.cut.max(f64::MIN_POSITIVE);
+            let area = flown * w.width * w.length.max(0.1);
+            if let Some(log) = &mut self.defer {
+                log.push(DeferredDebris::Lump {
+                    emission_offset: self.emission_offset,
+                    chart,
+                    wheel: i,
+                    place,
+                    speed,
+                    load,
+                    left,
+                    extent,
+                    area,
+                    omega_through: w.omega * through,
+                    radius,
+                    axle,
+                    tangent,
+                });
+                continue;
+            }
             let spread = roost.launch_spread * throw_of_dice(seed, 5);
             let packed = scale(speed, roost.launch_speed + spread);
             // Part of the contact flies as whole chunks, not all of it as a
             // film.
-            let flown = (volume + load.snow[1]) / load.cut.max(f64::MIN_POSITIVE);
-            let area = flown * w.width * w.length.max(0.1);
             if volume > 0. {
                 let tread = TreadRelease {
                     omega: w.omega * through,
@@ -488,6 +631,9 @@ impl Debris {
             }
         }
         self.emission_offset = 0.;
+        if let Some(log) = &mut self.defer {
+            log.push(DeferredDebris::ResetOffset);
+        }
     }
 
     /// Stones that go off to the sides of a wheel while it rolls this many metres.
@@ -514,8 +660,11 @@ impl Debris {
         }
         let share = loose[0] / loose.iter().sum::<f64>();
         let due = share * rolled * roost.squeezed_kg_per_m / BULK_DENSITY[0];
+        let Some(slot) = self.scoop_slot(wheel) else {
+            return;
+        };
         let volume =
-            self.scoops[wheel]
+            self.scoops[slot]
                 .squeezed
                 .fling(4 + wheel, due, loose[0] * area, roost.handful_kg);
         if volume <= 0. {
@@ -525,6 +674,33 @@ impl Debris {
         let moisture = cell.layer.moisture;
         cell.sync();
         tile.strew(map.serial, k);
+
+        if self.defer.is_some() {
+            let side_height = |sign: f64| {
+                let out = scale(axle, sign);
+                let at = add(w.point, scale(out, 0.5 * w.width + roost.lug_m));
+                map.height(chart.translated(at))
+            };
+            let height_neg = side_height(-1.);
+            let height_pos = side_height(1.);
+            if let Some(log) = &mut self.defer {
+                log.push(DeferredDebris::Squeeze {
+                    emission_offset: self.emission_offset,
+                    chart,
+                    point: w.point,
+                    width: w.width,
+                    length: w.length,
+                    axle,
+                    up,
+                    ahead,
+                    volume,
+                    moisture,
+                    height_neg,
+                    height_pos,
+                });
+            }
+            return;
+        }
 
         let seed = self.number();
         let chance = |k: u32| 0.5 - 0.5 * throw_of_dice(seed, k);
@@ -570,16 +746,19 @@ impl Debris {
         burst: f64,
         puff: Puff,
     ) {
+        let Some(slot) = self.scoop_slot(wheel) else {
+            return;
+        };
         let at = puff.origin.translated(w.point);
         let [long, dug] = [
             w.length.max(0.1),
-            std::mem::take(&mut self.scoops[wheel].dug),
+            std::mem::take(&mut self.scoops[slot].dug),
         ];
         let worked = long * w.width * self.roost.lug_m;
         // New ground comes in as the wheel moves on and as it digs down.
         let new = norm(w.velocity) * dt / long + dug / worked;
-        let spent = self.scoops[wheel].spent;
-        self.scoops[wheel].spent *= (-new).exp();
+        let spent = self.scoops[slot].spent;
+        self.scoops[slot].spent *= (-new).exp();
         let Some((t, k)) = map.index(at.cell) else {
             return;
         };
@@ -606,7 +785,7 @@ impl Debris {
         let fines_kg = (worked * bulk * stock / mass).min(stock);
         let all: f64 = DUST.iter().map(|d| d.1).sum();
         let [then, blown] = blow_out(spent, new, all * burst * road / fines_kg);
-        self.scoops[wheel].spent = then;
+        self.scoops[slot].spent = then;
         let kg = (blown * fines_kg).min(0.5 * stock) / all;
         if kg <= TRACE * dt {
             return;
@@ -617,6 +796,15 @@ impl Debris {
         cell.layer.lose(part(all).map(|v| v / area));
         cell.sync();
         tile.strew(map.serial, k);
+        if let Some(log) = &mut self.defer {
+            log.push(DeferredDebris::Dust {
+                emission_offset: self.emission_offset,
+                puff,
+                kg,
+                parts: DUST.map(|(_, share)| part(share)),
+            });
+            return;
+        }
         self.aloft.hazed_kg[0] += all * kg;
         for (diameter, share) in DUST {
             let (id, minerals) = (self.number(), part(share));
@@ -627,6 +815,219 @@ impl Debris {
                 ..puff
             };
             self.haze.add(puff, self.emission_offset);
+        }
+    }
+
+    /// Replay deferred worker debris events in exact serial order.
+    pub(super) fn replay_deferred(
+        &mut self,
+        events: Vec<DeferredDebris>,
+        trace: &mut crate::Diagnostics,
+    ) {
+        let roost = self.roost;
+        let mut current_seed = 0u32;
+        for event in events {
+            match event {
+                DeferredDebris::Wake { first, wake } => {
+                    self.wakes.insert(first, wake);
+                }
+                DeferredDebris::WheelSeed => {
+                    current_seed = self.number();
+                }
+                DeferredDebris::Dust {
+                    emission_offset,
+                    puff,
+                    kg,
+                    parts,
+                } => {
+                    self.emission_offset = emission_offset;
+                    let all: f64 = DUST.iter().map(|d| d.1).sum();
+                    self.aloft.hazed_kg[0] += all * kg;
+                    for ((diameter, _), minerals) in DUST.into_iter().zip(parts) {
+                        let id = self.number();
+                        let puff = Puff {
+                            id,
+                            diameter,
+                            minerals,
+                            ..puff
+                        };
+                        self.haze.add(puff, self.emission_offset);
+                    }
+                }
+                DeferredDebris::Squeeze {
+                    emission_offset,
+                    chart,
+                    point,
+                    width,
+                    length,
+                    axle,
+                    up,
+                    ahead,
+                    volume,
+                    moisture,
+                    height_neg,
+                    height_pos,
+                } => {
+                    self.emission_offset = emission_offset;
+                    let seed = self.number();
+                    let chance = |k: u32| 0.5 - 0.5 * throw_of_dice(seed, k);
+                    let speed = roost.squeezed_mps * (-2. * chance(1).ln()).sqrt();
+                    let neg = chance(2) < 0.5;
+                    let out = scale(axle, if neg { -1. } else { 1. });
+                    let [rises, turns] =
+                        [30. + 45. * chance(3), 100. * chance(4) - 50.].map(f64::to_radians);
+                    let level = add(scale(out, turns.cos()), scale(ahead, turns.sin()));
+                    let velocity = scale(
+                        add(scale(level, rises.cos()), scale(up, rises.sin())),
+                        speed,
+                    );
+                    let mut at = add(point, scale(out, 0.5 * width + roost.lug_m));
+                    let there = chart.translated(at);
+                    let ground_y = if neg { height_neg } else { height_pos };
+                    at[1] += (ground_y + roost.lug_m - there.local[1]).max(0.);
+                    let mut lump = Grain::new(at, velocity, [volume, 0., 0., 0.]);
+                    lump.moisture = moisture;
+                    self.aloft.flung_kg[0] += lump.mass();
+                    trace.thrown_ns = add(trace.thrown_ns, scale(velocity, lump.mass()));
+                    let extent = [length.max(0.1), roost.lug_m];
+                    let edge = TreadRelease {
+                        extent,
+                        axle,
+                        tangent: ahead,
+                        ..Default::default()
+                    };
+                    self.burst(
+                        chart,
+                        lump,
+                        edge,
+                        volume / roost.lug_m,
+                        Self::LETS_GO,
+                        Leaves::default(),
+                    );
+                }
+                DeferredDebris::Lump {
+                    emission_offset,
+                    chart,
+                    wheel,
+                    place,
+                    speed,
+                    load,
+                    left,
+                    extent,
+                    area,
+                    omega_through,
+                    radius,
+                    axle,
+                    tangent,
+                } => {
+                    self.emission_offset = emission_offset;
+                    let volume: f64 = load.soil.iter().sum();
+                    let spread = roost.launch_spread * throw_of_dice(current_seed, 5);
+                    let packed = scale(speed, roost.launch_speed + spread);
+                    if volume > 0. {
+                        let tread = TreadRelease {
+                            omega: omega_through,
+                            radius,
+                            extent,
+                            axle,
+                            tangent,
+                            stress_pa: 0.,
+                        };
+                        let [gravel, sand, dirt, mud] = load.soil;
+                        let loose = TreadRelease { omega: 0., ..tread };
+                        for (soil, velocity, release) in [
+                            (
+                                [gravel, 0., 0., 0.],
+                                scale(packed, roost.stone_launch_speed / roost.launch_speed),
+                                loose,
+                            ),
+                            ([0., sand, dirt, mud], packed, tread),
+                        ] {
+                            let bulk: f64 = soil.iter().sum();
+                            if bulk <= 0. {
+                                continue;
+                            }
+                            let mut lump = Grain::new(place, velocity, soil);
+                            lump.moisture = load.wet / volume;
+                            self.aloft.flung_kg[0] += lump.mass();
+                            trace.thrown_ns =
+                                add(trace.thrown_ns, scale(lump.velocity, lump.mass()));
+                            self.burst(
+                                chart,
+                                lump,
+                                release,
+                                area * (bulk / volume),
+                                Self::LETS_GO,
+                                left,
+                            );
+                        }
+                    }
+                    let [kg, bulk, heat, bond, grain] = load.snow;
+                    if kg > 0. {
+                        self.aloft.flung_kg[1] += kg;
+                        trace.thrown_ns = add(trace.thrown_ns, scale(packed, kg));
+                        self.shed_snow_from(
+                            chart,
+                            Cargo {
+                                wheel,
+                                point: place,
+                                velocity: packed,
+                                snow_kg: kg,
+                                snow_density: kg / bulk,
+                                snow_temperature: heat / kg,
+                                snow_bond: bond / kg,
+                                snow_grain: grain / kg,
+                                source_omega: omega_through,
+                                source_radius: radius,
+                                source_extent: extent,
+                                source_axle: axle,
+                                source_tangent: tangent,
+                                source_area: area,
+                                ..Default::default()
+                            },
+                            left,
+                        );
+                    }
+                }
+                DeferredDebris::Splash {
+                    emission_offset,
+                    origin,
+                    drop,
+                } => {
+                    self.emission_offset = emission_offset;
+                    self.splash(origin, drop);
+                }
+                DeferredDebris::Launch {
+                    emission_offset,
+                    origin,
+                    water,
+                    sheet,
+                } => {
+                    self.emission_offset = emission_offset;
+                    self.launch(origin, water, sheet);
+                }
+                DeferredDebris::Tear {
+                    emission_offset,
+                    origin,
+                    lump,
+                    tread,
+                    area,
+                } => {
+                    self.emission_offset = emission_offset;
+                    self.tear(origin, lump, tread, area);
+                }
+                DeferredDebris::ShedSnow {
+                    emission_offset,
+                    origin,
+                    cargo,
+                } => {
+                    self.emission_offset = emission_offset;
+                    self.shed_snow(origin, cargo);
+                }
+                DeferredDebris::ResetOffset => {
+                    self.emission_offset = 0.;
+                }
+            }
         }
     }
 }

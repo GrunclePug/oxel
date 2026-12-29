@@ -450,14 +450,24 @@ impl Atlas {
                 .get(&host)
                 .is_some_and(|&t| self.patches[t].active && self.patches[t].level == 0);
             if !there {
+                if self.outside.is_some() {
+                    self.note_outside();
+                    return 0;
+                }
                 self.ensure(host, 0);
                 self.replan = true;
             }
         }
         let map = &*self;
-        crate::workers::each(&mut fresh, 1, |_, (key, made)| {
-            *made = Some(map.make_leaf(*key))
-        });
+        if self.outside.is_some() {
+            for (key, made) in &mut fresh {
+                *made = Some(map.make_leaf(*key));
+            }
+        } else {
+            crate::workers::each(&mut fresh, 1, |_, (key, made)| {
+                *made = Some(map.make_leaf(*key))
+            });
+        }
         let count = fresh.len();
         for (_, made) in fresh {
             self.seat(made.expect("a leaf was made for each key"));

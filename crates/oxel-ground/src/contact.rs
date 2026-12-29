@@ -2,6 +2,7 @@
 //! the finite-volume solver. Positions presented to the rig are frame-local.
 mod coarse;
 mod dry;
+pub(crate) mod wave;
 
 use crate::{
     CELL, Diagnostics, Location, Material, TerrainSample,
@@ -316,7 +317,7 @@ impl Spoil {
 }
 
 pub struct Coupling {
-    pub(crate) obstacles: Option<Box<dyn rig::rigid::Obstacles>>,
+    pub(crate) obstacles: Option<std::sync::Arc<dyn rig::rigid::Obstacles>>,
     pub map: Atlas,
     pub origin: Location,
     /// The law at the start of this tick, sampled anew wherever a guest meets it.
@@ -348,7 +349,7 @@ pub struct Coupling {
     /// During consecutive borrowed vehicles, index their holders once and
     /// remember whether any column can still have water to give back.
     pub(crate) fleet: pressure::Fleet,
-    unheld: Option<bool>,
+    pub(crate) unheld: Option<bool>,
     slots: std::collections::HashMap<usize, usize>,
     #[cfg(test)]
     pub(crate) searched: usize,
@@ -377,6 +378,8 @@ pub struct Coupling {
     pub(crate) skins: crate::skin::Skins,
     /// Room for what leaves a coated thing, see [`crate::Domain::act_on`].
     pub(crate) shed: Vec<oxel_coat::Piece>,
+    /// Deferred side-effect log active while stepping one vehicle on a wave worker.
+    pub(crate) wave_log: Option<wave::WaveLog>,
 }
 
 impl Coupling {
@@ -423,7 +426,12 @@ impl Coupling {
             wet_near: false,
             skins: Default::default(),
             shed: Vec::new(),
+            wave_log: None,
         }
+    }
+    #[inline]
+    pub(crate) fn allow_nested_workers(&self) -> bool {
+        self.wave_log.as_ref().is_none_or(|log| log.allow_nested)
     }
     /// Keep the fetch-limited wind wave state and its upwind lee map in sync with the
     /// active wind, gravity, and visible water. Does zero work on dry maps or in calm air.
@@ -525,6 +533,13 @@ impl Coupling {
     }
     /// Whether there is water near a tile.
     pub(crate) fn wet_around(&self, key: Key) -> bool {
+        if let Some(log) = &self.wave_log {
+            if let Some(wet) = log.wet_near(key, &self.map.patches) {
+                return wet;
+            }
+            self.map.note_outside();
+            return true;
+        }
         self.map.wet_around(key)
     }
     /// The order of holders still breaks ties. The index only finds a
@@ -574,6 +589,9 @@ impl Coupling {
     fn begin_pass(&mut self) {
         self.hull = 0;
         self.trace.displaced_m3 = 0.;
+        if let Some(log) = &mut self.wave_log {
+            log.record_reset_displaced();
+        }
         self.wet_near = self.wet_around(self.guest.unwrap_or(self.map.driver));
         if self.unheld == Some(true) {
             return;
@@ -922,6 +940,11 @@ impl Coupling {
         oxel_vehicle::work::SAMPLES.add(1);
         self.map.sample(self.origin.translated([x, 0., z]))
     }
+    fn wheel_soil(&self, x: f64, z: f64) -> Option<(Layer, [f64; 2])> {
+        #[cfg(feature = "work")]
+        oxel_vehicle::work::SAMPLES.add(1);
+        self.map.soil_sample(self.origin.translated([x, 0., z]))
+    }
     fn surface(s: TerrainSample) -> ground::Surface {
         ground::Surface {
             height: s.height,
@@ -938,6 +961,14 @@ impl Coupling {
     }
     fn wheel_bed(&self, s: TerrainSample, width: f64) -> Option<rig::rigid::bed::Bed> {
         let (soil, substrate) = Self::soil(s)?;
+        self.wheel_bed_soil(soil, substrate, width)
+    }
+    fn wheel_bed_soil(
+        &self,
+        soil: Layer,
+        substrate: [f64; 2],
+        width: f64,
+    ) -> Option<rig::rigid::bed::Bed> {
         // The absolute elevation of this column plays no part in bearing.
         let stamp = crate::sunk::Plate {
             layer: Layer { bed: 0., ..soil },
@@ -1121,7 +1152,12 @@ impl Coupling {
             if soil == [0.; 4] && dragged == [0.; 4] && snow.snow_kg == 0. {
                 continue;
             }
-            self.trace.dug_m3 += soil.iter().chain(&dragged).sum::<f64>();
+            let dug = soil.iter().chain(&dragged).sum::<f64>();
+            if let Some(log) = &mut self.wave_log {
+                log.record_dug(dug);
+            } else {
+                self.trace.dug_m3 += dug;
+            }
             let (travel, moisture, drift) =
                 (cell.layer.travel, cell.layer.moisture, cell.snow_drift);
             cell.sync();
@@ -1142,7 +1178,13 @@ impl Coupling {
             let (mut soil, snow) = if let Some(w) = c.wheel.filter(|_| wet_share > 0.) {
                 let under = soil.map(|v| v * wet_share);
                 let over = soil.map(|v| v * (1. - wet_share));
-                let stayed_under = self.murk.cut(w, under);
+                let stayed_under = if let Some(log) = &mut self.wave_log {
+                    let (stayed, floats) = self.murk.cut_floats(under);
+                    log.record_murk_cut(w, floats);
+                    stayed
+                } else {
+                    self.murk.cut(w, under)
+                };
                 let (stayed_over, snow) = if wet_share < 1. {
                     self.debris.scoop(c.wheel, over, moisture, snow)
                 } else {
@@ -1465,7 +1507,9 @@ impl Coupling {
     }
     /// Write down what a body did in the water, for all but the water itself.
     pub(crate) fn book(&mut self, r: &Immersion, (f, air): &Plunge) {
-        if let Some(i) = r.wheel {
+        if self.wave_log.is_none()
+            && let Some(i) = r.wheel
+        {
             if let Some(air) = *air {
                 self.murk.turned(i, self.origin, r, air);
             }
@@ -1496,6 +1540,12 @@ impl Coupling {
                     self.map.replan |= t.wake_water();
                 }
             }
+        }
+        if let Some(log) = &mut self.wave_log {
+            log.record_book(self.origin, r, f, *air);
+            // Keep `displaced_m3` live on the worker because `finish_immersion` checks it.
+            self.trace.displaced_m3 += f.displaced_m3;
+            return;
         }
         let d = &mut self.trace;
         for (j, v) in d.immersion_impulse_ns.iter_mut().zip(f.impulse) {
@@ -1570,6 +1620,28 @@ impl Coupling {
             c.impulse[0] - normal * c.normal[0],
             c.impulse[2] - normal * c.normal[2],
         ];
+        if self.wave_log.is_some() {
+            let is_wheel = c.wheel.is_some();
+            let has_target = is_wheel && c.target_sinkage.is_some();
+            let tangent_mag = if has_target {
+                tangent[0].hypot(tangent[1])
+            } else {
+                0.
+            };
+            let is_wet = has_target
+                && wet.unwrap_or_else(|| {
+                    self.map
+                        .full(self.origin.translated(c.point).cell)
+                        .env
+                        .water
+                        .depth
+                        > 0.
+                });
+            if let Some(log) = &mut self.wave_log {
+                log.record_contact(c, normal, tangent_mag, is_wet);
+            }
+            return tangent;
+        }
         // Include support from intact rock, pavement, snow and unyielded
         // soil. Transfer only the resolved moving fraction out of the bed.
         for k in 0..3 {
@@ -1628,11 +1700,12 @@ impl Ground for Coupling {
         )
     }
     fn sample(&self, x: f64, z: f64) -> ground::Surface {
-        let s = self.wheel_sample(x, z);
-        Self::surface(s)
+        #[cfg(feature = "work")]
+        oxel_vehicle::work::SAMPLES.add(1);
+        self.map.surface_sample(self.origin.translated([x, 0., z]))
     }
     fn strength(&self, x: f64, z: f64, pressure: f64, width: f64) -> Option<ground::Strength> {
-        let (l, substrate) = Self::soil(self.wheel_sample(x, z))?;
+        let (l, substrate) = self.wheel_soil(x, z)?;
         Some(plate(
             self.marks
                 .strength(&l, pressure, width, substrate, &self.soil),
@@ -1648,6 +1721,10 @@ impl Ground for Coupling {
         self.roll(c, smooth, None);
     }
     fn apply_shape(&mut self, c: Contact, shape: &ground::Underside) {
+        if self.wave_log.is_some() {
+            self.map.note_outside();
+            return;
+        }
         let prints =
             crate::Imprints::note_shape(&mut self.map, c, self.origin.translated(c.point), shape);
         self.map.imprints.pause(prints);
@@ -1703,6 +1780,10 @@ impl Ground for Coupling {
         due: &[Push],
         dt: f64,
     ) -> Vec<Push> {
+        if self.wave_log.is_some() {
+            self.map.note_outside();
+            return Vec::new();
+        }
         self.press_skin(crate::skin::Who::Guest(who), (skin, None), bodies, due, dt)
     }
     fn slide(
@@ -1714,6 +1795,10 @@ impl Ground for Coupling {
         dt: f64,
         sliding: ground::Sliding,
     ) -> Vec<Push> {
+        if self.wave_log.is_some() {
+            self.map.note_outside();
+            return Vec::new();
+        }
         self.press_skin(
             crate::skin::Who::Guest(who),
             (skin, Some(sliding)),
@@ -1723,6 +1808,10 @@ impl Ground for Coupling {
         )
     }
     fn breathe(&mut self, at: [f64; 3], velocity: [f64; 3], air_m3: f64, largest_m: f64) {
+        if let Some(log) = &mut self.wave_log {
+            log.record_breathe(self.origin, at, velocity, air_m3, largest_m);
+            return;
+        }
         self.murk
             .breathe(self.origin, at, velocity, air_m3, largest_m);
     }
@@ -1730,14 +1819,18 @@ impl Ground for Coupling {
         if self.map.water.detail == crate::WaterDetail::Off {
             return;
         }
-        self.foam.add(
-            self.origin.translated(from),
-            self.origin.translated(to),
-            radius,
-            froth,
-        );
+        let (from, to) = (self.origin.translated(from), self.origin.translated(to));
+        if let Some(log) = &mut self.wave_log {
+            log.record_froth(from, to, radius, froth);
+            return;
+        }
+        self.foam.add(from, to, radius, froth);
     }
     fn waves(&mut self) -> Option<&mut dyn ground::Waves> {
+        if self.wave_log.is_some() {
+            self.map.note_outside();
+            return None;
+        }
         if self.map.water.detail == crate::WaterDetail::Off {
             return None;
         }
@@ -1765,6 +1858,10 @@ impl Ground for Coupling {
         self.wind_wave_at(self.origin.translated([x, 0., z]))
     }
     fn peel(&mut self, jet: &ground::Jet) -> [f64; 3] {
+        if self.wave_log.is_some() {
+            self.map.note_outside();
+            return [0.; 3];
+        }
         crate::jet::peel(self, jet)
     }
     fn immerse(&mut self, r: Immersion) -> Reaction {
@@ -1835,7 +1932,11 @@ impl Road for Coupling {
         crate::workers::each(entries, 1, |_, e| run(self, e));
     }
     fn wheels<T: Send, const N: usize>(&self, find: impl Fn(&Self, usize) -> T + Sync) -> [T; N] {
-        crate::workers::few(|i| crate::sunk::look(|| find(self, i)))
+        if self.allow_nested_workers() {
+            crate::workers::few(|i| crate::sunk::look(|| find(self, i)))
+        } else {
+            std::array::from_fn(|i| crate::sunk::look(|| find(self, i)))
+        }
     }
     fn wades(&mut self, first: usize, dt: f64) {
         self.begin_wheels(first, dt)
@@ -1888,7 +1989,8 @@ impl Road for Coupling {
     fn bed(&self, x: f64, z: f64, width: f64) -> Option<rig::rigid::bed::Bed> {
         #[cfg(feature = "work")]
         oxel_vehicle::work::BEDS.add(1);
-        self.wheel_bed(self.wheel_sample(x, z), width)
+        let (soil, substrate) = self.wheel_soil(x, z)?;
+        self.wheel_bed_soil(soil, substrate, width)
     }
     fn coarse(
         &self,
@@ -1927,9 +2029,17 @@ impl Road for Coupling {
         self.count_contact(&c, Some(false));
     }
     fn track(&mut self, c: Contact) {
+        if self.wave_log.is_some() {
+            self.map.note_outside();
+            return;
+        }
         self.leave_track(c);
     }
     fn tracks(&mut self, prints: &mut dyn Iterator<Item = (Contact, bool)>) {
+        if self.wave_log.is_some() {
+            self.map.note_outside();
+            return;
+        }
         self.leave_tracks(prints);
     }
     fn contacts(
@@ -1977,13 +2087,14 @@ impl Coupling {
         tread: Option<&Tread>,
         prepared: Option<&mut dry::Print>,
     ) {
-        self.map.imprints.note(
-            c,
-            wheel,
-            self.origin.translated(c.point),
-            self.elapsed,
-            tread,
-        );
+        let centre = self.origin.translated(c.point);
+        if let Some(log) = &mut self.wave_log {
+            log.record_imprint(c, wheel, centre, self.elapsed, tread.is_some());
+        } else {
+            self.map
+                .imprints
+                .note(c, wheel, centre, self.elapsed, tread);
+        }
         let tangent = self.count_contact(&c, None);
         let axle = self.set_print(&c, &wheel, tread, prepared);
         // A hull has no lugs and scrapes as deep as the best of them.
@@ -2170,11 +2281,18 @@ impl Coupling {
                             // the bed.
                             let share = active / depth;
                             let mass = s.layer.mass_per_area() * area;
+                            let mut lost = [0.; 2];
                             for j in 0..2 {
-                                let lost = mass * s.layer.velocity[j] * (1. - share);
+                                lost[j] = mass * s.layer.velocity[j] * (1. - share);
                                 s.layer.velocity[j] *= share;
-                                self.trace.mobile_ns[j] -= lost;
-                                self.trace.substrate_ns[j] += lost;
+                            }
+                            if let Some(log) = &mut self.wave_log {
+                                log.record_mobile([-lost[0], -lost[1]]);
+                            } else {
+                                for j in 0..2 {
+                                    self.trace.mobile_ns[j] -= lost[j];
+                                    self.trace.substrate_ns[j] += lost[j];
+                                }
                             }
                         }
                         active
@@ -2183,9 +2301,13 @@ impl Coupling {
                 } else {
                     tile.rubble.set(i, 0.);
                 }
-                for j in 0..2 {
-                    self.trace.substrate_ns[j] -= rut.mobile_impulse[j];
-                    self.trace.mobile_ns[j] += rut.mobile_impulse[j];
+                if let Some(log) = &mut self.wave_log {
+                    log.record_mobile(rut.mobile_impulse);
+                } else {
+                    for j in 0..2 {
+                        self.trace.substrate_ns[j] -= rut.mobile_impulse[j];
+                        self.trace.mobile_ns[j] += rut.mobile_impulse[j];
+                    }
                 }
                 berm = rut.displaced;
             }

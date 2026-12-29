@@ -61,8 +61,22 @@ impl Fleet {
         self.check(key, index);
     }
 
+    /// Index a newly contacted tile without altering `recent`, which wave replay
+    /// updates in exact vehicle order.
+    pub(crate) fn track(&mut self, key: Key, index: usize) {
+        self.check(key, index);
+    }
+
     pub fn forget(&mut self, key: Key) {
         self.far.remove(&key);
+    }
+
+    pub(crate) fn has_far(&self) -> bool {
+        !self.far.is_empty()
+    }
+
+    pub(crate) fn recent_tiles(&self) -> &[usize] {
+        &self.recent
     }
 
     fn check(&mut self, key: Key, index: usize) {
