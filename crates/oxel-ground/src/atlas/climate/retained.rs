@@ -194,7 +194,7 @@ impl Clock {
             || t.pace.hurries
             || t.data
                 .iter()
-                .any(|c| c.env.water.depth != 0. || c.env.pore_water != 0.)
+                .any(|c| c.env.water.depth != 0. || c.env.soak != 0. || c.env.front != 0.)
             || self.packs.draws.keys().len() >= sampling::CAPACITY
         {
             return false;
@@ -209,7 +209,10 @@ impl Clock {
             let c = t.fine(i);
             let e = &c.env;
             if e.water.depth != 0.
-                || e.pore_water != 0.
+                || e.soak != 0.
+                || e.front != 0.
+                || e.pore_water > e.pore_capacity()
+                || c.layer.moisture != c.surface_moisture(&Default::default())
                 || e.water.vx != 0.
                 || e.water.vz != 0.
                 || e.water.cargo != [0.; 16]

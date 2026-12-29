@@ -167,6 +167,8 @@ struct Block {
     /// Whether it takes part in this tick, and whether that is new.
     runs: bool,
     joins: bool,
+    /// A pending `Bank::judge` entry still refers to this tile.
+    pending: bool,
     cells: Vec<(usize, Option<Water>)>,
     loads: Vec<(usize, Cargo)>,
     relief: Option<Arc<Relief>>,
@@ -337,7 +339,7 @@ impl Fluid {
         }
         self.flow.together = map.restless;
         self.flow.waves = map.water.detail == crate::WaterDetail::Surf && map.sea.is_some();
-        self.settle(map, network);
+        self.settle(map, network, asked);
         self.enter(map);
         self.give(map, dt);
         let was = self.flow.done;
@@ -423,13 +425,21 @@ impl Fluid {
     /// Find the tiles whose water runs in this tick, and stop the others. A wave
     /// must cross a resting tile before it wakes the next one, so the neighbours
     /// of what moves run too. Between two tiles at rest nothing passes.
-    fn settle(&mut self, map: &mut Atlas, network: &Network) {
+    fn settle(&mut self, map: &mut Atlas, network: &Network, asked: &[(crate::atlas::Key, usize)]) {
         self.runs.clear();
         // The sea comes in only where the water runs.
         let all = map.restless || map.sea.is_some();
         self.runs.resize(map.patches.len(), all);
         self.blocks.resize_with(map.patches.len(), Block::default);
-        self.blocks.iter_mut().for_each(|b| b.runs = false);
+        for b in &mut self.blocks {
+            b.runs = false;
+            b.pending = false;
+        }
+        for &(key, _) in asked {
+            if let Some(&k) = map.ids.get(&key) {
+                self.blocks[k].pending = true;
+            }
+        }
         map.patches.iter_mut().for_each(Patch::moor);
         for s in &network.spans {
             let (a, b) = (&map.patches[s.a], &map.patches[s.b]);
@@ -444,6 +454,24 @@ impl Fluid {
             }
         }
         for ((t, block), &runs) in map.patches.iter_mut().zip(&mut self.blocks).zip(&self.runs) {
+            let dry_idle = !all
+                && !block.runs
+                && !block.pending
+                && !t.wet
+                && !t.contacted
+                && !t.soil_active
+                && !t.snow_active
+                && !t.hosts
+                && !t.draining
+                && !t.jostled
+                && !t.forcing_site
+                && !t.film.any()
+                && t.wake.is_none();
+            if dry_idle && t.awake > 0. {
+                t.awake = 0.;
+                map.replan = true;
+            }
+            let runs = runs && (all || block.runs);
             if std::mem::replace(&mut t.runs, runs) && !runs {
                 // The ordinary wave test can retire a neighbour before
                 // it has observed a full swing. Its residual circulation
@@ -1274,7 +1302,7 @@ mod tests {
         let mut network = Network::default();
         network.build(&mut map);
         let mut water = Fluid::new(Time(0));
-        water.settle(&mut map, &network);
+        water.settle(&mut map, &network, &[]);
         water.enter(&map);
         water.give(&mut map, 1. / 60.);
         assert!(water.flow.awake() > 0);
@@ -1291,7 +1319,7 @@ mod tests {
             postcard::from_bytes(&postcard::to_allocvec(&water).unwrap()).unwrap();
         for f in [&mut water, &mut restored] {
             map.patches[0].pace.stirred = CellMask::ALL;
-            f.settle(&mut map, &network);
+            f.settle(&mut map, &network, &[]);
             f.enter(&map);
             assert!(f.blocks[0].runs && !f.blocks[0].joins);
             assert!(!map.patches[0].shapes.is_empty());
@@ -1313,7 +1341,7 @@ mod tests {
         let mut network = Network::default();
         network.build(&mut map);
         let mut flow = Fluid::new(Time(0));
-        flow.settle(&mut map, &network);
+        flow.settle(&mut map, &network, &[]);
         flow.enter(&map);
         map.patches[0].contacted = true;
         flow.give(&mut map, 1. / 60.);
@@ -1323,7 +1351,7 @@ mod tests {
         assert_eq!(flow.short, other.short);
         map.patches[0].contacted = false;
         for f in [&mut flow, &mut other] {
-            f.settle(&mut map, &network);
+            f.settle(&mut map, &network, &[]);
             f.enter(&map);
             f.give(&mut map, 1. / 60.);
             assert!(f.short.is_empty());
@@ -1599,7 +1627,7 @@ mod tests {
             let mut network = Network::default();
             network.build(&mut map);
             let mut fluid = Fluid::new(Time(0));
-            fluid.settle(&mut map, &network);
+            fluid.settle(&mut map, &network, &[]);
             fluid.enter(&map);
             fluid.give(&mut map, 1. / 60.);
             fluid
@@ -1853,6 +1881,47 @@ mod tests {
         assert!(
             !asked.is_empty(),
             "distant bank must still ask once 1 mm scours"
+        );
+    }
+
+    #[test]
+    fn a_dry_tile_with_no_wet_neighbours_sleeps_after_slides_rest() {
+        let mut map = Atlas::new(Site::new(Arc::new(|_: [f64; 2]| crate::Column::default())));
+        let a = map.ensure([0, 0], 0);
+        let b = map.ensure([1, 0], 0);
+        map.patches[a].awake = 2.;
+        map.replan = false;
+        let mut network = Network::default();
+        network.build(&mut map);
+        let mut fluid = Fluid::new(Time(0));
+        fluid.settle(&mut map, &network, &[]);
+        assert!(
+            map.patches[a].awake == 0. && !map.patches[a].runs && map.replan,
+            "dry idle tile with dry neighbours must sleep"
+        );
+
+        // A pending Bank::judge check must keep the tile resident until judged.
+        map.patches[a].awake = 1.;
+        map.replan = false;
+        fluid.settle(&mut map, &network, &[([0, 0], 0)]);
+        assert_eq!(map.patches[a].awake, 1.);
+
+        // A dry tile carrying a rim wake halo stays awake until the wake ends.
+        map.patches[a].awake = 1.;
+        map.patches[a].wake = Some(0.);
+        fluid.settle(&mut map, &network, &[]);
+        assert_eq!(map.patches[a].awake, 1.);
+        map.patches[a].wake = None;
+
+        // Next to wet ground the dry tile must stay awake so water can reach it.
+        map.patches[b].wet = true;
+        map.patches[b].data[0].env.water.depth = 0.2;
+        map.patches[a].awake = 2.;
+        map.replan = false;
+        fluid.settle(&mut map, &network, &[]);
+        assert!(
+            map.patches[a].awake == 2. && fluid.blocks[a].runs,
+            "dry tile beside wet ground must remain awake for water"
         );
     }
 }
