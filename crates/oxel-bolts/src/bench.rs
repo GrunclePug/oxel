@@ -1249,3 +1249,176 @@ impl Bench {
         self.tuning.hand.grip * fingers(self.kind.joint().flats)
     }
 }
+
+#[cfg(test)]
+mod driver_perturbation_tests {
+    use super::*;
+    use oxel_ground::Column;
+    use oxel_systems::Field;
+
+    /// Perturbed starts (1e-12..1e-6 in start heading, nut angle and nut/hammer
+    /// spin) across gravities and 30/60/144 Hz must empty every nut within 8 s.
+    fn run_variations(kind: Exhibit, gravity: f64, rates: &[f64], per_rate: usize, seed: usize) {
+        let idle = Hands {
+            there: true,
+            ..Hands::default()
+        };
+        let (on, off) = (Hands { turn: 1., ..idle }, Hands { turn: -1., ..idle });
+        for (ri, &hz) in rates.iter().enumerate() {
+            for v in 0..per_rate {
+                let k = seed + ri * per_rate + v;
+                let ang_exp = -12 + ((k * 5) % 7) as i32;
+                let spd_exp = -12 + ((k * 3 + 2) % 7) as i32;
+                let sign = if k.is_multiple_of(2) { 1. } else { -1. };
+                let eps_ang = sign * 10f64.powi(ang_exp) * (1. + 0.29 * (k % 5) as f64);
+                let eps_spd = -sign * 10f64.powi(spd_exp) * (1. + 0.43 * (k % 4) as f64);
+
+                let mut world =
+                    Domain::new_box(|_: [f64; 2]| Column::default(), [[-3.; 2], [3.; 2]]);
+                let port = world.ports().gravity;
+                *world.graph_mut().edit(&port) = Field::new(move |_, _, _| [0., -gravity, 0.]);
+                let bodies = Bodies::join(&mut world);
+                let mut works =
+                    Works::new(&mut world, &bodies, kind, Location::ZERO, 0.3 + eps_ang);
+                let dt = 1. / hz;
+                let go = |world: &mut Domain, works: &mut Works, hands: Hands, secs: f64| {
+                    works.hands(world, hands);
+                    let steady = Hands {
+                        next: 0,
+                        tool: 0,
+                        put: false,
+                        ..hands
+                    };
+                    for _ in 0..(secs * hz).round() as usize {
+                        world.step_empty(dt, Location::ZERO);
+                        works.hands(world, steady);
+                    }
+                };
+                for nut in 0..kind.bolts() {
+                    let [tool, next] = if nut == 0 { [2, 0] } else { [0, 1] };
+                    go(&mut world, &mut works, Hands { tool, next, ..on }, 1.5);
+                }
+                go(&mut world, &mut works, Hands { next: 1, ..idle }, 0.5);
+                for nut in 0..kind.bolts() {
+                    let next = i32::from(nut > 0);
+                    go(&mut world, &mut works, Hands { next, ..off }, 0.);
+                    let max_ticks = (8. * hz).round() as usize;
+                    let mut ticks = 0;
+                    let mut perturbed = false;
+                    while !works.bench(&world).on.all.nuts[nut].gone {
+                        if !perturbed {
+                            let ready = {
+                                let b = works.bench(&world);
+                                b.reach[DRIVER].stage == Stage::On
+                                    && b.on.all.is_awake(nut)
+                                    && b.on
+                                        .all
+                                        .held
+                                        .as_ref()
+                                        .is_some_and(|h| h.nut == nut && h.hammer.is_some())
+                            };
+                            if ready {
+                                let mut b = world.graph_mut().edit(&works.bench);
+                                let np = b.on.all.nuts[nut].bolt.nut;
+                                let p = &mut b.on.all.all.parts[np];
+                                let axis = p.turn * V::Y;
+                                p.turn = (Q::from_axis_angle(axis, eps_ang) * p.turn).normalize();
+                                let (vel, spin) = (p.speed(), p.spin() + axis * eps_spd);
+                                p.set(vel, spin);
+                                if let Some(ham) = b.on.all.held.as_ref().and_then(|h| h.hammer) {
+                                    let hp = &mut b.on.all.all.parts[ham];
+                                    let (hv, hw) = (hp.speed(), hp.spin() - axis * eps_spd);
+                                    hp.set(hv, hw);
+                                }
+                                perturbed = true;
+                            }
+                        }
+                        go(&mut world, &mut works, off, dt);
+                        ticks += 1;
+                        if ticks >= max_ticks {
+                            let b = works.bench(&world);
+                            let n = &b.on.all.nuts[nut];
+                            let worn: f64 =
+                                b.on.all
+                                    .all
+                                    .thread(&n.bolt)
+                                    .pile
+                                    .points
+                                    .iter()
+                                    .map(|p| p.worn)
+                                    .fold(0., f64::max);
+                            let mut dogs = String::new();
+                            for l in &b.on.all.all.links {
+                                if let crate::law::Law::Dogs(d) = &l.law {
+                                    dogs = format!(
+                                        "fl={} gp={:.4} sc={:.4} bl={}",
+                                        d.flies, d.gap, d.since, d.blows
+                                    );
+                                }
+                            }
+                            panic!(
+                                "{kind:?} g={gravity} hz={hz} k={k} eps=({eps_ang:e},{eps_spd:e}) nut={nut} stalled after 8 s (stage={:?} turned={:.3} tens={:.1} worn={worn:.2e} {dogs})",
+                                b.reach[DRIVER].stage,
+                                n.turned,
+                                b.on.all.tension(nut)
+                            );
+                        }
+                    }
+                    assert!(
+                        perturbed,
+                        "{kind:?} g={gravity} hz={hz} k={k} nut={nut} never reached Stage::On for perturbation"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wheel_moon_perturbed() {
+        run_variations(Exhibit::Wheel, 1.62, &[30., 60., 144.], 3, 0);
+    }
+    #[test]
+    fn wheel_earth_perturbed() {
+        run_variations(Exhibit::Wheel, 9.81, &[30., 60., 144.], 3, 9);
+    }
+    #[test]
+    fn wheel_heavy_perturbed() {
+        run_variations(Exhibit::Wheel, 25., &[30., 60., 144.], 3, 18);
+    }
+    #[test]
+    fn flange_moon_30_perturbed() {
+        run_variations(Exhibit::Flange, 1.62, &[30.], 3, 27);
+    }
+    #[test]
+    fn flange_moon_60_perturbed() {
+        run_variations(Exhibit::Flange, 1.62, &[60.], 3, 30);
+    }
+    #[test]
+    fn flange_moon_144_perturbed() {
+        run_variations(Exhibit::Flange, 1.62, &[144.], 3, 33);
+    }
+    #[test]
+    fn flange_earth_30_perturbed() {
+        run_variations(Exhibit::Flange, 9.81, &[30.], 3, 36);
+    }
+    #[test]
+    fn flange_earth_60_perturbed() {
+        run_variations(Exhibit::Flange, 9.81, &[60.], 3, 39);
+    }
+    #[test]
+    fn flange_earth_144_perturbed() {
+        run_variations(Exhibit::Flange, 9.81, &[144.], 3, 42);
+    }
+    #[test]
+    fn flange_heavy_30_perturbed() {
+        run_variations(Exhibit::Flange, 25., &[30.], 3, 45);
+    }
+    #[test]
+    fn flange_heavy_60_perturbed() {
+        run_variations(Exhibit::Flange, 25., &[60.], 3, 48);
+    }
+    #[test]
+    fn flange_heavy_144_perturbed() {
+        run_variations(Exhibit::Flange, 25., &[144.], 3, 51);
+    }
+}

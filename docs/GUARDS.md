@@ -655,3 +655,7 @@ and independent tyre/rim clearance against the authored concrete profile.
 # Panel knocks isolated from tyre impulses
 
 - `solid::tests::body_solid_impulse_excludes_wheel_hits_while_total_keeps_both` and `debris::solid_tests::simultaneous_wheel_strikes_leave_body_solid_impulse_unchanged` in `oxel-ground --lib`, plus `sound::contacts::tests::wheel_impulses_do_not_change_panel_knocks_or_stone_mass` in `oxel-lab`, guard GrunclePug/oxel#100: `Diagnostics::body_solid_impulse_ns` records sprung-body debris recoil separately from total `solid_impulse_ns`, so simultaneous wheel hits in any direction leave panel knock sound and inferred stone mass unchanged while total recoil and vehicle momentum keep both contributions.
+
+# Impact driver step-rate invariance
+
+- `impact_driver_delivers_steady_blows_across_step_rates` in `oxel-bolts --test tools`, the 54-variation `driver_perturbation_tests::*_perturbed` suite in `oxel-bolts --lib` (both exhibits, gravities 1.62/9.81/25 m/s², 30/60/144 Hz, start angle/speed disturbances of 1e-12..1e-6), and `bolts/steps` (`steps.driver`) in `oxel-validation` guard GrunclePug/oxel#132: releasing the ball-cam rebound brake on elapsed re-cock time (`RECOCK / rate`) rather than a world-frame spin threshold, calling `Dogs::fly()` immediately when a rebounding hammer clears `gap >= 0`, limiting `Dogs::wants` by kinematic gap-closing time whenever `gap > 0`, and zeroing bending stiffness on unloaded rigid-plate settled nuts in `Assembly::settle` keep blow counts and nut removal independent of step rate and floating-point rounding.

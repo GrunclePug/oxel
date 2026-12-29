@@ -163,7 +163,7 @@ pub struct Dogs {
     /// How far the hammer has turned since it last flew off, rad.
     went: f64,
     /// Time since then, and since it landed, s.
-    since: f64,
+    pub(crate) since: f64,
     landed: f64,
     axis: V,
     /// How fast the hammer came closer when the step began, rad/s.
@@ -253,7 +253,7 @@ impl Dogs {
         let hard = self.most > self.jumps;
         if !self.flies && hard {
             self.fly();
-        } else if self.flies && hard && self.gives < self.jumps {
+        } else if self.flies && hard && (self.gap >= 0. || self.gives < self.jumps) {
             // The hammer has come to a stop after a blow that was hard enough
             // to lift it over. While it still turns it follows the anvil.
             if self.way * self.axis.dot(two.from.spin()) <= 0. {
@@ -276,20 +276,34 @@ impl Dogs {
         (self.flies, self.most, self.landed) = (true, 0., 0.);
         (self.went, self.since) = (0., 0.);
     }
-    /// The longest step that sees a blow as it is, s.
-    pub(crate) fn wants(&self, anvil: &Part, hammer: &Part) -> f64 {
-        if !self.flies {
+    /// The longest step that sees a blow or dog closing as it is, s.
+    /// `accel` is the motor's forward angular acceleration of the hammer, rad/s².
+    pub(crate) fn wants(&self, anvil: &Part, hammer: &Part, accel: f64) -> f64 {
+        if !self.flies && self.gap <= 0. {
             return f64::INFINITY;
         }
         if self.gap < 0. {
             return self.short;
         }
-        // Up to just before they touch, since the hammer gains speed, and the
-        // anvil may stop at any time.
-        let alone = self.way * (anvil.turn * V::Y).dot(hammer.spin());
-        let fast = alone.max(self.closes(anvil, hammer)).max(1e-9);
-        let free = (0.9 * self.gap / fast).max(self.short);
-        if self.since < SWINGS {
+        // Up to just before they touch, since the hammer gains speed under the
+        // motor, and during a blow the anvil may stop at any time. While not
+        // flying, an anvil running away from the hammer only opens the gap.
+        let closes = self.closes(anvil, hammer);
+        let fast = if self.flies {
+            let alone = self.way * (anvil.turn * V::Y).dot(hammer.spin());
+            alone.max(closes).max(0.)
+        } else {
+            closes.max(0.)
+        };
+        let hit = if accel > 0. {
+            2. * self.gap / (fast + (fast * fast + 2. * accel * self.gap).sqrt().max(1e-9))
+        } else if fast > 1e-9 {
+            self.gap / fast
+        } else {
+            f64::INFINITY
+        };
+        let free = (0.9 * hit).max(self.short);
+        if self.flies && self.since < SWINGS {
             free.min(8. * self.short)
         } else {
             free
