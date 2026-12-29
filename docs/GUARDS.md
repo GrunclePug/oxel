@@ -90,6 +90,24 @@ The new mesh goes straight to the generator.
 - `a_drive_and_its_saved_ground_read_like_new` follows a pickup,
   digs a hole, lets that tile sleep, wakes it, digs again, loads the first
   cut and takes the same mesh across new tiles and into another world.
+- `a_changed_pool_reads_its_neighbours_only` counts 80 water and 32
+  ground requests for a changed four-by-four pool.
+  `the_half_cell_grid_reads_just_its_stencil` counts 17 water and 21
+  ground requests for a fine cell. `a_pool_reaches_across_a_change_of_pitch`
+  and `unreported_pool_neighbours_keep_the_right_slope` check water
+  normals across seams and when a tile begins to move.
+  `a_wave_reaches_the_last_visible_pool` puts the changed water
+  outside the grid, within reach of its last pool.
+- `a_new_strip_waits_until_the_view_approaches` bounds the work outside
+  the visible pieces. `a_larger_radius_keeps_its_inner_grids` counts
+  samples when the horizon moves out.
+- `a_centre_on_two_levels_is_read_once` checks both copies of a shared
+  point and counts its samples. `a_full_sheet_reads_without_new_ground`
+  counts generator calls for an exact saved column and its surface.
+- With the store enabled, `a_virgin_strip_can_wait_for_draw_in_a_saved_world`
+  edits the new strip after the world has handed off the grid. Its vertices
+  must change only in the next view. `a_saved_cut_survives_the_end_of_its_mesh_history`
+  checks a cut at several distances after reopening its slot.
 
 # Hall guards
 

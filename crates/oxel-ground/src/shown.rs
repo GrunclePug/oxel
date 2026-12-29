@@ -54,10 +54,13 @@ impl Domain {
         }
         let weather = map.weather.as_ref().map(Weathering::portrait);
         let finer = if detail >= 2 { map.split.0 as usize } else { 0 };
-        // A comparison built on the same grid reads the generator directly.
-        let keep = map.site.repeated().is_none();
+        // A comparison built on the same grid reads the live world
+        // directly, without deferral or retained columns.
+        #[cfg(not(test))]
+        let waits = true;
         #[cfg(test)]
-        let keep = keep && out.cache.stands.is_none();
+        let waits = out.cache.stands.is_none();
+        let keep = waits && map.site.repeated().is_none();
         let mut fresh = out.fresh.take().unwrap_or_else(|| {
             Box::new(Fresh {
                 map: Atlas::new(map.site.clone()),
@@ -86,7 +89,7 @@ impl Domain {
                 weather: weather.as_ref(),
             },
             index: &index,
-            waits: true,
+            waits,
             stop: [stop.as_deref(), None],
             finer,
             news: &news,
@@ -225,6 +228,13 @@ impl mesh::Land for Shown<'_> {
         news.ask(self.index, since, asks);
     }
     fn untouched(&self, at: Location, half_m: f64) -> bool {
+        #[cfg(feature = "store")]
+        if self.index.stored {
+            let map = self.look.map;
+            return self.waits
+                && map.generated(at, half_m)
+                && !news::shapes_near(map, crate::atlas::tile(at.cell));
+        }
         self.waits && self.index.untouched(at, half_m)
     }
 }

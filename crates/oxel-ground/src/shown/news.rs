@@ -252,6 +252,51 @@ fn ask_water(t: &Tile, asks: &mut Asks) {
     }
 }
 
+/// The level in a pool belongs to all its cells. A normal falls from
+/// that pool to the first cell past either side, at the pitch of the
+/// pool *reading* the level. At a tile seam the pitches can differ.
+fn water_cells(t: &Tile, water: CellMask) -> Cells {
+    let cells = cells(water);
+    if t.level == 0 && t.sides == [1; 4] {
+        return beside(&cells, t.wide);
+    }
+    let mut out = if t.wide { beside(&cells, true) } else { cells };
+    let [west, east, north, south] = t.sides.map(|d| d as usize);
+    let margin = MARGIN as usize;
+    let side = 1 << t.level;
+    let block = (1_u64 << side) - 1;
+    for z in (0..SIDE).step_by(side) {
+        let mut wet = (z..z + side).fold(0, |bits, row| bits | water.row(row));
+        if wet == 0 {
+            continue;
+        }
+        let up = if z == 0 { north } else { side };
+        let down = if z + side == SIDE { south } else { side };
+        let mut across = 0;
+        let mut along = 0;
+        while wet != 0 {
+            let x = wet.trailing_zeros() as usize & !(side - 1);
+            wet &= !((block << x) as u16);
+            let left = if x == 0 { west } else { side };
+            let right = if x + side == SIDE { east } else { side };
+            across |= ((1_u64 << (left + side + right)) - 1) << (margin + x - left);
+            along |= block << (margin + x);
+        }
+        let first = margin + z;
+        let end = first + side;
+        for row in &mut out[first..end] {
+            *row |= across;
+        }
+        for row in &mut out[first - up..first] {
+            *row |= along;
+        }
+        for row in &mut out[end..end + down] {
+            *row |= along;
+        }
+    }
+    out
+}
+
 /// Places in the middles of cells, up to eight cells apart.
 fn on_cells(index: &StampIndex, t: &Tile, since: u64, level: usize, asks: &mut Asks) {
     let [water, solid] = t.cells(index, since);
@@ -267,10 +312,10 @@ fn on_cells(index: &StampIndex, t: &Tile, since: u64, level: usize, asks: &mut A
             asks.places(z, x, every(word, level), what);
         }
     };
-    if t.level == 0 && t.sides == [1; 4] && !water.all() {
-        put(asks, beside(&cells(water), t.wide), WATER);
-    } else {
+    if water.all() {
         ask_water(t, asks);
+    } else {
+        put(asks, water_cells(t, water), WATER);
     }
     if t.solid <= since {
         return;
@@ -296,12 +341,40 @@ fn on_cells(index: &StampIndex, t: &Tile, since: u64, level: usize, asks: &mut A
 /// Places that are as far apart as a tile is wide, or farther. Most tiles lie between
 /// all cells that any of them reads.
 fn far_apart(index: &StampIndex, t: &Tile, since: u64, level: usize, asks: &mut Asks) {
-    ask_water(t, asks);
+    let [water, solid] = t.cells(index, since);
+    if water.all() {
+        ask_water(t, asks);
+    } else {
+        // At most three lattice points per axis can reach this tile,
+        // even when the next pool is as wide as a tile.
+        let [[x0, x1], [z0, z1]] = t
+            .key
+            .map(|k| over([(k - 1) * ALL, (k + 2) * ALL - 1], level));
+        if x0 <= x1 && z0 <= z1 {
+            let [left, top] = t.key.map(|k| k * ALL - MARGIN);
+            let rows = water_cells(t, water);
+            for z in z0..=z1 {
+                let row = rows[((z << level) - top) as usize];
+                for x in x0..=x1 {
+                    if row >> ((x << level) - left) & 1 != 0 {
+                        asks.places(z, x, 1, WATER);
+                    }
+                }
+            }
+        }
+    }
     if t.solid <= since {
         return;
     }
-    let [_, solid] = t.cells(index, since);
-    if index.stored {
+    if index.stored && level == SPARSE {
+        // Distant heights integrate the four quarters separately.
+        // Here each quarter belongs to a different vertex.
+        for half in 0..2 {
+            let word = (0..8).fold(0, |bits, z| bits | solid.row(8 * half + z));
+            let pair = u64::from(word & 255 != 0) | u64::from(word >> 8 != 0) << 1;
+            asks.places(t.key[1] + half as i128, t.key[0], pair, GROUND);
+        }
+    } else if index.stored {
         // A vertex averages all edited ground in its half-open square,
         // including cuts that touch none of the usual sample locations.
         let half = 1_i128 << (level - 1);
@@ -335,14 +408,74 @@ fn far_apart(index: &StampIndex, t: &Tile, since: u64, level: usize, asks: &mut 
     }
 }
 
+/// Set a bit at each even position whose cell was set.
+fn doubled(mut word: u64) -> u64 {
+    for (by, keep) in [
+        (16, 0x0000_ffff_0000_ffff),
+        (8, 0x00ff_00ff_00ff_00ff),
+        (4, 0x0f0f_0f0f_0f0f_0f0f),
+        (2, 0x3333_3333_3333_3333),
+        (1, 0x5555_5555_5555_5555),
+    ] {
+        word = (word | word << by) & keep;
+    }
+    word
+}
+
+/// Fine-grid positions that read one of these cell centres, at two
+/// vertices per cell. A centre reads its four axial neighbours. In
+/// between, the water normal uses the forward slope on a centre line
+/// and the ground normal averages both sides (see Around::behind).
+fn half_cells(first: Key, mask: CellMask, what: u8, asks: &mut Asks) {
+    let mut rows = [0_u64; 2 * SIDE + 3];
+    for z in 0..SIDE {
+        let word = u64::from(mask.row(z));
+        if word == 0 {
+            continue;
+        }
+        // Leave a bit between the centres and two at either edge.
+        let mid = doubled(word) << 2;
+        let near = mid | mid >> 1 | mid << 1;
+        let wide = near | mid >> 2 | mid << 2;
+        let side = if what == GROUND {
+            wide
+        } else {
+            near | mid >> 2
+        };
+        rows[2 * z] |= near;
+        rows[2 * z + 1] |= side;
+        rows[2 * z + 2] |= wide;
+        rows[2 * z + 3] |= side;
+        rows[2 * z + 4] |= if what == GROUND { near } else { mid };
+    }
+    let [x, z] = first.map(|c| 2 * (c - 1));
+    for (i, word) in rows.into_iter().enumerate().filter(|&(_, w)| w != 0) {
+        asks.places(z + i as i128, x, word, what);
+    }
+}
+
 /// Places closer together than cells. One between two cells reads both, and one in the
 /// middle of a cell also those beside it.
 fn between_cells(index: &StampIndex, t: &Tile, since: u64, asks: &mut Asks) {
     let by = asks.grid.finer - asks.grid.level;
-    let [mut water, solid] = t.cells(index, since);
-    // A large cell has one level.
-    if t.level > 0 {
-        water = CellMask::ALL;
+    let [water, solid] = t.cells(index, since);
+    // Only the places at cell centres read across an entire pool.
+    // Places in between keep the four cells they interpolate below.
+    if t.level > 0 || t.sides != [1; 4] {
+        let [x, z] = t.key.map(|k| k * ALL - MARGIN);
+        for (i, mut row) in water_cells(t, water).into_iter().enumerate() {
+            if row != 0 && by == 1 {
+                let z = (z + i as i128) * 2;
+                asks.places(z, x * 2, doubled(row & 0xffff_ffff), WATER);
+                asks.places(z, x * 2 + 64, doubled(row >> 32), WATER);
+                continue;
+            }
+            while row != 0 {
+                let at = x + i128::from(row.trailing_zeros());
+                asks.places((z + i as i128) << by, at << by, 1, WATER);
+                row &= row - 1;
+            }
+        }
     }
     // The shape of finer cells that were put away follows the slope between the cells
     // around, and cells much finer than these see farther beside themselves.
@@ -356,6 +489,13 @@ fn between_cells(index: &StampIndex, t: &Tile, since: u64, asks: &mut Asks) {
     };
     let first = t.key.map(|k| k * ALL);
     for (mask, what) in [(water, WATER), (solid, GROUND)] {
+        if !mask.any() {
+            continue;
+        }
+        if !far {
+            half_cells(first, mask, what, asks);
+            continue;
+        }
         if mask.all() {
             asks.square(first.map(|c| reach([c, c + ALL - 1])), what);
             continue;
@@ -375,7 +515,7 @@ fn between_cells(index: &StampIndex, t: &Tile, since: u64, asks: &mut Asks) {
     }
 }
 /// Whether the shape of finer cells was put away on a tile or right beside it.
-fn shapes_near(map: &Atlas, key: Key) -> bool {
+pub(super) fn shapes_near(map: &Atlas, key: Key) -> bool {
     let [first, last] = [-2, ALL + 1].map(|d| map.split.leaf(key.map(|k| k * ALL + d)));
     !map.reliefs.is_empty()
         && (first[0]..=last[0]).any(|x| {

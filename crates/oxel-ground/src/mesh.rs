@@ -334,6 +334,8 @@ pub(crate) struct Cache {
     begun: bool,
     /// Room for what the reading finds out.
     found: Vec<read::Found>,
+    /// Places that two grids ask for at once.
+    shared: Vec<read::Shared>,
 }
 
 impl Cache {
@@ -434,18 +436,21 @@ impl Level {
             .map(|h| [middle - h as i128, middle + h as i128])
     }
     /// Ask for all places that nobody has read, and leave out what nobody needs.
-    fn settle_asks(&mut self, grid: &Grid) {
+    fn settle_asks(&mut self, grid: &Grid, advance: [i128; 2]) {
         let end = self.stride() as i128 - 1;
         let all = grid.span(grid.origin[0], grid.origin[0] + end);
         let hole = self
             .hole(0)
             .map_or(Bits::default(), |[a, b]| grid.span(a, b));
         let holes = self.hole(1).unwrap_or([1, 0]);
-        // The pieces that show, and the places beside them. All others stay as they are
-        // until somebody sees them.
+        // Every piece, in every direction, and the two neighbours a
+        // thin film can read. These always come before the next strip.
         let wide = QUADS as i128;
-        let [seen, seen_rows] = self.pieces.map(|[a, b]| [a * wide - 1, (b + 1) * wide + 1]);
-        let seen = grid.span(seen[0], seen[1]);
+        let edges = self.pieces.map(|[a, b]| [a * wide - 2, (b + 1) * wide + 2]);
+        let [[left, right], seen_rows] = edges;
+        let seen = grid.span(left, right);
+        let travel = advance[0].abs() + advance[1].abs();
+        let mut spare = travel.min(wide) as usize * grid.stride;
         self.asks = false;
         for (tz, row) in self.rows.iter_mut().enumerate() {
             let z = grid.origin[1] + grid.along(1, tz) as i128;
@@ -463,7 +468,8 @@ impl Level {
             let late = row.water.or(row.ground).or(row.around).without(seen);
             row.stale = row.stale.or(late.and(row.known)).and(need);
             row.known = row.known.without(late);
-            row.fresh = need.without(row.known).without(row.stale.without(seen));
+            row.fresh = seen.without(row.known);
+            spare = spare.saturating_sub(row.fresh.count());
             row.stale = row.stale.without(row.fresh);
             let known = seen.and(row.known);
             row.water = row.water.and(known);
@@ -472,6 +478,44 @@ impl Level {
             self.asks |= [row.fresh, row.water, row.ground, row.around]
                 .iter()
                 .any(Bits::any);
+        }
+        // Spread the cost of a piece over the approach. Fill at most
+        // a line per step travelled on this grid, nearest line first,
+        // charging newly visible places against that allowance. Never
+        // try to keep an unseen, changing strip up to date.
+        for d in 1..=wide {
+            for axis in 0..2 {
+                if spare < grid.stride {
+                    return;
+                }
+                let place = match advance[axis].signum() {
+                    -1 => edges[axis][0] - d,
+                    1 => edges[axis][1] + d,
+                    _ => continue,
+                };
+                let Some(i) = grid.at_axis(axis, place) else {
+                    continue;
+                };
+                let added = if axis == 1 {
+                    let row = &mut self.rows[i];
+                    row.fresh = seen.without(row.known).without(row.stale);
+                    row.fresh.count()
+                } else {
+                    let mut n = 0;
+                    for z in
+                        seen_rows[0].max(grid.origin[1])..=seen_rows[1].min(grid.origin[1] + end)
+                    {
+                        let row = &mut self.rows[grid.row(z).expect("in the grid")];
+                        if !row.known.has(i) && !row.stale.has(i) {
+                            row.fresh.add(i);
+                            n += 1;
+                        }
+                    }
+                    n
+                };
+                self.asks |= added > 0;
+                spare -= added;
+            }
         }
     }
 }
@@ -520,11 +564,14 @@ pub(crate) fn look_at(
     cache.watch.advance(now);
     let reset =
         cache.detail != detail || cache.levels.len() != levels || cache.levels[0].finer != finer;
-    if reset {
-        cache.init(detail, finer, levels);
+    let kept = if reset {
+        let kept = cache.init(detail, finer, levels);
         out.vertices
             .resize(cache.held.len() * POSTS, Default::default());
-    }
+        kept
+    } else {
+        levels
+    };
     if reset
         || cells
             .iter()
@@ -534,6 +581,10 @@ pub(crate) fn look_at(
     {
         out.anchor = Location::at_cell(cells[0], cells[1]);
     }
+    #[cfg(not(test))]
+    let share = true;
+    #[cfg(test)]
+    let share = cache.stands.is_none();
     #[cfg(test)]
     if let Some((anchor, middles)) = cache.stands.take() {
         out.anchor = anchor;
@@ -546,6 +597,7 @@ pub(crate) fn look_at(
 
     // 2. Lay the grids around the observer.
     let mut looks = [false; MAX_LEVELS];
+    let mut advance = [[0; 2]; MAX_LEVELS];
     let oldest = land.history_start();
     let mut restoring = false;
     for (l, lvl) in cache.levels.iter_mut().enumerate() {
@@ -560,13 +612,16 @@ pub(crate) fn look_at(
             lvl.rows.iter_mut().for_each(Row::clear);
         }
         if before != Some(middle) {
+            if let Some(was) = before {
+                advance[l] = [0, 1].map(|a| middle[a] - was[a]);
+            }
             lvl.lay(middle);
         }
         // After a long absence, refresh one expired level at a time, nearest
         // first. Keep the old surface on the others and fill any new strips.
         let moved = before != Some(middle);
-        looks[l] = if !reset && lvl.looked < oldest {
-            if restoring {
+        looks[l] = if l < kept && lvl.looked < oldest {
+            if restoring && !reset {
                 false
             } else {
                 lvl.rows.fill(Row::default());
@@ -595,13 +650,14 @@ pub(crate) fn look_at(
     let since = cache
         .levels
         .iter()
+        .take(kept)
         .map(|l| l.looked)
         .filter(|&s| s >= oldest)
         .min()
         .unwrap_or(serial);
     let news = land.news(
         around.cells(),
-        if reset {
+        if kept == 0 {
             [serial; 2]
         } else {
             [since, cache.levels[0].looked.max(oldest)]
@@ -613,7 +669,7 @@ pub(crate) fn look_at(
         let grid = lvl.grid();
         if looks {
             let since = std::mem::replace(&mut lvl.looked, serial);
-            if !reset && since >= oldest {
+            if lvl.level < kept && since >= oldest {
                 land.ask(
                     &news,
                     since,
@@ -625,12 +681,16 @@ pub(crate) fn look_at(
             }
         }
         if lvl.asks {
-            lvl.settle_asks(&grid);
+            lvl.settle_asks(&grid, advance[lvl.level]);
         }
     }
     land.forget(news);
 
     // 5. Read them.
+    cache.shared.clear();
+    if share {
+        read::share(&mut cache.levels, &mut cache.shared);
+    }
     let asked = cache
         .levels
         .iter()
@@ -653,6 +713,7 @@ pub(crate) fn draw(out: &mut Mesh, later: &(impl Land + Sync)) {
     if later.cancelled() {
         return;
     }
+    read::join(&mut cache.levels, &cache.shared);
     pieces::show(cache, &mut out.vertices, &mut out.changed);
     if pieces::list(cache, out.anchor, &mut out.pieces) || !out.changed.is_empty() {
         out.revision = out.revision.wrapping_add(1);
@@ -660,11 +721,20 @@ pub(crate) fn draw(out: &mut Mesh, later: &(impl Land + Sync)) {
 }
 
 impl Cache {
-    fn init(&mut self, detail: u8, finer: usize, levels: usize) {
+    fn init(&mut self, detail: u8, finer: usize, levels: usize) -> usize {
+        // Moving the horizon changes the outer rim. The inner grids
+        // keep their rows, their revisions and their piece slots.
+        let keep = if detail == self.detail && self.levels.first().is_some_and(|l| l.finer == finer)
+        {
+            levels.min(self.levels.len()).saturating_sub(1)
+        } else {
+            0
+        };
         self.detail = detail;
-        self.levels.clear();
-        self.held.clear();
-        for (level, shape) in shapes(detail, finer, levels).enumerate() {
+        self.held
+            .truncate(self.levels.get(keep).map_or(0, |l| l.first));
+        self.levels.truncate(keep);
+        for (level, shape) in shapes(detail, finer, levels).enumerate().skip(keep) {
             let stride = shape.stride();
             debug_assert!(stride <= MAX_STRIDE);
             let places = stride * stride;
@@ -682,6 +752,7 @@ impl Cache {
             self.held
                 .resize(self.held.len() + shape.wide * shape.wide, Held::of(level));
         }
+        keep
     }
 }
 

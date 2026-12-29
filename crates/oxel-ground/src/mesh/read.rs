@@ -30,6 +30,91 @@ pub(super) struct Found {
     row: Row,
 }
 
+/// At cell pitch and finer, two grids read and project a common point
+/// identically. Share only a value both ask for in this very update.
+/// A retained neighbour can have missed movements below the display
+/// threshold, even if it was last checked at the same revision.
+pub(super) struct Shared {
+    level: usize,
+    from: usize,
+    to: usize,
+    water_only: bool,
+}
+
+pub(super) fn share(levels: &mut [Level], shared: &mut Vec<Shared>) {
+    // Start outside, so the source can in turn ask the finer grid.
+    for level in (1..=levels[0].finer).rev() {
+        let (inner, outer) = levels.split_at_mut(level);
+        let (fine, coarse) = (&inner[level - 1], &mut outer[0]);
+        if !fine.asks || !coarse.asks {
+            continue;
+        }
+        let (a, b) = (fine.grid(), coarse.grid());
+        let finer = |axis: usize, t: usize| {
+            a.at_axis(axis, 2 * (b.origin[axis] + b.along(axis, t) as i128))
+        };
+        for (tz, row) in coarse.rows.iter_mut().enumerate() {
+            let Some(z) = finer(1, tz) else { continue };
+            let source = &fine.rows[z];
+            let both = source.fresh.or(source.ground.and(source.water));
+            let wet = source.fresh.or(source.water);
+            for tx in row.fresh.or(row.water) {
+                let Some(x) = finer(0, tx) else { continue };
+                let water_only = !row.fresh.has(tx) && !row.ground.has(tx);
+                let available = if row.fresh.has(tx) {
+                    source.fresh
+                } else if water_only {
+                    wet
+                } else {
+                    both
+                };
+                if !available.has(x) {
+                    continue;
+                }
+                row.fresh.remove(tx);
+                row.ground.remove(tx);
+                row.water.remove(tx);
+                shared.push(Shared {
+                    level,
+                    from: z * a.stride + x,
+                    to: tz * b.stride + tx,
+                    water_only,
+                });
+            }
+        }
+    }
+}
+
+/// The finer grid has finished even the places that could wait.
+pub(super) fn join(levels: &mut [Level], shared: &[Shared]) {
+    for &Shared {
+        level,
+        from,
+        to,
+        water_only,
+    } in shared.iter().rev()
+    {
+        let (inner, outer) = levels.split_at_mut(level);
+        let (a, b) = (&inner[level - 1], &mut outer[0]);
+        let (x, z) = (to % b.stride(), to / b.stride());
+        let row = &mut b.rows[z];
+        if !row.known.has(x) || b.waters[to] != a.waters[from] {
+            b.waters[to] = a.waters[from];
+            row.moved.add(x);
+        }
+        if !water_only
+            && (!row.known.has(x)
+                || !b.samples[to].bitwise_eq(&a.samples[from])
+                || b.squares[to] != a.squares[from])
+        {
+            b.samples[to] = a.samples[from];
+            b.squares[to] = a.squares[from];
+            row.known.add(x);
+            row.changed.add(x);
+        }
+    }
+}
+
 /// Some rows of a level, or a piece of one.
 struct Part<'a> {
     grid: Grid,

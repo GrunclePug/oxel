@@ -699,6 +699,41 @@ impl Atlas {
             .is_some_and(|s| s.far.get(key).is_some())
     }
 
+    /// Whether a mesh can get this square from the site and the
+    /// captured weather alone. The revision window can lose the last
+    /// edit of a sleeping tile. Look in the actual slot index instead.
+    pub(crate) fn generated(&self, at: Location, half_m: f64) -> bool {
+        let Some(store) = &self.store else {
+            return false;
+        };
+        if self.ids.contains_key(&tile(at.cell)) {
+            return false;
+        }
+        // Include neighbours for normals and for interpolation on
+        // centre lines, as well as the entire distant height integral.
+        let span = 1 + (half_m / CELL).ceil() as i128;
+        let [lo, hi] = [-span, span].map(|by| tile(at.cell.map(|v| v + by)));
+        let inside = |key: Key| (0..2).all(|i| (lo[i]..=hi[i]).contains(&key[i]));
+        let area = (hi[0] - lo[0] + 1) * (hi[1] - lo[1] + 1);
+        let occupied = if area <= (self.patches.len() + store.held.len()) as i128 {
+            (lo[0]..=hi[0]).any(|x| {
+                (lo[1]..=hi[1])
+                    .any(|z| self.ids.contains_key(&[x, z]) || store.held.contains_key(&[x, z]))
+            })
+        } else {
+            self.ids
+                .keys()
+                .chain(store.held.keys())
+                .copied()
+                .any(inside)
+        };
+        !occupied
+            && store.far.within(lo, hi).next().is_none()
+            && !self.dormant.intersects(lo, hi)
+            && !self.drifts.intersects(lo, hi)
+            && (self.weather.is_some() || !self.climate.intersects(lo, hi))
+    }
+
     pub(crate) fn archived(&self, key: Key) -> Option<Arc<Archive>> {
         self.dormant
             .get(&key)

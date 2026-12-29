@@ -126,6 +126,10 @@ pub(super) struct Clock {
     ahead: f64,
 }
 impl Clock {
+    #[cfg(feature = "store")]
+    pub(super) fn intersects(&self, lo: Key, hi: Key) -> bool {
+        self.start.intersects(lo, hi)
+    }
     pub(super) fn changed(&self, air: Air) -> bool {
         self.air != air
     }
