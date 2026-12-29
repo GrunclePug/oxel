@@ -261,6 +261,7 @@ Run these with the simulation profile of nextest.
 
 | Crate | Test | What it checks |
 | --- | --- | --- |
+| oxel-lab | `a_pass_that_finishes_asleep_counts_once` | Charge the pass that goes to sleep on its first call. Leave it out on the next tick. |
 | oxel-ground | `wind_reads_an_archived_slope_only_once`, `a_whole_tile_and_its_single_cells_lie_alike` | Read a saved slope and a new slope together. Match the individual covers and original heights. Generate at most one sheet with its rim per tile and no columns when the exact sheet already answers the question. |
 | oxel-ground | `the_wind_sees_cooling_snow_even_without_a_saved_edit` | A whole sheet and its individual cells must give the wind the same cooled snow after twenty seconds out of view, even when no edits were saved. |
 | oxel-hydro | `retained_melt_stops_at_the_shrinking_capacity` | Compare ice, depth, retained water and heat with the full column just before and after the first drop. Cover both pore space and capillary retention. |

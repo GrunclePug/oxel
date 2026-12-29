@@ -144,6 +144,7 @@ struct Running {
     /// Cost of a call in microseconds: usual, and the last one.
     cost: f64,
     last: f64,
+    advance_us: Option<f64>,
 }
 impl Running {
     fn keep(&mut self, tape: &mut Tape) {
@@ -198,6 +199,9 @@ pub struct Info {
     /// Usual time of a call, and that of the last one.
     pub cost_us: f64,
     pub last_us: f64,
+    /// Sum of the calls in the last advance, including a call that went
+    /// to sleep. None if the system had no turn.
+    pub advance_us: Option<f64>,
     pub asleep: bool,
     pub wires: Vec<(Access, String, &'static str)>,
 }
@@ -351,6 +355,7 @@ impl Graph {
             steps: 0,
             cost: 0.,
             last: 0.,
+            advance_us: None,
         };
         self.entries.push(Entry {
             id,
@@ -436,6 +441,9 @@ impl Graph {
         self.run(self.ladder.after(self.now, 1), Some(Guest(guest, run)));
     }
     fn run(&mut self, end: Time, mut guest: Option<Guest>) {
+        for entry in &mut self.entries {
+            whole(entry.running.get_mut()).advance_us = None;
+        }
         let mut due = Vec::with_capacity(self.entries.len());
         while self.now < end {
             if guest.is_none() && self.rests() {
@@ -663,6 +671,7 @@ impl Graph {
                 steps: r.steps,
                 cost_us: r.cost,
                 last_us: r.last,
+                advance_us: r.advance_us,
                 asleep: r.asleep.is_some(),
                 wires,
             }
@@ -882,6 +891,7 @@ impl Entry {
         }
         r.steps += u64::from(next != Next::More);
         r.last = took;
+        *r.advance_us.get_or_insert(0.) += took;
         r.cost += (took - r.cost)
             / if r.steps < 8 {
                 r.steps.max(1) as f64
