@@ -2851,6 +2851,7 @@ version = "0.164.2"
 dependencies = [
  "bytemuck",
  "glam 0.33.12",
+ "miniz_oxide 0.9.1",
  "oxel-burn",
  "oxel-chunks",
  "oxel-coat",

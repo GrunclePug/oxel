@@ -17,6 +17,8 @@ mod pattern;
 mod stamp;
 mod store;
 pub(crate) use store::MovingPrints;
+#[cfg(feature = "store")]
+pub(crate) use store::packed::Saved;
 mod way;
 use crate::{
     CELL, Location,
@@ -807,7 +809,7 @@ impl Imprints {
         self.pressed = before;
         shapes.clear();
         (self.shapes, self.presses) = (shapes, presses);
-        self.store.evict(self.capacity, next);
+        self.store.evict(self.capacity, next, map);
         self.revision = self.revision.max(self.store.last);
         notes.clear();
         self.notes = notes;

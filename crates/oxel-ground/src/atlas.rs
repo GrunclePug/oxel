@@ -1785,7 +1785,10 @@ impl Atlas {
                     plan.known[i] = Some((0, true));
                     return true;
                 }
-                if !read.dirty(t) && plan.known[i].is_none_or(|(_, active)| t.active && !active) {
+                if !read.dirty(t)
+                    && !self.imprints.dirty(*k)
+                    && plan.known[i].is_none_or(|(_, active)| t.active && !active)
+                {
                     t.altered = false;
                     return false;
                 }
