@@ -220,6 +220,7 @@ impl Game {
             seat: i as u8,
             guests: self.guests.view(&self.domain),
             dug: self.dug,
+            prints: None,
             lag_ms: self.lag,
             cells: self.land.changes(since, area)?,
         })
@@ -422,16 +423,24 @@ fn play(game: &mut Game, listener: &mut Listener, local: bool) -> Result<()> {
                 mode = Some(input.film);
                 i
             };
+            seats[i].seen = seats[i]
+                .seen
+                .filter(|r| seats[i].stream.accepts(&input, r.cut.root));
             if input.leave {
                 game.apply(i, input)?;
                 let mut frame = game.view(i, seats[i].seen)?;
                 seats[i].finishes.delta(&mut frame);
-                call.pages(frame.pages_since(seats[i].stream.clone(), seats[i].seen.is_none()));
+                let pages = frame.hosted(
+                    &mut seats[i].stream,
+                    seats[i].seen.is_none(),
+                    &game.domain,
+                    call.input.len(),
+                );
+                call.pages(pages);
                 seats[i] = Seat::default();
                 finishing = input.film != 0;
                 continue;
             }
-            seats[i].seen = seats[i].seen.filter(|r| Some(r.cut.root) == input.ack);
             seats[i].sample = Some(input);
             seats[i].last = Some(Instant::now());
             seats[i].reply = Some(call);
@@ -478,7 +487,13 @@ fn play(game: &mut Game, listener: &mut Listener, local: bool) -> Result<()> {
             if let Some(call) = seat.reply.take() {
                 let mut frame = game.view(i, seat.seen)?;
                 seat.finishes.delta(&mut frame);
-                call.pages(frame.pages_since(seat.stream.clone(), seat.seen.is_none()));
+                let pages = frame.hosted(
+                    &mut seat.stream,
+                    seat.seen.is_none(),
+                    &game.domain,
+                    call.input.len(),
+                );
+                call.pages(pages);
                 seat.seen = Some(game.land.receipt(game.focus(i as u8)));
             }
         }
@@ -1015,6 +1030,7 @@ fn coat_reaches_only_neighbours_once_and_washes_off() -> Result<()> {
         seat: 1,
         guests: guests.view(&world),
         dug: [0; SEATS],
+        prints: None,
         lag_ms: 0,
         cells: vec![],
         area: Window::new(at, [0; 32]),

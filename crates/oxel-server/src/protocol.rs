@@ -1,8 +1,9 @@
 //! Shared by the standalone host, its two-process proof and the lab.
 
 mod distant;
+mod marks;
 mod picture;
-const VERSION: u16 = 8;
+const VERSION: u16 = 9;
 use anyhow::{Result, ensure};
 use oxel_ground::{Location, systems::state};
 use oxel_net::transport::local::Link;
@@ -81,6 +82,8 @@ pub struct Input {
     pub seat: Option<u8>,
     pub session: u64,
     pub ack: Option<oxel_chunks::Digest>,
+    /// Ground can be unchanged while a fine print changes.
+    pub view: u64,
     /// Zero in interactive play. In a film all participants submit one
     /// sample for the same tick before the host takes a step.
     pub film: u8,
@@ -158,6 +161,10 @@ pub struct Frame {
     pub guests: Vec<GuestRow>,
     pub dug: [u32; SEATS],
     pub lag_ms: u32,
+    /// Fully merged on the connection worker before a slow renderer can
+    /// drop any intervening poses.
+    #[serde(skip)]
+    pub prints: Option<std::sync::Arc<oxel_ground::Imprints>>,
     #[serde(with = "crate::visible::deltas")]
     pub cells: Vec<Cell>,
     pub area: Window,
@@ -166,7 +173,20 @@ pub struct Frame {
 const PAGE_CELLS: usize = 8192;
 
 #[derive(Default, Clone)]
-pub(crate) struct Stream(std::sync::Arc<std::sync::Mutex<crate::visible::Previous>>);
+pub(crate) struct Stream {
+    sequence: u64,
+    worker: std::sync::Arc<std::sync::Mutex<Feed>>,
+}
+impl Stream {
+    pub(crate) fn accepts(&self, input: &Input, root: oxel_chunks::Digest) -> bool {
+        input.ack == Some(root) && input.view == self.sequence
+    }
+}
+#[derive(Default)]
+struct Feed {
+    previous: crate::visible::Previous,
+    marks: marks::Sender,
+}
 
 impl Frame {
     /// Merge before the mailbox drops intermediate poses. Keep distant
@@ -192,44 +212,82 @@ impl Frame {
     /// Every page belongs to this one tick. Never re-sample a moving host
     /// halfway through the first view, even on a slow connection.
     pub fn pages(self) -> impl ExactSizeIterator<Item = std::io::Result<Vec<u8>>> {
-        self.pages_since(Stream::default(), true)
+        self.pages_since(Stream::default(), true, None)
     }
 
-    pub(crate) fn pages_since(
+    pub(crate) fn hosted(
+        self,
+        stream: &mut Stream,
+        reset: bool,
+        world: &oxel_ground::Domain,
+        input_bytes: usize,
+    ) -> impl ExactSizeIterator<Item = std::io::Result<Vec<u8>>> + use<> {
+        stream.sequence += 1;
+        let plan = marks::Plan::capture(world, self.area, input_bytes);
+        self.pages_since(stream.clone(), reset, Some(plan))
+    }
+
+    fn pages_since(
         mut self,
         stream: Stream,
         reset: bool,
+        mut plan: Option<marks::Plan>,
     ) -> impl ExactSizeIterator<Item = std::io::Result<Vec<u8>>> {
         self.shorten();
         let mut cells = std::mem::take(&mut self.cells).into_iter();
         let pages = cells.len().div_ceil(PAGE_CELLS).max(1);
+        let mut total = 0;
         (0..pages).map(move |i| {
             self.cells.clear();
             self.cells.extend(cells.by_ref().take(PAGE_CELLS));
-            stream.0.lock().expect("one writer per seat").convert(
-                &mut self.cells,
-                self.area,
-                reset && i == 0,
-                true,
-            );
-            // Run on the per-connection worker. The longer match search
-            // pays for repeated ground values in large driving batches.
-            Ok(miniz_oxide::deflate::compress_to_vec_zlib(
-                &state::encode(*b"VIEW", VERSION, &(reset, &self))?,
+            let mut feed = stream.worker.lock().expect("one writer per seat");
+            feed.previous
+                .convert(&mut self.cells, self.area, reset && i == 0, true);
+            let last = i + 1 == pages;
+            let motion = plan
+                .as_mut()
+                .filter(|_| last)
+                .map(|p| feed.marks.begin(p, self.area, stream.sequence, reset));
+            // Compress the motion with the poses and cells. A fragment of
+            // an already compressed print tile follows on the final page.
+            let mut bytes = miniz_oxide::deflate::compress_to_vec_zlib(
+                &state::encode(*b"VIEW", VERSION, &(reset, &self, &motion))?,
                 6,
-            ))
+            );
+            total += bytes.len() + 2;
+            let tail = match &plan {
+                Some(p) if last => feed.marks.finish(p, self.area, total)?,
+                _ => Vec::new(),
+            };
+            bytes.extend_from_slice(&tail);
+            bytes.extend((tail.len() as u16).to_le_bytes());
+            Ok(bytes)
         })
     }
 
-    fn append(view: &mut Option<Self>, bytes: &[u8]) -> std::io::Result<bool> {
+    fn append(
+        view: &mut Option<Self>,
+        bytes: &[u8],
+        reader: &mut marks::Receiver,
+    ) -> std::io::Result<bool> {
+        let (bytes, &len) = bytes
+            .split_last_chunk::<2>()
+            .ok_or_else(|| state::invalid("short view"))?;
+        let split = bytes
+            .len()
+            .checked_sub(usize::from(u16::from_le_bytes(len)))
+            .ok_or_else(|| state::invalid("short print view"))?;
+        let (bytes, tail) = bytes.split_at(split);
         let payload = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(bytes, 8 << 20)
             .map_err(|_| state::invalid("invalid view compression"))?;
-        let (reset, page): (bool, Self) = state::decode(*b"VIEW", VERSION, &payload)?;
+        let (reset, page, motion): (bool, Self, Option<marks::Motion>) =
+            state::decode(*b"VIEW", VERSION, &payload)?;
         if usize::from(page.seat) >= SEATS || page.cells.len() > PAGE_CELLS {
             return Err(state::invalid("invalid view page"));
         }
         if let Some(first) = view {
-            if first.tick != page.tick
+            if first.prints.is_some()
+                || first.tick != page.tick
                 || first.seat != page.seat
                 || first.area != page.area
                 || first.guests != page.guests
@@ -242,6 +300,12 @@ impl Frame {
             first.cells.extend(page.cells);
         } else {
             *view = Some(page);
+        }
+        if let Some(m) = motion {
+            let frame = view.as_mut().expect("checked page");
+            frame.prints = Some(reader.apply(frame.area, reset, m, tail)?);
+        } else if !tail.is_empty() {
+            return Err(state::invalid("orphan print data"));
         }
         Ok(reset)
     }
@@ -258,6 +322,7 @@ pub struct Client {
     pub received: usize,
     pub sent: usize,
     ack: Option<oxel_chunks::Digest>,
+    marks: marks::Receiver,
     previous: crate::visible::Previous,
     sent_finish: Option<(Kind, Finish)>,
     finishes: BTreeMap<usize, Finish>,
@@ -276,6 +341,7 @@ impl Client {
             received: 0,
             sent: 0,
             ack: None,
+            marks: Default::default(),
             previous: Default::default(),
             sent_finish: None,
             finishes: Default::default(),
@@ -284,6 +350,7 @@ impl Client {
 
     pub fn exchange(&mut self, mut input: Input) -> Result<Frame> {
         input.ack = self.ack;
+        input.view = self.marks.sequence;
         let finish = input.finish;
         if finish == self.sent_finish {
             input.finish = None;
@@ -293,13 +360,17 @@ impl Client {
         let mut view = None;
         let mut full = None;
         self.received += self.link.exchange(&data, |page| {
-            let reset = Frame::append(&mut view, page)?;
+            let reset = Frame::append(&mut view, page, &mut self.marks)?;
             if full.replace(reset).is_some_and(|old| old != reset) {
                 return Err(state::invalid("mixed view bases"));
             }
             Ok(())
         })?;
         let mut frame = view.ok_or_else(|| anyhow::anyhow!("host refused seat or input"))?;
+        ensure!(
+            frame.prints.is_some() || self.marks.sequence == 0,
+            "missing last view page"
+        );
         self.previous
             .convert(&mut frame.cells, frame.area, full.unwrap_or(true), false);
         frame.wheels()?;
@@ -319,6 +390,7 @@ fn only_finite_controls_and_local_seats() {
         seat: Some(1),
         session: u64::MAX,
         ack: Some([u8::MAX; 32]),
+        view: u64::MAX,
         craft: Some(Kind::Pickup),
         finish: Some((Kind::Pickup, Finish([[u8::MAX; 32]; 8]))),
         dig: Some([1., 1.]),
@@ -349,6 +421,7 @@ fn large_compact_rejoin_crosses_page_boundaries() -> Result<()> {
         received: 0,
         sent: 0,
         ack: None,
+        marks: Default::default(),
         previous: Default::default(),
         sent_finish: None,
         finishes: Default::default(),
@@ -362,6 +435,7 @@ fn large_compact_rejoin_crosses_page_boundaries() -> Result<()> {
         seat: 0,
         guests: Vec::new(),
         dug: [3; SEATS],
+        prints: None,
         lag_ms: 0,
         cells: (0..n).map(|i| ([i as i128, 0], cell)).collect(),
     };

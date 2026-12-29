@@ -7,6 +7,7 @@ pub type Cell = (Key, Option<Surface>);
 
 /// Half-width, in 16-cell tiles. Only the server chooses the centre.
 const REACH: i128 = 5;
+pub(crate) const WINDOW_TILES: usize = (REACH * 2 + 1) as usize;
 pub fn tile(key: Key) -> Key {
     key.map(|n| n.div_euclid(16))
 }

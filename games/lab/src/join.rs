@@ -99,6 +99,7 @@ pub struct Game {
     pub lagging: bool,
     tick: u64,
     dug: [u32; SEATS],
+    prints: Option<Arc<oxel_ground::Imprints>>,
     initial: Option<(Vec<oxel_server::Cell>, oxel_server::Window)>,
 }
 
@@ -149,6 +150,7 @@ impl Game {
             latest: view.guests,
             models: BTreeMap::new(),
             ground: GroundView::default(),
+            prints: view.prints,
             initial: Some((view.cells, view.area)),
             correction: 0.,
             failed: None,
@@ -230,6 +232,10 @@ impl Game {
     }
 
     pub fn install(&mut self, world: &mut Domain, craft: &mut dyn Craft) -> Result<Arc<Remote>> {
+        // The local car predicts motion. One host picture supplies the
+        // tracks for every driver, including this one.
+        world.set_imprints_enabled(false);
+        world.show_prints(self.prints.clone());
         if let Some((cells, area)) = self.initial.take() {
             ensure!(
                 self.ground.install(world, cells, area),
@@ -369,6 +375,8 @@ impl Game {
             if !self.ground.install(world, view.cells, view.area) {
                 self.failed = Some("Rejected invalid ground batch".into());
             }
+            self.prints = view.prints;
+            world.show_prints(self.prints.clone());
             self.tick = view.tick;
             self.dug = view.dug;
             let switched = mine.kind != self.target.kind;

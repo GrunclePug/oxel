@@ -9,6 +9,39 @@ const SNOW: u8 = 1;
 const SHAPE: u8 = 2;
 const COVER: u8 = 4;
 const SAME: u8 = 8;
+const DETAIL: u8 = 2;
+
+// Nine possible quarter-millimetre steps around the nearest centre.
+// The extremes of the representable range also round to a valid centre.
+impl Texel {
+    fn steps(self) -> i32 {
+        i32::from(self.0 >> 5 ^ Self::DEEP as u16) - Self::DEEP
+    }
+
+    fn height_at(self, steps: i32) -> Self {
+        let level = ((steps + Self::DEEP) ^ Self::DEEP) as u16;
+        Self((level << 5) | (self.0 & 31))
+    }
+
+    fn broad(self) -> Self {
+        self.height_at((self.steps() + 4).div_euclid(9) * 9)
+    }
+
+    fn detail(self) -> Self {
+        let d = self.steps() - self.broad().steps();
+        Self(((d << 1) ^ (d >> 31)) as u16)
+    }
+
+    fn refine(&mut self, detail: Self) -> io::Result<()> {
+        let n = i32::from(detail.0);
+        let steps = self.broad().steps() + ((n >> 1) ^ -(n & 1));
+        if n > 8 || !(0..2048).contains(&(steps + Self::DEEP)) {
+            return Err(invalid("invalid print detail"));
+        }
+        *self = self.height_at(steps);
+        Ok(())
+    }
+}
 
 /// A cheap immutable handle to one revision, for a connection worker.
 #[derive(Clone)]
@@ -41,6 +74,46 @@ impl PrintTile {
 
     /// Pass zero for a new subscription or when the base is missing.
     pub fn changes(&self, since: u64) -> Vec<u8> {
+        self.write(since, false)
+    }
+
+    /// Exact marks and cover. Every height is within a millimetre.
+    pub fn broad(&self, since: u64) -> Vec<u8> {
+        self.write(since, true)
+    }
+
+    /// Complete an already installed view of this revision. Low bits
+    /// are relative to its transmitted centres, never to contact replay.
+    pub fn detail(&self, since: u64) -> Vec<u8> {
+        let mut out = vec![DETAIL];
+        for c in &self.cells {
+            let i = usize::from(c.at);
+            let snow = c.held.host == Host::Snow;
+            if (self.front[i / 64] >> (i % 64) & 1 == 1) != snow {
+                continue;
+            }
+            if self.turned > since || c.stamp > since {
+                out.extend([c.at, u8::from(snow) * SNOW]);
+                packed::pack(&c.texels.map(Texel::detail), &mut out);
+            }
+        }
+        out
+    }
+
+    pub fn is_detail(data: &[u8]) -> bool {
+        data.first() == Some(&DETAIL)
+    }
+
+    /// Size of the affected patch since the last confirmed view.
+    pub fn changed_shapes(&self, since: u64) -> usize {
+        if self.turned > since {
+            self.cells.len()
+        } else {
+            self.cells.iter().filter(|c| c.stamp > since).count()
+        }
+    }
+
+    fn write(&self, since: u64, broad: bool) -> Vec<u8> {
         // A tile can vanish and fill again between two observations.
         // With no surviving shape the delta already contains every row.
         let full = since == 0 || self.turned > since || self.cells.iter().all(|c| c.stamp > since);
@@ -70,7 +143,11 @@ impl PrintTile {
                 out.extend([relief, blur, over, mark]);
             }
             if !same {
-                packed::pack(&c.texels, &mut out);
+                if broad {
+                    packed::pack(&c.texels.map(Texel::broad), &mut out);
+                } else {
+                    packed::pack(&c.texels, &mut out);
+                }
             }
         }
         out
@@ -78,10 +155,10 @@ impl PrintTile {
 }
 
 /// The client keeps the accepted cells separate from the display. The
-/// next correction starts from those exact cells, never a prediction.
+/// next correction starts from those host samples, never a prediction.
 #[derive(Default)]
 pub struct PrintReader {
-    exact: BTreeMap<Key, Shared<Vec<Cell>>>,
+    base: BTreeMap<Key, Shared<Vec<Cell>>>,
     shown: Arc<Imprints>,
 }
 
@@ -127,7 +204,7 @@ impl PrintReader {
     }
 
     pub fn clear(&mut self, key: Key) {
-        self.exact.remove(&key);
+        self.base.remove(&key);
         let im = self.edit();
         im.revision += 1;
         im.store.remove(key, im.revision);
@@ -143,7 +220,7 @@ impl PrintReader {
         self.install_at(key, bytes, f64::INFINITY)
     }
 
-    /// Install an exact revision atomically. A large tile can take several
+    /// Install a host revision atomically. A large tile can take several
     /// views to arrive. Keep only provisional paint newer than its sample,
     /// and only in the picture, never in the base of the next correction.
     pub fn install_at(&mut self, key: Key, bytes: &[u8], sampled: f64) -> io::Result<()> {
@@ -153,11 +230,14 @@ impl PrintReader {
         let Some((&full, mut input)) = bytes.split_first() else {
             return Err(invalid("missing print tile"));
         };
+        if full == DETAIL && input.is_empty() {
+            return Err(invalid("missing print detail"));
+        }
         let revision = self.shown.revision + 1;
         let mut tile = Tile::new(0., 0.);
-        if full == 0 {
+        if full == 0 || full == DETAIL {
             tile.cells = self
-                .exact
+                .base
                 .get(&key)
                 .ok_or_else(|| invalid("missing print base"))?
                 .clone();
@@ -201,6 +281,21 @@ impl PrintReader {
                 return Err(invalid("changed print layer without a full tile"));
             }
             let slot = &mut tile.slots[held.host as usize][i];
+            if full == DETAIL {
+                if flags & !SNOW != 0 {
+                    return Err(invalid("invalid print detail flags"));
+                }
+                let j = usize::from(*slot)
+                    .checked_sub(1)
+                    .ok_or_else(|| invalid("missing print centre"))?;
+                let cell = &mut tile.cells[j];
+                for (t, d) in cell.texels.iter_mut().zip(packed::unpack(&mut input)?) {
+                    t.refine(d)?;
+                }
+                cell.measure();
+                cell.stamp = revision;
+                continue;
+            }
             let shape = flags & SHAPE != 0;
             if flags & SAME != 0 {
                 let j = usize::from(*slot)
@@ -232,10 +327,10 @@ impl PrintReader {
         if tile.cells.is_empty() {
             return Err(invalid("empty print tile"));
         }
-        self.exact.insert(key, tile.cells.clone());
+        self.base.insert(key, tile.cells.clone());
         let old = self.shown.store.tiles.get(&key);
         tile.stamp = revision;
-        tile.turned = old.filter(|_| full == 0).map_or(revision, |t| t.turned);
+        tile.turned = old.filter(|_| full != 1).map_or(revision, |t| t.turned);
         if let Some(old) = old {
             for c in old
                 .cells
@@ -352,7 +447,7 @@ mod tests {
         let mut reader = PrintReader::default();
         reader.install(key, &first.changes(0))?;
         im.clear();
-        im.press_sample([3,4], &ground, 5, Texel::new(-0.01, 0.5));
+        im.press_sample([3, 4], &ground, 5, Texel::new(-0.01, 0.5));
         let next = im.print_tile(key).unwrap().changes(first.revision());
         reader.install(key, &next)?;
         assert!(picture(&reader.picture()) == picture(&im));
@@ -417,6 +512,63 @@ mod tests {
         assert!(reader.install(key, &duplicate).is_err());
         assert_eq!(before.revision(), reader.picture().revision());
         assert_eq!(picture(&before), picture(&reader.picture()));
+        Ok(())
+    }
+    #[test]
+    fn first_layer_keeps_every_mark_and_is_within_one_millimetre() -> io::Result<()> {
+        for u in 0..=u16::MAX {
+            let t = Texel(u);
+            let mut broad = t.broad();
+            assert_eq!(broad.mark(), t.mark());
+            assert!((broad.steps() - t.steps()).abs() <= 4);
+            broad.refine(t.detail())?;
+            assert_eq!(t, broad);
+        }
+        assert!(Texel::default().refine(Texel(9)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn fine_changes_apply_to_host_centres_after_a_cover_and_a_new_contact() -> io::Result<()> {
+        let key = [0, 0];
+        let ground = GroundCell::default();
+        let mut im = Imprints::default();
+        let mut reader = PrintReader::default();
+        im.press_sample(key, &ground, 27, Texel::new(-0.013, 0.68));
+        let a = im.print_tile(key).unwrap();
+        reader.install(key, &a.broad(0))?;
+        let first = reader.picture();
+        assert!(picture(&first) != picture(&im));
+        // More of the same tile, before the first detail pass had time.
+        im.press_sample([0, 2], &ground, 37, Texel::new(0.006, 0.47));
+        let b = im.print_tile(key).unwrap();
+        reader.install(key, &b.broad(a.revision()))?;
+        let tile = im.store.tiles.get_mut(&key).unwrap();
+        tile.stamp += 1;
+        tile.cells[0].veiled = tile.stamp;
+        tile.cells[0].veil.mark = 17;
+        let c = im.print_tile(key).unwrap();
+        reader.install(key, &c.broad(b.revision()))?;
+        let (target, cover) = picture(&im);
+        let (rough, shade) = picture(&reader.picture());
+        assert_eq!(cover, shade);
+        for (a, b) in target.iter().zip(&rough) {
+            assert_eq!(a.mark(), b.mark());
+            assert!((a.steps() - b.steps()).abs() <= 4);
+        }
+        reader.edit().store.now = 0.3;
+        reader
+            .edit()
+            .press_sample([0, 2], &ground, 37, Texel::new(0.014, 0.7));
+        reader.install(key, &c.detail(0))?;
+        assert!(picture(&reader.picture()) == picture(&im));
+        let held = reader.picture();
+        let mut invalid = c.detail(0);
+        invalid.truncate(invalid.len() - 1);
+        assert!(reader.install(key, &invalid).is_err());
+        assert_eq!(held.revision(), reader.picture().revision());
+        assert!(picture(&held) == picture(&im));
+        assert!(picture(&first) != picture(&im));
         Ok(())
     }
 }
