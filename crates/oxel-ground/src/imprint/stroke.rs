@@ -43,7 +43,20 @@ impl Imprints {
     /// A stationary or very short contact can go straight to exact texels.
     /// The choice depends on movement and patch size, never the actor.
     pub fn contact_ends(&self) -> impl Iterator<Item = ContactEnd> + '_ {
-        self.tracks.iter().filter_map(|(&id, track)| {
+        Self::ends(&self.tracks)
+    }
+
+    pub(crate) fn observe(&mut self) {
+        self.set_enabled(false);
+        self.observing = Some(BTreeMap::new());
+    }
+
+    pub(crate) fn local_ends(&self) -> impl Iterator<Item = ContactEnd> + '_ {
+        self.observing.iter().flat_map(Self::ends)
+    }
+
+    fn ends(tracks: &BTreeMap<usize, Track>) -> impl Iterator<Item = ContactEnd> + '_ {
+        tracks.iter().filter_map(|(&id, track)| {
             let t = track.way.last()?;
             if !t.shows()
                 || t.speed < 0.05
@@ -166,6 +179,13 @@ pub struct Strokes {
 }
 
 impl Strokes {
+    /// Start at the received picture. A contact already visible there
+    /// must not paint over the host's last sample.
+    pub(super) fn start(&mut self, ends: &[ContactEnd]) {
+        self.last.clear();
+        self.last.extend(ends.iter().map(|&e| (e.id, e)));
+    }
+
     pub fn replay(
         &mut self,
         reader: &mut PrintReader,

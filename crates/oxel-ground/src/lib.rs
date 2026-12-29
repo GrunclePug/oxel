@@ -116,7 +116,7 @@ pub use atlas::store::{GroundQuantity, Loading, SheetBands};
 pub use geology::{Column, Geology, Heightmap, Inlet};
 pub use ground::GroundCell;
 #[cfg(feature = "store")]
-pub use imprint::{ContactEnd, PrintReader, PrintTile, Strokes};
+pub use imprint::{ContactEnd, LocalTracks, PrintReader, PrintTile, Strokes};
 pub use imprint::{IMPRINT_TEXELS, ImprintPatch, Imprints, Texel};
 #[cfg(feature = "store")]
 pub use oxel_chunks::put_aside_store;

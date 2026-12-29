@@ -1,8 +1,10 @@
 //! What a guest can see of a tile. Send only the exposed layer. A change
 //! of layer or a deletion starts from blank, otherwise a veil can travel
 //! without repeating its shape. A copy never participates in ground work.
+mod local;
 use super::*;
 use crate::{Imprints, checkpoint::invalid};
+pub use local::LocalTracks;
 use std::{io, sync::Arc};
 
 const SNOW: u8 = 1;

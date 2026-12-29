@@ -18,7 +18,7 @@ mod stamp;
 mod store;
 pub(crate) use store::MovingPrints;
 #[cfg(feature = "store")]
-pub use store::display::{PrintReader, PrintTile};
+pub use store::display::{LocalTracks, PrintReader, PrintTile};
 #[cfg(feature = "store")]
 mod stroke;
 #[cfg(feature = "store")]
@@ -265,6 +265,10 @@ pub struct Imprints {
     #[serde(skip)]
     notes: Vec<Note>,
     tracks: BTreeMap<usize, Track>,
+    // A joined player observes just the ends of local contacts. These are
+    // never stored in a checkpoint or used to change a cell in this bed.
+    #[serde(skip)]
+    observing: Option<BTreeMap<usize, Track>>,
     /// Which notes of a shape are where, counted from the first one of the tick, and how
     /// many of all notes of the tick are gone.
     #[serde(skip)]
@@ -316,6 +320,7 @@ impl Default for Imprints {
             store: Store::default(),
             notes: Vec::new(),
             tracks: BTreeMap::new(),
+            observing: None,
             noted: Places::default(),
             dropped: 0,
             pressed: Vec::new(),
@@ -442,6 +447,7 @@ impl Imprints {
     }
     pub(crate) fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
+        self.observing = None;
         self.forget_contacts();
     }
     fn forget_contacts(&mut self) {
@@ -449,6 +455,9 @@ impl Imprints {
         self.noted.clear();
         self.dropped = 0;
         self.tracks.clear();
+        if let Some(tracks) = &mut self.observing {
+            tracks.clear();
+        }
         self.pressed.clear();
         self.stood.clear();
         self.levels.clear();
@@ -477,9 +486,18 @@ impl Imprints {
         at: f64,
         tread: Option<&Tread>,
     ) {
-        if !self.enabled || self.paused {
+        if self.paused {
             return;
         }
+        let tracks = if self.enabled {
+            &mut self.tracks
+        } else if let Some(tracks) = &mut self.observing
+            && contact.wheel.is_some()
+        {
+            tracks
+        } else {
+            return;
+        };
         contact.width = contact.width.clamp(0., REACH);
         contact.length = contact.length.clamp(0., REACH);
         let mut at = at;
@@ -488,7 +506,7 @@ impl Imprints {
         if let Some(w) = contact.wheel.filter(|&w| self.guest || w >= TRUCK) {
             // The pickup hands out its treads at the end of a tick. A guest's
             // is only here now.
-            let track = self.tracks.entry(w).or_default();
+            let track = tracks.entry(w).or_default();
             let slot = &mut track.pattern;
             match tread {
                 Some(t) => Pattern::keep(slot, t),
@@ -517,8 +535,8 @@ impl Imprints {
             shape: None,
         });
     }
-    /// The same for a shape, before its load reaches the cells of `map`. Says
-    /// whether the shape will print.
+    /// The same for a shape, before its load reaches the cells of `map`.
+    /// True if the ordinary load should skip the rolling contact path.
     pub(crate) fn note_shape(
         map: &mut Atlas,
         mut contact: Contact,
@@ -526,6 +544,11 @@ impl Imprints {
         shape: &Underside,
     ) -> bool {
         let mine = &map.imprints;
+        if mine.observing.is_some() {
+            // A numbered sole or block is still a shape. The host sends
+            // its exact print. Do not also join its points as a wheel.
+            return true;
+        }
         let sound = centre
             .local
             .iter()
@@ -616,12 +639,16 @@ impl Imprints {
         self.dropped = 0;
         // A wheel only looks at its own contacts, including when several
         // vehicles give their loads in the same tick.
+        let observing = self.observing.is_some();
+        let mut tracks = self
+            .observing
+            .take()
+            .unwrap_or_else(|| std::mem::take(&mut self.tracks));
         for (i, note) in notes.iter().enumerate() {
             if let Some(w) = note.contact.wheel {
-                self.tracks.entry(w).or_default().notes.push(i);
+                tracks.entry(w).or_default().notes.push(i);
             }
         }
-        let mut tracks = std::mem::take(&mut self.tracks);
         let mut guards = Vec::with_capacity(notes.len());
         // Wheels of different vehicles can find and paint their tracks
         // together. Even where two tracks cross, only the last step below
@@ -649,14 +676,27 @@ impl Imprints {
             if let Some(t) = *rubber {
                 Pattern::keep(&mut track.pattern, t);
             }
-            let touches: Vec<Touch> = moments
-                .iter()
-                .map(|n| {
-                    let mut t = touch(n, track.pattern.as_ref(), respond(n.centre));
-                    t.at += time - dt;
-                    t
-                })
-                .collect();
+            let touches = moments.iter().map(|n| {
+                let mut t = touch(n, track.pattern.as_ref(), respond(n.centre));
+                t.at += time - dt;
+                t
+            });
+            if observing {
+                // Keep the same merged patch and angular phase as the
+                // host, without painting into this bed.
+                let mut old = track.way.pop();
+                for (mut t, n) in touches.zip(&moments) {
+                    if let Some(last) = &old {
+                        t.roll_on(last, n.wheel.tread_speed);
+                    }
+                    old = Some(t);
+                }
+                if !moments.is_empty() {
+                    track.way.extend(old);
+                }
+                return;
+            }
+            let touches: Vec<_> = touches.collect();
             if let Some(end) = touches.last() {
                 let was = track
                     .way
@@ -729,6 +769,13 @@ impl Imprints {
         #[cfg(test)]
         {
             self.wheel_reads += reads.into_inner();
+        }
+        if observing {
+            tracks.retain(|_, t| !t.way.is_empty());
+            self.observing = Some(tracks);
+            notes.clear();
+            self.notes = notes;
+            return;
         }
         guards.extend(jobs.into_iter().filter_map(|(_, _, _, guard)| guard));
         for n in notes.iter().filter(|n| n.contact.wheel.is_none()) {
@@ -1287,7 +1334,7 @@ fn horizontal(f: [f64; 3]) -> [f64; 2] {
 /// The pickup prints its tread below its hubs. A guest prints below its
 /// contacts, smooth bands unless it gave them a tread. `rain` is in m/s.
 pub(crate) fn flush(map: &mut Atlas, pickup: Option<&rig::Vehicle>, time: f64, dt: f64, rain: f64) {
-    if !map.imprints.enabled {
+    if !map.imprints.enabled && map.imprints.observing.is_none() {
         return;
     }
     let mut imprints = std::mem::take(&mut map.imprints);
@@ -1303,6 +1350,10 @@ pub(crate) fn flush(map: &mut Atlas, pickup: Option<&rig::Vehicle>, time: f64, d
     #[cfg(test)]
     {
         imprints.spent += start.elapsed();
+    }
+    if imprints.observing.is_some() {
+        map.imprints = imprints;
+        return;
     }
     // A picture looks again where a shape came to lie or went away.
     let turned = imprints.store.reshape(imprints.revision);

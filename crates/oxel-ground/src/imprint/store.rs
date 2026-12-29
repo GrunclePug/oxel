@@ -749,6 +749,9 @@ impl Store {
     pub fn patch(&self, owner: u64, revision: u64, known: u64) -> ImprintPatch {
         let tiles = self.changed(known).map(|key| {
             let patch = self.tiles.get(&key).map(|t| {
+                // A replacement can share cells with an older clock.
+                // A change of face already needs the whole texture.
+                let known = if t.turned > known { 0 } else { known };
                 let veiled = |c: &Cell| c.stamp <= known && c.veiled > known;
                 TilePatch {
                     stamp: t.stamp,

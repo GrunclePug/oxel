@@ -1281,6 +1281,16 @@ impl Domain {
     pub fn show_prints(&mut self, prints: Option<std::sync::Arc<crate::Imprints>>) {
         self.remote_prints = prints;
     }
+    /// A live guest can predict the short track back to the last reply.
+    /// Observe the local contacts without recording them in this world.
+    #[cfg(feature = "store")]
+    pub fn observe_print_contacts(&mut self) {
+        self.bed.map.imprints.observe();
+    }
+    #[cfg(feature = "store")]
+    pub(crate) fn local_contact_ends(&self) -> impl Iterator<Item = crate::ContactEnd> + '_ {
+        self.bed.map.imprints.local_ends()
+    }
     /// Recording is on by default. Off, existing prints stay unchanged.
     pub fn set_imprints_enabled(&mut self, enabled: bool) {
         self.bed.map.imprints.set_enabled(enabled);

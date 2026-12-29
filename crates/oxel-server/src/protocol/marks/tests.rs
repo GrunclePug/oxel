@@ -248,3 +248,5 @@ fn a_stalled_connection_keeps_one_bounded_tile_and_serves_the_nearest_first() ->
     assert!(rx.marks.picture().stamp(key).is_none());
     Ok(())
 }
+
+mod own;
