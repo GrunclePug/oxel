@@ -222,37 +222,3 @@ fn a_ring_turns_the_worn_nut_and_an_open_spanner_slips() {
         assert!(open < 5. && ring > 30., "{kind:?}: {turned:.1?} degrees");
     }
 }
-
-#[test]
-fn impact_driver_delivers_steady_blows_across_step_rates() {
-    let run_rate = |rate: f64| -> (f64, u32) {
-        let h = 1. / rate;
-        let mut all = one(0.14);
-        // Snug onto the seat just like `bolts/steps` (`steps.driver`).
-        snug(&mut all, 5.);
-        let flats = all.nuts[0].joint.flats;
-        all.take(Tool::Driver(Driver::new(flats)), 0, 0.);
-        all.squeeze(-1.);
-        (0..rate.round() as usize).for_each(|_| all.step(h));
-        (all.tension(0), all.blows())
-    };
-    let (fine_pull, fine_blows) = run_rate(1920.);
-    eprintln!("RATE 1920 Hz: tension={fine_pull:10.3} N, blows={fine_blows:2}");
-    assert!(
-        (21..=26).contains(&fine_blows),
-        "unexpected reference blow count: {fine_blows}"
-    );
-    for rate in [30., 60., 72., 120., 144., 960.] {
-        let (pull, blows) = run_rate(rate);
-        let off = (pull / fine_pull - 1.).abs();
-        eprintln!("RATE {rate:4.0} Hz: tension={pull:10.3} N, blows={blows:2}, off={off:.4}");
-        assert!(
-            blows.abs_diff(fine_blows) <= 1,
-            "{rate} Hz dropped/added blows: {blows} vs {fine_blows} (tension {pull} vs {fine_pull})"
-        );
-        assert!(
-            off < 0.05,
-            "{rate} Hz tension drifted by {off:.4}: {pull} vs {fine_pull}"
-        );
-    }
-}

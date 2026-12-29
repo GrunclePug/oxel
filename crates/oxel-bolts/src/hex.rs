@@ -163,7 +163,7 @@ pub struct Dogs {
     /// How far the hammer has turned since it last flew off, rad.
     went: f64,
     /// Time since then, and since it landed, s.
-    pub(crate) since: f64,
+    since: f64,
     landed: f64,
     axis: V,
     /// How fast the hammer came closer when the step began, rad/s.

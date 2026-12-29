@@ -697,7 +697,7 @@ pub struct Turn {
 }
 impl Turn {
     /// Full torque from this far off the wanted speed, rad/s or m/s.
-    pub(crate) const SOFT: f64 = 0.05;
+    const SOFT: f64 = 0.05;
     pub fn new(speed: f64, most: f64) -> Self {
         Self {
             speed,
