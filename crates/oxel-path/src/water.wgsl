@@ -23,20 +23,24 @@ fn water_hit(chart:texture_2d_array<f32>,pools:array<vec4f,2>,p:vec3f,way:vec3f,
         if any(at<vec2i(1)) || any(at>=size-1) {return vec4f(0.);}
         let h=textureLoad(chart,at,layer,0);
         if h.w<0. {
-            if i==0u {t=end; continue;}
-            return vec4f(0.);
+            if i==0u {
+                t=end;
+            } else {
+                return vec4f(0.);
+            }
+        } else {
+            let next=(datum+h.x)/way.y;
+            let dx=vec2i(1,0);
+            let dy=vec2i(0,1);
+            // Return only a checked wet point. A grazing ray can cross
+            // several texels even with a small residual in height.
+            if t>0.005 && t<end && abs(next-t)*(-way.y)<0.005 && abs(next-t)<0.05 {
+                let x=wet_height(chart,at-dx,layer,h.x)-wet_height(chart,at+dx,layer,h.x);
+                let z=wet_height(chart,at-dy,layer,h.x)-wet_height(chart,at+dy,layer,h.x);
+                return vec4f(normalize(vec3f(x,2./(tile.z*f32(size.x)),z)),next);
+            }
+            t=clamp(next,0.,end);
         }
-        let next=(datum+h.x)/way.y;
-        let dx=vec2i(1,0);
-        let dy=vec2i(0,1);
-        // Return only a checked wet point. A grazing ray can cross
-        // several texels even with a small residual in height.
-        if t>0.005 && t<end && abs(next-t)*(-way.y)<0.005 && abs(next-t)<0.05 {
-            let x=wet_height(chart,at-dx,layer,h.x)-wet_height(chart,at+dx,layer,h.x);
-            let z=wet_height(chart,at-dy,layer,h.x)-wet_height(chart,at+dy,layer,h.x);
-            return vec4f(normalize(vec3f(x,2./(tile.z*f32(size.x)),z)),next);
-        }
-        t=clamp(next,0.,end);
     }
     return vec4f(0.);
 }

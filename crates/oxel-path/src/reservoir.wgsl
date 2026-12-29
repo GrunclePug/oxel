@@ -76,32 +76,34 @@ fn local_direct(p:vec3f,n:vec3f,choices:Choices,key:u32,what:u32,winner:ptr<func
     var id=NONE;
     var wide=false;
     let count=min(view.sources.count,8u);
-    for(var i=0u;i<min(count,8u);i++) {
+    for(var i=0u;i<8u && i<count;i++) {
         let b=lamp(p,n,i);
         let w=luminance(b.energy);
-        if w<=0. { continue; }
-        if i==choices.temporal || i==choices.spatial {
-            let value=shine(p,b,what);
-            light+=value;
-            if dice(key^(0x68cb35u+i))*luminance(light)<luminance(value) { *winner=i; }
-        } else {
-            mass+=w;
-            if dice(key^(0xbcb411u+i))*mass<w {id=i; weight=w; selected=b;}
-            let l=view.sources.lights[i];
-            let delta=p-l.position.xyz;
-            let near=16.*l.intensity.w;
-            wide=wide || dot(delta,delta)<near*near;
+        if w>0. {
+            if i==choices.temporal || i==choices.spatial {
+                let value=shine(p,b,what);
+                light+=value;
+                if dice(key^(0x68cb35u+i))*luminance(light)<luminance(value) { *winner=i; }
+            } else {
+                mass+=w;
+                if dice(key^(0xbcb411u+i))*mass<w {id=i; weight=w; selected=b;}
+                let l=view.sources.lights[i];
+                let delta=p-l.position.xyz;
+                let near=16.*l.intensity.w;
+                wide=wide || dot(delta,delta)<near*near;
+            }
         }
     }
     if id==NONE {return light;}
     // A nearby extended emitter may span both sides of a blocker. Test
     // each remaining lobe in this case instead of amplifying one sample.
     if wide {
-        for(var i=0u;i<min(count,8u);i++) {
-            if i==choices.temporal || i==choices.spatial {continue;}
-            let value=shine(p,lamp(p,n,i),what);
-            light+=value;
-            if dice(key^(0x21c517u+i))*luminance(light)<luminance(value) { *winner=i; }
+        for(var i=0u;i<8u && i<count;i++) {
+            if i!=choices.temporal && i!=choices.spatial {
+                let value=shine(p,lamp(p,n,i),what);
+                light+=value;
+                if dice(key^(0x21c517u+i))*luminance(light)<luminance(value) { *winner=i; }
+            }
         }
     } else {
         let value=shine(p,selected,what)*(mass/weight);
@@ -118,11 +120,12 @@ fn choose(size:vec2u,at:vec2f,z:f32,n:vec3f,actor:u32,key:u32)->Choices {
         let side=array<vec2i,4>(vec2i(4,0),vec2i(-4,0),vec2i(0,4),vec2i(0,-4))[u32(dice(key^737u)*4.)];
         for(var i=0u;i<2u;i++) {
             let old=previous_pick(here+side*i32(i),size,z,n,actor);
-            if old.count==0u {continue;}
-            ids[i]=old.id;
-            pick.penumbra=pick.penumbra || old.penumbra;
-            pick.count+=1u;
-            if dice(key^(0x89713u+i))*f32(pick.count)<1. {pick.seed=old.seed;}
+            if old.count!=0u {
+                ids[i]=old.id;
+                pick.penumbra=pick.penumbra || old.penumbra;
+                pick.count+=1u;
+                if dice(key^(0x89713u+i))*f32(pick.count)<1. {pick.seed=old.seed;}
+            }
         }
     }
     return Choices(pick,ids.x,ids.y);
@@ -147,7 +150,7 @@ fn primary(p:vec3f,n:vec3f,shade:f32,choices:Choices,key:u32,save:ptr<function,P
     let count=select(2u,8u,choices.pick.penumbra);
     var sum=vec3f(0.);
     var seen=0u;
-    for(var i=0u;i<min(count,8u);i++) {
+    for(var i=0u;i<8u && i<count;i++) {
         let r=fract(uv+vec2f(0.61803399,1./f32(count))*f32(i));
         let ray=solar(p,n,shade,r,mask(dice((key+i)^0x72db58u)));
         sum+=ray;

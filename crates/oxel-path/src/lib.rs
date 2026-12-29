@@ -240,6 +240,81 @@ impl Bounce {
         self.filter.as_ref()
     }
 
+    /// Assemble the WGSL source of a [`Bounce`] pass from the same flags
+    /// used at pipeline creation.
+    pub fn shader_source(
+        material_shader: &str,
+        combined: bool,
+        indirect: bool,
+        has_guides: bool,
+        has_history: bool,
+        filtered: bool,
+        has_chart: bool,
+    ) -> String {
+        let full = if combined {
+            "const FULL=true;"
+        } else {
+            "const FULL=false;"
+        };
+        [
+            include_str!("bounce.wgsl"),
+            include_str!("sources.wgsl"),
+            include_str!("guide.wgsl"),
+            full,
+            material_shader,
+            if material_shader.contains("fn ground_underside(") {
+                ""
+            } else {
+                "fn ground_underside(hit:RayIntersection)->bool { return false; }"
+            },
+            if has_guides { RAY_MATERIAL } else { "" },
+            if has_chart { RAY_WATER } else { "" },
+            if has_chart {
+                include_str!("shore.wgsl")
+            } else {
+                "fn across_water(p:vec3f,way:vec3f,end:f32,what:u32)->vec4f{return vec4f(0.);}"
+            },
+            if has_history {
+                include_str!("previous.wgsl")
+            } else {
+                ""
+            },
+            if filtered {
+                concat!(
+                    "const FILTERED=true;\n",
+                    include_str!("estimate.wgsl"),
+                    include_str!("reservoir.wgsl"),
+                    include_str!("temporal.wgsl")
+                )
+            } else {
+                concat!(
+                    "const FILTERED=false; fn cached(p:vec3f,n:vec3f,light:vec3f)->vec3f{return light;}\n",
+                    include_str!("raw.wgsl")
+                )
+            },
+            if filtered {
+                ""
+            } else if has_history {
+                include_str!("reuse.wgsl")
+            } else {
+                "fn clear_sample(pixel:vec2i) {}
+                fn collect(pixel:vec2i,p:vec3f,n:vec3f,fresh:vec3f)->vec3f {return fresh;}"
+            },
+            if has_guides {
+                concat!(include_str!("hits.wgsl"), include_str!("edges.wgsl"))
+            } else {
+                "fn accept(h:RayIntersection)->bool {return true;}
+                 fn edge(p:vec2i,z:f32,t:f32)->vec4f{return vec4f(0.);}"
+            },
+            if indirect {
+                "const INDIRECT_ONLY = true;"
+            } else {
+                "const INDIRECT_ONLY = false;"
+            },
+        ]
+        .join("\n")
+    }
+
     fn create(
         device: &Device,
         scene: Scene<'_>,
@@ -253,66 +328,19 @@ impl Bounce {
         let history = tracking
             .map(|(_, size)| History::new(device, size, if filter.is_some() { 1 } else { 2 }));
         let indirect = lighting != Lighting::Diffuse;
-        let full = if lighting == Lighting::Combined {
-            "const FULL=true;"
-        } else {
-            "const FULL=false;"
-        };
         let label = Some("Diffuse bounce");
+        let source = Self::shader_source(
+            material_shader,
+            lighting == Lighting::Combined,
+            indirect,
+            guides.is_some(),
+            history.is_some(),
+            filter.is_some(),
+            chart.is_some(),
+        );
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label,
-            source: ShaderSource::Wgsl(
-                [
-                    include_str!("bounce.wgsl"),
-                    include_str!("sources.wgsl"),
-                    include_str!("guide.wgsl"),
-                    full,
-                    material_shader,
-                    if material_shader.contains("fn ground_underside(") {
-                        ""
-                    } else {
-                        "fn ground_underside(hit:RayIntersection)->bool { return false; }"
-                    },
-                    if guides.is_some() { RAY_MATERIAL } else { "" },
-                    if chart.is_some() { RAY_WATER } else { "" },
-                    if chart.is_some() {
-                        include_str!("shore.wgsl")
-                    } else {
-                        "fn across_water(p:vec3f,way:vec3f,end:f32,what:u32)->vec4f{return vec4f(0.);}"
-                    },
-                    if history.is_some() {
-                        include_str!("previous.wgsl")
-                    } else {
-                        ""
-                    },
-                    if filter.is_some() {
-                        concat!("const FILTERED=true;\n",include_str!("estimate.wgsl"),include_str!("reservoir.wgsl"),include_str!("temporal.wgsl"))
-                    } else {
-                        concat!("const FILTERED=false; fn cached(p:vec3f,n:vec3f,light:vec3f)->vec3f{return light;}\n",include_str!("raw.wgsl"))
-                    },
-                    if filter.is_some() {
-                        ""
-                    } else if history.is_some() {
-                        include_str!("reuse.wgsl")
-                    } else {
-                        "fn clear_sample(pixel:vec2i) {}
-                        fn collect(pixel:vec2i,p:vec3f,n:vec3f,fresh:vec3f)->vec3f {return fresh;}"
-                    },
-                    if guides.is_some() {
-                        concat!(include_str!("hits.wgsl"), include_str!("edges.wgsl"))
-                    } else {
-                        "fn accept(h:RayIntersection)->bool {return true;}
-                         fn edge(p:vec2i,z:f32,t:f32)->vec4f{return vec4f(0.);}"
-                    },
-                    if indirect {
-                        "const INDIRECT_ONLY = true;"
-                    } else {
-                        "const INDIRECT_ONLY = false;"
-                    },
-                ]
-                .join("\n")
-                .into(),
-            ),
+            source: ShaderSource::Wgsl(source.into()),
         });
         let targets = if filter.is_some() {
             vec![

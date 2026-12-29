@@ -126,6 +126,20 @@ impl Style {
         }
     }
 
+    /// The ray-tracing pieces joined into [`Self::prelude`] when rays are on.
+    fn ray_prelude() -> String {
+        [
+            wgsl!("rays.wgsl"),
+            wgsl!("sun_rays.wgsl"),
+            wgsl!("by_rays.wgsl"),
+            Cow::Borrowed(oxel_path::RAY_MATERIAL),
+            Cow::Borrowed(oxel_path::RAY_WATER),
+            wgsl!("ray_ground.wgsl"),
+            wgsl!("mirrors.wgsl"),
+        ]
+        .concat()
+    }
+
     /// Everything an app-drawn object needs to be lit like the terrain.
     pub(crate) fn prelude(&self, rays: bool) -> String {
         [
@@ -139,18 +153,7 @@ impl Style {
             wgsl!("pool.wgsl"),
             wgsl!("drops.wgsl"),
             if rays {
-                Cow::Owned(
-                    [
-                        wgsl!("rays.wgsl"),
-                        wgsl!("sun_rays.wgsl"),
-                        wgsl!("by_rays.wgsl"),
-                        Cow::Borrowed(oxel_path::RAY_MATERIAL),
-                        Cow::Borrowed(oxel_path::RAY_WATER),
-                        wgsl!("ray_ground.wgsl"),
-                        wgsl!("mirrors.wgsl"),
-                    ]
-                    .concat(),
-                )
+                Cow::Owned(Self::ray_prelude())
             } else {
                 wgsl!("no_rays.wgsl")
             },
@@ -553,6 +556,42 @@ mod tests {
                 "{} may never end: {wrong:?}",
                 path.display()
             );
+        }
+        // Helpers joined into a ray shader inherit the ray rules even when
+        // they do not mention rays themselves.
+        let bounce_material = concat!(
+            include_str!("../shaders/bounce.wgsl"),
+            include_str!("../shaders/ray_ground.wgsl"),
+        );
+        for (name, composed) in [
+            ("ray prelude", super::Style::ray_prelude()),
+            (
+                "bounce filtered",
+                oxel_path::Bounce::shader_source(
+                    bounce_material,
+                    true,
+                    true,
+                    true,
+                    true,
+                    true,
+                    true,
+                ),
+            ),
+            (
+                "bounce unfiltered",
+                oxel_path::Bounce::shader_source(
+                    bounce_material,
+                    true,
+                    true,
+                    true,
+                    true,
+                    false,
+                    true,
+                ),
+            ),
+        ] {
+            let wrong = endless(&composed);
+            assert!(wrong.is_empty(), "{name} may never end: {wrong:?}");
         }
         // It has to find them.
         for good in [
