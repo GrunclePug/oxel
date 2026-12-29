@@ -506,6 +506,9 @@ impl Shown {
         }
         out.coat_from = self.coats.as_ref().map(|parts| (parts.clone(), t as f32));
         (out.at, out.turn) = between((self.at, self.turn), (next.at, next.turn), t);
+        out.velocity = DVec3::from_array(self.velocity)
+            .lerp(DVec3::from_array(next.velocity), t)
+            .to_array();
         for ((i, load), (j, old)) in out.contacts.iter_mut().zip(&self.contacts) {
             if i == j {
                 *load = old.towards(*load, t as f32);

@@ -521,6 +521,8 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 
 - `oxel-lab` → `telemetry_shows_frame_times_and_a_reset_on_small_screens` and `telemetry_button_and_key_start_a_fresh_clock_without_resetting_the_world` open the panel, click Reset and press F3.
 - `oxel-lab` → `telemetry_keeps_the_tail_across_graph_wraps_and_discards_late_answers_after_reset` and `telemetry_uses_strict_budgets_and_matches_only_the_same_picture` check uneven step counts, percentiles, 1% low, strict time limits and late GPU results. `oxel-ground-render` → `live_gpu_time_spans_overlapping_passes_and_ignores_the_tail` checks the card's span when passes overlap and the readback has space left.
+- `oxel-systems` → `road_speed_matches_each_uneven_frame_at_any_step_rate`, `a_single_late_step_at_road_speed_never_exhausts_poses_at_60_or_240_hz`, `resuming_after_a_window_stall_never_freezes_at_zero_blend`, `bridging_a_post_stall_snap_keeps_the_driving_reserve` and `watch_read_at_before_speed_change_never_panics` check uneven display intervals at 60–100 km/h, single 42.43 ms late steps at 60 and 240 Hz, overloaded slow motion, zero idle reserve and post-stall resumption.
+- `oxel-camera` → `following_a_moving_pickup_does_not_surge_on_uneven_frames` checks linear-aim integration on uneven frames at 60–100 km/h.
 
 ## Animal calls
 

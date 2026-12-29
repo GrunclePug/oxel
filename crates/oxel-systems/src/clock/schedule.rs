@@ -163,6 +163,9 @@ pub(super) struct Playhead {
     since: f64,
     /// The picture is still on its way to the delay that belongs to the new speed.
     turns: bool,
+    /// Minimum interpolation reserve and headroom above the usual delay, in real seconds.
+    reserve_floor: f64,
+    reserve_margin: f64,
 }
 
 impl Playhead {
@@ -177,7 +180,31 @@ impl Playhead {
             speed: 1.,
             since: f64::MIN,
             turns: false,
+            reserve_floor: 0.,
+            reserve_margin: 0.,
         }
+    }
+    /// Reserve interpolation room in real seconds so a single late step does not
+    /// exhaust poses. Scaled by clock speed in slow motion.
+    pub fn set_reserve(&mut self, floor_s: f64, headroom_s: f64) {
+        let clean = |s: f64| {
+            if s.is_finite() {
+                s.clamp(0., PATIENCE)
+            } else {
+                0.
+            }
+        };
+        self.reserve_floor = clean(floor_s);
+        self.reserve_margin = clean(headroom_s);
+    }
+    /// Advance `shown` across dead wall time where the simulation was paused.
+    pub fn bridge(&mut self, shown: f64) {
+        self.shown = self.shown.max(shown);
+    }
+    fn target_delay(&self) -> f64 {
+        let floor = self.reserve_floor * self.speed;
+        let margin = self.reserve_margin * self.speed;
+        (self.delay + margin).max(floor).min(PATIENCE)
     }
     /// The clock goes at this speed from `now` on.
     pub fn set_speed(&mut self, speed: f64, now: f64) {
@@ -219,21 +246,19 @@ impl Playhead {
     /// The moment to show at `now`, on the scale of the stamps.
     pub fn advance(&mut self, now: f64, newest: f64) -> f64 {
         let dt = (now - self.now).max(0.);
-        self.now = now;
-        // Timer noise around a steady display rate would show as a tremble.
-        let step = if (dt / self.frame - 1.).abs() < 0.35 {
-            self.frame
-        } else {
-            dt
-        };
+        self.now = self.now.max(now);
+        // Smooth only the frame cadence handed back to the scheduler.
+        // The pose has to cover the actual elapsed interval.
         self.frame += (dt.clamp(1e-4, 0.1) - self.frame) * 0.1;
+        let step = dt;
+        let delay = self.target_delay();
         let next = self.shown + step;
-        let error = now - self.delay - next;
+        let error = now - delay - next;
         let nearer = error * -(-dt / (0.3 * self.speed)).exp_m1();
         let told = self.needs.iter().any(|need| *need > 0.);
         self.turns &= !told || nearer.abs() > 0.1 * step;
         let next = if error.abs() > 1.5 * FORGET {
-            now - self.delay
+            now - delay
         } else if self.turns {
             // The world goes from one speed to the other within a second, and jumps nowhere.
             next + nearer
@@ -349,6 +374,138 @@ mod tests {
             rows.push([real, shown, world - TICK - tick * (1. - alpha)]);
         }
         (rows, schedule)
+    }
+
+    /// At road speed even a millisecond is a couple of centimetres. A display
+    /// that alternates long and short frames must cover exactly that road,
+    /// including when zero or several fresh poses arrive between pictures.
+    #[test]
+    fn road_speed_matches_each_uneven_frame_at_any_step_rate() {
+        for hz in [30., 60., 144.] {
+            let step = 1. / hz;
+            for display in [30., 60., 144.] {
+                let mut head = Playhead::new(0., 0., step);
+                let (mut now, mut latest, mut before) = (0., 0., 0.);
+                for i in 0..(display * 8.) as usize {
+                    let dt = [0.84, 1.04, 1.31, 0.81][i % 4] / display;
+                    now += dt;
+                    while latest + step + 0.004 <= now {
+                        latest += step;
+                        head.arrived(latest, step, latest + 0.004, step);
+                    }
+                    let shown = head.advance(now, latest);
+                    if now > 4. {
+                        for speed in [60., 82., 100.] {
+                            let error = ((shown - before - dt) * speed / 3.6).abs();
+                            assert!(
+                                error < 0.001,
+                                "{speed} km/h at {hz} steps, {display} Hz: {error} m in {dt} s"
+                            );
+                        }
+                    }
+                    before = shown;
+                }
+            }
+        }
+    }
+
+    /// Run `play_turned`-style replay with an explicit road-speed reserve,
+    /// returning `(rows, blend_exhausted, max_delay)`.
+    fn play_reserved(
+        rate: Rate,
+        display: f64,
+        seconds: f64,
+        reserve: (f64, f64),
+        cost: impl Fn(usize, f64) -> f64,
+    ) -> (Vec<[f64; 3]>, usize, f64) {
+        let mut schedule = Schedule::new(0., rate);
+        let mut ticks: Vec<[f64; 5]> = Vec::new();
+        let (mut world, mut now) = (0., 0.);
+        while now < seconds {
+            schedule.set_rate(rate, 1. / display);
+            now += schedule.wait(now);
+            schedule.begin(now);
+            let (stamp, gap, tick) = (schedule.due, schedule.gap, schedule.tick);
+            let end = now + cost(ticks.len(), tick);
+            schedule.finish(now, end);
+            world += tick;
+            ticks.push([stamp, gap, end, tick, world]);
+            now = end;
+        }
+        let mut head = Playhead::new(0., 0., TICK);
+        head.set_reserve(reserve.0, reserve.1);
+        let (mut at, mut seen, mut exhausted, mut max_delay) = (0, 0, 0, 0_f64);
+        let mut rows = Vec::new();
+        for i in 1..(seconds * display) as usize {
+            let t = i as f64 / display;
+            while ticks.get(seen).is_some_and(|tk| tk[2] <= t) {
+                head.arrived(
+                    ticks[seen][0],
+                    ticks[seen][1],
+                    ticks[seen][2],
+                    ticks[seen][3],
+                );
+                seen += 1;
+            }
+            if seen == 0 {
+                continue;
+            }
+            let shown = head.advance(t, ticks[seen - 1][0]);
+            while at + 1 < seen && shown > ticks[at][0] {
+                at += 1;
+            }
+            let [stamp, gap, _, tick, world] = ticks[at];
+            let alpha = ((shown - stamp) / gap + 1.).clamp(0., 1.);
+            if t > 2. {
+                exhausted += usize::from(at + 1 == seen && alpha >= 1. - 1e-9);
+                max_delay = max_delay.max(head.target_delay());
+            }
+            rows.push([t, shown, world - TICK - tick * (1. - alpha)]);
+        }
+        (rows, exhausted, max_delay)
+    }
+
+    /// A single 42.43 ms late step measured at 84 km/h on the Grounds must
+    /// never run out of poses or drop displacement on 60 or 240 Hz displays.
+    #[test]
+    fn a_single_late_step_at_road_speed_never_exhausts_poses_at_60_or_240_hz() {
+        for display in [60., 240.] {
+            let (rows, exhausted, _) = play_reserved(REAL, display, 6., (0.062, 0.030), |k, _| {
+                if k == 180 { 0.04243 } else { 0.011 }
+            });
+            assert_eq!(exhausted, 0, "ran out of poses at {display} Hz");
+            let start = (2. * display) as usize;
+            for w in rows[start..].windows(2) {
+                let dt = w[1][0] - w[0][0];
+                let sim = w[1][2] - w[0][2];
+                let error = ((sim - dt) * (84. / 3.6)).abs();
+                assert!(
+                    error < 0.005,
+                    "84 km/h at {display} Hz: {error:.4} m error in {dt:.4} s (sim {sim:.4} s)"
+                );
+            }
+            // Overloaded slow motion (Divide-like 45 ms mean with a 65 ms late step)
+            // keeps moving smoothly without exhausting poses.
+            let (slow_rows, slow_exhausted, _) =
+                play_reserved(REAL, display, 8., (0.062, 0.030), |k, _| {
+                    if k == 100 { 0.065 } else { 0.045 }
+                });
+            assert_eq!(
+                slow_exhausted, 0,
+                "overloaded Divide starved at {display} Hz"
+            );
+            let [lo, hi] = speeds(&slow_rows[(3. * display) as usize..]);
+            assert!(
+                lo > 0.5 && hi < 0.95,
+                "overloaded Divide uneven at {display} Hz: {lo}..{hi}"
+            );
+            // Parked or walking (zero reserve) adds no extra control latency.
+            let (_, _, idle_delay) = play_reserved(REAL, display, 4., (0., 0.), |_, _| 0.011);
+            assert!(
+                idle_delay < 0.035,
+                "idle delay {idle_delay:.4} s at {display} Hz"
+            );
+        }
     }
 
     #[test]

@@ -465,7 +465,7 @@ impl Session {
             &mut encoder,
             &target,
             size,
-            Some(elapsed),
+            Some((now, elapsed)),
             detailed,
         )?;
         let drawn = Instant::now();
@@ -681,12 +681,14 @@ impl Play {
         encoder: &mut CommandEncoder,
         target: &TextureView,
         size: [u32; 2],
-        elapsed: Option<f64>,
+        elapsed: Option<(Instant, f64)>,
         detailed: bool,
     ) -> Result<(Instant, crate::stats::Motion, Option<Json>)> {
-        self.live.set_speed(self.game.desk.speed());
-        self.live.set_rate(self.game.desk.beat());
-        let frame = self.live.frame();
+        let (floor, headroom) = self.game.pacing_reserve();
+        self.live.set_reserve(floor, headroom);
+        let boundary = elapsed.map_or_else(Instant::now, |(at, _)| at);
+        let elapsed = elapsed.map(|(_, dt)| dt);
+        let frame = self.live.frame_at(boundary);
         self.game.show(&frame, elapsed.unwrap_or_default());
         // Beyond the mesh there is no ground to stand on or to point at.
         let shown = frame.picture;
@@ -759,6 +761,10 @@ impl Play {
             self.game.desk.timings.step(report.step_cpu_ms);
             motion.steps += 1;
         }
+        // Apply UI speed/rate changes after sampling the preceding frame boundary so
+        // `Watch::read_at(boundary)` never back-extrapolates across a speed jump.
+        self.live.set_speed(self.game.desk.speed());
+        self.live.set_rate(self.game.desk.beat());
         Ok((taken, motion, record))
     }
 
