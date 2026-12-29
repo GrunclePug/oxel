@@ -151,7 +151,7 @@ fn billows_weight(through:f32,passes:f32,t:f32)->f32 {
 /// When looking down on a whole column, the forecast gives its
 /// coverage and incident light. The march resolves holes and folds
 /// inside that footprint. Do not put a second cloud under the first.
-fn bank_resolved(ray:vec3f, end:f32, heaps:Billows, face:f32)->Billows {
+fn bank_resolved(ray:vec3f, end:f32, heaps:Billows, face:f32, sunlit:f32)->Billows {
     let chart=bank_share(ray);
     if chart<=0. { return heaps; }
     let t=bank_range(ray);
@@ -178,7 +178,7 @@ fn bank_resolved(ray:vec3f, end:f32, heaps:Billows, face:f32)->Billows {
     let c=dot(up,frame.sun.xyz);
     let beam=GLOBE_SUN*globe_sunlight(bank.z,c)*max(c,0.);
     let white=bank_white(c,bank.z);
-    let sent=bank.y*white*0.318309886*(beam+globe_daylight(c));
+    let sky=globe_daylight(c);
     // Use the contrast of the resolved towers before atmospheric haze.
     // Thin edges do not receive the full contrast of an opaque face.
     let crest=smoothstep(0.,0.75,wet);
@@ -186,6 +186,15 @@ fn bank_resolved(ray:vec3f, end:f32, heaps:Billows, face:f32)->Billows {
     // would make a whole bank go dark as the eye approaches it.
     let relief=clamp(0.72*(face+0.5),0.,0.24);
     let folds=1.+detail*(crest*(0.85*face+near*relief)+0.18*(crest-0.65));
+    // The folds already carry the brightness of the resolved cloud.
+    // At grazing incidence let the lit faces see the reddened beam
+    // and the lee see blue sky. At a distance use the bank's slope.
+    let grazing=smoothstep(0.,0.08,c)*(1.-smoothstep(0.24,0.54,c));
+    let direct=mix(bank.w,sunlit,crest*detail);
+    let incident=beam*direct+sky;
+    let level=beam+sky;
+    let balanced=incident*sqrt(level.g/max(incident.g,1e-6));
+    let sent=bank.y*0.318309886*mix(white*level,balanced,grazing*weight);
     globe_below=vec4f(bank.y*white,smoothstep(0.,0.3,-dot(ray,up)));
     let air=globe_air(ray,min(deck_pass(frame.deck[0].w,ray,0.).x,end));
     globe_below=vec4f(0.);
@@ -218,6 +227,7 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
     let below=frame.deck[6].rgb*0.318309886;
     var t=span.x;
     var seen=0.;
+    var lit=0.;
     var far=0.;
     var first=true;
     // What the last sample took, and how far back it is. So each part of the way counts by
@@ -268,7 +278,9 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
             let depths=some.gb/some.r;
             let passes=exp(-deck_lumpy(some.r)*fine);
             let weight=billows_weight(out.through,passes,distance);
-            out.light+=weight*(frame.deck[4].rgb*deck_sunlit(turns,depths.x)
+            let sunlight=deck_sunlit(turns,depths.x);
+            lit+=weight*sunlight;
+            out.light+=weight*(frame.deck[4].rgb*sunlight
                 +above/(1.+0.3*depths.y)+below*0.25);
             far+=weight*distance;
             seen+=weight;
@@ -336,19 +348,21 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
             let visible=1./(1.+deck_creases()*recess);
             let open=visible/(1.+0.55*cell.b);
             let deep=max(high-frame.deck[3].x,0.);
-            var sent=frame.deck[4].rgb*deck_sunlit(turns,depth)*visible
+            let sunlight=deck_sunlit(turns,depth)*visible;
+            var sent=frame.deck[4].rgb*sunlight
                 +above*open+below*(0.33*exp(-deep/350.)+0.06);
             if haze>0. {
                 // Dry grains attenuate with the droplets but return less
                 // light. Coarse sand scatters more red than blue.
                 let tint=(trail.haze.x*vec3f(0.092,0.094,0.098)
                          +trail.haze.y*vec3f(0.21,0.14,0.075))/haze;
-                let lit=frame.deck[4].rgb*deck_sunlit(turns,depth+trail.shade);
+                let shaft=frame.deck[4].rgb*deck_sunlit(turns,depth+trail.shade);
                 let diffuse=(above+0.25*below)/(1.+0.45*trail.shade);
-                sent=mix(sent,tint*(lit+diffuse),haze/thick);
+                sent=mix(sent,tint*(shaft+diffuse),haze/thick);
             }
             let passes=exp(-takes);
             let weight=billows_weight(out.through,passes,t);
+            lit+=weight*sunlight;
             out.light+=weight*sent;
             far+=weight*t;
             seen+=weight;
@@ -356,15 +370,19 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
         }
         t+=fine;
     }
-    if seen<=0. { return bank_resolved(ray,end,Billows(vec3f(0.),1.,1e9),0.); }
-    let mean=seen*(above.g+frame.deck[4].g*deck_sunlit(turns,1.));
+    if seen<=0. { return bank_resolved(ray,end,Billows(vec3f(0.),1.,1e9),0.,0.); }
+    let reference=deck_sunlit(turns,1.);
+    let mean=seen*(above.g+frame.deck[4].g*reference);
     let face=(out.light.g-mean)/max(out.light.g+mean,1e-6);
     far/=seen;
     out.through=1.-saturate(seen);
     out.far=far;
     let clear=deck_clear(frame.deck[0].w,ray,far);
     out.light=out.light*clear+style_sky(vec3f(ray.x,max(ray.y,0.02),ray.z))*((1.-clear)*(1.-out.through));
-    return bank_resolved(ray,end,out,face);
+    // The march weights the direct term by how many drops are seen.
+    // Compare it with the same phase function at unit optical depth.
+    let sunlit=min(2.,lit/max(seen*reference,1e-6));
+    return bank_resolved(ray,end,out,face,sunlit);
 }
 
 const RAIN_STEPS=32;
@@ -405,6 +423,12 @@ fn billows_rain(ray:vec3f, end:f32, dice:f32)->Billows {
         begins=top.x;
     }
     if begins>=to { return clouds; }
+    // A shower belongs to the bank above it. Seen from above, the
+    // local rain used to show through clear gaps in the weather map.
+    // Hand it over with the same column. From below, where drops
+    // can drift across the line of sight, keep the whole rain field.
+    let shower=mix(1.,smoothstep(0.,0.25,1.-clouds.through),bank_share(ray));
+    if shower<=0. { return clouds; }
     let c=dot(ray,frame.solar.xyz);
     let bow=rain_bow(degrees(acos(clamp(-c,-1.,1.))));
     // Of the rain alone.
@@ -430,7 +454,7 @@ fn billows_rain(ray:vec3f, end:f32, dice:f32)->Billows {
         if high<0. { break; }
         let place=deck_place(ray.xz*middle,high);
         let quilt=quilt_at(ray.xz*middle,high);
-        let all=rain_at(quilt,place);
+        let all=shower*rain_at(quilt,place);
         if all>1e-6 {
             let cell=deck_at(quilt,place);
             let sun=exp(-cell.g);

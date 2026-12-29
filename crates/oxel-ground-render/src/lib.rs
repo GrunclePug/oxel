@@ -1589,8 +1589,11 @@ impl Renderer {
         if let Some(globe) = &s.globe {
             gains = exposure::aloft(
                 gains,
-                light.gained,
+                &light,
+                globe.sun,
+                globe.radius,
                 globe.share() as f32,
+                globe.height,
                 &s.settings.picture.finish,
             );
             light = globe.light(light);
