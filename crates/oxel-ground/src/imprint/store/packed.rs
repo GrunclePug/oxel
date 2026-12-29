@@ -189,11 +189,14 @@ impl Saved {
 
 impl Imprints {
     pub(crate) fn capture(&mut self, key: Key) -> Option<Saved> {
-        self.store.dirty.remove(&key);
-        let tile = self.store.tiles.get(&key)?;
+        let changed = self.store.dirty.remove(&key);
+        let tile = self.store.tiles.get_mut(&key)?;
+        if changed || !self.store.attached {
+            tile.saved_at = [tile.time, tile.rained];
+        }
         Some(Saved {
             cells: tile.cells.clone(),
-            followed: [tile.time, tile.rained],
+            followed: tile.saved_at,
             origin: self.store.origin,
         })
     }
@@ -383,6 +386,41 @@ mod tests {
         saved.cells.pop();
         saved.cells[0].pressed = f64::NAN;
         assert!(Saved::decode(&saved.encode()?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn dry_checks_keep_the_last_print_band_and_its_cells() -> io::Result<()> {
+        let mut w = crate::Domain::new_empty(|_: [f64; 2]| crate::Column {
+            soil: [0., 0., 0.35, 0.],
+            ..Default::default()
+        });
+        let key = [0, 0];
+        let ground = w.physics_cell(key);
+        let map = &mut w.bed.map;
+        map.imprints.attach(None, 0.);
+        map.imprints
+            .press_sample(key, &ground, 17, Texel::new(-0.01, 0.4));
+        let first = map.imprints.capture(key).unwrap();
+        // A new ground edit can ask for this same band after many dry
+        // checks, while the writer still has the previous snapshot.
+        for t in 1..=60 {
+            map.imprints.store.due.insert(key, f64::from(t));
+            crate::imprint::flush(map, None, f64::from(t), 1., 0.);
+            assert!(!map.imprints.dirty(key));
+        }
+        assert_eq!(map.imprints.clock(), [60., 0.]);
+        let dry = map.imprints.capture(key).unwrap();
+        assert_eq!(first.cells.as_ptr(), dry.cells.as_ptr());
+        assert_eq!(first.encode()?, dry.encode()?);
+        // A small amount of rain matters before it changes the veil.
+        map.imprints.store.due.insert(key, 61.);
+        crate::imprint::flush(map, None, 61., 1., 1e-6);
+        assert!(map.imprints.dirty(key));
+        let wet = map.imprints.capture(key).unwrap();
+        assert_eq!(dry.cells[0].veil, wet.cells[0].veil);
+        assert_ne!(first.encode()?, wet.encode()?);
+        assert_eq!(first.encode()?, dry.encode()?);
         Ok(())
     }
 }

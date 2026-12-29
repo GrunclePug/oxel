@@ -80,7 +80,7 @@ impl Veil {
 }
 
 /// The part of a print in one cell, without its shape.
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Held {
     pub host: Host,
     /// Its own material below it: loose mineral, or snow as water (m).

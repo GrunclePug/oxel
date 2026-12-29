@@ -135,6 +135,11 @@ pub(super) struct Tile {
     /// Time and total rain when it was last looked at.
     time: f64,
     rained: f64,
+    // Keep the band's clock stable across dry checks, even if ground
+    // activity asks for a new snapshot of this unchanged print.
+    #[cfg(feature = "store")]
+    #[serde(skip)]
+    saved_at: [f64; 2],
     /// Serial of the atlas at the last pass that found its ground resident.
     seen: u64,
     /// Cells where shapes lay when the atlas was last told.
@@ -151,6 +156,8 @@ impl Tile {
             turned: 0,
             time,
             rained,
+            #[cfg(feature = "store")]
+            saved_at: [time, rained],
             seen: 0,
             shapes: CellMask::default(),
         }
@@ -233,7 +240,7 @@ impl Tile {
         [time, rained]: [f64; 2],
         near: impl Iterator<Item = (Location, f64)>,
         next: u64,
-    ) -> Rest {
+    ) -> (Rest, bool) {
         let corner = Location::at_cell(key[0] * SIDE as i128, key[1] * SIDE as i128);
         let near: Vec<[f64; 3]> = near
             .map(|(p, r)| (corner.relative_to(p), r))
@@ -242,8 +249,11 @@ impl Tile {
         let (seconds, rain) = (time - self.time, rained - self.rained);
         (self.time, self.rained) = (time, rained);
         let mut rest = Rest::Still;
+        let mut changed = false;
         let mut i = 0;
-        while let Some(cell) = self.cells.get_mut(i) {
+        // A dry look must not detach the whole array from its writer.
+        while let Some(cell) = self.cells.get(i) {
+            let mut held = cell.held;
             let at = usize::from(cell.at);
             // A sleeping tile leaves its melting to whoever asks.
             let ground = if patch.active {
@@ -258,27 +268,33 @@ impl Tile {
                 let [x, z] = [at % SIDE, at / SIDE].map(|v| (v as f64 + 0.5) * crate::CELL);
                 // What a tyre moves while it is still there is its print.
                 if near.iter().any(|&[dx, dz, r]| (dx + x).hypot(dz + z) < r) {
-                    cell.held.settle_on(&ground);
+                    held.settle_on(&ground);
                     rest = Rest::Moving;
                 }
             }
             let deep = f64::from(cell.span[0]) * f64::from(SPAN_M);
-            let (veil, moves) = cell.held.follow(&ground, seconds, rain, deep);
+            let (veil, moves) = held.follow(&ground, seconds, rain, deep);
             if moves < rest {
                 rest = moves;
             }
-            if cell.held.is_gone() {
+            if held.is_gone() {
+                changed = true;
                 self.drop_cell(i, next);
                 continue;
             }
-            if veil != cell.veil {
-                (cell.veil, cell.veiled) = (veil, next);
-                self.stamp = next;
-                self.turn(at, next);
+            if held != cell.held || veil != cell.veil {
+                changed = true;
+                let cell = &mut self.cells[i];
+                cell.held = held;
+                if veil != cell.veil {
+                    (cell.veil, cell.veiled) = (veil, next);
+                    self.stamp = next;
+                    self.turn(at, next);
+                }
             }
             i += 1;
         }
-        rest
+        (rest, changed)
     }
     fn drop_cell(&mut self, i: usize, next: u64) {
         let gone = self.cells.swap_remove(i);
@@ -541,7 +557,7 @@ impl Store {
                     *map.ids.get(&key)?,
                     tile.cells.len(),
                     tile,
-                    Rest::Still,
+                    (Rest::Still, false),
                 ))
             })
             .collect();
@@ -560,9 +576,9 @@ impl Store {
                 )
             })
             .collect();
-        for (key, gone, empty, stamp, rest) in ends {
+        for (key, gone, empty, stamp, (rest, _changed)) in ends {
             #[cfg(feature = "store")]
-            if self.attached {
+            if self.attached && _changed {
                 self.dirty.insert(key);
             }
             self.held -= gone;
