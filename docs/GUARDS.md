@@ -439,6 +439,7 @@ cargo run --profile play --locked --offline -p oxel-walker --features draw --exa
 | oxel-lab | `a_walker_goes_up_over_a_landing_and_down_the_other_flight`, `somebody_walking_towards_a_low_beam_stoops_in_time`, `under_a_ceiling_the_head_stays_low_until_it_is_clear` | Climb and descend the garden stairs, stoop without a key at 1.65 m, release Q inside a 1.38 m tunnel and stand up outside. |
 | oxel-lab | `space_and_a_step_forward_mount_a_waist_high_ledge` | One jump against a 0.95 m ledge puts both feet on top. |
 | oxel-walker | `a_hand_and_the_ledge_get_opposite_impulses`, `hands_need_a_free_palm_and_a_lip_in_reach` | Account for support before the first boot lands at 30, 60 and 144 Hz. No hand force when both hands are occupied, the surface is slick or the wall too high. |
+| oxel-camera, oxel-lab | `a_thin_overhead_bar_does_not_pull_in_the_camera_while_walls_and_roofs_do`, `the_chase_camera_ignores_the_clearance_bar_and_respects_walls_and_roofs` | Walk on foot and drive under the 2.03 m clearance bar (and a vehicle gantry) without pulling the chase camera in, while keeping the eye on the player's side of a wall and clear under a tunnel roof with elapsed-time easing at 30, 60 and 144 Hz. |
 
 ## Wind and water
 

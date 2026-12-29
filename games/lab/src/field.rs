@@ -715,6 +715,12 @@ impl Field {
             self.crafts[i].1.attend(Some(worker));
         }
     }
+    /// Put the player's craft at a known position and heading for focused tests.
+    #[cfg(test)]
+    pub(crate) fn place_helm(&mut self, at: Location, yaw: f64) {
+        self.crafts[self.helm].1.place(&mut self.world, at, yaw);
+        self.look();
+    }
     /// Lets the wood of a new world be as it is tuned from the first look on.
     pub fn grow(&mut self) {
         if let Some(woods) = &mut self.woods {

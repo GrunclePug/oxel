@@ -262,4 +262,151 @@ mod tests {
         );
         assert!(camera.target.relative_to(take.game.here().at)[0].abs() < 0.3);
     }
+
+    #[test]
+    fn the_chase_camera_ignores_the_clearance_bar_and_respects_walls_and_roofs() {
+        let on_playground = |craft: Option<&str>, at: [f64; 3], yaw: f64, pitch: f64| {
+            let mut args = vec!["test", "--map", "playground", "--site", "clearance"];
+            if let Some(key) = craft {
+                args.extend(["--craft", key]);
+            }
+            let opts = Options::parse_from(args);
+            let site = opts.site().unwrap();
+            let mut field = Field::new(opts.map, site, opts.seed, opts.craft);
+            field.place_helm(oxel_ground::Location::new(at[0], at[1], at[2]), yaw);
+            let mut game = Game::new(&opts, site, &mut field);
+            game.desk.camera.yaw = yaw;
+            game.desk.camera.pitch = pitch;
+            game.desk.camera.align = false;
+            Take { game, field }
+        };
+        let step_one = |take: &mut Take, dt: f64| {
+            let asked = take.game.commands([1280, 720], |_| 0.);
+            take.field.command(asked);
+            take.field.step(dt);
+            take.game.watch(&mut take.field, dt);
+        };
+
+        let mut wall_at_half = Vec::new();
+        for rate in [30.0_f64, 60., 144.] {
+            let dt = 1. / rate;
+
+            // 1. Walk on foot under the 2.03 m stand_bar at [7, 4]: chase range stays steady.
+            let mut take = on_playground(None, [7., 0., 0.], 0., 0.32);
+            let start_range = take.game.desk.camera.range;
+            take.game.desk.control.throttle = 1.;
+            let mut min_range = f64::INFINITY;
+            for _ in 0..(4.8 * rate).round() as usize {
+                step_one(&mut take, dt);
+                min_range = min_range.min(take.game.view().range);
+            }
+            let end_z = take.game.here().at.relative_to(oxel_ground::Location::ZERO)[2];
+            assert!(
+                end_z > 6.8,
+                "walker only reached z={end_z:.2} m at {rate} Hz"
+            );
+            assert!(
+                min_range >= start_range - 0.1,
+                "clearance bar pulled camera from {start_range:.2} to {min_range:.2} m at {rate} Hz"
+            );
+
+            // 2. Walk on foot through the 2.03 m stand_tube roof at [11, 4] towards open yard:
+            // measure only once clear of stoop_tube (z < 3.0) so only stand_tube can pull in.
+            let mut take = on_playground(None, [11., 0., 6.0], std::f64::consts::PI, 0.32);
+            take.game.desk.control.throttle = 1.;
+            let mut min_tube = f64::INFINITY;
+            for _ in 0..(5.8 * rate).round() as usize {
+                step_one(&mut take, dt);
+                let z = take.game.here().at.relative_to(oxel_ground::Location::ZERO)[2];
+                if z < 3.0 {
+                    min_tube = min_tube.min(take.game.view().range);
+                }
+            }
+            let tube_z = take.game.here().at.relative_to(oxel_ground::Location::ZERO)[2];
+            assert!(
+                tube_z < -1.8,
+                "walker only reached z={tube_z:.2} m leaving stand_tube at {rate} Hz"
+            );
+            assert!(
+                min_tube < start_range - 0.8,
+                "stand_tube roof did not pull camera in: min {min_tube:.2} m at {rate} Hz"
+            );
+            assert!(
+                take.game.view().range > start_range - 0.3,
+                "camera did not recover after leaving stand_tube: {:.2} m at {rate} Hz",
+                take.game.view().range
+            );
+
+            // 3. Wall behind the player (wall2 at [-23, 16], front face at z = 16.125):
+            // eye stays on the player's side and eases back out by elapsed time.
+            let mut take = on_playground(None, [-23., 0., 17.8], 0., 0.15);
+            for _ in 0..(0.6 * rate).round() as usize {
+                step_one(&mut take, dt);
+                let eye_z = take
+                    .game
+                    .view()
+                    .eye()
+                    .relative_to(oxel_ground::Location::ZERO)[2];
+                assert!(
+                    eye_z > 16.15,
+                    "camera went behind wall2: eye_z={eye_z:.3} at {rate} Hz"
+                );
+            }
+            let pressed = take.game.view().range;
+            assert!(
+                pressed < 1.8,
+                "wall2 did not pull camera in: {pressed:.2} m at {rate} Hz"
+            );
+            take.game.desk.control.throttle = 1.;
+            let mut range_half = 0.;
+            for step in 0..(2.6 * rate).round() as usize {
+                step_one(&mut take, dt);
+                let eye_z = take
+                    .game
+                    .view()
+                    .eye()
+                    .relative_to(oxel_ground::Location::ZERO)[2];
+                assert!(
+                    eye_z > 16.15,
+                    "camera crossed wall2 while leaving: eye_z={eye_z:.3} at {rate} Hz"
+                );
+                if step + 1 == (1.8 * rate).round() as usize {
+                    range_half = take.game.view().range;
+                }
+            }
+            assert!(
+                range_half > pressed + 0.5 && take.game.view().range > start_range - 0.3,
+                "wall2 release failed: {pressed:.2} -> {range_half:.2} -> {:.2} at {rate} Hz",
+                take.game.view().range
+            );
+            wall_at_half.push(range_half);
+        }
+        assert!(
+            (wall_at_half[0] - wall_at_half[2]).abs() < 0.25
+                && (wall_at_half[1] - wall_at_half[2]).abs() < 0.18,
+            "wall2 easing diverged across rates: {wall_at_half:?}"
+        );
+
+        // 4. Vehicle (motorcycle) driving under the 2.03 m stand_bar at [7, 4]: range stays steady.
+        let mut take = on_playground(Some("motorcycle"), [7., 0., -2.], 0., 0.38);
+        let bike_range = take.game.desk.camera.range;
+        take.game.desk.control.throttle = 0.22;
+        let mut min_bike = f64::INFINITY;
+        for _ in 0..180 {
+            step_one(&mut take, 1. / 60.);
+            min_bike = min_bike.min(take.game.view().range);
+            if take.game.here().at.relative_to(oxel_ground::Location::ZERO)[2] > 7.4 {
+                break;
+            }
+        }
+        let bike_z = take.game.here().at.relative_to(oxel_ground::Location::ZERO)[2];
+        assert!(
+            bike_z > 7.2,
+            "motorcycle only reached z={bike_z:.2} m under stand_bar"
+        );
+        assert!(
+            min_bike >= bike_range - 0.15,
+            "stand_bar pulled motorcycle camera from {bike_range:.2} to {min_bike:.2} m"
+        );
+    }
 }
