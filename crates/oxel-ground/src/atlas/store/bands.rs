@@ -381,7 +381,7 @@ pub(super) fn encode(base: &Original, saved: &Tile) -> io::Result<Bands> {
     balance::insert(&mut bands, &stocks)?;
     bands.insert(META, meta);
     if let Some(prints) = &saved.prints {
-        bands.insert(PRINTS, prints.encode()?);
+        bands.insert(PRINTS, prints.on_ground(&exact.data)?);
     }
     let header = far::Header::measure(base.bed(), archive);
     saved.page.get_or_init(|| header.sample(archive));
