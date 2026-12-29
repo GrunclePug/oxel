@@ -155,7 +155,7 @@ impl Check {
             for x in [x0, x1 + 1] {
                 for z in [z0, z1 + 1] {
                     let [dx, _, dz] = Location::at_cell(16 * x, 16 * z).relative_to(at);
-                    self.farthest = self.farthest.max(dx.hypot(dz));
+                    self.farthest = self.farthest.max(libm::hypot(dx, dz));
                 }
             }
             ensure!(self.farthest <= 20., "view extends beyond 20 m");
