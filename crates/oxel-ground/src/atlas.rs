@@ -607,27 +607,21 @@ impl Patch {
         let (n, m) = (SIDE >> level, self.n());
         let old = std::mem::replace(&mut self.slid, vec![0.; n * n]);
         let from = self.level;
-        let pairs = (0..SIDE * SIDE).filter(|_| self.soil_active).map(|k| {
+        let all_pairs = (0..SIDE * SIDE).map(|k| {
             let (i, j) = (k % SIDE, k / SIDE);
             [
                 (j >> from) * m + (i >> from),
                 (j >> level) * n + (i >> level),
             ]
         });
-        for [a, b] in pairs.clone() {
-            self.slid[b] = self.slid[b].max(old[a]);
+        if old.iter().any(|&v| v > 0.) {
+            for [a, b] in all_pairs.clone() {
+                self.slid[b] = self.slid[b].max(old[a]);
+            }
         }
+        let pairs = all_pairs.clone().filter(|_| self.soil_active);
         let mut rubble = self.rubble.at_level(n * n, pairs);
-        rubble.grows_from(
-            &self.rubble,
-            (0..SIDE * SIDE).map(|k| {
-                let (i, j) = (k % SIDE, k / SIDE);
-                [
-                    (j >> from) * m + (i >> from),
-                    (j >> level) * n + (i >> level),
-                ]
-            }),
-        );
+        rubble.grows_from(&self.rubble, all_pairs);
         self.rubble = rubble;
         self.snow_released = snow;
         while self.level < level {

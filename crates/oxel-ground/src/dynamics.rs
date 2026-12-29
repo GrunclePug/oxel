@@ -1173,9 +1173,19 @@ impl Dynamics {
         #[cfg(test)]
         let begin = std::time::Instant::now();
         self.network.build(map);
-        self.fluid
-            .get_or_insert_with(|| Box::new(fluid::Fluid::new(self.paused)))
-            .advance(map, &self.network, truck, dt, d);
+        let fluid = self
+            .fluid
+            .get_or_insert_with(|| Box::new(fluid::Fluid::new(self.paused)));
+        fluid.advance(
+            map,
+            &self.network,
+            truck,
+            dt,
+            d,
+            &self.bank.params,
+            &self.bank.soil,
+            &mut self.bank.asked,
+        );
         #[cfg(test)]
         {
             self.durations[2] += begin.elapsed();
@@ -2149,8 +2159,20 @@ mod tests {
         let mut graph = Network::default();
         let mut d = Diagnostics::default();
         graph.build(&mut map);
+        let bank = bank::BankParams::default();
+        let soil = oxel_soil::SoilParams::default();
+        let mut asked = Vec::new();
         for _ in 0..2 {
-            flow.advance(&mut map, &graph, crate::Location::ZERO, 1. / 60., &mut d);
+            flow.advance(
+                &mut map,
+                &graph,
+                crate::Location::ZERO,
+                1. / 60.,
+                &mut d,
+                &bank,
+                &soil,
+                &mut asked,
+            );
         }
         assert!(map.patches[mid].data[8 * 16].env.water.depth > 0.);
         assert!(map.patches[mid].film.any());
