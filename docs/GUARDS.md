@@ -558,6 +558,10 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 
 - `shared_rut_width_is_continuous_in_load_share` in `oxel-vehicle --lib` and `rut::grazing_second_rut_wall_does_not_halve_contact_width` in `oxel-vehicle --test pickup` check that opposing rut-wall contacts partition tread width continuously by normal-load share instead of halving the dominant patch's width when a grazing second contact appears.
 
+### Continuous soil slide limit
+
+- `dynamics::tests::slide_start_follows_acceleration_not_step_length` in `oxel-ground --lib` checks that slide initiation follows excess acceleration (`6 mm/s²`, so `0.012 m/s²` starts sliding and `0.003 m/s²` stays at rest across 30, 60, 144, 240 and 288 Hz), that the creep deadband fades continuously to zero without a flux step, and that volume is conserved.
+
 ### Low range in saturated mud
 
 - `cargo test -p oxel-vehicle --test traffic low_range_` compares the fuel used with the loose-ground throttle cut fitted and removed. Off, Some and Full must all let the tread clear with the reduction engaged. Full must still intervene in high range. `low_range_keeps_the_selected_countersteer` catches the throttle override accidentally switching off steering correction during a slide. Run both solvers at 30, 60 and 144 Hz.
