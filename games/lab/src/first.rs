@@ -70,6 +70,7 @@ struct Frame {
 }
 
 pub struct First {
+    pub meter: oxel_ground_render::Meter,
     pipeline: RenderPipeline,
     frame: Buffer,
     group: BindGroup,
@@ -142,6 +143,7 @@ impl First {
                 }],
             });
             Self {
+                meter: oxel_ground_render::Meter::live(gpu),
                 pipeline,
                 frame,
                 group,
@@ -243,6 +245,7 @@ impl First {
         }
         let mut pass = commands.begin_render_pass(&RenderPassDescriptor {
             label: Some("First picture"),
+            timestamp_writes: self.meter.pass("First picture"),
             color_attachments: &[Some(RenderPassColorAttachment {
                 view,
                 depth_slice: None,

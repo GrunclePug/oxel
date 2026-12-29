@@ -128,6 +128,7 @@ pub struct Desk {
     /// Simulated seconds per real second.
     pub rate: f32,
     pub sim_ms: f32,
+    pub timings: crate::stats::Timings,
     pub visibility: oxel_ground_render::Visibility,
     /// Ticks a second that the player wants, None for what the machine can do, and
     /// how many there are.
@@ -442,6 +443,7 @@ impl Desk {
             debt: 0,
             rate: 1.,
             sim_ms: 0.,
+            timings: Default::default(),
             visibility: Default::default(),
             ticks: opts.ticks,
             ran: opts.ticks.unwrap_or(1. / STEP),
@@ -808,6 +810,7 @@ impl Desk {
             Key::T => self.cycle_tyre(),
             Key::V => self.view = (self.view + 1) % MODES.len() as u8,
             Key::H => self.hud = !self.hud,
+            Key::F3 => self.timings.reset(),
             Key::C => self.next_view(),
             Key::R => {
                 if shift {

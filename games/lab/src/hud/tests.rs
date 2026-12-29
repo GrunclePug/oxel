@@ -1291,3 +1291,66 @@ fn both_pedals_work_at_once() {
     let c = d.advance().unwrap();
     assert!(c.throttle == 1. && !c.handbrake && c.brake, "{c:?}");
 }
+
+#[test]
+fn telemetry_shows_frame_times_and_a_reset_on_small_screens() {
+    let mut d = Driver::on("grounds");
+    d.input(tap(Key::Tab));
+    for size in [SIZE, [1280, 720], [640, 400]] {
+        let labels = d.reads(vec![], size);
+        for name in [
+            "Reset", "Mean", "Median", "p95", "p99", "Worst", "Frame", "Step CPU", "Draw CPU",
+            "GPU",
+        ] {
+            assert!(
+                labels.iter().any(|s| s == name),
+                "missing {name} at {size:?}: {labels:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn telemetry_button_and_key_start_a_fresh_clock_without_resetting_the_world() {
+    use std::time::{Duration, Instant};
+    let mut d = Driver::on("grounds");
+    d.input(tap(Key::Tab));
+    let epoch = d.field.report.epoch;
+    for keyboard in [true, false] {
+        let t = &mut d.game.desk.timings;
+        let now = Instant::now();
+        for dt in [0, 33] {
+            t.present(
+                now + Duration::from_millis(dt),
+                Default::default(),
+                3.,
+                ("Draw", 3.),
+            );
+        }
+        assert_eq!(t.stats().frame_ms.samples, 1);
+        if keyboard {
+            d.input(tap(Key::F3));
+        } else {
+            let pos = texts(&mut d, SIZE)
+                .into_iter()
+                .find(|(s, _)| s == "Reset")
+                .unwrap()
+                .1
+                .center();
+            for pressed in [true, false] {
+                d.input(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: PointerButton::Primary,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+            }
+        }
+        assert_eq!(d.game.desk.timings.stats().frame_ms.samples, 0);
+        assert_eq!(d.field.report.epoch, epoch);
+        assert_eq!(d.hud.panel, Some(Panel::Telemetry));
+    }
+}

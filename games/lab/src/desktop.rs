@@ -9,6 +9,7 @@ use crate::{
     options::Options,
     pad::Reader,
     stage::{Picture, begin},
+    stats::Timings,
     tuning::Habits,
 };
 use anyhow::Result;
@@ -18,12 +19,13 @@ use oxel_ground::systems::{
     cores,
     params::{Order, Value},
 };
-use oxel_ground_render::{Gpu, texture};
+use oxel_ground_render::{Gpu, Meter, texture};
 use oxel_plants_render::Nursery;
 use oxel_window::{Pace, Screen};
+use serde_json::Value as Json;
 use std::{
     fs::File,
-    io::Write,
+    io::{BufWriter, Write},
     mem::replace,
     panic::resume_unwind,
     sync::{
@@ -147,6 +149,9 @@ impl Application {
                 }
                 Phase::Playing(mut play) => {
                     play.note();
+                    if let Err(error) = play.finish_log(&gpu) {
+                        eprintln!("Could not finish the session log: {error}");
+                    }
                     let mut stage = play.stage;
                     let _graphics = Making::start("lab-release", move || {
                         stage.rest();
@@ -282,6 +287,42 @@ struct Opening {
     steps: Arc<Steps>,
     play: Option<Making<Result<Play>>>,
 }
+/// Keep one row open so even a short session can attach the final GPU
+/// results to a picture without breaking readers that expect JSON lines.
+struct Log {
+    file: BufWriter<File>,
+    last: Option<Json>,
+}
+impl Log {
+    fn push(&mut self, next: Option<Json>) -> Result<()> {
+        if let Some(record) = replace(&mut self.last, next) {
+            anyhow::ensure!(
+                crate::trace::finite(&record),
+                "Nonfinite desktop measurement"
+            );
+            writeln!(self.file, "{record}")?;
+            self.file.flush()?;
+        }
+        Ok(())
+    }
+}
+
+fn read_gpu(meter: &mut Meter, timings: &mut Timings, mut row: Option<&mut Json>) {
+    meter.collect(|id, submitted, total, pass| {
+        timings.gpu(id, submitted, total, pass);
+        if let Some(row) = &mut row {
+            let samples = &mut row["gpu_samples"];
+            if samples.is_null() {
+                *samples = Json::Array(Vec::new());
+            }
+            samples
+                .as_array_mut()
+                .expect("the GPU samples are a list")
+                .push(serde_json::json!({ "picture":id, "ms":total, "longest":pass }));
+        }
+    });
+}
+
 /// The game, once there is a world to draw.
 struct Play {
     sound: crate::sound::Output,
@@ -292,7 +333,7 @@ struct Play {
     travels: Travels,
     rate_start: Instant,
     frames: u32,
-    log: Option<File>,
+    log: Option<Log>,
     /// Size of the panels in the last frame.
     zoom: f32,
     /// What is on the disk, and what the command line says instead.
@@ -368,6 +409,7 @@ impl Session {
 
     fn draw(&mut self) -> Result<()> {
         crate::memory::check()?;
+        let acquire = Instant::now();
         let Some(image) = self.screen.acquire()? else {
             return Ok(());
         };
@@ -415,17 +457,71 @@ impl Session {
             play.frames = 0;
             play.rate_start = now;
         }
-        let (taken, record) = play.paint(&self.gpu, &mut encoder, &target, size, Some(elapsed))?;
+        let number = play.game.desk.timings.next();
+        let detailed = play.log.is_some()
+            || play.game.desk.hud && self.display.hud.panel == Some(crate::hud::Panel::Telemetry);
+        let (taken, motion, mut record) = play.paint(
+            &self.gpu,
+            &mut encoder,
+            &target,
+            size,
+            Some(elapsed),
+            detailed,
+        )?;
         let drawn = Instant::now();
-        self.display
-            .paint(&self.gpu, encoder, &target, size, overlay);
+        let submission = self.display.paint_timed(
+            &self.gpu,
+            encoder,
+            &target,
+            size,
+            overlay,
+            Some(play.stage.meter()),
+        );
+        let submitted = Instant::now();
         self.screen.present(&self.gpu.queue, image);
+        let presented = Instant::now();
+        let ms = |span: Duration| span.as_secs_f64() * 1000.;
+        let meter = play.stage.meter();
+        let passes = meter.cpu_ms();
+        let main = [
+            ("Acquire", ms(now - acquire)),
+            ("Interface", ms(asked - now)),
+            ("World", ms(taken - asked)),
+            (
+                "Scene",
+                if passes.is_empty() {
+                    ms(drawn - taken)
+                } else {
+                    0.
+                },
+            ),
+            ("Instruments", ms(submitted - drawn - submission)),
+            ("Submit", ms(submission)),
+            ("Present", ms(presented - submitted)),
+        ];
+        let longest = main
+            .iter()
+            .chain(passes)
+            .copied()
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .expect("the window always has laps");
+        let stats = &mut play.game.desk.timings;
+        stats.present(presented, motion, ms(submitted - now), longest);
+        read_gpu(meter, stats, record.as_mut());
         if play.options.start_within.is_none() {
             play.stage.presented();
         }
-        if let (Some(file), Some(mut record)) = (&mut play.log, record) {
+        if let (Some(log), Some(mut record)) = (&mut play.log, record) {
             // Processor time of this frame: panels, world, scene and submission.
-            let marks = [now, asked, taken, drawn, Instant::now()];
+            let marks = [now, asked, taken, drawn, presented];
+            let snapshot = stats.stats();
+            record["picture"] = number.into();
+            record["present_ms"] = snapshot.motion.real_ms.into();
+            record["acquire_ms"] = ms(now - acquire).into();
+            record["instruments_ms"] = ms(submitted - drawn - submission).into();
+            record["submit_ms"] = ms(submission).into();
+            record["present_call_ms"] = ms(presented - submitted).into();
+            record["timing"] = serde_json::to_value(snapshot)?;
             let costs = marks
                 .windows(2)
                 .map(|w| 1000. * (w[1] - w[0]).as_secs_f64());
@@ -434,11 +530,7 @@ impl Session {
             if let Drawing::Full(stage) = &play.stage {
                 record["draw_ms"] = serde_json::to_value(stage.renderer.meter.cpu_ms())?;
             }
-            anyhow::ensure!(
-                crate::trace::finite(&record),
-                "Nonfinite desktop measurement"
-            );
-            writeln!(file, "{record}")?;
+            log.push(Some(record))?;
         }
         Ok(())
     }
@@ -457,6 +549,20 @@ impl Phase {
 }
 
 impl Play {
+    fn finish_log(&mut self, gpu: &Gpu) -> Result<()> {
+        if let Some(log) = &mut self.log
+            && let Some(last) = &mut log.last
+        {
+            let timings = &mut self.game.desk.timings;
+            let meter = self.stage.meter();
+            meter.finish_live(gpu);
+            read_gpu(meter, timings, Some(last));
+            last["timing"] = serde_json::to_value(timings.stats())?;
+            log.push(None)?;
+        }
+        Ok(())
+    }
+
     /// Makes what draws the world while that is made too, and then the first picture, which
     /// takes longer than any after it.
     fn new(
@@ -486,7 +592,15 @@ impl Play {
             travels: Travels::new(options.seed, options.session_log.is_some(), nursery),
             rate_start: Instant::now(),
             frames: 0,
-            log: options.session_log.as_ref().map(File::create).transpose()?,
+            log: options
+                .session_log
+                .as_ref()
+                .map(File::create)
+                .transpose()?
+                .map(|file| Log {
+                    file: BufWriter::new(file),
+                    last: None,
+                }),
             zoom: 1.,
             habits,
             options,
@@ -495,7 +609,7 @@ impl Play {
         let unseen = texture(&gpu.device, "First picture", size, format, usage);
         let mut commands = gpu.device.create_command_encoder(&Default::default());
         let view = unseen.create_view(&Default::default());
-        play.paint(gpu, &mut commands, &view, size, None)?;
+        play.paint(gpu, &mut commands, &view, size, None, false)?;
         gpu.queue.submit([commands.finish()]);
         gpu.wait()?;
         steps.done(Step::Picture);
@@ -568,7 +682,8 @@ impl Play {
         target: &TextureView,
         size: [u32; 2],
         elapsed: Option<f64>,
-    ) -> Result<(Instant, Option<serde_json::Value>)> {
+        detailed: bool,
+    ) -> Result<(Instant, crate::stats::Motion, Option<Json>)> {
         self.live.set_speed(self.game.desk.speed());
         self.live.set_rate(self.game.desk.beat());
         let frame = self.live.frame();
@@ -617,6 +732,11 @@ impl Play {
             lately: &self.game.lately,
             sea: (&shown.wind_sea, shown.wind_flow),
         };
+        if elapsed.is_some() {
+            self.stage
+                .meter()
+                .begin_live(encoder, self.game.desk.timings.next(), detailed);
+        }
         self.stage.draw(
             gpu,
             encoder,
@@ -631,7 +751,15 @@ impl Play {
         }
         let record = (self.log.as_ref().zip(elapsed))
             .map(|(_, elapsed)| crate::trace::desktop(&self.game, &frame, elapsed));
-        Ok((taken, record))
+        let mut motion = crate::stats::Motion {
+            simulated_ms: frame.elapsed * 1000.,
+            ..Default::default()
+        };
+        for report in frame.passed.iter().filter(|r| r.applied.is_some()) {
+            self.game.desk.timings.step(report.step_cpu_ms);
+            motion.steps += 1;
+        }
+        Ok((taken, motion, record))
     }
 
     /// Panels as large as the player likes them. The keys of egui, Ctrl with + and -,

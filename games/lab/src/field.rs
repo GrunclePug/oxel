@@ -231,6 +231,9 @@ pub struct Report {
     pub site: &'static Site,
     /// The driving input of this tick, unless it was paused.
     pub applied: Option<Helm>,
+    /// Wall milliseconds of this step, valid when there is an applied input.
+    /// Unlike the simulation clock these do not shrink in slow motion.
+    pub step_cpu_ms: f64,
     pub crafts: Arc<[Shown]>,
     pub poles: Arc<[poles::Seen]>,
     /// Which of them the player is in.
@@ -475,6 +478,7 @@ impl Field {
                 map,
                 site,
                 applied: None,
+                step_cpu_ms: 0.,
                 crafts: Arc::new([]),
                 poles: Arc::new([]),
                 helm: 0,
@@ -1563,6 +1567,7 @@ impl Simulation for Field {
     }
 
     fn step(&mut self, dt: f64) -> bool {
+        let began = Instant::now();
         if self.files.is_none() {
             return false;
         }
@@ -1653,6 +1658,7 @@ impl Simulation for Field {
             .find_map(|(_, craft)| craft.run(&mut self.world, dt));
         if let Some(goes_on) = run {
             self.report.applied = goes_on.then_some(helm);
+            self.report.step_cpu_ms = began.elapsed().as_secs_f64() * 1000.;
             return goes_on;
         }
         if let Some(to) = self.crafts[self.helm].1.change() {
@@ -1757,6 +1763,7 @@ impl Simulation for Field {
         self.stir_clouds(dt);
         self.report.applied = Some(helm);
         self.due = self.features.coats.then_some(dt);
+        self.report.step_cpu_ms = began.elapsed().as_secs_f64() * 1000.;
         true
     }
 

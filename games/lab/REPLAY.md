@@ -122,6 +122,17 @@ around it. Use `loose-ground-run.json` for the rally car and six-wheeler,
 which are already beyond the rock when the others need to reverse.
 Both drives take 1141 frames.
 
+## Desktop timings
+
+Open Telemetry with `Tab`. Each clock keeps its own distribution until **Reset** or `F3`. The next picture sets the starting time. Counts are strictly over each budget, so a 60 ms interval appears in all three counts. The last long interval is over 16.7 ms, timed from reset. A CPU lap is named only if it took more than half the interval. The last GPU span over 16.7 ms and its longest measured pass are listed separately at the time that picture was submitted. CPU and GPU work overlap, and a queue can delay one picture with work from another.
+
+- **Frame** measures the interval between successive returns from presenting a picture to the window. A compositor may show it later. **Draw CPU** covers the main thread from image acquisition through submission, including the panels and any driver wait in submission. It excludes waiting to acquire the image and the present call.
+- **Step CPU** measures each simulation step in wall milliseconds. A picture may cross zero, one or several steps. **Sim** measures time between the two moments drawn, including the fraction between steps. It stops during a pause.
+- **GPU** spans the scene and instruments on the card. It is blank without timestamp support. Results arrive in batches of eight without waiting for the GPU. Late samples from before reset are ignored. With the panel closed and no log, only the total is timed, using the first and last passes when the card lacks timestamps outside passes.
+- **1% low** is frames per second over the slowest one percent of the intervals, rounding the count up. Means and maxima are exact. Medians, nearest-rank p95 and p99 and partial buckets for 1% low use the mean within each bucket. With just one frame in the tail, 1% low uses its exact time. Buckets are a microsecond wide up to 512 µs and at most 0.4% wide after that.
+
+`--session-log FILE` writes one JSON line per picture. `timing` holds the same statistics, including `motion`, `over_ms` in budget order and, when present, `last_long` and `last_gpu_long`. `picture` continues across resets. `present_ms`, `simulated_ms`, `steps`, `step_cpu_ms` (one per step), `blend`, `jumped`, `acquire_ms`, `instruments_ms`, `submit_ms` and `present_call_ms` describe this picture. `dt` is the interval in seconds between acquisitions. When GPU results arrive, `gpu_samples` gives the earlier picture numbers with their spans and longest passes in milliseconds. The writer holds one line open for the final batch. On normal exit it waits up to 100 ms for remaining results. A late or failed measurement is omitted.
+
 ## Films
 
 A still picture hides an effect that changes its shape with every movement of the camera. `--film` shows it. It draws eight neighbouring frames of each effect, or as many as `--length` says, while the camera glides, turns, orbits and comes nearer, at the pace of someone who walks (1.4 m/s, 40° a second) and of someone who drives (15 m/s, 120° a second).
