@@ -5,7 +5,7 @@ use crate::{Key, Window};
 use oxel_ground::{Imprints, Texel};
 use std::{collections::BTreeMap, sync::mpsc};
 
-pub(super) type Sample = Result<(usize, Window, Arc<Imprints>)>;
+pub(super) type Sample = Result<(usize, Window, Location, Arc<Imprints>)>;
 pub(super) const FINISH: [(&str, usize); 2] = [("brake", HZ_NET), ("hold", 12 * HZ_NET)];
 const N: usize = 256 * 256;
 
@@ -122,6 +122,7 @@ pub(super) struct Check {
     times: Vec<f64>,
     held: f64,
     contacts: usize,
+    farthest: f64,
 }
 
 pub(super) fn channel(n: usize) -> (mpsc::Sender<Sample>, Check) {
@@ -134,6 +135,7 @@ pub(super) fn channel(n: usize) -> (mpsc::Sender<Sample>, Check) {
             times: vec![0.],
             held: 0.,
             contacts: 0,
+            farthest: 0.,
         },
     )
 }
@@ -146,7 +148,17 @@ impl Check {
         }
         let mut seen = 0u16;
         for _ in 0..self.seats.len() {
-            let (i, area, picture) = self.from.recv_timeout(Duration::from_secs(45))??;
+            let (i, area, at, picture) = self.from.recv_timeout(Duration::from_secs(45))??;
+            // Check all four outer corners against the driver's position.
+            // Then every measured texel belongs to the near view.
+            let [[x0, z0], [x1, z1]] = area.corners();
+            for x in [x0, x1 + 1] {
+                for z in [z0, z1 + 1] {
+                    let [dx, _, dz] = Location::at_cell(16 * x, 16 * z).relative_to(at);
+                    self.farthest = self.farthest.max(dx.hypot(dz));
+                }
+            }
+            ensure!(self.farthest <= 20., "view extends beyond 20 m");
             ensure!(seen & (1 << i) == 0, "duplicate seat");
             seen |= 1 << i;
             let s = &mut self.seats[i];
@@ -162,6 +174,7 @@ impl Check {
     }
 
     pub fn report(self) -> Result<()> {
+        println!("farthest corner from any driver {:.3} m", self.farthest);
         println!("contact samples during drive {}/60", self.contacts);
         for (i, s) in self.seats.iter().enumerate() {
             println!(

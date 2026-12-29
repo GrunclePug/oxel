@@ -808,7 +808,7 @@ and moves them with their parts.
 This picture approximates the pattern a visitor sees. It cannot change
 the server's tyre loads, terrain or saved quantities. A process restart
 discards cosmetic pictures. The server saves the physical tyre coats.
-These controls and views use version 7 of PLAY and VIEW. Rebuild both
+These controls and views use version 12 of PLAY and VIEW. Rebuild both
 ends together.
 
 ### Distant vehicles
@@ -923,6 +923,32 @@ newly visible strip even if its root is unchanged. Each compressed page has
 at most 8,192 changes. The connection worker uses zlib level 6. Both
 poses and edits belong to the same tick.
 
+The same window carries the exposed [prints](src/protocol/marks.rs).
+Each connection worker knows which revision the client has for every
+tile. Leaving the window drops that history. On return, the first
+sample starts with a blank tile. A change of exposed material or removal
+of a shape also replaces the tile. A change of cover alone needs just
+the address, flags and four cover bytes per cell.
+
+While the samples travel, [contact ends](../oxel-ground/src/imprint/stroke.rs)
+join successive positions at their actual times. Shape, speed and size
+determine which contacts to join. Short or stationary presses can go
+straight to exact samples. Between replies a live driver also sees the
+local predicted contacts. The next reply replaces that prediction.
+These temporary marks belong only to the picture. The receiver applies
+each correction to its last host samples, never to the predicted marks.
+Neither picture changes the ground solver or the save.
+
+The first pass fixes marks and cover and gives heights within 1 mm.
+A second pass restores the exact quarter-millimetre heights. Small
+patches can fit in a single exact pass. The worker favours nearby tiles,
+then brings overdue changes forward. It keeps one partial tile and one
+cursor per subscribed tile. After one second a stalled change gives way
+to a snapshot. Old pages cannot apply over a newer picture. The worker
+charges the requests and the rest of the reply against 96 kB/s before
+spending the remaining credit on corrections. The bucket holds 100 ms
+of credit. A large ground view can still exceed that allowance by itself.
+
 Wheel centres use millimetre offsets from their exact chassis position.
 Wheel orientations use four signed 16-bit components, normalised on
 receipt. The durable rows stay unrounded. The trace records guest ID,
@@ -966,11 +992,14 @@ at 20 m/s along the dry dirt strip. A second eight-driver formation packs
 four columns in two rows 6 m apart so that all drivers see one another's
 changes. Both formations repeat under 20 mm/h of rain.
 
-The connection workers code each field relative to the preceding view.
-The first sample, a returning tile or a new connection starts from the
-generator. A small change of bed, water and rut fits in a byte. The
-exception row retains all six signed fields. Clients recover the absolute
-samples before handing the view to the game.
+The connection workers code each ground field relative to the preceding
+view. The first sample, a returning tile or a new connection starts from
+the generator. A [range coder](../oxel-systems/src/state/range.rs)
+counts small changes along sorted columns. Exceptional columns and
+samples keep their full signed values. [Print lines](../oxel-ground/src/imprint/store/display/lines.rs)
+use the same coder for differences in mark and height across changed
+cells. A noisy tile can always fall back to dense words. Clients recover
+the absolute samples before handing the view to the game.
 
 The rig has no game renderer. During driving it changes all 256 cosmetic
 bytes per guest twice a second with deterministic, poorly compressible

@@ -134,7 +134,12 @@ fn driver(
             edits += frame.cells.len();
             #[cfg(test)]
             report
-                .send(Ok((i, frame.area, frame.prints.context("missing prints")?)))
+                .send(Ok((
+                    i,
+                    frame.area,
+                    pos,
+                    frame.prints.context("missing prints")?,
+                )))
                 .map_err(|_| anyhow::anyhow!("no print observer"))?;
         }
         let both = (client.received - rx + client.sent - tx) * HZ_NET / count;

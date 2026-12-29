@@ -31,6 +31,15 @@ impl Encoder {
     pub fn writer(models: usize) -> Self {
         Self::start(&[], models)
     }
+
+    /// Continue in an existing packet, after its uncompressed header.
+    pub fn appending(bytes: Vec<u8>, models: usize) -> Self {
+        Self {
+            bytes,
+            ..Self::writer(models)
+        }
+    }
+
     pub fn finish(mut self) -> Vec<u8> {
         self.bytes.extend(self.lo.to_be_bytes());
         self.bytes

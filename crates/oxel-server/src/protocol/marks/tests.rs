@@ -200,7 +200,8 @@ fn a_stalled_connection_keeps_one_bounded_tile_and_serves_the_nearest_first() ->
     let mut tx = Sender::default();
     let motion = tx.begin(&mut plan, area, 1, true);
     assert_eq!(motion.pending.count_ones(), TILES as u32);
-    let body = tx.finish(&plan, area, 4690)?;
+    // Leave just enough credit to begin the nearest tile this turn.
+    let body = tx.finish(&plan, area, tx.credit as usize - 16 - MIN_PART - 1)?;
     let parts: Vec<Part> = state::decode(*b"INKS", 1, &body)?;
     assert_eq!(parts.len(), 1);
     assert_eq!(area.at_slot(parts[0].slot)?, area.centre);

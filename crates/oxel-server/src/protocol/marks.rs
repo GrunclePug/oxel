@@ -10,7 +10,7 @@ const BYTES_PER_SECOND: f64 = 96_000.;
 const BURST: f64 = BYTES_PER_SECOND * 0.1;
 const SNAPSHOT_AFTER: f64 = 1.;
 const MIN_PART: usize = 64;
-const BLOCK: usize = PrintTile::LIMIT + 1;
+const BLOCK: usize = PrintTile::LIMIT;
 const EDGE: usize = crate::visible::WINDOW_TILES;
 const TILES: usize = EDGE * EDGE;
 const _: () = assert!(TILES <= 128);
@@ -188,7 +188,7 @@ impl Sender {
         let tile = &plan.tiles[&key];
         // A small or stationary contact often fits exactly in one reply.
         let revision = tile.revision();
-        let (mut data, fine) = if c.snapshot && c.since.is_some() {
+        let (data, fine) = if c.snapshot && c.since.is_some() {
             (tile.broad(0), 0)
         } else if c.since.is_none() {
             (tile.detail(c.fine), revision)
@@ -197,17 +197,6 @@ impl Sender {
         } else {
             (tile.broad(c.revision), c.fine)
         };
-        if data.len() > 128 {
-            let packed = miniz_oxide::deflate::compress_to_vec_zlib(&data, 3);
-            if packed.len() < data.len() {
-                data = packed;
-                data.push(1);
-            } else {
-                data.push(0);
-            }
-        } else {
-            data.push(0);
-        }
         Some(Sending {
             key,
             revision: tile.revision(),
@@ -237,7 +226,11 @@ impl Sender {
                 slot: area.slot(s.key),
                 last: last.then(|| plan.tiles[&s.key].revision() == s.revision),
                 start: (s.offset == 0).then_some((s.revision, s.time)),
-                bytes: s.data[s.offset..end].to_vec(),
+                bytes: if last && s.offset == 0 {
+                    std::mem::take(&mut s.data)
+                } else {
+                    s.data[s.offset..end].to_vec()
+                },
             });
             s.offset = end;
             available -= n + 32;
@@ -347,23 +340,14 @@ impl Receiver {
                 if t.data.len() + part.bytes.len() > BLOCK {
                     return Err(state::invalid("oversized print fragments"));
                 }
-                t.data.extend(part.bytes);
+                if t.data.is_empty() {
+                    t.data = part.bytes;
+                } else {
+                    t.data.extend(part.bytes);
+                }
                 if let Some(current) = part.last {
                     let t = self.tile.take().expect("last print fragment");
-                    let (&coding, bytes) = t.data.split_last().expect("nonempty print fragment");
-                    let expanded;
-                    let data = match coding {
-                        0 => bytes,
-                        1 => {
-                            expanded = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(
-                                bytes,
-                                PrintTile::LIMIT,
-                            )
-                            .map_err(|_| state::invalid("invalid print compression"))?;
-                            &expanded
-                        }
-                        _ => return Err(state::invalid("invalid print coding")),
-                    };
+                    let data = &t.data;
                     if PrintTile::is_detail(data) != (self.revisions.get(&key) == Some(&t.revision))
                     {
                         return Err(state::invalid("wrong print detail base"));
