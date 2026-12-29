@@ -65,6 +65,16 @@ fn endpoint<'a>(tile: &'a Tile, old: [&Tile; 2], send: &mut Vec<&'a [u8]>, words
 }
 
 impl Batch {
+    pub fn follow(&mut self, donor: &Self, device: &Device) {
+        if self.pipeline.is_none() {
+            if let Some(pipeline) = &donor.pipeline {
+                self.pipeline = Some(pipeline.clone());
+            } else {
+                self.init(device);
+            }
+        }
+    }
+
     pub fn init(&mut self, device: &Device) {
         self.pipeline.get_or_insert_with(|| {
             let module = Gpu::shader(device, LABEL, &[include_str!("blend.wgsl")]);

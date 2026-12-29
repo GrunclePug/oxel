@@ -23,92 +23,125 @@ impl Filter {
                 / 12
     }
 
-    pub(super) fn new(
-        device: &Device,
-        scene: &Scene<'_>,
-        light: &TextureView,
-        [width, height]: [u32; 2],
-        full: bool,
-    ) -> Self {
-        let label = Some("Diffuse filter");
-        let image = || {
-            device
-                .create_texture(&TextureDescriptor {
-                    label,
-                    size: Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: TextureDimension::D2,
-                    format: TextureFormat::Rgba16Float,
-                    usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
+    pub(super) fn compile(device: &Device, full: bool) -> [RenderPipeline; 3] {
+        Self::compile_with(
+            device,
+            full,
+            |device, label, source| {
+                device.create_shader_module(ShaderModuleDescriptor {
+                    label: Some(label),
+                    source: ShaderSource::Wgsl(source.into()),
                 })
-                .create_view(&Default::default())
-        };
-        let geometry = image();
+            },
+            |device, desc| device.create_render_pipeline(desc),
+        )
+    }
+
+    pub(super) fn compile_with(
+        device: &Device,
+        full: bool,
+        mut shader: impl FnMut(&Device, &str, &str) -> ShaderModule,
+        mut pipeline: impl FnMut(&Device, &RenderPipelineDescriptor<'_>) -> RenderPipeline,
+    ) -> [RenderPipeline; 3] {
         let code = format!(
             "const FULL={full};\n{}\n{}",
             include_str!("guide.wgsl"),
             include_str!("wavelet.wgsl")
         );
-        let module = device.create_shader_module(ShaderModuleDescriptor {
-            label,
-            source: ShaderSource::Wgsl(code.into()),
-        });
-        let passes = [
-            ("fine", light),
-            ("medium", scene.normals),
-            ("finish", light),
+        let module = shader(device, "Diffuse filter", &code);
+        let single = [Some(TextureFormat::Rgba16Float.into())];
+        let finish = [
+            Some(composite(true)),
+            Some(TextureFormat::Rgba16Float.into()),
+        ];
+        [
+            ("Diffuse filter fine", "fine"),
+            ("Diffuse filter medium", "medium"),
+            ("Diffuse filter finish", "finish"),
         ]
-        .map(|(name, input)| {
-            let single = [Some(TextureFormat::Rgba16Float.into())];
-            let finish = [
-                Some(composite(true)),
-                Some(TextureFormat::Rgba16Float.into()),
-            ];
-            let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some(name),
-                layout: None,
-                vertex: VertexState {
-                    module: &module,
-                    entry_point: Some("triangle"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
+        .map(|(label, name)| {
+            pipeline(
+                device,
+                &RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: None,
+                    vertex: VertexState {
+                        module: &module,
+                        entry_point: Some("triangle"),
+                        buffers: &[],
+                        compilation_options: Default::default(),
+                    },
+                    primitive: Default::default(),
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    fragment: Some(FragmentState {
+                        module: &module,
+                        entry_point: Some(name),
+                        targets: if name == "finish" { &finish } else { &single },
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(FragmentState {
-                    module: &module,
-                    entry_point: Some(name),
-                    targets: if name == "finish" { &finish } else { &single },
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
-            let views = [input, scene.depth, scene.albedo, &geometry];
-            let entries: [_; 4] = std::array::from_fn(|i| BindGroupEntry {
-                binding: i as u32,
-                resource: BindingResource::TextureView(views[i]),
-            });
-            let group = device.create_bind_group(&BindGroupDescriptor {
+            )
+        })
+    }
+
+    pub(super) fn with_pipelines(
+        device: &Device,
+        pipelines: [RenderPipeline; 3],
+        scene: &Scene<'_>,
+        light: &TextureView,
+        [width, height]: [u32; 2],
+    ) -> Self {
+        let label = Some("Diffuse filter");
+        let geometry = device
+            .create_texture(&TextureDescriptor {
                 label,
-                layout: &pipeline.get_bind_group_layout(0),
-                entries: &entries,
+                size: Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba16Float,
+                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let [fine, medium, finish] = pipelines;
+        let passes =
+            [(fine, light), (medium, scene.normals), (finish, light)].map(|(pipeline, input)| {
+                let views = [input, scene.depth, scene.albedo, &geometry];
+                let entries: [_; 4] = std::array::from_fn(|i| BindGroupEntry {
+                    binding: i as u32,
+                    resource: BindingResource::TextureView(views[i]),
+                });
+                let group = device.create_bind_group(&BindGroupDescriptor {
+                    label,
+                    layout: &pipeline.get_bind_group_layout(0),
+                    entries: &entries,
+                });
+                (pipeline, group)
             });
-            (pipeline, group)
-        });
         Self {
             geometry,
             light: light.clone(),
             normal: scene.normals.clone(),
             passes,
         }
+    }
+
+    pub(super) fn new(
+        device: &Device,
+        scene: &Scene<'_>,
+        light: &TextureView,
+        size: [u32; 2],
+        full: bool,
+    ) -> Self {
+        Self::with_pipelines(device, Self::compile(device, full), scene, light, size)
     }
 
     /// Use in place of the world normal for the opaque draw. Write the

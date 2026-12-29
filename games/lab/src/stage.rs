@@ -20,7 +20,7 @@ use oxel_ground::{
 };
 use oxel_ground_render::{
     Actors, Casters, Churn, Flame, Gpu, Kit, Light, MeshUpload, OCCLUDERS, Occluder, Part,
-    Renderer, Scene, Settings, Skylight, Solids, Style, Sun, Wake, crowd_floor::Growth,
+    Renderer, Scene, Settings, Skylight, Solids, Style, Wake, crowd_floor::Growth,
 };
 use oxel_plants::woods::{self, Seen};
 use oxel_plants_render::{Ahead, Carpet, Grown, Moment, Nursery};
@@ -29,7 +29,7 @@ use oxel_vehicle_render::coats::Layers;
 use oxel_walker::draw::{Figure, Look};
 use oxel_whitewater::churn::ACROSS;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     panic::resume_unwind,
     sync::{OnceLock, mpsc::Receiver},
     thread::{self, ScopedJoinHandle},
@@ -88,8 +88,42 @@ impl Cast {
         })
     }
     /// One that has the shaders of all and nothing to draw with them.
+    #[cfg(test)]
     fn bare(gpu: &Gpu) -> Result<Self> {
         Ok(Self::of(Truck::bare(gpu), Figure::from_glb(gpu, &[])?))
+    }
+    /// Empty copy sharing bind-group layouts with this cast so a background thread
+    /// can compile pipelines that [`Self::follow_style`] adopts without recompiling.
+    fn bare_for(&self, gpu: &Gpu, [coats, undergrowth]: [bool; 2]) -> Self {
+        let mut cast = Self::of(self.truck.another(gpu), self.people.bare_like(gpu));
+        cast.grown.crowd = self.grown.crowd.bare_like();
+        cast.props = self.props.bare_like();
+        cast.layers = coats.then(Box::default);
+        cast.carpet = undergrowth.then(Box::default);
+        cast
+    }
+    /// Adopt pipelines compiled on [`Self::bare_for`] without stalling the render thread.
+    fn follow_style(&mut self, gpu: &Gpu, donor: &Self, rays: bool) {
+        self.truck.follow_style(&donor.truck, rays);
+        for other in self.remote.values_mut() {
+            other.follow_style(&self.truck, rays);
+        }
+        self.people.follow_style(&donor.people);
+        self.solids.follow_style(&donor.solids, rays);
+        self.grown.crowd.follow_style(&donor.grown.crowd, rays);
+        self.props.follow_style(&donor.props, rays);
+        if let Some(src) = &donor.carpet {
+            let dst = self.carpet.get_or_insert_with(Box::default);
+            dst.floor.follow_style(&src.floor);
+        } else if self.carpet.take().is_some() {
+            self.hall.forget_meadow();
+        }
+        if let Some(src) = &donor.layers {
+            let dst = self.layers.get_or_insert_with(Box::default);
+            dst.coats.follow_style(&gpu.device, &src.coats, rays);
+        } else {
+            self.layers = None;
+        }
     }
     fn of(truck: Truck, people: Figure) -> Self {
         Self {
@@ -329,7 +363,7 @@ impl Actors for Cast {
         done.into_iter().flatten().collect::<Result<()>>()?;
         // Style can change between placing this picture and drawing it.
         for other in self.remote.values_mut() {
-            other.follow_style(&self.truck);
+            other.follow_style(&self.truck, kit.rays);
         }
         Ok(())
     }
@@ -549,13 +583,23 @@ impl Actors for Cast {
     }
 }
 
+type LearnKey = (usize, bool, [bool; 2]);
+
+struct Learned {
+    prepared: oxel_ground_render::Prepared,
+    cast: Cast,
+}
+
 pub struct Stage {
     pub renderer: Renderer,
     cast: Cast,
     look: usize,
-    format: TextureFormat,
-    /// What the driver compiles or has compiled beside the frames: looks, with and without rays.
-    learnt: BTreeMap<(usize, bool, [bool; 2]), Making<()>>,
+    /// Looks compiling beside the frames, ready to swap in without stalling a frame.
+    learnt: BTreeMap<LearnKey, Making<Option<Learned>>>,
+    /// Finished abandoned builds are reaped immediately; in-flight ones stay here until `rest`.
+    abandoned: Vec<Making<Option<Learned>>>,
+    /// Looks whose background compilation failed; do not retry endlessly.
+    failed: BTreeSet<LearnKey>,
     /// Whose land and marks it shows, no site before the first frame.
     place: (&'static Map, Option<&'static Site>),
     epoch: u64,
@@ -563,24 +607,17 @@ pub struct Stage {
     /// same pictures.
     pub patient: bool,
 }
-/// Has the driver compile a look once, for nobody to see.
+/// Compile a look and its actors off the render thread and return the ready pipelines.
 fn learn(
     gpu: &Gpu,
-    format: TextureFormat,
+    draft: oxel_ground_render::Draft,
     look: usize,
     rays: bool,
-    [coats, undergrowth]: [bool; 2],
-) -> Result<()> {
-    let (style, sun) = (looks::style(look), Sun::default());
-    let mut renderer = Renderer::new(gpu, [64; 2], format, style, sun, Some(truck::ACCESS))?;
-    let mut cast = Cast::bare(gpu)?;
-    cast.layers = coats.then(Box::default);
-    cast.carpet = undergrowth.then(Box::default);
-    if rays {
-        renderer.follow_rays(gpu, &mut cast)
-    } else {
-        cast.restyle(&renderer.kit(gpu))
-    }
+    mut cast: Cast,
+) -> Result<Learned> {
+    let prepared = draft.prepare(gpu, looks::style(look), rays)?;
+    cast.restyle(&prepared.kit(gpu))?;
+    Ok(Learned { prepared, cast })
 }
 /// Trees are bare and snow lies on them.
 fn winter(map: &Map) -> bool {
@@ -806,8 +843,9 @@ impl Stage {
             renderer,
             cast,
             look,
-            format,
             learnt: BTreeMap::new(),
+            abandoned: Vec::new(),
+            failed: BTreeSet::new(),
             place: (map, None),
             epoch: 0,
             patient: false,
@@ -835,14 +873,38 @@ impl Stage {
         } = picture;
         self.renderer.meter.lap("scene");
         self.dress(gpu, desk, report, (crafts, woods, tree_coats, things), pose)?;
-        // Until the driver has the shaders at hand, the old look stays.
-        if self.look != desk.look && self.knows(gpu, desk.look, self.renderer.follows_rays()) {
-            self.renderer
-                .set_style(gpu, looks::style(desk.look), &mut self.cast)?;
-            self.look = desk.look;
-        }
-        let rays = scene.settings.rays
-            && (!gpu.rays || self.renderer.follows_rays() || self.knows(gpu, self.look, true));
+        // Until the background thread hands over the compiled pipelines, the old look stays.
+        let rays = if self.patient {
+            if self.look != desk.look {
+                self.renderer
+                    .set_style(gpu, looks::style(desk.look), &mut self.cast)?;
+                self.look = desk.look;
+            }
+            scene.settings.rays
+        } else {
+            let want_actors = [report.features.coats, report.features.undergrowth];
+            let have_actors = [self.cast.layers.is_some(), self.cast.carpet.is_some()];
+            if self.look != desk.look {
+                if let Some(learned) =
+                    self.take_learned(gpu, desk.look, self.renderer.follows_rays(), want_actors)
+                {
+                    let active = learned.prepared.rays();
+                    self.renderer.apply_prepared(gpu, learned.prepared);
+                    self.cast.follow_style(gpu, &learned.cast, active);
+                    self.look = desk.look;
+                }
+            } else {
+                let want_rays = scene.settings.rays && gpu.rays;
+                if (want_rays != self.renderer.follows_rays() || want_actors != have_actors)
+                    && let Some(learned) = self.take_learned(gpu, self.look, want_rays, want_actors)
+                {
+                    let active = learned.prepared.rays();
+                    self.renderer.apply_prepared(gpu, learned.prepared);
+                    self.cast.follow_style(gpu, &learned.cast, active);
+                }
+            }
+            self.renderer.follows_rays()
+        };
         if scene.mesh.pieces.is_empty() {
             // Trees are made for whoever comes down, and stand there once their ground does.
             self.cast.grown.crowd.plots.clear();
@@ -876,36 +938,69 @@ impl Stage {
             .renderer
             .draw(gpu, commands, view, scene, &mut self.cast))
     }
-    /// Whether the next frame can have this look, with or without rays, without a long stop.
-    /// The driver takes some 20 s for the shaders with rays, and does that once for each build
-    /// on a thread. From then on it has them at hand.
-    fn knows(&mut self, gpu: &Gpu, look: usize, rays: bool) -> bool {
-        if self.patient {
-            return true;
+    /// Start compiling `(look, rays, actors)` on a background thread and hand back
+    /// its ready pipelines once finished, so switching never stalls the render thread.
+    fn take_learned(
+        &mut self,
+        gpu: &Gpu,
+        look: usize,
+        rays: bool,
+        actors: [bool; 2],
+    ) -> Option<Learned> {
+        let key = (look, rays, actors);
+        let stale: Vec<_> = self.learnt.keys().copied().filter(|&k| k != key).collect();
+        for old in stale {
+            if let Some(making) = self.learnt.remove(&old) {
+                self.abandoned.push(making);
+            }
         }
-        let format = self.format;
-        let actors = [self.cast.layers.is_some(), self.cast.carpet.is_some()];
-        let learns = self.learnt.entry((look, rays, actors)).or_insert_with(|| {
-            let gpu = gpu.beside();
-            Making::start("lab-shaders", move || {
-                if let Err(error) = learn(&gpu, format, look, rays, actors) {
-                    eprintln!("No shaders for {}: {error:#}", looks::LOOKS[look]);
-                }
-            })
-        });
-        learns.is_there()
+        self.abandoned.retain(|m| !m.is_there());
+        if self.failed.contains(&key) {
+            return None;
+        }
+        let ready = match self.learnt.entry(key) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                let draft = self.renderer.draft();
+                let cast = self.cast.bare_for(gpu, actors);
+                let aside = gpu.beside();
+                slot.insert(Making::start("lab-shaders", move || {
+                    match learn(&aside, draft, look, rays, cast) {
+                        Ok(done) => Some(done),
+                        Err(error) => {
+                            eprintln!("No shaders for {}: {error:#}", looks::LOOKS[look]);
+                            None
+                        }
+                    }
+                }));
+                false
+            }
+            std::collections::btree_map::Entry::Occupied(entry) => entry.get().is_there(),
+        };
+        if !ready {
+            return None;
+        }
+        if let Some(making) = self.learnt.remove(&key) {
+            if let Some(done) = making.take().unwrap_or_else(|panic| resume_unwind(panic)) {
+                return Some(done);
+            }
+            self.failed.insert(key);
+        }
+        None
     }
     /// Waits until no thread has the driver compile anything.
     pub fn rest(&mut self) {
-        // A look that failed has said so.
-        std::mem::take(&mut self.learnt)
-            .into_values()
-            .for_each(|l| drop(l.take()));
+        for making in std::mem::take(&mut self.learnt).into_values() {
+            let _ = making.take();
+        }
+        for making in std::mem::take(&mut self.abandoned) {
+            let _ = making.take();
+        }
     }
     /// Whether that goes on for rays.
     pub fn learns(&self) -> bool {
-        let mut open = self.learnt.iter().filter(|(_, l)| !l.is_there());
-        open.any(|((_, rays, _), _)| *rays)
+        self.learnt
+            .iter()
+            .any(|((_, rays, _), m)| *rays && !m.is_there())
     }
     /// Put the map's light and all crafts where they are.
     pub fn dress(
@@ -921,11 +1016,22 @@ impl Stage {
         ),
         pose: TruckPose,
     ) -> Result<()> {
-        self.cast.features(
-            &self.renderer.kit(gpu),
-            report.features.coats,
-            report.features.undergrowth,
-        )?;
+        if self.patient {
+            self.cast.features(
+                &self.renderer.kit(gpu),
+                report.features.coats,
+                report.features.undergrowth,
+            )?;
+        } else {
+            // Turning features off is free; turning them on compiles on `lab-shaders`
+            // via `take_learned` in `draw` so the render thread never builds pipelines.
+            if !report.features.coats {
+                self.cast.layers = None;
+            }
+            if !report.features.undergrowth && self.cast.carpet.take().is_some() {
+                self.cast.hall.forget_meadow();
+            }
+        }
         if self.epoch != report.epoch {
             self.epoch = report.epoch;
             self.renderer.reset();
@@ -1072,6 +1178,7 @@ mod tests {
     use clap::Parser;
     use glam::DVec3;
     use oxel_ground::systems::clock::Simulation;
+    use oxel_ground_render::Sun;
     use wgpu::{BackendOptions, Backends, Instance, InstanceDescriptor, NoopBackendOptions};
 
     #[test]
@@ -1172,7 +1279,7 @@ mod tests {
         }
         let sun = oxel_ground_render::Sun::default();
         for look in 0..looks::LOOKS.len() {
-            let built = Renderer::new(
+            let mut renderer = Renderer::new(
                 &gpu,
                 [64; 2],
                 TextureFormat::Rgba8UnormSrgb,
@@ -1180,16 +1287,190 @@ mod tests {
                 sun,
                 Some(truck::ACCESS),
             )
-            .and_then(|mut renderer| {
-                cast.restyle(&renderer.kit(&gpu))?;
-                renderer.follow_rays(&gpu, &mut cast)
-            });
-            let format = TextureFormat::Rgba8UnormSrgb;
-            let built = built.and_then(|()| learn(&gpu, format, look, false, [true; 2]));
-            if let Err(error) = built.and_then(|()| learn(&gpu, format, look, true, [true; 2])) {
-                panic!("{}: {error:?}", looks::LOOKS[look]);
+            .unwrap_or_else(|error| panic!("{}: {error:?}", looks::LOOKS[look]));
+            cast.features(&renderer.kit(&gpu), true, true)
+                .unwrap_or_else(|error| panic!("{}: {error:?}", looks::LOOKS[look]));
+            cast.restyle(&renderer.kit(&gpu))
+                .unwrap_or_else(|error| panic!("{}: {error:?}", looks::LOOKS[look]));
+            for rays in [false, true] {
+                let donor = cast.bare_for(&gpu, [true; 2]);
+                let learned =
+                    learn(&gpu, renderer.draft(), look, rays, donor).unwrap_or_else(|error| {
+                        panic!("{} (rays={rays}): {error:?}", looks::LOOKS[look])
+                    });
+                let active = learned.prepared.rays();
+                renderer.apply_prepared(&gpu, learned.prepared);
+                cast.follow_style(&gpu, &learned.cast, active);
             }
         }
+    }
+
+    #[test]
+    fn live_stage_builds_no_pipelines_on_draw_thread_after_load() {
+        let gpu = noop();
+        let opts = Options::parse_from(["test", "--map", "grounds"]);
+        let site = opts.site().unwrap();
+        let mut field = Field::new(opts.map, site, 42, opts.craft);
+        field.command(vec![drives(0.)]);
+        field.step(1. / 60.);
+        let mut report = field.state();
+        let crafts = report.crafts.clone();
+        let pose = field.world.pose();
+        let mut desk = Desk::new(&opts, site, &crafts[0]);
+        let mut stage = Stage::in_style(
+            &gpu,
+            [64; 2],
+            TextureFormat::Rgba8UnormSrgb,
+            &desk,
+            looks::style(desk.look),
+            false,
+        )
+        .expect("stage load");
+        stage
+            .cast
+            .features(&stage.renderer.kit(&gpu), true, true)
+            .expect("initial features load");
+        assert!(!stage.patient);
+
+        report.features.coats = true;
+        report.features.undergrowth = true;
+        report.features.occlusion = true;
+        let mesh = oxel_ground::Mesh::default();
+        let sky = oxel_ground_render::Skylight {
+            day: None,
+            clouds: Default::default(),
+            pace: 1.,
+            blows: Vec::new(),
+            changes: None,
+            habit: Default::default(),
+            look: Default::default(),
+            snow: 0.,
+            shroud: None,
+            eye: Location::ZERO,
+            time: 0.,
+        };
+        let lately = oxel_ground::sky::Lately::default();
+        let sea = oxel_ground::wind_sea::WindSea::new(0., 0., 320., 9.81);
+        let camera = oxel_ground_render::camera::Orbit::chase(pose);
+
+        let draw_once = |stage: &mut Stage,
+                         desk: &Desk,
+                         report: &Report,
+                         size: [u32; 2],
+                         upscale: oxel_ground_render::Upscale| {
+            let target = oxel_ground_render::offscreen(&gpu.device, size);
+            let view = target.create_view(&Default::default());
+            let mut commands = gpu.device.create_command_encoder(&Default::default());
+            let lens = camera.lens(mesh.anchor, size, 0.);
+            let mut settings = oxel_ground_render::Settings::default();
+            settings.picture.upscale = upscale;
+            let scene = Scene {
+                lens: &lens,
+                mesh: &mesh,
+                particles: &[],
+                imprints: None,
+                foam: &[],
+                swell: None,
+                wakes: &[],
+                churns: &[],
+                flames: &[],
+                globe: None,
+                settings,
+            };
+            stage
+                .draw(
+                    &gpu,
+                    &mut commands,
+                    &view,
+                    desk,
+                    Picture {
+                        report,
+                        crafts: &crafts,
+                        woods: None,
+                        tree_coats: &[],
+                        things: None,
+                        pose,
+                        scene,
+                        sky: sky.clone(),
+                        lately: &lately,
+                        sea: (&sea, Flow::default()),
+                    },
+                )
+                .expect("stage draw");
+        };
+
+        // Loading is over: watch every draw-thread pipeline build from here on.
+        let watch = Gpu::watch_pipelines_on_thread();
+
+        draw_once(
+            &mut stage,
+            &desk,
+            &report,
+            [64; 2],
+            oxel_ground_render::Upscale::Quality,
+        );
+        // Disable then re-enable coats and undergrowth: re-enabling compiles off-thread.
+        report.features.coats = false;
+        report.features.undergrowth = false;
+        draw_once(
+            &mut stage,
+            &desk,
+            &report,
+            [64; 2],
+            oxel_ground_render::Upscale::Off,
+        );
+        assert!(stage.cast.layers.is_none() && stage.cast.carpet.is_none());
+
+        report.features.coats = true;
+        report.features.undergrowth = true;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while stage.cast.layers.is_none() || stage.cast.carpet.is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for off-thread coats/undergrowth"
+            );
+            draw_once(
+                &mut stage,
+                &desk,
+                &report,
+                [64; 2],
+                oxel_ground_render::Upscale::Off,
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        // Switch look off-thread, then reset epoch and resize.
+        desk.look = 1 % looks::LOOKS.len();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while stage.look != desk.look {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for off-thread look switch"
+            );
+            draw_once(
+                &mut stage,
+                &desk,
+                &report,
+                [64; 2],
+                oxel_ground_render::Upscale::Off,
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        report.epoch += 1;
+        draw_once(
+            &mut stage,
+            &desk,
+            &report,
+            [96, 48],
+            oxel_ground_render::Upscale::Quality,
+        );
+        stage.rest();
+
+        let built = watch.into_builds();
+        assert!(
+            built.is_empty(),
+            "Stage::draw built pipelines on the draw thread after load: {built:#?}"
+        );
     }
 
     /// A pickup moving at 10 m/s before a standing camera gives the motion

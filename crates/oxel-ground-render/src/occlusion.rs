@@ -142,14 +142,15 @@ fn bindings(
     })
 }
 
-impl Pyramid {
-    pub fn new(
-        device: &Device,
-        size: [u32; 2],
-        samples: u32,
-        depth: &TextureView,
-        bins: &str,
-    ) -> Self {
+#[derive(Clone)]
+pub(crate) struct Pipelines {
+    reduce: ComputePipeline,
+    thin: ComputePipeline,
+    tests: [ComputePipeline; 2],
+}
+
+impl Pipelines {
+    pub fn new(device: &Device, samples: u32, bins: &str) -> Self {
         let code = include_str!("../shaders/occlusion.wgsl");
         let single;
         let code = if samples == 1 {
@@ -176,6 +177,22 @@ impl Pyramid {
                 },
             )
         };
+        Self {
+            reduce: pipeline("reduce"),
+            thin: pipeline("thin"),
+            tests: ["predict", "confirm"].map(pipeline),
+        }
+    }
+}
+
+impl Pyramid {
+    pub fn new(
+        device: &Device,
+        pipelines: &Pipelines,
+        size: [u32; 2],
+        samples: u32,
+        depth: &TextureView,
+    ) -> Self {
         let make = |label, usage, size| {
             device.create_buffer(&BufferDescriptor {
                 label: Some(label),
@@ -192,7 +209,7 @@ impl Pyramid {
         );
         let [x, y] = size.map(|n| u64::from(n.div_ceil(32)));
         let depths = make("Farthest depths", U::STORAGE, x * y * (64 + 16 + 4 + 1) * 4);
-        let reduce = pipeline("reduce");
+        let reduce = pipelines.reduce.clone();
         let tiles = bindings(
             device,
             &reduce,
@@ -210,9 +227,9 @@ impl Pyramid {
             reduce,
             tiles,
             history: false,
-            thin: pipeline("thin"),
+            thin: pipelines.thin.clone(),
             bins: None,
-            tests: ["predict", "confirm"].map(pipeline),
+            tests: pipelines.tests.clone(),
             input: Stream::new(device, "Occlusion boxes", U::STORAGE),
             output: ["First draws", "Revealed draws"]
                 .map(|name| Stream::new(device, name, U::STORAGE | U::INDIRECT)),

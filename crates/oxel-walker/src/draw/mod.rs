@@ -289,6 +289,7 @@ impl Shown {
     }
 }
 
+#[derive(Clone)]
 struct Pipelines {
     solid: RenderPipeline,
     solid_gbuf: RenderPipeline,
@@ -323,6 +324,7 @@ struct Wardrobe {
 }
 
 /// What all outfits share: the weaves, and how they and the coats are read.
+#[derive(Clone)]
 struct Cloth {
     weaves: TextureView,
     sampler: Sampler,
@@ -442,6 +444,33 @@ impl Figure {
     /// Loading it separately keeps it out of the regular wardrobe on the GPU.
     pub fn base_body(gpu: &Gpu) -> Result<Self> {
         Self::from_glb(gpu, &[asset::BODY])
+    }
+
+    /// Empty copy sharing this figure's bind-group layout so a background thread
+    /// can compile pipelines that [`Self::follow_style`] can adopt directly.
+    pub fn bare_like(&self, gpu: &Gpu) -> Self {
+        let d = &gpu.device;
+        Self {
+            outfits: Vec::new(),
+            layout: self.layout.clone(),
+            cloth: self.cloth.clone(),
+            people: buffer(d, 1),
+            prev_people: buffer(d, 1),
+            before: [HashMap::new(), HashMap::new()],
+            room: 1,
+            look: None,
+            looks: Vec::new(),
+            shown: Vec::new(),
+            sent: [Vec::new(), Vec::new()],
+        }
+    }
+
+    /// Adopt pipelines compiled on [`Self::bare_like`] without recompiling.
+    pub fn follow_style(&mut self, model: &Self) {
+        self.look = model.look.clone();
+        for wear in &mut self.outfits {
+            wear.skin = None;
+        }
     }
 
     /// Other people on the same bones, in the layout that

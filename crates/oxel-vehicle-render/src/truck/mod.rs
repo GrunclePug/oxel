@@ -571,10 +571,10 @@ impl Truck {
         }
     }
 
-    pub fn follow_style(&mut self, model: &Self) {
+    pub fn follow_style(&mut self, model: &Self, rays: bool) {
         self.parts = model.parts.clone();
         self.look = model.look.clone();
-        if model.casters.is_none() {
+        if !rays {
             self.casters = None;
         }
     }

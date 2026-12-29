@@ -158,6 +158,7 @@ struct Thing {
     bend: Option<Support>,
     last_load: WheelPress,
 }
+#[derive(Clone)]
 struct Pipelines {
     opaque: RenderPipeline,
     layer: RenderPipeline,
@@ -191,6 +192,21 @@ pub struct Coats {
 }
 
 impl Coats {
+    /// Adopt pipelines already compiled for the same device without recompiling.
+    pub fn follow_style(&mut self, device: &Device, model: &Self, rays: bool) {
+        if !rays {
+            for shape in self.shapes.iter_mut().flatten() {
+                shape.caster = None;
+            }
+        }
+        self.blend.follow(&model.blend, device);
+        for thing in self.things.iter_mut().flatten() {
+            thing.group = None;
+            thing.raised = None;
+        }
+        self.look = model.look.clone();
+    }
+
     /// Keep a mesh and the texture that lies over it. The finer the mesh, the better it
     /// swells with what sticks to it.
     pub fn shape(&mut self, gpu: &Gpu, mesh: &Mesh, surface: &Arc<Surface>) -> usize {

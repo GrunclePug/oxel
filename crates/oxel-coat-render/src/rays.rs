@@ -3,6 +3,7 @@ use super::*;
 
 const LABEL: &str = "Raised coats for rays";
 
+#[derive(Clone)]
 pub(super) struct Lift {
     layout: BindGroupLayout,
     pipeline: ComputePipeline,

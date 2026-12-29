@@ -640,6 +640,7 @@ struct Cover {
     motion: BindGroup,
     far_motion: Option<BindGroup>,
 }
+#[derive(Clone)]
 struct Pipelines {
     /// First where leaves are, then what is whole, then light on those leaves that show. Most
     /// of a crown hides behind the rest of it.
@@ -803,6 +804,29 @@ fn sides(lens: &Lens) -> [Vec4; 4] {
 }
 
 impl Crowd {
+    /// Empty copy reusing style-independent distant-wood pipelines so a
+    /// background restyle skips recompiling them.
+    pub fn bare_like(&self) -> Self {
+        let mut crowd = Self::default();
+        crowd.far.set_pipelines(self.far.pipelines());
+        crowd
+    }
+    /// Adopt pipelines already compiled for the same device without recompiling.
+    pub fn follow_style(&mut self, model: &Self, rays: bool) {
+        self.look = model.look.clone();
+        if !self.far.has_pipelines() {
+            self.far.set_pipelines(model.far.pipelines());
+        }
+        if !rays {
+            self.path = false;
+            self.bent = Vec::new();
+            for layer in self.shapes.iter_mut().flat_map(|s| &mut s.levels) {
+                layer.casters = None;
+            }
+        }
+        self.group = None;
+        self.far.invalidate_draw_group();
+    }
     /// Returns the number for [`Corner::coat`], the same for the same coat.
     pub fn coat(&mut self, c: &Coat) -> u8 {
         let [low, high] = c.colours.map(Vec3::from);
@@ -2036,6 +2060,13 @@ impl Actors for Crowd {
             for layer in self.shapes.iter_mut().flat_map(|s| &mut s.levels) {
                 layer.casters = None;
             }
+        }
+        if !self.far.has_pipelines()
+            && device
+                .features()
+                .contains(Features::INDIRECT_FIRST_INSTANCE)
+        {
+            self.far.set_pipelines(Some(far::FarPipelines::new(device)));
         }
         self.group = None;
         self.far.invalidate_draw_group();

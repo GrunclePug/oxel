@@ -101,6 +101,9 @@ impl Drawing {
                 stage.sow(gpu, wood);
             }
             stage.renderer.meter = std::mem::take(&mut near.first.meter);
+            if Gpu::logging_pipelines() {
+                eprintln!("pipeline[main] --- loading complete ---");
+            }
             *self = Self::Full(stage);
         }
         Ok(())
