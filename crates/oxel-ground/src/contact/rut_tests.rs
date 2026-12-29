@@ -1,5 +1,6 @@
 //! What one wheel or one boot leaves behind on each kind of ground.
 use crate::{CELL, Column, Contact, Controls, Domain, Location, Marks};
+use oxel_systems::ground::Ground;
 use oxel_systems::params::{Board, Order, Tuned, Value};
 use oxel_vehicle::rigid::{CORNER_WEIGHT, Carriage, Drive, GRAVITY, RADIUS};
 
@@ -375,6 +376,246 @@ fn a_locked_wheel_at_rest_does_not_dig() {
     *w.carriage_mut().unwrap() = Carriage::held(CORNER_WEIGHT, 1e-3, 0.);
     (0..300).for_each(|_| w.step(1. / 60., Controls::default()));
     assert_eq!(w.diagnostics().dug_m3, dug);
+}
+
+#[test]
+fn standing_wheel_on_saturated_mud_liquefies_nothing_while_shearing_remoulds() {
+    let soaked = trough([0., 0., 0., 1.], 1., 0.);
+    let volume = |w: &Domain| w.inventory().minerals_m3.iter().sum::<f64>();
+    let broken_sum = |w: &Domain| -> f64 {
+        w.bed
+            .map
+            .patches
+            .iter()
+            .chain(&w.bed.map.leaves)
+            .map(|p| {
+                p.data
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| p.rubble.broken(i, c.layer.height()))
+                    .sum::<f64>()
+            })
+            .sum()
+    };
+    let max_runs = |w: &Domain| -> f64 {
+        w.bed
+            .map
+            .patches
+            .iter()
+            .chain(&w.bed.map.leaves)
+            .flat_map(|p| (0..p.data.len()).map(|i| p.rubble.runs(i)))
+            .fold(0_f64, f64::max)
+    };
+    let mut w = Domain::new_box_with_wheel(
+        move |_: [f64; 2]| soaked,
+        [[-HALF, -1.1], [HALF, 1.1]],
+        Carriage::held(CORNER_WEIGHT, 0., 0.),
+    );
+    w.set_imprints_enabled(false);
+    let initial = volume(&w);
+    // Settle under vertical load, then clear any settling rubble and verify that
+    // holding the wheel stationary with zero slip liquefies nothing.
+    (0..120).for_each(|_| w.step(1. / 60., Controls::default()));
+    for p in w.bed.map.patches.iter_mut().chain(&mut w.bed.map.leaves) {
+        p.rubble.stop_all();
+    }
+    let broken_before = broken_sum(&w);
+    (0..60).for_each(|_| w.step(1. / 60., Controls::default()));
+    let runs = max_runs(&w);
+    let broken_after = broken_sum(&w);
+    assert_eq!(runs, 0., "standing wheel liquefied mud: {runs} m");
+    assert!(
+        (broken_after - broken_before).abs() < 1e-3,
+        "standing wheel broke intact mud: {broken_before} -> {broken_after}"
+    );
+    // Active shearing remoulds saturated mud while conserving mineral volume.
+    *w.carriage_mut().unwrap() = Carriage::slipping(CORNER_WEIGHT, 1., 0.6);
+    (0..30).for_each(|_| w.step(1. / 60., Controls::default()));
+    let max_broken = w
+        .bed
+        .map
+        .patches
+        .iter()
+        .chain(&w.bed.map.leaves)
+        .flat_map(|p| {
+            p.data
+                .iter()
+                .enumerate()
+                .map(|(i, c)| p.rubble.broken(i, c.layer.height()))
+        })
+        .fold(0_f64, f64::max);
+    assert!(
+        max_broken > 0.05,
+        "shearing wheel did not remould mud: {max_broken} m"
+    );
+    assert!(
+        (volume(&w) - initial).abs() < 1e-9,
+        "mineral volume drifted: {initial} -> {}",
+        volume(&w)
+    );
+}
+
+#[test]
+fn thin_saturated_mud_keeps_whole_column_momentum_across_rates() {
+    let thin_mud = Column {
+        soil: [0., 0., 0., 0.025],
+        moisture: 1.,
+        compaction: 0.,
+        hardness: 0.95,
+        ..Column::default()
+    };
+    for hz in [30_u32, 60, 144] {
+        let dt = 1. / f64::from(hz);
+        let mut w = Domain::new_box_with_wheel(
+            move |_: [f64; 2]| thin_mud,
+            [[-HALF, -1.1], [HALF, 1.1]],
+            Carriage::slipping(CORNER_WEIGHT, 0.2, 0.25),
+        );
+        w.set_imprints_enabled(false);
+        let initial: f64 = w.inventory().minerals_m3.iter().sum();
+        let mut peak = 0_f64;
+        let mut mobilised = 0_usize;
+        for _ in 0..(hz / 2) {
+            w.step(dt, Controls::default());
+            for p in w.bed.map.patches.iter().chain(&w.bed.map.leaves) {
+                for (i, c) in p.data.iter().enumerate() {
+                    let runs = p.rubble.runs(i);
+                    let depth = c.layer.depth();
+                    if runs > 0. && depth > 0. {
+                        mobilised += 1;
+                        let v = c.layer.top(runs).velocity;
+                        peak = peak.max(v[0].hypot(v[1]));
+                    }
+                }
+            }
+        }
+        assert!(
+            mobilised > 0 && peak > 0. && peak < 1.0,
+            "{hz} Hz thin saturated mud speed out of range: mobilised={mobilised}, peak={peak:.3} m/s"
+        );
+        let after: f64 = w.inventory().minerals_m3.iter().sum();
+        assert!(
+            (after - initial).abs() < 1e-9,
+            "{hz} Hz mineral volume drifted: {initial} -> {after}"
+        );
+    }
+}
+
+#[test]
+fn deep_creeping_saturated_mud_keeps_speed_and_books_momentum() {
+    let deep_mud = trough([0., 0., 0., 1.], 1., 0.);
+    let apply = |creep: f64, pressure: f64, slip_speed: f64, target_sinkage: Option<f64>| {
+        let mut w = Domain::new_box(move |_: [f64; 2]| deep_mud, [[-0.7; 2], [0.7; 2]]);
+        let (b, dt) = (&mut w.bed, 1. / 60.);
+        let under_tyre = |p: &crate::atlas::Patch, i: usize| {
+            let at = p.point(i).relative_to(Location::ZERO);
+            at[0].abs() <= 0.13 && at[2].abs() <= 0.125
+        };
+        let mut before_p = 0_f64;
+        for p in b.map.patches.iter_mut().chain(&mut b.map.leaves) {
+            let area = p.area();
+            p.rubble.stop_all();
+            for i in 0..p.data.len() {
+                if under_tyre(p, i) && p.data[i].layer.depth() > 0.5 {
+                    p.data[i].layer.velocity = [creep, 0.];
+                    before_p += p.data[i].layer.mass_per_area() * area * creep;
+                }
+            }
+        }
+        let before_mobile = b.trace.mobile_ns[0];
+        let before_substrate = b.trace.substrate_ns[0];
+        let mut point = Location::ZERO.relative_to(b.origin);
+        point[1] = b.map.height(Location::ZERO) - b.origin.local[1];
+        b.apply(Contact {
+            wheel: Some(0),
+            point,
+            normal: [0., 1., 0.],
+            forward: [0., 0., 1.],
+            impulse: [0., -3000. * dt, 0.],
+            normal_load: 3000.,
+            pressure,
+            slip_speed,
+            length: 0.25,
+            width: 0.26,
+            sinkage: target_sinkage.unwrap_or(0.01),
+            target_sinkage,
+            dt,
+            ..Default::default()
+        });
+        let mut max_runs = 0_f64;
+        let mut max_vx = 0_f64;
+        let mut max_unsplit_vx = 0_f64;
+        let mut after_p = 0_f64;
+        let mut split_cells = 0_usize;
+        for p in b.map.patches.iter().chain(&b.map.leaves) {
+            let area = p.area();
+            for (i, c) in p.data.iter().enumerate() {
+                after_p += c.layer.mass_per_area() * area * c.layer.velocity[0];
+                if !under_tyre(p, i) {
+                    continue;
+                }
+                let runs = p.rubble.runs(i);
+                let depth = c.layer.depth();
+                if runs > 0. && depth > 0.5 {
+                    split_cells += 1;
+                    max_runs = max_runs.max(runs);
+                    let vx = c.layer.top(runs).velocity[0];
+                    assert!(vx >= -1e-12, "creep={creep} reversed top speed: {vx}");
+                    max_vx = max_vx.max(vx);
+                } else if depth > 0.5 {
+                    max_unsplit_vx = max_unsplit_vx.max(c.layer.velocity[0]);
+                }
+            }
+        }
+        let d_mobile = b.trace.mobile_ns[0] - before_mobile;
+        let d_substrate = b.trace.substrate_ns[0] - before_substrate;
+        let p_err = (after_p - before_p - d_mobile).abs();
+        let sum_err = (d_mobile + d_substrate).abs();
+        (
+            split_cells,
+            max_runs,
+            max_vx,
+            max_unsplit_vx,
+            d_substrate,
+            p_err,
+            sum_err,
+        )
+    };
+    let (still_cells, still_runs, _, _, _, _, _) = apply(0., 1e4, 2.0, None);
+    assert!(still_cells > 0 && still_runs > 0. && still_runs < 0.4);
+    for creep in [1e-9, 0.05, 0.5] {
+        let (cells, max_runs, max_vx, _, booked, p_err, sum_err) = apply(creep, 1e4, 2.0, None);
+        assert_eq!(cells, still_cells, "creep={creep} changed split count");
+        assert!(
+            (max_runs - still_runs).abs() < 1e-12,
+            "creep={creep} jumped rubble depth: {max_runs} vs {still_runs}"
+        );
+        assert!(
+            max_vx > 0. && max_vx <= creep * (1. + 1e-12),
+            "creep={creep} did not preserve top speed without amplification: {max_vx}"
+        );
+        assert!(
+            booked > 0.,
+            "creep={creep} did not book lower-bed momentum to substrate: {booked}"
+        );
+        assert!(
+            p_err <= 1e-9 * creep.max(1.),
+            "creep={creep} column momentum mismatch vs trace: {p_err}"
+        );
+        assert!(
+            sum_err <= 1e-12,
+            "creep={creep} mobile_ns + substrate_ns not conserved: {sum_err}"
+        );
+    }
+    // Sub-lodged shear (`0 < active <= LODGED_M`) must leave `runs == 0`
+    // without attenuating the unsplit column's speed.
+    let (cells, _, _, unsplit_vx, _, p_err, sum_err) = apply(0.5, 1e4, 1e-3, Some(0.));
+    assert_eq!(cells, 0, "sub-lodged shear should not split deep mud");
+    assert!(
+        unsplit_vx > 0.3,
+        "sub-lodged shear attenuated unsplit column speed to {unsplit_vx}"
+    );
+    assert!(p_err <= 1e-9 && sum_err <= 1e-12);
 }
 
 /// Somebody turns each number of the menu to both of its ends.
