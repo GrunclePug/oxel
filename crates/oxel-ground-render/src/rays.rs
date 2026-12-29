@@ -695,6 +695,15 @@ pub(crate) fn laid_layout(device: &Device) -> BindGroupLayout {
     })
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Shading<'a> {
+    pub scene: &'a Tlas,
+    pub ground: &'a Buffer,
+    pub paint: &'a Buffer,
+    pub leaves: &'a TextureView,
+    pub grass: Option<&'a TextureView>,
+}
+
 /// All shapes of the ground and of the actors.
 pub(crate) struct Rays {
     casters: Casters,
@@ -721,6 +730,7 @@ pub(crate) struct Rays {
     last: Last,
     tuning: Tuning,
     ages: Vec<u32>,
+    pub grass: super::crowd_floor::Grass,
     pub complete: bool,
     linked: bool,
 }
@@ -748,6 +758,7 @@ impl Rays {
             )
         };
         let mut rays = Self {
+            grass: super::crowd_floor::Grass::new(&gpu.device, false),
             casters: Casters {
                 expand: Expand::new(&gpu.device),
                 scene: None,
@@ -847,11 +858,18 @@ impl Rays {
     }
     /// Before laying the ground, or while writing these buffers, use
     /// the empty scene and inert bindings from its immutable index table.
-    pub fn shading(&self, lit: bool) -> (&Tlas, &Buffer, &Buffer) {
-        if lit && let Some(ground) = &self.places {
+    pub fn shading(&self, lit: bool) -> Shading<'_> {
+        let (scene, ground, paint) = if lit && let Some(ground) = &self.places {
             (&self.tlas, ground, &self.paint().faces)
         } else {
             (&self.nothing, &self.faces, &self.faces)
+        };
+        Shading {
+            scene,
+            ground,
+            paint,
+            leaves: &self.paint().leaves,
+            grass: lit.then_some(&self.grass.colour),
         }
     }
     /// Lay all of the ground again: it has other colours.

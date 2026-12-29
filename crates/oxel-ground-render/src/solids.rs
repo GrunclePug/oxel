@@ -1,8 +1,8 @@
 //! Coloured rigid shapes: hulls, crates, props, and whatever else needs no
 //! texture. They stand in the light and the shadows of the active style.
 use crate::{
-    Actors, Caster, Casters, Corners, DEPTH, GBUFFER, Gpu, HDR, Kit, MOTION, SAMPLES, Scene,
-    camera::FAR, checked,
+    Actors, Caster, Casters, Corners, DEPTH, GBUFFER, Gpu, HDR, Kit, MIRROR, MOTION, SAMPLES,
+    Scene, camera::FAR, checked,
 };
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
@@ -457,7 +457,7 @@ impl Actors for Solids {
                 blend: glass.then_some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 write_mask: mask,
             })];
-            let four = [
+            let five = [
                 Some(ColorTargetState {
                     format: HDR,
                     blend: None,
@@ -475,6 +475,11 @@ impl Actors for Solids {
                 }),
                 Some(ColorTargetState {
                     format: GBUFFER,
+                    blend: None,
+                    write_mask: mask,
+                }),
+                Some(ColorTargetState {
+                    format: MIRROR,
                     blend: None,
                     write_mask: mask,
                 }),
@@ -538,7 +543,7 @@ impl Actors for Solids {
                     fragment: fragment.map(|entry| FragmentState {
                         module: &module,
                         entry_point: Some(entry),
-                        targets: if gbuf && !motion { &four } else { &one },
+                        targets: if gbuf && !motion { &five } else { &one },
                         compilation_options: Default::default(),
                     }),
                     multiview_mask: None,

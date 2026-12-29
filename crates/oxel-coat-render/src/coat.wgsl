@@ -537,7 +537,7 @@ fn coat_light(face: CoatSurface, p: vec3f) -> vec4f {
 @fragment fn coat_film_fs(s: CoatOut, @builtin(front_facing) front: bool) -> GbufferOut {
     let face = coat_surface(s, front);
     if face.alpha >= 0.5 { discard; }
-    return GbufferOut(coat_light(face, s.p), vec2f(0.), vec4f(0.), vec4f(0.));
+    return GbufferOut(coat_light(face, s.p), vec2f(0.), vec4f(0.), vec4f(0.), vec4f(0.));
 }
 
 @fragment fn coat_motion_fs(s: CoatOut, @builtin(front_facing) front: bool) -> @location(0) vec2f {

@@ -626,6 +626,7 @@ impl Pipelines {
                     (MOTION, None),
                     (GBUFFER, None),
                     (GBUFFER, None),
+                    (MIRROR, None),
                 ],
             ),
             shadow: Pipeline {

@@ -18,6 +18,9 @@ use wgpu::*;
 /// Shared decoding for renderers reflecting the same packed faces.
 /// Requires `Surface` and the `records` storage binding.
 pub const RAY_MATERIAL: &str = include_str!("record.wgsl");
+/// Finest-level cutout test shared by mirrors and the diffuse bounce.
+/// Requires `RAY_MATERIAL` and the `leaves` texture array.
+pub const RAY_COVERAGE: &str = include_str!("coverage.wgsl");
 /// The same chart intersection for reflected and diffuse light.
 pub const RAY_WATER: &str = include_str!("water.wgsl");
 
@@ -377,6 +380,7 @@ impl Bounce {
                 "fn ground_underside(hit:RayIntersection)->bool { return false; }"
             },
             if has_guides { RAY_MATERIAL } else { "" },
+            if has_guides { RAY_COVERAGE } else { "" },
             if has_chart { RAY_WATER } else { "" },
             if has_chart {
                 include_str!("shore.wgsl")

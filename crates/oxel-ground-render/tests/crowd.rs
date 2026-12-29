@@ -1,11 +1,12 @@
 //! Draws crowds offscreen, on a graphics card or on Mesa's lavapipe.
+mod bounce;
 mod film;
 #[path = "crowd/foliage.rs"]
 mod foliage;
 
 use oxel_ground::{Column, Domain, Location, Mesh};
 use oxel_ground_render::{
-    Actors, Crowd, Gpu, Renderer, Scene, Settings, Style, Sun,
+    Actors, Crowd, Gpu, Part, Renderer, Scene, Settings, SolidVertex, Solids, Style, Sun,
     camera::Orbit,
     crowd::{Coat, Copy, Corner, FarTree, Joint, Level, Model, Picture, Pictures, Plot, Skin},
     offscreen,
@@ -432,6 +433,171 @@ fn no_shadow_leaps_as_a_level_ends() {
         });
         film::as_steady([&maps, &rays], 500, 2100);
     }
+}
+
+/// Reflect an off-screen needle sheet in a glossy solid panel through the
+/// deferred compute mirror pass. One third of the page is green. The rest must show red sky.
+#[test]
+fn a_mirror_sees_both_needles_and_the_gaps() {
+    struct Both<'a> {
+        crowd: &'a mut Crowd,
+        solids: &'a mut Solids,
+    }
+    impl Actors for Both<'_> {
+        fn restyle(&mut self, kit: &oxel_ground_render::Kit<'_>) -> anyhow::Result<()> {
+            self.crowd.restyle(kit)?;
+            self.solids.restyle(kit)
+        }
+        fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {
+            self.crowd.prepare(gpu, scene);
+            self.solids.prepare(gpu, scene);
+        }
+        fn cast(
+            &mut self,
+            gpu: &Gpu,
+            cmd: &mut wgpu::CommandEncoder,
+            scene: &Scene<'_>,
+            casters: &mut oxel_ground_render::Casters,
+        ) {
+            self.crowd.cast(gpu, cmd, scene, casters);
+            self.solids.cast(gpu, cmd, scene, casters);
+        }
+        fn opaque_gbuffer(&self, pass: &mut wgpu::RenderPass<'_>) {
+            self.crowd.opaque_gbuffer(pass);
+            self.solids.opaque_gbuffer(pass);
+        }
+        fn foliage(&mut self) -> Option<&mut Crowd> {
+            Some(self.crowd)
+        }
+        fn finish_picture(&mut self, encoder: &mut wgpu::CommandEncoder) {
+            self.crowd.finish_picture(encoder);
+            self.solids.finish_picture(encoder);
+        }
+    }
+    let mut stage = Stage::new();
+    if !bounce::available(&stage.gpu) {
+        return;
+    }
+    let style = Style {
+        name: "Mirror".into(),
+        ground: "fn style_ground(g:Ground)->Material { return material(vec3f(0.),1.,0.,g.n); }"
+            .into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f { return vec3f(1.,0.,0.); }".into(),
+        clouds: "fn style_clouds(ray:vec3f,clear:vec3f,cloud:vec4f)->vec3f { return clear; }"
+            .into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
+        ..Style::natural()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, style, &mut stage.crowd)
+        .expect("mirror style compiles");
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            azimuth: 80.,
+            elevation: 30.,
+        },
+    );
+    let probe = Orbit {
+        target: Location::new(0., 6., 0.),
+        yaw: 0.,
+        pitch: 0.,
+        range: 3.,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    let side = probe.eye().relative_to(probe.target)[2].signum();
+    let mut solids = Solids::default();
+    let panel = [(-3., 4.), (3., 4.), (3., 8.), (-3., 8.)].map(|(x, y)| SolidVertex {
+        position: [x, y, 0.],
+        normal: [0., 0., side as f32],
+        colour: [1.; 3],
+        metal: 1.,
+        rough: 0.06,
+        ..Default::default()
+    });
+    let mirror = solids.shape(&stage.gpu, &panel, &[0, 1, 2, 0, 2, 3]);
+    solids.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
+    solids.show([Part {
+        key: 1,
+        shape: mirror,
+        at: Location::ZERO,
+        turn: [0., 0., 0., 1.],
+    }]);
+    let coat = stage.needles(64);
+    let mut level = leafy(coat, 1, 4., f32::INFINITY);
+    for v in &mut level.corners {
+        v.position = [v.arm[0], 6. + v.arm[1], 0.];
+    }
+    let copy = Copy {
+        shape: stage.crowd.shape(&stage.gpu, &[level]),
+        at: [0., 0., 5. * side as f32],
+        ..Default::default()
+    };
+    stage.crowd.plots = vec![Arc::new(Plot::new(Location::ZERO, vec![copy], vec![]))];
+    let mut draw = |stage: &mut Stage| {
+        stage.world.mesh(probe.target, 1800., 2, &mut stage.mesh);
+        let lens = probe.lens(stage.mesh.anchor, SIZE, f64::MIN);
+        let target = offscreen(&stage.gpu.device, SIZE);
+        let mut commands = stage.gpu.device.create_command_encoder(&Default::default());
+        let scene = Scene {
+            mesh: &stage.mesh,
+            particles: &[],
+            flames: &[],
+            globe: None,
+            imprints: None,
+            foam: &[],
+            swell: None,
+            wakes: &[],
+            churns: &[],
+            lens: &lens,
+            settings: Settings {
+                rays: true,
+                picture: oxel_ground_render::Picture {
+                    bounce: 1,
+                    upscale: oxel_ground_render::Upscale::Off,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        };
+        let mut both = Both {
+            crowd: &mut stage.crowd,
+            solids: &mut solids,
+        };
+        stage.renderer.draw(
+            &stage.gpu,
+            &mut commands,
+            &target.create_view(&Default::default()),
+            scene,
+            &mut both,
+        );
+        stage.gpu.queue.submit([commands.finish()]);
+        let image = stage
+            .gpu
+            .screenshot(&target)
+            .expect("the pixels come back from the GPU");
+        let centre = image::imageops::crop_imm(&image, 270, 150, 100, 100).to_image();
+        let green = centre.pixels().filter(|p| p[1] > p[0]).count();
+        let sky = centre
+            .pixels()
+            .filter(|p| p[0] > 200 && p[0] > p[1].saturating_add(50))
+            .count();
+        (green, sky)
+    };
+    for _ in 0..4 {
+        draw(&mut stage);
+    }
+    let (green, sky) = draw(&mut stage);
+    assert!(
+        (2500..4200).contains(&green) && sky > 5200,
+        "{green} needles, {sky} sky"
+    );
+    stage.crowd.plots.clear();
+    assert_eq!(draw(&mut stage), (0, 10000));
 }
 
 /// A few rays would show the shade of leaves as grain that sparkles, so with rays it is that of

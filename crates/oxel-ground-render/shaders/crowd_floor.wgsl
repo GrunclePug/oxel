@@ -718,3 +718,16 @@ fn floor_material(s:FloorOut)->Material {
 @fragment fn floor_solid_gbuf_fs(s:FloorOut)->GbufferOut {
     return gbuffer_out(floor_material(s),s.p,s.previous.xyz,s.clip.xy,s.previous.w>0.9999,1.);
 }
+
+@vertex fn floor_reflected_vs(a:FloorIn,@builtin(instance_index) i:u32)->FloorOut {
+    var s=floor_corner(a,floor_own(i));
+    let clip=(grass_uv(s.p)-0.5)*vec2f(2.,-2.);
+    s.clip=vec4f(clip,0.5+(s.p.y-frame.eye.y)/64.,1.);
+    return s;
+}
+@fragment fn floor_reflected_fs(s:FloorOut)->@location(0) vec4f {
+    let m=floor_material(s);
+    let page=i32(s.page&255u);
+    if page!=127 && textureSampleLevel(floor_pages,floor_sampler,s.uv,page,0.).a<0.5 {discard;}
+    return vec4f(m.albedo*m.open,s.p.y-frame.eye.y);
+}

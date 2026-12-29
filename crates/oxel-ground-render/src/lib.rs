@@ -31,6 +31,7 @@ mod landscape;
 mod lights;
 mod marks;
 mod meter;
+mod mirrors;
 mod murk;
 mod noise;
 mod occlusion;
@@ -69,8 +70,8 @@ pub use flames::Flame;
 pub use frame::Settings;
 pub use globe::{Globe, Look, MESH_ENDS, Skin};
 pub use gpu::{
-    Compiling, DEPTH, GBUFFER, GBUFFER_TARGETS, Gpu, HDR, MOTION, MOTION_UNKNOWN, PipelineBuild,
-    PipelineWatch, SAMPLES, checked, motion_known, texture,
+    Compiling, DEPTH, GBUFFER, GBUFFER_TARGETS, Gpu, HDR, MIRROR, MOTION, MOTION_UNKNOWN,
+    PipelineBuild, PipelineWatch, SAMPLES, checked, motion_known, texture,
 };
 pub use landscape::Landscape;
 pub use lights::{LIGHTS, Light};
@@ -287,6 +288,7 @@ impl Pipelines {
             (MOTION, None),
             (GBUFFER, None),
             (GBUFFER, None),
+            (MIRROR, None),
         ];
         side_by_side!(
             gpu,
@@ -671,7 +673,13 @@ impl Screen {
         let no_clouds = murk::Murk::picture(device, [1, 1]);
         let veils = thrown::Thrown::picture(device, size);
         let opaque = Layer::new(device, &at.behind, size, copy, &clouds);
-        let resolved = Layer::new(device, &at.behind, size, copy, &no_clouds);
+        let resolved = Layer::new(
+            device,
+            &at.behind,
+            size,
+            copy | TextureUsages::STORAGE_BINDING,
+            &no_clouds,
+        );
         Self {
             billows: None,
             size,
@@ -827,25 +835,26 @@ pub struct Prepared {
     shelter: Option<shelter::Shelter>,
     ray_scene: Option<rays::Rays>,
     bounce: Option<BouncePipelines>,
+    mirrors: Option<mirrors::Mirrors>,
 }
 
 impl Draft {
     /// Compile the renderer's style pipelines (and, when `rays` is true, shelter,
-    /// ray-scene expansion and diffuse bounce) on the calling thread.
+    /// ray-scene expansion, diffuse bounce and glossy mirrors) on the calling thread.
     pub fn prepare(self, gpu: &Gpu, style: Style, rays: bool) -> Result<Prepared> {
         let rays = rays && gpu.rays;
         let packs = pack::texture(gpu, &style.maps)?;
         let mut layouts = self.layouts;
         layouts.scene = scene_layout(gpu, rays);
         let prelude = style.prelude(rays);
-        let (pipelines, shelter, ray_scene, bounce) = std::thread::scope(|s| {
+        let (pipelines, shelter, ray_scene, bounce, mirrors) = std::thread::scope(|s| {
             fn join<T>(h: std::thread::ScopedJoinHandle<'_, T>) -> T {
                 h.join()
                     .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
             }
             let need_rays = rays && !self.had_rays;
             if rays {
-                gpu.compiling.expect(4 + u32::from(need_rays));
+                gpu.compiling.expect(5 + u32::from(need_rays));
             }
             let shelter = rays.then(|| {
                 let scene = &layouts.scene;
@@ -853,6 +862,16 @@ impl Draft {
                     gpu.compiling.one(|| {
                         gpu.loading()?;
                         Ok::<_, anyhow::Error>(shelter::Shelter::new(gpu, scene))
+                    })
+                })
+            });
+            let mirrors = rays.then(|| {
+                let scene = &layouts.scene;
+                let style = &style;
+                s.spawn(move || {
+                    gpu.compiling.one(|| {
+                        gpu.loading()?;
+                        mirrors::Mirrors::new(gpu, style, scene)
                     })
                 })
             });
@@ -890,6 +909,7 @@ impl Draft {
             });
             let pipelines = compile(gpu, &style, rays, &layouts, self.format);
             let shelter = shelter.map(join).transpose();
+            let mirrors = mirrors.map(join).transpose();
             let ray_scene = ray_scene.map(join).transpose();
             let bounce = match (
                 bounce_filtered.map(join),
@@ -906,7 +926,7 @@ impl Draft {
                 },
                 _ => Ok(None),
             };
-            (pipelines, shelter, ray_scene, bounce)
+            (pipelines, shelter, ray_scene, bounce, mirrors)
         });
         Ok(Prepared {
             style,
@@ -919,6 +939,7 @@ impl Draft {
             shelter: shelter?,
             ray_scene: ray_scene?.flatten(),
             bounce: bounce?,
+            mirrors: mirrors?,
         })
     }
 }
@@ -981,6 +1002,8 @@ pub struct Renderer {
     rays: Option<rays::Rays>,
     bounce: Option<oxel_path::Bounce>,
     bounce_pipelines: Option<BouncePipelines>,
+    /// Deferred glossy/glazing reflections in compute when rays are on.
+    mirrors: Option<mirrors::Mirrors>,
     /// Since its shaders follow rays.
     shelter: Option<shelter::Shelter>,
     /// Where the first occluder was in the last frame.
@@ -1331,6 +1354,7 @@ impl Renderer {
                 rays: None,
                 bounce: None,
                 bounce_pipelines: None,
+                mirrors: None,
                 shelter: None,
                 carrier: None,
                 layouts,
@@ -1410,6 +1434,7 @@ impl Renderer {
         self.screen.shelter = None;
         self.bounce = None;
         self.bounce_pipelines = prepared.bounce;
+        self.mirrors = prepared.mirrors;
         if let Some(clouds) = &mut self.screen.billows {
             clouds.history.invalidate();
         }
@@ -1452,6 +1477,9 @@ impl Renderer {
             layouts.scene = scene_layout(gpu, rays);
         }
         let pipelines = compile(gpu, &style, rays, &layouts, self.format)?;
+        let mirrors = rays
+            .then(|| mirrors::Mirrors::new(gpu, &style, &layouts.scene))
+            .transpose()?;
         let prelude = style.prelude(rays);
         actors.restyle(&Kit {
             prelude: &prelude,
@@ -1461,6 +1489,7 @@ impl Renderer {
         })?;
         self.layouts = layouts;
         self.pipelines = pipelines;
+        self.mirrors = mirrors;
         self.temporal.reset();
         self.phase = 0;
         self.screen.shelter = None;
@@ -2165,8 +2194,16 @@ impl Renderer {
                 .cast(gpu, cmd, &self.pipelines.bodies, &air, casters);
             let repainted = rays.finish_actors(gpu, cmd);
             let rests = same && rays.rests();
-            if rays.build(gpu, cmd) || resized || repainted {
+            let grass = path.samples != 0 && actors.floored();
+            let changed = grass != rays.grass.active;
+            if changed {
+                rays.grass = crowd_floor::Grass::new(&gpu.device, grass);
+            }
+            let rebuilt = rays.build(gpu, cmd) || resized || repainted;
+            if rebuilt {
                 self.bounce = None;
+            }
+            if rebuilt || changed {
                 self.lit = self.tables.group(
                     &gpu.device,
                     &self.layouts.scene,
@@ -2294,12 +2331,25 @@ impl Renderer {
             under.draw(cmd, &mut self.meter, ground, &around, |p, far| {
                 actors.touch(p, far)
             });
+            let grass = self
+                .rays
+                .as_ref()
+                .map(|r| &r.grass)
+                .filter(|map| frame.lens.w < 0. && map.active);
             let mut on = crowd_floor::Growth {
+                grass,
+                clear: true,
                 under,
                 scene: &self.plain,
                 meter: &mut self.meter,
             };
             actors.grow(gpu, cmd, &s, &mut on);
+            // Even an empty list must retire the previous draw's cover.
+            if on.clear
+                && let Some(map) = grass
+            {
+                drop(map.begin(cmd, on.meter, true));
+            }
         }
         self.meter.lap("grow");
         let plain_light = &self.plain;
@@ -2633,6 +2683,7 @@ impl Renderer {
                 &gbuf.motion_view,
                 normal,
                 &gbuf.albedo_view,
+                &gbuf.mirror_view,
             ];
             {
                 let mut p = pass_gbuffer(
@@ -2700,7 +2751,25 @@ impl Renderer {
                 p.set_pipeline(&look.sky_gbuf);
                 p.draw(0..3, 0..1);
             }
-            // Partial leaves need the light behind them, including the late sky.
+            if path.samples != 0
+                && self.rays.as_ref().is_some_and(|r| r.complete)
+                && let Some(mirrors) = &mut self.mirrors
+            {
+                mirrors.draw(
+                    &gpu.device,
+                    cmd,
+                    &mut self.meter,
+                    mirrors::Draw {
+                        scene: lit,
+                        opaque: &screen.opaque,
+                        resolved: &screen.resolved,
+                        gbuf,
+                        normal,
+                        size: lens.size,
+                    },
+                );
+            }
+            // Partial leaves need the light behind them, including the late sky and reflections.
             if reconstruct && let Some(leaves) = actors.foliage().filter(|c| c.has_edges()) {
                 {
                     let mask = leaves.cover(&gpu.device, lens.size);
@@ -3376,6 +3445,7 @@ mod switches {
             assert_eq!(renderer.shelter.is_some(), rays);
             let path = rays && samples > 0;
             assert_eq!(renderer.bounce.is_some(), path);
+            assert_eq!(renderer.rays.as_ref().is_some_and(|r| r.grass.active), path);
             assert_eq!(renderer.screen.gbuffer.is_some(), path);
             assert_eq!(renderer.screen.shelter.is_some(), rays && !path);
             assert_eq!(renderer.pipelines.laid.is_some(), rays);
@@ -3395,6 +3465,9 @@ mod switches {
                 assert_eq!(ran("Diffuse bounce"), path);
                 assert_eq!(ran("Diffuse finish"), path && samples == 1);
                 assert_eq!(ran("Actor coverage"), path);
+                assert_eq!(ran("Grass in mirrors"), path);
+                assert_eq!(ran("Glossy mirrors"), path);
+                assert_eq!(ran("Apply mirrors"), path);
                 assert_eq!(ran("Clouds reproject"), reuse);
                 assert_eq!(ran("Ground for rays"), rays && !mesh.pieces.is_empty());
                 assert_eq!(ran("Pressing plants"), enabled);

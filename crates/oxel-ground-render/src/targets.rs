@@ -23,7 +23,7 @@ pub fn scene_layout(gpu: &Gpu, traced: bool) -> BindGroupLayout {
     };
     let material = |binding| BindGroupLayoutEntry {
         binding,
-        visibility: ShaderStages::FRAGMENT,
+        visibility: ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
         ty: BindingType::Buffer {
             ty: BufferBindingType::Storage { read_only: true },
             has_dynamic_offset: false,
@@ -33,7 +33,7 @@ pub fn scene_layout(gpu: &Gpu, traced: bool) -> BindGroupLayout {
     };
     let rays = BindGroupLayoutEntry {
         binding: 25,
-        visibility: ShaderStages::FRAGMENT,
+        visibility: ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
         ty: BindingType::AccelerationStructure {
             vertex_return: false,
         },
@@ -75,9 +75,11 @@ pub fn scene_layout(gpu: &Gpu, traced: bool) -> BindGroupLayout {
         rays,
         material(30),
         material(31),
+        coloured(texture_entry(33, FLOAT, TextureViewDimension::D2Array)),
+        coloured(texture_entry(34, FLOAT, TextureViewDimension::D2)),
     ];
-    // The scene and both of its material buffers travel together.
-    let entries = &entries[..entries.len() - 3 * usize::from(!traced)];
+    // The scene, material buffers and coverage maps travel together.
+    let entries = &entries[..entries.len() - 5 * usize::from(!traced)];
     gpu.device
         .create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("Frame and lighting"),
@@ -385,7 +387,7 @@ impl Tables {
         &self,
         device: &Device,
         layout: &BindGroupLayout,
-        casters: Option<(&Tlas, &Buffer, &Buffer)>,
+        casters: Option<super::rays::Shading<'_>>,
         mirror: Option<&TextureView>,
     ) -> BindGroup {
         let view = BindingResource::TextureView;
@@ -426,11 +428,20 @@ impl Tables {
             (29, view(&self.marks)),
             (32, view(&self.afar)),
         ];
-        if let Some((scene, ground, paint)) = casters {
+        if let Some(super::rays::Shading {
+            scene,
+            ground,
+            paint,
+            leaves,
+            grass,
+        }) = casters
+        {
             entries.extend([
                 (25, scene.as_binding()),
                 (30, ground.as_entire_binding()),
                 (31, paint.as_entire_binding()),
+                (33, view(leaves)),
+                (34, view(grass.unwrap_or(&self.reflectance))),
             ]);
         }
         let entries: Vec<_> = entries
@@ -619,7 +630,13 @@ impl Layer {
     ) -> Self {
         let usage = usage | TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT;
         let color = texture(device, "Radiance", size, HDR, usage);
-        let depth = texture(device, "Occlusion", size, DEPTH, usage);
+        let depth = texture(
+            device,
+            "Occlusion",
+            size,
+            DEPTH,
+            usage & !TextureUsages::STORAGE_BINDING,
+        );
         let view = color.create_view(&Default::default());
         let z = depth.create_view(&Default::default());
         let sampler = Self::sampler(device);
@@ -697,7 +714,7 @@ impl Layer {
     }
 }
 
-/// Optional 1-sample motion, normal and base colour + roughness targets.
+/// Optional 1-sample motion, normal, base colour + roughness and mirror targets.
 pub struct Gbuffer {
     pub motion: Texture,
     pub normal: Texture,
@@ -705,6 +722,7 @@ pub struct Gbuffer {
     pub motion_view: TextureView,
     pub normal_view: TextureView,
     pub albedo_view: TextureView,
+    pub mirror_view: TextureView,
     pub debug_params: Buffer,
     pub debug_group: BindGroup,
 }
@@ -736,9 +754,11 @@ impl Gbuffer {
         let motion = texture(device, "Motion vectors", size, MOTION, usage);
         let normal = texture(device, "World normals", size, GBUFFER, usage);
         let albedo = texture(device, "Base colour and roughness", size, GBUFFER, usage);
+        let mirror = texture(device, "Mirror weight and mode", size, MIRROR, usage);
         let motion_view = whole(&motion);
         let normal_view = whole(&normal);
         let albedo_view = whole(&albedo);
+        let mirror_view = whole(&mirror);
         let debug_params = device.create_buffer(&BufferDescriptor {
             label: Some("Debug view parameters"),
             size: 16,
@@ -763,6 +783,7 @@ impl Gbuffer {
             motion_view,
             normal_view,
             albedo_view,
+            mirror_view,
             debug_params,
             debug_group,
         }
@@ -773,7 +794,7 @@ pub fn pass_gbuffer<'a>(
     cmd: &'a mut CommandEncoder,
     meter: &mut Meter,
     label: &'static str,
-    targets: [&TextureView; 4],
+    targets: [&TextureView; 5],
     depth: &TextureView,
     clear: bool,
 ) -> RenderPass<'a> {
@@ -787,8 +808,9 @@ pub fn pass_gbuffer<'a>(
         },
         Color::TRANSPARENT,
         Color::TRANSPARENT,
+        Color::TRANSPARENT,
     ];
-    let colors: [Option<RenderPassColorAttachment<'_>>; 4] = std::array::from_fn(|i| {
+    let colors: [Option<RenderPassColorAttachment<'_>>; 5] = std::array::from_fn(|i| {
         Some(RenderPassColorAttachment {
             view: targets[i],
             depth_slice: None,

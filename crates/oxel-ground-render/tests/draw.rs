@@ -1,4 +1,5 @@
 //! Draws real frames offscreen, on a graphics card or on Mesa's lavapipe.
+mod bounce;
 mod drops;
 mod film;
 mod relief;
@@ -6876,10 +6877,7 @@ fn calm_converges_to_a_supersampled_ground_and_forgets_cuts() {
 #[test]
 fn a_card_behind_the_camera_shows_in_paint_and_glass() {
     let mut stage = Stage::new();
-    // Bounced light crashes inside lavapipe 25.2, which reads the instance of a ray that met
-    // nothing. Mesa 26.3 draws it.
-    let info = stage.gpu.adapter.get_info();
-    if !stage.gpu.rays || (info.driver == "llvmpipe" && info.driver_info.starts_with("Mesa 25.")) {
+    if !bounce::available(&stage.gpu) {
         return;
     }
     stage.world = Domain::new_empty(|_: [f64; 2]| Column::default());
@@ -6896,38 +6894,62 @@ fn a_card_behind_the_camera_shows_in_paint_and_glass() {
         ..Orbit::default()
     };
     let side = camera.eye().relative_to(camera.target)[2].signum() as f32;
-    let panel = |a, b, z, colour, coat| {
+    let panel = |a, b, z, colour, coat, rough| {
         [(a, 0.5), (b, 0.5), (b, 3.5), (a, 3.5)].map(|(x, y)| SolidVertex {
             position: [x, y, z * side],
             normal: [0., 0., if z > 0. { -side } else { side }],
             colour,
             coat,
-            rough: 0.6,
+            rough,
             ..Default::default()
         })
     };
     let two = [0, 1, 2, 0, 2, 3];
     let mut solids = Solids::default();
     let gpu = &stage.gpu;
-    let paint = solids.shape(gpu, &panel(-2., 0., 0., [0.; 3], 1.), &two);
-    let pane = solids.glass(gpu, &panel(0., 2., 0., [0.; 3], 0.), &two);
-    let card = solids.shape(gpu, &panel(-7., 7., 7., [0.95, 0., 0.], 0.), &two);
+    let paint = solids.shape(gpu, &panel(-2., -0.5, 0., [0.; 3], 1., 0.6), &two);
+    let dark = solids.shape(
+        gpu,
+        &panel(-0.5, 0.5, 0., [0.012, 0.018, 0.022], 0., 0.06),
+        &two,
+    );
+    let pane = solids.glass(gpu, &panel(0.5, 2., 0., [0.; 3], 0., 0.6), &two);
+    let card = solids.shape(gpu, &panel(-7., 7., 7., [0.95, 0., 0.], 0., 0.6), &two);
+    // A rail and the gap above it subtend just over a pixel in the opaque wheelhouse glass.
+    // A centre ray sees only red or sky and draws a false coarse pattern.
+    let pixel = camera.lens(Location::ZERO, SIZE, 0.).pixel_at(12.);
+    let mut rails = Vec::new();
+    let mut triangles = Vec::new();
+    for i in -29..=29 {
+        let first = rails.len() as u32;
+        let mut strip = panel(-7., 7., 7., [0.95, 0., 0.], 0., 0.6);
+        for v in &mut strip {
+            let y = if v.position[1] < 2. { -0.3 } else { 0.3 };
+            v.position[1] = 2. + pixel * (1.2 * i as f32 + y);
+        }
+        rails.extend(strip);
+        triangles.extend(two.map(|i| first + i));
+    }
+    let fence = solids.shape(gpu, &rails, &triangles);
     solids.restyle(&stage.renderer.kit(gpu)).unwrap();
-    let mut image = |x| {
-        solids.show([(paint, 0.), (pane, 0.), (card, x)].map(|(shape, x)| Part {
-            key: shape as u64 + 1,
-            shape,
-            at: Location::new(x, 0., 0.),
-            turn: [0., 0., 0., 1.],
-        }));
+    let mut image = |x, y| {
+        solids.show(
+            [(paint, 0.), (dark, 0.), (pane, 0.), (card, x), (fence, y)].map(|(shape, x)| Part {
+                key: shape as u64 + 1,
+                shape,
+                at: Location::new(x, 0., 0.),
+                turn: [0., 0., 0., 1.],
+            }),
+        );
         stage.among(&camera, SIZE, &[], &mut solids).unwrap()
     };
     for _ in 0..8 {
-        image(0.);
+        image(0., 30.);
     }
-    let red = image(0.);
-    let sky = image(30.);
-    for x in [205, 275] {
+    let red = image(0., 30.);
+    let sky = image(30., 30.);
+    let slats = image(30., 0.);
+    for x in [205, 240, 275] {
         let [r, _, b, _] = red.get_pixel(x, 135).0;
         let [_, _, clear, _] = sky.get_pixel(x, 135).0;
         assert!(
@@ -6935,6 +6957,18 @@ fn a_card_behind_the_camera_shows_in_paint_and_glass() {
             "x={x} red {r} blue {b} sky {clear}"
         );
     }
+    let x = 240;
+    let mixed = (111..159)
+        .filter(|&y| {
+            let blue = |im: &image::RgbaImage| im.get_pixel(x, y)[2];
+            let b = blue(&slats);
+            b > blue(&red).saturating_add(4) && b.saturating_add(4) < blue(&sky)
+        })
+        .count();
+    assert!(
+        mixed >= 32,
+        "x={x}: only {mixed}/48 opaque glazing pixels see both rail and sky"
+    );
 }
 
 /// Ground smoke has no business moving the cloud base on the other side of the sky.

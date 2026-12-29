@@ -637,6 +637,7 @@ struct PrintedGbuf {
     @location(1) motion:vec2f,
     @location(2) normal:vec4f,
     @location(3) albedo:vec4f,
+    @location(4) mirror:vec4f,
     @builtin(frag_depth) depth:f32,
 }
 /// Reserve space in front of the bed for stones and raised print rims. Changing only
@@ -686,7 +687,7 @@ fn relief_hit(s:Land)->vec4f {
     let m=ground_material(g);
     let hit=relief_hit(s);
     let out=gbuffer_out(m,g.p,s.previous.xyz+hit.xyz,s.clip.xy,s.previous.w>0.5,brush);
-    return PrintedGbuf(out.colour,out.motion,out.normal,out.albedo,hit.w);
+    return PrintedGbuf(out.colour,out.motion,out.normal,out.albedo,out.mirror,hit.w);
 }
 @vertex fn ground_shadow(c:PostCorner) -> @builtin(position) vec4f {
     return shadow_clip(sward(weathered(post_of(c))).point.xyz);
@@ -1188,7 +1189,7 @@ fn sky_at(f:Fullscreen, ray:vec3f)->vec3f {
             motion=motion_px(f.clip.xy,p,frame.cloud_drift.w>0.);
         }
     }
-    return GbufferOut(vec4f(sky_at(f,ray),1.),motion,vec4f(0.),vec4f(0.));
+    return GbufferOut(vec4f(sky_at(f,ray),1.),motion,vec4f(0.),vec4f(0.),vec4f(0.));
 }
 
 fn behind_at(uv:vec2f)->vec3f { return textureSampleLevel(behind,behind_sampler,uv,0.).rgb; }
