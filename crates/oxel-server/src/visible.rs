@@ -113,36 +113,230 @@ impl Surface {
     }
 }
 
-// Consecutive samples usually share one coordinate, even far from the
-// origin. Store the gaps together and compress the value stream separately.
+// Keep this cache on each end of the one outstanding request. The
+// simulation, saves and mailbox continue to use absolute generator deltas.
+#[derive(Default)]
+pub(crate) struct Previous {
+    centre: Option<Key>,
+    samples: std::collections::HashMap<Key, Surface>,
+}
+
+impl Previous {
+    pub(crate) fn convert(&mut self, cells: &mut [Cell], area: Window, reset: bool, send: bool) {
+        if reset {
+            self.samples.clear();
+        } else if self.centre != Some(area.centre) {
+            self.samples.retain(|&key, _| area.contains(tile(key)));
+        }
+        self.centre = Some(area.centre);
+        for (key, sample) in cells {
+            let Some(value) = sample else {
+                self.samples.remove(key);
+                continue;
+            };
+            // With no previous row both ends receive the absolute value.
+            let old = match self.samples.entry(*key) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(*value);
+                    continue;
+                }
+            };
+            // Even the largest signed displacements round-trip by wrapping.
+            if send {
+                let before = std::mem::replace(old, *value);
+                value.bed = value.bed.wrapping_sub(before.bed);
+                value.water = value.water.wrapping_sub(before.water);
+                value.snow = value.snow.wrapping_sub(before.snow);
+                value.rut = value.rut.wrapping_sub(before.rut);
+                value.pressed = value.pressed.wrapping_sub(before.pressed);
+                value.wet = value.wet.wrapping_sub(before.wet);
+            } else {
+                value.bed = value.bed.wrapping_add(old.bed);
+                value.water = value.water.wrapping_add(old.water);
+                value.snow = value.snow.wrapping_add(old.snow);
+                value.rut = value.rut.wrapping_add(old.rut);
+                value.pressed = value.pressed.wrapping_add(old.pressed);
+                value.wet = value.wet.wrapping_add(old.wet);
+                *old = *value;
+            }
+        }
+    }
+}
+
+// Cells are sorted along Z. Most rows follow another in the same
+// column, and a small rise or fall and a little runoff dominate motion.
 pub(crate) mod deltas {
     use super::*;
-    use serde::{Deserializer, Serializer};
+    use serde::{Deserializer, Serializer, de::Error};
+
+    fn small(v: Surface) -> Option<u8> {
+        if v.snow == 0
+            && v.pressed == 0
+            && v.wet == 0
+            && (-7..=7).contains(&v.bed)
+            && (-2..=2).contains(&v.water)
+            && (-1..=1).contains(&v.rut)
+        {
+            Some((1 + v.bed + 7 + 15 * (v.water + 2) + 75 * (v.rut + 1)) as u8)
+        } else {
+            None
+        }
+    }
 
     pub fn serialize<S: Serializer>(cells: &[Cell], s: S) -> Result<S::Ok, S::Error> {
         let mut last = [0_i128; 2];
-        let mut gaps = Vec::with_capacity(cells.len());
+        let mut steps = Vec::with_capacity(cells.len());
         let mut values = Vec::with_capacity(cells.len());
+        let mut columns = Vec::new();
+        let mut large = Vec::new();
         for &(key, value) in cells {
-            gaps.push([key[0].wrapping_sub(last[0]), key[1].wrapping_sub(last[1])]);
-            values.push(value);
+            let dz = key[1].wrapping_sub(last[1]);
+            if key[0] == last[0] && (1..=255).contains(&dz) {
+                steps.push(dz as u8);
+            } else {
+                steps.push(0);
+                columns.push([key[0].wrapping_sub(last[0]), dz]);
+            }
+            values.push(value.map_or(0, |v| {
+                small(v).unwrap_or_else(|| {
+                    large.push(v);
+                    255
+                })
+            }));
             last = key;
         }
-        (gaps, values).serialize(s)
+        (steps, columns, values, large).serialize(s)
     }
+
+    type Rows = (Vec<u8>, Vec<Key>, Vec<u8>, Vec<Surface>);
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Cell>, D::Error> {
-        let (gaps, values): (Vec<Key>, Vec<Option<Surface>>) = Deserialize::deserialize(d)?;
-        if gaps.len() != values.len() {
-            return Err(serde::de::Error::custom("missing ground sample"));
+        let (steps, columns, values, large): Rows = Deserialize::deserialize(d)?;
+        if steps.len() != values.len() {
+            return Err(D::Error::custom("missing ground sample"));
         }
+        let mut columns = columns.into_iter();
+        let mut large = large.into_iter();
         let mut last = [0_i128; 2];
-        Ok(gaps
-            .into_iter()
-            .zip(values)
-            .map(|(gap, v)| {
-                last = [last[0].wrapping_add(gap[0]), last[1].wrapping_add(gap[1])];
-                (last, v)
-            })
-            .collect())
+        let mut out = Vec::with_capacity(steps.len());
+        for (dz, value) in steps.into_iter().zip(values) {
+            let gap = if dz == 0 {
+                columns
+                    .next()
+                    .ok_or_else(|| D::Error::custom("missing ground column"))?
+            } else {
+                [0, i128::from(dz)]
+            };
+            last = [last[0].wrapping_add(gap[0]), last[1].wrapping_add(gap[1])];
+            let next = match value {
+                0 => None,
+                255 => Some(
+                    large
+                        .next()
+                        .ok_or_else(|| D::Error::custom("missing large change"))?,
+                ),
+                1..=225 => {
+                    let n = i32::from(value) - 1;
+                    Some(Surface {
+                        bed: n % 15 - 7,
+                        water: n / 15 % 5 - 2,
+                        rut: n / 75 - 1,
+                        snow: 0,
+                        pressed: 0,
+                        wet: 0,
+                    })
+                }
+                _ => return Err(D::Error::custom("invalid ground change")),
+            };
+            out.push((last, next));
+        }
+        if columns.len() + large.len() != 0 {
+            return Err(D::Error::custom("extra ground data"));
+        }
+        Ok(out)
     }
+}
+
+#[test]
+fn relative_ground_survives_exits_resets_and_the_integer_limits() {
+    let mut sender = Previous::default();
+    let mut viewer = Previous::default();
+    let origin = Window::new(Location::ZERO, [1; 32]);
+    let away = Window::new(Location::at_cell(16 * 20, 0), [2; 32]);
+    let point = [-1, 1];
+    let low = Surface {
+        bed: i32::MIN,
+        water: i32::MAX,
+        snow: -1,
+        rut: 0,
+        pressed: i16::MIN,
+        wet: i16::MAX,
+    };
+    let high = Surface {
+        bed: i32::MAX,
+        water: i32::MIN,
+        snow: 1,
+        rut: 17,
+        pressed: i16::MAX,
+        wet: i16::MIN,
+    };
+    let mut send = |area: Window, reset: bool, rows: &[Cell]| {
+        let mut predicted = rows.to_vec();
+        sender.convert(&mut predicted, area, reset, true);
+        let mut received = predicted.clone();
+        viewer.convert(&mut received, area, reset, false);
+        assert_eq!(received, rows);
+        predicted
+    };
+    let a = [(point, Some(low))];
+    let b = [(point, Some(high))];
+    assert_eq!(send(origin, true, &a), a);
+    let delta = send(origin, false, &b)[0].1.unwrap();
+    assert_eq!([delta.bed, delta.water, delta.snow], [-1, 1, 2]);
+    send(origin, false, &[(point, None)]);
+    assert_eq!(send(origin, false, &b), b);
+    send(away, false, &[]);
+    assert_eq!(send(origin, false, &a), a);
+    assert_eq!(send(origin, true, &b), b);
+}
+
+#[test]
+fn every_small_code_and_large_ground_sample_round_trips() -> std::io::Result<()> {
+    use oxel_ground::systems::state;
+    #[derive(Serialize, Deserialize)]
+    struct Rows(#[serde(with = "deltas")] Vec<Cell>);
+    let mut rows = vec![([i128::MIN, i128::MAX], None)];
+    for bed in -8..=8 {
+        for water in -3..=3 {
+            for rut in -2..=2 {
+                rows.push((
+                    [i128::from(bed), rows.len() as i128],
+                    Some(Surface {
+                        bed,
+                        water,
+                        rut,
+                        snow: 0,
+                        pressed: 0,
+                        wet: 0,
+                    }),
+                ));
+            }
+        }
+    }
+    rows.push((
+        [i128::MAX, i128::MIN],
+        Some(Surface {
+            bed: 0,
+            water: 0,
+            rut: 0,
+            snow: -1,
+            pressed: i16::MAX,
+            wet: i16::MIN,
+        }),
+    ));
+    let input = Rows(rows);
+    let stored = state::encode(*b"SURF", 1, &input)?;
+    let decoded: Rows = state::decode(*b"SURF", 1, &stored)?;
+    assert_eq!(input.0, decoded.0);
+    Ok(())
 }

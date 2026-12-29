@@ -236,6 +236,7 @@ struct Seat {
     seen: Option<Receipt>,
     reply: Option<Call>,
     finishes: Finishes,
+    stream: crate::protocol::Stream,
 }
 
 #[derive(Default)]
@@ -425,7 +426,7 @@ fn play(game: &mut Game, listener: &mut Listener, local: bool) -> Result<()> {
                 game.apply(i, input)?;
                 let mut frame = game.view(i, seats[i].seen)?;
                 seats[i].finishes.delta(&mut frame);
-                call.pages(frame.pages());
+                call.pages(frame.pages_since(seats[i].stream.clone(), seats[i].seen.is_none()));
                 seats[i] = Seat::default();
                 finishing = input.film != 0;
                 continue;
@@ -477,8 +478,8 @@ fn play(game: &mut Game, listener: &mut Listener, local: bool) -> Result<()> {
             if let Some(call) = seat.reply.take() {
                 let mut frame = game.view(i, seat.seen)?;
                 seat.finishes.delta(&mut frame);
+                call.pages(frame.pages_since(seat.stream.clone(), seat.seen.is_none()));
                 seat.seen = Some(game.land.receipt(game.focus(i as u8)));
-                call.pages(frame.pages());
             }
         }
         game.land

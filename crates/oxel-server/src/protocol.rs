@@ -2,7 +2,7 @@
 
 mod distant;
 mod picture;
-const VERSION: u16 = 7;
+const VERSION: u16 = 8;
 use anyhow::{Result, ensure};
 use oxel_ground::{Location, systems::state};
 use oxel_net::transport::local::Link;
@@ -165,6 +165,9 @@ pub struct Frame {
 
 const PAGE_CELLS: usize = 8192;
 
+#[derive(Default, Clone)]
+pub(crate) struct Stream(std::sync::Arc<std::sync::Mutex<crate::visible::Previous>>);
+
 impl Frame {
     /// Merge before the mailbox drops intermediate poses. Keep distant
     /// entries for re-entry, but only display them inside the host window.
@@ -188,26 +191,40 @@ impl Frame {
 
     /// Every page belongs to this one tick. Never re-sample a moving host
     /// halfway through the first view, even on a slow connection.
-    pub fn pages(mut self) -> impl ExactSizeIterator<Item = std::io::Result<Vec<u8>>> {
+    pub fn pages(self) -> impl ExactSizeIterator<Item = std::io::Result<Vec<u8>>> {
+        self.pages_since(Stream::default(), true)
+    }
+
+    pub(crate) fn pages_since(
+        mut self,
+        stream: Stream,
+        reset: bool,
+    ) -> impl ExactSizeIterator<Item = std::io::Result<Vec<u8>>> {
         self.shorten();
         let mut cells = std::mem::take(&mut self.cells).into_iter();
         let pages = cells.len().div_ceil(PAGE_CELLS).max(1);
-        (0..pages).map(move |_| {
+        (0..pages).map(move |i| {
             self.cells.clear();
             self.cells.extend(cells.by_ref().take(PAGE_CELLS));
+            stream.0.lock().expect("one writer per seat").convert(
+                &mut self.cells,
+                self.area,
+                reset && i == 0,
+                true,
+            );
             // Run on the per-connection worker. The longer match search
             // pays for repeated ground values in large driving batches.
             Ok(miniz_oxide::deflate::compress_to_vec_zlib(
-                &state::encode(*b"VIEW", VERSION, &self)?,
+                &state::encode(*b"VIEW", VERSION, &(reset, &self))?,
                 6,
             ))
         })
     }
 
-    fn append(view: &mut Option<Self>, bytes: &[u8]) -> std::io::Result<()> {
+    fn append(view: &mut Option<Self>, bytes: &[u8]) -> std::io::Result<bool> {
         let payload = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(bytes, 8 << 20)
             .map_err(|_| state::invalid("invalid view compression"))?;
-        let page: Self = state::decode(*b"VIEW", VERSION, &payload)?;
+        let (reset, page): (bool, Self) = state::decode(*b"VIEW", VERSION, &payload)?;
         if usize::from(page.seat) >= SEATS || page.cells.len() > PAGE_CELLS {
             return Err(state::invalid("invalid view page"));
         }
@@ -226,7 +243,7 @@ impl Frame {
         } else {
             *view = Some(page);
         }
-        Ok(())
+        Ok(reset)
     }
 }
 
@@ -241,6 +258,7 @@ pub struct Client {
     pub received: usize,
     pub sent: usize,
     ack: Option<oxel_chunks::Digest>,
+    previous: crate::visible::Previous,
     sent_finish: Option<(Kind, Finish)>,
     finishes: BTreeMap<usize, Finish>,
 }
@@ -258,6 +276,7 @@ impl Client {
             received: 0,
             sent: 0,
             ack: None,
+            previous: Default::default(),
             sent_finish: None,
             finishes: Default::default(),
         })
@@ -272,10 +291,17 @@ impl Client {
         let data = state::encode(*b"PLAY", VERSION, &input)?;
         self.sent += data.len();
         let mut view = None;
-        self.received += self
-            .link
-            .exchange(&data, |page| Frame::append(&mut view, page))?;
+        let mut full = None;
+        self.received += self.link.exchange(&data, |page| {
+            let reset = Frame::append(&mut view, page)?;
+            if full.replace(reset).is_some_and(|old| old != reset) {
+                return Err(state::invalid("mixed view bases"));
+            }
+            Ok(())
+        })?;
         let mut frame = view.ok_or_else(|| anyhow::anyhow!("host refused seat or input"))?;
+        self.previous
+            .convert(&mut frame.cells, frame.area, full.unwrap_or(true), false);
         frame.wheels()?;
         self.sent_finish = finish;
         frame.apply_finishes(&mut self.finishes);
@@ -323,6 +349,7 @@ fn large_compact_rejoin_crosses_page_boundaries() -> Result<()> {
         received: 0,
         sent: 0,
         ack: None,
+        previous: Default::default(),
         sent_finish: None,
         finishes: Default::default(),
     };

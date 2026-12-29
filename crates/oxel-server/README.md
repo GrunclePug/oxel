@@ -958,9 +958,21 @@ The boat starts offshore and the person starts on the quay. Substitute
 Run `target/play/oxel-server --traffic` for 2, 4 and 8 clients on the mud
 strip in pairs 8 m apart. Every client uses the real Quinn link. Each run
 starts with half a second of settling, one second with the brake held,
-one second with 20 digs per person and three seconds at 65% throttle.
-The harness checks every acknowledged tick and dig and rejects a stationary
-drive. It has no game renderer. During driving it changes all 256 cosmetic
+one second with 20 digs per person and three seconds at 65% throttle in the pickups.
+The harness checks every acknowledgement, tick and dig. It rejects a
+stationary driver, a drive at or above 100 kB/s, or digging at or above
+300 kB/s in both directions together. The same run also launches a buggy
+at 20 m/s along the dry dirt strip. A second eight-driver formation packs
+four columns in two rows 6 m apart so that all drivers see one another's
+changes. Both formations repeat under 20 mm/h of rain.
+
+The connection workers code each field relative to the preceding view.
+The first sample, a returning tile or a new connection starts from the
+generator. A small change of bed, water and rut fits in a byte. The
+exception row retains all six signed fields. Clients recover the absolute
+samples before handing the view to the game.
+
+The rig has no game renderer. During driving it changes all 256 cosmetic
 bytes per guest twice a second with deterministic, poorly compressible
 data to exercise the full coat budget. The game replays below use real
 mud. Rates count compressed application payloads per simulated second,
@@ -970,7 +982,7 @@ through the handoff of all replies, including preparation of the ground
 checkpoint. Compression, network transit and disk sync run separately.
 A batch over 50 ms is late. Costs below are batch times divided by three.
 
-This run used a shared Linux worker with a Xeon E5-2680, the play profile
+The earlier baseline below used a shared Linux worker with a Xeon E5-2680, the play profile
 and six Rayon threads. The ranges cover all seats. Times are milliseconds
 per simulation step.
 
