@@ -14,6 +14,7 @@ struct Rider {
     who: Person,
     swimming: bool,
     grip: Grip,
+    leading: oxel_walker::water::Leading,
 }
 
 impl Rider {
@@ -22,6 +23,7 @@ impl Rider {
             who: Person::new(Location::ZERO, 0.),
             swimming: false,
             grip: Grip::default(),
+            leading: Default::default(),
         }
     }
 
@@ -123,10 +125,27 @@ impl Crew {
             if over && !r.swimming {
                 r.who.decks.clear();
                 fall(&mut r.who, boat, hip(boat.skiff().expect("skiff"), i));
+                // The hull already moved through this tick. Start free
+                // integration at this pose on the next tick.
                 r.swimming = true;
-            }
-            if r.swimming {
+            } else if r.swimming {
                 r.who.meet(ground, origin, dt);
+            }
+            let entering = if r.swimming {
+                r.who.tumbles().map(|_| r.who.shown().pose())
+            } else if boat.vessel.heel().abs() > 28. {
+                Some(if i == 0 {
+                    poses::row(boat)
+                } else {
+                    poses::passenger(boat, hip(boat.skiff().expect("skiff"), i))
+                })
+            } else {
+                None
+            };
+            if let Some(pose) = entering {
+                r.leading.meet(&pose, ground, origin, dt, r.who.prints + i);
+            } else {
+                r.leading = Default::default();
             }
         }
         self.weigh(boat);

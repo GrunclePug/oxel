@@ -28,17 +28,14 @@ pub fn hip(s: &Skiff, i: usize) -> DVec3 {
 }
 
 /// Where the hips clear the low rail, relative to the hull's centre.
-/// Once the feet slip, the floor can no longer pull the hips under with it.
-/// Keep the height reached at loss of footing until the hands let go.
+/// Follow the downward arc of the seat until the hands let go.
 pub fn overboard(hull: &oxel_boat::Pose, skiff: &Skiff, seat: DVec3) -> DVec3 {
     let out = (hull.turn * DVec3::Y).with_y(0.).normalize_or(DVec3::X);
     let local = seat - hull.centre;
     let arm = hull.turn * local;
-    let slip = 28_f64.to_radians();
-    let height = local.y * libm::cos(slip) - local.x.abs() * libm::sin(slip);
     // Clear the local gunwale by half a hip width, still within reach of it.
     let clearance = skiff.rail_at(1., seat.z).x + 0.12;
-    arm.with_y(arm.y.max(height)) + out * (clearance - arm.dot(out)).max(0.)
+    arm + out * (clearance - arm.dot(out)).max(0.)
 }
 
 /// Leave the boat on its low side with the speed of the seat.
@@ -52,7 +49,7 @@ pub fn fall(who: &mut Person, boat: &Boat, seat: DVec3) {
         .translated(overboard(&hull, boat.skiff().expect("skiff"), seat).to_array());
     let yaw = libm::atan2(-out.x, -out.z);
     let facing =
-        glam::DQuat::from_rotation_y(libm::atan2(out.x, out.z)) * glam::DQuat::from_rotation_x(1.1);
+        glam::DQuat::from_rotation_y(libm::atan2(out.x, out.z)) * glam::DQuat::from_rotation_x(1.4);
     who.release(
         at,
         yaw,

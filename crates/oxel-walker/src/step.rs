@@ -196,22 +196,7 @@ impl Person {
     fn notice(&mut self, ground: &dyn Ground, dt: f64) {
         let [x, _, z] = self.hip;
         let s = ground.sample(x, z);
-        self.wet = if s.water_depth > 0. {
-            // Waves that come through lift and carry whoever is in the water.
-            let wave = ground.wave(x, z);
-            let depth = (s.water_depth + wave.height).max(0.);
-            Wet {
-                top: s.height + depth,
-                depth,
-                flow: [0, 1].map(|k| s.water_velocity[k] + wave.velocity[2 * k]),
-            }
-        } else {
-            Wet {
-                top: s.height,
-                depth: 0.,
-                flow: [0.; 2],
-            }
-        };
+        self.wet = water::surface(ground, &s, x, z);
         self.way.rough = if s.snow_depth > 0.004 { 0.3 } else { 0. };
         let deck = self
             .feet

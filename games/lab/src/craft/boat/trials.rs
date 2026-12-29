@@ -328,6 +328,10 @@ fn a_rower_over_the_rail_breaks_the_surface() {
         let mut entry = Entry::default();
         // Observe just the person's water entry, separate from the hull's wash.
         let mut released = false;
+        let mut prior: Option<oxel_walker::skeleton::Pose> = None;
+        let mut max_speed = 0_f64;
+        let mut rise = [0_f64; 4];
+        let mut touched = false;
         for tick in 0..7 * rate {
             if tick == (3 * rate + 2) / 4 {
                 helm.held = [Key::I].into_iter().collect();
@@ -346,14 +350,47 @@ fn a_rower_over_the_rail_breaks_the_surface() {
             let crew = craft.crew.as_mut().unwrap();
             crew.meet(&mut craft.with.boat, &mut entry, Location::ZERO, dt);
             released |= crew.swimmer().is_some();
+            if (200 * rate..=275 * rate).contains(&(tick * 60)) {
+                use oxel_walker::skeleton::Joint::*;
+                let pose = crew.poses(&craft.with.boat)[0];
+                if !touched {
+                    let height = |j: oxel_walker::skeleton::Joint| {
+                        pose.place
+                            .translated(pose.joints[j as usize].at)
+                            .relative_to(Location::ZERO)[1]
+                    };
+                    touched = height(HandL).min(height(HandR)) < 0.055 || height(Head) < 0.105;
+                    assert_eq!(
+                        entry.spray > 0.,
+                        touched,
+                        "first wet point, tick {tick} at {rate} Hz"
+                    );
+                }
+                if let Some(was) = prior {
+                    let shift = DVec3::from(pose.place.relative_to(was.place));
+                    let delta = |i: usize| {
+                        shift + DVec3::from(pose.joints[i].at) - DVec3::from(was.joints[i].at)
+                    };
+                    for i in 0..pose.joints.len() {
+                        max_speed = max_speed.max(delta(i).length() / dt);
+                    }
+                    for (r, j) in rise.iter_mut().zip([Pelvis, Head, HandL, HandR]) {
+                        *r = r.max(delta(j as usize).y);
+                    }
+                }
+                prior = Some(pose);
+            }
         }
+        eprintln!("{rate} Hz max_speed {max_speed} rise {rise:?}");
         eprintln!(
             "{rate} Hz spray {} L, air {} L, foam {}",
             entry.spray * 1000.,
             entry.air * 1000.,
             entry.foam
         );
-        assert!(released && entry.spray > 0. && entry.air > 0. && entry.foam);
+        assert!(max_speed < 7., "joint moved at {max_speed} m/s");
+        assert_eq!(rise, [0.; 4]);
+        assert!(touched && released && entry.spray > 0. && entry.air > 0. && entry.foam);
         let volumes = [entry.spray, entry.air];
         for (got, reference) in volumes.into_iter().zip(*baseline.get_or_insert(volumes)) {
             assert!(

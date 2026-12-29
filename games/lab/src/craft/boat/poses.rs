@@ -79,7 +79,9 @@ fn steady_or_grab(boat: &Boat, hip: DVec3, facing: DQuat, mut seat: Seat) -> Pos
     // sideways like a rigid board bolted to the hull.
     let grab_turn = yaw_rail * DQuat::from_rotation_x(0.9 * slip);
     let turn = base_turn.slerp(grab_turn, 0.85 * reach);
-    let crouch = toward * (0.12 * slip) - DVec3::Y * (0.32 * reach);
+    // A rower already leaning out is down by the rail.
+    let lean = (hip.x.abs() / s.rail_at(1., hip.z).x).min(1.);
+    let crouch = toward * (0.12 * slip) - DVec3::Y * (0.32 * reach * (1. - lean));
     let clear = oxel_server::crew::overboard(&hull, s, hip) - hull.turn * (hip - hull.centre);
     let at = crouch.lerp(clear, smooth((heel - 46.) / 24.));
 
@@ -121,7 +123,32 @@ fn steady_or_grab(boat: &Boat, hip: DVec3, facing: DQuat, mut seat: Seat) -> Pos
         seat.feet[i] = turn.inverse() * (boot_world - at);
         seat.toes[i] = seat.toes[i] * (1. - lift) + 0.72 * lift;
     }
-    sit(hips_at.translated(at.to_array()), turn, &seat)
+    let mut pose = sit(hips_at.translated(at.to_array()), turn, &seat);
+    if heel > 48. {
+        let mut free = oxel_walker::Person::new(hips_at, 0.);
+        oxel_server::crew::fall(&mut free, boat, hip);
+        let target = free.shown().pose();
+        // Turn each bone toward its free-fall direction about its parent.
+        let share = smooth((heel - 48.) / 22.);
+        let start = pose.joints;
+        for (i, parent) in oxel_walker::skeleton::PARENTS.into_iter().enumerate() {
+            let turn = DQuat::from_array(start[i].turn);
+            pose.joints[i].turn = turn
+                .slerp(DQuat::from_array(target.joints[i].turn), share)
+                .to_array();
+            if let Some(parent) = parent {
+                let j = parent as usize;
+                let a = DVec3::from(start[i].at) - DVec3::from(start[j].at);
+                let b = DVec3::from(target.joints[i].at) - DVec3::from(target.joints[j].at);
+                let arc =
+                    DQuat::from_rotation_arc(a.normalize_or(DVec3::Y), b.normalize_or(DVec3::Y));
+                pose.joints[i].at = (DVec3::from(pose.joints[j].at)
+                    + DQuat::IDENTITY.slerp(arc, share) * a)
+                    .to_array();
+            }
+        }
+    }
+    pose
 }
 
 pub(super) fn row(boat: &Boat) -> Pose {
