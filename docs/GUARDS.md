@@ -645,3 +645,7 @@ and independent tyre/rim clearance against the authored concrete profile.
 - Ignored sweep `maps::grounds::contact::table` (`--run-ignored only`) tests
   pickup, buggy and motorcycle × all six Grounds wheel stops, step, loose/pinched
   solids, flooded strip and Lake slip/bank × 5–100 km/h × 30/60/144 Hz.
+
+# Impact driver step-rate invariance
+
+- `impact_driver_delivers_steady_blows_across_step_rates` in `oxel-bolts --test tools` and `bolts/steps` (`steps.driver`) in `oxel-validation` guard GrunclePug/oxel#132: releasing the ball-cam rebound brake at `-Turn::SOFT` after `RECOCK / rate` (and landing on the end of cam re-cocking in `Assembly::stride`) prevents the proportional brake targeting `0.` from stalling asymptotically at `0⁻` on floating-point rounding across 30, 60, 72, 120, 144, 960 and 1920 Hz.

@@ -68,6 +68,12 @@ impl Spanner {
 
 /// How long hammer and anvil are busy with one blow, s.
 const DWELL: f64 = 1e-3;
+/// Share of a no-load blow period spent climbing the ball cam after rebound.
+/// Adds a quarter-period so the blow rate under load reaches four fifths
+/// (ter Braack & Margolis 2026, Machines 14:213: 32/s under load for 42/s free).
+const RECOCK: f64 = 0.25;
+/// Rebound catch angle for the ball cam, rad.
+const CATCH: f64 = 0.2;
 
 /// An impact driver with a socket on it.
 #[derive(Clone, Copy, Debug)]
@@ -585,8 +591,8 @@ impl Assembly {
     /// The motor drives the hammer slowly while it pushes, and the spring
     /// throws it once it runs free. How fast follows from the number of blows:
     /// half a turn between two of them, from rest. When it springs back from
-    /// the anvil, the ball cam catches it within a few degrees, and what it had
-    /// is lost.
+    /// the anvil, the ball cam catches it within a few degrees and re-cocks
+    /// over [`RECOCK`] of a cycle before releasing it for the next blow.
     pub(crate) fn trigger(&mut self) {
         let Some(held) = &self.held else { return };
         let Tool::Driver(d) = held.tool else { return };
@@ -598,13 +604,19 @@ impl Assembly {
             return;
         }
         let hammer = held.hammer.map_or(V::ZERO, |h| self.all.parts[h].spin());
-        let back = how * hammer.dot(self.all.parts[held.part].turn * V::Y) < 0.;
+        let spin = how.signum() * hammer.dot(self.all.parts[held.part].turn * V::Y);
         let Law::Dogs(dogs) = &mut self.all.links[held.dogs].law else {
             return;
         };
         let rate = d.rate * how.abs().max(1e-3);
         let flight = (1. / rate - DWELL).max(DWELL);
+        let recock = RECOCK / rate;
         dogs.way = how.signum();
+        // Release the rebound brake once the cam re-cock time has elapsed and
+        // the hammer is inside the motor's stop band (`Turn::SOFT`); testing
+        // `< 0.` against a proportional brake targeting `0.` asymptotically
+        // approaches `0⁻` and stalls on floating-point rounding.
+        let back = dogs.since + 1e-9 < recock || spin < -Turn::SOFT;
         let (speed, most) = if !dogs.flies {
             (PI * rate, 1.5 * d.jumps)
         } else if dogs.gap <= 0. {
@@ -613,7 +625,7 @@ impl Assembly {
             let fast = TAU / flight;
             let energy = 0.5 * d.hammer * fast * fast;
             if back {
-                (0., energy / 0.2)
+                (0., energy / CATCH)
             } else {
                 (1.5 * fast, energy / PI)
             }
@@ -641,7 +653,22 @@ impl Assembly {
         let Law::Dogs(dogs) = &link.law else {
             return turn;
         };
-        dogs.wants(&self.all.parts[held.part], &self.all.parts[hammer])
-            .min(turn)
+        let mut step = dogs
+            .wants(&self.all.parts[held.part], &self.all.parts[hammer])
+            .min(turn);
+        // Land on the end of cam re-cocking so coarser caller steps do not
+        // overshoot the release time and drift the blow rate.
+        if let Tool::Driver(d) = held.tool
+            && held.trigger != 0.
+            && dogs.flies
+            && dogs.gap > 0.
+        {
+            let rate = d.rate * held.trigger.abs().max(1e-3);
+            let recock = RECOCK / rate;
+            if dogs.since + 1e-9 < recock {
+                step = step.min(recock - dogs.since);
+            }
+        }
+        step
     }
 }
