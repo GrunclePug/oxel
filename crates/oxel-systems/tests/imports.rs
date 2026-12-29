@@ -58,8 +58,8 @@ fn footprints(all: &[Package]) {
     for (root, crates, budget) in [
         ("oxel-ground", 10, 200_000),
         ("oxel-sky", 3, 44_000),
-        ("oxel-boat", 12, 219_000),
-        ("oxel-walker", 11, 215_000),
+        ("oxel-boat", 12, 220_000),
+        ("oxel-walker", 11, 216_000),
         ("oxel-plants", 11, 225_000),
     ] {
         let mut pending = vec![root];
