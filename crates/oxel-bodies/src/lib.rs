@@ -116,6 +116,10 @@ impl Bodies {
             w.rank(Domain::TOUCH);
             yard::system(w, &yard, &ports, &ground)
         });
+        graph.add("bodies_wheels", Step::new(0), |w| {
+            w.rank(Domain::MEET + 1);
+            yard::follow(w, &yard, &ports, &ground)
+        });
         Self { yard, ports }
     }
     /// Contact and motion settings for this world.

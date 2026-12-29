@@ -14,6 +14,12 @@ pub(super) struct Hit {
     pub f: Vec3,
     pub gap: f64,
     pub rim_gap: f64,
+    pub body: Option<usize>,
+    pub body_vel: Vec3,
+    pub body_drift: Vec3,
+    pub body_spin: Vec3,
+    pub body_mob: [Vec3; 3],
+    pub friction: Option<f64>,
 }
 pub(super) fn normal(s: Surface) -> Vec3 {
     unit_or(s.normal, Y)
@@ -568,6 +574,12 @@ impl<G: Ground> WheelQuery<'_, G> {
             f: unit_or(cross(self.a, n), flat_forward(n)),
             gap: q.gap,
             rim_gap,
+            body: None,
+            body_vel: [0.; 3],
+            body_drift: [0.; 3],
+            body_spin: [0.; 3],
+            body_mob: [[0.; 3]; 3],
+            friction: None,
         }
     }
     fn hit(&self, q: Feature, bed: Surface) -> Hit {
@@ -1248,7 +1260,9 @@ pub(super) fn solid_hits(
         mould,
         axle,
         travel,
-        &mut |arm, n| {
+        &mut |hit| {
+            let n = hit.normal;
+            let arm = hit.arm;
             let gap = |profile| dot(sub(shape(axle, n, profile), arm), n);
             send(Hit {
                 wheel: Some(i),
@@ -1258,6 +1272,12 @@ pub(super) fn solid_hits(
                 f: unit_or(cross(axle, n), flat_forward(n)),
                 gap: gap(mould.rubber),
                 rim_gap: gap(mould.metal),
+                body: hit.body,
+                body_vel: hit.velocity,
+                body_drift: hit.drift,
+                body_spin: hit.spin,
+                body_mob: hit.mobility,
+                friction: hit.friction,
             });
         },
     );

@@ -28,7 +28,7 @@ mod rider;
 pub use rider::Feels;
 mod road;
 mod rubber;
-pub use road::{Lent, Obstacles, PLATE_PRESSURES, Road, Rolling};
+pub use road::{Lent, Obstacles, PLATE_PRESSURES, Road, Rolling, SolidHit};
 mod sizes;
 mod step;
 pub use step::{FullStep, Prepared, Solved};

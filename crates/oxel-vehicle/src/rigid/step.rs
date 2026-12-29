@@ -57,6 +57,13 @@ pub(super) fn release_speed(aids: &Aids, forward: f64, w: &Wheel) -> f64 {
     let t = ((forward.abs() - walks) / (whole - walks)).clamp(0., 1.);
     (1. - slip) * forward / w.mount.tyre.radius * t * t * (3. - 2. * t)
 }
+/// Mobile obstacle normal velocity and extra effective inverse mass seen at a wheel contact.
+#[derive(Clone, Copy)]
+pub(super) struct BodyNormal {
+    pub(super) vn: f64,
+    pub(super) extra_k: f64,
+}
+
 pub(super) struct Guide<const W: usize> {
     pub(super) way: Vec3,
     damper: Constraint<W>,
@@ -83,16 +90,18 @@ impl<const W: usize> Guide<W> {
         normal: &mut Constraint<W>,
         target: f64,
         softness: f64,
+        body: BodyNormal,
         rim_limit: f64,
     ) {
-        let a = normal.k;
+        let a = normal.k + body.extra_k;
         let b = product(&normal.row, &self.stop.delta);
         let c = self.stop.k;
-        let u = normal.speed(m) - a * normal.impulse - b * self.stop.impulse;
+        let u = normal.speed(m) - normal.k * normal.impulse - b * self.stop.impulse;
         let v = self.stop.speed(m) - c * self.stop.impulse - b * normal.impulse;
         let impulse = |speed: f64, k: f64| {
-            ((target - speed) / (k + softness))
-                .max((rim_limit.min((-speed).max(0.)) - speed) / k)
+            let rel = speed - body.vn;
+            ((target - rel) / (k + softness))
+                .max((rim_limit.min((-rel).max(0.)) - rel) / k)
                 .max(0.)
         };
         let mut j = impulse(u, a);
@@ -207,6 +216,7 @@ pub struct FullStep<'a> {
     build: Arc<Build>,
     controls: Controls,
     h: f64,
+    total: usize,
     remaining: usize,
     driven: f64,
 }
@@ -248,6 +258,10 @@ macro_rules! stages {
             /// after the last substep. Do not drop an unfinished midpoint.
             pub fn prepare(&mut self, road: &mut impl Road) -> Option<Prepared<'_>> {
                 self.remaining = self.remaining.checked_sub(1)?;
+                if let Some((_, solids)) = road.obstacles() {
+                    let done = (self.total - self.remaining) as f64 - 0.5;
+                    solids.advance((done / self.total as f64).clamp(0., 1.));
+                }
                 let mid = match self.vehicle.wheels.len() {
                     $($n => Midpoint::$name(self.vehicle.midpoint(
                         self.h, self.controls, &self.build, self.driven, road,
@@ -401,6 +415,7 @@ impl Vehicle {
             vehicle: self,
             controls,
             h,
+            total: steps,
             remaining: steps,
         })
     }

@@ -655,7 +655,18 @@ and independent tyre/rim clearance against the authored concrete profile.
   and energy conservation.
 - `the_pickup_climbs_the_backfilled_kerb` checks the 18 km/h perpendicular
   100 mm step against the 2.5 g / 131 mm C2500 limits and the 5°, 15° and 25°
-  oblique crossings at 70 and 100 km/h.
+  oblique crossings at 70 and 100 km/h (with bubble collider-AABB bounds).
+- `vehicles_cross_loose_and_pinched_solids_without_launching_or_phasing` checks
+  pickup, buggy and motorcycle over loose blocks, stones and pinched blocks at
+  48 and 80 km/h (and motorcycle pinched at 30, 60 and 144 Hz) with energy
+  conservation and independent tyre/rim clearance. `oxel-bodies` →
+  `obstacles::tests::mobile_mobility_matches_push_and_is_symmetric` and
+  `multi_vehicle_advance_and_push_stays_causal` verify symmetry, impulse-response
+  consistency, and multi-vehicle causality of constrained mobile obstacles.
+- `vehicles_enter_water_and_banks_without_launching` checks pickup, buggy and
+  motorcycle entering the flooded strip, Lake slipway and sandy bank (plus
+  motorcycle on the flooded strip at 48 and 80 km/h across 30, 60 and 144 Hz)
+  against water contact, energy conservation and launch bounds.
 - `oxel-coat-render` → `the_track_below_a_kerb_cannot_pull_the_tread_through_it`
   executes the tread and coat shader on a raised plane over a valid track map,
   on a two-plane road/edge intersection and at the metal rim.

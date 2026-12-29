@@ -175,13 +175,34 @@ impl Bubble {
     pub fn is_idle(&self) -> bool {
         self.members.is_empty() && self.guests == NOWHERE
     }
+    /// Expand `bounds` by the collider AABBs of `handle` (or its centre if none).
+    fn body_bounds(
+        &self,
+        mut bounds: [[f64; 2]; 2],
+        handle: engine::RigidBodyHandle,
+    ) -> [[f64; 2]; 2] {
+        let body = &self.world.bodies[handle];
+        if body.colliders().is_empty() {
+            return reach(bounds, body.translation().to_array());
+        }
+        let body_pose = *body.position();
+        for &c in body.colliders() {
+            let collider = &self.world.colliders[c];
+            let pose = body_pose
+                * *collider
+                    .position_wrt_parent()
+                    .unwrap_or(&engine::Pose::IDENTITY);
+            let aabb = collider.shape().compute_aabb(&pose);
+            bounds = reach(reach(bounds, aabb.mins.to_array()), aabb.maxs.to_array());
+        }
+        bounds
+    }
     /// Land its bodies anew.
     pub fn measure(&mut self, entries: &Entries) {
-        let places = self
-            .members
-            .iter()
-            .map(|m| self.body(entries, *m).translation().to_array());
-        self.bounds = places.fold(NOWHERE, reach);
+        self.bounds = self.members.iter().fold(NOWHERE, |bounds, &m| {
+            let handle = entries.get(m).expect("every member has an entry").handle;
+            self.body_bounds(bounds, handle)
+        });
     }
     pub fn place_of(&self, entry: &Entry) -> Location {
         place(
@@ -192,22 +213,30 @@ impl Bubble {
     /// Bodies beyond a gap that no other one is in, more than twice as wide as the
     /// distance at which two bubbles become one.
     pub fn apart(&self, entries: &Entries, near: f64) -> Vec<Slot> {
-        for axis in [0, 2] {
+        for idx in [0, 1] {
             let mut all: Vec<_> = self
                 .members
                 .iter()
-                .map(|m| (self.body(entries, *m).translation().to_array()[axis], *m))
+                .map(|&m| {
+                    let handle = entries.get(m).expect("every member has an entry").handle;
+                    let [lo, hi] = self.body_bounds(NOWHERE, handle);
+                    (lo[idx], hi[idx], m)
+                })
                 .collect();
-            all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            if let Some(i) = all.windows(2).position(|w| w[1].0 - w[0].0 > 2. * near) {
-                // The fewer of both sides.
-                let (low, high) = all.split_at(i + 1);
-                let mut apart: Vec<Slot> = if low.len() < high.len() { low } else { high }
-                    .iter()
-                    .map(|a| a.1)
-                    .collect();
-                apart.sort_unstable();
-                return apart;
+            all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+            let mut high = f64::NEG_INFINITY;
+            for i in 0..all.len().saturating_sub(1) {
+                high = high.max(all[i].1);
+                if all[i + 1].0 - high > 2. * near {
+                    // The fewer of both sides.
+                    let (low, rest) = all.split_at(i + 1);
+                    let mut apart: Vec<Slot> = if low.len() < rest.len() { low } else { rest }
+                        .iter()
+                        .map(|a| a.2)
+                        .collect();
+                    apart.sort_unstable();
+                    return apart;
+                }
             }
         }
         vec![]
@@ -215,13 +244,12 @@ impl Bubble {
     /// Give a body to the engine, in the state that others see.
     pub fn take_in(&mut self, slot: Slot, entry: &mut Entry, state: &Body, asleep: bool) {
         self.embody(slot, entry, state, asleep);
-        self.register(slot, entry, state, asleep);
+        self.register(slot, entry, asleep);
     }
 
-    pub(crate) fn register(&mut self, slot: Slot, entry: &Entry, state: &Body, asleep: bool) {
+    pub(crate) fn register(&mut self, slot: Slot, entry: &Entry, asleep: bool) {
         self.before.enter(entry.handle, slot);
-        let at = state.at.relative_to(self.origin);
-        self.bounds = reach(self.bounds, at);
+        self.bounds = self.body_bounds(self.bounds, entry.handle);
         self.basin.take(&entry.swim.holds);
         let place = self.members.partition_point(|m| *m < slot);
         self.members.insert(place, slot);
@@ -417,13 +445,30 @@ impl Bubble {
                 pairs.enter(handle, slot, body.at);
             }
         }
+        let mut mobile_starts = Vec::new();
+        let mut fixed_members = Vec::new();
         if !wheels.is_empty() {
             for &member in &self.members {
-                let body = self.body(entries, member);
+                let entry = entries.get(member).expect("every member has an entry");
+                let body = &self.world.bodies[entry.handle];
                 if crate::obstacles::fixed(body) {
+                    fixed_members.push(member);
                     for &handle in body.colliders() {
                         out.blocks
-                            .take(self.origin, &self.world.colliders[handle], &wheels);
+                            .take_fixed(self.origin, &self.world.colliders[handle], &wheels);
+                    }
+                } else if entry.frail.is_none() {
+                    let near = body.colliders().iter().any(|&handle| {
+                        let aabb = self.world.colliders[handle].compute_aabb();
+                        let middle = aabb.center();
+                        let half = aabb.half_extents().to_array();
+                        let pad = dt * body.linvel().length();
+                        wheels.iter().any(|(p, r)| {
+                            (0..3).all(|i| (middle[i] - p[i]).abs() <= half[i] + r + pad)
+                        })
+                    });
+                    if near {
+                        mobile_starts.push((member, *body.position()));
                     }
                 }
             }
@@ -484,6 +529,9 @@ impl Bubble {
                 .filter(|m| !self.body(entries, **m).is_sleeping()),
         );
         if awake.is_empty() && visits.is_empty() {
+            if !mobile_starts.is_empty() {
+                self.collect_mobile(name, entries, &mobile_starts, &fixed_members, out);
+            }
             self.awake = awake;
             return;
         }
@@ -922,7 +970,150 @@ impl Bubble {
                 self.watch(slot, entry, out.land, out.motion);
             }
         }
+        if !mobile_starts.is_empty() {
+            self.collect_mobile(name, entries, &mobile_starts, &fixed_members, out);
+        }
         self.awake = awake;
+    }
+    /// Gather nearby mobile bodies with their active and resting support normals.
+    fn collect_mobile(
+        &self,
+        name: u32,
+        entries: &Entries,
+        mobiles: &[(Slot, engine::Pose)],
+        fixed_members: &[Slot],
+        out: &mut Outside,
+    ) {
+        use rapier3d_f64::parry::query::details::contact_support_map_support_map;
+        const MARGIN: f64 = 0.015;
+        let push_normal = |list: &mut Vec<Vec3>, n: Vec3| {
+            let u = unit_or(n, [0.; 3]);
+            if dot(u, u) > 0.5 && !list.iter().any(|q| dot(*q, u) > 0.999) {
+                list.push(u);
+            }
+        };
+        for &(slot, pos0) in mobiles {
+            let entry = entries.get(slot).expect("every member has an entry");
+            let body = &self.world.bodies[entry.handle];
+            let mut supports = Vec::new();
+            let mut low_y = f64::INFINITY;
+            for &handle in body.colliders() {
+                let c = &self.world.colliders[handle];
+                let aabb = c.compute_aabb();
+                low_y = low_y.min(aabb.mins.y);
+                for pair in self.world.contact_pairs_with(handle) {
+                    if !pair.has_any_active_contact() {
+                        continue;
+                    }
+                    let other_col = if pair.collider1 == handle {
+                        pair.collider2
+                    } else {
+                        pair.collider1
+                    };
+                    let other = &self.world.colliders[other_col];
+                    if other.collision_groups().memberships == crate::guest::THEIRS {
+                        continue;
+                    }
+                    let immobile = other
+                        .parent()
+                        .is_none_or(|h| crate::obstacles::fixed(&self.world.bodies[h]));
+                    if !immobile {
+                        continue;
+                    }
+                    let sign = if pair.collider2 == handle { 1. } else { -1. };
+                    for m in pair.manifolds() {
+                        if !m.data.solver_contacts.is_empty()
+                            || m.points.iter().any(|p| p.dist <= MARGIN)
+                        {
+                            push_normal(&mut supports, scale(m.data.normal.to_array(), sign));
+                        }
+                    }
+                }
+                // Sleeping bodies skip floor/fixed narrow-phase pairs. Probe resting
+                // supports geometrically so pinched or grounded blocks still bear load.
+                let Some(mc) = c.shape().as_support_map() else {
+                    continue;
+                };
+                for &fixed_slot in fixed_members {
+                    let fb = self.body(entries, fixed_slot);
+                    for &fh in fb.colliders() {
+                        let fc = &self.world.colliders[fh];
+                        let fa = fc.compute_aabb();
+                        if aabb.mins.x > fa.maxs.x + MARGIN
+                            || aabb.maxs.x < fa.mins.x - MARGIN
+                            || aabb.mins.y > fa.maxs.y + MARGIN
+                            || aabb.maxs.y < fa.mins.y - MARGIN
+                            || aabb.mins.z > fa.maxs.z + MARGIN
+                            || aabb.maxs.z < fa.mins.z - MARGIN
+                        {
+                            continue;
+                        }
+                        let Some(fshape) = fc.shape().as_support_map() else {
+                            continue;
+                        };
+                        let rel = c.position().inverse() * *fc.position();
+                        if let Some(contact) =
+                            contact_support_map_support_map(&rel, mc, fshape, MARGIN)
+                        {
+                            let into = c.position().rotation * (-contact.normal1);
+                            push_normal(&mut supports, into.to_array());
+                        }
+                    }
+                }
+            }
+            if low_y.is_finite() {
+                let at = place(body.translation().to_array(), self.origin);
+                let bed = out.land.sample(at);
+                if low_y + self.origin.local[1] <= bed.height + MARGIN {
+                    push_normal(&mut supports, bed.normal);
+                }
+            }
+            out.blocks.take_mobile(
+                name,
+                self.origin,
+                slot,
+                entry,
+                body,
+                &self.world.colliders,
+                pos0,
+                supports,
+            );
+        }
+    }
+    /// Apply wheel-solver impulses delivered during the vehicle turn of this tick.
+    pub fn apply_wheel_push(
+        &mut self,
+        entries: &mut Entries,
+        pushed: crate::obstacles::Pushed,
+        dt: f64,
+    ) -> Option<Body> {
+        let entry = entries.get_mut(pushed.slot)?;
+        self.forget(pushed.slot);
+        entry.slept = None;
+        let body = &mut self.world.bodies[entry.handle];
+        body.wake_up(true);
+        let cur = *body.position();
+        let next = engine::Pose::from_parts(
+            cur.translation + engine::Vector::from_array(pushed.delta_p),
+            (pushed.delta_rot * cur.rotation).normalize(),
+        );
+        body.set_position(next, true);
+        body.set_linvel(
+            body.linvel() + engine::Vector::from_array(pushed.delta_v),
+            true,
+        );
+        body.set_angvel(
+            body.angvel() + engine::Vector::from_array(pushed.delta_w),
+            true,
+        );
+        self.world
+            .bodies
+            .propagate_modified_body_positions_to_colliders(&mut self.world.colliders);
+        self.bounds = self.body_bounds(self.bounds, entry.handle);
+        if !self.awake.contains(&pushed.slot) {
+            self.awake.push(pushed.slot);
+        }
+        Some(self.show(entry, dt))
     }
     /// Wakes the rods that a body can reach in this tick. Who wakes from a blow only feels it
     /// in the next one, and until then would neither bend nor break.

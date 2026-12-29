@@ -171,6 +171,8 @@ pub(crate) struct Yard {
     stirred: bool,
     /// How often a rod has moved.
     pub stirs: u64,
+    /// Shared obstacle batch for the current tick's wheel contacts.
+    pub(crate) pending_blocks: Option<Arc<crate::obstacles::Blocks>>,
 }
 /// Bodies under the slots that they have in [`Ports::bodies`], where others
 /// have theirs too.
@@ -180,6 +182,9 @@ impl Entries {
     /// The engine knows a body by index until the end of the tick.
     pub fn solid(&self, index: u32) -> Option<&Solid> {
         Some(&self.0.get(index as usize)?.as_ref()?.1.solid)
+    }
+    pub fn get_by_index(&self, index: u32) -> Option<&Entry> {
+        Some(&self.0.get(index as usize)?.as_ref()?.1)
     }
     pub fn get(&self, slot: Slot) -> Option<&Entry> {
         self.0
@@ -313,9 +318,9 @@ impl Yard {
     }
     pub(crate) fn restore_group(&mut self, mut home: Bubble, rows: Vec<(Slot, Entry, Body, bool)>) {
         self.named += 1;
-        for (slot, mut entry, body, asleep) in rows {
+        for (slot, mut entry, _body, asleep) in rows {
             entry.bubble = self.named;
-            home.register(slot, &entry, &body, asleep);
+            home.register(slot, &entry, asleep);
             self.stirs += u64::from(entry.frail.is_some());
             self.entries.put(slot, entry);
         }
@@ -945,7 +950,7 @@ pub(crate) fn system(
         if let Some(hits) = &mut yard.impacts {
             hits.all.clear();
         }
-        let mut blocks = crate::obstacles::Blocks::default();
+        let mut blocks = crate::obstacles::Blocks::new(over.dt());
         let mut outside = Outside {
             blocks: &mut blocks,
             impacts: yard.impacts.as_mut(),
@@ -970,7 +975,11 @@ pub(crate) fn system(
             yard.stirred |= bubble.stirred;
             yard.stirs += u64::from(bubble.waves);
         }
-        land.set_obstacles(blocks.finish());
+        let finished = blocks.finish();
+        land.set_obstacles(finished.as_ref().map(|b| {
+            Box::new(crate::obstacles::Shared(b.clone())) as Box<dyn oxel_vehicle::rigid::Obstacles>
+        }));
+        yard.pending_blocks = finished;
         if let Some(hits) = &mut yard.impacts {
             hits.all.sort_unstable_by(crate::Impact::strongest_first);
         }
@@ -1011,6 +1020,39 @@ pub(crate) fn system(
         land.hold(&held);
         yard.bear(&mut look, &mut solids, over.dt());
         yard.snap();
+        Next::Again
+    }
+}
+
+/// Apply wheel impulses back to pushed mobile bodies in the same tick.
+pub(crate) fn follow(
+    w: &mut Wires,
+    yard: &Port<Yard>,
+    ports: &Ports,
+    ground: &Port<Land>,
+) -> impl FnMut(&Io, Span) -> Next + Send + use<> {
+    let (yard, look, land) = (w.writes(yard), w.writes(&ports.bodies), w.writes(ground));
+    move |io, over| {
+        let mut yard = io.write(&yard);
+        let Some(blocks) = yard.pending_blocks.take() else {
+            return Next::Again;
+        };
+        io.write(&land).set_obstacles(None);
+        let pushed = blocks.drain_pushed();
+        if pushed.is_empty() {
+            return Next::Again;
+        }
+        let mut look = io.write(&look);
+        let yard = &mut *yard;
+        let dt = over.dt();
+        for item in pushed {
+            let slot = item.slot;
+            if let Some(bubble) = yard.bubbles.get_mut(&item.bubble)
+                && let Some(state) = bubble.apply_wheel_push(&mut yard.entries, item, dt)
+            {
+                look.set(slot, vec![state]);
+            }
+        }
         Next::Again
     }
 }
