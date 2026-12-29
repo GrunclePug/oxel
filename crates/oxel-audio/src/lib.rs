@@ -15,12 +15,20 @@ pub mod live;
 pub mod mixer;
 pub mod occlusion;
 pub mod output;
+mod recording;
+pub use recording::Recording;
 mod rustle;
 pub mod sound;
 pub mod spatial;
 pub mod synth;
 pub mod wav;
 pub mod weather;
+
+/// Copy calls, runoff and outdoor recordings before connecting a live scene.
+pub fn prepare_recordings() {
+    live::calls::prepare();
+    ambience::prepare();
+}
 
 pub use mixer::{Bus, MAX_VOICES, Mixer, Play, STOP_FADE_FRAMES, VoiceId};
 pub use output::{Audio, MemoryOutput, NullOutput, Output};

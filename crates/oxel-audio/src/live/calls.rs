@@ -7,48 +7,57 @@ pub const CREDIT: &str = include_str!("../../recordings/calls/NOTICES.md");
 
 const LIMIT: usize = 12;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Blackbird,
-    GreatTit,
-    Robin,
-    AmericanRobin,
-    WhiteCrown,
-    Chickadee,
-    Raven,
-    Mallard,
-    Tawny,
-    Horned,
-    Frog,
-    ChorusFrog,
-    Cricket,
-    Grasshopper,
-    Wings,
-    Drip,
-    Trickle,
+// Keep the loading list and the selector together. Adding a new animal
+// also puts its field recordings on the loading thread.
+macro_rules! recordings {
+    ($($kind:ident => $file:literal,)+) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Kind { $($kind,)+ }
+
+        const ALL: &[Kind] = &[$(Kind::$kind,)+];
+
+        impl Kind {
+            fn recording(self) -> &'static crate::Recording {
+                match self {
+                    $(Self::$kind => {
+                        static BANK: crate::Recording = crate::Recording::new(include_bytes!($file));
+                        &BANK
+                    },)+
+                }
+            }
+        }
+    };
+}
+
+recordings! {
+    Blackbird => "../../recordings/calls/blackbird.bank",
+    GreatTit => "../../recordings/calls/great-tit.bank",
+    Robin => "../../recordings/calls/robin.bank",
+    AmericanRobin => "../../recordings/calls/american-robin.bank",
+    WhiteCrown => "../../recordings/calls/white-crown.bank",
+    Chickadee => "../../recordings/calls/chickadee.bank",
+    Raven => "../../recordings/calls/raven.bank",
+    Mallard => "../../recordings/calls/mallard.bank",
+    Tawny => "../../recordings/calls/tawny.bank",
+    Horned => "../../recordings/calls/horned.bank",
+    Frog => "../../recordings/calls/frog.bank",
+    ChorusFrog => "../../recordings/calls/chorus-frog.bank",
+    Cricket => "../../recordings/calls/cricket.bank",
+    Grasshopper => "../../recordings/calls/grasshopper.bank",
+    Wings => "../../recordings/calls/wings.bank",
+    Drip => "../../recordings/drips.bank",
+    Trickle => "../../recordings/trickles.bank",
+}
+
+pub(crate) fn prepare() {
+    for kind in ALL {
+        kind.recording().prepare();
+    }
 }
 
 impl Kind {
     fn bank(self) -> &'static [u8] {
-        match self {
-            Self::Blackbird => include_bytes!("../../recordings/calls/blackbird.bank"),
-            Self::GreatTit => include_bytes!("../../recordings/calls/great-tit.bank"),
-            Self::Robin => include_bytes!("../../recordings/calls/robin.bank"),
-            Self::AmericanRobin => include_bytes!("../../recordings/calls/american-robin.bank"),
-            Self::WhiteCrown => include_bytes!("../../recordings/calls/white-crown.bank"),
-            Self::Chickadee => include_bytes!("../../recordings/calls/chickadee.bank"),
-            Self::Raven => include_bytes!("../../recordings/calls/raven.bank"),
-            Self::Mallard => include_bytes!("../../recordings/calls/mallard.bank"),
-            Self::Tawny => include_bytes!("../../recordings/calls/tawny.bank"),
-            Self::Horned => include_bytes!("../../recordings/calls/horned.bank"),
-            Self::Frog => include_bytes!("../../recordings/calls/frog.bank"),
-            Self::ChorusFrog => include_bytes!("../../recordings/calls/chorus-frog.bank"),
-            Self::Cricket => include_bytes!("../../recordings/calls/cricket.bank"),
-            Self::Grasshopper => include_bytes!("../../recordings/calls/grasshopper.bank"),
-            Self::Wings => include_bytes!("../../recordings/calls/wings.bank"),
-            Self::Drip => include_bytes!("../../recordings/drips.bank"),
-            Self::Trickle => include_bytes!("../../recordings/trickles.bank"),
-        }
+        self.recording().bytes()
     }
 
     pub fn variants(self) -> u8 {
@@ -57,7 +66,7 @@ impl Kind {
 
     pub fn take(self, index: u8) -> Take {
         let bank = self.bank();
-        let count = self.variants();
+        let count = bank[1];
         let data = 2 + 4 * (usize::from(count) + 1);
         let offset = |i: u8| {
             let p = 2 + 4 * usize::from(i);
@@ -217,6 +226,26 @@ mod tests {
     use super::{Kind::*, *};
     use crate::Listener;
     use glam::DVec3;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_live_call_reads_its_copy_away_from_the_executable() {
+        prepare();
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        for &kind in ALL {
+            let address = kind.take(0).pcm.as_ptr() as usize;
+            let mapping = maps
+                .lines()
+                .find(|line| {
+                    let field = line.split_whitespace().next().unwrap();
+                    let (start, end) = field.split_once('-').unwrap();
+                    let number = |s| usize::from_str_radix(s, 16).unwrap();
+                    (number(start)..number(end)).contains(&address)
+                })
+                .unwrap();
+            assert_eq!(mapping.split_whitespace().nth(4), Some("0"), "{kind:?}");
+        }
+    }
 
     #[test]
     fn every_phrase_has_quiet_ends_and_fits_the_budget() {

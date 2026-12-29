@@ -467,6 +467,7 @@ impl Play {
         (world, nursery, wood): (Making<Result<World>>, Nursery, Wood),
         steps: &Steps,
     ) -> Result<Self> {
+        let sound = crate::sound::Output::start();
         let first = crate::first::First::new(gpu, format);
         steps.done(Step::Light);
         // Also if nobody waits any more, or its hands would go on as the program ends.
@@ -477,7 +478,7 @@ impl Play {
         steps.done(Step::Crafts);
         game.desk.traces = gpu.rays;
         let mut play = Self {
-            sound: Default::default(),
+            sound,
             stage,
             game,
             orders: live.sender(),
@@ -542,7 +543,7 @@ impl Play {
         let Some(new) = self.travels.arrive(&mut self.game.desk, stands) else {
             return;
         };
-        self.sound = Default::default();
+        self.sound.travel();
         self.orders = new.live.sender();
         let old = replace(&mut self.live, new.live);
         // Its last tick may take a while.

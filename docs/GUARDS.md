@@ -423,6 +423,9 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 
 ## Animal calls
 
+- `a_live_call_reads_its_copy_away_from_the_executable` checks the Linux memory map of every prepared call and runoff sample. `a_recording_keeps_one_exact_copy` and `live_loops_play_the_same_frames_from_their_own_storage` compare the copies and engine loops byte for byte with the originals.
+- `a_late_recording_leaves_the_first_step_disconnected` holds the recording loader until the first world snapshot is complete. Neither the device nor the simulation can start reading calls during the load.
+- `a_live_pickup_reaches_only_the_connected_ears_after_travel` resets the mixer as a map change does and checks both sound and silence in the next world.
 - `every_phrase_has_quiet_ends_and_fits_the_budget` checks the first and last samples, peak, duration and combined 5 MB ceiling of the [field recordings](../crates/oxel-audio/recordings/calls/NOTICES.md).
 - `a_call_travels_to_each_ear_once_and_obstacles_quieten_it` checks propagation, stereo direction, cover and silence after the last sample.
 - `changing_and_stopping_animal_calls_never_allocates` fills the callback with more voices than it can keep, changes takes and lets them die away.

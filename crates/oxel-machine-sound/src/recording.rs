@@ -2,25 +2,32 @@
 //! crank turns to two crank turns, never one exhaust pulse to another.
 use crate::motor::{Cycle, noise};
 
-static DATA: &[u8] = include_bytes!("../engines/chevy.bank");
+static DATA: oxel_audio::Recording =
+    oxel_audio::Recording::new(include_bytes!("../engines/chevy.bank"));
+
+pub(super) fn prepare() {
+    DATA.prepare();
+}
 
 fn word(i: usize) -> usize {
-    u16::from_le_bytes([DATA[i], DATA[i + 1]]) as usize
+    let data = DATA.bytes();
+    u16::from_le_bytes([data[i], data[i + 1]]) as usize
 }
 
 #[derive(Clone, Copy, Default)]
 struct Grain {
     index: usize,
-    start: usize,
+    samples: &'static [u8],
     half: usize,
 }
 
 impl Grain {
     fn get(index: usize) -> Self {
         let i = 4 + 8 * index;
+        let start = word(i + 4) + (word(i + 6) << 16);
         Self {
             index,
-            start: word(i + 4) + (word(i + 6) << 16),
+            samples: &DATA.bytes()[start..],
             half: word(i + 2),
         }
     }
@@ -29,7 +36,7 @@ impl Grain {
         let p = phase * self.half as f32;
         let n = (p as usize).min(2 * self.half - 1);
         let decode = |i: usize| {
-            let a = DATA[self.start + i] as i8 as f32;
+            let a = self.samples[i] as i8 as f32;
             a * a.abs() / (46. * 46.)
         };
         let a = decode(n);
@@ -175,7 +182,7 @@ mod tests {
             let mut rpm = 0;
             for i in a..b {
                 let g = Grain::get(i);
-                assert!(g.half > 0 && g.start + 2 * g.half < DATA.len());
+                assert!(g.half > 0 && 2 * g.half < g.samples.len());
                 let next = word(4 + 8 * i);
                 assert!(next >= rpm);
                 rpm = next;
