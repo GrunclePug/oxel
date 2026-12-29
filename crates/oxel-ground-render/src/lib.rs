@@ -1842,6 +1842,9 @@ impl Renderer {
         self.meter.lap("upload");
         self.meter.begin_frame();
         actors.resolve(cmd, &mut self.meter);
+        if let Some(c) = actors.foliage() {
+            c.resolve_far(cmd, &mut self.meter);
+        }
         if let Some(deck) = &mut self.deck {
             deck.mix(gpu, cmd, &mut self.meter);
         }

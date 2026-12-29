@@ -82,6 +82,7 @@ struct FarChunk {
     first: u32,
     count: u32,
     bounds: [f32; 4],
+    motion: Vec4,
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -106,6 +107,7 @@ struct TileSlot {
     count: u32,
     cap: u32,
     bounds: [f32; 4],
+    motion: Vec4,
 }
 
 struct FarGpu {
@@ -127,6 +129,31 @@ struct FarGpu {
     draw_group: Option<BindGroup>,
 }
 
+/// Extra reach in `crowd_place_at` for a standing tree. Its bend has power
+/// two. Factor the same bounds as `MotionBounds::around` by the quantities
+/// that change each frame so a gust never requires another tile upload.
+/// Returns `None` when motion is unbounded and frustum planes must be skipped.
+fn motion(shape: &Shape, scale: f32, up: f32) -> Option<Vec4> {
+    let level = shape.levels.last().expect("a distant level");
+    let arm = if shape.motion.arm == 0. {
+        0.
+    } else {
+        let grows = level.least.sqrt().recip();
+        shape.motion.arm * scale * (grows - 1.).max(1.)
+    };
+    let inv = (shape.high * up).max(1e-3).recip();
+    let hang = shape.motion.hang * up;
+    let t = (hang * inv).max(1.);
+    let reach = shape.radius * scale + shape.middle * up + hang;
+    let out = Vec4::new(
+        arm,
+        t * t + 2. * t * inv * (reach + arm),
+        inv * t * t * t,
+        reach,
+    );
+    out.is_finite().then_some(out)
+}
+
 /// Distant wood store and GPU indirect pipeline owned by [`super::Crowd`].
 #[derive(Default)]
 pub(super) struct FarBand {
@@ -145,6 +172,7 @@ pub(super) struct FarBand {
     chunk_count: u32,
     num_shapes: usize,
     ready: bool,
+    pending: bool,
     gpu: Option<FarGpu>,
 }
 
@@ -175,6 +203,7 @@ impl FarBand {
         self.chunks_dirty = true;
         self.chunk_count = 0;
         self.ready = false;
+        self.pending = false;
         self.has_prev = false;
         self.last_anchor = None;
         self.prev_anchor = None;
@@ -222,22 +251,34 @@ impl FarBand {
         // The plane at the side of an inclined camera depends on
         // altitude too. Bound the actual crowns once, on upload.
         let (mut lo, mut hi, mut extent) = (f32::INFINITY, f32::NEG_INFINITY, 0_f32);
+        let mut sweep = Vec4::ZERO;
+        let mut bounded = true;
         for t in trees {
             let Some(shape) = shapes.get((t.packed & 1023) as usize) else {
                 continue;
             };
             let across = f16::from_bits(t.stretch as u16).to_f32();
             let up = f16::from_bits((t.stretch >> 16) as u16).to_f32();
-            let radius = shape.radius * across.max(up);
+            if across.min(up) <= 0. {
+                continue;
+            }
+            let scale = across.max(up);
+            let radius = shape.radius * scale;
+            if let Some(m) = motion(shape, scale, up) {
+                sweep = sweep.max(m);
+            } else {
+                bounded = false;
+            }
             let middle = t.ground_y + shape.middle * up;
             lo = lo.min(middle - radius);
             hi = hi.max(middle + radius);
             extent = extent.max(radius);
         }
-        let bounds = if hi >= lo {
-            [0.5 * (lo + hi), 0.5 * (hi - lo), extent, 0.]
+        let (bounds, motion) = if bounded && hi >= lo {
+            ([0.5 * (lo + hi), 0.5 * (hi - lo), extent, 0.], sweep)
         } else {
-            [0., f32::MAX, f32::MAX, 0.]
+            // Negative motion.x skips frustum plane tests without inf/NaN arithmetic.
+            ([0.; 4], Vec4::new(-1., 0., 0., 0.))
         };
         self.tiles.insert(
             tile,
@@ -247,6 +288,7 @@ impl FarBand {
                 count,
                 cap,
                 bounds,
+                motion,
             },
         );
         self.chunks_dirty = true;
@@ -262,6 +304,7 @@ impl FarBand {
         look: Option<&Pipelines>,
     ) {
         self.ready = false;
+        self.pending = false;
         if self.tiles.is_empty() || shapes.is_empty() {
             return;
         }
@@ -285,6 +328,7 @@ impl FarBand {
                         first: slot.first + offset,
                         count: take,
                         bounds: slot.bounds,
+                        motion: slot.motion,
                     });
                     offset += take;
                 }
@@ -324,8 +368,11 @@ impl FarBand {
                 mesh: [base_vertex, level.page as u32, 0, 0],
             };
         }
-        gpu.queue
-            .write_buffer(&state.shapes, 0, bytemuck::cast_slice(&packed_shapes));
+        gpu.queue.write_buffer(
+            &state.shapes,
+            0,
+            bytemuck::cast_slice(&packed_shapes[..num_shapes]),
+        );
 
         let horizon = scene
             .settings
@@ -358,7 +405,7 @@ impl FarBand {
         gpu.queue
             .write_buffer(&state.view, 0, bytemuck::bytes_of(&view));
 
-        let compute_group = state.compute_group.get_or_insert_with(|| {
+        let _ = state.compute_group.get_or_insert_with(|| {
             crate::gpu::group(
                 &gpu.device,
                 &state.layout,
@@ -389,30 +436,36 @@ impl FarBand {
             state.draw_group = Some(crate::gpu::group(&gpu.device, &look.layout, &entries));
         }
 
-        let mut cmd = gpu
-            .device
-            .create_command_encoder(&CommandEncoderDescriptor {
-                label: Some("Distant wood pick"),
-            });
-        cmd.clear_buffer(&state.counts, 0, None);
-        {
-            let mut pass = cmd.begin_compute_pass(&ComputePassDescriptor {
-                label: Some("Distant wood cull and pack"),
-                timestamp_writes: None,
-            });
-            pass.set_bind_group(0, &*compute_group, &[]);
-            pass.set_pipeline(&state.pick);
-            const ROW: u32 = 32768;
-            let count = self.chunk_count;
-            pass.dispatch_workgroups(count.min(ROW), count.div_ceil(ROW), 1);
-            pass.set_pipeline(&state.offsets);
-            pass.dispatch_workgroups(1, 1, 1);
-            pass.set_pipeline(&state.sort);
-            pass.dispatch_workgroups((MAX_VISIBLE as u32).div_ceil(64), 1, 1);
-        }
-        gpu.queue.submit([cmd.finish()]);
         self.num_shapes = num_shapes;
         self.ready = true;
+        self.pending = true;
+    }
+
+    pub(super) fn issue(&mut self, cmd: &mut CommandEncoder, meter: &mut crate::Meter) {
+        if !self.pending {
+            return;
+        }
+        self.pending = false;
+        let Some(state) = &self.gpu else {
+            return;
+        };
+        let Some(compute_group) = state.compute_group.as_ref() else {
+            return;
+        };
+        cmd.clear_buffer(&state.counts, 0, None);
+        let mut pass = cmd.begin_compute_pass(&ComputePassDescriptor {
+            label: Some("Distant wood cull"),
+            timestamp_writes: meter.compute("Distant wood cull"),
+        });
+        pass.set_bind_group(0, compute_group, &[]);
+        pass.set_pipeline(&state.pick);
+        const ROW: u32 = 32768;
+        let count = self.chunk_count;
+        pass.dispatch_workgroups(count.min(ROW), count.div_ceil(ROW), 1);
+        pass.set_pipeline(&state.offsets);
+        pass.dispatch_workgroups((self.num_shapes as u32).div_ceil(64), 1, 1);
+        pass.set_pipeline(&state.sort);
+        pass.dispatch_workgroups(self.used.min(MAX_VISIBLE as u32).div_ceil(64), 1, 1);
     }
 
     pub(super) fn finish_picture(&mut self) {
@@ -520,7 +573,7 @@ impl FarGpu {
                 mapped_at_creation: false,
             })
         };
-        let counts_size = (1 + 3 * MAX_SHAPES) * size_of::<u32>();
+        let counts_size = (2 + 2 * MAX_SHAPES) * size_of::<u32>();
         Self {
             pick: pipe("Pick distant trees", "far_pick"),
             offsets: pipe("Offset distant trees", "far_offsets"),

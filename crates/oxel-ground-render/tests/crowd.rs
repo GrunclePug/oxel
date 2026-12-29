@@ -943,3 +943,53 @@ fn a_wood_above_the_eye_stays_on_the_side_of_the_picture() {
     let shown = picture.pixels().filter(|p| p.0[1] > 32).count();
     assert!(shown > 40, "lost the wood on the hillside, {shown} pixels");
 }
+
+/// A slender crown just beyond the side plane can bend back into view.
+/// The streaming and screen tests must both bound the moving tips.
+#[test]
+fn distant_wood_keeps_windblown_tips_at_the_edge() {
+    let mut stage = Stage::new();
+    let mut tree = bush(stage.coat, 1, 1., f32::INFINITY);
+    for c in &mut tree.corners {
+        c.position = [0.6 * c.arm[0], 0.75 + 0.5 * c.arm[1], 0.];
+        c.arm = [0.; 3];
+        c.hangs = c.position[1];
+        c.core = true;
+    }
+    let shape = stage.crowd.shape(&stage.gpu, &[tree]);
+    stage.crowd.set_far_tile_side(1.);
+    let tip = FarTree::pack([0, 0], 10., [1., 1.], shape, [0, 128, 255]).unwrap();
+    // At 1.2 km this view is 48 m wide. The tree is entirely
+    // outside it at rest. In the gust the top leans in by 50 cm.
+    let at = Location::new(24.65, 0., 0.);
+    stage.crowd.set_far_tile(&stage.gpu, [0, 0], at, &[tip]);
+    let camera = Orbit {
+        target: Location::new(0., 10.5, 0.),
+        yaw: 0.,
+        pitch: 0.,
+        range: 1200.,
+        fov: 0.025,
+        ..Orbit::default()
+    };
+    let away = Orbit {
+        target: Location::new(0., 10.5, -2400.),
+        yaw: std::f64::consts::PI,
+        ..camera.clone()
+    };
+    let shown = |s: &mut Stage, eye: &Orbit, targets| {
+        s.sample(eye.clone(), targets)
+            .0
+            .pixels()
+            .filter(|p| p[1] > 32)
+            .count()
+    };
+    for targets in [false, true] {
+        stage.crowd.set_far_wind([0.; 2], [0.; 2], 0.);
+        assert_eq!(shown(&mut stage, &camera, targets), 0);
+        stage.crowd.set_far_wind([-0.5, 0.], [0.; 2], 0.);
+        let visible = shown(&mut stage, &camera, targets);
+        assert!(visible > 0, "the bent top was culled with the upright stem");
+        assert_eq!(shown(&mut stage, &away, targets), 0);
+        assert_eq!(shown(&mut stage, &camera, targets), visible);
+    }
+}
