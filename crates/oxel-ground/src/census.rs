@@ -224,7 +224,7 @@ fn census() {
             mesh.draw();
         }
         for s in w.graph().systems() {
-            *spent.entry(s.name).or_default() += s.last_us / 1000.;
+            *spent.entry(s.name).or_default() += s.advance_us.unwrap_or_default() / 1000.;
         }
         for (sum, d) in parts
             .iter_mut()
@@ -504,7 +504,7 @@ fn parked() {
             for _ in 0..59 {
                 w.step(1. / 60., c);
                 for s in w.graph().systems() {
-                    *parts.entry(s.name).or_default() += s.last_us / 59e3;
+                    *parts.entry(s.name).or_default() += s.advance_us.unwrap_or_default() / 59e3;
                 }
                 for (sum, d) in water
                     .iter_mut()

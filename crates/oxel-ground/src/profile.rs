@@ -206,7 +206,7 @@ fn profile_field() {
 /// pickup, thrown, and all the rest. Then the parts of that rest.
 fn phases(w: &Domain) -> Vec<f64> {
     let systems = w.graph().systems();
-    let ms = |i: usize| systems[i].last_us / 1000.;
+    let ms = |i: usize| systems[i].advance_us.unwrap_or_default() / 1000.;
     let rest = (4..systems.len()).map(ms).sum();
     let parts = w
         .graph()
@@ -303,7 +303,7 @@ fn profile_systems() {
                 }
                 if last {
                     for s in w.graph().systems() {
-                        *sums.entry(s.name).or_default() += s.last_us;
+                        *sums.entry(s.name).or_default() += s.advance_us.unwrap_or_default();
                     }
                 }
                 let taken = Instant::now();
