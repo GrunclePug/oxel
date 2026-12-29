@@ -1893,7 +1893,12 @@ impl Atlas {
         crate::workers::each(&mut retired, 2, |_, (t, archive)| {
             // The heat ledger refers to these precise subcell masses and
             // volumes until the first spill. Rounding could move it earlier.
-            *archive = if exact || climate.held(t.key) {
+            let held = climate.held(t.key);
+            if held && !exact {
+                // It melts on from here, so whoever knows it as it was has to look again.
+                t.stamp = next;
+            }
+            *archive = if exact || held {
                 Some(Archive::exact(t))
             } else {
                 Archive::encode_with(t, site, next, now, &soil)
