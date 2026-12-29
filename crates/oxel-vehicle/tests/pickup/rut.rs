@@ -163,3 +163,97 @@ fn compensation_never_exceeds_the_resolved_normal_on_either_side_of_a_lip() {
         }
     }
 }
+
+/// Lateral V-trough in slurry mud: a wheel shifting from one wall onto a
+/// grazing contact with the opposite wall must not double its nominal pressure.
+struct Trough {
+    x0: f64,
+    slope: f64,
+    contacts: Vec<Contact>,
+}
+impl Ground for Trough {
+    fn sample(&self, x: f64, _: f64) -> Surface {
+        let dx = x - self.x0;
+        let nx = if dx.abs() < 1e-9 {
+            0.
+        } else {
+            -self.slope * dx.signum()
+        };
+        Surface {
+            height: self.slope * dx.abs(),
+            normal: unit_or([nx, 1., 0.], Y),
+            material: 4,
+            moisture: 1.,
+            soil_depth: 0.8,
+            ..Surface::default()
+        }
+    }
+    fn strength(&self, _: f64, _: f64, pressure: f64, width: f64) -> Option<Strength> {
+        // Slurry mud plate law (Wong table 2.3 / SLURRY): no bed(), so Patch::solve
+        // queries strength() directly using its partitioned contact width.
+        let k = 262_530. + 16_030. / width.max(0.05);
+        let sinkage = (pressure.max(0.) / k).powf(1. / 0.7).min(0.8);
+        Some(Strength {
+            shear_pa: 2070. + 0.1763269807 * pressure.max(0.),
+            shear_length: 0.0133,
+            sinkage,
+            rolling: sinkage / (1.7 * width.max(0.05)),
+        })
+    }
+    fn apply(&mut self, c: Contact) {
+        if c.wheel == Some(2) {
+            self.contacts.push(c);
+        }
+    }
+}
+impl Road for Trough {}
+
+#[test]
+fn grazing_second_rut_wall_does_not_halve_contact_width() {
+    let base = Vehicle::default();
+    let x_w = base.wheels[2].position[0];
+    let mut prev: Option<(usize, f64, f64)> = None;
+    let mut saw_one = false;
+    let mut saw_two = false;
+    for step in 0..=80 {
+        let dx = 0.08 * (1. - f64::from(step) / 80.);
+        let mut g = Trough {
+            x0: x_w + dx,
+            slope: 0.35,
+            contacts: Vec::new(),
+        };
+        let mut v = Vehicle::default();
+        v.position[1] += g.sample(x_w, 0.).height;
+        for w in &mut v.wheels {
+            w.omega = 10.;
+        }
+        v.step(1. / 240., Controls::default(), &mut g);
+        let count = g.contacts.len();
+        assert!(
+            count == 1 || count == 2,
+            "step {step} dx={dx:.4} count={count}"
+        );
+        let dom = g
+            .contacts
+            .iter()
+            .max_by(|a, b| a.normal_load.total_cmp(&b.normal_load))
+            .unwrap();
+        let max_p = g.contacts.iter().map(|c| c.pressure).fold(0_f64, f64::max);
+        let dom_w = dom.width;
+        saw_one |= count == 1;
+        saw_two |= count == 2;
+        if let Some((prev_count, prev_p, prev_w)) = prev
+            && prev_count == 1
+            && count == 2
+        {
+            let p_ratio = max_p / prev_p;
+            let w_ratio = dom_w / prev_w;
+            assert!(
+                (0.75..1.25).contains(&p_ratio) && (0.75..1.25).contains(&w_ratio),
+                "cliff at grazing transition dx={dx:.4}: pressure {prev_p:.0}->{max_p:.0} ({p_ratio:.3}), dom_width {prev_w:.4}->{dom_w:.4} ({w_ratio:.3})"
+            );
+        }
+        prev = Some((count, max_p, dom_w));
+    }
+    assert!(saw_one && saw_two, "sweep must cross from one wall to two");
+}

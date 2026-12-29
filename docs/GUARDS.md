@@ -554,6 +554,10 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 
 - `distant_soft_tyres_carry_the_axle_load_past_the_crown` in `oxel-vehicle --test traffic` checks the rolling radius at 30, 60 and 144 Hz. The tyre used to stop compressing at the 30 mm tread crown even when the axle load called for 46 mm.
 
+### Shared rut-wall contact width
+
+- `shared_rut_width_is_continuous_in_load_share` in `oxel-vehicle --lib` and `rut::grazing_second_rut_wall_does_not_halve_contact_width` in `oxel-vehicle --test pickup` check that opposing rut-wall contacts partition tread width continuously by normal-load share instead of halving the dominant patch's width when a grazing second contact appears.
+
 ### Low range in saturated mud
 
 - `cargo test -p oxel-vehicle --test traffic low_range_` compares the fuel used with the loose-ground throttle cut fitted and removed. Off, Some and Full must all let the tread clear with the reduction engaged. Full must still intervene in high range. `low_range_keeps_the_selected_countersteer` catches the throttle override accidentally switching off steering correction during a slide. Run both solvers at 30, 60 and 144 Hz.
