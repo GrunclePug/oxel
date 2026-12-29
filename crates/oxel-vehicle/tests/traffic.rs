@@ -866,3 +866,33 @@ fn prepared_substeps_deliver_the_same_loads_in_order() {
         assert_eq!(split.turns.len(), 4 + 4 + 16);
     }
 }
+
+#[test]
+fn distant_soft_tyres_carry_the_axle_load_past_the_crown() {
+    let mut build = fleet::sixwheeler();
+    for m in &mut std::sync::Arc::make_mut(&mut build).mounts {
+        m.tyre.stiffness = 140_000.;
+    }
+    let v = Vehicle::new(build);
+    let mut road = lane(0, &v);
+    for hz in [30, 60, 144] {
+        let mut truck = v.clone().put(0., 0., 0., &road);
+        truck.step_at(
+            Detail::Far,
+            1. / f64::from(hz),
+            Controls::default(),
+            &mut road,
+        );
+        assert_eq!(truck.detail(), Detail::Far);
+        for w in &truck.wheels {
+            let tyre = w.mount.tyre;
+            let expected = w.normal_load / tyre.stiffness;
+            assert!(expected > tyre.radius - tyre.core);
+            assert!(
+                (w.deflection - expected).abs() < 1e-12,
+                "{hz} Hz, {} vs {expected}",
+                w.deflection
+            );
+        }
+    }
+}

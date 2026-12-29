@@ -314,7 +314,8 @@ impl Vehicle {
                 rolling = plate.rolling + tyre.loss;
                 sink = plate.sinkage;
             }
-            let radius = (tyre.radius - load / tyre.stiffness).max(tyre.core);
+            // The tread crown fixes the shape, not the travel of the carcass.
+            let radius = tyre.radius - (load / tyre.stiffness).min(tyre.deepest());
             let pulls = a.pulls(input.four_wheel_drive);
             let rear = input.handbrake && a.first == rear_axle.first;
             let brake = if rear { 1. } else { braking };

@@ -486,3 +486,7 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 - `felling_the_trees_removes_their_callers_but_leaves_the_grass` checks stable locations, grass cover and empty stands after felling.
 - `a_walker_hears_calls_above_the_weather_at_both_starting_points` measures half a minute on foot on the Lake and the Divide.
 - Set `OXEL_ANIMALS` to an existing directory and run the ignored `outdoor_scenes` test to save the stereo mixes, separate calls and event logs.
+
+### Loaded tyres at a distance
+
+- `distant_soft_tyres_carry_the_axle_load_past_the_crown` in `oxel-vehicle --test traffic` checks the rolling radius at 30, 60 and 144 Hz. The tyre used to stop compressing at the 30 mm tread crown even when the axle load called for 46 mm.
