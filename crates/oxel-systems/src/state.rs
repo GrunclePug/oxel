@@ -1,6 +1,7 @@
 //! Portable solver rows for a local save. Each owner chooses a four-byte
 //! type and a revision. Change the revision when the fields or units change.
 //! The surrounding world root also authenticates the row's address and bytes.
+pub mod range;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{self, ErrorKind::InvalidData};
 

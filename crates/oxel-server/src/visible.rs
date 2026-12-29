@@ -165,92 +165,144 @@ impl Previous {
     }
 }
 
-// Cells are sorted along Z. Most rows follow another in the same
-// column, and a small rise or fall and a little runoff dominate motion.
+// A sorted column usually continues one cell ahead. A new column
+// usually begins about as far back as the last. The physical state and
+// the mailbox continue to use exact absolute differences.
 pub(crate) mod deltas {
     use super::*;
+    use oxel_ground::systems::state::range::{Code, Decoder, Encoder};
     use serde::{Deserializer, Serializer, de::Error};
 
-    fn small(v: Surface) -> Option<u8> {
-        if v.snow == 0
-            && v.pressed == 0
-            && v.wet == 0
-            && (-7..=7).contains(&v.bed)
-            && (-2..=2).contains(&v.water)
-            && (-1..=1).contains(&v.rut)
-        {
-            Some((1 + v.bed + 7 + 15 * (v.water + 2) + 75 * (v.rut + 1)) as u8)
-        } else {
-            None
+    const MODELS: usize = 15;
+    // Two reserved bed values distinguish an exceptional full sample
+    // and a return to generated ground. The same escape accommodates
+    // a column on a remote chart or across either integer limit.
+    const ESCAPE: i32 = -8191;
+    const EMPTY: i32 = -8190;
+    type Packet<'a> = (usize, &'a [u8], Vec<Key>, Vec<Surface>);
+
+    #[derive(Default)]
+    struct Column {
+        previous_step: i32,
+        bed: i32,
+    }
+
+    impl Column {
+        fn step<const READ: bool>(&mut self, code: &mut Code<READ>, gap: Key) -> Option<Key> {
+            let [dx, dz] = gap;
+            let send = if dx.unsigned_abs() > 8190 || dz.unsigned_abs() > 4095 {
+                ESCAPE
+            } else {
+                dx as i32
+            };
+            let x = code.delta(0, send);
+            if x == ESCAPE {
+                return None;
+            }
+            let pred = if x == 0 { 1 } else { self.previous_step };
+            let z = pred + code.delta(if x == 0 { 1 } else { 2 }, dz as i32 - pred);
+            if x != 0 {
+                self.previous_step = z.clamp(-4095, 4095);
+            }
+            Some([i128::from(x), i128::from(z)])
+        }
+
+        fn surface<const READ: bool>(
+            &mut self,
+            code: &mut Code<READ>,
+            close: bool,
+            v: Option<Surface>,
+        ) -> Option<Surface> {
+            let mut sample = v.unwrap_or(Surface {
+                bed: EMPTY,
+                water: 0,
+                snow: 0,
+                rut: 0,
+                pressed: 0,
+                wet: 0,
+            });
+            if v.is_some()
+                && [
+                    sample.bed,
+                    sample.water,
+                    sample.snow,
+                    sample.rut,
+                    i32::from(sample.pressed),
+                    i32::from(sample.wet),
+                ]
+                .into_iter()
+                .any(|v| v.unsigned_abs() > 8189)
+            {
+                sample.bed = ESCAPE;
+            }
+            let ctx = if close { 2 + self.bed.signum() } else { 0 };
+            let bed = code.delta(3 + ctx as usize, sample.bed);
+            self.bed = bed;
+            if bed == EMPTY {
+                return None;
+            }
+            sample.bed = bed;
+            if bed != ESCAPE {
+                sample.water = code.delta(7 + usize::from(bed.abs() > 1), sample.water);
+                sample.snow = code.delta(9, sample.snow);
+                sample.rut = code.delta((11 + bed.signum()) as usize, sample.rut);
+                sample.pressed = code.delta(13, i32::from(sample.pressed)) as i16;
+                sample.wet = code.delta(14, i32::from(sample.wet)) as i16;
+            }
+            Some(sample)
         }
     }
 
     pub fn serialize<S: Serializer>(cells: &[Cell], s: S) -> Result<S::Ok, S::Error> {
-        let mut last = [0_i128; 2];
-        let mut steps = Vec::with_capacity(cells.len());
-        let mut values = Vec::with_capacity(cells.len());
+        let mut pos = [0_i128; 2];
+        let mut code = Encoder::writer(MODELS);
         let mut columns = Vec::new();
         let mut large = Vec::new();
+        let mut col = Column::default();
         for &(key, value) in cells {
-            let dz = key[1].wrapping_sub(last[1]);
-            if key[0] == last[0] && (1..=255).contains(&dz) {
-                steps.push(dz as u8);
-            } else {
-                steps.push(0);
-                columns.push([key[0].wrapping_sub(last[0]), dz]);
+            let gap = [key[0].wrapping_sub(pos[0]), key[1].wrapping_sub(pos[1])];
+            if col.step(&mut code, gap).is_none() {
+                columns.push(gap);
             }
-            values.push(value.map_or(0, |v| {
-                small(v).unwrap_or_else(|| {
-                    large.push(v);
-                    255
-                })
-            }));
-            last = key;
+            if col
+                .surface(&mut code, gap == [0, 1], value)
+                .is_some_and(|v| v.bed == ESCAPE)
+            {
+                large.push(value.expect("large sample"));
+            }
+            pos = key;
         }
-        (steps, columns, values, large).serialize(s)
+        (cells.len(), code.finish(), columns, large).serialize(s)
     }
 
-    type Rows = (Vec<u8>, Vec<Key>, Vec<u8>, Vec<Surface>);
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Cell>, D::Error> {
-        let (steps, columns, values, large): Rows = Deserialize::deserialize(d)?;
-        if steps.len() != values.len() {
-            return Err(D::Error::custom("missing ground sample"));
+        let (n, bytes, columns, large): Packet<'de> = Deserialize::deserialize(d)?;
+        if n > crate::protocol::PAGE_CELLS || columns.len() > n || large.len() > n {
+            return Err(D::Error::custom("oversized ground view"));
         }
+        let mut out = Vec::with_capacity(n);
         let mut columns = columns.into_iter();
         let mut large = large.into_iter();
-        let mut last = [0_i128; 2];
-        let mut out = Vec::with_capacity(steps.len());
-        for (dz, value) in steps.into_iter().zip(values) {
-            let gap = if dz == 0 {
-                columns
-                    .next()
-                    .ok_or_else(|| D::Error::custom("missing ground column"))?
-            } else {
-                [0, i128::from(dz)]
-            };
-            last = [last[0].wrapping_add(gap[0]), last[1].wrapping_add(gap[1])];
-            let next = match value {
-                0 => None,
-                255 => Some(
+        let mut code = Decoder::reader(bytes, MODELS);
+        let mut col = Column::default();
+        let mut pos = [0_i128; 2];
+        for _ in 0..n {
+            let gap = col
+                .step(&mut code, [0; 2])
+                .or_else(|| columns.next())
+                .ok_or_else(|| D::Error::custom("missing ground column"))?;
+            pos = [pos[0].wrapping_add(gap[0]), pos[1].wrapping_add(gap[1])];
+            let mut value = col.surface(&mut code, gap == [0, 1], None);
+            if value.is_some_and(|v| v.bed == ESCAPE) {
+                value = Some(
                     large
                         .next()
-                        .ok_or_else(|| D::Error::custom("missing large change"))?,
-                ),
-                1..=225 => {
-                    let n = i32::from(value) - 1;
-                    Some(Surface {
-                        bed: n % 15 - 7,
-                        water: n / 15 % 5 - 2,
-                        rut: n / 75 - 1,
-                        snow: 0,
-                        pressed: 0,
-                        wet: 0,
-                    })
-                }
-                _ => return Err(D::Error::custom("invalid ground change")),
-            };
-            out.push((last, next));
+                        .ok_or_else(|| D::Error::custom("missing ground sample"))?,
+                );
+            }
+            out.push((pos, value));
         }
+        code.finish().map_err(D::Error::custom)?;
         if columns.len() + large.len() != 0 {
             return Err(D::Error::custom("extra ground data"));
         }
@@ -335,9 +387,50 @@ fn every_small_code_and_large_ground_sample_round_trips() -> std::io::Result<()>
             wet: i16::MIN,
         }),
     ));
+    for k in [
+        -8192,
+        -8191,
+        -8190,
+        -8189,
+        8189,
+        8190,
+        8191,
+        8192,
+        i32::MIN,
+        i32::MAX,
+    ] {
+        rows.push((
+            [i128::from(k), -i128::from(k)],
+            Some(Surface {
+                bed: k,
+                water: k,
+                snow: k,
+                rut: k,
+                pressed: k as i16,
+                wet: k as i16,
+            }),
+        ));
+    }
     let input = Rows(rows);
     let stored = state::encode(*b"SURF", 1, &input)?;
     let decoded: Rows = state::decode(*b"SURF", 1, &stored)?;
     assert_eq!(input.0, decoded.0);
+    // Damage only the inner stream. Rewrap each case in an intact row
+    // with its own checksum to exercise the actual page decoder.
+    type Tape = (usize, Vec<u8>, Vec<Key>, Vec<Surface>);
+    let (n, mut bytes, columns, large): Tape = state::decode(*b"SURF", 1, &stored)?;
+    let bad = |n: usize, body: &[u8], keys: &[Key], big: &[Surface]| -> std::io::Result<()> {
+        let tape = state::encode(*b"SURF", 1, &(n, body, keys, big))?;
+        assert!(state::decode::<Rows>(*b"SURF", 1, &tape).is_err());
+        Ok(())
+    };
+    bad(crate::protocol::PAGE_CELLS + 1, &bytes, &columns, &large)?;
+    bad(n, &bytes, &[], &large)?;
+    bad(n, &bytes, &columns, &[])?;
+    for end in [0, 1, 2, 3, bytes.len() / 2, bytes.len() - 1] {
+        bad(n, &bytes[..end], &columns, &large)?;
+    }
+    bytes.push(0);
+    bad(n, &bytes, &columns, &large)?;
     Ok(())
 }

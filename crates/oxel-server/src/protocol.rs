@@ -3,7 +3,7 @@
 mod distant;
 mod marks;
 mod picture;
-const VERSION: u16 = 10;
+const VERSION: u16 = 11;
 use anyhow::{Result, ensure};
 use oxel_ground::{Location, systems::state};
 use oxel_net::transport::local::Link;
@@ -170,7 +170,7 @@ pub struct Frame {
     pub area: Window,
 }
 
-const PAGE_CELLS: usize = 8192;
+pub(crate) const PAGE_CELLS: usize = 8192;
 
 #[derive(Default, Clone)]
 pub(crate) struct Stream {
