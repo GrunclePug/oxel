@@ -241,6 +241,7 @@ impl Hud {
         }
         ctx.set_fonts(fonts);
         ctx.set_visuals(egui::Visuals::dark());
+        Desk::bind_wheel(ctx);
         Self {
             panel: None,
             shown: None,

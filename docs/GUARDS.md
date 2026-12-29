@@ -357,6 +357,7 @@ Run these with the simulation profile of nextest.
 | oxel-vehicle | `the_pedal_back_brakes_the_rear_axle_and_then_reverses` | On the move it holds the rear axle alone, and near a stand it is the reverse gear. |
 | oxel-vehicle | `an_engine_without_a_driver_stops_and_starts_again` | Every engine of the fleet runs down once nobody runs it, and starts within three seconds. |
 | oxel-lab | `the_wheel_zooms_out_of_a_craft_and_back` | One step beyond the whole field of view leaves the cab, and one nearer than the window goes in. |
+| oxel-lab | `the_wheel_zooms_both_ways_while_running`, `the_pad_zooms_both_ways_while_running` | With either Shift and W held, or with the running button and stick, zoom both ways. A sideways swipe alone leaves the camera where it is. |
 | oxel-lab | `both_pedals_work_at_once` | W with S is gas against the rear brake, and W with Space gas against all of them. |
 
 ## Wind and water

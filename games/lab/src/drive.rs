@@ -653,6 +653,14 @@ impl Desk {
     pub fn fine(&self) -> f64 {
         self.looks_out().map_or(1., |_| self.closer)
     }
+    /// Shift means run. Keep the wheel vertical before egui smooths each axis,
+    /// even on systems that have already turned Shift + wheel sideways.
+    pub fn bind_wheel(ctx: &egui::Context) {
+        ctx.options_mut(|options| {
+            options.input_options.horizontal_scroll_modifier = egui::Modifiers::NONE;
+            options.input_options.vertical_scroll_modifier |= egui::Modifiers::SHIFT;
+        });
+    }
     /// Come nearer by some steps of the wheel. The last one before a person's
     /// back goes into their head.
     pub fn zoom(&mut self, steps: f64) {

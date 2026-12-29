@@ -691,6 +691,43 @@ fn whoever_looks_out_of_a_head_goes_on_doing_so_in_the_next_craft() {
     assert_eq!(d.game.desk.camera.range, 8.4);
 }
 #[test]
+fn the_wheel_zooms_both_ways_while_running() {
+    let wheel = |delta, modifiers| Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers,
+    };
+    for (shift, amount) in [(Key::ShiftLeft, 1.), (Key::ShiftRight, -1.)] {
+        let mut d = Driver::with(&["--map", "grounds", "--craft", "person"]);
+        let range = d.game.desk.camera.range;
+        // A sideways swipe is still being smoothed when the wheel turns.
+        d.input(vec![wheel(vec2(-2. * amount, 0.), Modifiers::NONE)]);
+        assert_eq!(range, d.game.desk.camera.range);
+        let delta = match shift {
+            Key::ShiftLeft => vec2(0., amount),
+            _ => vec2(amount, 0.),
+        };
+        d.input(vec![
+            Event::ModifiersChanged(Modifiers::SHIFT),
+            key(shift, shift, true, Modifiers::SHIFT),
+            key(Key::W, Key::W, true, Modifiers::SHIFT),
+            wheel(delta, Modifiers::SHIFT),
+        ]);
+        assert_eq!(d.advance().unwrap().throttle, 1.);
+        assert!(d.field.report.applied.unwrap().held.has(Key::ShiftLeft));
+        let now = d.game.desk.camera.range;
+        assert!((range - now) * f64::from(amount) > 0., "{range} to {now} m");
+        // Releasing the key must not swallow the rest of a smoothed notch.
+        d.input(vec![
+            key(shift, shift, false, Modifiers::NONE),
+            Event::ModifiersChanged(Modifiers::NONE),
+        ]);
+        assert!((now - d.game.desk.camera.range) * f64::from(amount) > 0.);
+    }
+}
+#[test]
 fn the_wheel_zooms_out_of_a_craft_and_back() {
     let mut d = Driver::new();
     let usual = d.game.desk.camera.fov;

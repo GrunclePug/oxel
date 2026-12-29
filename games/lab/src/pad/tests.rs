@@ -446,6 +446,24 @@ fn buttons_do_what_their_keys_do() {
     assert!(rig.desk().craft.is_person());
 }
 #[test]
+fn the_pad_zooms_both_ways_while_running() {
+    let mut rig = Rig::new(&["--map", "grounds", "--craft", "person"]);
+    rig.frame(
+        FRAME,
+        &[Comes, Moves(Axis::LeftY, 1.), Down(Button::RightTrigger)],
+    );
+    let range = rig.desk().camera.range;
+    rig.frame(FRAME, &[Down(DPadUp)]);
+    let nearer = rig.desk().camera.range;
+    assert!(nearer < range);
+    assert_eq!(rig.tick().throttle, 1.);
+    assert!(rig.field.report.applied.unwrap().held.has(Key::ShiftLeft));
+    rig.frame(FRAME, &[Up(DPadUp), Down(Button::DPadDown)]);
+    assert!(rig.desk().camera.range > nearer);
+    assert_eq!(rig.tick().throttle, 1.);
+    assert!(rig.field.report.applied.unwrap().held.has(Key::ShiftLeft));
+}
+#[test]
 fn on_foot_the_left_stick_walks_and_buttons_run_and_jump() {
     let mut rig = Rig::new(&["--map", "grounds", "--craft", "person"]);
     let all = [
