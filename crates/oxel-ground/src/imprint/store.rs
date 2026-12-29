@@ -249,7 +249,9 @@ impl Tile {
         let (seconds, rain) = (time - self.time, rained - self.rained);
         (self.time, self.rained) = (time, rained);
         let mut rest = Rest::Still;
-        let mut changed = false;
+        // A sheltered print did not take this rain. Advance its clock
+        // too, or uncovering it before the next look lets the rain in.
+        let mut changed = rain > 0.;
         let mut i = 0;
         // A dry look must not detach the whole array from its writer.
         while let Some(cell) = self.cells.get(i) {
