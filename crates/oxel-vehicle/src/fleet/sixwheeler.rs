@@ -49,6 +49,24 @@ pub fn sixwheeler() -> Arc<Build> {
     static ONE: LazyLock<Arc<Build>> = LazyLock::new(|| Arc::new(build()));
     ONE.clone()
 }
+
+/// Fit the aired-down set on all three axles. Keep the chosen tread.
+pub(crate) fn air_down(mounts: &mut [Mount]) {
+    // A comparable 6×6 can air down to 0.5 bar (see docs/GUARDS.md).
+    // First estimate for the pneumatic part: scale spring rate with
+    // inflation. At 5.54–6.43 kN per wheel this gives 49–57 mm of
+    // static compression. Use the pickup's soft casing damping ratio
+    // and nominal inflation for the bearing pressure on loose cover.
+    let pressure = 50_000.;
+    for mount in mounts {
+        let tyre = &mut mount.tyre;
+        tyre.stiffness = TYRE.stiffness * (pressure / TYRE.inflation);
+        tyre.inflation = pressure;
+        tyre.presses = pressure;
+        tyre.damping = super::pickup::TYRE.damping;
+    }
+}
+
 fn build() -> Build {
     let place = |p: Vec3| sub(p, MIDDLE);
     let wheel = |axle: usize, side: f64| {

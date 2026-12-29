@@ -15,6 +15,7 @@ pub use motorcycle::{MIDDLE as MOTORCYCLE_MIDDLE, motorcycle};
 pub use pickup::pickup;
 pub use rally::{MIDDLE as RALLY_MIDDLE, rally};
 pub use sedan::{MIDDLE as SEDAN_MIDDLE, sedan};
+pub(crate) use sixwheeler::air_down;
 pub use sixwheeler::{MIDDLE as SIXWHEELER_MIDDLE, sixwheeler};
 
 use crate::build::{Build, Mount, Spring};

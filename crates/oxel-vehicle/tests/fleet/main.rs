@@ -791,6 +791,22 @@ fn turns_each_to_its_ends(build: &Arc<Build>) {
     );
 }
 
+#[test]
+fn airing_down_preserves_the_road_setup() {
+    let mut tuned = Tuned::new(Tuning::of(&fleet::sixwheeler()));
+    let road = Order::Set("front axle/tyre/pressure".into(), Value::Number(180_000.));
+    assert!(road.obey(&mut tuned).is_empty());
+    let before = tuned.build();
+    let fit = |on| Order::Set("air down for mud".into(), Value::Switch(on));
+    assert!(fit(true).obey(&mut tuned).is_empty());
+    for mount in &tuned.build().mounts {
+        assert_eq!(mount.tyre.inflation, 50_000.);
+        assert!((0.045..0.06).contains(&mount.squeezed()));
+    }
+    assert!(fit(false).obey(&mut tuned).is_empty());
+    assert_eq!(tuned.build().mounts, before.mounts);
+}
+
 /// What the menu says is what the road feels.
 #[test]
 fn a_stronger_engine_pulls_harder_and_less_grip_brakes_later() {
