@@ -3,6 +3,8 @@
 use super::*;
 use std::path::PathBuf;
 
+const HISTORY: u64 = 64;
+
 #[derive(Default)]
 pub(super) struct Space {
     collected_at: u64,
@@ -10,9 +12,8 @@ pub(super) struct Space {
 }
 
 impl Space {
-    // Copy-on-write pages are shared by successive roots. Count incoming
-    // objects as well as file growth. A wet trail can write hundreds of
-    // megabytes of history in the usual 64 revisions.
+    // Don't put an optional sweep in front of a save. Once the next
+    // allocation can fill a quarter of the slot, collect more often.
     fn due(&self, version: u64, bytes: u64, limit: u64, incoming: u64, closing: bool) -> bool {
         let growth = bytes.saturating_sub(self.collected_at);
         let pressure = incoming.saturating_mul(4);
@@ -21,12 +22,48 @@ impl Space {
         // next visit if even doubling the projected use fits this slot.
         version > 1
             && (!closing || next > limit / 2)
-            && next >= (limit / 4).min(128 << 20)
+            && next >= limit / 4
             && (self.collected_at == 0
                 || growth > limit / 64
                 || pressure >= limit - bytes
                 || self.written >= 32 << 20
-                || version.is_multiple_of(64))
+                || version.is_multiple_of(HISTORY))
+    }
+
+    fn collect(&mut self, db: &WorldStore, bytes: u64) -> io::Result<()> {
+        let generated = db
+            .at(0)?
+            .ok_or_else(|| invalid("missing generated world"))?;
+        db.collect(&[generated])?;
+        self.collected_at = bytes;
+        self.written = 0;
+        Ok(())
+    }
+
+    fn idle_due(&self, db: &WorldStore, bytes: u64) -> io::Result<bool> {
+        let version = db.head()?.version;
+        // A large world can have several short visits' worth of changes
+        // but a fresh in-memory counter. Two old roots are enough to start
+        // reclaiming those pages before the next round of automatic saves.
+        let large = bytes >= 128 << 20;
+        let age = if large && self.written == 0 {
+            2
+        } else {
+            HISTORY
+        };
+        Ok((large && self.written >= 32 << 20)
+            || (version > age && db.at(version - age)?.is_some()))
+    }
+
+    // Check after attachment and in the quiet part of the save interval.
+    // The disk still remembers old roots across a series of short visits.
+    pub(super) fn idle(&mut self, db: &WorldStore) -> io::Result<()> {
+        if let Some((bytes, _)) = db.capacity()
+            && self.idle_due(db, bytes)?
+        {
+            self.collect(db, bytes)?;
+        }
+        Ok(())
     }
 
     pub(super) fn make_room(
@@ -46,12 +83,7 @@ impl Space {
             ));
         }
         if self.due(version, bytes, limit, incoming as u64, closing) {
-            let generated = db
-                .at(0)?
-                .ok_or_else(|| invalid("missing generated world"))?;
-            db.collect(&[generated])?;
-            self.collected_at = bytes;
-            self.written = 0;
+            self.collect(db, bytes)?;
         }
         self.written = self.written.saturating_add(incoming as u64);
         Ok(())
@@ -158,7 +190,7 @@ fn the_former_inventory_is_put_aside_before_reading_tiles() -> io::Result<()> {
 #[test]
 fn a_wet_trail_releases_old_roots_before_the_next_large_allocation() {
     let mut space = Space::default();
-    let limit = 2_000_000_000;
+    let limit = 512_000_000;
     let small = 68 << 20;
     let larger = 136 << 20;
     let incoming = 6 << 20;
@@ -214,4 +246,81 @@ fn closing_a_busy_slot_leaves_optional_collection_for_next_time() {
     assert!(space.due(177, bytes, limit, incoming, false));
     assert!(!space.due(177, bytes, limit, incoming, true));
     assert!(space.due(177, bytes, bytes + 15_000_000, incoming, true));
+}
+
+#[test]
+fn a_recently_collected_slot_does_not_sweep_on_the_first_edit() {
+    let space = Space::default();
+    assert!(!space.due(109, 284_692_480, 2_000_000_000, 14 << 20, false));
+}
+
+#[test]
+fn a_wet_drive_reclaims_history_in_the_pause_between_saves() -> io::Result<()> {
+    let db = WorldStore::memory(4, 2, 1, &clouds::schema())?;
+    for tick in 1..=3 {
+        let clock = postcard::to_allocvec(&[f64::from(tick), 0.]).unwrap();
+        db.commit(
+            db.head()?,
+            &[Edit {
+                address: PRINT_CLOCK,
+                band: bands::PRINTS,
+                values: Some(&clock),
+            }],
+            &[],
+        )?;
+    }
+    let mut space = Space::default();
+    // A 272 MiB file doubled after just 49 MiB of changes. Check the
+    // retained roots on arrival and the bytes between automatic saves.
+    let bytes = 272 << 20;
+    assert!(space.idle_due(&db, bytes)?);
+    assert!(!space.idle_due(&db, 68 << 20)?);
+    space.collect(&db, bytes)?;
+    assert!(!space.idle_due(&db, bytes)?);
+    space.written = 3 * (11 << 20);
+    assert!(space.idle_due(&db, bytes)?);
+    Ok(())
+}
+
+#[test]
+fn short_visits_cannot_keep_every_old_root_alive() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("slot");
+    let mut last = None;
+    for tick in 1..=67 {
+        let mut world = crate::Domain::new_empty(|_: [f64; 2]| crate::Column::default());
+        let (db, old) =
+            WorldStore::open_slot(&path, 4, 2, 1, &clouds::schema(), 1 << 20, 16_000_000)?;
+        assert!(old.is_none());
+        let stop = AtomicBool::new(false);
+        let store = Store::from_db(world.bed.map.site.clone(), db, clouds::CLOUD, &stop)?;
+        assert_eq!(store.clock, last);
+        // The preview may still be cancelled. Even a barrier here must
+        // leave its history alone. Then stall the writer through the real
+        // attachment and the next tick's hand-off.
+        store.flush()?;
+        let writer = store.writer.clone();
+        let gate = writer.disk.lock().unwrap();
+        world.attach_store(store, &stop)?;
+        let store = world.bed.map.store.as_mut().unwrap();
+        store.writer.closing.store(true, Ordering::Relaxed);
+        last = Some([f64::from(tick), 0.]);
+        store.batch(Vec::new(), Default::default(), last);
+        let waiting = writer.state.lock().unwrap().clock;
+        let first = writer.db.at(1)?;
+        drop(gate);
+        assert_eq!(waiting, last);
+        if tick == 66 {
+            assert!(first.is_some());
+        }
+        store.flush()?;
+        let db = &store.writer.db;
+        assert_eq!(db.head()?.version, tick as u64);
+        assert!(db.at(0)?.is_some());
+        if tick == 67 {
+            assert!(db.at(1)?.is_none());
+        }
+        world.bed.map.store.take();
+    }
+    Ok(())
 }

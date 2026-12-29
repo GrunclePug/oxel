@@ -896,6 +896,7 @@ mod tests {
         file: FileBackend,
         full: Arc<AtomicBool>,
         syncs: Arc<AtomicUsize>,
+        crash: bool,
     }
     impl StorageBackend for Limited {
         fn len(&self) -> Result<u64, BackendError> {
@@ -910,6 +911,9 @@ mod tests {
         fn sync_data(&self) -> Result<(), BackendError> {
             self.file.sync_data()?;
             if self.syncs.fetch_sub(1, Ordering::Relaxed) == 1 {
+                if self.crash {
+                    std::process::exit(37);
+                }
                 return Err(io::Error::other("lost sync acknowledgement").into());
             }
             Ok(())
@@ -931,6 +935,7 @@ mod tests {
             let syncs = Arc::new(AtomicUsize::new(usize::MAX));
             let backend = Limited {
                 syncs: syncs.clone(),
+                crash: false,
                 file: FileBackend::new(File::create_new(&path).unwrap()),
                 full: full.clone(),
             };
@@ -991,5 +996,70 @@ mod tests {
                 [expected.version as u8]
             );
         }
+    }
+
+    #[test]
+    fn a_crash_mid_collection_keeps_the_committed_world() -> io::Result<()> {
+        const VAR: &str = "OXEL_TEST_CRASH_IN_COLLECTION";
+        let schema = [Quantity {
+            id: 7,
+            merge: Merge::Replace,
+        }];
+        if let Some(path) = std::env::var_os(VAR) {
+            let syncs = Arc::new(AtomicUsize::new(usize::MAX));
+            let backend = Limited {
+                file: FileBackend::new(File::options().read(true).write(true).open(path)?),
+                full: Arc::default(),
+                syncs: syncs.clone(),
+                crash: true,
+            };
+            let db = WorldStore::open_with_backend(backend, 11, 0, 12, &schema)?;
+            let origin = db.at(0)?.unwrap();
+            // Stop after the first durable write, before the second
+            // phase of collection. No destructors can finish the job.
+            syncs.store(1, Ordering::Relaxed);
+            db.collect(&[origin])?;
+            panic!("the interrupted collection returned");
+        }
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("slot");
+        let open = || WorldStore::open_slot(&path, 11, 0, 12, &schema, 1 << 20, 16_000_000);
+        let (db, _) = open()?;
+        let origin = db.head()?;
+        let address = Address::flat(0, [-4, 7, 0]);
+        let band = Band {
+            quantity: 7,
+            step: 1,
+        };
+        for i in 1..=5 {
+            db.commit(
+                db.head()?,
+                &[Edit {
+                    address,
+                    band,
+                    values: Some(&[i; 4096]),
+                }],
+                &[],
+            )?;
+        }
+        let head = db.head()?;
+        drop(db);
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "world::tests::a_crash_mid_collection_keeps_the_committed_world",
+            ])
+            .env(VAR, &path)
+            .status()?;
+        assert_eq!(status.code(), Some(37));
+        let (db, old) = open()?;
+        assert!(old.is_none());
+        assert_eq!(db.head()?, head);
+        assert_eq!(db.at(0)?, Some(origin));
+        assert_eq!(db.read(head.root, address, band)?.unwrap(), [5; 4096]);
+        db.collect(&[origin])?;
+        assert!(db.at(1)?.is_none());
+        assert_eq!(db.read(head.root, address, band)?.unwrap(), [5; 4096]);
+        Ok(())
     }
 }

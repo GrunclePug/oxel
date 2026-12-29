@@ -127,6 +127,7 @@ impl State {
 }
 
 enum Work {
+    Attached,
     Dirty,
     Flush(mpsc::Sender<()>),
 }
@@ -315,6 +316,11 @@ impl Writer {
         while let Some(job) = next_work(&rx, after, &self.closing) {
             #[cfg(test)]
             let _gate = self.disk.lock().expect("disk gate");
+            if matches!(job, Work::Attached)
+                && let Err(error) = writing.space.idle(&self.db)
+            {
+                self.state.lock().expect("store lock").fail(error);
+            }
             // A signal covers all current dirty keys. Another change while
             // this snapshot is being written leaves its own signal behind.
             let (mut dirty, ledger, clock, air) = {
@@ -342,6 +348,7 @@ impl Writer {
                 );
                 let mut state = self.state.lock().expect("store lock");
                 if let Err(error) = result {
+                    after = None;
                     state.fail(error);
                 } else {
                     for (key, tile) in &dirty {
@@ -358,6 +365,11 @@ impl Writer {
             }
             if let Work::Flush(done) = job {
                 let _ = done.send(());
+            } else if after.is_some_and(|due| Instant::now() < due)
+                && !self.closing.load(Ordering::Relaxed)
+                && let Err(error) = writing.space.idle(&self.db)
+            {
+                self.state.lock().expect("store lock").fail(error);
             }
         }
     }
@@ -1091,6 +1103,11 @@ impl crate::Domain {
         }
         // From here on the restored patches belong to this world.
         check_open(stop)?;
+        if store.writer.db.capacity().is_some() {
+            // The queue is still empty. The writer may now collect old
+            // roots, and its wake also covers any first edits that race it.
+            store.send(Work::Attached)?;
+        }
         // A slot may reopen with its original patches still in memory.
         map.site.beds.get_or_insert_with(Default::default);
         map.imprints.attach(store.clock, self.bed.trace.time);
