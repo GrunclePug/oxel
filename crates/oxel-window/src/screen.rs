@@ -5,8 +5,8 @@ use std::{
     time::{Duration, Instant},
 };
 use wgpu::{
-    CurrentSurfaceTexture as Frame, Device, Instance, Queue, Surface, SurfaceConfiguration,
-    SurfaceTexture,
+    CurrentSurfaceTexture as Frame, Device, Instance, PresentMode, Queue, Surface,
+    SurfaceConfiguration, SurfaceTexture,
 };
 use winit::{dpi::PhysicalSize, event_loop::ControlFlow, window::Window};
 
@@ -125,6 +125,12 @@ impl Screen {
 
     pub fn size(&self) -> (u32, u32) {
         (self.config.width, self.config.height)
+    }
+
+    /// Changes whether pictures wait for the screen, from the next one on.
+    pub fn set_present_mode(&mut self, mode: PresentMode) {
+        self.timing.dirty |= self.config.present_mode != mode;
+        self.config.present_mode = mode;
     }
 
     pub fn reset(&mut self) {

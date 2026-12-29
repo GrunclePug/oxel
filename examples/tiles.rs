@@ -163,6 +163,7 @@ struct Picture;
 
 impl Scene for Picture {
     type Game = Digger;
+    type Options = ();
 
     fn new(_: &Art, _: &Digger, _: &Sim) -> anyhow::Result<Self> {
         Ok(Self)

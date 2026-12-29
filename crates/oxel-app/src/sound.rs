@@ -39,6 +39,14 @@ impl<O: Output> Sounder<O> {
         self.audio.output
     }
 
+    /// Sets the gain of one bus, or of everything for `None`, from 0 up.
+    pub fn set_volume(&mut self, bus: Option<Bus>, gain: f32) {
+        match bus {
+            Some(bus) => self.audio.mixer.set_bus_gain(bus, gain),
+            None => self.audio.mixer.set_master(gain),
+        }
+    }
+
     /// Hears `snapshot` from its camera, starts its one-shots on
     /// [`Bus::Sfx`], starts and stops loops on [`Bus::Ambient`] to match its
     /// ambience, and renders one tick of frames to the output. Errors are

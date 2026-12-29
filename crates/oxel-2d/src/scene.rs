@@ -1,5 +1,7 @@
 //! What a game supplies beyond its simulation.
 
+use std::collections::BTreeMap;
+
 use anyhow::Context as _;
 use oxel_app::Session;
 use oxel_asset::{FontData, FontDef};
@@ -9,9 +11,12 @@ use oxel_input::bindings::Input;
 use oxel_tiles::glam::DVec2;
 use oxel_tiles::{Aim, LightMap, TileSet};
 use oxel_ui::{UiContext, UiDrawList};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use crate::art::{Art, ArtError};
 use crate::frame::{Frame, Quad, View};
+use crate::menu::Shell;
 
 /// The interface being drawn over a frame.
 pub struct Hud<'a> {
@@ -41,6 +46,9 @@ pub struct Pointer {
 pub trait Scene: Sized {
     /// The game it draws.
     type Game: Game;
+    /// What the player can set about this game, or `()` for nothing. The
+    /// runner keeps it between runs.
+    type Options: Clone + Default + PartialEq + Serialize + DeserializeOwned;
 
     /// Looks up its sprites and gets ready to draw `game` as it starts.
     ///
@@ -48,6 +56,10 @@ pub trait Scene: Sized {
     ///
     /// Any error stops the game from starting.
     fn new(art: &Art, game: &Self::Game, sim: &Sim) -> anyhow::Result<Self>;
+
+    /// Takes on the player's options and `keys`, which holds the inputs of
+    /// every action: at the start, and whenever the menu may have changed them.
+    fn set_options(&mut self, _options: &Self::Options, _keys: &Keys<Self>) {}
 
     /// Follows the simulation, once after every tick.
     fn tick(&mut self, _game: &Self::Game, _sim: &Sim) {}
@@ -67,7 +79,33 @@ pub trait Scene: Sized {
 
     /// Draws the interface.
     fn hud(&mut self, _game: &Self::Game, _sim: &Sim, _hud: &mut Hud<'_>) {}
+
+    /// Whether a press of `action` holds it until the next press, for players
+    /// who would rather not hold a button down.
+    fn latches(&self, _game: &Self::Game, _action: ActionOf<Self>) -> bool {
+        false
+    }
+
+    /// Draws the menu over a paused game and does what the player picks in it.
+    /// Escape pauses the game, and from then on every key goes to the menu
+    /// until it calls [`Shell::resume`]. A game without a menu of its own can
+    /// be resumed and quit.
+    fn paused(
+        &mut self,
+        _game: &Self::Game,
+        _sim: &Sim,
+        hud: &mut Hud<'_>,
+        shell: &mut Shell<'_, ActionOf<Self>, Self::Options>,
+    ) {
+        crate::menu::plain(hud, shell);
+    }
 }
+
+/// The inputs that hold each action.
+pub type Keys<S> = BTreeMap<ActionOf<S>, Vec<Input>>;
+
+/// The actions of a scene's game.
+pub type ActionOf<S> = <<S as Scene>::Game as Game>::Action;
 
 /// What the runner needs besides the simulation and its scene.
 #[derive(Clone, Debug)]
@@ -76,12 +114,15 @@ pub struct Client<A: 'static> {
     pub name: &'static str,
     /// Version, for `--version`.
     pub version: &'static str,
+    /// What the game is, in one line for `--help`.
+    pub about: &'static str,
     /// The art, as a [`crate::Sheet`] in RON.
     pub sheet: &'static str,
     /// The kinds of tile the sheet must have pictures for.
     pub tiles: TileSet,
-    /// Which inputs hold which actions. The runner keeps Escape for its pause
-    /// menu, and `-` and `=` for the zoom.
+    /// Which inputs hold which actions until the player changes them. The
+    /// runner keeps Escape for the pause menu. `-` and `=` zoom unless they
+    /// are bound here.
     pub bindings: Vec<(Input, A)>,
     /// The sounds that the snapshots' [`oxel_core::SoundEvent`]s index.
     pub sounds: fn() -> Result<SoundBank, AudioError>,
@@ -103,6 +144,7 @@ impl<A: Action> Client<A> {
         Self {
             name,
             version,
+            about: "A 2D Oxel game.",
             sheet,
             tiles,
             bindings: Vec::new(),
@@ -110,6 +152,13 @@ impl<A: Action> Client<A> {
             rows: 45,
             font: None,
         }
+    }
+
+    /// Sets the line that `--help` begins with.
+    #[must_use]
+    pub fn about(mut self, about: &'static str) -> Self {
+        self.about = about;
+        self
     }
 
     /// Sets which inputs hold which actions.
@@ -178,7 +227,7 @@ pub(crate) struct Stage<S> {
 
 impl<S: Scene> Stage<S> {
     pub fn new(
-        client: &Client<<S::Game as Game>::Action>,
+        client: &Client<ActionOf<S>>,
         art: Art,
         session: &Session<S::Game>,
     ) -> anyhow::Result<Self> {
@@ -217,7 +266,7 @@ impl<S: Scene> Stage<S> {
         session: &Session<S::Game>,
         alpha: f64,
         view: View,
-        over: impl FnOnce(&mut Hud<'_>),
+        over: impl FnOnce(&mut S, &S::Game, &Sim, &mut Hud<'_>),
         show: impl FnOnce(&Frame<'_>, &UiDrawList) -> T,
     ) -> T {
         let runner = session.runner();
@@ -236,7 +285,7 @@ impl<S: Scene> Stage<S> {
             view,
         };
         self.scene.hud(&runner.game, &runner.sim, &mut hud);
-        over(&mut hud);
+        over(&mut self.scene, &runner.game, &runner.sim, &mut hud);
         self.ui.end_frame();
         let shown = show(&frame, &self.list);
         let Frame { quads, light, .. } = frame;

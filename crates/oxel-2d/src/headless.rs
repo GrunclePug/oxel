@@ -9,6 +9,7 @@ use oxel_core::{Game, InputScript};
 use oxel_render::{Gpu, Image};
 
 use crate::cli::HeadlessArgs;
+use crate::options::Options;
 use crate::painter::Painter;
 use crate::scene::{Client, Scene, Stage};
 
@@ -35,6 +36,8 @@ pub(crate) fn run<S: Scene>(
     let mut session = Session::<S::Game>::replay(script)?;
     session.set_sounds((client.sounds)().context("build the sound bank")?);
     let mut stage = Stage::<S>::new(client, art, &session)?;
+    let keys = Options::default().table(&client.bindings);
+    stage.scene.set_options(&S::Options::default(), &keys);
     let mut studio = None;
     let mut paths = Vec::new();
     loop {
@@ -49,7 +52,7 @@ pub(crate) fn run<S: Scene>(
                 &session,
                 1.0,
                 view,
-                |_| {},
+                |_, _, _, _| {},
                 |frame, ui| studio.painter.paint(&studio.gpu, &studio.view, frame, ui),
             );
             let path = args.out.join(format!("shot-{tick:06}.png"));
@@ -197,6 +200,7 @@ mod tests {
 
     impl Scene for Plain {
         type Game = Walk;
+        type Options = ();
 
         fn new(_: &Art, _: &Walk, _: &Sim) -> anyhow::Result<Self> {
             Ok(Self)

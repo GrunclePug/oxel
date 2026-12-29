@@ -19,6 +19,61 @@ pub enum Input {
     Wheel(bool),
 }
 
+/// What the player reads on it, such as `A`, `Left Shift` or `Mouse 1`. Keys
+/// have the names they have on a US keyboard.
+impl std::fmt::Display for Input {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let code = match self {
+            Self::Wheel(true) => return f.write_str("Wheel up"),
+            Self::Wheel(false) => return f.write_str("Wheel down"),
+            Self::Mouse(MouseButton::Left) => return f.write_str("Mouse 1"),
+            Self::Mouse(MouseButton::Right) => return f.write_str("Mouse 2"),
+            Self::Mouse(MouseButton::Middle) => return f.write_str("Mouse 3"),
+            Self::Mouse(MouseButton::Back) => return f.write_str("Mouse 4"),
+            Self::Mouse(MouseButton::Forward) => return f.write_str("Mouse 5"),
+            Self::Mouse(MouseButton::Other(n)) => return write!(f, "Mouse {n}"),
+            Self::Key(code) => code,
+        };
+        let name = format!("{code:?}");
+        let short = match name.as_str() {
+            "Minus" => "-",
+            "Equal" => "=",
+            "BracketLeft" => "[",
+            "BracketRight" => "]",
+            "Backslash" => "\\",
+            "Semicolon" => ";",
+            "Quote" => "'",
+            "Comma" => ",",
+            "Period" => ".",
+            "Slash" => "/",
+            "Backquote" => "`",
+            "Escape" => "Esc",
+            "ControlLeft" => "Left Ctrl",
+            "ControlRight" => "Right Ctrl",
+            "ShiftLeft" => "Left Shift",
+            "ShiftRight" => "Right Shift",
+            "AltLeft" => "Left Alt",
+            "AltRight" => "Right Alt",
+            "SuperLeft" => "Left Super",
+            "SuperRight" => "Right Super",
+            "PageUp" => "Page Up",
+            "PageDown" => "Page Down",
+            "CapsLock" => "Caps Lock",
+            other => {
+                let cut = ["Key", "Digit", "Arrow"]
+                    .iter()
+                    .find_map(|kind| other.strip_prefix(kind))
+                    .unwrap_or(other);
+                return match cut.strip_prefix("Numpad") {
+                    Some(key) => write!(f, "Num {key}"),
+                    None => f.write_str(cut),
+                };
+            }
+        };
+        f.write_str(short)
+    }
+}
+
 const MAX_BINDINGS: usize = 64;
 
 /// Replace the listed actions, keeping all other bindings in their original order.
@@ -241,6 +296,26 @@ mod tests {
     const W: Input = Input::Key(KeyCode::KeyW);
     const UP: Input = Input::Key(KeyCode::ArrowUp);
     const CLICK: Input = Input::Mouse(MouseButton::Left);
+
+    #[test]
+    fn inputs_have_names_a_player_knows() {
+        for (input, name) in [
+            (Input::Key(KeyCode::KeyA), "A"),
+            (Input::Key(KeyCode::Digit4), "4"),
+            (Input::Key(KeyCode::ArrowLeft), "Left"),
+            (Input::Key(KeyCode::ShiftLeft), "Left Shift"),
+            (Input::Key(KeyCode::Numpad7), "Num 7"),
+            (Input::Key(KeyCode::NumpadEnter), "Num Enter"),
+            (Input::Key(KeyCode::Space), "Space"),
+            (Input::Key(KeyCode::F5), "F5"),
+            (Input::Key(KeyCode::Backslash), "\\"),
+            (Input::Mouse(MouseButton::Right), "Mouse 2"),
+            (Input::Mouse(MouseButton::Other(9)), "Mouse 9"),
+            (Input::Wheel(true), "Wheel up"),
+        ] {
+            assert_eq!(input.to_string(), name);
+        }
+    }
 
     #[test]
     fn rebind_replaces_only_listed_actions_and_drops_old_taps() {

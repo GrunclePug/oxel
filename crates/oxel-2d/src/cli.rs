@@ -35,13 +35,18 @@ impl Default for Command {
 /// Arguments of `play`.
 #[derive(Args, Debug, Default)]
 pub struct PlayArgs {
-    /// World seed.
-    #[arg(long, default_value_t = 0)]
-    pub seed: u64,
+    /// The world with this seed, saved or new. Goes on with the last one
+    /// played when left out.
+    #[arg(long)]
+    pub seed: Option<u64>,
+    /// Start a new world, over again if the seed already has one.
+    #[arg(long)]
+    pub new: bool,
     /// Screen pixels per art pixel; picked from the window's height by default.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..=16))]
     pub zoom: Option<u32>,
     /// Write the session's input here on exit, as a script that replays it.
+    /// The world is a new one and isn't saved, also with `--dump` or `--ticks`.
     #[arg(long)]
     pub record: Option<PathBuf>,
     /// Write the final state here on exit.

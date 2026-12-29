@@ -36,6 +36,12 @@ pub struct Session<G: Game> {
     failed: bool,
     #[cfg(feature = "audio")]
     audio: Sounder<Box<dyn Output + Send>>,
+    /// Paces the sound of a paused game.
+    #[cfg(feature = "audio")]
+    idle: Clock,
+    /// Sounds of a paused game that wait for the next block.
+    #[cfg(feature = "audio")]
+    waiting: Vec<oxel_core::SoundEvent>,
 }
 
 #[cfg(feature = "audio")]
@@ -82,6 +88,10 @@ impl<G: Game> Session<G> {
             failed: false,
             #[cfg(feature = "audio")]
             audio: silent(),
+            #[cfg(feature = "audio")]
+            idle: Clock::default(),
+            #[cfg(feature = "audio")]
+            waiting: Vec::new(),
         })
     }
 
@@ -108,6 +118,10 @@ impl<G: Game> Session<G> {
             failed: false,
             #[cfg(feature = "audio")]
             audio: silent(),
+            #[cfg(feature = "audio")]
+            idle: Clock::default(),
+            #[cfg(feature = "audio")]
+            waiting: Vec::new(),
         })
     }
 
@@ -121,6 +135,13 @@ impl<G: Game> Session<G> {
     /// Sends the mixed sound of future ticks to a game-supplied output.
     pub fn set_output(&mut self, bank: SoundBank, output: impl Output + Send + 'static) {
         self.audio = Sounder::new(bank, Box::new(output));
+    }
+
+    #[cfg(feature = "audio")]
+    /// Sets the gain of one bus, or of everything for `None`, from 0 up. It
+    /// lasts until the output changes.
+    pub fn set_volume(&mut self, bus: Option<oxel_audio::Bus>, gain: f32) {
+        self.audio.set_volume(bus, gain);
     }
 
     /// Changes a live session's bindings without changing recorded frames.
@@ -219,6 +240,25 @@ impl<G: Game> Session<G> {
         Ok(if self.finished() { 1.0 } else { due.alpha })
     }
 
+    #[cfg(feature = "audio")]
+    /// Passes `elapsed` real time without running a tick, for a paused game
+    /// whose menu makes sounds. Loops stop until the game goes on.
+    pub fn idle(
+        &mut self,
+        elapsed: Duration,
+        sounds: impl IntoIterator<Item = oxel_core::SoundEvent>,
+    ) {
+        self.waiting.extend(sounds);
+        for _ in 0..self.idle.advance(elapsed).ticks {
+            let still = oxel_core::Snapshot {
+                camera: self.runner.curr().camera,
+                sounds: std::mem::take(&mut self.waiting),
+                ..oxel_core::Snapshot::default()
+            };
+            self.audio.tick(&still);
+        }
+    }
+
     fn step(&mut self, frame: &InputFrame<G::Action>) -> anyhow::Result<()> {
         if let Err(error) = self.runner.step(frame) {
             self.failed = true;
@@ -251,6 +291,11 @@ impl<G: Game> Session<G> {
     /// The game and its snapshots.
     pub fn runner(&self) -> &SimRunner<G> {
         &self.runner
+    }
+
+    /// Whether a player's input drives it, and not a script.
+    pub fn is_live(&self) -> bool {
+        matches!(self.source, Source::Live { .. })
     }
 
     /// The seed the session runs with.
