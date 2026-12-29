@@ -5,6 +5,8 @@ use crate::grid::{Grid, Shape, TilePos, TileSet};
 
 /// Overlap ignored between a body and the tile it touches.
 const SKIN: f64 = 1e-6;
+/// How near a wall has to be to touch the body, in tiles.
+const TOUCH: f64 = 0.02;
 /// The tallest ledge a walking body climbs without a jump, in tiles.
 const STEP: f64 = 1.0;
 /// The farthest a body moves between collision checks, in tiles.
@@ -62,6 +64,18 @@ impl Body {
     pub fn tiles(&self) -> impl Iterator<Item = TilePos> + use<> {
         let (min, max) = span(self.pos, self.half);
         (min.y..=max.y).flat_map(move |y| (min.x..=max.x).map(move |x| TilePos::new(x, y)))
+    }
+
+    /// Whether something solid is right beside it, to the right for a positive
+    /// `side` and to the left for a negative one.
+    pub fn beside(&self, grid: &Grid, set: &TileSet, side: f64) -> bool {
+        let to = self.pos + DVec2::new(side.signum() * TOUCH, 0.0);
+        blocked(grid, set, to, self.half)
+    }
+
+    /// Whether it would fit `by` tiles from where it is.
+    pub fn fits(&self, grid: &Grid, set: &TileSet, by: DVec2) -> bool {
+        !blocked(grid, set, self.pos + by, self.half)
     }
 
     /// Moves by its velocity for `dt` seconds. Walls and floors stop it, a

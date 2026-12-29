@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 /// How the runner plays any game. A menu changes these in its
 /// [`crate::Shell`], and they take effect with the next picture.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, bound(deserialize = "A: Action + DeserializeOwned"))]
+#[serde(default, bound = "")]
 pub struct Options<A: Action> {
     /// Whether the game covers the whole screen.
     pub fullscreen: bool,
@@ -36,6 +36,7 @@ pub struct Options<A: Action> {
     /// Minutes of play from one autosave to the next, or 0 for none.
     pub autosave: u32,
     /// The inputs of every action whose inputs the player changed.
+    #[serde(with = "by_name")]
     pub keys: BTreeMap<A, Vec<Input>>,
 }
 
@@ -76,6 +77,36 @@ impl<A: Action> Options<A> {
             .iter()
             .map(|&action| (action, self.inputs(bindings, action)))
             .collect()
+    }
+}
+
+/// Actions in the file go by the names they have in code, and those that
+/// another version had are skipped.
+mod by_name {
+    use std::collections::BTreeMap;
+
+    use oxel_core::Action;
+    use oxel_input::bindings::Input;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<A: Action, S: Serializer>(
+        keys: &BTreeMap<A, Vec<Input>>,
+        to: S,
+    ) -> Result<S::Ok, S::Error> {
+        let named = keys
+            .iter()
+            .map(|(act, inputs)| (format!("{act:?}"), inputs));
+        named.collect::<BTreeMap<_, _>>().serialize(to)
+    }
+
+    pub fn deserialize<'de, A: Action, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<BTreeMap<A, Vec<Input>>, D::Error> {
+        let mut named = BTreeMap::<String, Vec<Input>>::deserialize(from)?;
+        let known = A::ALL
+            .iter()
+            .filter_map(|&act| Some((act, named.remove(&format!("{act:?}"))?)));
+        Ok(known.collect())
     }
 }
 
@@ -194,9 +225,11 @@ mod tests {
         assert_eq!(Mine::read(&path), settings);
 
         // Another version's fields are no reason to lose the rest.
-        std::fs::write(&path, "(runner: (vsync: false, gone: 3), game: 5)").unwrap();
+        let other = r#"(runner: (vsync: false, gone: 3, keys: {"Fly": [Wheel(true)], "Stop": []}), game: 5)"#;
+        std::fs::write(&path, other).unwrap();
         let read = Mine::read(&path);
         assert!(!read.runner.vsync && read.game == 5);
+        assert_eq!(read.runner.keys, [(Act::Stop, Vec::new())].into());
 
         std::fs::write(&path, "(runner: (vsync: 3))").unwrap();
         assert_eq!(Mine::read(&path), Mine::default());
