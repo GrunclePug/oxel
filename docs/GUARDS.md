@@ -261,6 +261,8 @@ Run these with the simulation profile of nextest.
 
 | Crate | Test | What it checks |
 | --- | --- | --- |
+| oxel-ground | `wind_reads_an_archived_slope_only_once`, `a_whole_tile_and_its_single_cells_lie_alike` | Read a saved slope and a new slope together. Match the individual covers and original heights. Generate at most one sheet with its rim per tile and no columns when the exact sheet already answers the question. |
+| oxel-ground | `the_wind_sees_cooling_snow_even_without_a_saved_edit` | A whole sheet and its individual cells must give the wind the same cooled snow after twenty seconds out of view, even when no edits were saved. |
 | oxel-hydro | `retained_melt_stops_at_the_shrinking_capacity` | Compare ice, depth, retained water and heat with the full column just before and after the first drop. Cover both pore space and capillary retention. |
 | oxel-ground | `retained_melt_leaves_the_flow_graph_until_the_first_possible_drop`, `the_first_overflow_preempts_the_draw_order` | Warm and cold cells in one tile need no faces while every drop stays in the snow. Restore the tile before 4.25 s when the first cell spills. |
 | oxel-ground | `retained_ice_and_liquid_follow_the_column_until_a_wheel_returns`, `a_distant_wheel_compresses_todays_snow` | At 30, 60 and 144 Hz check a mixed pack every second for 57 s. Allow 0.2 nm of water equivalent per cell and 2 nm of depth. Catch up before a returning contact or remote wheel changes it. |

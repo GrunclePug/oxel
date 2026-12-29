@@ -6,7 +6,7 @@ use crate::shape::Side;
 use crate::sweep::SAND;
 use crate::things::{Thing, Things};
 use crate::{Block, CELL, CELLS, Drift, Ground, Key, Lies, SIDE, Spot, Weather};
-use oxel_ground::{Cover, Covering, Domain, Land, Particle};
+use oxel_ground::{Cover, Covering, Domain, Land, Particle, WindTile};
 use oxel_systems::{
     Air, Body, Field, Io, Keep, Location, Look, Next, Port, Quat, STANDARD_GRAVITY, Slot, Span,
     Step, Tape, Time, Writing,
@@ -69,6 +69,7 @@ pub(crate) struct State {
     /// heights of the ground there before anything happened to it.
     own: BTreeMap<Key, u64>,
     bare: BTreeMap<Key, [f64; CELLS]>,
+    batch: Vec<WindTile>,
     laid: [f64; 2],
     pub(crate) things: Things,
     /// Share of the land that was wet with rain when it last looked.
@@ -96,6 +97,7 @@ impl Default for State {
             waits: BTreeSet::new(),
             own: BTreeMap::new(),
             bare: BTreeMap::new(),
+            batch: Vec::new(),
             laid: [0.; 2],
             things: Things::default(),
             wet: 0.,
@@ -400,6 +402,8 @@ impl State {
             return;
         };
         let mut place = Place {
+            batch: &mut self.batch,
+            next: 0,
             walls: land
                 .walls()
                 .map(|[low, high]| [low.map(|c| c >> 4), high.map(|c| (c - 1) >> 4)]),
@@ -481,6 +485,8 @@ fn alike(a: &Weather, b: &Weather, share: f64) -> bool {
 /// The ground of a world as the wind finds it.
 struct Place<'a, 'b> {
     land: &'a mut Writing<'b, Land>,
+    batch: &'a mut Vec<WindTile>,
+    next: usize,
     own: &'a mut BTreeMap<Key, u64>,
     bare: &'a mut BTreeMap<Key, [f64; CELLS]>,
     laid: &'a mut [f64; 2],
@@ -517,25 +523,36 @@ impl Ground for Place<'_, '_> {
     fn gravity(&self) -> f64 {
         self.g
     }
+    fn prepare(&mut self, tiles: &[Key]) {
+        self.next = 0;
+        self.batch.clear();
+        self.batch.extend(
+            tiles.iter().map(|&key| {
+                WindTile::new(key, self.walls.is_none() && !self.bare.contains_key(&key))
+            }),
+        );
+        self.land.wind_tiles(self.batch);
+    }
     fn read(&mut self, tile: Key, spots: &mut [Spot; CELLS]) {
-        let mut covers = [Cover::default(); CELLS];
-        self.land.covers(tile, &mut covers);
-        let (land, box_) = (&self.land, self.walls.is_some());
-        let bare = self.bare.entry(tile).or_insert_with(|| {
-            // Nothing was there before a box.
-            if box_ {
-                [0.; CELLS]
-            } else {
-                land.untouched(tile)
-            }
-        });
-        for ((spot, cover), bare) in spots.iter_mut().zip(&covers).zip(bare) {
+        let row = &self.batch[self.next];
+        self.next += 1;
+        assert_eq!(row.key, tile);
+        let covers = &row.covers;
+        // Nothing was there before a box.
+        let bare = self
+            .bare
+            .entry(tile)
+            .or_insert_with(|| row.original.unwrap_or([0.; CELLS]));
+        for ((spot, cover), bare) in spots.iter_mut().zip(covers).zip(bare) {
             spot.top = cover.top - *bare;
         }
-        for (spot, cover) in spots.iter_mut().zip(&covers) {
+        for (spot, cover) in spots.iter_mut().zip(covers) {
             spot.lies = lies(cover, self.air, self.g, &self.lifts);
         }
-        let Some(over) = self.things.over(tile, covers.map(|c| c.top)) else {
+        let Some(over) = self
+            .things
+            .over(tile, std::array::from_fn(|i| covers[i].top))
+        else {
             return;
         };
         for (spot, (stands, foot)) in spots.iter_mut().zip(over) {

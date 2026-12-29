@@ -76,7 +76,7 @@ mod sunk;
 mod wade;
 pub use afar::{STEEPEST, TEXEL, Untouched};
 pub use api::*;
-pub use blown::{Cover, Covering};
+pub use blown::{Cover, Covering, WindTile};
 pub use contact::Marks;
 pub use debris::RoostParams;
 pub(crate) use domain::Sea;
