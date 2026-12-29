@@ -174,6 +174,9 @@ const COLUMN: u64 = 0x0001_0001_0001_0001;
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Patch {
     pub baseline: crate::Inventory,
+    #[cfg(feature = "store")]
+    #[serde(skip)]
+    original: crate::site::beds::Bed,
     /// Undisturbed level of a fully flooded, initially horizontal pool.
     pub pool: Option<f64>,
     pub key: Key,
@@ -352,6 +355,8 @@ impl Patch {
     }
     fn of(key: Key, site: &Site, cells: Vec<GroundCell>, level: usize) -> Self {
         let mut t = Self::blank(key, cells);
+        #[cfg(feature = "store")]
+        t.original.keep(site, &t.data);
         t.baseline = crate::Inventory::from_cells(&t.data, CELL * CELL);
         t.seeping = !site.standing_water(key);
         if !t.seeping && t.wet {
@@ -376,6 +381,8 @@ impl Patch {
         Self {
             key,
             baseline: Default::default(),
+            #[cfg(feature = "store")]
+            original: Default::default(),
             pool: None,
             level: 0,
             data,

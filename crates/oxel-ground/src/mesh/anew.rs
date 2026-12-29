@@ -127,8 +127,14 @@ fn drive(w: &mut Domain, throttle: f64, steer: f64) {
 #[cfg(feature = "store")]
 #[test]
 fn a_long_saved_drive_refreshes_only_the_levels_that_fell_behind() -> std::io::Result<()> {
+    use std::sync::{Arc, atomic::AtomicUsize};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
     let dir = tempfile::tempdir()?;
-    let mut w = Domain::new_empty(|_: [f64; 2]| Column::default());
+    let mut w = Domain::new_empty(move |_: [f64; 2]| {
+        count.fetch_add(1, Ordering::Relaxed);
+        Column::default()
+    });
     w.open_store(dir.path().join("drive"), 7, 42, 1)?;
     let [mut live, mut behind, mut parked, mut moving] = std::array::from_fn(|_| {
         let mut eye = Watcher::new(120., 0);
@@ -186,6 +192,18 @@ fn a_long_saved_drive_refreshes_only_the_levels_that_fell_behind() -> std::io::R
     }
     parked.compare(&w, Location::ZERO, "parked");
     moving.compare(&w, route(levels), "moved between expired rings");
+
+    // Two distant vertices cover all 1,280 edits. One lies on a cut.
+    // Repeated views must neither regenerate the beds nor lose a cut.
+    calls.store(0, Ordering::Relaxed);
+    for x in [160, 0] {
+        let mut rise = if x == 0 { 0.125 } else { 0. };
+        w.bed
+            .map
+            .distant_height(&Default::default(), [x, 640], 12, &mut rise);
+        assert_eq!(rise, 1280. * 16. * 0.125 / 4096_f64.powi(2));
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
     Ok(())
 }
 
