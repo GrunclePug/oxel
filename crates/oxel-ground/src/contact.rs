@@ -937,15 +937,12 @@ impl Coupling {
         if soil.slurry() > 0.5 {
             return None;
         }
-        // The wheel takes multi-pass rut growth into account itself, so cap passes at 1
-        // for single-pass plate sinkage; any rut already in the bed ahead of the tyre
-        // was left by an earlier pass and counts as a completed pass for remoulding.
+        // Strength is evaluated at the patch centre, half a patch of travel
+        // after this incoming sample. Only the exposure already in the bed
+        // belongs to previous wheels. Cap at one for the plate fit because
+        // the wheel accounts for multi-pass sinkage through rut depth.
         let first = Layer {
-            passes: if soil.rut > 0. && soil.passes > 0. {
-                1.
-            } else {
-                0.
-            },
+            passes: (soil.passes + 0.5).min(1.),
             ..soil
         };
         let plates = PLATE_PRESSURES
@@ -1982,7 +1979,7 @@ impl Coupling {
                 area: patch,
                 ..
             } = *bearing;
-            if w <= 0. || patch <= 0. {
+            if patch <= 0. {
                 continue;
             }
             let Some(Spot { sheet: t, cell: i }) = self.spot(key) else {
@@ -2014,6 +2011,14 @@ impl Coupling {
             } else {
                 0.
             };
+            // A groove sweeps area too, but exerts no pressure or impulse.
+            if w <= 0. {
+                if !on_snow && exposure > 0. && c.normal_load > 0. {
+                    s.layer.passes += exposure;
+                    tile.touch_cell(serial, i);
+                }
+                continue;
+            }
             let mut berm = [0.; 4];
             let mut aside = rig::Cargo::default();
             if on_snow {
@@ -2671,6 +2676,26 @@ mod tests {
         assert_eq!(b.map.patches[k].data[i].env.displacement, 0.);
         b.begin_pass();
         assert_eq!(b.map.patches[k].data[i].env.previous_displacement, 0.);
+    }
+
+    #[test]
+    fn a_trace_of_a_pass_does_not_remould_the_whole_bed() {
+        let w = crate::divide::open(Scenario::SandcastleCoast, 42);
+        let friction = |passes| {
+            let layer = Layer {
+                soil: [0., 0.6, 0., 0.],
+                moisture: 0.01,
+                rut: 0.04,
+                passes,
+                ..Default::default()
+            };
+            w.bed.fit_bed(layer, [0.; 2], 0.34).unwrap().friction
+        };
+        let loss = friction(0.) - friction(1.);
+        assert!(loss > 0.);
+        assert!((friction(0.) - friction(1e-6)).abs() < 1e-5 * loss);
+        assert!(friction(0.) > friction(0.25) && friction(0.25) > friction(1.));
+        assert_eq!(friction(1.), friction(2.));
     }
 
     #[test]

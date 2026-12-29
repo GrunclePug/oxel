@@ -305,6 +305,9 @@ Run these with the simulation profile of nextest.
 | oxel-burn | `a_sudden_load_releases_the_converter_before_the_engine_stalls` | When spinning tyres take hold under a limited pedal, the converter releases and the box finds first. |
 | oxel-vehicle | `braking_digs_with_the_square_of_skid_between_the_samples` | Through 74% skid, doubling skid on loose sand displaces four times as much soil under a road tyre. |
 | oxel-validation | `tyre/braked-to-a-stop-on-dry-sand` | Match drag and sinkage from light braking through the wedge a nearly locked tyre pushes at 94% skid (Smith and Turnage, table II). |
+| oxel-ground | `a_groove_and_a_lug_sweep_the_same_distance` | Alternating the load between tread blocks leaves one pass per patch length in both cells at 30, 60 and 144 Hz. |
+| oxel-ground | `a_trace_of_a_pass_does_not_remould_the_whole_bed` | A trace of rolled distance in a rut leaves friction near its fresh value. A full pass gives the same plate response as later passes. |
+| oxel-validation | `rates/drive-on-sand`, `tyre/passes-on-dry-sand` | Keep airborne sand and density within the step-rate bands while matching the loss of pull and towing resistance on return passes. |
 | oxel-ground | `a_nearly_locked_wheel_digs_itself_into_sand` | At 30, 60 and 144 Hz, match absolute depth at 94% skid in the same sand and under the same load as the braking rig. |
 | oxel-ground | `a_brake_digs_little_until_the_wheel_nearly_locks` | At 30, 60 and 144 Hz check actual skid within one point at 0 and 20%. Compare the highway tyre at 20, 45 and 71% skid with the measured extra sinkage at 94%. |
 | oxel-vehicle | `road_automatics_shift_earlier_for_keys_but_honour_a_full_trigger` | First upshift of the pickup, sedan and six-wheeler with both inputs. |
