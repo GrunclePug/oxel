@@ -22,6 +22,7 @@ from PIL import Image, ImageFile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import export as X
+import gear
 
 ImageFile.MAXBLOCK = 1 << 24
 
@@ -148,6 +149,14 @@ for o in fine:
         else:
             corner_uv(low, "Final", corner_uv(low, source))
     coarse[o.name] = low
+
+if "jacket_main" in coarse:
+    fit = gear.panels([low for name, low in coarse.items() if name.startswith("jacket")])
+    for o in fine:
+        if "outward" in o.data.attributes:
+            low = coarse[o.name]
+            fit(low)
+            normals_like(low, o)
 
 count = 1 + max(int(o.get("layer", 0)) for o in fine)
 layers = [[o for o in fine if int(o.get("layer", 0)) == k] for k in range(count)]
@@ -313,8 +322,6 @@ def look(o):
         link(normal, solid.inputs["Normal"])
     emit = new("ShaderNodeEmission")
     outputs["color"], outputs["finish"] = colour, attribute("finish")
-    if "coverage" in o:
-        outputs["coverage"] = photo.outputs["Alpha"]
     o.data.materials.clear()
     o.data.materials.append(m)
 
@@ -502,11 +509,8 @@ for k, parts in enumerate(layers):
         f = spread(finish[..., :3], known, 24)
         n = spread(normal[..., :3], known, 24)
         if k == 1:
-            # No skin is of metal. The third number is what is left between lashes.
+            # The skin is opaque. Individual hairs take their colour from this ramp.
             f[..., 2] = 1
-            a = baked(parts, "coverage", 16)
-            cards = a[..., 3] > 0.5
-            f[cards, 2] = a[cards, 0]
             tall = int(SIDE * STRIP)
             for o in parts:
                 if o["kind"] == "strand":
@@ -516,14 +520,13 @@ for k, parts in enumerate(layers):
                     base[-tall:], f[-tall:], n[-tall:] = srgb(ramp)[None], (1, 0.48, 1), (0.5, 0.5, 1)
     if metal:
         f[covered(metal, coarse), 2] = 1
-    # Roughness is smooth. Lashes are not.
-    images = encoded(base, "JPEG", 87), encoded(f if k == 1 else halved(f), "JPEG", 84), encoded(n, "JPEG", 80, True)
+    images = encoded(base, "JPEG", 87), encoded(halved(f), "JPEG", 84), encoded(n, "JPEG", 80, True)
     print("bytes", [len(i[1]) for i in images])
     if KEEP:
         for name, i in zip(("base", "finish", "normal"), images):
             with open(f"{KEEP}/{name}{k}.jpg", "wb") as g:
                 g.write(i[1])
-    file.material(("outfit", "head", "gear")[k], *images, holes=k == 1)
+    file.material(("outfit", "head", "gear")[k], *images)
 
 
 # The openings --------------------------------------------------------------------------------
@@ -690,9 +693,23 @@ def split(a):
     head, throat = dict(a), dict(a, kind="body")
     head["indices"], throat["indices"] = a["indices"][over], a["indices"][~over]
     # The lid lies over the points of the throat along the cut.
-    ring = np.unique(np.concatenate([e for e in borders(throat["indices"], p) if np.abs(height[e]).max() < 1e-3] or [np.zeros(0, int)]))
+    edges = [e for e in borders(throat["indices"], p) if np.abs(height[e]).max() < 1e-3]
+    ring = np.unique(np.concatenate(edges))
     q = p[ring]
     middle = q.mean(0)
+    if "sweater" not in coarse:
+        # The bare neck has no collar to fill. Use exactly the throat's rim and
+        # weights so the cap cannot separate from it as the head nods.
+        rim = np.array(edges)[:, ::-1].reshape(-1)
+        front = ring[q[:, 2].argmax()]
+        index = np.append(rim, front)
+        lid = {k: a[k][index].copy() for k in a if isinstance(a[k], np.ndarray) and k != "indices"}
+        lid["position"][-1] = middle
+        lid["normal"][:] = [0, 1, 0]
+        lid["shade"][:] = 0.55
+        lid["uv"][:] = a["uv"][front]
+        lid["indices"] = np.array([(i, i + 1, len(rim)) for i in range(0, len(rim), 2)])
+        return [head, throat, dict(lid, kind="lid", material=a["material"])]
     # Points at even angles: along a seam of the texture the cut has each twice.
     n, turn = 56, np.arctan2(q[:, 0] - middle[0], q[:, 2] - middle[2])
     even = np.linspace(-math.pi, math.pi, n, endpoint=False)
@@ -807,7 +824,7 @@ def mirror(a):
 def merged(parts):
     out = dict(parts[0])
     start = np.cumsum([0] + [len(p["position"]) for p in parts])
-    for key in ("position", "normal", "tangent", "uv", "joints", "weights", "shade", "detail", "weave"):
+    for key in ("position", "normal", "tangent", "uv", "joints", "weights", "shade", "detail", "weave", "piece"):
         out[key] = np.concatenate([p[key] for p in parts])
     out["indices"] = np.concatenate([p["indices"] + s for p, s in zip(parts, start)])
     out["position"][:, 1] = np.maximum(out["position"][:, 1], 0)
@@ -857,6 +874,9 @@ for shovel in (False, True):
                 made += [mirror(a) for a in made]
             for a in made:
                 a["material"] = k
+                # Keep the maker's part number in a spare byte. It lets the fitting
+                # rig measure the finished, reduced mesh without extra draw calls.
+                a["piece"] = np.full(len(a["position"]), int(o.get("piece", 0)))
                 if shovel:
                     a["position"] = a["position"] - AT_SHOVEL
                     a["joints"][:], a["weights"][:] = 0, [1, 0, 0, 0]

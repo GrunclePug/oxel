@@ -68,7 +68,8 @@ def his_weights(o):
 
 
 # Small parts lie on a larger one, which leads them.
-LEADER = {"boot_sole.L": "boot_main.L", "boot_sole.R": "boot_main.R"}
+FRONT_BUTTONS = ("jacket_button1_18cm", "jacket_button1_14cm", "jacket_button2_18cm", "jacket_button1_16cm")
+LEADER = {"boot_sole.L": "boot_main.L", "boot_sole.R": "boot_main.R", **{n: "jacket_belts" for n in FRONT_BUTTONS}}
 OWN = ("jacket_main", "pants_main", "sweater", "glove", "fingers", "fingers-fine", "boot_main.L", "boot_main.R", "hat", "jacket_collar1")
 
 
@@ -83,7 +84,7 @@ def borrowed(o, source, w):
     faces = [list(f.vertices) for f in source.data.polygons]
     at = X.positions(source)
     out = np.zeros((len(p), w.shape[1]))
-    hard = any(k in o.name for k in ("button", "buckle", "satchel_metal"))
+    hard = any(k in o.name for k in ("button", "buckle", "satchel_metal")) and o.name not in FRONT_BUTTONS
     for i, q in enumerate(p[:1] * 0 + p.mean(0) if hard else p):
         near = faces[t.find_nearest(Vector(q))[2]]
         d = 1 / (1e-4 + np.linalg.norm(at[near] - q, axis=1))
@@ -204,10 +205,16 @@ for name, o in WORN.items():
         WEIGHT[name] = w
     elif name in OWN:
         WEIGHT[name] = his_weights(o)
-for name, o in WORN.items():
-    if name not in WEIGHT and not name.endswith("-fine"):
+def weight_of(name):
+    if name not in WEIGHT:
         lead = leader(name)
-        WEIGHT[name] = borrowed(o, WORN[lead], WEIGHT[lead])
+        WEIGHT[name] = borrowed(WORN[name], WORN[lead], weight_of(lead))
+    return WEIGHT[name]
+
+
+for name in WORN:
+    if not name.endswith("-fine"):
+        weight_of(name)
 for name, w in WEIGHT.items():
     bare = w.sum(1) < 0.5
     if bare.any():
@@ -216,6 +223,26 @@ for name, w in WEIGHT.items():
     w /= w.sum(1, keepdims=True)
     fit(WORN[name], w)
     X.set_weights(WORN[name], w)
+# Seat the two flatter front buttons proudly in front of their leather tabs.
+for name in ("jacket_button1_14cm", "jacket_button1_16cm"):
+    p = X.positions(WORN[name])
+    p[:, 1] -= 0.0018
+    move(WORN[name], p)
+# Lock each front button and the leather buttonhole directly behind it to one
+# shared weight so deep crouches or seated poses cannot fold the tab through it.
+belts = WORN["jacket_belts"]
+pb, wb = X.positions(belts), X.weights(belts)
+for name in FRONT_BUTTONS:
+    btn = WORN[name]
+    c = X.positions(btn).mean(0)
+    cw = WEIGHT[name].mean(0)
+    cw /= max(cw.sum(), 1e-9)
+    X.set_weights(btn, np.tile(cw, (len(btn.data.vertices), 1)))
+    dist = np.hypot(pb[:, 0] - c[0], pb[:, 2] - c[2])
+    lock = 1.0 - ease_in((dist - 0.014) / 0.012)
+    wb = wb * (1.0 - lock[:, None]) + cw[None, :] * lock[:, None]
+wb /= np.maximum(wb.sum(1, keepdims=True), 1e-9)
+X.set_weights(belts, wb)
 # A finger bends where its joints are, beyond the end of the glove, and the glove does not.
 for name in ("glove", "fingers", "fingers-fine"):
     o = WORN[name]
@@ -291,13 +318,20 @@ for name, o in WORN.items():
     skin_ = name.startswith("fingers")
     hard = any(k in name for k in ("button", "buckle", "jacket_zipper")) and "connection" not in name
     part(o, kind="head" if name == "hat" else "body", layer=1 if skin_ else 0, budget=lookup(BUDGET, name, 400),
-         detail="skin" if skin_ else "" if hard or "sole" in name else lookup(DETAIL, name, ""), theirs=True, metal=float(hard))
+         detail="skin" if skin_ else "" if hard or "sole" in name else lookup(DETAIL, name, ""), theirs=True,
+         metal=0.0 if name in FRONT_BUTTONS else float(hard))
+    if hard:
+        o["lip"] = False
     if skin_:
         o["size"], o["fine"], o["tone"] = 1.5, "fingers-fine", "#b8866b"
     # Openings that one can look into get a floor in their depth.
     o["floor"] = name in ("jacket_main", "pants_main", "glove", "boot_main.R", "boot_main.L")
     if name == "jacket_main":
         o["hem"], o["lining"] = 1.045, 0.14
+    if name.startswith("jacket"):
+        o["piece"] = 2 if name.startswith("jacket_belts") else 1
+    if name in FRONT_BUTTONS:
+        o["piece"] = 3
     if name == "glove":
         # Behind the knuckle it would come through when the hand closes.
         o["deep"] = 0.008
@@ -309,7 +343,7 @@ cover = X.join([X.copy(WORN[n], "cover") for n in WORN if n.startswith("jacket")
 gear.rucksack(PACK, jacket, cover)
 bpy.data.objects.remove(cover)
 gear.shovel()
-head.face(BONE, WORN["hat"], WORN["sweater"])
+head.face(WORN["hat"], WORN["sweater"])
 head.eyes()
 head.strands()
 keep_parts(OUT)

@@ -36,7 +36,7 @@ world.step_among(1. / 60., Default::default(), Some(at), &mut [&mut who]);
 
 ## Features
 
-`draw` adds the picture of the person for [`oxel-ground-render`](../oxel-ground-render/README.md), with the two models in `assets/`. Without it the crate needs neither wgpu nor the models.
+`draw` adds the picture of the person for [`oxel-ground-render`](../oxel-ground-render/README.md), with the models in `assets/`. Without it the crate needs neither wgpu nor the models.
 
 ## Tests
 
@@ -45,3 +45,13 @@ world.step_among(1. / 60., Default::default(), Some(at), &mut [&mut who]);
 ## Models
 
 The person wears the clothes of Einar by Blender Studio and a scanned rucksack, on a body from MakeHuman. The motion of the limbs is measured on 100STYLE by Ian Mason. Some of this is under CC BY 4.0, so a game that shows it has to name the authors: see [ATTRIBUTION.md](assets/ATTRIBUTION.md). `assets/build/make.sh` makes the models again.
+
+`body.glb` is an adult reference in fitted boxer shorts on the same skeleton.
+`Figure::base_body` loads just this mesh for pose checks. The normal game
+loads the outdoor model and the pressure suit. For pictures from the game,
+see [Replays](../../games/lab/REPLAY.md).
+
+```sh
+cargo run --profile play --locked -p oxel-walker --features draw --example figure -- target/captures/body front,three-quarter,side,back,crouch,walk --base-body
+cargo run --profile play --locked -p oxel-walker --features draw --example film -- swim 8 12 --base-body
+```
