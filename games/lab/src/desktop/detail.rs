@@ -142,7 +142,7 @@ impl Drawing {
         if let Self::Near(near) = self {
             if let Some((nursery, wood)) = near.start.take() {
                 let (size, format) = (picture.scene.lens.size, near.format);
-                let place = (desk.look, picture.report.map);
+                let place = (desk.look, picture.report.map, false);
                 let (gpu, stop) = (gpu.clone(), near.stop.clone());
                 near.prepared = Some(Box::new(move || {
                     Ok(Box::new(Stage::open(

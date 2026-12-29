@@ -10,6 +10,8 @@ mod cargo;
 pub mod coats;
 pub mod exhibit;
 mod feet;
+#[cfg(test)]
+mod fitting;
 mod hands;
 pub mod person;
 pub(crate) mod pickup;

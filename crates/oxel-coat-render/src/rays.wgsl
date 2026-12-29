@@ -1,3 +1,7 @@
+fn rotate_frame(v:vec3f, q:vec4f)->vec3f {
+    let t=2.*cross(q.xyz,v);
+    return v + q.w*t + cross(q.xyz,t);
+}
 // Corner has no padding. Arrays keep the stride of the raster vertex buffer.
 struct CoatCorner {
     position: array<f32, 3>,
@@ -31,7 +35,12 @@ fn coat_rays(@builtin(global_invocation_id) id: vec3u) {
             let dirt = textureSampleLevel(coat_maps, coat_sampler, uv, 2, 0.).y;
             covered = covered && max(snow, dirt) >= 0.5;
         }
-        triangle[i] = coat_place(p, lift, home, 0);
+        if thing.skinned > 0. {
+            let at = coat_bend(indices[first+i], false);
+            triangle[i] = coat_place(at.p, rotate_frame(lift, at.turn), home, 0);
+        } else {
+            triangle[i] = coat_place(p, lift, home, 0);
+        }
     }
     for (var i = 0u; i < 3u; i++) {
         lifted[first+i] = vec4f(select(triangle[0], triangle[i], covered), 1.);

@@ -335,6 +335,52 @@ Run these with the simulation profile of nextest.
 | oxel-ground (store) | `durable_snow_includes_the_tail_without_advancing_the_live_clock` | Write all heat through the barrier, leave the live simulation unchanged and recover all phases when reopening the slot. |
 | oxel-ground | `the_budget_is_flat_and_every_tile_gets_a_turn_at_every_tick_rate`, `service_resumes_in_order_after_removals_and_reload`, `heat_rows_cost_one_budget_and_book_both_sides_of_the_exchange` | Draw 1,024 times a second at 200 and 2,000 tiles. Each address occurs once per round, within four seconds. Compare elapsed heat, latent transfer and grouping into serial and parallel batches. |
 
+# The person and the clothes
+
+The [walker checks](../crates/oxel-walker/src/draw/asset.rs) read the shipped
+meshes. Enable the `draw` feature of `oxel-walker`.
+
+Scale references for this model include [upper lid hair counts](https://www.ncbi.nlm.nih.gov/books/NBK537278/),
+[lash diameter](https://pmc.ncbi.nlm.nih.gov/articles/PMC6833320/) and
+[NIOSH table 11](https://nap.nationalacademies.org/resource/11815/Anthrotech_report.pdf#page=29)
+for the distance between the angles of the jaw. The [pack fitting guide](https://www.osprey.com/my/en/fitting-learning/size-fit)
+shows where the padded straps meet the shoulder. The tolerances below are
+for this mesh, including the thickness of its padding and buckles.
+
+- `short_separate_lashes_on_each_upper_lid` checks both counts, widths and lengths
+  and rejects a strip across either eye.
+- `a_broad_jaw_with_a_clear_angle_and_chin` measures both sides at the angle of
+  the jaw and across the front of the chin. `skin_around_the_ears_and_jaw_has_no_open_edges`
+  welds texture seams and looks for missing faces at all three distances.
+- `the_mesh_was_made_around_the_skeleton` and
+  `a_person_stands_on_the_ground_and_faces_forward` check joint positions,
+  sole heights, stature, foot length, weights and triangle counts.
+- The [fitting checks](../crates/oxel-walker/src/draw/fitting.rs) bend the final
+  meshes. `the_harness_and_fasteners_follow_the_jacket` measures the distance
+  from each piece to jacket triangles while standing, running, crouching and
+  swimming. The first two commands below also check the driver seats. The
+  last draws those poses without the vehicle obscuring the harness. Add
+  `--base-body` to inspect the shoulders, elbows, hips and knees instead.
+  `OXEL_FITTING_MESH` can name another build of the outdoor model.
+- `the_reference_is_complete_and_wears_fitted_shorts` checks coverage at the
+  waist, thigh hems and exposed skin. `the_shoulders_elbows_hips_and_knees_keep_their_skin`
+  checks the distribution of local stretches on each side during those poses.
+  `the_reference_body_is_only_for_headless_pictures` checks that `--base-body`
+  is rejected outside `--headless`.
+- `dirt_follows_the_bending_cloth_at_picture_rates` compares deformed coat
+  anchors with the underlying vertices during a run and crouch.
+  [`mud_reprojects_with_the_cloth_at_picture_rates`](../crates/oxel-coat-render/tests/motion.rs)
+  measures the motion vectors of a muddy patch between two moving joints
+  on the GPU, including a camera cut, a second layer picking up mud and a
+  pose held for a second picture. Both tests cover 30, 60 and 144 Hz.
+
+```sh
+export OXEL_FITTING="$PWD/target/seats.json"
+cargo nextest run --profile sim --cargo-profile play --locked --offline -p oxel-lab --bin oxel-lab --run-ignored only clothes_fitting_poses
+cargo nextest run --profile sim --cargo-profile play --locked --offline -p oxel-walker --lib --features draw --success-output immediate draw::skin::fitting
+cargo run --profile play --locked --offline -p oxel-walker --features draw --example figure -- target/captures/seats --seats "$OXEL_FITTING"
+```
+
 # Driving guards
 
 | Crate | Test | What it checks |

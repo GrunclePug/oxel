@@ -29,10 +29,13 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Mat4, Quat, Vec3};
 use oxel_coat::{Coat, Finish, Stuff, Surface, TEXELS, TILE, shapes::Mesh};
 use oxel_ground::Location;
-use oxel_ground_render::WheelPress;
 use oxel_ground_render::{
     Actors, Ball, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, MOTION, Meter,
     OCCLUDERS, SAMPLES, Scene, View, Visibility, camera::FAR, checked,
+};
+use oxel_ground_render::{
+    WheelPress,
+    skin::{Anchor, Screw},
 };
 use std::{collections::HashMap, sync::Arc};
 use wgpu::{util::DeviceExt, *};
@@ -102,6 +105,7 @@ type Texel = [half::f16; 4];
 struct Shape {
     bounds: Ball,
     surface: Arc<Surface>,
+    anchors: Option<Buffer>,
     corners: Buffer,
     indices: Buffer,
     count: u32,
@@ -116,7 +120,21 @@ struct Shape {
     /// For each real spot, where else a filtered sample reads it.
     aliases: Buffer,
 }
+/// All parts of one moving surface share the same set of joints.
+#[derive(Clone)]
+pub struct Pose {
+    pub bounds: Ball,
+    pub joints: Arc<[Screw]>,
+}
+
+struct Skin {
+    now: Pose,
+    before: Arc<[Screw]>,
+    joints: Arc<Buffer>,
+}
+
 struct Thing {
+    skin: Option<Box<Skin>>,
     next: Option<Sample>,
     blend: blend::Layer,
     lift: f32,
@@ -153,6 +171,7 @@ struct Pipelines {
     layout: BindGroupLayout,
     sampler: Sampler,
     support: TextureView,
+    empty: Buffer,
 }
 
 /// Whoever draws a thing keeps its shape.
@@ -175,6 +194,20 @@ impl Coats {
     /// Keep a mesh and the texture that lies over it. The finer the mesh, the better it
     /// swells with what sticks to it.
     pub fn shape(&mut self, gpu: &Gpu, mesh: &Mesh, surface: &Arc<Surface>) -> usize {
+        self.attached(gpu, mesh, surface, &[])
+    }
+
+    /// A skinned mesh has one anchor per corner in its original vertex order.
+    /// Texture charts can split a corner. Each copy follows the same bones.
+    pub fn attached(
+        &mut self,
+        gpu: &Gpu,
+        mesh: &Mesh,
+        surface: &Arc<Surface>,
+        anchors: &[Anchor],
+    ) -> usize {
+        assert!(anchors.is_empty() || mesh.corners.len() == anchors.len());
+        let mut skin = vec![];
         // Corners at one place rise together, or the coat would open along an edge.
         let key = |i: u32| mesh.corners[i as usize].map(|v| (f64::from(v) * 1e5).round() as i64);
         let mut lifts: HashMap<_, Vec3> = HashMap::new();
@@ -209,6 +242,9 @@ impl Coats {
                 let index = *known
                     .entry((*i, uv.map(f32::to_bits), finish))
                     .or_insert_with(|| {
+                        if !anchors.is_empty() {
+                            skin.push(anchors[*i as usize]);
+                        }
                         corners.push(Corner {
                             position: mesh.corners[*i as usize],
                             normal: mesh.normals[*i as usize],
@@ -232,6 +268,13 @@ impl Coats {
         let new = Shape {
             bounds: Ball::enclosing(&corners.iter().map(|c| c.position).collect::<Vec<_>>()),
             surface: surface.clone(),
+            anchors: (!skin.is_empty()).then(|| {
+                make(
+                    "Coat anchors",
+                    BufferUsages::STORAGE,
+                    bytemuck::cast_slice(&skin),
+                )
+            }),
             corners: make(
                 "Coated corners",
                 BufferUsages::VERTEX | gpu.traced(),
@@ -269,6 +312,10 @@ impl Coats {
         let Some(shape) = &mut self.shapes[shape] else {
             return;
         };
+        assert!(
+            shape.anchors.is_none(),
+            "refined rubber has no joint anchors"
+        );
         let (corners, indices) = refined(&shape.raw.0, &shape.raw.1);
         let make = |label, usage, contents: &[u8]| {
             gpu.device.create_buffer_init(&util::BufferInitDescriptor {
@@ -377,7 +424,9 @@ impl Coats {
             paint.metal,
             surface.pitch as f32,
             i as f32,
-            0.,
+            f32::from(u8::from(
+                self.shapes[shape].as_ref().expect(KNOWN).anchors.is_some(),
+            )),
             0.,
             0.,
         ];
@@ -387,6 +436,7 @@ impl Coats {
             contents: bytemuck::cast_slice(&numbers),
         });
         let new = Thing {
+            skin: None,
             next: None,
             blend: blend::Layer::default(),
             lift: 0.,
@@ -445,6 +495,64 @@ impl Coats {
             thing.at = Some((at, turn));
             thing.next = Some(sample);
             self.blend.pending = true;
+        }
+    }
+
+    /// After selecting the samples, skip calculating joints for clean overlays.
+    pub fn needs_pose(&self, layers: &[usize]) -> bool {
+        layers
+            .iter()
+            .filter_map(|&k| self.things[k].as_ref())
+            .any(|t| !t.over || !t.next.as_ref().unwrap_or(&t.shown).clean())
+    }
+
+    /// These layers belong to one surface. Their rotations are already in
+    /// the joints, so only the translation of `show_sample` counts.
+    pub fn pose(&mut self, gpu: &Gpu, layers: &[usize], pose: &Pose) {
+        let size = size_of_val(&*pose.joints) as u64 * 2;
+        let known = layers
+            .iter()
+            .find_map(|&k| self.things[k].as_ref()?.skin.as_deref());
+        let joints = known.map_or_else(
+            || {
+                Arc::new(gpu.device.create_buffer(&BufferDescriptor {
+                    label: Some("Coat joints"),
+                    size,
+                    usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }))
+            },
+            |s| s.joints.clone(),
+        );
+        assert_eq!(joints.size(), size);
+        let before = known.map_or(&pose.joints, |s| &s.before).clone();
+        for &k in layers {
+            let Some(t) = &mut self.things[k] else {
+                continue;
+            };
+            assert!(
+                self.shapes[t.shape]
+                    .as_ref()
+                    .expect(KNOWN)
+                    .anchors
+                    .is_some()
+            );
+            let skin = t.skin.get_or_insert_with(|| {
+                Box::new(Skin {
+                    now: pose.clone(),
+                    before: before.clone(),
+                    joints: joints.clone(),
+                })
+            });
+            if !Arc::ptr_eq(&skin.joints, &joints) {
+                skin.joints = joints.clone();
+                t.group = None;
+            }
+            skin.now = pose.clone();
+            skin.before = before.clone();
+            if let Some(raised) = &mut t.raised {
+                raised.dirty = true;
+            }
         }
     }
 
@@ -618,11 +726,22 @@ impl Actors for Coats {
             &occluders,
             WheelPress::SHADER,
             RUBBER,
+            oxel_ground_render::skin::WGSL,
             include_str!("lift.wgsl"),
             include_str!("coat.wgsl"),
         ]
         .join("\n");
         let module = checked(kit.gpu, "Coats", || Gpu::shader(device, "Coats", &[&code]))?;
+        let binding = |binding| BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::VERTEX | ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("Coat"),
             entries: &[
@@ -662,6 +781,8 @@ impl Actors for Coats {
                     },
                     count: None,
                 },
+                binding(4),
+                binding(5),
             ],
         });
         let sampler = device.create_sampler(&SamplerDescriptor {
@@ -882,6 +1003,12 @@ impl Actors for Coats {
             layout,
             sampler,
             support: kit.support.clone(),
+            empty: device.create_buffer(&BufferDescriptor {
+                label: Some("Rigid coat"),
+                size: size_of::<Anchor>() as u64,
+                usage: BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }),
         });
         Ok(())
     }
@@ -895,6 +1022,9 @@ impl Actors for Coats {
         };
         self.placed.clear();
         self.drawn.clear();
+        // Several dirty pieces can share a pose. Send its two endpoints once,
+        // including when a film draws the same pose for several pictures.
+        let mut uploaded: Vec<&Arc<Buffer>> = Vec::new();
         let eye = View::new(&scene.lens.view_proj);
         for (i, thing) in self.things.iter_mut().enumerate() {
             let Some(thing) = thing else { continue };
@@ -907,6 +1037,10 @@ impl Actors for Coats {
             };
             let at = at.relative_to(scene.mesh.anchor);
             if !at.into_iter().all(|v| v.abs() < FAR) {
+                continue;
+            }
+            let shape = self.shapes[thing.shape].as_ref().expect(KNOWN);
+            if shape.anchors.is_some() && thing.skin.is_none() {
                 continue;
             }
             thing.group.get_or_insert_with(|| {
@@ -931,13 +1065,45 @@ impl Actors for Coats {
                             binding: 3,
                             resource: BindingResource::TextureView(&look.support),
                         },
+                        BindGroupEntry {
+                            binding: 4,
+                            resource: shape
+                                .anchors
+                                .as_ref()
+                                .unwrap_or(&look.empty)
+                                .as_entire_binding(),
+                        },
+                        BindGroupEntry {
+                            binding: 5,
+                            resource: thing
+                                .skin
+                                .as_ref()
+                                .map_or(&look.empty, |s| &*s.joints)
+                                .as_entire_binding(),
+                        },
                     ],
                 })
             });
-            let turn = Quat::from_array(turn.map(|v| v as f32)).normalize();
+            let (bounds, turn) = if let Some(skin) = &thing.skin {
+                if !uploaded.iter().any(|b| Arc::ptr_eq(b, &skin.joints)) {
+                    gpu.queue
+                        .write_buffer(&skin.joints, 0, bytemuck::cast_slice(&skin.now.joints));
+                    gpu.queue.write_buffer(
+                        &skin.joints,
+                        skin.joints.size() / 2,
+                        bytemuck::cast_slice(&skin.before),
+                    );
+                    uploaded.push(&skin.joints);
+                }
+                (skin.now.bounds, Quat::IDENTITY)
+            } else {
+                (
+                    shape.bounds,
+                    Quat::from_array(turn.map(|v| v as f32)).normalize(),
+                )
+            };
             let offset = at.map(|v| v as f32);
-            let shape = self.shapes[thing.shape].as_ref().expect(KNOWN);
-            thing.bounds = shape.bounds.placed(turn, offset.into());
+            thing.bounds = bounds.placed(turn, offset.into());
             // coat_place samples a bilinear depth and biases overlays outwards.
             thing.bounds.radius += thing.lift + if thing.over { 0.001 } else { 0. };
             thing.eye = !scene.settings.culling.view || eye.sees(thing.bounds);
@@ -965,9 +1131,12 @@ impl Actors for Coats {
             if !scene.settings.cut
                 && let Some((at, turn)) = thing.previous
             {
-                place.prev_turn = Quat::from_array(turn.map(|v| v as f32))
-                    .normalize()
-                    .to_array();
+                place.prev_turn = if thing.skin.is_some() {
+                    Quat::IDENTITY
+                } else {
+                    Quat::from_array(turn.map(|v| v as f32)).normalize()
+                }
+                .to_array();
                 let [x, y, z] = at.relative_to(scene.mesh.anchor).map(|v| v as f32);
                 place.prev_offset = [x, y, z, 1.];
             }
@@ -1078,6 +1247,9 @@ impl Actors for Coats {
     fn finish_picture(&mut self, encoder: &mut CommandEncoder) {
         for thing in self.things.iter_mut().flatten() {
             thing.previous = if thing.eye { thing.at } else { None };
+            if let Some(skin) = &mut thing.skin {
+                skin.before = skin.now.joints.clone();
+            }
             if let Some(Support::Fleet(load)) = thing.bend {
                 thing.last_load = load;
             }

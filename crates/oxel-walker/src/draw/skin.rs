@@ -7,21 +7,14 @@
 //! which keeps the girth of a bent or wrung limb.
 use super::asset::Point;
 use crate::skeleton::{JOINTS, Joint, PERSON, Placed, Pose};
-use bytemuck::{Pod, Zeroable};
+use bytemuck::Zeroable;
 use glam::{DQuat, DVec3, Vec3};
+use oxel_ground_render::skin::{Anchor, Screw};
 
 /// The forearm with the turn of its hand, the upper arm and the thigh without
 /// their turn about themselves, left before right, and the thing that is held.
 pub const PALETTE: usize = JOINTS + 7;
 pub const HELD: usize = JOINTS + 6;
-
-/// A turn and a shift: `turn`, then half of `shift * turn`.
-#[derive(Clone, Copy, Pod, Zeroable, Debug)]
-#[repr(C)]
-pub struct Screw {
-    pub turn: [f32; 4],
-    pub dual: [f32; 4],
-}
 
 #[derive(Clone, Copy)]
 struct Limb {
@@ -137,7 +130,7 @@ impl Reach {
             // Relative to the pelvis the blend is the vector part of
             // sum(w_i p_i q_i) / sum(w_i q_i). Bound the numerator by the
             // largest reach and the denominator by its projection onto the
-            // first turn. figure_bend_at flips every other turn to that side.
+            // first turn. skin_bend flips every other turn to that side.
             let (mut far, mut dot) = (0_f32, 1_f32);
             for &(j, r) in &group.radii {
                 far = far.max(distance[j] + r);
@@ -240,14 +233,17 @@ pub fn share(point: &mut Point, heads: &[[f32; 3]; JOINTS]) {
     let side = if point.tangent[3] < 0 { -1. } else { 1. };
     point.tangent[3] = (side * (0.5 + 0.5 * mean) * 32767.).round() as i16;
     let p = Vec3::from_array(point.position);
-    let mut all: Vec<(u8, f32)> = vec![];
+    // Each of the four original joints may contribute one more helper.
+    let mut shares = [(0u8, 0f32); 8];
+    let mut count = 0;
     for (&j, &w) in point.joints[0].iter().zip(&point.weights[0]) {
         if w == 0 {
             continue;
         }
         let w = f32::from(w);
         let Some(limb) = LIMBS.iter().find(|l| l.joint as usize == usize::from(j)) else {
-            all.push((j, w));
+            shares[count] = (j, w);
+            count += 1;
             continue;
         };
         let from = Vec3::from_array(heads[limb.joint as usize]);
@@ -256,11 +252,12 @@ pub fn share(point: &mut Point, heads: &[[f32; 3]; JOINTS]) {
         let t = ((t - limb.span[0]) / (limb.span[1] - limb.span[0])).clamp(0., 1.);
         let t = t * t * (3. - 2. * t);
         let helped = if limb.far { t } else { 1. - t };
-        all.push((j, w * (1. - helped)));
-        all.push((limb.helper as u8, w * helped));
+        shares[count] = (j, w * (1. - helped));
+        shares[count + 1] = (limb.helper as u8, w * helped);
+        count += 2;
     }
-    all.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    all.truncate(8);
+    let all = &mut shares[..count];
+    all.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     let sum: f32 = all.iter().map(|x| x.1).sum();
     let mut left = 255i32;
     (point.joints, point.weights) = ([[0; 4]; 2], [[0; 4]; 2]);
@@ -272,6 +269,18 @@ pub fn share(point: &mut Point, heads: &[[f32; 3]; JOINTS]) {
     }
     point.joints[0][0] = all[0].0;
     point.weights[0][0] = left.clamp(0, 255) as u8;
+}
+
+/// Exactly the input of skin_place in the figure shader, including the signed
+/// normalized tangent's rounding. The coat corner may have different UVs.
+pub(super) fn anchor(mut point: Point, heads: &[[f32; 3]; JOINTS]) -> Anchor {
+    share(&mut point, heads);
+    Anchor {
+        position: point.position,
+        linear: 2. * f32::from(point.tangent[3]).abs() / 32767. - 1.,
+        joints: point.joints,
+        weights: point.weights,
+    }
 }
 
 /// Capsules in the shape at rest that stand for a person where only the sky
@@ -313,6 +322,10 @@ pub fn shape() -> String {
 }
 
 #[cfg(test)]
+#[path = "fitting.rs"]
+mod fitting;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use oxel_ground::Location;
@@ -320,7 +333,7 @@ mod tests {
     fn heads() -> [[f32; 3]; JOINTS] {
         PERSON.heads.map(|h| h.map(|x| x as f32))
     }
-    fn rest() -> Pose {
+    pub(super) fn rest() -> Pose {
         Pose {
             place: Location::ZERO,
             joints: std::array::from_fn(|i| Placed {
@@ -333,6 +346,107 @@ mod tests {
         let q = glam::Quat::from_array(s.turn);
         let shift = glam::Quat::from_array(s.dual) * q.conjugate() * 2.;
         q * p + shift.xyz()
+    }
+
+    pub(super) fn bent(p: Anchor, bones: &[Screw]) -> Vec3 {
+        use glam::Vec4;
+        let at = Vec3::from(p.position);
+        let (mut turn, mut dual, mut mean) = (Vec4::ZERO, Vec4::ZERO, Vec3::ZERO);
+        let first = Vec4::from(bones[usize::from(p.joints[0][0])].turn);
+        for (&j, &w) in p.joints.iter().flatten().zip(p.weights.iter().flatten()) {
+            if w == 0 {
+                break;
+            }
+            let s = bones[usize::from(j)];
+            let q = Vec4::from(s.turn);
+            let w = f32::from(w) / 255.;
+            mean += w * go(&s, at);
+            let w = if q.dot(first) < 0. { -w } else { w };
+            turn += w * q;
+            dual += w * Vec4::from(s.dual);
+        }
+        let size = turn.length().recip();
+        let s = Screw {
+            turn: (turn * size).into(),
+            dual: (dual * size).into(),
+        };
+        let ratio = p.linear;
+        go(&s, at).lerp(mean, if ratio < 0.01 { 0. } else { ratio })
+    }
+
+    #[test]
+    fn dirt_follows_the_bending_cloth_at_picture_rates() {
+        use crate::{
+            Intent, Person,
+            draw::{asset, coat_joints, coat_segments},
+        };
+        use oxel_ground::{Column, Domain};
+        use std::collections::HashMap;
+        let a = asset::Asset::geometry(asset::PERSON).unwrap();
+        let key = |p: [f32; 3]| p.map(f32::to_bits);
+        let mut points = HashMap::new();
+        for i in a.used(&a.near) {
+            let mut p = a.points[i];
+            share(&mut p, &a.heads);
+            points.insert((key(p.position), p.joints, p.weights), p);
+        }
+        let mut pairs = vec![];
+        for s in coat_segments().unwrap() {
+            assert!(!s.anchors.is_empty());
+            assert_eq!(s.anchors.len(), s.corners.len());
+            for (&dirt, &local) in s.anchors.iter().zip(&s.corners).step_by(19) {
+                let bind = Vec3::from(local) + Vec3::from(a.heads[s.joint as usize]);
+                let cloth = points[&(key(dirt.position), dirt.joints, dirt.weights)];
+                assert!(bind.distance(cloth.position.into()) < 1e-6);
+                pairs.push((
+                    Anchor {
+                        position: cloth.position,
+                        joints: cloth.joints,
+                        weights: cloth.weights,
+                        linear: 2. * f32::from(cloth.tangent[3]).abs() / 32767. - 1.,
+                    },
+                    dirt,
+                ));
+            }
+        }
+        assert!(pairs.len() > 700);
+        let mut worst = [0f32; 3];
+        for (gap, hz) in worst.iter_mut().zip([30, 60, 144]) {
+            let mut ground = Domain::new_box(
+                |_: [f64; 2]| Column {
+                    hardness: 1.,
+                    joints: 0.,
+                    ..Column::default()
+                },
+                [[-1.5, -2.], [1.5, 16.]],
+            );
+            let mut man = Person::new(Location::ZERO, 0.);
+            for tick in 0..2 * hz {
+                man.intent = Intent {
+                    go: [0., 1.],
+                    run: tick < hz,
+                    crouch: tick >= hz,
+                    ..Intent::default()
+                };
+                ground.step_among(
+                    1. / f64::from(hz),
+                    Default::default(),
+                    Some(man.at()),
+                    &mut [&mut man],
+                );
+                let pose = man.shown().pose();
+                let joints = palette(&pose, None, &a.heads);
+                let coating = coat_joints(&pose);
+                for &(cloth, dirt) in &pairs {
+                    *gap = gap.max(bent(dirt, &coating).distance(bent(cloth, &joints)));
+                }
+            }
+        }
+        eprintln!("30, 60, 144 Hz offsets in m {worst:?}");
+        assert!(
+            worst.iter().all(|&gap| gap < 1e-5),
+            "30, 60, 144 Hz offsets in m {worst:?}"
+        );
     }
 
     #[test]

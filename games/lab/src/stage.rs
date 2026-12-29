@@ -48,6 +48,7 @@ struct Cast {
     truck: Truck,
     solids: Solids,
     people: Figure,
+    base_body: bool,
     /// The first shape of each craft of the fleet that has been in the world.
     first: [Option<usize>; FLEET.len()],
     /// Which shapes of its own each of them has on.
@@ -70,12 +71,21 @@ impl Cast {
     fn trucks_mut(&mut self) -> impl Iterator<Item = &mut Truck> {
         std::iter::once(&mut self.truck).chain(self.remote.values_mut())
     }
-    fn new(gpu: &Gpu) -> Result<Self> {
+    fn new(gpu: &Gpu, base_body: bool) -> Result<Self> {
         let (truck, people) = thread::scope(|s| {
-            let people = s.spawn(|| Figure::new(gpu));
+            let people = s.spawn(|| {
+                if base_body {
+                    Figure::base_body(gpu)
+                } else {
+                    Figure::new(gpu)
+                }
+            });
             (Truck::new(gpu), joined(people))
         });
-        Ok(Self::of(truck?, people?))
+        Ok(Self {
+            base_body,
+            ..Self::of(truck?, people?)
+        })
     }
     /// One that has the shaders of all and nothing to draw with them.
     fn bare(gpu: &Gpu) -> Result<Self> {
@@ -85,6 +95,7 @@ impl Cast {
         Self {
             truck,
             people,
+            base_body: false,
             solids: Solids::default(),
             remote: Default::default(),
             first: [None; FLEET.len()],
@@ -137,11 +148,13 @@ fn coat(
     visitors: &[Shown],
     tree_coats: &[TrunkCoat],
     within: Option<&Card>,
+    base_body: bool,
 ) {
     let all = crafts
         .iter()
         .map(|c| (c, within))
-        .chain(visitors.iter().map(|c| (c, None)));
+        .chain(visitors.iter().map(|c| (c, None)))
+        .filter(|(craft, _)| !base_body || !craft.card.is_person());
     let worn = all
         .clone()
         .flat_map(|(craft, inside)| {
@@ -162,14 +175,43 @@ fn coat(
     layers.retain(worn);
     for (craft, within) in all {
         let hide_head = craft.card.is_person() && within == Some(craft.card);
+        // Simulation contacts stay local to the segment. The picture follows the
+        // interpolated pose of the whole surface, including at a joint.
+        let body = craft
+            .person
+            .as_ref()
+            .filter(|_| craft.coats.is_some())
+            .map(|p| p.pose());
+        let mut worn = [0; oxel_walker::draw::SEGMENTS.len()];
+        let mut count = 0;
         for (part, coated) in craft.coats.iter().flat_map(|c| c.iter()).enumerate() {
             if hide_head && part == crate::craft::coats::PERSON_HEAD {
                 continue;
             }
             let Some(coated) = coated else { continue };
-            let (at, turn) = craft.place(part);
             let sample = coated.sample(craft.coat_from.as_ref(), part);
-            layers.show(gpu, coated, sample, at, turn);
+            if let Some(pose) = &body {
+                worn[count] =
+                    layers.show(gpu, coated, sample, pose.place, DQuat::IDENTITY.to_array());
+                count += 1;
+            } else {
+                let (at, turn) = craft.place(part);
+                layers.show(gpu, coated, sample, at, turn);
+            }
+        }
+        if let Some(pose) = body.filter(|_| layers.coats.needs_pose(&worn[..count])) {
+            let mut bounds =
+                oxel_ground_render::Ball::enclosing(&pose.joints.map(|j| j.at.map(|v| v as f32)));
+            // Out to the outside of the pack behind the hips.
+            bounds.radius += 0.40;
+            layers.coats.pose(
+                gpu,
+                &worn[..count],
+                &oxel_coat_render::Pose {
+                    bounds,
+                    joints: std::sync::Arc::new(oxel_walker::draw::coat_joints(&pose)),
+                },
+            );
         }
         if let Some(coats) = &craft.coats {
             for &(part, load) in &craft.contacts {
@@ -621,15 +663,21 @@ impl First {
 }
 
 impl Stage {
-    pub fn new(gpu: &Gpu, size: [u32; 2], format: TextureFormat, desk: &Desk) -> Result<Self> {
-        Self::in_style(gpu, size, format, desk, looks::style(desk.look))
+    pub fn new(
+        gpu: &Gpu,
+        size: [u32; 2],
+        format: TextureFormat,
+        desk: &Desk,
+        base_body: bool,
+    ) -> Result<Self> {
+        Self::in_style(gpu, size, format, desk, looks::style(desk.look), base_body)
     }
     /// The same before there is a desk, for somebody who waits for it.
     pub fn open(
         gpu: &Gpu,
         size: [u32; 2],
         format: TextureFormat,
-        (look, map): (usize, &'static Map),
+        (look, map, base_body): (usize, &'static Map, bool),
         (nursery, wood): (Nursery, &Receiver<First>),
         steps: &Steps,
     ) -> Result<Self> {
@@ -641,7 +689,7 @@ impl Stage {
                     gpu,
                     size,
                     format,
-                    (look, map),
+                    (look, map, base_body),
                     looks::style(look),
                     steps,
                     &enabled,
@@ -707,8 +755,9 @@ impl Stage {
         format: TextureFormat,
         desk: &Desk,
         style: Style,
+        base_body: bool,
     ) -> Result<Self> {
-        let place = (desk.look, desk.map);
+        let place = (desk.look, desk.map, base_body);
         Self::make(
             gpu,
             size,
@@ -723,14 +772,14 @@ impl Stage {
         gpu: &Gpu,
         size: [u32; 2],
         format: TextureFormat,
-        (look, map): (usize, &'static Map),
+        (look, map, base_body): (usize, &'static Map, bool),
         style: Style,
         steps: &Steps,
         features: &OnceLock<[bool; 2]>,
     ) -> Result<Self> {
         gpu.compiling.expect(COMPILE as u32);
         let (renderer, cast) = thread::scope(|s| {
-            let cast = s.spawn(|| Cast::new(gpu));
+            let cast = s.spawn(|| Cast::new(gpu, base_body));
             Renderer::with_actors(
                 gpu,
                 size,
@@ -913,6 +962,7 @@ impl Stage {
                     .map_or(&[][..], |r| r.guests.as_slice()),
                 tree_coats,
                 within,
+                self.cast.base_body,
             );
             layers.coats.upload(gpu);
         }
@@ -1095,7 +1145,7 @@ mod tests {
     #[test]
     fn joined_pickups_survive_a_change_of_style() {
         let gpu = noop();
-        let mut cast = Cast::new(&gpu).unwrap();
+        let mut cast = Cast::new(&gpu, false).unwrap();
         cast.remote.insert(1, cast.truck.another(&gpu));
         let renderer = Renderer::new(
             &gpu,
@@ -1116,7 +1166,7 @@ mod tests {
     #[test]
     fn every_look_builds_without_a_graphics_card() {
         let gpu = noop();
-        let mut cast = Cast::new(&gpu).unwrap();
+        let mut cast = Cast::new(&gpu, false).unwrap();
         for craft in 0..FLEET.len() {
             cast.shapes(&gpu, craft);
         }
