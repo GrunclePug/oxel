@@ -48,7 +48,8 @@ fn style_light(m:Material, p:vec3f, n:vec3f, visibility:f32, env:vec3f) -> vec3f
     // broad specular lobe and change just what its glossy fraction sees.
     let gloss=max(1.-smoothstep(0.22,0.5,r),smoothstep(0.4,0.9,m.film));
     if path_gloss && m.coat==0. && gloss>0. {
-        seen=mix(seen,mirror_trace(p,m.outer,reflection,seen,path_share>0.),gloss);
+        let returned=mirror_light(p,m.outer,reflection,seen);
+        seen=mix(seen,returned,gloss);
     } else if path_gloss && m.coat<0. && gloss>0. {
         glaze_weight=(1.-r)*reflectance*gloss;
         glaze_sky=seen;

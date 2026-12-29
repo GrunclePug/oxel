@@ -1,5 +1,4 @@
 //! Draws crowds offscreen, on a graphics card or on Mesa's lavapipe.
-mod bounce;
 mod film;
 #[path = "crowd/foliage.rs"]
 mod foliage;
@@ -433,56 +432,6 @@ fn no_shadow_leaps_as_a_level_ends() {
         });
         film::as_steady([&maps, &rays], 500, 2100);
     }
-}
-
-/// Use the ground as a mirror looking sideways at one off-screen sheet.
-/// One third of the page is green. The rest must show the red sky.
-#[test]
-fn a_mirror_sees_both_needles_and_the_gaps() {
-    let Some(mut stage) = on_ground(
-        "mirror_light(vec3f(p.x,p.y+2.+p.z,0.),vec3f(0.,0.,-1.),vec3f(0.,0.,-1.),vec3f(1.,0.,0.))",
-    ) else {
-        return;
-    };
-    if !bounce::available(&stage.gpu) {
-        return;
-    }
-    let coat = stage.needles(64);
-    let mut level = leafy(coat, 1, 4., f32::INFINITY);
-    for v in &mut level.corners {
-        v.position = [v.arm[0], 2. + v.arm[1], 0.];
-    }
-    let copy = Copy {
-        shape: stage.crowd.shape(&stage.gpu, &[level]),
-        at: [0., 0., -5.],
-        ..Default::default()
-    };
-    stage.crowd.plots = vec![Arc::new(Plot::new(Location::ZERO, vec![copy], vec![]))];
-    let draw = |stage: &mut Stage| {
-        let settings = Settings {
-            rays: true,
-            picture: oxel_ground_render::Picture {
-                bounce: 1,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let (image, _) = stage.frame(from_above(3.), SIZE, settings);
-        let centre = image::imageops::crop_imm(&image, 270, 150, 100, 100).to_image();
-        let green = centre.pixels().filter(|p| p[1] > p[0]).count();
-        let sky = centre.pixels().filter(|p| p[0] > 200 && p[1] < 10).count();
-        (green, sky)
-    };
-    for _ in 0..4 {
-        draw(&mut stage);
-    }
-    let (green, sky) = draw(&mut stage);
-    assert!(
-        (2500..4200).contains(&green) && sky > 5200,
-        "{green} needles, {sky} sky"
-    );
-    stage.crowd.plots.clear();
-    assert_eq!(draw(&mut stage), (0, 10000));
 }
 
 /// A few rays would show the shade of leaves as grain that sparkles, so with rays it is that of

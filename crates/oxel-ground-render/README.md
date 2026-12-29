@@ -38,7 +38,7 @@ Requires `oxel-ground` (mesh, vertices, particles, imprints, foam, swell, precip
 
 ## Limits
 
-- Requires a `wgpu` adapter supporting `max_sampled_textures_per_shader_stage >= 27` (Vulkan, Metal, Direct3D 12, above base WebGPU's 16). Ray queries require 29 for the leaf and grass maps. When that limit is unavailable the renderer uses shadow maps.
+- Requires a `wgpu` adapter supporting `max_sampled_textures_per_shader_stage >= 27` (Vulkan, Metal, Direct3D 12; above base WebGPU's 16).
 - `Meter` requires `Features::TIMESTAMP_QUERY`; deep-print early-Z optimization uses `Features::SHADER_EARLY_DEPTH_TEST` when available.
 - Volumetric haze froxels cover 0.8 m to 140 m from the eye. Clouds come from a repeating box of 12.8 km with 100 m cells. The direct view draws them at half resolution per axis. The globe from afar has none.
 - Water and gloss share a 1536 × 1536 map of the upper sky. It uses the direct cloud march with a fixed sample phase. A rolling update covers the whole map in 0.2 s. A cubic spline gives magnified clouds a continuous slope. Camera and wind motion shift the lookup between updates using a single cloud height. Rough surfaces sample wider filtered levels. Each material adds its own sun glint.

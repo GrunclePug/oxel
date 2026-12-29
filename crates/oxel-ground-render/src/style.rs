@@ -145,7 +145,6 @@ impl Style {
                         wgsl!("sun_rays.wgsl"),
                         wgsl!("by_rays.wgsl"),
                         Cow::Borrowed(oxel_path::RAY_MATERIAL),
-                        Cow::Borrowed(oxel_path::RAY_COVERAGE),
                         Cow::Borrowed(oxel_path::RAY_WATER),
                         wgsl!("ray_ground.wgsl"),
                         wgsl!("mirrors.wgsl"),

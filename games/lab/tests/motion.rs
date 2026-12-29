@@ -136,12 +136,10 @@ fn every_surface_has_motion_and_a_picture_test() {
         bubble_fs fall_fs haze_fs thrown_fs veil_fs veil_over_fs".split_whitespace(){
         names.remove(name);
     }
-    // Pictures of the sky, shore and nearby grass that only mirrors read. They have no
+    // Pictures of the sky and shore that only mirrors read. They have no
     // pixels of the scene. Distant trees blend sheets thinner than a pixel
     // over the sky and keep its motion.
-    for name in "bank_fs floor_reflected_fs mirror_filter_fs mirror_sky_fs crowd_distant_fs"
-        .split_whitespace()
-    {
+    for name in "bank_fs mirror_filter_fs mirror_sky_fs crowd_distant_fs".split_whitespace() {
         names.remove(name);
     }
     assert!(names.is_empty(), "unregistered fragments {names:?}");

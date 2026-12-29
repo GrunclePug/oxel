@@ -164,11 +164,9 @@ impl Gpu {
                 required_features: adapter.features() & wanted,
                 // WebGPU promises 16. Vulkan, Metal and Direct3D 12 have at least 31.
                 required_limits: if rays {
-                    Limits {
-                        max_sampled_textures_per_shader_stage: 29,
-                        ..limits.clone()
-                    }
-                    .using_minimum_supported_acceleration_structure_values()
+                    limits
+                        .clone()
+                        .using_minimum_supported_acceleration_structure_values()
                 } else {
                     limits.clone()
                 },

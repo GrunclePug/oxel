@@ -1,6 +1,4 @@
 //! Draws plants on the ground offscreen, on a graphics card or on Mesa's lavapipe.
-mod bounce;
-
 use anyhow::Result;
 use oxel_ground::{Column, Domain, Location, Mesh};
 use oxel_ground_render::{
@@ -222,9 +220,6 @@ impl Stage {
         self.draw_with_targets(camera, false)
     }
     fn draw_with_targets(&mut self, camera: &Orbit, targets: bool) -> wgpu::Texture {
-        self.draw_with_light(camera, targets, false)
-    }
-    fn draw_with_light(&mut self, camera: &Orbit, targets: bool, rays: bool) -> wgpu::Texture {
         // The ground stays as it is.
         if self.around != Some(camera.target) {
             self.world.mesh(camera.target, 1800., 2, &mut self.mesh);
@@ -246,11 +241,6 @@ impl Stage {
             lens: &lens,
             settings: Settings {
                 targets,
-                rays,
-                picture: oxel_ground_render::Picture {
-                    bounce: u32::from(rays),
-                    ..Default::default()
-                },
                 culling: oxel_ground_render::Culling {
                     occlusion: self.occlusion,
                     ..Default::default()
@@ -299,66 +289,6 @@ fn at(x: f64, z: f64, rank: f64) -> Plant {
         u32::from_le_bytes([0, 0, 100, 128]),
         (rank * 65535.) as u32 | 255 << 16,
     ]
-}
-
-/// A patch outside the picture is visible only by a downward reflection
-/// three metres away. Removing its tile should clear that reflection too.
-#[test]
-fn a_mirror_sees_grass_until_its_tile_goes() {
-    let style = Style {
-        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {
-            let down=vec3f(0.,-1.,0.);
-            return mirror_light(p+vec3f(0.,2.,-3.),down,down,vec3f(0.));
-        }"
-        .into(),
-        ground: "fn style_ground(g:Ground)->Material { return material(vec3f(0.),1.,0.,g.n); }"
-            .into(),
-        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
-        finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
-        ..Style::natural()
-    };
-    let (mut corners, indices) = sheet();
-    for corner in corners.as_chunks_mut::<24>().0 {
-        let high = i16::from_le_bytes([corner[2], corner[3]]);
-        corner[4..6].copy_from_slice(&(high / 2).to_le_bytes());
-    }
-    let kind = Kind {
-        shades: true,
-        ..sheets([1000., 2000.], [1000., 2000.])
-    };
-    let mut stage = Stage::of(style, (corners, indices), kind, &[at(4.5, 4.5, 0.)], 0..1);
-    // Keep one distant tile laid so lifting [0, 0] exercises the empty-pass clear
-    // rather than shrinking the grass map to 1x1.
-    assert!(
-        stage
-            .meadow
-            .floor
-            .lay(&stage.gpu, [20, 20], &[at(4.5, 4.5, 0.)])
-    );
-    if !bounce::available(&stage.gpu) {
-        return;
-    }
-    let camera = Orbit {
-        target: Location::new(4.5, 0., 7.5),
-        range: 3.,
-        pitch: 1.5,
-        ..Orbit::default()
-    };
-    let green = |stage: &mut Stage| {
-        let target = stage.draw_with_light(&camera, false, true);
-        let image = stage.gpu.screenshot(&target).expect("colour");
-        image
-            .pixels()
-            .filter(|p| p[1] > p[0].saturating_add(15))
-            .count()
-    };
-    for _ in 0..4 {
-        green(&mut stage);
-    }
-    let blades = green(&mut stage);
-    assert!(blades > 200, "{blades} pixels of grass");
-    stage.meadow.floor.lift([0, 0]);
-    assert_eq!(green(&mut stage), 0);
 }
 
 /// Move the green sheet back onto the last picture. Its middle must land on the old

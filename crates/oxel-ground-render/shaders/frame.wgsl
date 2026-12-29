@@ -253,10 +253,3 @@ fn trail_bounds_on(ray:vec3f)->TrailBounds {
     }
     return TrailBounds(groups,wakes);
 }
-
-// A 512-wide map covering sixteen metres. Snap in world space so a
-// change of mesh anchor does not move the blades between texels.
-fn grass_uv(p:vec3f)->vec2f {
-    let centre=floor(fine(frame.eye.xyz).xz*32.)/32.;
-    return (fine(p).xz-centre)/16.+0.5;
-}
