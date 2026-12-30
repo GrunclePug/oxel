@@ -362,6 +362,8 @@ impl Vehicle {
                 self.feels.soles[foot] = None;
             } else if let Some(land) = self.landing(&r, side, 0., ground) {
                 self.aim_boot(foot, &land);
+            } else {
+                self.feels.soles[foot] = None;
             }
         }
     }
@@ -447,6 +449,8 @@ impl Vehicle {
                 continue;
             }
             let Some(mut land) = self.landing(r, side, r.stride * walks, ground) else {
+                // The ground is out of reach, so the boot has nowhere to stay.
+                self.feels.soles[foot] = None;
                 continue;
             };
             // The target is useful to the artist even where the boot
