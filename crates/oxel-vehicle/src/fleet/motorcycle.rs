@@ -240,8 +240,6 @@ fn build() -> Build {
         // 184 to 190 km/h, as testers found.
         governed: 52.,
         rider: Some(Rider {
-            leans: 0.75,
-            trusts: 0.75,
             // From upright to 30 degrees in 0.5 to 1 s (Cossalter 2006).
             quick: 4.5,
             calm: 0.9,

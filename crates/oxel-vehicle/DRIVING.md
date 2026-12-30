@@ -37,6 +37,30 @@ wheel and the rider can let the clutch transmit less torque. The
 [Motorcycle Operator Manual](https://msf-usa.org/wp-content/uploads/2023/02/motorcycle-operator-manual.pdf#page=12)
 describes the risk of a rear skid on a hurried shift into a bend.
 
+In a steady turn the angle between vertical and the line from contact to
+the centre of mass is `atan(speed² / (gravity × radius))`. A round tyre
+rolls onto its shoulder, moving the contact into the bend. The bike
+itself must lean farther, as in the [Darmstadt measurements](https://www.ifz.de/IMC/Session8/IMC2020-Session8-IFZ_2020_TUD_Paper_Smartphones_MotorcycleDynamics.pdf#page=2).
+The rider estimates the shift with the average radius of the two
+crowns. The contact solver still finds each tyre's loaded strip. The
+rider feels wheelspin at that strip and reserves part of the grip for
+drive or braking. When the surface changes under a bend, a slide can
+still put the machine down.
+
+A [bank-angle switch](https://www.veloxracing.com/downloads/manuals/Yamaha-YZF-R1-Service-2002.pdf#page=36)
+cuts ignition on a fallen machine. Here the frame must bear on the
+ground beyond the fall angle for half a second, an estimated delay.
+Picking the bike up resets the switch.
+
+At a stop the rider chooses a foot, slides across the saddle and
+reaches down. The [reference bike](https://cdn2.yamaha-motor.eu/prod/product-assets/2023/XTZ700/Factsheets/2023-XTZ700-_en-GB.pdf#page=4)
+has an 875 mm saddle. The rig uses the pelvis marker above it and
+the same hip, knee and ankle positions as the walker. Adjust
+`person/body/height` to change that reach. A short rider needs more
+lean and lifts the heel further. Each part of the sole that bears
+weight presses its own tread into soft ground. If it slides, the
+friction work limits how much loose material it can push ahead.
+
 ## What is fitted in Some
 
 * **Rally car** — mechanical only. [FIA Appendix J, article 254A](https://argent.fia.com/web/fia-public.nsf/AA14B02E46310FC5C1257A8A00392E92/%24FILE/254A%20%2812-13%29-%2828.09.2012%29.pdf)

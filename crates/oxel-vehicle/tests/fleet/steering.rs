@@ -222,3 +222,234 @@ fn a_supporting_boot_supplies_its_shape_and_the_same_load() {
         assert_eq!(a.velocity, b.velocity);
     }
 }
+
+/// The float inside a bank-angle sensor follows the resultant in a turn.
+/// It cannot diagnose a crash from a single angle, especially in free fall.
+#[test]
+fn the_tip_over_switch_waits_for_the_bike_to_lie_down() {
+    for hz in [30, 60, 144] {
+        let dt = 1. / f64::from(hz);
+        for side in [-1., 1.] {
+            let mut road = Plain::default();
+            let mut v = rolling(0., &road);
+            drive(&mut v, &mut road, dt, 1., brake());
+            let half = -side * 0.5 * 70_f64.to_radians();
+            v.orientation = [0., 0., half.sin(), half.cos()];
+            v.position[1] = 6.;
+            v.angular_velocity = [0.; 3];
+            v.sync_wheels();
+            drive(&mut v, &mut road, dt, 0.5, go(0., 0.));
+            assert!(!v.chassis_grounded && v.wheels.iter().all(|w| !w.grounded));
+            assert!(!v.fallen && v.telemetry().fires, "in the air at {hz} Hz");
+            v.position[1] = 0.45;
+            v.angular_velocity = [0.; 3];
+            v.velocity = [0.; 3];
+            v.sync_wheels();
+            drive(&mut v, &mut road, dt, 0.2, go(0., 0.));
+            assert!(!v.fallen && v.telemetry().fires, "first touch at {hz} Hz");
+            drive(&mut v, &mut road, dt, 3., go(0., 0.));
+            assert!(v.fallen && !v.telemetry().fires, "lying down at {hz} Hz");
+        }
+    }
+}
+
+/// The same throttle should keep pulling through a bend on the shoulder.
+/// A narrower circle needs a larger sideways force at the same speed.
+#[test]
+fn a_powered_bend_balances_on_the_shoulder_of_both_tyres() {
+    for hz in [30, 60, 144] {
+        for speed in [12., 20.] {
+            let mut road = Plain::default();
+            let mut v = rolling(speed, &road);
+            let dt = 1. / f64::from(hz);
+            let (mut bank, mut held, mut pull) = (0., 0., 0.);
+            for i in 0..5 * hz {
+                let steer = if i >= hz / 2 { 1. } else { 0. };
+                v.step(
+                    dt,
+                    Controls {
+                        tyre: oxel_vehicle::TyreKind::AllTerrain,
+                        ..go(0.4, steer)
+                    },
+                    &mut road,
+                );
+                assert!(
+                    !v.fallen && v.telemetry().fires,
+                    "cut out after {} s",
+                    f64::from(i) * dt
+                );
+                if i >= 4 * hz {
+                    let lean = v.lean()[0];
+                    bank += lean.to_degrees() * dt;
+                    held += (ahead(&v) * v.angular_velocity[1] / v.gravity)
+                        .atan()
+                        .to_degrees()
+                        * dt;
+                    pull += v.wheels[1].tractive_force * dt;
+                    for w in &v.wheels {
+                        assert!(w.normal_load > 200., "lost the road at {lean} rad");
+                        let across = dot(sub(w.point, w.position), rotate(w.orientation, X));
+                        assert!(
+                            across > 0.15 * w.mount.tyre.width,
+                            "missing shoulder contact at {across} m"
+                        );
+                    }
+                }
+            }
+            assert!(
+                (43.5..=51.).contains(&bank) && (bank - held).abs() < 7. && pull > 0.,
+                "{speed} m/s at {hz} Hz: leans {bank}°, balances at {held}°, pulls {pull} N"
+            );
+        }
+    }
+}
+
+/// Measure curvature from the track of the machine, independently of
+/// the rider's yaw estimate. Circle through the last second of travel.
+#[test]
+fn measured_turns_lean_further_on_a_road_than_in_loose_soil() {
+    for speed in [12., 20.] {
+        for (material, moisture) in [(0, 0.), (1, 0.), (2, 0.), (4, 0.85)] {
+            let angles = [30, 60, 144].map(|hz| {
+                let mut road = Plain {
+                    material,
+                    moisture,
+                    ..Plain::default()
+                };
+                let mut v = rolling(speed, &road);
+                let mut points = [[0.; 3]; 3];
+                let (mut bank, mut pace) = (0., 0.);
+                let dt = 1. / f64::from(hz);
+                for step in 1..=6 * hz {
+                    let steer = f64::from(u8::from(step > hz / 2));
+                    let gas = (0.5 + 0.3 * (speed - v.speed())).clamp(0., 1.);
+                    v.step(
+                        dt,
+                        Controls {
+                            tyre: oxel_vehicle::TyreKind::AllTerrain,
+                            ..go(gas, steer)
+                        },
+                        &mut road,
+                    );
+                    if step >= 5 * hz && step % (hz / 2) == 0 {
+                        let [x, _, z] = v.position;
+                        points[(2 * step / hz - 10) as usize] = [x, 0., z];
+                    }
+                    if step > 5 * hz {
+                        assert!(
+                            !v.fallen && v.telemetry().fires,
+                            "material {material} at {hz} Hz"
+                        );
+                        bank += v.lean()[0].to_degrees() * dt;
+                        pace += v.speed() * dt;
+                    }
+                }
+                let [a, b, c] = points;
+                let (u, w) = (sub(b, a), sub(c, b));
+                let radius = norm(u) * norm(w) * norm(sub(c, a)) / (2. * norm(cross(u, w)));
+                let ideal = (pace * pace / (v.gravity * radius)).atan().to_degrees();
+                let range = if material == 0 { 43.5..51. } else { 3.0..30. };
+                assert!(
+                    range.contains(&bank) && (bank - ideal).abs() < 7.,
+                    "material {material} at {hz} Hz: {pace:.2} m/s on {radius:.1} m, leans {bank:.1}°, expected {ideal:.1}° plus tyre width"
+                );
+                bank
+            });
+            assert!(
+                angles.iter().all(|a| (a - angles[1]).abs() < 1.0),
+                "{material}: {angles:?}"
+            );
+        }
+    }
+}
+
+/// A road corner that runs onto wet clay can still put the bike on
+/// its side. The tyres have to slide and the frame has to touch first.
+#[test]
+fn grip_runs_out_before_the_ignition_in_a_washout() {
+    for hz in [30, 60, 144] {
+        let mut road = Plain::default();
+        let mut v = rolling(15., &road);
+        let dt = 1. / f64::from(hz);
+        let turn = Controls {
+            tyre: oxel_vehicle::TyreKind::AllTerrain,
+            ..go(0.2, 1.)
+        };
+        drive(&mut v, &mut road, dt, 4., turn);
+        let mut slipped = false;
+        let mut touch = None;
+        road.material = 4;
+        road.moisture = 0.85;
+        for i in 0..6 * hz {
+            v.step(dt, turn, &mut road);
+            slipped |= !v.chassis_grounded
+                && v.wheels
+                    .iter()
+                    .any(|w| w.grounded && w.patch_speed.lateral.abs() > 0.5);
+            if v.chassis_grounded {
+                touch.get_or_insert(i);
+            }
+            if !v.telemetry().fires {
+                assert!(slipped && v.fallen);
+                let waited =
+                    f64::from(i - touch.expect("the frame must touch before the cut-off")) * dt;
+                assert!(waited >= 0.45, "cut after {waited} s at {hz} Hz");
+                break;
+            }
+        }
+        assert!(
+            slipped && v.fallen && !v.telemetry().fires,
+            "{hz} Hz: {:?}",
+            v.lean()
+        );
+    }
+}
+
+/// The bars and the throttle both need authority as a tyre approaches
+/// its limit. A rider who asks for a little more lean must still be able
+/// to feed the engine and then pick the bike up out of the bend.
+#[test]
+fn a_high_lean_keeps_enough_grip_to_drive_and_straighten() {
+    for hz in [30, 60, 144] {
+        for side in [-1., 1.] {
+            let mut road = Plain::default();
+            let mut v = rolling(15., &road);
+            let mut build = fleet::motorcycle();
+            let rider = Arc::make_mut(&mut build).rider.as_mut().unwrap();
+            rider.leans = 0.85;
+            rider.trusts = 0.95;
+            v.rebuild(build);
+            let dt = 1. / f64::from(hz);
+            let mut bank = 0.;
+            let mut drive = 0.;
+            for k in 0..8 * hz {
+                let steer = if (hz / 2..5 * hz).contains(&k) {
+                    side
+                } else {
+                    0.
+                };
+                let gas = (0.5 + 0.3 * (15. - v.speed())).clamp(0., 1.);
+                let input = Controls {
+                    tyre: oxel_vehicle::TyreKind::AllTerrain,
+                    ..go(gas, steer)
+                };
+                v.step(dt, input, &mut road);
+                assert!(
+                    v.telemetry().fires && !v.fallen && !v.chassis_grounded,
+                    "{hz} Hz at {k}, lean {:?}",
+                    v.lean()
+                );
+                if (4 * hz..5 * hz).contains(&k) {
+                    bank += side * v.lean()[0].to_degrees() * dt;
+                    drive += v.wheels[1].tractive_force * dt;
+                    assert!(v.wheels.iter().all(|w| w.grounded));
+                }
+            }
+            assert!(
+                (44. ..=51.).contains(&bank) && drive > 0.,
+                "{hz} Hz, {bank} degrees and {drive} N rear drive"
+            );
+            assert!(v.lean()[0].abs() < 0.05, "exits at {:?}", v.lean());
+        }
+    }
+}
