@@ -1,6 +1,8 @@
 //! Where prints are kept: 512 bytes for each cell that something touched,
 //! grouped by the tiles of the atlas.
 #[cfg(feature = "store")]
+pub(in crate::imprint) mod display;
+#[cfg(feature = "store")]
 pub(crate) mod packed;
 use super::held::{Held, Host, Rest, Veil};
 use super::stamp::Places;
@@ -121,7 +123,7 @@ fn empty_slots() -> Box<Slots> {
     Box::new([[0; CELLS]; 2])
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Tile {
     pub cells: Shared<Vec<Cell>>,
     #[serde(skip, default = "empty_slots")]
@@ -747,6 +749,9 @@ impl Store {
     pub fn patch(&self, owner: u64, revision: u64, known: u64) -> ImprintPatch {
         let tiles = self.changed(known).map(|key| {
             let patch = self.tiles.get(&key).map(|t| {
+                // A replacement can share cells with an older clock.
+                // A change of face already needs the whole texture.
+                let known = if t.turned > known { 0 } else { known };
                 let veiled = |c: &Cell| c.stamp <= known && c.veiled > known;
                 TilePatch {
                     stamp: t.stamp,

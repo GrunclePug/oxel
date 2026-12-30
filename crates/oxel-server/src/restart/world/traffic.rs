@@ -1,5 +1,7 @@
 //! The production controls, simulation, area query, writer and QUIC streams.
 //! A complete batch starts each measured turn, independent of machine speed.
+#[cfg(test)]
+mod prints;
 mod timing;
 use super::*;
 use crate::Client;
@@ -11,9 +13,39 @@ const HZ_NET: usize = 20;
 pub(super) const PHASES: [(&str, usize); 4] =
     [("warm", 10), ("idle", 20), ("dig", 20), ("drive", 60)];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drive {
+    Spread,
+    Fast,
+    Grid,
+    WetSpread,
+    WetGrid,
+}
+
+impl Drive {
+    fn start(self, i: usize) -> Option<[f64; 2]> {
+        match self {
+            Self::Fast => Some([strips::middle(0), 24.]),
+            Self::Grid | Self::WetGrid => Some([
+                strips::middle(4) + 2.9 * ((i % 4) as f64 - 1.5),
+                24. + 6. * (i / 4) as f64,
+            ]),
+            _ => None,
+        }
+    }
+}
+
 pub fn measure() -> Result<()> {
-    for n in [2, 4, 8] {
-        traffic(n, None)?;
+    for (n, test) in [
+        (1, Drive::Fast),
+        (2, Drive::Spread),
+        (4, Drive::Spread),
+        (8, Drive::Spread),
+        (8, Drive::Grid),
+        (8, Drive::WetGrid),
+        (8, Drive::WetSpread),
+    ] {
+        traffic(n, test, None)?;
     }
     Ok(())
 }
@@ -47,24 +79,51 @@ pub(super) fn command(name: &str, i: usize, k: usize) -> Input {
     }
 }
 
-fn driver(at: SocketAddrV4, i: usize) -> Result<()> {
+fn phases() -> impl Iterator<Item = (&'static str, usize)> {
+    let parts = PHASES.into_iter();
+    #[cfg(test)]
+    let parts = parts.chain(prints::FINISH);
+    parts
+}
+fn driver(
+    at: SocketAddrV4,
+    i: usize,
+    test: Drive,
+    #[cfg(test)] report: std::sync::mpsc::Sender<prints::Sample>,
+) -> Result<()> {
+    let buggy = test == Drive::Fast;
     let mut client = Client::connect(at)?;
     let mut turns = 0;
     let mut start = None;
     let mut last = None;
-    for (name, count) in PHASES {
+    for (name, count) in phases() {
         let (rx, tx) = (client.received, client.sent);
         let mut edits = 0;
         for k in 0..count {
             let drive = name == "drive";
-            let input = command(name, i, k);
+            let mut input = command(name, i, k);
+            if let Some([x, z]) = test.start(i)
+                && name == "dig"
+            {
+                let side = if i.is_multiple_of(2) { 1. } else { -1. };
+                input.dig = Some([x + 1.45 * side, z + 2. + 0.05 * k as f64]);
+            }
+            if buggy {
+                input.craft = Some(crate::Kind::Buggy);
+                if drive {
+                    input.drive.throttle = 1.;
+                }
+                input.finish = input.finish.map(|(_, f)| (crate::Kind::Buggy, f));
+            }
             let frame = client.exchange(input)?;
             turns += 1;
             ensure!(
                 usize::from(frame.seat) == i && frame.tick == 3 * turns,
                 "missed tick"
             );
-            let pos = frame.mine().context("missing driver")?.pose.at;
+            let mine = frame.mine().context("missing driver")?;
+            ensure!(!buggy || mine.kind == crate::Kind::Buggy, "missing buggy");
+            let pos = mine.pose.at;
             if drive {
                 start.get_or_insert(pos);
                 last = Some(pos);
@@ -73,6 +132,21 @@ fn driver(at: SocketAddrV4, i: usize) -> Result<()> {
                 ensure!(frame.dug[i] == k as u32 + 1, "dig missed");
             }
             edits += frame.cells.len();
+            #[cfg(test)]
+            report
+                .send(Ok((
+                    i,
+                    frame.area,
+                    pos,
+                    frame.prints.context("missing prints")?,
+                )))
+                .map_err(|_| anyhow::anyhow!("no print observer"))?;
+        }
+        let both = (client.received - rx + client.sent - tx) * HZ_NET / count;
+        if name == "drive" {
+            ensure!(both < 100_000, "seat {i} used {both} B/s driving");
+        } else if name == "dig" {
+            ensure!(both < 300_000, "seat {i} used {both} B/s digging");
         }
         println!(
             "{name} seat {i} down {} up {} B/s, {edits} changes",
@@ -92,7 +166,7 @@ fn driver(at: SocketAddrV4, i: usize) -> Result<()> {
     clippy::disallowed_methods,
     reason = "Measure host time after input arrives and before the response queue."
 )]
-fn traffic(n: usize, mut profile: Option<&mut Timing>) -> Result<()> {
+fn traffic(n: usize, test: Drive, mut profile: Option<&mut Timing>) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut game = Game::open(&dir.path().join("traffic"), 5, Scene::GROUNDS)?;
     let mut listener = Listener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
@@ -100,15 +174,58 @@ fn traffic(n: usize, mut profile: Option<&mut Timing>) -> Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(std::env::temp_dir())?;
     std::io::Write::write_all(&mut file, &listener.certificate)?;
     file.into_temp_path().persist(certificate(at))?;
-    println!("{n} clients, three ticks per batch, application bytes");
+    println!("{n} clients, {test:?}, three ticks per batch, application bytes");
+    for i in 0..n {
+        if let Some(xz) = test.start(i) {
+            let kind = if test == Drive::Fast {
+                crate::Kind::Buggy
+            } else {
+                crate::Kind::Pickup
+            };
+            game.guests.line_up(&game.domain, i as u8, kind, xz);
+        }
+    }
+    if matches!(test, Drive::WetGrid | Drive::WetSpread) {
+        game.domain.set_weather(20. / 3_600_000., 16., false);
+    }
+    #[cfg(test)]
+    let (tx, mut check) = prints::channel(n);
     let players: Vec<_> = (0..n)
-        .map(|i| thread::spawn(move || driver(at, i)))
+        .map(|i| {
+            #[cfg(test)]
+            let report = tx.clone();
+            thread::spawn(move || {
+                let result = driver(
+                    at,
+                    i,
+                    test,
+                    #[cfg(test)]
+                    report.clone(),
+                );
+                #[cfg(test)]
+                if let Err(error) = &result {
+                    let _ = report.send(Err(anyhow::anyhow!("seat {i}: {error:#}")));
+                }
+                result
+            })
+        })
         .collect();
     let mut seen = vec![None; n];
+    let mut streams: Vec<crate::protocol::Stream> = (0..n).map(|_| Default::default()).collect();
     let mut finishes: Vec<_> = (0..n).map(|_| Finishes::default()).collect();
-    for (name, count) in PHASES {
+    for (name, count) in phases() {
+        // After a second of real braking, stop adding ink so that the
+        // final comparison has a fixed target. Keep the rest of the
+        // simulation and all ordinary traffic running.
+        #[cfg(test)]
+        if name == "hold" {
+            game.domain.set_imprints_enabled(false);
+        }
         let mut costs = vec![];
         for batch in 0..count {
+            if name == "drive" && batch == 0 && test == Drive::Fast {
+                game.guests.rolling_start(20.);
+            }
             let wait = Instant::now();
             let mut requests = Vec::with_capacity(n);
             for _ in 0..n {
@@ -123,7 +240,10 @@ fn traffic(n: usize, mut profile: Option<&mut Timing>) -> Result<()> {
             let mut meter = profile.as_deref_mut().filter(|_| name == "drive");
             for (i, (seat, input, _)) in requests.iter().enumerate() {
                 ensure!(
-                    i == *seat && input.ack == seen[i].map(|s: Receipt| s.area.root),
+                    i == *seat
+                        && seen[i].map_or(input.ack.is_none() && input.view == 0, |s: Receipt| {
+                            streams[i].accepts(input, s.area.root)
+                        }),
                     "out of order"
                 );
                 game.apply(i, *input)?;
@@ -148,16 +268,24 @@ fn traffic(n: usize, mut profile: Option<&mut Timing>) -> Result<()> {
             for (i, _, call) in requests {
                 let mut frame = game.view(i, seen[i])?;
                 finishes[i].delta(&mut frame);
+                let pages = frame.hosted(
+                    &mut streams[i],
+                    seen[i].is_none(),
+                    &game.domain,
+                    call.input.len(),
+                );
                 seen[i] = Some(game.land.receipt(game.focus(i as u8)));
                 if let Some(m) = &meter {
-                    m.reply(call, frame);
+                    m.reply(call, pages);
                 } else {
-                    call.pages(frame.pages());
+                    call.pages(pages);
                 }
             }
             game.land.collect(seen.iter().flatten().map(|r| r.cut))?;
             let elapsed = begin.elapsed();
             costs.push(elapsed.as_secs_f64() * 1000.);
+            #[cfg(test)]
+            check.compare(name, &game.domain)?;
             if let Some(m) = meter {
                 m.compare += compare.elapsed();
                 m.batch(elapsed, &game)?;
@@ -177,6 +305,8 @@ fn traffic(n: usize, mut profile: Option<&mut Timing>) -> Result<()> {
         p.join().expect("driver")?;
     }
     std::fs::remove_file(certificate(at))?;
+    #[cfg(test)]
+    check.report()?;
     game.save(true)?;
     let (_, bytes) = game.saves.finish()?;
     if profile.is_some() && bytes.commits > 0 {

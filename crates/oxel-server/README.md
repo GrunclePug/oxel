@@ -808,7 +808,7 @@ and moves them with their parts.
 This picture approximates the pattern a visitor sees. It cannot change
 the server's tyre loads, terrain or saved quantities. A process restart
 discards cosmetic pictures. The server saves the physical tyre coats.
-These controls and views use version 7 of PLAY and VIEW. Rebuild both
+These controls and views use version 12 of PLAY and VIEW. Rebuild both
 ends together.
 
 ### Distant vehicles
@@ -923,6 +923,32 @@ newly visible strip even if its root is unchanged. Each compressed page has
 at most 8,192 changes. The connection worker uses zlib level 6. Both
 poses and edits belong to the same tick.
 
+The same window carries the exposed [prints](src/protocol/marks.rs).
+Each connection worker knows which revision the client has for every
+tile. Leaving the window drops that history. On return, the first
+sample starts with a blank tile. A change of exposed material or removal
+of a shape also replaces the tile. A change of cover alone needs just
+the address, flags and four cover bytes per cell.
+
+While the samples travel, [contact ends](../oxel-ground/src/imprint/stroke.rs)
+join successive positions at their actual times. Shape, speed and size
+determine which contacts to join. Short or stationary presses can go
+straight to exact samples. Between replies a live driver also sees the
+local predicted contacts. The next reply replaces that prediction.
+These temporary marks belong only to the picture. The receiver applies
+each correction to its last host samples, never to the predicted marks.
+Neither picture changes the ground solver or the save.
+
+The first pass fixes marks and cover and gives heights within 1 mm.
+A second pass restores the exact quarter-millimetre heights. Small
+patches can fit in a single exact pass. The worker favours nearby tiles,
+then brings overdue changes forward. It keeps one partial tile and one
+cursor per subscribed tile. After one second a stalled change gives way
+to a snapshot. Old pages cannot apply over a newer picture. The worker
+charges the requests and the rest of the reply against 96 kB/s before
+spending the remaining credit on corrections. The bucket holds 100 ms
+of credit. A large ground view can still exceed that allowance by itself.
+
 Wheel centres use millimetre offsets from their exact chassis position.
 Wheel orientations use four signed 16-bit components, normalised on
 receipt. The durable rows stay unrounded. The trace records guest ID,
@@ -958,9 +984,24 @@ The boat starts offshore and the person starts on the quay. Substitute
 Run `target/play/oxel-server --traffic` for 2, 4 and 8 clients on the mud
 strip in pairs 8 m apart. Every client uses the real Quinn link. Each run
 starts with half a second of settling, one second with the brake held,
-one second with 20 digs per person and three seconds at 65% throttle.
-The harness checks every acknowledged tick and dig and rejects a stationary
-drive. It has no game renderer. During driving it changes all 256 cosmetic
+one second with 20 digs per person and three seconds at 65% throttle in the pickups.
+The harness checks every acknowledgement, tick and dig. It rejects a
+stationary driver, a drive at or above 100 kB/s, or digging at or above
+300 kB/s in both directions together. The same run also launches a buggy
+at 20 m/s along the dry dirt strip. A second eight-driver formation packs
+four columns in two rows 6 m apart so that all drivers see one another's
+changes. Both formations repeat under 20 mm/h of rain.
+
+The connection workers code each ground field relative to the preceding
+view. The first sample, a returning tile or a new connection starts from
+the generator. A [range coder](../oxel-systems/src/state/range.rs)
+counts small changes along sorted columns. Exceptional columns and
+samples keep their full signed values. [Print lines](../oxel-ground/src/imprint/store/display/lines.rs)
+use the same coder for differences in mark and height across changed
+cells. A noisy tile can always fall back to dense words. Clients recover
+the absolute samples before handing the view to the game.
+
+The rig has no game renderer. During driving it changes all 256 cosmetic
 bytes per guest twice a second with deterministic, poorly compressible
 data to exercise the full coat budget. The game replays below use real
 mud. Rates count compressed application payloads per simulated second,
@@ -970,7 +1011,22 @@ through the handoff of all replies, including preparation of the ground
 checkpoint. Compression, network transit and disk sync run separately.
 A batch over 50 ms is late. Costs below are batch times divided by three.
 
-This run used a shared Linux worker with a Xeon E5-2680, the play profile
+Each drive ends with a second of braking and then holds the marks still,
+while the simulation and the ordinary traffic go on. An error is visible
+if a print is off by more than a millimetre or shows the wrong mark or
+cover. The whole subscription lies within 20 m of its viewer. These are
+the worst seats of each drive, in simulated seconds, with the budget for
+corrections at 96 kB/s. No texel is wrong at the end.
+
+| Drive | Peak B/s, both ways | Longest unequal | Longest visible | Exact after the hold | Farthest corner |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| One buggy at 20 m/s | 96,950 | 0.80 s | 0.80 s | 0.30 s | 18.99 m |
+| Eight spread, dry | 95,299 | 7.95 s | 4.35 s | 4.20 s | 19.06 m |
+| Eight spread, rain | 95,086 | 8.55 s | 5.15 s | 4.75 s | 19.07 m |
+| Eight on 9 by 6 m, dry | 95,768 | 9.20 s | 6.35 s | 5.35 s | 19.07 m |
+| Eight on 9 by 6 m, rain | 96,037 | 9.50 s | 6.55 s | 5.65 s | 19.07 m |
+
+The earlier baseline below used a shared Linux worker with a Xeon E5-2680, the play profile
 and six Rayon threads. The ranges cover all seats. Times are milliseconds
 per simulation step.
 

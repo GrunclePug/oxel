@@ -30,6 +30,14 @@ pub use bank::Engine;
 pub use motor::{Cycle, Drive};
 pub use tyres::Road;
 
+/// Read the outdoor and engine recordings on a loading thread, before
+/// connecting a live mixer or sending the first calls to it.
+pub fn prepare_recordings() {
+    oxel_audio::prepare_recordings();
+    bank::prepare();
+    recording::prepare();
+}
+
 params! {
     #[derive(Debug, Clone, Copy)]
     pub struct Sound {

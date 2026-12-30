@@ -50,8 +50,11 @@ impl Timing {
 
     // Time next() on the connection worker. Times from different seats
     // can overlap and must never be added to host wall time.
-    pub fn reply(&self, call: Call, frame: Frame) {
-        let mut pages = frame.pages();
+    pub fn reply(
+        &self,
+        call: Call,
+        mut pages: impl ExactSizeIterator<Item = std::io::Result<Vec<u8>>> + Send + 'static,
+    ) {
         let packing = self.packing.clone();
         call.pages((0..pages.len()).map(move |_| {
             let begin = clock();
@@ -158,7 +161,7 @@ pub fn profile() -> Result<()> {
     for n in [1, SEATS] {
         let plain = direct(n)?;
         let mut net = Timing::default();
-        traffic(n, Some(&mut net))?;
+        traffic(n, Drive::Spread, Some(&mut net))?;
         net.report("loopback")?;
         ensure!(plain.poses == net.poses, "network changed vehicle motion");
         println!("All {} sets of {n} poses match.", net.poses.len());

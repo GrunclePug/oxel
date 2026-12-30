@@ -219,6 +219,8 @@ impl Domain {
         }
         self.tick.guest_steps = guest_steps;
         self.id = Self::next_id();
+        #[cfg(feature = "store")]
+        self.show_prints(None);
         self.bed = bed;
         self.truck = truck;
         self.forcing = forcing;

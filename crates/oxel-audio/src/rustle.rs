@@ -181,7 +181,7 @@ mod tests {
                 2.,
                 |p| f32::from(mask && p.x > 0.),
             );
-            let mut r = Rustle::new(crate::ambience::RIVER, 1., 0);
+            let mut r = Rustle::new(crate::ambience::RIVER.bytes(), 1., 0);
             r.tune(s);
             r.target
         };
@@ -208,7 +208,7 @@ mod tests {
             2.,
             |_| 0.,
         );
-        let mut river = Rustle::new(crate::ambience::RIVER, 1., 6);
+        let mut river = Rustle::new(crate::ambience::RIVER.bytes(), 1., 6);
         river.tune(bank);
         // Play for longer than the take. A copy of the same sound in
         // both ears would collapse a whole section of river to a point.

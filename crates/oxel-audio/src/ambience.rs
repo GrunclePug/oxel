@@ -2,16 +2,28 @@
 //! random stream only chooses where the next section starts and ends.
 use crate::SAMPLE_RATE;
 
-pub(super) const GUSTS: &[u8] = include_bytes!("../recordings/gusts.bank");
-pub(super) const FIELD: &[u8] = include_bytes!("../recordings/field.bank");
-pub(super) const LEAVES: &[u8] = include_bytes!("../recordings/leaves.bank");
-pub(super) const GRASS: &[u8] = include_bytes!("../recordings/grass.bank");
-pub(super) const BROOK: &[u8] = include_bytes!("../recordings/brook.bank");
-pub(super) const RIVER: &[u8] = include_bytes!("../recordings/river.bank");
-pub(super) const ROCKS: &[u8] = include_bytes!("../recordings/rocks.bank");
-pub(super) const SHORE: &[u8] = include_bytes!("../recordings/shore.bank");
-pub(super) const RAIN: &[u8] = include_bytes!("../recordings/rain.bank");
-pub(super) const POND: &[u8] = include_bytes!("../recordings/pond.bank");
+use crate::Recording;
+
+pub(super) static GUSTS: Recording = Recording::new(include_bytes!("../recordings/gusts.bank"));
+pub(super) static FIELD: Recording = Recording::new(include_bytes!("../recordings/field.bank"));
+pub(super) static LEAVES: Recording = Recording::new(include_bytes!("../recordings/leaves.bank"));
+pub(super) static GRASS: Recording = Recording::new(include_bytes!("../recordings/grass.bank"));
+pub(super) static BROOK: Recording = Recording::new(include_bytes!("../recordings/brook.bank"));
+pub(super) static RIVER: Recording = Recording::new(include_bytes!("../recordings/river.bank"));
+pub(super) static ROCKS: Recording = Recording::new(include_bytes!("../recordings/rocks.bank"));
+pub(super) static SHORE: Recording = Recording::new(include_bytes!("../recordings/shore.bank"));
+pub(super) static RAIN: Recording = Recording::new(include_bytes!("../recordings/rain.bank"));
+pub(super) static POND: Recording = Recording::new(include_bytes!("../recordings/pond.bank"));
+
+const ALL: [&Recording; 10] = [
+    &GUSTS, &FIELD, &LEAVES, &GRASS, &BROOK, &RIVER, &ROCKS, &SHORE, &RAIN, &POND,
+];
+
+pub(super) fn prepare() {
+    for recording in ALL {
+        recording.prepare();
+    }
+}
 
 pub(super) struct Tape {
     data: &'static [u8],
@@ -104,10 +116,8 @@ mod tests {
 
     #[test]
     fn each_join_preserves_the_old_wave_then_follows_a_different_section() {
-        let banks = [
-            GUSTS, FIELD, LEAVES, GRASS, BROOK, RIVER, ROCKS, SHORE, RAIN, POND,
-        ];
-        for bank in banks {
+        for recording in ALL {
+            let bank = recording.bytes();
             let mut tape = Tape::new(bank, 2);
             assert!(tape.data.len() >= 24 * tape.rate);
             let pressure = |i: usize| {

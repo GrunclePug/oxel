@@ -1,7 +1,8 @@
 //! Dyno loops in pairs, the throttle shut and wide open at each speed.
 //! All pairs share a clock in firings. Even a silent band stays in phase
 //! through a long sweep, with no work for the bands outside the mix.
-use std::f32::consts::FRAC_PI_2;
+use oxel_audio::Recording;
+use std::{f32::consts::FRAC_PI_2, sync::OnceLock};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Engine {
@@ -18,13 +19,13 @@ pub enum Engine {
 impl Engine {
     fn bands(self) -> &'static [Band] {
         match self {
-            Self::Pickup => &PICKUP,
-            Self::Rally => &RALLY,
-            Self::Sedan => &SEDAN,
-            Self::Motorcycle => &MOTORCYCLE,
-            Self::Buggy => &BUGGY,
-            Self::SixWheeler => &SIX_WHEELER,
-            Self::Outboard => &OUTBOARD,
+            Self::Pickup => PICKUP.bands(),
+            Self::Rally => RALLY.bands(),
+            Self::Sedan => SEDAN.bands(),
+            Self::Motorcycle => MOTORCYCLE.bands(),
+            Self::Buggy => BUGGY.bands(),
+            Self::SixWheeler => SIX_WHEELER.bands(),
+            Self::Outboard => OUTBOARD.bands(),
         }
     }
 
@@ -124,17 +125,71 @@ const fn index<const N: usize>(mut bytes: &'static [u8]) -> [Band; N] {
     bands
 }
 
-static PICKUP: [Band; 8] = index(include_bytes!("../engines/pickup.pcm"));
-static SEDAN: [Band; 8] = index(include_bytes!("../engines/sedan.pcm"));
-static RALLY: [Band; 7] = index(include_bytes!("../engines/rally.pcm"));
-static MOTORCYCLE: [Band; 7] = index(include_bytes!("../engines/motorcycle.pcm"));
-static BUGGY: [Band; 7] = index(include_bytes!("../engines/buggy.pcm"));
-static SIX_WHEELER: [Band; 7] = index(include_bytes!("../engines/sixwheeler.pcm"));
-static OUTBOARD: [Band; 7] = index(include_bytes!("../engines/outboard.pcm"));
+// Validate the embedded loops at build time. The live mixer uses the
+// same index over the copy made on the loading thread.
+struct Dyno<const N: usize> {
+    data: Recording,
+    embedded: [Band; N],
+    live: OnceLock<[Band; N]>,
+}
+
+impl<const N: usize> Dyno<N> {
+    const fn new(bytes: &'static [u8]) -> Self {
+        Self {
+            data: Recording::new(bytes),
+            embedded: index(bytes),
+            live: OnceLock::new(),
+        }
+    }
+
+    fn prepare(&'static self) {
+        self.live.get_or_init(|| index(self.data.prepare()));
+    }
+
+    fn bands(&self) -> &[Band] {
+        self.live.get().unwrap_or(&self.embedded)
+    }
+}
+
+static PICKUP: Dyno<8> = Dyno::new(include_bytes!("../engines/pickup.pcm"));
+static SEDAN: Dyno<8> = Dyno::new(include_bytes!("../engines/sedan.pcm"));
+static RALLY: Dyno<7> = Dyno::new(include_bytes!("../engines/rally.pcm"));
+static MOTORCYCLE: Dyno<7> = Dyno::new(include_bytes!("../engines/motorcycle.pcm"));
+static BUGGY: Dyno<7> = Dyno::new(include_bytes!("../engines/buggy.pcm"));
+static SIX_WHEELER: Dyno<7> = Dyno::new(include_bytes!("../engines/sixwheeler.pcm"));
+static OUTBOARD: Dyno<7> = Dyno::new(include_bytes!("../engines/outboard.pcm"));
+
+pub(super) fn prepare() {
+    PICKUP.prepare();
+    SEDAN.prepare();
+    RALLY.prepare();
+    MOTORCYCLE.prepare();
+    BUGGY.prepare();
+    SIX_WHEELER.prepare();
+    OUTBOARD.prepare();
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_loops_play_the_same_frames_from_their_own_storage() {
+        fn check<const N: usize>(dyno: &Dyno<N>) {
+            for (band, raw) in dyno.bands().iter().zip(&dyno.embedded) {
+                assert_eq!(band.frames, raw.frames);
+                assert!(!std::ptr::eq(band.frames, raw.frames));
+            }
+        }
+        prepare();
+        check(&PICKUP);
+        check(&SEDAN);
+        check(&RALLY);
+        check(&MOTORCYCLE);
+        check(&BUGGY);
+        check(&SIX_WHEELER);
+        check(&OUTBOARD);
+    }
 
     #[test]
     fn both_axes_keep_power_and_hit_their_endpoints() {

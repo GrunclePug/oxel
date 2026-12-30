@@ -28,6 +28,7 @@ use oxel_ground::{Domain, Location};
 use oxel_ground_render::camera::Lens;
 use oxel_machine_sound::{Drive, Engine, Machine, Sound, Tick, Traffic, Water};
 use oxel_vehicle::Vehicle;
+use std::sync::{Arc, OnceLock};
 
 // A card keeps its own slot when the player gets out or fetches another craft.
 // The outboards have an extra row of their own.
@@ -41,13 +42,47 @@ pub enum Source<'a> {
     Bench(oxel_machine_sound::tools::Wrench),
 }
 
-#[derive(Default)]
 pub struct Output {
+    recordings: Arc<OnceLock<()>>,
     device: Option<Device>,
     tried: bool,
 }
 
 impl Output {
+    pub fn start() -> Self {
+        Self::loading(oxel_machine_sound::prepare_recordings)
+    }
+
+    fn loading(prepare: impl FnOnce() + Send + 'static) -> Self {
+        let recordings = Arc::<OnceLock<()>>::default();
+        let ready = recordings.clone();
+        drop(crate::making::Making::start("lab-recordings", move || {
+            ready.get_or_init(prepare);
+        }));
+        Self {
+            recordings,
+            device: None,
+            tried: false,
+        }
+    }
+
+    pub fn travel(&mut self) {
+        // The device belongs to the departing world. Its replacement uses
+        // the same recordings, including any load still in progress.
+        self.device = None;
+        self.tried = false;
+    }
+
+    fn mixer(&mut self) -> Option<Traffic<SLOTS>> {
+        // A late load means a quiet start. Neither the simulation nor the
+        // device ever needs to wait for a page of the executable.
+        if self.tried || self.recordings.get().is_none() {
+            return None;
+        }
+        self.tried = true;
+        Some(Traffic::default())
+    }
+
     pub fn listen(&mut self, game: &Game, lens: &Lens, orders: &mut Vec<Command>) {
         let enabled = game.desk.comfort.sound.enabled;
         let error = self.device.as_mut().and_then(Device::error);
@@ -61,9 +96,8 @@ impl Output {
             self.tried = enabled;
             return;
         }
-        if !self.tried {
-            self.tried = true;
-            match Device::play(Traffic::<SLOTS>::default()) {
+        if let Some(mixer) = self.mixer() {
+            match Device::play(mixer) {
                 Ok((device, send)) => {
                     self.device = Some(device);
                     orders.push(Command::Sound(Some(send)));
@@ -429,7 +463,36 @@ mod connection {
     }
 
     #[test]
-    fn a_live_pickup_reaches_only_the_connected_ears() {
+    fn a_late_recording_leaves_the_first_step_disconnected() {
+        let options = Options::parse_from(["lab", "--map", "grounds"]);
+        let site = options.site().unwrap();
+        let mut field = Field::new(options.map, site, 42, None);
+        let (done, wait) = std::sync::mpsc::channel();
+        let (started, loading) = std::sync::mpsc::channel();
+        let mut output = Output::loading(move || {
+            started.send(()).unwrap();
+            wait.recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+        });
+        loading.recv().unwrap();
+        assert!(output.mixer().is_none());
+        field.state();
+        output.travel();
+        assert!(output.mixer().is_none());
+        done.send(()).unwrap();
+        output.recordings.wait();
+        assert!(output.mixer().is_some());
+    }
+
+    #[test]
+    fn a_live_pickup_reaches_only_the_connected_ears_after_travel() {
+        let mut output = Output::start();
+        output.recordings.wait();
+        assert!(output.mixer().is_some());
+        output.travel();
+        let mixer = output
+            .mixer()
+            .expect("the new world can start its own mixer");
         let options = Options::parse_from(["lab", "--map", "grounds"]);
         let site = options.site().unwrap();
         let mut field = Field::new(options.map, site, 42, None);
@@ -437,7 +500,7 @@ mod connection {
         let camera = game.view();
         let lens = camera.lens(camera.target, [800, 600], f64::MIN);
         let ears = Ears::new(&game, &lens);
-        let (tx, mut play) = oxel_audio::live::Playback::new(Traffic::<SLOTS>::default());
+        let (tx, mut play) = oxel_audio::live::Playback::new(mixer);
         field.command(vec![Command::Sound(Some(tx)), Command::Listen(ears)]);
         field.state();
         let mut out = vec![0.; 24_000];

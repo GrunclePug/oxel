@@ -283,6 +283,7 @@ fn redial_keeps_the_assigned_seat_and_drops_the_stale_view() -> Result<()> {
                     dug: [0; SEATS],
                     guests: vec![],
                     cells: vec![],
+                    prints: None,
                     lag_ms: 0,
                 }
                 .pages(),
@@ -338,6 +339,7 @@ fn leaving_and_returning_between_pictures_retires_drawn_cells() {
             seat: 0,
             guests: vec![],
             dug: [0; SEATS],
+            prints: None,
             lag_ms: 0,
             cells: vec![],
             area: Window::new(at, [0; 32]),

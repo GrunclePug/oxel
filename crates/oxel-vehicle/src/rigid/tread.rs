@@ -43,7 +43,9 @@ impl Tread {
     pub fn bin_area(&self) -> f64 {
         TAU * self.radius * self.width / (N as f64)
     }
-    pub(super) fn from_asset(tyre: TyreKind, mirror: bool, size: &Tyre) -> Self {
+    /// Rebuild the same mounted casting from a rolling contact, even
+    /// when a viewer has no vehicle or wheel of its own.
+    pub fn from_asset(tyre: TyreKind, mirror: bool, size: &Tyre) -> Self {
         let cuts = size.cuts(tyre);
         let mut cells: Box<[_]> = cuts
             .rubber

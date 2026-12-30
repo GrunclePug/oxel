@@ -45,20 +45,26 @@ impl Default for Air {
     fn default() -> Self {
         Self {
             ears: Default::default(),
-            gusts: Tape::new(ambience::GUSTS, 0),
-            field: [Tape::new(ambience::FIELD, 1), Tape::new(ambience::FIELD, 2)],
-            rain: [Tape::new(ambience::RAIN, 0), Tape::new(ambience::RAIN, 1)],
-            plants: [
-                Rustle::new(ambience::LEAVES, 0.16, 1),
-                Rustle::new(ambience::GRASS, 0.12, 2),
+            gusts: Tape::new(ambience::GUSTS.bytes(), 0),
+            field: [
+                Tape::new(ambience::FIELD.bytes(), 1),
+                Tape::new(ambience::FIELD.bytes(), 2),
             ],
-            wires: Rustle::new(ambience::FIELD, 0.08, 3),
-            pond: Rustle::new(ambience::POND, 0.12, 4),
+            rain: [
+                Tape::new(ambience::RAIN.bytes(), 0),
+                Tape::new(ambience::RAIN.bytes(), 1),
+            ],
+            plants: [
+                Rustle::new(ambience::LEAVES.bytes(), 0.16, 1),
+                Rustle::new(ambience::GRASS.bytes(), 0.12, 2),
+            ],
+            wires: Rustle::new(ambience::FIELD.bytes(), 0.08, 3),
+            pond: Rustle::new(ambience::POND.bytes(), 0.12, 4),
             water: [
-                Rustle::new(ambience::BROOK, 0.14, 5),
-                Rustle::new(ambience::RIVER, 0.13, 6),
-                Rustle::new(ambience::SHORE, 0.12, 7),
-                Rustle::new(ambience::ROCKS, 0.15, 8),
+                Rustle::new(ambience::BROOK.bytes(), 0.14, 5),
+                Rustle::new(ambience::RIVER.bytes(), 0.13, 6),
+                Rustle::new(ambience::SHORE.bytes(), 0.12, 7),
+                Rustle::new(ambience::ROCKS.bytes(), 0.15, 8),
             ],
         }
     }

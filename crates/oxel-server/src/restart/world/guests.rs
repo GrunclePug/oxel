@@ -170,6 +170,32 @@ impl Roster {
         id
     }
 
+    pub(super) fn line_up(&mut self, world: &Domain, seat: u8, kind: Kind, [x, z]: [f64; 2]) {
+        let id = self.entries.len();
+        let mut at = Location::new(x, 0., z);
+        at.local[1] = world.sample(at).height;
+        let actor = Rig::on_map(seat.into(), at, first(id), kind.build().expect("road test"));
+        self.add(
+            Tag {
+                owner: Some(seat),
+                kind,
+            },
+            Actor::Rig(Box::new(actor)),
+        );
+    }
+
+    pub(super) fn rolling_start(&mut self, speed: f64) {
+        for e in &mut self.entries {
+            if let Actor::Rig(v) = &mut e.actor {
+                v.body.velocity[2] = speed;
+                for w in &mut v.body.wheels {
+                    w.velocity[2] = speed;
+                    w.omega = speed / (w.mount.tyre.radius - w.deflection);
+                }
+            }
+        }
+    }
+
     fn spawn(&mut self, world: &mut Domain, seat: u8, kind: Kind) -> Result<usize> {
         let id = self.entries.len();
         let x = if seat.is_multiple_of(2) { -1.8 } else { 1.8 };

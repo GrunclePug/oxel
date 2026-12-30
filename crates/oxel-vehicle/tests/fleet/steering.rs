@@ -178,3 +178,47 @@ fn a_turn_in_the_air_exchanges_spin_but_does_not_change_course() {
         }
     }
 }
+
+/// The outstretched boot supplies the same impulse on any surface. A
+/// bed that can print shapes also sees the rider's fitted sole size.
+#[test]
+fn a_supporting_boot_supplies_its_shape_and_the_same_load() {
+    use oxel_systems::ground::Underside;
+    #[derive(Default)]
+    struct Soil {
+        floor: Plain,
+        feet: usize,
+    }
+    impl Ground for Soil {
+        fn sample(&self, x: f64, z: f64) -> Surface {
+            self.floor.sample(x, z)
+        }
+        fn apply(&mut self, contact: Contact) {
+            self.floor.apply(contact);
+        }
+        fn apply_shape(&mut self, c: Contact, shape: &Underside) {
+            assert!(c.wheel.is_none() && c.normal_load > 0.);
+            assert_eq!(shape.at(c.length * 0.5, 0.).unwrap().away, 0.);
+            assert_eq!(shape.at(0., c.width * 0.5).unwrap().away, 0.);
+            self.feet += 1;
+            self.apply(c);
+        }
+    }
+    impl Road for Soil {}
+    for hz in [30, 60, 144] {
+        let mut plain = Plain::default();
+        let mut soft = Soil::default();
+        let mut a = rolling(0., &plain);
+        let mut b = rolling(0., &plain);
+        let dt = 1. / f64::from(hz);
+        for _ in 0..hz {
+            let input = go(-1., 0.2);
+            a.step(dt, input, &mut plain);
+            b.step(dt, input, &mut soft);
+        }
+        assert!(soft.feet > 0, "no boot reached the ground at {hz} Hz");
+        assert_eq!(plain.borne, soft.floor.borne);
+        assert_eq!(a.position, b.position);
+        assert_eq!(a.velocity, b.velocity);
+    }
+}
