@@ -1518,3 +1518,320 @@ fn solid_railing_under_crown_stays_dark() {
         "solid railing under crown must not brighten from sunlit neighbours, got {worst_railing:.4}"
     );
 }
+
+#[test]
+fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
+    let Some((device, queue)) = card() else {
+        return;
+    };
+    // Odd dimensions exercise non-multiple-of-2 clamping and both rep_pixel parities.
+    const W: u32 = 33;
+    const H: u32 = 17;
+    const ROW_BYTES: u32 = (W * 8).div_ceil(256) * 256;
+    let extent = Extent3d {
+        width: W,
+        height: H,
+        depth_or_array_layers: 1,
+    };
+    let mut paint = oxel_path::Surfaces::new(&device);
+    let mut cmd = device.create_command_encoder(&Default::default());
+    paint.prepare(&device, &mut cmd);
+
+    // Low dark shelf covering x in [0.0, 1.5] at y = 0.08 (tight contact shade under truck/tyre)
+    // and casting a sharp 1-pixel direct sun shadow edge at x = 0.0 (pixel x = 15 lit vs x = 16 dark).
+    let verts: [[f32; 3]; 6] = [
+        [0., 0.08, -1.5],
+        [1.5, 0.08, -1.5],
+        [1.5, 0.08, 1.5],
+        [0., 0.08, -1.5],
+        [1.5, 0.08, 1.5],
+        [0., 0.08, 1.5],
+    ];
+    let vb = device.create_buffer_init(&util::BufferInitDescriptor {
+        label: None,
+        usage: BufferUsages::BLAS_INPUT,
+        contents: bytemuck::cast_slice(&verts),
+    });
+    let desc = BlasTriangleGeometrySizeDescriptor {
+        vertex_format: VertexFormat::Float32x3,
+        vertex_count: verts.len() as u32,
+        index_format: None,
+        index_count: None,
+        flags: AccelerationStructureGeometryFlags::OPAQUE,
+    };
+    let blas = device.create_blas(
+        &CreateBlasDescriptor {
+            label: None,
+            flags: AccelerationStructureFlags::empty(),
+            update_mode: AccelerationStructureUpdateMode::Build,
+        },
+        BlasGeometrySizeDescriptors::Triangles {
+            descriptors: vec![desc.clone()],
+        },
+    );
+    let mut tlas = device.create_tlas(&CreateTlasDescriptor {
+        label: None,
+        flags: AccelerationStructureFlags::empty(),
+        update_mode: AccelerationStructureUpdateMode::Build,
+        max_instances: 1,
+    });
+    let identity = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+    tlas[0] = Some(TlasInstance::new(&blas, identity, 0, 255));
+    let entry = BlasBuildEntry {
+        blas: &blas,
+        geometry: BlasGeometries::TriangleGeometries(vec![BlasTriangleGeometry {
+            size: &desc,
+            vertex_buffer: &vb,
+            first_vertex: 0,
+            vertex_stride: 12,
+            index_buffer: None,
+            first_index: None,
+            transform_buffer: None,
+            transform_buffer_offset: None,
+        }]),
+    };
+    cmd.build_acceleration_structures([&entry], [&tlas]);
+
+    let make_tex = |format, sample_count| {
+        device.create_texture(&TextureDescriptor {
+            label: None,
+            size: extent,
+            mip_level_count: 1,
+            sample_count,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    };
+    let depth = make_tex(TextureFormat::Depth32Float, 1).create_view(&Default::default());
+    let normals = make_tex(TextureFormat::Rgba16Float, 1).create_view(&Default::default());
+    let albedo = make_tex(TextureFormat::Rgba16Float, 1).create_view(&Default::default());
+    let motion = make_tex(TextureFormat::Rg32Float, 1).create_view(&Default::default());
+    let spare = make_tex(TextureFormat::Rgba16Float, 1).create_view(&Default::default());
+    let cov_c = make_tex(TextureFormat::Rgba16Float, 4).create_view(&Default::default());
+    let cov_z = make_tex(TextureFormat::Depth32Float, 4).create_view(&Default::default());
+    let output = make_tex(TextureFormat::Rgba16Float, 1);
+
+    let clear_tex = |cmd: &mut CommandEncoder, view: &TextureView, c: Color| {
+        drop(cmd.begin_render_pass(&RenderPassDescriptor {
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(c),
+                    store: StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        }));
+    };
+    clear_tex(&mut cmd, &albedo, Color::WHITE);
+    clear_tex(&mut cmd, &motion, Color::TRANSPARENT);
+    drop(cmd.begin_render_pass(&RenderPassDescriptor {
+        depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+            view: &depth,
+            depth_ops: Some(Operations {
+                load: LoadOp::Clear(0.5),
+                store: StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    }));
+    queue.submit([cmd.finish()]);
+
+    let materials = device.create_buffer_init(&util::BufferInitDescriptor {
+        label: None,
+        usage: BufferUsages::STORAGE,
+        contents: bytemuck::cast_slice(&[0_f32; 4]),
+    });
+    let mut half_bounce = Bounce::combined_half(
+        &device,
+        Scene {
+            instances: &tlas,
+            materials: &materials,
+            depth: &depth,
+            normals: &normals,
+            albedo: &albedo,
+        },
+        MATERIAL,
+        oxel_path::Guides {
+            motion: Some((&motion, [W, H])),
+            paint: &paint,
+            colour: &cov_c,
+            depth: &cov_z,
+        },
+        &spare,
+        None,
+    );
+    assert!(half_bounce.half());
+    let clip = [
+        [1., 0., 0., 0.],
+        [0., 0., 1., 0.],
+        [0., 1., 0., 0.],
+        [0., 0.5, 0., 1.],
+    ];
+    let inverse = [
+        [1., 0., 0., 0.],
+        [0., 0., 1., 0.],
+        [0., 1., 0., 0.],
+        [0., -0.5, 0., 1.],
+    ];
+    let run_frames = |bounce: &mut Bounce, direct: f32, diffuse: f32, seam: bool| -> Vec<f32> {
+        let mut last = Vec::new();
+        for _ in 0..16 {
+            let mut cmd = device.create_command_encoder(&Default::default());
+            let colour = output.create_view(&Default::default());
+            let guide = bounce.filter().unwrap().geometry();
+            let tag_raw = half::f16::from_bits(1024 + 2047).to_f64();
+            let tag = if seam { -tag_raw } else { tag_raw };
+            clear_tex(&mut cmd, &colour, Color::BLACK);
+            clear_tex(
+                &mut cmd,
+                guide,
+                Color {
+                    r: 0.,
+                    g: 1.,
+                    b: 0.5,
+                    a: tag,
+                },
+            );
+            if seam {
+                // Cover all 4 MSAA samples with depth 0.8 (> 0.5 floor) and red 0.5: seam.a = 1.0
+                // so direct_light replaces background with seam.rgb and finish/sun_finish skip it.
+                clear_tex(
+                    &mut cmd,
+                    &cov_c,
+                    Color {
+                        r: 0.5,
+                        g: 0.,
+                        b: 0.,
+                        a: 1.,
+                    },
+                );
+                drop(cmd.begin_render_pass(&RenderPassDescriptor {
+                    depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                        view: &cov_z,
+                        depth_ops: Some(Operations {
+                            load: LoadOp::Clear(0.8),
+                            store: StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                }));
+            }
+            bounce.illuminate(oxel_path::Sources {
+                radius: 0.001,
+                clear: 1.,
+                ..Default::default()
+            });
+            let mut pass = bounce.filter().unwrap().begin(&mut cmd, &colour, None);
+            bounce.frame(
+                &queue,
+                &mut pass,
+                View {
+                    clip,
+                    inverse,
+                    eye: [0., 2., 0.],
+                    reach: 16.,
+                    sun: [0., 1., 0.],
+                    seed: 0,
+                    direct: [direct; 3],
+                    samples: 1,
+                    diffuse: [diffuse; 3],
+                    bias: 0.01,
+                },
+                oxel_path::Motion {
+                    previous: Some(clip),
+                    jitter: [0.; 2],
+                    render_per_output: [1.; 2],
+                },
+            );
+            drop(pass);
+            for stage in bounce.filter().unwrap().stages(&colour) {
+                stage.draw(&mut cmd, None);
+            }
+            let buf = device.create_buffer(&BufferDescriptor {
+                label: None,
+                size: u64::from(ROW_BYTES * H),
+                usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            cmd.copy_texture_to_buffer(
+                output.as_image_copy(),
+                TexelCopyBufferInfo {
+                    buffer: &buf,
+                    layout: TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(ROW_BYTES),
+                        rows_per_image: Some(H),
+                    },
+                },
+                extent,
+            );
+            queue.submit([cmd.finish()]);
+            buf.slice(..)
+                .map_async(MapMode::Read, |r| r.expect("read half bounce"));
+            device.poll(PollType::wait_indefinitely()).expect("poll");
+            let mapped = buf.slice(..).get_mapped_range().expect("mapped");
+            let mut pixels = Vec::with_capacity((W * H) as usize);
+            for row in 0..H as usize {
+                let start = row * ROW_BYTES as usize;
+                let line = &mapped[start..start + (W as usize) * 8];
+                for p in line.as_chunks::<8>().0 {
+                    pixels.push(half::f16::from_le_bytes([p[0], p[1]]).to_f32());
+                }
+            }
+            last = pixels;
+        }
+        last
+    };
+
+    // 1. Pure sky ambient (no direct sun): contact shade directly under the shelf stays dark,
+    // while open floor stays bright on both even (y=8, hp.y=4) and odd (y=10, hp.y=5) half-res rows.
+    let sky = run_frames(&mut half_bounce, 0., std::f32::consts::PI, false);
+    for row in [8usize, 10usize] {
+        let off = row * W as usize;
+        assert!(
+            sky[off + 8] > 0.70 && sky[off + 21] < 0.15,
+            "half-res indirect row {row} must keep contact shade under overhang: open={:.4} under={:.4}",
+            sky[off + 8],
+            sky[off + 21]
+        );
+    }
+
+    // 2. Direct sun only: hard solid edge at x = 0.0 (pixel 15 lit vs 17 dark; pixel 16 straddles 0)
+    // stays sharp across both even and odd rows.
+    half_bounce.forget();
+    let sun = run_frames(&mut half_bounce, std::f32::consts::PI, 0., false);
+    for row in [8usize, 10usize] {
+        let off = row * W as usize;
+        assert!(
+            sun[off + 15] > 0.98 && sun[off + 17] < 0.02,
+            "half-res mode row {row} must keep direct solid shadows hard: lit={:.4} dark={:.4}",
+            sun[off + 15],
+            sun[off + 17]
+        );
+    }
+
+    // 3. Full MSAA seam (tag < 0, seam.a = 1.0): direct_light writes seam.rgb = 0.5 and
+    // smooth_shadow -> finish propagates seam_a = 1.0 without adding indirect or sun light.
+    half_bounce.forget();
+    let seam = run_frames(
+        &mut half_bounce,
+        std::f32::consts::PI,
+        std::f32::consts::PI,
+        true,
+    );
+    let mid = 8 * W as usize;
+    assert!(
+        (seam[mid + 8] - 0.5).abs() < 0.02,
+        "full MSAA seam must keep exact seam colour (0.5) without double-lighting, got {:.4}",
+        seam[mid + 8]
+    );
+}

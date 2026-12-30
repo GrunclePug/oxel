@@ -792,20 +792,22 @@ const BOUNCE_SHADER: &str = concat!(
     include_str!("../shaders/ray_ground.wgsl"),
 );
 
-/// Pre-compiled diffuse-bounce pipelines for filtered, unfiltered reuse and direct modes.
+/// Pre-compiled diffuse-bounce pipelines for filtered (full/half), unfiltered reuse and direct modes.
 struct BouncePipelines {
     filtered: oxel_path::Compiled,
+    filtered_half: oxel_path::Compiled,
     plain: oxel_path::Compiled,
     direct: oxel_path::Compiled,
 }
 
-fn compile_bounce(gpu: &Gpu, reused: bool, filtered: bool) -> oxel_path::Compiled {
-    oxel_path::Bounce::compile_combined_with(
+fn compile_bounce(gpu: &Gpu, reused: bool, filtered: bool, half: bool) -> oxel_path::Compiled {
+    oxel_path::Bounce::compile_combined_mode_with(
         &gpu.device,
         BOUNCE_SHADER,
         reused,
         filtered,
         true,
+        half,
         |device, label, source| gpu::shader(device, label, &[source]),
         Gpu::render_pipeline,
     )
@@ -854,7 +856,7 @@ impl Draft {
             }
             let need_rays = rays && !self.had_rays;
             if rays {
-                gpu.compiling.expect(5 + u32::from(need_rays));
+                gpu.compiling.expect(6 + u32::from(need_rays));
             }
             let shelter = rays.then(|| {
                 let scene = &layouts.scene;
@@ -887,7 +889,15 @@ impl Draft {
                 s.spawn(|| {
                     gpu.compiling.one(|| {
                         gpu.loading()?;
-                        Ok::<_, anyhow::Error>(compile_bounce(gpu, true, true))
+                        Ok::<_, anyhow::Error>(compile_bounce(gpu, true, true, false))
+                    })
+                })
+            });
+            let bounce_filtered_half = rays.then(|| {
+                s.spawn(|| {
+                    gpu.compiling.one(|| {
+                        gpu.loading()?;
+                        Ok::<_, anyhow::Error>(compile_bounce(gpu, true, true, true))
                     })
                 })
             });
@@ -895,7 +905,7 @@ impl Draft {
                 s.spawn(|| {
                     gpu.compiling.one(|| {
                         gpu.loading()?;
-                        Ok::<_, anyhow::Error>(compile_bounce(gpu, true, false))
+                        Ok::<_, anyhow::Error>(compile_bounce(gpu, true, false, false))
                     })
                 })
             });
@@ -903,7 +913,7 @@ impl Draft {
                 s.spawn(|| {
                     gpu.compiling.one(|| {
                         gpu.loading()?;
-                        Ok::<_, anyhow::Error>(compile_bounce(gpu, false, false))
+                        Ok::<_, anyhow::Error>(compile_bounce(gpu, false, false, false))
                     })
                 })
             });
@@ -913,16 +923,23 @@ impl Draft {
             let ray_scene = ray_scene.map(join).transpose();
             let bounce = match (
                 bounce_filtered.map(join),
+                bounce_filtered_half.map(join),
                 bounce_plain.map(join),
                 bounce_direct.map(join),
             ) {
-                (Some(f), Some(p), Some(d)) => match (f, p, d) {
-                    (Ok(filtered), Ok(plain), Ok(direct)) => Ok(Some(BouncePipelines {
-                        filtered,
-                        plain,
-                        direct,
-                    })),
-                    (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => Err(e),
+                (Some(f), Some(fh), Some(p), Some(d)) => match (f, fh, p, d) {
+                    (Ok(filtered), Ok(filtered_half), Ok(plain), Ok(direct)) => {
+                        Ok(Some(BouncePipelines {
+                            filtered,
+                            filtered_half,
+                            plain,
+                            direct,
+                        }))
+                    }
+                    (Err(e), _, _, _)
+                    | (_, Err(e), _, _)
+                    | (_, _, Err(e), _)
+                    | (_, _, _, Err(e)) => Err(e),
                 },
                 _ => Ok(None),
             };
@@ -1496,11 +1513,15 @@ impl Renderer {
         self.bounce = None;
         if rays && self.bounce_pipelines.is_none() {
             self.bounce_pipelines = Some(std::thread::scope(|s| {
-                let filtered = s.spawn(|| compile_bounce(gpu, true, true));
-                let plain = s.spawn(|| compile_bounce(gpu, true, false));
-                let direct = compile_bounce(gpu, false, false);
+                let filtered = s.spawn(|| compile_bounce(gpu, true, true, false));
+                let filtered_half = s.spawn(|| compile_bounce(gpu, true, true, true));
+                let plain = s.spawn(|| compile_bounce(gpu, true, false, false));
+                let direct = compile_bounce(gpu, false, false, false);
                 BouncePipelines {
                     filtered: filtered
+                        .join()
+                        .unwrap_or_else(|p| std::panic::resume_unwind(p)),
+                    filtered_half: filtered_half
                         .join()
                         .unwrap_or_else(|p| std::panic::resume_unwind(p)),
                     plain: plain
@@ -1823,15 +1844,18 @@ impl Renderer {
         };
         let wants_targets = s.settings.wants_targets();
         let reuse = path.samples == 1 && s.settings.picture.reuse;
-        if reuse && s.settings.picture.filter && !oxel_path::Filter::fits(&gpu.device, lens.size) {
+        if reuse
+            && s.settings.picture.filter
+            && !oxel_path::Filter::fits_mode(&gpu.device, lens.size, s.settings.picture.half_bounce)
+        {
             s.settings.picture.filter = false;
         }
         let filter = reuse && s.settings.picture.filter;
+        let half_bounce = filter && s.settings.picture.half_bounce;
         if path.samples == 0
-            || self
-                .bounce
-                .as_ref()
-                .is_some_and(|b| b.reuses() != reuse || b.filter().is_some() != filter)
+            || self.bounce.as_ref().is_some_and(|b| {
+                b.reuses() != reuse || b.filter().is_some() != filter || b.half() != half_bounce
+            })
         {
             self.bounce = None;
         }
@@ -2166,6 +2190,7 @@ impl Renderer {
                 bounce: _,
                 reuse: _,
                 filter: _,
+                half_bounce: _,
             } = s.settings.picture;
             let layer = rays::Layer {
                 pipeline,
@@ -2649,6 +2674,8 @@ impl Renderer {
                     if let Some(compiled) = self.bounce_pipelines.as_ref() {
                         let ready = if !reuse {
                             &compiled.direct
+                        } else if half_bounce {
+                            &compiled.filtered_half
                         } else if filter {
                             &compiled.filtered
                         } else {
@@ -2663,7 +2690,7 @@ impl Renderer {
                             chart,
                         )
                     } else {
-                        let compiled = compile_bounce(gpu, reuse, filter);
+                        let compiled = compile_bounce(gpu, reuse, filter, half_bounce);
                         oxel_path::Bounce::combined_with(
                             &gpu.device,
                             &compiled,

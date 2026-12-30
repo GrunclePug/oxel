@@ -64,6 +64,8 @@ params! {
         pub reuse: bool = true, "reuse bounce";
         /// Filter the incident light before applying the surface colour.
         pub filter: bool = true, "filter bounce";
+        /// Trace indirect diffuse light at half resolution and upsample along depth and normals.
+        pub half_bounce: bool = true, "half-resolution bounce";
     }
 }
 params! {

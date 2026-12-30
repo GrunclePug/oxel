@@ -43,7 +43,7 @@ fn compatible(a: &View, b: &View) -> bool {
 }
 
 impl History {
-    pub fn new(device: &Device, size: [u32; 2], stride: u32) -> Self {
+    pub fn new(device: &Device, size: [u32; 2], stride: u32, filtered: bool) -> Self {
         let [width, height] = size.map(|v| u64::from(v.div_ceil(stride)));
         let make = |size, usage| {
             device.create_buffer(&BufferDescriptor {
@@ -53,11 +53,10 @@ impl History {
                 mapped_at_creation: false,
             })
         };
-        let filtered = stride == 1;
         let bytes = if filtered { 12 } else { 16 };
         let world = filtered.then(|| {
-            // One cache entry per hash slot and a reservoir per 4x4 tile.
-            let entries = 131_072 + width.div_ceil(4) * height.div_ceil(4);
+            // One cache entry per hash slot and a reservoir per 4x4 full-res tile.
+            let entries = 131_072 + u64::from(size[0].div_ceil(4)) * u64::from(size[1].div_ceil(4));
             std::array::from_fn(|_| make(entries * 16, BufferUsages::STORAGE))
         });
         Self {

@@ -613,6 +613,10 @@ mod tests {
                 ),
             ),
             (
+                "bounce filtered half",
+                oxel_path::Bounce::shader_source_half(bounce_material, true),
+            ),
+            (
                 "bounce unfiltered",
                 oxel_path::Bounce::shader_source(
                     bounce_material,
