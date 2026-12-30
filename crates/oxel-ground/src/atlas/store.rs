@@ -697,12 +697,29 @@ impl Store {
                 && state.next_due.is_none_or(|due| Instant::now() >= due))
     }
 
-    fn writer_pending_bytes(&self) -> (bool, usize) {
-        let state = self.lock_state();
-        (!state.pending.is_empty(), state.pending_bytes)
+    fn warn_limit(&mut self) {
+        if !self.warned_limit {
+            self.warned_limit = true;
+            eprintln!(
+                "Ground store reached {:.1} MiB hard limit, waiting for disk",
+                self.hard_limit as f64 / (1 << 20) as f64
+            );
+        }
+    }
+
+    fn wait_at_limit(&mut self) {
+        self.warn_limit();
+        if let Err(error) = self.flush() {
+            self.lock_state().fail(error);
+        }
     }
 
     fn stage(&mut self, key: Key, tile: Tile) {
+        self.reads.preview.remove(&key);
+        if tile.archive.is_some() {
+            self.scuffs.remove(&key);
+            self.far.put(key, tile.page.clone());
+        }
         let added = tile.memory_bytes();
         if let Some(old) = self.staged.insert(key, tile) {
             self.staged_bytes = self.staged_bytes.saturating_sub(old.memory_bytes());
@@ -778,6 +795,19 @@ impl Store {
         let mut batch = std::mem::take(&mut self.staged);
         self.staged_bytes = 0;
         batch.extend(tiles);
+        // Make room before admitting a batch that would exceed the cap.
+        let drain = {
+            let state = self.lock_state();
+            !state.pending.is_empty()
+                && state.error.is_none()
+                && batch.iter().fold(state.pending_bytes, |bytes, (k, t)| {
+                    let replaced = state.pending.get(k);
+                    bytes - replaced.map_or(0, Tile::memory_bytes) + t.memory_bytes()
+                }) > self.hard_limit
+        };
+        if drain {
+            self.wait_at_limit();
+        }
         if batch.len() != frame.len()
             || frame
                 .iter()
@@ -806,6 +836,7 @@ impl Store {
             ledger.change(was, now);
         }
         let mut dropped = Vec::new();
+        let full;
         {
             let began = Instant::now();
             let mut state = self.writer.state.lock().expect("store lock");
@@ -845,8 +876,15 @@ impl Store {
                 drop(dropped);
                 return;
             }
+            // A first frame, including its live neighbours, can itself fill
+            // the budget. Drain it before the simulation takes another step.
+            full = state.pending_bytes + self.staged_bytes >= self.hard_limit;
         }
         drop(dropped);
+        if full {
+            self.wait_at_limit();
+            return;
+        }
         match self
             .tx
             .as_ref()
@@ -1125,7 +1163,7 @@ impl Atlas {
                     .is_some_and(|&i| read.dirty(&self.patches[i]))
                     || self.imprints.dirty(*k)
             });
-        let batch: Vec<_> = tiles
+        let batch: KeyMap<_> = tiles
             .into_iter()
             .map(|(key, archive)| {
                 let reliefs = self.shapes(key);
@@ -1144,7 +1182,6 @@ impl Atlas {
                 )
             })
             .collect();
-        let retiring_bytes: usize = batch.iter().map(|(_, t)| t.memory_bytes()).sum();
         let store = self.store.as_mut().expect("attached");
         for (key, tile) in &batch {
             store.captured.remove(key);
@@ -1152,36 +1189,23 @@ impl Atlas {
                 store.held.insert(*key, tile.clone());
             }
         }
-        let over_limit = store.staged_bytes.saturating_add(retiring_bytes) >= store.staged_limit;
-        if blocked || (!ready && !air_due && !over_limit) {
-            if moved || !batch.is_empty() {
-                store.deferred_live = true;
+        if blocked || (!ready && !air_due) {
+            // Charge only the new sheet for each retiring key. If the two
+            // tables together are full, merge before deciding whether to wait.
+            let staged = batch.iter().fold(store.staged_bytes, |bytes, (k, t)| {
+                bytes - store.staged.get(k).map_or(0, Tile::memory_bytes) + t.memory_bytes()
+            });
+            if blocked
+                || (staged < store.staged_limit
+                    && staged + store.lock_state().pending_bytes < store.hard_limit)
+            {
+                store.deferred_live |= moved || !batch.is_empty();
+                for (key, tile) in batch {
+                    store.stage(key, tile);
+                }
+                store.stats.save_time += start.elapsed();
+                return;
             }
-            for (key, tile) in batch {
-                store.scuffs.remove(&key);
-                store.reads.preview.remove(&key);
-                store.far.put(key, tile.page.clone());
-                store.stage(key, tile);
-            }
-            store.stats.save_time += start.elapsed();
-            return;
-        }
-        // Below the hard cap, merge staged tiles into `pending` without
-        // waiting for the disk. Only wait at the hard cap so a permanently
-        // stalled disk cannot exhaust memory.
-        let (has_pending, pending_bytes) = store.writer_pending_bytes();
-        let projected = pending_bytes
-            .saturating_add(store.staged_bytes)
-            .saturating_add(retiring_bytes);
-        if !ready && has_pending && projected >= store.hard_limit {
-            if !store.warned_limit {
-                store.warned_limit = true;
-                eprintln!(
-                    "Ground store reached {:.1} MiB hard limit while writer is busy; waiting for disk",
-                    store.hard_limit as f64 / (1 << 20) as f64
-                );
-            }
-            let _ = store.flush();
         }
         let live = self.changed_slots(candidates);
         let (frame, sheets, shapes) =
@@ -1189,7 +1213,7 @@ impl Atlas {
         self.store.as_mut().expect("attached").deferred_live = false;
         // The neighbour receiving a retiring tile's water can still
         // be live. Publish both sheets in the same root.
-        self.publish(&live, batch, frame, sheets, shapes);
+        self.publish(&live, batch.into_iter().collect(), frame, sheets, shapes);
         self.store.as_mut().expect("attached").stats.save_time += start.elapsed();
     }
 

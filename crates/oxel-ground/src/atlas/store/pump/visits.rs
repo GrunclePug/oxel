@@ -3,10 +3,12 @@ use super::*;
 use crate::{Column, Domain, Imprints, Texel};
 
 mod errors;
+mod stalls;
 mod timing;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const A: Key = [40, 0];
+const B: Key = [-40, 0];
 
 fn soil(_: [f64; 2]) -> Column {
     Column {
