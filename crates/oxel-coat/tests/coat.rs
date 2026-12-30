@@ -985,3 +985,30 @@ fn wet_clods_come_off_by_distance_and_leave_a_smear() {
     let max = ratios.iter().copied().fold(0., f64::max);
     assert!(max - min < 0.1, "{ratios:?}");
 }
+
+/// Even at the minimum `looks` rate (5 Hz, where `1.5 * span > SLOW[0]`),
+/// a settled tile whose `holds > 0` must still reach `Still` and sleep.
+#[test]
+fn low_looks_still_lets_settled_coat_sleep() {
+    let mut coat = Coat::new(plate(), Base::PAINT);
+    coat.tune(
+        &Base::PAINT,
+        &Habits {
+            looks: 5.,
+            ..Habits::default()
+        },
+    );
+    coat.spread(Stuff::Dirt, 0.05, 0.5, |p| p[1] > 0.004);
+    let calm = Motion::default();
+    let air = Air::default();
+    let mut gone = vec![];
+    for _ in 0..180 {
+        coat.step(&calm, &air, 1. / 60., &mut gone);
+    }
+    assert!(coat.stats().coated > 0);
+    assert!(coat.is_calm(&calm, &air, 1. / 60.));
+    for _ in 0..60 {
+        coat.step(&calm, &air, 1. / 60., &mut gone);
+        assert_eq!(coat.stats().rounds, 0);
+    }
+}

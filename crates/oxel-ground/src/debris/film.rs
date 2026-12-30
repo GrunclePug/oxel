@@ -119,8 +119,6 @@ pub(super) struct Film {
     /// start of a step. Most incoming spray hits a side already wet.
     #[serde(skip)]
     sides: Vec<[u32; PIECES]>,
-    #[serde(skip)]
-    wet_turn: u32,
     /// How fast the body went and turned at the end of the last tick.
     rode: Option<[Vec3; 2]>,
     /// Water that came, left for drops or the surface mesh, and dried, and its mud, m³.
@@ -824,20 +822,7 @@ impl Film {
             }
             self.hits.truncate(merged + 1);
         }
-        // Under heavy continuous spray, process a rotating stratified subset of 8 coalesced
-        // impacts per exchange step; untouched water remains conserved in `self.patches`.
-        const MAX_HITS: usize = 8;
-        let total = self.hits.len();
-        let turn = self.wet_turn as usize;
-        self.wet_turn = self.wet_turn.wrapping_add(1);
-        let take = total.min(MAX_HITS);
-        for slot in 0..take {
-            let idx = if total <= MAX_HITS {
-                slot
-            } else {
-                (turn + slot * total / MAX_HITS) % total
-            };
-            let hit = self.hits[idx];
+        for hit in self.hits.drain(..) {
             let patch = &mut self.patches[hit.patch];
             let available = hit.volume.min(patch.loose() - 2. * mud(&patch.cargo));
             let mut units = (available / unit) as u64;
@@ -883,7 +868,6 @@ impl Film {
                 }
             }
         }
-        self.hits.clear();
     }
     pub fn is_empty(&self) -> bool {
         self.patches.is_empty()

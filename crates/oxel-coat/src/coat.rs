@@ -2856,14 +2856,15 @@ impl Coat {
         }
     }
     fn rests(&self, surface: &Surface, felt: &Felt, span: f32, go: &Going) -> Option<Still> {
-        // What creeps slowly does so for a while in the same way, unless the pull changes by
-        // more than a little.
-        let rests = (WORTH / go.pace.max(1e-9)).min(SLOW[0]);
-        if rests <= 1.5 * span {
-            return None;
-        }
         let tile = &self.tiles[go.tile as usize];
         if tile.loose != 0 {
+            return None;
+        }
+        // What creeps slowly does so for a while in the same way, unless the pull changes by
+        // more than a little.
+        let floor = 1.5 * span;
+        let creep = (WORTH / go.pace.max(1e-9)).min(SLOW[0]);
+        if go.pace > 0. && creep <= floor {
             return None;
         }
         let middle = surface.balls[tile.place as usize].0;
@@ -2871,8 +2872,10 @@ impl Coat {
         let [holds, tears, lifts] = self.slack(surface, felt, tile, u64::MAX);
         let (slack, rests) = if holds > 0. {
             (holds.min(tears), f32::INFINITY)
+        } else if creep > floor {
+            (tears.min(0.05 * size(pull) + 0.5), creep)
         } else {
-            (tears.min(0.05 * size(pull) + 0.5), rests)
+            return None;
         };
         (slack > 0.).then_some(Still {
             pull,
