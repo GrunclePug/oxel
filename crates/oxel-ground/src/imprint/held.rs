@@ -80,7 +80,7 @@ impl Veil {
 }
 
 /// The part of a print in one cell, without its shape.
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Held {
     pub host: Host,
     /// Its own material below it: loose mineral, or snow as water (m).
@@ -102,6 +102,14 @@ pub(super) enum Rest {
 }
 
 impl Held {
+    #[cfg(feature = "store")]
+    pub fn valid(self) -> bool {
+        [self.level, self.thick, self.rain]
+            .into_iter()
+            .all(|x| x.is_finite() && x >= 0.)
+            && (0.0..=1.).contains(&self.keep)
+    }
+
     /// A print made now in the uppermost material of a cell.
     pub fn new(c: &GroundCell) -> Self {
         let mut held = Self {
@@ -121,6 +129,30 @@ impl Held {
     pub fn settle_on(&mut self, c: &GroundCell) {
         self.level = amount(self.host, c) as f32;
         self.thick = c.env.snow_depth as f32;
+    }
+
+    /// Loss rates from motion and closing. Only these terms in
+    /// `follow` depend on how many seconds elapsed between looks.
+    pub fn wear(&self, c: &GroundCell, larger: f64) -> [f64; 2] {
+        let e = &c.env;
+        let snow = self.host == Host::Snow;
+        let velocity = if snow {
+            e.snow_velocity
+        } else {
+            c.layer.velocity
+        };
+        let mut speed = velocity[0].hypot(velocity[1]) / (SLIDE_M * larger);
+        let mut closing = 0.;
+        if !snow {
+            if e.water.depth > 0.005 {
+                // Flowing water rounds a print off. An estimate.
+                speed += 0.1 * e.water.vx.hypot(e.water.vz);
+            }
+            let f = c.layer.fractions();
+            let full = ((c.layer.moisture - 0.44) / 0.56).clamp(0., 1.);
+            closing = f[3] * full * full * (3. - 2. * full) / CLOSE_S;
+        }
+        [speed, closing]
     }
 
     /// Follow the ground for some seconds and metres of rain. The shape is
@@ -148,22 +180,7 @@ impl Held {
                 lost = f64::INFINITY;
             }
         }
-        let velocity = if snow {
-            e.snow_velocity
-        } else {
-            c.layer.velocity
-        };
-        let mut speed = velocity[0].hypot(velocity[1]) / (SLIDE_M * larger);
-        let mut closing = 0.;
-        if !snow {
-            if e.water.depth > 0.005 {
-                // Flowing water rounds a print off. An estimate.
-                speed += 0.1 * e.water.vx.hypot(e.water.vz);
-            }
-            let f = c.layer.fractions();
-            let full = ((c.layer.moisture - 0.44) / 0.56).clamp(0., 1.);
-            closing = f[3] * full * full * (3. - 2. * full) / CLOSE_S;
-        }
+        let [speed, closing] = self.wear(c, larger);
         // A slide lasts for moments. Do not stretch what it does now over
         // the time that nobody looked.
         lost += speed * seconds.min(1.) + closing * seconds;

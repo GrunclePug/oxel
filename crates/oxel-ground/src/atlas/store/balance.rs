@@ -69,7 +69,7 @@ impl Atlas {
         let mut frame: Frame = store
             .staged
             .iter()
-            .map(|(&k, t)| (k, t.archive.difference()))
+            .map(|(&k, t)| (k, t.difference()))
             .collect();
         frame.extend(retiring);
         let mut sheets = Vec::with_capacity(live.len());
@@ -141,9 +141,10 @@ fn a_crossing_requires_both_sides_in_one_root() -> io::Result<()> {
             key,
             Tile {
                 page: Default::default(),
-                archive: Archive::exact(&mut p),
+                archive: Some(Archive::exact(&mut p)),
                 reliefs: Default::default(),
                 fine: None,
+                prints: None,
             },
         )
     };
@@ -156,14 +157,19 @@ fn a_crossing_requires_both_sides_in_one_root() -> io::Result<()> {
                 &pair[..1],
                 Transfer::default(),
                 None,
+                None,
                 &mut Writing::default()
             )
             .is_err()
     );
     assert_eq!(db.head()?, parent);
-    store
-        .writer
-        .commit(&pair, Transfer::default(), None, &mut Writing::default())?;
+    store.writer.commit(
+        &pair,
+        Transfer::default(),
+        None,
+        None,
+        &mut Writing::default(),
+    )?;
     let next = db.head()?;
     assert_eq!(next.version, parent.version + 1);
     assert_eq!(next.parent, parent.root);
@@ -172,8 +178,8 @@ fn a_crossing_requires_both_sides_in_one_root() -> io::Result<()> {
         assert!(old.is_empty());
         let mut new = db.read_cube(next.root, address(key))?;
         assert_eq!(
-            bands::decode(&site, key, new.clone())?.archive.difference(),
-            saved.archive.difference()
+            bands::decode(&site, key, new.clone())?.difference(),
+            saved.difference()
         );
         new.remove(&Band {
             quantity: WATER,
@@ -181,11 +187,8 @@ fn a_crossing_requires_both_sides_in_one_root() -> io::Result<()> {
         });
         assert!(bands::decode(&site, key, new).is_err());
     }
-    let frame = pair
-        .iter()
-        .map(|(k, t)| (*k, t.archive.difference()))
-        .collect();
-    store.batch(vec![pair[0].clone()], frame);
+    let frame = pair.iter().map(|(k, t)| (*k, t.difference())).collect();
+    store.batch(vec![pair[0].clone()], frame, None);
     assert!(store.flush().is_err());
     assert_eq!(store.writer.db.head()?, next);
     Ok(())
@@ -241,7 +244,10 @@ fn retiring_donor_includes_the_live_recipient_even_if_saves_merge() -> io::Resul
     for (key, index, expected) in [(left, 15, donor.data[15]), (right, 0, recipient)] {
         let data = writer.db.read_cube(next.root, address(key))?;
         let t = bands::decode(&site, key, data)?;
-        assert_eq!(t.archive.exact.as_ref().unwrap().data[index], expected);
+        assert_eq!(
+            t.archive.as_ref().unwrap().exact.as_ref().unwrap().data[index],
+            expected
+        );
     }
     Ok(())
 }

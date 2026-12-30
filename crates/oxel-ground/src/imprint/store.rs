@@ -1,7 +1,10 @@
 //! Where prints are kept: 512 bytes for each cell that something touched,
 //! grouped by the tiles of the atlas.
+#[cfg(feature = "store")]
+pub(crate) mod packed;
 use super::held::{Held, Host, Rest, Veil};
 use super::stamp::Places;
+use crate::shared::Shared;
 use crate::{
     Location,
     atlas::{Atlas, CellMask, Key, Patch, SIDE, local, tile},
@@ -120,7 +123,7 @@ fn empty_slots() -> Box<Slots> {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Tile {
-    pub cells: Vec<Cell>,
+    pub cells: Shared<Vec<Cell>>,
     #[serde(skip, default = "empty_slots")]
     slots: Box<Slots>,
     /// Cells where the print in the snow shows, not the one in the ground.
@@ -132,6 +135,11 @@ pub(super) struct Tile {
     /// Time and total rain when it was last looked at.
     time: f64,
     rained: f64,
+    // Keep the band's clock stable across dry checks, even if ground
+    // activity asks for a new snapshot of this unchanged print.
+    #[cfg(feature = "store")]
+    #[serde(skip)]
+    saved_at: [f64; 2],
     /// Serial of the atlas at the last pass that found its ground resident.
     seen: u64,
     /// Cells where shapes lay when the atlas was last told.
@@ -141,13 +149,15 @@ pub(super) struct Tile {
 impl Tile {
     fn new(time: f64, rained: f64) -> Self {
         Self {
-            cells: Vec::new(),
+            cells: Shared::default(),
             slots: empty_slots(),
             front: [0; 4],
             stamp: 0,
             turned: 0,
             time,
             rained,
+            #[cfg(feature = "store")]
+            saved_at: [time, rained],
             seen: 0,
             shapes: CellMask::default(),
         }
@@ -230,7 +240,7 @@ impl Tile {
         [time, rained]: [f64; 2],
         near: impl Iterator<Item = (Location, f64)>,
         next: u64,
-    ) -> Rest {
+    ) -> (Rest, bool) {
         let corner = Location::at_cell(key[0] * SIDE as i128, key[1] * SIDE as i128);
         let near: Vec<[f64; 3]> = near
             .map(|(p, r)| (corner.relative_to(p), r))
@@ -239,8 +249,13 @@ impl Tile {
         let (seconds, rain) = (time - self.time, rained - self.rained);
         (self.time, self.rained) = (time, rained);
         let mut rest = Rest::Still;
+        // A sheltered print did not take this rain. Advance its clock
+        // too, or uncovering it before the next look lets the rain in.
+        let mut changed = rain > 0.;
         let mut i = 0;
-        while let Some(cell) = self.cells.get_mut(i) {
+        // A dry look must not detach the whole array from its writer.
+        while let Some(cell) = self.cells.get(i) {
+            let mut held = cell.held;
             let at = usize::from(cell.at);
             // A sleeping tile leaves its melting to whoever asks.
             let ground = if patch.active {
@@ -255,27 +270,33 @@ impl Tile {
                 let [x, z] = [at % SIDE, at / SIDE].map(|v| (v as f64 + 0.5) * crate::CELL);
                 // What a tyre moves while it is still there is its print.
                 if near.iter().any(|&[dx, dz, r]| (dx + x).hypot(dz + z) < r) {
-                    cell.held.settle_on(&ground);
+                    held.settle_on(&ground);
                     rest = Rest::Moving;
                 }
             }
             let deep = f64::from(cell.span[0]) * f64::from(SPAN_M);
-            let (veil, moves) = cell.held.follow(&ground, seconds, rain, deep);
+            let (veil, moves) = held.follow(&ground, seconds, rain, deep);
             if moves < rest {
                 rest = moves;
             }
-            if cell.held.is_gone() {
+            if held.is_gone() {
+                changed = true;
                 self.drop_cell(i, next);
                 continue;
             }
-            if veil != cell.veil {
-                (cell.veil, cell.veiled) = (veil, next);
-                self.stamp = next;
-                self.turn(at, next);
+            if held != cell.held || veil != cell.veil {
+                changed = true;
+                let cell = &mut self.cells[i];
+                cell.held = held;
+                if veil != cell.veil {
+                    (cell.veil, cell.veiled) = (veil, next);
+                    self.stamp = next;
+                    self.turn(at, next);
+                }
             }
             i += 1;
         }
-        rest
+        (rest, changed)
     }
     fn drop_cell(&mut self, i: usize, next: u64) {
         let gone = self.cells.swap_remove(i);
@@ -317,6 +338,19 @@ pub(super) struct Store {
     passed: u64,
     /// Where shapes lay in tiles that went away since the atlas was last told.
     bared: Vec<(Key, CellMask)>,
+    // The slot has its own lifetime. Keep it out of portable checkpoints.
+    #[cfg(feature = "store")]
+    #[serde(skip)]
+    attached: bool,
+    #[cfg(feature = "store")]
+    #[serde(skip)]
+    dirty: std::collections::BTreeSet<Key>,
+    #[cfg(feature = "store")]
+    #[serde(skip)]
+    origin: [f64; 2],
+    #[cfg(feature = "store")]
+    #[serde(skip)]
+    now: f64,
 }
 
 fn indexed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<Key, Tile>, D::Error> {
@@ -354,6 +388,10 @@ impl Store {
         write: impl FnOnce(&mut Cell) -> bool,
     ) {
         let key = tile(cell);
+        #[cfg(feature = "store")]
+        if self.attached {
+            self.dirty.insert(key);
+        }
         let tile = self
             .tiles
             .entry(key)
@@ -366,8 +404,10 @@ impl Store {
         }
         if print.stamp == next {
             tile.stamp = next;
-            self.last = next;
         }
+        // Pressing through the last snow can change the front layer
+        // even if the ground underneath already has this shape.
+        self.last = self.last.max(tile.stamp);
         self.held += tile.cells.len();
         self.held -= before;
         self.removed.remove(&key);
@@ -401,12 +441,20 @@ impl Store {
         out
     }
     /// Make room by forgetting the tiles that changed least recently.
-    pub fn evict(&mut self, capacity: usize, next: u64) {
+    pub fn evict(&mut self, capacity: usize, next: u64, _map: &Atlas) {
         while self.held > capacity {
             let oldest = self
                 .tiles
                 .iter()
                 .filter(|(_, t)| t.stamp < next)
+                .filter(|(_key, _)| {
+                    // A resident or unsaved tile cannot be reread yet.
+                    #[cfg(feature = "store")]
+                    if self.attached {
+                        return !_map.ids.contains_key(*_key) && !self.dirty.contains(*_key);
+                    }
+                    true
+                })
                 .min_by_key(|(k, t)| (t.stamp, **k));
             let Some(key) = oldest.map(|(k, _)| *k) else {
                 return;
@@ -448,6 +496,10 @@ impl Store {
         places: &Places,
         next: u64,
     ) {
+        #[cfg(feature = "store")]
+        {
+            self.now = time;
+        }
         self.rained += rain;
         if self.tiles.is_empty() {
             return;
@@ -507,7 +559,7 @@ impl Store {
                     *map.ids.get(&key)?,
                     tile.cells.len(),
                     tile,
-                    Rest::Still,
+                    (Rest::Still, false),
                 ))
             })
             .collect();
@@ -526,7 +578,11 @@ impl Store {
                 )
             })
             .collect();
-        for (key, gone, empty, stamp, rest) in ends {
+        for (key, gone, empty, stamp, (rest, _changed)) in ends {
+            #[cfg(feature = "store")]
+            if self.attached && _changed {
+                self.dirty.insert(key);
+            }
             self.held -= gone;
             self.last = self.last.max(stamp);
             let again = match rest {
@@ -739,11 +795,11 @@ impl Store {
                 debug_assert_eq!(tile.cells.len(), new.kept.len());
             } else {
                 let mut fresh = new.cells.into_iter().peekable();
-                let mut old: Vec<Option<Cell>> = std::mem::take(&mut tile.cells)
+                let mut old: Vec<Option<Cell>> = std::mem::take(&mut *tile.cells)
                     .into_iter()
                     .map(Some)
                     .collect();
-                tile.cells = Vec::with_capacity(new.kept.len());
+                tile.cells = Vec::with_capacity(new.kept.len()).into();
                 for (at, host) in new.kept {
                     let mine = |c: &Cell| (c.at, c.held.host) == (at, host);
                     let cell = fresh.next_if(mine).or_else(|| {

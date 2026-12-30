@@ -430,7 +430,7 @@ mod tests {
             .read_cube(after.root, super::super::address(key))?;
         let tile = bands::decode(&writer.site, key, saved)?;
         let mut patch = super::super::Patch::new(key, &writer.site, 0);
-        tile.archive.restore(&mut patch);
+        tile.archive.unwrap().restore(&mut patch);
         assert_eq!(patch.data[0].env.water.depth, 0.25);
         assert_eq!(
             cubes(&writer.read_clouds(&sky)?.unwrap()),

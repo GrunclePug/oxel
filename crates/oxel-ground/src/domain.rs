@@ -305,6 +305,10 @@ impl Domain {
         }
         let (wind, above) = (self.wind(), self.above.take());
         let (marks, tuning) = (self.bed.marks, self.soil_tuning());
+        // The outgoing atlas must publish the prints with their ground
+        // before moving the renderer's revision history to the new map.
+        #[cfg(feature = "store")]
+        self.bed.map.finish_store();
         // Same store, so that a renderer sees the old prints being removed.
         let mut imprints = std::mem::take(&mut self.bed.map.imprints);
         let mut fresh = Self::build_split(site, self.pickup, self.bed.map.split);

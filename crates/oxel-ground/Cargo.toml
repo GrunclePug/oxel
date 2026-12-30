@@ -9,7 +9,7 @@ publish.workspace = true
 repository.workspace = true
 
 [features]
-store = ["dep:oxel-chunks"]
+store = ["dep:oxel-chunks", "dep:miniz_oxide"]
 work = ["oxel-vehicle/work"]
 
 [[test]]
@@ -22,6 +22,7 @@ required-features = ["store"]
 
 [dependencies]
 serde.workspace = true
+miniz_oxide = { workspace = true, optional = true }
 postcard.workspace = true
 oxel-chunks = { workspace = true, features = ["disk"], optional = true }
 bytemuck.workspace = true
