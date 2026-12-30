@@ -84,6 +84,7 @@ struct Water {
     geo_var: f32,       // geometric normal variance computed in uniform control flow
     uv: vec2f,          // position in `behind`
     z: f32,             // reversed depth, as stored in `behind_z`
+    lift: f32,          // raster coverage lift above the physical water surface
 }
 // The image behind a transparent surface, and the whole image when finishing.
 @group(1) @binding(0) var behind: texture_2d<f32>;
@@ -715,6 +716,7 @@ struct Wet {
     @location(10) rim:vec2f,     // height of the floor on the wet side times its weight, weight
     @location(11) level:f32,     // before displacing the vertex with wind and wakes
     @location(12) jet:vec3f,     // direction over a lip and seconds since leaving it
+    @location(13) lift:f32,      // raster coverage lift above the physical surface
 }
 /// At the open side of a tank the next dry post may be metres below
 /// the floor. The triangle carries a cut through the water, down to the
@@ -865,7 +867,7 @@ fn wet_previous(c:PostCorner)->vec3f {
         let p=jet.p;
         return Wet(frame.view_proj*vec4f(p,1.),vec4f(p,depth),vec4f(0.,1.,0.,a.last.x),
             jet.normal,a.sediment*a.last.x,a.flow.xy,vec4f(0.),vec4f(0.),vec4f(0.),vec4f(0.),vec4f(0.),
-            vec2f(p.y-depth,1.),p.y,jet.axis_time);
+            vec2f(p.y-depth,1.),p.y,jet.axis_time,0.);
     }
     let a=weathered(post_of(c));
     let wet=wet_position(a);
@@ -880,7 +882,7 @@ fn wet_previous(c:PostCorner)->vec3f {
         a.water.xyz,a.sediment*liquid,a.flow.xy,
         land.mineral,land.label,land.snow,land.state,
         vec4f(land.p.w,land.normal.w,land.snow_cover,label_left(land.rest.xyz)),
-        wet_rim(a,depth,0.),a.point.y+a.point.w,vec3f(0.));
+        wet_rim(a,depth,0.),a.point.y+a.point.w,vec3f(0.),wet.w);
 }
 // The pixel at hand, for `bed_at`, and how far its neighbours are.
 var<private> wet_here:Wet;
@@ -1123,6 +1125,7 @@ fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32, geo_var:f32, le
     w.geo_var=geo_var*normal.w*normal.w;
     w.uv=s.clip.xy*frame.viewport.zw;
     w.z=s.clip.z;
+    w.lift=s.lift;
     return w;
 }
 @fragment fn wet_fs(s:Wet) -> @location(0) vec4f {
