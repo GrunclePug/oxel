@@ -483,6 +483,7 @@ impl Atlas {
             && let Some(request) = store.reads.active.get_mut(&tile(cell))
         {
             request.replaced.mark(local(cell));
+            self.imprints.replace_preview_cell(cell);
         }
     }
 

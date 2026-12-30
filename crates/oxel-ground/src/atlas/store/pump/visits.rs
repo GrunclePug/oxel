@@ -105,6 +105,10 @@ fn saved_tread(tile: &Tile, key: Key) -> [Texel; 3] {
     tread(&im, key)
 }
 
+fn cells(tile: &Tile) -> &[GroundCell] {
+    &tile.archive.as_ref().unwrap().exact.as_ref().unwrap().data
+}
+
 // A long contact can reach beyond the resident tiles. Flush saves such a
 // print over the sleeping ground while the reader still owns an older copy.
 fn overhang_after_prefetch(others: usize, in_flight: bool) -> io::Result<()> {
@@ -174,6 +178,74 @@ fn a_prefetch_cannot_undo_a_saved_overhanging_tyre_print() -> io::Result<()> {
     overhang_after_prefetch(CACHE - 1, false)?;
     overhang_after_prefetch(CACHE, false)?;
     overhang_after_prefetch(CACHE, true)
+}
+
+// A replacement discards the saved mark on its own base cell, as in
+// prints_made_during_a_cold_read_overlay_only_their_own_texels.
+fn replace_under_scuff(evict: bool, press: bool, overhang: bool) -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("replace");
+    let mut w = world(&path)?;
+    let map = &mut w.bed.map;
+    visit(map, A);
+    let old = Texel::new(-0.01, 0.75);
+    mark(map, A, 0, old);
+    map.sleep_tiles(Vec::new(), true);
+    leave(map);
+    store(map).flush()?;
+    assert_eq!(saved_tread(&store(map).writer.load(A)?, A)[0], old);
+    if evict {
+        map.imprints.set_capacity(0);
+    }
+    crate::imprint::flush(map, None, 1. / 60., 1. / 60., 0.);
+    assert_eq!(map.imprints.is_empty(), evict);
+    let cell = at(A).cell;
+    let other = Texel::new(-0.012, 0.5);
+    if overhang {
+        // A new mark on the sleeping tile keeps the display cache dirty.
+        prints::mark_cell(map, add(cell, 1, 0), 0, other);
+    } else {
+        visit(map, A);
+        assert!(!store(map).complete(A));
+        assert!(!store(map).reads.active[&A].is_physical());
+    }
+    let mut replacement = w.physics_cell(cell);
+    replacement.layer.soil[1] -= 0.125;
+    replacement.sync();
+    assert!(w.replace_cells(&[(cell, replacement)]));
+    let mut new = Texel::default();
+    if press {
+        new = Texel::new(-0.015, 0.5);
+        mark(&mut w.bed.map, A, 1, new);
+    }
+    w.flush_store()?;
+    let current = tread(w.imprints(), A);
+    drop(w);
+    let w = world(&path)?;
+    let disk = store(&w.bed.map).writer.load(A)?;
+    assert_eq!(cells(&disk)[0], replacement);
+    assert_eq!(current, [Texel::default(), new, Texel::default()]);
+    assert_eq!(saved_tread(&disk, A), current);
+    if overhang {
+        let mut im = Imprints::default();
+        im.load(A, disk.prints, CellMask::default());
+        assert_eq!(
+            prints::picture_at(&im, A)[crate::imprint::IMPRINT_TEXELS],
+            other
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn replacing_soil_clears_a_cached_or_evicted_scuff_but_keeps_new_presses() -> io::Result<()> {
+    for press in [false, true] {
+        for evict in [false, true] {
+            replace_under_scuff(evict, press, false)?;
+            replace_under_scuff(evict, press, true)?;
+        }
+    }
+    Ok(())
 }
 
 fn cancelled(keys: i128, visits: usize) -> io::Result<()> {
