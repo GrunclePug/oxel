@@ -179,6 +179,7 @@ impl Craft for Launch {
             .follow(boat, crew, places, swimmer);
     }
     fn place(&mut self, world: &mut Domain, mut at: Location, heading: f64) {
+        world.load_ground_at(at);
         let bed = world.sample(at);
         // On land it stands on its keel.
         at.local[1] = bed.height + bed.water.max(0.35);

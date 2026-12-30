@@ -23,7 +23,7 @@ mod pump;
 mod slot;
 pub use bands::{GroundQuantity, SheetBands};
 pub(crate) use far::{Active, quarter};
-pub use pump::Loading;
+pub use pump::{Loading, REVEAL_S};
 
 pub(super) struct PreviewPage(far::Page);
 
@@ -224,6 +224,8 @@ fn next_work(
 struct Writer {
     #[cfg(test)]
     disk: Mutex<()>,
+    #[cfg(test)]
+    deliver: Mutex<Option<pump::Deliver>>,
     db: WorldStore,
     cloud_band: oxel_chunks::Band,
     site: Site,
@@ -536,6 +538,8 @@ impl Store {
         let writer = Arc::new(Writer {
             #[cfg(test)]
             disk: Mutex::new(()),
+            #[cfg(test)]
+            deliver: Mutex::new(None),
             db,
             cloud_band,
             site,
@@ -677,6 +681,10 @@ impl Store {
         let guard = self.writer.state.lock().expect("store lock");
         self.record_wait(began);
         guard
+    }
+
+    pub(super) fn physical_complete(&self, key: Key) -> bool {
+        self.reads.active.get(&key).is_none_or(|r| !r.is_physical())
     }
 
     /// Whether the background writer can start a new commit now without
@@ -967,9 +975,10 @@ impl Atlas {
         if let Some(a) = self.dormant.remove(&key) {
             return Some(a);
         }
+        let now = self.now;
         let store = self.store.as_mut()?;
         let start = std::time::Instant::now();
-        let tile = store.wake(key);
+        let tile = store.wake(key, now);
         store.stats.load_time += start.elapsed();
         if tile.is_some() && !store.complete(key) {
             self.imprints.preview(key);
@@ -988,11 +997,12 @@ impl Atlas {
         if let Some(a) = self.dormant.remove(&key) {
             return (Some(a), None);
         }
+        let now = self.now;
         let Some(store) = self.store.as_mut() else {
             return (None, None);
         };
         let start = std::time::Instant::now();
-        let plan = store.wake_plan(key);
+        let plan = store.wake_plan(key, now);
         store.stats.load_time += start.elapsed();
         match plan {
             pump::Wake::None => (None, None),
@@ -1101,8 +1111,10 @@ impl Atlas {
             .active
             .iter()
             .any(|(k, read)| {
-                let t = &self.patches[self.ids[k]];
-                read.dirty(t) || self.imprints.dirty(*k)
+                self.ids
+                    .get(k)
+                    .is_some_and(|&i| read.dirty(&self.patches[i]))
+                    || self.imprints.dirty(*k)
             });
         let batch: Vec<_> = tiles
             .into_iter()
@@ -1543,22 +1555,24 @@ impl crate::Domain {
             struct DeferredPreview {
                 index: usize,
                 key: Key,
+                level: usize,
                 page: far::Page,
                 out: Option<(Arc<Archive>, Vec<GroundCell>)>,
             }
             let mut previews = Vec::new();
             let mut scuffs = Vec::new();
-            for (index, key, _) in deferred {
+            for (index, key, level) in deferred {
                 if let Some(page) = store.far.get(key).cloned() {
                     let _ = store.overview(key, &page);
                     previews.push(DeferredPreview {
                         index,
                         key,
+                        level,
                         page,
                         out: None,
                     });
                 } else {
-                    scuffs.push(key);
+                    scuffs.push((index, key, level));
                 }
             }
             let writer_site = &store.writer.site;
@@ -1570,10 +1584,21 @@ impl crate::Domain {
                         .preview_with_base(writer_site, item.key),
                 );
             });
+            // Stagger deferred outer rings deterministically by level (`RING_STAGGER_S`
+            // = 62.5 ms per coarser ring past level 1) so open_store does not refine
+            // every deferred tile on a single tick.
+            let due_for = |level: usize| {
+                map.now + REVEAL_S + pump::RING_STAGGER_S * level.saturating_sub(1) as f64
+            };
             for item in previews {
                 let (archive, base) = item.out.expect("preview built");
                 let weather_joined = map.weather.is_some() && map.patches[item.index].active;
-                store.defer_attach(item.key, Some(archive.clone()), weather_joined);
+                store.defer_attach(
+                    item.key,
+                    Some(archive.clone()),
+                    weather_joined,
+                    due_for(item.level),
+                );
                 map.imprints.preview(item.key);
                 found.push((
                     item.index,
@@ -1587,8 +1612,9 @@ impl crate::Domain {
                     Some(base),
                 ));
             }
-            for key in scuffs {
-                store.defer_attach(key, None, false);
+            for (index, key, level) in scuffs {
+                let weather_joined = map.weather.is_some() && map.patches[index].active;
+                store.defer_attach(key, None, weather_joined, due_for(level));
             }
             found.sort_unstable_by_key(|(i, _, _)| *i);
         }
@@ -2795,8 +2821,18 @@ fn staged_retirements_defer_live_captures_and_stay_reachable() -> io::Result<()>
             < 1e-6
     );
 
-    // Driving back immediately wakes the staged v2 state, never older disk v1.
+    // Driving back wakes on the staged v2 preview and reveals the staged v2
+    // state at `REVEAL_S` without hitting disk (never older disk v1).
+    let waits_before = map.store.as_ref().unwrap().waits.load(Ordering::Relaxed);
     let woken = map.ensure(left, 0);
+    assert!(!map.store.as_ref().unwrap().complete(left));
+    map.now += REVEAL_S;
+    map.finish_reads();
+    assert!(map.store.as_ref().unwrap().complete(left));
+    assert_eq!(
+        map.store.as_ref().unwrap().waits.load(Ordering::Relaxed),
+        waits_before
+    );
     assert_eq!(map.patches[woken].data[15], donor_v2.data[15]);
     // A further live edit in `left` (v3) then publishes with `right` once ready.
     map.patches[woken].data[15].layer.bed -= 0.125;
@@ -3131,9 +3167,7 @@ fn staged_retirements_merge_without_waiting_while_disk_stalls() -> io::Result<()
     let reopened = Store::open(site, &path, 3, 2, 1)?;
     let mut water_delta = 0.;
     for x in 0..=6 {
-        let saved = reopened
-            .read([x, 0])?
-            .expect("every merged tile durable");
+        let saved = reopened.read([x, 0])?.expect("every merged tile durable");
         if x <= 4 {
             let bed = saved.archive.as_ref().unwrap().exact.as_ref().unwrap().data[0]
                 .layer
@@ -3347,5 +3381,846 @@ fn stalled_pending_and_staged_tiles_all_save_on_quit() -> io::Result<()> {
         water_delta.abs() < 1e-12,
         "staged + live border transfer must balance on quit: {water_delta}"
     );
+    Ok(())
+}
+
+#[test]
+fn saved_drive_matches_across_reply_timing() -> io::Result<()> {
+    use std::sync::Condvar;
+
+    #[derive(Clone, Copy)]
+    enum Mode {
+        Immediate,
+        Delayed,
+        Reordered,
+        Late,
+    }
+
+    struct HeldReply {
+        key: Key,
+        result: io::Result<Tile>,
+        reply: Arc<std::sync::OnceLock<io::Result<Tile>>>,
+        ready_tick: usize,
+    }
+
+    struct HeldState {
+        tick: usize,
+        held: Vec<HeldReply>,
+    }
+
+    struct Controller {
+        state: Arc<(Mutex<HeldState>, Condvar)>,
+    }
+
+    impl Controller {
+        fn new(mode: Mode) -> (Self, pump::Deliver) {
+            let state = Arc::new((
+                Mutex::new(HeldState {
+                    tick: 0,
+                    held: Vec::new(),
+                }),
+                Condvar::new(),
+            ));
+            let inner = state.clone();
+            let hook: pump::Deliver = Arc::new(move |key, result, reply| {
+                let (lock, cv) = &*inner;
+                let mut guard = lock.lock().unwrap();
+                let tick = guard.tick;
+                match mode {
+                    Mode::Immediate => {
+                        let _ = reply.set(result);
+                    }
+                    Mode::Delayed => {
+                        guard.held.push(HeldReply {
+                            key,
+                            result,
+                            reply,
+                            ready_tick: tick + 3,
+                        });
+                    }
+                    Mode::Reordered => {
+                        // Reverse-key staggered release: odd keys arrive earlier than even keys.
+                        let extra = if (key[0] + key[1]).rem_euclid(2) == 0 {
+                            3
+                        } else {
+                            1
+                        };
+                        guard.held.push(HeldReply {
+                            key,
+                            result,
+                            reply,
+                            ready_tick: tick + extra,
+                        });
+                    }
+                    Mode::Late => {
+                        // Delayed past REVEAL_S (0.25 s = 7.5 ticks at 30 Hz).
+                        guard.held.push(HeldReply {
+                            key,
+                            result,
+                            reply,
+                            ready_tick: tick + 12,
+                        });
+                    }
+                }
+                cv.notify_all();
+            });
+            (Self { state }, hook)
+        }
+
+        fn advance_and_release(&self, tick: usize, mode: Mode, store: &Store) {
+            let (lock, cv) = &*self.state;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            if matches!(mode, Mode::Immediate) {
+                // Wait until all currently sent reads have finished in immediate mode.
+                let mut guard = lock.lock().unwrap();
+                guard.tick = tick;
+                while store
+                    .reads
+                    .active
+                    .values()
+                    .chain(store.reads.preview.values())
+                    .any(|r| r.reply_pending())
+                    && Instant::now() < deadline
+                {
+                    let (g, _) = cv.wait_timeout(guard, Duration::from_millis(2)).unwrap();
+                    guard = g;
+                }
+                return;
+            }
+            // Wait until every active read already sent to the reader has reached
+            // the delivery buffer before advancing `tick`, so OS scheduling jitter
+            // cannot push a `Delayed`/`Reordered` reply past `REVEAL_S`.
+            let mut guard = lock.lock().unwrap();
+            if matches!(mode, Mode::Delayed | Mode::Reordered) {
+                while store
+                    .reads
+                    .active
+                    .iter()
+                    .any(|(&k, r)| r.reply_pending() && !guard.held.iter().any(|h| h.key == k))
+                    && Instant::now() < deadline
+                {
+                    let (g, _) = cv.wait_timeout(guard, Duration::from_millis(2)).unwrap();
+                    guard = g;
+                }
+            }
+            guard.tick = tick;
+            if matches!(mode, Mode::Reordered) {
+                guard.held.sort_by_key(|a| std::cmp::Reverse(a.key));
+            }
+            let mut rest = Vec::new();
+            for item in guard.held.drain(..) {
+                if item.ready_tick <= tick {
+                    let _ = item.reply.set(item.result);
+                } else {
+                    rest.push(item);
+                }
+            }
+            guard.held = rest;
+        }
+
+        fn release_all(&self) {
+            let (lock, _) = &*self.state;
+            let mut guard = lock.lock().unwrap();
+            for item in guard.held.drain(..) {
+                let _ = item.reply.set(item.result);
+            }
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct StepTrace {
+        tick: usize,
+        active_tiles: usize,
+        dynamic_tiles: usize,
+        refreshed_cells: usize,
+        transferred_m3: u64,
+        moved_snow_m3: u64,
+        snow_swe_m3: u64,
+        water_m3: u64,
+        snow_steps: usize,
+        pos_cell: [i128; 2],
+        pos_local: [u64; 3],
+        rot: [u64; 4],
+    }
+
+    let terrain = |[x, z]: [f64; 2]| {
+        let slope = 0.015 * z + 0.008 * x.sin();
+        let puddle = (z - 12.).abs() < 6. && x.abs() < 8.;
+        crate::Column {
+            height: slope,
+            soil: [0., 0.15, 0.25, 0.],
+            moisture: 0.25,
+            water_level: puddle.then_some(slope + 0.04),
+            snow_depth: if !puddle { 0.10 } else { 0. },
+            snow_density: 260.,
+            steepest: 0.,
+            ..Default::default()
+        }
+    };
+
+    let dt = 1. / 30.;
+    let dir = tempfile::tempdir()?;
+    let seed_path = dir.path().join("seed");
+    {
+        let mut seed = crate::Domain::new_with_pickup(terrain);
+        seed.open_store(&seed_path, 116, 42, 1)?;
+        seed.set_weather(0., 3., false);
+        for tick in 0..75 {
+            seed.step(
+                dt,
+                crate::Controls {
+                    throttle: if tick < 65 { 0.85 } else { 0. },
+                    brake: tick >= 65,
+                    four_wheel_drive: true,
+                    ..Default::default()
+                },
+            );
+        }
+        seed.close_store()?;
+    }
+
+    let copy_slot = |from: &Path, to: &Path| -> io::Result<()> {
+        if from.is_dir() {
+            std::fs::create_dir_all(to)?;
+            for entry in std::fs::read_dir(from)? {
+                let entry = entry?;
+                let src = entry.path();
+                let dst = to.join(entry.file_name());
+                if src.is_dir() {
+                    std::fs::create_dir_all(&dst)?;
+                    for sub in std::fs::read_dir(&src)? {
+                        let sub = sub?;
+                        std::fs::copy(sub.path(), dst.join(sub.file_name()))?;
+                    }
+                } else {
+                    std::fs::copy(&src, &dst)?;
+                }
+            }
+        } else {
+            std::fs::copy(from, to)?;
+        }
+        Ok(())
+    };
+
+    struct RunOut {
+        traces: Vec<StepTrace>,
+        saved: Vec<(Key, Vec<u64>)>,
+        stats: Loading,
+        inv_before: crate::Inventory,
+        inv_after: crate::Inventory,
+    }
+
+    let run = |name: &str, mode: Mode| -> io::Result<RunOut> {
+        let slot = dir.path().join(name);
+        copy_slot(&seed_path, &slot)?;
+        let mut world = crate::Domain::new_with_pickup(terrain);
+        world.open_store(&slot, 116, 42, 1)?;
+        world.set_weather(0., 3., false);
+        let inv_before = world.inventory();
+        let (ctrl, hook) = Controller::new(mode);
+        let writer = world.bed.map.store.as_ref().unwrap().writer.clone();
+        *writer.deliver.lock().unwrap() = Some(hook);
+        if !matches!(mode, Mode::Immediate) {
+            writer.state.lock().unwrap().recent.clear();
+        }
+        let waits_before = world.loading().waits;
+        let mut traces = Vec::with_capacity(120);
+        for tick in 0..120 {
+            if let Some(store) = world.bed.map.store.as_ref() {
+                ctrl.advance_and_release(tick, mode, store);
+            }
+            // Second observer pans ahead, moves away during turnaround, then returns.
+            let obs_z = if tick < 55 {
+                10. + 0.45 * tick as f64
+            } else if tick < 75 {
+                80.
+            } else {
+                35. - 0.5 * (tick - 75) as f64
+            };
+            world.set_observers(&[Location::new(3.5, 0., obs_z)]);
+            let controls = if tick < 55 {
+                crate::Controls {
+                    throttle: 0.8,
+                    four_wheel_drive: true,
+                    ..Default::default()
+                }
+            } else if tick < 75 {
+                crate::Controls {
+                    brake: true,
+                    four_wheel_drive: true,
+                    ..Default::default()
+                }
+            } else {
+                crate::Controls {
+                    throttle: -0.65,
+                    four_wheel_drive: true,
+                    ..Default::default()
+                }
+            };
+            world.step(dt, controls);
+            // Simulate writer timing divergence at turnaround: in delayed/reordered
+            // runs, clear recent cache so returning tiles read from disk, while
+            // immediate keeps staged/recent tiles in memory.
+            if tick == 70 && !matches!(mode, Mode::Immediate) {
+                if !matches!(mode, Mode::Late) {
+                    ctrl.release_all();
+                }
+                world
+                    .bed
+                    .map
+                    .store
+                    .as_ref()
+                    .unwrap()
+                    .writer
+                    .state
+                    .lock()
+                    .unwrap()
+                    .recent
+                    .clear();
+            }
+            assert_eq!(
+                world.loading().waits,
+                waits_before,
+                "{name} tick {tick}: simulation tick waited on disk I/O"
+            );
+            let d = world.diagnostics();
+            let p = world.pose();
+            traces.push(StepTrace {
+                tick,
+                active_tiles: d.active_tiles,
+                dynamic_tiles: d.dynamic_tiles,
+                refreshed_cells: d.refreshed_cells,
+                transferred_m3: d.transferred_m3.to_bits(),
+                moved_snow_m3: d.moved_snow_m3.to_bits(),
+                snow_swe_m3: d.snow_swe_m3.to_bits(),
+                water_m3: d.water_m3.to_bits(),
+                snow_steps: d.snow_steps,
+                pos_cell: p.position.cell,
+                pos_local: p.position.local.map(f64::to_bits),
+                rot: p.orientation.map(f64::to_bits),
+            });
+        }
+        let stats = world.loading();
+        ctrl.release_all();
+        *writer.deliver.lock().unwrap() = None;
+        world.flush_store()?;
+        let inv_after = world.inventory();
+        world.close_store()?;
+        let (dormant, _) = world.bed.map.sleeping()?;
+        let mut saved: Vec<(Key, Vec<u64>)> = dormant
+            .iter()
+            .map(|(k, a)| {
+                let words = a
+                    .exact
+                    .as_ref()
+                    .map(|e| {
+                        e.data
+                            .iter()
+                            .flat_map(|c| {
+                                [
+                                    c.layer.bed.to_bits(),
+                                    c.env.water.depth.to_bits(),
+                                    c.env.snow_swe.to_bits(),
+                                    c.layer.rut.to_bits(),
+                                ]
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (k, words)
+            })
+            .collect();
+        saved.sort_unstable_by_key(|(k, _)| *k);
+        Ok(RunOut {
+            traces,
+            saved,
+            stats,
+            inv_before,
+            inv_after,
+        })
+    };
+
+    let imm = run("immediate", Mode::Immediate)?;
+    let del = run("delayed", Mode::Delayed)?;
+    let reo = run("reordered", Mode::Reordered)?;
+    let late = run("late", Mode::Late)?;
+
+    assert_eq!(imm.stats.late_reads, 0, "immediate had late reads");
+    assert_eq!(
+        del.stats.late_reads, 0,
+        "delayed within REVEAL_S had late reads"
+    );
+    assert_eq!(
+        reo.stats.late_reads, 0,
+        "reordered within REVEAL_S had late reads"
+    );
+    assert!(
+        late.stats.late_reads > 0,
+        "late mode must record late_reads > 0: {:?}",
+        late.stats
+    );
+    assert!(!late.saved.is_empty());
+    // Conserved world totals must balance even when replies arrive late past `due`.
+    assert!(
+        (late.inv_after.water_equivalent_m3() - late.inv_before.water_equivalent_m3()).abs() < 1e-4,
+        "late mode water imbalance: before={} after={}",
+        late.inv_before.water_equivalent_m3(),
+        late.inv_after.water_equivalent_m3()
+    );
+    for k in 0..4 {
+        assert!(
+            (late.inv_after.minerals_m3[k] - late.inv_before.minerals_m3[k]).abs() < 1e-4,
+            "late mode mineral {k} imbalance: before={} after={}",
+            late.inv_before.minerals_m3[k],
+            late.inv_after.minerals_m3[k]
+        );
+    }
+
+    for (label, other) in [("delayed", &del), ("reordered", &reo)] {
+        if let Some((a, b)) = imm
+            .traces
+            .iter()
+            .zip(other.traces.iter())
+            .find(|(a, b)| a != b)
+        {
+            panic!(
+                "first divergence immediate vs {label} at tick {}:\n  immediate: {a:?}\n  {label}: {b:?}",
+                a.tick
+            );
+        }
+        assert_eq!(
+            imm.saved.len(),
+            other.saved.len(),
+            "saved tile count differed vs {label}"
+        );
+        for ((ka, wa), (kb, wb)) in imm.saved.iter().zip(other.saved.iter()) {
+            assert_eq!(
+                (ka, wa),
+                (kb, wb),
+                "saved ground differed at {ka:?} vs {label}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn periodic_and_cloud_saves_do_not_install_before_due() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("due");
+    let site = |_: [f64; 2]| crate::Column::default();
+    let key = [40, 0];
+    let target = Location::at_cell(key[0] * SIDE as i128, 0);
+    {
+        let mut w = crate::Domain::new_empty(site);
+        w.open_store(&path, 116, 42, 1)?;
+        let slot = w.bed.map.ensure(key, 0);
+        w.bed.map.patches[slot].data[53].layer.bed -= 0.25;
+        w.bed.map.patches[slot].data[53].sync();
+        w.bed.map.patches[slot].data[53].env.water.depth = 0.5;
+        w.bed.map.patches[slot].touch_water(1, CellMask::ALL);
+        w.close_store()?;
+    }
+
+    // Subcase A: periodic save and cloud save before `due` leave the tile on
+    // its preview; advancing simulated time past `REVEAL_S` installs it at
+    // the same elapsed time across 30, 60 and 144 Hz.
+    for hz in [30u32, 60, 144] {
+        let copy = dir.path().join(format!("due-{hz}"));
+        std::fs::copy(&path, &copy)?;
+        let mut w = crate::Domain::new_empty(site);
+        w.open_store(&copy, 116, 42, 1)?;
+        let dt = 1. / f64::from(hz);
+        w.step_empty(dt, target);
+        // Wait for background reader so the reply IS ready in memory before `due`.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while w
+            .bed
+            .map
+            .store
+            .as_ref()
+            .unwrap()
+            .reads
+            .active
+            .get(&key)
+            .is_some_and(pump::Read::reply_pending)
+            && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(1));
+        }
+        // Trigger a periodic save and a cloud save while still before `due`.
+        w.bed.map.sleep_tiles(Vec::new(), true);
+        w.bed.map.store.as_mut().unwrap().air.force_due();
+        w.save_clouds(None);
+        w.bed.map.drain_deferred();
+        assert!(
+            !w.bed.map.store.as_ref().unwrap().complete(key),
+            "{hz} Hz: periodic/cloud save installed tile before due"
+        );
+        let preview_bed = w.bed.map.patches[w.bed.map.ids[&key]].data[53].layer.bed;
+        assert!(
+            (preview_bed + 0.25 / 64.).abs() < 1e-6,
+            "{hz} Hz: expected step-8 preview before due, got bed={preview_bed}"
+        );
+
+        // Advance past REVEAL_S -> installs at elapsed time ~REVEAL_S (not a tick count).
+        let mut elapsed = 0.;
+        let mut installed_at = None;
+        for _ in 0..((REVEAL_S / dt).ceil() as usize + 2) {
+            w.step_empty(dt, target);
+            elapsed += dt;
+            if w.bed.map.store.as_ref().unwrap().complete(key) {
+                installed_at = Some(elapsed);
+                break;
+            }
+        }
+        let at_s = installed_at.expect("tile did not install after REVEAL_S");
+        assert!(
+            at_s + 1e-9 >= REVEAL_S && at_s <= REVEAL_S + dt + 1e-9,
+            "{hz} Hz: installed at {at_s:.4} s instead of REVEAL_S={REVEAL_S}"
+        );
+        let cell = w.bed.map.patches[w.bed.map.ids[&key]].data[53];
+        assert!(
+            (cell.layer.bed + 0.25).abs() < 1e-6
+                && cell.env.water.depth > 0.5 / 64.
+                && (w.inventory().water_equivalent_m3() - 0.5 * CELL * CELL).abs() < 1e-6,
+            "{hz} Hz: exact ground did not install after due: bed={} depth={} inv={}",
+            cell.layer.bed,
+            cell.env.water.depth,
+            w.inventory().water_equivalent_m3()
+        );
+        w.close_store()?;
+    }
+
+    // Subcase B: explicit flush_store() before `due` DOES install immediately.
+    {
+        let copy = dir.path().join("due-flush");
+        std::fs::copy(&path, &copy)?;
+        let mut w = crate::Domain::new_empty(site);
+        w.open_store(&copy, 116, 42, 1)?;
+        w.step_empty(1. / 60., target);
+        assert!(!w.bed.map.store.as_ref().unwrap().complete(key));
+        w.flush_store()?;
+        assert!(w.bed.map.store.as_ref().unwrap().complete(key));
+        let cell = w.bed.map.patches[w.bed.map.ids[&key]].data[53];
+        assert!(
+            (cell.layer.bed + 0.25).abs() < 1e-6
+                && cell.env.water.depth > 0.1
+                && (w.inventory().water_equivalent_m3() - 0.5 * CELL * CELL).abs() < 1e-6,
+            "explicit flush_store did not install exact ground: bed={} depth={}",
+            cell.layer.bed,
+            cell.env.water.depth
+        );
+        w.close_store()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn preview_edits_survive_and_balance_on_reveal() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let dt = 1. / 60.;
+    let steps_to_reveal = (REVEAL_S / dt).ceil() as usize + 2;
+
+    // 1. Real rolling pickup tyre rut on a waking stored tile between wake and due.
+    {
+        let path = dir.path().join("rut");
+        let soil = |_: [f64; 2]| crate::Column {
+            soil: [0., 0.35, 0., 0.],
+            moisture: 0.2,
+            steepest: 0.,
+            ..Default::default()
+        };
+        let key = [0, 14];
+        {
+            let mut seed = crate::Domain::new_empty(soil);
+            seed.open_store(&path, 116, 42, 1)?;
+            let slot = seed.bed.map.ensure(key, 0);
+            // Distinct non-uniform edit on one corner so preview differs from exact.
+            seed.bed.map.patches[slot].data[0].layer.soil[1] -= 0.1;
+            seed.bed.map.patches[slot].data[0].sync();
+            seed.bed.map.patches[slot].touch(1);
+            seed.close_store()?;
+        }
+        let mut w = crate::Domain::new_with_pickup(soil);
+        // Narrow active window so the rolling truck enters `key` within REVEAL_S of wake.
+        let near = crate::Reach {
+            x: TILE,
+            z: TILE,
+            ..Default::default()
+        };
+        w.set_resolution(crate::Resolution {
+            adaptive: true,
+            fine: near,
+            half: near,
+            quarter: near,
+            eighth: near,
+        });
+        w.open_store(&path, 116, 42, 1)?;
+        let before_inv = w.inventory();
+        let mut rut_while_preview = false;
+        let mut revealed = false;
+        for _ in 0..360 {
+            w.step(
+                dt,
+                crate::Controls {
+                    throttle: 0.9,
+                    four_wheel_drive: true,
+                    ..Default::default()
+                },
+            );
+            let pending = !w.bed.map.store.as_ref().unwrap().complete(key);
+            if pending
+                && let Some(&slot) = w.bed.map.ids.get(&key)
+                && w.bed.map.patches[slot]
+                    .data
+                    .iter()
+                    .any(|c| c.layer.rut > 1e-4 && c.layer.passes > 0.)
+            {
+                rut_while_preview = true;
+            }
+            if rut_while_preview && !pending {
+                revealed = true;
+                break;
+            }
+        }
+        assert!(
+            rut_while_preview && revealed,
+            "expected real tyre rut before reveal and install after due \
+             (rut_while_preview={rut_while_preview}, revealed={revealed})"
+        );
+        // Keep the tile resident or check it directly: its tyre rut AND corner cut both survive.
+        let slot = w.bed.map.ensure(key, 0);
+        let max_rut = w.bed.map.patches[slot]
+            .data
+            .iter()
+            .map(|c| c.layer.rut)
+            .fold(0., f64::max);
+        assert!(max_rut > 1e-4, "tyre rut lost on reveal: max_rut={max_rut}");
+        assert!(
+            (w.bed.map.patches[slot].data[0].layer.soil[1] - 0.25).abs() < 0.02,
+            "saved corner edit lost on reveal: {}",
+            w.bed.map.patches[slot].data[0].layer.soil[1]
+        );
+        let after_inv = w.inventory();
+        for k in 0..4 {
+            assert!(
+                (after_inv.minerals_m3[k] - before_inv.minerals_m3[k]).abs() < 1e-5,
+                "mineral {k} imbalance after rut reveal: before={} after={}",
+                before_inv.minerals_m3[k],
+                after_inv.minerals_m3[k]
+            );
+        }
+        w.flush_store()?;
+        w.close_store()?;
+    }
+
+    // 2. Dug soil on a waking stored tile between wake and due.
+    {
+        let path = dir.path().join("dig");
+        let soil = |_: [f64; 2]| crate::Column {
+            soil: [0., 0.5, 0., 0.],
+            moisture: 0.15,
+            steepest: 0.,
+            ..Default::default()
+        };
+        let key = [20, 0];
+        let at = Location::at_cell(key[0] * SIDE as i128 + 8, 8);
+        {
+            let mut seed = crate::Domain::new_empty(soil);
+            seed.open_store(&path, 116, 42, 1)?;
+            let slot = seed.bed.map.ensure(key, 0);
+            seed.bed.map.patches[slot].data[0].layer.soil[1] -= 0.15;
+            seed.bed.map.patches[slot].data[0].sync();
+            seed.bed.map.patches[slot].touch(1);
+            seed.close_store()?;
+        }
+        let mut w = crate::Domain::new_empty(soil);
+        w.open_store(&path, 116, 42, 1)?;
+        w.step_empty(dt, at);
+        assert!(!w.bed.map.store.as_ref().unwrap().complete(key));
+        let before_inv = w.inventory();
+        let before_h = w.sample(at).height;
+        w.brush(
+            at,
+            crate::Brush {
+                tool: crate::Tool::Excavate,
+                radius: 0.45,
+                strength: 1.0,
+                ..Default::default()
+            },
+            dt,
+        );
+        let dug_h = w.sample(at).height;
+        assert!(before_h - dug_h > 0.005, "brush did not excavate");
+        assert!(!w.bed.map.store.as_ref().unwrap().complete(key));
+        for _ in 0..steps_to_reveal {
+            w.step_empty(dt, at);
+        }
+        assert!(w.bed.map.store.as_ref().unwrap().complete(key));
+        let after_h = w.sample(at).height;
+        assert!(
+            before_h - after_h > 0.004,
+            "dug soil lost on reveal: before={before_h} dug={dug_h} after={after_h}"
+        );
+        let after_inv = w.inventory();
+        let expected_sand = before_inv.minerals_m3[1] + w.diagnostics().edit_minerals_m3[1];
+        assert!(
+            (after_inv.minerals_m3[1] - expected_sand).abs() < 1e-6,
+            "sand balance error after dig reveal: got {} expected {expected_sand}",
+            after_inv.minerals_m3[1]
+        );
+        w.flush_store()?;
+        w.close_store()?;
+    }
+
+    // 3. Moving water on a waking stored tile between wake and due.
+    {
+        let path = dir.path().join("water");
+        let sloped = |[x, _]: [f64; 2]| crate::Column {
+            height: 0.05 * x,
+            soil: [0.; 4],
+            steepest: 0.,
+            ..Default::default()
+        };
+        let key = [20, 0];
+        let at = Location::at_cell(key[0] * SIDE as i128 + 10, 8);
+        {
+            let mut seed = crate::Domain::new_empty(sloped);
+            seed.open_store(&path, 116, 42, 1)?;
+            let slot = seed.bed.map.ensure(key, 0);
+            seed.bed.map.patches[slot].data[0].env.water.depth = 0.2;
+            seed.bed.map.patches[slot].touch_water(1, CellMask::ALL);
+            seed.close_store()?;
+        }
+        let mut w = crate::Domain::new_empty(sloped);
+        w.open_store(&path, 116, 42, 1)?;
+        w.step_empty(dt, at);
+        assert!(!w.bed.map.store.as_ref().unwrap().complete(key));
+        let before_water = w.inventory().water_equivalent_m3();
+        w.brush(
+            at,
+            crate::Brush {
+                tool: crate::Tool::PourWater,
+                radius: 0.6,
+                strength: 1.5,
+                ..Default::default()
+            },
+            0.05,
+        );
+        assert!(w.diagnostics().edit_water_m3 > 1e-4);
+        // Step halfway to reveal so water is actively flowing on the preview, then past reveal.
+        for _ in 0..steps_to_reveal {
+            w.step_empty(dt, at);
+        }
+        assert!(w.bed.map.store.as_ref().unwrap().complete(key));
+        let expected_water = before_water + w.diagnostics().edit_water_m3;
+        let after_water = w.inventory().water_equivalent_m3();
+        assert!(
+            (after_water - expected_water).abs() < 1e-6,
+            "water balance error after reveal: got {after_water} expected {expected_water}"
+        );
+        assert!(w.diagnostics().transferred_m3 > 0., "water did not move");
+        w.flush_store()?;
+        w.close_store()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn open_and_rescue_load_exact_ground_without_dropping_vehicle() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("place");
+    // Firm rock base with a sharp 0.5 m step in one half of the target tile so
+    // the step-8 preview differs from exact cell height by ~0.25 m without
+    // soft-sand wheel sinkage masking small height shifts.
+    let rock = |_: [f64; 2]| crate::Column {
+        soil: [0.; 4],
+        steepest: 0.,
+        ..Default::default()
+    };
+    let spot = Location::at_cell(24 * SIDE as i128 + 10, 8);
+    let spot_key = tile(spot.cell);
+    {
+        let mut seed = crate::Domain::new_empty(rock);
+        seed.open_store(&path, 116, 42, 1)?;
+        let slot = seed.bed.map.ensure(spot_key, 0);
+        for z in 0..SIDE {
+            for x in 0..SIDE / 2 {
+                let i = z * SIDE + x;
+                seed.bed.map.patches[slot].data[i].layer.bed -= 0.5;
+                seed.bed.map.patches[slot].data[i].sync();
+            }
+        }
+        seed.bed.map.patches[slot].touch(1);
+        let origin_slot = seed.bed.map.ensure([0, 0], 0);
+        for i in 0..32 {
+            seed.bed.map.patches[origin_slot].data[i].layer.bed -= 0.4;
+            seed.bed.map.patches[origin_slot].data[i].sync();
+        }
+        seed.bed.map.patches[origin_slot].touch(1);
+        seed.close_store()?;
+    }
+
+    let dt = 1. / 60.;
+    let before_reveal = (REVEAL_S / dt).floor() as usize - 2;
+    let across_reveal = 6usize;
+    let brake = crate::Controls {
+        brake: true,
+        ..Default::default()
+    };
+
+    // 1. Opening a world at an edited site: level-0 is synchronous in attach_store.
+    let mut w = crate::Domain::new_with_pickup(rock);
+    w.open_store(&path, 116, 42, 1)?;
+    assert!(w.bed.map.store.as_ref().unwrap().complete([0, 0]));
+    w.relocate(Location::ZERO, 0.);
+    // Step right up to just before REVEAL_S (while outer tiles are still previews),
+    // then step across REVEAL_S as outer tiles reveal.
+    for _ in 0..before_reveal {
+        w.step(dt, brake);
+    }
+    let y0 = w.pose().position.local[1];
+    for _ in 0..across_reveal {
+        w.step(dt, brake);
+    }
+    let y1 = w.pose().position.local[1];
+    assert!(
+        (y1 - y0).abs() < 0.002,
+        "pickup moved {:.4} m across outer reveal after open",
+        y1 - y0
+    );
+
+    // 2. Rescue / relocate onto a retired edited tile: load_ground_at loads exact ring.
+    w.bed
+        .map
+        .store
+        .as_ref()
+        .unwrap()
+        .writer
+        .state
+        .lock()
+        .unwrap()
+        .recent
+        .clear();
+    w.relocate(spot, 0.);
+    assert!(
+        w.bed.map.store.as_ref().unwrap().complete(spot_key),
+        "relocate left placement tile on preview"
+    );
+    for _ in 0..before_reveal {
+        w.step(dt, brake);
+    }
+    let y2 = w.pose().position.local[1];
+    for _ in 0..across_reveal {
+        w.step(dt, brake);
+    }
+    let y3 = w.pose().position.local[1];
+    assert!(
+        (y3 - y2).abs() < 0.002,
+        "pickup moved {:.4} m across reveal after relocate/rescue",
+        y3 - y2
+    );
+    w.close_store()?;
     Ok(())
 }

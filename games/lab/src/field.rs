@@ -786,6 +786,7 @@ impl Field {
                 self.crafts.push((card, craft));
                 self.crafts.len() - 1
             });
+        self.world.load_ground_at(at);
         self.crafts[i].1.place(&mut self.world, at, heading);
         self.retune();
         i
@@ -1349,6 +1350,7 @@ impl Field {
                 }
                 let (_, craft) = &mut self.crafts[self.helm];
                 let here = craft.show(&self.world);
+                self.world.load_ground_at(here.at);
                 craft.recover(&mut self.world, here.at, here.heading());
                 self.strokes.0.clear();
             }
@@ -1693,13 +1695,19 @@ impl Simulation for Field {
             .find_map(|(_, craft)| craft.run(&mut self.world, dt));
         if let Some(goes_on) = run {
             self.report.applied = goes_on.then_some(helm);
-            store_wait += self.world.store_wait_time().saturating_sub(store_wait_before);
+            store_wait += self
+                .world
+                .store_wait_time()
+                .saturating_sub(store_wait_before);
             self.report.store_wait_ms = store_wait.as_secs_f64() * 1000.;
             self.report.step_cpu_ms = began.elapsed().as_secs_f64() * 1000.;
             return goes_on;
         }
         if let Some(to) = self.crafts[self.helm].1.change() {
-            store_wait += self.world.store_wait_time().saturating_sub(store_wait_before);
+            store_wait += self
+                .world
+                .store_wait_time()
+                .saturating_sub(store_wait_before);
             self.travel(to);
             store_wait_before = self.world.store_wait_time();
         }
@@ -1802,7 +1810,10 @@ impl Simulation for Field {
         self.stir_clouds(dt);
         self.report.applied = Some(helm);
         self.due = self.features.coats.then_some(dt);
-        store_wait += self.world.store_wait_time().saturating_sub(store_wait_before);
+        store_wait += self
+            .world
+            .store_wait_time()
+            .saturating_sub(store_wait_before);
         self.report.store_wait_ms = store_wait.as_secs_f64() * 1000.;
         self.report.step_cpu_ms = began.elapsed().as_secs_f64() * 1000.;
         true

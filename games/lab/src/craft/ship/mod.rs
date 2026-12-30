@@ -942,6 +942,7 @@ impl Craft for Vessel {
         }
     }
     fn place(&mut self, world: &mut Domain, place: Location, heading: f64) {
+        world.load_ground_at(place);
         self.settle(home::home(), world, place, heading);
     }
     /// A new one from the works stands where the first one stood.

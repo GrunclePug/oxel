@@ -619,4 +619,90 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn person_and_rescue_on_stored_ground_stay_level_across_reveal() -> io::Result<()> {
+        let dir = tempdir()?;
+        let map = maps::find("grounds").unwrap();
+        let site = &map.sites[0];
+        let spot_person = Location::new(40., 0., 0.);
+        let spot_rescue = Location::new(-40., 0., 0.);
+        {
+            let mut seed = Field::pending(map, site, 42, None, Configuration::default());
+            seed.arrive(Files::at(dir.path(), None));
+            for spot in [spot_person, spot_rescue] {
+                seed.world.step_empty(STEP, spot);
+                let before = seed.world.sample(spot).height;
+                for _ in 0..8 {
+                    seed.world.brush(
+                        spot.translated([-1.5, 0., 0.]),
+                        Brush {
+                            tool: Tool::Excavate,
+                            radius: 0.7,
+                            strength: 1.5,
+                            ..Brush::default()
+                        },
+                        STEP,
+                    );
+                }
+                assert!(seed.world.sample(spot.translated([-1.5, 0., 0.])).height < before - 0.05);
+            }
+            seed.flush_ground()?;
+        }
+
+        let mut field = Field::pending(map, site, 42, None, Configuration::default());
+        field.arrive(Files::at(dir.path(), None));
+        field.command(vec![Command::Orders(Orders {
+            observer: None,
+            rain: 0.,
+            temperature: 17.,
+            wind: oxel_ground::Wind::default(),
+            passes: None,
+            tide: false,
+            stroke: None,
+            tool: Tool::Drive,
+            helm: Helm::default(),
+            paused: false,
+            tuning: false,
+            radius_m: 300.,
+            detail: 1,
+        })]);
+        // Place a person directly via `Field::put` onto an unvisited retired
+        // edited area (never pre-loaded by `relocate`), and verify stability across REVEAL_S.
+        let person = field.put(&FLEET[1], spot_person, 0.);
+        field.helm = person;
+        let before_reveal = (oxel_ground::REVEAL_S / STEP).floor() as usize - 2;
+        for _ in 0..before_reveal {
+            assert!(field.step(STEP));
+        }
+        let y0 = field.state().crafts[field.helm].at.local[1];
+        for _ in 0..8 {
+            assert!(field.step(STEP));
+        }
+        let y1 = field.state().crafts[field.helm].at.local[1];
+        assert!(
+            (y1 - y0).abs() < 0.002,
+            "person moved {:.4} m across reveal on stored ground",
+            y1 - y0
+        );
+        // Relocate the pickup to a separate retired edited spot and run
+        // `Command::Rescue`; verify stability across reveal.
+        field.helm = 0;
+        field.world.relocate(spot_rescue, 0.);
+        field.command(vec![Command::Rescue]);
+        for _ in 0..before_reveal {
+            assert!(field.step(STEP));
+        }
+        let p0 = field.world.pose().position.local[1];
+        for _ in 0..8 {
+            assert!(field.step(STEP));
+        }
+        let p1 = field.world.pose().position.local[1];
+        assert!(
+            (p1 - p0).abs() < 0.002,
+            "rescued pickup moved {:.4} m across reveal on stored ground",
+            p1 - p0
+        );
+        Ok(())
+    }
 }
