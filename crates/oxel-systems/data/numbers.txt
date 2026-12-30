@@ -16,7 +16,7 @@
    3 crates/oxel-boat/src/tuning.rs
   25 crates/oxel-boat/src/vessel.rs
    5 crates/oxel-boat/src/waves.rs
-  10 crates/oxel-bodies/src/bubble.rs
+  12 crates/oxel-bodies/src/bubble.rs
    5 crates/oxel-bodies/src/dig.rs
    1 crates/oxel-bodies/src/floor.rs
    4 crates/oxel-bodies/src/guest.rs
@@ -412,7 +412,7 @@
  146 crates/oxel-vehicle/src/fleet/sedan.rs
  147 crates/oxel-vehicle/src/fleet/sixwheeler.rs
   39 crates/oxel-vehicle/src/rigid/bed.rs
-  10 crates/oxel-vehicle/src/rigid/contact.rs
+  11 crates/oxel-vehicle/src/rigid/contact.rs
    1 crates/oxel-vehicle/src/rigid/dynamics.rs
    8 crates/oxel-vehicle/src/rigid/far.rs
   43 crates/oxel-vehicle/src/rigid/geometry.rs
