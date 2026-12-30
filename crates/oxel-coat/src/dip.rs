@@ -166,56 +166,57 @@ pub fn prepare_dip(coat: &mut Coat, motion: &Motion, bed: &impl Bed, dt: f64) ->
         coat.dipped_drift += speed * dt;
         coat.dipped_age += dt;
     }
-    if shifted < 0.25 * surface.pitch && !coat.wakes(motion, dt, RESTS) {
-        return skip;
-    }
-    // If the body barely moved since the last full scan, has not aged past the periodic full
-    // check (catching flooding at one end of a long stationary hull), and the ground/water
-    // surface under its middle did not move either, skip rescanning all tiles.
-    if let Some((_, was_turn, was_under)) = coat.dipped_at {
-        let dot_q = (0..4)
-            .map(|k| motion.turn[k] * was_turn[k])
-            .sum::<f64>()
-            .abs()
-            .min(1.);
-        let turned = 2. * (1. - dot_q * dot_q).max(0.).sqrt() * surface.reach;
-        let sliding = coat.any_ground && speed >= 0.01;
-        if !sliding
-            && coat.dipped_age < 2.
-            && shifted.max(coat.dipped_drift) + turned < 0.25 * surface.pitch
-        {
-            let now = bed.under(motion.at);
-            let levels = now.map_or([f64::NEG_INFINITY; 2], |u| {
-                [motion.at[1] + u.ground, motion.at[1] + u.water]
-            });
-            let same = (0..2).all(|k| {
-                (levels[k] == was_under[k])
-                    || (levels[k] - was_under[k]).abs() < 0.25 * surface.pitch
-            });
-            let washes = coat.any_water
-                && (coat.has_doses()
-                    || coat
-                        .dips
-                        .iter()
-                        .enumerate()
-                        .any(|(p, d)| d.water != 0 && coat.washable(p) & d.water != 0));
-            if same && !washes {
-                return skip;
+    let looks = (norm(motion.spin) * dt / ARC).ceil().clamp(1., LOOKS) as usize;
+    if let Some(depth) = coat.submerged.take() {
+        if surrounded(bed, motion.at, end.at, surface.reach, depth) {
+            // The masks are identical on every substep, including in a
+            // fast turn. Keep the same dice for the next splash.
+            for _ in 0..looks {
+                coat.count();
+            }
+            coat.submerged = Some(depth);
+            remember(coat, &end, bed);
+            return skip;
+        }
+    } else {
+        if shifted < 0.25 * surface.pitch && !coat.wakes(motion, dt, RESTS) {
+            return skip;
+        }
+        // If the body barely moved since the last full scan, has not aged past the periodic full
+        // check (catching flooding at one end of a long stationary hull), and the ground/water
+        // surface under its middle did not move either, skip rescanning all tiles.
+        if let Some((_, was_turn, was_under)) = coat.dipped_at {
+            let dot_q = (0..4)
+                .map(|k| motion.turn[k] * was_turn[k])
+                .sum::<f64>()
+                .abs()
+                .min(1.);
+            let turned = 2. * (1. - dot_q * dot_q).max(0.).sqrt() * surface.reach;
+            let sliding = coat.any_ground && speed >= 0.01;
+            if !sliding
+                && coat.dipped_age < 2.
+                && shifted.max(coat.dipped_drift) + turned < 0.25 * surface.pitch
+            {
+                let now = bed.under(motion.at);
+                let levels = now.map_or([f64::NEG_INFINITY; 2], |u| {
+                    [motion.at[1] + u.ground, motion.at[1] + u.water]
+                });
+                let same = (0..2).all(|k| {
+                    (levels[k] == was_under[k])
+                        || (levels[k] - was_under[k]).abs() < 0.25 * surface.pitch
+                });
+                let washes = coat.any_water
+                    && (coat.has_doses()
+                        || coat
+                            .dips
+                            .iter()
+                            .enumerate()
+                            .any(|(p, d)| d.water != 0 && coat.washable(p) & d.water != 0));
+                if same && !washes {
+                    return skip;
+                }
             }
         }
-    }
-    let looks = (norm(motion.spin) * dt / ARC).ceil().clamp(1., LOOKS) as usize;
-    if let Some(depth) = coat.submerged.take()
-        && surrounded(bed, motion.at, end.at, surface.reach, depth)
-    {
-        // The masks are identical on every substep, including in a
-        // fast turn. Keep the same dice for the next splash.
-        for _ in 0..looks {
-            coat.count();
-        }
-        coat.submerged = Some(depth);
-        remember(coat, &end, bed);
-        return skip;
     }
     let mut floor = std::mem::take(&mut coat.floor);
     let lowest = floor.look_swept(&surface, motion, &end, bed);

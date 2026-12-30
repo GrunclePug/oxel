@@ -813,3 +813,80 @@ fn spinning_no_slip_grid_contact_matches_spot_velocity_across_rates() {
         );
     }
 }
+
+#[test]
+fn submerged_coat_wakes_at_bank_on_slow_translation_across_rates() {
+    struct BankPool {
+        bed: Flat,
+        bank_x: Option<f64>,
+        reads: std::cell::Cell<usize>,
+    }
+    impl Bed for BankPool {
+        fn grid(&self) -> Option<(f64, [f64; 2])> {
+            Some((0.14, [0.; 2]))
+        }
+        fn under(&self, at: Vec3) -> Option<Under> {
+            self.reads.set(self.reads.get() + 1);
+            let mut under = self.bed.under(at)?;
+            if self.bank_x.is_some_and(|bx| at[0] > bx) {
+                under.water = f64::NEG_INFINITY;
+            }
+            Some(under)
+        }
+        fn top(&self, at: Vec3, deep: f32) -> (Stock, f32) {
+            self.bed.top(at, deep)
+        }
+        fn take(&mut self, at: Vec3, kg: [f64; STUFFS]) -> [f64; STUFFS] {
+            self.bed.take(at, kg)
+        }
+        fn give(&mut self, at: Vec3, velocity: Vec3, kg: [f64; STUFFS]) {
+            self.bed.give(at, velocity, kg);
+        }
+    }
+
+    let surf = surface(&Mesh::drum(0.44, 0.28, 0.04), 0.04);
+    for hz in [30u32, 60, 144] {
+        let dt = 1. / f64::from(hz);
+        let mut coat = Coat::new(surf.clone(), Base::RUBBER);
+        let mut pool = BankPool {
+            bed: Flat {
+                water: 2.,
+                ..Flat::soil(Stuff::Mud, 0.)
+            },
+            bank_x: None,
+            reads: 0.into(),
+        };
+        let mut motion = Motion {
+            at: [0., 1., 0.],
+            velocity: [0.5, 0., 0.],
+            ..Motion::default()
+        };
+        let mut gone = Vec::new();
+        let mut refreshed = false;
+        for _ in 0..2 * hz {
+            pool.reads.set(0);
+            dip(&mut coat, &motion, &mut pool, dt);
+            coat.step(&motion, &DAMP, dt, &mut gone);
+            motion = motion.after(dt);
+            if coat.is_calm(&motion, &DAMP, dt) && pool.reads.get() > 1 {
+                refreshed = true;
+                break;
+            }
+        }
+        assert!(
+            refreshed,
+            "submerged wheel should sleep and refresh at {hz} Hz before bank"
+        );
+        pool.bank_x = Some(motion.at[0] + 0.05);
+        dip(&mut coat, &motion, &mut pool, dt);
+        assert!(
+            coat.stats().dipped_texels > 0,
+            "slow 0.5 m/s submerged coat missed bank on first step at {hz} Hz"
+        );
+        coat.step(&motion, &DAMP, dt, &mut gone);
+        assert!(
+            !coat.is_calm(&motion, &DAMP, dt),
+            "coat must wake once bank exposes edge at {hz} Hz"
+        );
+    }
+}
