@@ -68,10 +68,11 @@
    1 crates/oxel-cloth/src/touch.rs
   12 crates/oxel-cloth/src/weave.rs
    9 crates/oxel-coat-render/src/lib.rs
-  53 crates/oxel-coat/src/coat.rs
-   4 crates/oxel-coat/src/dip.rs
-   4 crates/oxel-coat/src/dust.rs
+  72 crates/oxel-coat/src/coat.rs
+   6 crates/oxel-coat/src/dip.rs
+   3 crates/oxel-coat/src/dust.rs
    1 crates/oxel-coat/src/shapes.rs
+   2 crates/oxel-coat/src/splash.rs
   27 crates/oxel-coat/src/surface.rs
    2 crates/oxel-coat/src/touch.rs
  250 crates/oxel-divide/src/alluvium.rs
@@ -155,10 +156,11 @@
    1 crates/oxel-ground/src/contact/dry.rs
   16 crates/oxel-ground/src/debris.rs
    9 crates/oxel-ground/src/debris/blown.rs
-  48 crates/oxel-ground/src/debris/film.rs
+  50 crates/oxel-ground/src/debris/film.rs
   58 crates/oxel-ground/src/debris/haze.rs
   28 crates/oxel-ground/src/debris/roost.rs
   27 crates/oxel-ground/src/debris/snow.rs
+   1 crates/oxel-ground/src/debris/stuck.rs
   17 crates/oxel-ground/src/debris/water.rs
    4 crates/oxel-ground/src/domain.rs
   19 crates/oxel-ground/src/dynamics.rs
@@ -468,7 +470,8 @@
    5 games/lab/src/craft/bolts.rs
    6 games/lab/src/craft/bumps.rs
   99 games/lab/src/craft/cargo.rs
-   7 games/lab/src/craft/coats.rs
+   8 games/lab/src/craft/coats.rs
+   8 games/lab/src/craft/coats/ford.rs
    1 games/lab/src/craft/exhibit.rs
   55 games/lab/src/craft/hands.rs
    3 games/lab/src/craft/mod.rs
