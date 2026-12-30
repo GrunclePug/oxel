@@ -10,7 +10,7 @@ const SUN_FINISH: &str = include_str!("sun_finish.wgsl");
 #[derive(Clone)]
 pub(super) struct Compiled {
     passes: [RenderPipeline; 3],
-    wide: Option<RenderPipeline>,
+    wide: Option<[RenderPipeline; 2]>,
     shadow: Option<[RenderPipeline; 2]>,
     half: bool,
 }
@@ -27,7 +27,7 @@ struct SunFilter {
 
 struct HalfFilter {
     light: [TextureView; 2],
-    wide: (RenderPipeline, BindGroup),
+    wide: [(RenderPipeline, BindGroup); 2],
     direct: Option<(RenderPipeline, [BindGroup; 2])>,
 }
 
@@ -147,7 +147,12 @@ impl Filter {
             make_pass("Diffuse filter medium", "medium"),
             make_pass("Diffuse filter finish", "finish"),
         ];
-        let wide = half.then(|| make_pass("Diffuse filter wide", "wide"));
+        let wide = half.then(|| {
+            [
+                make_pass("Diffuse filter wide", "wide"),
+                make_pass("Diffuse filter wider", "wider"),
+            ]
+        });
         let shadow = full.then(|| {
             let shadow_code = format!(
                 "const FULL=true;\n{}\n{}",
@@ -267,11 +272,12 @@ impl Filter {
             ]
         });
         let (fine_group, medium_group, wide_stage, finish_input) =
-            if let (Some(hl), Some(wide_pipe)) = (&half_light, compiled.wide) {
+            if let (Some(hl), Some([wide_pipe, wider_pipe])) = (&half_light, compiled.wide) {
                 let fg = bind_wave(&fine, &hl[0]);
                 let mg = bind_wave(&medium, &hl[1]);
                 let wg = bind_wave(&wide_pipe, &hl[0]);
-                (fg, mg, Some((wide_pipe, wg)), &hl[1])
+                let wrg = bind_wave(&wider_pipe, &hl[1]);
+                (fg, mg, Some([(wide_pipe, wg), (wider_pipe, wrg)]), &hl[0])
             } else {
                 let fg = bind_wave(&fine, light);
                 let mg = bind_wave(&medium, scene.normals);
@@ -535,8 +541,15 @@ impl Filter {
             label: "Diffuse wide",
             target: &h.light[1],
             restore: None,
-            pipeline: &h.wide.0,
-            group: &h.wide.1,
+            pipeline: &h.wide[0].0,
+            group: &h.wide[0].1,
+        });
+        let wider = self.half.as_ref().map(|h| Stage {
+            label: "Diffuse wider",
+            target: &h.light[0],
+            restore: None,
+            pipeline: &h.wide[1].0,
+            group: &h.wide[1].1,
         });
         [
             direct,
@@ -557,6 +570,7 @@ impl Filter {
                 group: &self.passes[1].1,
             }),
             wide,
+            wider,
             Some(Stage {
                 label: "Diffuse finish",
                 target: colour,
