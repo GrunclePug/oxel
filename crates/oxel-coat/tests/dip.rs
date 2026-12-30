@@ -719,3 +719,97 @@ fn a_submerged_wheel_washes_clean_and_sleeps_until_it_surfaces() {
         assert!(coat.stats().awake > 0);
     }
 }
+
+#[test]
+fn spinning_no_slip_grid_contact_matches_spot_velocity_across_rates() {
+    struct PinBed {
+        grid: bool,
+        flat: Flat,
+    }
+    impl Bed for PinBed {
+        fn grid(&self) -> Option<(f64, [f64; 2])> {
+            self.grid.then_some((0.016, [0.008; 2]))
+        }
+        fn under(&self, at: Vec3) -> Option<Under> {
+            let ground = if at[0].abs() < 0.008 && at[2].abs() < 0.008 {
+                -at[1]
+            } else {
+                -1. - at[1]
+            };
+            Some(Under {
+                ground,
+                water: f64::NEG_INFINITY,
+                flow: [0.; 3],
+                murk: [0.; 4],
+            })
+        }
+        fn top(&self, at: Vec3, deep: f32) -> (Stock, f32) {
+            self.flat.top(at, deep)
+        }
+        fn take(&mut self, at: Vec3, kg: [f64; STUFFS]) -> [f64; STUFFS] {
+            self.flat.take(at, kg)
+        }
+        fn give(&mut self, at: Vec3, velocity: Vec3, kg: [f64; STUFFS]) {
+            self.flat.give(at, velocity, kg);
+        }
+    }
+
+    let mut mesh = Mesh::block([0.16, 0.02, 0.04], 0.04);
+    let probe = Surface::new(&mesh.corners, &mesh.triangles, 0.02);
+    let anchor = probe
+        .spots
+        .iter()
+        .filter(|s| s.area > 0. && s.out[1] < -0.99)
+        .min_by(|a, b| {
+            a.at[0]
+                .total_cmp(&b.at[0])
+                .then(a.at[2].abs().total_cmp(&b.at[2].abs()))
+        })
+        .expect("bottom corner spot")
+        .at;
+    for c in &mut mesh.corners {
+        c[0] -= anchor[0];
+        c[2] -= anchor[2];
+    }
+    let surf = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, 0.02));
+    assert!(
+        surf.spots.iter().any(|s| s.area > 0.
+            && s.out[1] < -0.99
+            && s.at[0].abs() < 1e-4
+            && s.at[2].abs() < 1e-4),
+        "anchor spot must lie on the Y rotation axis"
+    );
+    for hz in [30u32, 60, 144] {
+        let dt = 1. / f64::from(hz);
+        let mut grid_coat = Coat::new(surf.clone(), Base::RUBBER);
+        let mut plain_coat = Coat::new(surf.clone(), Base::RUBBER);
+        let mut grid_bed = PinBed {
+            grid: true,
+            flat: Flat::soil(Stuff::Mud, 0.35),
+        };
+        let mut plain_bed = PinBed {
+            grid: false,
+            flat: Flat::soil(Stuff::Mud, 0.35),
+        };
+        let motion = Motion {
+            at: [0., 0.005, 0.],
+            spin: [0., 15., 0.],
+            ..Motion::default()
+        };
+        let mut grid_took = 0.;
+        let mut plain_took = 0.;
+        for _ in 0..32 {
+            grid_took += dip(&mut grid_coat, &motion, &mut grid_bed, dt).took[Stuff::Mud as usize];
+            plain_took +=
+                dip(&mut plain_coat, &motion, &mut plain_bed, dt).took[Stuff::Mud as usize];
+        }
+        assert_eq!(
+            plain_took, 0.,
+            "no-slip non-grid contact must not transfer soil at {hz} Hz"
+        );
+        assert_eq!(
+            grid_took, 0.,
+            "no-slip grid contact must match spot velocity (0 m/s) at {hz} Hz, took {grid_took:.6} kg"
+        );
+    }
+}

@@ -425,18 +425,34 @@ pub fn finish_dip(
                             hit.parts = was.ground & !hit.new.ground;
                             let mut stay = was.ground & hit.new.ground;
                             if stay != 0 {
-                                let tile_at = hand.place(surface.balls[place].0);
-                                let slides = norm(velocity(&hand.motion, tile_at)) * span / SLIDES;
-                                let slide_p = 1. - (-slides).exp();
-                                if slide_p >= 1. {
-                                    hit.parts |= stay;
-                                } else if slide_p > 0. {
+                                if hand.motion.spin == [0.; 3] {
+                                    let tile_at = hand.place(surface.balls[place].0);
+                                    let slides =
+                                        norm(velocity(&hand.motion, tile_at)) * span / SLIDES;
+                                    let slide_p = 1. - (-slides).exp();
+                                    if slide_p >= 1. {
+                                        hit.parts |= stay;
+                                    } else if slide_p > 0. {
+                                        while stay != 0 {
+                                            let bit_i = stay.trailing_zeros() as usize;
+                                            stay &= stay - 1;
+                                            let spot = place * TEXELS + bit_i;
+                                            let dice = chance([hand.tick, spot as u32, 50, 0]);
+                                            if f64::from(dice) < slide_p {
+                                                hit.parts |= 1u64 << bit_i;
+                                            }
+                                        }
+                                    }
+                                } else {
                                     while stay != 0 {
                                         let bit_i = stay.trailing_zeros() as usize;
                                         stay &= stay - 1;
                                         let spot = place * TEXELS + bit_i;
+                                        let spot_at = hand.place(surface.spots[spot].at);
+                                        let slides =
+                                            norm(velocity(&hand.motion, spot_at)) * span / SLIDES;
                                         let dice = chance([hand.tick, spot as u32, 50, 0]);
-                                        if f64::from(dice) < slide_p {
+                                        if f64::from(dice) < 1. - (-slides).exp() {
                                             hit.parts |= 1u64 << bit_i;
                                         }
                                     }
