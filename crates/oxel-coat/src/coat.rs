@@ -924,6 +924,7 @@ impl Coat {
         for tile in &mut self.tiles {
             tile.warmer = true;
             tile.still = None;
+            tile.beaded = 0;
         }
     }
     pub fn stats(&self) -> Stats {

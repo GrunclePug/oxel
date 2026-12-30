@@ -1106,3 +1106,27 @@ fn breaking_and_dripping_clod_keeps_its_bound_water_share() {
         "clod bound-water share dropped from {ref_ratio:.4} to {got_ratio:.4} while dripping"
     );
 }
+
+/// Changing habits.beads via tune must clear cached beaded bits immediately.
+#[test]
+fn tune_clears_beaded_so_wet_pinned_reaches_higher_film() {
+    let surf = surface(&Mesh::block([0.2, 0.04, 0.2], 0.04), 0.02);
+    let mut coat = Coat::new(surf.clone(), Base::PAINT);
+    let spot = surf
+        .spots
+        .iter()
+        .position(|s| s.area > 0. && s.out[1] > 0.99)
+        .expect("top spot") as u32;
+    assert!(coat.wet_pinned(spot, 100_000) > 0);
+    assert!(coat.is_spot_beaded(spot));
+    let before = coat.water(spot);
+    let mut habits = *coat.habits();
+    habits.beads *= 2.;
+    coat.tune(&Base::PAINT, &habits);
+    let added = coat.wet_pinned(spot, 100_000);
+    assert!(
+        added > 0 && coat.water(spot) > 1.8 * before,
+        "stale beaded bit blocked wet_pinned after doubling habits.beads (before={before}, after={}, added={added})",
+        coat.water(spot),
+    );
+}
