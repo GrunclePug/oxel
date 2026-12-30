@@ -35,12 +35,30 @@ pub(super) type Deliver = Arc<dyn Fn(Key, io::Result<Tile>, Reply) + Send + Sync
 
 struct QueueState {
     active: VecDeque<Request>,
+    /// Length at which requests that nobody waits for any more are thrown out.
+    sweep_at: usize,
     preview: VecDeque<Request>,
     closed: bool,
 }
 
-/// Priority queue for background disk reads: active reads are unbounded and
-/// always served before bounded `ahead()` prefetches.
+/// Shortest queue of active reads that is searched for cancelled ones.
+const SWEEP: usize = 256;
+
+impl QueueState {
+    /// Whoever drives to and fro past a slow disk cancels reads that have not begun.
+    /// They go here, so that the queue holds at most twice what is still wanted.
+    fn add_active(&mut self, req: Request) {
+        if self.active.len() >= self.sweep_at {
+            self.active
+                .retain(|(_, reply)| Arc::strong_count(reply) > 1);
+            self.sweep_at = SWEEP.max(2 * self.active.len());
+        }
+        self.active.push_back(req);
+    }
+}
+
+/// Priority queue for background disk reads: active reads that somebody waits for
+/// are never refused, and served before bounded `ahead()` prefetches.
 struct ReaderQueue {
     state: Mutex<QueueState>,
     wake: Condvar,
@@ -51,6 +69,7 @@ impl ReaderQueue {
         Arc::new(Self {
             state: Mutex::new(QueueState {
                 active: VecDeque::new(),
+                sweep_at: SWEEP,
                 preview: VecDeque::new(),
                 closed: false,
             }),
@@ -63,7 +82,7 @@ impl ReaderQueue {
         if s.closed {
             return false;
         }
-        s.active.push_back(req);
+        s.add_active(req);
         self.wake.notify_one();
         true
     }
@@ -74,7 +93,7 @@ impl ReaderQueue {
             return false;
         }
         s.preview.retain(|(_, reply)| !Arc::ptr_eq(reply, &req.1));
-        s.active.push_back(req);
+        s.add_active(req);
         self.wake.notify_one();
         true
     }
@@ -656,4 +675,32 @@ fn promote_active_deduplicates_preview_and_close_releases_waiters() {
     assert_eq!(Arc::strong_count(&read.reply), 1);
     read.offer_active([3, 4], &queue);
     assert!(read.reply.get().is_some_and(Result::is_err));
+}
+
+#[test]
+fn cancelled_reads_do_not_pile_up_behind_a_stopped_reader() {
+    let queue = ReaderQueue::new();
+    let mut wanted = Vec::new();
+    for i in 0..20 * SWEEP {
+        let mut read = Read::pending(0.);
+        read.offer_active([i as i128, 0], &queue);
+        if i % 40 == 0 {
+            wanted.push(read);
+        }
+    }
+    let queued = queue.state.lock().unwrap().active.len();
+    assert!(
+        queued <= SWEEP.max(2 * wanted.len()),
+        "{queued} requests wait for {} readers",
+        wanted.len()
+    );
+    // None of those that somebody waits for is lost, and they keep their order.
+    let mut left = std::iter::from_fn(|| {
+        let mut s = queue.state.lock().unwrap();
+        s.active.pop_front()
+    })
+    .filter(|(_, reply)| Arc::strong_count(reply) > 1)
+    .map(|(key, _)| key[0]);
+    assert!((0..wanted.len()).all(|n| left.next() == Some(40 * n as i128)));
+    assert!(left.next().is_none());
 }
