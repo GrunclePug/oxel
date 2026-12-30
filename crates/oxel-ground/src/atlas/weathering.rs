@@ -665,7 +665,6 @@ impl Weathering {
         since.until = Until::At(self.now.clone(), self.clock);
         t.sky = Some(since);
         t.edits += 1;
-        t.bed_changed();
         t.fresh = Fresh::ALL;
     }
     /// One cell of ground that nobody works on.

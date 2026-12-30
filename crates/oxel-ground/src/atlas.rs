@@ -308,9 +308,6 @@ pub struct Patch {
     pub loads: CellMask,
     /// What the banks know of the shape of this ground.
     pub(crate) lay: Option<Box<crate::dynamics::Lay>>,
-    /// Which bed the sand solver last saw, including the snow on top.
-    #[serde(skip)]
-    pub(crate) bed_rev: u64,
     /// The last change that was more than moving water.
     solid: Revision,
     /// What share of its look the soil of a cell has changed at most since a
@@ -465,7 +462,6 @@ impl Patch {
             lay: None,
             sky: None,
             stands: Vec::new(),
-            bed_rev: 0,
             solid: Default::default(),
             unseen: Default::default(),
             unseen_water: Default::default(),
@@ -623,7 +619,6 @@ impl Patch {
             return;
         }
         self.stands.clear();
-        self.bed_changed();
         self.fresh = Fresh::ALL;
         self.pace.stir(CellMask::ALL);
         if level > self.level {
@@ -868,16 +863,11 @@ impl Patch {
         self.pace.holds = holds.map(|h| h.with(volume, silt));
         false
     }
-    /// Even a change too small to show can put a face over the sand threshold.
-    pub(crate) fn bed_changed(&mut self) {
-        self.bed_rev = self.bed_rev.wrapping_add(1);
-    }
     pub fn touch_cells(&mut self, epoch: u64, edited: CellMask) {
         if self.split.is_some() {
             self.dirty.extend(edited);
         }
         self.solid.mark(epoch, edited);
-        self.bed_changed();
         self.fresh.mark(edited);
         self.touch_water(epoch, edited);
     }
@@ -887,7 +877,6 @@ impl Patch {
     pub fn touch_silt(&mut self, epoch: u64, edited: CellMask, by: f64) {
         /// Half a step of an 8 bit colour.
         const SHOWS: f64 = 1. / 512.;
-        self.bed_changed();
         if by > 0. {
             self.fresh.mark(edited);
             self.unseen.0 += by;
@@ -1020,7 +1009,6 @@ impl Patch {
             stamp: epoch,
             source: None,
         };
-        self.bed_changed();
         (self.unseen, self.unseen_water) = Default::default();
         self.pace.stir(CellMask::ALL);
         self.altered = true;

@@ -92,7 +92,6 @@ impl Interval {
             return;
         }
         debug_assert_eq!(t.level, 0);
-        t.bed_changed();
         for c in &mut t.data {
             self.advance(c);
         }

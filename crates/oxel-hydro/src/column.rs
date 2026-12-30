@@ -132,27 +132,7 @@ pub(crate) fn impulse_fraction(m: f64, vx: f64, vz: f64, impulse: [f64; 2]) -> f
     share
 }
 
-/// Shields threshold on a level sand bed, per unit water density.
-#[inline]
-fn critical_shear(diameter: f64, gravity: f64) -> f64 {
-    let relative = GRAIN_KG_M3 / WATER_DENSITY - 1.;
-    0.05 * relative * gravity * diameter
-}
-
 impl Column {
-    /// Largest absolute grade covered by [`Self::still_on_mild_bed`].
-    pub const MILD_GRADE: f64 = 0.25;
-
-    /// In water at least 100 grains deep the logarithmic drag is below
-    /// 1/200. On a grade of at most 1 in 4 the threshold is still above
-    /// half its level value. Most of a wake is weaker.
-    #[inline]
-    pub fn still_on_mild_bed(&self, diameter: f64, gravity: f64) -> bool {
-        let w = &self.water;
-        let speed2 = w.vx * w.vx + w.vz * w.vz;
-        w.depth >= 100. * diameter && speed2 <= 100. * critical_shear(diameter, gravity)
-    }
-
     /// Loose sand rolling over a metre of bed per second, m²/s, along
     /// X or Z. The signed fall is positive towards the positive axis.
     /// Adapted from Smart in doi:10.1080/02626660109492804, eqs. 23–24.
@@ -170,11 +150,14 @@ impl Column {
         let relative = GRAIN_KG_M3 / WATER_DENSITY - 1.;
         // Shields number on level sand, corrected for the submerged
         // angle of repose. Only local skin friction starts the grains.
-        let critical = critical_shear(diameter, gravity);
+        let critical = 0.05 * relative * gravity * diameter;
         if self.soil[1] <= 0. || self.snow_depth > 0. || w.depth <= 0. || u == 0. {
             return 0.;
         }
-        if fall.abs() <= Self::MILD_GRADE && self.still_on_mild_bed(diameter, gravity) {
+        // In water at least 100 grains deep the logarithmic drag is
+        // below 1/200. On a grade of at most 1 in 4 the threshold is
+        // still above half its level value. Most of a wake is weaker.
+        if w.depth >= 100. * diameter && fall.abs() <= 0.25 && speed2 <= 100. * critical {
             return 0.;
         }
         let drag = bed_drag(w.depth, diameter / 12.);
