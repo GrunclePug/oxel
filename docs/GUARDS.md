@@ -243,6 +243,7 @@ Run these with the simulation profile of nextest.
 | oxel-plants-render | `palm_fronds_keep_their_ends_when_the_lens_moves` | All fronds retain their length and number from the nearest to the last level. |
 | oxel-plants-render | `outer_pine_shoots_change_one_at_a_time` | A sprig on the outline keeps its size. Its needles replace its sheet at the same distance, spread across several distances around the tree. |
 | oxel-ground-render | `a_detached_frond_does_not_move_with_the_trunk` | Moving the stem a metre carries an attached frond with it. After release the same motion must leave its centre within half a pixel. |
+| oxel-ground-render | `fallen_wood_reflects_the_sky_when_wet` | Change the reflected sky over shaded wood at a grazing angle. Dry wood returns little blue light and a film of rain restores the reflection. |
 | oxel-ground-render | `natural_ground_uses_the_selected_shader_folder` | Load a separate set of shaders. The grass and asphalt must come from that set too. |
 | oxel-ground-render | `the_eye_still_adapts_over_a_dim_coast`, `a_climb_at_night_has_no_flash` | Check the neutral gain at 10° sun and every kilometre through the fade to space, with controls for manual exposure, night, high sun and spacecraft sun overrides. |
 | oxel-ground-render | `small_clouds_have_folds_at_the_same_radius`, `fading_the_detail_does_not_change_the_mean` | At the same distance from each size of curled cloud core, density must vary by more than 15 levels out of 255. Round bumps varied by less than two. Check the mean as detail fades. |
