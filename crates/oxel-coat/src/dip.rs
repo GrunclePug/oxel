@@ -130,6 +130,16 @@ pub struct PreparedDip {
     looks: usize,
     end: Motion,
     pre_scanned: bool,
+    rescan: bool,
+}
+
+impl PreparedDip {
+    /// Discard pre-scanned crossings and bed grid when an earlier part mutated
+    /// overlapping columns, so [`finish_dip`] re-samples the live bed instead.
+    pub fn rescan(&mut self) {
+        self.pre_scanned = false;
+        self.rescan = true;
+    }
 }
 
 /// Let a thing trade matter with what it dips into over `dt` seconds.
@@ -154,6 +164,7 @@ pub fn prepare_dip(coat: &mut Coat, motion: &Motion, bed: &impl Bed, dt: f64) ->
         looks: 0,
         end,
         pre_scanned: false,
+        rescan: false,
     };
     if dt <= 0. {
         return skip;
@@ -337,6 +348,7 @@ pub fn prepare_dip(coat: &mut Coat, motion: &Motion, bed: &impl Bed, dt: f64) ->
         looks,
         end,
         pre_scanned,
+        rescan: false,
     }
 }
 
@@ -355,6 +367,9 @@ pub fn finish_dip(
     let mut gave = [0u64; STUFFS];
     let surface = coat.surface().clone();
     let mut floor = std::mem::take(&mut coat.floor);
+    if prep.rescan {
+        floor.look_swept(&surface, motion, &prep.end, bed);
+    }
     let mut dipped = std::mem::take(&mut coat.dipped);
     let span = dt / prep.looks as f64;
     let (mut scanned, mut touched) = (0, 0);
