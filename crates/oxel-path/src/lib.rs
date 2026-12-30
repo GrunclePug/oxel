@@ -638,11 +638,17 @@ impl Bounce {
                 Some(composite(true)),
                 Some(TextureFormat::Rgba8Unorm.into()),
             ];
+            let direct_bgl = Self::direct_bind_group_layout(device, spec);
+            let direct_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some("Diffuse direct"),
+                bind_group_layouts: &[Some(&direct_bgl)],
+                immediate_size: 0,
+            });
             let direct_pipe = pipeline(
                 device,
                 &RenderPipelineDescriptor {
                     label: Some("Diffuse direct"),
-                    layout: None,
+                    layout: Some(&direct_layout),
                     vertex: VertexState {
                         module: &module,
                         entry_point: Some("triangle"),
@@ -705,6 +711,77 @@ impl Bounce {
             },
         );
         (bounce_pipe, None)
+    }
+
+    fn direct_bind_group_layout(device: &Device, spec: PipelineSpec) -> BindGroupLayout {
+        let entry = |binding, ty| BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::FRAGMENT,
+            ty,
+            count: None,
+        };
+        let uniform = BindingType::Buffer {
+            ty: BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let storage_ro = BindingType::Buffer {
+            ty: BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let storage_rw = BindingType::Buffer {
+            ty: BufferBindingType::Storage { read_only: false },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let tex_2d = |sample_type, multisampled| BindingType::Texture {
+            sample_type,
+            view_dimension: TextureViewDimension::D2,
+            multisampled,
+        };
+        let float = TextureSampleType::Float { filterable: false };
+        let mut entries = vec![
+            entry(0, uniform),
+            entry(
+                1,
+                BindingType::AccelerationStructure {
+                    vertex_return: false,
+                },
+            ),
+            entry(2, tex_2d(TextureSampleType::Depth, false)),
+            entry(3, tex_2d(float, false)),
+            entry(4, tex_2d(float, false)),
+            // Binding 5 is the caller's material storage buffer, which `mask()` may read.
+            entry(5, storage_ro),
+        ];
+        if spec.guided {
+            entries.extend([
+                entry(6, storage_ro),
+                entry(
+                    7,
+                    BindingType::Texture {
+                        sample_type: float,
+                        view_dimension: TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                ),
+                entry(8, tex_2d(float, true)),
+                entry(9, tex_2d(TextureSampleType::Depth, true)),
+            ]);
+        }
+        entries.extend([
+            entry(10, tex_2d(float, false)),
+            entry(11, uniform),
+            entry(12, storage_ro),
+        ]);
+        if spec.filtered {
+            entries.extend([entry(14, storage_ro), entry(15, storage_rw)]);
+        }
+        device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Diffuse direct"),
+            entries: &entries,
+        })
     }
 
     fn create(
@@ -821,19 +898,19 @@ impl Bounce {
                 resources.extend(world.iter().map(Buffer::as_entire_binding));
             }
             // Half-res indirect (`bounce_half`) omits MSAA coverage (8, 9);
-            // full-res direct (`direct_light`) omits materials (5), next_samples (13), and chart (16).
+            // full-res direct (`direct_light`) omits next_samples (13) and chart (16).
             let bounce_skip: &[usize] = if half { &[8, 9] } else { &[] };
             let first = make_subset(&pipeline, label, &resources, bounce_skip, true);
             let direct_first = direct_pipeline
                 .as_ref()
-                .map(|dp| make_subset(dp, Some("Diffuse direct"), &resources, &[5, 13], false));
+                .map(|dp| make_subset(dp, Some("Diffuse direct"), &resources, &[13], false));
             if h.world.is_some() {
                 resources.swap(14, 15);
             }
             resources.swap(12, 13);
             let second = make_subset(&pipeline, label, &resources, bounce_skip, true);
             if let (Some(dp), Some(df)) = (direct_pipeline, direct_first) {
-                let ds = make_subset(&dp, Some("Diffuse direct"), &resources, &[5, 13], false);
+                let ds = make_subset(&dp, Some("Diffuse direct"), &resources, &[13], false);
                 direct_stage = Some((dp, [df, ds]));
             }
             vec![first, second]
