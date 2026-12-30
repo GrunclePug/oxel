@@ -567,9 +567,11 @@ struct Shapes {
 #[derive(Clone)]
 struct Pipelines {
     cover: RenderPipeline,
+    /// Depth-only prepass for 1-sample G-buffer undergrowth (cutout, solid).
+    cover_gbuffer: [RenderPipeline; 2],
     /// Behind that, and for what is not cut out.
     lit: [RenderPipeline; 2],
-    gbuffer: [RenderPipeline; 2],
+    gbuffer: RenderPipeline,
     shadow: [RenderPipeline; 2],
     reflected: Option<RenderPipeline>,
     pick: ComputePipeline,
@@ -1164,6 +1166,12 @@ impl Actors for Floor {
         };
         use CompareFunction::{Equal, GreaterEqual, LessEqual};
         let light = target(ColorWrites::ALL);
+        let gbuf_depth = GBUFFER_TARGETS.map(|t| {
+            t.map(|s| ColorTargetState {
+                write_mask: ColorWrites::empty(),
+                ..s
+            })
+        });
         self.look = Some(checked(kit.gpu, "Forest floor", || {
             let step = |label, entry| {
                 compute(
@@ -1197,6 +1205,18 @@ impl Actors for Floor {
                     GreaterEqual,
                     true,
                 ),
+                cover_gbuffer: ["floor_cover_gbuf_fs", "floor_solid_shadow_fs"].map(|entry| {
+                    make(
+                        "Cover of plants (G-buffer)",
+                        kit.scene,
+                        "floor_vs",
+                        entry,
+                        &gbuf_depth,
+                        1,
+                        GreaterEqual,
+                        true,
+                    )
+                }),
                 lit: [
                     make(
                         "Plants", kit.scene, "floor_vs", "floor_fs", &light, SAMPLES, Equal, false,
@@ -1212,18 +1232,16 @@ impl Actors for Floor {
                         true,
                     ),
                 ],
-                gbuffer: ["floor_gbuf_fs", "floor_solid_gbuf_fs"].map(|entry| {
-                    make(
-                        "Plants (G-buffer)",
-                        kit.scene,
-                        "floor_gbuf_vs",
-                        entry,
-                        &GBUFFER_TARGETS,
-                        1,
-                        GreaterEqual,
-                        true,
-                    )
-                }),
+                gbuffer: make(
+                    "Plants (G-buffer)",
+                    kit.scene,
+                    "floor_gbuf_vs",
+                    "floor_gbuf_fs",
+                    &GBUFFER_TARGETS,
+                    1,
+                    Equal,
+                    false,
+                ),
                 shadow: ["floor_shadow_fs", "floor_solid_shadow_fs"].map(|entry| {
                     make(
                         "Shade of plants",
@@ -1493,9 +1511,11 @@ impl Actors for Floor {
             return;
         };
         for solid in [true, false] {
-            pass.set_pipeline(&look.gbuffer[usize::from(solid)]);
+            pass.set_pipeline(&look.cover_gbuffer[usize::from(solid)]);
             self.draw(pass, 0, |shapes, kind| shapes.solid[kind] == solid);
         }
+        pass.set_pipeline(&look.gbuffer);
+        self.draw(pass, 0, |_, _| true);
     }
 }
 /// What [`Actors::grow`] gets of a frame.

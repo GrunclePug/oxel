@@ -396,6 +396,7 @@ mod tests {
             "unblocked_at(",
             "sun_rays(",
             "sky_irradiance(",
+            "sky_ambient(",
             "style_sky(",
             "style_air(",
             "drops_light(",
@@ -683,7 +684,13 @@ mod tests {
             "ray_meets(",
         ];
         let lit = include_str!("../shaders/lit.wgsl");
-        for name in ["light_gbuf", "shade_gbuf", "gbuffer_out", "gbuffer_glazed"] {
+        for name in [
+            "light_gbuf",
+            "shade_gbuf",
+            "gbuffer_out",
+            "gbuffer_glazed",
+            "ground_gbuffer_out",
+        ] {
             let body = fn_body(lit, name);
             for call in forbidden {
                 assert!(

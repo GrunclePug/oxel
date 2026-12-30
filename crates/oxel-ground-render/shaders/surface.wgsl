@@ -571,13 +571,19 @@ fn ground_at(s:Land)->Ground {
     let flat_y=vec3f(g.dy.x,0.,g.dy.z);
     let sx=dpdx(s.snow.xy);
     let sy=dpdy(s.snow.xy);
-    g.snow_fit=chart_fit(vec3f(sx.x,0.,sx.y),vec3f(sy.x,0.,sy.y),flat_x,flat_y,vec3f(0.,1.,0.),facing);
-    return rained_on(exposed(s,face.xyz,afar_seen(g)));
+    g=afar_seen(g);
+    g.snow_fit=0.;
+    if g.snow>0.001 || face.y<0.65 {
+        g.snow_fit=chart_fit(vec3f(sx.x,0.,sx.y),vec3f(sy.x,0.,sy.y),flat_x,flat_y,vec3f(0.,1.,0.),facing);
+    }
+    return rained_on(exposed(s,face.xyz,g));
 }
 /// The same with the drops of rain that have just fallen there.
 fn rained_on(dry:Ground)->Ground {
     var g=dry;
-    g.rained=drops_spot(g.p,g.pixel);
+    let share=frame.weather[2].w;
+    if share<=0. { g.rained=0.; return g; }
+    if share<0.002 { g.rained=share; } else { g.rained=drops_spot(g.p,g.pixel); }
     if g.rained>0. {
         g.fills=max(g.wet,mix(1.,rain_fills(g.mineral,g.packed),g.soil));
         // Water on the grains alone makes sand half as bright (Angstrom 1925).
@@ -626,7 +632,7 @@ fn with_history(c:PostCorner)->Land {
 @fragment fn land_gbuf_fs(s:Land) -> GbufferOut {
     let g=ground_at(s);
     let brush=brush_at(g.p);
-    return gbuffer_out(ground_material(g),g.p,s.previous.xyz,s.clip.xy,s.previous.w>0.5,brush);
+    return ground_gbuffer_out(ground_material(g),g.p,s.previous.xyz,s.clip.xy,s.previous.w>0.5,brush);
 }
 struct Printed {
     @location(0) colour:vec4f,
@@ -686,7 +692,7 @@ fn relief_hit(s:Land)->vec4f {
     let brush=brush_at(g.p);
     let m=ground_material(g);
     let hit=relief_hit(s);
-    let out=gbuffer_out(m,g.p,s.previous.xyz+hit.xyz,s.clip.xy,s.previous.w>0.5,brush);
+    let out=ground_gbuffer_out(m,g.p,s.previous.xyz+hit.xyz,s.clip.xy,s.previous.w>0.5,brush);
     return PrintedGbuf(out.colour,out.motion,out.normal,out.albedo,out.mirror,hit.w);
 }
 @vertex fn ground_shadow(c:PostCorner) -> @builtin(position) vec4f {

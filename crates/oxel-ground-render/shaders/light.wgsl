@@ -90,6 +90,14 @@ fn incident_uv(n:vec3f)->vec2f {
     let size=vec2f(textureDimensions(sky_integral));
     return ((0.5*oct+0.5)*(size-1.)+0.5)/size;
 }
+/// Sky irradiance without vehicle aperture blockers, for rough ground whose diffuse
+/// occlusion is already traced by the path pass.
+fn sky_ambient(n:vec3f)->vec3f {
+    let a=irradiance_term(incident_uv(n),0);
+    var whole=a.rgb;
+    if frame.globe.w>0. { whole=globe_irradiance(whole,n); }
+    return whole;
+}
 fn sky_irradiance(p:vec3f,n:vec3f,outer:vec3f,owner:u32)->vec3f {
     let uv=incident_uv(n);
     let layer=0;

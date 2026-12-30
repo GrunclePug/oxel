@@ -710,12 +710,11 @@ fn floor_material(s:FloorOut)->Material {
 @fragment fn floor_fs(s:FloorOut)->@location(0) vec4f {
     return shade_solid(floor_material(s),s.p,1.);
 }
-@fragment fn floor_gbuf_fs(s:FloorOut)->GbufferOut {
-    let m=floor_material(s);
+/// Depth-only prepass for 1-sample G-buffer undergrowth cutouts.
+@fragment fn floor_cover_gbuf_fs(s:FloorOut) {
     if floor_covers(s)<0.5 { discard; }
-    return gbuffer_out(m,s.p,s.previous.xyz,s.clip.xy,s.previous.w>0.9999,1.);
 }
-@fragment fn floor_solid_gbuf_fs(s:FloorOut)->GbufferOut {
+@fragment fn floor_gbuf_fs(s:FloorOut)->GbufferOut {
     return gbuffer_out(floor_material(s),s.p,s.previous.xyz,s.clip.xy,s.previous.w>0.9999,1.);
 }
 
