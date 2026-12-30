@@ -19,9 +19,9 @@ use oxel_plants::{
 use std::sync::LazyLock;
 
 pub static PLAN: Plan = Plan {
-    cover,
+    cover: Some(cover),
     holds: Some(holds),
-    single: Vec::new,
+    single: None,
     ground,
     far: None,
     site,
@@ -488,5 +488,32 @@ mod tests {
             assert_eq!(fast_cell, ref_cell, "ground mismatch at {cell:?}");
             assert_eq!(fast_steep, ref_steep, "steepest mismatch at {cell:?}");
         }
+    }
+
+    #[test]
+    fn divide_road_spills_gravel_raggedly() {
+        // 0.8 m outside the graded track edge (~2.7 m from centre), gravel share varies
+        // irregularly along the road rather than cutting off along a straight line.
+        let (mut lo, mut hi) = (1.0_f64, 0.0_f64);
+        for k in -40..40 {
+            let z = f64::from(k);
+            if (10.0..23.0).contains(&z) {
+                continue;
+            }
+            let Some([mid, _]) = LAND.track_at(z) else {
+                continue;
+            };
+            let col = LAND.column(cell([mid + 2.75, z]));
+            let sum: f64 = col.soil.iter().sum();
+            if sum > 0.05 {
+                let g = col.soil[0] / sum;
+                lo = lo.min(g);
+                hi = hi.max(g);
+            }
+        }
+        assert!(
+            hi - lo > 0.12,
+            "Divide road edge gravel should vary raggedly (lo={lo:.3}, hi={hi:.3})"
+        );
     }
 }

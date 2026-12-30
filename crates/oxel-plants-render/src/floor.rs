@@ -235,7 +235,7 @@ struct Trees {
 }
 impl Trees {
     fn new(plan: &Plan, lush: Lush) -> Self {
-        let single = (plan.single)().into_iter().map(|(tree, at, yaw)| Stem {
+        let single = plan.single_trees().into_iter().map(|(tree, at, yaw)| Stem {
             name: Name {
                 tile: grove::tile_of(at),
                 place: u32::MAX,
@@ -735,9 +735,6 @@ mod tests {
         }
     }
 
-    fn no_cover(_: Location) -> Option<Cover> {
-        None
-    }
     fn gravel_site(_: Location) -> Site {
         let mut s = Site::of(
             &Column {
@@ -752,9 +749,9 @@ mod tests {
         s
     }
     const GRAVEL: Plan = Plan {
-        cover: no_cover,
+        cover: None,
         holds: None,
-        single: || vec![],
+        single: None,
         ground: |_| 0.,
         far: None,
         site: gravel_site,
@@ -890,9 +887,9 @@ mod tests {
         )
     }
     const MEADOW: Plan = Plan {
-        cover,
+        cover: Some(cover),
         holds: None,
-        single: || vec![],
+        single: None,
         ground: |_| 0.,
         far: None,
         site,

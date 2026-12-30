@@ -75,10 +75,10 @@
    2 crates/oxel-coat/src/splash.rs
   27 crates/oxel-coat/src/surface.rs
    2 crates/oxel-coat/src/touch.rs
- 250 crates/oxel-divide/src/alluvium.rs
+ 259 crates/oxel-divide/src/alluvium.rs
   16 crates/oxel-divide/src/cascades.rs
    3 crates/oxel-divide/src/lattice.rs
- 103 crates/oxel-divide/src/lib.rs
+ 107 crates/oxel-divide/src/lib.rs
    7 crates/oxel-divide/src/season.rs
  178 crates/oxel-divide/src/surface.rs
   36 crates/oxel-divide/src/survey.rs
@@ -259,8 +259,8 @@
    5 crates/oxel-plants/src/around.rs
   11 crates/oxel-plants/src/beam.rs
   65 crates/oxel-plants/src/bits.rs
- 159 crates/oxel-plants/src/floor.rs
-  59 crates/oxel-plants/src/floor/lay.rs
+ 168 crates/oxel-plants/src/floor.rs
+  61 crates/oxel-plants/src/floor/lay.rs
   31 crates/oxel-plants/src/floor/meadow.rs
   22 crates/oxel-plants/src/floor/noise.rs
    9 crates/oxel-plants/src/forest/drawn.rs
@@ -510,7 +510,7 @@
   41 games/lab/src/maps/firs.rs
  215 games/lab/src/maps/grounds.rs
   69 games/lab/src/maps/grounds/contact.rs
- 380 games/lab/src/maps/lake.rs
+ 385 games/lab/src/maps/lake.rs
  132 games/lab/src/maps/lakeside.rs
  147 games/lab/src/maps/mod.rs
  232 games/lab/src/maps/playground.rs

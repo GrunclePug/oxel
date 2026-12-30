@@ -424,8 +424,9 @@ pub fn column(at: [f64; 2]) -> Column {
             asphalt = paved(lane.max(circle).max((YARD[0] - x.abs()).min(z - YARD[1])));
         }
         sand *= 1. - ramp * (1. - smooth(-1., 3., z));
-        gravel =
-            gravel.max(ramp * (1. - smooth(ROAD + 0.5, ROAD + 2.5, side)) * smooth(1., -1., z));
+        let stray = 1.8 * hills(at, 5.2, 73) + 0.8 * bumps(at, 1.9, 74);
+        let outer = (ROAD + 2.4 + stray).clamp(ROAD + 1.0, ROAD + 4.2);
+        gravel = gravel.max(ramp * (1. - smooth(ROAD + 0.25, outer, side)) * smooth(1., -1., z));
     }
     for (k, middle) in [MEADOW, PAD].into_iter().enumerate() {
         let r = (x - middle[0]).hypot(z - middle[1]);

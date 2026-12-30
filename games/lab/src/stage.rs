@@ -1785,4 +1785,192 @@ mod tests {
             assert!(stems > 5000 && shapes < 400 && megabytes < 256);
         }
     }
+
+    /// Adding graded stones on top of dense Divide and Lake meadows must stay safely
+    /// under `FLOOR_ROOM` (262144) picked plants at 5120x1440 quality 2.
+    #[test]
+    #[ignore = "5120x1440 GPU FLOOR_ROOM probe; run explicitly with --ignored"]
+    fn floor_picked_stays_within_room_on_divide_and_lake() {
+        use oxel_ground::Mesh;
+        use oxel_ground_render::{Actors, camera::Orbit};
+        use std::time::{Duration, Instant};
+        use wgpu::{BufferDescriptor, BufferUsages, MapMode, PollType};
+
+        const FLOOR_ROOM: u32 = 262_144;
+        let gpu = Gpu::new(&Instance::default(), None)
+            .expect("a graphics driver, which may be Mesa's lavapipe");
+        let size = [5120, 1440];
+        let target = oxel_ground_render::offscreen(&gpu.device, size);
+        let view = target.create_view(&Default::default());
+        let read = gpu.device.create_buffer(&BufferDescriptor {
+            label: Some("floor picked readback"),
+            size: 16,
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        for (map_key, site_key, views) in [
+            (
+                "divide",
+                "route",
+                &[([0., -4.], 0.0_f64), ([0., 50.], 0.25)][..],
+            ),
+            (
+                "lake",
+                "slip",
+                &[([-5., -45.], 0.0_f64), ([-12., -35.], 0.4)][..],
+            ),
+        ] {
+            let opts = Options::parse_from([
+                "test",
+                "--map",
+                map_key,
+                "--site",
+                site_key,
+                "--quality",
+                "2",
+            ]);
+            let site = opts.site().unwrap();
+            let mut field = Field::new(opts.map, site, 42, opts.craft);
+            field.command(vec![drives(0.)]);
+            field.step(1. / 60.);
+            let mut report = field.state();
+            let crafts = report.crafts.clone();
+            let mut desk = Desk::new(&opts, site, &crafts[0]);
+            report.features.undergrowth = true;
+            report.features.occlusion = false;
+            let mut stage = Stage::in_style(
+                &gpu,
+                size,
+                TextureFormat::Rgba8Unorm,
+                &desk,
+                looks::style(desk.look),
+                false,
+            )
+            .expect("stage");
+            stage.patient = true;
+            stage
+                .cast
+                .features(&stage.renderer.kit(&gpu), false, true)
+                .expect("undergrowth features");
+            let sky = oxel_ground_render::Skylight {
+                day: None,
+                clouds: Default::default(),
+                pace: 1.,
+                blows: Vec::new(),
+                changes: None,
+                habit: Default::default(),
+                look: Default::default(),
+                snow: 0.,
+                shroud: None,
+                eye: Location::ZERO,
+                time: 0.,
+            };
+            let lately = oxel_ground::sky::Lately::default();
+            let sea = oxel_ground::wind_sea::WindSea::new(0., 0., 320., 9.81);
+            let mut mesh = Mesh::default();
+            let mut peak = 0u32;
+            for &([x, z], yaw) in views {
+                let ground_y = field.world.sample(Location::new(x, 0., z)).height;
+                let target_loc = Location::new(x, ground_y + 1.8, z);
+                let pose = TruckPose {
+                    position: target_loc,
+                    orientation: [0., 0., 0., 1.],
+                    ..TruckPose::default()
+                };
+                field.world.mesh(target_loc, 900., 2, &mut mesh);
+                let camera = Orbit {
+                    target: target_loc,
+                    yaw,
+                    pitch: 0.14,
+                    range: 5.5,
+                    following: false,
+                    align: false,
+                    ..Orbit::default()
+                };
+                let lens = camera.lens(mesh.anchor, size, 0.);
+                desk.camera = camera;
+                // Draw once to stream tiles around this view, wait, then draw & readback.
+                for step in 0..2 {
+                    if step == 1
+                        && let Some(carpet) = stage.cast.carpet.as_mut()
+                    {
+                        carpet.stand(Instant::now() + Duration::from_secs(15));
+                    }
+                    let settings = oxel_ground_render::Settings {
+                        picture: *desk.picture,
+                        ..Default::default()
+                    };
+                    let scene = Scene {
+                        lens: &lens,
+                        mesh: &mesh,
+                        particles: &[],
+                        imprints: None,
+                        foam: &[],
+                        swell: None,
+                        wakes: &[],
+                        churns: &[],
+                        flames: &[],
+                        globe: None,
+                        settings,
+                    };
+                    let mut commands = gpu.device.create_command_encoder(&Default::default());
+                    stage
+                        .draw(
+                            &gpu,
+                            &mut commands,
+                            &view,
+                            &desk,
+                            Picture {
+                                report: &report,
+                                crafts: &crafts,
+                                woods: report.woods.as_ref(),
+                                tree_coats: &[],
+                                things: None,
+                                pose,
+                                scene,
+                                sky: sky.clone(),
+                                lately: &lately,
+                                sea: (&sea, Flow::default()),
+                            },
+                        )
+                        .expect("stage draw");
+                    if step == 1 {
+                        let counts_buf = stage
+                            .cast
+                            .carpet
+                            .as_ref()
+                            .and_then(|c| Actors::picked_totals(&c.floor))
+                            .expect("floor picked_totals buffer");
+                        commands.copy_buffer_to_buffer(counts_buf, 0, &read, 0, 16);
+                    }
+                    gpu.queue.submit([commands.finish()]);
+                }
+                let slice = read.slice(..);
+                let (tx, rx) = std::sync::mpsc::channel();
+                slice.map_async(MapMode::Read, move |r| {
+                    let _ = tx.send(r);
+                });
+                let _ = gpu.device.poll(PollType::wait_indefinitely());
+                rx.recv().unwrap().unwrap();
+                let mapped = slice.get_mapped_range().expect("mapped floor counts");
+                let words: [u32; 4] = *bytemuck::from_bytes(&mapped);
+                drop(mapped);
+                read.unmap();
+                let [all, eye, _eye_tris, shadow] = words;
+                println!(
+                    "{map_key} at [{x:.1}, {:.2}, {z:.1}] (yaw {yaw:.2}): picked={all}/{FLOOR_ROOM} ({:.1}%, eye={eye}, shadow={shadow})",
+                    ground_y + 1.8,
+                    100. * f64::from(all) / f64::from(FLOOR_ROOM)
+                );
+                peak = peak.max(all);
+                assert!(
+                    all < FLOOR_ROOM,
+                    "{map_key} picked {all} plants >= FLOOR_ROOM ({FLOOR_ROOM})"
+                );
+            }
+            stage.rest();
+            assert!(peak > 0, "{map_key} picked 0 plants");
+        }
+    }
 }

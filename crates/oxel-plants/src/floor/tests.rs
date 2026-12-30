@@ -537,20 +537,35 @@ fn the_outer_tiles_have_the_same_stones() {
     let stems = wood();
     let tile = [2, 3];
     let stone = |kind| matches!(kind, Kind::StoneA | Kind::StoneB | Kind::StoneC);
-    let mut all = on(tile, &stems, 1.);
-    all.retain(|p| stone(Kind::ALL[p.looks[0] as usize]));
-    assert!(!all.is_empty());
-    let outer = lay(
-        tile,
-        &Lay {
-            seed: 7,
-            site: &|_| LOAM,
-            stems: &stems,
-            season: Season::Summer,
-            keep: &|kind| if stone(kind) { 1. } else { 0. },
-        },
-    );
-    assert_eq!(all, outer);
+    let stony_meadow = Site {
+        soil: [0.30, 0.25, 0.45, 0.],
+        ..LOAM
+    };
+    for site in [LOAM, stony_meadow] {
+        let mut all = lay(
+            tile,
+            &Lay {
+                seed: 7,
+                site: &|_| site,
+                stems: &stems,
+                season: Season::Summer,
+                keep: &|_| 1.,
+            },
+        );
+        all.retain(|p| stone(Kind::ALL[p.looks[0] as usize]));
+        assert!(!all.is_empty());
+        let outer = lay(
+            tile,
+            &Lay {
+                seed: 7,
+                site: &|_| site,
+                stems: &stems,
+                season: Season::Summer,
+                keep: &|kind| if stone(kind) { 1. } else { 0. },
+            },
+        );
+        assert_eq!(all, outer);
+    }
 }
 
 #[test]
@@ -760,6 +775,14 @@ fn gravel_strews_graded_stones_on_shoulders_and_leaves_sand_mud_and_asphalt_bare
         paved: 1.,
         ..gravel
     };
+    let asphalt_lip = Site {
+        paved: 0.15,
+        ..gravel
+    };
+    let asphalt_mid = Site {
+        paved: 0.50,
+        ..gravel
+    };
     let sand = Site {
         soil: [0.003, 0.969, 0.028, 0.],
         ..bare
@@ -770,6 +793,14 @@ fn gravel_strews_graded_stones_on_shoulders_and_leaves_sand_mud_and_asphalt_bare
         ..bare
     };
     assert!(collect(asphalt).is_empty(), "asphalt must stay stone-free");
+    assert!(
+        collect(asphalt_mid).is_empty(),
+        "paved interior must stay stone-free"
+    );
+    assert!(
+        !collect(asphalt_lip).is_empty(),
+        "asphalt lip should carry a few stray edge stones"
+    );
     assert!(collect(sand).is_empty(), "sand must stay stone-free");
     assert!(collect(mud).is_empty(), "mud must stay stone-free");
 
@@ -781,26 +812,46 @@ fn gravel_strews_graded_stones_on_shoulders_and_leaves_sand_mud_and_asphalt_bare
     let shoulder_density = shoulder.len() as f64 / area;
     let track_density = in_track.len() as f64 / area;
     let dirt_density = dirt.len() as f64 / area;
-    within("gravel shoulder stones/m²", shoulder_density, 4.0..=14.0);
+    within("gravel shoulder stones/m²", shoulder_density, 4.0..=15.0);
     assert!(
-        shoulder_density > 4. * track_density,
+        shoulder_density > 5. * track_density,
         "shoulder {shoulder_density:.2}/m² must exceed wheel track {track_density:.2}/m²"
     );
     assert!(
         dirt_density > 0.05 && dirt_density < 0.2 * shoulder_density,
         "dry dirt {dirt_density:.2}/m² should carry sparse stones below gravel {shoulder_density:.2}/m²"
     );
-    // Every stone sits in the 32–126 mm oversize grading on the 0.30 m rock models,
-    // with far more small pebbles (<= 66 mm) than large cobbles (>= 84 mm).
+    // Every stone sits in the 33–135 mm oversize grading on the 0.30 m rock models,
+    // with small pebbles outnumbering coarse 8–12 cm shoulder cobbles while wheel
+    // tracks keep only smaller pebbles.
     assert!(
-        shoulder.iter().all(|p| (10..=42).contains(&p.looks[2])),
-        "gravel stone scale out of 32–126 mm range"
+        shoulder.iter().all(|p| (10..=45).contains(&p.looks[2])),
+        "gravel stone scale out of 33–135 mm range"
+    );
+    assert!(
+        in_track.iter().all(|p| p.looks[2] <= 34),
+        "wheel tracks should not hold the largest shoulder cobbles"
     );
     let small = shoulder.iter().filter(|p| p.looks[2] <= 22).count();
     let large = shoulder.iter().filter(|p| p.looks[2] >= 28).count();
     assert!(
-        small > 3 * large && large > 20,
-        "expected graded tail (small {small}, large {large})"
+        small > 2 * large && large > 40,
+        "expected graded shoulder tail (small {small}, large {large})"
+    );
+    // Divide and Lake gravel shoulders use `grown: None` (`Site::of`), where `holds == 1`
+    // but bare gravel still has low turf cover and must keep full stone density.
+    let road_shoulder = Site {
+        grown: None,
+        soil: [0.85, 0.12, 0.03, 0.],
+        moisture: 0.09,
+        trodden: 0.25,
+        ..LOAM
+    };
+    let road_density = collect(road_shoulder).len() as f64 / area;
+    within(
+        "grown:None gravel road shoulder stones/m²",
+        road_density,
+        4.0..=15.0,
     );
 }
 

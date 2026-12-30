@@ -249,9 +249,17 @@ const STONE_GRAVEL_FULL: f64 = 0.09;
 /// Guidelines 2017 Table 23).
 const GRAVEL_STONES_M2: f64 = 9.5;
 /// Share of oversize stones left inside heavily trodden wheel tracks.
-const WHEEL_TRACK_KEEP: f64 = 0.20;
+const WHEEL_TRACK_KEEP: f64 = 0.16;
 /// Extra clustering where wheels sweep loose stones into a shoulder windrow.
-const SHOULDER_WINDROW: f64 = 0.55;
+const SHOULDER_WINDROW: f64 = 0.70;
+/// Asphalt stays clean past this paved share; a few stray stones may sit on the lip.
+const ASPHALT_LIP: f64 = 0.45;
+/// Gravel-share band over which single loose stones feather along irregular border fingers.
+const STONE_FRINGE_MIN: f64 = 0.042;
+const STONE_FRINGE_FULL: f64 = 0.085;
+const STONE_FRINGE_TAPER: f64 = 0.45;
+const STONE_FRINGE_MAX: f64 = 0.55;
+const STONE_FRINGE_REACH: f64 = 0.024;
 
 /// What a place offers to plants, each from 0 to 1.
 struct Chances {
@@ -304,25 +312,36 @@ impl Chances {
     }
     /// Beyond the turf only stones need to be placed. Their number does not depend on
     /// which plants would have grown beside them.
-    fn stones(&self, at: Location, site: &Site, detail: f64) -> f64 {
+    fn stones(&self, at: Location, site: &Site, detail: f64, covered: f64) -> f64 {
         let depth: f64 = site.soil.iter().sum();
-        let clear = (1. - site.paved).clamp(0., 1.)
+        let clear = (1. - smooth(0., ASPHALT_LIP, site.paved))
             * smooth(0., 0.15, site.above)
             * smooth(0.005, 0.02, depth);
-        let stony = smooth(STONE_GRAVEL_MIN, STONE_GRAVEL_FULL, self.gravel);
-        let patch = Field::new(at, 4.7, 14, detail).value();
-        let cluster = mix(0.65, 1.45, smooth(-0.6, 0.7, patch));
-        let track = mix(1., WHEEL_TRACK_KEEP, smooth(0.15, 0.9, site.trodden));
-        let windrow = 1. + SHOULDER_WINDROW * (4. * site.trodden * (1. - site.trodden));
-        let gravel_stones =
-            GRAVEL_STONES_M2 * stony * self.gravel.powf(0.65) * cluster * track * windrow * clear;
+        let mut gravel = self.gravel;
+        if gravel > STONE_FRINGE_MIN && gravel < STONE_FRINGE_MAX && covered < 0.85 {
+            // Feather isolated single stones out along irregular fingers at the gravel border.
+            let fringe = Field::new(at, 1.9, 19, detail).value();
+            let band = smooth(STONE_FRINGE_MIN, STONE_FRINGE_FULL, self.gravel)
+                * (1. - smooth(STONE_FRINGE_TAPER, STONE_FRINGE_MAX, self.gravel));
+            gravel += STONE_FRINGE_REACH * fringe * band;
+        }
+        let stony = smooth(STONE_GRAVEL_MIN, STONE_GRAVEL_FULL, gravel);
+        let gravel_stones = if stony > 0. && clear > 0. {
+            let patch = Field::new(at, 4.7, 14, detail).value();
+            let cluster = mix(0.65, 1.45, smooth(-0.6, 0.7, patch));
+            let track = mix(1., WHEEL_TRACK_KEEP, smooth(0.15, 0.9, site.trodden));
+            let windrow = 1. + SHOULDER_WINDROW * (4. * site.trodden * (1. - site.trodden));
+            GRAVEL_STONES_M2 * stony * gravel.max(0.).powf(0.65) * cluster * track * windrow * clear
+        } else {
+            0.
+        };
         if self.holds <= 0. {
             return gravel_stones;
         }
         let woodland = self.holds
             * (0.05 + 0.10 * Field::new(at, 7.3, 14, detail).share(0.25))
             * (1. - 0.5 * site.trodden);
-        woodland + gravel_stones * (1. - 0.5 * self.holds)
+        woodland + gravel_stones * (1. - 0.85 * covered)
     }
     /// What the sea leaves on its beach, and the first grass above it.
     fn shore(
@@ -442,6 +461,25 @@ pub fn turf(at: Location, site: &Site, crowns: &Crowns, season: Season, detail: 
     chances.turf(at, site, crowns, season, detail)
 }
 
+/// Only loose stones, matching [`cover`] on outer LOD tiles without computing other plants.
+pub(super) fn stones(
+    at: Location,
+    site: &Site,
+    crowns: &Crowns,
+    season: Season,
+    detail: f64,
+) -> f64 {
+    let chances = Chances::new(at, site, crowns, detail);
+    let covered = if chances.holds <= 0. || chances.gravel <= STONE_FRINGE_MIN {
+        0.
+    } else {
+        let [green, dry, moss, litter] = chances.turf(at, site, crowns, season, detail);
+        let (_, dune) = chances.shore(at, site, crowns, green + dry, moss + litter, detail);
+        ((green + dry) * (1. - dune) + moss + litter).clamp(0., 1.)
+    };
+    chances.stones(at, site, detail, covered)
+}
+
 /// What covers the ground at a place, or on average over `detail` metres around it.
 ///
 /// Every share has a mean that follows from the site. Around that it comes in patches, whose
@@ -461,7 +499,7 @@ pub fn cover(at: Location, site: &Site, crowns: &Crowns, season: Season, detail:
     } = chances;
     if holds <= 0. {
         return Floor {
-            stones: chances.stones(at, site, detail),
+            stones: chances.stones(at, site, detail, 0.),
             ..chances.shore(at, site, crowns, 0., 0., detail).0
         };
     }
@@ -546,7 +584,12 @@ pub fn cover(at: Location, site: &Site, crowns: &Crowns, season: Season, detail:
                 0.05 * gaps * (0.1 + oak),
             ]
         },
-        stones: chances.stones(at, site, detail),
+        stones: chances.stones(
+            at,
+            site,
+            detail,
+            (green + dry + moss + litter).clamp(0., 1.),
+        ),
         branches: holds * (1. - worn) * 0.22 * smooth(0.05, 0.5, crowns.shade),
         // 40 to 90 m³ lie on a hectare of old forest and 6 m³ in a managed one (Siitonen 2001,
         // Fridman and Walheim 2000). One of these holds 0.4 m³.
