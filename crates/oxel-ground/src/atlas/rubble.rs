@@ -131,17 +131,20 @@ impl Patch {
         } else {
             CellMask::ALL
         };
-        let data = &mut *self.data;
-        for i in self.loads.and(cells).iter() {
-            let layer = &mut data[i].layer;
-            fade(layer, dt);
-            if layer.confinement > 0. {
-                self.fading = true;
-            } else {
-                self.loads.clear(i);
+        let active = self.loads.and(cells);
+        if active.any() {
+            let data = &mut *self.data;
+            for i in active.iter() {
+                let layer = &mut data[i].layer;
+                fade(layer, dt);
+                if layer.confinement > 0. {
+                    self.fading = true;
+                } else {
+                    self.loads.clear(i);
+                }
             }
         }
-        let forgot = |i: &usize| data[*i].layer.confinement > 0. && !self.loads.contains(*i);
+        let forgot = |i: &usize| self.data[*i].layer.confinement > 0. && !self.loads.contains(*i);
         debug_assert_eq!(
             cells.iter().find(forgot),
             None,

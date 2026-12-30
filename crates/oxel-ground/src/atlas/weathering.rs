@@ -311,6 +311,11 @@ impl Since {
         Some((clock.to_bits(), self.gave.to_bits()))
     }
 
+    /// Ground as authored (no weather has touched it yet).
+    pub(crate) fn is_raw(&self) -> bool {
+        matches!(self.until, Until::Start)
+    }
+
     /// Ground as authored.
     fn new(lies: Arc<[Lie]>) -> Self {
         let (mean, until) = (Lie::mean(&lies), Until::Start);
@@ -645,6 +650,9 @@ impl Weathering {
         let Some(mut since) = t.sky.take() else {
             return;
         };
+        if !t.altered {
+            t.untouched = None;
+        }
         let (mut turn, mut gave) = (since.until(self.today()), 0.);
         for (i, c) in (&mut t.data).into_iter().enumerate() {
             gave += turn.catch_up(i, c).gave;
@@ -872,6 +880,9 @@ impl Patch {
             runs,
             soil,
         });
+        if !self.altered {
+            self.untouched = None;
+        }
         for i in 0..self.data.len() {
             self.transform(i, |leaf, k| {
                 let was = *leaf;

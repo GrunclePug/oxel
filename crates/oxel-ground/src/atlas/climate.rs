@@ -359,7 +359,7 @@ impl Patch {
         seconds: f64,
     ) -> Option<Conduction> {
         let n = self.n();
-        let c = &mut self.data[i];
+        let c = &self.data[i];
         let e = &c.env;
         if e.snow_swe <= 0.
             || e.water.depth != 0.
@@ -390,7 +390,7 @@ impl Patch {
         };
         heat.stage(c, i, n, &self.finer, 0)?;
         if heat.changed {
-            heat.commit(c, i, n, &mut self.finer, 0);
+            heat.commit(&mut self.data[i], i, n, &mut self.finer, 0);
             self.alter(epoch);
             self.edits += 1;
         }

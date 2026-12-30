@@ -359,7 +359,6 @@ impl Patch {
     }
     fn of(key: Key, site: &Site, cells: Vec<GroundCell>, level: usize) -> Self {
         let mut t = Self::blank(key, cells);
-        t.untouched = Some(t.data.clone());
         #[cfg(feature = "store")]
         t.original.keep(site, &t.data);
         t.baseline = crate::Inventory::from_cells(&t.data, CELL * CELL);
@@ -378,6 +377,9 @@ impl Patch {
                 .then_some(level);
         }
         t.adapt(level);
+        if t.level == 0 {
+            t.untouched = Some(t.data.clone());
+        }
         t
     }
     fn blank(key: Key, data: Vec<GroundCell>) -> Self {
@@ -512,6 +514,9 @@ impl Patch {
             let cells = site.lying_tile(key);
             let since = w.since(&cells);
             let mut t = Self::of(key, site, cells.into_iter().map(|(c, _)| c).collect(), 0);
+            if level > 0 {
+                t.untouched = None;
+            }
             t.sky = Some(match cold {
                 Some(a) => {
                     a.clone().restore(&mut t);
@@ -536,6 +541,9 @@ impl Patch {
                 Some(cells) => Self::of(key, site, cells, 0),
                 None => Self::new(key, site, 0),
             };
+            if level > 0 {
+                t.untouched = None;
+            }
             a.restore(&mut t);
             t.seeping = t.data.iter().any(|c| c.env.pore_water > 0.);
             age.apply(&mut t);
@@ -656,6 +664,19 @@ impl Patch {
         if !self.runs && self.pool.is_some() && self.altered {
             self.coast();
         }
+        if !self.altered {
+            self.untouched = (self.level == 0 && self.sky.as_ref().is_none_or(Since::is_raw))
+                .then(|| self.data.clone());
+        }
+    }
+    /// Whether `untouched` holds a separate 256-cell heap copy beyond `data` and `finer`.
+    #[cfg(test)]
+    pub(crate) fn untouched_copy(&self) -> bool {
+        let Some(u) = &self.untouched else {
+            return false;
+        };
+        let ptr = u.as_ptr();
+        ptr != self.data.as_ptr() && self.finer.first().is_none_or(|r| ptr != r.pixels.as_ptr())
     }
     /// Only ground out of the vehicle's reach is coarsened or put away. A load
     /// is gone long before anything can press there again.
@@ -767,12 +788,17 @@ impl Patch {
     }
     /// The bed takes what is left of the speed. Depth stays to the last bit.
     pub fn stop(&mut self) -> bool {
-        let mut moved = false;
+        if !self
+            .data
+            .iter()
+            .any(|c| c.env.water.vx != 0. || c.env.water.vz != 0.)
+        {
+            return false;
+        }
         for w in self.data.iter_mut().map(|c| &mut c.env.water) {
-            moved |= w.vx != 0. || w.vz != 0.;
             (w.vx, w.vz) = (0., 0.);
         }
-        moved
+        true
     }
     /// How long a tile stays awake after its last wave [s].
     pub const AWAKE: f64 = 1.;
@@ -1119,6 +1145,21 @@ pub struct Atlas {
     pub(crate) soil: oxel_soil::SoilParams,
 }
 impl Atlas {
+    /// Resident patches holding a separate `untouched` copy: `[altered, unaltered]`.
+    #[cfg(test)]
+    pub(crate) fn untouched_copies(&self) -> [usize; 2] {
+        let (mut altered, mut unaltered) = (0, 0);
+        for p in &self.patches {
+            if p.untouched_copy() {
+                if p.altered {
+                    altered += 1;
+                } else {
+                    unaltered += 1;
+                }
+            }
+        }
+        [altered, unaltered]
+    }
     pub fn new(site: Site) -> Self {
         Self {
             site,
