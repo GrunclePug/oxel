@@ -172,7 +172,7 @@ impl State {
         self.recent.push_back((key, tile.clone()));
     }
 
-    fn fail(&mut self, error: io::Error) {
+    fn fail(&mut self, error: impl std::fmt::Display) {
         if self.error.is_none() {
             eprintln!("Ground store stopped writing: {error}");
             self.air = None;
@@ -900,7 +900,14 @@ impl Store {
 
     pub(super) fn retain_reads(&mut self, keep: impl FnMut(&Key, &pump::Read) -> bool) {
         let mut keep = keep;
-        self.reads.active.retain(|key, read| keep(key, read));
+        self.reads.active.retain(|key, read| {
+            if keep(key, read) {
+                return true;
+            }
+            // A reply may have arrived since the start of activation.
+            read.report_error(&self.writer);
+            false
+        });
     }
 }
 

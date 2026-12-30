@@ -2,6 +2,7 @@
 use super::*;
 use crate::{Column, Domain, Imprints, Texel};
 
+mod errors;
 mod timing;
 
 const TIMEOUT: Duration = Duration::from_secs(10);

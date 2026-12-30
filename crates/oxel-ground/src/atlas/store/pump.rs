@@ -177,6 +177,12 @@ impl Read {
             || self.replaced.any()
     }
 
+    pub(super) fn report_error(&self, writer: &Writer) {
+        if let Some(Err(error)) = self.reply.get() {
+            writer.state.lock().expect("store lock").fail(error);
+        }
+    }
+
     fn offer_active(&mut self, key: Key, queue: &ReaderQueue) {
         if self.sent {
             // The queue or worker owns the only other reference until
@@ -432,6 +438,7 @@ impl Store {
             self.stats.requests += 1;
             request
         };
+        request.report_error(&self.writer);
         let Some(page) = page else {
             // The generated terrain is already exact. Only the mark is in flight.
             self.reads.active.insert(key, request);
@@ -502,6 +509,8 @@ impl Atlas {
         if !flush {
             for (&key, request) in &mut store.reads.active {
                 request.offer_active(key, &store.reads.queue);
+                // Only successful detail waits for the reveal time.
+                request.report_error(&store.writer);
                 if now + DUE_EPS_S >= request.due && request.reply.get().is_none() && !request.late
                 {
                     request.late = true;
