@@ -197,3 +197,60 @@ fn a_numbered_sole_does_not_predict_a_rolling_strip() -> io::Result<()> {
     assert!(w.imprints().is_empty());
     Ok(())
 }
+
+/// Actual support boots go through the same stream as the tyres. A
+/// spectator who arrives after the stop sees the same marks on the floor.
+#[test]
+fn a_late_joiner_sees_the_riders_boot_beside_the_tyres() -> io::Result<()> {
+    use oxel_vehicle::{Vehicle, fleet};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("slot");
+    let mut host = Domain::new_empty(dirt);
+    host.open_slot(&path, 77, 42, 1, 2_000_000_000)?;
+    let mut bike = crate::rig::Car::new(1, 0., 0.);
+    bike.body = Vehicle {
+        first: 8,
+        ..Vehicle::new(fleet::motorcycle())
+    };
+    bike.controls.brake = true;
+    bike.controls.handbrake = true;
+    let mut seen = Viewer::default();
+    let area = Window::new(Location::ZERO, [7; 32]);
+    for i in 0..120 {
+        host.step_among(
+            DT,
+            Default::default(),
+            Some(Location::ZERO),
+            &mut [&mut bike],
+        );
+        if i % 30 == 29 {
+            let view = seen.see(area, &host)?;
+            assert!(same(host.imprints(), &view, area));
+        }
+    }
+    let view = Viewer::default().see(area, &host)?;
+    assert!(same(host.imprints(), &view, area));
+    let sole = bike
+        .body
+        .feels
+        .soles
+        .into_iter()
+        .flatten()
+        .next()
+        .expect("standing on one foot");
+    let p = oxel_ground::systems::math::rotate(bike.body.orientation, sole);
+    let at = bike.at().translated(p);
+    let floor = |x: f64, z: f64| view.relief(at.translated([x, 0., z]));
+    let bottom = (-4..=4)
+        .flat_map(|x| (-6..=6).map(move |z| floor(f64::from(x) * 0.01, f64::from(z) * 0.01)))
+        .fold(0_f64, f64::min);
+    assert!(bottom < -0.001, "no loaded boot {bottom} m");
+    host.close_store()?;
+    drop(host);
+    let mut back = Domain::new_empty(dirt);
+    back.open_slot(&path, 77, 42, 1, 2_000_000_000)?;
+    back.step_empty(DT, at);
+    assert!(same(back.imprints(), &view, area));
+    back.close_store()?;
+    Ok(())
+}

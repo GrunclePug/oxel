@@ -1303,6 +1303,61 @@ impl Coupling {
         }
         self.skins = skins;
     }
+    /// The leading edge of a sliding shape cuts the same wedge as the
+    /// face of a hull. It can only move the volume its friction work pays
+    /// for at the contact pressure. A stationary load only compacts.
+    pub(super) fn sweep_shape(&mut self, c: &oxel_systems::ground::Contact) {
+        use oxel_systems::math::{self, cross, scale};
+
+        let [along, across] = [c.slip_speed, c.lateral_speed];
+        let slip = math::add(
+            scale(c.forward, along),
+            scale(cross(c.normal, c.forward), across),
+        );
+        let speed = level(slip);
+        if speed <= 0. || !speed.is_finite() || c.pressure <= 0. {
+            return;
+        }
+        let way = [slip[0] / speed, slip[2] / speed];
+        let [f, s] = [along, across].map(|v| v.abs() / along.hypot(across));
+        let front = 0.5 * (f * c.length + s * c.width);
+        let width = f * c.width + s * c.length;
+        let volume = (speed * c.dt * width * c.sinkage).min(c.work / c.pressure);
+        if volume <= 0. || !volume.is_finite() {
+            return;
+        }
+        let [x, y, z] = c.point;
+        let edge = self
+            .origin
+            .translated([x + front * way[0], y, z + front * way[1]]);
+        let Some((tile, cell)) = self.map.index(edge.cell) else {
+            return;
+        };
+        let bed = &self.map.patches[tile].data[cell];
+        let snow = bed.env.snow_depth > DUSTING;
+        if !snow && bed.layer.loose_depth() == 0. {
+            return;
+        }
+        // There is no covered interior ahead of this edge.
+        let mut bed = Bed {
+            land: self,
+            work: &mut Work::default(),
+            from: Location::at_cell(edge.cell[0], edge.cell[1]),
+            grips: Vec::new(),
+            sliding: None,
+            throw: SkinThrow::default(),
+        };
+        bed.push_out(&Sweep {
+            column: [0; 2],
+            snow,
+            volume,
+            way: way.map(|d| d * volume),
+            low: edge.local[1],
+            depth: c.sinkage * volume,
+            speed: speed * volume,
+            down: 0.,
+        });
+    }
     fn meet_skin(
         &mut self,
         work: &mut Work,

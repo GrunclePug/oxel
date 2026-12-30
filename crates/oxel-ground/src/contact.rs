@@ -1013,7 +1013,9 @@ impl Coupling {
         // How fast it goes over the ground, whether it turns or slides.
         let pace = wheel.tread_speed.abs().max(c.hub_speed.abs());
         let idle = c.slip_speed == 0. && wheel.dragged == 0.;
-        if c.wheel.is_none() || idle || pace < self.marks.rests {
+        // A boot has a contact number too. It scrapes with its own
+        // edge in sweep_shape, never with the lugs of a default tyre.
+        if c.wheel.is_none() || idle || wheel.axle == [0.; 3] || pace < self.marks.rests {
             return;
         }
         let (lug, open) = wheel.size.tread(wheel.tyre);
@@ -1651,6 +1653,9 @@ impl Ground for Coupling {
         self.map.imprints.pause(prints);
         self.apply(c);
         self.map.imprints.pause(false);
+        if c.work > 0. && c.sinkage > 0. && sound(&c) {
+            self.sweep_shape(&c);
+        }
     }
     fn stir(&mut self, point: [f64; 3], impulse: [f64; 3]) -> [f64; 3] {
         if self.map.water.detail == crate::WaterDetail::Off {

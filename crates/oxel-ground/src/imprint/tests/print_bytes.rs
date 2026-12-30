@@ -5,9 +5,7 @@ use super::*;
 use crate::{Column, atlas::TILE};
 use std::{hint::black_box, io, time::Instant};
 
-#[path = "../../../../oxel-walker/src/footing.rs"]
-#[expect(dead_code, reason = "the rig uses the outline and tread of a sole")]
-mod footing;
+use oxel_systems::person::boot as footing;
 
 const DT: f64 = 1. / 60.;
 const SPEED: f64 = 9.;

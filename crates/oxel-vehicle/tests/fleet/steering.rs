@@ -370,6 +370,91 @@ fn locking_both_wheels_keeps_one_foot_down_across_a_slope() {
     }
 }
 
+/// Soft ground meets a sliding boot below the old surface. Its reaction
+/// must oppose the motion and every joule must be paid for by that boot.
+#[test]
+fn a_moving_dab_rubs_the_soil_in_the_direction_of_travel() {
+    use oxel_systems::ground::{Strength, Underside};
+
+    #[derive(Default)]
+    struct Catch {
+        loads: Vec<Contact>,
+    }
+    impl Ground for Catch {
+        fn sample(&self, x: f64, _: f64) -> Surface {
+            if x.abs() > 0.2 {
+                Surface {
+                    material: 3,
+                    soil_depth: 0.3,
+                    ..Surface::default()
+                }
+            } else {
+                Surface::default()
+            }
+        }
+        fn strength(&self, x: f64, _: f64, pressure: f64, _: f64) -> Option<Strength> {
+            (x.abs() > 0.2).then_some(Strength {
+                shear_pa: pressure * 0.6,
+                shear_length: 0.02,
+                sinkage: (pressure / 2e6).min(0.04),
+                ..Strength::default()
+            })
+        }
+        fn apply_shape(&mut self, c: Contact, _: &Underside) {
+            self.loads.push(c);
+        }
+    }
+    impl Road for Catch {}
+
+    for hz in [30, 60, 144] {
+        let mut road = Catch::default();
+        let mut v = rolling(2., &Plain::default());
+        let half = -0.06_f64;
+        v.orientation = [0., 0., half.sin(), half.cos()];
+        v.sync_wheels();
+        for _ in 0..hz {
+            v.step(1. / f64::from(hz), brake(), &mut road);
+        }
+        let rub = road
+            .loads
+            .iter()
+            .filter(|c| c.slip_speed > 0.2 && c.work > 0.);
+        let mut work = 0.;
+        for c in rub {
+            assert!(c.point[1] < 0. && c.sinkage > 0.);
+            let slip = add(
+                scale(c.forward, c.slip_speed),
+                scale(cross(c.normal, c.forward), c.lateral_speed),
+            );
+            assert!((dot(slip, c.impulse) - c.work).abs() < 1e-8);
+            work += c.work;
+        }
+        assert!(
+            work > 0.1,
+            "no drag at {hz} Hz, {} contacts",
+            road.loads.len()
+        );
+
+        // The rider can push backwards with their feet, but not cancel
+        // an unexpected slide across the road by pushing along it.
+        let mut v = rolling(0., &Plain::default());
+        let back = go(-1., 0.);
+        for _ in 0..hz {
+            v.step(1. / f64::from(hz), back, &mut road);
+        }
+        v.velocity[0] += 1.;
+        v.sync_wheels();
+        road.loads.clear();
+        v.step(1. / f64::from(hz), back, &mut road);
+        assert!(
+            road.loads
+                .iter()
+                .any(|c| { c.lateral_speed > 0.5 && c.impulse[0] > 0. && c.work > 0. }),
+            "no lateral drag while walking back at {hz} Hz"
+        );
+    }
+}
+
 /// Measure curvature from the track of the machine, independently of
 /// the rider's yaw estimate. Circle through the last second of travel.
 #[test]
@@ -417,7 +502,8 @@ fn measured_turns_lean_further_on_a_road_than_in_loose_soil() {
                 let range = if material == 0 { 43.5..51. } else { 3.0..30. };
                 assert!(
                     range.contains(&bank) && (bank - ideal).abs() < 7.,
-                    "material {material} at {hz} Hz: {pace:.2} m/s on {radius:.1} m, leans {bank:.1}°, expected {ideal:.1}° plus tyre width"
+                    "material {material} at {hz} Hz: {pace:.2} m/s on {radius:.1} m, \
+                     leans {bank:.1}°, expected {ideal:.1}° plus tyre width"
                 );
                 bank
             });
