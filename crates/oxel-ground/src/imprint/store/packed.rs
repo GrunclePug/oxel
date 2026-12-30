@@ -106,6 +106,11 @@ pub(crate) struct Saved {
 }
 
 impl Saved {
+    #[cfg(feature = "store")]
+    pub(crate) fn memory_bytes(&self) -> usize {
+        std::mem::size_of::<Self>() + self.cells.len() * std::mem::size_of::<Cell>()
+    }
+
     /// The ground can change after the last look. If it can now
     /// close or slide, it must not spend the whole dry interval doing
     /// that on return. Test the captured columns on the writer.
@@ -253,6 +258,32 @@ impl Imprints {
         if self.store.tiles.contains_key(&key) && !self.dirty(key) {
             self.revision += 1;
             self.store.remove(key, self.revision);
+        }
+    }
+
+    // A new overhanging press can keep an older cached mark in the live
+    // overlay. Remove just this cell now, before a later press can replace it.
+    pub(crate) fn replace_preview_cell(&mut self, cell: Key) {
+        let key = tile(cell);
+        let s = &mut self.store;
+        let Some(t) = s.tiles.get_mut(&key) else {
+            return;
+        };
+        let next = self.revision + 1;
+        let before = t.cells.len();
+        for host in [Host::Ground, Host::Snow] {
+            if let Some(i) = usize::from(t.slots[host as usize][local(cell)]).checked_sub(1) {
+                t.drop_cell(i, next);
+            }
+        }
+        if before != t.cells.len() {
+            s.held -= before - t.cells.len();
+            s.dirty.insert(key);
+            s.last = next;
+            self.revision = next;
+            if t.cells.is_empty() {
+                s.remove(key, next);
+            }
         }
     }
 

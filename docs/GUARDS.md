@@ -318,7 +318,7 @@ Run these with the simulation profile of nextest.
 | oxel-ground (store) | `closing_a_busy_slot_takes_the_last_snapshot_once`, `closing_a_busy_slot_leaves_optional_collection_for_next_time` | Close while an automatic save falls behind. Write the remaining edits together. Defer history collection only if doubling the estimated use fits. |
 | oxel-ground (store) | `a_recently_collected_slot_does_not_sweep_on_the_first_edit`, `short_visits_cannot_keep_every_old_root_alive` | Reopen a large slot with room to spare. Across 67 short visits, keep a cancellable preview intact, attach and queue the next change while the writer is stopped, then recover the last clock and reclaim old roots. |
 | oxel-ground (store) | `a_wet_drive_reclaims_history_in_the_pause_between_saves` | A 272 MiB slot doubled after 49 MiB of changes. Check retained roots on arrival and reclaim space after three 11 MiB saves. |
-| oxel-ground (store) | `live_capture_matches_full_clone_and_expand_at_every_level`, `busy_writer_defers_live_captures_until_ready_or_retirement` | Capturing live patches expands only columns and rubble once with a single stock pass matching full clone+adapt at levels 0–3, and defers live-only captures while the writer is busy or cooling down while still co-publishing retiring donors with live recipients, flushing after movement stops, and saving deferred edits at forced close. |
+| oxel-ground (store) | `live_capture_matches_full_clone_and_expand_at_every_level`, `busy_writer_defers_live_captures_until_ready_or_retirement`, `staged_retirements_defer_live_captures_and_stay_reachable`, `killing_between_staging_and_publishing_keeps_balanced_disk_and_publishes_after_interval`, `staged_retirements_bound_memory_when_writer_stalls` | Capturing live patches expands columns, rubble and leaf shapes in parallel with a single stock pass matching full clone+adapt at levels 0–3, stages retiring tiles up to the byte cap while the writer is busy or cooling (keeping them reachable for wakes, pictures and clients, preserving balanced roots on a hard kill between staging and publishing, publishing on the first non-moving tick once ready, and bounding staged memory under sustained disk stalls). |
 | oxel-chunks (disk) | `a_crash_mid_collection_keeps_the_committed_world` | End a process after the first sync of history collection. Reopen the same slot, check its generated and latest roots and every changed byte, then collect again. |
 | oxel-lab | [Final blind trace](../games/lab/REPLAY.md) | On two copies of a long Divide drive, take a grid of probes across saved tracks at the edge of the active terrain. Run `--blind --frames 1 --store DIR` three times on each. The last record must agree on soil, height, ruts, water and pitch, even with reads still pending at frame zero. |
 | oxel-lab | `every_surface_has_motion_and_a_picture_test` | The solid floor writes motion, and its shadow fragment only writes depth. |
@@ -550,6 +550,7 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-sea | `foam_floats_on_a_shallow_wash_until_it_drains` | Follow foam in 4, 9 and 11 mm of water and on dry sand at 30, 60 and 144 Hz. Only dry cells should lose the entire raft. |
 | oxel-ground-render | `foam_fades_across_a_cell_without_a_step` | Between two steps in a patch of ageing foam, measure changes across individual cell boundaries and the transition to the second map. |
 | oxel-ground-render | `still_water_has_no_unresolved_waves_even_in_a_puddle` | Look into 6 mm and 1.4 m of calm water from 3 and 100 m. The bed must stay behind the surface, with no slope or hidden ripple variance. |
+| oxel-ground-render | `a_distant_shallow_sheet_stays_in_front_of_its_bed` | Move and turn past a 12 cm shallow sheet from 50 to 450 m at road height with a dry screen standing in it; verify `centre_depth` preserves planar bed depth across steep grazing gradients without burying shallow water or averaging foreground silhouette depth with the distant bed. |
 | oxel-ground-render | `wind_bends_a_reflection_only_once` | On a level pond with a 4.6 m/s wind, the mirror takes its slope from the wave field only once. |
 | oxel-ground-render | `a_smooth_curve_has_no_steps_at_triangle_edges` | Check the slope of resolved depth across a curved panel for seams between nearly tangent faces. |
 | oxel-ground-render | `a_small_still_pool_has_one_level_surface`, `a_cutaway_looks_through_the_side_of_the_pool`, `a_flat_tank_has_one_continuous_section` | Two shallow bowls show a single level surface without froth. An unbroken cut through a tank ends at its floor and a submerged mark stays on the line of sight. |
@@ -565,6 +566,8 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-ground-render | `an_airborne_marker_cannot_appear_in_the_bed`, `a_thin_rail_has_a_thin_reflection` | At three viewing angles an airborne marker casts no false image onto the bed. A narrow rail and both its projecting ends appear at their mirror positions without stretching down the reflected wall. |
 | oxel-ground-render | `a_submerged_mark_appears_once_at_snells_angle`, `a_reflected_ramp_has_no_stripes_of_sky`, `a_depth_lookup_crosses_a_texel_centre_smoothly` | From three angles a submerged stripe lies only between its optically projected edges. Both a flat and a corrugated ramp keep the sky out at grazing angles. Looking up depth on a plane stays continuous through each texel centre. |
 | oxel-ground-render | `a_trough_keeps_the_reflection_of_the_shore`, `a_rough_reflection_averages_a_distant_shore` | Turn the reflected cone across the horizon and the edge of the picture. A broad cone should average the stripes on a wall 40 m away and fade smoothly out of view. |
+| oxel-ground-render | `a_card_behind_the_camera_shows_in_paint_and_glass` | Reflect a moving red card behind the eye, then a fence with gaps narrower than a pixel. Opaque wheelhouse glass must show rail and sky in the same pixel via the compute mirror pass, and transparent panes and paint must reflect the card. |
+| oxel-ground-render | `a_mirror_sees_both_needles_and_the_gaps`, `a_mirror_sees_grass_until_its_tile_goes` | Trace into an off-screen green cutout over red sky and a patch of grass behind the eye through the deferred compute mirror pass. Remove each and check the reflection clears on the same draw. |
 | oxel-ground-render | `a_rough_reflection_fades_across_the_bumper` | Aim a rough mirror across the low edge of a bumper. Half the reflection should remain at the edge, without a sudden cut to sky. |
 | oxel-ground-render | `water_and_paint_mirror_the_clouds_overhead`, `the_sky_turns_over_by_time` | Compare cloud cover and edge detail in the direct sky with a mirror, polished paint and rough paint in three directions. Look for horizontal and vertical cuts across wet varnish and sharp corners in a magnified image of a cloud. Move the camera and compare the last frame with a fresh sky. Check refresh at 30, 60 and 144 Hz. |
 
@@ -655,3 +658,45 @@ and independent tyre/rim clearance against the authored concrete profile.
 # Panel knocks isolated from tyre impulses
 
 - `solid::tests::body_solid_impulse_excludes_wheel_hits_while_total_keeps_both` and `debris::solid_tests::simultaneous_wheel_strikes_leave_body_solid_impulse_unchanged` in `oxel-ground --lib`, plus `sound::contacts::tests::wheel_impulses_do_not_change_panel_knocks_or_stone_mass` in `oxel-lab`, guard GrunclePug/oxel#100: `Diagnostics::body_solid_impulse_ns` records sprung-body debris recoil separately from total `solid_impulse_ns`, so simultaneous wheel hits in any direction leave panel knock sound and inferred stone mass unchanged while total recoil and vehicle momentum keep both contributions.
+
+# Impact driver step-rate invariance
+
+- `impact_driver_delivers_steady_blows_across_step_rates` in `oxel-bolts --test tools`, the 54-variation `driver_perturbation_tests::*_perturbed` suite in `oxel-bolts --lib` (both exhibits, gravities 1.62/9.81/25 m/s², 30/60/144 Hz, start angle/speed disturbances of 1e-12..1e-6), and `bolts/steps` (`steps.driver`) in `oxel-validation` guard GrunclePug/oxel#132: releasing the ball-cam rebound brake on elapsed re-cock time (`RECOCK / rate`) rather than a world-frame spin threshold, calling `Dogs::fly()` immediately when a rebounding hammer clears `gap >= 0`, limiting `Dogs::wants` by kinematic gap-closing time whenever `gap > 0`, and zeroing bending stiffness on unloaded rigid-plate settled nuts in `Assembly::settle` keep blow counts and nut removal independent of step rate and floating-point rounding.
+
+# Orbiter landing-ground handover
+
+- `craft::ship::tests::from_orbit_it_lands_somewhere_else_and_somebody_walks_there`, `craft::ship::tests::delayed_landing_ground_hands_over_across_rates`, and `craft::ship::tests::stalled_landing_ground_fails_within_bounded_time` in `oxel-lab` guard GrunclePug/oxel#101: `Shown::sealed` keeps the hatch sealed while the ship stands on provisional ground (`!f.stands || f.away`) so the pilot cannot step out onto the wrong chart before `Below::change` hands over; early and delayed workers both keep the flight loop non-blocking, reach `stands && !away && ground == chart` consistently at 30, 60 and 144 Hz, complete the walk and return home, and a worker that never finishes fails the handover check within bounded time with state diagnostics.
+
+# Staged store stall guards
+
+- In `oxel-ground --features store --lib`, `atlas::store::staged_retirements_merge_without_waiting_while_disk_stalls`,
+  `staged_retirements_wait_only_at_hard_pending_limit` and `stalled_pending_and_staged_tiles_all_save_on_quit`
+  hold the disk for 120 ms and check the wait counter, elapsed `wait_ns` and the saved tiles on quit.
+  The lab reports this time per step as `store_wait_ms` beside `systems_ms`.
+  The `atlas::store::pump::tests::stalls` tests hold back a read while independent edits reach the writer.
+  A blocked transfer waits for its preview without repeating live measurements on idle steps, even after
+  a read failure. A handoff with no tiles, air or clock to write must leave the writer asleep.
+  Soil, water and snow crossing between live and retiring neighbours must reach the same root.
+  Replacing a staged or pending key charges only the new sheet. The 512 MiB limit includes live captures.
+  Only at that limit may a step wait for the writer or a read blocking retirement, with one warning per store.
+  `pump::tests::edits` checks merged and staged edits through return, quit and reopen. `pump::tests::errors` checks
+  that a full slot keeps later edits in memory and reports the failure once on drop.
+  Run the full `oxel-systems` package alongside these checks. Its import checks include the source size
+  limit, and its number checks recognize test fixtures in `tests.rs` and `tests/`.
+
+# Saved terrain physics and read timing
+
+- `atlas::store::saved_drive_matches_across_reply_timing`, `periodic_and_cloud_saves_do_not_install_before_due`,
+  `preview_edits_survive_and_balance_on_reveal` and `open_and_rescue_load_exact_ground_without_dropping_vehicle`
+  in `oxel-ground --features store --lib`, `ground_store::ruts_and_excavations_survive_return_and_restart`
+  in `oxel-ground` and `field::store::tests::person_and_rescue_on_stored_ground_stay_level_across_reveal`
+  in `oxel-lab` guard #116. Stored terrain outside the climate hold wakes on a step-8 preview.
+  The priority reader reveals detail at `due = now + REVEAL_S` after 0.25 s of simulated time.
+  `atlas::store::pump::tests::timing` compares poses, wheel loads and flow for on-time replies in different
+  orders. Late replies may change motion, must balance stocks and count once in `Loading::late_reads`.
+  Periodic and cloud saves cannot bring the reveal forward. Open, rescue and spawn use
+  `Domain::load_ground_at` for exact placement outside the step. The other `pump::tests` cases bound cancelled
+  requests by the larger of 256 and twice the wanted count, invalidate stale prefetches on publication
+  and clear replaced scuffs with or without a cached copy. `pump::tests::errors` records failures even before
+  reveal and keeps edited previews unresolved. Returning or requesting exact placement retries the
+  failed read without losing the first error, even if the player asks for placement on the same tile.

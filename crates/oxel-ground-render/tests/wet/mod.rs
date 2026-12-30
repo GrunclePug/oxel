@@ -1817,3 +1817,265 @@ fn a_tank_wall_does_not_tilt_the_floor() {
         );
     }
 }
+
+/// At road height the four samples of the bed can differ in reciprocal
+/// depth by much more than a shallow sheet separates it from the surface.
+/// Turn and move past a single sheet, with a dry screen standing in it.
+#[test]
+fn a_distant_shallow_sheet_stays_in_front_of_its_bed() {
+    let mut stage = pool(0.12);
+    let blue = Style {
+        // Reverse Z (NEAR = 0.01): fence at ~28 m has z ≈ 3.56e-4, bed beyond
+        // 80 m has z <= 1.25e-4. A silhouette pixel that averages fence and
+        // distant bed lands strictly in (1.5e-4, 3.2e-4) and lights red.
+        finish: "fn style_finish(uv:vec2f)->vec3f {
+            let z=behind_depth(uv);
+            let leaked=z>1.5e-4 && z<3.2e-4;
+            return vec3f(select(0.,1.,leaked),select(0.,1.,z>=3.2e-4),behind_at(uv).b);
+        }"
+        .into(),
+        ..water_chart("fn style_water(w:Water)->vec3f {return vec3f(0.,0.,1.);}")
+    };
+    stage.renderer.set_style(&stage.gpu, blue, &mut ()).unwrap();
+    let mut fence = mark(&stage, 2., [-1., 8.], 20.);
+    let (mut checked, mut lost, mut dry, mut covered, mut changed) = (0, 0, 0, 0, 0);
+    let (mut edge, mut edge_leaked) = (0, 0);
+    let mut previous: Option<(image::RgbaImage, oxel_ground_render::camera::Lens)> = None;
+    for i in 0..6 {
+        let progress = f64::from(i);
+        let pitch = 0.025 + 0.0015 * progress;
+        let camera = Orbit {
+            target: Location::new(0.3 * progress, 4. - 8. * pitch.sin(), 0.),
+            yaw: 0.006 * progress,
+            ..view(pitch, 8.)
+        };
+        let (image, lens) =
+            draw_settings(&mut stage, &camera, SIZE, Settings::default(), &mut fence);
+        // The mesh and the water pass must agree, even when the slope
+        // across a pixel is greater than the water depth.
+        for distance in [50., 100., 200., 400.] {
+            let at = Location::new(-8., 0., distance);
+            let [level, depth] = stage.mesh.water_depth_at(at).unwrap();
+            assert!(
+                level.abs() < 1e-4 && depth > 0.11,
+                "{distance}: {level}, {depth}"
+            );
+        }
+        for (x, y, colour) in image.enumerate_pixels() {
+            let (from, ray) = lens.ray([f64::from(x) + 0.5, f64::from(y) + 0.5]);
+            if ray.y >= 0. {
+                continue;
+            }
+            let along = -from.local[1] / ray.y;
+            if !(50.0..450.).contains(&along) {
+                continue;
+            }
+            let [ox, _, oz] = from.relative_to(Location::ZERO);
+            let cross = (ox + (20. - oz) * ray.x / ray.z).abs();
+            let water = colour[2] > 160;
+            // Check mixed silhouette pixels along the vertical fence edge
+            // against distant bed (along >= 80 m) so `centre_depth` must keep
+            // foreground `near` rather than averaging across the discontinuity.
+            if along >= 80. && (1.85..=2.15).contains(&cross) {
+                edge += 1;
+                edge_leaked += usize::from(colour[0] > 160);
+            }
+            // Exclude the one pixel that can contain both the fence and the sheet.
+            if cross < 1.9 {
+                dry += 1;
+                covered += usize::from(water);
+            } else if cross > 2.1 {
+                checked += 1;
+                lost += usize::from(!water);
+                // Leave room for the motion of the fence in the preceding view.
+                if cross > 2.5
+                    && let Some((before, old)) = &previous
+                {
+                    let at = from.translated((ray * along).to_array());
+                    let Some(p) =
+                        project_px(old.view_proj_f64, at.relative_to(old.anchor).into(), SIZE)
+                    else {
+                        continue;
+                    };
+                    if p.x >= 0.
+                        && p.y >= 0.
+                        && let Some(pixel) = before.get_pixel_checked(p.x as u32, p.y as u32)
+                    {
+                        changed += usize::from(water != (pixel[2] > 160));
+                    }
+                }
+            }
+        }
+        if let Some(dir) = std::env::var_os("OXEL_WATER_VIEW") {
+            image
+                .save(std::path::Path::new(&dir).join(format!("sheet-{i}.png")))
+                .unwrap();
+        }
+        previous = Some((image, lens));
+    }
+    println!(
+        "{lost}/{checked} missing, {changed} changed, {covered}/{dry} over the fence, {edge_leaked}/{edge} silhouette depths leaked"
+    );
+    assert!(
+        checked > 20_000 && lost < checked / 100 && changed < checked / 100,
+        "lost {lost}/{checked}, changed {changed}"
+    );
+    assert!(
+        dry > 500 && covered == 0,
+        "water covered {covered}/{dry} fence pixels"
+    );
+    assert!(
+        edge > 40 && edge_leaked == 0,
+        "silhouette depth leaked on {edge_leaked}/{edge} fence-edge pixels"
+    );
+}
+
+/// A 2-and-2 silhouette beside sky can satisfy `spread^2 <= rise2 <= 4 * spread^2` with zero
+/// bend; checking all four sample depths against the estimated plane must reject it and keep
+/// foreground `near`, while a genuine tilted plane with wide spread still resolves to `mean`.
+#[test]
+fn centre_depth_rejects_silhouette_next_to_sky_and_keeps_tilted_plane() {
+    let stage = Stage::new();
+    let gpu = &stage.gpu;
+    let device = &gpu.device;
+    let shader = format!(
+        "{}\n{}",
+        include_str!("../../shaders/centre.wgsl"),
+        r#"
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    return vec4f(vec2f(f32(i & 1u), f32(i >> 1u)) * 4. - 1., 0., 1.);
+}
+@fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    let p = vec2i(at.xy);
+    var z = vec4f(0.);
+    if p.x == 0 && p.y < 2 {
+        // Vertical 2-and-2 split next to sky at p.x == 1.
+        z = vec4f(0.0004, 0.0002, 0.0004, 0.0002);
+    } else if p.x == 2 && p.y < 2 {
+        // Horizontal 2-and-2 split next to sky at p.x == 3.
+        z = vec4f(0.0004, 0.0004, 0.0002, 0.0002);
+    } else if p.x == 4 && p.y < 2 {
+        // Diagonal 2-and-2 split next to sky at p.x == 5.
+        z = vec4f(0.0004, 0.0002, 0.0002, 0.0004);
+    } else if p.x == 0 && p.y == 2 {
+        // 2D skyline T-junction: vertical 2-and-2 split with sky at (1,2) and
+        // partial sky at (0,3) whose gradient (-0.0003, -0.00015) aligns with
+        // the rotated sample square's edge.
+        z = vec4f(0.0004, 0.0002, 0.0004, 0.0002);
+    } else if p.x == 0 && p.y == 3 {
+        z = vec4f(0.0002, 0.0002, 0.0002, 0.);
+    } else if p.x >= 6 && p.y < 2 {
+        // Genuine tilted plane with wide spread (far = 0.00019 <= 0.98 * 0.00041):
+        // slope = (0.00016, 0.00024) -> rise2 = 8.32e-8, spread = 0.00022.
+        let sx = vec4f(-0.125, 0.375, -0.375, 0.125);
+        let sy = vec4f(-0.375, -0.125, 0.125, 0.375);
+        let c = 0.0003 + 0.00016 * (at.x - 6.5) + 0.00024 * (at.y - 0.5);
+        z = c + 0.00016 * sx + 0.00024 * sy;
+    }
+    return vec4f(centre_depth(z), 0., 0., 1.);
+}
+"#
+    );
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("centre_depth test"),
+        source: wgpu::ShaderSource::Wgsl(shader.into()),
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("centre_depth test"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::TextureFormat::Rgba32Float.into())],
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+    let extent = wgpu::Extent3d {
+        width: 8,
+        height: 4,
+        depth_or_array_layers: 1,
+    };
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&Default::default());
+    let mut cmd = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = cmd.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&pipeline);
+        pass.draw(0..3, 0..1);
+    }
+    let bytes_per_row = 256u32;
+    let buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(bytes_per_row * extent.height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    cmd.copy_texture_to_buffer(
+        tex.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes_per_row),
+                rows_per_image: Some(extent.height),
+            },
+        },
+        extent,
+    );
+    gpu.queue.submit([cmd.finish()]);
+    buf.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let mapped = buf.slice(..).get_mapped_range().unwrap();
+    let pixel = |x: usize, y: usize| -> f32 {
+        let off = y * bytes_per_row as usize + x * 16;
+        f32::from_le_bytes(mapped[off..off + 4].try_into().unwrap())
+    };
+    for (x, y, label) in [
+        (0, 0, "vertical"),
+        (2, 0, "horizontal"),
+        (4, 0, "diagonal"),
+        (0, 2, "skyline T-junction"),
+    ] {
+        let got = pixel(x, y);
+        assert!(
+            (got - 0.0004).abs() < 1e-6,
+            "{label} 2-and-2 silhouette beside sky must keep foreground 0.0004, got {got:.6}"
+        );
+    }
+    let plane = pixel(6, 0);
+    assert!(
+        (plane - 0.0003).abs() < 1e-6,
+        "genuine tilted plane with wide spread must resolve to centre mean 0.0003, got {plane:.6}"
+    );
+}

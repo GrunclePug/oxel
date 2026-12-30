@@ -72,13 +72,17 @@ fn sun_rays(p:vec3f, outer:vec3f, lift:f32, over:f32, apart:f32, first:i32, othe
     var dives=over>0.;
     let up=water_sun();
     let deep=max(over+p.y-at.y,0.)/up.y;
+    var ray:ray_query;
     for(var n=0;n<49 && i<SUN_RAYS;n++) {
         let off=sun_point(i);
         let own=ray_group(i);
         let again=select(0.,apart,asks==RAY_GROUND);
         let start=at+select(off.z*ray_wide[0]+off.w*ray_wide[1]+outer*(0.3*(off.z+0.5)*again),outer*(0.1*apart),dives);
         let way=select(normalize(frame.sun.xyz+SUN_WIDE*(off.x*sun[0]+off.y*sun[1])),up,dives);
-        let met=ray_meets(start,way,0.5*again,select(4e4,deep,dives),select(asks&(RAY_GROUND|own),asks,dives),how);
+        rayQueryInitialize(&ray,casters,RayDesc(how,select(asks&(RAY_GROUND|own),asks,dives),0.5*again,select(4e4,deep,dives),start,way));
+        rayQueryProceed(&ray);
+        let hit=rayQueryGetCommittedIntersection(&ray);
+        let met=select(0u,RAY_MET|hit.instance_custom_data,hit.kind!=RAY_QUERY_INTERSECTION_NONE);
         var done=!dives;
         if dives {
             if met!=0u { return 0.; }

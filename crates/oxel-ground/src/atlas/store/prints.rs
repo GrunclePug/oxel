@@ -19,13 +19,21 @@ fn world(path: &Path) -> io::Result<Domain> {
 }
 
 fn mark(w: &mut Domain, cell: Key, at: usize, value: Texel) {
-    let c = w.physics_cell(cell);
-    w.bed.map.imprints.press_sample(cell, &c, at, value);
+    mark_cell(&mut w.bed.map, cell, at, value);
+}
+
+pub(super) fn mark_cell(map: &mut Atlas, cell: Key, at: usize, value: Texel) {
+    let c = map.full(cell);
+    map.imprints.press_sample(cell, &c, at, value);
 }
 
 fn picture(im: &Imprints) -> Vec<Texel> {
+    picture_at(im, KEY)
+}
+
+pub(super) fn picture_at(im: &Imprints, key: Key) -> Vec<Texel> {
     let mut out = vec![Texel::default(); 256 * 256];
-    im.read(KEY, &mut out);
+    im.read(key, &mut out);
     out
 }
 

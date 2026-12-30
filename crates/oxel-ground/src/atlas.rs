@@ -1581,6 +1581,8 @@ impl Atlas {
             && !self.replan
             && (self.travelling.is_some() || !self.patches.iter().any(|t| t.new_rim))
         {
+            #[cfg(feature = "store")]
+            self.drain_deferred();
             return;
         }
         self.driver = a;
@@ -1778,7 +1780,10 @@ impl Atlas {
         for (t, want) in self.patches.iter().zip(&mut plan.known) {
             if t.thermal {
                 #[cfg(feature = "store")]
-                let complete = self.store.as_ref().is_none_or(|s| s.complete(t.key));
+                let complete = self
+                    .store
+                    .as_ref()
+                    .is_none_or(|s| s.physical_complete(t.key));
                 #[cfg(not(feature = "store"))]
                 let complete = true;
                 if want.is_none()
@@ -1819,8 +1824,29 @@ impl Atlas {
         #[cfg(feature = "store")]
         if let Some(store) = &mut self.store {
             store.retain_reads(|k, read| {
-                let i = self.ids[k];
+                let Some(&i) = self.ids.get(k) else {
+                    // Detached print-only read waiting to merge saved texels at `due`.
+                    return !read.is_physical() && self.imprints.dirty(*k);
+                };
                 let t = &mut self.patches[i];
+                if !read.is_physical() {
+                    // A print-only read already has exact generated terrain.
+                    // Never let an unaltered tile pin or alter physics activation;
+                    // only pin a tile that would retire with physical edits so it
+                    // does not overwrite its saved scuff before the scuff arrives.
+                    let stops_water = t.wet
+                        && t.rests()
+                        && t.data
+                            .iter()
+                            .any(|c| c.env.water.vx != 0. || c.env.water.vz != 0.);
+                    if t.altered || read.dirty(t) || stops_water {
+                        let wanted = plan.known[i].get_or_insert((t.level, t.active));
+                        wanted.1 |= t.active;
+                        return true;
+                    }
+                    return plan.known[i].is_some_and(|(_, active)| active || !t.active)
+                        || self.imprints.dirty(*k);
+                }
                 // Until the old relief arrives, the current leaf carries
                 // changes relative to the preview. Do not flatten it.
                 if t.covered.any() {
@@ -2139,6 +2165,8 @@ impl Atlas {
                 t.front = TILE;
             }
         }
+        #[cfg(feature = "store")]
+        self.retry_returns();
     }
 }
 

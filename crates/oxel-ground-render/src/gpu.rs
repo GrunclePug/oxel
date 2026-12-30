@@ -20,10 +20,12 @@ pub const DEPTH: TextureFormat = TextureFormat::Depth32Float;
 pub const MOTION: TextureFormat = TextureFormat::Rg32Float;
 /// World-space normal and base colour + roughness targets.
 pub const GBUFFER: TextureFormat = TextureFormat::Rgba16Float;
+/// Deferred mirror reflection weight (rgb) and packed roughness/mode (a).
+pub const MIRROR: TextureFormat = TextureFormat::Rgba8Unorm;
 /// Written into the motion target when a pixel has no known place in the last frame.
 pub const MOTION_UNKNOWN: f32 = 1e30;
-/// Colour targets of the optional 1-sample G-buffer pass: lit colour, motion, normal, base colour + roughness.
-pub const GBUFFER_TARGETS: [Option<ColorTargetState>; 4] = [
+/// Colour targets of the optional 1-sample G-buffer pass: lit colour, motion, normal, base colour + roughness, mirror weight + mode.
+pub const GBUFFER_TARGETS: [Option<ColorTargetState>; 5] = [
     Some(ColorTargetState {
         format: HDR,
         blend: None,
@@ -41,6 +43,11 @@ pub const GBUFFER_TARGETS: [Option<ColorTargetState>; 4] = [
     }),
     Some(ColorTargetState {
         format: GBUFFER,
+        blend: None,
+        write_mask: ColorWrites::ALL,
+    }),
+    Some(ColorTargetState {
+        format: MIRROR,
         blend: None,
         write_mask: ColorWrites::ALL,
     }),
@@ -150,6 +157,7 @@ impl Gpu {
         );
         let limits = Limits {
             max_sampled_textures_per_shader_stage: 27,
+            max_color_attachment_bytes_per_sample: 40,
             ..Default::default()
         };
         let open = |rays: bool| {
@@ -165,9 +173,12 @@ impl Gpu {
                 required_features: adapter.features() & wanted,
                 // WebGPU promises 16. Vulkan, Metal and Direct3D 12 have at least 31.
                 required_limits: if rays {
-                    limits
-                        .clone()
-                        .using_minimum_supported_acceleration_structure_values()
+                    Limits {
+                        max_sampled_textures_per_shader_stage: 29,
+                        max_storage_buffers_per_shader_stage: 10,
+                        ..limits.clone()
+                    }
+                    .using_minimum_supported_acceleration_structure_values()
                 } else {
                     limits.clone()
                 },

@@ -594,7 +594,7 @@ struct LeafLight {
     let base=CrowdOut(s.clip,s.p,s.normal,s.uv,s.height,s.kind,s.more,s.open);
     let m=surface_material(crowd_material(base,page.rgb));
     let motion=vertex_motion(s.clip.xy,s.prev_p,s.has_prev>0.5);
-    return GbufferOut(vec4f(0.),motion.xy,surface_guide(m,m.n,motion.z,0.),vec4f(m.albedo,m.roughness));
+    return GbufferOut(vec4f(0.),motion.xy,surface_guide(m,m.n,motion.z,0.),vec4f(m.albedo,m.roughness),vec4f(0.));
 }
 @fragment fn crowd_cut_fs(s:CrowdOut)->@location(0) vec4f {
     let page=select(crowd_page(s.uv,s.kind,crowd_haze(s.uv)).rgb,vec3f(1.),(s.kind&65536u)!=0u);

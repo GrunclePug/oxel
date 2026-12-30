@@ -18,6 +18,9 @@ use wgpu::*;
 /// Shared decoding for renderers reflecting the same packed faces.
 /// Requires `Surface` and the `records` storage binding.
 pub const RAY_MATERIAL: &str = include_str!("record.wgsl");
+/// Finest-level cutout test shared by mirrors and the diffuse bounce.
+/// Requires `RAY_MATERIAL` and the `leaves` texture array.
+pub const RAY_COVERAGE: &str = include_str!("coverage.wgsl");
 /// The same chart intersection for reflected and diffuse light.
 pub const RAY_WATER: &str = include_str!("water.wgsl");
 
@@ -136,7 +139,7 @@ struct PipelineSpec {
 #[derive(Clone)]
 pub struct Compiled {
     pipeline: RenderPipeline,
-    filter: Option<[RenderPipeline; 3]>,
+    filter: Option<filter::Compiled>,
     lighting: Lighting,
     guided: bool,
     reused: bool,
@@ -210,15 +213,15 @@ impl Bounce {
         guides: Guides<'_>,
         spare: &TextureView,
     ) -> Self {
-        let (_, size) = guides.motion.expect("filtered bounce requires motion");
-        let filter = Filter::new(device, &scene, spare, size, false);
+        let _ = guides.motion.expect("filtered bounce requires motion");
+        let filter = Filter::compile(device, false);
         Self::create(
             device,
             scene,
             material_shader,
             Lighting::Indirect,
             Some(guides),
-            Some(filter),
+            Some((filter, spare)),
             None,
         )
     }
@@ -301,10 +304,11 @@ impl Bounce {
                 && compiled.charted == chart.is_some(),
             "precompiled bounce pipelines do not match the requested attachments"
         );
-        let filter = compiled.filter.as_ref().zip(spare).map(|(pipes, target)| {
-            let (_, size) = guides.motion.expect("filtered lighting requires motion");
-            Filter::with_pipelines(device, pipes.clone(), &scene, target, size)
-        });
+        let filter = compiled
+            .filter
+            .as_ref()
+            .zip(spare)
+            .map(|(pipes, target)| (pipes.clone(), target));
         Self::bind(
             device,
             compiled.pipeline.clone(),
@@ -377,6 +381,7 @@ impl Bounce {
                 "fn ground_underside(hit:RayIntersection)->bool { return false; }"
             },
             if has_guides { RAY_MATERIAL } else { "" },
+            if has_guides { RAY_COVERAGE } else { "" },
             if has_chart { RAY_WATER } else { "" },
             if has_chart {
                 include_str!("shore.wgsl")
@@ -389,12 +394,25 @@ impl Bounce {
                 ""
             },
             if filtered {
-                concat!(
-                    "const FILTERED=true;\n",
-                    include_str!("estimate.wgsl"),
-                    include_str!("reservoir.wgsl"),
-                    include_str!("temporal.wgsl")
-                )
+                if combined {
+                    concat!(
+                        "const FILTERED=true;\n",
+                        "struct Estimate { @location(0) light: vec4f, @location(1) direct: vec4f, @location(2) sun: vec4f }\n",
+                        "fn finish_estimate(light:vec4f,direct:vec4f,sun:vec4f)->Estimate { return Estimate(light,direct,sun); }\n",
+                        include_str!("estimate.wgsl"),
+                        include_str!("reservoir.wgsl"),
+                        include_str!("temporal.wgsl")
+                    )
+                } else {
+                    concat!(
+                        "const FILTERED=true;\n",
+                        "struct Estimate { @location(0) light: vec4f, @location(1) direct: vec4f }\n",
+                        "fn finish_estimate(light:vec4f,direct:vec4f,sun:vec4f)->Estimate { return Estimate(light,direct); }\n",
+                        include_str!("estimate.wgsl"),
+                        include_str!("reservoir.wgsl"),
+                        include_str!("temporal.wgsl")
+                    )
+                }
             } else {
                 concat!(
                     "const FILTERED=false; fn cached(p:vec3f,n:vec3f,light:vec3f)->vec3f{return light;}\n",
@@ -473,10 +491,18 @@ impl Bounce {
         );
         let module = shader(device, label, &source);
         let targets = if spec.filtered {
-            vec![
-                Some(TextureFormat::Rgba16Float.into()),
-                Some(composite(true)),
-            ]
+            if spec.lighting == Lighting::Combined {
+                vec![
+                    Some(TextureFormat::Rgba16Float.into()),
+                    Some(composite(true)),
+                    Some(TextureFormat::Rg8Unorm.into()),
+                ]
+            } else {
+                vec![
+                    Some(TextureFormat::Rgba16Float.into()),
+                    Some(composite(true)),
+                ]
+            }
         } else {
             vec![Some(composite(indirect))]
         };
@@ -512,7 +538,7 @@ impl Bounce {
         material_shader: &str,
         lighting: Lighting,
         guides: Option<Guides<'_>>,
-        filter: Option<Filter>,
+        filter: Option<(filter::Compiled, &TextureView)>,
         chart: Option<&TextureView>,
     ) -> Self {
         let pipeline = Self::compile_pipeline(
@@ -532,7 +558,7 @@ impl Bounce {
         pipeline: RenderPipeline,
         scene: Scene<'_>,
         guides: Option<Guides<'_>>,
-        filter: Option<Filter>,
+        filter: Option<(filter::Compiled, &TextureView)>,
         chart: Option<&TextureView>,
     ) -> Self {
         let label = Some("Diffuse bounce");
@@ -544,6 +570,11 @@ impl Bounce {
             size: (size_of::<View>() + size_of::<Sources>()) as u64,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
+        });
+        let filter = filter.map(|(compiled, target)| {
+            let (motion, size) = tracking.expect("filtered lighting requires motion");
+            let sun_ctx = history.as_ref().map(|h| (motion, h, &uniform));
+            Filter::with_pipelines(device, compiled, &scene, target, size, sun_ctx)
         });
         let mut resources = vec![
             uniform.as_entire_binding(),
@@ -636,6 +667,9 @@ impl Bounce {
             .history
             .as_mut()
             .map_or(0, |h| h.update(queue, &mut view, motion));
+        if let Some(filter) = &mut self.filter {
+            filter.set_parity(i);
+        }
         self.record(queue, pass, &view, i);
     }
 

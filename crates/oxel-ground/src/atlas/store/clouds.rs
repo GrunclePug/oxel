@@ -255,6 +255,12 @@ impl Air {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn force_due(&mut self) {
+        self.latest.get_or_insert(Snapshot(None));
+        self.sent = None;
+    }
+
     pub(super) fn take(&mut self) -> Option<Snapshot> {
         let snapshot = self.latest.take()?;
         self.sent = snapshot.0.as_ref().map(|air| Sent {

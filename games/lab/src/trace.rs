@@ -57,6 +57,7 @@ pub fn desktop(game: &Game, frame: &Frame<'_, Field>, elapsed: f64) -> Value {
         "wait_ms":frame.pace.wait_ms,"look_ms":frame.pace.look_ms,"tick_ms":frame.pace.tick_ms,"ticks":frame.pace.ticks,
         // Of each tick since the last picture, as in the timings of a replay.
         "systems_ms":frame.passed.iter().map(|r| &*r.took).collect::<Vec<_>>(),
+        "store_wait_ms":frame.passed.iter().map(|r| r.store_wait_ms).collect::<Vec<_>>(),
         "applied":applied.iter().map(|h| drive_input(&h.controls)).collect::<Vec<_>>(),
         "mended":oxel_ground::mend::mended(),
         "terrain":terrain,

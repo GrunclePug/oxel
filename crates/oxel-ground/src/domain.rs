@@ -503,6 +503,17 @@ impl Domain {
     pub fn wheel_wears(&mut self, wheel: usize, coat: rig::CoatLoad, full: f64) {
         self.truck.wears(wheel, coat, full);
     }
+    /// Synchronously load exact saved ground for the immediate placement ring
+    /// around `at`. Called only outside simulation steps (Rescue, spawning a
+    /// craft or person) so nothing stands or falls on a coarse preview.
+    pub fn load_ground_at(&mut self, at: Location) {
+        #[cfg(feature = "store")]
+        if let Err(error) = self.bed.map.load_exact_at(at) {
+            eprintln!("Could not load placement ground: {error}");
+        }
+        #[cfg(not(feature = "store"))]
+        let _ = at;
+    }
     /// Relocation places the tyres on the current bed. It is never called by
     /// ordinary driving, collision response or chart changes.
     pub fn relocate(&mut self, at: Location, yaw: f64) {
@@ -511,6 +522,7 @@ impl Domain {
         self.bed.leave_water();
         self.bed.origin = chart(at);
         self.bed.map.activate_around(at);
+        self.load_ground_at(at);
         let [x, _, z] = at.relative_to(self.bed.origin);
         self.truck.relocate(x, z, yaw, &self.bed);
         self.show_pickup();
@@ -735,7 +747,7 @@ impl Domain {
         for &(key, cell) in changes {
             let id = map.ensure(tile(key), 0);
             #[cfg(feature = "store")]
-            map.note_replacement(key);
+            map.note_replacement(key, changes[0].0);
             let t = &mut map.patches[id];
             let i = local(key);
             t.data[i] = cell;

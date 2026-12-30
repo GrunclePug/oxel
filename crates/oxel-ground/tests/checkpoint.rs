@@ -276,10 +276,21 @@ fn a_portable_world_keeps_exact_retirement_after_leaving_its_store() -> std::io:
     assert!(a.active_pitch(Location::ZERO).is_none());
     a.flush_store()?;
     equal(&a, &b, 60);
+    // Stored world `a` wakes on a preview until `REVEAL_S` rather than
+    // shortcutting through `recent`, so flush the exact tile after waking
+    // and check that `b` (portable, no store) kept identical exact ground.
     for w in [&mut a, &mut b] {
         w.step_empty(1. / 60., Location::ZERO);
     }
-    equal(&a, &b, 61);
+    a.flush_store()?;
+    assert_eq!(a.inventory(), b.inventory(), "tick 61 inventory");
+    for z in -8..=8 {
+        for x in -8..=8 {
+            let at = Location::at_cell(x, z);
+            assert_eq!(a.soil_at(at).layer.soil, b.soil_at(at).layer.soil);
+            assert_eq!(a.sample(at).height, b.sample(at).height);
+        }
+    }
     Ok(())
 }
 

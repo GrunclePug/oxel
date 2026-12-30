@@ -69,3 +69,10 @@ fn solar(p:vec3f,n:vec3f,shade:f32,uv:vec2f,what:u32)->vec3f {
     if view.sun.y<=0. || all(energy<=vec3f(0.)) {return vec3f(0.);}
     return select(vec3f(0.),energy,open(p,disc(uv),what));
 }
+// 0 = open sun, 1 = solid blocker, 2 = cutout/crown blocker.
+// Keeps terminate-on-first-hit (4u) so shadow rays do not traverse stacked leaf layers.
+fn solar_hit(p:vec3f,uv:vec2f,what:u32)->u32 {
+    let hit=trace_ray(p,disc(uv),what,4u);
+    if hit.kind==RAY_QUERY_INTERSECTION_NONE {return 0u;}
+    return select(1u,2u,(hit.instance_custom_data&0x400000u)!=0u);
+}

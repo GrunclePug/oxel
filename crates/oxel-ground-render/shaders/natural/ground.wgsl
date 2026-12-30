@@ -401,10 +401,24 @@ fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     let near=nat_deep(g.range)*(1.-smoothstep(0.006,0.03,sharp))*(1.-smoothstep(0.004,0.03,g.water));
     // Neighbouring materials interlock instead of fading into each other.
     // Twice as wide where vertices are farther apart, and bit by bit, or a ring would show there.
-    let wide=smoothstep(0.15,0.55,g.spacing);
-    let a=mix(noise_at(label,-2,vec3f(3.,7.,1.)).w,noise_at(label,-1,vec3f(3.,7.,1.)).w,wide);
-    let b=mix(noise_at(label,-1,vec3f(13.,2.,21.)).w,noise_at(label,0,vec3f(13.,2.,21.)).w,wide);
-    var share=g.mineral*exp(vec4f(0.8*a+0.6*b,0.7*d.n-0.5*b,-0.7*a+0.5*d.n,-0.9*b-0.5*d.n)*(1.-smoothstep(0.,1.,g.pixel*6.)));
+    let mix_w=1.-smoothstep(0.,1.,g.pixel*6.);
+    var share=g.mineral;
+    if mix_w>0. && max(max(g.mineral.x,g.mineral.y),max(g.mineral.z,g.mineral.w))<0.999 {
+        let wide=smoothstep(0.15,0.55,g.spacing);
+        var a=0.;
+        var b=0.;
+        if wide<=0. {
+            a=noise_at(label,-2,vec3f(3.,7.,1.)).w;
+            b=noise_at(label,-1,vec3f(13.,2.,21.)).w;
+        } else if wide>=1. {
+            a=noise_at(label,-1,vec3f(3.,7.,1.)).w;
+            b=noise_at(label,0,vec3f(13.,2.,21.)).w;
+        } else {
+            a=mix(noise_at(label,-2,vec3f(3.,7.,1.)).w,noise_at(label,-1,vec3f(3.,7.,1.)).w,wide);
+            b=mix(noise_at(label,-1,vec3f(13.,2.,21.)).w,noise_at(label,0,vec3f(13.,2.,21.)).w,wide);
+        }
+        share=g.mineral*exp(vec4f(0.8*a+0.6*b,0.7*d.n-0.5*b,-0.7*a+0.5*d.n,-0.9*b-0.5*d.n)*mix_w);
+    }
     share/=max(1e-6,dot(share,vec4f(1.)));
     // The two that there is most of, over a floor of what the third has, so that none leaps in.
     var more=0;
@@ -441,7 +455,10 @@ fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     f.at=nat_patch(label);
     f.veil=print_in_ground(nat_print(g));
     f.prints=select(0.,1.,f.veil.relief+f.veil.mark>0.);
-    let hit=nat_trace(g,f,label,near);
+    var hit:NatHit;
+    hit.open=1.;
+    hit.sun=1.;
+    if near>0. || f.prints>0. { hit=nat_trace(g,f,label,near); }
     let q=fine(label)+hit.offset;
     let resolved=1.-smoothstep(0.006,0.05,sharp);
 
@@ -475,8 +492,10 @@ fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     // Beyond what is traced, prints and stones shade themselves on average.
     let nl=dot(g.n,frame.sun.xyz);
     let afar=nat_afar_print(g,false);
-    var mark=print_under(f.veil,g.p.xz,g.dx.xz,g.dy.xz).y;
-    if near>0. { mark=hit.mark; }
+    var mark=0.;
+    if f.prints>0. {
+        if near>0. { mark=hit.mark; } else { mark=print_under(f.veil,g.p.xz,g.dx.xz,g.dy.xz).y; }
+    }
     mark+=afar.x;
     out.sun=mix(nat_shade(rough*flat),hit.sun,near)*(1.-0.92*(1.-near)*print_shade(afar.y,nl));
     out.open=mix(1.-0.12*rough,hit.open,near);
@@ -510,6 +529,7 @@ fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
 }
 /// Sand-sized texture, fading out where a pixel spans many grains.
 fn nat_grain(q:vec3f, pixel:f32)->vec4f {
+    if pixel>=0.015 { return vec4f(0.); }
     var n=vec4f(0.);
     for(var k=-6;k<=-4;k++) {
         let seen=smoothstep(0.6,1.8,CELL*exp2(f32(k))/pixel);
@@ -699,7 +719,7 @@ fn nat_snow(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
         hit.slope*=resolved;
         hit.beyond*=resolved;
         hit.open=mix(1.,hit.open,resolved);
-    } else {
+    } else if f.veil.mark>0. {
         hit.mark=print_under(f.veil,g.p.xz,g.dx.xz,g.dy.xz).y;
     }
     let afar=nat_afar_print(g,true);
@@ -801,7 +821,7 @@ fn style_ground(g:Ground)->Material {
         mat=min(1.,mat*(1.+0.047*rows));
     }
     var layer:NatLayer;
-    if mat<1. && soil<0.999 {
+    if mat<1. && soil<0.999 && snow<0.999 {
         layer=nat_rock(under,below);
         if g.paved>0. { layer=nat_mix(layer,nat_asphalt(under),nat_asphalt_ends(under)); }
     }
@@ -828,8 +848,11 @@ fn style_ground(g:Ground)->Material {
     // The hollows stay wet as sand drains. Spread the water over
     // them without changing the mean. Once all pores are full there
     // is no dry patch left on top of a grain.
-    let cap_wet=nat_dust(wet_pore,low,0.35*swash_soil*smoothstep(0.1,0.9,wet_pore));
-    layer.color*=mix(vec3f(1.),NAT_WET,(1.-exp(-4.*cap_wet))*(1./0.981684));
+    var cap_wet=0.;
+    if wet_pore>0. {
+        cap_wet=nat_dust(wet_pore,low,0.35*swash_soil*smoothstep(0.1,0.9,wet_pore));
+        layer.color*=mix(vec3f(1.),NAT_WET,(1.-exp(-4.*cap_wet))*(1./0.981684));
+    }
     if mat>0. {
         let beyond=layer.beyond;
         layer=nat_mix(layer,nat_turf(under,below,mix(g.p,under.label,step(0.5,g.label_fit))),mat);

@@ -133,11 +133,44 @@ impl Style {
             wgsl!("sun_rays.wgsl"),
             wgsl!("by_rays.wgsl"),
             Cow::Borrowed(oxel_path::RAY_MATERIAL),
+            Cow::Borrowed(oxel_path::RAY_COVERAGE),
             Cow::Borrowed(oxel_path::RAY_WATER),
             wgsl!("ray_ground.wgsl"),
             wgsl!("mirrors.wgsl"),
         ]
         .concat()
+    }
+
+    /// Ray-tracing pieces of the deferred compute mirror pass.
+    fn mirror_compute_rays() -> String {
+        [
+            wgsl!("rays.wgsl"),
+            wgsl!("sun_rays.wgsl"),
+            Cow::Borrowed(oxel_path::RAY_MATERIAL),
+            Cow::Borrowed(oxel_path::RAY_COVERAGE),
+            Cow::Borrowed(oxel_path::RAY_WATER),
+            wgsl!("ray_ground.wgsl"),
+            wgsl!("mirror_pass.wgsl"),
+        ]
+        .concat()
+    }
+
+    /// Full WGSL source for the deferred glossy/glazing compute pass.
+    pub(crate) fn mirror_compute(&self) -> String {
+        [
+            Cow::Borrowed("enable wgpu_ray_query;"),
+            Cow::Owned(crate::picture::wgsl()),
+            wgsl!("frame.wgsl"),
+            wgsl!("light.wgsl"),
+            wgsl!("deck.wgsl"),
+            wgsl!("globe.wgsl"),
+            wgsl!("pool.wgsl"),
+            Cow::Owned(Self::mirror_compute_rays()),
+            Cow::Borrowed(&*self.air),
+            Cow::Borrowed(&*self.sky),
+            Cow::Borrowed(&*self.clouds),
+        ]
+        .join("\n")
     }
 
     /// Everything an app-drawn object needs to be lit like the terrain.
@@ -363,6 +396,7 @@ mod tests {
             "unblocked_at(",
             "sun_rays(",
             "sky_irradiance(",
+            "sky_ambient(",
             "style_sky(",
             "style_air(",
             "drops_light(",
@@ -565,6 +599,7 @@ mod tests {
         );
         for (name, composed) in [
             ("ray prelude", super::Style::ray_prelude()),
+            ("mirror compute", super::Style::mirror_compute_rays()),
             (
                 "bounce filtered",
                 oxel_path::Bounce::shader_source(
@@ -621,5 +656,124 @@ mod tests {
         ] {
             assert_eq!(endless(bad).len(), 1, "{bad}: {:?}", endless(bad));
         }
+    }
+
+    /// Opaque G-buffer raster shaders defer reflections to the compute mirror pass,
+    /// and raster mirror helpers (`mirrors.wgsl`) never run a loop over taps.
+    #[test]
+    fn opaque_gbuffer_raster_traces_no_mirrors_and_raster_has_no_tap_loop() {
+        let fn_body = |source: &str, name: &str| -> String {
+            let code = strip_comments(source);
+            let needle = format!("fn {name}(");
+            let start = code
+                .find(&needle)
+                .unwrap_or_else(|| panic!("missing `{needle}`"));
+            let (body, _) = within(&code[start..], ['{', '}']).expect("function body");
+            body.to_string()
+        };
+        let forbidden = [
+            "mirror_once(",
+            "mirror_light(",
+            "mirror_trace(",
+            "glazing(",
+            "shade_material(",
+            "light_with(",
+            "light_material(",
+            "rayQuery",
+            "ray_hit(",
+            "ray_meets(",
+        ];
+        let lit = include_str!("../shaders/lit.wgsl");
+        for name in [
+            "light_gbuf",
+            "shade_gbuf",
+            "gbuffer_finish",
+            "gbuffer_out",
+            "gbuffer_glazed",
+            "ground_gbuffer_out",
+        ] {
+            let body = fn_body(lit, name);
+            for call in forbidden {
+                assert!(
+                    !body.contains(call),
+                    "lit.wgsl `{name}` must not call `{call}`"
+                );
+            }
+        }
+        let light = include_str!("../shaders/natural/light.wgsl");
+        let style_light = fn_body(light, "style_light");
+        for call in forbidden {
+            assert!(
+                !style_light.contains(call),
+                "natural/light.wgsl `style_light` must not call `{call}`"
+            );
+        }
+        // Check every G-buffer fragment entry point across all workspace WGSL files.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let mut gbuf_entries = 0usize;
+        for path in shaders(root) {
+            let source = fs::read_to_string(&path).expect("read shader");
+            let code = strip_comments(&source);
+            let mut rest = code.as_str();
+            while let Some(pos) = rest.find("fn ") {
+                rest = &rest[pos + 3..];
+                let end = rest
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .unwrap_or(rest.len());
+                let name = &rest[..end];
+                if name.ends_with("_gbuf_fs")
+                    || name.ends_with("_gbuffer_fs")
+                    || name == "globe_gbuf"
+                {
+                    let (body, after) = within(rest, ['{', '}']).expect("gbuffer function body");
+                    gbuf_entries += 1;
+                    for call in forbidden {
+                        assert!(
+                            !body.contains(call),
+                            "{} `{name}` must not call `{call}`",
+                            path.display()
+                        );
+                    }
+                    rest = &rest[after..];
+                }
+            }
+        }
+        assert!(
+            gbuf_entries >= 14,
+            "expected at least 14 G-buffer entries across workspace, found {gbuf_entries}"
+        );
+        // Raster mirrors.wgsl may keep a single hoisted ray with candidate-accept
+        // loop, never a loop calling rayQueryInitialize (no multi-tap glazing).
+        let mirrors = strip_comments(include_str!("../shaders/mirrors.wgsl"));
+        assert!(
+            !mirrors.contains("GLAZING_TAPS") && !mirrors.contains("fn glazing("),
+            "raster mirrors.wgsl must not contain a tap loop; keep multi-tap glazing in mirror_pass.wgsl"
+        );
+        let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        for kind in ["for", "while", "loop"] {
+            for (at, _) in mirrors.match_indices(kind) {
+                let before = &mirrors[..at];
+                let after = &mirrors[at + kind.len()..];
+                if before.ends_with(is_ident) || after.starts_with(is_ident) {
+                    continue;
+                }
+                let Some((body, _)) = within(after, ['{', '}']) else {
+                    continue;
+                };
+                assert!(
+                    !body.contains("rayQueryInitialize"),
+                    "raster mirrors.wgsl `{kind}` loop must not call rayQueryInitialize (no tap loops in raster shaders)"
+                );
+            }
+        }
+        let sun = fn_body(include_str!("../shaders/sun_rays.wgsl"), "sun_rays");
+        assert!(
+            !sun.contains("ray_meets("),
+            "sun_rays must hoist its ray_query instead of calling ray_meets inside the loop"
+        );
     }
 }

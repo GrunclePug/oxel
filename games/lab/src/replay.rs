@@ -137,7 +137,7 @@ fn effort(field: &Field, tick: u32, physics: f64) -> Value {
         "active_tiles":d.active_tiles,"dynamic_tiles":d.dynamic_tiles,
         "sampling":field.world.sampling(),
         "offscreen_tiles":d.offscreen_tiles,"soil_steps":d.soil_steps,"cut_steps":d.cut_steps,"snow_steps":d.snow_steps,
-        "substeps":d.substeps,"water_cells":d.water_cells,"systems_ms":field.took(),
+        "substeps":d.substeps,"water_cells":d.water_cells,"systems_ms":field.took(),"store_wait_ms":field.report.store_wait_ms,
     })
 }
 /// The same drive without a picture, for a machine whose graphics card is missing

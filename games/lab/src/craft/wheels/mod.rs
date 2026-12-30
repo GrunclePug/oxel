@@ -240,6 +240,7 @@ impl Craft for Rolls {
         delta.length()
     }
     fn place(&mut self, world: &mut Domain, at: Location, heading: f64) {
+        world.load_ground_at(at);
         self.origin = at;
         self.with.position = [0.; 3];
         self.with.relocate(0., 0., heading, &Lies(world, at));

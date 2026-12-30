@@ -112,7 +112,7 @@ pub use oxel_sky as sky;
 mod geology;
 mod imprint;
 #[cfg(feature = "store")]
-pub use atlas::store::{GroundQuantity, Loading, SheetBands};
+pub use atlas::store::{GroundQuantity, Loading, REVEAL_S, SheetBands};
 pub use geology::{Catchment, Column, Geology, Heightmap, Inlet};
 pub use ground::GroundCell;
 #[cfg(feature = "store")]

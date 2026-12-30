@@ -234,6 +234,8 @@ pub struct Report {
     /// Wall milliseconds of this step, valid when there is an applied input.
     /// Unlike the simulation clock these do not shrink in slow motion.
     pub step_cpu_ms: f64,
+    /// Wall milliseconds spent waiting on the ground store during this step.
+    pub store_wait_ms: f64,
     pub crafts: Arc<[Shown]>,
     pub poles: Arc<[poles::Seen]>,
     /// Which of them the player is in.
@@ -480,6 +482,7 @@ impl Field {
                 site,
                 applied: None,
                 step_cpu_ms: 0.,
+                store_wait_ms: 0.,
                 crafts: Arc::new([]),
                 poles: Arc::new([]),
                 helm: 0,
@@ -783,6 +786,7 @@ impl Field {
                 self.crafts.push((card, craft));
                 self.crafts.len() - 1
             });
+        self.world.load_ground_at(at);
         self.crafts[i].1.place(&mut self.world, at, heading);
         self.retune();
         i
@@ -849,6 +853,18 @@ impl Field {
             world.set_marks(*self.marks);
             world.set_soil_tuning(*self.soil);
         }
+    }
+    #[cfg(test)]
+    pub(crate) fn set_ground_gate(&mut self, gate: Option<crate::craft::GroundGate>) {
+        self.crafts[self.helm].1.set_ground_gate(gate);
+    }
+    #[cfg(test)]
+    pub(crate) fn ground_busy(&self) -> bool {
+        self.crafts[self.helm].1.ground_busy()
+    }
+    #[cfg(test)]
+    pub(crate) fn ground_ready(&self) -> bool {
+        self.crafts[self.helm].1.ground_ready()
     }
     /// The ship that the player flies has come to other ground. What is on the map
     /// waits there. What they leave elsewhere is gone.
@@ -1334,6 +1350,7 @@ impl Field {
                 }
                 let (_, craft) = &mut self.crafts[self.helm];
                 let here = craft.show(&self.world);
+                self.world.load_ground_at(here.at);
                 craft.recover(&mut self.world, here.at, here.heading());
                 self.strokes.0.clear();
             }
@@ -1584,6 +1601,9 @@ impl Simulation for Field {
 
     fn step(&mut self, dt: f64) -> bool {
         let began = Instant::now();
+        let mut store_wait = std::time::Duration::ZERO;
+        let mut store_wait_before = self.world.store_wait_time();
+        self.report.store_wait_ms = 0.;
         if self.files.is_none() {
             return false;
         }
@@ -1675,11 +1695,21 @@ impl Simulation for Field {
             .find_map(|(_, craft)| craft.run(&mut self.world, dt));
         if let Some(goes_on) = run {
             self.report.applied = goes_on.then_some(helm);
+            store_wait += self
+                .world
+                .store_wait_time()
+                .saturating_sub(store_wait_before);
+            self.report.store_wait_ms = store_wait.as_secs_f64() * 1000.;
             self.report.step_cpu_ms = began.elapsed().as_secs_f64() * 1000.;
             return goes_on;
         }
         if let Some(to) = self.crafts[self.helm].1.change() {
+            store_wait += self
+                .world
+                .store_wait_time()
+                .saturating_sub(store_wait_before);
             self.travel(to);
+            store_wait_before = self.world.store_wait_time();
         }
         for (_, craft) in &mut self.crafts {
             craft.act(&mut self.world, dt);
@@ -1780,6 +1810,11 @@ impl Simulation for Field {
         self.stir_clouds(dt);
         self.report.applied = Some(helm);
         self.due = self.features.coats.then_some(dt);
+        store_wait += self
+            .world
+            .store_wait_time()
+            .saturating_sub(store_wait_before);
+        self.report.store_wait_ms = store_wait.as_secs_f64() * 1000.;
         self.report.step_cpu_ms = began.elapsed().as_secs_f64() * 1000.;
         true
     }

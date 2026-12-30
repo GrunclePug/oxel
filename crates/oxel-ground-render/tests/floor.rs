@@ -1,4 +1,6 @@
 //! Draws plants on the ground offscreen, on a graphics card or on Mesa's lavapipe.
+mod bounce;
+
 use anyhow::Result;
 use oxel_ground::{Column, Domain, Location, Mesh};
 use oxel_ground_render::{
@@ -62,6 +64,9 @@ impl Actors for Meadow {
         self.floor.opaque(pass);
     }
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
+        if self.show_board {
+            self.board.opaque_gbuffer(pass);
+        }
         self.floor.opaque_gbuffer(pass);
     }
     fn finish_picture(&mut self, encoder: &mut CommandEncoder) {
@@ -220,6 +225,9 @@ impl Stage {
         self.draw_with_targets(camera, false)
     }
     fn draw_with_targets(&mut self, camera: &Orbit, targets: bool) -> wgpu::Texture {
+        self.draw_with_light(camera, targets, false)
+    }
+    fn draw_with_light(&mut self, camera: &Orbit, targets: bool, rays: bool) -> wgpu::Texture {
         // The ground stays as it is.
         if self.around != Some(camera.target) {
             self.world.mesh(camera.target, 1800., 2, &mut self.mesh);
@@ -241,6 +249,11 @@ impl Stage {
             lens: &lens,
             settings: Settings {
                 targets,
+                rays,
+                picture: oxel_ground_render::Picture {
+                    bounce: u32::from(rays),
+                    ..Default::default()
+                },
                 culling: oxel_ground_render::Culling {
                     occlusion: self.occlusion,
                     ..Default::default()
@@ -289,6 +302,93 @@ fn at(x: f64, z: f64, rank: f64) -> Plant {
         u32::from_le_bytes([0, 0, 100, 128]),
         (rank * 65535.) as u32 | 255 << 16,
     ]
+}
+
+/// A patch behind the camera is visible only via the deferred compute mirror pass
+/// on a glossy panel facing back at it. Removing its tile should clear that reflection too.
+#[test]
+fn a_mirror_sees_grass_until_its_tile_goes() {
+    let style = Style {
+        ground: "fn style_ground(g:Ground)->Material { return material(vec3f(0.),1.,0.,g.n); }"
+            .into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f { return vec3f(0.); }".into(),
+        clouds: "fn style_clouds(ray:vec3f,clear:vec3f,cloud:vec4f)->vec3f { return clear; }"
+            .into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
+        ..Style::natural()
+    };
+    let (mut corners, indices) = sheet();
+    for corner in corners.as_chunks_mut::<24>().0 {
+        let high = i16::from_le_bytes([corner[2], corner[3]]);
+        corner[4..6].copy_from_slice(&(high / 2).to_le_bytes());
+    }
+    let kind = Kind {
+        shades: true,
+        ..sheets([1000., 2000.], [1000., 2000.])
+    };
+    let mut stage = Stage::of(style, (corners, indices), kind, &[at(4.5, 4.5, 0.)], 0..1);
+    // Keep one distant tile laid so lifting [0, 0] exercises the empty-pass clear
+    // rather than shrinking the grass map to 1x1.
+    assert!(
+        stage
+            .meadow
+            .floor
+            .lay(&stage.gpu, [20, 20], &[at(4.5, 4.5, 0.)])
+    );
+    if !bounce::available(&stage.gpu) {
+        return;
+    }
+    let probe = Orbit {
+        target: Location::new(4.5, 1.8, 4.5),
+        yaw: 0.,
+        pitch: 0.,
+        range: 1.5,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    let side = probe.eye().relative_to(probe.target)[2].signum();
+    let target_z = 4.5 - 3. * side;
+    let camera = Orbit {
+        target: Location::new(4.5, 1.8, target_z),
+        ..probe
+    };
+    let normal = [0., -0.2425_f32, 0.9701 * side as f32];
+    let panel = [(-3., 0.5), (3., 0.5), (3., 4.), (-3., 4.)].map(|(x, y)| SolidVertex {
+        position: [x, y, 0.],
+        normal,
+        colour: [1.; 3],
+        metal: 1.,
+        rough: 0.06,
+        ..Default::default()
+    });
+    let mirror = stage
+        .meadow
+        .board
+        .shape(&stage.gpu, &panel, &[0, 1, 2, 0, 2, 3]);
+    stage.meadow.show_board = true;
+    stage.meadow.board.show([Part {
+        key: 99,
+        shape: mirror,
+        at: Location::new(4.5, 0., target_z),
+        turn: [0., 0., 0., 1.],
+    }]);
+    let green = |stage: &mut Stage| {
+        let target = stage.draw_with_light(&camera, false, true);
+        let image = stage.gpu.screenshot(&target).expect("colour");
+        image
+            .pixels()
+            .filter(|p| p[1] > p[0].saturating_add(15))
+            .count()
+    };
+    for _ in 0..4 {
+        green(&mut stage);
+    }
+    let blades = green(&mut stage);
+    assert!(blades > 200, "{blades} pixels of grass");
+    stage.meadow.floor.lift([0, 0]);
+    assert_eq!(green(&mut stage), 0);
 }
 
 /// Move the green sheet back onto the last picture. Its middle must land on the old

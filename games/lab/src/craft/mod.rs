@@ -243,7 +243,20 @@ pub trait Craft: Send {
     fn show(&self, world: &Domain) -> Shown;
     /// Exchanges with the air this tick, even when no frame is drawn.
     fn stir(&self, _world: &Domain, _dt: f64, _sources: &mut Vec<crate::weather::Source>) {}
+    #[cfg(test)]
+    fn set_ground_gate(&mut self, _gate: Option<GroundGate>) {}
+    #[cfg(test)]
+    fn ground_busy(&self) -> bool {
+        false
+    }
+    #[cfg(test)]
+    fn ground_ready(&self) -> bool {
+        false
+    }
 }
+
+#[cfg(test)]
+pub(crate) type GroundGate = Arc<dyn Fn() + Send + Sync>;
 
 /// Handheld tool state handed to a person each tick.
 #[derive(Clone, Copy, Debug)]
@@ -478,9 +491,11 @@ impl Shown {
     pub fn away(&self) -> bool {
         self.flight.as_ref().is_some_and(|f| f.away)
     }
-    /// Nobody gets out of a ship that does not stand.
+    /// Nobody gets out of a ship that does not stand on its own ground.
     pub fn sealed(&self) -> bool {
-        self.flight.as_ref().is_some_and(|f| !f.stands)
+        self.flight
+            .as_ref()
+            .is_some_and(|f| !f.stands || f.away || f.waits)
     }
     /// The moment at `t` from the tick `self` to the tick `next`.
     pub fn towards(&self, next: &Self, t: f64) -> Self {

@@ -602,9 +602,20 @@ impl Assembly {
         let rub = all.seat(&b).pile.rub;
         let mut now = six(back * first(&force), back * turn);
         if stiff[1][1] == 0. {
-            // The plate can come up to where the nut is.
+            // The plate can come up to where the nut is. On a rigid plate
+            // (e.g. a wheel hub with conical nuts), an unloaded nut holds no
+            // bending moment; keeping `shank.stiff` tilt terms would load
+            // loose nuts during tightening and snap the plate when woken.
             let joint = &self.nuts[i].joint;
             let seat = base.own(nut.at).y - 0.5 * joint.height;
+            if all.flex.is_none() {
+                for k in [3, 5] {
+                    stiff[k] = [0.; 6];
+                    for row in &mut stiff {
+                        row[k] = 0.;
+                    }
+                }
+            }
             stiff[1][1] = 1. / (1. / shank.stiff[1][1] + 1. / joint.plates());
             (at[1], now) = (seat, [0.; 6]);
         }

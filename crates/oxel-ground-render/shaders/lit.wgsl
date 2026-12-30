@@ -11,6 +11,7 @@ var<private> path_gloss: bool;
 var<private> path_weight: vec3f;
 var<private> path_sun: f32;
 var<private> path_back: f32;
+var<private> path_refl: vec3f;
 
 fn globe_light(m: Material, p: vec3f) -> vec3f {
     let share = frame.globe.w;
@@ -80,24 +81,21 @@ const GLASS_WAVES: f32 = 0.004;
 fn light_material(raw: Material, p: vec3f) -> vec3f {
     return light_with(raw, p, sun_on(raw, p));
 }
-/// The same where `vis` of the sun arrives.
-fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
-    if raw.kind == SURFACE_GLOBE {
-        return globe_light(raw, p);
+fn light_gbuf(m: Material, p: vec3f, vis: f32) -> vec3f {
+    if m.kind == SURFACE_GLOBE {
+        return globe_light(m, p);
     }
-    let m = surface_material(raw);
     let n = m.n;
     let outer = m.outer;
-    let env = from_sky(p, n, outer, m.owner) * m.open;
+    let env = sky_irradiance(p, n, outer, m.owner) * m.open;
     let at = select(p, frame.eye.xyz - n, m.kind == SURFACE_CROWN);
     path_weight=vec3f(0.);
+    path_refl=vec3f(0.);
     path_gloss=path_gloss || path_share>0.;
-    let primary=path_gloss;
     var light = style_light(m, at, n, vis * m.sun, env);
     path_gloss=false;
     let replaced=select(0.,path_share,any(path_weight>vec3f(0.)));
     path_share = 0.;
-    keep_sky(m, at, n, env);
     if m.kind == SURFACE_SKIN {
         // Red light travels millimetres under skin. It comes out beyond the
         // edge of the light and softens the pores.
@@ -120,14 +118,83 @@ fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
         let clearcoat = fresnel_schlick(max(0., dot(outer, view)), vec3f(0.04));
         // Paint is never as even as glass.
         let way = reflect(-view, outer);
+        let mirrored = sky_smeared(p, way, 0.02);
+        light = mix(light, mirrored, clearcoat * m.coat);
+        path_weight *= 1. - clearcoat * m.coat;
+        light += m.coat * film_sun(outer, p, vis * m.sun, PAINT_WAVES);
+    }
+    return light;
+}
+
+/// The same where `vis` of the sun arrives. Used by non-G-buffer raster passes
+/// (including 4x MSAA actor coverage), which keep a single opaque mirror ray.
+fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
+    if raw.kind == SURFACE_GLOBE {
+        return globe_light(raw, p);
+    }
+    let m = surface_material(raw);
+    let n = m.n;
+    let outer = m.outer;
+    let env = from_sky(p, n, outer, m.owner) * m.open;
+    let at = select(p, frame.eye.xyz - n, m.kind == SURFACE_CROWN);
+    path_weight=vec3f(0.);
+    path_refl=vec3f(0.);
+    path_gloss=path_gloss || path_share>0.;
+    let primary=path_gloss;
+    var light = style_light(m, at, n, vis * m.sun, env);
+    path_gloss=false;
+    if primary && m.coat <= 0. && any(path_refl > vec3f(0.)) {
+        let r = clamp(m.roughness, 0.06, 1.);
+        let gloss = max(1. - smoothstep(0.22, 0.5, r), smoothstep(0.4, 0.9, m.film));
+        if gloss > 0. && r < 1. {
+            let view = normalize(frame.eye.xyz - p);
+            let way = reflect(-view, n);
+            var seen = style_sky(way);
+            if r < 0.5 { seen = mix(sky_smeared(p, way, r * r), seen, smoothstep(0.3, 0.5, r)); }
+            light += (mirror_once(p, outer, way, seen, false) - seen) * (1. - r) * path_refl * gloss;
+        }
+    }
+    let replaced=select(0.,path_share,any(path_weight>vec3f(0.)));
+    path_share = 0.;
+    keep_sky(m, at, n, env);
+    if m.kind == SURFACE_SKIN {
+        let deep = normalize(mix(n, outer, 0.5) + 0.06 * frame.sun.xyz);
+        light.r = min(mix(light.r, style_light(m, p, deep, vis * m.sun, env).r, 0.5), 1.5 * light.r);
+    }
+    light += local_lights_surface(m, p, n,1.-replaced);
+    if any(m.through != vec3f(0.)) {
+        let pass_m = material(m.through, 1., 0., frame.sun.xyz);
+        light += style_light(pass_m, frame.eye.xyz - frame.sun.xyz, frame.sun.xyz, vis * m.through_sun, vec3f(0.));
+    }
+    light += m.emissive;
+    if m.burst > 0. {
+        let away = frame.eye.xyz - p;
+        let range = length(away);
+        light = mix(light, drops_light(), m.burst * drops_burst(p, away / max(range, 1e-6), range));
+    }
+    if m.coat > 0. {
+        let view = normalize(frame.eye.xyz - p);
+        let clearcoat = fresnel_schlick(max(0., dot(outer, view)), vec3f(0.04));
+        // Paint is never as even as glass.
+        let way = reflect(-view, outer);
         var mirrored = sky_smeared(p, way, 0.02);
-        if primary { mirrored = mirror_light(p, outer, way, mirrored); }
+        if primary { mirrored = mirror_once(p, outer, way, mirrored, false); }
         light = mix(light, mirrored, clearcoat * m.coat);
         path_weight *= 1. - clearcoat * m.coat;
         keep_mirror(mirrored, clearcoat * m.coat);
         light += m.coat * film_sun(outer, p, vis * m.sun, PAINT_WAVES);
     }
     return light;
+}
+
+/// Radiance leaving an opaque G-buffer surface at `p`, through the air between `p` and the eye.
+fn shade_gbuf(m: Material, p: vec3f, vis: f32) -> vec3f {
+    let light = light_gbuf(m, p, vis);
+    if m.kind == SURFACE_GLOBE {
+        let down = dot(normalize(frame.eye.xyz - p), m.outer);
+        globe_below = vec4f(m.albedo + 0.04 * m.ink, smoothstep(0., 0.3, down));
+    }
+    return style_air(p, light);
 }
 
 /// Radiance leaving an opaque surface at `p`, through the air between `p` and the eye.
@@ -159,6 +226,7 @@ struct GbufferOut {
     @location(1) motion: vec2f,
     @location(2) normal: vec4f,
     @location(3) albedo: vec4f,
+    @location(4) mirror: vec4f,
 }
 
 /// Screen motion in pixels per frame (`current_px - prev_px`), or `MOTION_UNKNOWN`.
@@ -183,35 +251,52 @@ fn motion_sky_px(clip_xy: vec2f, ray: vec3f) -> vec2f {
     return (clip_xy - frame.sampling.xy - prev_px) * frame.sampling.zw;
 }
 
-/// Lit colour, motion, world normal and base colour + roughness for an opaque surface.
-fn gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool, alpha: f32) -> GbufferOut {
-    let resolved = surface_material(m);
-    // Near opaque receivers leave diffuse light to the path pass.
-    // Transmission, glints and the distant blend still use the material shader.
-    path_share=0.;
-    path_sun=0.;
-    path_back=1.;
+fn gbuffer_finish(
+    m: Material,
+    resolved: Material,
+    p: vec3f,
+    prev_p: vec3f,
+    clip_xy: vec2f,
+    known: bool,
+    alpha: f32,
+    eye: f32,
+    fraction: f32,
+    vis: f32,
+    sun_open: f32,
+) -> GbufferOut {
     var share = 1.;
     var coverage = alpha;
-    if frame.lens.w < 0. && m.kind != SURFACE_CROWN && m.kind != SURFACE_TREE
-        && m.kind != SURFACE_GLOBE && m.kind != SURFACE_SKIN && water_down(p) <= 0. {
-        path_share = 1. - smoothstep(0.65,1.,distance(p,frame.eye.xyz)/(-frame.lens.w));
-    }
-    let fraction = path_share;
-    let light = shade_material(m, p);
+    let light = shade_gbuf(resolved, p, vis);
+    var mirror = vec4f(0.);
     if frame.lens.w < 0. {
+        let tr = transmission(p - frame.eye.xyz);
         // One scalar channel for the material and air transmission.
-        share = dot(path_weight * transmission(p-frame.eye.xyz),vec3f(0.2126,0.7152,0.0722));
+        share = dot(path_weight * tr, vec3f(0.2126,0.7152,0.0722));
         if share>0. {
-            path_sun=resolved.sun*(1.-cloud_shade(p))*sun_dimmed(p,resolved.outer,0.)
+            path_sun=resolved.sun*sun_open
                 *select(1.,path_back,m.kind==SURFACE_GROUND);
         }
         // No second screen-space occlusion. Keep the brush above one.
         if share > 0. && alpha == 1. { coverage = 1. - fraction; }
+        if fraction > 0. && eye < 36. {
+            if resolved.coat > 0. {
+                let view = normalize(frame.eye.xyz - p);
+                let cc = fresnel_schlick(max(0., dot(resolved.outer, view)), vec3f(0.04));
+                mirror = vec4f(saturate(cc * resolved.coat * tr), 1.);
+            } else if any(path_refl > vec3f(0.)) {
+                let r = clamp(resolved.roughness, 0.06, 1.);
+                let gloss = max(1. - smoothstep(0.22, 0.5, r), smoothstep(0.4, 0.9, resolved.film));
+                if gloss > 0. && r < 1. {
+                    let code = select(128. + 100. * r, 1. + 100. * r, m.coat < 0. && resolved.roughness < 0.1);
+                    mirror = vec4f(saturate((1. - r) * path_refl * gloss * tr), code / 255.);
+                }
+            }
+        }
     }
     let colour = vec4f(light, coverage);
     let motion = vertex_motion(clip_xy,prev_p,known);
-    let guide = surface_guide(m,resolved.n,motion.z,share);
+    let guide_n = select(resolved.n, resolved.outer, resolved.coat > 0.);
+    let guide = surface_guide(m,guide_n,motion.z,share);
     var rough = resolved.roughness;
     if frame.lens.w < 0. && m.kind == SURFACE_GROUND {
         // Positive slot 11 in the combined pass. Binary16 represents every k/2048
@@ -220,11 +305,137 @@ fn gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool
         let bin = min(127.,floor(128.*saturate(rough)));
         rough = (16.*bin + round(15.*saturate(resolved.open))) / 2048.;
     }
-    return GbufferOut(colour, motion.xy, guide, vec4f(resolved.albedo, rough));
+    return GbufferOut(colour, motion.xy, guide, vec4f(resolved.albedo, rough), mirror);
+}
+
+/// Lit colour, motion, world normal, base colour + roughness, and deferred mirror
+/// weight + mode for an opaque surface. Traces no mirror rays in the raster pass.
+fn gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool, alpha: f32) -> GbufferOut {
+    let resolved = surface_material(m);
+    // Near opaque receivers leave diffuse light to the path pass.
+    // Transmission, glints and the distant blend still use the material shader.
+    path_share=0.;
+    path_sun=0.;
+    path_back=1.;
+    let eye = distance(p, frame.eye.xyz);
+    let over = water_down(p);
+    if frame.lens.w < 0. && m.kind != SURFACE_CROWN && m.kind != SURFACE_TREE
+        && m.kind != SURFACE_GLOBE && m.kind != SURFACE_SKIN && over <= 0. {
+        path_share = 1. - smoothstep(0.65,1.,eye/(-frame.lens.w));
+    }
+    let fraction = path_share;
+    var vis = 1.;
+    var sun_open = 1.;
+    if resolved.kind != SURFACE_GLOBE {
+        if frame.lens.w <= 0. {
+            let open_cloud = 1. - cloud_shade(p);
+            let dimmed = sun_dimmed(p, resolved.outer, over);
+            sun_open = open_cloud * dimmed;
+            if open_cloud > 0. {
+                vis = open_cloud * unblocked_at(p, resolved.outer, over) * dimmed;
+            } else {
+                vis = 0.;
+            }
+        } else {
+            vis = sun_across(resolved, p);
+        }
+    }
+    return gbuffer_finish(m, resolved, p, prev_p, clip_xy, known, alpha, eye, fraction, vis, sun_open);
+}
+
+/// Opaque rigid shapes can carry polished dark glazing (such as the wheelhouse).
+/// Marks them for multi-tap reflections in the compute mirror pass.
+fn gbuffer_glazed(raw: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool, alpha: f32) -> GbufferOut {
+    var m = raw;
+    if frame.lens.w < 0. && m.roughness < 0.1 && m.metal < 0.5 && m.coat <= 0. {
+        m.coat = -1.;
+    }
+    return gbuffer_out(m, p, prev_p, clip_xy, known, alpha);
 }
 
 fn pane_light(p:vec3f,outer:vec3f,way:vec3f)->vec3f {
     let sky=sky_mirrored(p,way);
     if frame.lens.w>=0. || water_down(p)>0. {return sky;}
-    return mirror_light(p,outer,way,sky);
+    return mirror_once(p,outer,way,sky,true);
+}
+
+/// Specialized G-buffer path for ground (`SURFACE_GROUND`, wet/snow already applied,
+/// metal/coat/through/emissive all zero). Falls back to `gbuffer_finish` for custom
+/// ground styles that use any of those features after computing `vis` uniformly across
+/// the 2x2 quad. Traces no mirror rays in the raster pass.
+fn ground_gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool, alpha: f32) -> GbufferOut {
+    path_share = 0.;
+    path_sun = 0.;
+    path_back = 1.;
+    var share = 1.;
+    var coverage = alpha;
+    let eye = distance(p, frame.eye.xyz);
+    let over = water_down(p);
+    if frame.lens.w < 0. && over <= 0. {
+        path_share = 1. - smoothstep(0.65, 1., eye / (-frame.lens.w));
+    }
+    let fraction = path_share;
+    var vis = 1.;
+    var sun_open = 1.;
+    if frame.lens.w <= 0. {
+        let open_cloud = 1. - cloud_shade(p);
+        let dimmed = sun_dimmed(p, m.outer, over);
+        sun_open = open_cloud * dimmed;
+        if open_cloud > 0. {
+            vis = open_cloud * unblocked_at(p, m.outer, over) * dimmed;
+        } else {
+            vis = 0.;
+        }
+    } else {
+        vis = sun_across(m, p);
+    }
+    if m.wet > 0. || m.snow > 0. || m.coat != 0. || m.metal > 0.
+        || any(m.emissive != vec3f(0.)) || any(m.through != vec3f(0.)) {
+        return gbuffer_finish(m, surface_material(m), p, prev_p, clip_xy, known, alpha, eye, fraction, vis, sun_open);
+    }
+    let n = m.n;
+    var env = vec3f(0.);
+    if path_share >= 0.999 && m.roughness >= 0.5 && m.porous >= 0.5 {
+        env = sky_ambient(n) * m.open;
+    } else {
+        env = sky_irradiance(p, n, m.outer, m.owner) * m.open;
+    }
+    path_weight = vec3f(0.);
+    path_refl = vec3f(0.);
+    path_gloss = fraction > 0.;
+    var light = style_light(m, p, n, vis * m.sun, env);
+    path_gloss = false;
+    let replaced = select(0., path_share, any(path_weight > vec3f(0.)));
+    path_share = 0.;
+    light += local_lights_surface(m, p, n, 1. - replaced);
+    if m.burst > 0. && drops_land() > 0. {
+        let away = frame.eye.xyz - p;
+        let range = length(away);
+        light = mix(light, drops_light(), m.burst * drops_burst(p, away / max(range, 1e-6), range));
+    }
+    light = style_air(p, light);
+    var mirror = vec4f(0.);
+    if frame.lens.w < 0. {
+        let tr = transmission(p - frame.eye.xyz);
+        share = dot(path_weight * tr, vec3f(0.2126, 0.7152, 0.0722));
+        if share > 0. {
+            path_sun = m.sun * sun_open * path_back;
+        }
+        if share > 0. && alpha == 1. { coverage = 1. - fraction; }
+        if fraction > 0. && eye < 36. && (m.roughness < 0.5 || m.film > 0.4) && any(path_refl > vec3f(0.)) {
+            let r = clamp(m.roughness, 0.06, 1.);
+            let gloss = max(1. - smoothstep(0.22, 0.5, r), smoothstep(0.4, 0.9, m.film));
+            if gloss > 0. && r < 1. {
+                mirror = vec4f(saturate((1. - r) * path_refl * gloss * tr), (128. + 100. * r) / 255.);
+            }
+        }
+    }
+    let motion = vertex_motion(clip_xy, prev_p, known);
+    let guide = surface_guide(m, n, motion.z, share);
+    var rough = m.roughness;
+    if frame.lens.w < 0. {
+        let bin = min(127., floor(128. * saturate(rough)));
+        rough = (16. * bin + round(15. * saturate(m.open))) / 2048.;
+    }
+    return GbufferOut(vec4f(light, coverage), motion.xy, guide, vec4f(m.albedo, rough), mirror);
 }

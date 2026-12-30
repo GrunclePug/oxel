@@ -1,7 +1,9 @@
 //! The pickup makes the ruts. A vehicle-free world then moves the simulation
 //! centre at 300 m/s and cuts a shallow, identifiable mark every 10 m.
 //! Only the terrain passes between worlds.
-use oxel_ground::{Brush, CELL, Column, Controls, Domain, IMPRINT_TEXELS, Location, Texel, Tool};
+use oxel_ground::{
+    Brush, CELL, Column, Controls, Domain, IMPRINT_TEXELS, Location, REVEAL_S, Texel, Tool,
+};
 use oxel_soil::Layer;
 use std::{
     io,
@@ -202,6 +204,22 @@ fn times(leg: &str, ticks: &mut [Duration]) {
     );
 }
 
+fn settle_reveal(world: &mut Domain, at: Location) {
+    // Waking tiles act on their step-8 preview until REVEAL_S of elapsed
+    // simulated time so physics stays independent of disk timing. Advance past
+    // REVEAL_S at `at` and keep stepping while background reads drain (with
+    // zero disk waits) before checking exact saved cells.
+    let steps = (REVEAL_S / DT).ceil() as usize + 1;
+    for _ in 0..steps {
+        world.step_empty(DT, at);
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while world.loading().pending_reads > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+        world.step_empty(DT, at);
+    }
+}
+
 fn trip(metres: usize, report: bool, disk: bool) -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("ground");
@@ -276,11 +294,17 @@ fn trip(metres: usize, report: bool, disk: bool) -> io::Result<()> {
         activation.push(b.activation_time - a.activation_time);
         handoffs.push((b.load_time - a.load_time) + (b.save_time - a.save_time));
         if mark_here(m) {
+            if disk {
+                settle_reveal(&mut world, centre(m));
+            }
             marks[m / 10 - 1].check(&world);
         }
         if report && m.is_multiple_of(500) {
             memory(&world, 2 * metres - m);
         }
+    }
+    if disk {
+        settle_reveal(&mut world, centre(0));
     }
     for rut in &ruts {
         rut.check(&world);
@@ -316,7 +340,7 @@ fn trip(metres: usize, report: bool, disk: bool) -> io::Result<()> {
             rut.check(&reopened);
         }
         for mark in &marks {
-            reopened.step_empty(DT, mark.at);
+            settle_reveal(&mut reopened, mark.at);
             mark.check(&reopened);
         }
         reopened.close_store()?;
@@ -603,9 +627,91 @@ fn terrain_growth() -> io::Result<()> {
         let mut restored = Domain::new_empty(ground);
         open(&mut restored, &path)?;
         for mark in &marks {
-            restored.step_empty(DT, mark.at);
+            settle_reveal(&mut restored, mark.at);
             assert!(restored.sample(mark.at).height < ground([0., 0.]).height - 0.001);
         }
+    }
+    Ok(())
+}
+
+/// Measure `late_reads` and step timing on Divide (ProvingGround, seed 42)
+/// above 60 km/h on both a fresh slot and a reopened (used) slot.
+#[test]
+#[ignore = "Divide >60 km/h fresh/used store timing and late_reads measurement"]
+fn divide_fresh_and_used_above_60_kmh() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("divide");
+    let dt = 1. / 60.;
+    let ticks = 1200usize; // 20 s simulated time
+    for label in ["fresh", "used"] {
+        let mut world = oxel_divide::open(oxel_divide::Scenario::ProvingGround, 42);
+        open(&mut world, &path)?;
+        let before = world.loading();
+        let start = world.pose().position;
+        let mut step_ms = Vec::with_capacity(ticks);
+        let mut detail_ticks = Vec::with_capacity(ticks);
+        let mut max_kmh = 0f64;
+        let mut above_60 = 0usize;
+        for tick in 0..ticks {
+            let la = world.loading();
+            let t0 = Instant::now();
+            world.step(
+                dt,
+                Controls {
+                    throttle: 1.0,
+                    four_wheel_drive: true,
+                    ..Default::default()
+                },
+            );
+            let ms = t0.elapsed().as_secs_f64() * 1000.;
+            let lb = world.loading();
+            step_ms.push(ms);
+            detail_ticks.push((
+                tick,
+                ms,
+                (lb.load_time - la.load_time).as_secs_f64() * 1000.,
+                (lb.save_time - la.save_time).as_secs_f64() * 1000.,
+                (lb.activation_time - la.activation_time).as_secs_f64() * 1000.,
+                lb.completed - la.completed,
+            ));
+            let kmh = world.diagnostics().speed * 3.6;
+            max_kmh = max_kmh.max(kmh);
+            if kmh >= 60. {
+                above_60 += 1;
+            }
+        }
+        detail_ticks.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for &(t, ms, load, save, act, done) in detail_ticks.iter().take(5) {
+            eprintln!(
+                "  {label} slow tick={t} step={ms:.2}ms load={load:.2}ms save={save:.2}ms act={act:.2}ms completed={done}"
+            );
+        }
+        let after = world.loading();
+        let dist = {
+            let [x, _, z] = world.pose().position.relative_to(start);
+            x.hypot(z)
+        };
+        let waits = after.waits - before.waits;
+        assert_eq!(waits, 0, "{label}: simulation tick waited on disk I/O");
+        let total_ms: f64 = step_ms.iter().sum();
+        let mean_ms = total_ms / step_ms.len() as f64;
+        step_ms.sort_by(f64::total_cmp);
+        let pct = |p: usize| step_ms[(step_ms.len() * p).div_ceil(100) - 1];
+        let sim_ms = ticks as f64 * dt * 1000.;
+        let rt_pct = (sim_ms / total_ms * 100.).min(100.);
+        eprintln!(
+            "DIVIDE {label}: dist={dist:.1}m max_kmh={max_kmh:.1} ticks>=60kmh={above_60}/{ticks} \
+             requests={} completed={} prefetched={} late_reads={} waits={waits} \
+             step_ms(mean={mean_ms:.2} p50={:.2} p95={:.2} max={:.2}) rt={rt_pct:.1}%",
+            after.requests,
+            after.completed,
+            after.prefetched,
+            after.late_reads,
+            pct(50),
+            pct(95),
+            pct(100),
+        );
+        world.close_store()?;
     }
     Ok(())
 }

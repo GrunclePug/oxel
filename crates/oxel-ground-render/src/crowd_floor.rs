@@ -561,15 +561,19 @@ struct Shapes {
     /// Kinds that are cut out of their pictures, and those that are not.
     solid: Vec<bool>,
     shades: Vec<bool>,
+    reflected: Vec<bool>,
     count: Vec<usize>,
 }
 #[derive(Clone)]
 struct Pipelines {
     cover: RenderPipeline,
+    /// Depth-only prepass for 1-sample G-buffer undergrowth (cutout, solid).
+    cover_gbuffer: [RenderPipeline; 2],
     /// Behind that, and for what is not cut out.
     lit: [RenderPipeline; 2],
-    gbuffer: [RenderPipeline; 2],
+    gbuffer: RenderPipeline,
     shadow: [RenderPipeline; 2],
+    reflected: Option<RenderPipeline>,
     pick: ComputePipeline,
     count: ComputePipeline,
     sort: ComputePipeline,
@@ -747,6 +751,10 @@ impl Floor {
                 .map(|k| matches!(k.stands, Stands::Solid | Stands::Stone | Stands::Blades))
                 .collect(),
             shades: kinds.iter().map(|k| k.shades).collect(),
+            reflected: kinds
+                .iter()
+                .map(|k| k.shades && matches!(k.stands, Stands::Plant | Stands::Blades))
+                .collect(),
             count: kinds.iter().map(|k| k.cuts.len()).collect(),
         });
         self.groups = None;
@@ -1158,6 +1166,12 @@ impl Actors for Floor {
         };
         use CompareFunction::{Equal, GreaterEqual, LessEqual};
         let light = target(ColorWrites::ALL);
+        let gbuf_depth = GBUFFER_TARGETS.map(|t| {
+            t.map(|s| ColorTargetState {
+                write_mask: ColorWrites::empty(),
+                ..s
+            })
+        });
         self.look = Some(checked(kit.gpu, "Forest floor", || {
             let step = |label, entry| {
                 compute(
@@ -1169,6 +1183,18 @@ impl Actors for Floor {
                 )
             };
             Pipelines {
+                reflected: kit.rays.then(|| {
+                    make(
+                        "Grass in mirrors",
+                        kit.scene,
+                        "floor_reflected_vs",
+                        "floor_reflected_fs",
+                        &light,
+                        1,
+                        GreaterEqual,
+                        true,
+                    )
+                }),
                 cover: make(
                     "Cover of plants",
                     kit.scene,
@@ -1179,6 +1205,18 @@ impl Actors for Floor {
                     GreaterEqual,
                     true,
                 ),
+                cover_gbuffer: ["floor_cover_gbuf_fs", "floor_solid_shadow_fs"].map(|entry| {
+                    make(
+                        "Cover of plants (G-buffer)",
+                        kit.scene,
+                        "floor_vs",
+                        entry,
+                        &gbuf_depth,
+                        1,
+                        GreaterEqual,
+                        true,
+                    )
+                }),
                 lit: [
                     make(
                         "Plants", kit.scene, "floor_vs", "floor_fs", &light, SAMPLES, Equal, false,
@@ -1194,18 +1232,16 @@ impl Actors for Floor {
                         true,
                     ),
                 ],
-                gbuffer: ["floor_gbuf_fs", "floor_solid_gbuf_fs"].map(|entry| {
-                    make(
-                        "Plants (G-buffer)",
-                        kit.scene,
-                        "floor_gbuf_vs",
-                        entry,
-                        &GBUFFER_TARGETS,
-                        1,
-                        GreaterEqual,
-                        true,
-                    )
-                }),
+                gbuffer: make(
+                    "Plants (G-buffer)",
+                    kit.scene,
+                    "floor_gbuf_vs",
+                    "floor_gbuf_fs",
+                    &GBUFFER_TARGETS,
+                    1,
+                    Equal,
+                    false,
+                ),
                 shadow: ["floor_shadow_fs", "floor_solid_shadow_fs"].map(|entry| {
                     make(
                         "Shade of plants",
@@ -1381,6 +1417,14 @@ impl Actors for Floor {
         p.dispatch_workgroups(1, 1, 1);
         p.set_pipeline(&look.sort);
         p.dispatch_workgroups(SHOWN as u32 / 64, 1, 1);
+        drop(p);
+        if let Some((map, pipeline)) = on.grass.zip(look.reflected.as_ref()) {
+            let mut p = map.begin(cmd, on.meter, on.clear);
+            on.clear = false;
+            p.set_pipeline(pipeline);
+            p.set_bind_group(0, on.scene, &[]);
+            self.draw(&mut p, 1, |shapes, kind| shapes.reflected[kind]);
+        }
     }
     fn finish_picture(&mut self, encoder: &mut CommandEncoder) {
         self.last = self.drawing.take();
@@ -1467,15 +1511,63 @@ impl Actors for Floor {
             return;
         };
         for solid in [true, false] {
-            pass.set_pipeline(&look.gbuffer[usize::from(solid)]);
+            pass.set_pipeline(&look.cover_gbuffer[usize::from(solid)]);
             self.draw(pass, 0, |shapes, kind| shapes.solid[kind] == solid);
         }
+        pass.set_pipeline(&look.gbuffer);
+        self.draw(pass, 0, |_, _| true);
     }
 }
 /// What [`Actors::grow`] gets of a frame.
 pub struct Growth<'a> {
+    pub(crate) grass: Option<&'a Grass>,
+    pub(crate) clear: bool,
     pub under: &'a Under,
     /// Bind group 0 as in the opaque pass.
     pub scene: &'a BindGroup,
     pub(crate) meter: &'a mut Meter,
+}
+
+/// Overhead cover of the nearest blades. The shadow list also includes
+/// those behind the camera. A one-texel blank stands in when hidden.
+pub(crate) struct Grass {
+    pub colour: TextureView,
+    depth: TextureView,
+    pub active: bool,
+}
+
+impl Grass {
+    pub fn new(device: &Device, active: bool) -> Self {
+        let side = if active { 512 } else { 1 };
+        let view = |format| {
+            crate::gpu::texture(
+                device,
+                "Grass in mirrors",
+                [side; 2],
+                format,
+                TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            )
+            .create_view(&Default::default())
+        };
+        Self {
+            colour: view(HDR),
+            depth: view(DEPTH),
+            active,
+        }
+    }
+    pub fn begin<'a>(
+        &self,
+        cmd: &'a mut CommandEncoder,
+        meter: &mut Meter,
+        clear: bool,
+    ) -> RenderPass<'a> {
+        pass(
+            cmd,
+            meter,
+            "Grass in mirrors",
+            Some(&self.colour),
+            Some(&self.depth),
+            clear,
+        )
+    }
 }

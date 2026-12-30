@@ -27,8 +27,13 @@ own shading. The diffuse sky is uniform above the horizon. The sun has
 a disc. Local lights include both vehicle beams and flame clusters, with
 the same positions, intensities, spread and range as the forward shader.
 Visibility stops at a local source. Rays can receive light from the water
-chart. They pass through glass and grass blades, and mirror rays also
-skip leaf cutouts.
+chart. Rays pass through glass. Mirror rays run in a deferred compute pass
+over visible opaque pixels (with single-ray raster fallback only on
+transparent panes and 4x MSAA actor coverage), testing nearby leaves
+against the finest cutout page. Grass colours a reflected ground hit up to
+eight metres from the eye using the topmost blades in the current shadow
+list. This misses blades seen edge-on or against the sky. Diffuse rays
+skip grass.
 
 ## How the samples travel
 
@@ -137,6 +142,7 @@ The shader estimates a normal from wet neighbours. Descending rays test
 the chart before the nearest solid and mix reflected sky with the light
 from the bed. The bed material should include underwater absorption.
 
-A renderer can use `RAY_MATERIAL` to decode the same triangle records
-and `RAY_WATER` for the same intersection in its glossy material shader.
-Both operate on the current draw and require no additional history.
+A renderer can use `RAY_MATERIAL` to decode the same triangle records,
+`RAY_COVERAGE` to test the leaf pages and `RAY_WATER` for the same water
+intersection in its deferred or glossy mirror shader. All operate on the
+current draw and require no additional history.

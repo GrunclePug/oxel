@@ -299,6 +299,7 @@ impl Pipelines {
             (MOTION, None),
             (GBUFFER, None),
             (GBUFFER, None),
+            (MIRROR, None),
         ];
         let cut = Pipeline {
             label: "Planet around the mesh",
