@@ -828,6 +828,8 @@ impl Store {
                 } else {
                     self.scuffs.remove(&key);
                 }
+                // A prefetch may still be reading the previous root.
+                self.reads.preview.remove(&key);
                 state.recent.retain(|(k, _)| *k != key);
                 let added = tile.memory_bytes();
                 if let Some(old) = state.pending.insert(key, tile) {

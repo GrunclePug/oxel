@@ -1,6 +1,6 @@
 //! Exercise real reader and writer replies across short visits.
 use super::*;
-use crate::{Column, Domain};
+use crate::{Column, Domain, Imprints, Texel};
 
 mod timing;
 
@@ -32,6 +32,13 @@ fn single() -> crate::Resolution {
 
 fn store(map: &Atlas) -> &Store {
     map.store.as_ref().expect("test store")
+}
+
+fn world(path: &Path) -> io::Result<Domain> {
+    let mut w = Domain::new_empty(soil);
+    assert!(w.set_resolution(single()));
+    w.open_store(path, 1, 42, 1)?;
+    Ok(w)
 }
 
 fn row(site: &Site, key: Key, rut: f64) -> (Key, Arc<Archive>) {
@@ -81,6 +88,92 @@ fn visit(map: &mut Atlas, key: Key) {
 fn leave(map: &mut Atlas) {
     map.set_centres(&[]);
     map.activate_around(Location::ZERO);
+}
+
+fn mark(map: &mut Atlas, key: Key, texel: usize, value: Texel) {
+    prints::mark_cell(map, at(key).cell, texel, value);
+}
+
+fn tread(im: &Imprints, key: Key) -> [Texel; 3] {
+    let out = prints::picture_at(im, key);
+    [out[0], out[1], out[2]]
+}
+
+fn saved_tread(tile: &Tile, key: Key) -> [Texel; 3] {
+    let mut im = Imprints::default();
+    im.load(key, tile.prints.clone(), CellMask::default());
+    tread(&im, key)
+}
+
+// A long contact can reach beyond the resident tiles. Flush saves such a
+// print over the sleeping ground while the reader still owns an older copy.
+fn overhang_after_prefetch(others: usize, in_flight: bool) -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("old-prefetch");
+    let key = [-2, 0];
+    drop(seeded(&path, [key])?);
+    let mut w = world(&path)?;
+    let map = &mut w.bed.map;
+    let rx = intercept(map);
+    let approach = at([-1, 0]);
+    map.activate_around(approach);
+    let reply = rx.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(reply.0, key);
+    assert!(reply.1.as_ref().unwrap().prints.is_none());
+    let mut held = Some(reply);
+    if !in_flight {
+        accept(held.take().unwrap());
+    }
+    *store(map).writer.deliver.lock().unwrap() = None;
+    assert!(store(map).reads.preview.contains_key(&key));
+    assert!(!map.ids.contains_key(&key));
+    let live: Vec<_> = (0..others).map(|i| at([i as i128, 0])).collect();
+    map.set_centres(&live);
+    map.activate_around(approach);
+    for p in &live {
+        let t = &mut map.patches[map.ids[&tile(p.cell)]];
+        t.data[3].layer.rut = 0.0125;
+        t.touch_cell(map.serial, 3);
+    }
+    let print = Texel::new(-0.01, 0.75);
+    mark(map, key, 0, print);
+    map.flush()?;
+    let writer = store(map).writer.clone();
+    let saved = saved_tread(&writer.load(key)?, key)[0];
+    assert_eq!(saved, print, "the first barrier must have saved the mark");
+    assert_eq!(
+        writer
+            .state
+            .lock()
+            .unwrap()
+            .recent
+            .iter()
+            .any(|(k, _)| *k == key),
+        others < CACHE
+    );
+    if let Some(reply) = held {
+        accept(reply);
+    }
+    map.activate_around(at(key));
+    map.load_exact_at(at(key))?;
+    assert_eq!(tread(&map.imprints, key)[0], print);
+    assert_eq!(map.patches[map.ids[&key]].data[19].layer.rut, 0.03125);
+    assert_eq!(store(map).stats.prefetched, 0);
+    drop(writer);
+    drop(w);
+    let reopened = world(&path)?;
+    assert_eq!(
+        saved_tread(&store(&reopened.bed.map).writer.load(key)?, key)[0],
+        print
+    );
+    Ok(())
+}
+
+#[test]
+fn a_prefetch_cannot_undo_a_saved_overhanging_tyre_print() -> io::Result<()> {
+    overhang_after_prefetch(CACHE - 1, false)?;
+    overhang_after_prefetch(CACHE, false)?;
+    overhang_after_prefetch(CACHE, true)
 }
 
 fn cancelled(keys: i128, visits: usize) -> io::Result<()> {
