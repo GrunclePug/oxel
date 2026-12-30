@@ -748,6 +748,10 @@ impl Debris {
             .collect()
     }
     #[cfg(test)]
+    pub(crate) fn serial_count(&self) -> u32 {
+        self.serial
+    }
+    #[cfg(test)]
     pub(crate) fn advance_clouds_ballistic(&mut self, dt: f64) {
         for c in &mut self.clouds {
             for (g, t) in c.grains.iter_mut().zip(&mut c.tags) {

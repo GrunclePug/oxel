@@ -662,6 +662,9 @@ fn stick_debris(debris: &mut Debris, coat: &mut Coat, motion: &Motion, origin: L
             } else {
                 splash_hit(coat, motion, &lump, PANELS)
             };
+            if rest == kg {
+                return ([1.; 4], 1., None, spent);
+            }
             // A deposit is rounded to whole coating steps. A last step
             // rounded up must not send negative cargo back into flight.
             let share = |k: usize| {
@@ -1670,6 +1673,41 @@ mod tests {
             0.,
             "second part now above the lowered waterline must not draw a film (got {:.3e} kg)",
             part1.coat.by_stuff()[WATER],
+        );
+    }
+
+    #[test]
+    fn missed_saturated_grain_emits_no_mist_and_burns_no_serial() {
+        let mut world = Domain::new_empty(|_: [f64; 2]| crate::Column::default());
+        let mesh = oxel_coat::shapes::Mesh::block([0.04, 0.4, 0.4], 0.04);
+        let surface = std::sync::Arc::new(oxel_coat::Surface::new(
+            &mesh.corners,
+            &mesh.triangles,
+            0.02,
+        ));
+        let mut coat = Coat::new(surface, oxel_coat::Base::PAINT);
+        let mut g = Grain::new([0.05, 0., 0.], [1., 0., 0.], [0., 0., 0., 5.7e-8]);
+        g.moisture = 1.;
+        world.bed.debris.throw(Location::ZERO, g);
+        let serial_before = world.bed.debris.serial_count();
+        let motion = Motion::default();
+        stick_debris(
+            &mut world.bed.debris,
+            &mut coat,
+            &motion,
+            Location::ZERO,
+            1. / 60.,
+        );
+        assert_eq!(
+            world.bed.debris.water(),
+            0.,
+            "missed saturated grain must not emit spurious mist ({:.3e} m³)",
+            world.bed.debris.water(),
+        );
+        assert_eq!(
+            world.bed.debris.serial_count(),
+            serial_before,
+            "missed saturated grain must not advance debris serial IDs"
         );
     }
 }
