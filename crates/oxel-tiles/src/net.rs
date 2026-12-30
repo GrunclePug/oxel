@@ -64,6 +64,17 @@ impl Net {
         }
         Self { tiles }
     }
+
+    /// The pieces from this one on, either way, up to where it branches. A piece
+    /// that joins more than two others is a run of its own.
+    pub fn run(&self, pos: TilePos) -> Self {
+        let branches = |pos: TilePos| self.joints(pos).into_iter().filter(|&on| on).count() > 2;
+        if branches(pos) {
+            return [pos].into_iter().collect();
+        }
+        let plain = self.iter().filter(|&pos| !branches(pos));
+        plain.collect::<Self>().reach([pos])
+    }
 }
 
 impl FromIterator<TilePos> for Net {
@@ -115,6 +126,21 @@ mod tests {
         let right = net.reach([at(9, 0)]);
         assert!(!left.has(at(5, 0)) && right.has(at(5, 0)));
         assert_eq!(left.len() + right.len(), whole - 2);
+    }
+
+    #[test]
+    fn a_run_goes_on_until_it_branches() {
+        // Down from the left end, around a corner, and a branch in the middle.
+        let line = (0..9).map(|x| at(x, 4)).chain((0..4).map(|y| at(0, y)));
+        let branch = (5..8).map(|y| at(5, y));
+        let net: Net = line.chain(branch).collect();
+        let run = net.run(at(2, 4));
+        assert_eq!(run.len(), 9);
+        assert!(run.has(at(0, 0)) && run.has(at(4, 4)) && !run.has(at(5, 4)));
+        assert_eq!(net.run(at(0, 0)), run);
+        assert_eq!(net.run(at(5, 7)).len(), 3);
+        assert_eq!(net.run(at(5, 4)).len(), 1, "the branch itself");
+        assert!(net.run(at(7, 7)).is_empty(), "nothing is there");
     }
 
     #[test]

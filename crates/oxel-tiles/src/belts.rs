@@ -386,6 +386,17 @@ impl<T: Copy + PartialEq> Belts<T> {
         line.into_iter().map(|i| self.lanes[i].0).collect()
     }
 
+    /// The [line](Self::line) of the belt on a tile that runs up or down if
+    /// `upright`, or else of the level one, so a crossing has one for each. Every
+    /// tile comes with the way that its belt runs. A line that crosses itself has
+    /// the tile twice.
+    pub fn line_along(&self, pos: TilePos, upright: bool) -> Vec<(TilePos, Way)> {
+        let first = self.lane_along(pos, upright);
+        let line = first.map_or_else(Vec::new, |first| self.line_from(first));
+        let lanes = line.into_iter().map(|i| &self.lanes[i]);
+        lanes.map(|(pos, lane)| (*pos, lane.way)).collect()
+    }
+
     /// Turns the whole [line](Self::line) around, so that it runs from its end to
     /// its start. What is on it stays where it is and goes back. Returns false if
     /// there is none.
@@ -418,9 +429,14 @@ impl<T: Copy + PartialEq> Belts<T> {
     }
 
     fn line_of(&self, pos: TilePos) -> Vec<usize> {
-        let Some(first) = self.only(pos).filter(|&i| !self.lanes[i].1.splits) else {
+        let first = self.only(pos);
+        first.map_or_else(Vec::new, |first| self.line_from(first))
+    }
+
+    fn line_from(&self, first: usize) -> Vec<usize> {
+        if self.lanes[first].1.splits {
             return Vec::new();
-        };
+        }
         let plan = self.plan();
         // The belt that goes on as this one: from behind, or around a corner.
         let before = |i: usize| {
@@ -528,6 +544,14 @@ impl<T: Copy + PartialEq> Belts<T> {
             self.plan = None;
         }
         self.lanes.drain(tile).map(|(_, lane)| lane).collect()
+    }
+
+    /// Takes up only the lane of a tile that runs up or down if `upright`, or else
+    /// the level one, with what is on it. The other lane of a crossing stays.
+    pub fn take_up_lane(&mut self, pos: TilePos, upright: bool) -> Option<Lane<T>> {
+        let lane = self.lane_along(pos, upright)?;
+        self.plan = None;
+        Some(self.lanes.remove(lane).1)
     }
 
     /// Whether a tile has a belt or splitter.
@@ -1072,6 +1096,12 @@ impl<T: Copy + PartialEq> Belts<T> {
         start..start + count
     }
 
+    /// The lane of a tile that runs up or down if `upright`, or else the level one.
+    fn lane_along(&self, pos: TilePos, upright: bool) -> Option<usize> {
+        let mut tile = self.tile(pos);
+        tile.find(|&i| self.lanes[i].1.way.upright() == upright)
+    }
+
     /// The only lane of a tile.
     fn only(&self, pos: TilePos) -> Option<usize> {
         let tile = self.tile(pos);
@@ -1390,6 +1420,34 @@ mod tests {
             let mut lines = belts(&[" v ", ">+>S", " v "]);
             assert!(lines.line(on).is_empty() && !lines.reverse(on));
         }
+    }
+
+    #[test]
+    fn one_lane_of_a_crossing_comes_up() {
+        let mut belts = belts(&[
+            ".v..", //
+            ">+>v", //
+            ".v.v",
+        ]);
+        let level = [(0, 1), (1, 1), (2, 1), (3, 1), (3, 2)].map(|(x, y)| at(x, y));
+        let upright = [(1, 0), (1, 1), (1, 2)].map(|(x, y)| at(x, y));
+        let tiles = |line: Vec<(TilePos, Way)>| -> Vec<TilePos> {
+            line.into_iter().map(|(pos, _)| pos).collect()
+        };
+        assert!(belts.line(at(1, 1)).is_empty(), "there are two");
+        assert_eq!(tiles(belts.line_along(at(1, 1), false)), level);
+        assert_eq!(tiles(belts.line_along(at(1, 1), true)), upright);
+        assert_eq!(belts.line_along(at(0, 1), false)[3].1, Way::Down);
+        assert!(belts.line_along(at(0, 1), true).is_empty());
+        // The whole level line goes, and the other one stays as it is.
+        belts.put_along(at(1, 1), Way::Right, 5);
+        for (pos, way) in belts.line_along(at(3, 1), true) {
+            let lane = belts.take_up_lane(pos, way.upright()).unwrap();
+            assert_eq!(lane.ride.is_some(), pos == at(1, 1));
+        }
+        assert!(belts.take_up_lane(at(1, 1), false).is_none());
+        assert_eq!(belts.line(at(1, 1)), upright);
+        assert_eq!(belts.len(), 3);
     }
 
     #[test]
