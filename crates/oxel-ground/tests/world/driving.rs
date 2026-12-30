@@ -483,9 +483,10 @@ mod mud_trucks {
     /// rates apart. A pickup that breaks out late gets half as far as from the next
     /// start, and which start that is depends on the last digit of the processor's
     /// mathematics. So the ranges hold for the means over nine starts, and no start
-    /// may bog or stay under a third of the way. The means agree to five percent, or
-    /// to three times the error that the scatter between equal starts leaves in them if
-    /// that is more, but never by more than one late start in nine makes.
+    /// may bog or stay under a third of the way. At most one start may differ by a
+    /// quarter of the way between two rates. The means of the others agree to five
+    /// percent, or to three times the error that their scatter leaves if that is more,
+    /// up to eight percent.
     fn check_mean(
         build: Arc<Build>,
         tyre: RigTyre,
@@ -520,14 +521,22 @@ mod mud_trucks {
                 .map(|run| run.join().expect("every start climbs"))
         });
         // The same start at two rates, so what a start does at both cancels out.
+        // One start of the nine may break out late at one of them. The others have
+        // to agree without it, or a late start would hide a fault of all of them.
         let middle = runs[1].iter().sum::<f64>() / n;
         for run in &runs {
-            let apart = || run.iter().zip(&runs[1]).map(|(a, b)| a - b);
-            let mean = apart().sum::<f64>() / n;
-            let spread = apart().map(|d| (d - mean).powi(2)).sum::<f64>() / (n - 1.);
+            let mut apart: Vec<f64> = run.iter().zip(&runs[1]).map(|(a, b)| a - b).collect();
+            apart.sort_by(|a, b| a.abs().total_cmp(&b.abs()));
+            let late = apart.iter().filter(|d| d.abs() > 0.25 * middle).count();
+            apart.pop();
+            let rest = n - 1.;
+            let mean = apart.iter().sum::<f64>() / rest;
+            let spread = apart.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / (rest - 1.);
+            let limit = (3. * (spread / rest).sqrt()).clamp(0.05 * middle, 0.08 * middle);
+            println!("{}: {late} late, {mean:.3} of {limit:.3} m", build.name);
             assert!(
-                mean.abs() < (3. * (spread / n).sqrt()).clamp(0.05 * middle, 0.12 * middle),
-                "{}: {runs:?}",
+                late <= 1 && mean.abs() < limit,
+                "{}: {late} late, {mean} of {limit}: {runs:?}",
                 build.name
             );
         }
