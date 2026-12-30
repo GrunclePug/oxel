@@ -251,40 +251,21 @@ fn motion_sky_px(clip_xy: vec2f, ray: vec3f) -> vec2f {
     return (clip_xy - frame.sampling.xy - prev_px) * frame.sampling.zw;
 }
 
-/// Lit colour, motion, world normal, base colour + roughness, and deferred mirror
-/// weight + mode for an opaque surface. Traces no mirror rays in the raster pass.
-fn gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool, alpha: f32) -> GbufferOut {
-    let resolved = surface_material(m);
-    // Near opaque receivers leave diffuse light to the path pass.
-    // Transmission, glints and the distant blend still use the material shader.
-    path_share=0.;
-    path_sun=0.;
-    path_back=1.;
+fn gbuffer_finish(
+    m: Material,
+    resolved: Material,
+    p: vec3f,
+    prev_p: vec3f,
+    clip_xy: vec2f,
+    known: bool,
+    alpha: f32,
+    eye: f32,
+    fraction: f32,
+    vis: f32,
+    sun_open: f32,
+) -> GbufferOut {
     var share = 1.;
     var coverage = alpha;
-    let eye = distance(p, frame.eye.xyz);
-    let over = water_down(p);
-    if frame.lens.w < 0. && m.kind != SURFACE_CROWN && m.kind != SURFACE_TREE
-        && m.kind != SURFACE_GLOBE && m.kind != SURFACE_SKIN && over <= 0. {
-        path_share = 1. - smoothstep(0.65,1.,eye/(-frame.lens.w));
-    }
-    let fraction = path_share;
-    var vis = 1.;
-    var sun_open = 1.;
-    if resolved.kind != SURFACE_GLOBE {
-        if frame.lens.w <= 0. {
-            let open_cloud = 1. - cloud_shade(p);
-            let dimmed = sun_dimmed(p, resolved.outer, over);
-            sun_open = open_cloud * dimmed;
-            if open_cloud > 0. {
-                vis = open_cloud * unblocked_at(p, resolved.outer, over) * dimmed;
-            } else {
-                vis = 0.;
-            }
-        } else {
-            vis = sun_across(resolved, p);
-        }
-    }
     let light = shade_gbuf(resolved, p, vis);
     var mirror = vec4f(0.);
     if frame.lens.w < 0. {
@@ -327,6 +308,41 @@ fn gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool
     return GbufferOut(colour, motion.xy, guide, vec4f(resolved.albedo, rough), mirror);
 }
 
+/// Lit colour, motion, world normal, base colour + roughness, and deferred mirror
+/// weight + mode for an opaque surface. Traces no mirror rays in the raster pass.
+fn gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool, alpha: f32) -> GbufferOut {
+    let resolved = surface_material(m);
+    // Near opaque receivers leave diffuse light to the path pass.
+    // Transmission, glints and the distant blend still use the material shader.
+    path_share=0.;
+    path_sun=0.;
+    path_back=1.;
+    let eye = distance(p, frame.eye.xyz);
+    let over = water_down(p);
+    if frame.lens.w < 0. && m.kind != SURFACE_CROWN && m.kind != SURFACE_TREE
+        && m.kind != SURFACE_GLOBE && m.kind != SURFACE_SKIN && over <= 0. {
+        path_share = 1. - smoothstep(0.65,1.,eye/(-frame.lens.w));
+    }
+    let fraction = path_share;
+    var vis = 1.;
+    var sun_open = 1.;
+    if resolved.kind != SURFACE_GLOBE {
+        if frame.lens.w <= 0. {
+            let open_cloud = 1. - cloud_shade(p);
+            let dimmed = sun_dimmed(p, resolved.outer, over);
+            sun_open = open_cloud * dimmed;
+            if open_cloud > 0. {
+                vis = open_cloud * unblocked_at(p, resolved.outer, over) * dimmed;
+            } else {
+                vis = 0.;
+            }
+        } else {
+            vis = sun_across(resolved, p);
+        }
+    }
+    return gbuffer_finish(m, resolved, p, prev_p, clip_xy, known, alpha, eye, fraction, vis, sun_open);
+}
+
 /// Opaque rigid shapes can carry polished dark glazing (such as the wheelhouse).
 /// Marks them for multi-tap reflections in the compute mirror pass.
 fn gbuffer_glazed(raw: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool, alpha: f32) -> GbufferOut {
@@ -344,7 +360,9 @@ fn pane_light(p:vec3f,outer:vec3f,way:vec3f)->vec3f {
 }
 
 /// Specialized G-buffer path for ground (`SURFACE_GROUND`, wet/snow already applied,
-/// metal/coat/through/emissive all zero). Traces no mirror rays in the raster pass.
+/// metal/coat/through/emissive all zero). Falls back to `gbuffer_finish` for custom
+/// ground styles that use any of those features after computing `vis` uniformly across
+/// the 2x2 quad. Traces no mirror rays in the raster pass.
 fn ground_gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool, alpha: f32) -> GbufferOut {
     path_share = 0.;
     path_sun = 0.;
@@ -370,6 +388,10 @@ fn ground_gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, know
         }
     } else {
         vis = sun_across(m, p);
+    }
+    if m.wet > 0. || m.snow > 0. || m.coat != 0. || m.metal > 0.
+        || any(m.emissive != vec3f(0.)) || any(m.through != vec3f(0.)) {
+        return gbuffer_finish(m, surface_material(m), p, prev_p, clip_xy, known, alpha, eye, fraction, vis, sun_open);
     }
     let n = m.n;
     var env = vec3f(0.);

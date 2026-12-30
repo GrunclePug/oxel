@@ -687,6 +687,7 @@ mod tests {
         for name in [
             "light_gbuf",
             "shade_gbuf",
+            "gbuffer_finish",
             "gbuffer_out",
             "gbuffer_glazed",
             "ground_gbuffer_out",

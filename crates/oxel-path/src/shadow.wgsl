@@ -63,7 +63,7 @@ fn is_crown(tag: f32) -> bool { return tag > 0.75; }
     if z <= 0. || share.y == 0. {
         return vec4f(0.);
     }
-    // Any pixel blocked purely by a solid (truck, railing, building) stays 1-pixel sharp.
+    // Any pixel with a solid blocker (truck, railing, building) stays 1-pixel sharp.
     if is_solid(raw.y) {
         return vec4f(raw.x, 0., 1., 0.);
     }

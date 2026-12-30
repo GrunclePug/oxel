@@ -160,6 +160,7 @@ fn primary(p:vec3f,n:vec3f,shade:f32,choices:Choices,key:u32,save:ptr<function,P
         crown=crown || kind==2u;
     }
     (*save).penumbra=seen>0u && seen<count;
-    let tag=select(select(0.,0.5,solid),1.,crown);
+    // Solid blockers stay 1-pixel sharp even under a tree crown.
+    let tag=select(select(0.,1.,crown),0.5,solid);
     return Direct(local,f32(seen)/f32(count),tag);
 }

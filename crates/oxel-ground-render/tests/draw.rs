@@ -7254,3 +7254,56 @@ fn turf_crowns_and_labels_stop_at_the_cut() {
     assert!(face.iter().all(|&v| v < 20));
     assert!(pasture.iter().all(|&v| v > 120));
 }
+
+/// Custom ground styles can return emissive, transmissive, coated, wet or snowy materials.
+/// With the G-buffer active, `ground_gbuffer_out` must fall back to `gbuffer_finish` so their
+/// glow is preserved on both plain rock (`land_gbuf_fs`) and soil (`land_printed_gbuf_fs`).
+#[test]
+fn emissive_custom_ground_glows_with_gbuffer_on() {
+    let mut stage = Stage::new();
+    let style = Style {
+        name: "Glowing ground".into(),
+        ground: "fn style_ground(g:Ground)->Material {
+            var m=material(vec3f(0.),1.,0.,g.n);
+            m.emissive=vec3f(0.,0.8,0.);
+            return m;
+        }"
+        .into(),
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return vec3f(0.); }"
+            .into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
+        ..Style::natural()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, style, &mut ())
+        .unwrap();
+    stage.targets = true;
+    let camera = Orbit {
+        target: Location::ZERO,
+        yaw: 0.,
+        pitch: 0.7,
+        range: 4.,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    for rays in stage.ways() {
+        stage.rays = rays;
+        for (label, soil) in [("rock", [0.; 4]), ("soil", [0., 0.5, 0., 0.])] {
+            stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
+                height: 0.,
+                soil,
+                ..Column::default()
+            });
+            let image = stage.seen(&camera, SIZE, &[]).expect("a picture");
+            let [cx, cy] = SIZE.map(|n| n / 2);
+            let px = image[(cx, cy)];
+            assert!(
+                px[1] > 180 && px[0] < 20 && px[2] < 20,
+                "{label} emissive ground lost its glow with G-buffer on (rays={rays}): {px:?}"
+            );
+        }
+    }
+}

@@ -1155,3 +1155,366 @@ fn crown_shadows_settle_without_blurring_solids_or_smearing_motion() {
         "moving canopy must not smear: min recovered sun after 2 frames = {recovered:.4}"
     );
 }
+
+/// A solid railing under a dappled tree crown: pixels where one sun ray hits the solid railing
+/// and another hits a leaf must keep solid priority (tag 0.5) so spatial crown passes cannot
+/// brighten the railing shadow from sunlit neighbours.
+#[test]
+fn solid_railing_under_crown_stays_dark() {
+    let Some((device, queue)) = card() else {
+        return;
+    };
+    const W: u32 = 32;
+    const H: u32 = 16;
+    let extent = Extent3d {
+        width: W,
+        height: H,
+        depth_or_array_layers: 1,
+    };
+    let mut paint = oxel_path::Surfaces::new(&device);
+    let span = paint.reserve(2, true, false).expect("cutout span");
+    // Canopy spans x in [-1.5, 1.5] (u in [0, 1]).
+    // Over x in [-0.25, 0.22] (u in [0.417, 0.573]) leaves are solid so rays missing the railing
+    // hit leaves (kind=2); outside that band leaves are sparse (~15%) so neighbours are bright
+    // crown-tagged pixels (~0.85 sun).
+    let mut texels = vec![[0u8, 0, 0, 0]; 64 * 64 * 2];
+    for y in 0..64usize {
+        for x in 0..64usize {
+            let world_x = -1.5 + 3.0 * (x as f32 + 0.5) / 64.0;
+            let dense_band = (-0.25..=0.22).contains(&world_x);
+            let sparse_leaf = (x * 7 + y * 13) % 7 == 0;
+            if dense_band || sparse_leaf {
+                texels[y * 64 + x] = [0, 128, 0, 255];
+            }
+        }
+    }
+    let leaves = device
+        .create_texture_with_data(
+            &queue,
+            &TextureDescriptor {
+                label: None,
+                size: Extent3d {
+                    width: 64,
+                    height: 64,
+                    depth_or_array_layers: 2,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba8Unorm,
+                usage: TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            util::TextureDataOrder::LayerMajor,
+            bytemuck::cast_slice(&texels),
+        )
+        .create_view(&TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+    let dummy_coats = device.create_buffer(&BufferDescriptor {
+        label: None,
+        size: 96,
+        usage: BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    });
+    paint.foliage(&device, &dummy_coats, &leaves);
+    let mut cmd = device.create_command_encoder(&Default::default());
+    paint.prepare(&device, &mut cmd);
+    let pack_uv = |u: f32, v: f32| -> u32 {
+        let a = half::f16::from_f32(u).to_bits() as u32;
+        let b = half::f16::from_f32(v).to_bits() as u32;
+        a | (b << 16)
+    };
+    let page1 = 1u32 << 24;
+    let records = [
+        0u32,
+        page1,
+        pack_uv(0., 0.),
+        pack_uv(1., 0.),
+        pack_uv(1., 1.),
+        0u32,
+        page1,
+        pack_uv(0., 0.),
+        pack_uv(1., 1.),
+        pack_uv(0., 1.),
+    ];
+    let offset_bytes = u64::from((span.key() & 0x1fffff) * 4) * 4;
+    queue.write_buffer(&paint.faces, offset_bytes, bytemuck::cast_slice(&records));
+
+    let make_blas = |verts: &[[f32; 3]], flags: AccelerationStructureGeometryFlags| {
+        let vb = device.create_buffer_init(&util::BufferInitDescriptor {
+            label: None,
+            usage: BufferUsages::BLAS_INPUT,
+            contents: bytemuck::cast_slice(verts),
+        });
+        let desc = BlasTriangleGeometrySizeDescriptor {
+            vertex_format: VertexFormat::Float32x3,
+            vertex_count: verts.len() as u32,
+            index_format: None,
+            index_count: None,
+            flags,
+        };
+        let blas = device.create_blas(
+            &CreateBlasDescriptor {
+                label: None,
+                flags: AccelerationStructureFlags::empty(),
+                update_mode: AccelerationStructureUpdateMode::Build,
+            },
+            BlasGeometrySizeDescriptors::Triangles {
+                descriptors: vec![desc.clone()],
+            },
+        );
+        (blas, vb, desc)
+    };
+    // Cutout canopy at y = 1.5 across the whole scene.
+    let (crown_blas, crown_vb, crown_desc) = make_blas(
+        &[
+            [-1.5_f32, 1.5, -1.5],
+            [1.5, 1.5, -1.5],
+            [1.5, 1.5, 1.5],
+            [-1.5, 1.5, -1.5],
+            [1.5, 1.5, 1.5],
+            [-1.5, 1.5, 1.5],
+        ],
+        AccelerationStructureGeometryFlags::empty(),
+    );
+    // Solid railing at y = 1.0 covering x in [-0.25, 0.075]:
+    // Pixel x = 16 (center +0.03125) with radius = 0.12 sends at least one ray into the railing
+    // (arc > 222.5 deg) and frequently a second ray past +0.075 into the dense leaf band above.
+    let (railing_blas, railing_vb, railing_desc) = make_blas(
+        &[
+            [-0.25_f32, 1., -1.5],
+            [0.075, 1., -1.5],
+            [0.075, 1., 1.5],
+            [-0.25, 1., -1.5],
+            [0.075, 1., 1.5],
+            [-0.25, 1., 1.5],
+        ],
+        AccelerationStructureGeometryFlags::OPAQUE,
+    );
+    let mut tlas = device.create_tlas(&CreateTlasDescriptor {
+        label: None,
+        flags: AccelerationStructureFlags::empty(),
+        update_mode: AccelerationStructureUpdateMode::Build,
+        max_instances: 2,
+    });
+    let identity = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+    tlas[0] = Some(TlasInstance::new(&railing_blas, identity, 0, 255));
+    tlas[1] = Some(TlasInstance::new(&crown_blas, identity, span.key(), 255));
+    let b0 = BlasBuildEntry {
+        blas: &crown_blas,
+        geometry: BlasGeometries::TriangleGeometries(vec![BlasTriangleGeometry {
+            size: &crown_desc,
+            vertex_buffer: &crown_vb,
+            first_vertex: 0,
+            vertex_stride: 12,
+            index_buffer: None,
+            first_index: None,
+            transform_buffer: None,
+            transform_buffer_offset: None,
+        }]),
+    };
+    let b1 = BlasBuildEntry {
+        blas: &railing_blas,
+        geometry: BlasGeometries::TriangleGeometries(vec![BlasTriangleGeometry {
+            size: &railing_desc,
+            vertex_buffer: &railing_vb,
+            first_vertex: 0,
+            vertex_stride: 12,
+            index_buffer: None,
+            first_index: None,
+            transform_buffer: None,
+            transform_buffer_offset: None,
+        }]),
+    };
+    cmd.build_acceleration_structures([&b0, &b1], [&tlas]);
+
+    let make_tex = |format, sample_count| {
+        device.create_texture(&TextureDescriptor {
+            label: None,
+            size: extent,
+            mip_level_count: 1,
+            sample_count,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    };
+    let depth = make_tex(TextureFormat::Depth32Float, 1).create_view(&Default::default());
+    let normals = make_tex(TextureFormat::Rgba16Float, 1).create_view(&Default::default());
+    let albedo = make_tex(TextureFormat::Rgba16Float, 1).create_view(&Default::default());
+    let motion = make_tex(TextureFormat::Rg32Float, 1).create_view(&Default::default());
+    let spare = make_tex(TextureFormat::Rgba16Float, 1).create_view(&Default::default());
+    let cov_c = make_tex(TextureFormat::Rgba16Float, 4).create_view(&Default::default());
+    let cov_z = make_tex(TextureFormat::Depth32Float, 4).create_view(&Default::default());
+    let output = make_tex(TextureFormat::Rgba16Float, 1);
+
+    let clear_tex = |cmd: &mut CommandEncoder, view: &TextureView, c: Color| {
+        drop(cmd.begin_render_pass(&RenderPassDescriptor {
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(c),
+                    store: StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        }));
+    };
+    clear_tex(&mut cmd, &albedo, Color::WHITE);
+    clear_tex(&mut cmd, &motion, Color::TRANSPARENT);
+    drop(cmd.begin_render_pass(&RenderPassDescriptor {
+        depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+            view: &depth,
+            depth_ops: Some(Operations {
+                load: LoadOp::Clear(0.5),
+                store: StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    }));
+    queue.submit([cmd.finish()]);
+
+    let materials = device.create_buffer_init(&util::BufferInitDescriptor {
+        label: None,
+        usage: BufferUsages::STORAGE,
+        contents: bytemuck::cast_slice(&[0_f32; 4]),
+    });
+    let mut combined = Bounce::combined(
+        &device,
+        Scene {
+            instances: &tlas,
+            materials: &materials,
+            depth: &depth,
+            normals: &normals,
+            albedo: &albedo,
+        },
+        MATERIAL,
+        oxel_path::Guides {
+            motion: Some((&motion, [W, H])),
+            paint: &paint,
+            colour: &cov_c,
+            depth: &cov_z,
+        },
+        Some(&spare),
+        None,
+    );
+    let clip = [
+        [1., 0., 0., 0.],
+        [0., 0., 1., 0.],
+        [0., 1., 0., 0.],
+        [0., 0.5, 0., 1.],
+    ];
+    let inverse = [
+        [1., 0., 0., 0.],
+        [0., 0., 1., 0.],
+        [0., 1., 0., 0.],
+        [0., -0.5, 0., 1.],
+    ];
+    let base_view = View {
+        clip,
+        inverse,
+        eye: [0., 2., 0.],
+        reach: 16.,
+        sun: [0., 1., 0.],
+        seed: 0,
+        direct: [std::f32::consts::PI; 3],
+        samples: 1,
+        diffuse: [0.; 3],
+        bias: 0.01,
+    };
+    let read_2d = |mut cmd: CommandEncoder| -> Vec<f32> {
+        let buf = device.create_buffer(&BufferDescriptor {
+            label: None,
+            size: u64::from(W * 8 * H),
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        cmd.copy_texture_to_buffer(
+            output.as_image_copy(),
+            TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(W * 8),
+                    rows_per_image: Some(H),
+                },
+            },
+            extent,
+        );
+        queue.submit([cmd.finish()]);
+        buf.slice(..)
+            .map_async(MapMode::Read, |r| r.expect("read railing"));
+        device.poll(PollType::wait_indefinitely()).expect("poll");
+        buf.slice(..)
+            .get_mapped_range()
+            .expect("mapped")
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|p| half::f16::from_le_bytes([p[0], p[1]]).to_f32())
+            .collect()
+    };
+
+    let mut worst_railing = 0.0_f32;
+    let mut neighbour_mean = 0.0_f32;
+    for _ in 0..8 {
+        let mut cmd = device.create_command_encoder(&Default::default());
+        let colour = output.create_view(&Default::default());
+        let guide = combined.filter().unwrap().geometry();
+        let tag = half::f16::from_bits(1024 + 2047).to_f64();
+        clear_tex(&mut cmd, &colour, Color::BLACK);
+        clear_tex(
+            &mut cmd,
+            guide,
+            Color {
+                r: 0.,
+                g: 1.,
+                b: 0.5,
+                a: tag,
+            },
+        );
+        combined.illuminate(oxel_path::Sources {
+            radius: 0.12,
+            clear: 1.,
+            ..Default::default()
+        });
+        let mut pass = combined.filter().unwrap().begin(&mut cmd, &colour, None);
+        combined.frame(
+            &queue,
+            &mut pass,
+            base_view,
+            oxel_path::Motion {
+                previous: Some(clip),
+                jitter: [0.; 2],
+                render_per_output: [1.; 2],
+            },
+        );
+        drop(pass);
+        for stage in combined.filter().unwrap().stages(&colour) {
+            stage.draw(&mut cmd, None);
+        }
+        let img = read_2d(cmd);
+        let mut n_sum = 0.0_f32;
+        for y in 2..14usize {
+            worst_railing = worst_railing.max(img[y * W as usize + 16]);
+            n_sum += img[y * W as usize + 18];
+        }
+        neighbour_mean = n_sum / 12.0;
+    }
+    assert!(
+        neighbour_mean > 0.3,
+        "sunlit crown neighbour must be bright so spatial bleed would show, got {neighbour_mean:.4}"
+    );
+    assert!(
+        worst_railing < 0.005,
+        "solid railing under crown must not brighten from sunlit neighbours, got {worst_railing:.4}"
+    );
+}
