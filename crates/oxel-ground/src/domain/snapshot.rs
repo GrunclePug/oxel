@@ -11,6 +11,7 @@ const VERSION: u16 = 5;
 // an existing WorldStore are unchanged.
 const WITH_HEAT: u16 = 6;
 const WITH_BODY_IMPULSE: u16 = 7;
+const WITH_SPENT_TAGS: u16 = 8;
 const SEPARATE: &[&str] = &["ground", "pickup", "faces", "orders"];
 
 // The session owns every slot in these ports and restores complete contact
@@ -62,7 +63,9 @@ impl Domain {
     }
 
     fn checkpoint_version(&self) -> u16 {
-        if self.bed.trace.body_solid_impulse_ns != [0.; 3] {
+        if self.bed.debris.has_spent_tags() {
+            WITH_SPENT_TAGS
+        } else if self.bed.trace.body_solid_impulse_ns != [0.; 3] {
             WITH_BODY_IMPULSE
         } else if self.bed.map.samples_heat() {
             WITH_HEAT
@@ -107,7 +110,13 @@ impl Domain {
         let out = postcard::to_extend(&**self.tick.graph.look(&self.tick.dynamics), out)
             .map_err(invalid)?;
         let out = postcard::to_extend(&self.bed.map.resolution, out).map_err(invalid)?;
-        if self.bed.trace.body_solid_impulse_ns != [0.; 3] {
+        if self.bed.debris.has_spent_tags() {
+            let out = postcard::to_extend(&self.bed.map.samples_heat(), out).map_err(invalid)?;
+            let out = self.bed.map.write_heat(out)?;
+            let out =
+                postcard::to_extend(&self.bed.trace.body_solid_impulse_ns, out).map_err(invalid)?;
+            postcard::to_extend(&self.bed.debris.spent_tags(), out).map_err(invalid)
+        } else if self.bed.trace.body_solid_impulse_ns != [0.; 3] {
             let out = postcard::to_extend(&self.bed.map.samples_heat(), out).map_err(invalid)?;
             let out = self.bed.map.write_heat(out)?;
             postcard::to_extend(&self.bed.trace.body_solid_impulse_ns, out).map_err(invalid)
@@ -144,8 +153,11 @@ impl Domain {
                 "close the ground store before replacing the world",
             ));
         }
-        let (mut input, version) = state::payload(KIND, WITH_BODY_IMPULSE, bytes)
-            .map(|d| (d, WITH_BODY_IMPULSE))
+        let (mut input, version) = state::payload(KIND, WITH_SPENT_TAGS, bytes)
+            .map(|d| (d, WITH_SPENT_TAGS))
+            .or_else(|_| {
+                state::payload(KIND, WITH_BODY_IMPULSE, bytes).map(|d| (d, WITH_BODY_IMPULSE))
+            })
             .or_else(|_| state::payload(KIND, WITH_HEAT, bytes).map(|d| (d, WITH_HEAT)))
             .or_else(|_| state::payload(KIND, VERSION, bytes).map(|d| (d, VERSION)))
             .or_else(|_| state::payload(KIND, 3, bytes).map(|d| (d, 3)))?;
@@ -193,12 +205,16 @@ impl Domain {
         }
         if version == WITH_HEAT {
             bed.map.read_heat(&mut input)?;
-        } else if version == WITH_BODY_IMPULSE {
+        } else if version == WITH_BODY_IMPULSE || version == WITH_SPENT_TAGS {
             let has_heat: bool = take(&mut input)?;
             if has_heat {
                 bed.map.read_heat(&mut input)?;
             }
             bed.trace.body_solid_impulse_ns = take(&mut input)?;
+            if version == WITH_SPENT_TAGS {
+                let spent: Vec<(u32, u32)> = take(&mut input)?;
+                bed.debris.restore_spent_tags(&spent)?;
+            }
         }
         if !input.is_empty() {
             return Err(invalid("trailing ground checkpoint bytes"));
@@ -300,6 +316,75 @@ mod tests {
         assert!(b.checkpoint()? == v7);
         b.restore(&legacy)?;
         assert_eq!(b.diagnostics().body_solid_impulse_ns, [0.; 3]);
+        Ok(())
+    }
+
+    #[test]
+    fn old_two_grain_checkpoint_restores_and_spent_round_trips() -> io::Result<()> {
+        #[derive(serde::Serialize)]
+        struct OldTag {
+            id: u32,
+            age: f64,
+            birth: f64,
+            rides: f64,
+            free: ([f64; 3], [f64; 3], [f64; 3]),
+        }
+        let make = || Domain::new_empty(|_: [f64; 2]| crate::Column::default());
+        let (mut a, mut b) = (make(), make());
+        let mut expected_old_tags = Vec::new();
+        for i in 0..2 {
+            let pos = [i as f64 * 0.1, 1., 0.];
+            let g = oxel_soil::Grain::new(pos, [0.; 3], [0., 0., 0., 1e-4]);
+            a.bed.debris.throw(Location::ZERO, g);
+            expected_old_tags.push(OldTag {
+                id: (i + 1) as u32,
+                age: 0.,
+                birth: 0.,
+                rides: 0.,
+                free: (pos, [0.; 3], pos),
+            });
+        }
+        let old_tag_bytes = postcard::to_allocvec(&expected_old_tags).unwrap();
+        let current = a.checkpoint()?;
+        let body = state::payload(KIND, VERSION, &current)?;
+        // Verify the two-grain v5 checkpoint uses the exact legacy Tag layout (no inline spent bool).
+        assert!(
+            body.windows(old_tag_bytes.len())
+                .any(|w| w == old_tag_bytes.as_slice()),
+            "expected two-grain Tag vector in legacy pre-spent layout"
+        );
+        b.restore(&current)?;
+        assert_eq!(b.bed.debris.soil_in_flight(), 2);
+        assert_eq!(
+            b.bed
+                .debris
+                .cloud_grains()
+                .iter()
+                .map(|&(_, spent)| spent)
+                .collect::<Vec<_>>(),
+            vec![false, false]
+        );
+        // Verify a spent grain emits version 8 and round-trips spent flags cleanly.
+        let mut c = make();
+        let g1 = oxel_soil::Grain::new([0., 1., 0.], [0.; 3], [0., 0., 0., 1e-4]);
+        let g2 = oxel_soil::Grain::new([0.1, 1., 0.], [0.; 3], [0., 0., 0., 1e-4]);
+        c.bed.debris.throw_spent(Location::ZERO, g1, false);
+        c.bed.debris.throw_spent(Location::ZERO, g2, true);
+        let saved = c.checkpoint()?;
+        assert!(state::payload(KIND, WITH_SPENT_TAGS, &saved).is_ok());
+        let mut d = make();
+        d.restore(&saved)?;
+        assert_eq!(d.bed.debris.soil_in_flight(), 2);
+        assert_eq!(
+            d.bed
+                .debris
+                .cloud_grains()
+                .iter()
+                .map(|&(_, spent)| spent)
+                .collect::<Vec<_>>(),
+            vec![false, true]
+        );
+        assert!(d.checkpoint()? == saved);
         Ok(())
     }
 }
