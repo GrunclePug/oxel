@@ -30,8 +30,6 @@ fn rep_pixel(hp: vec2i, full_size: vec2i) -> vec2i {
     let sky_limit = min(vec3f(65000.), (1.25 * sky_peak() * view.diffuse + view.direct) * INV_PI);
     let limit = select(sky_limit, vec3f(65000.), view.sources.count != 0u);
     let velocity = textureLoad(motion, pixel, 0).xy * prev.sampling.zw;
-    // Land dead-center on `hp` when still so temporal accumulation never blurs contact shade.
-    let at_half = vec2f(hp) + 0.5 + (prev.sampling.xy - velocity) * 0.5;
     let at_full = vec2f(pixel) + 0.5 + prev.sampling.xy - velocity;
     let replay = prev.frame >= 4u && prev.valid != 0u && g.z > 0.
         && all(hp == probe(hp, prev.frame))
@@ -60,31 +58,51 @@ fn rep_pixel(hp: vec2i, full_size: vec2i) -> vec2i {
     var count = 1.;
     var changed = false;
     let code = radiance_code(luminance(observation), sky_limit);
-    if prev.valid != 0u && g.z > 0. && all(at_half >= vec2f(0.)) && all(at_half < vec2f(hsize)) {
+    if prev.valid != 0u && g.z > 0. && all(at_full >= vec2f(0.)) && all(at_full < vec2f(full_size)) {
         let facing = max(0.2, abs(dot(n, normalize(view.eye - p))));
-        let start = vec2i(floor(at_half - 0.5));
-        let f = fract(at_half - 0.5);
+        let fs = vec2i(full_size);
+        let hi = vec2i(hsize);
+        let row_pos = (at_full.y - 0.5) * 0.5;
+        let qy0 = i32(floor(row_pos));
+        let fy = fract(row_pos);
         var history = vec4f(0.);
         var age = 0.;
         var weights = 0.;
-        for (var i = 0u; i < 4u; i++) {
-            let corner = vec2i(i32(i & 1u), i32(i >> 1u));
-            let q = start + corner;
-            let w = select(1. - f, f, corner == vec2i(1));
-            let weight = w.x * w.y;
-            if weight > 0.001 && all(q >= vec2i(0)) && all(q < vec2i(hsize)) {
-                let old = was[u32(q.y) * hsize.x + u32(q.x)];
-                let surface = old_surface(old);
-                if owner_of(old.z) == actor
-                    && abs(unpack2x16float(old.z).x - g.z) * facing < 0.003 * g.z
-                    && dot(n, surface.xyz) > 0.93
-                    && abs(rough - surface.w) < 0.1
-                {
-                    history += weight * old_light(old);
-                    age += weight * (1. + f32((old.z >> 16u) & 31u));
-                    weights += weight;
-                    if replay && all(q == hp) {
-                        changed = abs(i32(code) - i32(old.z >> 26u)) > 4;
+        for (var ry = 0; ry < 2; ry++) {
+            let qy = qy0 + ry;
+            let wy = select(1. - fy, fy, ry == 1);
+            if wy > 0.001 && qy >= 0 && qy < hi.y {
+                let ox = i32(u32(qy) & 1u);
+                let col_pos = (at_full.x - 0.5 - f32(ox)) * 0.5;
+                let qx0 = i32(floor(col_pos));
+                var fx = fract(col_pos);
+                if qx0 >= 0 && qx0 + 1 < hi.x {
+                    let x0 = f32(rep_pixel(vec2i(qx0, qy), fs).x) + 0.5;
+                    let x1 = f32(rep_pixel(vec2i(qx0 + 1, qy), fs).x) + 0.5;
+                    if x1 > x0 {
+                        fx = clamp((at_full.x - x0) / (x1 - x0), 0., 1.);
+                    }
+                }
+                for (var rx = 0; rx < 2; rx++) {
+                    let qx = qx0 + rx;
+                    let wx = select(1. - fx, fx, rx == 1);
+                    let weight = wx * wy;
+                    let q = vec2i(qx, qy);
+                    if weight > 0.001 && qx >= 0 && qx < hi.x {
+                        let old = was[u32(q.y) * hsize.x + u32(q.x)];
+                        let surface = old_surface(old);
+                        if owner_of(old.z) == actor
+                            && abs(unpack2x16float(old.z).x - g.z) * facing < 0.003 * g.z
+                            && dot(n, surface.xyz) > 0.93
+                            && abs(rough - surface.w) < 0.1
+                        {
+                            history += weight * old_light(old);
+                            age += weight * (1. + f32((old.z >> 16u) & 31u));
+                            weights += weight;
+                            if replay && all(q == hp) {
+                                changed = abs(i32(code) - i32(old.z >> 26u)) > 4;
+                            }
+                        }
                     }
                 }
             }
@@ -96,7 +114,10 @@ fn rep_pixel(hp: vec2i, full_size: vec2i) -> vec2i {
             let motion_px = select(1e6, distance(at_full, projected), camera.w > 0.);
             let fast = motion_px > 2.0;
             let gentle = motion_px > 0.5;
-            let caster_changed = changed_near(vec2i(at_half), hsize, g.z, actor);
+            let prev_qy = clamp(i32(floor(at_full.y * 0.5)), 0, hi.y - 1);
+            let prev_ox = i32(u32(prev_qy) & 1u);
+            let prev_qx = clamp(i32(round((at_full.x - 0.5 - f32(prev_ox)) * 0.5)), 0, hi.x - 1);
+            let caster_changed = changed_near(vec2i(prev_qx, prev_qy), hsize, g.z, actor);
             let reactive = fast || caster_changed;
             let repeat = replay && !reactive && !gentle;
             let cap = select(select(32., 16., gentle), 4., reactive);
