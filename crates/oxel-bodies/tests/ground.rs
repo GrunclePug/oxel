@@ -1094,3 +1094,47 @@ fn coarsened_tile_keeps_sleeper_asleep_and_wakes_on_edit() {
         pre_y + 0.2
     );
 }
+
+/// Fast-spinning bodies stay clean above soft soil and on hard ground, and still dig a pit
+/// when dropped fast onto soft sand.
+#[test]
+fn dig_precheck_preserves_soft_impact_and_hard_ground_stops() {
+    let part_a = Part::new(Shape::cuboid([0.25, 0.2, 0.25]), 1600.).at([0., -0.1, 0.]);
+    let part_b = Part::new(Shape::cuboid([0.2, 0.15, 0.2]), 1600.).at([0., 0.2, 0.]);
+    let boulder = Solid::of([part_a, part_b]);
+
+    // 1. Tumbling drop onto soft sand must still dig in and settle below undisturbed surface.
+    let mut soft = soil([0., 2., 0., 0.]);
+    let bodies = Bodies::join(&mut soft);
+    let dropped = bodies.throw(
+        &mut soft,
+        boulder.clone(),
+        at(0., 3.2, 0.),
+        [0., -3., 0.],
+        [4., 0., 2.],
+    );
+    run(&mut soft, 1.5);
+    let pit_bed = soft.sample(Location::ZERO).height;
+    let settled_y = height(&soft, &bodies, dropped);
+    assert!(
+        pit_bed < -0.05 && settled_y < 0.35,
+        "fast tumbling drop onto soft sand should dig a pit (bed={pit_bed:.4}, y={settled_y:.4})"
+    );
+
+    // 2. Same tumbling drop onto bare rock must not excavate or sink below the surface.
+    let mut hard = soil([0.; 4]);
+    let hard_bodies = Bodies::join(&mut hard);
+    let on_rock = hard_bodies.throw(
+        &mut hard,
+        boulder,
+        at(0., 1.8, 0.),
+        [0., -3., 0.],
+        [4., 0., 2.],
+    );
+    run(&mut hard, 1.5);
+    let rock_y = height(&hard, &hard_bodies, on_rock);
+    assert!(
+        rock_y > 0.1,
+        "tumbling body on bare rock must stay above rock surface (y={rock_y:.4})"
+    );
+}

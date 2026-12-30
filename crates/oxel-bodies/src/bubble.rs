@@ -1971,11 +1971,21 @@ fn dig(
         return;
     }
     let [x, y, z, a, b, c] = now.twist;
-    let far = world.bodies[entry.handle]
-        .colliders()
-        .iter()
-        .map(|c| world.colliders[*c].compute_aabb().half_extents().length())
-        .fold(0., f64::max);
+    let body = &world.bodies[entry.handle];
+    let (mut far, mut all): (f64, Option<engine::Aabb>) = (0., None);
+    for &ch in body.colliders() {
+        let collider = &world.colliders[ch];
+        let aabb = if let Some(rel) = collider.position_wrt_parent() {
+            collider.shape().compute_aabb(&(body.position() * rel))
+        } else {
+            collider.compute_aabb()
+        };
+        far = far.max(aabb.half_extents().length());
+        all = Some(match all {
+            Some(prev) => engine::BoundingVolume::merged(&prev, &aabb),
+            None => aabb,
+        });
+    }
     let fast = -y + far * norm([a, b, c]);
     if fast < motion.dig_entry {
         return;
@@ -1984,6 +1994,21 @@ fn dig(
     let under = land.bed(place(now.at, origin).cell) - origin.local[1];
     if now.at[1] - under > 2. * far + 2. + dt * norm([x, y, z]) {
         return;
+    }
+    if let Some(all) = all {
+        let com = engine::Vector::from_array(now.at);
+        let reach = (all.center() - com).length() + all.half_extents().length();
+        let drop = (-y + reach * norm([a, b, c])).max(0.) * dt;
+        if !Dig::can_reach(
+            land,
+            origin,
+            all.mins.to_array(),
+            all.maxs.to_array(),
+            drop,
+            motion.touch,
+        ) {
+            return;
+        }
     }
     let cuts = entry
         .cuts
