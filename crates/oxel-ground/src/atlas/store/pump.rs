@@ -763,4 +763,4 @@ fn cancelled_reads_do_not_pile_up_behind_a_stopped_reader() {
 }
 
 #[cfg(test)]
-mod visits;
+mod tests;

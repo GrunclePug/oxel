@@ -673,14 +673,16 @@ and independent tyre/rim clearance against the authored concrete profile.
   `staged_retirements_wait_only_at_hard_pending_limit` and `stalled_pending_and_staged_tiles_all_save_on_quit`
   hold the disk for 120 ms and check the wait counter, elapsed `wait_ns` and the saved tiles on quit.
   The lab reports this time per step as `store_wait_ms` beside `systems_ms`.
-  The `atlas::store::pump::visits::stalls` tests hold back a read while independent edits reach the writer.
+  The `atlas::store::pump::tests::stalls` tests hold back a read while independent edits reach the writer.
   A blocked transfer waits for its preview without repeating live measurements on idle steps, even after
   a read failure. A handoff with no tiles, air or clock to write must leave the writer asleep.
   Soil, water and snow crossing between live and retiring neighbours must reach the same root.
   Replacing a staged or pending key charges only the new sheet. The 512 MiB limit includes live captures.
   Only at that limit may a step wait for the writer or a read blocking retirement, with one warning per store.
-  `visits::edits` checks merged and staged edits through return, quit and reopen. `visits::errors` checks
+  `pump::tests::edits` checks merged and staged edits through return, quit and reopen. `pump::tests::errors` checks
   that a full slot keeps later edits in memory and reports the failure once on drop.
+  Run the full `oxel-systems` package alongside these checks. Its import checks include the source size
+  limit, and its number checks recognize test fixtures in `tests.rs` and `tests/`.
 
 # Saved terrain physics and read timing
 
@@ -690,11 +692,11 @@ and independent tyre/rim clearance against the authored concrete profile.
   in `oxel-ground` and `field::store::tests::person_and_rescue_on_stored_ground_stay_level_across_reveal`
   in `oxel-lab` guard #116. Stored terrain outside the climate hold wakes on a step-8 preview.
   The priority reader reveals detail at `due = now + REVEAL_S` after 0.25 s of simulated time.
-  `atlas::store::pump::visits::timing` compares poses, wheel loads and flow for on-time replies in different
+  `atlas::store::pump::tests::timing` compares poses, wheel loads and flow for on-time replies in different
   orders. Late replies may change motion, must balance stocks and count once in `Loading::late_reads`.
   Periodic and cloud saves cannot bring the reveal forward. Open, rescue and spawn use
-  `Domain::load_ground_at` for exact placement outside the step. The `visits` tests also bound cancelled
+  `Domain::load_ground_at` for exact placement outside the step. The other `pump::tests` cases bound cancelled
   requests by the larger of 256 and twice the wanted count, invalidate stale prefetches on publication
-  and clear replaced scuffs with or without a cached copy. `visits::errors` records failures even before
+  and clear replaced scuffs with or without a cached copy. `pump::tests::errors` records failures even before
   reveal and keeps edited previews unresolved. Returning or requesting exact placement retries the
   failed read without losing the first error, even if the player asks for placement on the same tile.
