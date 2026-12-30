@@ -13,7 +13,7 @@ use crate::{
     workers,
 };
 use oxel_hydro::{
-    Relief,
+    Column, Relief,
     flow::{Body, Cargo, Crew, Flow, Place, Press, Water},
 };
 use oxel_systems::{GRAVITY, Ladder, Time};
@@ -184,6 +184,9 @@ struct Block {
     checked: CellMask,
     asked: CellMask,
     rolls: bool,
+    /// True when every rolling candidate in this patch is deep and slow enough
+    /// to return zero from `Column::bed_load` on any grade within 1 in 4.
+    only_steep: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -200,6 +203,21 @@ struct MovingSand {
 struct Rolling {
     rates: Vec<(usize, usize, f64)>,
     step: f64,
+    /// Patch `bed_rev` values when `steep` was last measured for this span.
+    stamps: [u64; 2],
+    /// Whether `stamps` and `steep` belong to the current `Network::revision`.
+    known: bool,
+    /// Whether any edge in this span exceeds the 1-in-4 gentle-bed grade.
+    steep: bool,
+    #[cfg(test)]
+    grades: usize,
+    #[cfg(test)]
+    checked: usize,
+}
+
+/// Grain diameter in metres and the gravity used for transport.
+fn sand(map: &Atlas) -> (f64, f64) {
+    (map.water.sand_mm * 1e-3, GRAVITY)
 }
 
 /// All threads of the solver pool. A chunk takes a few microseconds, so that a small
@@ -230,6 +248,15 @@ pub(super) struct Fluid {
     /// Nonzero sand transfers in face order, one list per span.
     #[serde(skip)]
     transfers: Vec<Rolling>,
+    /// `Network::revision` that `transfers`' cached span grades match.
+    #[serde(skip)]
+    bed_revision: Option<u64>,
+    #[cfg(test)]
+    #[serde(skip)]
+    press_lookups: usize,
+    #[cfg(test)]
+    #[serde(skip)]
+    press_sorts: usize,
     /// How the water pushed on what stands in it in the last tick that it ran there, in
     /// each second. It goes on like that while both rest.
     pushes: Vec<Press>,
@@ -250,9 +277,25 @@ impl Fluid {
             short: vec![],
             runs: vec![],
             transfers: vec![],
+            bed_revision: None,
+            #[cfg(test)]
+            press_lookups: 0,
+            #[cfg(test)]
+            press_sorts: 0,
             pushes: vec![],
         }
     }
+}
+
+/// Canonical total order over `Press` entries so sorting is independent of
+/// thread scheduling and of which chunk went to sleep first.
+fn compare_press(a: &Press, b: &Press) -> std::cmp::Ordering {
+    (a.level, a.cell, a.axis)
+        .cmp(&(b.level, b.cell, b.axis))
+        .then_with(|| a.push[0].total_cmp(&b.push[0]))
+        .then_with(|| a.push[1].total_cmp(&b.push[1]))
+        .then_with(|| a.bodies[0].total_cmp(&b.bodies[0]))
+        .then_with(|| a.bodies[1].total_cmp(&b.bodies[1]))
 }
 
 /// The truck reaches this far from its centre, with the cells at its edges [m].
@@ -350,26 +393,31 @@ impl Fluid {
         self.follow_films(map, network);
         // Pressure depends on which faces ran and what stood there.
         // Its order is independent of the new water and sand.
-        self.push(map, dt);
+        let fresh = self.push(map, dt);
         let mut pushes = std::mem::take(&mut self.pushes);
+        #[cfg(test)]
+        let mut sorts = 0;
         let mut bed = || {
             self.take(map, dt);
             self.roll(map, network, dt, bank, soil, asked);
         };
-        if pushes.len() < 2 {
+        if !fresh || pushes.len() < 2 {
             bed();
         } else {
             workers::together(bed, || {
                 // Which of them went to sleep first must not show in the last digits of a sum.
-                pushes.sort_unstable_by(|a, b| {
-                    let key = |p: &Press| (p.level, p.cell, p.axis);
-                    let push = || a.push[0].total_cmp(&b.push[0]);
-                    let moment = || a.push[1].total_cmp(&b.push[1]);
-                    key(a).cmp(&key(b)).then_with(push).then_with(moment)
-                });
+                #[cfg(test)]
+                {
+                    sorts += 1;
+                }
+                workers::sort(&mut pushes, compare_press);
             });
         }
         self.pushes = pushes;
+        #[cfg(test)]
+        {
+            self.press_sorts += sorts;
+        }
         press(&self.pushes, dt, map, truck, d);
         let done = self.flow.done;
         d.substeps += (done.steps - was.steps) as usize;
@@ -377,8 +425,9 @@ impl Fluid {
         d.transferred_m3 += done.crossed - was.crossed;
     }
     /// Take down how the water pushes on what stands in it. Where it does not run it
-    /// pushes as before.
-    fn push(&mut self, map: &Atlas, dt: f64) {
+    /// pushes as before. Retention preserves the order, so only new impulses
+    /// can require a sort.
+    fn push(&mut self, map: &Atlas, dt: f64) -> bool {
         let Self {
             flow,
             blocks,
@@ -399,6 +448,10 @@ impl Fluid {
             {
                 return status;
             }
+            #[cfg(test)]
+            {
+                self.press_lookups += 1;
+            }
             let status = map
                 .ids
                 .get(&tile)
@@ -406,21 +459,33 @@ impl Fluid {
             last = Some((tile, status));
             status
         };
+        let shift = SIDE.ilog2();
+        let mut last_pair = None;
         pushes.retain(|p| {
             let mut front = p.cell;
             front[p.axis] -= 1;
+            let t0 = front.map(|v| v << p.level >> shift);
+            let t1 = p.cell.map(|v| v << p.level >> shift);
+            if let Some((a, b, keep)) = last_pair
+                && a == t0
+                && b == t1
+            {
+                return keep;
+            }
             // One that is gone has taken what stood in it along.
-            let [Some((here, a)), Some((there, b))] =
-                [front, p.cell].map(|c| find(c.map(|v| v << p.level >> SIDE.ilog2())))
-            else {
-                return false;
+            let keep = match [find(t0), find(t1)] {
+                [Some((here, a)), Some((there, b))] => (here || there) && !(a && b),
+                _ => false,
             };
-            (here || there) && !(a && b)
+            last_pair = Some((t0, t1, keep));
+            keep
         });
+        let kept = pushes.len();
         pushes.extend(flow.presses().map(|p| Press {
             push: p.push.map(|v| v / dt),
             ..p
         }));
+        pushes.len() != kept
     }
     /// Find the tiles whose water runs in this tick, and stop the others. A wave
     /// must cross a resting tile before it wakes the next one, so the neighbours
@@ -717,10 +782,15 @@ impl Fluid {
         // makes the same current scour faster on a fast display.
         let mut left = dt;
         let shortest = dt / 16.;
+        let mut any_moved = false;
         while left > 0. {
-            left -= self.roll_part(map, network, left, shortest.min(left), left == dt);
+            let (ran, moved) = self.roll_part(map, network, left, shortest.min(left), left == dt);
+            left -= ran;
+            any_moved |= moved;
         }
-        self.finish_rolling(map, network, bank, soil, asked);
+        if any_moved {
+            self.finish_rolling(map, network, bank, soil, asked);
+        }
     }
 
     fn roll_part(
@@ -730,15 +800,23 @@ impl Fluid {
         left: f64,
         shortest: f64,
         first: bool,
-    ) -> f64 {
+    ) -> (f64, bool) {
+        let fresh_graph = self.bed_revision != Some(network.revision);
+        if fresh_graph {
+            self.bed_revision = Some(network.revision);
+        }
         let blocks = &mut self.blocks;
+        let (diameter, gravity) = sand(map);
         // Read the bed in parallel. Each face has one owner, even at a
         // change of pitch. Apply its two shares in the original span order.
         self.transfers
             .resize_with(network.spans.len(), Rolling::default);
-        workers::each(&mut self.transfers, 4, |index, transfers| {
+        workers::each(&mut self.transfers, 16, |index, transfers| {
             transfers.rates.clear();
             transfers.step = left;
+            if fresh_graph {
+                transfers.known = false;
+            }
             let s = &network.spans[index];
             if !(blocks[s.a].rolls || blocks[s.b].rolls) || !(blocks[s.a].runs && blocks[s.b].runs)
             {
@@ -750,19 +828,48 @@ impl Fluid {
             if !first && !ma.any() && !mb.any() {
                 return;
             }
+            let only_steep_a = blocks[s.a].only_steep;
+            let only_steep_b = blocks[s.b].only_steep;
+            if first && only_steep_a && only_steep_b {
+                let stamps = [map.patches[s.a].bed_rev, map.patches[s.b].bed_rev];
+                if !transfers.known || transfers.stamps != stamps {
+                    transfers.steep = !network.edges[s.edges.clone()].iter().all(|edge| {
+                        #[cfg(test)]
+                        {
+                            transfers.grades += 1;
+                        }
+                        let a = map.patches[s.a].data[edge.a].env.water.bed;
+                        let b = map.patches[s.b].data[edge.b].env.water.bed;
+                        ((a - b) / s.distance).abs() <= Column::MILD_GRADE
+                    });
+                    transfers.stamps = stamps;
+                    transfers.known = true;
+                }
+                if !transfers.steep {
+                    return;
+                }
+            }
             for edge in &network.edges[s.edges.clone()] {
                 if !first && !ma.contains(edge.a) && !mb.contains(edge.b) {
                     continue;
+                }
+                #[cfg(test)]
+                {
+                    transfers.checked += 1;
                 }
                 let ends = [(s.a, edge.a), (s.b, edge.b)];
                 let [a, b] = ends.map(|(k, i)| &map.patches[k].data[i].env);
                 // A hull raises the hydraulic bed, not the sand beneath it.
                 let tilt = (a.water.bed - b.water.bed) / s.distance;
-                let diameter = map.water.sand_mm * 1e-3;
-                let load =
-                    |c: &oxel_hydro::Column, tilt| c.bed_load(edge.axis, tilt, diameter, GRAVITY);
+                let gentle = first && tilt.abs() <= Column::MILD_GRADE;
+                let check_a = !(gentle && only_steep_a);
+                let check_b = !(gentle && only_steep_b);
+                if !check_a && !check_b {
+                    continue;
+                }
+                let load = |c: &Column, tilt| c.bed_load(edge.axis, tilt, diameter, gravity);
                 let mut step = left;
-                let mut rate = |c: &oxel_hydro::Column, other: &oxel_hydro::Column| {
+                let mut rate = |c: &Column, other: &Column| {
                     if c.head() <= other.hydraulic_bed() || other.snow_depth > 0. {
                         return 0.;
                     }
@@ -785,12 +892,12 @@ impl Fluid {
                     rate.clamp(-limit, limit)
                 };
                 // A column can only give to the face downstream of it.
-                let q = if [a.water.vx, a.water.vz][edge.axis] > 0. {
+                let q = if check_a && [a.water.vx, a.water.vz][edge.axis] > 0. {
                     rate(a, b)
                 } else {
                     0.
                 };
-                let r = if [b.water.vx, b.water.vz][edge.axis] < 0. {
+                let r = if check_b && [b.water.vx, b.water.vz][edge.axis] < 0. {
                     rate(b, a)
                 } else {
                     0.
@@ -813,12 +920,16 @@ impl Fluid {
                 transfers.rates.push((edge.a, edge.b, flux));
             }
         });
-        let dt = self
-            .transfers
-            .iter()
-            .map(|s| s.step)
-            .fold(left, f64::min)
-            .max(shortest);
+        let mut dt = left;
+        let mut any_rates = false;
+        for s in &self.transfers {
+            dt = dt.min(s.step);
+            any_rates |= !s.rates.is_empty();
+        }
+        if !any_rates {
+            return (left, false);
+        }
+        let dt = dt.max(shortest);
         // A corner and a split face can have several exits. Share the
         // available sand in proportion to the flow through each. Reserving
         // half for each axis leaves half the sand behind on a straight run.
@@ -876,7 +987,7 @@ impl Fluid {
                 c.tear(change.abs());
             }
         }
-        dt
+        (dt, true)
     }
 
     fn finish_rolling(
@@ -990,10 +1101,13 @@ impl Fluid {
     fn take(&mut self, map: &mut Atlas, dt: f64) {
         let Self { flow, blocks, .. } = self;
         let (serial, water) = (map.serial, &*flow);
+        let (diameter, gravity) = sand(map);
+        let valid_sand = diameter.is_finite() && diameter > 0.;
         let mut replan = false;
         workers::zip(&mut map.patches, blocks, |t, block| {
             block.refit = false;
             block.rolls = false;
+            block.only_steep = false;
             block.sand.clear();
             if !block.runs {
                 return;
@@ -1001,14 +1115,32 @@ impl Fluid {
             let (n, spot) = (t.n(), block.spot);
             // The water clock can skip a tick of steady flow. Sand
             // continues rolling at the last measured speed between solves.
-            let carries_sand = |t: &Patch| {
-                t.data.iter().any(|c| {
+            // Keep the original eligibility for the whole step. Even a tile
+            // whose only moving sand is under snow can receive sand on bare
+            // ground and pass it on in a later part of the same step.
+            let carries_sand = |t: &Patch| -> (bool, bool) {
+                if !valid_sand {
+                    return (false, true);
+                }
+                let mut rolls = false;
+                let mut only_steep = true;
+                for c in &t.data {
                     let w = &c.env.water;
-                    c.env.soil[1] > 0. && (w.vx != 0. || w.vz != 0.)
-                })
+                    if c.env.soil[1] <= 0. || (w.vx == 0. && w.vz == 0.) {
+                        continue;
+                    }
+                    rolls |= c.env.soil[1] > 0.;
+                    only_steep &= c.env.snow_depth > 0.
+                        || w.depth <= 0.
+                        || c.env.still_on_mild_bed(diameter, gravity);
+                    if rolls && !only_steep {
+                        break;
+                    }
+                }
+                (rolls, only_steep)
             };
             let Some(chunk) = water.chunk(spot.place).filter(|c| c.moved().any()) else {
-                block.rolls = carries_sand(t);
+                (block.rolls, block.only_steep) = carries_sand(t);
                 return;
             };
             let mut changed = CellMask::default();
@@ -1044,7 +1176,7 @@ impl Fluid {
                 }
                 t.wet |= now.depth > 0.;
             }
-            block.rolls = carries_sand(t);
+            (block.rolls, block.only_steep) = carries_sand(t);
             if !changed.any() {
                 return;
             }
@@ -1132,6 +1264,7 @@ mod tests {
                 }
                 assert_eq!(seen, 4);
             }
+            assert_eq!(water.press_sorts, parts);
             sum
         };
         for (a, b) in impulse(1)
@@ -1923,5 +2056,313 @@ mod tests {
             map.patches[a].awake == 2. && fluid.blocks[a].runs,
             "dry tile beside wet ground must remain awake for water"
         );
+    }
+
+    #[test]
+    fn gentle_ripples_over_mild_sandy_beds_skip_rolling_edges_bit_identically() {
+        let dt = 1. / 60.;
+        let bank = super::super::bank::BankParams::default();
+        let soil = oxel_soil::SoilParams::default();
+        let build_lake = |steep_cell: Option<(usize, f64)>, vx: f64, depth: f64| {
+            let mut map = Atlas::new(Site::new(Arc::new(|[x, _]: [f64; 2]| crate::Column {
+                height: 0.10 * x,
+                soil: [0., 0.25, 0., 0.],
+                water_level: Some(2.0),
+                ..Default::default()
+            })));
+            let a = map.ensure([0, 0], 0);
+            let b = map.ensure([1, 0], 0);
+            for k in [a, b] {
+                let t = &mut map.patches[k];
+                t.wet = true;
+                for c in &mut t.data {
+                    c.env.water.depth = depth;
+                    c.env.water.vx = vx;
+                }
+            }
+            if let Some((i, add_sand)) = steep_cell {
+                let c = &mut map.patches[a].data[i];
+                c.layer.soil[1] += add_sand;
+                c.sync();
+            }
+            let mut network = Network::default();
+            network.build(&mut map);
+            let mut fluid = Fluid::new(Time(0));
+            fluid.blocks.resize_with(map.patches.len(), Block::default);
+            for b in &mut fluid.blocks {
+                b.runs = true;
+            }
+            (map, network, fluid)
+        };
+
+        // The first pass measures each grade. The next reuses every one.
+        let (mut map, network, mut fluid) = build_lake(None, 0.05, 0.5);
+        let edges = network.spans.iter().map(|s| s.edges.len()).sum::<usize>();
+        assert_eq!(edges, 2 * 2 * SIDE * (SIDE - 1) + SIDE);
+        for _ in 0..2 {
+            fluid.take(&mut map, dt);
+            assert!(fluid.blocks.iter().all(|b| b.rolls && b.only_steep));
+            let mut asked = Vec::new();
+            fluid.roll(&mut map, &network, dt, &bank, &soil, &mut asked);
+            assert_eq!(
+                fluid.transfers.iter().map(|s| s.grades).sum::<usize>(),
+                edges
+            );
+            assert!(fluid.transfers.iter().all(|s| s.checked == 0));
+            assert!(asked.is_empty());
+        }
+
+        // Raising a steep bank via `touch_silt` (below SHOWS) invalidates the cached
+        // mild grade and rolls sand bit-identically to an unskipped full scan.
+        let cell = 4 * SIDE + 4;
+        let step_raise = 0.70 * CELL;
+        let (mut fast_map, fast_net, mut fast_fluid) = build_lake(None, 0.02, 0.5);
+        fast_fluid.take(&mut fast_map, dt);
+        fast_fluid.roll(&mut fast_map, &fast_net, dt, &bank, &soil, &mut Vec::new());
+        assert!(fast_fluid.transfers.iter().all(|s| s.checked == 0));
+        {
+            let p = &mut fast_map.patches[0];
+            p.data[cell].layer.soil[1] += step_raise;
+            p.data[cell].sync();
+            let mut mask = CellMask::default();
+            mask.mark(cell);
+            p.touch_silt(1, mask, 1e-6);
+        }
+        let (mut ref_map, ref_net, mut ref_fluid) = build_lake(Some((cell, step_raise)), 0.02, 0.5);
+        for b in &mut ref_fluid.blocks {
+            b.rolls = true;
+            b.only_steep = false;
+        }
+        let (mut fast_asked, mut ref_asked) = (Vec::new(), Vec::new());
+        fast_fluid.take(&mut fast_map, dt);
+        assert!(fast_fluid.blocks[0].only_steep);
+        fast_fluid.roll(&mut fast_map, &fast_net, dt, &bank, &soil, &mut fast_asked);
+        ref_fluid.roll(&mut ref_map, &ref_net, dt, &bank, &soil, &mut ref_asked);
+        assert!(fast_map.patches[0].data[cell].env.soil[1] < 0.25 + step_raise);
+        assert_eq!(fast_asked, ref_asked);
+        for (a, b) in fast_map.patches.iter().zip(&ref_map.patches) {
+            assert_eq!(a.soil_active, b.soil_active);
+            assert_eq!(a.slid, b.slid);
+            for (ca, cb) in a.data.iter().zip(&b.data) {
+                assert_eq!(ca.env.soil, cb.env.soil);
+                assert_eq!(ca.env.water.bed.to_bits(), cb.env.water.bed.to_bits());
+                assert_eq!(ca.env.water.depth.to_bits(), cb.env.water.depth.to_bits());
+            }
+        }
+
+        // A whole-patch edit also invalidates the cached grades.
+        let (mut touch_map, touch_net, mut touch_fluid) = build_lake(None, 0.02, 0.5);
+        touch_fluid.take(&mut touch_map, dt);
+        touch_fluid.roll(
+            &mut touch_map,
+            &touch_net,
+            dt,
+            &bank,
+            &soil,
+            &mut Vec::new(),
+        );
+        assert!(touch_fluid.transfers.iter().all(|s| s.checked == 0));
+        {
+            let p = &mut touch_map.patches[0];
+            p.data[cell].layer.soil[1] += step_raise;
+            p.data[cell].sync();
+            p.touch(2);
+        }
+        touch_fluid.take(&mut touch_map, dt);
+        touch_fluid.roll(
+            &mut touch_map,
+            &touch_net,
+            dt,
+            &bank,
+            &soil,
+            &mut Vec::new(),
+        );
+        assert_eq!(
+            touch_map.patches[0].data[cell].env.soil[1].to_bits(),
+            ref_map.patches[0].data[cell].env.soil[1].to_bits()
+        );
+
+        // Shallow water (< 100 grain diameters) is never marked `only_steep` and
+        // matches the unskipped scan bit for bit.
+        let (mut s_fast, s_net, mut sf) = build_lake(None, -0.14, 0.003);
+        let (mut s_ref, sr_net, mut sr) = build_lake(None, -0.14, 0.003);
+        sf.take(&mut s_fast, dt);
+        assert!(sf.blocks[0].rolls && !sf.blocks[0].only_steep);
+        for b in &mut sr.blocks {
+            b.rolls = true;
+            b.only_steep = false;
+        }
+        sf.roll(&mut s_fast, &s_net, dt, &bank, &soil, &mut Vec::new());
+        sr.roll(&mut s_ref, &sr_net, dt, &bank, &soil, &mut Vec::new());
+        assert!(s_fast.patches[0].data[0].env.soil[1] > 0.25);
+        for (a, b) in s_fast.patches.iter().zip(&s_ref.patches) {
+            for (ca, cb) in a.data.iter().zip(&b.data) {
+                assert_eq!(ca.env.soil, cb.env.soil);
+                assert_eq!(ca.env.water.bed.to_bits(), cb.env.water.bed.to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn incoming_sand_can_roll_on_in_the_same_step() {
+        // A steep lip shortens the bed step. The second tile has moving
+        // water over bare rock and sand only under an unrelated snow bank.
+        let run = |dt: f64, full_scan: bool| {
+            let mut map = Atlas::new(Site::new(Arc::new(|_: [f64; 2]| crate::Column::default())));
+            let a = map.ensure([0, 0], 0);
+            let b = map.ensure([1, 0], 0);
+            let i = 4 * SIDE;
+            let donor = &mut map.patches[a].data[i + SIDE - 1];
+            donor.layer.soil[1] = 0.06;
+            donor.env.water.depth = 0.5;
+            donor.env.water.vx = 3.;
+            donor.sync();
+            let receiver = &mut map.patches[b].data[i];
+            receiver.env.water.depth = 0.5;
+            receiver.env.water.vx = 2.;
+            let bank = &mut map.patches[b].data[0];
+            bank.layer.soil[1] = 0.05;
+            bank.env.snow_depth = 0.05;
+            bank.env.water.depth = 0.5;
+            bank.env.water.vx = 1.;
+            bank.sync();
+            let mut network = Network::default();
+            network.build(&mut map);
+            let mut fluid = Fluid::new(Time(0));
+            fluid.blocks.resize_with(2, Block::default);
+            for block in &mut fluid.blocks {
+                block.runs = true;
+                block.rolls = true;
+            }
+            if !full_scan {
+                fluid.take(&mut map, dt);
+            }
+            fluid.roll(
+                &mut map,
+                &network,
+                dt,
+                &super::super::bank::BankParams::default(),
+                &oxel_soil::SoilParams::default(),
+                &mut Vec::new(),
+            );
+            let stock = [
+                map.patches[a].data[i + SIDE - 1].env.soil[1],
+                map.patches[b].data[i].env.soil[1],
+                map.patches[b].data[i + 1].env.soil[1],
+            ];
+            assert!((stock.iter().sum::<f64>() - 0.06).abs() < 1e-14);
+            stock.map(f64::to_bits)
+        };
+        for hz in [30., 60., 144.] {
+            let expected = run(1. / hz, true);
+            assert!(f64::from_bits(expected[2]) > 0.);
+            assert_eq!(run(1. / hz, false), expected);
+        }
+    }
+
+    #[test]
+    fn parallel_pressure_sort_and_cached_retain_match_reference() {
+        let mut raw = Vec::with_capacity(4800);
+        for step in 0..8_u32 {
+            for k in 0..600_i128 {
+                let x = (k * 17 + i128::from(step) * 3) % 41 - 20;
+                let z = (k * 31 + i128::from(step) * 7) % 37 - 18;
+                raw.push(Press {
+                    level: (k % 3) as u8,
+                    cell: [x, z],
+                    axis: (k as usize) & 1,
+                    push: [
+                        f64::from(step) * 0.25 - (k % 11) as f64,
+                        (k % 7) as f64 * 0.1 - f64::from(step) * 0.05,
+                    ],
+                    bodies: [0.1 + (k % 5) as f64 * 0.02, (k % 3) as f64 * 0.05],
+                });
+            }
+        }
+        let mut seq = raw.clone();
+        // The original sequential order. Each entry here has a distinct key
+        // or impulse. In play equal impulses can have different body heights.
+        seq.sort_unstable_by(|a, b| {
+            (a.level, a.cell, a.axis)
+                .cmp(&(b.level, b.cell, b.axis))
+                .then_with(|| a.push[0].total_cmp(&b.push[0]))
+                .then_with(|| a.push[1].total_cmp(&b.push[1]))
+        });
+        let mut par = raw;
+        workers::inside(|| workers::sort(&mut par, compare_press));
+        assert_eq!(par.len(), seq.len());
+        for (a, b) in par.iter().zip(&seq) {
+            assert_eq!(a.level, b.level);
+            assert_eq!(a.cell, b.cell);
+            assert_eq!(a.axis, b.axis);
+            assert_eq!(a.push[0].to_bits(), b.push[0].to_bits());
+            assert_eq!(a.push[1].to_bits(), b.push[1].to_bits());
+            assert_eq!(a.bodies[0].to_bits(), b.bodies[0].to_bits());
+            assert_eq!(a.bodies[1].to_bits(), b.bodies[1].to_bits());
+        }
+
+        // Cached tile-pair retention in `Fluid::push` matches per-entry lookup across
+        // repeated substeps, contacted/sleeping pairs and missing neighbours.
+        let mut map = Atlas::new(Site::new(Arc::new(|_: [f64; 2]| crate::Column::default())));
+        let a = map.ensure([0, 0], 0);
+        let b = map.ensure([1, 0], 0);
+        let c = map.ensure([2, 0], 0);
+        map.patches[a].contacted = true;
+        map.patches[c].contacted = true;
+        let mut fluid = Fluid::new(Time(0));
+        fluid.blocks.resize_with(map.patches.len(), Block::default);
+        fluid.blocks[a].runs = true;
+        fluid.blocks[b].runs = false;
+        fluid.blocks[c].runs = true;
+        let make = |cell: [i128; 2], axis: usize, v: f64| Press {
+            level: 0,
+            cell,
+            axis,
+            push: [v, 0.],
+            bodies: [0.2, 0.],
+        };
+        let entries = vec![
+            // Running here on both sides.
+            make([4, 2], 0, 1.),
+            make([4, 2], 0, 2.),
+            // Keep both substeps along the sleeping tile.
+            make([SIDE as i128, 2], 0, 3.),
+            make([SIDE as i128, 2], 0, 4.),
+            make([2 * SIDE as i128, 2], 0, 5.),
+            // A missing neighbour and a face with neither side contacted.
+            make([3 * SIDE as i128, 2], 0, 6.),
+            make([SIDE as i128 + 3, 2], 0, 7.),
+        ];
+        fluid.pushes = entries;
+        assert!(!fluid.push(&map, 1. / 60.));
+        // a, b, c, missing, b. Repeated seams reuse the pair.
+        assert_eq!(fluid.press_lookups, 5);
+        let kept: Vec<_> = fluid.pushes.iter().map(|p| (p.cell, p.push[0])).collect();
+        assert_eq!(
+            kept,
+            vec![
+                ([SIDE as i128, 2], 3.),
+                ([SIDE as i128, 2], 4.),
+                ([2 * SIDE as i128, 2], 5.),
+            ]
+        );
+        for tile in &mut map.patches {
+            tile.calm = Patch::AWAKE;
+            tile.awake = 0.;
+        }
+        let mut network = Network::default();
+        network.build(&mut map);
+        fluid.advance(
+            &mut map,
+            &network,
+            Location::ZERO,
+            1. / 60.,
+            &mut Diagnostics::default(),
+            &super::super::bank::BankParams::default(),
+            &oxel_soil::SoilParams::default(),
+            &mut Vec::new(),
+        );
+        assert_eq!(fluid.pushes.len(), 3);
+        assert_eq!(fluid.press_sorts, 0);
     }
 }

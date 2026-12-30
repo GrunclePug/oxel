@@ -1147,6 +1147,7 @@ impl Archive {
     /// The way back into a patch of generated ground.
     pub fn restore(self: Arc<Self>, t: &mut Patch) {
         debug_assert_eq!(t.level, 0);
+        t.bed_changed();
         if let Some(e) = &self.exact {
             #[cfg(feature = "store")]
             if e.data.len() == 4 {

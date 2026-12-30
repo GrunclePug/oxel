@@ -178,6 +178,22 @@ pub(crate) fn together(a: impl FnOnce() + Send, b: impl FnOnce() + Send) {
     b();
 }
 
+/// Sort items in parallel when large enough to justify worker overhead.
+pub(crate) fn sort<T: Send>(
+    items: &mut [T],
+    compare: impl Fn(&T, &T) -> std::cmp::Ordering + Sync,
+) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if items.len() >= 4096
+        && let Some(pool) = pool()
+    {
+        use rayon::prelude::*;
+        pool.install(|| items.par_sort_unstable_by(&compare));
+        return;
+    }
+    items.sort_unstable_by(compare);
+}
+
 /// Share one piece of work that `split` cuts in two until it is too small for that.
 pub(crate) fn halves<T: Send>(
     work: T,
