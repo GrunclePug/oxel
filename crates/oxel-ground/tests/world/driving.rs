@@ -483,8 +483,9 @@ mod mud_trucks {
     /// rates apart. A pickup that breaks out late gets half as far as from the next
     /// start, and which start that is depends on the last digit of the processor's
     /// mathematics. So the ranges hold for the means over nine starts, and no start
-    /// may bog. The means agree to five percent, or to twice the error that this
-    /// scatter leaves in them if that is more.
+    /// may bog or stay under a third of the way. The means agree to five percent, or
+    /// to three times the error that the scatter between equal starts leaves in them if
+    /// that is more, but never by more than one late start in nine makes.
     fn check_mean(
         build: Arc<Build>,
         tyre: RigTyre,
@@ -507,22 +508,25 @@ mod mud_trucks {
             assert!(
                 distance.contains(&mean)
                     && progress.contains(&last)
-                    && climbs.iter().all(|c| c.1 > 1.),
+                    && climbs.iter().all(|c| c.1 > 1. && c.0 > distance.start / 3.),
                 "{} {hz} Hz: {mean}, {last} of {climbs:?}",
                 build.name
             );
-            let spread = climbs.iter().map(|c| (c.0 - mean).powi(2)).sum::<f64>() / (n - 1.);
-            (mean, spread / n)
+            climbs.iter().map(|c| c.0).collect::<Vec<f64>>()
         };
         let runs = std::thread::scope(|scope| {
             [30, 60, 144]
                 .map(|hz| scope.spawn(move || climb(hz)))
                 .map(|run| run.join().expect("every start climbs"))
         });
-        let (middle, error) = runs[1];
-        for (mean, own) in runs {
+        // The same start at two rates, so what a start does at both cancels out.
+        let middle = runs[1].iter().sum::<f64>() / n;
+        for run in &runs {
+            let apart = || run.iter().zip(&runs[1]).map(|(a, b)| a - b);
+            let mean = apart().sum::<f64>() / n;
+            let spread = apart().map(|d| (d - mean).powi(2)).sum::<f64>() / (n - 1.);
             assert!(
-                (mean - middle).abs() < (0.05 * middle).max(2. * (own + error).sqrt()),
+                mean.abs() < (3. * (spread / n).sqrt()).clamp(0.05 * middle, 0.12 * middle),
                 "{}: {runs:?}",
                 build.name
             );
