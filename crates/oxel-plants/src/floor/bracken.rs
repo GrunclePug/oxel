@@ -298,6 +298,11 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
         };
 
         // 1. Bare upright 3-sided woody stalk from ground up to the blade knee (6 triangles).
+        // The upright stipe bends from 0 at ground to `blade_bend` at the knee, while the
+        // nearly-level rachis shares that uniform `blade_bend` so `crowd_floor.wgsl`'s quadratic
+        // wind drop (`-0.5 * out^2 / tall`) lowers every leaflet joint by the exact same amount
+        // as the drawn rachis chord at every wind speed and direction.
+        let blade_bend = sway_scale * 0.5;
         let stipe_base = (corners.len() / VERTEX) as u16;
         for ring in 0..2usize {
             let t = ring as f32;
@@ -305,7 +310,7 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
             let (pos, _, up, right, r_raw) = stalk_at(&frond.stalk, s);
             let y_lift = extra_y * t;
             let r = r_raw * stipe_boost;
-            let bend = sway_scale * s * s.sqrt();
+            let bend = blade_bend * t;
             let open = foot_open + (0.5 - foot_open) * t;
             let v_loc = stipe_v1 + (stipe_v0 - stipe_v1) * t;
             for side in 0..4usize {
@@ -357,7 +362,7 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
             let s = s_knee + (1. - s_knee) * t;
             let (pos, _, up, right, r_raw) = stalk_at(&frond.stalk, s);
             let hw = (r_raw * stipe_boost).max(0.001);
-            let bend = sway_scale * s * s.sqrt();
+            let bend = blade_bend;
             let open = 0.5 + 0.5 * t;
             rachis_pos[seg] = pos;
             rachis_up[seg] = up;
@@ -581,7 +586,7 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
             let slope_t = (apex_tan - apex_up * (2. * pinna_droop * u)).normalize();
             let row_n = slope_t.cross(apex_right).normalize_or(apex_up);
             let row_n = if row_n.y < 0. { -row_n } else { row_n };
-            let bend = (apex_bend + u * (sway_scale - apex_bend)).clamp(0., 1.);
+            let bend = (apex_bend + 0.25 * u * (sway_scale - apex_bend)).clamp(0., 1.);
             let v_loc = apex_bot - u * (apex_bot - pad);
             for col in [-1_f32, 1_f32] {
                 let wp = to_world(center + apex_right * (col * apex_hw * w_scale), extra_y);
