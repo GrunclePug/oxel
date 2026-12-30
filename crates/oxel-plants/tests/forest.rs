@@ -920,6 +920,55 @@ fn a_gentle_breeze_skips_wind_solves_and_untouched_stands() {
     );
 }
 
+/// A real gust between 60 m lattice samples must never be skipped by `is_windy`.
+/// At speed 4.914 m/s, roughness 0.5 m, watching cell (-70883, 16225), all 25 lattice samples
+/// sit below 6.561 m/s (7.873 m/s after 1.2x) while cell (-70882, 17067) 118.4 m away gusts
+/// above 8.1 m/s at 24 m.
+#[test]
+fn wind_check_catches_gust_between_lattice_samples() {
+    let mut world = Domain::new_empty(loam);
+    let forest = Forest::join(&mut world);
+    forest.grow(&mut world, 3, spruces(700.));
+    world.set_wind(Wind {
+        speed: 4.914,
+        towards: 0.,
+        roughness: 0.5,
+    });
+    let eye = Location {
+        chart: 0,
+        cell: [-70883, 16225],
+        local: [0.; 3],
+    };
+    let probe = Location {
+        chart: 0,
+        cell: [-70882, 17067],
+        local: [0.; 3],
+    };
+    let [dx, _, dz] = probe.relative_to(eye);
+    assert!(dx.hypot(dz) < 120., "probe must lie inside NEAR");
+    let ports = world.ports();
+    let gust = DVec3::from_array(
+        world
+            .graph()
+            .look(&ports.air)
+            .at(probe, 24., world.graph().now())
+            .wind,
+    )
+    .length();
+    assert!(
+        gust > 8.,
+        "expected unsampled 24 m gust > 8 m/s at probe, got {gust:.3}"
+    );
+    forest.watch(&mut world, Some(eye));
+    for _ in 0..10 {
+        world.step_empty(TICK, eye);
+    }
+    assert!(
+        forest.learned(&world) > 0,
+        "unsampled {gust:.3} m/s gust inside NEAR must not be skipped by is_windy"
+    );
+}
+
 /// Hundreds of clustered bodies (such as strewn stones on Divide) share wind checks
 /// on the 60 m world lattice instead of repeating `air.at` queries per body.
 #[test]

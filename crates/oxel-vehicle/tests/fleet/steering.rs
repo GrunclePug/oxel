@@ -370,6 +370,36 @@ fn locking_both_wheels_keeps_one_foot_down_across_a_slope() {
     }
 }
 
+/// Where the ground ends beside a standing motorcycle, the boot has no place in the air.
+#[test]
+fn a_boot_over_a_drop_lets_go_of_the_ground() {
+    struct Ledge(f64);
+    impl Ground for Ledge {
+        fn sample(&self, x: f64, _: f64) -> Surface {
+            Surface {
+                height: if x.abs() > 0.2 { -self.0 } else { 0. },
+                ..Surface::default()
+            }
+        }
+    }
+    impl Road for Ledge {}
+
+    let mut v = rolling(0., &Plain::default());
+    let dt = 1. / 60.;
+    let mut road = Ledge(0.);
+    for _ in 0..120 {
+        v.step(dt, brake(), &mut road);
+    }
+    let foot = usize::from(v.feet()[1] > v.feet()[0]);
+    assert!(v.feels.soles[foot].is_some());
+    let mut far = v.clone();
+    road.0 = 3.;
+    v.step(dt, brake(), &mut road);
+    assert!(v.feet()[foot] > 0. && v.feels.soles == [None; 2]);
+    far.follow_rider(&road, dt);
+    assert!(far.feet()[foot] > 0. && far.feels.soles == [None; 2]);
+}
+
 /// Soft ground meets a sliding boot below the old surface. Its reaction
 /// must oppose the motion and every joule must be paid for by that boot.
 #[test]

@@ -1012,3 +1012,313 @@ fn low_looks_still_lets_settled_coat_sleep() {
         assert_eq!(coat.stats().rounds, 0);
     }
 }
+
+/// Fresh water added after a dry seared coat slept for 60 s must only pay
+/// evaporation for the single step since it landed, not the prior sleep.
+#[test]
+fn fresh_water_does_not_pay_for_prior_sleep() {
+    let mesh = surface(&Mesh::block([0.4, 0.04, 0.4], 0.1), 0.02);
+    let mut coat = Coat::new(mesh.clone(), Base::PAINT);
+    // Sear only one face so the coat has a phase-free tile and sleeps whole,
+    // while another tile on the opposite side stays bare.
+    coat.sear(|p, _| if p[0] < -0.15 { 1400. } else { 300. }, 2.);
+    let calm = Motion::default();
+    let air = Air {
+        celsius: 15.,
+        humidity: 0.5,
+        wind: [10., 0., 0.],
+        ..Air::default()
+    };
+    let mut gone = vec![];
+    for _ in 0..120 {
+        coat.step(&calm, &air, 1. / 60., &mut gone);
+    }
+    assert!(coat.is_calm(&calm, &air, 1. / 60.));
+    for _ in 0..3600 {
+        coat.step(&calm, &air, 1. / 60., &mut gone);
+    }
+    let bare_spot = mesh
+        .spots
+        .iter()
+        .enumerate()
+        .find(|&(i, s)| s.area > 0. && s.at[0] > 0.15 && !coat.has_tile((i / TEXELS) as u32))
+        .expect("a bare tile on the opposite side")
+        .0 as u32;
+    let target_units =
+        (0.010 * f64::from(mesh.spots[bare_spot as usize].area) / mesh.unit()).round() as u64;
+    let added = coat.wet_pinned(bare_spot, target_units);
+    assert!(added > 0);
+    let before = coat.water(bare_spot);
+    coat.step(&calm, &air, 1. / 60., &mut gone);
+    let after = coat.water(bare_spot);
+    assert!(
+        after > 0.95 * before,
+        "fresh 10 g/m² film lost {:.2} g/m² in one 1/60 s step (before={:.4}, after={:.4})",
+        (before - after) * 1e3,
+        before * 1e3,
+        after * 1e3,
+    );
+}
+
+/// Breaking a mud clod on the same step that excess free water drips must
+/// compute the clod's bound water share from the pre-drip bound stock.
+#[test]
+fn breaking_and_dripping_clod_keeps_its_bound_water_share() {
+    let surf = surface(&Mesh::block([0.08, 0.02, 0.08], 0.04), 0.02);
+    let air = Air {
+        humidity: 1.,
+        ..Air::default()
+    };
+    let pull = Motion {
+        pull: [0., -2000., 0.],
+        ..Motion::default()
+    };
+    let run = |water_kg_m2: f32| {
+        let mut coat = Coat::new(surf.clone(), Base::PAINT);
+        coat.spread(Stuff::Mud, 2., 0.5, |p| p[1] < 0.);
+        coat.spread(Stuff::Water, water_kg_m2, 1., |p| p[1] < 0.);
+        let mut gone = Vec::new();
+        // 30 Hz (every == 1) guarantees the single bottom tile runs on step 1.
+        coat.step(&pull, &air, 1. / 30., &mut gone);
+        let mut drip_water = 0u64;
+        let mut clod_water = 0u64;
+        let mut clod_mud = 0u64;
+        for p in gone {
+            let mud = u64::from(p.steps[Stuff::Mud as usize]);
+            let water = u64::from(p.steps[Stuff::Water as usize]);
+            if mud > 0 {
+                clod_mud += mud;
+                clod_water += water;
+            } else {
+                drip_water += water;
+            }
+        }
+        (drip_water, clod_water, clod_mud)
+    };
+    // 1.585 kg/m² sits right at the 2 kg/m² mud bound pore capacity (no free drip);
+    // 2.30 kg/m² adds ~0.71 kg/m² of free water that drips on the same step the clod breaks.
+    let (no_drip_w, ref_w, ref_m) = run(1.585);
+    let (drip_w, got_w, got_m) = run(2.30);
+    assert_eq!(no_drip_w, 0, "reference run must not drip");
+    assert!(drip_w > 0, "wet run must drip free water on the same step");
+    assert!(ref_m > 0 && got_m > 0, "both runs must break mud clods");
+    let ref_ratio = ref_w as f64 / ref_m as f64;
+    let got_ratio = got_w as f64 / got_m as f64;
+    assert!(
+        got_ratio >= 0.98 * ref_ratio,
+        "clod bound-water share dropped from {ref_ratio:.4} to {got_ratio:.4} while dripping"
+    );
+}
+
+/// Changing habits.beads via tune must clear cached beaded bits immediately.
+#[test]
+fn tune_clears_beaded_so_wet_pinned_reaches_higher_film() {
+    let surf = surface(&Mesh::block([0.2, 0.04, 0.2], 0.04), 0.02);
+    let mut coat = Coat::new(surf.clone(), Base::PAINT);
+    let spot = surf
+        .spots
+        .iter()
+        .position(|s| s.area > 0. && s.out[1] > 0.99)
+        .expect("top spot") as u32;
+    assert!(coat.wet_pinned(spot, 100_000) > 0);
+    assert!(coat.is_spot_beaded(spot));
+    let before = coat.water(spot);
+    let mut habits = *coat.habits();
+    habits.beads *= 2.;
+    coat.tune(&Base::PAINT, &habits);
+    let added = coat.wet_pinned(spot, 100_000);
+    assert!(
+        added > 0 && coat.water(spot) > 1.8 * before,
+        "stale beaded bit blocked wet_pinned after doubling habits.beads (before={before}, after={}, added={added})",
+        coat.water(spot),
+    );
+}
+
+/// Saving a coat mid-sleep and loading it must not charge fresh water added
+/// to a sibling spot on the same tile for the prior sleep interval.
+#[test]
+fn saved_sleeping_coat_does_not_charge_fresh_water_after_load() {
+    let surf = surface(&Mesh::block([0.2, 0.04, 0.2], 0.04), 0.02);
+    let mut coat = Coat::new(surf.clone(), Base::PAINT);
+    let (s0, s1) = (0..surf.tiles())
+        .find_map(|place| {
+            let mut it = (0..TEXELS)
+                .map(|i| place * TEXELS + i)
+                .filter(|&k| surf.spots[k].area > 0. && surf.spots[k].out[1] > 0.99);
+            Some((it.next()? as u32, it.next()? as u32))
+        })
+        .expect("two spots on one top tile");
+    let dt = 1. / 60.;
+    let calm = Motion::default();
+    let air = Air {
+        celsius: 15.,
+        humidity: 0.5,
+        wind: [10., 0., 0.],
+        ..Air::default()
+    };
+    let units0 = (0.040 * f64::from(surf.spots[s0 as usize].area) / surf.unit()).round() as u32;
+    assert_eq!(coat.put(s0, Stuff::Water, units0, 1.), 0);
+    let mut gone = Vec::new();
+    for _ in 0..300 {
+        coat.step(&calm, &air, dt, &mut gone);
+        if coat.is_calm(&calm, &air, dt) {
+            break;
+        }
+    }
+    assert!(
+        coat.is_calm(&calm, &air, dt),
+        "damp tile should enter calm sleep"
+    );
+    let mut slept_steps = 0usize;
+    for _ in 0..108 {
+        if !coat.is_calm(&calm, &air, dt) {
+            break;
+        }
+        coat.step(&calm, &air, dt, &mut gone);
+        slept_steps += 1;
+    }
+    assert!(
+        slept_steps >= 30,
+        "expected >= 0.5 s calm sleep (got {slept_steps} steps)"
+    );
+    let bytes = oxel_coat::state::encode(&coat).expect("encode sleeping coat");
+    let mut loaded = oxel_coat::state::decode(&bytes, surf.clone(), Base::PAINT).expect("decode");
+    let fresh = (0.001 * f64::from(surf.spots[s1 as usize].area) / surf.unit()).round() as u32;
+    assert_eq!(loaded.put(s1, Stuff::Water, fresh, 1.), 0);
+    let before = loaded.water(s1);
+    loaded.step(&calm, &air, dt, &mut gone);
+    let after = loaded.water(s1);
+    assert!(
+        before - after < 0.05e-3,
+        "fresh water on loaded coat lost {:.3} g/m² in one 1/60 s step (before={:.3}, after={:.3})",
+        (before - after) * 1e3,
+        before * 1e3,
+        after * 1e3,
+    );
+}
+
+/// tune(), heat(), and wet_pinned() must settle prior sleep under the old
+/// settings before changing drying rate, heater, or computing a top-up.
+#[test]
+fn tune_heat_and_wet_pinned_settle_sleep_before_acting() {
+    let surf = surface(&Mesh::block([0.2, 0.04, 0.2], 0.04), 0.02);
+    let spot = surf
+        .spots
+        .iter()
+        .position(|s| s.area > 0. && s.out[1] > 0.99)
+        .expect("top spot") as u32;
+    let dt = 1. / 60.;
+    let calm = Motion::default();
+    let air = Air {
+        celsius: 15.,
+        humidity: 0.5,
+        wind: [10., 0., 0.],
+        ..Air::default()
+    };
+    let area = f64::from(surf.spots[spot as usize].area);
+    let unit = surf.unit();
+    let per = (unit / area) as f32;
+
+    // A: raising habits.dries from 0 to 100 after sleeping 1 s must not backdate drying.
+    let mut coat_a = Coat::new(surf.clone(), Base::PAINT);
+    let mut no_dry = *coat_a.habits();
+    no_dry.dries = 0.;
+    coat_a.tune(&Base::PAINT, &no_dry);
+    let ten_g = (0.010 * area / unit).round() as u32;
+    assert_eq!(coat_a.put(spot, Stuff::Water, ten_g, 1.), 0);
+    let mut gone = Vec::new();
+    for _ in 0..180 {
+        coat_a.step(&calm, &air, dt, &mut gone);
+        if coat_a.is_calm(&calm, &air, dt) {
+            break;
+        }
+    }
+    assert!(coat_a.is_calm(&calm, &air, dt));
+    for _ in 0..60 {
+        coat_a.step(&calm, &air, dt, &mut gone);
+    }
+    let before_a = coat_a.water(spot);
+    let mut fast_dry = no_dry;
+    fast_dry.dries = 100.;
+    coat_a.tune(&Base::PAINT, &fast_dry);
+    let after_a = coat_a.water(spot);
+    assert!(
+        after_a > 0.95 * before_a,
+        "tune(dries 0->100) backdated drying during sleep: before={:.3}, after={:.3} g/m²",
+        before_a * 1e3,
+        after_a * 1e3,
+    );
+
+    // B: turning on a hot heater after sleeping must not backdate heated evaporation.
+    let mut coat_b = Coat::new(surf.clone(), Base::PAINT);
+    let mut coat_b_ref = Coat::new(surf.clone(), Base::PAINT);
+    let fifty_g = (0.050 * area / unit).round() as u32;
+    assert_eq!(coat_b.put(spot, Stuff::Water, fifty_g, 1.), 0);
+    assert_eq!(coat_b_ref.put(spot, Stuff::Water, fifty_g, 1.), 0);
+    for _ in 0..180 {
+        coat_b.step(&calm, &air, dt, &mut gone);
+        coat_b_ref.step(&calm, &air, dt, &mut gone);
+        if coat_b.is_calm(&calm, &air, dt) {
+            break;
+        }
+    }
+    assert!(coat_b.is_calm(&calm, &air, dt));
+    for _ in 0..60 {
+        if !coat_b.is_calm(&calm, &air, dt) {
+            break;
+        }
+        coat_b.step(&calm, &air, dt, &mut gone);
+        coat_b_ref.step(&calm, &air, dt, &mut gone);
+    }
+    let at = surf.spots[spot as usize].at;
+    let hot = Some(Heater {
+        at,
+        radius: 1.,
+        flux: 5000.,
+    });
+    coat_b.heat(hot);
+    // Wake reference coat BEFORE installing the heater so both share identical post-wake heater.
+    coat_b_ref.put(spot, Stuff::Water, 1, 1.);
+    coat_b_ref.take(spot, Stuff::Water, 1);
+    coat_b_ref.heat(hot);
+    for _ in 0..10 {
+        coat_b.step(&calm, &air, dt, &mut gone);
+        coat_b_ref.step(&calm, &air, dt, &mut gone);
+    }
+    assert_eq!(
+        coat_b.dried(),
+        coat_b_ref.dried(),
+        "heat() backdated heater warmth onto prior unheated sleep (dried {} vs {})",
+        coat_b.dried(),
+        coat_b_ref.dried(),
+    );
+
+    // C: wet_pinned top-up after sleeping must compute shortfall after settling sleep drying.
+    let mut coat_c = Coat::new(surf.clone(), Base::PAINT);
+    let init = (0.010 * area / unit).round() as u32;
+    assert_eq!(coat_c.put(spot, Stuff::Water, init, 1.), 0);
+    for _ in 0..180 {
+        coat_c.step(&calm, &air, dt, &mut gone);
+        if coat_c.is_calm(&calm, &air, dt) {
+            break;
+        }
+    }
+    assert!(coat_c.is_calm(&calm, &air, dt));
+    for _ in 0..60 {
+        if !coat_c.is_calm(&calm, &air, dt) {
+            break;
+        }
+        coat_c.step(&calm, &air, dt, &mut gone);
+    }
+    let holds = Base::PAINT.beads * coat_c.habits().beads * surf.uneven[spot as usize];
+    let added = coat_c.wet_pinned(spot, 100_000);
+    assert!(added > 0 && coat_c.is_spot_beaded(spot));
+    let actual = coat_c.water(spot);
+    assert!(
+        actual >= holds - 1.5 * per,
+        "wet_pinned marked beaded short of holds after sleep: actual={:.4}, holds={:.4} g/m² (short by {:.1} steps)",
+        actual * 1e3,
+        holds * 1e3,
+        (holds - actual) / per,
+    );
+}

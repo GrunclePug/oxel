@@ -21,6 +21,10 @@ pub(crate) struct Preparation {
     pub shoulders: [f64; 2],
     /// Time-filtered heading used to detect rapid direction changes at any tick rate.
     pub aimed: Option<f64>,
+    /// Side of the last quick change of direction, until the filtered heading
+    /// has caught up with it. A steady turn is one change and not many.
+    #[serde(skip)]
+    pub swing: f64,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
@@ -54,6 +58,7 @@ impl Preparation {
         self.first
             .is_none_or(|s| s.foot < 2 && (0.0..=1.).contains(&s.phase))
             && [-1., 0., 1.].contains(&self.pivot)
+            && [-1., 0., 1.].contains(&self.swing)
             && self.since.is_finite()
             && self.since >= 0.
             && (0.0..=1.).contains(&self.braking)
@@ -87,10 +92,13 @@ impl Person {
         let want = self.wish[0].hypot(self.wish[1]);
         let gap = between(self.yaw, self.aim);
         let tracked = *self.prep.aimed.get_or_insert(self.aim);
-        if between(tracked, self.aim).abs() > 0.45 {
+        let lag = between(tracked, self.aim);
+        if lag.abs() < 0.2 {
+            self.prep.swing = 0.;
+        } else if lag.abs() > 0.45 && self.prep.swing != lag.signum() {
             self.prep.since = 0.;
             self.prep.pivot = 0.;
-            self.prep.aimed = Some(self.aim);
+            self.prep.swing = lag.signum();
         }
         if self.intent.face.is_some() || gap.abs() < 0.4 || want < 0.05 {
             self.prep.pivot = 0.;

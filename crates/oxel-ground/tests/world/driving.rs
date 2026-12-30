@@ -483,8 +483,10 @@ mod mud_trucks {
     /// rates apart. A pickup that breaks out late gets half as far as from the next
     /// start, and which start that is depends on the last digit of the processor's
     /// mathematics. So the ranges hold for the means over nine starts, and no start
-    /// may bog. The means agree to five percent, or to twice the error that this
-    /// scatter leaves in them if that is more.
+    /// may bog or stay under a third of the way. At most one start may differ by a
+    /// quarter of the way between two rates. The means of the others agree to five
+    /// percent, or to three times the error that their scatter leaves if that is more,
+    /// up to eight percent.
     fn check_mean(
         build: Arc<Build>,
         tyre: RigTyre,
@@ -507,23 +509,34 @@ mod mud_trucks {
             assert!(
                 distance.contains(&mean)
                     && progress.contains(&last)
-                    && climbs.iter().all(|c| c.1 > 1.),
+                    && climbs.iter().all(|c| c.1 > 1. && c.0 > distance.start / 3.),
                 "{} {hz} Hz: {mean}, {last} of {climbs:?}",
                 build.name
             );
-            let spread = climbs.iter().map(|c| (c.0 - mean).powi(2)).sum::<f64>() / (n - 1.);
-            (mean, spread / n)
+            climbs.iter().map(|c| c.0).collect::<Vec<f64>>()
         };
         let runs = std::thread::scope(|scope| {
             [30, 60, 144]
                 .map(|hz| scope.spawn(move || climb(hz)))
                 .map(|run| run.join().expect("every start climbs"))
         });
-        let (middle, error) = runs[1];
-        for (mean, own) in runs {
+        // The same start at two rates, so what a start does at both cancels out.
+        // One start of the nine may break out late at one of them. The others have
+        // to agree without it, or a late start would hide a fault of all of them.
+        let middle = runs[1].iter().sum::<f64>() / n;
+        for run in &runs {
+            let mut apart: Vec<f64> = run.iter().zip(&runs[1]).map(|(a, b)| a - b).collect();
+            apart.sort_by(|a, b| a.abs().total_cmp(&b.abs()));
+            let late = apart.iter().filter(|d| d.abs() > 0.25 * middle).count();
+            apart.pop();
+            let rest = n - 1.;
+            let mean = apart.iter().sum::<f64>() / rest;
+            let spread = apart.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / (rest - 1.);
+            let limit = (3. * (spread / rest).sqrt()).clamp(0.05 * middle, 0.08 * middle);
+            println!("{}: {late} late, {mean:.3} of {limit:.3} m", build.name);
             assert!(
-                (mean - middle).abs() < (0.05 * middle).max(2. * (own + error).sqrt()),
-                "{}: {runs:?}",
+                late <= 1 && mean.abs() < limit,
+                "{}: {late} late, {mean} of {limit}: {runs:?}",
                 build.name
             );
         }

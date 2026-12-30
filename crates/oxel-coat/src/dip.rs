@@ -130,6 +130,16 @@ pub struct PreparedDip {
     looks: usize,
     end: Motion,
     pre_scanned: bool,
+    rescan: bool,
+}
+
+impl PreparedDip {
+    /// Discard pre-scanned crossings and bed grid when an earlier part mutated
+    /// overlapping columns, so [`finish_dip`] re-samples the live bed instead.
+    pub fn rescan(&mut self) {
+        self.pre_scanned = false;
+        self.rescan = true;
+    }
 }
 
 /// Let a thing trade matter with what it dips into over `dt` seconds.
@@ -154,6 +164,7 @@ pub fn prepare_dip(coat: &mut Coat, motion: &Motion, bed: &impl Bed, dt: f64) ->
         looks: 0,
         end,
         pre_scanned: false,
+        rescan: false,
     };
     if dt <= 0. {
         return skip;
@@ -166,56 +177,57 @@ pub fn prepare_dip(coat: &mut Coat, motion: &Motion, bed: &impl Bed, dt: f64) ->
         coat.dipped_drift += speed * dt;
         coat.dipped_age += dt;
     }
-    if shifted < 0.25 * surface.pitch && !coat.wakes(motion, dt, RESTS) {
-        return skip;
-    }
-    // If the body barely moved since the last full scan, has not aged past the periodic full
-    // check (catching flooding at one end of a long stationary hull), and the ground/water
-    // surface under its middle did not move either, skip rescanning all tiles.
-    if let Some((_, was_turn, was_under)) = coat.dipped_at {
-        let dot_q = (0..4)
-            .map(|k| motion.turn[k] * was_turn[k])
-            .sum::<f64>()
-            .abs()
-            .min(1.);
-        let turned = 2. * (1. - dot_q * dot_q).max(0.).sqrt() * surface.reach;
-        let sliding = coat.any_ground && speed >= 0.01;
-        if !sliding
-            && coat.dipped_age < 2.
-            && shifted.max(coat.dipped_drift) + turned < 0.25 * surface.pitch
-        {
-            let now = bed.under(motion.at);
-            let levels = now.map_or([f64::NEG_INFINITY; 2], |u| {
-                [motion.at[1] + u.ground, motion.at[1] + u.water]
-            });
-            let same = (0..2).all(|k| {
-                (levels[k] == was_under[k])
-                    || (levels[k] - was_under[k]).abs() < 0.25 * surface.pitch
-            });
-            let washes = coat.any_water
-                && (coat.has_doses()
-                    || coat
-                        .dips
-                        .iter()
-                        .enumerate()
-                        .any(|(p, d)| d.water != 0 && coat.washable(p) & d.water != 0));
-            if same && !washes {
-                return skip;
+    let looks = (norm(motion.spin) * dt / ARC).ceil().clamp(1., LOOKS) as usize;
+    if let Some(depth) = coat.submerged.take() {
+        if surrounded(bed, motion.at, end.at, surface.reach, depth) {
+            // The masks are identical on every substep, including in a
+            // fast turn. Keep the same dice for the next splash.
+            for _ in 0..looks {
+                coat.count();
+            }
+            coat.submerged = Some(depth);
+            remember(coat, &end, bed);
+            return skip;
+        }
+    } else {
+        if shifted < 0.25 * surface.pitch && !coat.wakes(motion, dt, RESTS) {
+            return skip;
+        }
+        // If the body barely moved since the last full scan, has not aged past the periodic full
+        // check (catching flooding at one end of a long stationary hull), and the ground/water
+        // surface under its middle did not move either, skip rescanning all tiles.
+        if let Some((_, was_turn, was_under)) = coat.dipped_at {
+            let dot_q = (0..4)
+                .map(|k| motion.turn[k] * was_turn[k])
+                .sum::<f64>()
+                .abs()
+                .min(1.);
+            let turned = 2. * (1. - dot_q * dot_q).max(0.).sqrt() * surface.reach;
+            let sliding = coat.any_ground && speed >= 0.01;
+            if !sliding
+                && coat.dipped_age < 2.
+                && shifted.max(coat.dipped_drift) + turned < 0.25 * surface.pitch
+            {
+                let now = bed.under(motion.at);
+                let levels = now.map_or([f64::NEG_INFINITY; 2], |u| {
+                    [motion.at[1] + u.ground, motion.at[1] + u.water]
+                });
+                let same = (0..2).all(|k| {
+                    (levels[k] == was_under[k])
+                        || (levels[k] - was_under[k]).abs() < 0.25 * surface.pitch
+                });
+                let washes = coat.any_water
+                    && (coat.has_doses()
+                        || coat
+                            .dips
+                            .iter()
+                            .enumerate()
+                            .any(|(p, d)| d.water != 0 && coat.washable(p) & d.water != 0));
+                if same && !washes {
+                    return skip;
+                }
             }
         }
-    }
-    let looks = (norm(motion.spin) * dt / ARC).ceil().clamp(1., LOOKS) as usize;
-    if let Some(depth) = coat.submerged.take()
-        && surrounded(bed, motion.at, end.at, surface.reach, depth)
-    {
-        // The masks are identical on every substep, including in a
-        // fast turn. Keep the same dice for the next splash.
-        for _ in 0..looks {
-            coat.count();
-        }
-        coat.submerged = Some(depth);
-        remember(coat, &end, bed);
-        return skip;
     }
     let mut floor = std::mem::take(&mut coat.floor);
     let lowest = floor.look_swept(&surface, motion, &end, bed);
@@ -336,6 +348,7 @@ pub fn prepare_dip(coat: &mut Coat, motion: &Motion, bed: &impl Bed, dt: f64) ->
         looks,
         end,
         pre_scanned,
+        rescan: false,
     }
 }
 
@@ -347,12 +360,16 @@ pub fn finish_dip(
     dt: f64,
     prep: PreparedDip,
 ) -> Dipped {
-    let mut books = Dipped::default();
     if prep.skip {
-        return books;
+        return Dipped::default();
     }
+    let mut took = [0u64; STUFFS];
+    let mut gave = [0u64; STUFFS];
     let surface = coat.surface().clone();
     let mut floor = std::mem::take(&mut coat.floor);
+    if prep.rescan {
+        floor.look_swept(&surface, motion, &prep.end, bed);
+    }
     let mut dipped = std::mem::take(&mut coat.dipped);
     let span = dt / prep.looks as f64;
     let (mut scanned, mut touched) = (0, 0);
@@ -379,7 +396,8 @@ pub fn finish_dip(
             soaked,
             rot,
             span,
-            books: &mut books,
+            took: &mut took,
+            gave: &mut gave,
             touched: &mut touched,
             state_cache: &mut state_cache,
         };
@@ -425,18 +443,34 @@ pub fn finish_dip(
                             hit.parts = was.ground & !hit.new.ground;
                             let mut stay = was.ground & hit.new.ground;
                             if stay != 0 {
-                                let tile_at = hand.place(surface.balls[place].0);
-                                let slides = norm(velocity(&hand.motion, tile_at)) * span / SLIDES;
-                                let slide_p = 1. - (-slides).exp();
-                                if slide_p >= 1. {
-                                    hit.parts |= stay;
-                                } else if slide_p > 0. {
+                                if hand.motion.spin == [0.; 3] {
+                                    let tile_at = hand.place(surface.balls[place].0);
+                                    let slides =
+                                        norm(velocity(&hand.motion, tile_at)) * span / SLIDES;
+                                    let slide_p = 1. - (-slides).exp();
+                                    if slide_p >= 1. {
+                                        hit.parts |= stay;
+                                    } else if slide_p > 0. {
+                                        while stay != 0 {
+                                            let bit_i = stay.trailing_zeros() as usize;
+                                            stay &= stay - 1;
+                                            let spot = place * TEXELS + bit_i;
+                                            let dice = chance([hand.tick, spot as u32, 50, 0]);
+                                            if f64::from(dice) < slide_p {
+                                                hit.parts |= 1u64 << bit_i;
+                                            }
+                                        }
+                                    }
+                                } else {
                                     while stay != 0 {
                                         let bit_i = stay.trailing_zeros() as usize;
                                         stay &= stay - 1;
                                         let spot = place * TEXELS + bit_i;
+                                        let spot_at = hand.place(surface.spots[spot].at);
+                                        let slides =
+                                            norm(velocity(&hand.motion, spot_at)) * span / SLIDES;
                                         let dice = chance([hand.tick, spot as u32, 50, 0]);
-                                        if f64::from(dice) < slide_p {
+                                        if f64::from(dice) < 1. - (-slides).exp() {
                                             hit.parts |= 1u64 << bit_i;
                                         }
                                     }
@@ -486,7 +520,11 @@ pub fn finish_dip(
     floor.extra_nearby = extra_nearby;
     floor.extra_crossings = extra_crossings;
     (coat.floor, coat.dipped) = (floor, dipped);
-    books
+    let unit = surface.unit();
+    Dipped {
+        took: took.map(|s| s as f64 * unit),
+        gave: gave.map(|s| s as f64 * unit),
+    }
 }
 
 fn remember(coat: &mut Coat, end: &Motion, bed: &impl Bed) {
@@ -685,15 +723,20 @@ impl Floor {
             bed.under(at)
         }
     }
-    /// An empty column inside the grid still counts as a cache hit.
+    /// Grid column index for `at`, if a regular grid covers it.
     #[inline]
-    fn column(&self, at: Vec3) -> Option<&Option<Under>> {
+    fn cell_key(&self, at: Vec3) -> Option<usize> {
         let g = self.grid?;
         let [x, z] = [0, 1].map(|n| (at[2 * n] - g.low[n]) * g.inv_side);
         if x < 0. || z < 0. || x >= g.count[0] as f64 || z >= g.count[1] as f64 {
             return None;
         }
-        Some(&self.columns[z as usize * g.count[0] + x as usize])
+        Some(z as usize * g.count[0] + x as usize)
+    }
+    /// An empty column inside the grid still counts as a cache hit.
+    #[inline]
+    fn column(&self, at: Vec3) -> Option<&Option<Under>> {
+        self.cell_key(at).map(|k| &self.columns[k])
     }
     /// Every cached column touched by this piece must contain its entire
     /// height between the bed and the free surface. A bank or missing cell
@@ -972,7 +1015,8 @@ struct Hand<'a> {
     soaked: f32,
     rot: [Vec3; 3],
     span: f64,
-    books: &'a mut Dipped,
+    took: &'a mut [u64; STUFFS],
+    gave: &'a mut [u64; STUFFS],
     touched: &'a mut usize,
     state_cache: &'a mut Option<(Stock, f32, oxel_matter::coating::State, f32)>,
 }
@@ -1029,16 +1073,17 @@ impl Hand<'_> {
         *self.touched += usize::from(hit.touched);
         let was = self.coat.dips[place];
         let first = place * TEXELS;
-        let new = hit.new;
+        let mut new = hit.new;
         let enters = new.water & !was.water;
         if enters | hit.parts != 0 {
             for (q, &mask) in QUARTERS.iter().enumerate() {
                 // Debit the water here while it can still supply the film.
                 // On a lateral exit the next sample may be on dry land.
-                // Batch all newly submerged spots in the quarter into one bed draw.
+                // Batch all newly submerged spots in the quarter by bed column.
                 let enters_q = enters & mask;
                 if enters_q != 0 {
-                    self.wet_quarter(first, enters_q, floor, bed);
+                    let kept = self.wet_quarter(first, enters_q, floor, bed);
+                    new.water &= !(enters_q & !kept);
                 }
                 let parts = hit.parts & mask;
                 if parts == 0 {
@@ -1057,9 +1102,7 @@ impl Hand<'_> {
         }
         let wash = new.water & self.coat.washable(place);
         if wash != 0 {
-            let wet = first + wash.trailing_zeros() as usize;
-            let at = self.place(self.surface.spots[wet].at);
-            self.drown(place, wash, at, floor, bed);
+            self.drown(place, wash, floor, bed);
         }
         self.coat.dips[place] = new;
         new.ground | new.water != 0
@@ -1228,16 +1271,55 @@ impl Hand<'_> {
         self.hand_back(bed, at, due[1]);
     }
 
+    /// Split off the spots in `remaining` sharing the first spot's bed column
+    /// (or a single spot when no regular grid column covers it).
+    fn take_column_batch(&self, first: usize, remaining: &mut u64, floor: &Floor) -> (u64, Vec3) {
+        let i0 = remaining.trailing_zeros() as usize;
+        let bit0 = 1u64 << i0;
+        *remaining &= !bit0;
+        let at0 = self.place(self.surface.spots[first + i0].at);
+        let Some(key0) = floor.cell_key(at0) else {
+            return (bit0, at0);
+        };
+        let mut batch = bit0;
+        let mut scan = *remaining;
+        while scan != 0 {
+            let i = scan.trailing_zeros() as usize;
+            scan &= scan - 1;
+            let at = self.place(self.surface.spots[first + i].at);
+            if floor.cell_key(at) == Some(key0) {
+                let bit = 1u64 << i;
+                batch |= bit;
+                *remaining &= !bit;
+            }
+        }
+        (batch, at0)
+    }
+
     /// Withdrawal entrains a film. Horizontal motion through a ford
     /// shears the film but is not the withdrawal speed. Only the shortfall
     /// over what was already there can be drawn out of the same cell.
-    /// Batch newly submerged spots of a 4×4 quarter into one bed draw.
-    fn wet_quarter(&mut self, first: usize, mut cells: u64, floor: &Floor, bed: &mut impl Bed) {
-        let lead = first + cells.trailing_zeros() as usize;
-        let at0 = self.place(self.surface.spots[lead].at);
-        let Some(under) = floor.under(at0, bed) else {
-            return;
+    /// Batch newly submerged spots by actual bed column (or per spot without a grid).
+    fn wet_quarter(
+        &mut self,
+        first: usize,
+        mut cells: u64,
+        floor: &Floor,
+        bed: &mut impl Bed,
+    ) -> u64 {
+        let mut kept = 0u64;
+        while cells != 0 {
+            let (batch, at0) = self.take_column_batch(first, &mut cells, floor);
+            kept |= self.wet_column(first, batch, at0, bed);
+        }
+        kept
+    }
+
+    fn wet_column(&mut self, first: usize, mut cells: u64, at0: Vec3, bed: &mut impl Bed) -> u64 {
+        let Some(under) = bed.under(at0) else {
+            return 0;
         };
+        let live_surface = at0[1] + under.water;
         let gravity = norm(self.motion.pull) as f32;
         let beads = self.coat.habits().beads;
         let default_base = *self.coat.base();
@@ -1245,16 +1327,22 @@ impl Hand<'_> {
         let mut wants = [(0u32, 0u64); 16];
         let mut count = 0usize;
         let mut total_water = 0u64;
+        let mut kept = 0u64;
+        let mut ask_at: Option<Vec3> = None;
         while cells != 0 {
             let i = cells.trailing_zeros() as usize;
             cells &= cells - 1;
             let spot = first + i;
+            let at = self.place(self.surface.spots[spot].at);
+            if at[1] >= live_surface {
+                continue;
+            }
+            kept |= 1u64 << i;
             let uneven = self.surface.uneven[spot];
             let here = self.coat.water(spot as u32);
             if here >= 0.2 * uneven {
                 continue;
             }
-            let at = self.place(self.surface.spots[spot].at);
             let speed = sub(velocity(&self.motion, at), under.flow)[1].abs() as f32;
             let base = self.surface.base_at(spot, default_base);
             let retains = base.beads * beads;
@@ -1265,17 +1353,21 @@ impl Hand<'_> {
                 wants[count] = (spot as u32, units);
                 count += 1;
                 total_water += units;
+                if ask_at.is_none_or(|lowest| at[1] < lowest[1]) {
+                    ask_at = Some(at);
+                }
             }
         }
         if total_water == 0 {
-            return;
+            return kept;
         }
+        let ask_at = ask_at.expect("non-zero water request has an immersed spot");
         let mut due = [0u64; STUFFS];
         due[Stuff::Water as usize] = total_water;
         for (k, share) in under.murk.into_iter().enumerate() {
             due[k] = (share * total_water as f64).round() as u64;
         }
-        let mut back = self.ask(bed, at0, due);
+        let mut back = self.ask(bed, ask_at, due);
         let got = back;
         let mut cum = 0u64;
         let mut given = [0u64; STUFFS];
@@ -1299,11 +1391,28 @@ impl Hand<'_> {
                 }
             }
         }
-        self.hand_back(bed, at0, back);
+        self.hand_back(bed, ask_at, back);
+        kept
     }
 
     /// Water soaks into what it covers, and wears it off where it streams past.
-    fn drown(&mut self, place: usize, which: u64, at: Vec3, floor: &Floor, bed: &mut impl Bed) {
+    /// Batch by actual bed column (or sample per spot when no regular grid is present).
+    fn drown(&mut self, place: usize, mut which: u64, floor: &Floor, bed: &mut impl Bed) {
+        let first = place * TEXELS;
+        while which != 0 {
+            let (batch, at) = self.take_column_batch(first, &mut which, floor);
+            self.drown_column(place, batch, at, floor, bed);
+        }
+    }
+
+    fn drown_column(
+        &mut self,
+        place: usize,
+        which: u64,
+        at: Vec3,
+        floor: &Floor,
+        bed: &mut impl Bed,
+    ) {
         let was = self.coat.dips[place].water;
         let Some(tile_under) = floor.under(at, bed) else {
             return;
@@ -1383,8 +1492,8 @@ impl Hand<'_> {
         if rest.iter().any(|kg| *kg > 1e-6 * unit) {
             bed.give(at, velocity(&self.motion, at), rest);
         }
-        for (sum, s) in self.books.took.iter_mut().zip(came) {
-            *sum += s as f64 * unit;
+        for (sum, s) in self.took.iter_mut().zip(came) {
+            *sum += s;
         }
         came
     }
@@ -1392,10 +1501,10 @@ impl Hand<'_> {
         if steps == [0; STUFFS] {
             return;
         }
-        let kg = steps.map(|s| s as f64 * self.surface.unit());
-        for (sum, kg) in self.books.gave.iter_mut().zip(kg) {
-            *sum += kg;
+        for (sum, s) in self.gave.iter_mut().zip(steps) {
+            *sum += s;
         }
+        let kg = steps.map(|s| s as f64 * self.surface.unit());
         bed.give(at, velocity(&self.motion, at), kg);
     }
 }
@@ -1471,5 +1580,118 @@ mod tests {
             assert!(fast.floor.crossings.len() < surface.order.len() / 2);
         }
         assert!(fast.steps()[Stuff::Water as usize] > 0);
+    }
+
+    #[test]
+    fn mixed_height_water_batch_bills_lowest_spot_and_clears_exposed_mask() {
+        struct DropPool {
+            level: f64,
+            drop_by: f64,
+            dropped: bool,
+        }
+        impl Bed for DropPool {
+            fn grid(&self) -> Option<(f64, [f64; 2])> {
+                Some((0.25, [0.125; 2]))
+            }
+            fn under(&self, at: Vec3) -> Option<Under> {
+                Some(Under {
+                    ground: -1. - at[1],
+                    water: self.level - at[1],
+                    flow: [0.; 3],
+                    murk: [0.; 4],
+                })
+            }
+            fn top(&self, _: Vec3, _: f32) -> (Stock, f32) {
+                (Stock::default(), 15.)
+            }
+            fn take(&mut self, at: Vec3, kg: [f64; STUFFS]) -> [f64; STUFFS] {
+                if self.level - at[1] <= 0. {
+                    return [0.; STUFFS];
+                }
+                if !self.dropped {
+                    self.level -= self.drop_by;
+                    self.dropped = true;
+                }
+                kg
+            }
+            fn give(&mut self, _: Vec3, _: Vec3, _: [f64; STUFFS]) {}
+        }
+
+        let mesh = Mesh::block([0.04, 0.16, 0.08], 0.04);
+        let surf = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, 0.02));
+        let find_pair = |flip: bool| {
+            let y_of = |i: usize| {
+                let y = f64::from(surf.spots[i].at[1]);
+                if flip { -y } else { y }
+            };
+            let mut visited = 0usize;
+            for &place in &surf.order {
+                let place = place as usize;
+                let first = place * TEXELS;
+                for &qmask in &QUARTERS {
+                    let mut m = qmask;
+                    let mut first_spot = None;
+                    let mut low_spot = None;
+                    while m != 0 {
+                        let i = m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        let k = first + i;
+                        if surf.spots[k].area <= 0. {
+                            continue;
+                        }
+                        if let Some((_, fy)) = first_spot {
+                            if fy - y_of(k) >= 0.015 {
+                                low_spot = Some((i, y_of(k)));
+                                break;
+                            }
+                        } else {
+                            first_spot = Some((i, y_of(k)));
+                        }
+                    }
+                    if visited > 0
+                        && let (Some((hi_i, hi_y)), Some((lo_i, _))) = (first_spot, low_spot)
+                    {
+                        return Some((place, hi_i, lo_i, hi_y));
+                    }
+                    if first_spot.is_some() {
+                        visited += 1;
+                    }
+                }
+            }
+            None
+        };
+        let (flip, (place, hi_i, lo_i, hi_y)) = find_pair(false)
+            .map(|p| (false, p))
+            .or_else(|| find_pair(true).map(|p| (true, p)))
+            .expect("quarter with high lead spot and lower sibling spot");
+        let motion = Motion {
+            turn: if flip {
+                [1., 0., 0., 0.]
+            } else {
+                [0., 0., 0., 1.]
+            },
+            ..Motion::default()
+        };
+        let mut coat = Coat::new(surf.clone(), Base::PAINT);
+        let mut bed = DropPool {
+            level: hi_y + 2e-6,
+            drop_by: 4.45e-6,
+            dropped: false,
+        };
+        dip(&mut coat, &motion, &mut bed, 1. / 60.);
+        assert!(
+            bed.dropped,
+            "an earlier quarter must have lowered the column level"
+        );
+        let lo_spot = (place * TEXELS + lo_i) as u32;
+        assert!(
+            coat.water(lo_spot) > 0.,
+            "lower immersed spot (20 mm under live level) must receive water even when lead spot was exposed"
+        );
+        assert_eq!(
+            coat.dips[place].water >> hi_i & 1,
+            0,
+            "lead spot exposed above live waterline must not stay marked wet in dips"
+        );
     }
 }

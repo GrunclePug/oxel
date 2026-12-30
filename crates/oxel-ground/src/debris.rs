@@ -69,7 +69,7 @@ struct Tag {
     rides: Ride,
     free: Vacuum,
     /// Already shed from a coated body or turned away by a full wet cake; falls to ground.
-    #[serde(default)]
+    #[serde(skip)]
     spent: bool,
 }
 /// Launch scatter speed (m/s) and size band (0 lone, 1 coarse, 2 fine) for a cloud parcel.
@@ -712,6 +712,55 @@ impl Debris {
     /// Flying soil parcels across all clouds.
     pub fn soil_in_flight(&self) -> usize {
         self.clouds.iter().map(|c| c.grains.len()).sum()
+    }
+    pub(crate) fn has_spent_tags(&self) -> bool {
+        self.clouds.iter().any(|c| c.tags.iter().any(|t| t.spent))
+    }
+    pub(crate) fn spent_tags(&self) -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        for (ci, cloud) in self.clouds.iter().enumerate() {
+            for (gi, tag) in cloud.tags.iter().enumerate() {
+                if tag.spent {
+                    out.push((ci as u32, gi as u32));
+                }
+            }
+        }
+        out
+    }
+    pub(crate) fn restore_spent_tags(&mut self, spent: &[(u32, u32)]) -> std::io::Result<()> {
+        for &(ci, gi) in spent {
+            let Some(tag) = self
+                .clouds
+                .get_mut(ci as usize)
+                .and_then(|c| c.tags.get_mut(gi as usize))
+            else {
+                return Err(crate::checkpoint::invalid("spent debris tag out of bounds"));
+            };
+            tag.spent = true;
+        }
+        Ok(())
+    }
+    #[cfg(test)]
+    pub(crate) fn cloud_grains(&self) -> Vec<(Grain, bool)> {
+        self.clouds
+            .iter()
+            .flat_map(|c| c.grains.iter().copied().zip(c.tags.iter().map(|t| t.spent)))
+            .collect()
+    }
+    #[cfg(test)]
+    pub(crate) fn serial_count(&self) -> u32 {
+        self.serial
+    }
+    #[cfg(test)]
+    pub(crate) fn advance_clouds_ballistic(&mut self, dt: f64) {
+        for c in &mut self.clouds {
+            for (g, t) in c.grains.iter_mut().zip(&mut c.tags) {
+                for k in 0..3 {
+                    g.position[k] += g.velocity[k] * dt;
+                }
+                t.age += dt;
+            }
+        }
     }
     /// Queue excess soil to be laid back onto the ground at the start of the next tick.
     fn ground(&mut self, mut anchor: Location, mut g: Grain) {

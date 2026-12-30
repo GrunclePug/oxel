@@ -122,6 +122,15 @@ fn capture_tile(tile: &Tile) -> SavedTile {
 }
 
 fn capture(coat: &Coat) -> SavedCoat {
+    let settled;
+    let coat = if coat.slept > 0. && coat.calm.is_some() {
+        let mut copy = coat.clone();
+        copy.wake_calm();
+        settled = copy;
+        &settled
+    } else {
+        coat
+    };
     // Exhaustive on purpose: every Coat field is either saved exact or rebuilt on decode.
     let Coat {
         tiles,
@@ -162,7 +171,6 @@ fn capture(coat: &Coat) -> SavedCoat {
         last_motion: _,
         calm: _,
         going: _,
-        stick_turn: _,
         stats: _,
     } = coat;
     let saved_tiles: Vec<SavedTile> = tiles.iter().map(capture_tile).collect();

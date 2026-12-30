@@ -1748,8 +1748,8 @@ fn partial_pickup_takes_the_same_share_of_projected_area() {
     assert!(grain.solid_count() > 1.);
     let mut debris = Debris::default();
     debris.throw(Location::ZERO, grain);
-    debris.thrown((Location::ZERO, 2.), ([0.; 3], 0., 0., 0), |_| {
-        ([0.25; 4], 1., false)
+    debris.thrown((Location::ZERO, 2.), ([0.; 3], 0., 0.), |_| {
+        ([0.25; 4], 1., None, false)
     });
     let mut left = debris.clouds[0].grains[0];
     assert_eq!(left.solid_count(), 0.25 * grain.solid_count());
@@ -1765,8 +1765,8 @@ fn complete_pickup_keeps_the_next_parcels_scatter() {
         debris.throw(Location::ZERO, Grain::new([x, 0., 0.], [0.; 3], [0.001; 4]));
     }
     debris.clouds[0].meta[1].scatter_mps = 2.;
-    debris.thrown((Location::ZERO, 1.), ([0.; 3], 0., 0., 0), |_| {
-        ([0.; 4], 1., false)
+    debris.thrown((Location::ZERO, 1.), ([0.; 3], 0., 0.), |_| {
+        ([0.; 4], 1., None, false)
     });
     let cloud = &debris.clouds[0];
     assert_eq!(cloud.grains.len(), 1);

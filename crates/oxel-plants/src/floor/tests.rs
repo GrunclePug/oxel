@@ -804,6 +804,69 @@ fn gravel_strews_graded_stones_on_shoulders_and_leaves_sand_mud_and_asphalt_bare
     );
 }
 
+/// On a mixed gravel/sand boundary (like the west sand strip on the Grounds at `x = 1.5 m`),
+/// bilinear interpolation across cell posts must never place stones on the dry-sand side.
+#[test]
+fn mixed_gravel_and_sand_tile_keeps_stones_out_of_sand() {
+    let bare = Site {
+        grown: Some([0.; 4]),
+        ..LOAM
+    };
+    let gravel = Site {
+        soil: [0.88, 0.10, 0.02, 0.],
+        moisture: 0.08,
+        trodden: 0.72,
+        ..bare
+    };
+    let sand = Site {
+        soil: [0.003, 0.969, 0.028, 0.],
+        moisture: 0.08,
+        ..bare
+    };
+    let boundary_x = 1.5;
+    let site_at = |loc: Location| {
+        let [x, _, _] = loc.relative_to(Location::ZERO);
+        if x < boundary_x { gravel } else { sand }
+    };
+    let ask = Lay {
+        seed: 11,
+        site: &site_at,
+        stems: &[],
+        season: Season::Summer,
+        keep: &|_| 1.,
+    };
+    let side = SIDE as f64 * oxel_ground::CELL;
+    let mut on_gravel = 0usize;
+    let mut in_sand = Vec::new();
+    for tz in 2..19 {
+        for p in lay([0, tz], &ask) {
+            if !matches!(
+                Kind::ALL[usize::from(p.looks[0])],
+                Kind::StoneA | Kind::StoneB | Kind::StoneC
+            ) {
+                continue;
+            }
+            let x = f64::from(p.at[0]) / 65536. * side;
+            let z = tz as f64 * side + f64::from(p.at[1]) / 65536. * side;
+            if x >= boundary_x {
+                in_sand.push((tz, x, z, p.looks[2]));
+            } else {
+                on_gravel += 1;
+            }
+        }
+    }
+    assert!(
+        on_gravel > 100,
+        "expected gravel stones on x < {boundary_x}, got {on_gravel}"
+    );
+    assert!(
+        in_sand.is_empty(),
+        "found {} stones intruding into dry sand (x >= {boundary_x}), first: {:?}",
+        in_sand.len(),
+        in_sand.first()
+    );
+}
+
 #[test]
 fn bracken_uses_sourced_fronds_and_keeps_cuts_ordered() {
     let models = Models::get();
@@ -888,4 +951,214 @@ fn bracken_uses_sourced_fronds_and_keeps_cuts_ordered() {
             );
         }
     }
+}
+
+/// Every bracken pinna and apical tip must anchor directly on the drawn rachis chord, match its
+/// linearly interpolated wind bend at the joint, and share its frond's rank so distant shrinking
+/// never rips leaflets off their stem.
+#[test]
+fn bracken_pinnae_stay_attached_to_drawn_stem_at_all_distances() {
+    use glam::Vec3;
+    #[derive(Clone, Copy)]
+    struct Corner {
+        pos: Vec3,
+        rank: f32,
+        foot: [f32; 2],
+        uv: [f32; 2],
+        bend: f32,
+    }
+    #[derive(Clone, Copy)]
+    struct Seg {
+        a: Vec3,
+        b: Vec3,
+        ba: f32,
+        bb: f32,
+        ra: f32,
+        rb: f32,
+    }
+    let models = Models::get();
+    let look = models.look(Kind::Bracken);
+    let full = look.cuts[0];
+    let decode = |n: u32| -> Corner {
+        let i = (full.base as usize + usize::from(models.indices[n as usize])) * VERTEX;
+        let v = &models.corners[i..i + VERTEX];
+        let i16_at = |o: usize| f32::from(i16::from_le_bytes([v[o], v[o + 1]])) / 8192.;
+        let u16_at = |o: usize| f32::from(u16::from_le_bytes([v[o], v[o + 1]])) / 65535.;
+        Corner {
+            pos: Vec3::new(i16_at(0), i16_at(2), i16_at(4)),
+            rank: f32::from(i16::from_le_bytes([v[6], v[7]])) / 32767.,
+            foot: [i16_at(8), i16_at(10)],
+            uv: [u16_at(12), u16_at(14)],
+            bend: f32::from(v[20]) / 255.,
+        }
+    };
+    let floor_piece = |keep: f32, rank: f32| -> f32 {
+        if rank < 0.005 {
+            1.
+        } else {
+            let soft = (0.2 * keep).max(1e-4);
+            ((keep + soft - rank) / soft).clamp(0., 1.)
+        }
+    };
+    let at_distance = |raw: Vec3, foot: [f32; 2], rank: f32, pieces: f32| -> Vec3 {
+        let spread = 1.15 + (1. - 1.15) * pieces;
+        let left = floor_piece(pieces, rank);
+        let root = Vec3::new(foot[0], 0., foot[1]);
+        let arm = raw - root;
+        root + Vec3::new(arm.x * spread, arm.y, arm.z * spread) * left
+    };
+
+    // Group triangles into quads (pairs of triangles sharing 2 vertices) per frond foot.
+    let mut fronds: std::collections::BTreeMap<[i16; 2], Vec<[Corner; 3]>> =
+        std::collections::BTreeMap::new();
+    for tri in (full.first..full.first + full.count).step_by(3) {
+        let verts = [decode(tri), decode(tri + 1), decode(tri + 2)];
+        let key = [
+            (verts[0].foot[0] * 8192.).round() as i16,
+            (verts[0].foot[1] * 8192.).round() as i16,
+        ];
+        fronds.entry(key).or_default().push(verts);
+    }
+    assert_eq!(
+        fronds.len(),
+        3,
+        "expected 3 scattered fronds per bracken patch"
+    );
+
+    let mut checked_bases = 0usize;
+    for (foot_key, tris) in &fronds {
+        // Drawn rachis quads sit in quadrant 3's woody stipe strip (`uv.x > 0.5`, `uv.y >= 0.96`)
+        // above the ground foot (`min y > 0.2 m`).
+        let mut rachis_segs: Vec<Seg> = Vec::new();
+        let mut stem_rank: Option<f32> = None;
+        for pair in tris.as_chunks::<2>().0 {
+            let mut vs = [
+                pair[0][0], pair[0][1], pair[0][2], pair[1][0], pair[1][1], pair[1][2],
+            ];
+            let is_rachis = vs
+                .iter()
+                .all(|v| v.uv[0] > 0.5 && v.uv[1] >= 0.96 && v.pos.y > 0.2);
+            if !is_rachis {
+                continue;
+            }
+            vs.sort_by(|a, b| a.bend.total_cmp(&b.bend));
+            let unique: Vec<Corner> = vs.iter().copied().fold(Vec::new(), |mut acc, v| {
+                if acc.iter().all(|u: &Corner| u.pos.distance(v.pos) > 1e-4) {
+                    acc.push(v);
+                }
+                acc
+            });
+            assert_eq!(unique.len(), 4, "rachis segment should be a quad");
+            let a = 0.5 * (unique[0].pos + unique[1].pos);
+            let ba = 0.5 * (unique[0].bend + unique[1].bend);
+            let ra = unique[0].rank;
+            let b = 0.5 * (unique[2].pos + unique[3].pos);
+            let bb = 0.5 * (unique[2].bend + unique[3].bend);
+            let rb = unique[2].rank;
+            stem_rank = Some(ra);
+            rachis_segs.push(Seg {
+                a,
+                b,
+                ba,
+                bb,
+                ra,
+                rb,
+            });
+        }
+        assert_eq!(
+            rachis_segs.len(),
+            2,
+            "expected 2 drawn rachis segments on frond {foot_key:?}"
+        );
+        let stem_rank = stem_rank.unwrap();
+        assert!(
+            stem_rank.abs() < 1e-4,
+            "all 3 spreading bracken fronds should stay intact at rank 0 (got {stem_rank} on {foot_key:?})"
+        );
+
+        // Check every leaflet quad (pinnae + apex): row 0 sits at the highest local V of its quadrant.
+        for pair in tris.as_chunks::<2>().0 {
+            let verts = [
+                pair[0][0], pair[0][1], pair[0][2], pair[1][0], pair[1][1], pair[1][2],
+            ];
+            if verts.iter().all(|v| v.uv[0] > 0.5 && v.uv[1] >= 0.96) {
+                continue;
+            }
+            for v in &verts {
+                assert!(
+                    (v.rank - stem_rank).abs() < 1e-4,
+                    "leaflet rank {} differs from frond stem rank {stem_rank} on {foot_key:?}",
+                    v.rank
+                );
+            }
+            let local_v = |uv: [f32; 2]| (uv[1] * 2.).fract();
+            let max_v = verts.iter().map(|v| local_v(v.uv)).fold(0_f32, f32::max);
+            if max_v < 0.88 {
+                continue;
+            }
+            let base_verts: Vec<Corner> = verts
+                .iter()
+                .copied()
+                .filter(|v| (local_v(v.uv) - max_v).abs() < 0.02)
+                .fold(Vec::new(), |mut acc, v| {
+                    if acc.iter().all(|u: &Corner| u.pos.distance(v.pos) > 1e-4) {
+                        acc.push(v);
+                    }
+                    acc
+                });
+            if base_verts.len() != 2 {
+                continue;
+            }
+            checked_bases += 1;
+            let foot = base_verts[0].foot;
+            let base_mid = 0.5 * (base_verts[0].pos + base_verts[1].pos);
+            let base_bend = 0.5 * (base_verts[0].bend + base_verts[1].bend);
+            let base_rank = base_verts[0].rank;
+
+            let project = |p: Vec3, segs: &[Seg]| -> (f32, f32) {
+                let mut best = (f32::INFINITY, 0_f32);
+                for s in segs {
+                    let ab = s.b - s.a;
+                    let t = ((p - s.a).dot(ab) / ab.length_squared().max(1e-9)).clamp(0., 1.);
+                    let q = s.a + ab * t;
+                    let d = p.distance(q);
+                    if d < best.0 {
+                        best = (d, s.ba + (s.bb - s.ba) * t);
+                    }
+                }
+                best
+            };
+            let (rest_gap, stem_bend) = project(base_mid, &rachis_segs);
+            assert!(
+                rest_gap <= 0.002,
+                "pinna/apex base sits {:.1} mm off drawn rachis chord",
+                rest_gap * 1000.
+            );
+            assert!(
+                (base_bend - stem_bend).abs() <= 0.015,
+                "pinna/apex base bend {base_bend:.3} differs from drawn rachis bend {stem_bend:.3}"
+            );
+
+            // At 60.91 m (`pieces = 0.25`), transformed pinna anchor must stay on transformed rachis.
+            let far_segs: Vec<Seg> = rachis_segs
+                .iter()
+                .map(|s| Seg {
+                    a: at_distance(s.a, foot, s.ra, 0.25),
+                    b: at_distance(s.b, foot, s.rb, 0.25),
+                    ..*s
+                })
+                .collect();
+            let far_mid = at_distance(base_mid, foot, base_rank, 0.25);
+            let (far_gap, _) = project(far_mid, &far_segs);
+            assert!(
+                far_gap <= 0.002,
+                "at 60 m pinna/apex base drifts {:.1} mm off drawn rachis",
+                far_gap * 1000.
+            );
+        }
+    }
+    assert!(
+        checked_bases >= 60,
+        "expected >= 60 pinna + apex base joints across 3 fronds, checked {checked_bases}"
+    );
 }

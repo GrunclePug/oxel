@@ -1,6 +1,7 @@
 //! What flies past a body or was stopped by it, for those that wear a coat.
 use super::{Debris, haze::due};
 use crate::Location;
+use oxel_hydro::{GRAIN_KG_M3, Spray};
 use oxel_soil::{BULK_DENSITY, air_drag_rate, pores::WATER_DENSITY, throw_of_dice};
 use oxel_systems::math::{Vec3, sub};
 
@@ -113,77 +114,100 @@ impl Debris {
     pub(crate) fn thrown(
         &mut self,
         (place, reach): (Location, f64),
-        motion: (Vec3, f64, f64, u32),
-        mut offer: impl FnMut(&Thrown) -> ([f64; 4], f64, bool),
+        motion: (Vec3, f64, f64),
+        mut offer: impl FnMut(&Thrown) -> ([f64; 4], f64, Option<f64>, bool),
     ) {
-        let (body_vel, spin_speed, dt, step_parity) = motion;
+        let (body_vel, spin_speed, dt) = motion;
         let wide_reach = reach + WIDEST;
+        let mut excess_spray = Vec::new();
         for cloud in &mut self.clouds {
             let middle = place.relative_to(cloud.origin);
-            let dense = dt > 0. && cloud.grains.len() > 16;
             let mut kept = 0;
             for i in 0..cloud.grains.len() {
                 if !cloud.tags[i].spent {
                     let grain = &mut cloud.grains[i];
                     let flies = cloud.tags[i].rides.0 <= 0.;
-                    let strided = dense && flies && cloud.tags[i].age > dt;
-                    let selected = !strided || ((cloud.tags[i].id ^ step_parity) & 1 == 0);
-                    if selected {
-                        let d = sub(grain.position, middle);
-                        let sweep_dt = if strided { 2. * dt } else { dt };
-                        let (c2, pad) = if flies && sweep_dt > 0. {
-                            // World-frame closest point along relative flight over [0, sweep_dt]:
-                            // catches strided grains that crossed on their skipped step and rejects
-                            // tangential or receding grains before computing patch extent or quaternions.
-                            let v = sub(grain.velocity, body_vel);
-                            let vv = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
-                            let t = if vv > 1e-12 {
-                                ((d[0] * v[0] + d[1] * v[1] + d[2] * v[2]) / vv).clamp(0., sweep_dt)
-                            } else {
-                                0.
-                            };
-                            let cx = d[0] - t * v[0];
-                            let cy = d[1] - t * v[1];
-                            let cz = d[2] - t * v[2];
-                            (cx * cx + cy * cy + cz * cz, spin_speed * sweep_dt + 0.05)
+                    let d = sub(grain.position, middle);
+                    let (c2, pad) = if flies && dt > 0. {
+                        // World-frame closest point along relative flight over [0, dt]:
+                        // rejects tangential or receding grains before computing patch extent
+                        // or quaternions.
+                        let v = sub(grain.velocity, body_vel);
+                        let vv = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+                        let t = if vv > 1e-12 {
+                            ((d[0] * v[0] + d[1] * v[1] + d[2] * v[2]) / vv).clamp(0., dt)
                         } else {
-                            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2], 0.)
+                            0.
                         };
-                        let wide_limit = wide_reach + pad;
-                        if c2 <= wide_limit * wide_limit {
-                            let (width, hits) = if grain.solid_count() <= 1. {
-                                let r = reach + pad;
-                                (0., c2 <= r * r)
-                            } else {
-                                let (sides, scatter) = grain.patch();
-                                let w = wide(sides, scatter);
-                                let r = reach + w + pad;
-                                (w, c2 <= r * r)
-                            };
-                            if hits {
-                                let (left, _, spent) = offer(&Thrown {
-                                    at: cloud.origin.translated(grain.position),
-                                    velocity: grain.velocity,
-                                    wide: width,
-                                    piece: 2. * grain.solid_radius(),
-                                    mineral_kg: std::array::from_fn(|n| {
-                                        grain.volumes[n] * BULK_DENSITY[n]
-                                    }),
-                                    moisture: grain.moisture,
-                                    snow_kg: 0.,
-                                    dt: sweep_dt,
-                                    flies,
-                                });
+                        let cx = d[0] - t * v[0];
+                        let cy = d[1] - t * v[1];
+                        let cz = d[2] - t * v[2];
+                        (cx * cx + cy * cy + cz * cz, spin_speed * dt + 0.05)
+                    } else {
+                        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2], 0.)
+                    };
+                    let wide_limit = wide_reach + pad;
+                    if c2 <= wide_limit * wide_limit {
+                        let (width, hits) = if grain.solid_count() <= 1. {
+                            let r = reach + pad;
+                            (0., c2 <= r * r)
+                        } else {
+                            let (sides, scatter) = grain.patch();
+                            let w = wide(sides, scatter);
+                            let r = reach + w + pad;
+                            (w, c2 <= r * r)
+                        };
+                        if hits {
+                            let drop_diameter = (2. * grain.solid_radius()).clamp(1e-3, 1e-2);
+                            let (left, _, rest_water_kg, spent) = offer(&Thrown {
+                                at: cloud.origin.translated(grain.position),
+                                velocity: grain.velocity,
+                                wide: width,
+                                piece: 2. * grain.solid_radius(),
+                                mineral_kg: std::array::from_fn(|n| {
+                                    grain.volumes[n] * BULK_DENSITY[n]
+                                }),
+                                moisture: grain.moisture,
+                                snow_kg: 0.,
+                                dt,
+                                flies,
+                            });
+                            if left != [1.; 4] {
                                 grain.retain_fragments(left);
+                            }
+                            let mut water_left_m3 = 0.;
+                            if let Some(water_kg) = rest_water_kg {
+                                let water_m3 = (water_kg / WATER_DENSITY).max(0.);
                                 if grain.volume() <= 0. {
-                                    continue;
+                                    water_left_m3 = water_m3;
+                                } else {
+                                    let solids: f64 =
+                                        (0..4).map(|n| grain.volumes[n] * BULK_DENSITY[n]).sum();
+                                    let pores = (grain.volume() - solids / GRAIN_KG_M3).max(0.);
+                                    let kept = water_m3.min(pores);
+                                    grain.moisture = if pores > 0. { kept / pores } else { 0. };
+                                    water_left_m3 = water_m3 - kept;
                                 }
-                                if spent {
-                                    // Excess paste stopped by a full cake falls out rather than
-                                    // passing through the solid panel to coat surfaces above it.
-                                    cloud.tags[i].spent = true;
-                                    grain.velocity[1] = grain.velocity[1].min(0.);
-                                }
+                            }
+                            if water_left_m3 > 0. {
+                                excess_spray.push((
+                                    cloud.origin,
+                                    Spray {
+                                        position: grain.position,
+                                        velocity: grain.velocity,
+                                        volume: water_left_m3,
+                                        diameter: drop_diameter,
+                                        ..Spray::default()
+                                    },
+                                ));
+                            }
+                            if grain.volume() <= 0. {
+                                continue;
+                            }
+                            if spent {
+                                // Excess paste turned away by a full cake stops being offered
+                                // to coats without altering its flight momentum.
+                                cloud.tags[i].spent = true;
                             }
                         }
                     }
@@ -200,6 +224,9 @@ impl Debris {
             cloud.meta.truncate(kept);
         }
         self.clouds.retain(|c| !c.grains.is_empty());
+        for (origin, drop) in excess_spray {
+            self.splash(origin, drop);
+        }
         self.flakes.retain_mut(|f| {
             if f.off(place) <= wide_reach {
                 f.cargo.snow_kg *= offer(&f.offers(dt)).1;

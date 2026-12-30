@@ -361,10 +361,40 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
             if rank > (ask.keep)(kind) {
                 continue;
             }
+            let packed_at = p.map(|v| (v / WIDE * 65536.).min(65535.) as u16);
+            let stone = matches!(kind, Kind::StoneA | Kind::StoneB | Kind::StoneC);
+            let local_stone_site = if stone
+                && [
+                    counts[j * POSTS + i],
+                    counts[j * POSTS + i + 1],
+                    counts[(j + 1) * POSTS + i],
+                    counts[(j + 1) * POSTS + i + 1],
+                ]
+                .into_iter()
+                .any(|c| c <= 0.)
+            {
+                let packed_p = packed_at.map(|v| f64::from(v) / f64::from(1u32 << 16) * WIDE);
+                let at = corner.translated([packed_p[0], 0., packed_p[1]]);
+                let site = Site {
+                    slope: rise(post, 1, post % POSTS).hypot(rise(post, POSTS, post / POSTS)),
+                    ..(ask.site)(at)
+                };
+                let open = Crowns {
+                    shade: 0.,
+                    kinds: [0.; 4],
+                };
+                let local_count = super::Chances::new(at, &site, &open, 0.).stones(at, &site, 0.);
+                if local_count <= 0. || takes * most > local_count * chance {
+                    continue;
+                }
+                Some(site)
+            } else {
+                None
+            };
             let [low, top] = spread.size;
             let size = match kind {
                 Kind::StoneA | Kind::StoneB | Kind::StoneC => {
-                    let site = &sites[post];
+                    let site = local_stone_site.as_ref().unwrap_or(&sites[post]);
                     let depth: f64 = site.soil.iter().sum();
                     let gravel = site.soil[0] / depth.max(1e-6);
                     let bare = site
@@ -404,7 +434,7 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
             };
             let part = |v: f64| (v.clamp(0., 1.) * 255.).round() as u8;
             all.push(Plant {
-                at: p.map(|v| (v / WIDE * 65536.).min(65535.) as u16),
+                at: packed_at,
                 looks: [
                     kind as u8,
                     (turn * 256.) as u8,
@@ -413,21 +443,21 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
                 ],
                 rank: (rank * 65535.) as u16,
                 sky: part(1. - 0.75 * shade),
-                lush: part(
-                    if matches!(kind, Kind::StoneA | Kind::StoneB | Kind::StoneC) {
-                        mean(&|k| sites[k].moisture)
-                    } else if kind.blades() {
-                        // Some species occur in both the green and the
-                        // standing dead layer. Preserve which one grew it.
-                        if spread.kinds[0] == Kind::GrassDry {
-                            0.8 + 0.2 * tint
-                        } else {
-                            0.
-                        }
+                lush: part(if stone {
+                    local_stone_site
+                        .as_ref()
+                        .map_or_else(|| mean(&|k| sites[k].moisture), |s| s.moisture)
+                } else if kind.blades() {
+                    // Some species occur in both the green and the
+                    // standing dead layer. Preserve which one grew it.
+                    if spread.kinds[0] == Kind::GrassDry {
+                        0.8 + 0.2 * tint
                     } else {
-                        mean(&|k| posts[k].0.moss + posts[k].0.fern)
-                    },
-                ),
+                        0.
+                    }
+                } else {
+                    mean(&|k| posts[k].0.moss + posts[k].0.fern)
+                }),
             });
         }
     }
