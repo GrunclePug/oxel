@@ -719,3 +719,302 @@ fn a_submerged_wheel_washes_clean_and_sleeps_until_it_surfaces() {
         assert!(coat.stats().awake > 0);
     }
 }
+
+#[test]
+fn spinning_no_slip_grid_contact_matches_spot_velocity_across_rates() {
+    struct PinBed {
+        grid: bool,
+        flat: Flat,
+    }
+    impl Bed for PinBed {
+        fn grid(&self) -> Option<(f64, [f64; 2])> {
+            self.grid.then_some((0.016, [0.008; 2]))
+        }
+        fn under(&self, at: Vec3) -> Option<Under> {
+            let ground = if at[0].abs() < 0.008 && at[2].abs() < 0.008 {
+                -at[1]
+            } else {
+                -1. - at[1]
+            };
+            Some(Under {
+                ground,
+                water: f64::NEG_INFINITY,
+                flow: [0.; 3],
+                murk: [0.; 4],
+            })
+        }
+        fn top(&self, at: Vec3, deep: f32) -> (Stock, f32) {
+            self.flat.top(at, deep)
+        }
+        fn take(&mut self, at: Vec3, kg: [f64; STUFFS]) -> [f64; STUFFS] {
+            self.flat.take(at, kg)
+        }
+        fn give(&mut self, at: Vec3, velocity: Vec3, kg: [f64; STUFFS]) {
+            self.flat.give(at, velocity, kg);
+        }
+    }
+
+    let mut mesh = Mesh::block([0.16, 0.02, 0.04], 0.04);
+    let probe = Surface::new(&mesh.corners, &mesh.triangles, 0.02);
+    let anchor = probe
+        .spots
+        .iter()
+        .filter(|s| s.area > 0. && s.out[1] < -0.99)
+        .min_by(|a, b| {
+            a.at[0]
+                .total_cmp(&b.at[0])
+                .then(a.at[2].abs().total_cmp(&b.at[2].abs()))
+        })
+        .expect("bottom corner spot")
+        .at;
+    for c in &mut mesh.corners {
+        c[0] -= anchor[0];
+        c[2] -= anchor[2];
+    }
+    let surf = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, 0.02));
+    assert!(
+        surf.spots.iter().any(|s| s.area > 0.
+            && s.out[1] < -0.99
+            && s.at[0].abs() < 1e-4
+            && s.at[2].abs() < 1e-4),
+        "anchor spot must lie on the Y rotation axis"
+    );
+    for hz in [30u32, 60, 144] {
+        let dt = 1. / f64::from(hz);
+        let mut grid_coat = Coat::new(surf.clone(), Base::RUBBER);
+        let mut plain_coat = Coat::new(surf.clone(), Base::RUBBER);
+        let mut grid_bed = PinBed {
+            grid: true,
+            flat: Flat::soil(Stuff::Mud, 0.35),
+        };
+        let mut plain_bed = PinBed {
+            grid: false,
+            flat: Flat::soil(Stuff::Mud, 0.35),
+        };
+        let motion = Motion {
+            at: [0., 0.005, 0.],
+            spin: [0., 15., 0.],
+            ..Motion::default()
+        };
+        let mut grid_took = 0.;
+        let mut plain_took = 0.;
+        for _ in 0..32 {
+            grid_took += dip(&mut grid_coat, &motion, &mut grid_bed, dt).took[Stuff::Mud as usize];
+            plain_took +=
+                dip(&mut plain_coat, &motion, &mut plain_bed, dt).took[Stuff::Mud as usize];
+        }
+        assert_eq!(
+            plain_took, 0.,
+            "no-slip non-grid contact must not transfer soil at {hz} Hz"
+        );
+        assert_eq!(
+            grid_took, 0.,
+            "no-slip grid contact must match spot velocity (0 m/s) at {hz} Hz, took {grid_took:.6} kg"
+        );
+    }
+}
+
+#[test]
+fn submerged_coat_wakes_at_bank_on_slow_translation_across_rates() {
+    struct BankPool {
+        bed: Flat,
+        bank_x: Option<f64>,
+        reads: std::cell::Cell<usize>,
+    }
+    impl Bed for BankPool {
+        fn grid(&self) -> Option<(f64, [f64; 2])> {
+            Some((0.14, [0.; 2]))
+        }
+        fn under(&self, at: Vec3) -> Option<Under> {
+            self.reads.set(self.reads.get() + 1);
+            let mut under = self.bed.under(at)?;
+            if self.bank_x.is_some_and(|bx| at[0] > bx) {
+                under.water = f64::NEG_INFINITY;
+            }
+            Some(under)
+        }
+        fn top(&self, at: Vec3, deep: f32) -> (Stock, f32) {
+            self.bed.top(at, deep)
+        }
+        fn take(&mut self, at: Vec3, kg: [f64; STUFFS]) -> [f64; STUFFS] {
+            self.bed.take(at, kg)
+        }
+        fn give(&mut self, at: Vec3, velocity: Vec3, kg: [f64; STUFFS]) {
+            self.bed.give(at, velocity, kg);
+        }
+    }
+
+    let surf = surface(&Mesh::drum(0.44, 0.28, 0.04), 0.04);
+    for hz in [30u32, 60, 144] {
+        let dt = 1. / f64::from(hz);
+        let mut coat = Coat::new(surf.clone(), Base::RUBBER);
+        let mut pool = BankPool {
+            bed: Flat {
+                water: 2.,
+                ..Flat::soil(Stuff::Mud, 0.)
+            },
+            bank_x: None,
+            reads: 0.into(),
+        };
+        let mut motion = Motion {
+            at: [0., 1., 0.],
+            velocity: [0.5, 0., 0.],
+            ..Motion::default()
+        };
+        let mut gone = Vec::new();
+        let mut refreshed = false;
+        for _ in 0..2 * hz {
+            pool.reads.set(0);
+            dip(&mut coat, &motion, &mut pool, dt);
+            coat.step(&motion, &DAMP, dt, &mut gone);
+            motion = motion.after(dt);
+            if coat.is_calm(&motion, &DAMP, dt) && pool.reads.get() > 1 {
+                refreshed = true;
+                break;
+            }
+        }
+        assert!(
+            refreshed,
+            "submerged wheel should sleep and refresh at {hz} Hz before bank"
+        );
+        pool.bank_x = Some(motion.at[0] + 0.05);
+        dip(&mut coat, &motion, &mut pool, dt);
+        assert!(
+            coat.stats().dipped_texels > 0,
+            "slow 0.5 m/s submerged coat missed bank on first step at {hz} Hz"
+        );
+        coat.step(&motion, &DAMP, dt, &mut gone);
+        assert!(
+            !coat.is_calm(&motion, &DAMP, dt),
+            "coat must wake once bank exposes edge at {hz} Hz"
+        );
+    }
+}
+
+#[test]
+fn water_column_boundary_erodes_moving_side_and_bills_each_column() {
+    struct SplitStream {
+        grid: bool,
+        debits: [f64; 2],
+        credits: [f64; 2],
+        flow_right: Vec3,
+        murk_right: [f64; 4],
+    }
+    impl Bed for SplitStream {
+        fn grid(&self) -> Option<(f64, [f64; 2])> {
+            self.grid.then_some((0.1, [0.; 2]))
+        }
+        fn under(&self, at: Vec3) -> Option<Under> {
+            let right = at[0] >= 0.;
+            Some(Under {
+                ground: -1. - at[1],
+                water: 1. - at[1],
+                flow: if right { self.flow_right } else { [0.; 3] },
+                murk: if right { self.murk_right } else { [0.; 4] },
+            })
+        }
+        fn top(&self, _: Vec3, _: f32) -> (Stock, f32) {
+            (Stock::default(), 15.)
+        }
+        fn take(&mut self, at: Vec3, kg: [f64; STUFFS]) -> [f64; STUFFS] {
+            let side = usize::from(at[0] >= 0.);
+            self.debits[side] += kg[Stuff::Water as usize];
+            kg
+        }
+        fn give(&mut self, at: Vec3, _: Vec3, kg: [f64; STUFFS]) {
+            let side = usize::from(at[0] >= 0.);
+            self.credits[side] += kg[Stuff::Mud as usize];
+        }
+    }
+
+    let surf = surface(&Mesh::block([0.08, 0.02, 0.08], 0.04), 0.02);
+    let motion = Motion::default();
+    for grid in [true, false] {
+        let mut coat = Coat::new(surf.clone(), Base::PAINT);
+        coat.spread(Stuff::Mud, 2., 0.5, |p| p[1] > 0.);
+        let mut bed = SplitStream {
+            grid,
+            debits: [0.; 2],
+            credits: [0.; 2],
+            flow_right: [2., 0., 0.],
+            murk_right: [0.; 4],
+        };
+        let left_before: f32 = surf
+            .spots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.out[1] > 0.9 && s.at[0] < 0.)
+            .map(|(i, _)| coat.soil_kg(i as u32))
+            .sum();
+        let right_before: f32 = surf
+            .spots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.out[1] > 0.9 && s.at[0] >= 0.)
+            .map(|(i, _)| coat.soil_kg(i as u32))
+            .sum();
+        for _ in 0..30 {
+            dip(&mut coat, &motion, &mut bed, 1. / 30.);
+        }
+        let left_after: f32 = surf
+            .spots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.out[1] > 0.9 && s.at[0] < 0.)
+            .map(|(i, _)| coat.soil_kg(i as u32))
+            .sum();
+        let right_after: f32 = surf
+            .spots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.out[1] > 0.9 && s.at[0] >= 0.)
+            .map(|(i, _)| coat.soil_kg(i as u32))
+            .sum();
+        assert!(
+            (left_before - left_after).abs() < 1e-4,
+            "still side (grid={grid}) must not erode (before={left_before}, after={left_after})"
+        );
+        assert!(
+            right_after < 0.85 * right_before && bed.credits[1] > 0.,
+            "2 m/s side (grid={grid}) must erode and credit right column (before={right_before}, after={right_after}, credits={:?})",
+            bed.credits,
+        );
+
+        let mut clean = Coat::new(surf.clone(), Base::PAINT);
+        let mut murky_bed = SplitStream {
+            grid,
+            debits: [0.; 2],
+            credits: [0.; 2],
+            flow_right: [0.; 3],
+            murk_right: [0., 0., 0., 0.1],
+        };
+        dip(&mut clean, &motion, &mut murky_bed, 1. / 60.);
+        assert!(
+            murky_bed.debits[0] > 0. && murky_bed.debits[1] > 0.,
+            "wet_quarter (grid={grid}) must debit both columns ({:?})",
+            murky_bed.debits,
+        );
+        let left_mud: f32 = surf
+            .spots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.out[1] > 0.9 && s.at[0] < 0.)
+            .map(|(i, _)| clean.soil_kg(i as u32))
+            .sum();
+        let right_mud: f32 = surf
+            .spots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.out[1] > 0.9 && s.at[0] >= 0.)
+            .map(|(i, _)| clean.soil_kg(i as u32))
+            .sum();
+        assert_eq!(
+            left_mud, 0.,
+            "clear side (grid={grid}) must not receive murk from right column"
+        );
+        assert!(
+            right_mud > 0.,
+            "wet_quarter (grid={grid}) must pick up murk on the x >= 0 side"
+        );
+    }
+}

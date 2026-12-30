@@ -162,7 +162,6 @@ fn capture(coat: &Coat) -> SavedCoat {
         last_motion: _,
         calm: _,
         going: _,
-        stick_turn: _,
         stats: _,
     } = coat;
     let saved_tiles: Vec<SavedTile> = tiles.iter().map(capture_tile).collect();
