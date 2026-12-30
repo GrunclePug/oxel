@@ -16,6 +16,9 @@ use std::{
 const LOSS: u8 = 1;
 const REORDER: u8 = 2;
 const DELAY: Duration = Duration::from_millis(20);
+/// A player who leaves says so once. Without that packet the host keeps
+/// the seat for its whole idle timeout, longer than the test waits.
+const FAREWELL: Duration = Duration::from_millis(500);
 
 pub struct Relay {
     events: Arc<AtomicU8>,
@@ -50,7 +53,13 @@ impl Relay {
             let mut late: Option<(Instant, SocketAddr, Vec<u8>)> = None;
             let mut reordered = 0;
             let mut delayed = 0;
-            while rx.try_recv() == Err(mpsc::TryRecvError::Empty) {
+            let mut heard = Instant::now();
+            let mut leaving = false;
+            loop {
+                leaving |= rx.try_recv() != Err(mpsc::TryRecvError::Empty);
+                if leaving && heard.elapsed() >= FAREWELL {
+                    break;
+                }
                 if late
                     .as_ref()
                     .is_some_and(|(sent, _, _)| sent.elapsed() >= DELAY)
@@ -73,6 +82,11 @@ impl Relay {
                     continue;
                 };
                 n += 1;
+                heard = Instant::now();
+                if leaving {
+                    socket.send_to(&data[..len], to)?;
+                    continue;
+                }
                 if n.is_multiple_of(43) {
                     flag.fetch_or(LOSS, Ordering::Relaxed);
                     continue;
