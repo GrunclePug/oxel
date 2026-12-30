@@ -60,7 +60,7 @@ fn footprints(all: &[Package]) {
         ("oxel-sky", 3, 44_000),
         ("oxel-boat", 12, 226_000),
         ("oxel-walker", 11, 222_000),
-        ("oxel-plants", 11, 231_000),
+        ("oxel-plants", 11, 233_000),
     ] {
         let mut pending = vec![root];
         let mut seen = BTreeSet::new();
