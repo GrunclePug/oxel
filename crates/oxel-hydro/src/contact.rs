@@ -435,6 +435,20 @@ fn sample(
             ..geom
         };
         let bound = geom.half_height();
+        // When ambient gauges bracket the surface and even the highest possible
+        // reconstructed head lies below the cylinder bottom, no strip in this
+        // axial row can displace water; skipping avoids spurious `water_cell`
+        // probes on elevated strips.
+        if let Some(far) = ambient {
+            let max_head = far.head
+                + far.cross_grade.abs() * r
+                + far.head_per_bed * (far.sampled_bed[1] - far.bed).max(0.)
+                - q.position[1]
+                + grade.abs() * (slope * offset.abs() + q.axle[1].abs() * r);
+            if max_head < -bound - 1e-9 {
+                continue;
+            }
+        }
         for i in 0..across_count {
             let (a, b) = (cut(i), cut(i + 1));
             for band in 0..radial_count {

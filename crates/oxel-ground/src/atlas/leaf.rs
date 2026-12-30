@@ -174,14 +174,14 @@ impl Split {
     }
     /// The mean of the finer cells of the `k`th covered cell.
     fn mean(self, cells: &[GroundCell], k: usize) -> GroundCell {
-        let mut below = self.below(k).map(|i| cells[i]);
+        let mut below = self.below(k).map(|i| &cells[i]);
         if self.0 == 1 {
-            return merge(
-                &std::array::from_fn::<_, 4, _>(|_| below.next().expect("two by two")),
+            return crate::ground::restrict_four(
+                std::array::from_fn(|_| below.next().expect("two by two")),
                 self.pitch(),
             );
         }
-        merge(&below.collect::<Vec<_>>(), self.pitch())
+        merge(&below.copied().collect::<Vec<_>>(), self.pitch())
     }
     /// Change the finer cells of the `k`th covered cell as that one changed.
     fn follow(self, cells: &mut [GroundCell], k: usize, now: &GroundCell, was: &GroundCell) {
@@ -313,9 +313,20 @@ impl Patch {
                 split.below(k).for_each(|i| self.stands[i] = up);
             }
         }
-        if self.heard == tile.edits && !tile.moves() {
-            return;
+        if self.heard == tile.edits || self.heard_direct == tile.direct_edits() {
+            let quiet = !tile.moves()
+                || (0..split.count()).all(|k| {
+                    let j = split.above(self.key, k);
+                    !tile.released[j] && !tile.snow_released[j] && tile.rubble.runs(j) == 0.
+                });
+            if quiet {
+                self.heard = tile.edits;
+                self.heard_direct = tile.direct_edits();
+                return;
+            }
         }
+        #[cfg(test)]
+        FOLLOW_SCANS.with(|c| c.set(c.get() + 1));
         let mut changed = CellMask::default();
         for k in 0..split.count() {
             let j = split.above(self.key, k);
@@ -341,6 +352,7 @@ impl Patch {
             self.dirty = mine;
         }
         self.heard = tile.edits;
+        self.heard_direct = tile.direct_edits();
     }
     /// Take the mean of each square of its cells that changed since the last time into
     /// `above`. Tells which squares those are, and of which the mean is another now.
@@ -477,6 +489,7 @@ impl Atlas {
         leaf.stamp = self.serial;
         let host = &self.patches[self.ids[&self.split.host(key)]];
         leaf.heard = host.edits;
+        leaf.heard_direct = host.direct_edits();
         // A tile of another level has other cells, and its soil has lain for long.
         if host.level == 0 {
             let cells = (0..self.split.count())
@@ -698,13 +711,20 @@ impl Atlas {
     pub fn leaf_cell(&self, i: usize, cell: usize) -> GroundCell {
         let (leaf, split) = (&self.leaves[i], self.split);
         let tile = &self.patches[self.ids[&split.host(leaf.key)]];
-        if leaf.heard == tile.edits {
+        if leaf.heard == tile.edits || leaf.heard_direct == tile.direct_edits() {
             return leaf.data[cell];
         }
         let k = split.over(cell);
         let (now, was) = (&tile.data[split.above(leaf.key, k)], &leaf.above[k]);
         if now == was {
             return leaf.data[cell];
+        }
+        if split.0 == 1 {
+            let mut below = split.below(k);
+            let idx: [usize; 4] = std::array::from_fn(|_| below.next().expect("two by two"));
+            let mut group = idx.map(|j| leaf.data[j]);
+            spread(&mut group, split.pitch(), now, was, Gain::Even);
+            return group[idx.iter().position(|&j| j == cell).expect("under cell")];
         }
         let mut group: Vec<_> = split.below(k).map(|j| leaf.data[j]).collect();
         spread(&mut group, split.pitch(), now, was, Gain::Even);
@@ -752,10 +772,13 @@ impl Atlas {
             t.data[split.above(leaf.key, k)] = mean;
             t.wet |= mean.env.water.depth > 0.;
         }
-        let known = leaf.heard == t.edits;
+        let known = leaf.heard == t.edits || leaf.heard_direct == t.direct_edits();
+        let before = t.edits;
         t.touch_cells(self.serial, touched);
+        t.leaf_edits += t.edits - before;
         if known {
             leaf.heard = t.edits;
+            leaf.heard_direct = t.direct_edits();
         }
         self.replan |= t.awake <= 0.;
         t.awake = t.awake.max(1.);
@@ -1253,6 +1276,11 @@ impl Relief {
 pub(crate) type Reliefs = Shared<std::collections::BTreeMap<Key, Arc<Relief>>>;
 
 #[cfg(test)]
+thread_local! {
+    static FOLLOW_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Column, Contact, Domain, Material};
@@ -1682,5 +1710,42 @@ mod tests {
             }
             assert!(deepest < -0.005, "{material:?}: a rut of {deepest} m");
         }
+    }
+
+    #[test]
+    fn sibling_leaf_skips_follow_scan_after_other_leaf_hand_up() {
+        let mut world = Domain::on_test_bed(crate::TestBed {
+            material: Material::Dirt,
+            depth: 0.4,
+            ..Default::default()
+        });
+        let map = &mut world.bed.map;
+        let (a, b) = ([0, 0], [1, 0]);
+        map.refine([a, b]);
+        let (ia, ib, host_idx) = (map.leaf_ids[&a], map.leaf_ids[&b], map.ids[&[0, 0]]);
+        map.serial += 1;
+        let serial = map.serial;
+        map.leaves[ia].data[0].layer.soil[2] += 0.05;
+        map.leaves[ia].data[0].sync();
+        map.leaves[ia].touch_cell(serial, 0);
+        map.hand_up(ia);
+        if let Some(other) = (0..N).find(|&i| !map.patches[host_idx].covered.contains(i)) {
+            map.patches[host_idx].disturb(other);
+        }
+        FOLLOW_SCANS.with(|c| c.set(0));
+        map.hand_down(ib);
+        assert_eq!(FOLLOW_SCANS.with(std::cell::Cell::get), 0);
+        let target = map.split.above(b, 0);
+        map.serial += 1;
+        let serial = map.serial;
+        map.patches[host_idx].data[target].layer.soil[2] += 0.04;
+        map.patches[host_idx].data[target].sync();
+        map.patches[host_idx].touch_cell(serial, target);
+        FOLLOW_SCANS.with(|c| c.set(0));
+        map.hand_down(ib);
+        assert_eq!(FOLLOW_SCANS.with(std::cell::Cell::get), 1);
+        let diff = map.split.mean(&map.leaves[ib].data, 0).layer.soil[2]
+            - map.patches[host_idx].data[target].layer.soil[2];
+        assert!(diff.abs() < 1e-12);
     }
 }

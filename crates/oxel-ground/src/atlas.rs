@@ -289,6 +289,10 @@ pub struct Patch {
     pub dirty: CellMask,
     /// How often anything in it changed.
     pub edits: u64,
+    /// Edits on a host tile caused by one of its leaves' own writebacks.
+    /// Sibling leaves cover disjoint cells and need not re-scan for these.
+    #[serde(skip)]
+    pub(crate) leaf_edits: u64,
     /// The same when all numbers in it were last found to be numbers, see [`crate::mend`].
     pub(crate) sound: Option<u64>,
     /// Cells that changed for everybody to see since the leaves over this tile
@@ -296,6 +300,9 @@ pub struct Patch {
     pub news: CellMask,
     /// The same of its tile, when a leaf last took over what changed there.
     pub heard: u64,
+    /// Host direct-edit count (`edits - leaf_edits`) last synced into this leaf.
+    #[serde(skip)]
+    pub(crate) heard_direct: u64,
     pub(crate) fresh: Fresh,
     /// Cells that may remember a load. All others do not.
     pub loads: CellMask,
@@ -448,9 +455,11 @@ impl Patch {
             above: Vec::new(),
             dirty: Default::default(),
             edits: 0,
+            leaf_edits: 0,
             sound: None,
             news: Default::default(),
             heard: 0,
+            heard_direct: 0,
             fresh: Fresh::ALL,
             loads: Default::default(),
             lay: None,
@@ -463,6 +472,11 @@ impl Patch {
             saved: None,
         }
     }
+    #[inline]
+    pub(crate) fn direct_edits(&self) -> u64 {
+        self.edits - self.leaf_edits
+    }
+
     /// On re-entry, inspect the same fine ice support in both the archive
     /// and the observer cache. A film can already exist under the ice:
     /// its first warm hydraulic step precedes the first melt source pass.
@@ -1232,8 +1246,9 @@ impl Atlas {
             soil: Default::default(),
         }
     }
+    #[inline]
     pub fn index(&self, c: Key) -> Option<(usize, usize)> {
-        let t = *self.ids.get(&tile(c))?;
+        let t = self.road_index(tile(c))?;
         Some((t, self.patches[t].index(c)))
     }
     /// A distant wheel changes the packing without launching soil or snow.

@@ -42,12 +42,19 @@ const GROWN_S: f64 = 14. * 86_400.;
 
 /// Share of the strength of full bonds that just broken snow has.
 pub fn broken() -> f64 {
-    static BROKEN: LazyLock<f64> = LazyLock::new(|| broken_with(&SnowBondParams::default()));
+    static BROKEN: LazyLock<f64> = LazyLock::new(|| {
+        let p = SnowBondParams::default();
+        (p.at_once_s / GROWN_S).powf(p.grows)
+    });
     *BROKEN
 }
 
 /// Share of the strength of full bonds that just broken snow has, using caller-supplied bond parameters.
 pub fn broken_with(p: &SnowBondParams) -> f64 {
+    let d = SnowBondParams::default();
+    if (p.at_once_s, p.grows) == (d.at_once_s, d.grows) {
+        return broken();
+    }
     (p.at_once_s / GROWN_S).powf(p.grows)
 }
 
@@ -88,13 +95,21 @@ impl Snow {
     }
     /// Coarseness share using caller-supplied bond parameters.
     pub fn coarse_with(&self, p: &SnowBondParams) -> f64 {
-        ((self.grain / super::GRAIN_M).max(1.).ln() / p.coarse_at.ln()).min(1.)
+        if self.grain > super::GRAIN_M {
+            ((self.grain / super::GRAIN_M).ln() / p.coarse_at.ln()).min(1.)
+        } else {
+            0.
+        }
     }
     /// Strength that these bonds give, as a share of that of weeks in the cold.
     fn joined_with(&self, bond: f64, p: &SnowBondParams) -> f64 {
-        let warm = p.warm.powf(((self.temperature.min(0.) + 10.) / 9.).max(0.));
-        let coarse = p.coarse.powf(self.coarse_with(p));
-        bond * warm * coarse * (-p.wet * self.wet_percent()).exp()
+        let wt = ((self.temperature.min(0.) + 10.) / 9.).max(0.);
+        let warm = if wt == 0. { 1. } else { p.warm.powf(wt) };
+        let ct = self.coarse_with(p);
+        let coarse = if ct == 0. { 1. } else { p.coarse.powf(ct) };
+        let w = self.wet_percent();
+        let wet = if w == 0. { 1. } else { (-p.wet * w).exp() };
+        bond * warm * coarse * wet
     }
     /// Strength of the bonds, 1 for whole ones and the least for broken ones.
     fn bonds_with(&self, p: &SnowBondParams) -> f64 {
@@ -103,7 +118,7 @@ impl Snow {
     /// Share of its bonds that never broke or grew back.
     pub(super) fn whole_with(&self, p: &SnowBondParams) -> f64 {
         let b = broken_with(p);
-        (self.bonds_with(p) - b) / (1. - b)
+        (self.bond.clamp(b, 1.) - b) / (1. - b)
     }
     /// Pressure in Pa that crushes a free piece of this snow.
     pub fn hardness(&self) -> f64 {
@@ -147,5 +162,46 @@ impl Snow {
     pub(super) fn break_bonds_with(&mut self, share: f64, p: &SnowBondParams) {
         let bond = self.bonds_with(p);
         self.bond = bond + (broken_with(p) - bond) * share.clamp(0., 1.);
+    }
+}
+
+#[cfg(test)]
+mod bond_fast_tests {
+    use super::*;
+    #[test]
+    fn fast_paths_match_direct_formulas_and_handle_nan() {
+        let d = SnowBondParams::default();
+        let c = SnowBondParams {
+            warm: 0.,
+            grows: 0.25,
+            ..d
+        };
+        for p in [&d, &c] {
+            assert_eq!(broken_with(p), (p.at_once_s / GROWN_S).powf(p.grows));
+            let b = broken_with(p);
+            for (t, g, l, k) in [
+                (-15., super::super::GRAIN_M, 0., 0.5),
+                (-2., 3. * super::super::GRAIN_M, 0.02, 0.8),
+                (f64::NAN, f64::NAN, 0., 0.4),
+                (-10., f64::NAN, f64::NAN, 1.),
+            ] {
+                let s = Snow {
+                    depth: 0.4,
+                    swe: 0.12,
+                    temperature: t,
+                    grain: g,
+                    liquid: l,
+                    bond: k,
+                    ..Default::default()
+                };
+                let rc = ((g / super::super::GRAIN_M).max(1.).ln() / p.coarse_at.ln()).min(1.);
+                let warm = p.warm.powf(((t.min(0.) + 10.) / 9.).max(0.));
+                let rj = k * warm * p.coarse.powf(rc) * (-p.wet * s.wet_percent()).exp();
+                assert_eq!(s.coarse_with(p).to_bits(), rc.to_bits());
+                assert_eq!(s.joined_with(k, p).to_bits(), rj.to_bits());
+                let rw = (k.clamp(b, 1.) - b) / (1. - b);
+                assert_eq!(s.whole_with(p).to_bits(), rw.to_bits());
+            }
+        }
     }
 }

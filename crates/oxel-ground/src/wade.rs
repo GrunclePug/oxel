@@ -15,8 +15,16 @@ use oxel_vehicle::{Road, Tread};
 const ROOM: usize = 64;
 const SLOTS: usize = crate::atlas::SIDE * crate::atlas::SIDE;
 
+fn recycle_rooms(pool: &mut Vec<Vec<Vec<Cell>>>, mut rooms: Vec<Vec<Cell>>) {
+    if rooms.is_empty() {
+        return;
+    }
+    rooms.iter_mut().for_each(Vec::clear);
+    pool.push(rooms);
+}
+
 /// A column for one wheel.
-struct Cell {
+pub(crate) struct Cell {
     /// Tile and cell in there.
     place: (usize, usize),
     /// Earlier column in this slot, if the wheel straddles a tile boundary.
@@ -37,6 +45,10 @@ struct Shallows<'a> {
     wheel: usize,
     memory: WheelMemory,
     rooms: Vec<Vec<Cell>>,
+    /// Index of the active chunk in `rooms` (recycled chunks may remain empty past it).
+    active_room: usize,
+    #[cfg(test)]
+    allocated: usize,
     /// Most wheels reach less than a tile. Start at the known column
     /// in that position on any tile, then check the complete address.
     slots: [usize; SLOTS],
@@ -48,6 +60,8 @@ struct Wake {
     memory: WheelMemory,
     /// Each column that it looked at, with what it holds now if that is something else.
     rooms: Vec<Vec<Cell>>,
+    #[cfg(test)]
+    allocated: usize,
     thrown: Vec<Thrown>,
     did: Option<(Immersion, Plunge)>,
 }
@@ -68,11 +82,24 @@ impl WaterDomain for Shallows<'_> {
         let (r, i) = if found != usize::MAX {
             (found / ROOM, found % ROOM)
         } else {
-            if self.rooms.last().is_none_or(|room| room.len() == ROOM) {
-                self.rooms.push(Vec::with_capacity(ROOM));
+            if self
+                .rooms
+                .get(self.active_room)
+                .is_none_or(|room| room.len() == ROOM)
+            {
+                if self.rooms.get(self.active_room).is_some() {
+                    self.active_room += 1;
+                }
+                if self.active_room == self.rooms.len() {
+                    #[cfg(test)]
+                    {
+                        self.allocated += 1;
+                    }
+                    self.rooms.push(Vec::with_capacity(ROOM));
+                }
             }
             let tile = &self.bed.map.patches[place.0];
-            let r = self.rooms.len() - 1;
+            let r = self.active_room;
             let i = self.rooms[r].len();
             self.rooms[r].push(Cell {
                 place,
@@ -140,12 +167,20 @@ impl Road for Shallows<'_> {
 }
 impl Shallows<'_> {
     fn leave(mut self) -> Wake {
-        for c in self.rooms.iter_mut().flatten() {
-            c.changed = c.column != self.bed.map.patches[c.place.0].data[c.place.1].env;
+        let mutated = self
+            .did
+            .as_ref()
+            .is_some_and(|(_, (r, _))| r.displaced_m3 > 0. || r.spray_m3 > 0.);
+        if mutated {
+            for c in self.rooms.iter_mut().flatten() {
+                c.changed = c.column != self.bed.map.patches[c.place.0].data[c.place.1].env;
+            }
         }
         Wake {
             memory: self.memory,
             rooms: self.rooms,
+            #[cfg(test)]
+            allocated: self.allocated,
             thrown: self.thrown,
             did: self.did,
         }
@@ -153,21 +188,28 @@ impl Shallows<'_> {
 }
 
 impl Wake {
-    fn write(self, wheel: usize, bed: &mut Coupling) {
-        for c in self.rooms.into_iter().flatten() {
-            let (t, i) = c.place;
-            bed.water_contact(t);
-            let tile = &mut bed.map.patches[t];
-            if c.stirred {
-                // Reading a wet column is not a wave. Patch::moor compares
-                // the final displacement once all wheels have passed.
-                tile.stir_cell(bed.map.serial, i);
-                tile.wet = true;
-            }
-            if c.changed {
-                tile.data[i].env = c.column;
+    fn write(mut self, wheel: usize, bed: &mut Coupling) {
+        #[cfg(test)]
+        {
+            bed.wade_allocs += self.allocated;
+        }
+        for room in &mut self.rooms {
+            for c in room.drain(..) {
+                let (t, i) = c.place;
+                bed.water_contact(t);
+                let tile = &mut bed.map.patches[t];
+                if c.stirred {
+                    // Reading a wet column is not a wave. Patch::moor compares
+                    // the final displacement once all wheels have passed.
+                    tile.stir_cell(bed.map.serial, i);
+                    tile.wet = true;
+                }
+                if c.changed {
+                    tile.data[i].env = c.column;
+                }
             }
         }
+        recycle_rooms(&mut bed.wade_rooms, self.rooms);
         for thrown in self.thrown {
             match thrown {
                 Thrown::Drop(drop) => {
@@ -191,12 +233,18 @@ pub(crate) fn all<T: Send, const N: usize>(
     first: usize,
     meet: impl Fn(&mut dyn Road, usize) -> T + Sync,
 ) -> [T; N] {
-    let wheel = |i: usize| {
+    let staged = bed
+        .wet_near
+        .then(|| std::array::from_fn::<_, N, _>(|_| bed.wade_rooms.pop().unwrap_or_default()));
+    let wheel = |i: usize, rooms: Vec<Vec<Cell>>| {
         let mut pool = Shallows {
             bed,
             wheel: first + i,
             memory: bed.memory.get(first + i).copied().unwrap_or_default(),
-            rooms: vec![],
+            rooms,
+            active_room: 0,
+            #[cfg(test)]
+            allocated: 0,
             slots: [usize::MAX; SLOTS],
             thrown: vec![],
             did: None,
@@ -204,10 +252,9 @@ pub(crate) fn all<T: Send, const N: usize>(
         let answer = meet(&mut pool, i);
         (answer, pool.leave())
     };
-    let met: [_; N] = if bed.wet_near {
-        workers::few(wheel)
-    } else {
-        std::array::from_fn(wheel)
+    let met: [_; N] = match staged {
+        Some(rooms) => workers::few_in(rooms, wheel),
+        None => std::array::from_fn(|i| wheel(i, Vec::new())),
     };
     // A gauge can read a column without changing it. A later wheel
     // that reads an earlier one's work must see its new velocity too.
@@ -216,13 +263,20 @@ pub(crate) fn all<T: Send, const N: usize>(
     let mut wheels = met.into_iter().enumerate();
     std::array::from_fn(|_| {
         let (i, (answer, wake)) = wheels.next().expect("as many as there are answers");
-        again |= wake.rooms.iter().flatten().any(|c| {
-            let (tile, cell) = c.place;
-            taken
-                .iter()
-                .any(|(k, mask)| *k == tile && mask.contains(cell))
-        });
+        if !again && !taken.is_empty() {
+            again = wake.rooms.iter().flatten().any(|c| {
+                let (tile, cell) = c.place;
+                taken
+                    .iter()
+                    .any(|(k, mask)| *k == tile && mask.contains(cell))
+            });
+        }
         if again {
+            #[cfg(test)]
+            {
+                bed.wade_allocs += wake.allocated;
+            }
+            recycle_rooms(&mut bed.wade_rooms, wake.rooms);
             return meet(bed, i);
         }
         for c in wake.rooms.iter().flatten().filter(|c| c.changed) {
@@ -300,6 +354,8 @@ mod tests {
             wheel: 0,
             memory: WheelMemory::default(),
             rooms: vec![],
+            active_room: 0,
+            allocated: 0,
             slots: [usize::MAX; SLOTS],
             thrown: vec![],
             did: None,
@@ -385,5 +441,52 @@ mod tests {
             assert_eq!(at_once.2, one_by_one.2, "{places:?}");
             assert!(at_once.0 == one_by_one.0, "{places:?}: not the same water");
         }
+        // Repeated wet wade passes on the same domain reuse room chunks without fresh
+        // allocations, and dry passes neither allocate nor push empty buffers into the pool.
+        let mut w = open(Scenario::Rollover, 42);
+        let tread = w.tread(0).clone();
+        let dt = 1. / 240.;
+        let meet = |g: &mut dyn Road, i: usize| {
+            let [x, z] = apart[i];
+            g.immerse_tread(
+                Immersion {
+                    wheel: Some(i),
+                    position: [x, 0.4, z],
+                    velocity: [0., 0., 6.],
+                    axle: [1., 0., 0.],
+                    up: [0., 1., 0.],
+                    forward: [0., 0., 1.],
+                    dt,
+                    omega: 14.,
+                    radius: 0.44,
+                    width: 0.34,
+                    lug_height: 0.025,
+                    void_fraction: 0.6,
+                    ..Default::default()
+                },
+                &tread,
+                0.,
+            )
+            .impulse
+        };
+        w.bed.wet_near = false;
+        let _ = all::<_, 4>(&mut w.bed, 0, meet);
+        assert!(w.bed.wade_rooms.is_empty() && w.bed.wade_allocs == 0);
+        for tile in &mut w.bed.map.patches {
+            tile.wet = true;
+            for cell in &mut tile.data {
+                *cell = Default::default();
+                cell.env.water.depth = 0.5;
+            }
+        }
+        let _ = w.bed.wade::<_, 4>(0, dt, meet);
+        let after_first = w.bed.wade_allocs;
+        assert!(after_first > 0 && w.bed.wade_rooms.len() == 4);
+        let _ = w.bed.wade::<_, 4>(0, dt, meet);
+        assert_eq!(w.bed.wade_allocs, after_first);
+        w.bed.wet_near = false;
+        let _ = all::<_, 4>(&mut w.bed, 0, meet);
+        assert_eq!(w.bed.wade_rooms.len(), 4);
+        assert!(w.bed.wade_rooms.iter().all(|r| !r.is_empty()));
     }
 }

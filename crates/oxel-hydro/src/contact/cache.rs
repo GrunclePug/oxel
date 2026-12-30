@@ -173,12 +173,17 @@ pub(super) fn run(
     };
     let out = solve(q, memory, &mut region, surface);
     let mut records = region.records;
-    for r in records.drain(..) {
-        let (c, _) = region
-            .domain
-            .water_cell(r.x, r.z)
-            .expect("contact lattice changed during stroke");
-        *c = r.column;
+    // `solve` never mutates any column when no volume was displaced and no spray was ejected.
+    if out.displaced_m3 > 0. || out.spray_m3 > 0. {
+        for r in records.drain(..) {
+            let (c, _) = region
+                .domain
+                .water_cell(r.x, r.z)
+                .expect("contact lattice changed during stroke");
+            *c = r.column;
+        }
+    } else {
+        records.clear();
     }
     ROOM.set(records);
     out
@@ -269,5 +274,36 @@ mod tests {
                 b.calls
             );
         }
+    }
+
+    #[test]
+    fn elevated_cylinder_over_wet_film_skips_strips_and_writeback() {
+        let mut cells = vec![Column::default(); N * N];
+        cells.iter_mut().for_each(|c| c.water.depth = 0.005);
+        let mut a = Basin {
+            calls: 0,
+            cells,
+            drops: vec![],
+            origin: [-0.5 * N as f64 * DX; 2],
+        };
+        let q = Immersion {
+            position: [0., 1.2, 0.],
+            axle: [1., 0., 0.],
+            up: [0., 1., 0.],
+            forward: [0., 0., 1.],
+            velocity: [0., 0., 15.],
+            radius: 0.35,
+            width: 0.6,
+            dt: 1. / 240.,
+            ..Default::default()
+        };
+        let mut m = WheelMemory {
+            momentum_ns: [2., -1.],
+            discharge_index: 5,
+            ..Default::default()
+        };
+        assert_eq!(run(q, &mut m, &mut a, None), Reaction::default());
+        assert_eq!((m.momentum_ns, m.discharge_index), ([0.; 2], 5));
+        assert!(a.calls <= 48, "probed {} cells", a.calls);
     }
 }

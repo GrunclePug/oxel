@@ -31,7 +31,7 @@ impl Atlas {
         roads.places.dedup_by_key(|r| r.centre);
         roads.geometry = self.geometry;
         let ids = &self.ids;
-        crate::workers::each(&mut roads.places, 1, |_, r| {
+        let fill = |r: &mut Road| {
             for (i, tile) in r.tiles.iter_mut().enumerate() {
                 let x = (i % WIDTH) as i128 - REACH;
                 let z = (i / WIDTH) as i128 - REACH;
@@ -39,7 +39,12 @@ impl Atlas {
                     *tile = n;
                 }
             }
-        });
+        };
+        if roads.places.len() > 1 {
+            crate::workers::each(&mut roads.places, 1, |_, r| fill(r));
+        } else if let Some(r) = roads.places.first_mut() {
+            fill(r);
+        }
     }
 
     pub(crate) fn select_road(&mut self, tile: Option<Key>) {

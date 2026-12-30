@@ -346,6 +346,9 @@ impl Tick {
                     }
                     let asleep = parked.asleep();
                     if !parked.stays(bed, &mut truck, controls, dt) {
+                        let road = tile(bed.origin.translated(truck.position).cell);
+                        bed.map.prepare_roads(std::iter::once(road));
+                        bed.map.select_road(Some(road));
                         let at = truck.position;
                         let above = (at[1] - bed.sample(at[0], at[2]).height).max(0.);
                         truck.air = io
@@ -367,6 +370,7 @@ impl Tick {
                             bed.trace.displaced_m3 = 0.;
                         }
                         parked.watch(bed, &mut truck, controls, dt);
+                        bed.map.select_road(None);
                     }
                     bed.guest = None;
                     bed.trace.pickup_asleep = parked.asleep();

@@ -368,6 +368,10 @@ pub struct Coupling {
     worked: Vec<usize>,
     spoils: Vec<Spoil>,
     shoves: Vec<Shove>,
+    /// Reusable column-chunk buffers for parallel wheel wading.
+    pub(crate) wade_rooms: Vec<Vec<Vec<crate::wade::Cell>>>,
+    #[cfg(test)]
+    pub(crate) wade_allocs: usize,
     /// Whether whoever meets the ground now has water around.
     pub(crate) wet_near: bool,
     pub(crate) skins: crate::skin::Skins,
@@ -406,6 +410,9 @@ impl Coupling {
             worked: Vec::new(),
             spoils: Vec::new(),
             shoves: Vec::new(),
+            wade_rooms: Vec::new(),
+            #[cfg(test)]
+            wade_allocs: 0,
             debris: Default::default(),
             shots: 0.,
             murk: Default::default(),
@@ -991,12 +998,13 @@ impl Coupling {
         let tile = self.map.sheet(spot.sheet);
         let point = tile.point(spot.cell);
         let [x, _, z] = point.relative_to(self.origin);
+        let y = wheel.rubber(x, z)?;
         let bed = if spot.sheet < self.map.patches.len() {
             tile.data[spot.cell].env.water.bed
         } else {
             self.map.height(point)
         };
-        wheel.rubber(x, z).map(|y| bed - self.origin.local[1] - y)
+        Some(bed - self.origin.local[1] - y)
     }
     /// Lugs that slip over the bed drag it along and out from under the tyre.
     /// Fast ones fling part of it through the air. The rest slides off them
@@ -1924,9 +1932,6 @@ impl Road for Coupling {
         vehicle: &mut rig::Vehicle,
         send: impl FnOnce(&mut rig::Vehicle, &mut Self),
     ) {
-        if self.guest.is_none() {
-            return send(vehicle, self);
-        }
         self.collect_contacts(vehicle, send);
     }
     fn roll(&mut self, c: Contact, wheel: Rolling, tread: Option<&Tread>) {

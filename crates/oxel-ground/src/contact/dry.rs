@@ -1,4 +1,4 @@
-//! As for a wake, prepare each guest wheel against the same ground and
+//! As for a wake, prepare each wheel against the same ground and
 //! commit in contact order. Only the raster depends on a read ahead of
 //! time. Ruts, shoulders and thrown grains always use the current bed.
 use super::{Bearing, Contact, Coupling, Location, Rolling, Split, Tread, add};
