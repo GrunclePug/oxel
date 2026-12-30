@@ -620,6 +620,8 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-bodies | `a_stacked_box_and_zero_push_keep_sleep` | A zero impulse does not wake a sleeping stack, while a real push wakes the upper box onto fresh ground after the base is removed. |
 | oxel-bodies | `a_drying_crate_rests_beside_a_moving_body` | A drying crate on wet ground settles beside an active neighbour without coat-film wakes and still responds to a real shove. |
 | oxel-bodies | `a_box_on_the_bed_ignores_a_ripple_but_rises_in_a_flood` | A grounded wet sleeper ignores ripples well below its bearing margin and wakes when rising water approaches uplift. |
+| oxel-bodies | `dry_sleepers_ignore_distant_swells_and_wake_for_flood_or_drain` | Dry sleepers straddling a tile boundary ignore global swells while dry, wake on flooding at 30, 60 and 144 Hz, and wet sleepers wake when a perched pool drains. |
+| oxel-bodies | `coarsened_tile_keeps_sleeper_asleep_and_wakes_on_edit` | Coarsening or evicting a distant tile leaves a dry sleeper asleep while an excavation beneath it still wakes and drops it on return to fine detail. |
 
 ## Animal calls
 

@@ -59,7 +59,10 @@ struct WaterWatch {
 }
 /// The ground under a sleeper, and the water around one that swims.
 struct Under {
-    bed: [f64; 5],
+    /// Ground spots under the sleeper's middle and corners, and their bilinear fine bed height.
+    bed: [(Location, Option<f64>); 5],
+    /// Ground serial when the sleeper was watched, used to spot edits made before first fine read.
+    since: u64,
     /// Lowest point of the sleeping body, m above the world origin. Used to ignore small
     /// ground changes far beneath a suspended rail while still waking it if ground rises up.
     low: f64,
@@ -68,10 +71,11 @@ struct Under {
     /// water has to rise in each to wake it.
     dry: Option<[(Cell, f64); 5]>,
 }
-/// Sleepers over one tile, and the last change of it that they know.
-#[derive(Default)]
+/// Sleepers over one tile, and the last fine (`level == 0`) change of it that they know.
 struct Watch {
-    stamp: u64,
+    stamp: Option<u64>,
+    /// Representative in-tile cell used to check whether the tile is resident at `level == 0`.
+    sample: Cell,
     sleepers: Vec<Slot>,
 }
 pub(crate) struct Bubble {
@@ -84,6 +88,8 @@ pub(crate) struct Bubble {
     watch: BTreeMap<Key, Watch>,
     /// What lay under each sleeper when it fell asleep.
     beds: BTreeMap<Slot, Under>,
+    /// Number of watched sleepers currently holding water (`Under::water.is_some()`).
+    wet_sleepers: usize,
     /// Land all bodies, from the lowest to the highest corner in m.
     bounds: [[f64; 2]; 2],
     /// The same of those that others move and that come close to each other here in
@@ -134,6 +140,7 @@ impl Bubble {
             floor: Floor::default(),
             watch: BTreeMap::new(),
             beds: BTreeMap::new(),
+            wet_sleepers: 0,
             bounds: NOWHERE,
             guests: NOWHERE,
             awake: vec![],
@@ -335,7 +342,10 @@ impl Bubble {
         }
     }
     fn forget(&mut self, slot: Slot) {
-        if self.beds.remove(&slot).is_some() {
+        if let Some(under) = self.beds.remove(&slot) {
+            if under.water.is_some() {
+                self.wet_sleepers -= 1;
+            }
             self.watch
                 .values_mut()
                 .for_each(|w| w.sleepers.retain(|s| *s != slot));
@@ -388,11 +398,13 @@ impl Bubble {
         }
         // Wider cells know nothing of what a sleeper displaces, and the water would
         // fall into the hole.
-        tiles.extend(
-            self.beds
-                .values()
-                .filter_map(|b| Some(b.water?.cell.map(|c| c >> 4))),
-        );
+        if self.wet_sleepers > 0 {
+            tiles.extend(
+                self.beds
+                    .values()
+                    .filter_map(|b| Some(b.water?.cell.map(|c| c >> 4))),
+            );
+        }
     }
     /// Those that were awake in the last tick.
     pub fn moved(&self) -> impl Iterator<Item = Slot> {
@@ -491,24 +503,6 @@ impl Bubble {
             }
         }
         for slot in std::mem::take(&mut self.strangers) {
-            if let Some(entry) = entries.get_mut(slot).filter(|e| e.lain)
-                && let Some(body) = self.world.bodies.get(entry.handle)
-            {
-                entry.lain = false;
-                let now = Motion::of(body);
-                let fall = out
-                    .gravity
-                    .at(place(now.at, self.origin), 0., out.over.from);
-                let weight = entry.weight.mass() * norm(fall);
-                entry.foot.seat = Seat::old(
-                    &entry.bases,
-                    weight,
-                    self.origin,
-                    out.land,
-                    now.turn,
-                    body.translation().to_array(),
-                );
-            }
             if let Some(entry) = entries.get_mut(slot).filter(|e| {
                 self.world
                     .bodies
@@ -567,8 +561,23 @@ impl Bubble {
                 let elapsed = (out.over.from.seconds() - since.seconds()).max(0.);
                 entry.solid.wet *= (-elapsed / out.friction.drying).exp();
             }
-            let body = &mut self.world.bodies[entry.handle];
+            let body = &self.world.bodies[entry.handle];
             let now = Motion::of(body);
+            if entry.lain {
+                entry.lain = false;
+                let fall = out
+                    .gravity
+                    .at(place(now.at, self.origin), 0., out.over.from);
+                let weight = entry.weight.mass() * norm(fall);
+                entry.foot.seat = Seat::old(
+                    &entry.bases,
+                    weight,
+                    self.origin,
+                    out.land,
+                    now.turn,
+                    body.translation().to_array(),
+                );
+            }
             if entry.frail.is_some() {
                 self.waves = true;
                 snap::stand(entry, &mut self.world, self.origin, out.land, out.motion);
@@ -1451,7 +1460,7 @@ impl Bubble {
         &mut self,
         slot: Slot,
         entry: &Entry,
-        land: &mut Land,
+        land: &Land,
         m: &crate::tuning::Motion,
         pull: f64,
     ) {
@@ -1539,56 +1548,79 @@ impl Bubble {
                 (at.cell, m.wake_swell + at.local[1].max(now))
             })
         });
-        let ground = bed(self.origin, land, low, high);
+        let ground = spots.map(|spot| {
+            let at = low_at(spot);
+            (at, bed_at(land, at))
+        });
+        self.forget(slot);
+        if water.is_some() {
+            self.wet_sleepers += 1;
+        }
         self.beds.insert(
             slot,
             Under {
                 bed: ground,
+                since: land.serial(),
                 low: low.y + self.origin.local[1],
                 water,
                 dry,
             },
         );
+        let tile_sample =
+            |tile: Key| [0, 1].map(|k| cell[k].clamp(tile[k] << 4, (tile[k] << 4) + 15));
         let edge = 0.2;
         let (first, last) = ([low.x - edge, low.z - edge], [high.x + edge, high.z + edge]);
         for tile in floor::tiles(self.origin, first, last) {
-            let watch = self.watch.entry(tile).or_default();
-            watch.stamp = land.stamp(tile);
+            let sample = tile_sample(tile);
+            let watch = self.watch.entry(tile).or_insert_with(|| Watch {
+                stamp: land.pool(sample).map(|_| land.stamp(tile)),
+                sample,
+                sleepers: Vec::new(),
+            });
             watch.sleepers.push(slot);
         }
-    }
-    /// Wake those whose ground has moved.
-    fn listen(&mut self, entries: &Entries, land: &mut Land, m: &crate::tuning::Motion) {
-        let mut stirred = Vec::new();
-        let mut swept = Vec::new();
-        self.watch.retain(|tile, watch| {
-            let now = land.stamp(*tile);
-            if now != watch.stamp {
-                watch.stamp = now;
-                stirred.extend(&watch.sleepers);
+        if let Some(w) = water {
+            let tile = w.cell.map(|c| c >> 4);
+            let watch = self.watch.entry(tile).or_insert_with(|| Watch {
+                stamp: land.pool(w.cell).map(|_| land.stamp(tile)),
+                sample: w.cell,
+                sleepers: Vec::new(),
+            });
+            if !watch.sleepers.contains(&slot) {
+                watch.sleepers.push(slot);
             }
-            if land.flows(*tile) || land.swells() {
-                swept.extend(watch.sleepers.iter().filter(|s| {
-                    let under = &self.beds[s];
-                    // Water that rises to it lifts it, or takes hold of it at least.
-                    let floods = under.dry.is_some_and(|spots| {
-                        let rises = |(cell, most)| {
-                            flood(land, cell, m.water_film).is_some_and(|now| now > most)
-                        };
-                        spots.into_iter().any(rises)
-                    });
-                    floods
-                        || under.water.is_some_and(|w| {
-                            let dry = !land.wet(w.cell.map(|c| c >> 4));
-                            let fast = land
-                                .pool(w.cell)
-                                .is_none_or(|p| p.flow[0].hypot(p.flow[1]) > w.drift);
-                            dry || fast
-                                || surface(land, w.cell)
-                                    .is_none_or(|now| (now - w.was).abs() > w.rise)
-                        })
-                }));
+        }
+    }
+    /// Wake those whose ground or water has changed.
+    fn listen(&mut self, entries: &mut Entries, land: &Land, m: &crate::tuning::Motion) {
+        let mut stirred = Vec::new();
+        let mut wet_check = Vec::new();
+        let mut swept = Vec::new();
+        let swells = land.swells();
+        let check_dryout = self.wet_sleepers > 0;
+        self.watch.retain(|tile, watch| {
+            if land.pool(watch.sample).is_some() {
+                let now = land.stamp(*tile);
+                if watch.stamp != Some(now) {
+                    let was_fine = watch.stamp.is_some();
+                    watch.stamp = Some(now);
+                    if !was_fine || now != 0 {
+                        stirred.extend(&watch.sleepers);
+                    }
+                }
             } else {
+                // Evicted or coarse tile: clear stamp so returning to fine detail
+                // re-checks any edits made while coarse without triggering weather reads.
+                watch.stamp = None;
+            }
+            // Only tiles with fine water can carry flows or swells to sleepers;
+            // dry tiles need zero wave or pool lookups.
+            let wet = land.wet(*tile);
+            if wet {
+                if swells || land.flows(*tile) {
+                    wet_check.extend(&watch.sleepers);
+                }
+            } else if check_dryout {
                 // A tile that dried completely stops flowing; wake sleepers still holding water.
                 swept.extend(watch.sleepers.iter().filter(|s| {
                     self.beds[s]
@@ -1598,6 +1630,34 @@ impl Bubble {
             }
             !watch.sleepers.is_empty()
         });
+        if !wet_check.is_empty() {
+            wet_check.sort_unstable();
+            wet_check.dedup();
+            for slot in wet_check {
+                let under = &self.beds[&slot];
+                // Water that rises to it lifts it, or takes hold of it at least.
+                let floods = under.dry.is_some_and(|spots| {
+                    let rises = |(cell, most)| {
+                        flood(land, cell, m.water_film).is_some_and(|now| now > most)
+                    };
+                    spots.into_iter().any(rises)
+                });
+                let wakes = floods
+                    || under.water.is_some_and(|w| {
+                        !land.wet(w.cell.map(|c| c >> 4))
+                            || land.pool(w.cell).is_none_or(|p| {
+                                p.flow[0].hypot(p.flow[1]) > w.drift
+                                    || (p.bed + p.depth + land.wave(w.cell).height - w.was).abs()
+                                        > w.rise
+                            })
+                    });
+                if wakes {
+                    swept.push(slot);
+                }
+            }
+        }
+        swept.sort_unstable();
+        swept.dedup();
         for slot in swept {
             self.world.wake_up(
                 entries.get(slot).expect("only members are watched").handle,
@@ -1607,24 +1667,45 @@ impl Bubble {
         stirred.sort_unstable();
         stirred.dedup();
         for slot in stirred {
-            let entry = entries.get(slot).expect("only members are watched");
-            let body = &self.world.bodies[entry.handle];
-            let boxes = body
-                .colliders()
-                .iter()
-                .map(|c| self.world.colliders[*c].compute_aabb());
-            let all = boxes
-                .reduce(|a, b| engine::BoundingVolume::merged(&a, &b))
-                .expect("a body without a form is not watched");
-            let now = bed(self.origin, land, all.mins, all.maxs);
-            let under = &self.beds[&slot];
-            let moved = now
-                .iter()
-                .zip(&under.bed)
-                .any(|(a, b)| (a - b).abs() > STIR);
-            let near_ground = entry.root().is_some()
-                || under.bed.iter().chain(&now).any(|&h| under.low <= h + 0.05);
-            if moved && near_ground {
+            let entry = entries.get_mut(slot).expect("only members are watched");
+            let under = self.beds.get_mut(&slot).expect("only watched are stirred");
+            let mut moved = false;
+            let mut near_ground = entry.root().is_some();
+            let mut newly_touched = false;
+            let mut any_missing = false;
+            for (at, was) in &mut under.bed {
+                // Only inspect resident fine cells so coarsened or evicted tiles
+                // never trigger procedural weather regeneration or false wakes.
+                let peak = match (bed_at(land, *at), *was) {
+                    (Some(now), Some(prev)) => {
+                        if (now - prev).abs() > STIR {
+                            moved = true;
+                        }
+                        prev.max(now)
+                    }
+                    (Some(now), None) => {
+                        *was = Some(now);
+                        if land.stamp(at.cell.map(|c| c >> 4)) >= under.since {
+                            newly_touched = true;
+                        }
+                        now
+                    }
+                    (None, Some(prev)) => {
+                        any_missing = true;
+                        prev
+                    }
+                    (None, None) => {
+                        any_missing = true;
+                        continue;
+                    }
+                };
+                if under.low <= peak + 0.05 {
+                    near_ground = true;
+                }
+            }
+            let undercut = entry.lain && newly_touched && !any_missing && !near_ground;
+            if (moved && near_ground) || undercut {
+                entry.lain = false;
                 self.world.wake_up(entry.handle, true);
             }
         }
@@ -2011,14 +2092,26 @@ fn surface(land: &Land, cell: Cell) -> Option<f64> {
 }
 /// The same where there is more than a film of it.
 fn flood(land: &Land, cell: Cell, water_film: f64) -> Option<f64> {
-    surface(land, cell).filter(|_| land.pool(cell).is_some_and(|p| p.depth > water_film))
+    land.pool(cell)
+        .filter(|p| p.depth > water_film)
+        .map(|p| p.bed + p.depth + land.wave(cell).height)
 }
-/// The ground under the middle and the corners of a box.
-fn bed(origin: Location, land: &mut Land, low: engine::Vector, high: engine::Vector) -> [f64; 5] {
-    land.meet(origin.translated(low.to_array()), |ground, local| {
-        let [x, _, z] = origin.relative_to(local);
-        spots(low, high).map(|[a, b]| ground.height(x + a, z + b))
-    })
+/// Bilinear solid surface height at `at` from resident fine (`level == 0`) tiles only.
+fn bed_at(land: &Land, at: Location) -> Option<f64> {
+    let [fx, fz] = [
+        at.local[0] / oxel_ground::CELL - 0.5,
+        at.local[2] / oxel_ground::CELL - 0.5,
+    ];
+    let [dx, dz] = [fx.floor() as i128, fz.floor() as i128];
+    let [tx, tz] = [fx - dx as f64, fz - dz as f64];
+    let c = [at.cell[0] + dx, at.cell[1] + dz];
+    let h00 = land.pool(c)?.bed;
+    let h10 = land.pool([c[0] + 1, c[1]])?.bed;
+    let h01 = land.pool([c[0], c[1] + 1])?.bed;
+    let h11 = land.pool([c[0] + 1, c[1] + 1])?.bed;
+    let h0 = h00 + (h10 - h00) * tx;
+    let h1 = h01 + (h11 - h01) * tx;
+    Some(h0 + (h1 - h0) * tz)
 }
 /// The middle and the corners of a box along X and Z.
 fn spots(low: engine::Vector, high: engine::Vector) -> [[f64; 2]; 5] {

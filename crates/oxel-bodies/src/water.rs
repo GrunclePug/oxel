@@ -239,13 +239,15 @@ impl Basin {
             };
             all.clone().for_each(|swim| self.take(&swim.holds));
         }
-        for &((cell, axis), j) in waves {
-            // Bodies have looked at all water around what they displace. The rest
-            // belongs to other bubbles.
-            if anew || self.tiles.contains_key(&cell.map(|c| c.div_euclid(SIDE))) {
-                let i = self.place(cell);
-                self.spots[i as usize].wave[axis] += j;
-                self.waved.push(i);
+        if anew || !self.tiles.is_empty() {
+            for &((cell, axis), j) in waves {
+                // Bodies have looked at all water around what they displace. The rest
+                // belongs to other bubbles.
+                if anew || self.tiles.contains_key(&cell.map(|c| c.div_euclid(SIDE))) {
+                    let i = self.place(cell);
+                    self.spots[i as usize].wave[axis] += j;
+                    self.waved.push(i);
+                }
             }
         }
         for swim in all {

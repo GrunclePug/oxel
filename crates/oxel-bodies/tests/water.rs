@@ -492,3 +492,138 @@ fn a_drum_floats_as_deep_on_the_moon() {
         "{here} s and {there} s"
     );
 }
+
+/// Dry sleepers straddling a tile boundary ignore global swells while their tiles stay dry,
+/// wake when water floods onto them at any frame rate, and wet sleepers wake when their
+/// pool drains away.
+#[test]
+fn dry_sleepers_ignore_distant_swells_and_wake_for_flood_or_drain() {
+    let dry = |_: [f64; 2]| Column {
+        hardness: 1.,
+        joints: 0.,
+        ..Column::default()
+    };
+    let wood = Solid::new(Shape::cuboid([0.4, 0.25, 0.4]), 1.).weighing(45.);
+    // Straddle the tile boundary at x = 16 * 9/64 = 2.25 m so the sleeper watches two tiles.
+    let seam = Location::new(2.25, 0.251, 0.);
+    let pour = Brush {
+        tool: Tool::PourWater,
+        radius: 6.,
+        strength: 1.,
+        ..Brush::default()
+    };
+    let corner = Location::new(-0.5, 0., -2.5);
+    for rate in [30_u32, 60, 144] {
+        let dt = 1. / f64::from(rate);
+        let mut world = Domain::new_box(dry, [[-0.75, -3.], [5.25, 3.]]);
+        let bodies = Bodies::join(&mut world);
+        let one = bodies.add(&mut world, wood.clone(), Pose::at(seam));
+        for _ in 0..rate * 4 {
+            world.step_empty(dt, seam);
+            if bodies.rests(&world, one) {
+                break;
+            }
+        }
+        assert!(
+            bodies.rests(&world, one),
+            "dry crate did not sleep at {rate} Hz"
+        );
+        // Inject a global swell wave field while the ground under the crate remains dry.
+        world.step_with(dt, seam, |ground, _, _| {
+            let n = 16;
+            let cells = vec![[0.15_f32, 0.]; n * n];
+            ground.waves().unwrap().give(&Gift {
+                chart: 0,
+                corner: [0, 0],
+                size: [n; 2],
+                cells: &cells,
+            });
+        });
+        assert!(
+            !world.swell().is_empty(),
+            "swell did not activate at {rate} Hz"
+        );
+        for _ in 0..rate {
+            world.step_empty(dt, seam);
+            assert!(
+                bodies.rests(&world, one),
+                "dry sleeper woke under a distant swell at {rate} Hz"
+            );
+        }
+        // Now flood the dry tiles under the crate: it must wake and float up.
+        let mut steps = 0;
+        while (world.sample(seam).water < 0.7 || world.sample(corner).water < 0.65)
+            && steps < rate * 6
+        {
+            world.brush(seam, pour, 0.05);
+            world.step_empty(dt, seam);
+            steps += 1;
+        }
+        for _ in 0..rate * 3 {
+            world.step_empty(dt, seam);
+        }
+        let depth = world.sample(seam).water;
+        assert!(
+            depth > 0.55,
+            "box did not fill to 0.55 m: depth={depth} m at {rate} Hz"
+        );
+        let up = height(&bodies, &world, one);
+        assert!(
+            up > 0.5,
+            "flooded sleeper rose only to {up} m in {depth} m of water at {rate} Hz"
+        );
+    }
+
+    // A wet sleeper in a perched pool must wake and settle to the bed once the pool drains.
+    let perched = |[x, _]: [f64; 2]| {
+        if x <= 1.8 {
+            Column {
+                height: 0.,
+                hardness: 1.,
+                joints: 0.,
+                water_level: Some(0.8),
+                ..Column::default()
+            }
+        } else if x <= 2.3 {
+            Column {
+                height: 1.0,
+                hardness: 0.05,
+                joints: 0.,
+                ..Column::default()
+            }
+        } else {
+            Column {
+                height: -2.0,
+                hardness: 1.,
+                joints: 0.,
+                ..Column::default()
+            }
+        }
+    };
+    let mut basin = Domain::new_box(perched, [[-2.0, -2.0], [5.0, 2.0]]);
+    let bodies = Bodies::join(&mut basin);
+    let at = Location::new(0., 0.7, 0.);
+    let floater = bodies.add(&mut basin, wood, Pose::at(at));
+    assert!(rests_in_time(&bodies, &mut basin, floater));
+    let before = height(&bodies, &basin, floater);
+    assert!(before > 0.65, "floater started too low: {before} m");
+    let dig = Brush {
+        tool: Tool::Excavate,
+        radius: 0.6,
+        strength: 1.,
+        ..Brush::default()
+    };
+    for _ in 0..60 {
+        basin.brush(Location::new(2.05, 0., 0.), dig, 0.2);
+        basin.step_empty(TICK, Location::ZERO);
+    }
+    for _ in 0..360 {
+        basin.step_empty(TICK, Location::ZERO);
+    }
+    let after = height(&bodies, &basin, floater);
+    assert!(
+        after < before - 0.25,
+        "draining pool left sleeper floating: before={before} m after={after} m water={}",
+        basin.sample(at).water
+    );
+}

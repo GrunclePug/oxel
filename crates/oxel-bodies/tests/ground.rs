@@ -980,3 +980,117 @@ fn laying_floor_and_plates_does_not_wake_untouched_sleepers_or_stall_sleep() {
         "excavating under sleeper must still wake it"
     );
 }
+
+/// Moving the focus away coarsens or evicts a far tile without waking a dry sleeper on it;
+/// when the tile returns to fine detail after an excavation under the sleeper, it wakes and drops.
+#[test]
+fn coarsened_tile_keeps_sleeper_asleep_and_wakes_on_edit() {
+    use oxel_ground::{Brush, Tool};
+    let bank = |[x, _]: [f64; 2]| Column {
+        height: 0.12 * x,
+        hardness: 0.2,
+        joints: 0.,
+        ..Column::default()
+    };
+    let mut world = Domain::new_empty(bank);
+    let bodies = Bodies::join(&mut world);
+    let spot = Location::new(0.4, 0., 0.4);
+    let base_y = world.sample(spot).height;
+    let stone = Solid::new(Shape::cuboid([0.3, 0.2, 0.3]), 2200.);
+    let sleeper = bodies.lay(&mut world, stone, at(0.4, base_y + 0.2, 0.4), false);
+    // Register the sleeper while the tile is resident at fine resolution.
+    for _ in 0..30 {
+        world.step_empty(TICK, Location::ZERO);
+    }
+    assert!(bodies.rests(&world, sleeper), "sleeper should start asleep");
+    // Move the focus 300 m away so tiles near the sleeper coarsen and evict.
+    let far = Location::new(300., 0., 0.);
+    for tick in 0..180 {
+        world.step_empty(TICK, far);
+        assert!(
+            bodies.rests(&world, sleeper),
+            "coarsening/evicting distant tile must not wake sleeper (tick {tick})"
+        );
+    }
+    // Return focus to the sleeper with no edits: it must remain asleep.
+    for tick in 0..30 {
+        world.step_empty(TICK, Location::ZERO);
+        assert!(
+            bodies.rests(&world, sleeper),
+            "returning to unedited tile must not wake sleeper (tick {tick})"
+        );
+    }
+    // Move far away again, then excavate beneath the sleeper and return.
+    for _ in 0..120 {
+        world.step_empty(TICK, far);
+    }
+    let cut = Brush {
+        tool: Tool::Excavate,
+        radius: 0.6,
+        strength: 0.8,
+        ..Brush::default()
+    };
+    world.brush(spot, cut, 0.5);
+    world.step_empty(TICK, far);
+    for _ in 0..60 {
+        world.step_empty(TICK, Location::ZERO);
+    }
+    let after_y = height(&world, &bodies, sleeper);
+    assert!(
+        after_y < base_y + 0.14,
+        "sleeper should wake and drop into excavation on return (before={}, after={after_y})",
+        base_y + 0.2
+    );
+    // Also verify laying a sleeper on an already-distant (coarse/unloaded) sloped tile
+    // stays asleep when focus arrives and still wakes on a subsequent excavation.
+    for _ in 0..120 {
+        world.step_empty(TICK, Location::ZERO);
+    }
+    let far_spot = Location::new(300.1, 0., 0.1);
+    let far_y = world.sample(far_spot).height;
+    let far_stone = Solid::new(Shape::cuboid([0.3, 0.2, 0.3]), 2200.);
+    let remote = bodies.lay(&mut world, far_stone, at(300.1, far_y + 0.2, 0.1), false);
+    for _ in 0..15 {
+        world.step_empty(TICK, Location::ZERO);
+    }
+    assert!(
+        bodies.rests(&world, remote),
+        "remote sleeper on coarse slope should stay asleep"
+    );
+    for tick in 0..45 {
+        world.step_empty(TICK, far_spot);
+        assert!(
+            bodies.rests(&world, remote),
+            "refining sloped tile under laid sleeper must not wake it (tick {tick})"
+        );
+    }
+    world.brush(far_spot, cut, 0.5);
+    for _ in 0..60 {
+        world.step_empty(TICK, far_spot);
+    }
+    let remote_after = height(&world, &bodies, remote);
+    assert!(
+        remote_after < far_y + 0.14,
+        "remote sleeper should wake and drop on later excavation (before={}, after={remote_after})",
+        far_y + 0.2
+    );
+    // Excavating beneath a coarse-laid sleeper *before* focus ever reaches it must also wake it.
+    let pre_spot = Location::new(-300.1, 0., 0.1);
+    let pre_y = world.sample(pre_spot).height;
+    let pre_stone = Solid::new(Shape::cuboid([0.3, 0.2, 0.3]), 2200.);
+    let pre_cut = bodies.lay(&mut world, pre_stone, at(-300.1, pre_y + 0.2, 0.1), false);
+    for _ in 0..10 {
+        world.step_empty(TICK, far_spot);
+    }
+    assert!(bodies.rests(&world, pre_cut));
+    world.brush(pre_spot, cut, 0.6);
+    for _ in 0..60 {
+        world.step_empty(TICK, pre_spot);
+    }
+    let pre_after = height(&world, &bodies, pre_cut);
+    assert!(
+        pre_after < pre_y + 0.14,
+        "coarse-laid sleeper excavated before focus arrival should wake and drop (before={}, after={pre_after})",
+        pre_y + 0.2
+    );
+}
