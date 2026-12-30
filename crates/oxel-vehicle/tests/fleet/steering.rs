@@ -188,6 +188,7 @@ fn a_supporting_boot_supplies_its_shape_and_the_same_load() {
     struct Soil {
         floor: Plain,
         feet: usize,
+        size: [f64; 2],
     }
     impl Ground for Soil {
         fn sample(&self, x: f64, z: f64) -> Surface {
@@ -197,9 +198,19 @@ fn a_supporting_boot_supplies_its_shape_and_the_same_load() {
             self.floor.apply(contact);
         }
         fn apply_shape(&mut self, c: Contact, shape: &Underside) {
-            assert!(c.wheel.is_none() && c.normal_load > 0.);
-            assert_eq!(shape.at(c.length * 0.5, 0.).unwrap().away, 0.);
-            assert_eq!(shape.at(0., c.width * 0.5).unwrap().away, 0.);
+            assert!(c.normal_load > 0.);
+            let [length, width] = self.size;
+            assert_eq!(c.width, width);
+            assert!(c.length == 0.5 * length || c.length == 0.25 * length);
+            let relief = (0..40).map(|k| {
+                let z = (f64::from(k) / 40. - 0.5) * c.length;
+                shape.at(z, 0.1 * c.width).map_or(0., |p| p.groove)
+            });
+            assert!(relief.fold(0., f32::max) > 0.001, "no tread in the print");
+            assert!(
+                shape.at(0.48 * c.length, 0.45 * c.width).unwrap().away > 0.,
+                "a work boot has rounded ends"
+            );
             self.feet += 1;
             self.apply(c);
         }
@@ -209,7 +220,14 @@ fn a_supporting_boot_supplies_its_shape_and_the_same_load() {
         let mut plain = Plain::default();
         let mut soft = Soil::default();
         let mut a = rolling(0., &plain);
-        let mut b = rolling(0., &plain);
+        let mut build = fleet::motorcycle();
+        let boot = Arc::make_mut(&mut build).rider.as_mut().unwrap();
+        if hz == 60 {
+            (boot.sole, boot.boot) = (0.27, 0.10);
+        }
+        soft.size = [boot.sole, boot.boot];
+        a.rebuild(build);
+        let mut b = a.clone();
         let dt = 1. / f64::from(hz);
         for _ in 0..hz {
             let input = go(-1., 0.2);
@@ -300,6 +318,54 @@ fn a_powered_bend_balances_on_the_shoulder_of_both_tyres() {
                 (43.5..=51.).contains(&bank) && (bank - held).abs() < 7. && pull > 0.,
                 "{speed} m/s at {hz} Hz: leans {bank}°, balances at {held}°, pulls {pull} N"
             );
+        }
+    }
+}
+
+/// A braking rider brings one boot out over time, and does not change legs
+/// or pick that foot back up as the last few newtons of brake load settle.
+#[test]
+fn locking_both_wheels_keeps_one_foot_down_across_a_slope() {
+    for hz in [30, 60, 144] {
+        let dt = 1. / f64::from(hz);
+        for grade in [-0.12, 0., 0.12] {
+            let mut road = Slope(grade);
+            let mut v = rolling(3., &Plain::default());
+            let mut previous = v.feet();
+            let mut planted = None;
+            for i in 0..4 * hz {
+                v.step(
+                    dt,
+                    Controls {
+                        handbrake: true,
+                        ..brake()
+                    },
+                    &mut road,
+                );
+                let out = v.feet();
+                for k in 0..2 {
+                    assert!(
+                        (out[k] - previous[k]).abs() < 6. * dt,
+                        "grade {grade} at {hz} Hz: {previous:?} to {out:?}"
+                    );
+                }
+                previous = out;
+                if i < 2 * hz {
+                    continue;
+                }
+                let foot = usize::from(out[1] > out[0]);
+                assert!(
+                    out[foot] > 0.95 && out[1 - foot] < 0.05 && !v.fallen,
+                    "grade {grade} at {hz} Hz: {out:?}, lean {:?}",
+                    v.lean()
+                );
+                let sole = v.feels.soles[foot].expect("a planted foot keeps its target");
+                if let Some((side, old)) = planted {
+                    assert_eq!(side, foot);
+                    assert!(norm(sub(old, sole)) < dt);
+                }
+                planted = Some((foot, sole));
+            }
         }
     }
 }
@@ -402,6 +468,36 @@ fn grip_runs_out_before_the_ignition_in_a_washout() {
             "{hz} Hz: {:?}",
             v.lean()
         );
+    }
+}
+
+/// The rider must be able to finish a stop from road speed and set
+/// one foot down even when the rear wheel starts to lift.
+#[test]
+fn braking_both_wheels_from_road_speed_ends_on_one_boot() {
+    for hz in [30, 60, 144] {
+        for grade in [-0.12, 0., 0.12] {
+            let mut v = rolling(10., &Plain::default());
+            let mut road = Slope(grade);
+            let stop = Controls {
+                handbrake: true,
+                tyre: oxel_vehicle::TyreKind::AllTerrain,
+                ..brake()
+            };
+            for _ in 0..4 * hz {
+                v.step(1. / f64::from(hz), stop, &mut road);
+            }
+            let feet = v.feet();
+            assert!(
+                v.speed() < 0.05
+                    && !v.fallen
+                    && v.up()[1] > 0.95
+                    && (feet[0] - feet[1]).abs() > 0.95,
+                "{hz} Hz on grade {grade}: {:?}, {feet:?}, speed {}",
+                v.up(),
+                v.speed()
+            );
+        }
     }
 }
 

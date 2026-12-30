@@ -79,6 +79,7 @@ pub fn decode(bytes: &[u8]) -> io::Result<(Vehicle, Parking)> {
     let (mut v, parked): (Vehicle, Parking) = state::decode(*b"RIGS", VERSION, bytes)?;
     check(&v)?;
     v.moulds = v.build.mounts.iter().map(|m| Mould::of(&m.tyre)).collect();
+    v.fit_rider();
     Ok((v, parked))
 }
 

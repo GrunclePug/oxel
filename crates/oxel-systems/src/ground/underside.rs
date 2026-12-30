@@ -34,6 +34,22 @@ pub struct Under {
 }
 
 impl Underside {
+    /// Area in contact, in m². Integrate the underside over a small
+    /// deflection of the rubber. The grooves and arch carry no load
+    /// until the surface has reached them.
+    pub(crate) fn bearing(&self, give: f64) -> f64 {
+        match &self.0 {
+            Form::Block { half } => (2. * half[0]) * (2. * half[1]),
+            Form::Grid(grid) => {
+                let parts = grid
+                    .points
+                    .iter()
+                    .filter(|p| p.away <= 0.)
+                    .map(|p| (1. - f64::from(p.rise + p.groove) / give).clamp(0., 1.));
+                parts.sum::<f64>() * Self::PITCH.powi(2)
+            }
+        }
+    }
     /// Metres between two points of a shape that is sampled.
     const PITCH: f64 = 0.005;
     /// How far around the outline distances are known, metres.

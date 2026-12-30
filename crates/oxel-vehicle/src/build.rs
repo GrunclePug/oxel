@@ -684,9 +684,9 @@ params! {
         /// Additional speed ratio at which the throttle closes completely.
         pub flare_span: f64 = 0.4, "flare range" [0.05..=2., "", 0.05];
         /// Length of the contact on the ground.
-        pub sole: f64 = 0.27, "sole length" [0.1..=0.4, "m", 0.01];
+        pub sole: f64 = oxel_systems::person::boot::SOLE[0], "sole length" [0.1..=0.4, "m", 0.01];
         /// Width of the contact on the ground.
-        pub boot: f64 = 0.1, "sole width" [0.04..=0.2, "m", 0.01];
+        pub boot: f64 = oxel_systems::person::boot::SOLE[1], "sole width" [0.04..=0.2, "m", 0.01];
         /// Beyond this lean, lying on the frame trips the ignition switch.
         pub falls: f64 = 1.1, "falls from" [0.3..=1.5, unit::DEGREE, unit::DEGREE.one];
         /// How fast they push it back with their feet.
@@ -815,10 +815,11 @@ impl Build {
             r.cares,
             r.rolls,
             r.flare_span,
-            r.sole,
-            r.boot,
         ];
         let sizes = sizes.iter().all(|&v| v > 0.)
+            // The sole is sampled on a grid when fitting a saved rider.
+            && (0.01..=0.5).contains(&r.sole)
+            && (0.01..=0.5).contains(&r.boot)
             && r.minds >= 0.
             && r.throws >= 0.
             && r.boldest >= 1.

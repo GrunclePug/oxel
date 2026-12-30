@@ -153,6 +153,9 @@ impl Touch {
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Person {
     pub build: Build,
+    /// The stature used to fit this skeleton, on foot or in the saddle.
+    #[serde(skip)]
+    pub stature: crate::skeleton::Stature,
     /// How the upper body moves on top of the steps.
     pub manner: Manner,
     /// How they set their feet and keep their balance.
@@ -354,6 +357,8 @@ impl Params for Person {
         static GROUP: Spec = Spec::new("", "");
         to.group("body", |to| {
             self.build.walk(&Build::default(), &GROUP, to);
+            self.stature
+                .walk(&crate::skeleton::Stature::default(), &GROUP, to);
         });
         to.group("steps", |to| {
             self.habit.walk(&Habit::default(), &GROUP, to);
@@ -379,6 +384,7 @@ impl Person {
     pub fn new(at: Location, yaw: f64) -> Self {
         let mut person = Self {
             build: Build::default(),
+            stature: crate::skeleton::Stature::default(),
             manner: Manner::default(),
             habit: Habit::default(),
             effort: Effort::default(),
@@ -699,7 +705,7 @@ pub(crate) const STAND: f64 = 0.95;
 pub(crate) const LEG: f64 = 0.867;
 /// The same with the knee bent as far as people do on a high step.
 pub(crate) const FOLDED: f64 = 0.366;
-pub(crate) const ANKLE: f64 = 0.099;
+pub(crate) const ANKLE: f64 = oxel_systems::person::ANKLE[1];
 /// Half the distance between the feet across the way.
 pub(crate) const HALF: f64 = 0.066;
 
@@ -720,7 +726,7 @@ pub(crate) fn between(a: f64, b: f64) -> f64 {
     (b - a + PI).rem_euclid(TAU) - PI
 }
 /// The ankle is this far behind the middle of the sole.
-pub(crate) const BEHIND: f64 = 0.0745;
+pub(crate) const BEHIND: f64 = oxel_systems::person::boot::BEHIND;
 /// The most that the foot tips up on its ball, radians. That lifts the ankle by
 /// 0.053 m and brings it forward by 0.181 m.
 pub(crate) const TIPTOE: f64 = 1.25;

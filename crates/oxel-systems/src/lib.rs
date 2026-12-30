@@ -49,6 +49,7 @@ mod keep;
 mod ladder;
 pub mod math;
 pub mod params;
+pub mod person;
 pub mod pieces;
 mod shared;
 pub mod skin;

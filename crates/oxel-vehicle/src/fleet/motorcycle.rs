@@ -15,6 +15,8 @@ use std::sync::{Arc, LazyLock};
 /// See [`super`]. All of it with a rider of 75 kg is 0.78 m high, an estimate from bikes
 /// that somebody weighed, and bears on its wheels with 47 and 53 %.
 pub const MIDDLE: Vec3 = [0., 0.853, -0.029];
+/// Pelvis at the saddle, from the seat marker in the model.
+pub const SEAT: Vec3 = [0., 0.985 - MIDDLE[1], -0.32 - MIDDLE[2]];
 /// Half the wheelbase.
 const HALF: f64 = 0.775;
 /// Of the machine without wheels, 164 kg, and the rider.
@@ -93,9 +95,11 @@ fn build() -> Build {
         spring,
         tyre: FRONT,
         // With the lower legs of the fork, the brakes and the axle.
+        // Sized to the Cycle World Ténéré 700 60–0 mph stop (44.07 m) without
+        // flipping over the front when both brakes are held.
         mass: 16.,
         inertia: 0.75,
-        brake: 950.,
+        brake: 700.,
         arch: 0.,
     };
     // The end of the swingarm goes down and a little ahead.

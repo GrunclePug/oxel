@@ -554,6 +554,7 @@ impl Game {
                             world,
                             &pose,
                             row.driver.is_some() || swimming,
+                            dt,
                         )
                     };
                     shown.placed = placed(row.id);
@@ -604,9 +605,11 @@ fn seats(craft: &mut dyn Craft, hull: &GuestRow, rows: &[GuestRow]) {
     craft.aboard(crew, places, swimmer);
 }
 
-fn guest(craft: &mut dyn Craft, world: &Domain, pose: &Pickup, manned: bool) -> Shown {
+fn guest(craft: &mut dyn Craft, world: &Domain, pose: &Pickup, manned: bool, dt: f64) -> Shown {
     craft.follow(pose, 0., 1.);
-    if !manned {
+    if manned {
+        craft.seat_rider(world, dt);
+    } else {
         craft.steer(None, 0.);
     }
     let mut shown = craft.show(world);
@@ -686,10 +689,43 @@ mod tests {
             hubs: vec![],
             asleep: false,
         };
-        let driving = guest(sedan.as_mut(), &world, &pose, true);
+        let driving = guest(sedan.as_mut(), &world, &pose, true, 0.);
         assert!(!driving.seated.is_empty() && !driving.lights.is_empty());
-        let parked = guest(sedan.as_mut(), &world, &pose, false);
+        let parked = guest(sedan.as_mut(), &world, &pose, false, 0.);
         assert!(parked.seated.is_empty() && parked.lights.is_empty());
+    }
+
+    #[test]
+    fn a_remote_bike_sets_the_lower_boot_on_the_ground_without_digging() {
+        use oxel_walker::skeleton::Joint;
+        for hz in [30, 60, 144] {
+            for side in [-1., 1.] {
+                let mut bike = (Card::find("motorcycle").unwrap().build)();
+                let world = Domain::new_empty(|_: [f64; 2]| oxel_ground::Column::default());
+                let pose = Pickup {
+                    at: Location::new(0., oxel_vehicle::fleet::MOTORCYCLE_MIDDLE[1], 0.),
+                    turn: DQuat::from_rotation_z(-side * 0.06).to_array(),
+                    velocity: [0.; 3],
+                    hubs: vec![],
+                    asleep: false,
+                };
+                for _ in 0..hz / 2 {
+                    guest(bike.as_mut(), &world, &pose, true, 1. / f64::from(hz));
+                }
+                let shown = guest(bike.as_mut(), &world, &pose, true, 1. / f64::from(hz));
+                let who = &shown.seated[0];
+                let toes = [Joint::ToesL, Joint::ToesR].map(|j| {
+                    let at = who.place.translated(who.joints[j as usize].at);
+                    at.local[1] - world.sample(at).height
+                });
+                let foot = usize::from(side < 0.);
+                assert!(
+                    (toes[foot] - 0.045).abs() < 0.02 && toes[1 - foot] > 0.25,
+                    "{hz} Hz, side {side}, heights {toes:?}"
+                );
+                assert!(world.imprints().is_empty());
+            }
+        }
     }
 
     #[test]

@@ -25,6 +25,10 @@ impl Seat {
     /// How far the middle of each hand stays away from what it is to hold.
     pub fn gaps(&self) -> [f64; 2] {
         let pose = sit(Location::ZERO, DQuat::IDENTITY, self);
+        self.gaps_in(&pose)
+    }
+
+    pub(crate) fn gaps_in(&self, pose: &Pose) -> [f64; 2] {
         std::array::from_fn(|side| {
             let at = |joint: Joint| DVec3::from_array(pose.joints[joint as usize + side].at);
             let way = (at(Joint::Middle1L) - at(Joint::HandL)).normalize();
@@ -37,8 +41,9 @@ impl Seat {
 /// From the wrist to the middle of a closed hand, along it and out of the palm.
 const PALM: [f64; 2] = [0.085, 0.03];
 /// From the ball of the foot down to the sole.
-const SOLE: f64 = 0.045;
+const SOLE: f64 = oxel_ground::systems::person::BALL[1];
 
+#[cfg(test)]
 fn head(joint: usize) -> DVec3 {
     DVec3::from_array(PERSON.heads[joint])
 }
@@ -68,15 +73,30 @@ fn bend(root: DVec3, end: DVec3, [upper, lower]: [f64; 2], pole: DVec3) -> [DVec
 
 /// `at` is where the vehicle counts from and `turn` how it stands in the world.
 pub fn sit(at: Location, turn: DQuat, seat: &Seat) -> Pose {
+    fit(at, turn, seat, None)
+}
+
+pub(crate) fn fit(
+    at: Location,
+    turn: DQuat,
+    seat: &Seat,
+    stance: Option<&oxel_vehicle::rigid::Stance>,
+) -> Pose {
     use Joint::*;
+    let size = stance.map_or(1., |s| s.person.scale());
+    let head = |joint| DVec3::from_array(PERSON.fitted(joint, size));
     let mut places = [DVec3::ZERO; JOINTS];
     let mut turns = [DQuat::IDENTITY; JOINTS];
     let [ahead, aside] = seat.leans;
     let trunk =
         |share: f64| DQuat::from_rotation_z(-aside * share) * DQuat::from_rotation_x(ahead * share);
-    // The back gets rounder from the hips up.
+    // The back gets rounder from the hips up. On a motorcycle saddle the
+    // pelvis stays level with the seat while the upper trunk counter-leans.
+    let hip = 0.35;
+    let pelvis = DQuat::from_rotation_z(if stance.is_some() { 0. } else { -aside * hip })
+        * DQuat::from_rotation_x(ahead * hip);
     let bones = [
-        (Pelvis, Pelvis, trunk(0.35)),
+        (Pelvis, Pelvis, pelvis),
         (Spine, Pelvis, trunk(0.7)),
         (Chest, Spine, trunk(1.)),
         (Neck, Chest, trunk(0.75)),
@@ -142,7 +162,16 @@ pub fn sit(at: Location, turn: DQuat, seat: &Seat) -> Pose {
         places[thigh] = places[hips] + turns[hips] * (head(thigh) - head(hips));
         let lengths = [bone(thigh, shin).length(), bone(shin, foot).length()];
         let stands = DQuat::from_rotation_y(left * 0.12) * DQuat::from_rotation_x(seat.toes[side]);
-        let ball = seat.feet[side] + stands * (DVec3::Y * SOLE);
+        let (stands, toe) = stance.map_or((stands, stands), |s| {
+            let f = s.feet[side];
+            let normal = DVec3::from_array(f.normal);
+            let forward = DVec3::from_array(f.forward);
+            let flat = DQuat::from_mat3(&DMat3::from_cols(normal.cross(forward), normal, forward));
+            let ankle = flat * DQuat::from_rotation_x(f.pitch);
+            // The boot flexes at the ball. The toe stays on the road as the heel rises.
+            (stands.slerp(ankle, f.out), stands.slerp(flat, f.out))
+        });
+        let ball = seat.feet[side] + toe * (DVec3::Y * SOLE);
         let ankle = ball - stands * bone(foot, toes);
         let knee = DVec3::new(left * 0.25, 0.5, 1.);
         let [middle, end] = bend(places[thigh], ankle, lengths, knee);
@@ -155,7 +184,7 @@ pub fn sit(at: Location, turn: DQuat, seat: &Seat) -> Pose {
         turns[shin] = onto([bone(shin, foot), DVec3::X], [end - middle, hinge]);
         turns[foot] = stands;
         places[toes] = places[foot] + stands * bone(foot, toes);
-        turns[toes] = stands;
+        turns[toes] = toe;
     }
     Pose {
         place: at,

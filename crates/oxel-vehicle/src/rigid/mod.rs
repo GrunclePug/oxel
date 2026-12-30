@@ -25,7 +25,7 @@ pub use park::Parking;
 mod power;
 pub use power::Power;
 mod rider;
-pub use rider::Feels;
+pub use rider::{Feels, Foot, Stance};
 mod road;
 mod rubber;
 pub use road::{Lent, Obstacles, PLATE_PRESSURES, Road, Rolling, SolidHit};
@@ -345,6 +345,9 @@ pub struct Vehicle {
     pub pedal: Pedal,
     /// What a [`Rider`](crate::build::Rider) has felt so far.
     pub feels: Feels,
+    /// A rider's current reach and motion. Rebuilt from the rig on load.
+    #[serde(skip)]
+    pub stance: Option<Box<Stance>>,
     /// It lies on its side and nobody holds it any more. Only a vehicle with a
     /// [`Rider`](crate::build::Rider) falls.
     pub fallen: bool,
@@ -391,6 +394,7 @@ impl Vehicle {
             pressed: false,
             pedal: help::Pedal::default(),
             feels: Feels::default(),
+            stance: None,
             fallen: false,
             tyre: TyreKind::default(),
             carriage: None,
@@ -400,6 +404,7 @@ impl Vehicle {
             distant: false,
             build,
         };
+        v.fit_rider();
         v.sync_wheels();
         v
     }
@@ -431,6 +436,7 @@ impl Vehicle {
         }
         self.power.refit(&build);
         self.build = build;
+        self.fit_rider();
         self.sync_wheels();
     }
     pub fn spawn(x: f64, z: f64, yaw: f64, ground: &impl Road) -> Self {
@@ -568,6 +574,9 @@ impl Vehicle {
             Some(carriage) => Self::on_carriage(x, z, carriage, ground),
             None => Self::new(self.build.clone()).put(x, z, yaw, ground),
         };
+        if let (Some(new), Some(old)) = (&mut v.stance, &self.stance) {
+            new.person = old.person;
+        }
         v.first = self.first;
         v.tyre = self.tyre;
         v.body_coat = self.body_coat;
