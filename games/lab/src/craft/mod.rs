@@ -493,7 +493,9 @@ impl Shown {
     }
     /// Nobody gets out of a ship that does not stand on its own ground.
     pub fn sealed(&self) -> bool {
-        self.flight.as_ref().is_some_and(|f| !f.stands || f.away)
+        self.flight
+            .as_ref()
+            .is_some_and(|f| !f.stands || f.away || f.waits)
     }
     /// The moment at `t` from the tick `self` to the tick `next`.
     pub fn towards(&self, next: &Self, t: f64) -> Self {

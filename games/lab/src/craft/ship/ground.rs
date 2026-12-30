@@ -146,6 +146,10 @@ impl Below {
             map,
         }
     }
+    /// Whether the ground that this ship needs where it is differs from the one here.
+    pub fn waits(&self, f: &Flight) -> bool {
+        f.sky.planet(f.about()).relief.is_some() && self.at(f.pose().place) != self.here
+    }
     /// Another ground, once it needs one and that is there. Nobody ever waits for it:
     /// until then [`Firm`] bears the ship.
     pub fn change(&mut self, f: &Flight) -> Option<Move> {

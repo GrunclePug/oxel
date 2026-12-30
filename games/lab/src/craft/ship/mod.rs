@@ -175,6 +175,9 @@ pub struct Dials {
     /// far below to be seen.
     pub ground: u32,
     pub away: bool,
+    /// The ground that belongs to this place is still being made. Far from the
+    /// middle of a map that is another one on the same chart.
+    pub waits: bool,
     /// From the middle of the planet to its sea, m.
     pub radius: f64,
     pub mass: f64,
@@ -193,7 +196,8 @@ pub struct Dials {
     pub heading: f64,
     pub legs: bool,
     pub stages: usize,
-    /// It stands with its engines off. Opening the door also requires `!away`.
+    /// It stands with its engines off. Opening the door also requires `!away`
+    /// and `!waits`.
     pub stands: bool,
     pub about: &'static str,
     pub warp: f64,
@@ -804,6 +808,7 @@ impl Vessel {
             time: f.time,
             ground: self.below.here.chart,
             away: chart != self.below.here.chart || i.height > FAR,
+            waits: self.below.waits(f),
             nose: f.nose,
             auto: self.auto.is_some(),
             auto_phase: self.auto.as_ref().map(Auto::phase),
@@ -1381,6 +1386,29 @@ mod tests {
         h.field.step(TICK);
         let report = h.field.state();
         assert!(report.crafts[report.helm].card.is_person());
+    }
+
+    /// Far from its middle the map ends on the same chart, and the land of the planet
+    /// takes over. Whoever got out before it was there stood on the wrong one.
+    #[test]
+    fn the_hatch_waits_for_the_ground_past_the_end_of_the_map() {
+        let hands = Hands::on("meadow", "lander");
+        let (world, meadow) = (&hands.field.world, hands.field.report.site.crafts().nth(1));
+        for (out, waits) in [(0., false), (3500., true)] {
+            let mut v = Vessel::new(&LANDER_MADE);
+            let place = meadow.unwrap().1.translated([out, 0., 0.]);
+            v.settle(home::home(), world, place, 0.);
+            v.flight.as_mut().unwrap().ship.asleep = true;
+            let shown = v.show(world);
+            let dials = shown.flight.as_ref().unwrap();
+            assert!(dials.stands && !dials.away, "{out} m: {dials:?}");
+            assert_eq!((dials.waits, shown.sealed()), (waits, waits), "{out} m");
+            v.below.here.map = !waits;
+            assert!(
+                !v.show(world).sealed(),
+                "{out} m: the right ground is there"
+            );
+        }
     }
 
     /// It stayed rough until the next start of the game.

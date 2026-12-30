@@ -612,6 +612,7 @@ mod tests {
             time: Time(0),
             ground: 0,
             away: true,
+            waits: false,
             radius: 6371e3,
             mass: 50_000.,
             has_sea: false,
