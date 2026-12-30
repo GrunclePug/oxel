@@ -2848,6 +2848,8 @@ impl Coat {
                 lump.area += here.area;
             }
         };
+        let bound_water =
+            (weight(tile.heaps[Stuff::Water as usize][i]) as f32 * per - state.free).max(0.);
         if state.free > 0. && (hanging || at_edge || (pins == 0. && !slips)) {
             let pull = if at_edge { speed } else { out };
             let [drop, hangs] = drips(pull);
@@ -2897,7 +2899,7 @@ impl Coat {
                 let stock = tile.stock(i, per);
                 for (k, &kg) in stock.kg.iter().enumerate() {
                     let all = if k == Stuff::Water as usize {
-                        kg - state.free
+                        bound_water.min(kg)
                     } else {
                         kg
                     };

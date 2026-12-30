@@ -1059,3 +1059,50 @@ fn fresh_water_does_not_pay_for_prior_sleep() {
         after * 1e3,
     );
 }
+
+/// Breaking a mud clod on the same step that excess free water drips must
+/// compute the clod's bound water share from the pre-drip bound stock.
+#[test]
+fn breaking_and_dripping_clod_keeps_its_bound_water_share() {
+    let surf = surface(&Mesh::block([0.08, 0.02, 0.08], 0.04), 0.02);
+    let air = Air {
+        humidity: 1.,
+        ..Air::default()
+    };
+    let pull = Motion {
+        pull: [0., -200., 0.],
+        ..Motion::default()
+    };
+    let run = |water_kg_m2: f32| {
+        let mut coat = Coat::new(surf.clone(), Base::PAINT);
+        coat.spread(Stuff::Mud, 2., 0.5, |p| p[1] < 0.);
+        coat.spread(Stuff::Water, water_kg_m2, 1., |p| p[1] < 0.);
+        let mut gone = Vec::new();
+        coat.step(&pull, &air, 1. / 60., &mut gone);
+        let mut drip_water = 0u64;
+        let mut clod_water = 0u64;
+        let mut clod_mud = 0u64;
+        for p in gone {
+            let mud = u64::from(p.steps[Stuff::Mud as usize]);
+            let water = u64::from(p.steps[Stuff::Water as usize]);
+            if mud > 0 {
+                clod_mud += mud;
+                clod_water += water;
+            } else {
+                drip_water += water;
+            }
+        }
+        (drip_water, clod_water, clod_mud)
+    };
+    let (no_drip_w, ref_w, ref_m) = run(1.60);
+    let (drip_w, got_w, got_m) = run(2.30);
+    assert_eq!(no_drip_w, 0, "reference run must not drip");
+    assert!(drip_w > 0, "wet run must drip free water on the same step");
+    assert!(ref_m > 0 && got_m > 0, "both runs must break mud clods");
+    let ref_ratio = ref_w as f64 / ref_m as f64;
+    let got_ratio = got_w as f64 / got_m as f64;
+    assert!(
+        got_ratio >= 0.98 * ref_ratio,
+        "clod bound-water share dropped from {ref_ratio:.4} to {got_ratio:.4} while dripping"
+    );
+}
