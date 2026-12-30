@@ -348,10 +348,11 @@ pub fn finish_dip(
     dt: f64,
     prep: PreparedDip,
 ) -> Dipped {
-    let mut books = Dipped::default();
     if prep.skip {
-        return books;
+        return Dipped::default();
     }
+    let mut took = [0u64; STUFFS];
+    let mut gave = [0u64; STUFFS];
     let surface = coat.surface().clone();
     let mut floor = std::mem::take(&mut coat.floor);
     let mut dipped = std::mem::take(&mut coat.dipped);
@@ -380,7 +381,8 @@ pub fn finish_dip(
             soaked,
             rot,
             span,
-            books: &mut books,
+            took: &mut took,
+            gave: &mut gave,
             touched: &mut touched,
             state_cache: &mut state_cache,
         };
@@ -503,7 +505,11 @@ pub fn finish_dip(
     floor.extra_nearby = extra_nearby;
     floor.extra_crossings = extra_crossings;
     (coat.floor, coat.dipped) = (floor, dipped);
-    books
+    let unit = surface.unit();
+    Dipped {
+        took: took.map(|s| s as f64 * unit),
+        gave: gave.map(|s| s as f64 * unit),
+    }
 }
 
 fn remember(coat: &mut Coat, end: &Motion, bed: &impl Bed) {
@@ -702,15 +708,20 @@ impl Floor {
             bed.under(at)
         }
     }
-    /// An empty column inside the grid still counts as a cache hit.
+    /// Grid column index for `at`, if a regular grid covers it.
     #[inline]
-    fn column(&self, at: Vec3) -> Option<&Option<Under>> {
+    fn cell_key(&self, at: Vec3) -> Option<usize> {
         let g = self.grid?;
         let [x, z] = [0, 1].map(|n| (at[2 * n] - g.low[n]) * g.inv_side);
         if x < 0. || z < 0. || x >= g.count[0] as f64 || z >= g.count[1] as f64 {
             return None;
         }
-        Some(&self.columns[z as usize * g.count[0] + x as usize])
+        Some(z as usize * g.count[0] + x as usize)
+    }
+    /// An empty column inside the grid still counts as a cache hit.
+    #[inline]
+    fn column(&self, at: Vec3) -> Option<&Option<Under>> {
+        self.cell_key(at).map(|k| &self.columns[k])
     }
     /// Every cached column touched by this piece must contain its entire
     /// height between the bed and the free surface. A bank or missing cell
@@ -989,7 +1000,8 @@ struct Hand<'a> {
     soaked: f32,
     rot: [Vec3; 3],
     span: f64,
-    books: &'a mut Dipped,
+    took: &'a mut [u64; STUFFS],
+    gave: &'a mut [u64; STUFFS],
     touched: &'a mut usize,
     state_cache: &'a mut Option<(Stock, f32, oxel_matter::coating::State, f32)>,
 }
@@ -1074,9 +1086,7 @@ impl Hand<'_> {
         }
         let wash = new.water & self.coat.washable(place);
         if wash != 0 {
-            let wet = first + wash.trailing_zeros() as usize;
-            let at = self.place(self.surface.spots[wet].at);
-            self.drown(place, wash, at, floor, bed);
+            self.drown(place, wash, floor, bed);
         }
         self.coat.dips[place] = new;
         new.ground | new.water != 0
@@ -1245,13 +1255,50 @@ impl Hand<'_> {
         self.hand_back(bed, at, due[1]);
     }
 
+    /// Split off the spots in `remaining` sharing the first spot's bed column
+    /// (or a single spot when no regular grid column covers it).
+    fn take_column_batch(&self, first: usize, remaining: &mut u64, floor: &Floor) -> (u64, Vec3) {
+        let i0 = remaining.trailing_zeros() as usize;
+        let bit0 = 1u64 << i0;
+        *remaining &= !bit0;
+        let at0 = self.place(self.surface.spots[first + i0].at);
+        let Some(key0) = floor.cell_key(at0) else {
+            return (bit0, at0);
+        };
+        let mut batch = bit0;
+        let mut scan = *remaining;
+        while scan != 0 {
+            let i = scan.trailing_zeros() as usize;
+            scan &= scan - 1;
+            let at = self.place(self.surface.spots[first + i].at);
+            if floor.cell_key(at) == Some(key0) {
+                let bit = 1u64 << i;
+                batch |= bit;
+                *remaining &= !bit;
+            }
+        }
+        (batch, at0)
+    }
+
     /// Withdrawal entrains a film. Horizontal motion through a ford
     /// shears the film but is not the withdrawal speed. Only the shortfall
     /// over what was already there can be drawn out of the same cell.
-    /// Batch newly submerged spots of a 4×4 quarter into one bed draw.
+    /// Batch newly submerged spots by actual bed column (or per spot without a grid).
     fn wet_quarter(&mut self, first: usize, mut cells: u64, floor: &Floor, bed: &mut impl Bed) {
-        let lead = first + cells.trailing_zeros() as usize;
-        let at0 = self.place(self.surface.spots[lead].at);
+        while cells != 0 {
+            let (batch, at0) = self.take_column_batch(first, &mut cells, floor);
+            self.wet_column(first, batch, at0, floor, bed);
+        }
+    }
+
+    fn wet_column(
+        &mut self,
+        first: usize,
+        mut cells: u64,
+        at0: Vec3,
+        floor: &Floor,
+        bed: &mut impl Bed,
+    ) {
         let Some(under) = floor.under(at0, bed) else {
             return;
         };
@@ -1320,7 +1367,23 @@ impl Hand<'_> {
     }
 
     /// Water soaks into what it covers, and wears it off where it streams past.
-    fn drown(&mut self, place: usize, which: u64, at: Vec3, floor: &Floor, bed: &mut impl Bed) {
+    /// Batch by actual bed column (or sample per spot when no regular grid is present).
+    fn drown(&mut self, place: usize, mut which: u64, floor: &Floor, bed: &mut impl Bed) {
+        let first = place * TEXELS;
+        while which != 0 {
+            let (batch, at) = self.take_column_batch(first, &mut which, floor);
+            self.drown_column(place, batch, at, floor, bed);
+        }
+    }
+
+    fn drown_column(
+        &mut self,
+        place: usize,
+        which: u64,
+        at: Vec3,
+        floor: &Floor,
+        bed: &mut impl Bed,
+    ) {
         let was = self.coat.dips[place].water;
         let Some(tile_under) = floor.under(at, bed) else {
             return;
@@ -1400,8 +1463,8 @@ impl Hand<'_> {
         if rest.iter().any(|kg| *kg > 1e-6 * unit) {
             bed.give(at, velocity(&self.motion, at), rest);
         }
-        for (sum, s) in self.books.took.iter_mut().zip(came) {
-            *sum += s as f64 * unit;
+        for (sum, s) in self.took.iter_mut().zip(came) {
+            *sum += s;
         }
         came
     }
@@ -1409,10 +1472,10 @@ impl Hand<'_> {
         if steps == [0; STUFFS] {
             return;
         }
-        let kg = steps.map(|s| s as f64 * self.surface.unit());
-        for (sum, kg) in self.books.gave.iter_mut().zip(kg) {
-            *sum += kg;
+        for (sum, s) in self.gave.iter_mut().zip(steps) {
+            *sum += s;
         }
+        let kg = steps.map(|s| s as f64 * self.surface.unit());
         bed.give(at, velocity(&self.motion, at), kg);
     }
 }

@@ -890,3 +890,131 @@ fn submerged_coat_wakes_at_bank_on_slow_translation_across_rates() {
         );
     }
 }
+
+#[test]
+fn water_column_boundary_erodes_moving_side_and_bills_each_column() {
+    struct SplitStream {
+        grid: bool,
+        debits: [f64; 2],
+        credits: [f64; 2],
+        flow_right: Vec3,
+        murk_right: [f64; 4],
+    }
+    impl Bed for SplitStream {
+        fn grid(&self) -> Option<(f64, [f64; 2])> {
+            self.grid.then_some((0.1, [0.; 2]))
+        }
+        fn under(&self, at: Vec3) -> Option<Under> {
+            let right = at[0] >= 0.;
+            Some(Under {
+                ground: -1. - at[1],
+                water: 1. - at[1],
+                flow: if right { self.flow_right } else { [0.; 3] },
+                murk: if right { self.murk_right } else { [0.; 4] },
+            })
+        }
+        fn top(&self, _: Vec3, _: f32) -> (Stock, f32) {
+            (Stock::default(), 15.)
+        }
+        fn take(&mut self, at: Vec3, kg: [f64; STUFFS]) -> [f64; STUFFS] {
+            let side = usize::from(at[0] >= 0.);
+            self.debits[side] += kg[Stuff::Water as usize];
+            kg
+        }
+        fn give(&mut self, at: Vec3, _: Vec3, kg: [f64; STUFFS]) {
+            let side = usize::from(at[0] >= 0.);
+            self.credits[side] += kg[Stuff::Mud as usize];
+        }
+    }
+
+    let surf = surface(&Mesh::block([0.08, 0.02, 0.08], 0.04), 0.02);
+    let motion = Motion::default();
+    for grid in [true, false] {
+        let mut coat = Coat::new(surf.clone(), Base::PAINT);
+        coat.spread(Stuff::Mud, 2., 0.5, |p| p[1] > 0.);
+        let mut bed = SplitStream {
+            grid,
+            debits: [0.; 2],
+            credits: [0.; 2],
+            flow_right: [2., 0., 0.],
+            murk_right: [0.; 4],
+        };
+        let left_before: f32 = surf
+            .spots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.out[1] > 0.9 && s.at[0] < 0.)
+            .map(|(i, _)| coat.soil_kg(i as u32))
+            .sum();
+        let right_before: f32 = surf
+            .spots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.out[1] > 0.9 && s.at[0] >= 0.)
+            .map(|(i, _)| coat.soil_kg(i as u32))
+            .sum();
+        for _ in 0..30 {
+            dip(&mut coat, &motion, &mut bed, 1. / 30.);
+        }
+        let left_after: f32 = surf
+            .spots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.out[1] > 0.9 && s.at[0] < 0.)
+            .map(|(i, _)| coat.soil_kg(i as u32))
+            .sum();
+        let right_after: f32 = surf
+            .spots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.out[1] > 0.9 && s.at[0] >= 0.)
+            .map(|(i, _)| coat.soil_kg(i as u32))
+            .sum();
+        assert!(
+            (left_before - left_after).abs() < 1e-4,
+            "still side (grid={grid}) must not erode (before={left_before}, after={left_after})"
+        );
+        assert!(
+            right_after < 0.85 * right_before && bed.credits[1] > 0.,
+            "2 m/s side (grid={grid}) must erode and credit right column (before={right_before}, after={right_after}, credits={:?})",
+            bed.credits,
+        );
+
+        let mut clean = Coat::new(surf.clone(), Base::PAINT);
+        let mut murky_bed = SplitStream {
+            grid,
+            debits: [0.; 2],
+            credits: [0.; 2],
+            flow_right: [0.; 3],
+            murk_right: [0., 0., 0., 0.1],
+        };
+        dip(&mut clean, &motion, &mut murky_bed, 1. / 60.);
+        assert!(
+            murky_bed.debits[0] > 0. && murky_bed.debits[1] > 0.,
+            "wet_quarter (grid={grid}) must debit both columns ({:?})",
+            murky_bed.debits,
+        );
+        let left_mud: f32 = surf
+            .spots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.out[1] > 0.9 && s.at[0] < 0.)
+            .map(|(i, _)| clean.soil_kg(i as u32))
+            .sum();
+        let right_mud: f32 = surf
+            .spots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.out[1] > 0.9 && s.at[0] >= 0.)
+            .map(|(i, _)| clean.soil_kg(i as u32))
+            .sum();
+        assert_eq!(
+            left_mud, 0.,
+            "clear side (grid={grid}) must not receive murk from right column"
+        );
+        assert!(
+            right_mud > 0.,
+            "wet_quarter (grid={grid}) must pick up murk on the x >= 0 side"
+        );
+    }
+}
