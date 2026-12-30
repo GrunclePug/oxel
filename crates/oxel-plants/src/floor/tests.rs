@@ -884,7 +884,9 @@ fn bracken_uses_sourced_fronds_and_keeps_cuts_ordered() {
     for i in full.first..full.first + full.count {
         let v = at(i);
         assert_eq!(v[23], 128 | super::bracken::BRACKEN_PAGE);
-        roots.insert(&v[8..12]);
+        if v[6..8] == [0, 0] {
+            roots.insert(&v[8..12]);
+        }
     }
     assert!(
         roots.len() >= 3,
@@ -1069,6 +1071,10 @@ fn bracken_pinnae_stay_attached_to_drawn_stem_at_all_distances() {
             "expected 2 drawn rachis segments on frond {foot_key:?}"
         );
         let stem_rank = stem_rank.unwrap();
+        assert!(
+            stem_rank.abs() < 1e-4,
+            "all 3 spreading bracken fronds should stay intact at rank 0 (got {stem_rank} on {foot_key:?})"
+        );
 
         // Check every leaflet quad (pinnae + apex): row 0 sits at the highest local V of its quadrant.
         for pair in tris.as_chunks::<2>().0 {

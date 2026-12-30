@@ -235,13 +235,14 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
     let colour = rgb_sum.map(|c| c / count_f);
 
     let mut corners = Vec::new();
-    // Fade whole attached fronds together (one rank tier per frond) so pinnae never detach
-    // from their drawn stem when shrinking toward the ground foot at distance.
-    let mut tiers: [Vec<u16>; 3] = Default::default();
+    // Keep all 3 scattered fronds intact at rank 0: `crowd_floor.wgsl` shrinks `rank > 0`
+    // vertices toward their 2D ground foot `(foot.x, 0, foot.y)`, so per-pinna ranks detach
+    // leaflets from a rank-0 stem while per-frond ranks collapse a 3-frond clump to 1 frond
+    // at 60 m. Clump-level `floor_keeps` smoothly thins whole bracken clumps from 45 to 205 m.
+    let mut indices = Vec::new();
     let mut radius = 0_f32;
     let mut high = 0_f32;
 
-    let rank_table = [0_f32, 0.25, 0.5];
     let burial = cfg.foot_burial as f32;
     let sway_scale = cfg.sway_scale as f32;
     let foot_open = cfg.foot_open as f32;
@@ -289,7 +290,7 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
 
         let s_knee = (frond.stipe / frond.length.max(0.1)).clamp(0.25, 0.5);
         let blade_m = (frond.length - frond.stipe).max(0.25);
-        let frond_rank = rank_table[f_idx];
+        let frond_rank = 0_f32;
         let base_tone = match f_idx {
             0 => 112u8,
             1 => 176u8,
@@ -333,7 +334,7 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
             let r0 = stipe_base;
             let r1 = stipe_base + 4;
             let next = side + 1;
-            tiers[f_idx].extend_from_slice(&[
+            indices.extend_from_slice(&[
                 r0 + side,
                 r0 + next,
                 r1 + next,
@@ -384,7 +385,7 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
         for seg in 0..2u16 {
             let r0 = rachis_base + seg * 2;
             let r1 = r0 + 2;
-            tiers[f_idx].extend_from_slice(&[r0, r1 + 1, r0 + 1, r0, r1, r1 + 1]);
+            indices.extend_from_slice(&[r0, r1 + 1, r0 + 1, r0, r1, r1 + 1]);
         }
         let rachis_at = |along: f32| -> (Vec3, Vec3, Vec3, Vec3, f32) {
             let u_blade = ((along - s_knee) / (1. - s_knee)).clamp(0., 1.);
@@ -562,7 +563,7 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
                 for row in 0..segs as u16 {
                     let r0 = base_v + row * 2;
                     let r1 = r0 + 2;
-                    tiers[f_idx].extend_from_slice(&[r0, r1 + 1, r0 + 1, r0, r1, r1 + 1]);
+                    indices.extend_from_slice(&[r0, r1 + 1, r0 + 1, r0, r1, r1 + 1]);
                 }
             }
         }
@@ -601,7 +602,7 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
                 );
             }
         }
-        tiers[f_idx].extend_from_slice(&[
+        indices.extend_from_slice(&[
             apex_base,
             apex_base + 3,
             apex_base + 1,
@@ -611,36 +612,29 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
         ]);
     }
 
-    // Concatenate whole-frond rank tiers in ascending order so each LOD cut is a strict prefix.
-    let mut indices = Vec::with_capacity(tiers.iter().map(Vec::len).sum());
-    let mut cut_counts = [0u32; 3];
-    for (i, bucket) in tiers.iter().enumerate() {
-        indices.extend_from_slice(bucket);
-        cut_counts[i] = indices.len() as u32;
-    }
-
+    let count = indices.len() as u32;
     let cuts = vec![
         Cut {
             first: 0,
-            count: cut_counts[2],
+            count,
             base: 0,
             until: 1.,
         },
         Cut {
             first: 0,
-            count: cut_counts[1],
+            count,
             base: 0,
             until: 0.5 - 0.01,
         },
         Cut {
             first: 0,
-            count: cut_counts[0],
+            count,
             base: 0,
             until: 0.25 - 0.01,
         },
         Cut {
             first: 0,
-            count: cut_counts[0],
+            count,
             base: 0,
             until: 0.1,
         },
