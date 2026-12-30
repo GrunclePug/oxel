@@ -63,7 +63,14 @@ const TREES: Plan = Plan {
     cover: |_| None,
     holds: None,
     far: None,
-    site: |at| floor::Site::of(&Yard.column(at.cell), 10.),
+    site: |at| {
+        let [x, _, z] = at.relative_to(Location::ZERO);
+        let in_yard = (x.abs() - 32.).max((z - 19.).abs() - 31.) < 0.;
+        floor::Site {
+            grown: in_yard.then_some([0.; 4]),
+            ..floor::Site::of(&Yard.column(at.cell), 10.)
+        }
+    },
     ground: |at| Yard.column(at.cell).height,
     single: || {
         let mut row = Vec::new();

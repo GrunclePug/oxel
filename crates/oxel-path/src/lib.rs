@@ -132,6 +132,7 @@ struct PipelineSpec {
     filtered: bool,
     reused: bool,
     charted: bool,
+    half: bool,
 }
 
 /// Pre-compiled pipelines for [`Bounce`] so shaders can compile off the render
@@ -139,11 +140,13 @@ struct PipelineSpec {
 #[derive(Clone)]
 pub struct Compiled {
     pipeline: RenderPipeline,
+    direct: Option<RenderPipeline>,
     filter: Option<filter::Compiled>,
     lighting: Lighting,
     guided: bool,
     reused: bool,
     charted: bool,
+    half: bool,
 }
 
 /// One per view. Recreate on a change of attachments, material buffer or
@@ -214,7 +217,7 @@ impl Bounce {
         spare: &TextureView,
     ) -> Self {
         let _ = guides.motion.expect("filtered bounce requires motion");
-        let filter = Filter::compile(device, false);
+        let filter = Filter::compile(device, false, false);
         Self::create(
             device,
             scene,
@@ -258,12 +261,40 @@ impl Bounce {
         reused: bool,
         filtered: bool,
         charted: bool,
+        shader: impl FnMut(&Device, &str, &str) -> ShaderModule,
+        pipeline: impl FnMut(&Device, &RenderPipelineDescriptor<'_>) -> RenderPipeline,
+    ) -> Compiled {
+        Self::compile_combined_mode_with(
+            device,
+            material_shader,
+            reused,
+            filtered,
+            charted,
+            false,
+            shader,
+            pipeline,
+        )
+    }
+
+    /// Like [`Bounce::compile_combined_with`], selecting full- or half-resolution indirect bounce.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors compile_combined_with plus half-resolution flag"
+    )]
+    pub fn compile_combined_mode_with(
+        device: &Device,
+        material_shader: &str,
+        reused: bool,
+        filtered: bool,
+        charted: bool,
+        half: bool,
         mut shader: impl FnMut(&Device, &str, &str) -> ShaderModule,
         mut pipeline: impl FnMut(&Device, &RenderPipelineDescriptor<'_>) -> RenderPipeline,
     ) -> Compiled {
+        let half = half && filtered && reused;
         let filter =
-            filtered.then(|| Filter::compile_with(device, true, &mut shader, &mut pipeline));
-        let bounce = Self::compile_pipeline_with(
+            filtered.then(|| Filter::compile_with(device, true, half, &mut shader, &mut pipeline));
+        let (bounce, direct) = Self::compile_pipeline_with(
             device,
             material_shader,
             PipelineSpec {
@@ -272,17 +303,20 @@ impl Bounce {
                 filtered,
                 reused,
                 charted,
+                half,
             },
             &mut shader,
             &mut pipeline,
         );
         Compiled {
             pipeline: bounce,
+            direct,
             filter,
             lighting: Lighting::Combined,
             guided: true,
             reused,
             charted,
+            half,
         }
     }
 
@@ -311,12 +345,40 @@ impl Bounce {
             .map(|(pipes, target)| (pipes.clone(), target));
         Self::bind(
             device,
-            compiled.pipeline.clone(),
+            (compiled.pipeline.clone(), compiled.direct.clone()),
             scene,
             Some(guides),
             filter,
             chart,
+            compiled.half,
         )
+    }
+
+    /// Combined diffuse lighting with half-resolution indirect bounce and bilateral upsampling.
+    pub fn combined_half(
+        device: &Device,
+        scene: Scene<'_>,
+        material_shader: &str,
+        guides: Guides<'_>,
+        spare: &TextureView,
+        chart: Option<&TextureView>,
+    ) -> Self {
+        let compiled = Self::compile_combined_mode_with(
+            device,
+            material_shader,
+            guides.motion.is_some(),
+            true,
+            chart.is_some(),
+            true,
+            |device, label, source| {
+                device.create_shader_module(ShaderModuleDescriptor {
+                    label: Some(label),
+                    source: ShaderSource::Wgsl(source.into()),
+                })
+            },
+            |device, desc| device.create_render_pipeline(desc),
+        );
+        Self::combined_with(device, &compiled, scene, guides, Some(spare), chart)
     }
 
     /// Add diffuse direct and indirect light. Use the packed shares described
@@ -364,16 +426,64 @@ impl Bounce {
         filtered: bool,
         has_chart: bool,
     ) -> String {
+        Self::shader_source_mode(
+            material_shader,
+            PipelineSpec {
+                lighting: if combined {
+                    Lighting::Combined
+                } else if indirect {
+                    Lighting::Indirect
+                } else {
+                    Lighting::Diffuse
+                },
+                guided: has_guides,
+                filtered,
+                reused: has_history,
+                charted: has_chart,
+                half: false,
+            },
+        )
+    }
+
+    /// Assemble the WGSL source of the half-resolution combined [`Bounce`] pass.
+    pub fn shader_source_half(material_shader: &str, has_chart: bool) -> String {
+        Self::shader_source_mode(
+            material_shader,
+            PipelineSpec {
+                lighting: Lighting::Combined,
+                guided: true,
+                filtered: true,
+                reused: true,
+                charted: has_chart,
+                half: true,
+            },
+        )
+    }
+
+    fn shader_source_mode(material_shader: &str, spec: PipelineSpec) -> String {
+        let combined = spec.lighting == Lighting::Combined;
+        let indirect = spec.lighting != Lighting::Diffuse;
+        let has_guides = spec.guided;
+        let has_history = spec.reused;
+        let filtered = spec.filtered;
+        let has_chart = spec.charted;
+        let half = spec.half;
         let full = if combined {
             "const FULL=true;"
         } else {
             "const FULL=false;"
+        };
+        let half_const = if half {
+            "const HALF=true;"
+        } else {
+            "const HALF=false;"
         };
         [
             include_str!("bounce.wgsl"),
             include_str!("sources.wgsl"),
             include_str!("guide.wgsl"),
             full,
+            half_const,
             material_shader,
             if material_shader.contains("fn ground_underside(") {
                 ""
@@ -394,7 +504,17 @@ impl Bounce {
                 ""
             },
             if filtered {
-                if combined {
+                if half {
+                    concat!(
+                        "const FILTERED=true;\n",
+                        "struct Estimate { @location(0) light: vec4f, @location(1) direct: vec4f, @location(2) sun: vec4f }\n",
+                        "fn finish_estimate(light:vec4f,direct:vec4f,sun:vec4f)->Estimate { return Estimate(light,direct,sun); }\n",
+                        include_str!("estimate.wgsl"),
+                        include_str!("reservoir.wgsl"),
+                        include_str!("temporal.wgsl"),
+                        include_str!("half_bounce.wgsl")
+                    )
+                } else if combined {
                     concat!(
                         "const FILTERED=true;\n",
                         "struct Estimate { @location(0) light: vec4f, @location(1) direct: vec4f, @location(2) sun: vec4f }\n",
@@ -460,6 +580,7 @@ impl Bounce {
                 filtered,
                 reused,
                 charted,
+                half: false,
             },
             |device, label, source| {
                 device.create_shader_module(ShaderModuleDescriptor {
@@ -469,6 +590,7 @@ impl Bounce {
             },
             |device, desc| device.create_render_pipeline(desc),
         )
+        .0
     }
 
     fn compile_pipeline_with(
@@ -477,25 +599,83 @@ impl Bounce {
         spec: PipelineSpec,
         mut shader: impl FnMut(&Device, &str, &str) -> ShaderModule,
         mut pipeline: impl FnMut(&Device, &RenderPipelineDescriptor<'_>) -> RenderPipeline,
-    ) -> RenderPipeline {
+    ) -> (RenderPipeline, Option<RenderPipeline>) {
         let indirect = spec.lighting != Lighting::Diffuse;
-        let label = "Diffuse bounce";
-        let source = Self::shader_source(
-            material_shader,
-            spec.lighting == Lighting::Combined,
-            indirect,
-            spec.guided,
-            spec.reused,
-            spec.filtered,
-            spec.charted,
-        );
+        let label = if spec.half {
+            "Diffuse bounce half"
+        } else {
+            "Diffuse bounce"
+        };
+        let source = Self::shader_source_mode(material_shader, spec);
         let module = shader(device, label, &source);
+        if spec.half {
+            let indirect_targets = [Some(TextureFormat::Rgba16Float.into())];
+            let bounce_pipe = pipeline(
+                device,
+                &RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: None,
+                    vertex: VertexState {
+                        module: &module,
+                        entry_point: Some("triangle"),
+                        buffers: &[],
+                        compilation_options: Default::default(),
+                    },
+                    primitive: Default::default(),
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    fragment: Some(FragmentState {
+                        module: &module,
+                        entry_point: Some("bounce_half"),
+                        targets: &indirect_targets,
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                },
+            );
+            let direct_targets = [
+                Some(composite(true)),
+                Some(TextureFormat::Rgba8Unorm.into()),
+            ];
+            let direct_bgl = Self::direct_bind_group_layout(device, spec);
+            let direct_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some("Diffuse direct"),
+                bind_group_layouts: &[Some(&direct_bgl)],
+                immediate_size: 0,
+            });
+            let direct_pipe = pipeline(
+                device,
+                &RenderPipelineDescriptor {
+                    label: Some("Diffuse direct"),
+                    layout: Some(&direct_layout),
+                    vertex: VertexState {
+                        module: &module,
+                        entry_point: Some("triangle"),
+                        buffers: &[],
+                        compilation_options: Default::default(),
+                    },
+                    primitive: Default::default(),
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    fragment: Some(FragmentState {
+                        module: &module,
+                        entry_point: Some("direct_light"),
+                        targets: &direct_targets,
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                },
+            );
+            return (bounce_pipe, Some(direct_pipe));
+        }
         let targets = if spec.filtered {
             if spec.lighting == Lighting::Combined {
                 vec![
                     Some(TextureFormat::Rgba16Float.into()),
                     Some(composite(true)),
-                    Some(TextureFormat::Rg8Unorm.into()),
+                    Some(TextureFormat::Rgba8Unorm.into()),
                 ]
             } else {
                 vec![
@@ -506,7 +686,7 @@ impl Bounce {
         } else {
             vec![Some(composite(indirect))]
         };
-        pipeline(
+        let bounce_pipe = pipeline(
             device,
             &RenderPipelineDescriptor {
                 label: Some(label),
@@ -529,7 +709,79 @@ impl Bounce {
                 multiview_mask: None,
                 cache: None,
             },
-        )
+        );
+        (bounce_pipe, None)
+    }
+
+    fn direct_bind_group_layout(device: &Device, spec: PipelineSpec) -> BindGroupLayout {
+        let entry = |binding, ty| BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::FRAGMENT,
+            ty,
+            count: None,
+        };
+        let uniform = BindingType::Buffer {
+            ty: BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let storage_ro = BindingType::Buffer {
+            ty: BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let storage_rw = BindingType::Buffer {
+            ty: BufferBindingType::Storage { read_only: false },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let tex_2d = |sample_type, multisampled| BindingType::Texture {
+            sample_type,
+            view_dimension: TextureViewDimension::D2,
+            multisampled,
+        };
+        let float = TextureSampleType::Float { filterable: false };
+        let mut entries = vec![
+            entry(0, uniform),
+            entry(
+                1,
+                BindingType::AccelerationStructure {
+                    vertex_return: false,
+                },
+            ),
+            entry(2, tex_2d(TextureSampleType::Depth, false)),
+            entry(3, tex_2d(float, false)),
+            entry(4, tex_2d(float, false)),
+            // Binding 5 is the caller's material storage buffer, which `mask()` may read.
+            entry(5, storage_ro),
+        ];
+        if spec.guided {
+            entries.extend([
+                entry(6, storage_ro),
+                entry(
+                    7,
+                    BindingType::Texture {
+                        sample_type: float,
+                        view_dimension: TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                ),
+                entry(8, tex_2d(float, true)),
+                entry(9, tex_2d(TextureSampleType::Depth, true)),
+            ]);
+        }
+        entries.extend([
+            entry(10, tex_2d(float, false)),
+            entry(11, uniform),
+            entry(12, storage_ro),
+        ]);
+        if spec.filtered {
+            entries.extend([entry(14, storage_ro), entry(15, storage_rw)]);
+        }
+        device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Diffuse direct"),
+            entries: &entries,
+        })
     }
 
     fn create(
@@ -550,37 +802,53 @@ impl Bounce {
             guides.as_ref().and_then(|g| g.motion).is_some(),
             chart.is_some(),
         );
-        Self::bind(device, pipeline, scene, guides, filter, chart)
+        Self::bind(
+            device,
+            (pipeline, None),
+            scene,
+            guides,
+            filter,
+            chart,
+            false,
+        )
     }
 
     fn bind(
         device: &Device,
-        pipeline: RenderPipeline,
+        (pipeline, direct_pipeline): (RenderPipeline, Option<RenderPipeline>),
         scene: Scene<'_>,
         guides: Option<Guides<'_>>,
         filter: Option<(filter::Compiled, &TextureView)>,
         chart: Option<&TextureView>,
+        half: bool,
     ) -> Self {
         let label = Some("Diffuse bounce");
         let tracking = guides.as_ref().and_then(|g| g.motion);
-        let history = tracking
-            .map(|(_, size)| History::new(device, size, if filter.is_some() { 1 } else { 2 }));
+        let filtered = filter.is_some();
+        let stride = if filtered && !half { 1 } else { 2 };
+        let history = tracking.map(|(_, size)| History::new(device, size, stride, filtered));
         let uniform = device.create_buffer(&BufferDescriptor {
             label,
             size: (size_of::<View>() + size_of::<Sources>()) as u64,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let filter = filter.map(|(compiled, target)| {
+        let mut filter_out = None;
+        let geom_view = if let Some((compiled, target)) = filter {
             let (motion, size) = tracking.expect("filtered lighting requires motion");
             let sun_ctx = history.as_ref().map(|h| (motion, h, &uniform));
-            Filter::with_pipelines(device, compiled, &scene, target, size, sun_ctx)
-        });
+            let f = Filter::with_pipelines(device, compiled, &scene, target, size, sun_ctx);
+            let geom = f.geometry().clone();
+            filter_out = Some((f, motion, size));
+            geom
+        } else {
+            scene.normals.clone()
+        };
         let mut resources = vec![
             uniform.as_entire_binding(),
             scene.instances.as_binding(),
             BindingResource::TextureView(scene.depth),
-            BindingResource::TextureView(filter.as_ref().map_or(scene.normals, Filter::geometry)),
+            BindingResource::TextureView(&geom_view),
             BindingResource::TextureView(scene.albedo),
             scene.materials.as_entire_binding(),
         ];
@@ -592,27 +860,33 @@ impl Bounce {
                 BindingResource::TextureView(g.depth),
             ]);
         }
-        let make = |resources: &[BindingResource<'_>]| {
+        let make_subset = |pipe: &RenderPipeline,
+                           name: Option<&str>,
+                           resources: &[BindingResource<'_>],
+                           skip: &[usize],
+                           include_chart: bool| {
             let mut entries: Vec<_> = resources
                 .iter()
                 .enumerate()
+                .filter(|(i, _)| !skip.contains(i))
                 .map(|(i, r)| BindGroupEntry {
                     binding: i as u32,
                     resource: r.clone(),
                 })
                 .collect();
-            if let Some(chart) = chart {
+            if include_chart && let Some(chart) = chart {
                 entries.push(BindGroupEntry {
                     binding: 16,
                     resource: BindingResource::TextureView(chart),
                 });
             }
             device.create_bind_group(&BindGroupDescriptor {
-                label,
-                layout: &pipeline.get_bind_group_layout(0),
+                label: name,
+                layout: &pipe.get_bind_group_layout(0),
                 entries: &entries,
             })
         };
+        let mut direct_stage = None;
         let groups = if let (Some(h), Some((motion, _))) = (&history, tracking) {
             resources.extend([
                 BindingResource::TextureView(motion),
@@ -623,15 +897,32 @@ impl Bounce {
             if let Some(world) = &h.world {
                 resources.extend(world.iter().map(Buffer::as_entire_binding));
             }
-            let first = make(&resources);
+            // Half-res indirect (`bounce_half`) omits MSAA coverage (8, 9);
+            // full-res direct (`direct_light`) omits next_samples (13) and chart (16).
+            let bounce_skip: &[usize] = if half { &[8, 9] } else { &[] };
+            let first = make_subset(&pipeline, label, &resources, bounce_skip, true);
+            let direct_first = direct_pipeline
+                .as_ref()
+                .map(|dp| make_subset(dp, Some("Diffuse direct"), &resources, &[13], false));
             if h.world.is_some() {
                 resources.swap(14, 15);
             }
             resources.swap(12, 13);
-            vec![first, make(&resources)]
+            let second = make_subset(&pipeline, label, &resources, bounce_skip, true);
+            if let (Some(dp), Some(df)) = (direct_pipeline, direct_first) {
+                let ds = make_subset(&dp, Some("Diffuse direct"), &resources, &[13], false);
+                direct_stage = Some((dp, [df, ds]));
+            }
+            vec![first, second]
         } else {
-            vec![make(&resources)]
+            vec![make_subset(&pipeline, label, &resources, &[], true)]
         };
+        let filter = filter_out.map(|(mut f, _, _)| {
+            if let Some(ds) = direct_stage {
+                f.attach_direct(ds);
+            }
+            f
+        });
         Self {
             pipeline,
             uniform,
@@ -644,6 +935,10 @@ impl Bounce {
 
     pub fn reuses(&self) -> bool {
         self.history.is_some()
+    }
+
+    pub fn half(&self) -> bool {
+        self.filter.as_ref().is_some_and(Filter::is_half)
     }
 
     pub fn forget(&mut self) {

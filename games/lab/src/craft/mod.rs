@@ -161,6 +161,12 @@ pub trait Craft: Send {
     fn walker(&mut self) -> Option<&mut oxel_walker::Person> {
         None
     }
+    /// The same fit as on foot, even while the walker is away.
+    fn rider(&mut self) -> Option<&mut oxel_walker::skeleton::Stature> {
+        None
+    }
+    /// Set the feet of a remote rider without stepping the bike again.
+    fn seat_rider(&mut self, _world: &Domain, _dt: f64) {}
     fn exchange(&mut self, _who: &mut oxel_walker::Person, _entering: bool) {}
     /// Once in every world, before it is first there. For systems of its own in the
     /// graph of the world, and for the rigid bodies there.

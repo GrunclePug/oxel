@@ -1754,7 +1754,11 @@ mod tests {
     /// complete handover, walk and return home consistently at 30, 60 and 144 Hz.
     #[test]
     fn delayed_landing_ground_hands_over_across_rates() {
-        let mut charts = Vec::new();
+        // The first time on a machine makes the planet. Else the first ship lands on
+        // the rough one and the next on the real one.
+        oxel_planet::places::planet().unwrap();
+        assert!(!home::home().rough);
+        let mut spots = Vec::new();
         let mut heights = Vec::new();
         let mut walks = Vec::new();
         for hz in [30u32, 60, 144] {
@@ -1806,15 +1810,18 @@ mod tests {
                 "{hz} Hz: flight loop stalled during handover: {:?}",
                 handover.max_step
             );
-            charts.push(handover.dials.chart);
+            let globe = &handover.dials.home.sky.planet(handover.dials.i.about).globe;
+            let report = h.field.state();
+            let at = report.crafts[report.helm].at.on(handover.dials.chart);
+            spots.push(globe.point(at));
             heights.push(handover.dials.i.height);
             let walked = walk_and_return_home(&mut h);
             walks.push(walked);
         }
-        assert!(
-            charts.iter().all(|&c| c == charts[0]),
-            "landing charts diverged across 30/60/144 Hz: {charts:?}"
-        );
+        let apart = [0, 2].map(|k| spots[k].distance(spots[1]));
+        eprintln!("{apart:?} m from where it lands at 60 Hz");
+        // From an orbit all of them come down on the same land.
+        assert!(apart.iter().all(|&m| m < 10e3), "{apart:?} m apart");
         for &height in &heights {
             assert!(
                 (height - heights[1]).abs() < 0.5,

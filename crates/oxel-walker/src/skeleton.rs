@@ -1,6 +1,8 @@
 //! The bones of a person, and where they are at a moment. Bones never change
 //! their length. Right-handed, y up, the person faces +Z, so the left is +X.
 use oxel_ground::Location;
+pub use oxel_systems::person::Stature;
+use oxel_systems::person::{ANKLE, BALL, HIP, KNEE, PELVIS};
 
 /// Parents come before their children.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +143,24 @@ pub struct Skeleton {
     pub heads: [[f64; 3]; JOINTS],
 }
 
+impl Skeleton {
+    /// Fit the bones to the person's height. Footwear keeps its size,
+    /// so the lower leg grows from the ankle and the toes follow it.
+    pub fn fitted(&self, joint: usize, scale: f64) -> [f64; 3] {
+        let at = self.heads[joint];
+        if scale == 1. {
+            return at;
+        }
+        let toes = (Joint::ToesL as usize..=Joint::ToesR as usize).contains(&joint);
+        let pivot = if toes { self.heads[joint - 2] } else { at };
+        [
+            at[0] + (scale - 1.) * pivot[0],
+            at[1] + (scale - 1.) * (pivot[1] - ANKLE[1]),
+            at[2] + (scale - 1.) * pivot[2],
+        ]
+    }
+}
+
 /// One joint at a moment. A point of the mesh that belongs to it alone is at
 /// `at + turn * (point - Skeleton::heads[joint])`.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -192,7 +212,7 @@ const HAND: [[[f64; 3]; 3]; FINGERS] = [
 /// around these places: `assets/build/body.py` prints them.
 pub const PERSON: Skeleton = {
     let mut heads = [[0.; 3]; JOINTS];
-    heads[Joint::Pelvis as usize] = [0., 0.987, -0.002];
+    heads[Joint::Pelvis as usize] = PELVIS;
     heads[Joint::Spine as usize] = [0., 1.063, -0.026];
     heads[Joint::Chest as usize] = [0., 1.193, -0.024];
     heads[Joint::Neck as usize] = [0., 1.536, 0.012];
@@ -214,10 +234,13 @@ pub const PERSON: Skeleton = {
             }
             finger += 1;
         }
-        heads[Joint::ThighL as usize + side] = [0.110 * x, 0.967, -0.002];
-        heads[Joint::ShinL as usize + side] = [0.114 * x, 0.545, -0.002];
-        heads[Joint::FootL as usize + side] = [0.118 * x, 0.099, -0.026];
-        heads[Joint::ToesL as usize + side] = [0.124 * x, 0.045, 0.101];
+        let leg = [HIP, KNEE, ANKLE, BALL];
+        let mut j = 0;
+        while j < leg.len() {
+            let [across, up, ahead] = leg[j];
+            heads[Joint::ThighL as usize + 2 * j + side] = [across * x, up, ahead];
+            j += 1;
+        }
         side += 1;
     }
     Skeleton { heads }

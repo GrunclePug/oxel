@@ -199,9 +199,17 @@ pub(crate) struct Haze {
     come: Vec3,
     #[serde(skip)]
     near: Near,
+    #[cfg(test)]
+    #[serde(skip)]
+    parallel_batches: usize,
+    #[cfg(test)]
+    #[serde(skip)]
+    serial_fallbacks: usize,
 }
 
-/// Room for [`Haze::join`] to work in, kept from tick to tick.
+const PUFF_BATCH: usize = 8;
+
+/// Room for [`Haze::advance`] and [`Haze::join`] to work in, kept from tick to tick.
 #[derive(Default)]
 struct Near {
     /// Puffs by the square that they are in.
@@ -209,6 +217,37 @@ struct Near {
     /// Whether a puff has gone into another one, or taken one in.
     gone: Vec<bool>,
     grown: Vec<bool>,
+    /// Per-batch outputs of parallel puff flight, reused across ticks.
+    batches: Vec<Batch>,
+    /// Tile keys mutated by earlier puff deposits in the current substep.
+    dirty: Vec<[i128; 2]>,
+}
+
+/// Output of one parallel batch of puff flight before serial ground deposition.
+#[derive(Default)]
+struct Batch {
+    next: Vec<Puff>,
+    /// Per-substep positive evaporation deltas, summed in exact substep order during merge.
+    vapour_steps: Vec<f64>,
+    hits: Vec<Reactions>,
+    deposits: Vec<(u8, Puff, u32)>,
+    /// Tile keys read from the atlas by puff `k`, used to detect rare same-tick deposit hazards.
+    reads: Vec<(u8, [i128; 2])>,
+    /// Bit `k` is set when puff `k` in this batch (`k < PUFF_BATCH`) stays aloft.
+    stays: u8,
+    len: u8,
+}
+
+impl Batch {
+    fn clear(&mut self, len: usize) {
+        self.next.clear();
+        self.vapour_steps.clear();
+        self.hits.clear();
+        self.deposits.clear();
+        self.reads.clear();
+        self.stays = 0;
+        self.len = len as u8;
+    }
 }
 
 /// What a puff meets during one tick.
@@ -388,8 +427,7 @@ impl Puff {
             ..self
         }
     }
-    /// A running cell in the shadow of the puff.
-    fn spot(&self, map: &Atlas, part: u32) -> Option<(usize, usize)> {
+    fn spot_offsets(&self, part: u32) -> [Vec3; 2] {
         // From its place and not its number, which counts everything thrown.
         let key = [self.at[0], self.at[2], self.age].iter().fold(0, |k, v| {
             let bits = v.to_bits();
@@ -400,33 +438,45 @@ impl Puff {
             1.2 * self.sigma * (a + b)
         };
         [[side(0), 0., side(1)], [0.; 3]]
-            .into_iter()
-            .find_map(|off| {
-                let at = self.origin.translated(add(self.at, off));
-                let (t, i) = map.index(at.cell)?;
-                map.patches[t].active.then_some((t, i))
-            })
     }
-    /// Lay `share` of the puff on the ground or the water below it, over as
-    /// many cells as it takes to leave no heaps.
-    fn settle(&mut self, share: f64, map: &mut Atlas) {
+    /// A running cell in the shadow of the puff.
+    fn spot(&self, map: &Atlas, part: u32) -> Option<(usize, usize)> {
+        self.spot_offsets(part).into_iter().find_map(|off| {
+            let at = self.origin.translated(add(self.at, off));
+            let (t, i) = map.index(at.cell)?;
+            map.patches[t].active.then_some((t, i))
+        })
+    }
+    /// Detach `share` of the puff for ground deposition without touching the atlas.
+    fn take_deposit(&mut self, share: f64) -> Option<(Puff, u32)> {
         let share = share.clamp(0., 1.);
         let kg = share * self.mass();
-        if kg > 0. {
+        let deposit = if kg > 0. {
             let parts = (kg / (LAW.thin * crate::CELL.powi(2)))
                 .ceil()
                 .clamp(1., 64.);
-            let bit = self.cut(share / parts);
-            for part in 0..parts as u32 {
+            Some((self.cut(share / parts), parts as u32))
+        } else {
+            None
+        };
+        *self = self.cut(1. - share);
+        deposit
+    }
+    /// Lay `share` of the puff on the ground or the water below it, over as
+    /// many cells as it takes to leave no heaps.
+    #[cfg(test)]
+    fn settle(&mut self, share: f64, map: &mut Atlas) {
+        if let Some((bit, parts)) = self.take_deposit(share) {
+            for part in 0..parts {
                 bit.lay(part, map);
             }
         }
-        *self = self.cut(1. - share);
     }
-    fn lay(&self, part: u32, map: &mut Atlas) {
+    fn lay(&self, part: u32, map: &mut Atlas) -> [i128; 2] {
         let below = self.origin.translated(self.at);
         let (t, i) = self.spot(map, part).unwrap_or_else(|| receiver(map, below));
         let tile = &mut map.patches[t];
+        let key = tile.key;
         let area = tile.area();
         let cell = &mut tile.data[i];
         if self.water > 0. {
@@ -459,15 +509,25 @@ impl Puff {
             cell.sync();
         }
         tile.strew(map.serial, i);
+        key
     }
     /// Drift for `time` seconds until `late` seconds before the tick ends, and stop
     /// at the body of the truck. False once it is gone.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "parallel puff step records per-puff vapour, reactions, deposits and atlas reads"
+    )]
     fn pass(
         &mut self,
-        map: &mut Atlas,
+        map: &Atlas,
         [time, late]: [f64; 2],
         sky: &Weather<'_>,
-        out: &mut Sink<'_>,
+        slot: u8,
+        vapour: &mut Vec<f64>,
+        reactions: &mut Reactions,
+        struck: &mut bool,
+        deposits: &mut Vec<(u8, Puff, u32)>,
+        mut reads: Option<&mut Vec<(u8, [i128; 2])>>,
     ) -> bool {
         let steps = if self.age < LAW.new_s {
             // Follow a new puff through the wake as finely as the tyre that raised it.
@@ -478,12 +538,63 @@ impl Puff {
         let h = time / steps;
         (1..=steps as u32).all(|k| {
             let (from, late) = (self.at, late + time - h * f64::from(k));
-            let stays = self.drift(map, h, late, sky, out.vapour);
+            let mut dv = 0.;
+            let stays = self.drift(
+                map,
+                h,
+                late,
+                sky,
+                slot,
+                &mut dv,
+                deposits,
+                reads.as_deref_mut(),
+            );
+            if dv != 0. {
+                vapour.push(dv);
+            }
             if stays && self.age < LAW.new_s {
-                self.strike(from, [h, late], sky, out.reactions);
+                *struck |= self.strike(from, [h, late], sky, reactions);
             }
             stays
         })
+    }
+    /// Serial convenience wrapper used while releasing newly formed puffs or replaying a hazard.
+    fn pass_serial(
+        &mut self,
+        map: &mut Atlas,
+        span: [f64; 2],
+        sky: &Weather<'_>,
+        out: &mut Sink<'_>,
+        mut dirty: Option<&mut Vec<[i128; 2]>>,
+    ) -> bool {
+        let mut deposits = Vec::new();
+        let mut vapour_steps = Vec::new();
+        let mut struck = false;
+        let stays = self.pass(
+            map,
+            span,
+            sky,
+            0,
+            &mut vapour_steps,
+            out.reactions,
+            &mut struck,
+            &mut deposits,
+            None,
+        );
+        for dv in vapour_steps {
+            *out.vapour += dv;
+        }
+        for (_, bit, parts) in deposits {
+            for part in 0..parts {
+                let key = bit.lay(part, map);
+                if let Some(d) = dirty.as_deref_mut()
+                    && !d.contains(&key)
+                {
+                    d.push(key);
+                }
+            }
+        }
+        stays
     }
     fn strike(
         &mut self,
@@ -491,11 +602,12 @@ impl Puff {
         [time, late]: [f64; 2],
         sky: &Weather<'_>,
         out: &mut Reactions,
-    ) {
+    ) -> bool {
         // The body stands where it does at the end of the tick.
         let since = scale(sky.truck.velocity, late);
         let (mass, jet) = (self.mass(), &mut self.jet);
         let mut slow = |n: Vec3| *jet = sub(*jet, scale(n, dot(*jet, n).min(0.)));
+        let mut hit_other = false;
         if !sky.sweep.others.is_empty() {
             let offset = self.origin.relative_to(sky.shell.origin);
             let (velocity, dt) = (self.velocity, time);
@@ -512,6 +624,7 @@ impl Puff {
             };
             if sky.sweep.others.stop(&mut flying, out, &mut slow) {
                 (self.at, self.velocity) = (sub(flying.to, offset), flying.velocity);
+                hit_other = true;
             }
         }
         let mut at = add(self.at, since);
@@ -534,6 +647,7 @@ impl Puff {
         if hit {
             self.at = sub(at, since);
         }
+        hit_other || hit
     }
     /// Where it was, how wide and on which air.
     fn stand(&self) -> Stand {
@@ -550,13 +664,20 @@ impl Puff {
         self.widens = (self.sigma - from.sigma) / time;
     }
     /// One step of `dt` seconds that ends `late` seconds before the tick does.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "parallel puff drift records vapour, deposits and optional atlas-read tile keys"
+    )]
     fn drift(
         &mut self,
-        map: &mut Atlas,
+        map: &Atlas,
         dt: f64,
         late: f64,
         sky: &Weather<'_>,
+        slot: u8,
         vapour: &mut f64,
+        deposits: &mut Vec<(u8, Puff, u32)>,
+        mut reads: Option<&mut Vec<(u8, [i128; 2])>>,
     ) -> bool {
         // All of it has landed.
         if self.mass() <= 0. {
@@ -566,9 +687,12 @@ impl Puff {
         let shear = sky.flow.wind().friction().max(LAW.least);
         p.age += dt;
         let place = p.origin.translated(p.at);
-        let below = |p: &Puff, ahead: f64| {
+        let mut below = |p: &Puff, ahead: f64| {
             let [x, _, z] = p.velocity.map(|v| ahead * v);
             let there = place.translated([x, 0., z]);
+            if let Some(log) = reads.as_deref_mut() {
+                record_surface_reads(map, there, slot, log);
+            }
             p.at[1] - place.local[1] + surface(map, there)
         };
         let new = p.floor.is_nan();
@@ -637,15 +761,34 @@ impl Puff {
         let spent = p.area() * (1. - p.settled) / (2. * PI * p.sigma * p.sigma) < LAW.faint
             || p.diameter < 4e-6 && p.water > 0.;
         if spent {
-            p.settle(1., map);
+            if let Some((bit, parts)) = p.take_deposit(1.) {
+                deposits.push((slot, bit, parts));
+            }
             return false;
         }
         // Where the land does not run in full, the puff keeps what has
         // settled until it is spent. A trail does not wake land far away.
         let full = |(t, _): (usize, usize)| map.patches[t].level == 0;
-        if due(p.age, LAW.deposit_s, dt) && p.spot(map, 0).is_some_and(full) {
-            p.settle(p.settled, map);
-            p.settled = 0.;
+        if due(p.age, LAW.deposit_s, dt) {
+            if let Some(log) = reads {
+                for off in p.spot_offsets(0) {
+                    let key = crate::atlas::tile(p.origin.translated(add(p.at, off)).cell);
+                    if !log
+                        .iter()
+                        .rev()
+                        .take(4)
+                        .any(|&(rk, rkey)| rk == slot && rkey == key)
+                    {
+                        log.push((slot, key));
+                    }
+                }
+            }
+            if p.spot(map, 0).is_some_and(full) {
+                if let Some((bit, parts)) = p.take_deposit(p.settled) {
+                    deposits.push((slot, bit, parts));
+                }
+                p.settled = 0.;
+            }
         }
         true
     }
@@ -794,17 +937,29 @@ impl Haze {
             let ends = ((interval(born) + 1) as f64 * FORMS_S).min(clock);
             let late = clock - ends;
             if ends > then {
-                fresh.retain_mut(|f| f.puff.pass(map, [ends - then, late + remaining], sky, out));
+                fresh.retain_mut(|f| {
+                    f.puff
+                        .pass_serial(map, [ends - then, late + remaining], sky, out, None)
+                });
             }
             then = ends;
             puff.way = sub(self.come, scale(sky.flow.wind().mean(1.), clock - born));
             let from = puff.stand();
-            if puff.pass(map, [(ends - born).max(0.), late + remaining], sky, out) {
+            if puff.pass_serial(
+                map,
+                [(ends - born).max(0.), late + remaining],
+                sky,
+                out,
+                None,
+            ) {
                 self.meet(&mut fresh, Fresh { born, from, puff }, late);
             }
         }
         if clock > then {
-            fresh.retain_mut(|f| f.puff.pass(map, [clock - then, remaining], sky, out));
+            fresh.retain_mut(|f| {
+                f.puff
+                    .pass_serial(map, [clock - then, remaining], sky, out, None)
+            });
         }
         for mut f in fresh {
             // One that is older than the tick has come farther than in it.
@@ -875,26 +1030,134 @@ impl Haze {
     ) {
         self.drift(dt, sky.flow);
         let mut vapour = 0.;
+        let come = self.come;
+        let count = self.puffs.len().div_ceil(PUFF_BATCH);
+        let mut batches = std::mem::take(&mut self.near.batches);
+        let mut dirty = std::mem::take(&mut self.near.dirty);
+        dirty.clear();
+        if batches.len() < count {
+            batches.resize_with(count, Batch::default);
+        }
+        {
+            let puffs = &self.puffs;
+            let ground = &*map;
+            crate::workers::each(&mut batches[..count], 1, |bi, batch| {
+                let start = bi * PUFF_BATCH;
+                let part = &puffs[start..(start + PUFF_BATCH).min(puffs.len())];
+                batch.clear(part.len());
+                for (k, &orig) in part.iter().enumerate() {
+                    let mut p = orig;
+                    if p.floor.is_nan() {
+                        p.way = come;
+                    }
+                    // The picture interpolates over the whole tick. Carry the
+                    // displacement from earlier intervals into the mean speeds.
+                    let mut from = p.stand();
+                    if elapsed > 0. {
+                        from.at = sub(from.at, scale(p.pace, elapsed));
+                        from.way = sub(from.way, scale(p.breeze, elapsed));
+                        from.sigma -= p.widens * elapsed;
+                    }
+                    let mut r = Reactions::default();
+                    let mut struck = false;
+                    let stays = p.pass(
+                        ground,
+                        [dt, remaining],
+                        sky,
+                        k as u8,
+                        &mut batch.vapour_steps,
+                        &mut r,
+                        &mut struck,
+                        &mut batch.deposits,
+                        Some(&mut batch.reads),
+                    );
+                    if struck {
+                        batch.hits.push(r);
+                    }
+                    p.came(from, elapsed + dt);
+                    batch.next.push(p);
+                    if stays {
+                        batch.stays |= 1u8 << k;
+                    }
+                }
+            });
+        }
+        let mut kept = 0;
+        for (bi, batch) in batches[..count].iter_mut().enumerate() {
+            let start = bi * PUFF_BATCH;
+            let len = usize::from(batch.len);
+            // Intentionally conservative for intra-batch hazards: if an earlier puff in the same
+            // batch deposited and a later puff read any atlas tile, replay these <= PUFF_BATCH
+            // puffs serially rather than predicting deposit tile keys ahead of Puff::lay.
+            let conflict = (!dirty.is_empty()
+                && batch.reads.iter().any(|(_, key)| dirty.contains(key)))
+                || (!batch.deposits.is_empty()
+                    && batch
+                        .reads
+                        .iter()
+                        .any(|(k, _)| batch.deposits.iter().any(|(k0, _, _)| k0 < k)));
+            if conflict {
+                #[cfg(test)]
+                {
+                    self.serial_fallbacks += 1;
+                }
+                let mut sink = Sink {
+                    vapour: &mut vapour,
+                    reactions,
+                };
+                for idx in start..start + len {
+                    let mut p = self.puffs[idx];
+                    if p.floor.is_nan() {
+                        p.way = come;
+                    }
+                    let mut from = p.stand();
+                    if elapsed > 0. {
+                        from.at = sub(from.at, scale(p.pace, elapsed));
+                        from.way = sub(from.way, scale(p.breeze, elapsed));
+                        from.sigma -= p.widens * elapsed;
+                    }
+                    let stays =
+                        p.pass_serial(map, [dt, remaining], sky, &mut sink, Some(&mut dirty));
+                    p.came(from, elapsed + dt);
+                    if stays {
+                        self.puffs[kept] = p;
+                        kept += 1;
+                    }
+                }
+                continue;
+            }
+            #[cfg(test)]
+            {
+                self.parallel_batches += 1;
+            }
+            for dv in batch.vapour_steps.drain(..) {
+                vapour += dv;
+            }
+            for hit in batch.hits.drain(..) {
+                reactions.merge(hit);
+            }
+            for (_, bit, parts) in batch.deposits.drain(..) {
+                for part in 0..parts {
+                    let key = bit.lay(part, map);
+                    if !dirty.contains(&key) {
+                        dirty.push(key);
+                    }
+                }
+            }
+            for (k, p) in batch.next.drain(..).enumerate() {
+                if (batch.stays >> k) & 1 != 0 {
+                    self.puffs[kept] = p;
+                    kept += 1;
+                }
+            }
+        }
+        self.puffs.truncate(kept);
+        self.near.batches = batches;
+        self.near.dirty = dirty;
         let mut sink = Sink {
             vapour: &mut vapour,
             reactions,
         };
-        self.puffs.retain_mut(|p| {
-            if p.floor.is_nan() {
-                p.way = self.come;
-            }
-            // The picture interpolates over the whole tick. Carry the
-            // displacement from earlier intervals into the mean speeds.
-            let mut from = p.stand();
-            if elapsed > 0. {
-                from.at = sub(from.at, scale(p.pace, elapsed));
-                from.way = sub(from.way, scale(p.breeze, elapsed));
-                from.sigma -= p.widens * elapsed;
-            }
-            let stays = p.pass(map, [dt, remaining], sky, &mut sink);
-            p.came(from, elapsed + dt);
-            stays
-        });
         self.release(map, [elapsed + dt, remaining], sky, &mut sink);
         self.vapour_m3 += vapour;
         self.join(dt);
@@ -918,6 +1181,7 @@ impl Haze {
             places,
             gone,
             grown,
+            ..
         } = near;
         places.clear();
         places.extend(puffs.iter().map(square).zip(0_usize..));
@@ -988,6 +1252,29 @@ fn surface(map: &Atlas, at: Location) -> f64 {
     e.water.bed + (e.water.depth + e.displacement).max(0.)
 }
 
+fn record_surface_reads(map: &Atlas, at: Location, slot: u8, reads: &mut Vec<(u8, [i128; 2])>) {
+    let mut push = |key: [i128; 2]| {
+        if !reads
+            .iter()
+            .rev()
+            .take(4)
+            .any(|&(rk, rkey)| rk == slot && rkey == key)
+        {
+            reads.push((slot, key));
+        }
+    };
+    let full = map
+        .index(at.cell)
+        .is_some_and(|(t, _)| map.patches[t].active && map.patches[t].level == 0);
+    if full {
+        for key in crate::atlas::sample_tiles(at) {
+            push(key);
+        }
+    } else {
+        push(crate::atlas::tile(at.cell));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1025,5 +1312,99 @@ mod tests {
         puff.settle(1., map);
         assert!(!map.replan && puff.mass() == 0.);
         assert!((1000. * w.inventory().snow_swe_m3 - 1e-4).abs() < 1e-9);
+    }
+
+    #[test]
+    fn haze_parallel_advance_conserves_mass_across_batches() {
+        let mut w = shore();
+        let before = w.inventory();
+        let mut added_minerals = [0.; 4];
+        let mut added_water = 0.;
+        let mut added_snow_kg = 0.;
+        // 80 puffs spans 10 parallel batches of PUFF_BATCH = 8 via workers::each(..., 1, ...).
+        for k in 0..80_u32 {
+            let x = 0.25 * f64::from(k % 10) - 1.25;
+            let z = 0.25 * f64::from(k / 10) - 1.0;
+            let mut p = Puff::new(Location::ZERO, [x, 0.2, z], [0.5, 0.1, 0.2], k + 1);
+            match k % 3 {
+                0 => {
+                    p.minerals = [0., 1e-5, 2e-5, 0.];
+                    p.density = 2650.;
+                    p.diameter = 2e-5;
+                    for (dst, v) in added_minerals.iter_mut().zip(p.minerals) {
+                        *dst += v;
+                    }
+                }
+                1 => {
+                    p.water = 1e-6;
+                    p.density = 1000.;
+                    // Mix young wet puffs (multi-substep pass) and nearly spent drops to exercise
+                    // per-substep vapour accumulation, shrinking counts and batch buffer reuse.
+                    p.diameter = if k % 6 == 1 { 5e-6 } else { 4e-5 };
+                    added_water += p.water;
+                }
+                _ => {
+                    p.snow = [1e-4, -5e-4];
+                    p.density = 150.;
+                    p.diameter = 8e-5;
+                    added_snow_kg += p.snow[0];
+                }
+            }
+            p.age = if k % 4 == 0 {
+                LAW.deposit_s - 0.01
+            } else if k % 6 == 4 {
+                0.05
+            } else {
+                0.4
+            };
+            w.bed.debris.haze.puffs.push(p);
+        }
+
+        // First tick warms the batch scratch buffer; subsequent ticks must reuse it without growing.
+        w.step_empty(1. / 60., Location::ZERO);
+        let batch_cap = w.bed.debris.haze.near.batches.capacity();
+        assert!(
+            batch_cap >= 10,
+            "expected parallel batch buffer for 80 puffs: {batch_cap}"
+        );
+        for _ in 0..30 {
+            w.step_empty(1. / 60., Location::ZERO);
+            assert_eq!(
+                w.bed.debris.haze.near.batches.capacity(),
+                batch_cap,
+                "haze batch buffer reallocated across ticks"
+            );
+        }
+        assert!(
+            w.bed.debris.haze.serial_fallbacks > 0,
+            "expected same-tile deposit/read hazard to exercise serial fallback"
+        );
+        assert!(
+            w.bed.debris.haze.parallel_batches > w.bed.debris.haze.serial_fallbacks * 2,
+            "expected most haze batches to stay on parallel path: {} parallel vs {} fallbacks",
+            w.bed.debris.haze.parallel_batches,
+            w.bed.debris.haze.serial_fallbacks
+        );
+        assert!(
+            w.bed.debris.haze.puffs.len() < 80,
+            "expected some puffs to expire or join across batches"
+        );
+        let after = w.inventory();
+        for j in 0..4 {
+            assert!(
+                (after.minerals_m3[j] - before.minerals_m3[j] - added_minerals[j]).abs() < 1e-9,
+                "mineral {j} drifted: got {} expected {}",
+                after.minerals_m3[j] - before.minerals_m3[j],
+                added_minerals[j]
+            );
+        }
+        let expected_water = added_water + added_snow_kg / 1000.;
+        assert!(
+            (after.water_equivalent_m3() - before.water_equivalent_m3() - expected_water).abs()
+                < 1e-9,
+            "water+snow drifted: got {} expected {}",
+            after.water_equivalent_m3() - before.water_equivalent_m3(),
+            expected_water
+        );
     }
 }

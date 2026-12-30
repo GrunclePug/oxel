@@ -210,6 +210,7 @@ impl Ground for Lies<'_> {
         oxel_ground::systems::ground::Surface {
             height: here.height - self.1.local[1],
             water_depth: here.water,
+            normal: here.normal,
             ..Default::default()
         }
     }
@@ -217,6 +218,13 @@ impl Ground for Lies<'_> {
 impl Road for Lies<'_> {}
 
 impl Craft for Rolls {
+    fn rider(&mut self) -> Option<&mut oxel_walker::skeleton::Stature> {
+        self.with.stance.as_mut().map(|s| &mut s.person)
+    }
+    fn seat_rider(&mut self, world: &Domain, dt: f64) {
+        self.with.follow_rider(&Lies(world, self.origin), dt);
+    }
+
     fn follow(&mut self, pose: &oxel_server::Pose, age: f64, amount: f64) -> f64 {
         let velocity = glam::DVec3::from(pose.velocity);
         let turn = glam::DQuat::from_array(pose.turn);

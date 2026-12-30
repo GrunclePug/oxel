@@ -38,7 +38,11 @@ fn wade<const W: usize>(
         lug_front: v.tread(i).front(),
         arch: if v.carriage.is_some() { 0. } else { arch },
         drag: None,
-        mobility: 0.,
+        mobility: if v.carriage.is_some() {
+            0.
+        } else {
+            1. / v.mass()
+        },
         beneath: 0.,
         slide: 0.,
         dt,
@@ -111,6 +115,11 @@ pub(super) fn exchange<const W: usize>(
             angular_velocity: omega,
             radius: float.radius,
             width: float.width,
+            mobility: if v.carriage.is_some() {
+                0.
+            } else {
+                1. / v.mass()
+            },
             dt,
             ..Immersion::default()
         });

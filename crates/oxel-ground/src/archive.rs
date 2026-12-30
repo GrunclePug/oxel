@@ -668,6 +668,8 @@ pub(crate) struct Archive {
     /// ice in a redistributed or partly excavated natural snowfield.
     pub has_snow: bool,
     pub stamp: u64,
+    #[serde(skip)]
+    pub(crate) track_edits: u64,
     /// Which cells it stores. All others are as generated.
     cells: CellMask,
     snow: Snowpack,
@@ -741,6 +743,7 @@ impl Archive {
             books: 0,
             has_snow,
             stamp,
+            track_edits: 0,
             cells: CellMask::ALL,
             snow: Snowpack::default(),
             sky,
@@ -764,6 +767,7 @@ impl Archive {
         old.time = change.time;
         self.has_snow |= change.snow > 0.;
         self.stamp = serial;
+        self.track_edits = self.track_edits.wrapping_add(1);
     }
     /// Puts a tile away at the time `now` in s and leaves in it what will come
     /// back. `next` is the revision of ground that had to be rounded for it.
@@ -791,14 +795,17 @@ impl Archive {
         if t.rests() {
             t.stop();
         }
-        let base = site.tile(t.key);
+        let base: crate::shared::Shared<Vec<GroundCell>> = t
+            .untouched
+            .clone()
+            .unwrap_or_else(|| site.tile(t.key).into());
         if let Some(sky) = &mut t.sky {
             sky.forget(&mut t.data, &base);
         }
         let sky = t.sky.as_ref().and_then(|s| s.keep()).map(Box::new);
         // Rounding what is rounded already could move its last bits.
         if let Some(a) = &t.saved {
-            let mut cells = base.clone();
+            let mut cells = base.to_vec();
             a.apply(&mut cells);
             if alike(&cells, &t.data) {
                 t.data = cells.into();
@@ -818,7 +825,7 @@ impl Archive {
         let real: Vec<_> = t
             .data
             .iter()
-            .zip(&base)
+            .zip(base.iter())
             .enumerate()
             .map(|(i, (c, b))| {
                 if same(c, b) {
@@ -829,21 +836,23 @@ impl Archive {
             })
             .collect();
         let mut a = Self::rounded(&base, &real, held, now);
-        let mut cells = base;
         // Snow that nobody touched ages by itself, generated or stored.
         let ages = 1 << (STOCKS + SNOW_DEPTH) | 1 << (STOCKS + BOND) | 1 << (STOCKS + GRAIN);
         let still = a.coded & !ages == 0 && t.data.iter().all(|c| c.env.snow_rested_s == 0.);
         let kept = a.films != 0 || a.coded != 0 && !still;
-        if kept {
-            a.apply(&mut cells);
+        if !kept {
+            if !alike(&base, &t.data) {
+                t.stamp = next;
+            }
+            t.data = base;
+            return None;
         }
+        let mut cells = base.to_vec();
+        a.apply(&mut cells);
         if !alike(&cells, &t.data) {
             t.stamp = next;
         }
         t.data = cells.into();
-        if !kept {
-            return None;
-        }
         let mut difference = Inventory::from_cells(&t.data, CELL * CELL);
         difference.offset_bed(&t.baseline, -1.);
         let mut bytes = std::mem::take(&mut a.bytes).into_vec();
@@ -878,6 +887,7 @@ impl Archive {
             books: 0,
             has_snow: false,
             stamp: 0,
+            track_edits: 0,
             cells,
             snow,
             sky: None,
@@ -1885,5 +1895,204 @@ mod tests {
             tile / 1e3,
             fresh / 1e3
         );
+    }
+
+    #[test]
+    fn encode_reuses_untouched_base_without_regenerating_site() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+        struct Counted(Arc<AtomicUsize>);
+        impl crate::Geology for Counted {
+            fn column(&self, cell: [i128; 2]) -> crate::Column {
+                let [x, z] = cell.map(|c| (c as f64 + 0.5) * CELL);
+                crate::Column {
+                    height: 0.03 * x - 0.02 * z,
+                    soil: [0., 0.5, 0., 0.],
+                    ..Default::default()
+                }
+            }
+            fn ground(&self, cell: [i128; 2], air_c: f64) -> (GroundCell, f64) {
+                self.0.fetch_add(1, Relaxed);
+                let col = self.column(cell);
+                (col.cell(air_c), 0.05)
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let site = Site::new(Arc::new(Counted(calls.clone())));
+        let mut t = Patch::new([3, -4], &site, 0);
+        let after_new = calls.load(Relaxed);
+        t.data[17].layer.soil[1] += 0.05;
+        t.data[17].sync();
+        t.touch(2);
+        let mut reference = t.clone();
+        reference.untouched = None;
+        let cached = Archive::encode(&mut t, &site, 3, 120.).expect("encoded");
+        assert_eq!(
+            calls.load(Relaxed),
+            after_new,
+            "Archive::encode must reuse Patch::untouched instead of regenerating site.tile"
+        );
+        let fresh = Archive::encode(&mut reference, &site, 3, 120.).expect("reference");
+        assert_eq!(cached.bytes, fresh.bytes);
+        assert_eq!(t.data, reference.data);
+    }
+
+    #[test]
+    fn untouched_copy_is_zero_for_unaltered_and_reused_for_driven_tiles() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+        struct Counted(Arc<AtomicUsize>);
+        impl crate::Geology for Counted {
+            fn column(&self, cell: [i128; 2]) -> crate::Column {
+                let [x, z] = cell.map(|c| (c as f64 + 0.5) * CELL);
+                crate::Column {
+                    height: 0.03 * x - 0.02 * z,
+                    soil: [0., 0.5, 0., 0.],
+                    ..Default::default()
+                }
+            }
+            fn ground(&self, cell: [i128; 2], air_c: f64) -> (GroundCell, f64) {
+                self.0.fetch_add(1, Relaxed);
+                let col = self.column(cell);
+                (col.cell(air_c), 0.05)
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let site = Site::new(Arc::new(Counted(calls.clone())));
+
+        // Coarse unaltered tile drops untouched immediately (0 handles, 0 extra copies).
+        let mut coarse = Patch::new([1, 2], &site, 2);
+        assert!(coarse.untouched.is_none());
+        assert!(!coarse.untouched_copy());
+
+        // Fine unaltered tile shares data with 0 extra copies; coarsening drops it.
+        let mut fine = Patch::new([2, 2], &site, 0);
+        assert!(!fine.untouched_copy());
+        fine.adapt(2);
+        assert!(fine.untouched.is_none());
+        assert!(!fine.untouched_copy());
+
+        // Refining an unaltered coarse tile back to level 0 re-attaches a zero-copy handle;
+        // once driven over (altered), coarsening preserves it so retirement skips site.tile.
+        coarse.adapt(0);
+        assert!(!coarse.untouched_copy());
+        coarse.data[17].layer.soil[1] += 0.05;
+        coarse.data[17].sync();
+        coarse.touch(2);
+        assert!(coarse.untouched_copy());
+        coarse.adapt(2);
+        assert!(coarse.untouched_copy());
+        let before_retire = calls.load(Relaxed);
+        let mut reference = coarse.clone();
+        reference.untouched = None;
+        let cached = Archive::encode(&mut coarse, &site, 3, 120.).expect("encoded");
+        assert_eq!(
+            calls.load(Relaxed),
+            before_retire,
+            "driven-over tile must still retire without regenerating site.tile"
+        );
+        let fresh = Archive::encode(&mut reference, &site, 3, 120.).expect("reference");
+        assert_eq!(cached.bytes, fresh.bytes);
+
+        // A tile altered while still coarse holds no copy and falls back to site.tile on retire.
+        let mut outer = Patch::new([4, 4], &site, 2);
+        outer.transform(0, |c, _| {
+            c.layer.soil[1] += 0.02;
+            c.sync();
+            true
+        });
+        outer.alter(2);
+        assert!(outer.untouched.is_none());
+        assert!(!outer.untouched_copy());
+        let before_outer = calls.load(Relaxed);
+        assert!(Archive::encode(&mut outer, &site, 3, 120.).is_some());
+        assert!(calls.load(Relaxed) > before_outer);
+
+        // Live pickup drive: 0 untouched copies held by unaltered tiles.
+        let mut world = crate::Domain::new_with_pickup(|_| crate::Column {
+            soil: [0., 0.6, 0., 0.],
+            ..Default::default()
+        });
+        let go = crate::Controls {
+            throttle: 0.7,
+            ..Default::default()
+        };
+        for _ in 0..90 {
+            world.step(1. / 60., go);
+        }
+        let [_altered, unaltered] = world.bed.map.untouched_copies();
+        assert_eq!(unaltered, 0, "unaltered resident tiles must hold 0 copies");
+    }
+
+    #[test]
+    fn weathered_coarse_tile_refined_and_altered_encodes_against_raw_site() {
+        use crate::{
+            Column, Domain, Location,
+            sky::{Planet, Sky, Spell},
+        };
+        let snows = Spell {
+            pressure: 101_325.,
+            t: 266.,
+            humidity: 0.7,
+            wind: [4., 0.],
+            firm: 0.0035,
+            cloud: 1.,
+            rain: 6. / 3600.,
+            showers: 0.,
+            dust: 0.,
+        };
+        let mut w = Domain::new_empty(|_: [f64; 2]| Column {
+            soil: [0., 0.1, 0.4, 0.1],
+            moisture: 0.4,
+            ..Column::default()
+        });
+        w.set_sky(
+            Sky::new(
+                Planet::earth(),
+                crate::sky::Site::default(),
+                15.4 * 86400.,
+                snows,
+            ),
+            60.,
+        );
+        for _ in 0..1200 {
+            w.step_empty(1. / 60., Location::ZERO);
+        }
+        // Step onto fresh terrain so newly loaded coarse/fine tiles catch up via Weathering::join
+        // with `!t.altered` and `snow_swe > 0`.
+        w.step_empty(1. / 60., Location::new(80., 0., 0.));
+        // Zero extra untouched copies held on unaltered tiles even under active snowfall.
+        let [_altered, unaltered] = w.bed.map.untouched_copies();
+        assert_eq!(
+            unaltered, 0,
+            "unaltered weathered tiles must hold 0 untouched copies"
+        );
+        let (site, now) = (w.bed.map.site.clone(), w.bed.map.now);
+        let idx = w
+            .bed
+            .map
+            .patches
+            .iter()
+            .position(|t| !t.altered && t.data.iter().any(|c| c.env.snow_swe > 1e-4))
+            .expect("an unaltered weathered tile");
+        let mut t = w.bed.map.patches.swap_remove(idx);
+        t.adapt(2);
+        assert!(t.untouched.is_none());
+        t.adapt(0);
+        assert!(
+            t.untouched.is_none(),
+            "refining a weathered coarse tile must not cache weathered cells as untouched"
+        );
+        t.data[17].layer.soil[1] += 0.05;
+        t.data[17].sync();
+        t.touch(2);
+        let mut reference = t.clone();
+        reference.untouched = None;
+        let encoded = Archive::encode(&mut t, &site, 3, now).expect("encoded");
+        let fresh = Archive::encode(&mut reference, &site, 3, now).expect("reference");
+        assert_eq!(encoded.bytes, fresh.bytes);
+        assert_eq!(t.data, reference.data);
     }
 }

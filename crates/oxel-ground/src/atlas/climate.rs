@@ -176,6 +176,9 @@ impl Clock {
             held_j_m2: self.packs.heat(k, self.now, self.air),
         }
     }
+    pub(super) fn sleeping(&self, k: Key) -> bool {
+        self.start.get(&k).is_some() || self.held(k)
+    }
     pub(super) fn resume(&mut self, k: Key) -> Interval {
         let Some((then, due)) = self.start.remove(&k) else {
             return Interval::default();
@@ -359,7 +362,7 @@ impl Patch {
         seconds: f64,
     ) -> Option<Conduction> {
         let n = self.n();
-        let c = &mut self.data[i];
+        let c = &self.data[i];
         let e = &c.env;
         if e.snow_swe <= 0.
             || e.water.depth != 0.
@@ -390,7 +393,7 @@ impl Patch {
         };
         heat.stage(c, i, n, &self.finer, 0)?;
         if heat.changed {
-            heat.commit(c, i, n, &mut self.finer, 0);
+            heat.commit(&mut self.data[i], i, n, &mut self.finer, 0);
             self.alter(epoch);
             self.edits += 1;
         }

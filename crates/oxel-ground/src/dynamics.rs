@@ -1529,9 +1529,13 @@ impl Dynamics {
                             }
                             applied
                         });
-                    } else if apply(&mut tile.data[i], i, area, stage) {
-                        changed = true;
-                        revised.mark_block(i, tile.level);
+                    } else {
+                        let mut cell = tile.data[i];
+                        if apply(&mut cell, i, area, stage) {
+                            tile.data[i] = cell;
+                            changed = true;
+                            revised.mark_block(i, tile.level);
+                        }
                     }
                 }
                 let c = &tile.data[i];

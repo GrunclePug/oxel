@@ -7,7 +7,7 @@ use crate::{
     stride::{GAITS, Mix},
 };
 use oxel_systems::{math::*, params, params::unit};
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 
 params! {
     /// How loose and how lively the upper body is.
@@ -253,7 +253,7 @@ impl Person {
             limit(felt[1]),
         );
         let runs = l.mix[2];
-        let hold = manner.hold * (1. + 0.8 * runs);
+        let hold = manner.hold * (1. + 0.8 * runs + 0.7 * self.prep.braking);
         let calm = [hold * hold, 2. * manner.damp * hold];
         let arms = l.arms(&manner, [0.; 5]);
         for i in 0..2 {
@@ -290,14 +290,23 @@ impl Person {
                 let ahead = self.wish != [0.; 2];
                 let slope = (self.way.grade.atan() * 0.7).clamp(-0.5, 0.5);
                 [
-                    between(self.yaw, self.aim) + 0.55 * self.rest * around,
+                    self.prep.angle(self.yaw, self.aim)
+                        + if ahead { 0. } else { 0.55 * self.rest * around },
                     manner.down * if ahead { 1. } else { 1. - self.rest } + slope,
                 ]
             }
         };
         let far = [manner.neck, 1.2];
+        let glance = if self.wish == [0.; 2] {
+            manner.glance
+        } else {
+            manner.glance.min(0.07)
+        };
         for ((now, goal), far) in l.look.iter_mut().zip(goal).zip(far) {
-            follow(now, goal.clamp(-far, far), manner.glance, h);
+            follow(now, goal.clamp(-far, far), glance, h);
+        }
+        if !self.floating && self.fall.is_none() {
+            follow(&mut self.prep.shoulders, 0.55 * l.look[0][0], 0.05, h);
         }
     }
 
@@ -315,7 +324,19 @@ impl Person {
         let still = self.rest;
         let breath = (TAU * self.idle * (0.22 + 0.35 * (1. - self.wind_left.left))).sin();
         let mut arms = l.arms(manner, size);
-        for (arm, off) in arms.iter_mut().zip(&l.off) {
+        for (i, (arm, off)) in arms.iter_mut().zip(&l.off).enumerate() {
+            // Set off with the arm opposite the swinging leg. On a cut,
+            // open the elbows for balance without throwing the hands out.
+            if let Some(start) = self.prep.first {
+                let shift = (PI * start.phase).sin();
+                arm[0] += if start.foot == i {
+                    -0.19 * shift
+                } else {
+                    0.19 * shift
+                };
+                arm[2] += 0.17 * shift;
+            }
+            arm[1] += 0.12 * self.prep.braking;
             for (angle, [more, _]) in arm.iter_mut().zip(off) {
                 *angle += more;
             }
@@ -332,7 +353,7 @@ impl Person {
         Hold {
             hips: turn(|g| &g.hips),
             tip: turn(|g| &g.tip),
-            breast: turn(|g| &g.breast),
+            breast: turn(|g| &g.breast) + self.prep.shoulders[0],
             lean: turn(|g| &g.lean),
             // The lean of the trunk comes from the forces. Only its nod is taken from here.
             bow: sum(&|i| GAITS[i].bow.at(l.phase, size[i]) - GAITS[i].bow.at(l.phase, 0.))

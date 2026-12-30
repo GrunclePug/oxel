@@ -190,7 +190,7 @@ fn project(mesh: &Level, coats: &[Coat; 2], turn: DQuat, samples: &mut [Sample])
     }
 }
 
-fn shown(v: f32) -> u8 {
+pub(crate) fn shown(v: f32) -> u8 {
     let v = v.clamp(0., 1.);
     let s = if v <= 0.003_130_8 {
         12.92 * v

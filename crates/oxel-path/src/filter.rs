@@ -10,7 +10,9 @@ const SUN_FINISH: &str = include_str!("sun_finish.wgsl");
 #[derive(Clone)]
 pub(super) struct Compiled {
     passes: [RenderPipeline; 3],
+    wide: Option<RenderPipeline>,
     shadow: Option<[RenderPipeline; 2]>,
+    half: bool,
 }
 
 struct SunFilter {
@@ -23,6 +25,12 @@ struct SunFilter {
     smooth_groups: [BindGroup; 2],
 }
 
+struct HalfFilter {
+    light: [TextureView; 2],
+    wide: (RenderPipeline, BindGroup),
+    direct: Option<(RenderPipeline, [BindGroup; 2])>,
+}
+
 /// One packed geometry attachment, the normal target as scratch and the
 /// caller's spare HDR attachment. No allocations while recording draws.
 pub struct Filter {
@@ -31,26 +39,37 @@ pub struct Filter {
     normal: TextureView,
     passes: [(RenderPipeline, BindGroup); 3],
     sun: Option<SunFilter>,
+    half: Option<HalfFilter>,
     parity: usize,
 }
 
 impl Filter {
     /// Each full-resolution history binding uses 12 bytes per pixel.
     /// Larger outputs can still use the quarter-resolution reuse path.
-    pub fn fits(device: &Device, [width, height]: [u32; 2]) -> bool {
-        let limits = device.limits();
-        let pixels = u64::from(width) * u64::from(height);
-        pixels
-            <= limits
-                .max_buffer_size
-                .min(limits.max_storage_buffer_binding_size)
-                / 12
+    pub fn fits(device: &Device, size: [u32; 2]) -> bool {
+        Self::fits_mode(device, size, false)
     }
 
-    pub(super) fn compile(device: &Device, full: bool) -> Compiled {
+    /// Check whether filtered history and world-cache storage buffers fit device limits
+    /// for full- (`half = false`) or half-resolution (`half = true`) indirect bounce.
+    pub fn fits_mode(device: &Device, [width, height]: [u32; 2], half: bool) -> bool {
+        let limits = device.limits();
+        let max_bytes = limits
+            .max_buffer_size
+            .min(limits.max_storage_buffer_binding_size);
+        let stride = if half { 2 } else { 1 };
+        let tiles_bytes =
+            u64::from(width.div_ceil(stride)) * u64::from(height.div_ceil(stride)) * 12;
+        let world_bytes =
+            (131_072 + u64::from(width.div_ceil(4)) * u64::from(height.div_ceil(4))) * 16;
+        tiles_bytes.max(world_bytes) <= max_bytes
+    }
+
+    pub(super) fn compile(device: &Device, full: bool, half: bool) -> Compiled {
         Self::compile_with(
             device,
             full,
+            half,
             |device, label, source| {
                 device.create_shader_module(ShaderModuleDescriptor {
                     label: Some(label),
@@ -64,27 +83,40 @@ impl Filter {
     pub(super) fn compile_with(
         device: &Device,
         full: bool,
+        half: bool,
         mut shader: impl FnMut(&Device, &str, &str) -> ShaderModule,
         mut pipeline: impl FnMut(&Device, &RenderPipelineDescriptor<'_>) -> RenderPipeline,
     ) -> Compiled {
+        debug_assert!(
+            !half || full,
+            "half-resolution bounce requires combined lighting"
+        );
+        let wavelet = if half {
+            include_str!("wavelet_half.wgsl")
+        } else {
+            include_str!("wavelet.wgsl")
+        };
         let code = format!(
             "const FULL={full};\n{}\n{}\n{}",
             include_str!("guide.wgsl"),
             if full { SUN_FINISH } else { SUN_NONE },
-            include_str!("wavelet.wgsl")
+            wavelet
         );
-        let module = shader(device, "Diffuse filter", &code);
+        let module = shader(
+            device,
+            if half {
+                "Diffuse filter half"
+            } else {
+                "Diffuse filter"
+            },
+            &code,
+        );
         let single = [Some(TextureFormat::Rgba16Float.into())];
         let finish = [
             Some(composite(true)),
             Some(TextureFormat::Rgba16Float.into()),
         ];
-        let passes = [
-            ("Diffuse filter fine", "fine"),
-            ("Diffuse filter medium", "medium"),
-            ("Diffuse filter finish", "finish"),
-        ]
-        .map(|(label, name)| {
+        let mut make_pass = |label: &str, name: &str| {
             pipeline(
                 device,
                 &RenderPipelineDescriptor {
@@ -109,7 +141,13 @@ impl Filter {
                     cache: None,
                 },
             )
-        });
+        };
+        let passes = [
+            make_pass("Diffuse filter fine", "fine"),
+            make_pass("Diffuse filter medium", "medium"),
+            make_pass("Diffuse filter finish", "finish"),
+        ];
+        let wide = half.then(|| make_pass("Diffuse filter wide", "wide"));
         let shadow = full.then(|| {
             let shadow_code = format!(
                 "const FULL=true;\n{}\n{}",
@@ -117,7 +155,7 @@ impl Filter {
                 include_str!("shadow.wgsl"),
             );
             let shadow_module = shader(device, "Sun shadow", &shadow_code);
-            let smooth_target = [Some(TextureFormat::Rg16Float.into())];
+            let smooth_target = [Some(TextureFormat::Rgba8Unorm.into())];
             let temporal = pipeline(
                 device,
                 &RenderPipelineDescriptor {
@@ -168,7 +206,12 @@ impl Filter {
             );
             [temporal, smooth]
         });
-        Compiled { passes, shadow }
+        Compiled {
+            passes,
+            wide,
+            shadow,
+            half,
+        }
     }
 
     pub(super) fn with_pipelines(
@@ -180,13 +223,13 @@ impl Filter {
         sun_ctx: Option<(&TextureView, &History, &Buffer)>,
     ) -> Self {
         let label = Some("Diffuse filter");
-        let make_tex = |name, format| {
+        let make_tex = |name, format, [w, h]: [u32; 2]| {
             device
                 .create_texture(&TextureDescriptor {
                     label: Some(name),
                     size: Extent3d {
-                        width,
-                        height,
+                        width: w,
+                        height: h,
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
@@ -198,7 +241,11 @@ impl Filter {
                 })
                 .create_view(&Default::default())
         };
-        let geometry = make_tex("Diffuse filter", TextureFormat::Rgba16Float);
+        let geometry = make_tex(
+            "Diffuse filter",
+            TextureFormat::Rgba16Float,
+            [width, height],
+        );
         let [fine, medium, finish] = compiled.passes;
         let bind_wave = |pipeline: &RenderPipeline, input: &TextureView| {
             let views = [input, scene.depth, scene.albedo, &geometry];
@@ -212,18 +259,46 @@ impl Filter {
                 entries: &entries,
             })
         };
-        let fine_group = bind_wave(&fine, light);
-        let medium_group = bind_wave(&medium, scene.normals);
+        let half_light = compiled.half.then(|| {
+            let hsize = [width.div_ceil(2), height.div_ceil(2)];
+            [
+                make_tex("Diffuse half 0", TextureFormat::Rgba16Float, hsize),
+                make_tex("Diffuse half 1", TextureFormat::Rgba16Float, hsize),
+            ]
+        });
+        let (fine_group, medium_group, wide_stage, finish_input) =
+            if let (Some(hl), Some(wide_pipe)) = (&half_light, compiled.wide) {
+                let fg = bind_wave(&fine, &hl[0]);
+                let mg = bind_wave(&medium, &hl[1]);
+                let wg = bind_wave(&wide_pipe, &hl[0]);
+                (fg, mg, Some((wide_pipe, wg)), &hl[1])
+            } else {
+                let fg = bind_wave(&fine, light);
+                let mg = bind_wave(&medium, scene.normals);
+                (fg, mg, None, light)
+            };
         let (finish_group, sun) =
             if let (Some([shadow_pipeline, smooth_pipeline]), Some((motion, history, uniform))) =
                 (compiled.shadow, sun_ctx)
             {
-                let raw = make_tex("Sun shadow raw", TextureFormat::Rg8Unorm);
+                let raw = make_tex("Sun shadow raw", TextureFormat::Rgba8Unorm, [width, height]);
                 let hist = [
-                    make_tex("Sun shadow history 0", TextureFormat::Rgba16Float),
-                    make_tex("Sun shadow history 1", TextureFormat::Rgba16Float),
+                    make_tex(
+                        "Sun shadow history 0",
+                        TextureFormat::Rgba16Float,
+                        [width, height],
+                    ),
+                    make_tex(
+                        "Sun shadow history 1",
+                        TextureFormat::Rgba16Float,
+                        [width, height],
+                    ),
                 ];
-                let smooth = make_tex("Sun shadow smooth", TextureFormat::Rg16Float);
+                let smooth = make_tex(
+                    "Sun shadow smooth",
+                    TextureFormat::Rgba8Unorm,
+                    [width, height],
+                );
                 let shadow_groups: [BindGroup; 2] = std::array::from_fn(|i| {
                     let entries = [
                         BindGroupEntry {
@@ -252,15 +327,7 @@ impl Filter {
                         },
                         BindGroupEntry {
                             binding: 6,
-                            resource: history.tiles[i].as_entire_binding(),
-                        },
-                        BindGroupEntry {
-                            binding: 7,
                             resource: uniform.as_entire_binding(),
-                        },
-                        BindGroupEntry {
-                            binding: 8,
-                            resource: BindingResource::TextureView(scene.albedo),
                         },
                     ];
                     device.create_bind_group(&BindGroupDescriptor {
@@ -271,6 +338,10 @@ impl Filter {
                 });
                 let smooth_groups: [BindGroup; 2] = std::array::from_fn(|i| {
                     let entries = [
+                        BindGroupEntry {
+                            binding: 0,
+                            resource: BindingResource::TextureView(&raw),
+                        },
                         BindGroupEntry {
                             binding: 1,
                             resource: BindingResource::TextureView(&hist[1 - i]),
@@ -293,7 +364,7 @@ impl Filter {
                 let finish_entries = [
                     BindGroupEntry {
                         binding: 0,
-                        resource: BindingResource::TextureView(light),
+                        resource: BindingResource::TextureView(finish_input),
                     },
                     BindGroupEntry {
                         binding: 1,
@@ -334,8 +405,16 @@ impl Filter {
                     }),
                 )
             } else {
-                (bind_wave(&finish, light), None)
+                (bind_wave(&finish, finish_input), None)
             };
+        let half = match (half_light, wide_stage) {
+            (Some(light), Some(wide)) => Some(HalfFilter {
+                light,
+                wide,
+                direct: None,
+            }),
+            _ => None,
+        };
         Self {
             geometry,
             light: light.clone(),
@@ -346,12 +425,23 @@ impl Filter {
                 (finish, finish_group),
             ],
             sun,
+            half,
             parity: 0,
         }
     }
 
     pub(super) fn set_parity(&mut self, parity: usize) {
         self.parity = parity;
+    }
+
+    pub(super) fn attach_direct(&mut self, direct: (RenderPipeline, [BindGroup; 2])) {
+        if let Some(half) = &mut self.half {
+            half.direct = Some(direct);
+        }
+    }
+
+    pub(super) fn is_half(&self) -> bool {
+        self.half.is_some()
     }
 
     /// Use in place of the world normal for the opaque draw. Write the
@@ -382,6 +472,15 @@ impl Filter {
                 },
             })
         };
+        if let Some(half) = &self.half {
+            let colors = [attach(&half.light[0], LoadOp::Clear(Color::TRANSPARENT))];
+            return cmd.begin_render_pass(&RenderPassDescriptor {
+                label: Some("Diffuse bounce"),
+                color_attachments: &colors,
+                timestamp_writes,
+                ..Default::default()
+            });
+        }
         let colors = [
             attach(&self.light, LoadOp::Clear(Color::TRANSPARENT)),
             attach(colour, LoadOp::Load),
@@ -398,9 +497,22 @@ impl Filter {
         })
     }
 
-    /// Record the shadow temporal and step-1 spatial stages (for combined lighting)
-    /// and the three wavelet scales, blending only the last into colour.
+    /// Record the full-res direct stage (for half-res indirect mode), the shadow temporal and
+    /// step-1 spatial stages (for combined lighting), and the wavelet/upsample stages,
+    /// blending only the last into colour.
     pub fn stages<'a>(&'a self, colour: &'a TextureView) -> impl Iterator<Item = Stage<'a>> {
+        let direct = self
+            .half
+            .as_ref()
+            .and_then(|h| h.direct.as_ref())
+            .zip(self.sun.as_ref())
+            .map(|(direct, sun)| Stage {
+                label: "Diffuse direct",
+                target: colour,
+                restore: Some(&sun.raw),
+                pipeline: &direct.0,
+                group: &direct.1[self.parity],
+            });
         let shadow = self.sun.as_ref().map(|sun| Stage {
             label: "Sun shadow",
             target: &sun.history[1 - self.parity],
@@ -415,23 +527,36 @@ impl Filter {
             pipeline: &sun.smooth_pipeline,
             group: &sun.smooth_groups[self.parity],
         });
+        let (fine_target, medium_target) = self
+            .half
+            .as_ref()
+            .map_or((&self.normal, &self.light), |h| (&h.light[1], &h.light[0]));
+        let wide = self.half.as_ref().map(|h| Stage {
+            label: "Diffuse wide",
+            target: &h.light[1],
+            restore: None,
+            pipeline: &h.wide.0,
+            group: &h.wide.1,
+        });
         [
+            direct,
             shadow,
             smooth,
             Some(Stage {
                 label: "Diffuse fine",
-                target: &self.normal,
+                target: fine_target,
                 restore: None,
                 pipeline: &self.passes[0].0,
                 group: &self.passes[0].1,
             }),
             Some(Stage {
                 label: "Diffuse medium",
-                target: &self.light,
+                target: medium_target,
                 restore: None,
                 pipeline: &self.passes[1].0,
                 group: &self.passes[1].1,
             }),
+            wide,
             Some(Stage {
                 label: "Diffuse finish",
                 target: colour,

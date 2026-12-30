@@ -10,7 +10,7 @@ use rayon::prelude::*;
 
 /// A thing turns by no more than this between two looks, so that no part of it gets
 /// through the ground unseen, rad.
-const ARC: f64 = 0.5;
+const ARC: f64 = 0.65;
 /// Looks in one step at most.
 const LOOKS: f64 = 10.;
 /// What rests looks this often, s.
@@ -84,6 +84,20 @@ pub trait Bed {
     fn bare_under(&self, at: Vec3) -> Option<(Under, bool)> {
         self.under(at).map(|u| (u, false))
     }
+    /// Fill successive grid cells along x. The first sample is half
+    /// a cell to the right of `left`. Return whether they are all bare
+    /// and dry. A bed with a regular grid can look up a whole row at once.
+    fn row(&self, left: Vec3, side: f64, row: &mut [Option<Under>]) -> bool {
+        let mut dry = true;
+        for (x, slot) in row.iter_mut().enumerate() {
+            let at = [left[0] + (x as f64 + 0.5) * side, left[1], left[2]];
+            *slot = self.bare_under(at).map(|(u, bare)| {
+                dry &= bare && u.water.is_infinite();
+                u
+            });
+        }
+        dry
+    }
     /// What lies on a m² there down to so many m below the surface, and its warmth in °C.
     /// Thinner than asked for where something firm lies under it.
     fn top(&self, at: Vec3, deep: f32) -> (Stock, f32);
@@ -110,6 +124,24 @@ pub(crate) struct Dip {
     deep: f32,
 }
 
+/// Read-only bed scan prepared ahead of mutable material exchange.
+pub struct PreparedDip {
+    skip: bool,
+    looks: usize,
+    end: Motion,
+    pre_scanned: bool,
+    rescan: bool,
+}
+
+impl PreparedDip {
+    /// Discard pre-scanned crossings and bed grid when an earlier part mutated
+    /// overlapping columns, so [`finish_dip`] re-samples the live bed instead.
+    pub fn rescan(&mut self) {
+        self.pre_scanned = false;
+        self.rescan = true;
+    }
+}
+
 /// Let a thing trade matter with what it dips into over `dt` seconds.
 ///
 /// Whatever the thing is, all of it that reaches below the surface is in contact. Where a
@@ -117,11 +149,25 @@ pub(crate) struct Dip {
 /// weakest place. Where one comes out of water a film stays on it, and what is under water
 /// soaks and wears off.
 pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dipped {
-    let mut books = Dipped::default();
-    coat.clear_dip_stats();
+    let prep = prepare_dip(coat, motion, bed, dt);
+    finish_dip(coat, motion, bed, dt, prep)
+}
+
+/// Read-only phase of [`dip`]: sweep the bed grid, check stationary/submerged early outs,
+/// and pre-scan the first substep crossings so multiple parts can prepare in parallel.
+pub fn prepare_dip(coat: &mut Coat, motion: &Motion, bed: &impl Bed, dt: f64) -> PreparedDip {
+    coat.dip_stats(0, 0);
     let surface = coat.surface().clone();
+    let end = later(motion, dt);
+    let skip = PreparedDip {
+        skip: true,
+        looks: 0,
+        end,
+        pre_scanned: false,
+        rescan: false,
+    };
     if dt <= 0. {
-        return books;
+        return skip;
     }
     let speed = norm(motion.velocity) + norm(motion.spin) * surface.reach;
     let shifted = coat
@@ -131,67 +177,208 @@ pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dip
         coat.dipped_drift += speed * dt;
         coat.dipped_age += dt;
     }
-    if shifted < 0.25 * surface.pitch && !coat.wakes(motion, dt, RESTS) {
-        return books;
-    }
-    // If the body barely moved since the last full scan, has not aged past the periodic full
-    // check (catching flooding at one end of a long stationary hull), and the ground/water
-    // surface under its middle did not move either, skip rescanning all tiles.
-    if let Some((_, was_turn, was_under)) = coat.dipped_at {
-        let dot_q = (0..4)
-            .map(|k| motion.turn[k] * was_turn[k])
-            .sum::<f64>()
-            .abs()
-            .min(1.);
-        let turned = 2. * (1. - dot_q * dot_q).max(0.).sqrt() * surface.reach;
-        let sliding = coat.any_ground && speed >= 0.01;
-        if !sliding
-            && coat.dipped_age < 2.
-            && shifted.max(coat.dipped_drift) + turned < 0.25 * surface.pitch
-        {
-            let now = bed.under(motion.at);
-            let levels = now.map_or([f64::NEG_INFINITY; 2], |u| {
-                [motion.at[1] + u.ground, motion.at[1] + u.water]
-            });
-            let same = (0..2).all(|k| {
-                (levels[k] == was_under[k])
-                    || (levels[k] - was_under[k]).abs() < 0.25 * surface.pitch
-            });
-            let washes = coat.any_water
-                && coat
-                    .dips
-                    .iter()
-                    .enumerate()
-                    .any(|(p, d)| d.water != 0 && coat.washable(p) & d.water != 0);
-            if same && !washes {
-                return books;
+    let looks = (norm(motion.spin) * dt / ARC).ceil().clamp(1., LOOKS) as usize;
+    if let Some(depth) = coat.submerged.take() {
+        if surrounded(bed, motion.at, end.at, surface.reach, depth) {
+            // The masks are identical on every substep, including in a
+            // fast turn. Keep the same dice for the next splash.
+            for _ in 0..looks {
+                coat.count();
+            }
+            coat.submerged = Some(depth);
+            remember(coat, &end, bed);
+            return skip;
+        }
+    } else {
+        if shifted < 0.25 * surface.pitch && !coat.wakes(motion, dt, RESTS) {
+            return skip;
+        }
+        // If the body barely moved since the last full scan, has not aged past the periodic full
+        // check (catching flooding at one end of a long stationary hull), and the ground/water
+        // surface under its middle did not move either, skip rescanning all tiles.
+        if let Some((_, was_turn, was_under)) = coat.dipped_at {
+            let dot_q = (0..4)
+                .map(|k| motion.turn[k] * was_turn[k])
+                .sum::<f64>()
+                .abs()
+                .min(1.);
+            let turned = 2. * (1. - dot_q * dot_q).max(0.).sqrt() * surface.reach;
+            let sliding = coat.any_ground && speed >= 0.01;
+            if !sliding
+                && coat.dipped_age < 2.
+                && shifted.max(coat.dipped_drift) + turned < 0.25 * surface.pitch
+            {
+                let now = bed.under(motion.at);
+                let levels = now.map_or([f64::NEG_INFINITY; 2], |u| {
+                    [motion.at[1] + u.ground, motion.at[1] + u.water]
+                });
+                let same = (0..2).all(|k| {
+                    (levels[k] == was_under[k])
+                        || (levels[k] - was_under[k]).abs() < 0.25 * surface.pitch
+                });
+                let washes = coat.any_water
+                    && (coat.has_doses()
+                        || coat
+                            .dips
+                            .iter()
+                            .enumerate()
+                            .any(|(p, d)| d.water != 0 && coat.washable(p) & d.water != 0));
+                if same && !washes {
+                    return skip;
+                }
             }
         }
     }
     let mut floor = std::mem::take(&mut coat.floor);
-    let end = later(motion, dt);
     let lowest = floor.look_swept(&surface, motion, &end, bed);
     let clear = lowest - f64::from(BITES[0]) > floor.max_ceiling;
     if (clear || (floor.all_bare && coat.is_empty())) && !coat.any_ground && !coat.any_water {
-        let levels = bed.under(end.at).map_or([f64::NEG_INFINITY; 2], |u| {
-            [end.at[1] + u.ground, end.at[1] + u.water]
-        });
-        coat.dipped_at = Some((end.at, end.turn, levels));
-        coat.dipped_drift = 0.;
-        coat.dipped_age = 0.;
+        remember(coat, &end, bed);
         coat.floor = floor;
-        return books;
+        return skip;
     }
     coat.dips.resize(surface.tiles(), Dip::default());
+    coat.dipped.resize(surface.groups.len(), false);
+    let pre_scanned = if floor.grid.is_some() {
+        let span = dt / looks as f64;
+        let base_tick = coat.next_count();
+        let mut nearby = std::mem::take(&mut floor.nearby);
+        let mut crossings = std::mem::take(&mut floor.crossings);
+        let mut extra_nearby = std::mem::take(&mut floor.extra_nearby);
+        let mut extra_crossings = std::mem::take(&mut floor.extra_crossings);
+        let extra = looks.saturating_sub(1);
+        extra_nearby.resize_with(extra, Vec::new);
+        extra_crossings.resize_with(extra, Vec::new);
+        extra_nearby.truncate(extra);
+        extra_crossings.truncate(extra);
+        let mut prev_nearby: Vec<bool> = coat.dipped.clone();
+        let mut next_nearby: Vec<bool> = vec![false; surface.groups.len()];
+        let mut look_poses: Vec<(Motion, [Vec3; 3], u32)> = Vec::with_capacity(looks);
+        for look in 0..looks {
+            let now = later(motion, span * (look as f64 + 0.5));
+            let rot = basis(now.turn);
+            let tick = base_tick.wrapping_add(look as u32);
+            let (cur_nearby, cur_crossings) = if look == 0 {
+                (&mut nearby, &mut crossings)
+            } else {
+                (&mut extra_nearby[look - 1], &mut extra_crossings[look - 1])
+            };
+            cur_nearby.clear();
+            next_nearby.fill(false);
+            for (g, group) in surface.groups.iter().enumerate() {
+                let (middle, reach) = group.ball;
+                let near = floor.near_box(
+                    place_point(&now, &rot, middle),
+                    [f64::from(reach); 3],
+                    f64::from(BITES[0]),
+                );
+                if near || prev_nearby[g] {
+                    cur_nearby.push(g);
+                    next_nearby[g] = near;
+                }
+            }
+            cur_crossings.resize(cur_nearby.len() * GROUP, None);
+            look_poses.push((now, rot, tick));
+            std::mem::swap(&mut prev_nearby, &mut next_nearby);
+        }
+        let scan_look =
+            |look: usize, cur_nearby: &[usize], cur_crossings: &mut [Option<Crossing>]| {
+                let (now, rot, tick) = &look_poses[look];
+                let scanner = Scanner {
+                    coat,
+                    surface: &surface,
+                    motion: now,
+                    rot,
+                    tick: *tick,
+                    span,
+                    floor: &floor,
+                };
+                let scan_group = |(slots, &g): (&mut [Option<Crossing>], &usize)| {
+                    let tiles = &surface.order[surface.groups[g].tiles.clone()];
+                    for (slot, &place) in slots.iter_mut().zip(tiles) {
+                        let mut missing = false;
+                        let hit = scanner.scan_geometry(place as usize, |at| {
+                            let Some(column) = floor.column(at) else {
+                                missing = true;
+                                return None;
+                            };
+                            column.as_ref().map(|u| [u.ground - at[1], u.water - at[1]])
+                        });
+                        *slot = (!missing).then_some(hit);
+                    }
+                };
+                if cur_nearby.len() * GROUP >= 64 {
+                    cur_crossings
+                        .par_chunks_mut(GROUP)
+                        .with_min_len(32 / GROUP)
+                        .zip(cur_nearby)
+                        .for_each(scan_group);
+                } else {
+                    cur_crossings
+                        .chunks_mut(GROUP)
+                        .zip(cur_nearby)
+                        .for_each(scan_group);
+                }
+            };
+        if looks == 1 {
+            scan_look(0, &nearby, &mut crossings);
+        } else {
+            rayon::join(
+                || scan_look(0, &nearby, &mut crossings),
+                || {
+                    extra_crossings
+                        .par_iter_mut()
+                        .zip(&extra_nearby)
+                        .enumerate()
+                        .for_each(|(idx, (slots, near))| scan_look(idx + 1, near, slots));
+                },
+            );
+        }
+        floor.nearby = nearby;
+        floor.crossings = crossings;
+        floor.extra_nearby = extra_nearby;
+        floor.extra_crossings = extra_crossings;
+        true
+    } else {
+        false
+    };
+    coat.floor = floor;
+    PreparedDip {
+        skip: false,
+        looks,
+        end,
+        pre_scanned,
+        rescan: false,
+    }
+}
+
+/// Mutable exchange phase of [`dip`], consuming a [`PreparedDip`].
+pub fn finish_dip(
+    coat: &mut Coat,
+    motion: &Motion,
+    bed: &mut impl Bed,
+    dt: f64,
+    prep: PreparedDip,
+) -> Dipped {
+    if prep.skip {
+        return Dipped::default();
+    }
+    let mut took = [0u64; STUFFS];
+    let mut gave = [0u64; STUFFS];
+    let surface = coat.surface().clone();
+    let mut floor = std::mem::take(&mut coat.floor);
+    if prep.rescan {
+        floor.look_swept(&surface, motion, &prep.end, bed);
+    }
     let mut dipped = std::mem::take(&mut coat.dipped);
-    dipped.resize(surface.groups.len(), false);
-    let looks = (norm(motion.spin) * dt / ARC).ceil().clamp(1., LOOKS);
-    let span = dt / looks;
-    let mut touched = 0usize;
+    let span = dt / prep.looks as f64;
+    let (mut scanned, mut touched) = (0, 0);
     let mut nearby = std::mem::take(&mut floor.nearby);
     let mut crossings = std::mem::take(&mut floor.crossings);
-    let mut state_cache: Option<(Stock, f32, oxel_matter::coating::State)> = None;
-    for look in 0..looks as usize {
+    let mut extra_nearby = std::mem::take(&mut floor.extra_nearby);
+    let mut extra_crossings = std::mem::take(&mut floor.extra_crossings);
+    let mut state_cache: Option<(Stock, f32, oxel_matter::coating::State, f32)> = None;
+    for look in 0..prep.looks {
         let now = later(motion, span * (look as f64 + 0.5));
         let rot = basis(now.turn);
         let soaked = if look == 0 {
@@ -209,51 +396,95 @@ pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dip
             soaked,
             rot,
             span,
-            books: &mut books,
+            took: &mut took,
+            gave: &mut gave,
             touched: &mut touched,
             state_cache: &mut state_cache,
         };
-        // Cull whole groups before scanning individual tiles. Keep the previous
-        // contacts even when they are clear now, so they can leave the bed.
-        nearby.clear();
-        for (g, group) in surface.groups.iter().enumerate() {
-            let (middle, reach) = group.ball;
-            if dipped[g] || floor.near(hand.place(middle), f64::from(reach)) {
-                nearby.push(g);
+        let (cur_nearby, cur_crossings, pre_scanned_this) = if prep.pre_scanned {
+            if look == 0 {
+                (&mut nearby, &mut crossings, true)
+            } else {
+                (
+                    &mut extra_nearby[look - 1],
+                    &mut extra_crossings[look - 1],
+                    true,
+                )
             }
-        }
-        // Only the masks are independent. Exchange matter with the finite
-        // bed in the same order, including on a shore.
-        let parallel = floor.grid.is_some() && nearby.len() * GROUP >= 384;
-        if parallel {
-            crossings.resize(nearby.len() * GROUP, None);
-            crossings
-                .par_chunks_mut(GROUP)
-                .with_min_len(64 / GROUP)
-                .zip(&nearby)
-                .for_each(|(slots, &g)| {
-                    let tiles = &surface.order[surface.groups[g].tiles.clone()];
-                    for (slot, &place) in slots.iter_mut().zip(tiles) {
-                        let mut missing = false;
-                        let hit = hand.scan(place as usize, &floor, |at| {
-                            let Some(column) = floor.column(at) else {
-                                missing = true;
-                                return None;
-                            };
-                            column.as_ref().map(|u| [u.ground - at[1], u.water - at[1]])
-                        });
-                        *slot = (!missing).then_some(hit);
-                    }
-                });
-        }
-        for (n, &g) in nearby.iter().enumerate() {
+        } else {
+            // Cull whole groups before scanning individual tiles. Keep the previous
+            // contacts even when they are clear now, so they can leave the bed.
+            nearby.clear();
+            for (g, group) in surface.groups.iter().enumerate() {
+                let (middle, reach) = group.ball;
+                if dipped[g]
+                    || floor.near_box(
+                        hand.place(middle),
+                        [f64::from(reach); 3],
+                        f64::from(BITES[0]),
+                    )
+                {
+                    nearby.push(g);
+                }
+            }
+            (&mut nearby, &mut crossings, false)
+        };
+        for (n, &g) in cur_nearby.iter().enumerate() {
             let group = &surface.groups[g];
+            scanned += group.tiles.len();
             let dips = &mut dipped[g];
             *dips = false;
             for (i, &place) in surface.order[group.tiles.clone()].iter().enumerate() {
                 let place = place as usize;
-                let hit = if parallel {
-                    crossings[n * GROUP + i]
+                let hit = if pre_scanned_this {
+                    cur_crossings[n * GROUP + i].map(|mut hit| {
+                        let was = hand.coat.dips[place];
+                        if was.ground != 0 {
+                            hit.parts = was.ground & !hit.new.ground;
+                            let mut stay = was.ground & hit.new.ground;
+                            if stay != 0 {
+                                if hand.motion.spin == [0.; 3] {
+                                    let tile_at = hand.place(surface.balls[place].0);
+                                    let slides =
+                                        norm(velocity(&hand.motion, tile_at)) * span / SLIDES;
+                                    let slide_p = 1. - (-slides).exp();
+                                    if slide_p >= 1. {
+                                        hit.parts |= stay;
+                                    } else if slide_p > 0. {
+                                        while stay != 0 {
+                                            let bit_i = stay.trailing_zeros() as usize;
+                                            stay &= stay - 1;
+                                            let spot = place * TEXELS + bit_i;
+                                            let dice = chance([hand.tick, spot as u32, 50, 0]);
+                                            if f64::from(dice) < slide_p {
+                                                hit.parts |= 1u64 << bit_i;
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    while stay != 0 {
+                                        let bit_i = stay.trailing_zeros() as usize;
+                                        stay &= stay - 1;
+                                        let spot = place * TEXELS + bit_i;
+                                        let spot_at = hand.place(surface.spots[spot].at);
+                                        let slides =
+                                            norm(velocity(&hand.motion, spot_at)) * span / SLIDES;
+                                        let dice = chance([hand.tick, spot as u32, 50, 0]);
+                                        if f64::from(dice) < 1. - (-slides).exp() {
+                                            hit.parts |= 1u64 << bit_i;
+                                        }
+                                    }
+                                }
+                            }
+                            if hit.new.ground != 0 {
+                                hit.new.deep = hit.new.deep.max(was.deep);
+                            }
+                            for d in &mut hit.depth {
+                                *d = (*d).max(was.deep);
+                            }
+                        }
+                        hit
+                    })
                 } else {
                     None
                 };
@@ -264,11 +495,11 @@ pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dip
                 });
                 *dips |= hand.exchange(place, hit, &floor, bed);
             }
+            if *dips && !hand.coat.doses.is_empty() {
+                hand.rinse_dose(g, bed);
+            }
         }
     }
-    let levels = bed.under(end.at).map_or([f64::NEG_INFINITY; 2], |u| {
-        [end.at[1] + u.ground, end.at[1] + u.water]
-    });
     let (mut any_ground, mut any_water) = (false, false);
     for (group, &dips) in surface.groups.iter().zip(&dipped) {
         if !dips {
@@ -280,16 +511,29 @@ pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dip
             any_water |= d.water != 0;
         }
     }
+    remember(coat, &prep.end, bed);
+    coat.any_ground = any_ground;
+    coat.any_water = any_water;
+    coat.dip_stats(scanned, touched);
+    floor.nearby = nearby;
+    floor.crossings = crossings;
+    floor.extra_nearby = extra_nearby;
+    floor.extra_crossings = extra_crossings;
+    (coat.floor, coat.dipped) = (floor, dipped);
+    let unit = surface.unit();
+    Dipped {
+        took: took.map(|s| s as f64 * unit),
+        gave: gave.map(|s| s as f64 * unit),
+    }
+}
+
+fn remember(coat: &mut Coat, end: &Motion, bed: &impl Bed) {
+    let levels = bed.under(end.at).map_or([f64::NEG_INFINITY; 2], |u| {
+        [end.at[1] + u.ground, end.at[1] + u.water]
+    });
     coat.dipped_at = Some((end.at, end.turn, levels));
     coat.dipped_drift = 0.;
     coat.dipped_age = 0.;
-    coat.any_ground = any_ground;
-    coat.any_water = any_water;
-    coat.add_dipped_texels(touched);
-    floor.nearby = nearby;
-    floor.crossings = crossings;
-    (coat.floor, coat.dipped) = (floor, dipped);
-    books
 }
 
 /// How high the ground and the water reach below a thing, square by square, so that most of
@@ -307,6 +551,8 @@ pub(crate) struct Floor {
     columns: Vec<Option<Under>>,
     nearby: Vec<usize>,
     crossings: Vec<Option<Crossing>>,
+    extra_nearby: Vec<Vec<usize>>,
+    extra_crossings: Vec<Vec<Option<Crossing>>>,
 }
 
 /// Exact water and ground elevations on the finest horizontal grid under
@@ -314,9 +560,52 @@ pub(crate) struct Floor {
 #[derive(Clone, Copy, Debug)]
 struct Grid {
     side: f64,
+    inv_side: f64,
     low: [f64; 2],
     count: [usize; 2],
 }
+impl Grid {
+    fn over(bed: &impl Bed, lo: [f64; 2], hi: [f64; 2]) -> Option<Self> {
+        let (side, offset) = bed.grid()?;
+        let inv_side = 1. / side;
+        let start = [0, 1].map(|k| ((lo[k] + offset[k]) * inv_side).floor() * side - offset[k]);
+        let count = [0, 1].map(|k| ((hi[k] - start[k]) * inv_side).floor() as usize + 1);
+        // Keep the scratch bounded on very large objects.
+        (count[0].saturating_mul(count[1]) <= 8192).then_some(Grid {
+            side,
+            inv_side,
+            low: start,
+            count,
+        })
+    }
+}
+
+/// Can the clean film remain pinned throughout the sweep? The enclosing
+/// sphere covers intermediate wheel rotations too. Never extrapolate from
+/// the centre across a shore, missing column or a shoal under the tread.
+fn surrounded(bed: &impl Bed, start: Vec3, end: Vec3, radius: f64, depth: f64) -> bool {
+    let radius = radius + 1e-6;
+    let lo = [0, 2].map(|k| start[k].min(end[k]) - radius);
+    let hi = [0, 2].map(|k| start[k].max(end[k]) + radius);
+    let Some(grid) = Grid::over(bed, lo, hi) else {
+        return false;
+    };
+    let bottom = start[1].min(end[1]) - radius - depth;
+    let height = start[1].max(end[1]) + radius - bottom;
+    for z in 0..grid.count[1] {
+        for x in 0..grid.count[0] {
+            let [x, z] = [(x, 0), (z, 1)].map(|(n, k)| grid.low[k] + (n as f64 + 0.5) * grid.side);
+            if !bed
+                .under([x, bottom, z])
+                .is_some_and(|u| u.ground < 0. && u.water > height)
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 impl Floor {
     /// Sample ground and water ceilings once over the full swept footprint of the step.
     /// Returns the lowest world Y reached by the object's bounding box during the step.
@@ -356,17 +645,7 @@ impl Floor {
         self.count = [0, 1].map(|n| ((hi[n] - lo[n]) / self.side) as usize + 1);
         self.tops.clear();
         let mut all_bare = true;
-        self.columns.clear();
-        self.grid = bed.grid().and_then(|(side, offset)| {
-            let start = [0, 1].map(|k| ((lo[k] + offset[k]) / side).floor() * side - offset[k]);
-            let count = [0, 1].map(|k| ((hi[k] - start[k]) / side).floor() as usize + 1);
-            // Keep the scratch bounded on very large objects.
-            (count[0].saturating_mul(count[1]) <= 8192).then_some(Grid {
-                side,
-                low: start,
-                count,
-            })
-        });
+        self.grid = Grid::over(bed, lo, hi);
         // Coarse samples can miss a narrow stream, including when a
         // very fine grid will not fit. Fall back to exact spot queries.
         let Some(grid) = self.grid else {
@@ -379,21 +658,23 @@ impl Floor {
         };
         self.tops
             .resize(self.count[0] * self.count[1], f64::NEG_INFINITY);
-        for z in 0..grid.count[1] {
-            for x in 0..grid.count[0] {
-                let [x, z] =
-                    [(x, 0), (z, 1)].map(|(n, k)| grid.low[k] + (n as f64 + 0.5) * grid.side);
-                let sample = bed.bare_under([x, mid_y, z]);
-                self.columns.push(sample.map(|(mut u, _)| {
-                    u.ground += mid_y;
-                    u.water += mid_y;
-                    u
-                }));
-                if let Some((u, bare)) = sample {
-                    all_bare &= bare && u.water.is_infinite();
-                    let cell = self.index([x, mid_y, z]);
-                    self.tops[cell] = self.tops[cell].max(mid_y + u.ground.max(u.water));
-                }
+        let [width, height] = grid.count;
+        self.columns.resize(width * height, None);
+        for z in 0..height {
+            let offset = z * width;
+            let z = grid.low[1] + (z as f64 + 0.5) * grid.side;
+            let row = &mut self.columns[offset..offset + width];
+            all_bare &= bed.row([grid.low[0], mid_y, z], grid.side, row);
+            for x in 0..width {
+                let Some(u) = &mut self.columns[offset + x] else {
+                    continue;
+                };
+                u.ground += mid_y;
+                u.water += mid_y;
+                let top = u.ground.max(u.water);
+                let x = grid.low[0] + (x as f64 + 0.5) * grid.side;
+                let cell = self.index([x, mid_y, z]);
+                self.tops[cell] = self.tops[cell].max(top);
             }
         }
         self.all_bare = all_bare;
@@ -442,15 +723,20 @@ impl Floor {
             bed.under(at)
         }
     }
-    /// An empty column inside the grid still counts as a cache hit.
+    /// Grid column index for `at`, if a regular grid covers it.
     #[inline]
-    fn column(&self, at: Vec3) -> Option<&Option<Under>> {
+    fn cell_key(&self, at: Vec3) -> Option<usize> {
         let g = self.grid?;
-        let [x, z] = [0, 1].map(|n| (at[2 * n] - g.low[n]) / g.side);
+        let [x, z] = [0, 1].map(|n| (at[2 * n] - g.low[n]) * g.inv_side);
         if x < 0. || z < 0. || x >= g.count[0] as f64 || z >= g.count[1] as f64 {
             return None;
         }
-        Some(&self.columns[z as usize * g.count[0] + x as usize])
+        Some(z as usize * g.count[0] + x as usize)
+    }
+    /// An empty column inside the grid still counts as a cache hit.
+    #[inline]
+    fn column(&self, at: Vec3) -> Option<&Option<Under>> {
+        self.cell_key(at).map(|k| &self.columns[k])
     }
     /// Every cached column touched by this piece must contain its entire
     /// height between the bed and the free surface. A bank or missing cell
@@ -460,8 +746,8 @@ impl Floor {
         let [x, z] = [0, 1].map(|n| {
             let middle = at[2 * n] - g.low[n];
             [
-                (middle - reach[2 * n]) / g.side,
-                (middle + reach[2 * n]) / g.side,
+                (middle - reach[2 * n]) * g.inv_side,
+                (middle + reach[2 * n]) * g.inv_side,
             ]
         });
         if x[0] < 0. || z[0] < 0. || x[1] >= g.count[0] as f64 || z[1] >= g.count[1] as f64 {
@@ -483,6 +769,35 @@ impl Floor {
     fn near(&self, at: Vec3, reach: f64) -> bool {
         let ceiling = self.ceilings[self.index(at)];
         at[1] - reach - f64::from(BITES[0]) < ceiling
+    }
+    /// Exact fine-grid ceiling test over the box `[at - wide, at + wide]`, avoiding
+    /// hill false positives from the coarse 3x3 neighborhood ceiling.
+    #[inline]
+    fn near_box(&self, at: Vec3, wide: Vec3, film: f64) -> bool {
+        let Some(g) = self.grid else {
+            return self.near(at, wide[1] + film);
+        };
+        let x0 = (at[0] - wide[0] - g.low[0]) * g.inv_side;
+        let x1 = (at[0] + wide[0] - g.low[0]) * g.inv_side;
+        let z0 = (at[2] - wide[2] - g.low[1]) * g.inv_side;
+        let z1 = (at[2] + wide[2] - g.low[1]) * g.inv_side;
+        if x0 < 0. || z0 < 0. || x1 >= g.count[0] as f64 || z1 >= g.count[1] as f64 {
+            return self.near(at, wide[1] + film);
+        }
+        let low = at[1] - wide[1] - film - 1e-6;
+        let (ix0, ix1) = (x0 as usize, x1 as usize);
+        let (iz0, iz1) = (z0 as usize, z1 as usize);
+        for j in iz0..=iz1 {
+            let row = j * g.count[0];
+            for u in &self.columns[row + ix0..=row + ix1] {
+                if let Some(u) = u
+                    && u.ground.max(u.water) > low
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 }
 
@@ -509,68 +824,61 @@ struct Crossing {
     touched: u8,
 }
 
-/// One look of one thing.
-struct Hand<'a> {
-    tick: u32,
-    coat: &'a mut Coat,
-    surface: &'a Surface,
-    motion: Motion,
-    soaked: f32,
-    rot: [Vec3; 3],
-    span: f64,
-    books: &'a mut Dipped,
-    touched: &'a mut usize,
-    state_cache: &'a mut Option<(Stock, f32, oxel_matter::coating::State)>,
+#[inline]
+fn place_point(motion: &Motion, rot: &[Vec3; 3], at: [f32; 3]) -> Vec3 {
+    let p = at.map(f64::from);
+    [
+        motion.at[0] + dot(rot[0], p),
+        motion.at[1] + dot(rot[1], p),
+        motion.at[2] + dot(rot[2], p),
+    ]
 }
-impl Hand<'_> {
-    #[inline]
-    fn place(&self, at: [f32; 3]) -> Vec3 {
-        let p = at.map(f64::from);
-        [
-            self.motion.at[0] + dot(self.rot[0], p),
-            self.motion.at[1] + dot(self.rot[1], p),
-            self.motion.at[2] + dot(self.rot[2], p),
-        ]
-    }
-    #[inline]
-    fn up_component(&self, v: [f32; 3]) -> f64 {
-        dot(self.rot[1], v.map(f64::from))
-    }
-    /// The intersection of the bounding sphere and the rotated box
-    /// gives a tighter range of elevations for a horizontal panel.
-    #[inline]
-    fn extent(&self, half: [f32; 3], radius: f32) -> Vec3 {
-        let half = half.map(f64::from);
-        self.rot
-            .map(|row| dot(row.map(f64::abs), half).min(f64::from(radius)) + 1e-6)
-    }
-    /// Identify the wet spots and those leaving the ground without
-    /// drawing any stock. In particular, a fully immersed tile does
-    /// not repeatedly ask each of its spots for the water level.
-    fn scan(
+
+#[inline]
+fn rot_vec(rot: &[Vec3; 3], v: [f32; 3]) -> Vec3 {
+    let p = v.map(f64::from);
+    [dot(rot[0], p), dot(rot[1], p), dot(rot[2], p)]
+}
+
+#[inline]
+fn extent_of(rot: &[Vec3; 3], half: [f32; 3], radius: f32) -> Vec3 {
+    let half = half.map(f64::from);
+    rot.map(|row| dot(row.map(f64::abs), half).min(f64::from(radius)) + 1e-6)
+}
+
+struct Scanner<'a> {
+    coat: &'a Coat,
+    surface: &'a Surface,
+    motion: &'a Motion,
+    rot: &'a [Vec3; 3],
+    tick: u32,
+    span: f64,
+    floor: &'a Floor,
+}
+
+impl Scanner<'_> {
+    /// Read-only contact geometry for one tile across any substep look.
+    /// Does not depend on mutable `coat.dips`; `finish_dip` derives `hit.parts`
+    /// from the live `was.ground` mask in order.
+    fn scan_geometry(
         &self,
         place: usize,
-        floor: &Floor,
         mut under: impl FnMut(Vec3) -> Option<[f64; 2]>,
     ) -> Crossing {
         let mut hit = Crossing::default();
         let (middle, reach) = self.surface.balls[place];
-        let was = self.coat.dips[place];
-        let middle = self.place(middle);
-        if (was.ground | was.water) == 0 && !floor.near(middle, f64::from(reach)) {
-            return hit;
-        }
         let exposed = self.surface.fronts[place].exposed;
         if exposed == 0 {
             return hit;
         }
+        let middle = place_point(self.motion, self.rot, middle);
         let film = self.coat.relief(place);
         let bounds = &self.surface.extents[place];
-        let wide = self.extent(bounds[0], reach);
-        if was.ground == 0 && !floor.near(middle, wide[1] + film) {
+        let wide = extent_of(self.rot, bounds[0], reach);
+        if !self.floor.near_box(middle, wide, film) {
             return hit;
         }
-        if was.water == exposed && floor.surrounds(middle, wide, film) {
+        if self.floor.surrounds(middle, wide, film) {
             hit.new.water = exposed;
             return hit;
         }
@@ -580,12 +888,12 @@ impl Hand<'_> {
             if q_reach < 0. || cells == 0 {
                 continue;
             }
-            let at = self.place(q_mid);
-            let wide = self.extent(bounds[quarter + 1], q_reach);
-            if was.ground & cells == 0 && !floor.near(at, wide[1] + film) {
+            let at = place_point(self.motion, self.rot, q_mid);
+            let wide = extent_of(self.rot, bounds[quarter + 1], q_reach);
+            if !self.floor.near_box(at, wide, film) {
                 continue;
             }
-            if was.water & cells == cells && floor.surrounds(at, wide, film) {
+            if self.floor.surrounds(at, wide, film) {
                 hit.new.water |= cells;
                 continue;
             }
@@ -595,13 +903,79 @@ impl Hand<'_> {
                 cells &= cells - 1;
                 let spot = place * TEXELS + i;
                 let here = self.surface.spots[spot];
-                let at = self.place(here.at);
+                let at = place_point(self.motion, self.rot, here.at);
                 let Some([height, water]) = under(at) else {
                     continue;
                 };
                 let bit = 1u64 << i;
                 let ground = if height + film > 0. {
-                    let faces = -self.up_component(here.out);
+                    let faces = -dot(self.rot[1], here.out.map(f64::from));
+                    height + f64::from(self.coat.deep(spot as u32)) * faces.max(0.)
+                } else {
+                    height
+                };
+                if ground > 0. {
+                    hit.new.ground |= bit;
+                    hit.new.deep = hit.new.deep.max(ground as f32);
+                } else if water > 0. {
+                    hit.new.water |= bit;
+                }
+            }
+            hit.depth[quarter] = hit.new.deep;
+        }
+        hit
+    }
+
+    fn scan(&self, place: usize, mut under: impl FnMut(Vec3) -> Option<[f64; 2]>) -> Crossing {
+        let mut hit = Crossing::default();
+        let (middle, reach) = self.surface.balls[place];
+        let was = self.coat.dips[place];
+        let middle = place_point(self.motion, self.rot, middle);
+        if (was.ground | was.water) == 0 && !self.floor.near(middle, f64::from(reach)) {
+            return hit;
+        }
+        let exposed = self.surface.fronts[place].exposed;
+        if exposed == 0 {
+            return hit;
+        }
+        let film = self.coat.relief(place);
+        let bounds = &self.surface.extents[place];
+        let wide = extent_of(self.rot, bounds[0], reach);
+        if was.ground == 0 && !self.floor.near_box(middle, wide, film) {
+            return hit;
+        }
+        if was.ground == 0 && self.floor.surrounds(middle, wide, film) {
+            hit.new.water = exposed;
+            return hit;
+        }
+        for (quarter, &mask) in QUARTERS.iter().enumerate() {
+            let (q_mid, q_reach) = self.surface.quarter_balls[place * 4 + quarter];
+            let mut cells = exposed & mask;
+            if q_reach < 0. || cells == 0 {
+                continue;
+            }
+            let at = place_point(self.motion, self.rot, q_mid);
+            let wide = extent_of(self.rot, bounds[quarter + 1], q_reach);
+            if was.ground & cells == 0 && !self.floor.near_box(at, wide, film) {
+                continue;
+            }
+            if was.ground & cells == 0 && self.floor.surrounds(at, wide, film) {
+                hit.new.water |= cells;
+                continue;
+            }
+            hit.touched += cells.count_ones() as u8;
+            while cells != 0 {
+                let i = cells.trailing_zeros() as usize;
+                cells &= cells - 1;
+                let spot = place * TEXELS + i;
+                let here = self.surface.spots[spot];
+                let at = place_point(self.motion, self.rot, here.at);
+                let Some([height, water]) = under(at) else {
+                    continue;
+                };
+                let bit = 1u64 << i;
+                let ground = if height + film > 0. {
+                    let faces = -dot(self.rot[1], here.out.map(f64::from));
                     height + f64::from(self.coat.deep(spot as u32)) * faces.max(0.)
                 } else {
                     height
@@ -610,7 +984,7 @@ impl Hand<'_> {
                     hit.new.ground |= bit;
                     hit.new.deep = hit.new.deep.max(ground as f32);
                     if was.ground & bit != 0 {
-                        let slides = norm(velocity(&self.motion, at)) * self.span / SLIDES;
+                        let slides = norm(velocity(self.motion, at)) * self.span / SLIDES;
                         let dice = chance([self.tick, spot as u32, 50, 0]);
                         if f64::from(dice) < 1. - (-slides).exp() {
                             hit.parts |= bit;
@@ -630,25 +1004,86 @@ impl Hand<'_> {
         }
         hit
     }
+}
+
+/// One look of one thing.
+struct Hand<'a> {
+    tick: u32,
+    coat: &'a mut Coat,
+    surface: &'a Surface,
+    motion: Motion,
+    soaked: f32,
+    rot: [Vec3; 3],
+    span: f64,
+    took: &'a mut [u64; STUFFS],
+    gave: &'a mut [u64; STUFFS],
+    touched: &'a mut usize,
+    state_cache: &'a mut Option<(Stock, f32, oxel_matter::coating::State, f32)>,
+}
+impl Hand<'_> {
+    /// A group can be carrying less dust than would show on one texel.
+    /// Once the entire group is in water, return this loose dust too.
+    fn rinse_dose(&mut self, g: usize, bed: &mut impl Bed) {
+        if self.coat.doses[g].steps == [0; STUFFS] {
+            return;
+        }
+        let mut first = None;
+        for &tile in &self.surface.order[self.surface.groups[g].tiles.clone()] {
+            let tile = tile as usize;
+            let wet = self.coat.dips[tile].water;
+            if wet != self.surface.fronts[tile].exposed {
+                return;
+            }
+            if wet != 0 && first.is_none() {
+                first = Some(tile * TEXELS + wet.trailing_zeros() as usize);
+            }
+        }
+        if let Some(spot) = first {
+            let at = self.place(self.surface.spots[spot].at);
+            let dose = std::mem::take(&mut self.coat.doses[g]);
+            self.hand_back(bed, at, dose.steps.map(u64::from));
+        }
+    }
+    #[inline]
+    fn place(&self, at: [f32; 3]) -> Vec3 {
+        place_point(&self.motion, &self.rot, at)
+    }
+    /// Identify the wet spots and those leaving the ground without
+    /// drawing any stock. In particular, a fully immersed tile does
+    /// not repeatedly ask each of its spots for the water level.
+    fn scan(
+        &self,
+        place: usize,
+        floor: &Floor,
+        under: impl FnMut(Vec3) -> Option<[f64; 2]>,
+    ) -> Crossing {
+        Scanner {
+            coat: self.coat,
+            surface: self.surface,
+            motion: &self.motion,
+            rot: &self.rot,
+            tick: self.tick,
+            span: self.span,
+            floor,
+        }
+        .scan(place, under)
+    }
 
     fn exchange(&mut self, place: usize, hit: Crossing, floor: &Floor, bed: &mut impl Bed) -> bool {
         *self.touched += usize::from(hit.touched);
         let was = self.coat.dips[place];
         let first = place * TEXELS;
-        let new = hit.new;
+        let mut new = hit.new;
         let enters = new.water & !was.water;
         if enters | hit.parts != 0 {
             for (q, &mask) in QUARTERS.iter().enumerate() {
                 // Debit the water here while it can still supply the film.
                 // On a lateral exit the next sample may be on dry land.
-                let mut cells = enters & mask;
-                while cells != 0 {
-                    let spot = first + cells.trailing_zeros() as usize;
-                    cells &= cells - 1;
-                    let at = self.place(self.surface.spots[spot].at);
-                    if let Some(under) = floor.under(at, bed) {
-                        self.wet(spot, at, under, bed);
-                    }
+                // Batch all newly submerged spots in the quarter by bed column.
+                let enters_q = enters & mask;
+                if enters_q != 0 {
+                    let kept = self.wet_quarter(first, enters_q, floor, bed);
+                    new.water &= !(enters_q & !kept);
                 }
                 let parts = hit.parts & mask;
                 if parts == 0 {
@@ -667,9 +1102,7 @@ impl Hand<'_> {
         }
         let wash = new.water & self.coat.washable(place);
         if wash != 0 {
-            let wet = first + wash.trailing_zeros() as usize;
-            let at = self.place(self.surface.spots[wet].at);
-            self.drown(place, wash, at, floor, bed);
+            self.drown(place, wash, floor, bed);
         }
         self.coat.dips[place] = new;
         new.ground | new.water != 0
@@ -694,15 +1127,19 @@ impl Hand<'_> {
         // Under a thin layer lies something firm, and it holds on to it as rubber does.
         let firm = ground.soil + ground.snow < 0.5 * bites;
         let packs = packing(&ground);
-        let alone = if let Some((prev_g, prev_c, prev_s)) = *self.state_cache
+        let (alone, alone_rubber_sticks) = if let Some((prev_g, prev_c, prev_s, prev_r)) =
+            *self.state_cache
             && prev_g == ground
             && prev_c == celsius
         {
-            prev_s
+            (prev_s, prev_r)
         } else {
             let s = ground.state(self.coat.base(), self.coat.habits(), celsius);
-            *self.state_cache = Some((ground, celsius, s));
-            s
+            let r = ground
+                .state(&Base::RUBBER, self.coat.habits(), celsius)
+                .sticks;
+            *self.state_cache = Some((ground, celsius, s, r));
+            (s, r)
         };
         let gravity = norm(self.motion.pull) as f32;
         // Once it is off the ground, what turns pulls at all that it took.
@@ -715,6 +1152,7 @@ impl Hand<'_> {
         // Steps that each texel wants, and gives where it is below zero.
         let mut wants = [[0i64; STUFFS]; 16];
         let mut due = [[0u64; STUFFS]; 2];
+        let mut spot_cache: Option<(Stock, Base, oxel_matter::coating::State)> = None;
         for (want, i) in wants.iter_mut().zip(texels) {
             if which >> i & 1 == 0 {
                 continue;
@@ -739,12 +1177,30 @@ impl Hand<'_> {
             }
             let state = |base| both.state(base, self.coat.habits(), celsius);
             let base = self.surface.base_at(spot, *self.coat.base());
-            let here = state(&base);
+            let own_empty = own.mass() <= 0.;
+            let here = if firm && own_empty && base == *self.coat.base() {
+                alone
+            } else if let Some((prev_both, prev_base, prev_state)) = spot_cache
+                && prev_both == both
+                && prev_base == base
+            {
+                prev_state
+            } else {
+                let s = state(&base);
+                spot_cache = Some((both, base, s));
+                s
+            };
             // Weight holds on to what lies on the ground.
             let weighs = here.mass * gravity;
             let other = weighs
                 + if firm {
-                    state(&Base::RUBBER).sticks
+                    if base == Base::RUBBER {
+                        here.sticks
+                    } else if own_empty {
+                        alone_rubber_sticks
+                    } else {
+                        state(&Base::RUBBER).sticks
+                    }
                 } else {
                     here.tears
                 };
@@ -755,10 +1211,7 @@ impl Hand<'_> {
                 share * (layer / thick.max(1e-9)).min(1.)
             };
             // Nor does more come along than holds once it hangs there.
-            let out = rotate(
-                self.motion.turn,
-                self.surface.spots[spot].out.map(f64::from),
-            );
+            let out = rot_vec(&self.rot, self.surface.spots[spot].out);
             let away = dot(pulls, out);
             let along = norm(sub(pulls, scale(out, away)));
             let rubs = f64::from(here.rubs) * (-away).max(0.);
@@ -776,6 +1229,9 @@ impl Hand<'_> {
             let dust = (dust / fines.max(1e-9)).min(1.);
             let powder = self.coat.habits().snow * POWDER / both.kg[Stuff::Snow as usize].max(1e-9);
             for (k, want) in want.iter_mut().enumerate() {
+                if both.kg[k] == 0. {
+                    continue;
+                }
                 let share = match ALL[k] {
                     Stuff::Dirt | Stuff::Mud => share.max(dust),
                     Stuff::Snow => share.max(powder.min(1.)),
@@ -791,6 +1247,9 @@ impl Hand<'_> {
         let came = self.ask(bed, at, due[0]);
         let mut left = came;
         for (want, i) in wants.iter().zip(texels) {
+            if which >> i & 1 == 0 {
+                continue;
+            }
             for (k, stuff) in ALL.into_iter().enumerate() {
                 let spot = (first + i) as u32;
                 if want[k] < 0 {
@@ -812,40 +1271,152 @@ impl Hand<'_> {
         self.hand_back(bed, at, due[1]);
     }
 
+    /// Split off the spots in `remaining` sharing the first spot's bed column
+    /// (or a single spot when no regular grid column covers it).
+    fn take_column_batch(&self, first: usize, remaining: &mut u64, floor: &Floor) -> (u64, Vec3) {
+        let i0 = remaining.trailing_zeros() as usize;
+        let bit0 = 1u64 << i0;
+        *remaining &= !bit0;
+        let at0 = self.place(self.surface.spots[first + i0].at);
+        let Some(key0) = floor.cell_key(at0) else {
+            return (bit0, at0);
+        };
+        let mut batch = bit0;
+        let mut scan = *remaining;
+        while scan != 0 {
+            let i = scan.trailing_zeros() as usize;
+            scan &= scan - 1;
+            let at = self.place(self.surface.spots[first + i].at);
+            if floor.cell_key(at) == Some(key0) {
+                let bit = 1u64 << i;
+                batch |= bit;
+                *remaining &= !bit;
+            }
+        }
+        (batch, at0)
+    }
+
     /// Withdrawal entrains a film. Horizontal motion through a ford
     /// shears the film but is not the withdrawal speed. Only the shortfall
     /// over what was already there can be drawn out of the same cell.
-    fn wet(&mut self, spot: usize, at: Vec3, under: Under, bed: &mut impl Bed) {
-        let speed = sub(velocity(&self.motion, at), under.flow)[1].abs() as f32;
-        let base = self.surface.base_at(spot, *self.coat.base());
-        let retains = base.beads * self.coat.habits().beads;
-        let film = film(speed, norm(self.motion.pull) as f32);
-        let layer = film.max(retains).min(0.2) * self.surface.uneven[spot];
-        let here = self.coat.stock(spot as u32).kg[Stuff::Water as usize];
-        let kg = f64::from((layer - here).max(0.) * self.surface.spots[spot].area);
-        let units = (kg / self.surface.unit()).round() as u64;
-        if units == 0 {
-            return;
+    /// Batch newly submerged spots by actual bed column (or per spot without a grid).
+    fn wet_quarter(
+        &mut self,
+        first: usize,
+        mut cells: u64,
+        floor: &Floor,
+        bed: &mut impl Bed,
+    ) -> u64 {
+        let mut kept = 0u64;
+        while cells != 0 {
+            let (batch, at0) = self.take_column_batch(first, &mut cells, floor);
+            kept |= self.wet_column(first, batch, at0, bed);
         }
-        let mut due = [0; STUFFS];
-        due[Stuff::Water as usize] = units;
-        for (k, share) in under.murk.into_iter().enumerate() {
-            due[k] = (share * units as f64).round() as u64;
-        }
-        let mut back = self.ask(bed, at, due);
-        for (k, stuff) in ALL.into_iter().enumerate() {
-            if back[k] > 0 {
-                let get = back[k].min(u64::from(u32::MAX)) as u32;
-                let excess = self.coat.put(spot as u32, stuff, get, stuff.loose());
-                back[k] -= u64::from(get - excess);
+        kept
+    }
+
+    fn wet_column(&mut self, first: usize, mut cells: u64, at0: Vec3, bed: &mut impl Bed) -> u64 {
+        let Some(under) = bed.under(at0) else {
+            return 0;
+        };
+        let live_surface = at0[1] + under.water;
+        let gravity = norm(self.motion.pull) as f32;
+        let beads = self.coat.habits().beads;
+        let default_base = *self.coat.base();
+        let unit = self.surface.unit();
+        let mut wants = [(0u32, 0u64); 16];
+        let mut count = 0usize;
+        let mut total_water = 0u64;
+        let mut kept = 0u64;
+        let mut ask_at: Option<Vec3> = None;
+        while cells != 0 {
+            let i = cells.trailing_zeros() as usize;
+            cells &= cells - 1;
+            let spot = first + i;
+            let at = self.place(self.surface.spots[spot].at);
+            if at[1] >= live_surface {
+                continue;
+            }
+            kept |= 1u64 << i;
+            let uneven = self.surface.uneven[spot];
+            let here = self.coat.water(spot as u32);
+            if here >= 0.2 * uneven {
+                continue;
+            }
+            let speed = sub(velocity(&self.motion, at), under.flow)[1].abs() as f32;
+            let base = self.surface.base_at(spot, default_base);
+            let retains = base.beads * beads;
+            let layer = film(speed, gravity).max(retains).min(0.2) * uneven;
+            let kg = f64::from((layer - here).max(0.) * self.surface.spots[spot].area);
+            let units = (kg / unit).round() as u64;
+            if units > 0 {
+                wants[count] = (spot as u32, units);
+                count += 1;
+                total_water += units;
+                if ask_at.is_none_or(|lowest| at[1] < lowest[1]) {
+                    ask_at = Some(at);
+                }
             }
         }
-        self.hand_back(bed, at, back);
+        if total_water == 0 {
+            return kept;
+        }
+        let ask_at = ask_at.expect("non-zero water request has an immersed spot");
+        let mut due = [0u64; STUFFS];
+        due[Stuff::Water as usize] = total_water;
+        for (k, share) in under.murk.into_iter().enumerate() {
+            due[k] = (share * total_water as f64).round() as u64;
+        }
+        let mut back = self.ask(bed, ask_at, due);
+        let got = back;
+        let mut cum = 0u64;
+        let mut given = [0u64; STUFFS];
+        for &(spot, units) in &wants[..count] {
+            cum += units;
+            for (k, stuff) in ALL.into_iter().enumerate() {
+                if got[k] == 0 {
+                    continue;
+                }
+                let until = if cum == total_water {
+                    got[k]
+                } else {
+                    (u128::from(got[k]) * u128::from(cum) / u128::from(total_water)) as u64
+                };
+                let want = until.saturating_sub(given[k]).min(back[k]);
+                given[k] = until;
+                if want > 0 {
+                    let get = want.min(u64::from(u32::MAX)) as u32;
+                    let excess = self.coat.put(spot, stuff, get, stuff.loose());
+                    back[k] -= u64::from(get - excess);
+                }
+            }
+        }
+        self.hand_back(bed, ask_at, back);
+        kept
     }
 
     /// Water soaks into what it covers, and wears it off where it streams past.
-    fn drown(&mut self, place: usize, which: u64, at: Vec3, floor: &Floor, bed: &mut impl Bed) {
+    /// Batch by actual bed column (or sample per spot when no regular grid is present).
+    fn drown(&mut self, place: usize, mut which: u64, floor: &Floor, bed: &mut impl Bed) {
+        let first = place * TEXELS;
+        while which != 0 {
+            let (batch, at) = self.take_column_batch(first, &mut which, floor);
+            self.drown_column(place, batch, at, floor, bed);
+        }
+    }
+
+    fn drown_column(
+        &mut self,
+        place: usize,
+        which: u64,
+        at: Vec3,
+        floor: &Floor,
+        bed: &mut impl Bed,
+    ) {
         let was = self.coat.dips[place].water;
+        let Some(tile_under) = floor.under(at, bed) else {
+            return;
+        };
         let unit = self.surface.unit();
         let (mut soaks, mut gone) = ([0u64; STUFFS], [0u64; STUFFS]);
         let mut wants = [0u32; TEXELS];
@@ -861,13 +1432,8 @@ impl Hand<'_> {
             if dry <= 0. {
                 continue;
             }
-            // A tyre can stand against the ground at one edge of the
-            // tile and lift out of the current at the other.
             let here = self.place(self.surface.spots[spot as usize].at);
-            let Some(under) = floor.under(here, bed) else {
-                continue;
-            };
-            let relative = sub(velocity(&self.motion, here), under.flow);
+            let relative = sub(velocity(&self.motion, here), tile_under.flow);
             let rubs =
                 0.5 * Stuff::Water.density() * (DRAG + 0.25) * dot(relative, relative) as f32;
             let span = self.span as f32 + if was >> i & 1 != 0 { self.soaked } else { 0. };
@@ -926,8 +1492,8 @@ impl Hand<'_> {
         if rest.iter().any(|kg| *kg > 1e-6 * unit) {
             bed.give(at, velocity(&self.motion, at), rest);
         }
-        for (sum, s) in self.books.took.iter_mut().zip(came) {
-            *sum += s as f64 * unit;
+        for (sum, s) in self.took.iter_mut().zip(came) {
+            *sum += s;
         }
         came
     }
@@ -935,10 +1501,10 @@ impl Hand<'_> {
         if steps == [0; STUFFS] {
             return;
         }
-        let kg = steps.map(|s| s as f64 * self.surface.unit());
-        for (sum, kg) in self.books.gave.iter_mut().zip(kg) {
-            *sum += kg;
+        for (sum, s) in self.gave.iter_mut().zip(steps) {
+            *sum += s;
         }
+        let kg = steps.map(|s| s as f64 * self.surface.unit());
         bed.give(at, velocity(&self.motion, at), kg);
     }
 }
@@ -1014,5 +1580,119 @@ mod tests {
             assert!(fast.floor.crossings.len() < surface.order.len() / 2);
         }
         assert!(fast.steps()[Stuff::Water as usize] > 0);
+    }
+
+    #[test]
+    fn mixed_height_water_batch_bills_lowest_spot_and_clears_exposed_mask() {
+        struct DropPool {
+            level: f64,
+            drop_by: f64,
+            dropped: bool,
+        }
+        impl Bed for DropPool {
+            fn grid(&self) -> Option<(f64, [f64; 2])> {
+                Some((0.25, [0.125; 2]))
+            }
+            fn under(&self, at: Vec3) -> Option<Under> {
+                Some(Under {
+                    ground: -1. - at[1],
+                    water: self.level - at[1],
+                    flow: [0.; 3],
+                    murk: [0.; 4],
+                })
+            }
+            fn top(&self, _: Vec3, _: f32) -> (Stock, f32) {
+                (Stock::default(), 15.)
+            }
+            fn take(&mut self, at: Vec3, kg: [f64; STUFFS]) -> [f64; STUFFS] {
+                if self.level - at[1] <= 0. {
+                    return [0.; STUFFS];
+                }
+                if !self.dropped {
+                    self.level -= self.drop_by;
+                    self.dropped = true;
+                }
+                kg
+            }
+            fn give(&mut self, _: Vec3, _: Vec3, _: [f64; STUFFS]) {}
+        }
+
+        let mesh = Mesh::block([0.04, 0.16, 0.08], 0.04);
+        let surf = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, 0.02));
+        let find_pair = |flip: bool| {
+            let y_of = |i: usize| {
+                let y = f64::from(surf.spots[i].at[1]);
+                if flip { -y } else { y }
+            };
+            // The quarter before it has to draw first, so it needs a spot further down.
+            let mut lowest = f64::INFINITY;
+            for &place in &surf.order {
+                let place = place as usize;
+                let first = place * TEXELS;
+                for &qmask in &QUARTERS {
+                    let mut m = qmask;
+                    let mut first_spot = None;
+                    let mut low_spot = None;
+                    let mut here = f64::INFINITY;
+                    while m != 0 {
+                        let i = m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        let k = first + i;
+                        if surf.spots[k].area <= 0. {
+                            continue;
+                        }
+                        here = here.min(y_of(k));
+                        if let Some((_, fy)) = first_spot {
+                            if fy - y_of(k) >= 0.015 {
+                                low_spot = Some((i, y_of(k)));
+                                break;
+                            }
+                        } else {
+                            first_spot = Some((i, y_of(k)));
+                        }
+                    }
+                    if let (Some((hi_i, hi_y)), Some((lo_i, _))) = (first_spot, low_spot)
+                        && lowest < hi_y - 1e-3
+                    {
+                        return Some((place, hi_i, lo_i, hi_y));
+                    }
+                    lowest = lowest.min(here);
+                }
+            }
+            None
+        };
+        let (flip, (place, hi_i, lo_i, hi_y)) = find_pair(false)
+            .map(|p| (false, p))
+            .or_else(|| find_pair(true).map(|p| (true, p)))
+            .expect("quarter with high lead spot and lower sibling spot");
+        let motion = Motion {
+            turn: if flip {
+                [1., 0., 0., 0.]
+            } else {
+                [0., 0., 0., 1.]
+            },
+            ..Motion::default()
+        };
+        let mut coat = Coat::new(surf.clone(), Base::PAINT);
+        let mut bed = DropPool {
+            level: hi_y + 2e-6,
+            drop_by: 4.45e-6,
+            dropped: false,
+        };
+        dip(&mut coat, &motion, &mut bed, 1. / 60.);
+        assert!(
+            bed.dropped,
+            "an earlier quarter must have lowered the column level"
+        );
+        let lo_spot = (place * TEXELS + lo_i) as u32;
+        assert!(
+            coat.water(lo_spot) > 0.,
+            "lower immersed spot (20 mm under live level) must receive water even when lead spot was exposed"
+        );
+        assert_eq!(
+            coat.dips[place].water >> hi_i & 1,
+            0,
+            "lead spot exposed above live waterline must not stay marked wet in dips"
+        );
     }
 }

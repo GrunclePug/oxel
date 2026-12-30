@@ -136,7 +136,7 @@ fn mist(coat: &mut Coat, motion: &Motion, puff: &Puff, beside: f64, above: f64) 
     let density = water / (std::f64::consts::TAU.sqrt() * puff.sigma).powi(3);
     let tick = coat.count();
     let mut left = all;
-    let mut hit = |spot: u32, scale: f64| {
+    let mut hit = |spot: u32, scale: f64| -> bool {
         let p = surface.spots[spot as usize];
         let toward = sub(at, p.at.map(f64::from));
         let range = dot(toward, toward);
@@ -145,7 +145,7 @@ fn mist(coat: &mut Coat, motion: &Motion, puff: &Puff, beside: f64, above: f64) 
             || dot(out, toward) <= 0.
             || surface.open[spot as usize] & crate::way(toward.map(|v| v as f32)) == 0
         {
-            return;
+            return false;
         }
         let deep = beside + above * dot(up, out).max(0.);
         let near = density * (-0.5 * range / puff.sigma.powi(2)).exp();
@@ -155,25 +155,50 @@ fn mist(coat: &mut Coat, motion: &Motion, puff: &Puff, beside: f64, above: f64) 
         if due > 0 {
             left -= u64::from(due - coat.put(spot, Stuff::Water, due, 1.));
         }
+        left == 0
     };
-    if radius < 12. * surface.pitch {
+    if radius < 8. * surface.pitch {
         for spot in surface.within(at, radius) {
-            hit(spot, 1.);
+            if hit(spot, 1.) {
+                break;
+            }
         }
     } else {
         // The density varies slowly across a tile of a wide cloud.
-        // Stratify by tile, rotating samples so all texels can collect mist.
-        for group in &surface.groups {
+        // Stratify across tiles, rotating samples so every texel keeps
+        // the same unbiased expected deposition and exact conservation.
+        let tile_stride: usize = if radius >= 16. * surface.pitch { 4 } else { 2 };
+        let scale = (TEXELS * tile_stride) as f64;
+        'groups: for group in &surface.groups {
             let (mid, reach) = group.ball;
             let off = sub(at, mid.map(f64::from));
             if dot(off, off) > (radius + f64::from(reach)).powi(2) {
                 continue;
             }
-            for &tile in &surface.order[group.tiles.clone()] {
+            let tiles = &surface.order[group.tiles.clone()];
+            if tiles.is_empty() {
+                continue;
+            }
+            let start = if tile_stride > 1 {
+                (chance([tick, tiles[0], 26, 0]) * tile_stride as f32) as usize
+            } else {
+                0
+            };
+            for &tile in tiles.iter().skip(start).step_by(tile_stride) {
+                let front = &surface.fronts[tile as usize];
+                if front.area <= 0. {
+                    continue;
+                }
+                let (t_mid, t_reach) = surface.balls[tile as usize];
+                let t_off = sub(at, t_mid.map(f64::from));
+                let t_lim = radius + f64::from(t_reach);
+                if dot(t_off, t_off) > t_lim * t_lim {
+                    continue;
+                }
                 let first = tile * TEXELS as u32;
-                let phase = (chance([tick, tile, 27, 0]) * 16.) as u32;
-                for offset in (phase..TEXELS as u32).step_by(16) {
-                    hit(first + offset, 16.);
+                let offset = (chance([tick, tile, 27, 0]) * TEXELS as f32) as u32;
+                if hit(first + offset, scale) {
+                    break 'groups;
                 }
             }
         }
@@ -236,7 +261,7 @@ fn dust(
         }
         // A wide cloud is about as dense all over the group. A small one is not.
         let thins2 = |d2: f64| middle * (d2 * inv_two_sigma2).exp();
-        let wide = (puff.sigma > 2. * reach_f).then(|| thins2(off2));
+        let wide = (puff.sigma > reach_f).then(|| thins2(off2));
         // Air that touches it, m³, and what of the cloud is in there.
         let (air, mut room) = if let Some(dense) = wide {
             if close {

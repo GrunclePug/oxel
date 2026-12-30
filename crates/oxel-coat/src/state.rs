@@ -66,14 +66,22 @@ fn capture_tile(tile: &Tile) -> SavedTile {
         warmer: _,
         weighed: _,
         mobile: _,
+        running: _,
         drops: _,
         detachable: _,
+        spun: _,
+        beaded: _,
         occupied: _,
         deepest: _,
         washable: _,
+        ice: _,
+        seared: _,
+        clods: _,
         lighter: _,
         since_revision: _,
         changed: _,
+        prev_since_revision: _,
+        prev_changed: _,
         emptier: _,
         // Sleep cache and post-sleep dirty mask; rebuilt on next step.
         still: _,
@@ -114,6 +122,15 @@ fn capture_tile(tile: &Tile) -> SavedTile {
 }
 
 fn capture(coat: &Coat) -> SavedCoat {
+    let settled;
+    let coat = if coat.slept > 0. && coat.calm.is_some() {
+        let mut copy = coat.clone();
+        copy.wake_calm();
+        settled = copy;
+        &settled
+    } else {
+        coat
+    };
     // Exhaustive on purpose: every Coat field is either saved exact or rebuilt on decode.
     let Coat {
         tiles,
@@ -131,10 +148,12 @@ fn capture(coat: &Coat) -> SavedCoat {
         habits: _,
         heater: _,
         shelter: _,
+        rolling: _,
         // Derived from tiles and rebuilt immediately by Coat::refresh on decode.
         of: _,
         relief: _,
         // Contact, dip cache, sleep cache and per-tick scratch; rebuilt on next dip/step.
+        swept_revision: _,
         dips: _,
         floor: _,
         dipped: _,
@@ -143,6 +162,7 @@ fn capture(coat: &Coat) -> SavedCoat {
         dipped_age: _,
         any_ground: _,
         any_water: _,
+        submerged: _,
         splat_buf: _,
         cached_load: _,
         rests: _,
@@ -217,8 +237,12 @@ pub fn decode(bytes: &[u8], surface: Arc<Surface>, base: Base) -> io::Result<Coa
                 return Err(invalid("invalid coat heap index"));
             }
             tile.heaps[usize::from(k)][usize::from(i)] = h;
-            if matches!(k, 0..=4 | 7) && weight(h) > 0 {
-                tile.washable |= 1 << i;
+            if weight(h) > 0 {
+                if usize::from(k) == Stuff::Ice as usize {
+                    tile.ice |= 1 << i;
+                } else if matches!(k, 0..=4 | 7) {
+                    tile.washable |= 1 << i;
+                }
             }
         }
         for (i, s) in st.set {
@@ -232,6 +256,9 @@ pub fn decode(bytes: &[u8], surface: Arc<Surface>, base: Base) -> io::Result<Coa
                 return Err(invalid("invalid coat sear entry"));
             }
             tile.sear[usize::from(i)] = s;
+            if s > 0. {
+                tile.seared |= 1 << i;
+            }
         }
         tile.loose = st.loose;
         tile.since = st.since;

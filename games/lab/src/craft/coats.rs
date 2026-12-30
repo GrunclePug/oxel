@@ -198,6 +198,8 @@ type Stand = (Location, [f64; 4]);
 struct Dress {
     /// Seconds since its coats last changed, and where its parts were in the last tick.
     waits: f64,
+    /// Seconds since a new render snapshot was last published.
+    pub_waits: f64,
     /// Panel discharges since the last coat exchange, over the same interval.
     runoff: Discharge,
     was: Vec<Stand>,
@@ -505,19 +507,24 @@ impl Wardrobe {
             if moved {
                 dress.runoff = Discharge::default();
                 dress.waits = 0.;
+                dress.pub_waits = f64::INFINITY;
                 for worn in dress.worn.iter_mut().flatten() {
                     worn.moved();
                 }
             }
+            if let Some(dt) = dt {
+                dress.pub_waits += dt;
+            }
+            dress.runoff.join(panels);
+            let due = dt.and_then(|dt| dress.trades(craft, dt, moved));
             if pickup
                 && dt.is_some()
                 && !moved
                 && let Some(Some(body)) = dress.worn.first_mut()
+                && (due.is_some() || body.coat.is_empty())
             {
                 world.wet_pickup(&mut body.coat);
             }
-            dress.runoff.join(panels);
-            let due = dt.and_then(|dt| dress.trades(craft, dt, moved));
             if !craft.away()
                 && let Some(dt) = due
             {
@@ -526,6 +533,10 @@ impl Wardrobe {
                 for (part, worn) in dress.worn.iter_mut().enumerate() {
                     let Some(worn) = worn else { continue };
                     if pickup && part == 0 {
+                        let rolls = world
+                            .pickup()
+                            .is_some_and(|p| p.wheels.iter().any(|w| w.grounded));
+                        worn.coat.rolling(rolls);
                         // The block sits under the bonnet, ahead of the cab.
                         // Transfer a small part of its rejected heat to the skin.
                         let heater = craft
@@ -557,7 +568,11 @@ impl Wardrobe {
                 drops.join(world.wear_many(&mut batch, dt));
                 craft.runoff = runoff(drops, dt);
             }
-            dress.publish(moved);
+            if (moved || dt.is_none() || (due.is_some() && dress.pub_waits >= 1. / 15.))
+                && (dress.publish(moved) || moved || dt.is_none())
+            {
+                dress.pub_waits = 0.;
+            }
             craft.coats = Some(dress.coats.clone());
         }
         if let Some(dt) = dt {
@@ -783,6 +798,7 @@ impl Wardrobe {
             .unzip();
         let dress = Dress {
             waits: 0.,
+            pub_waits: f64::INFINITY,
             runoff: Discharge::default(),
             was: vec![],
             card: craft.card,

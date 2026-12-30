@@ -51,6 +51,11 @@ world snapshot, propagation paths and mixer as a live game.
 
 # Vehicle coats
 
+- `oxel-lab` → `the_pickup_sheds_its_load_on_firm_ground` drives the pickup for 100 m in Grounds mud and 200 m on a sealed road. It weighs the body, arches, underside and wheels, checks the 15–50 kg range, and checks that most of the wet soil and dry minerals come off by 150 m and stay off at 200 m. It balances each mineral against the field, airborne material and road.
+- `oxel-coat` → `repeated_impacts_leave_a_finite_cake_of_mud` weighs all the mud and water on a repeatedly hit door and in the rejected splashes. `wet_clods_come_off_by_distance_and_leave_a_smear` compares two speeds and 30, 60 and 144 Hz against a parked panel, counting every unit shed.
+- `oxel-coat` → `a_submerged_wheel_washes_clean_and_sleeps_until_it_surfaces` checks four revolutions at 30, 60 and 144 Hz, no tile scans or runoff while immersed, a new deposit and a bank at one shoulder. `oxel-lab` → `the_stream_washes_the_pickup_tread_and_all_its_dust` weighs fine dust and mud from the actual wheel in the stream.
+- `python3 tools/vehicles/coat_cost.py DIVIDE_LOG LAKE_LOG` checks the pickup with High at 5120×1440. Use a fresh store, seed 42, automatic steps and a live `--session-log` for each drive. After the detailed view appears, hold the accelerator straight ahead for 13 s on Divide/route and 10 s on Lake/ford. Sum the coat timings on unpaused frames above 2 m/s, divide by the number of recorded steps, and require less than 1.5 ms on each course.
+- `oxel-coat` → `splash_queries_visit_the_same_spots_in_order` checks ordered hits and nearest texels against a direct search. `oxel-ground` → `a_coat_reads_the_same_waterline_across_leaf_boundaries` compares grouped and individual reads across both grid pitches and missing cells.
 - `oxel-lab` → `a_moved_link_keeps_its_cut_and_wears_its_own_mud` checks that identical lengths of one stem share the dry surface and keep separate films. `fallen_tree_trunk_gets_muddy_in_mud` checks that a fallen stem picks up material from the ground.
 - `oxel-coat` → `an_outside_face_needs_no_shadow_rays` checks the open sky above a face and the shadow of a second plate added above it. `a_curved_skin_keeps_every_open_direction` checks a drum against tracing each ray.
 - `oxel-coat` → `skimming_water_leaves_the_roof_out_of_the_scan` compares a tall box entering and leaving a pond with direct queries. It checks the same transfer of water and bounds the number of tile masks used near the waterline.
@@ -402,7 +407,14 @@ cargo run --profile play --locked --offline -p oxel-walker --features draw --exa
 | oxel-ground | `a_brake_digs_little_until_the_wheel_nearly_locks` | At 30, 60 and 144 Hz check actual skid within one point at 0 and 20%. Compare the highway tyre at 20, 45 and 71% skid with the measured extra sinkage at 94%. |
 | oxel-vehicle | `road_automatics_shift_earlier_for_keys_but_honour_a_full_trigger` | First upshift of the pickup, sedan and six-wheeler with both inputs. |
 | oxel-lab | `the_dashboard_explains_a_flooded_pickup_and_its_restart` | Submerge the inlet at the slipway, see the warning, recover, see the drain and check the engine stays off while draining. |
-| oxel-vehicle | `a_supporting_boot_supplies_its_shape_and_the_same_load` | Walk the motorcycle backwards at 30, 60 and 144 Hz. The boot supplies its fitted sole outline and exactly the same impulse, position and velocity on ground that reads the shape. |
+| oxel-vehicle | `the_tip_over_switch_waits_for_the_bike_to_lie_down` | Hold 70° in a jump in either direction. Check ignition in the air, on first contact and after lying down at 30, 60 and 144 Hz. |
+| oxel-vehicle | `a_powered_bend_balances_on_the_shoulder_of_both_tyres`, `a_high_lean_keeps_enough_grip_to_drive_and_straighten`, `measured_turns_lean_further_on_a_road_than_in_loose_soil`, `grip_runs_out_before_the_ignition_in_a_washout` | Ride into a bend at 12 and 20 m/s. Check both wheel loads, drive and ignition. Fit a circle to the path on asphalt, gravel, sand and mud, then compare the bank with the angle from speed and radius at three rates. |
+| oxel-vehicle, oxel-vehicle-render | `locking_both_wheels_keeps_one_foot_down_across_a_slope`, `braking_both_wheels_from_road_speed_ends_on_one_boot`, `braking_on_both_wheels_brings_the_boot_smoothly_to_the_road` | Apply both brakes on the flat and on a 12% crossfall in each direction. Bound the speed of each boot in the actual pose and keep the chosen foot planted at three rates. |
+| oxel-lab | `a_short_rider_leans_further_onto_the_ball_of_the_boot`, `a_remote_bike_sets_the_lower_boot_on_the_ground_without_digging` | Change the height on foot, mount the motorcycle and stop. Compare the bank and the height of the lower ankle at 1.60 m and 1.92 m. Reconstruct a visitor from an ordinary server pose without disturbing the terrain. |
+| oxel-vehicle, oxel-ground | `a_moving_dab_rubs_the_soil_in_the_direction_of_travel`, `a_sliding_sole_pushes_sand_out_in_front_and_can_throw_it`, `the_heel_can_join_the_ball_of_a_supporting_boot` | Check slip work even under propulsion, penetration and a heel joining an existing forefoot print. Push sand forwards and backwards with the boot at 1 and 5 m/s. Check the heap and the flight of grains with soil and water conserved at three rates. |
+| oxel-server | `a_late_joiner_sees_the_riders_boot_beside_the_tyres` | Stop a motorcycle on dirt and compare the host's imprints with the running client, a new arrival and the reopened world. |
+| oxel-vehicle-render | `the_visible_boot_bears_where_the_rider_puts_it`, `a_boot_cannot_press_the_road_from_the_air` | Check every loaded frame on level ground and over a 12 cm depression. Riders from 1.50 to 2.05 m must reach both bars and put the ball of the boot on the actual contact point when stopped to either side. |
+| oxel-vehicle | `a_supporting_boot_supplies_its_shape_and_the_same_load` | Walk the motorcycle backwards at 30, 60 and 144 Hz. Check the outline, lug grooves and fitted size, including the previous boot dimensions. Require exactly the same reaction and motion on ground that only reads the impulse. |
 | oxel-vehicle | `a_short_press_takes_the_motorcycle_towards_the_requested_side` | Ask for 10 to 100% steer on asphalt and dirt from rest to 52 m/s, including coasting and accelerating through walking speed. Bound the countersteer and check lean, heading and lateral travel after half a second at 30, 60 and 144 Hz. |
 | oxel-vehicle | `the_clutch_does_not_skid_the_rear_tyre_into_a_fast_turn` | On a light stick at 40 to 52 m/s, re-engage from idle. Keep rear skid below the rider’s intervention point and turn the way asked. |
 | oxel-vehicle | `walking_back_uses_the_requested_side_and_so_does_the_supporting_boot` | Stop on either foot, then back the rear axle towards the requested side. |
@@ -443,6 +455,10 @@ cargo run --profile play --locked --offline -p oxel-walker --features draw --exa
 | oxel-lab | `space_and_a_step_forward_mount_a_waist_high_ledge` | One jump against a 0.95 m ledge puts both feet on top. |
 | oxel-walker | `a_hand_and_the_ledge_get_opposite_impulses`, `hands_need_a_free_palm_and_a_lip_in_reach` | Account for support before the first boot lands at 30, 60 and 144 Hz. No hand force when both hands are occupied, the surface is slick or the wall too high. |
 | oxel-camera, oxel-lab | `a_thin_overhead_bar_does_not_pull_in_the_camera_while_walls_and_roofs_do`, `the_chase_camera_ignores_the_clearance_bar_and_respects_walls_and_roofs` | Walk on foot and drive under the 2.03 m clearance bar (and a vehicle gantry) without pulling the chase camera in, while keeping the eye on the player's side of a wall and clear under a tunnel roof with elapsed-time easing at 30, 60 and 144 Hz. |
+| oxel-walker | `weight_goes_back_and_towards_the_foot_that_will_swing`, `a_step_aside_or_back_begins_above_the_belt` | Direction of pressure under both boots before the first step, and trunk response within two pictures. |
+| oxel-walker | `a_runner_brakes_over_the_plant_and_turns_only_once`, `the_stride_can_turn_with_full_hands_and_on_a_grade` | Head, shoulders and hips in order, braking contacts, hip drop, balance, hand holds and a single turn even when a stick wavers at 180°. |
+| oxel-walker | `sprint_stop_and_reversal_cover_human_distances`, `preparing_the_step_does_not_slow_the_controls` | [Measured sprint, stop and modified 505](../crates/oxel-walker/README.md#starts-stops-and-turns), plus times to 50% and 90% from the change in input. |
+| oxel-walker | `intending_to_reverse_in_the_air_must_wait_for_the_ground`, `a_sideways_shove_calls_for_the_near_foot` | The head can turn in a jump. The foot needs support. A step, a nudge and a fall are three different recoveries. |
 
 ## Wind and water
 
@@ -551,6 +567,7 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-ground-render | `foam_fades_across_a_cell_without_a_step` | Between two steps in a patch of ageing foam, measure changes across individual cell boundaries and the transition to the second map. |
 | oxel-ground-render | `still_water_has_no_unresolved_waves_even_in_a_puddle` | Look into 6 mm and 1.4 m of calm water from 3 and 100 m. The bed must stay behind the surface, with no slope or hidden ripple variance. |
 | oxel-ground-render | `a_distant_shallow_sheet_stays_in_front_of_its_bed` | Move and turn past a 12 cm shallow sheet from 50 to 450 m at road height with a dry screen standing in it; verify `centre_depth` preserves planar bed depth across steep grazing gradients without burying shallow water or averaging foreground silhouette depth with the distant bed. |
+| oxel-lab | `the_flooded_strip_stays_visible_between_pixel_rows` | Look across the flooded strip on the Grounds from 109, 139 and 145 m. As the camera turns through one pixel, the strip must stay visible and narrow with both single-sample and resolved opaque depth. |
 | oxel-ground-render | `wind_bends_a_reflection_only_once` | On a level pond with a 4.6 m/s wind, the mirror takes its slope from the wave field only once. |
 | oxel-ground-render | `a_smooth_curve_has_no_steps_at_triangle_edges` | Check the slope of resolved depth across a curved panel for seams between nearly tangent faces. |
 | oxel-ground-render | `a_small_still_pool_has_one_level_surface`, `a_cutaway_looks_through_the_side_of_the_pool`, `a_flat_tank_has_one_continuous_section` | Two shallow bowls show a single level surface without froth. An unbroken cut through a tank ends at its floor and a submerged mark stays on the line of sight. |
@@ -570,6 +587,8 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-ground-render | `a_mirror_sees_both_needles_and_the_gaps`, `a_mirror_sees_grass_until_its_tile_goes` | Trace into an off-screen green cutout over red sky and a patch of grass behind the eye through the deferred compute mirror pass. Remove each and check the reflection clears on the same draw. |
 | oxel-ground-render | `a_rough_reflection_fades_across_the_bumper` | Aim a rough mirror across the low edge of a bumper. Half the reflection should remain at the edge, without a sudden cut to sky. |
 | oxel-ground-render | `water_and_paint_mirror_the_clouds_overhead`, `the_sky_turns_over_by_time` | Compare cloud cover and edge detail in the direct sky with a mirror, polished paint and rough paint in three directions. Look for horizontal and vertical cuts across wet varnish and sharp corners in a magnified image of a cloud. Move the camera and compare the last frame with a fresh sky. Check refresh at 30, 60 and 144 Hz. |
+| oxel-plants | `gravel_strews_graded_stones_on_shoulders_and_leaves_sand_mud_and_asphalt_bare` | Checks 32–126 mm oversize gravel grading, shoulder vs wheel-track clustering, sparse dry-dirt stones, and zero stones on asphalt, sand and mud. |
+| oxel-ground-render | `loose_stones_sit_in_gravel_and_clear_when_ground_is_torn` | Verifies loose `Stands::Stone` instances render deterministically on gravel and clear when the ground is torn to rock. |
 
 # Driving guards
 
@@ -616,12 +635,12 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 ### Shear-driven remoulding of saturated mud
 
 - `contact::tests::shear_remoulding_is_zero_at_rest_rate_invariant_and_continuous`, `contact::rut_tests::standing_wheel_on_saturated_mud_liquefies_nothing_while_shearing_remoulds`, `contact::rut_tests::thin_saturated_mud_keeps_whole_column_momentum_across_rates` and `contact::rut_tests::deep_creeping_saturated_mud_keeps_speed_and_books_momentum` in `oxel-ground --lib` check that saturated mud remoulds only under active shear (slip, lateral scrub and sinkage) towards the cell-averaged Prandtl undrained failure-zone depth (`c.width / sqrt(2)`, Prandtl 1920; Terzaghi 1943, section 46) over the soil's shear deformation modulus `K` (`shear_length`, Xue et al. 2022), leaves intact mud undisturbed at rest, keeps whole-column momentum on thin covers without amplifying speed on creeping deep columns, is invariant to substepping, and conserves mineral volume.
-- `driving::mud_trucks::a_bogged_pickup_agrees_across_rates` (GrunclePug/oxel#128) verifies the bogged pickup across starts `0`, `1e-12`, `-CELL/3` and `+CELL/3` within 0.4 m at 30, 60 and 144 Hz. `driving::mud_trucks::pickup_lug_climb_agrees_across_rates` (GrunclePug/oxel#120) verifies the 3-start median open-lug pickup climb within 5% across all three rates, and `six_driven_wheels_pull_through_on_all_terrain_tyres` verifies the 3-start median aired-down six-wheeler climb within 5% (with every start climbing).
+- `driving::mud_trucks::a_bogged_pickup_agrees_across_rates` (GrunclePug/oxel#128) verifies the bogged pickup across starts `0`, `1e-12`, `-CELL/3` and `+CELL/3` within 0.4 m at 30, 60 and 144 Hz. `driving::mud_trucks::pickup_lug_climb_agrees_across_rates` (GrunclePug/oxel#120) compares the mean climb of the open-lug pickup over nine starts at all three rates, and `six_driven_wheels_pull_through_on_all_terrain_tyres` that of the aired-down six-wheeler. The means must agree within 5% or twice the error that the scatter over the starts leaves, whichever is more, and every start must climb.
 
 ### Low range in saturated mud
 
 - `cargo test -p oxel-vehicle --test traffic low_range_` compares the fuel used with the loose-ground throttle cut fitted and removed. Off, Some and Full must all let the tread clear with the reduction engaged. Full must still intervene in high range. `low_range_keeps_the_selected_countersteer` catches the throttle override accidentally switching off steering correction during a slide. Run both solvers at 30, 60 and 144 Hz.
-- `cargo test -p oxel-ground --test world mud_trucks -- --nocapture` puts both trucks on 0.8 m of saturated mud with all axles driven and locked. They wait one second on the brakes in low range with full help. On a 14% grade they get eight seconds at full throttle. With all-terrain tyres only the six-wheeler should climb. Fit open mud treads and both should climb. On the flat they get three seconds at 35% throttle on mud tyres under 0.55 m of standing water. Each drive starts on a fresh bed. Compare distances at 30 and 144 Hz with 60 Hz to 5% while moving (3-start cell-phase median for climbs sensitive to starting-rut breakout) and 0.4 m when bogged across `0`, `1e-12` and `±CELL/3` starts. Measure the last two seconds separately to catch a truck that starts well and then stalls.
+- `cargo test -p oxel-ground --test world mud_trucks -- --nocapture` puts both trucks on 0.8 m of saturated mud with all axles driven and locked. They wait one second on the brakes in low range with full help. On a 14% grade they get eight seconds at full throttle. With all-terrain tyres only the six-wheeler should climb. Fit open mud treads and both should climb. On the flat they get three seconds at 35% throttle on mud tyres under 0.55 m of standing water. Each drive starts on a fresh bed. Compare distances at 30 and 144 Hz with 60 Hz to 5% while moving (means over nine starts for climbs sensitive to starting-rut breakout) and 0.4 m when bogged across `0`, `1e-12` and `±CELL/3` starts. Measure the last two seconds separately to catch a truck that starts well and then stalls.
 - Turn on **air down for mud** in the six-wheeler’s tuning menu. Switch it off for the road. `airing_down_preserves_the_road_setup` checks all six tyres and restores a custom front pressure. The [6×6 technical sheet](https://www.scribd.com/document/428708740/Mercedes-G63-6x6) gives 0.5 bar on sand, 1.8 bar on road and a 1 m ford. [Ford](https://media.ford.com/content/dam/fordmedia/img/Ranger-e-Brochure-Ford%20Middle%20East%20Q1%202020.pdf#page=7) quotes 0.8 m at 7 km/h for the high-riding pickup. Its [off-road guide](https://www.me.ford.com/en/bhr/ownersite/discover-your-ford/everest/get-up-and-go-off-roading/) describes airing down and allowing slip to clear mud. The pressure in mud, spring rate and grade are simulation estimates. The ford ratings describe water over firm footing.
 
 # Wheels on hard edges and wheel stops
@@ -645,7 +664,18 @@ and independent tyre/rim clearance against the authored concrete profile.
   and energy conservation.
 - `the_pickup_climbs_the_backfilled_kerb` checks the 18 km/h perpendicular
   100 mm step against the 2.5 g / 131 mm C2500 limits and the 5°, 15° and 25°
-  oblique crossings at 70 and 100 km/h.
+  oblique crossings at 70 and 100 km/h (with bubble collider-AABB bounds).
+- `vehicles_cross_loose_and_pinched_solids_without_launching_or_phasing` checks
+  pickup, buggy and motorcycle over loose blocks, stones and pinched blocks at
+  48 and 80 km/h (and motorcycle pinched at 30, 60 and 144 Hz) with energy
+  conservation and independent tyre/rim clearance. `oxel-bodies` →
+  `obstacles::tests::mobile_mobility_matches_push_and_is_symmetric` and
+  `multi_vehicle_advance_and_push_stays_causal` verify symmetry, impulse-response
+  consistency, and multi-vehicle causality of constrained mobile obstacles.
+- `vehicles_enter_water_and_banks_without_launching` checks pickup, buggy and
+  motorcycle entering the flooded strip, Lake slipway and sandy bank (plus
+  motorcycle on the flooded strip at 48 and 80 km/h across 30, 60 and 144 Hz)
+  against water contact, energy conservation and launch bounds.
 - `oxel-coat-render` → `the_track_below_a_kerb_cannot_pull_the_tread_through_it`
   executes the tread and coat shader on a raised plane over a valid track map,
   on a two-plane road/edge intersection and at the metal rim.
@@ -654,7 +684,6 @@ and independent tyre/rim clearance against the authored concrete profile.
 - Ignored sweep `maps::grounds::contact::table` (`--run-ignored only`) tests
   pickup, buggy and motorcycle × all six Grounds wheel stops, step, loose/pinched
   solids, flooded strip and Lake slip/bank × 5–100 km/h × 30/60/144 Hz.
-
 # Panel knocks isolated from tyre impulses
 
 - `solid::tests::body_solid_impulse_excludes_wheel_hits_while_total_keeps_both` and `debris::solid_tests::simultaneous_wheel_strikes_leave_body_solid_impulse_unchanged` in `oxel-ground --lib`, plus `sound::contacts::tests::wheel_impulses_do_not_change_panel_knocks_or_stone_mass` in `oxel-lab`, guard GrunclePug/oxel#100: `Diagnostics::body_solid_impulse_ns` records sprung-body debris recoil separately from total `solid_impulse_ns`, so simultaneous wheel hits in any direction leave panel knock sound and inferred stone mass unchanged while total recoil and vehicle momentum keep both contributions.
@@ -700,3 +729,9 @@ and independent tyre/rim clearance against the authored concrete profile.
   and clear replaced scuffs with or without a cached copy. `pump::tests::errors` records failures even before
   reveal and keeps edited previews unresolved. Returning or requesting exact placement retries the
   failed read without losing the first error, even if the player asks for placement on the same tile.
+
+# Woodland bracken
+
+- `oxel-plants` → `bracken_uses_sourced_fronds_and_keeps_cuts_ordered` verifies
+  pinna-by-pinna 3D bracken stays within 224 triangles, keeps scattered single-frond
+  roots and rank-ordered LOD cuts, and bakes four distinct tapering pinna cutouts on `BRACKEN_PAGE`.

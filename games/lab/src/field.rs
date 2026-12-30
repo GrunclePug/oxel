@@ -1572,6 +1572,9 @@ impl Params for Field {
                 if let Some(craft) = craft.params() {
                     to.group(card.key, |to| craft.params(to));
                 }
+                if let Some(rider) = craft.rider() {
+                    to.group("person", |to| rider.params(to));
+                }
             }
         }
         if let Some(woods) = &mut self.woods {
@@ -2636,6 +2639,64 @@ pub(crate) mod tests {
         }
     }
 
+    /// Height belongs to the same person before and after mounting the
+    /// motorcycle. The low boot reaches the ground by tipping, or lies flat.
+    #[test]
+    fn a_short_rider_leans_further_onto_the_ball_of_the_boot() {
+        use oxel_walker::skeleton::Joint;
+        let ride = |height| {
+            let mut field = grounds();
+            field.command(vec![
+                orders(false),
+                Command::Enter(Card::find("person").unwrap()),
+            ]);
+            let path = "person/body/height";
+            assert_eq!(
+                field.tune(&Order::Set(path.into(), Value::Number(height))),
+                []
+            );
+            let Command::Orders(mut stop) = orders(false) else {
+                unreachable!()
+            };
+            stop.helm.controls.brake = true;
+            stop.helm.controls.handbrake = true;
+            field.command(vec![
+                Command::Enter(Card::find("motorcycle").unwrap()),
+                Command::Orders(stop),
+            ]);
+            for _ in 0..180 {
+                assert!(field.step(DT));
+            }
+            let state = field.state();
+            let bike = &state.crafts[state.helm];
+            let [x, y, z, w] = bike.turn;
+            let lean = (-2. * (x * y + z * w))
+                .atan2(1. - 2. * (x * x + z * z))
+                .abs();
+            let pose = &bike.seated[0];
+            let low = [Joint::FootL, Joint::FootR]
+                .map(|j| pose.joints[j as usize])
+                .into_iter()
+                .min_by(|a, b| a.at[1].total_cmp(&b.at[1]))
+                .unwrap();
+            let heel = pose.place.translated(low.at);
+            (
+                lean.to_degrees(),
+                heel.local[1] - field.world.sample(heel).height,
+            )
+        };
+        let (short, high) = ride(1.60);
+        let (tall, flat) = ride(1.92);
+        assert!(
+            short > tall + 3. && short < 20.,
+            "lean {short}° and {tall}°"
+        );
+        assert!(
+            high > flat + 0.02 && (flat - 0.099).abs() < 0.02,
+            "ankles {high} and {flat} m above ground"
+        );
+    }
+
     #[test]
     fn a_person_stands_beside_the_craft_walks_and_is_gone_inside_the_next() {
         let map = crate::maps::find("lake").unwrap();
@@ -2722,8 +2783,8 @@ pub(crate) mod tests {
         assert!(field.step(DT));
         let seen = woods(&mut field);
         assert!(seen.pieces.is_empty() && seen.line.is_none());
-        let grounds = crate::maps::find("grounds").unwrap();
-        field.command(vec![Command::Reset(grounds, &grounds.sites[0])]);
+        let hall = crate::maps::find("hall").unwrap();
+        field.command(vec![Command::Reset(hall, &hall.sites[0])]);
         assert!(field.step(DT) && field.state().woods.is_none());
     }
 

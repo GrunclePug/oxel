@@ -439,6 +439,9 @@ impl Actors for Cast {
     fn floored(&self) -> bool {
         self.carpet.as_ref().is_some_and(|c| c.floor.floored())
     }
+    fn floor_pressed(&self) -> bool {
+        self.carpet.as_ref().is_some_and(|c| c.floor.pressed())
+    }
     fn touch(&self, pass: &mut RenderPass<'_>, far: bool) {
         for truck in self.trucks() {
             truck.touch(pass, far);

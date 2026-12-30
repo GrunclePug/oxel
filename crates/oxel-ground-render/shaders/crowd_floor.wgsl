@@ -164,6 +164,33 @@ fn floor_end(far:f32)->f32 { return 1.-smoothstep(165.,205.,far); }
 fn floor_keeps(reach:vec4f, far:f32)->f32 {
     return pow(min(1.,reach.x/max(far,1e-3)),2.)*(1.-smoothstep(0.6*reach.y,reach.y,far));
 }
+/// Persisted print depression (m) and track mark (0..1) from `@group(0)` imprints.
+fn floor_print_at(p:vec2f)->vec2f {
+    let whole=frame.picture.ground_prints_distance;
+    if frame.imprint.x<=0. || whole<=0. { return vec2f(0.); }
+    let off=distance(p,frame.focus.xz);
+    let inside=1.-smoothstep(whole,1.145*whole,off);
+    if inside<=0. { return vec2f(0.); }
+    let v=textureSampleLevel(veils,pack_sampler,(frame.phase.xy+p)*(1./72.),0,0.);
+    let bare=1.-v.w;
+    if (v.x+v.z)*bare<=0. { return vec2f(0.); }
+    let reach=max(0.5*frame.imprint.x-0.5625,1e-3);
+    let fine=1.-smoothstep(0.76*reach,0.97*reach,off);
+    let q=frame.phase.xy+p;
+    var t=vec2f(0.);
+    if fine>0. { t+=fine*textureSampleLevel(imprints,pack_sampler,q*(1./36.),0,0.).rg; }
+    if fine<1. { t+=(1.-fine)*textureSampleLevel(imprints,pack_sampler,q*(1./72.),1,0.).rg; }
+    return t*vec2f(v.x,v.z)*(bare*inside);
+}
+/// Persisted far track mark (0..1) beyond the near imprint window.
+fn floor_track_at(p:vec2f)->f32 {
+    let reach=frame.imprint.y;
+    if reach<=0. { return 0.; }
+    let off=distance(p,frame.focus.xz);
+    if off>=0.97*reach { return 0.; }
+    let t=textureSampleLevel(tracks,pack_sampler,(frame.phase.xy+p)*(1./144.),0.).r;
+    return max(t,0.)*(1.-smoothstep(0.75*reach,0.97*reach,off));
+}
 fn floor_put(p:Picked) {
     let i=atomicAdd(&floor_counts.all,1u);
     if i>=FLOOR_ROOM { return; }
@@ -193,18 +220,72 @@ fn floor_put(p:Picked) {
     let ends=floor_end(flat);
     let stone=kind.size.z>2.5;
     let blade=kind.size.z<0.;
+    let dice=f32(b>>24u)/255.;
+    let grown=f32((b>>16u)&255u)*0.01;
+    let loose_stone=stone && grown<0.48;
+    if loose_stone && flat>68. { return; }
     if !stone && (away>=kind.reach.y || rank>=floor_keeps(kind.reach,away)*ends*(1.+FLOOR_SOFT)) { return; }
-    let lies=floor_lies(at);
+    var at_pos=at;
+    var lies=floor_lies(at_pos);
     if lies.w>=0. { return; }
-    let foot=vec3f(at.x,lies.x,at.y);
+    var foot=vec3f(at_pos.x,lies.x,at_pos.y);
     let far=distance(foot,eye);
     let depth=max((frame.view_proj*vec4f(foot,1.)).w,0.1);
     let pixel=floor_view.base.w*depth*min(1.,depth/max(far,0.1));
+    let stone_px=2.*kind.size.x*grown/max(pixel,1e-6);
+    let stone_lo=select(0.55,1.4,loose_stone);
+    let stone_hi=select(1.,3.2,loose_stone);
+    if stone && stone_px<stone_lo { return; }
+    // Cull distant stones outside the camera frustum before imprint/slope texture fetches.
+    if stone && flat>=24. {
+        let mid=foot+vec3f(0.,0.5*kind.size.y*grown,0.);
+        let rad=kind.size.x*grown*1.2+0.2;
+        for(var i=0;i<4;i++) {
+            if dot(floor_view.sides[i],vec4f(mid,1.))<=-rad { return; }
+        }
+    }
     var keep=1.;
     if !stone { keep=floor_keeps(kind.reach,far*zoom)*ends; }
-    let dice=f32(b>>24u)/255.;
-    let grown=f32((b>>16u)&255u)*0.01;
-    // Where the ground was torn there is nothing left, but stones.
+    var pr=vec2f(0.);
+    var tr=0.;
+    var swept=0.;
+    var stone_sink=0.30;
+    if stone {
+        let disturbed=clamp(-1.-lies.w,0.,1.);
+        if loose_stone {
+            // Undisturbed 2 cm rolled gravel stays below 0.36; blasts, deep ruts and dug rock sweep stones out.
+            swept=smoothstep(0.42,0.85,disturbed+0.12*(dice-0.5));
+            if swept>0.85 { return; }
+            pr=floor_print_at(at_pos);
+            tr=floor_track_at(at_pos);
+            if pr.x<-0.002 || pr.y>0.05 {
+                let pe=0.08;
+                let grad=vec2f(
+                    floor_print_at(at_pos+vec2f(pe,0.)).x-floor_print_at(at_pos-vec2f(pe,0.)).x,
+                    floor_print_at(at_pos+vec2f(0.,pe)).x-floor_print_at(at_pos-vec2f(0.,pe)).x,
+                );
+                let gl=length(grad);
+                if gl>0.0015 {
+                    let push=min(0.15,0.05+1.6*max(0.,-pr.x))*smoothstep(0.05,0.4,max(pr.y,-pr.x*20.));
+                    let moved=at_pos+(grad/gl)*push;
+                    let moved_lies=floor_lies(moved);
+                    // Reject moves onto asphalt, bare rock or torn craters (-1 - lies.w >= 0.42).
+                    if moved_lies.w<0. && -1.-moved_lies.w<0.42 {
+                        at_pos=moved;
+                        lies=moved_lies;
+                        pr=floor_print_at(at_pos);
+                    }
+                }
+            }
+        }
+        let sink_dice=fract(f32((b>>8u)&255u)*0.371+dice*0.618);
+        let base_sink=mix(0.15,0.60,sink_dice);
+        let extra_sink=clamp(max(0.,-pr.x)*4.+0.30*max(pr.y,tr)+0.45*swept,0.,0.85);
+        stone_sink=clamp(base_sink+extra_sink,0.15,1.);
+        if loose_stone && stone_sink>=1. { return; }
+        foot=vec3f(at_pos.x,lies.x+pr.x,at_pos.y);
+    }
+    // Where the ground was torn there is nothing left, but stones (handled above).
     let torn=select(1.-smoothstep(0.15,0.45,-1.-lies.w+0.2*dice),1.,kind.size.z>1.5);
     // What lies there floats away, and what stands drowns as the water closes over it.
     let deep=lies.z/select(max(kind.size.y*grown,0.05),0.08,kind.size.z>0.5);
@@ -227,8 +308,10 @@ fn floor_put(p:Picked) {
     let stays=grown*torn*dry*bent;
     var left=stays*floor_left(keep,rank);
     if stone {
-        // A stone keeps its ground even on sparse settings. Only the last pixel fades.
-        left=stays*smoothstep(0.55,1.,2.*kind.size.x*grown/max(pixel,1e-6));
+        // A stone keeps its ground even on sparse settings; loose stones fade smoothly into the bed.
+        let far_fade=select(1.,1.-smoothstep(48.,68.,flat),loose_stone);
+        left=stays*smoothstep(stone_lo,stone_hi,stone_px)*far_fade;
+        foot.y=lies.x+pr.x+(0.30-stone_sink)*kind.size.y*left*(1./0.7);
     }
     if left<=0.01 && flat>=30. { return; }
     // Those that stay cover for the others: a cloth for whoever looks down, and what stands also
@@ -285,20 +368,34 @@ fn floor_put(p:Picked) {
     }
     if !seen && flat>=30. { return; }
     let even=select(far>60.,pieces<=0.2,blade);
-    if kind.size.z>0.5 || even || (blade && pieces<0.4) {
+    if stone {
+        if !loose_stone || flat<22. {
+            let e=clamp(0.65*kind.size.x*grown,0.08,0.6);
+            let xp=floor_lies(at_pos+vec2f(e,0.));
+            let xn=floor_lies(at_pos-vec2f(e,0.));
+            let zp=floor_lies(at_pos+vec2f(0.,e));
+            let zn=floor_lies(at_pos-vec2f(0.,e));
+            if xp.w<0. && xn.w<0. && zp.w<0. && zn.w<0. {
+                let keep_tilt=select(1.,1.-smoothstep(18.,22.,flat),loose_stone);
+                p.tilt=clamp(vec2f(xp.x-xn.x,zp.x-zn.x)/(2.*e),vec2f(-1.5),vec2f(1.5))*keep_tilt;
+                // Drop on convex rut lips and crater rims so stone edges never float.
+                foot.y+=min(0.,0.25*(xp.x+xn.x+zp.x+zn.x)-lies.x)*keep_tilt;
+            }
+        }
+    } else if kind.size.z>0.5 || even || (blade && pieces<0.4) {
         let e=clamp(0.5*kind.size.x*grown,0.15,0.8);
         p.bits|=select(0u,FLOOR_EVEN,even);
-        let x=floor_lies(at+vec2f(e,0.));
-        let z=floor_lies(at+vec2f(0.,e));
+        let x=floor_lies(at_pos+vec2f(e,0.));
+        let z=floor_lies(at_pos+vec2f(0.,e));
         if x.w<0. && z.w<0. { p.tilt=clamp((vec2f(x.x,z.x)-lies.x)/e,vec2f(-1.5),vec2f(1.5)); }
     }
-    if stone || !floor_pressed_near(at,kind.size.x*max(across,grown)) { p.bits|=FLOOR_FREE; }
+    if stone || !floor_pressed_near(at_pos,kind.size.x*max(across,grown)) { p.bits|=FLOOR_FREE; }
     // All vertices of a plant feel the same gust. Keep it with the
     // plant for its shadow and for the previous frame too. A float
     // holds its 8 bits of turn and 16 bits of wind exactly.
     var turn=f32((b>>8u)&255u);
     if stands {
-        let q=at-floor_view.base.xy-floor_view.wind.zw;
+        let q=at_pos-floor_view.base.xy-floor_view.wind.zw;
         let gust=0.6*floor_waves(q*0.16)+0.4*floor_waves(q*0.47+17.);
         turn+=256.*round(gust*65535.);
     }
@@ -311,8 +408,9 @@ fn floor_put(p:Picked) {
         floor_put(p);
     }
     // Shadows, near by and coarser. They fade in with the size of what throws them.
-    if kind.look.z>0. && flat<30. {
-        let dark=stays*floor_left(1.-smoothstep(10.,30.,flat),rank);
+    let shade_far=select(30.,24.,stone);
+    if kind.look.z>0. && flat<shade_far && (!stone || left>0.05) {
+        let dark=select(stays,left,stone)*floor_left(1.-smoothstep(10.,shade_far,flat),rank);
         if dark>0.01 {
             p.at=vec4f(foot,dark);
             p.more=vec4f(turn,dark,pieces,spread);
@@ -326,10 +424,10 @@ fn floor_put(p:Picked) {
     var sum=0u;
     for(var i=0u;i<FLOOR_BINS;i++) {
         floor_counts.first[i]=sum;
-        let kind=floor_kinds[(i&(FLOOR_VIEW-1u))/4u];
         let many=atomicLoad(&floor_counts.many[i]);
         var draw:FloorDraw;
         if many>0u {
+            let kind=floor_kinds[(i&(FLOOR_VIEW-1u))/4u];
             let cut=floor_cuts[u32(kind.size.w)+(i&3u)];
             draw=FloorDraw(cut.count,many,cut.first,cut.base,0u);
             // Only the single lane of floor_count writes these totals.
@@ -446,6 +544,8 @@ fn floor_place_at(a:FloorIn, own:Picked, maps:FloorMaps, ground_map:texture_2d_a
     var ground=own.at.y;
     var up=p.y;
     if kind.size.z>1.5 {
+        // Extend the buried skirt of a stone so relief hollows below y = 0 never expose its foot.
+        if kind.size.z>2.5 && up<0. { up*=1.6; }
         ground+=dot(own.tilt,flat);
         // As far as it leans, its corners go to the side.
         flat-=own.tilt*up*0.7;
@@ -658,8 +758,23 @@ fn floor_material(s:FloorOut)->Material {
     if page==127 {
         colour*=mix(0.78,1.25,piece)*mix(0.85,1.25,s.open);
     }
-    colour*=mix(kind.dyes[0].rgb,kind.dyes[1].rgb,saturate(tint+0.35*(piece-0.5)));
-    colour*=mix(vec3f(1.),kind.lush.rgb,damp);
+    if kind.size.z>2.5 {
+        // Match the rock of the bed with scanned surface detail and natural dark-to-pale spread.
+        let lum=dot(colour,vec3f(0.2126,0.7152,0.0722));
+        let grain=clamp(lum*(1./0.095),0.50,1.85);
+        let chroma=colour/max(lum,1e-4);
+        let spread=smoothstep(0.06,0.94,tint);
+        let rock_tint=select(
+            mix(vec3f(0.38,0.42,0.50),vec3f(1.02,1.,0.96),spread*(1./0.52)),
+            mix(vec3f(1.02,1.,0.96),vec3f(1.85,1.72,1.48),(spread-0.52)*(1./0.48)),
+            spread>0.52
+        );
+        colour=MINERAL_STONE*rock_tint*grain*mix(vec3f(1.),chroma,0.22);
+        colour*=mix(vec3f(1.),kind.lush.rgb,damp);
+    } else {
+        colour*=mix(kind.dyes[0].rgb,kind.dyes[1].rgb,saturate(tint+0.35*(piece-0.5)));
+        colour*=mix(vec3f(1.),kind.lush.rgb,damp);
+    }
     // Chaff, dark seed, pale flowers and reed plumes on opaque stems.
     if page==127 && (s.page>>8u)>=252u {
         let head=array<vec3f,4>(vec3f(.36,.28,.095),vec3f(.085,.035,.009),

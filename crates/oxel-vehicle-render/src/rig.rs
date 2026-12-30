@@ -469,7 +469,7 @@ impl Rig {
     /// Whoever drives it.
     pub fn driver(&self, v: &Vehicle, at: Location, sits: Sits) -> Pose {
         let body = DQuat::from_array(v.orientation);
-        seat::sit(at, body, &self.seat(v, sits))
+        seat::fit(at, body, &self.seat(v, sits), v.stance.as_deref())
     }
     fn seat(&self, v: &Vehicle, sits: Sits) -> seat::Seat {
         let steer = steering(v);
@@ -487,31 +487,35 @@ impl Rig {
                 let held = |p: DVec3| self.now(v, Shows { manned: true }, On::Steers(0), p).0;
                 let turn = DQuat::from_axis_angle(vec(v.wheels[0].mount.kingpin), steer);
                 let mut feet = pair("peg_left", [0.24, -0.49, -0.09], 0.);
-                let mut toes = [0.; 2];
-                let ground = -v.build.height();
                 let out = v.feet();
-                for (i, side) in [1., -1.].into_iter().enumerate() {
-                    let sole = v.feels.soles[i].map_or(DVec3::new(0.29 * side, ground, -0.13), vec);
-                    feet[i] = feet[i].lerp(sole, out[i]);
-                    toes[i] = 0.25 * out[i];
+                for (i, goal) in v.feels.soles.into_iter().enumerate() {
+                    if let Some(sole) = goal {
+                        feet[i] = feet[i].lerp(vec(sole), out[i]);
+                    }
                 }
+                let shift = v.stance.as_deref().map_or(0., |s| s.shift);
+                let size = v.stance.as_deref().map_or(1., |s| s.person.scale());
                 let speed = v.speed();
                 // The hands follow the real bar, even for the brief press
                 // away from the bend. The eyes and shoulders lead into it.
                 let lead = v.feels.aims;
                 let free = (1. - steer.abs() / v.build.steering.lock).max(0.);
                 seat::Seat {
-                    hips: find("seat", [0., 0.1, -0.25]) + DVec3::X * 0.05 * (out[0] - out[1]),
+                    hips: find("seat", oxel_vehicle::fleet::MOTORCYCLE_SEAT) + DVec3::X * shift,
                     // They duck from the wind, keep their head up in a bend, and follow
                     // bars that they turn far, or one of them would be out of reach.
+                    // When sliding a hip off the saddle at a stop, counter-lean the
+                    // shoulders back over the bars so both hands stay on the grips.
                     leans: [
-                        0.22 + 0.012 * speed.min(40.) + 0.55 * steer.abs(),
-                        0.16 * free * lead - 0.15 * lean - 0.2 * steer,
+                        0.22 + 0.012 * speed.min(40.)
+                            + 0.55 * steer.abs()
+                            + (1. - size).max(0.) * 1.6,
+                        0.16 * free * lead - 0.15 * lean - 0.2 * steer - shift / (0.30 * size),
                     ],
                     hands: pair("grip_left", [0.4, 0.27, 0.3], 0.).map(held),
                     palms: [turn * -DVec3::Y; 2],
                     feet,
-                    toes,
+                    toes: [0.; 2],
                     gaze: DQuat::from_rotation_z(0.6 * lean)
                         * DQuat::from_rotation_y(0.4 * lead + 0.3 * lean)
                         * DVec3::Z,
@@ -840,6 +844,188 @@ mod tests {
             assert!(turn.angle_between(DQuat::from_rotation_z(TAU * 0.36)) < 0.0001);
         }
     }
+    #[test]
+    fn braking_on_both_wheels_brings_the_boot_smoothly_to_the_road() {
+        use oxel_ground::{Ground, Road, systems::ground::Surface};
+        use oxel_vehicle::Controls;
+        use oxel_walker::skeleton::Joint;
+
+        struct Slope(f64);
+        impl Ground for Slope {
+            fn sample(&self, x: f64, _: f64) -> Surface {
+                Surface {
+                    height: -self.0 * x,
+                    normal: DVec3::new(self.0, 1., 0.).normalize().to_array(),
+                    ..Default::default()
+                }
+            }
+        }
+        impl Road for Slope {}
+        let kind = &crate::MOTORCYCLE;
+        for hz in [30, 60, 144] {
+            let dt = 1. / f64::from(hz);
+            for grade in [-0.12, 0., 0.12] {
+                let mut road = Slope(grade);
+                let mut v = Vehicle::new(kind.build()).put(0., 0., 0., &road);
+                v.velocity = [0., 0., 3.];
+                for w in &mut v.wheels {
+                    w.omega = v.velocity[2] / (w.mount.tyre.radius - w.deflection);
+                }
+                v.sync_wheels();
+                let toes = |v: &Vehicle| {
+                    let pose = kind.rig().driver(v, Location::ZERO, kind.sits);
+                    [Joint::ToesL, Joint::ToesR].map(|joint| vec(pose.joints[joint as usize].at))
+                };
+                let mut previous = toes(&v);
+                for i in 0..4 * hz {
+                    v.step(
+                        dt,
+                        Controls {
+                            brake: true,
+                            handbrake: true,
+                            ..Controls::default()
+                        },
+                        &mut road,
+                    );
+                    let now = toes(&v);
+                    for (a, b) in previous.into_iter().zip(now) {
+                        let speed = (a - b).length() / dt;
+                        assert!(
+                            speed < 3.,
+                            "{hz} Hz, grade {grade}, frame {i}: boot jumped at {speed} m/s"
+                        );
+                    }
+                    previous = now;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_visible_boot_bears_where_the_rider_puts_it() {
+        use oxel_ground::{Ground, Road, systems::ground::Surface};
+        use oxel_walker::skeleton::Joint;
+        struct Level;
+        impl Ground for Level {
+            fn sample(&self, _: f64, _: f64) -> Surface {
+                Surface::default()
+            }
+        }
+        impl Road for Level {}
+        let mut missed = Vec::new();
+        let kind = &crate::MOTORCYCLE;
+        for height in [1.50, 1.60, 1.76, 1.92, 2.05] {
+            for steer in [0., -0.3, 0.3] {
+                let mut v = Vehicle::new(kind.build()).put(0., 0., 0., &Level);
+                v.stance.as_mut().unwrap().person.height = height;
+                for _ in 0..180 {
+                    v.step(
+                        1. / 60.,
+                        oxel_vehicle::Controls {
+                            steer,
+                            brake: true,
+                            ..Default::default()
+                        },
+                        &mut Level,
+                    );
+                }
+                let side = usize::from(steer < 0.);
+                let target = vec(v.feels.soles[side].expect("foot on the road"));
+                let seat = kind.rig().seat(&v, kind.sits);
+                let pose = seat::fit(Location::ZERO, DQuat::IDENTITY, &seat, v.stance.as_deref());
+                let toe = pose.joints[Joint::ToesL as usize + side];
+                let sole = vec(toe.at) - DQuat::from_array(toe.turn) * DVec3::Y * 0.045;
+                let hands = seat.gaps_in(&pose);
+                let gap = sole.distance(target);
+                if gap > 0.015 || hands.iter().any(|&h| h > 0.015) {
+                    missed.push((height, steer, gap, hands));
+                }
+            }
+        }
+        assert!(
+            missed.is_empty(),
+            "height, bars, foot and hand gaps {missed:?}"
+        );
+    }
+
+    /// Compare a load in the ground with the boot that the player sees
+    /// in that very frame. A hollow can be out of reach altogether.
+    #[test]
+    fn a_boot_cannot_press_the_road_from_the_air() {
+        use oxel_ground::{Contact, Ground, Road, Underside, systems::ground::Surface};
+        use oxel_vehicle::Controls;
+        use oxel_walker::skeleton::Joint;
+
+        struct Verge {
+            drop: f64,
+            load: Option<Contact>,
+        }
+        impl Ground for Verge {
+            fn sample(&self, x: f64, _: f64) -> Surface {
+                let height = if x.abs() > 0.2 { -self.drop } else { 0. };
+                Surface {
+                    height,
+                    ..Default::default()
+                }
+            }
+            fn apply_shape(&mut self, c: Contact, _: &Underside) {
+                if c.normal_load > 1. {
+                    self.load = Some(c);
+                }
+            }
+        }
+        impl Road for Verge {}
+
+        let kind = &crate::MOTORCYCLE;
+        let mut misses = Vec::new();
+        for hz in [30, 60, 144] {
+            for height in [1.60, 1.76, 1.92] {
+                for drop in [0., 0.12] {
+                    let mut bed = Verge { drop, load: None };
+                    let mut v = Vehicle::new(kind.build()).put(0., 0., 0., &bed);
+                    v.stance.as_mut().unwrap().person.height = height;
+                    v.velocity = [0., 0., 1.8];
+                    for wheel in &mut v.wheels {
+                        wheel.omega = 1.8 / (wheel.mount.tyre.radius - wheel.deflection);
+                    }
+                    v.sync_wheels();
+                    let mut largest = 0_f64;
+                    let mut contacts = 0;
+                    for _ in 0..3 * hz {
+                        bed.load = None;
+                        v.step(
+                            1. / f64::from(hz),
+                            Controls {
+                                brake: true,
+                                handbrake: true,
+                                ..Default::default()
+                            },
+                            &mut bed,
+                        );
+                        if v.lean()[0].abs() > 0.35 {
+                            break;
+                        }
+                        if let Some(c) = bed.load {
+                            let side = usize::from(c.point[0] < v.position[0]);
+                            let pose = kind.rig().driver(&v, Location::ZERO, kind.sits);
+                            let toe = pose.joints[Joint::ToesL as usize + side];
+                            let sole = vec(toe.at) - DQuat::from_array(toe.turn) * DVec3::Y * 0.045;
+                            largest = largest.max(v.position[1] + sole.y - c.point[1]);
+                            contacts += 1;
+                        }
+                    }
+                    if largest > 0.015 || (drop == 0. && contacts == 0) {
+                        misses.push((hz, height, drop, largest, contacts));
+                    }
+                }
+            }
+        }
+        assert!(
+            misses.is_empty(),
+            "Hz, height, drop, gap and contacts {misses:?}"
+        );
+    }
+
     #[test]
     fn the_rider_looks_into_the_bend_while_pressing_the_inside_bar() {
         let kind = &crate::MOTORCYCLE;

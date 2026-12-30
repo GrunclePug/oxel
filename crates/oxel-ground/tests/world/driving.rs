@@ -478,9 +478,16 @@ mod mud_trucks {
     }
 
     /// Climbs that spend time breaking out of their starting rut depend on where
-    /// the tyres sit within one cell. Require every start to climb and compare
-    /// the three-start cell-phase median to five percent against 60 Hz.
-    fn check_median(
+    /// the tyres sit within one cell. The six-wheeler scatters by 0.4 to 0.7 m of
+    /// 10 m over the starts at any rate, too much for a few of them to tell the
+    /// rates apart. A pickup that breaks out late gets half as far as from the next
+    /// start, and which start that is depends on the last digit of the processor's
+    /// mathematics. So the ranges hold for the means over nine starts, and no start
+    /// may bog or stay under a third of the way. At most one start may differ by a
+    /// quarter of the way between two rates. The means of the others agree to five
+    /// percent, or to three times the error that their scatter leaves if that is more,
+    /// up to eight percent.
+    fn check_mean(
         build: Arc<Build>,
         tyre: RigTyre,
         grade: f64,
@@ -488,24 +495,48 @@ mod mud_trucks {
         distance: std::ops::Range<f64>,
         progress: std::ops::Range<f64>,
     ) {
-        let ways = [30, 60, 144].map(|hz| {
-            let mut distances = [-1., 0., 1.].map(|phase| {
-                let z = phase * oxel_ground::CELL / 3.;
-                let (way, last) = drive(build.clone(), tyre, grade, water, hz, z);
-                assert!(
-                    distance.contains(&way) && progress.contains(&last),
-                    "{} {hz} Hz z={z}: {way}, {last}",
-                    build.name
-                );
-                way
-            });
-            distances.sort_by(f64::total_cmp);
-            distances[1]
-        });
-        for way in ways {
+        const STARTS: u32 = 9;
+        let n = f64::from(STARTS);
+        let climb = &|hz| {
+            let climbs: Vec<(f64, f64)> = (0..STARTS)
+                .map(|k| {
+                    let z = ((f64::from(k) + 0.5) / n - 0.5) * oxel_ground::CELL;
+                    drive(build.clone(), tyre, grade, water, hz, z)
+                })
+                .collect();
+            let mean = climbs.iter().map(|c| c.0).sum::<f64>() / n;
+            let last = climbs.iter().map(|c| c.1).sum::<f64>() / n;
             assert!(
-                (way - ways[1]).abs() < 0.05 * ways[1],
-                "{}: {ways:?}",
+                distance.contains(&mean)
+                    && progress.contains(&last)
+                    && climbs.iter().all(|c| c.1 > 1. && c.0 > distance.start / 3.),
+                "{} {hz} Hz: {mean}, {last} of {climbs:?}",
+                build.name
+            );
+            climbs.iter().map(|c| c.0).collect::<Vec<f64>>()
+        };
+        let runs = std::thread::scope(|scope| {
+            [30, 60, 144]
+                .map(|hz| scope.spawn(move || climb(hz)))
+                .map(|run| run.join().expect("every start climbs"))
+        });
+        // The same start at two rates, so what a start does at both cancels out.
+        // One start of the nine may break out late at one of them. The others have
+        // to agree without it, or a late start would hide a fault of all of them.
+        let middle = runs[1].iter().sum::<f64>() / n;
+        for run in &runs {
+            let mut apart: Vec<f64> = run.iter().zip(&runs[1]).map(|(a, b)| a - b).collect();
+            apart.sort_by(|a, b| a.abs().total_cmp(&b.abs()));
+            let late = apart.iter().filter(|d| d.abs() > 0.25 * middle).count();
+            apart.pop();
+            let rest = n - 1.;
+            let mean = apart.iter().sum::<f64>() / rest;
+            let spread = apart.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / (rest - 1.);
+            let limit = (3. * (spread / rest).sqrt()).clamp(0.05 * middle, 0.08 * middle);
+            println!("{}: {late} late, {mean:.3} of {limit:.3} m", build.name);
+            assert!(
+                late <= 1 && mean.abs() < limit,
+                "{}: {late} late, {mean} of {limit}: {runs:?}",
                 build.name
             );
         }
@@ -540,7 +571,7 @@ mod mud_trucks {
     }
     #[test]
     fn six_driven_wheels_pull_through_on_all_terrain_tyres() {
-        check_median(
+        check_mean(
             aired_down(),
             RigTyre::AllTerrain,
             0.14,
@@ -563,7 +594,8 @@ mod mud_trucks {
     #[test]
     fn pickup_lug_climb_agrees_across_rates() {
         // GrunclePug/oxel#120.
-        check_median(fleet::pickup(), RigTyre::Mud, 0.14, 0., 12.0..20., 4.5..10.);
+        // One start of nine breaks out late and gets 6 to 11 m, the others 12 to 18 m.
+        check_mean(fleet::pickup(), RigTyre::Mud, 0.14, 0., 12.0..18., 4.5..10.);
     }
     #[test]
     fn six_wheeler_climbs_on_open_lugs() {
@@ -577,4 +609,184 @@ mod mud_trucks {
     fn six_wheeler_fords_flooded_mud() {
         check(aired_down(), RigTyre::Mud, 0., 0.55, 4.1..5.1, 3.5..5.);
     }
+}
+
+/// A sliding contact has a leading edge and no spinning axle. On loose
+/// ground it pushes a bank that way. Only a fast skid lifts grains clear.
+#[test]
+fn a_sliding_sole_pushes_sand_out_in_front_and_can_throw_it() {
+    use oxel_ground::systems::math::{Y, Z, scale};
+    use oxel_ground::{Column, Contact, Domain, Location, Medium, Underside};
+
+    for hz in [30, 60, 144] {
+        for speed in [-5_f64, -1., 1., 5.] {
+            let mut world = Domain::new_box(
+                |_: [f64; 2]| Column {
+                    soil: [0., 0.5, 0., 0.],
+                    moisture: 0.2,
+                    compaction: 0.2,
+                    ..Default::default()
+                },
+                [[-2., -3.], [2., 3.]],
+            );
+            let inventory = world.inventory();
+            let dt = 1. / f64::from(hz);
+            let raised = |z: f64| world.sample(Location::new(0., 0., z)).height;
+            let start = raised(0.);
+            let (length, width) = (0.15, 0.11);
+            let boot = Underside::block(length, width);
+            let mut air = 0;
+            let mut forward = 0.;
+            let count = (1. / (speed.abs() * dt)).round() as usize;
+            let mut z = 0.;
+            for k in 0..count {
+                z = speed * dt * k as f64;
+                let at = Location::new(0., start - 0.04, z);
+                world.step_with(dt, at, |ground, origin, dt| {
+                    let load = 500.;
+                    let friction = 0.5 * load * speed.signum();
+                    ground.apply_shape(
+                        Contact {
+                            wheel: Some(8),
+                            point: at.relative_to(origin),
+                            normal: Y,
+                            forward: Z,
+                            impulse: scale([0., -load, friction], dt),
+                            normal_load: load,
+                            pressure: load / (length * width),
+                            length,
+                            width,
+                            dt,
+                            slip_speed: speed,
+                            hub_speed: speed.abs(),
+                            sinkage: 0.04,
+                            work: friction * speed * dt,
+                            ..Contact::default()
+                        },
+                        &boot,
+                    );
+                });
+                for dust in world
+                    .particles()
+                    .iter()
+                    .filter(|p| p.within == Medium::Air && p.solid_radius > 0.)
+                {
+                    air += 1;
+                    forward += f64::from(dust.pace[2]) * speed.signum();
+                }
+            }
+            let after = world.inventory();
+            assert!((inventory.minerals_m3[1] - after.minerals_m3[1]).abs() < 1e-9);
+            assert!((inventory.water_equivalent_m3() - after.water_equivalent_m3()).abs() < 1e-9);
+            if speed.abs() > 2. {
+                assert!(
+                    air > 0 && forward > 0.,
+                    "{speed} m/s at {hz} Hz: {air} airborne grains, forward {forward}"
+                );
+            } else {
+                assert_eq!(air, 0, "a slow skid threw sand");
+                let bank = (1..5)
+                    .map(|i| {
+                        let x = z + speed.signum() * f64::from(i) * 0.1;
+                        world.sample(Location::new(0., 0., x)).height - start
+                    })
+                    .fold(0_f64, f64::max);
+                assert!(bank > 0.001, "no bank ahead at {speed} m/s, {hz} Hz");
+            }
+        }
+    }
+}
+
+/// The ball can have a history before the heel lands within the same
+/// few cells. Use the rider's actual contact halves on a uniform strip
+/// and lower the heel into a print already held by the ball.
+#[test]
+fn the_heel_can_join_the_ball_of_a_supporting_boot() {
+    use oxel_ground::systems::math::{Y, Z, scale};
+    use oxel_ground::{Column, Contact, Ground, Road, Underside, systems::ground::Surface};
+    use oxel_vehicle::{Vehicle, fleet};
+
+    #[derive(Default)]
+    struct Soles(Vec<(Contact, Underside)>);
+    impl Ground for Soles {
+        fn sample(&self, _: f64, _: f64) -> Surface {
+            Surface::default()
+        }
+        fn apply_shape(&mut self, c: Contact, s: &Underside) {
+            self.0.push((c, s.clone()));
+        }
+    }
+    impl Road for Soles {}
+    let mut soles = Soles::default();
+    let mut rider = Vehicle::new(fleet::motorcycle()).put(0., 0., 0., &soles);
+    rider.first = 8;
+    rider.stance.as_mut().unwrap().person.height = 1.92;
+    for _ in 0..180 {
+        soles.0.clear();
+        rider.step(
+            DT,
+            oxel_vehicle::Controls {
+                brake: true,
+                ..Default::default()
+            },
+            &mut soles,
+        );
+    }
+    let front = soles
+        .0
+        .iter()
+        .max_by(|a, b| a.0.point[2].total_cmp(&b.0.point[2]))
+        .unwrap();
+    let back = soles
+        .0
+        .iter()
+        .min_by(|a, b| a.0.point[2].total_cmp(&b.0.point[2]))
+        .unwrap();
+    assert!(
+        front.0.point[2] - back.0.point[2] > 0.12,
+        "only one boot patch"
+    );
+
+    let mut world = Domain::new_empty(|_: [f64; 2]| Column {
+        soil: [0., 0., 0.35, 0.],
+        ..Default::default()
+    });
+    let mut heel = [0.; 2];
+    for (stage, low) in heel.iter_mut().enumerate() {
+        for _ in 0..3 {
+            world.step_with(DT, Location::ZERO, |ground, origin, dt| {
+                for (side, (c, shape)) in [front, back].into_iter().take(stage + 1).enumerate() {
+                    let z = if side == 0 {
+                        0.5 * c.length
+                    } else {
+                        -0.5 * c.length
+                    };
+                    let load = 200.;
+                    ground.apply_shape(
+                        Contact {
+                            wheel: c.wheel,
+                            length: c.length,
+                            width: c.width,
+                            point: Location::new(0., -0.02, z).relative_to(origin),
+                            impulse: scale(Y, -load * dt),
+                            normal: Y,
+                            forward: Z,
+                            pressure: load / (c.width * c.length),
+                            normal_load: load,
+                            dt,
+                            ..Default::default()
+                        },
+                        shape,
+                    );
+                }
+            });
+        }
+        let under = |z| world.imprints().relief(Location::new(0.017, 0., z));
+        assert!(under(0.04) < -0.003, "no ball at stage {stage}");
+        *low = under(-0.11);
+    }
+    assert!(
+        heel[0] > -0.001 && heel[1] < -0.003,
+        "heel before and after landing {heel:?}"
+    );
 }

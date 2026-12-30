@@ -84,6 +84,7 @@ pub(crate) struct Boot {
 /// for a frame between two ticks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shown {
+    scale: f64,
     /// The middle between the hips.
     pub place: Location,
     pub yaw: f64,
@@ -122,7 +123,7 @@ impl Person {
         let head = heading(self.yaw);
         let run = self.limbs.mix[2];
         let air = self.limbs.flies();
-        let forward = 0.02 * speed + 0.045 * run * speed.min(4.) / 4.;
+        let forward = (0.02 * speed + 0.045 * run * speed.min(4.) / 4.) * (1. - self.prep.braking);
         let slope = (self.way.grade * speed.min(1.)).clamp(-0.25, 0.6) * 0.35;
         let r = self.reach;
         let weight = (self.mass() * g).max(1.);
@@ -131,7 +132,9 @@ impl Person {
         });
         let brace_dip = self.brace_dip();
         let lean = [0, 1].map(|k| {
-            (0.45 * self.pull[k] / g).clamp(-0.35, 0.35) * (1. - 0.7 * air) + self.sway[k] * 1.2
+            // The effort they are preparing leads the acceleration they feel.
+            let drive = 0.58 * self.prep.push[k] + 0.42 * self.pull[k];
+            (0.5 * drive / g).clamp(-0.35, 0.35) * (1. - 0.7 * air) + self.sway[k] * 1.2
                 - self.tip[k] * 0.9
                 + (forward + slope) * head[k]
                 + brace_lean[k]
@@ -149,6 +152,7 @@ impl Person {
             },
         });
         Shown {
+            scale: self.stature.scale(),
             place: self.origin.translated(hip),
             yaw: self.yaw,
             hold: self.holds(),
@@ -216,6 +220,7 @@ impl Shown {
             }
         });
         Self {
+            scale: mix(self.scale, to.scale, s),
             place: self.place.translated(scale(way, s)),
             yaw: turned(self.yaw, to.yaw, s),
             hold: self.hold.blend(&to.hold, s),
@@ -399,6 +404,7 @@ fn above(a: Vec3, b: Vec3, long: [f64; 2], pole: Vec3, low: f64) -> (Vec3, Vec3)
 }
 
 struct Solver {
+    scale: f64,
     joints: [Placed; JOINTS],
     body: Quat,
 }
@@ -412,6 +418,7 @@ impl Solver {
         .body(s.yaw);
         body = slerp(body, s.lies, s.fall);
         Self {
+            scale: s.scale,
             joints: [Placed {
                 at: [0.; 3],
                 turn: IDENTITY,
@@ -419,15 +426,15 @@ impl Solver {
             body,
         }
     }
-    fn rest(joint: Joint) -> Vec3 {
-        PERSON.heads[joint as usize]
+    fn rest(&self, joint: Joint) -> Vec3 {
+        PERSON.fitted(joint as usize, self.scale)
     }
     /// Hang a joint on its parent and turn it.
     fn hang(&mut self, joint: Joint, parent: Joint, turn: Quat) -> Vec3 {
         let p = self.joints[parent as usize];
         let at = add(
             p.at,
-            rotate(p.turn, sub(Self::rest(joint), Self::rest(parent))),
+            rotate(p.turn, sub(self.rest(joint), self.rest(parent))),
         );
         self.joints[joint as usize] = Placed {
             at,
@@ -496,10 +503,10 @@ impl Solver {
                 ),
             ),
         );
-        let middle = Self::rest(Pelvis);
-        let hips = scale(add(Self::rest(ThighL), Self::rest(ThighR)), 0.5);
+        let middle = self.rest(Pelvis);
+        let hips = scale(add(self.rest(ThighL), self.rest(ThighR)), 0.5);
         let mut pelvis_at = rotate(pelvis, sub(middle, hips));
-        pelvis_at[1] -= hand_drop;
+        pelvis_at[1] += (s.scale - 1.) * (STAND - ANKLE) * upright - hand_drop;
         self.joints[Pelvis as usize] = Placed {
             at: pelvis_at,
             turn: pelvis,
@@ -520,7 +527,7 @@ impl Solver {
         );
         self.hang(Spine, Pelvis, spine);
         let [aside, up] = hold.look;
-        let against = rolls + breast + 0.4 * aside * upright + hand_twist;
+        let against = rolls + breast + hand_twist;
         let chest = compose(
             compose(tilt(1.), bow(0.55 * crouch + hold.bow * upright + hand_bow)),
             compose(self.body, compose(turn(Y, against), turn(Z, lean))),
@@ -555,7 +562,7 @@ impl Solver {
             pick(Joint::FootL, Joint::FootR),
             pick(Joint::ToesL, Joint::ToesR),
         );
-        let [t, k, a, b] = [thigh, shin, foot, toes].map(Self::rest);
+        let [t, k, a, b] = [thigh, shin, foot, toes].map(|j| self.rest(j));
         let hip = self.hang(thigh, Joint::Pelvis, pelvis);
         let long = [norm(sub(k, t)), norm(sub(a, k))];
 
@@ -678,7 +685,7 @@ impl Solver {
         let sign = if i == 0 { 1. } else { -1. };
         let collar = pick(Joint::ClavicleL, Joint::ClavicleR);
         let knuckle = Joint::finger(2, 0, i == 1);
-        let [u, f, h, k] = [upper, fore, hand, knuckle].map(Self::rest);
+        let [u, f, h, k] = [upper, fore, hand, knuckle].map(|j| self.rest(j));
         // Where the upper arm points in the frame of the chest, which way the elbow bends,
         // and where that leaves the forearm.
         let [pitch, out, elbow, inward] = s.hold.arms[i];
@@ -837,7 +844,7 @@ impl Solver {
     /// Bend each finger towards the palm by so many radians in all, shared by its joints,
     /// and the thumb by less.
     fn fingers(&mut self, hand: Joint, i: usize, palm: Quat, curl: [f64; FINGERS]) {
-        let of = |finger, k| Self::rest(Joint::finger(finger, k, i == 1));
+        let of = |finger, k| self.rest(Joint::finger(finger, k, i == 1));
         // About the row of the knuckles, from the index to the little finger.
         let row = unit_or(sub(of(4, 0), of(1, 0)), Z);
         let row = scale(row, if i == 0 { 1. } else { -1. });

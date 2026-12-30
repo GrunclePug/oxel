@@ -370,15 +370,15 @@ impl Layer {
 
     /// Equal normal stress strength using caller-supplied soil parameters.
     pub fn strength_with(&self, pressure: f64, width: f64, params: &crate::SoilParams) -> Strength {
+        #[cfg(test)]
+        STRENGTH_EVALS.with(|c| c.set(c.get() + 1));
         let h = self.depth();
         if h <= 0. {
             return Strength::default();
         }
         let p = pressure.max(0.);
         let mut result = Strength::default();
-        let sat = smooth((self.moisture - 0.44) / 0.56);
-        let dry_share = 1. - smooth(self.moisture / 0.44);
-        let damp = (1. - dry_share) * (1. - sat);
+        let [sat, dry_share, damp] = self.moisture_shares();
         let fractions = self.fractions();
         let mean = self.mean_pressure(p);
         let holds = if fractions[1] > 0. {
@@ -400,7 +400,7 @@ impl Layer {
             if f <= 0. {
                 continue;
             }
-            let [kphi, kc, n, c, mu, length] = PLATES[i];
+            let [kphi, kc, n, _, _, length] = PLATES[i];
             let part = if firm < 1. {
                 sinks_in(i, packed, &params.bearing) * firm
             } else {
@@ -408,7 +408,7 @@ impl Layer {
             };
             let gentler = part * if i == 1 { holds } else { 1. };
             let z = crate::soil_sinkage(kphi, kc, n, width, g, mean * gentler);
-            let [wet_phi, wet_kc, wet_n, wet_c, wet_mu, wet_length] =
+            let [wet_phi, wet_kc, wet_n, _, _, wet_length] =
                 if i == 3 { SLURRY } else { PLATES[3] };
             // Grains of sand and stones carry each other in water as well. They only lose what
             // the damp held together.
@@ -432,29 +432,48 @@ impl Layer {
             // matching `dry_sand()`. Gate on prior passes (past half the first patch,
             // matching `again`) so a first-pass wheel does not soften its own rut.
             let prior = smooth((self.passes - 0.5) / 0.5);
-            let disturbed = if i == 1 && prior > 0. && self.rut > 0. && shear.rut_remould_m > 0. {
-                prior * dry_share * -(-self.rut / shear.rut_remould_m).exp_m1()
-            } else {
-                0.
-            };
+            let [shear_pa, disturbed] = self.shear_part(i, p, [sat, dry_share, damp, prior], shear);
             let gives = if i == 1 {
                 shear.gives * z * (1. + shear.rut_shear_gain.max(0.) * disturbed)
             } else {
                 length
             };
             result.shear_length += f * lerp(gives, wet_length, sat);
-            let dry_c = if i == 1 { c * (1. - disturbed) } else { c };
-            let dry_mu = if i == 1 {
-                mu * (1. - shear.rut_friction_drop * disturbed).max(0.)
-            } else {
-                mu
-            };
-            let resistance = dry_c + (p * dry_mu);
-            let damp_c = damp * (PLATES[3][3] - dry_c).max(0.);
-            result.shear_pa +=
-                f * ((resistance + damp_c) * (1. - sat) + (wet_c + p * wet_mu) * sat);
+            result.shear_pa += f * shear_pa;
         }
         result
+    }
+
+    fn shear_part(&self, i: usize, p: f64, s: [f64; 4], m: &crate::SandShearParams) -> [f64; 2] {
+        let [sat, dry, damp, prior] = s;
+        let [c, mu] = [PLATES[i][3], PLATES[i][4]];
+        let d = if i == 1 && prior > 0. && self.rut > 0. && m.rut_remould_m > 0. {
+            prior * dry * -(-self.rut / m.rut_remould_m).exp_m1()
+        } else {
+            0.
+        };
+        let (dc, dm) = (c * (1. - d), mu * (1. - m.rut_friction_drop * d).max(0.));
+        let [_, _, _, wc, wm, _] = if i == 3 { SLURRY } else { PLATES[3] };
+        let damp_c = damp * (PLATES[3][3] - dc).max(0.);
+        let pa = (dc + (p * dm) + damp_c) * (1. - sat) + (wc + p * wm) * sat;
+        [pa, d]
+    }
+    fn moisture_shares(&self) -> [f64; 3] {
+        let sat = smooth((self.moisture - 0.44) / 0.56);
+        let dry = 1. - smooth(self.moisture / 0.44);
+        [sat, dry, (1. - dry) * (1. - sat)]
+    }
+    /// Equal normal stress shear strength in Pa without evaluating plate sinkage.
+    pub fn shear_pa_with(&self, pressure: f64, params: &crate::SoilParams) -> f64 {
+        let (p, [sat, dry, damp]) = (pressure.max(0.), self.moisture_shares());
+        let s = [sat, dry, damp, smooth((self.passes - 0.5) / 0.5)];
+        let (m, mut out) = (&params.sand_shear, 0.);
+        for (i, &f) in self.fractions().iter().enumerate() {
+            if f > 0. {
+                out += f * self.shear_part(i, p, s, m)[0];
+            }
+        }
+        out
     }
 
     /// Share of dry sand in the loose soil.
@@ -592,7 +611,13 @@ impl Layer {
         }
         let fraction = fraction.min(1.);
         self.passes += load.exposure.max(0.);
-        let strength = self.strength_with(load.pressure, load.width, params);
+        let (shear_pa, target) = match load.target_sinkage.filter(|z| z.is_finite() && *z >= 0.) {
+            Some(z) => (self.shear_pa_with(load.pressure, params), z),
+            None => {
+                let s = self.strength_with(load.pressure, load.width, params);
+                (s.shear_pa, s.sinkage)
+            }
+        };
         let m = self.mass_per_area();
         let initial = self.velocity.map(|v| v * m * area);
 
@@ -625,7 +650,7 @@ impl Layer {
         // Coulomb return against the *resultant*, including pre-existing
         // motion. Basal resistance cannot oppose braking or reverse a grain.
         // Gravity's normal load is applied separately by stream::advance.
-        let shear = self.shear_resistance(before, load.pressure, strength.shear_pa);
+        let shear = self.shear_resistance(before, load.pressure, shear_pa);
         let speed = self.velocity[0].hypot(self.velocity[1]);
         let stop = shear * load.dt * covered_per_kg * fraction;
         self.velocity = if speed <= stop {
@@ -638,11 +663,7 @@ impl Layer {
         let excess = (dot(self.velocity, tangent) - max_speed).max(0.);
         self.velocity[0] -= excess * tangent[0];
         self.velocity[1] -= excess * tangent[1];
-        let target = load
-            .target_sinkage
-            .filter(|first| first.is_finite() && *first >= 0.)
-            .unwrap_or(strength.sinkage)
-            .min(h + self.rut);
+        let target = target.min(h + self.rut);
         // Acoustic loading time through an affected depth no deeper than
         // the patch. dp/dz >= secant stiffness for linear or hardening soil.
         let c = (load.pressure / (self.density() * target.max(1e-9)) * h).sqrt();
@@ -779,5 +800,64 @@ impl Layer {
             / (1. - removed))
             .clamp(0., 1.);
         removed
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static STRENGTH_EVALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod contact_fast_tests {
+    use super::*;
+    #[test]
+    fn shear_pa_matches_and_prescribed_press_skips_strength_with() {
+        let p = crate::SoilParams::default();
+        let make = |soil, moisture, passes, rut, firmness| Layer {
+            soil,
+            moisture,
+            passes,
+            rut,
+            firmness,
+            compaction: 0.35,
+            ..Default::default()
+        };
+        let mix = [0.12, 0.18, 0.09, 0.06];
+        let one = |i| std::array::from_fn(|j| if j == i { 0.35 } else { 0. });
+        for soil in [one(0), one(1), one(2), one(3), [0.; 4], mix] {
+            for m in [0., 0.15, 0.44, 0.72, 1.] {
+                for (n, r, f) in [(0., 0., 0.), (0.75, 0.03, 0.4), (3.5, 0.12, 0.85)] {
+                    let l = make(soil, m, n, r, f);
+                    for q in [0., 25_000., 120_000., 350_000.] {
+                        let g = l.shear_pa_with(q, &p);
+                        let e = l.strength_with(q, 0.28, &p).shear_pa;
+                        assert_eq!(g.to_bits(), e.to_bits());
+                    }
+                }
+            }
+        }
+        let mut a = make(mix, 0.32, 1.2, 0.02, 0.5);
+        let mut b = a;
+        let mut load = Load {
+            pressure: 110_000.,
+            width: 0.28,
+            length: 0.22,
+            exposure: 0.,
+            dt: 1. / 240.,
+            impulse: [12.5, -4.2],
+            target_sinkage: None,
+            reach: Some(0.15),
+        };
+        let z = a.strength_with(load.pressure, load.width, &p).sinkage;
+        let evals = || STRENGTH_EVALS.with(|c| c.replace(0));
+        evals();
+        let ra = a.press_covered_with(load, 0.0198, 1.4, 0.65, &p);
+        assert_eq!(evals(), 1);
+        load.target_sinkage = Some(z);
+        let rb = b.press_covered_with(load, 0.0198, 1.4, 0.65, &p);
+        assert_eq!(evals(), 0);
+        assert_eq!(rb.mobile_impulse, ra.mobile_impulse);
+        assert_eq!(b.velocity, a.velocity);
     }
 }

@@ -367,23 +367,28 @@ fn restrict<C: Borrow<GroundCell>>(c: &[C; 4], dx: f64) -> GroundCell {
         q.layer.travel[2] += m * (s.layer.travel[2] + offset[1]);
         for i in 0..2 {
             q.layer.velocity[i] += m * s.layer.velocity[i];
-            q.snow_drift[i] += ice * (s.snow_drift[i] + offset[i]);
-            q.env.snow_velocity[i] += (ice + 0.25 * s.env.snow_liquid) * s.env.snow_velocity[i];
         }
-        q.env.snow_depth += 0.25 * s.env.snow_depth;
-        q.env.snow_swe += ice;
-        q.env.snow_pressed_m += 0.25 * s.env.snow_pressed_m;
-        q.env.snow_liquid += 0.25 * s.env.snow_liquid;
+        if ice > 0. || s.env.snow_depth > 0. || s.env.snow_liquid > 0. || s.env.snow_pressed_m > 0.
+        {
+            for i in 0..2 {
+                q.snow_drift[i] += ice * (s.snow_drift[i] + offset[i]);
+                q.env.snow_velocity[i] += (ice + 0.25 * s.env.snow_liquid) * s.env.snow_velocity[i];
+            }
+            q.env.snow_depth += 0.25 * s.env.snow_depth;
+            q.env.snow_swe += ice;
+            q.env.snow_pressed_m += 0.25 * s.env.snow_pressed_m;
+            q.env.snow_liquid += 0.25 * s.env.snow_liquid;
+            q.env.snow_temp_c += ice * s.env.snow_temp_c;
+            q.env.snow_bond += ice * s.env.snow_bond;
+            q.env.snow_grain_m += ice * s.env.snow_grain_m;
+            if ice > 0. {
+                q.env.snow_rested_s = q.env.snow_rested_s.max(s.env.snow_rested_s);
+            }
+        }
         q.env.pore_water += 0.25 * s.env.pore_water;
         q.env.soak += 0.25 * s.env.soak;
         q.env.front += 0.25 * s.env.front;
         q.env.damp += 0.25 * s.env.damp;
-        q.env.snow_temp_c += ice * s.env.snow_temp_c;
-        q.env.snow_bond += ice * s.env.snow_bond;
-        q.env.snow_grain_m += ice * s.env.snow_grain_m;
-        if ice > 0. {
-            q.env.snow_rested_s = q.env.snow_rested_s.max(s.env.snow_rested_s);
-        }
         q.env.stress_pa += 0.25 * s.env.stress_pa;
         q.env.displacement += 0.25 * s.env.displacement;
         if let Some(level) = s
@@ -396,9 +401,11 @@ fn restrict<C: Borrow<GroundCell>>(c: &[C; 4], dx: f64) -> GroundCell {
         }
         q.env.previous_displacement += 0.25 * s.env.previous_displacement;
         let w = &mut q.env.water;
-        w.depth += h;
-        w.vx += h * s.env.water.vx;
-        w.vz += h * s.env.water.vz;
+        if h > 0. {
+            w.depth += h;
+            w.vx += h * s.env.water.vx;
+            w.vz += h * s.env.water.vz;
+        }
         for i in 0..16 {
             w.cargo[i] += 0.25 * s.env.water.cargo[i];
         }
@@ -702,16 +709,21 @@ fn expand(mut c: [&mut GroundCell; 4], q: &GroundCell, before: &GroundCell, dx: 
     }
 }
 
+/// Restrict four finer cell references directly without copying them first.
+pub(crate) fn restrict_four(cells: [&GroundCell; 4], pitch: f64) -> GroundCell {
+    restrict(&cells, pitch)
+}
+
 /// The mean of a square of finer cells, row by row, as [`restrict`] does it
 /// for each halving of the pitch in metres.
 pub(crate) fn merge(cells: &[GroundCell], pitch: f64) -> GroundCell {
     let n = cells.len().isqrt();
     match n {
         1 => cells[0],
-        2 => restrict(&[cells[0], cells[1], cells[2], cells[3]], pitch),
+        2 => restrict(&[&cells[0], &cells[1], &cells[2], &cells[3]], pitch),
         _ => merge(
             &(0..n * n / 4)
-                .map(|i| restrict(&children(i, n / 2).map(|k| cells[k]), pitch))
+                .map(|i| restrict(&children(i, n / 2).map(|k| &cells[k]), pitch))
                 .collect::<Vec<_>>(),
             2. * pitch,
         ),

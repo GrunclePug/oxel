@@ -182,6 +182,13 @@ pub struct Patch {
     pub key: Key,
     pub level: usize,
     pub data: Shared<Vec<GroundCell>>,
+    /// CoW handle to the freshly generated 256-cell base tile so retirement
+    /// (`Archive::encode_with`) does not regenerate `site.tile(key)`.
+    #[serde(skip)]
+    pub(crate) untouched: Option<Shared<Vec<GroundCell>>>,
+    /// Monotonic in-memory identity assigned whenever a patch is created or loaded.
+    #[serde(skip)]
+    pub(crate) born: u64,
     pub stamp: u64,
     pub active: bool,
     pub awake: f64,
@@ -282,6 +289,10 @@ pub struct Patch {
     pub dirty: CellMask,
     /// How often anything in it changed.
     pub edits: u64,
+    /// Edits on a host tile caused by one of its leaves' own writebacks.
+    /// Sibling leaves cover disjoint cells and need not re-scan for these.
+    #[serde(skip)]
+    pub(crate) leaf_edits: u64,
     /// The same when all numbers in it were last found to be numbers, see [`crate::mend`].
     pub(crate) sound: Option<u64>,
     /// Cells that changed for everybody to see since the leaves over this tile
@@ -289,6 +300,9 @@ pub struct Patch {
     pub news: CellMask,
     /// The same of its tile, when a leaf last took over what changed there.
     pub heard: u64,
+    /// Host direct-edit count (`edits - leaf_edits`) last synced into this leaf.
+    #[serde(skip)]
+    pub(crate) heard_direct: u64,
     pub(crate) fresh: Fresh,
     /// Cells that may remember a load. All others do not.
     pub loads: CellMask,
@@ -373,9 +387,14 @@ impl Patch {
                 .then_some(level);
         }
         t.adapt(level);
+        if t.level == 0 {
+            t.untouched = Some(t.data.clone());
+        }
         t
     }
     fn blank(key: Key, data: Vec<GroundCell>) -> Self {
+        static NEXT_PATCH_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let born = NEXT_PATCH_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let data = Shared::from(data);
         let wet = data.iter().any(|s| s.env.water.depth > 0.);
         Self {
@@ -386,6 +405,8 @@ impl Patch {
             pool: None,
             level: 0,
             data,
+            untouched: None,
+            born,
             stamp: 0,
             shows: Default::default(),
             active: true,
@@ -431,9 +452,11 @@ impl Patch {
             above: Vec::new(),
             dirty: Default::default(),
             edits: 0,
+            leaf_edits: 0,
             sound: None,
             news: Default::default(),
             heard: 0,
+            heard_direct: 0,
             fresh: Fresh::ALL,
             loads: Default::default(),
             lay: None,
@@ -445,6 +468,11 @@ impl Patch {
             saved: None,
         }
     }
+    #[inline]
+    pub(crate) fn direct_edits(&self) -> u64 {
+        self.edits - self.leaf_edits
+    }
+
     /// On re-entry, inspect the same fine ice support in both the archive
     /// and the observer cache. A film can already exist under the ice:
     /// its first warm hydraulic step precedes the first melt source pass.
@@ -506,6 +534,9 @@ impl Patch {
             let cells = site.lying_tile(key);
             let since = w.since(&cells);
             let mut t = Self::of(key, site, cells.into_iter().map(|(c, _)| c).collect(), 0);
+            if level > 0 {
+                t.untouched = None;
+            }
             t.sky = Some(match cold {
                 Some(a) => {
                     a.clone().restore(&mut t);
@@ -530,6 +561,9 @@ impl Patch {
                 Some(cells) => Self::of(key, site, cells, 0),
                 None => Self::new(key, site, 0),
             };
+            if level > 0 {
+                t.untouched = None;
+            }
             a.restore(&mut t);
             t.seeping = t.data.iter().any(|c| c.env.pore_water > 0.);
             age.apply(&mut t);
@@ -650,6 +684,19 @@ impl Patch {
         if !self.runs && self.pool.is_some() && self.altered {
             self.coast();
         }
+        if !self.altered {
+            self.untouched = (self.level == 0 && self.sky.as_ref().is_none_or(Since::is_raw))
+                .then(|| self.data.clone());
+        }
+    }
+    /// Whether `untouched` holds a separate 256-cell heap copy beyond `data` and `finer`.
+    #[cfg(test)]
+    pub(crate) fn untouched_copy(&self) -> bool {
+        let Some(u) = &self.untouched else {
+            return false;
+        };
+        let ptr = u.as_ptr();
+        ptr != self.data.as_ptr() && self.finer.first().is_none_or(|r| ptr != r.pixels.as_ptr())
     }
     /// Only ground out of the vehicle's reach is coarsened or put away. A load
     /// is gone long before anything can press there again.
@@ -761,12 +808,17 @@ impl Patch {
     }
     /// The bed takes what is left of the speed. Depth stays to the last bit.
     pub fn stop(&mut self) -> bool {
-        let mut moved = false;
+        if !self
+            .data
+            .iter()
+            .any(|c| c.env.water.vx != 0. || c.env.water.vz != 0.)
+        {
+            return false;
+        }
         for w in self.data.iter_mut().map(|c| &mut c.env.water) {
-            moved |= w.vx != 0. || w.vz != 0.;
             (w.vx, w.vz) = (0., 0.);
         }
-        moved
+        true
     }
     /// How long a tile stays awake after its last wave [s].
     pub const AWAKE: f64 = 1.;
@@ -1113,6 +1165,21 @@ pub struct Atlas {
     pub(crate) soil: oxel_soil::SoilParams,
 }
 impl Atlas {
+    /// Resident patches holding a separate `untouched` copy: `[altered, unaltered]`.
+    #[cfg(test)]
+    pub(crate) fn untouched_copies(&self) -> [usize; 2] {
+        let (mut altered, mut unaltered) = (0, 0);
+        for p in &self.patches {
+            if p.untouched_copy() {
+                if p.altered {
+                    altered += 1;
+                } else {
+                    unaltered += 1;
+                }
+            }
+        }
+        [altered, unaltered]
+    }
     pub fn new(site: Site) -> Self {
         Self {
             site,
@@ -1167,8 +1234,9 @@ impl Atlas {
             soil: Default::default(),
         }
     }
+    #[inline]
     pub fn index(&self, c: Key) -> Option<(usize, usize)> {
-        let t = *self.ids.get(&tile(c))?;
+        let t = self.road_index(tile(c))?;
         Some((t, self.patches[t].index(c)))
     }
     /// A distant wheel changes the packing without launching soil or snow.
@@ -2190,6 +2258,35 @@ fn lower(mut p: Location) -> Location {
     p
 }
 
+/// Tile keys of the four bilinear cells surrounding `p`.
+pub(crate) fn sample_tiles(p: Location) -> [Key; 4] {
+    let a = lower(p);
+    std::array::from_fn(|i| tile(add(a.cell, (i & 1) as i128, (i >> 1) as i128)))
+}
+
+/// Complete revision key for [`Atlas::height`] at one world point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HeightState {
+    weather_clock: Option<u64>,
+    corners: [CornerState; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CornerState {
+    Live {
+        born: u64,
+        active: bool,
+        level: u8,
+        stamp: u64,
+        edits: u64,
+    },
+    Retired {
+        dormant_ptr: usize,
+        dormant_stamp: u64,
+        dormant_tracks: u64,
+    },
+}
+
 /// Bilinear reconstruction at the same body-anchored cell centres used by
 /// contacts, particles and probes. No render camera enters the interpolation.
 impl Atlas {
@@ -2197,6 +2294,50 @@ impl Atlas {
     /// order as sample(). An interior fine stencil needs only one patch lookup.
     pub fn height(&self, p: Location) -> f64 {
         self.bilinear(p, |c| c.env.water.bed)
+    }
+    /// Cache token for [`Self::height`] at `p`, or `None` when time-varying drift or sleeping
+    /// snow/climate intervals prevent reusing a cached bed height across ticks.
+    pub(crate) fn height_state(&self, p: Location) -> Option<HeightState> {
+        let a = lower(p);
+        let weather_clock = self.weather.as_ref().map(Weathering::clock_bits);
+        let mut corners = [CornerState::Retired {
+            dormant_ptr: 0,
+            dormant_stamp: 0,
+            dormant_tracks: 0,
+        }; 4];
+        for (i, slot) in corners.iter_mut().enumerate() {
+            let c = add(a.cell, (i & 1) as i128, (i >> 1) as i128);
+            let key = tile(c);
+            if self.drifts.get(&key).is_some() || self.climate.sleeping(key) {
+                return None;
+            }
+            *slot = if let Some(&t) = self.ids.get(&key) {
+                let patch = &self.patches[t];
+                CornerState::Live {
+                    born: patch.born,
+                    active: patch.active,
+                    level: patch.level as u8,
+                    stamp: patch.stamp,
+                    edits: patch.edits,
+                }
+            } else if let Some(archive) = self.dormant.get(&key) {
+                CornerState::Retired {
+                    dormant_ptr: Arc::as_ptr(archive) as usize,
+                    dormant_stamp: archive.stamp,
+                    dormant_tracks: archive.track_edits,
+                }
+            } else {
+                CornerState::Retired {
+                    dormant_ptr: 0,
+                    dormant_stamp: 0,
+                    dormant_tracks: 0,
+                }
+            };
+        }
+        Some(HeightState {
+            weather_clock,
+            corners,
+        })
     }
     pub fn rut(&self, p: Location) -> f64 {
         self.bilinear(p, |c| c.layer.rut)

@@ -14,6 +14,12 @@ pub(super) struct Hit {
     pub f: Vec3,
     pub gap: f64,
     pub rim_gap: f64,
+    pub body: Option<usize>,
+    pub body_vel: Vec3,
+    pub body_drift: Vec3,
+    pub body_spin: Vec3,
+    pub body_mob: [Vec3; 3],
+    pub friction: Option<f64>,
 }
 pub(super) fn normal(s: Surface) -> Vec3 {
     unit_or(s.normal, Y)
@@ -311,8 +317,9 @@ impl Mould {
         (-s, add(arm, scale(sub(metal, arm), s)))
     }
 
-    /// The section whose normal has this parameter, and how fast it goes along with it.
-    fn section(&self, t: f64) -> (Section, [f64; 2]) {
+    /// Evaluate one support profile (rubber or metal) at normal parameter `t`.
+    #[inline]
+    fn profile_at(pair: Profile, t: f64) -> ([f64; 2], f64) {
         let nr = 1. - t;
         let ellipse = |(r, b): (f64, f64)| {
             let rr = r * r;
@@ -321,14 +328,39 @@ impl Mould {
             let inv = 1. / den.sqrt();
             ([rr * nr * inv, bb * t * inv], rr * bb * inv / den)
         };
-        let profile = |pair: Profile| {
-            let (p, k) = ellipse(pair[0]);
-            let (q, l) = ellipse(pair[1]);
-            ([p[0] + q[0], p[1] + q[1]], k + l)
-        };
-        let (rubber, kr) = profile(self.rubber);
-        let (alloy, km) = profile(self.metal);
+        let (p, k) = ellipse(pair[0]);
+        let (q, l) = ellipse(pair[1]);
+        ([p[0] + q[0], p[1] + q[1]], k + l)
+    }
+
+    /// The section whose normal has this parameter, and how fast it goes along with it.
+    fn section(&self, t: f64) -> (Section, [f64; 2]) {
+        let (rubber, kr) = Self::profile_at(self.rubber, t);
+        let (alloy, km) = Self::profile_at(self.metal, t);
         (Section { t, rubber, alloy }, [kr, km])
+    }
+
+    /// Evaluate the meridian residual at `t`, computing the inner alloy profile
+    /// only when the point actually lies inside the rubber envelope.
+    #[inline]
+    fn residual_at(&self, t: f64, r: f64, a: f64) -> (f64, f64) {
+        let ([x, y], kr) = Self::profile_at(self.rubber, t);
+        let radial = 1. - t;
+        let outside = radial * (r - x) + t * (a - y);
+        if outside >= 0. {
+            return (a * x - r * y, kr * (radial * r + t * a));
+        }
+        #[cfg(test)]
+        ALLOY_EVALS.with(|c| c.set(c.get() + 1));
+        let ([u, v], km) = Self::profile_at(self.metal, t);
+        let inner = radial * (r - u) + t * (a - v);
+        if inner <= 0. {
+            return (a * u - r * v, km * (radial * r + t * a));
+        }
+        (
+            (a - y) * (x - u) - (r - x) * (y - v),
+            kr * inner - km * outside,
+        )
     }
 
     /// Invert the actual compressed support. A small table locates the
@@ -375,8 +407,7 @@ impl Mould {
         for _ in 0..32 {
             #[cfg(feature = "work")]
             crate::work::NORMAL_STEPS.add(1);
-            let (section, k) = self.section(t);
-            let (value, slope) = section.residual(dr, da, k);
+            let (value, slope) = self.residual_at(t, dr, da);
             let step = value / slope;
             if step.abs() < 2e-13 || hi - lo < 2e-13 {
                 break;
@@ -568,6 +599,12 @@ impl<G: Ground> WheelQuery<'_, G> {
             f: unit_or(cross(self.a, n), flat_forward(n)),
             gap: q.gap,
             rim_gap,
+            body: None,
+            body_vel: [0.; 3],
+            body_drift: [0.; 3],
+            body_spin: [0.; 3],
+            body_mob: [[0.; 3]; 3],
+            friction: None,
         }
     }
     fn hit(&self, q: Feature, bed: Surface) -> Hit {
@@ -1248,7 +1285,9 @@ pub(super) fn solid_hits(
         mould,
         axle,
         travel,
-        &mut |arm, n| {
+        &mut |hit| {
+            let n = hit.normal;
+            let arm = hit.arm;
             let gap = |profile| dot(sub(shape(axle, n, profile), arm), n);
             send(Hit {
                 wheel: Some(i),
@@ -1258,6 +1297,12 @@ pub(super) fn solid_hits(
                 f: unit_or(cross(axle, n), flat_forward(n)),
                 gap: gap(mould.rubber),
                 rim_gap: gap(mould.metal),
+                body: hit.body,
+                body_vel: hit.velocity,
+                body_drift: hit.drift,
+                body_spin: hit.spin,
+                body_mob: hit.mobility,
+                friction: hit.friction,
             });
         },
     );
@@ -1274,6 +1319,11 @@ pub(super) fn wheel_hits(v: &Vehicle, i: usize, g: &impl Road) -> [Option<Hit>; 
         relief: w.mount.squeezed(),
     }
     .scan()
+}
+
+#[cfg(test)]
+thread_local! {
+    static ALLOY_EVALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -1324,5 +1374,24 @@ mod tests {
             max.0 < 1e-9,
             "worst normal error, parameter and level {max:?}"
         );
+    }
+
+    #[test]
+    fn outside_meridian_residual_matches_full_section_and_skips_alloy() {
+        let mould = Mould::stock();
+        for (scale, expect_alloy) in [(1.15, false), (0.7, true)] {
+            ALLOY_EVALS.with(|c| c.set(0));
+            for i in 1..16 {
+                let t = i as f64 / 16.;
+                let (s, k) = mould.section(t);
+                let (r, a) = (s.rubber[0] * scale, s.rubber[1] * scale);
+                let (got, exp) = (mould.residual_at(t, r, a), s.residual(r, a, k));
+                assert_eq!(
+                    (got.0.to_bits(), got.1.to_bits()),
+                    (exp.0.to_bits(), exp.1.to_bits())
+                );
+            }
+            assert_eq!(ALLOY_EVALS.with(std::cell::Cell::get) > 0, expect_alloy);
+        }
     }
 }

@@ -578,9 +578,9 @@ params! {
     #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
     pub struct Rider {
         /// The farthest lean that they ask for.
-        pub leans: f64 = 0.75, "lean" [0.05..=1.2, unit::DEGREE, unit::DEGREE.one];
+        pub leans: f64 = 0.80, "lean" [0.05..=1.2, unit::DEGREE, unit::DEGREE.one];
         /// How much of the grip under them they dare to use for a lean.
-        pub trusts: f64 = 0.75, "trust in the grip" [0.05..=1.5, unit::PERCENT, 0.05];
+        pub trusts: f64 = 0.85, "trust in the grip" [0.05..=1.5, unit::PERCENT, 0.05];
         /// How fast they bring a lean about.
         pub quick: f64 = 4.5, "quickness" [0.5..=12., "rad/s", 0.1];
         /// How well they damp it. With little of it they sway.
@@ -684,10 +684,10 @@ params! {
         /// Additional speed ratio at which the throttle closes completely.
         pub flare_span: f64 = 0.4, "flare range" [0.05..=2., "", 0.05];
         /// Length of the contact on the ground.
-        pub sole: f64 = 0.27, "sole length" [0.1..=0.4, "m", 0.01];
+        pub sole: f64 = oxel_systems::person::boot::SOLE[0], "sole length" [0.1..=0.4, "m", 0.01];
         /// Width of the contact on the ground.
-        pub boot: f64 = 0.1, "sole width" [0.04..=0.2, "m", 0.01];
-        /// From this lean on nobody can hold on any more.
+        pub boot: f64 = oxel_systems::person::boot::SOLE[1], "sole width" [0.04..=0.2, "m", 0.01];
+        /// Beyond this lean, lying on the frame trips the ignition switch.
         pub falls: f64 = 1.1, "falls from" [0.3..=1.5, unit::DEGREE, unit::DEGREE.one];
         /// How fast they push it back with their feet.
         pub backs: f64 = 1., "walks back at" [0.1..=5., unit::KMH, 0.5 / 3.6];
@@ -815,10 +815,11 @@ impl Build {
             r.cares,
             r.rolls,
             r.flare_span,
-            r.sole,
-            r.boot,
         ];
         let sizes = sizes.iter().all(|&v| v > 0.)
+            // The sole is sampled on a grid when fitting a saved rider.
+            && (0.01..=0.5).contains(&r.sole)
+            && (0.01..=0.5).contains(&r.boot)
             && r.minds >= 0.
             && r.throws >= 0.
             && r.boldest >= 1.

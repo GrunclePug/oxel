@@ -34,6 +34,9 @@ impl Actors for Meadow {
     fn floored(&self) -> bool {
         self.floor.floored()
     }
+    fn floor_pressed(&self) -> bool {
+        self.floor.pressed()
+    }
     fn touch(&self, pass: &mut RenderPass<'_>, _: bool) {
         self.board.shadow(pass, 0);
     }
@@ -1428,5 +1431,151 @@ fn grass_lies_flat_under_a_sunken_plate_and_rim() {
         share < 0.08,
         "grass poked through sunken plate/rim: {poked}/{over_plate} ({:.1}%)",
         100. * share
+    );
+}
+
+/// Loose gravel stones render with bed-matched mineral colour on gravel, stay
+/// deterministic across rebuilds, and clear out where the ground is torn down to rock
+/// while larger boulders remain.
+#[test]
+fn loose_stones_sit_in_gravel_and_clear_when_ground_is_torn() {
+    let style = Style {
+        name: "StoneCheck".into(),
+        light: "fn style_light(m:Material, p:vec3f, n:vec3f, sun:f32, env:vec3f)->vec3f { return m.albedo; }".into(),
+        ground: "fn style_ground(g:Ground)->Material { return material(vec3f(0.),1.,0.,g.n); }".into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f { return vec3f(0.); }".into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
+        ..Style::natural()
+    };
+    let mut corners = vec![];
+    for (x, y, z) in [
+        (-0.15, -0.03, 0.),
+        (0.15, -0.03, 0.),
+        (0.15, 0.07, 0.),
+        (-0.15, 0.07, 0.),
+    ] {
+        for v in [x, y, z] {
+            corners.extend(((v * 8192.) as i16).to_le_bytes());
+        }
+        corners.extend(0_i16.to_le_bytes());
+        corners.extend([0; 4]);
+        corners.extend([0, 128, 0, 128]);
+        corners.extend([0, 127, 0, 0]);
+        corners.extend([0, 255, 128, 0]);
+    }
+    let indices = vec![0, 1, 2, 0, 2, 3];
+    let kind = Kind {
+        radius: 0.15,
+        high: 0.07,
+        stands: Stands::Stone,
+        cuts: vec![Cut {
+            first: 0,
+            count: 6,
+            base: 0,
+            until: 1.,
+        }],
+        shows: [40., 80.],
+        whole: [1000., 2000.],
+        rough: 0.92,
+        through: 0.,
+        shades: true,
+        grows: 1.,
+        dyes: [[0.8; 3], [1.5, 1.5, 1.55]],
+        lush: [0.48, 0.45, 0.42],
+    };
+    let stone = |x: f64, z: f64, scale: u8, tint: u8| -> Plant {
+        let place = |v: f64| (v / WIDE * 65536.) as u32;
+        [
+            place(x) | place(z) << 16,
+            u32::from_le_bytes([0, 0, scale, tint]),
+            255 << 16,
+        ]
+    };
+    // Row of loose 8–11 cm gravel stones across the camera view.
+    let loose: Vec<Plant> = (0..18)
+        .map(|i| stone(3.6 + 0.1 * f64::from(i), 4.5, 32, (i * 14) as u8))
+        .collect();
+    let mut stage = Stage::of(style, (corners, indices), kind, &loose, 0..1);
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column {
+        soil: [0.88, 0.10, 0.02, 0.],
+        ..Column::default()
+    });
+    stage.world.step_empty(1. / 60., Location::ZERO);
+    stage.around = None;
+    let camera = Orbit {
+        target: Location::new(4.5, 0.02, 4.5),
+        yaw: 0.,
+        pitch: 0.25,
+        range: 2.2,
+        ..Orbit::chase(stage.world.pose())
+    };
+    let lit = |img: &image::RgbaImage| -> f64 {
+        let count = img
+            .pixels()
+            .filter(|p| p.0[0] > 10 || p.0[1] > 10 || p.0[2] > 10)
+            .count();
+        count as f64 / f64::from(SIZE[0] * SIZE[1])
+    };
+    let first = stage.picture(&camera);
+    let second = stage.picture(&camera);
+    assert_eq!(first, second, "loose stone render must be deterministic");
+    assert!(
+        !stage.meadow.floor.pressed(),
+        "stone-only floor should skip plant underside press passes"
+    );
+    let on_gravel = lit(&first);
+    assert!(
+        on_gravel > 0.005,
+        "loose stones did not render on gravel ({on_gravel:.5})"
+    );
+
+    // Excavating/tearing down to bare rock sweeps loose stones away deterministically.
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column::default());
+    stage.world.step_empty(1. / 60., Location::ZERO);
+    stage.around = None;
+    let on_torn = lit(&stage.picture(&camera));
+    assert!(
+        on_torn < 0.0005,
+        "loose stones survived torn bare rock ({on_torn:.5} vs {on_gravel:.5})"
+    );
+
+    // Larger boulders (scale >= 48) remain on torn rock.
+    let boulders = [stone(4.5, 4.5, 80, 128)];
+    assert!(stage.meadow.floor.lay(&stage.gpu, [0, 0], &boulders));
+    let boulder_on_torn = lit(&stage.picture(&camera));
+    assert!(
+        boulder_on_torn > 0.002,
+        "larger boulder vanished on torn rock ({boulder_on_torn:.5})"
+    );
+}
+
+/// `floor_count` iterates all 64 kind slots while `floor_kinds` only holds the active kinds
+/// (52 in the wild, 1 in small scenes), so it must only load `floor_kinds[..]` when `many > 0u`.
+#[test]
+fn floor_count_guards_kind_lookup_behind_nonempty_bin() {
+    let wgsl = include_str!("../shaders/crowd_floor.wgsl");
+    let start = wgsl
+        .find("fn floor_count()")
+        .expect("floor_count entry point must exist");
+    let body = &wgsl[start..];
+    let end = body
+        .find("\n@compute")
+        .expect("floor_count must end before the next compute entry point");
+    let fn_body = &body[..end];
+    let branch = fn_body
+        .find("if many>0u")
+        .expect("floor_count must branch on many > 0u");
+    let kind_load = fn_body
+        .find("floor_kinds[")
+        .expect("floor_count must look up floor_kinds");
+    assert!(
+        kind_load > branch,
+        "floor_count loads floor_kinds before `if many>0u`, reading past the 52-kind buffer"
+    );
+    let before_branch = &fn_body[..branch];
+    assert!(
+        !before_branch.contains("floor_kinds"),
+        "floor_count must not touch floor_kinds outside `if many>0u`"
     );
 }

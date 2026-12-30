@@ -198,7 +198,49 @@ impl Site {
     }
     /// The same for the 256 cells of a tile, row by row.
     pub fn tile(&self, key: [i128; 2]) -> Vec<GroundCell> {
-        self.lying_tile(key).into_iter().map(|(c, _)| c).collect()
+        const SIDE: usize = crate::atlas::SIDE;
+        if let Some(&cell) = self.repeated() {
+            return vec![cell; SIDE * SIDE];
+        }
+        let corner = key.map(|k| k * SIDE as i128);
+        let raw: Vec<_> = (0..SIDE * SIDE)
+            .map(|i| {
+                self.ground([
+                    corner[0] + (i % SIDE) as i128,
+                    corner[1] + (i / SIDE) as i128,
+                ])
+            })
+            .collect();
+        // Evaluate border halo heights only when an edge cell exceeds its
+        // repose slope bound, avoiding 68 unused ground calls per gentle tile.
+        let mut halo = [None; 4 * SIDE];
+        let mut halo_height = |x: i128, z: i128| -> f64 {
+            let slot = if z < 0 {
+                x as usize
+            } else if z >= SIDE as i128 {
+                SIDE + x as usize
+            } else if x < 0 {
+                2 * SIDE + z as usize
+            } else {
+                3 * SIDE + z as usize
+            };
+            *halo[slot]
+                .get_or_insert_with(|| self.ground([corner[0] + x, corner[1] + z]).0.layer.height())
+        };
+        (0..SIDE * SIDE)
+            .map(|i| {
+                let (x, z) = ((i % SIDE) as i128, (i / SIDE) as i128);
+                let cell = [corner[0] + x, corner[1] + z];
+                self.settled(cell, raw[i], |dx, dz| {
+                    let (nx, nz) = (x + dx, z + dz);
+                    if (0..SIDE as i128).contains(&nx) && (0..SIDE as i128).contains(&nz) {
+                        raw[nz as usize * SIDE + nx as usize].0.layer.height()
+                    } else {
+                        halo_height(nx, nz)
+                    }
+                })
+            })
+            .collect()
     }
     pub fn lying_tile(&self, key: [i128; 2]) -> Vec<(GroundCell, [f32; 2])> {
         const SIDE: usize = crate::atlas::SIDE;
@@ -242,7 +284,7 @@ impl Site {
         &self,
         c: [i128; 2],
         (raw, steepest): (GroundCell, f64),
-        near: impl Fn(i128, i128) -> f64,
+        mut near: impl FnMut(i128, i128) -> f64,
     ) -> GroundCell {
         let cell = self.geology.flood(c, raw);
         if self.walls.is_some() || raw.layer.loose_depth() <= 0. && raw.env.snow_depth <= 0. {
@@ -264,7 +306,7 @@ impl Site {
         if steepest <= 0.75 * limit.min(snow_limit) {
             return cell;
         }
-        let rise = |dx, dz| (near(dx, dz) - height).abs();
+        let mut rise = |dx, dz| (near(dx, dz) - height).abs();
         let e = rise(1, 0).max(rise(-1, 0));
         let n = rise(0, 1).max(rise(0, -1));
         let slope = e.hypot(n) / CELL;
@@ -487,6 +529,51 @@ mod tests {
                 ];
                 assert_eq!(cell, site.initial(c), "{c:?}");
             }
+        }
+    }
+
+    #[test]
+    fn site_tile_skips_unused_halo_cells_on_gentle_ground() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+        struct Counted(Arc<AtomicUsize>);
+        impl Geology for Counted {
+            fn column(&self, cell: [i128; 2]) -> Column {
+                let [x, z] = cell.map(|c| (c as f64 + 0.5) * CELL);
+                Column {
+                    height: 0.02 * x + 0.01 * z,
+                    soil: [0., 0.4, 0.1, 0.],
+                    ..Column::default()
+                }
+            }
+            fn ground(&self, cell: [i128; 2], air_c: f64) -> (GroundCell, f64) {
+                self.0.fetch_add(1, Relaxed);
+                let col = self.column(cell);
+                (col.cell(air_c), 0.05)
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let site = Site::new(Arc::new(Counted(calls.clone())));
+        let fast = site.tile([2, -3]);
+        assert_eq!(
+            calls.load(Relaxed),
+            crate::atlas::SIDE * crate::atlas::SIDE,
+            "gentle tile must not evaluate 68 unused border halo cells"
+        );
+        let full: Vec<_> = site
+            .lying_tile([2, -3])
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+        assert_eq!(fast, full);
+
+        // Steep road/creek tiles on Divide must still match lying_tile bit-for-bit.
+        let divide = Site::divide(Scenario::ProvingGround, 42);
+        for key in [[0, 0], [0, 7], [-5, 10], [8, 8]] {
+            let a = divide.tile(key);
+            let b: Vec<_> = divide.lying_tile(key).into_iter().map(|(c, _)| c).collect();
+            assert_eq!(a, b, "tile {key:?} diverged from lying_tile");
         }
     }
 

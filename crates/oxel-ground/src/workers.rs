@@ -146,19 +146,37 @@ pub(crate) fn beside<R: Send>(background: bool, body: impl FnOnce() -> R + Send)
 /// Answers that do not depend on each other, for the wheels of a vehicle.
 /// Inside the pool a part that no worker picks up costs no more than a call.
 pub(crate) fn few<T: Send, const N: usize>(f: impl Fn(usize) -> T + Sync) -> [T; N] {
+    few_in([(); N], |i, ()| f(i))
+}
+/// Same as [`few`], handing each lane its own reusable scratch value.
+pub(crate) fn few_in<S: Send, T: Send, const N: usize>(
+    state: [S; N],
+    f: impl Fn(usize, S) -> T + Sync,
+) -> [T; N] {
     #[cfg(not(target_arch = "wasm32"))]
     if N > 1 && employed() {
-        let mut answers = [const { None }; N];
-        fill(0, &mut answers, &f);
-        return answers.map(|a| a.expect("each half fills its own"));
+        let mut work = state.map(|s| (Some(s), None));
+        fill(0, &mut work, &f);
+        return work.map(|(_, a)| a.expect("each half fills its own"));
     }
-    std::array::from_fn(f)
+    let mut items = state.into_iter().enumerate();
+    std::array::from_fn(|_| {
+        let (i, s) = items.next().expect("each item matches its slot");
+        f(i, s)
+    })
 }
 #[cfg(not(target_arch = "wasm32"))]
-fn fill<T: Send>(from: usize, answers: &mut [Option<T>], f: &(impl Fn(usize) -> T + Sync)) {
-    match answers {
+fn fill<S: Send, T: Send>(
+    from: usize,
+    work: &mut [(Option<S>, Option<T>)],
+    f: &(impl Fn(usize, S) -> T + Sync),
+) {
+    match work {
         [] => {}
-        [one] => *one = Some(f(from)),
+        [(state, answer)] => {
+            let state = state.take().expect("each slot runs once");
+            *answer = Some(f(from, state));
+        }
         many => {
             let half = many.len() / 2;
             let (a, b) = many.split_at_mut(half);

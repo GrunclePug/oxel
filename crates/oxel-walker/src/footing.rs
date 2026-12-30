@@ -1,85 +1,8 @@
 //! What a sole finds under it: how high the ground stays under its load, how
 //! well it holds, and which way it faces.
-use oxel_ground::{Ground, Underside};
+use oxel_ground::Ground;
 use oxel_systems::math::*;
-use std::sync::LazyLock;
-
-/// Boot of size 43: length and width of the sole.
-pub const SOLE: [f64; 2] = [0.295, 0.110];
-/// One half of the sole, m². It bears all of the weight while somebody walks:
-/// first the heel and then the ball. Richmond et al. 2019 count with 52 kPa
-/// under a soldier.
-pub const AREA: f64 = 0.5 * SOLE[0] * SOLE[1];
-/// From the middle of the sole to the middle of each half, m.
-pub const HALVES: f64 = 0.25 * SOLE[0];
-
-/// The lower side of the heel or the toes of a boot, seen from the middle of
-/// that half.
-pub fn sole(left: bool, toes: bool) -> &'static Underside {
-    static SOLES: LazyLock<[Underside; 4]> =
-        LazyLock::new(|| [0, 1, 2, 3].map(|i| half(i & 1 == 1, i & 2 == 2)));
-    &SOLES[usize::from(left) + 2 * usize::from(toes)]
-}
-/// Outline of the boots of `assets/person.glb` (from `assets/build/sole.py`): metres in
-/// front of the middle of the sole, half the width there, how far its middle lies outwards,
-/// and how high it is over the ground. A work boot sits flat on both its 25–35 mm heel block
-/// and its forefoot lugs (0 mm at ground contact), with a 14–15 mm recessed arch between them.
-const BOOT: [[f64; 4]; 17] = [
-    [-0.147, 0.007, -0.011, 0.003],
-    [-0.143, 0.015, -0.010, 0.001],
-    [-0.136, 0.023, -0.009, 0.000],
-    [-0.126, 0.029, -0.009, 0.000],
-    [-0.097, 0.040, -0.008, 0.000],
-    [-0.075, 0.042, -0.006, 0.000],
-    [-0.068, 0.044, -0.007, 0.015],
-    [-0.029, 0.046, -0.004, 0.014],
-    [-0.013, 0.049, -0.003, 0.003],
-    [0.005, 0.051, -0.002, 0.000],
-    [0.039, 0.054, -0.002, 0.000],
-    [0.063, 0.054, -0.003, 0.000],
-    [0.087, 0.050, -0.004, 0.001],
-    [0.106, 0.045, -0.005, 0.005],
-    [0.126, 0.034, -0.006, 0.012],
-    [0.141, 0.021, -0.009, 0.017],
-    [0.147, 0.005, -0.007, 0.020],
-];
-fn half(left: bool, toes: bool) -> Underside {
-    const ENDS: [f64; 3] = [BOOT[0][0], -0.02, BOOT[BOOT.len() - 1][0]];
-    // A print has soft edges. The halves lap over each other, or ground would stay
-    // between them.
-    const LAP: f64 = 0.006;
-    let from = if toes { HALVES } else { -HALVES };
-    let [back, front] = if toes {
-        [ENDS[1] - LAP, ENDS[2]]
-    } else {
-        [ENDS[0], ENDS[1] + LAP]
-    };
-    let shape = move |ahead: f64, aside: f64| {
-        let z = ahead + from;
-        let k = BOOT
-            .iter()
-            .position(|b| b[0] > z)
-            .unwrap_or(BOOT.len() - 1)
-            .max(1);
-        let (a, b) = (BOOT[k - 1], BOOT[k]);
-        let t = (z - a[0]) / (b[0] - a[0]);
-        let [wide, out, rise] = [1, 2, 3].map(|i| a[i] + (b[i] - a[i]) * t);
-        let x = if left { aside } else { -aside } - out;
-        if !(back..=front).contains(&z) || x.abs() > wide {
-            return None;
-        }
-        // Rows of four 4 mm lugs across heel and forefoot, separated by 5 mm grooves.
-        let row = (z - if toes { -0.001 } else { -0.097 }) / 0.025;
-        let line = 2. * x / wide;
-        let groove = [
-            0.025 * (row - row.round()).abs(),
-            0.5 * wide * (line - line.round().clamp(-1., 1.)).abs(),
-        ];
-        let open = groove[0].min(groove[1]) < 0.0025 && rise < 0.009;
-        Some([rise, if open { 0.004 } else { 0. }])
-    };
-    Underside::new([[back - from, front - from], [-0.07, 0.07]], shape)
-}
+pub use oxel_systems::person::boot::{AREA, HALVES, SOLE, sole};
 
 /// The ground under one sole. It yields until it bears the load.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
@@ -119,20 +42,8 @@ impl Bed {
             }
         };
         let normal = unit_or([-slope(half, 0.), 1., -slope(0., half)], Y);
-        let sink = |load: f64| {
-            let pressure = load / AREA;
-            if s.snow_depth > 0.004 {
-                (s.height - ground.loaded(x, z, pressure, SOLE[1])).clamp(0., s.snow_depth)
-            } else if s.soil_depth > 0. {
-                let whole = ground
-                    .strength(x, z, pressure, SOLE[1])
-                    .map_or(0., |k| k.sinkage);
-                // The surface already lies lower where somebody stood before.
-                (whole - ground.rut(x, z)).clamp(0., s.soil_depth)
-            } else {
-                0.
-            }
-        };
+        let sink =
+            |load: f64| oxel_systems::person::boot::sink(ground, s, x, z, load / AREA, SOLE[1]);
         let deep = sink(weight);
         if deep < FIRM {
             return Self {

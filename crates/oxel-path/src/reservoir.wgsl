@@ -56,7 +56,9 @@ fn save_pick(pixel:vec2i,size:vec2u,choice:Pick) {
 fn previous_pick(at:vec2i,size:vec2u,z:f32,n:vec3f,actor:u32)->Pick {
     if any(at<vec2i(0)) || any(at>=vec2i(size)) {return Pick();}
     let q=writer_at(at,size,prev.frame-1u);
-    let old=was[u32(q.y)*size.x+u32(q.x)];
+    let was_size=select(size,(size+vec2u(1u))/2u,HALF);
+    let wq=min(select(q,q/2,HALF),vec2i(was_size)-1);
+    let old=was[u32(wq.y)*was_size.x+u32(wq.x)];
     if owner_of(old.z)!=actor || abs(unpack2x16float(old.z).x-z)>0.02*z
         || dot(n,old_surface(old).xyz)<0.93 { return Pick(); }
     let h=past[slot_for(at,size)];
@@ -147,7 +149,8 @@ fn primary(p:vec3f,n:vec3f,shade:f32,choices:Choices,key:u32,save:ptr<function,P
     (*save).penumbra=false;
     if shade<=0. || dot(n,view.sun)<=0. || view.sun.y<=0. {return Direct(local,0.,0.5);}
     let uv=rotated(choices.pick.seed^0xa11eu,key);
-    // Decide the ray budget before observing this draw's samples.
+    // Solid penumbra tiles keep 8 rays; crown penumbras stay at 2 rays because Sun shadow
+    // filters them across 32 frames and two spatial passes.
     let count=select(2u,8u,choices.pick.penumbra);
     var seen=0u;
     var solid=false;
@@ -159,7 +162,8 @@ fn primary(p:vec3f,n:vec3f,shade:f32,choices:Choices,key:u32,save:ptr<function,P
         solid=solid || kind==1u;
         crown=crown || kind==2u;
     }
-    (*save).penumbra=seen>0u && seen<count;
+    // A solid blocker keeps its own penumbra, also under a crown.
+    (*save).penumbra=seen>0u && seen<count && (solid || !crown);
     // Solid blockers stay 1-pixel sharp even under a tree crown.
     let tag=select(select(0.,1.,crown),0.5,solid);
     return Direct(local,f32(seen)/f32(count),tag);

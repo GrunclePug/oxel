@@ -1,6 +1,8 @@
 // Temporal reuse and variance-guided clamping for scalar direct sun visibility,
 // plus the first edge-aware spatial step for dappled tree-crown shadows.
 // Solid blockers (tag ~0.5) bypass both passes so hard solid shadows stay 1-pixel sharp.
+// History packs (vis, actor*2 + crown, age, reverse_z) in Rgba16Float so validation is
+// self-contained at full resolution regardless of indirect bounce resolution.
 struct ViewHead {
     clip: mat4x4f,
     inverse: mat4x4f,
@@ -15,21 +17,13 @@ struct Previous {
     frame: u32, valid: u32, jitter: vec2f,
 }
 
-struct Sample { colour: u32, surface: u32, z: u32 }
-fn old_surface(s: Sample) -> vec4f {
-    let uv = vec2f(f32((s.surface >> 16u) & 63u), f32((s.surface >> 22u) & 63u)) / 31.5 - 1.;
-    return vec4f(unpack_oct(vec4f(uv, 0., 1.)), f32(s.surface >> 28u) / 15.);
-}
-
 @group(0) @binding(0) var shadow_raw: texture_2d<f32>;
 @group(0) @binding(1) var shadow_prev: texture_2d<f32>;
 @group(0) @binding(2) var depth: texture_depth_2d;
 @group(0) @binding(3) var geometry: texture_2d<f32>;
 @group(0) @binding(4) var motion: texture_2d<f32>;
 @group(0) @binding(5) var<uniform> prev: Previous;
-@group(0) @binding(6) var<storage,read> was: array<Sample>;
-@group(0) @binding(7) var<uniform> view: ViewHead;
-@group(0) @binding(8) var paint: texture_2d<f32>;
+@group(0) @binding(6) var<uniform> view: ViewHead;
 
 @vertex fn triangle(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     return vec4f(vec2f(f32(i & 1u), f32(i >> 1u)) * 4. - 1., 0., 1.);
@@ -47,10 +41,11 @@ fn slope(p: vec2i, z: f32, axis: vec2i, end: vec2i) -> f32 {
     return select(a, b, abs(b) < abs(a));
 }
 
-fn owner_of(word: u32) -> u32 { return (word >> 21u) & 15u; }
-
 fn is_solid(tag: f32) -> bool { return tag > 0.25 && tag < 0.75; }
 fn is_crown(tag: f32) -> bool { return tag > 0.75; }
+fn pack_meta(actor: u32, crown: bool) -> f32 { return f32((actor & 15u) * 2u + u32(crown)); }
+fn unpack_actor(bits: f32) -> u32 { return u32(round(max(bits, 0.))) >> 1u; }
+fn unpack_crown(bits: f32) -> bool { return (u32(round(max(bits, 0.))) & 1u) != 0u; }
 
 @fragment fn shadow(@builtin(position) xy: vec4f) -> @location(0) vec4f {
     let pixel = vec2i(xy.xy);
@@ -63,16 +58,18 @@ fn is_crown(tag: f32) -> bool { return tag > 0.75; }
     if z <= 0. || share.y == 0. {
         return vec4f(0.);
     }
+    let actor = u32(share.x);
     // Any pixel with a solid blocker (truck, railing, building) stays 1-pixel sharp.
     if is_solid(raw.y) {
-        return vec4f(raw.x, 0., 1., 0.);
+        return vec4f(raw.x, pack_meta(actor, false), 1., z);
     }
     let velocity = textureLoad(motion, pixel, 0).xy * prev.sampling.zw;
     let at = xy.xy + prev.sampling.xy - velocity;
     let reproject_ok = prev.valid != 0u && g.z > 0. && all(at >= vec2f(0.)) && all(at < vec2f(size));
     var prev_crown = false;
     if reproject_ok {
-        prev_crown = textureLoad(shadow_prev, clamp(vec2i(at), vec2i(0), end), 0).y > 0.5;
+        let ph = textureLoad(shadow_prev, clamp(vec2i(at), vec2i(0), end), 0);
+        prev_crown = unpack_crown(ph.g) && unpack_actor(ph.g) == actor;
     }
     // Fast path: open sunlit pixels with no crown in 3x3 and no prior crown history.
     var any_crown = is_crown(raw.y);
@@ -85,15 +82,14 @@ fn is_crown(tag: f32) -> bool { return tag > 0.75; }
             }
         }
         if !any_crown {
-            return vec4f(raw.x, 0., 1., 0.);
+            return vec4f(raw.x, pack_meta(actor, false), 1., z);
         }
     }
     let n = unpack_oct(g);
-    let actor = u32(share.x);
     let spread = select(0.005, 0.001, g.w < 0.);
     let gradient = vec2f(slope(pixel, z, vec2i(1, 0), end), slope(pixel, z, vec2i(0, 1), end));
-    // 5x5 surface-validated neighborhood gives a low-variance local mean (50..200 sun rays)
-    // so stationary dappled shadows reach full temporal age while wind-moved branches snap fast.
+    // 5x5 surface-validated neighborhood gives a low-variance local mean so stationary
+    // dappled shadows reach full temporal age while wind-moved branches snap fast.
     var sum_v = 0.;
     var sum_v2 = 0.;
     var count_v = 0.;
@@ -120,7 +116,7 @@ fn is_crown(tag: f32) -> bool { return tag > 0.75; }
         }
     }
     if !crown_near && !prev_crown {
-        return vec4f(raw.x, 0., 1., 0.);
+        return vec4f(raw.x, pack_meta(actor, false), 1., z);
     }
     let mu = sum_v / max(count_v, 1.);
     let sigma = sqrt(max(sum_v2 / max(count_v, 1.) - mu * mu, 0.));
@@ -128,7 +124,6 @@ fn is_crown(tag: f32) -> bool { return tag > 0.75; }
     let band = max(2. * sigma, max(3.5 * binom_std, 0.16));
     var vis_out = raw.x;
     var age = 1.;
-    let rough = textureLoad(paint, pixel, 0).w;
     if reproject_ok {
         let p = position(pixel, max(z, 1e-8), size);
         let facing = max(0.2, abs(dot(n, normalize(view.eye - p))));
@@ -143,14 +138,10 @@ fn is_crown(tag: f32) -> bool { return tag > 0.75; }
             let w = select(1. - f, f, corner == vec2i(1));
             let weight = w.x * w.y;
             if weight > 0.001 && all(q >= vec2i(0)) && all(q < vec2i(size)) {
-                let old = was[u32(q.y) * size.x + u32(q.x)];
-                let surface = old_surface(old);
-                if owner_of(old.z) == actor
-                    && abs(unpack2x16float(old.z).x - g.z) * facing < 0.003 * g.z
-                    && dot(n, surface.xyz) > 0.93
-                    && abs(rough - surface.w) < 0.1
+                let prev_sh = textureLoad(shadow_prev, q, 0);
+                if unpack_actor(prev_sh.g) == actor
+                    && abs(prev_sh.a - g.z) * facing < 0.003 * g.z
                 {
-                    let prev_sh = textureLoad(shadow_prev, q, 0);
                     hist_vis += weight * prev_sh.x;
                     hist_age += weight * max(prev_sh.z, 1.);
                     weights += weight;
@@ -167,21 +158,24 @@ fn is_crown(tag: f32) -> bool { return tag > 0.75; }
             vis_out = mix(base_vis, raw.x, 1. / age);
         }
     }
-    let crown_out = select(0., 1., crown_near || vis_out < 0.99);
-    return vec4f(vis_out, crown_out, age, 0.);
+    let crown_out = crown_near || vis_out < 0.99;
+    return vec4f(vis_out, pack_meta(actor, crown_out), age, z);
 }
 
 // Step-1 edge-aware spatial filter outside the temporal feedback path.
-@fragment fn smooth_shadow(@builtin(position) xy: vec4f) -> @location(0) vec2f {
+// Outputs (vis, crown_flag, seam_a, 0) in Rgba8Unorm.
+@fragment fn smooth_shadow(@builtin(position) xy: vec4f) -> @location(0) vec4f {
     let pixel = vec2i(xy.xy);
-    let sh = textureLoad(shadow_prev, pixel, 0).rg;
-    if sh.y <= 0.5 {
-        return sh;
+    let sh = textureLoad(shadow_prev, pixel, 0);
+    let seam_a = textureLoad(shadow_raw, pixel, 0).b;
+    let crown = unpack_crown(sh.g);
+    if !crown {
+        return vec4f(sh.x, 0., seam_a, 0.);
     }
     let z = textureLoad(depth, pixel, 0);
     let g = textureLoad(geometry, pixel, 0);
     if z <= 0. || g.w == 0. {
-        return sh;
+        return vec4f(sh.x, 0., seam_a, 0.);
     }
     let end = vec2i(textureDimensions(depth)) - 1;
     let n = unpack_oct(g);
@@ -195,8 +189,8 @@ fn is_crown(tag: f32) -> bool { return tag > 0.75; }
         let tap = vec2i(slot % 3, slot / 3) - vec2i(1);
         let at = pixel + tap;
         if all(at >= vec2i(0)) && all(at <= end) {
-            let ns = textureLoad(shadow_prev, at, 0).rg;
-            if ns.y > 0.5 {
+            let ns = textureLoad(shadow_prev, at, 0);
+            if unpack_crown(ns.g) {
                 let gq = textureLoad(geometry, at, 0);
                 if u32(shares(gq.w).x) == actor {
                     let dz = abs(textureLoad(depth, at, 0) - z - dot(gradient, vec2f(tap)));
@@ -208,5 +202,5 @@ fn is_crown(tag: f32) -> bool { return tag > 0.75; }
             }
         }
     }
-    return vec2f(s_sum / s_w, 1.);
+    return vec4f(s_sum / s_w, 1., seam_a, 0.);
 }

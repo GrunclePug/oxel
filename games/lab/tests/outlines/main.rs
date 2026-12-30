@@ -126,7 +126,12 @@ fn plant(cut: floor::Cut, kind: Kind, pieces: f32) -> Model {
                 uv: uv.into(),
                 tint,
                 texture: (page != 127).then_some(
-                    usize::from(page) + if raw[23] & 128 == 0 { FLOOR.len() } else { 0 },
+                    usize::from(page)
+                        + if raw[23] & 128 == 0 {
+                            FLOOR.len() + 1
+                        } else {
+                            0
+                        },
                 ),
             }
         })
@@ -150,8 +155,23 @@ fn every_floor_shape_keeps_its_profile() {
             })
         })
         .collect();
+    let side = pages[0].width();
+    let (bracken_col, bracken_rel) = oxel_plants::floor::bracken::bake_page(side, |v| {
+        let v = v.clamp(0., 1.);
+        let s = if v <= 0.003_130_8 {
+            12.92 * v
+        } else {
+            1.055 * v.powf(1. / 2.4) - 0.055
+        };
+        (255. * s).round() as u8
+    });
+    pages.push(page(Picture {
+        colour: image::RgbImage::from_raw(side, side, bracken_col).expect("bracken colour"),
+        relief: image::RgbImage::from_raw(side, side, bracken_rel).expect("bracken relief"),
+    }));
     // Relief blue on a solid measures height, not coverage.
-    for i in 0..FLOOR.len() {
+    let cutout_count = pages.len();
+    for i in 0..cutout_count {
         let mut solid = pages[i].clone();
         for p in solid.pixels_mut() {
             p.0[3] = 255;

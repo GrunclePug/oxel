@@ -446,12 +446,21 @@ impl engine::PhysicsHooks for Holds<'_> {
     /// the world only where it has none of its own.
     fn filter_contact_pair(&self, pair: &engine::PairFilterContext) -> Option<engine::SolverFlags> {
         // Two bodies enter this hook only for a tyre. Its own suspension
-        // solver bears on fixed shapes. Keep vehicle pairs and loose props here.
+        // solver bears on rigid shapes except breakable rods and other guests.
         if let (Some(a), Some(b)) = (pair.rigid_body1, pair.rigid_body2) {
-            let fixed = [a, b]
-                .into_iter()
-                .any(|h| crate::obstacles::fixed(&pair.bodies[h]));
-            return (!fixed).then_some(engine::SolverFlags::COMPUTE_RIGID_IMPULSES);
+            let guest = |c: engine::ColliderHandle| {
+                pair.colliders[c].collision_groups().memberships == crate::guest::THEIRS
+            };
+            let (g1, g2) = (guest(pair.collider1), guest(pair.collider2));
+            if g1 == g2 {
+                return Some(engine::SolverFlags::COMPUTE_RIGID_IMPULSES);
+            }
+            let own = if g1 { b } else { a };
+            let frail = self
+                .entries
+                .get_by_index(pair.bodies[own].user_data as u32)
+                .is_some_and(|e| e.frail.is_some());
+            return frail.then_some(engine::SolverFlags::COMPUTE_RIGID_IMPULSES);
         }
         let first = pair.rigid_body1.is_some();
         let body = &pair.bodies[pair.rigid_body1.or(pair.rigid_body2)?];

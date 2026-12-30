@@ -1,5 +1,5 @@
 //! Only the tiles that show. Each tick owns the tiles that changed and borrows the rest.
-use super::{Coat, LAYERS, TEXELS, Texel, texel};
+use super::{Coat, LAYERS, TEXELS, Texel, visual_pixel};
 use rayon::prelude::*;
 use std::sync::Arc;
 
@@ -55,25 +55,61 @@ impl Tile {
     }
 }
 
+/// Tiles grouped per shared chunk so incremental snapshots clone only dirty blocks.
+pub(super) const CHUNK: usize = 64;
+
+#[derive(Clone, Debug)]
+pub(super) struct Chunk {
+    pub(super) tiles: [Option<Arc<Tile>>; CHUNK],
+    pub(super) lift: f32,
+}
+
+impl Default for Chunk {
+    fn default() -> Self {
+        Self {
+            tiles: std::array::from_fn(|_| None),
+            lift: 0.,
+        }
+    }
+}
+
+impl Chunk {
+    fn recompute_lift(&mut self) -> bool {
+        let mut lift = 0_f32;
+        let mut any = false;
+        for tile in self.tiles.iter().flatten() {
+            lift = lift.max(tile.lift);
+            any = true;
+        }
+        self.lift = lift;
+        any
+    }
+}
+
 #[derive(Default, Debug)]
 struct Tiles {
     revision: u64,
-    // Small dense index into the shared, sparse pixel data. A linear pass
-    // compares even unrelated snapshots without hashing the same tile four times.
-    tiles: Vec<Option<Arc<Tile>>>,
+    // Chunked index into shared, sparse pixel data. Unchanged chunks stay shared
+    // across ticks with a single Arc pointer and skip change detection in O(1).
+    chunks: Vec<Option<Arc<Chunk>>>,
     lift: f32,
 }
 
 impl Tiles {
+    #[inline]
+    fn get(&self, place: usize) -> Option<&Arc<Tile>> {
+        self.chunks.get(place / CHUNK)?.as_deref()?.tiles[place % CHUNK].as_ref()
+    }
+
     fn finish(mut self) -> Snapshot {
         self.lift = self
-            .tiles
+            .chunks
             .iter()
             .flatten()
-            .map(|tile| tile.lift)
+            .map(|chunk| chunk.lift)
             .fold(0., f32::max);
-        while self.tiles.last().is_some_and(Option::is_none) {
-            self.tiles.pop();
+        while self.chunks.last().is_some_and(Option::is_none) {
+            self.chunks.pop();
         }
         Snapshot(Arc::new(self))
     }
@@ -99,30 +135,83 @@ impl Snapshot {
         } else {
             0
         };
-        let mut tiles = if since > 0 {
-            self.0.tiles.clone()
+        let mut chunks = if since > 0 {
+            self.0.chunks.clone()
         } else {
             vec![]
         };
-        for (i, tile) in tiles.iter_mut().enumerate() {
-            if tile.is_some() && !coat.has_tile(i as u32) {
-                *tile = None;
+        if since == 0 || coat.swept_revision() > since {
+            for (ci, slot) in chunks.iter_mut().enumerate() {
+                let Some(chunk) = slot else { continue };
+                let base = ci * CHUNK;
+                let removed = chunk
+                    .tiles
+                    .iter()
+                    .enumerate()
+                    .any(|(o, t)| t.is_some() && !coat.has_tile((base + o) as u32));
+                if removed {
+                    let c = Arc::make_mut(chunk);
+                    for (o, t) in c.tiles.iter_mut().enumerate() {
+                        if t.is_some() && !coat.has_tile((base + o) as u32) {
+                            *t = None;
+                        }
+                    }
+                    if !c.recompute_lift() {
+                        *slot = None;
+                    }
+                }
             }
         }
         let changed: Vec<_> = coat.changed_spots(since).collect();
-        let draw = |&(place, mut spots): &(u32, u64)| {
-            let first = place * TEXELS as u32;
-            let old = tiles.get(place as usize).and_then(Option::as_ref);
+        let draw = |&(place, spots): &(u32, u64)| {
+            let old = chunks
+                .get(place as usize / CHUNK)
+                .and_then(Option::as_deref)
+                .and_then(|c| c.tiles[place as usize % CHUNK].as_ref());
+            if let Some((water_heaps, occupied)) = coat.tile_clear_water(place) {
+                // Fast single-plane path for clear-water tiles: only word 0 changes,
+                // lift is 0, and `planes[1..]` stay empty.
+                let mut plane0 = if spots != u64::MAX {
+                    old.map_or(EMPTY.planes[0], |t| t.planes[0])
+                } else {
+                    EMPTY.planes[0]
+                };
+                let first = place as usize * TEXELS;
+                let mut rem = if spots == u64::MAX { occupied } else { spots };
+                while rem != 0 {
+                    let i = rem.trailing_zeros() as usize;
+                    rem &= rem - 1;
+                    let w = coat.water_from_heap(first + i, water_heaps[i]);
+                    let word = if w > 0. {
+                        bytemuck::cast::<[u16; 2], u32>([0, half::f16::from_f32(w).to_bits()])
+                    } else {
+                        0
+                    };
+                    plane0[i] = word;
+                }
+                let tile = if let Some(old) = old.filter(|t| t.short && t.planes[0] == plane0) {
+                    Some(old.clone())
+                } else if plane0 == EMPTY.planes[0] {
+                    None
+                } else {
+                    let mut planes = EMPTY.planes;
+                    planes[0] = plane0;
+                    Some(Arc::new(Tile {
+                        planes,
+                        short: true,
+                        lift: 0.,
+                    }))
+                };
+                return (place as usize, tile);
+            }
             let mut planes = if spots != u64::MAX {
                 old.map_or(EMPTY.planes, |t| t.planes)
             } else {
                 EMPTY.planes
             };
-            while spots != 0 {
-                let i = spots.trailing_zeros();
-                spots &= spots - 1;
-                put(&mut planes, i as usize, texel(coat, first + i));
-            }
+            coat.visit_tile_visuals(place, spots, |i, vis| {
+                put(&mut planes, i, visual_pixel(vis));
+            });
             // The half floats are sent as bits. Compare exactly those bytes
             // without widening all the channels back into full floats.
             let same = |tile: &Tile| tile.planes == planes;
@@ -135,16 +224,45 @@ impl Snapshot {
             };
             (place as usize, tile)
         };
-        let drawn: Vec<_> = changed.par_iter().with_min_len(SHARE).map(draw).collect();
+        let mut drawn: Vec<_> = if changed.len() >= SHARE {
+            changed.par_iter().with_min_len(SHARE).map(draw).collect()
+        } else {
+            changed.iter().map(draw).collect()
+        };
         if !drawn.is_empty() {
-            tiles.resize_with(coat.surface().tiles(), || None);
-            for (place, tile) in drawn {
-                tiles[place] = tile;
+            drawn.sort_unstable_by_key(|&(place, _)| place);
+            let total_chunks = coat.surface().tiles().div_ceil(CHUNK);
+            if chunks.len() < total_chunks {
+                chunks.resize_with(total_chunks, || None);
+            }
+            for run in drawn.chunk_by(|a, b| a.0 / CHUNK == b.0 / CHUNK) {
+                let ci = run[0].0 / CHUNK;
+                let any_change = run.iter().any(|(place, tile)| {
+                    let old = chunks[ci]
+                        .as_deref()
+                        .and_then(|c| c.tiles[*place % CHUNK].as_ref());
+                    match (old, tile.as_ref()) {
+                        (None, None) => false,
+                        (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+                        _ => true,
+                    }
+                });
+                if !any_change {
+                    continue;
+                }
+                let slot = &mut chunks[ci];
+                let chunk = Arc::make_mut(slot.get_or_insert_with(|| Arc::new(Chunk::default())));
+                for (place, tile) in run {
+                    chunk.tiles[*place % CHUNK] = tile.clone();
+                }
+                if !chunk.recompute_lift() {
+                    *slot = None;
+                }
             }
         }
         Tiles {
             revision,
-            tiles,
+            chunks,
             lift: 0.,
         }
         .finish()
@@ -192,12 +310,7 @@ impl Sample {
     }
 
     pub(super) fn tiles(&self, place: u32) -> [&Tile; 2] {
-        [&self.from, &self.to].map(|s| {
-            s.0.tiles
-                .get(place as usize)
-                .and_then(Option::as_deref)
-                .unwrap_or(&EMPTY)
-        })
+        [&self.from, &self.to].map(|s| s.0.get(place as usize).map_or(&EMPTY, Arc::as_ref))
     }
 
     // A bilinear sample of either endpoint or their blend cannot lift a corner farther.
@@ -206,7 +319,7 @@ impl Sample {
     }
 
     pub(super) fn clean(&self) -> bool {
-        self.from.0.tiles.is_empty() && self.to.0.tiles.is_empty()
+        self.from.0.chunks.is_empty() && self.to.0.chunks.is_empty()
     }
 
     /// Compare to the picture on the card, even when several ticks or pictures intervened.
@@ -215,15 +328,33 @@ impl Sample {
         if same(&self.from, &old.from) && same(&self.to, &old.to) && self.t == old.t {
             return;
         }
-        let bound = |s: &Self| s.from.0.tiles.len().max(s.to.0.tiles.len());
-        for place in 0..bound(self).max(bound(old)) as u32 {
-            let [a, b] = self.tiles(place);
-            let [c, d] = old.tiles(place);
-            if !std::ptr::eq(a, c)
-                || !std::ptr::eq(b, d)
-                || (self.t != old.t && !std::ptr::eq(a, b))
-            {
-                due.push(place);
+        let same_chunk = |a: Option<&Arc<Chunk>>, b: Option<&Arc<Chunk>>| match (a, b) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        fn chunk_at(s: &Snapshot, ci: usize) -> Option<&Arc<Chunk>> {
+            s.0.chunks.get(ci).and_then(Option::as_ref)
+        }
+        let bound = |s: &Self| s.from.0.chunks.len().max(s.to.0.chunks.len());
+        for ci in 0..bound(self).max(bound(old)) {
+            let [ca, cb] = [chunk_at(&self.from, ci), chunk_at(&self.to, ci)];
+            let [cc, cd] = [chunk_at(&old.from, ci), chunk_at(&old.to, ci)];
+            if same_chunk(ca, cc) && same_chunk(cb, cd) && (self.t == old.t || same_chunk(ca, cb)) {
+                continue;
+            }
+            let base = (ci * CHUNK) as u32;
+            for o in 0..CHUNK {
+                let a = ca.and_then(|c| c.tiles[o].as_deref()).unwrap_or(&EMPTY);
+                let b = cb.and_then(|c| c.tiles[o].as_deref()).unwrap_or(&EMPTY);
+                let c = cc.and_then(|c| c.tiles[o].as_deref()).unwrap_or(&EMPTY);
+                let d = cd.and_then(|c| c.tiles[o].as_deref()).unwrap_or(&EMPTY);
+                if !std::ptr::eq(a, c)
+                    || !std::ptr::eq(b, d)
+                    || (self.t != old.t && !std::ptr::eq(a, b))
+                {
+                    due.push(base + o as u32);
+                }
             }
         }
     }

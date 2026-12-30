@@ -101,6 +101,7 @@ struct Pour {
 
 /// A collision during this step. Its water is in the hull patch until the
 /// finer, optional surface has claimed what stays at the point of impact.
+#[derive(Clone, Copy)]
 struct Impact {
     patch: usize,
     at: Vec3,
@@ -772,13 +773,79 @@ impl Film {
     /// bounding rectangle used to route runoff does not mark the surface.
     /// Anything missed or rounded down stays on the hull, as does the silt.
     pub(super) fn coat(&mut self, coat: &mut oxel_coat::Coat) {
-        use oxel_coat::Stuff;
         if self.hits.is_empty() {
             return;
         }
         let surface = coat.surface().clone();
         let unit = surface.unit() / WATER_DENSITY;
         let pitch = surface.pitch as f32;
+        // Drop hits whose patch has no loose water left before sorting, then coalesce
+        // overlapping drop impacts landing within the same 3-texel cell of a hull patch.
+        self.hits.retain(|h| {
+            let patch = &self.patches[h.patch];
+            h.volume.min(patch.loose() - 2. * mud(&patch.cargo)) >= unit
+        });
+        if self.hits.is_empty() {
+            return;
+        }
+        let min_r = 0.8 * pitch;
+        let max_r = 3. * pitch;
+        if self.hits.len() > 1 {
+            // Group equal or nearly equal footprints by key (0.1-pitch grid in centre and clamped
+            // radii) so distinct axial or diagonal drops never merge and merging stays O(N log N).
+            let inv = 1. / (0.1 * f64::from(pitch));
+            let key = |h: &Impact, patches: &[Wet]| {
+                let [u, v] = patches[h.patch].face.along();
+                let r = h.half.map(|x| x.clamp(min_r, max_r));
+                (
+                    h.patch,
+                    (h.at[u] * inv).floor() as i32,
+                    (h.at[v] * inv).floor() as i32,
+                    (f64::from(r[0]) * inv).floor() as i32,
+                    (f64::from(r[1]) * inv).floor() as i32,
+                )
+            };
+            let patches = &self.patches;
+            self.hits.sort_unstable_by_key(|h| key(h, patches));
+            let mut merged = 0usize;
+            let mut prev_key = key(&self.hits[0], patches);
+            for i in 1..self.hits.len() {
+                let b = self.hits[i];
+                let k = key(&b, patches);
+                let mut did_merge = false;
+                if k == prev_key {
+                    let face = patches[b.patch].face;
+                    let [u, v] = face.along();
+                    let a = &mut self.hits[merged];
+                    let ra = a.half.map(|x| x.clamp(min_r, max_r));
+                    let rb = b.half.map(|x| x.clamp(min_r, max_r));
+                    let sum = a.volume + b.volume;
+                    let w = if sum > 0. { b.volume / sum } else { 0.5 };
+                    let c = std::array::from_fn::<f64, 3, _>(|n| a.at[n] + (b.at[n] - a.at[n]) * w);
+                    // Scale each semi-axis by 1 + normalised centre shift so the merged ellipse
+                    // strictly covers both original ellipses by the triangle inequality.
+                    let ta = ((c[u] - a.at[u]) / f64::from(ra[0]))
+                        .hypot((c[v] - a.at[v]) / f64::from(ra[1]));
+                    let tb = ((c[u] - b.at[u]) / f64::from(rb[0]))
+                        .hypot((c[v] - b.at[v]) / f64::from(rb[1]));
+                    let new_r = [0, 1].map(|n| {
+                        (f64::from(ra[n]) * (1. + ta)).max(f64::from(rb[n]) * (1. + tb)) as f32
+                    });
+                    if new_r[0] <= max_r && new_r[1] <= max_r {
+                        a.at = c;
+                        a.volume = sum;
+                        a.half = new_r;
+                        did_merge = true;
+                    }
+                }
+                if !did_merge {
+                    merged += 1;
+                    self.hits[merged] = b;
+                    prev_key = k;
+                }
+            }
+            self.hits.truncate(merged + 1);
+        }
         for hit in self.hits.drain(..) {
             let patch = &mut self.patches[hit.patch];
             let available = hit.volume.min(patch.loose() - 2. * mud(&patch.cargo));
@@ -791,10 +858,13 @@ impl Film {
             // Resolve the shell against the skin within a few texels. Each
             // parcel samples a local footprint of its own fan. Only a surface
             // directly visible from that side can receive it.
-            let radius = hit.half.map(|r| r.clamp(0.8 * pitch, 3. * pitch));
+            let radius = hit.half.map(|r| r.clamp(min_r, max_r));
             let center = hit.at.map(|v| v as f32);
             let reach = radius[0].hypot(radius[1]).hypot(2.5 * pitch);
             for id in surface.within(hit.at, f64::from(reach)) {
+                if coat.is_spot_beaded(id) {
+                    continue;
+                }
                 let k = id as usize;
                 let spot = surface.spots[k];
                 if surface.open[k] & way == 0 || spot.out[face.axis()] * (face.sign() as f32) < 0.2
@@ -809,16 +879,10 @@ impl Film {
                 {
                     continue;
                 }
-                let holds = surface.base_at(k, *coat.base()).beads
-                    * coat.habits().beads
-                    * surface.uneven[k];
-                let water = coat.stock(id).kg[Stuff::Water as usize];
-                let due = f64::from((holds - water).max(0.) * spot.area) / surface.unit();
-                let get = units.min(due.round() as u64).min(u64::from(u32::MAX)) as u32;
-                if get == 0 {
+                let taken = coat.wet_pinned(id, units);
+                if taken == 0 {
                     continue;
                 }
-                let taken = get - coat.put(id, Stuff::Water, get, 1.);
                 let volume = f64::from(taken) * unit;
                 patch.volume -= volume;
                 self.left[0] += volume;
@@ -1492,5 +1556,102 @@ mod tests {
         assert!(largest(20.) < 2e-3);
         // A film of half a millimetre lets go in a blink, and one of a tenth in ten seconds.
         assert!((5. ..20.).contains(&hangs(5e-4, G)) && (0.05..0.2).contains(&hangs(1e-4, G)));
+    }
+
+    #[test]
+    fn disjoint_hits_in_same_bin_wet_their_own_spots_not_the_gap() {
+        let pitch = 0.02f32;
+        let mesh = oxel_coat::shapes::Mesh::block([0.20, 0.02, 0.20], 0.04);
+        let surface = std::sync::Arc::new(oxel_coat::Surface::new(
+            &mesh.corners,
+            &mesh.triangles,
+            f64::from(pitch),
+        ));
+        let p = f64::from(pitch);
+        let spot_at = |u_p: f32, v_p: f32| -> u32 {
+            let (id, s) = surface
+                .spots
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.area > 0. && s.out[1] > 0.9)
+                .min_by(|(_, a), (_, b)| {
+                    let da = (a.at[0] - u_p * pitch).hypot(a.at[2] - v_p * pitch);
+                    let db = (b.at[0] - u_p * pitch).hypot(b.at[2] - v_p * pitch);
+                    da.total_cmp(&db)
+                })
+                .expect("top spot");
+            let err = (s.at[0] - u_p * pitch).hypot(s.at[2] - v_p * pitch);
+            assert!(
+                err < 0.25 * pitch,
+                "expected real top spot near ({u_p}, {v_p}) pitches, nearest was ({:.2}, {:.2})",
+                s.at[0] / pitch,
+                s.at[2] / pitch,
+            );
+            id as u32
+        };
+
+        let mut coat = oxel_coat::Coat::new(surface.clone(), oxel_coat::Base::PAINT);
+        let mut film = Film::default();
+        let mut patch = Wet::new(Face {
+            panel: 0,
+            axis: 1,
+            up: true,
+        });
+        patch.wet = [[-0.1, 0.1], [-0.1, 0.1]];
+        patch.volume = 1e-4;
+        film.patches.push(patch);
+        for u in [0.5 * p, 3.5 * p] {
+            film.hits.push(Impact {
+                patch: 0,
+                at: [u, 0.01, 0.5 * p],
+                half: [0.8 * pitch, 0.8 * pitch],
+                volume: 1e-5,
+            });
+        }
+        film.coat(&mut coat);
+        assert!(
+            coat.water(spot_at(0.5, 0.5)) > 0.,
+            "first axial drop must wet (0.5, 0.5)"
+        );
+        assert!(
+            coat.water(spot_at(3.5, 0.5)) > 0.,
+            "second axial drop must wet (3.5, 0.5)"
+        );
+        assert_eq!(
+            coat.water(spot_at(1.5, 0.5)),
+            0.,
+            "axial gap spot (1.5, 0.5) must stay dry"
+        );
+        assert_eq!(
+            coat.water(spot_at(2.5, 0.5)),
+            0.,
+            "axial gap spot (2.5, 0.5) must stay dry"
+        );
+
+        let mut diag_coat = oxel_coat::Coat::new(surface.clone(), oxel_coat::Base::PAINT);
+        let mut diag_film = Film::default();
+        diag_film.patches.push(patch);
+        for q in [0.9 * p, 2.1 * p] {
+            diag_film.hits.push(Impact {
+                patch: 0,
+                at: [q, 0.01, q],
+                half: [0.8 * pitch, 0.8 * pitch],
+                volume: 1e-5,
+            });
+        }
+        diag_film.coat(&mut diag_coat);
+        assert!(
+            diag_coat.water(spot_at(0.5, 0.5)) > 0.,
+            "diagonal drop at (0.9, 0.9) must wet real spot (0.5, 0.5)"
+        );
+        assert!(
+            diag_coat.water(spot_at(2.5, 2.5)) > 0.,
+            "diagonal drop at (2.1, 2.1) must wet real spot (2.5, 2.5)"
+        );
+        assert_eq!(
+            diag_coat.water(spot_at(1.5, 1.5)),
+            0.,
+            "dry gap spot (1.5, 1.5) between diagonal drops must stay dry"
+        );
     }
 }

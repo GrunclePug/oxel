@@ -123,7 +123,7 @@ impl Course {
             Obstacle::Flood => (Domain::new_empty(oxel_server::grounds::Grounds), -37.5, 12.),
             Obstacle::Bank => {
                 let [x, z] = crate::maps::lake::LANDING;
-                (Domain::new_empty(crate::maps::lake::Lake), x, z - 3.)
+                (Domain::new_empty(crate::maps::lake::Lake), x, z)
             }
             Obstacle::Lake => (Domain::new_empty(crate::maps::lake::Lake), -3.4, 7.),
             _ => (
@@ -230,7 +230,9 @@ impl Course {
         }
         let props = Things::lay(&world, &bodies, &things);
         let wet = matches!(obstacle, Obstacle::Lake | Obstacle::Flood | Obstacle::Bank);
-        let start = if wet {
+        let start = if matches!(obstacle, Obstacle::Bank) {
+            z - front - 0.6
+        } else if wet {
             z
         } else if parked {
             -rear
@@ -757,9 +759,97 @@ fn the_approach_to_the_flood_does_not_launch_the_pickup() {
         );
         let [height, up, roll, pitch] = bounds(&Vehicle::new(fleet::pickup()), speed, 0., 0.13);
         assert!(
-            p.up <= up && p.rise <= height && p.roll <= roll && p.pitch <= pitch,
+            p.up <= up
+                && p.rise <= height
+                && p.roll <= roll
+                && p.pitch <= pitch
+                && p.uncovered <= 0.002
+                && p.metal <= 0.001
+                && p.max_energy <= 0.
+                && p.end_energy <= 0.,
             "{hz} Hz {p:?}"
         );
+    }
+}
+
+#[test]
+fn vehicles_cross_loose_and_pinched_solids_without_launching_or_phasing() {
+    for build in fleet() {
+        let v = Vehicle::new(build.clone());
+        for obstacle in [Obstacle::Block, Obstacle::Rock, Obstacle::Pinched] {
+            for kmh in [48., 80.] {
+                let p = hit(build.clone(), obstacle, 60, 0., true, kmh);
+                let [height, up, roll, pitch] = bounds(&v, kmh, 0., 0.12);
+                assert!(
+                    p.max_energy <= 0.
+                        && p.end_energy <= 0.
+                        && p.uncovered <= 0.002
+                        && p.metal <= 0.001
+                        && p.rise <= height
+                        && p.up <= up
+                        && p.roll <= roll
+                        && p.pitch <= pitch,
+                    "{} {obstacle:?} {kmh} km/h: {p:?}",
+                    build.name
+                );
+            }
+        }
+    }
+    let moto = Vehicle::new(fleet::motorcycle());
+    for hz in [30, 60, 144] {
+        let p = hit(fleet::motorcycle(), Obstacle::Pinched, hz, 0., true, 80.);
+        let [height, up, roll, pitch] = bounds(&moto, 80., 0., 0.12);
+        assert!(
+            p.max_energy <= 0.
+                && p.end_energy <= 0.
+                && p.uncovered <= 0.002
+                && p.metal <= 0.001
+                && p.rise <= height
+                && p.up <= up
+                && p.roll <= roll
+                && p.pitch <= pitch,
+            "Motorcycle Pinched {hz} Hz: {p:?}"
+        );
+    }
+}
+
+#[test]
+fn vehicles_enter_water_and_banks_without_launching() {
+    for hz in [30, 60, 144] {
+        for kmh in [48., 80.] {
+            let p = hit(fleet::motorcycle(), Obstacle::Flood, hz, 0., false, kmh);
+            let [height, up, roll, pitch] = bounds(&Vehicle::new(fleet::motorcycle()), kmh, 0., 0.);
+            assert!(
+                p.water > 0.
+                    && p.max_energy <= 0.
+                    && p.end_energy <= 0.
+                    && p.rise <= height
+                    && p.up <= up
+                    && p.roll <= roll
+                    && p.pitch <= pitch,
+                "Motorcycle Flood {hz} Hz {kmh} km/h: {p:?}"
+            );
+        }
+    }
+    for build in fleet() {
+        let v = Vehicle::new(build.clone());
+        for obstacle in [Obstacle::Flood, Obstacle::Lake, Obstacle::Bank] {
+            for kmh in [5., 48.] {
+                let p = hit(build.clone(), obstacle, 60, 0., false, kmh);
+                let [height, up, roll, pitch] = bounds(&v, kmh, 0., 0.);
+                assert!(
+                    p.water > 0.
+                        && p.max_energy <= 0.
+                        && p.end_energy <= 0.
+                        && p.rise <= height
+                        && p.up <= up
+                        && p.roll <= roll
+                        && p.pitch <= pitch,
+                    "{} {obstacle:?} {kmh} km/h: {p:?}",
+                    build.name
+                );
+            }
+        }
     }
 }
 

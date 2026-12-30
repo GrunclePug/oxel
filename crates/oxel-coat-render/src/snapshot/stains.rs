@@ -1,6 +1,6 @@
 //! A distant coat stays on its own moving part. Sample in the part's axes,
 //! independent of atlas layout. No mass is deposited back in the world.
-use super::{EMPTY, Snapshot, TEXELS, Tile, Tiles, put};
+use super::{CHUNK, Chunk, EMPTY, Snapshot, TEXELS, Tile, Tiles, put};
 use oxel_coat::Surface;
 use std::sync::Arc;
 
@@ -27,7 +27,7 @@ impl Snapshot {
     pub fn stains(&self, surface: &Surface, bins: [usize; 3], out: &mut [u8]) {
         assert_eq!(bins.iter().product::<usize>(), out.len());
         out.fill(0);
-        if self.0.tiles.is_empty() {
+        if self.0.chunks.is_empty() {
             return;
         }
         let mut sums = vec![([0_f32; ICE + 1], 0_f32); out.len()];
@@ -37,7 +37,7 @@ impl Snapshot {
             }
             let (colours, area) = &mut sums[cell(surface, spot.at, bins)];
             *area += spot.area;
-            let Some(tile) = self.0.tiles.get(i / TEXELS).and_then(Option::as_ref) else {
+            let Some(tile) = self.0.get(i / TEXELS) else {
                 continue;
             };
             let [a, b, c] = tile
@@ -100,14 +100,22 @@ impl Snapshot {
                 ICE => pixel[2][0] = x,
                 _ => continue,
             }
-            if tiles.tiles.is_empty() {
-                tiles.tiles.resize_with(surface.tiles(), || None);
+            if tiles.chunks.is_empty() {
+                tiles
+                    .chunks
+                    .resize_with(surface.tiles().div_ceil(CHUNK), || None);
             }
+            let place = i / TEXELS;
+            let chunk = Arc::get_mut(
+                tiles.chunks[place / CHUNK].get_or_insert_with(|| Arc::new(Chunk::default())),
+            )
+            .expect("unpublished chunk");
             let tile =
-                tiles.tiles[i / TEXELS].get_or_insert_with(|| Arc::new(Tile::new(EMPTY.planes)));
+                chunk.tiles[place % CHUNK].get_or_insert_with(|| Arc::new(Tile::new(EMPTY.planes)));
             let tile = Arc::get_mut(tile).expect("unpublished tile");
             let pixel = pixel.map(|p| p.map(half::f16::from_f32));
             tile.lift = tile.lift.max(pixel[0][0].to_f32());
+            chunk.lift = chunk.lift.max(tile.lift);
             tile.short &= kind == WATER;
             put(&mut tile.planes, i % TEXELS, pixel);
         }
@@ -135,7 +143,7 @@ fn mud_stays_on_its_side_and_washes_off() {
     assert!(
         Snapshot::from_stains(&surface, [2, 1, 1], &[0; 2])
             .0
-            .tiles
+            .chunks
             .is_empty()
     );
 }

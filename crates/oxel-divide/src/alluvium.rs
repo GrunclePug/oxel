@@ -339,6 +339,9 @@ pub struct Lie {
 pub(crate) fn lie(key: [i128; 2], seed: u32) -> Lie {
     let h = survey::ground(key, seed);
     let site = cascades::hillslope(key);
+    lie_from(&h, &site)
+}
+fn lie_from(h: &survey::Relief, site: &Hillslope) -> Lie {
     let [east, north] = h.slope;
     let slope = east.hypot(north);
     let position = site.position * site.weight;
@@ -348,8 +351,8 @@ pub(crate) fn lie(key: [i128; 2], seed: u32) -> Lie {
         slope,
         wet: wetness(h.convergence, low, position),
         position,
-        shelter: shelter(east, &site),
-        sun: sunlit(north, slope, &site),
+        shelter: shelter(east, site),
+        sun: sunlit(north, slope, site),
     }
 }
 fn wetness(convergence: f64, low: f64, position: f64) -> f64 {
@@ -370,8 +373,13 @@ fn shelter(east: f64, site: &Hillslope) -> f64 {
 /// only gravel bedforms below that support. Exposed rock and surface
 /// armour are real reductions and changes in the granular stock.
 /// The second number is a slope that the land there surely stays below.
-fn hillside(key: [i128; 2], d: Drift, seed: u32, site: Hillslope, canopy: f64) -> (Deposit, f64) {
-    let h = survey::ground(key, seed);
+fn hillside(
+    key: [i128; 2],
+    d: Drift,
+    h: survey::Relief,
+    site: Hillslope,
+    canopy: f64,
+) -> (Deposit, f64) {
     let [east, north] = h.slope;
     let steep = east.hypot(north);
     let low = site.weight * (1. - smooth(0.06, 1.85, site.hand));
@@ -433,10 +441,22 @@ fn hillside(key: [i128; 2], d: Drift, seed: u32, site: Hillslope, canopy: f64) -
 /// The ground at a cell, and a slope that it surely stays below. It is infinite near the
 /// creek and the track, where nobody has worked one out.
 pub(crate) fn field(key: [i128; 2], seed: u32, track: &Track, canopy: f64) -> (GroundCell, f64) {
+    field_with(key, seed, track, |_| canopy)
+}
+/// Same as [`field`], letting a caller derive canopy shade from the already
+/// evaluated survey relief and hillslope without computing either twice.
+pub(crate) fn field_with(
+    key: [i128; 2],
+    seed: u32,
+    track: &Track,
+    canopy: impl FnOnce(Lie) -> f64,
+) -> (GroundCell, f64) {
     let mut c = GroundCell::default();
     let d = Drift::new(key, seed);
+    let h = survey::ground(key, seed);
     let site = cascades::hillslope(key);
-    let (natural, steepest) = hillside(key, d, seed, site, canopy);
+    let shade = canopy(lie_from(&h, &site));
+    let (natural, steepest) = hillside(key, d, h, site, shade);
     if key.iter().any(|q| q.unsigned_abs() > 2048) {
         natural.blend(&mut c, 1.);
         no_trace(&mut c);

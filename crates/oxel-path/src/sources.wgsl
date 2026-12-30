@@ -70,7 +70,8 @@ fn solar(p:vec3f,n:vec3f,shade:f32,uv:vec2f,what:u32)->vec3f {
     return select(vec3f(0.),energy,open(p,disc(uv),what));
 }
 // 0 = open sun, 1 = solid blocker, 2 = cutout/crown blocker.
-// Keeps terminate-on-first-hit (4u) so shadow rays do not traverse stacked leaf layers.
+// Keeps terminate-on-first-hit (4u) and full candidate/cutout fidelity so thick or
+// distant canopies never leak sun or project coarse blobs onto walls and decks.
 fn solar_hit(p:vec3f,uv:vec2f,what:u32)->u32 {
     let hit=trace_ray(p,disc(uv),what,4u);
     if hit.kind==RAY_QUERY_INTERSECTION_NONE {return 0u;}

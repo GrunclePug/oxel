@@ -98,6 +98,11 @@ pub trait Actors {
     fn floored(&self) -> bool {
         false
     }
+    /// Whether any laid floor tiles hold bendable or leafy plants (as opposed to rigid stones
+    /// alone), which need body underside contact maps and press tracking.
+    fn floor_pressed(&self) -> bool {
+        self.floored()
+    }
     /// Draw everything that presses plants down, as `shadow` does, seen from below the ground.
     /// Once for near by and once for a wide map, `far`, which only needs what leaves tracks.
     fn touch(&self, pass: &mut RenderPass<'_>, far: bool) {}

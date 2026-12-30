@@ -12,7 +12,7 @@ use oxel_ground_render::Mark;
 use oxel_plants::woods::{Plan, between_cells};
 use oxel_plants::{
     Species,
-    floor::{Crowns, Season, Site, turf},
+    floor::{CanopySum, Crowns, Season, Site, turf},
     grove::{Cover, Layer, light},
     species::*,
 };
@@ -66,8 +66,19 @@ impl Geology for Valley {
         self.0.still_water(tile)
     }
     fn ground(&self, cell: [i128; 2], air_c: f64) -> (GroundCell, f64) {
-        let trees = canopy(cell);
-        let (mut ground, steepest) = self.0.under(trees.shade).ground(cell, air_c);
+        let corner = cell.map(|c| c as f64 * CELL);
+        let at = middle(cell);
+        let off = beside(at);
+        let mut trees = Crowns::default();
+        let (mut ground, steepest) = self.0.ground_with_canopy(cell, air_c, |lie| {
+            let lie = if self.0.seed() == SEED {
+                lie
+            } else {
+                LAND.lie(cell)
+            };
+            trees = canopy_from(corner, beside(corner), &lie);
+            trees.shade
+        });
         let mut land = Column {
             height: ground.layer.height(),
             soil: ground.layer.soil,
@@ -76,8 +87,8 @@ impl Geology for Valley {
             asphalt: ground.asphalt,
             ..Column::default()
         };
-        (ground.turf, ground.crowns) = grown(cell, &land, &trees);
-        apply_ground(middle(cell), &mut land, ground.turf, ground.crowns);
+        (ground.turf, ground.crowns) = grown_with(cell, at, off, &land, &trees);
+        apply_ground_with(at, off, &mut land, ground.turf, ground.crowns);
         ground.layer.firmness = land.firmness;
         (ground, steepest)
     }
@@ -92,24 +103,121 @@ pub fn world(seed: u32) -> Domain {
 /// Assign published ground firmness from vegetation and track cover; submerged
 /// creek beds and paved surfaces stay untouched.
 fn apply_ground(at: [f64; 2], land: &mut Column, turf: [f64; 4], shade: f64) {
+    apply_ground_with(at, beside(at), land, turf, shade);
+}
+fn apply_ground_with(at: [f64; 2], off: f64, land: &mut Column, turf: [f64; 4], shade: f64) {
     if land.asphalt > 0. || over_creek(at, || land.height) <= 0. {
         return;
     }
     let meadow = (turf[0] + turf[1] + turf[2]).clamp(0., 1.);
     land.blend_ground(GroundKind::Meadow, meadow);
     land.blend_ground(GroundKind::ForestFloor, shade);
-    let track = 1. - off_track(beside(at));
+    let track = 1. - off_track(off);
     land.blend_ground(GroundKind::DirtRoad, track);
 }
 
+struct LayerSpec {
+    stems: f64,
+    years: f64,
+    spread: f64,
+    dead: f64,
+    even: f64,
+    open: f64,
+}
+
+struct StandSpec {
+    mix: [(&'static Species, f64); 2],
+    layers: [LayerSpec; 4],
+}
+
+fn stand_layers(at: [f64; 2], off: f64, lie: &Lie) -> Option<StandSpec> {
+    if off < VERGE - 2. {
+        return None;
+    }
+    let dense = thrives(at, lie);
+    // Single small trees come up far out in the open.
+    if dense < 0.01 {
+        return None;
+    }
+    let open = 1. - smooth(0.2, 0.8, dense);
+    let dry = 1. - smooth(0.05, 0.5, lie.wet);
+    let mix: [(&'static Species, f64); 2] = [(&SPRUCE, 1.), (&PINE, 0.1 + 0.9 * dry * open)];
+    let gap = smooth(0.1, 0.6, bumps(at, 18., 93));
+    let clump = smooth(0., 0.5, bumps(at, 7., 94));
+    let main = 300. * dense * dense * (1. - 0.75 * gap);
+    Some(StandSpec {
+        mix,
+        layers: [
+            LayerSpec {
+                stems: 14. * dense,
+                years: 170.,
+                spread: 0.2,
+                dead: 0.12,
+                even: 0.7,
+                open: 0.6,
+            },
+            LayerSpec {
+                stems: main,
+                years: 58. + 16. * hills(at, 90., 92),
+                spread: 0.28,
+                dead: 0.06,
+                even: 0.35,
+                open: light(main).max(0.8 * open),
+            },
+            LayerSpec {
+                stems: 90. * dense * (1. - gap),
+                years: 28.,
+                spread: 0.18,
+                dead: 0.15,
+                even: 0.1,
+                open: 0.,
+            },
+            LayerSpec {
+                stems: (60. + 640. * clump)
+                    * smooth(0.01, 0.2, dense)
+                    * (0.2 + 0.8 * gap.max(open)),
+                years: 11.,
+                spread: 0.4,
+                dead: 0.,
+                even: 0.,
+                open: 1.,
+            },
+        ],
+    })
+}
+
 fn canopy(cell: [i128; 2]) -> Crowns {
-    cover(Location::at_cell(cell[0], cell[1])).map_or(Crowns::default(), |stand| Crowns::of(&stand))
+    let corner = cell.map(|c| c as f64 * CELL);
+    let off = beside(corner);
+    if off < VERGE - 2. {
+        return Crowns::default();
+    }
+    canopy_from(corner, off, &LAND.lie(cell))
+}
+fn canopy_from(at: [f64; 2], off: f64, lie: &Lie) -> Crowns {
+    let Some(stand) = stand_layers(at, off, lie) else {
+        return Crowns::default();
+    };
+    let mut sum = CanopySum::default();
+    for layer in stand.layers {
+        sum.add_layer(&stand.mix, layer.stems, layer.years, layer.open, layer.dead);
+    }
+    sum.finish()
 }
 /// Shares under grass, straw, moss and litter, and under crowns.
 fn grown(cell: [i128; 2], land: &Column, crowns: &Crowns) -> ([f64; 4], f64) {
     let at = middle(cell);
+    grown_with(cell, at, beside(at), land, crowns)
+}
+fn grown_with(
+    cell: [i128; 2],
+    at: [f64; 2],
+    off: f64,
+    land: &Column,
+    crowns: &Crowns,
+) -> ([f64; 4], f64) {
     let place = Location::at_cell(cell[0], cell[1]);
-    let turf = turf(place, &on(at, land), crowns, Season::Summer, 0.);
+    let turf = turf(place, &on_with(at, off, land), crowns, Season::Summer, 0.);
     (turf, crowns.shade)
 }
 fn middle(cell: [i128; 2]) -> [f64; 2] {
@@ -131,7 +239,9 @@ fn site(place: Location) -> Site {
 }
 /// Wheels keep the track bare, and little grows on the banks that a grader cuts.
 fn on(at: [f64; 2], land: &Column) -> Site {
-    let off = beside(at);
+    on_with(at, beside(at), land)
+}
+fn on_with(at: [f64; 2], off: f64, land: &Column) -> Site {
     Site {
         above: over_creek(at, || land.height),
         trodden: 1. - 0.7 * off_track(off) - 0.3 * smooth(EDGE, CLEAR + 1., off),
@@ -180,54 +290,16 @@ fn cover(place: Location) -> Option<Cover> {
         return None;
     }
     let lie = LAND.lie(place.cell);
-    let dense = thrives(at, &lie);
-    // Single small trees come up far out in the open.
-    if dense < 0.01 {
-        return None;
-    }
-    let open = 1. - smooth(0.2, 0.8, dense);
-    let dry = 1. - smooth(0.05, 0.5, lie.wet);
-    let mix: [(&'static Species, f64); 2] = [(&SPRUCE, 1.), (&PINE, 0.1 + 0.9 * dry * open)];
-    let gap = smooth(0.1, 0.6, bumps(at, 18., 93));
-    let clump = smooth(0., 0.5, bumps(at, 7., 94));
-    let main = 300. * dense * dense * (1. - 0.75 * gap);
-    let layer = |stems, years, open| Layer {
-        open,
-        ..Layer::new(mix.to_vec(), stems, years)
-    };
-    Some(Cover::of([
-        Layer {
-            spread: 0.2,
-            even: 0.7,
-            dead: 0.12,
-            ..layer(14. * dense, 170., 0.6)
-        },
-        Layer {
-            spread: 0.28,
-            even: 0.35,
-            dead: 0.06,
-            ..layer(
-                main,
-                58. + 16. * hills(at, 90., 92),
-                light(main).max(0.8 * open),
-            )
-        },
-        Layer {
-            spread: 0.18,
-            even: 0.1,
-            dead: 0.15,
-            ..layer(90. * dense * (1. - gap), 28., 0.)
-        },
-        Layer {
-            spread: 0.4,
-            even: 0.,
-            ..layer(
-                (60. + 640. * clump) * smooth(0.01, 0.2, dense) * (0.2 + 0.8 * gap.max(open)),
-                11.,
-                1.,
-            )
-        },
-    ]))
+    let stand = stand_layers(at, off, &lie)?;
+    Some(Cover::of(stand.layers.map(|l| Layer {
+        mix: stand.mix.to_vec(),
+        stems: l.stems,
+        years: l.years,
+        spread: l.spread,
+        dead: l.dead,
+        even: l.even,
+        open: l.open,
+    })))
 }
 
 /// Blocks that rolled down to the track, as Z along it, side, how far beyond the ditch and
@@ -387,5 +459,34 @@ mod tests {
         let season = EARTH.season(map.climate.day * EARTH.day);
         let noon = site.axes(EARTH.stands(site.latitude, season, 0.5).at);
         assert!(noon[2] < 0., "the sun must be south of the ford at noon");
+    }
+
+    #[test]
+    fn single_pass_valley_ground_matches_cover_reference() {
+        let valley = Valley(*LAND);
+        for i in 0..400 {
+            let cell = [i * 37 % 901 - 450, i * 53 % 1301 - 650];
+            let expected_trees = cover(Location::at_cell(cell[0], cell[1]))
+                .map_or(Crowns::default(), |stand| Crowns::of(&stand));
+            let corner = cell.map(|c| c as f64 * CELL);
+            let at = middle(cell);
+            let fast_trees = canopy_from(corner, beside(corner), &LAND.lie(cell));
+            assert_eq!(fast_trees, expected_trees, "canopy mismatch at {cell:?}");
+            let (fast_cell, fast_steep) = valley.ground(cell, 0.);
+            let (mut ref_cell, ref_steep) = LAND.under(expected_trees.shade).ground(cell, 0.);
+            let mut land = Column {
+                height: ref_cell.layer.height(),
+                soil: ref_cell.layer.soil,
+                compaction: ref_cell.layer.compaction,
+                moisture: ref_cell.layer.moisture,
+                asphalt: ref_cell.asphalt,
+                ..Column::default()
+            };
+            (ref_cell.turf, ref_cell.crowns) = grown(cell, &land, &expected_trees);
+            apply_ground(at, &mut land, ref_cell.turf, ref_cell.crowns);
+            ref_cell.layer.firmness = land.firmness;
+            assert_eq!(fast_cell, ref_cell, "ground mismatch at {cell:?}");
+            assert_eq!(fast_steep, ref_steep, "steepest mismatch at {cell:?}");
+        }
     }
 }

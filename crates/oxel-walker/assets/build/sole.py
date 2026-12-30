@@ -1,4 +1,4 @@
-"""The outline of the left sole of a finished model, for `BOOT` in `src/footing.rs`.
+"""The outline of the left sole of a finished model, for `BOOT` in `oxel-systems/src/person/boot.rs`.
 
     uv run --no-project --with numpy --with pillow python sole.py [model.glb] [picture.png]
 
@@ -86,9 +86,9 @@ for share in ROWS:
     step = np.abs(z - at) < 0.0031
     rise = np.percentile(height[:, step][there[:, step]], 12)
     rows.append((at - middle, (b - a + CELL) / 2, (a + b) / 2 - ankle[0], rise))
-print(f"const BOOT: [[f64; 4]; {len(rows)}] = [")
+print(f"const BOOT: [[i16; 4]; {len(rows)}] = [")
 for r in rows:
-    print("    [" + ", ".join(f"{v:.3f}" for v in r) + "],")
+    print("    [" + ", ".join(str(round(v / CELL)) for v in r) + "],")
 print("];")
 wide = [(x[there[:, k]][-1] - x[there[:, k]][0] + CELL, z[k] - middle) for k in range(len(z)) if there[:, k].any()]
 ball, heel = max(wide), max(w for w in wide if w[1] < -0.3 * half)

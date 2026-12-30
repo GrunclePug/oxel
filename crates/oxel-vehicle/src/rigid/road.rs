@@ -43,11 +43,35 @@ pub struct Rolling {
     pub patch_angle: f64,
 }
 
+/// A wheel-to-solid contact witness in chart axes.
+#[derive(Clone, Copy, Debug)]
+pub struct SolidHit {
+    /// Witness on the obstacle relative to the wheel hub, m.
+    pub arm: Vec3,
+    /// Outward unit normal of the obstacle, pointing towards the wheel.
+    pub normal: Vec3,
+    /// Obstacle index if mobile, `None` if immovable.
+    pub body: Option<usize>,
+    /// Velocity of the obstacle at the witness point for impulse resolution, m/s.
+    pub velocity: Vec3,
+    /// Kinematic witness drift rate of the interpolated obstacle pose over the tick, m/s.
+    pub drift: Vec3,
+    /// Kinematic angular velocity of the interpolated obstacle pose over the tick, rad/s.
+    pub spin: Vec3,
+    /// Effective 3×3 point mobility (m/(N s)) of the obstacle at the witness
+    /// point after projecting out active immovable support directions.
+    pub mobility: [Vec3; 3],
+    /// Friction coefficient of the obstacle surface, if mobile.
+    pub friction: Option<f64>,
+}
+
 /// Solids that can carry a wheel above the height field. They can present
 /// an edge, a vertical face or an underside in any chart.
 pub trait Obstacles: Send + Sync {
     /// Can anything reach the box about this point with these half sides?
     fn near(&self, at: Location, reach: f64) -> bool;
+    /// Advance predicted mobile-body poses to fraction `alpha` in `[0, 1]` of this tick.
+    fn advance(&self, _alpha: f64) {}
     /// For each piece within `travel` metres of the rubber, give its witness
     /// relative to the hub and its outward normal, both in chart axes.
     fn contacts(
@@ -56,8 +80,13 @@ pub trait Obstacles: Send + Sync {
         tyre: &Mould,
         axle: Vec3,
         travel: f64,
-        send: &mut dyn FnMut(Vec3, Vec3),
+        send: &mut dyn FnMut(SolidHit),
     );
+    /// Deliver an impulse (N s) applied to mobile obstacle `body` at `point` along `normal`,
+    /// returning the resulting angular velocity change (rad/s).
+    fn push(&self, _body: usize, _point: Location, _normal: Vec3, _impulse: Vec3) -> Vec3 {
+        [0.; 3]
+    }
 }
 
 /// A [`Ground`] with wheels on it. Everything here has an answer for a road that

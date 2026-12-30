@@ -1,5 +1,6 @@
 //! One tick on foot. Everything that moves the body is a force from the ground,
 //! a deck, water, air or weight, and the other side gets the same back.
+mod prepare;
 use crate::{
     effort::{self, Way},
     footing::{self, AREA, Bed, SOLE},
@@ -11,6 +12,9 @@ use crate::{
 };
 use oxel_ground::{Contact, Ground, Jet, Location, Underside};
 use oxel_systems::{GRAVITY, math::*};
+pub(crate) use prepare::Preparation;
+#[cfg(test)]
+pub(crate) use prepare::Start;
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use std::sync::LazyLock;
 
@@ -94,7 +98,9 @@ impl Person {
         if self.fall.is_some() || self.floating {
             self.mount = None;
         }
+        let wish = self.wish;
         self.notice(ground, dt);
+        self.choose(wish);
         if self.rests() {
             self.grasp(dt, 0.);
             self.loosen(dt);
@@ -236,6 +242,7 @@ impl Person {
         if self.fall.is_none() {
             if self.floating && !was {
                 self.mount = None;
+                self.prep = Default::default();
                 self.roof = 0.;
                 self.swim = Swim::default();
                 self.breaks = Default::default();
@@ -385,10 +392,13 @@ impl Person {
         self.run = quick > walk_to_run(weight) * from && !slows;
         // Something is in the way of whoever wants to go on and does not.
         let on = (rel[0] * self.wish[0] + rel[1] * self.wish[1]) / want.max(1e-9);
-        let held = want > 0.3 && on < 0.35 * want;
+        // Running the other way is a deliberate brake. Keep landing ahead
+        // of the hips until that speed is gone.
+        self.prepare(rel, speed, h);
+        let held = want > 0.3 && on >= -0.1 && speed < 0.35 * want;
         self.held = (self.held + if held { h } else { -2. * h }).clamp(0., 0.6);
         let gait = if self.run {
-            Gait::run(speed.max(want.min(2.)), weight, self.intent.run)
+            Gait::run(speed.max(want.min(2.)), weight, self.intent.run).braking(self.prep.braking)
         } else {
             Gait::walk(
                 (0.5 * (speed + want)).max(if want > 0.02 { 0.25 } else { 0.9 }),
@@ -691,10 +701,13 @@ impl Person {
         let v = sub(self.velocity, self.carried);
         let (way, speed) = (v[0].atan2(v[2]), v[0].hypot(v[2]));
         if self.intent.face.is_none() {
+            if speed <= 2. {
+                return self.aim;
+            }
             // Legs only run ahead. A runner who wants to go elsewhere leans into a bend
             // and the body follows the way.
             let free = PI - (PI - 0.5) * smooth((speed - 2.) / 1.5);
-            return way + between(way, self.aim).clamp(-free, free);
+            return way + self.prep.angle(way, self.aim).clamp(-free, free);
         }
         // Who looks elsewhere turns only chest and head there and lets the hips go with
         // the way, or against it. Else the legs would cross.
@@ -711,13 +724,17 @@ impl Person {
     }
 
     pub(crate) fn turn(&mut self, speed: f64, h: f64) {
-        let whole = between(self.yaw, self.hips_aim());
+        let whole = self.prep.angle(self.yaw, self.hips_aim());
         let whole = self
             .hip_turn
             .map_or(whole, |[low, high]| whole.clamp(low, high));
         // Nobody turns a run on the spot.
         let rate = self.habit.turns * (1. + 0.1 * speed) / (1. + 0.35 * speed);
         let mut by = (whole * (10. * h).min(1.)).clamp(-rate * h, rate * h);
+        if !self.floating && self.intent.face.is_none() && self.wish != [0.; 2] {
+            // Give head and shoulders a lead before the hips follow.
+            by *= smooth((self.prep.since - 0.055) / 0.06);
+        }
         // The hips turn as far over a foot that stands as a hip lets them. Whoever goes
         // somewhere takes the foot along on its ball, and others wait for the next step.
         let going = self.wish != [0.; 2];
@@ -853,6 +870,20 @@ impl Person {
         // Stretched to the tip of the toes.
         let long = [0, 1].map(|i| self.hip[1] - self.feet[i].at[1] > reach_back(away[i]) + 0.004);
         let [a, b] = self.feet.map(|f| f.down);
+        if let Some(start) = self.prep.first {
+            if a && b && start.phase < 1. {
+                return;
+            }
+            self.prep.first = None;
+            if a && b {
+                self.leave(start.foot);
+                if self.run {
+                    self.feet[1 - start.foot].time = 0.;
+                    self.prep.launch = 1.;
+                }
+                return;
+            }
+        }
         if self.run {
             if a && b {
                 // The first push of a run comes from the leg in front.
@@ -954,7 +985,13 @@ impl Person {
 
     /// The foot that goes first: the one behind, or the one on the side to go to.
     fn behind(&self) -> usize {
-        let [x, z] = self.wish;
+        let [x, z] = if self.wish[0].hypot(self.wish[1]) > 0.02 {
+            self.wish
+        } else {
+            let v = sub(self.velocity, self.carried);
+            let omega = (self.gravity.max(0.2) / STAND).sqrt();
+            [v[0] + omega * self.sway[0], v[2] + omega * self.sway[1]]
+        };
         let lag = |i: usize| {
             let (f, out) = (&self.feet[i], side(self.yaw, i));
             let behind = (self.hip[0] - f.at[0]) * x + (self.hip[2] - f.at[2]) * z;
@@ -999,7 +1036,17 @@ impl Person {
             } else {
                 1.
             };
-            let mut out = side(self.yaw, i).map(|v| v * wide * HALF);
+            let outside = if i == 0 {
+                self.prep.pivot < 0.
+            } else {
+                self.prep.pivot > 0.
+            };
+            let plant = if outside {
+                0.095 * self.prep.braking
+            } else {
+                0.
+            };
+            let mut out = side(self.yaw, i).map(|v| v * (wide * HALF + plant));
             let share = if self.run {
                 self.habit.front_run
             } else {
@@ -1024,11 +1071,17 @@ impl Person {
             if speed < 0.1 && want < 0.02 {
                 out = out.map(|v| v * 1.25);
             }
-            // Feet do not cross when somebody goes sideways.
+            // Feet do not cross when somebody goes sideways, but a braking plant still
+            // reaches ahead of the momentum while the hips turn.
             let across = to[0] * out[0] + to[1] * out[1];
             if across < 0. {
                 let unit = side(self.yaw, i);
-                let c = 0.75 * (to[0] * unit[0] + to[1] * unit[1]);
+                let relief = if self.run {
+                    0.65 * self.prep.braking
+                } else {
+                    0.
+                };
+                let c = 0.75 * (1. - relief) * (to[0] * unit[0] + to[1] * unit[1]);
                 to = [to[0] - c * unit[0], to[1] - c * unit[1]];
             }
             // So far from the hips as they will be when it lands.
@@ -1159,9 +1212,21 @@ impl Person {
             let floor = bed.top;
             let aside = (aim[0] - self.hip[0]).hypot(aim[1] - self.hip[2]);
             let hang = self.hip[1] - reach(aside);
-            let there = (off < 0.03 || late && bed.floor() <= highest) && f.at[1] < floor + 0.03;
+            let high = if self.run { 0.03 } else { 0.012 };
+            let there = (off < 0.03 || late && bed.floor() <= highest) && f.at[1] < floor + high;
             if lands && there && !early && !second && floor >= hang - 0.008 {
-                f.at = [aim[0], floor, aim[1]];
+                let (aim, (deck, bed)) = if off > 0. {
+                    let here = [f.at[0], f.at[2]];
+                    let spot = find(here);
+                    if spot.1.floor() <= highest && f.at[1] < spot.1.top + high {
+                        (here, spot)
+                    } else {
+                        (aim, (deck, bed))
+                    }
+                } else {
+                    (aim, (deck, bed))
+                };
+                f.at = [aim[0], bed.top, aim[1]];
                 f.down = true;
                 f.time = 0.;
                 (f.sink, f.slip, f.load) = (0., [0.; 3], 0.);
@@ -1193,15 +1258,16 @@ impl Person {
                 let (next, soon) = if let Some(s) = self.spring.filter(|s| s.speed > 0.) {
                     // Over the toes at the end of a jump's push.
                     (0.95 * smooth(2. * s.time / s.push - 0.9), 0.008)
-                } else if want > 0.02 || speed > 0.3 {
+                } else if self.prep.first.is_none() && (want > 0.02 || speed > 0.3) {
                     let part = f.time / gait.contact;
                     (stride::along(&self.limbs.mix, part, |g| &g.stands), 0.03)
                 } else {
                     (0., 0.03)
                 };
                 self.feet[i].pitch += (next - f.pitch) * -(-h / soon).exp_m1();
-                if want > 0.02 || speed > 0.3 {
-                    self.feet[i].pitch = self.tips(i);
+                if self.prep.first.is_none() && (want > 0.02 || speed > 0.3) {
+                    let tipped = self.tips(i);
+                    self.feet[i].pitch += (tipped - self.feet[i].pitch).clamp(-30. * h, 30. * h);
                 }
             }
             let f = self.feet[i];
@@ -1278,7 +1344,7 @@ impl Person {
             -self.habit.toe_out
         };
         // The foot already points to where the body turns.
-        let turns = between(self.yaw, self.hips_aim()).clamp(-0.6, 0.6);
+        let turns = self.prep.angle(self.yaw, self.hips_aim()).clamp(-0.6, 0.6);
         let part = f.gone;
         let still = 1. - mix.iter().sum::<f64>().min(1.);
         f.yaw = f.from_yaw
@@ -1427,6 +1493,9 @@ impl Person {
             (false, false) => return [0.; 2],
             _ => {}
         }
+        if let Some(start) = self.prep.first {
+            return start.shares(self.run);
+        }
         if moving && self.spring.is_none() && a.time != b.time && a.time.min(b.time) < 0.5 {
             let fresh = smooth(a.time.min(b.time) / (gait.contact - gait.step).max(0.05));
             return if a.time < b.time {
@@ -1493,7 +1562,9 @@ impl Person {
             return kick(s.time, s.push, s.speed).clamp(0., self.build.legs * 1.1);
         }
         let crouch = 0.34 * (self.limbs.crouches() + self.brace_dip()).clamp(0., 1.);
-        if self.run && !self.hard && self.spring.is_none() {
+        // Lower the centre of mass on the approach to a stop or a cut.
+        let braking = 0.06 * self.prep.braking;
+        if self.run && !both && !self.hard && self.spring.is_none() {
             let f = self
                 .feet
                 .iter()
@@ -1503,13 +1574,23 @@ impl Person {
             let part = (PI * f.time / gait.contact).sin();
             let low = (floor + reach(self.habit.front_run * gait.contact * speed)
                 - 0.05 * part
+                - braking
                 - self.hip[1])
                 .clamp(-0.1, 0.2);
             let air = (gait.step - gait.contact).max(0.08);
-            return kick(f.time, gait.contact, gait.leap(g) + low / air).clamp(0., strong * 1.3);
+            let rate = if low < 0. && (self.prep.braking > 0.05 || self.prep.launch > 0.) {
+                low / gait.step.max(0.28)
+            } else {
+                low / air
+            };
+            let launch = 0.30 * self.prep.launch;
+            return kick(f.time, gait.contact, gait.leap(g) + rate + launch)
+                .clamp(0., strong * 1.3);
         }
         let dip = if self.spring.is_some() && !self.intent.crouch {
             0.24
+        } else if self.prep.first.is_some() && self.run {
+            0.075
         } else {
             0.
         };
@@ -1529,7 +1610,8 @@ impl Person {
         let quick = if part < 1. { TAU / gait.step } else { 0. };
         // Somebody who stands still straightens their knees.
         let tall = 0.012 + 0.004 * smooth(self.rest);
-        let usual = self.level + low + tall + 0.5 * rise * (1. - cos) - crouch - dip;
+        let usual =
+            self.level + low + tall + 0.5 * rise * (1. - cos) - crouch - dip - 0.5 * braking;
         let (mut to, mut reaches) = (usual, f64::MAX);
         for f in &self.feet {
             if !f.down {
@@ -1573,7 +1655,10 @@ impl Person {
 
     /// Acceleration along the ground that the legs try to give.
     fn ask(&self, rel: [f64; 2], speed: f64) -> [f64; 2] {
-        let stands = self.wish[0].hypot(self.wish[1]) < 0.02 && speed < self.habit.stands;
+        let both = self.feet.iter().all(|f| f.down);
+        let stands = self.wish[0].hypot(self.wish[1]) < 0.02
+            && speed < self.habit.stands
+            && (self.prep.braking < 0.04 || both && self.prep.braking < 0.12);
         let soon = if stands { 0.08 } else { 0.12 };
         let wish = if stands { self.gather() } else { self.wish };
         let mut a = [0, 1].map(|k| (wish[k] - self.drift[k] - rel[k]) / soon);
@@ -1581,11 +1666,23 @@ impl Person {
         let (blow, wade, _) = self.around();
         a[0] -= (blow[0] + wade[0]) / self.mass();
         a[1] -= (blow[2] + wade[2]) / self.mass();
-        let (most, top) = (self.build.drive, self.build.fades.max(self.build.run));
+        let launching = self.run && (self.prep.first.is_some() || self.prep.launch > 0.);
+        let (most, top) = (
+            self.build.drive * if launching { 1.22 } else { 1. },
+            self.build.fades.max(self.build.run),
+        );
         if speed > 0.1 {
             let dir = [rel[0] / speed, rel[1] / speed];
             let along = a[0] * dir[0] + a[1] * dir[1];
-            let room = most * (1. - speed / top).max(0.);
+            // The first steps lean into the run and lose less of the push.
+            let loses = if launching {
+                0.7
+            } else if self.prep.first.is_some() {
+                0.
+            } else {
+                1.
+            };
+            let room = most * (1. - loses * speed / top).max(0.);
             if along > room {
                 a = [0, 1].map(|k| a[k] + (room - along) * dir[k]);
             }
@@ -1594,12 +1691,15 @@ impl Person {
                 a = [0, 1].map(|k| a[k] - (brake + along) * dir[k]);
             }
         }
-        limit(a, most)
+        self.brake_to_turn(rel, speed, limit(a, most))
     }
 
     /// Hardest stop at a speed, m/s².
     fn stops(&self, speed: f64) -> f64 {
-        (self.habit.brake - self.habit.fades * speed).max(2.)
+        // Whoever turns keeps the feet under them for the way back.
+        let stays = self.wish[0].hypot(self.wish[1]) < 0.02;
+        let digs = if stays { 0.95 } else { 0.18 };
+        (self.habit.brake + digs * self.prep.braking - self.habit.fades * speed).max(2.)
     }
     /// Velocity with which somebody who stands brings the body over the feet, or to
     /// where it will be between them when the stride is closed.
@@ -1658,10 +1758,22 @@ impl Person {
         }
         let back = scale(force, -h);
         self.books.feet = sub(self.books.feet, back);
+        let heel = self.heel(self.feet[i].yaw);
         let f = &mut self.feet[i];
         match f.deck {
-            Some((d, _)) => self.decks[d].push(f.at, back, self.origin, ahead),
+            Some((d, _)) => {
+                if heel == 0. {
+                    self.decks[d].push(f.at, back, self.origin, ahead);
+                    return;
+                }
+                let [x, z] = heading(f.yaw);
+                let n = f.normal;
+                let forward = unit_or(sub([x, 0., z], scale(n, x * n[0] + z * n[2])), [x, 0., z]);
+                let at = add(f.at, scale(forward, -2. * heel * footing::HALVES));
+                self.decks[d].push(at, back, self.origin, ahead);
+            }
             None => {
+                f.heel += heel * f.load * h;
                 f.given = add(f.given, back);
                 f.pressed += f.load * h;
             }
@@ -1672,7 +1784,11 @@ impl Person {
     fn press(&mut self, ground: &mut dyn Ground, dt: f64) {
         for i in 0..2 {
             let f = &mut self.feet[i];
-            let (given, pressed) = (std::mem::take(&mut f.given), std::mem::take(&mut f.pressed));
+            let (given, pressed, heel) = (
+                std::mem::take(&mut f.given),
+                std::mem::take(&mut f.pressed),
+                std::mem::take(&mut f.heel),
+            );
             if pressed <= 0. {
                 continue;
             }
@@ -1682,8 +1798,10 @@ impl Person {
             let across = cross(n, forward);
             // Heel and ball together. Soft ground keeps the deepest that it was pressed, and
             // one after the other would leave a ridge between them.
-            let (load, given) = (0.5 * pressed / dt, scale(given, 0.5));
+            let heel = heel / pressed;
             for toes in [false, true] {
+                let share = if toes { 0.5 - heel } else { 0.5 + heel };
+                let (load, given) = (share * pressed / dt, scale(given, share));
                 let off = if toes {
                     footing::HALVES
                 } else {

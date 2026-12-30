@@ -311,6 +311,11 @@ impl Since {
         Some((clock.to_bits(), self.gave.to_bits()))
     }
 
+    /// Ground as authored (no weather has touched it yet).
+    pub(crate) fn is_raw(&self) -> bool {
+        matches!(self.until, Until::Start)
+    }
+
     /// Ground as authored.
     fn new(lies: Arc<[Lie]>) -> Self {
         let (mean, until) = (Lie::mean(&lies), Until::Start);
@@ -632,6 +637,10 @@ impl Weathering {
     pub fn since(&self, cells: &[(GroundCell, [f32; 2])]) -> Since {
         Since::new(cells.iter().map(|(c, rise)| Lie::new(c, *rise)).collect())
     }
+    /// Bit representation of the current weather clock, used to detect weather updates.
+    pub(crate) fn clock_bits(&self) -> u64 {
+        self.now.clock().to_bits()
+    }
     /// Catch an observer's cached tile up once before the first load on it.
     pub(super) fn join_if_due(&self, t: &mut Patch) {
         if !matches!(t.sky.as_ref().map(|s| &s.until), Some(Until::At(then, _)) if then.is(&self.now))
@@ -645,6 +654,9 @@ impl Weathering {
         let Some(mut since) = t.sky.take() else {
             return;
         };
+        if !t.altered {
+            t.untouched = None;
+        }
         let (mut turn, mut gave) = (since.until(self.today()), 0.);
         for (i, c) in (&mut t.data).into_iter().enumerate() {
             gave += turn.catch_up(i, c).gave;
@@ -872,6 +884,9 @@ impl Patch {
             runs,
             soil,
         });
+        if !self.altered {
+            self.untouched = None;
+        }
         for i in 0..self.data.len() {
             self.transform(i, |leaf, k| {
                 let was = *leaf;
