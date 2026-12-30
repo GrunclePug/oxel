@@ -804,6 +804,69 @@ fn gravel_strews_graded_stones_on_shoulders_and_leaves_sand_mud_and_asphalt_bare
     );
 }
 
+/// On a mixed gravel/sand boundary (like the west sand strip on the Grounds at `x = 1.5 m`),
+/// bilinear interpolation across cell posts must never place stones on the dry-sand side.
+#[test]
+fn mixed_gravel_and_sand_tile_keeps_stones_out_of_sand() {
+    let bare = Site {
+        grown: Some([0.; 4]),
+        ..LOAM
+    };
+    let gravel = Site {
+        soil: [0.88, 0.10, 0.02, 0.],
+        moisture: 0.08,
+        trodden: 0.72,
+        ..bare
+    };
+    let sand = Site {
+        soil: [0.003, 0.969, 0.028, 0.],
+        moisture: 0.08,
+        ..bare
+    };
+    let boundary_x = 1.5;
+    let site_at = |loc: Location| {
+        let [x, _, _] = loc.relative_to(Location::ZERO);
+        if x < boundary_x { gravel } else { sand }
+    };
+    let ask = Lay {
+        seed: 11,
+        site: &site_at,
+        stems: &[],
+        season: Season::Summer,
+        keep: &|_| 1.,
+    };
+    let side = SIDE as f64 * oxel_ground::CELL;
+    let mut on_gravel = 0usize;
+    let mut in_sand = Vec::new();
+    for tz in 2..19 {
+        for p in lay([0, tz], &ask) {
+            if !matches!(
+                Kind::ALL[usize::from(p.looks[0])],
+                Kind::StoneA | Kind::StoneB | Kind::StoneC
+            ) {
+                continue;
+            }
+            let x = f64::from(p.at[0]) / 65536. * side;
+            let z = tz as f64 * side + f64::from(p.at[1]) / 65536. * side;
+            if x >= boundary_x {
+                in_sand.push((tz, x, z, p.looks[2]));
+            } else {
+                on_gravel += 1;
+            }
+        }
+    }
+    assert!(
+        on_gravel > 100,
+        "expected gravel stones on x < {boundary_x}, got {on_gravel}"
+    );
+    assert!(
+        in_sand.is_empty(),
+        "found {} stones intruding into dry sand (x >= {boundary_x}), first: {:?}",
+        in_sand.len(),
+        in_sand.first()
+    );
+}
+
 #[test]
 fn bracken_uses_sourced_fronds_and_keeps_cuts_ordered() {
     let models = Models::get();
