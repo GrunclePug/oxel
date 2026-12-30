@@ -10,6 +10,14 @@ fn centre_depth(z:vec4f)->f32 {
     let mean=dot(z,vec4f(0.25));
     let bend=abs(near+far-2.*mean);
     let spread=near-far;
-    let plane=far>0.98*near && bend<0.1*spread+5e-6*near;
-    return select(near,mean,plane);
+    // Near the horizon even a flat bed can span more than 2% of the
+    // distance. Check the slope against the neighbouring pixel. Across
+    // the four corners of the rotated sample square a plane spans
+    // between sqrt(5)/4 and sqrt(10)/4 of one pixel's steepest rise.
+    // A silhouette split two samples to two also has zero bend, but
+    // changes the mean by at most half its jump to either neighbour.
+    let slope=vec2f(dpdxFine(mean),dpdyFine(mean));
+    let rise2=dot(slope,slope);
+    let plane=far>0.98*near || (far>0. && spread*spread<=rise2 && rise2<=4.*spread*spread);
+    return select(near,mean,plane && bend<0.1*spread+5e-6*near);
 }

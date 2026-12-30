@@ -1817,3 +1817,115 @@ fn a_tank_wall_does_not_tilt_the_floor() {
         );
     }
 }
+
+/// At road height the four samples of the bed can differ in reciprocal
+/// depth by much more than a shallow sheet separates it from the surface.
+/// Turn and move past a single sheet, with a dry screen standing in it.
+#[test]
+fn a_distant_shallow_sheet_stays_in_front_of_its_bed() {
+    let mut stage = pool(0.12);
+    let blue = Style {
+        // Reverse Z (NEAR = 0.01): fence at ~28 m has z ≈ 3.56e-4, bed beyond
+        // 80 m has z <= 1.25e-4. A silhouette pixel that averages fence and
+        // distant bed lands strictly in (1.5e-4, 3.2e-4) and lights red.
+        finish: "fn style_finish(uv:vec2f)->vec3f {
+            let z=behind_depth(uv);
+            let leaked=z>1.5e-4 && z<3.2e-4;
+            return vec3f(select(0.,1.,leaked),select(0.,1.,z>=3.2e-4),behind_at(uv).b);
+        }"
+        .into(),
+        ..water_chart("fn style_water(w:Water)->vec3f {return vec3f(0.,0.,1.);}")
+    };
+    stage.renderer.set_style(&stage.gpu, blue, &mut ()).unwrap();
+    let mut fence = mark(&stage, 2., [-1., 8.], 20.);
+    let (mut checked, mut lost, mut dry, mut covered, mut changed) = (0, 0, 0, 0, 0);
+    let (mut edge, mut edge_leaked) = (0, 0);
+    let mut previous: Option<(image::RgbaImage, oxel_ground_render::camera::Lens)> = None;
+    for i in 0..6 {
+        let progress = f64::from(i);
+        let pitch = 0.025 + 0.0015 * progress;
+        let camera = Orbit {
+            target: Location::new(0.3 * progress, 4. - 8. * pitch.sin(), 0.),
+            yaw: 0.006 * progress,
+            ..view(pitch, 8.)
+        };
+        let (image, lens) =
+            draw_settings(&mut stage, &camera, SIZE, Settings::default(), &mut fence);
+        // The mesh and the water pass must agree, even when the slope
+        // across a pixel is greater than the water depth.
+        for distance in [50., 100., 200., 400.] {
+            let at = Location::new(-8., 0., distance);
+            let [level, depth] = stage.mesh.water_depth_at(at).unwrap();
+            assert!(
+                level.abs() < 1e-4 && depth > 0.11,
+                "{distance}: {level}, {depth}"
+            );
+        }
+        for (x, y, colour) in image.enumerate_pixels() {
+            let (from, ray) = lens.ray([f64::from(x) + 0.5, f64::from(y) + 0.5]);
+            if ray.y >= 0. {
+                continue;
+            }
+            let along = -from.local[1] / ray.y;
+            if !(50.0..450.).contains(&along) {
+                continue;
+            }
+            let [ox, _, oz] = from.relative_to(Location::ZERO);
+            let cross = (ox + (20. - oz) * ray.x / ray.z).abs();
+            let water = colour[2] > 160;
+            // Check mixed silhouette pixels along the vertical fence edge
+            // against distant bed (along >= 80 m) so `centre_depth` must keep
+            // foreground `near` rather than averaging across the discontinuity.
+            if along >= 80. && (1.85..=2.15).contains(&cross) {
+                edge += 1;
+                edge_leaked += usize::from(colour[0] > 160);
+            }
+            // Exclude the one pixel that can contain both the fence and the sheet.
+            if cross < 1.9 {
+                dry += 1;
+                covered += usize::from(water);
+            } else if cross > 2.1 {
+                checked += 1;
+                lost += usize::from(!water);
+                // Leave room for the motion of the fence in the preceding view.
+                if cross > 2.5
+                    && let Some((before, old)) = &previous
+                {
+                    let at = from.translated((ray * along).to_array());
+                    let Some(p) =
+                        project_px(old.view_proj_f64, at.relative_to(old.anchor).into(), SIZE)
+                    else {
+                        continue;
+                    };
+                    if p.x >= 0.
+                        && p.y >= 0.
+                        && let Some(pixel) = before.get_pixel_checked(p.x as u32, p.y as u32)
+                    {
+                        changed += usize::from(water != (pixel[2] > 160));
+                    }
+                }
+            }
+        }
+        if let Some(dir) = std::env::var_os("OXEL_WATER_VIEW") {
+            image
+                .save(std::path::Path::new(&dir).join(format!("sheet-{i}.png")))
+                .unwrap();
+        }
+        previous = Some((image, lens));
+    }
+    println!(
+        "{lost}/{checked} missing, {changed} changed, {covered}/{dry} over the fence, {edge_leaked}/{edge} silhouette depths leaked"
+    );
+    assert!(
+        checked > 20_000 && lost < checked / 100 && changed < checked / 100,
+        "lost {lost}/{checked}, changed {changed}"
+    );
+    assert!(
+        dry > 500 && covered == 0,
+        "water covered {covered}/{dry} fence pixels"
+    );
+    assert!(
+        edge > 40 && edge_leaked == 0,
+        "silhouette depth leaked on {edge_leaked}/{edge} fence-edge pixels"
+    );
+}
