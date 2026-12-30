@@ -478,9 +478,12 @@ mod mud_trucks {
     }
 
     /// Climbs that spend time breaking out of their starting rut depend on where
-    /// the tyres sit within one cell. Require every start to climb and compare
-    /// the three-start cell-phase median to five percent against 60 Hz.
-    fn check_median(
+    /// the tyres sit within one cell. The six-wheeler scatters by 0.4 to 0.7 m of
+    /// 10 m over the starts at any rate, too much for a few of them to tell the
+    /// rates apart. Require every start to climb, and the means over nine starts
+    /// to agree to five percent, or to twice the error that this scatter leaves
+    /// in them if that is more.
+    fn check_mean(
         build: Arc<Build>,
         tyre: RigTyre,
         grade: f64,
@@ -488,24 +491,35 @@ mod mud_trucks {
         distance: std::ops::Range<f64>,
         progress: std::ops::Range<f64>,
     ) {
-        let ways = [30, 60, 144].map(|hz| {
-            let mut distances = [-1., 0., 1.].map(|phase| {
-                let z = phase * oxel_ground::CELL / 3.;
-                let (way, last) = drive(build.clone(), tyre, grade, water, hz, z);
-                assert!(
-                    distance.contains(&way) && progress.contains(&last),
-                    "{} {hz} Hz z={z}: {way}, {last}",
-                    build.name
-                );
-                way
-            });
-            distances.sort_by(f64::total_cmp);
-            distances[1]
+        const STARTS: u32 = 9;
+        let n = f64::from(STARTS);
+        let climb = &|hz| {
+            let ways: Vec<f64> = (0..STARTS)
+                .map(|k| {
+                    let z = ((f64::from(k) + 0.5) / n - 0.5) * oxel_ground::CELL;
+                    let (way, last) = drive(build.clone(), tyre, grade, water, hz, z);
+                    assert!(
+                        distance.contains(&way) && progress.contains(&last),
+                        "{} {hz} Hz z={z}: {way}, {last}",
+                        build.name
+                    );
+                    way
+                })
+                .collect();
+            let mean = ways.iter().sum::<f64>() / n;
+            let spread = ways.iter().map(|w| (w - mean).powi(2)).sum::<f64>() / (n - 1.);
+            (mean, spread / n)
+        };
+        let runs = std::thread::scope(|scope| {
+            [30, 60, 144]
+                .map(|hz| scope.spawn(move || climb(hz)))
+                .map(|run| run.join().expect("every start climbs"))
         });
-        for way in ways {
+        let (middle, error) = runs[1];
+        for (mean, own) in runs {
             assert!(
-                (way - ways[1]).abs() < 0.05 * ways[1],
-                "{}: {ways:?}",
+                (mean - middle).abs() < (0.05 * middle).max(2. * (own + error).sqrt()),
+                "{}: {runs:?}",
                 build.name
             );
         }
@@ -540,7 +554,7 @@ mod mud_trucks {
     }
     #[test]
     fn six_driven_wheels_pull_through_on_all_terrain_tyres() {
-        check_median(
+        check_mean(
             aired_down(),
             RigTyre::AllTerrain,
             0.14,
@@ -563,7 +577,7 @@ mod mud_trucks {
     #[test]
     fn pickup_lug_climb_agrees_across_rates() {
         // GrunclePug/oxel#120.
-        check_median(fleet::pickup(), RigTyre::Mud, 0.14, 0., 12.0..20., 4.5..10.);
+        check_mean(fleet::pickup(), RigTyre::Mud, 0.14, 0., 12.0..20., 4.5..10.);
     }
     #[test]
     fn six_wheeler_climbs_on_open_lugs() {
