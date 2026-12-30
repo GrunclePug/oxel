@@ -2627,3 +2627,124 @@ fn pixels_beyond_reach_keep_loaded_colour_in_half_res() {
         "pixel beyond view.reach must preserve loaded distant colour (0.2, 0.3, 0.4), got {beyond:?}"
     );
 }
+
+#[test]
+fn half_res_direct_binds_caller_material_buffer_for_mask() {
+    let Some((device, queue)) = card() else {
+        return;
+    };
+    const W: u32 = 8;
+    const H: u32 = 8;
+    const MASK_USES_MATERIALS: &str = "
+@group(0) @binding(5) var<storage, read> colours: array<vec4f>;
+fn surface(hit: RayIntersection, p: vec3f, incoming: vec3f) -> Surface {
+    return Surface(vec3f(0., 1., 0.), colours[hit.instance_custom_data].rgb);
+}
+fn mask(dice: f32) -> u32 { return u32(colours[0].x); }
+";
+    let extent = Extent3d {
+        width: W,
+        height: H,
+        depth_or_array_layers: 1,
+    };
+    let mut paint = oxel_path::Surfaces::new(&device);
+    let mut cmd = device.create_command_encoder(&Default::default());
+    paint.prepare(&device, &mut cmd);
+    let tlas = device.create_tlas(&CreateTlasDescriptor {
+        label: None,
+        flags: AccelerationStructureFlags::empty(),
+        update_mode: AccelerationStructureUpdateMode::Build,
+        max_instances: 1,
+    });
+    cmd.build_acceleration_structures([], [&tlas]);
+    let make_tex = |format, sample_count| {
+        device.create_texture(&TextureDescriptor {
+            label: None,
+            size: extent,
+            mip_level_count: 1,
+            sample_count,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+    };
+    let depth = make_tex(TextureFormat::Depth32Float, 1).create_view(&Default::default());
+    let normals = make_tex(TextureFormat::Rgba16Float, 1).create_view(&Default::default());
+    let albedo = make_tex(TextureFormat::Rgba16Float, 1).create_view(&Default::default());
+    let motion = make_tex(TextureFormat::Rg32Float, 1).create_view(&Default::default());
+    let spare = make_tex(TextureFormat::Rgba16Float, 1).create_view(&Default::default());
+    let cov_c = make_tex(TextureFormat::Rgba16Float, 4).create_view(&Default::default());
+    let cov_z = make_tex(TextureFormat::Depth32Float, 4).create_view(&Default::default());
+    let output = make_tex(TextureFormat::Rgba16Float, 1).create_view(&Default::default());
+    let materials = device.create_buffer_init(&util::BufferInitDescriptor {
+        label: None,
+        usage: BufferUsages::STORAGE,
+        contents: bytemuck::cast_slice(&[255_f32, 0., 0., 0.]),
+    });
+    queue.submit([cmd.finish()]);
+    // Creating Bounce::combined_half and running two frames (both parities) must validate
+    // when the caller's `mask()` reads binding 5 (`colours`).
+    let mut bounce = Bounce::combined_half(
+        &device,
+        Scene {
+            instances: &tlas,
+            materials: &materials,
+            depth: &depth,
+            normals: &normals,
+            albedo: &albedo,
+        },
+        MASK_USES_MATERIALS,
+        oxel_path::Guides {
+            motion: Some((&motion, [W, H])),
+            paint: &paint,
+            colour: &cov_c,
+            depth: &cov_z,
+        },
+        &spare,
+        None,
+    );
+    let clip = [
+        [1., 0., 0., 0.],
+        [0., 0., 1., 0.],
+        [0., 1., 0., 0.],
+        [0., 0.5, 0., 1.],
+    ];
+    let inverse = [
+        [1., 0., 0., 0.],
+        [0., 0., 1., 0.],
+        [0., 1., 0., 0.],
+        [0., -0.5, 0., 1.],
+    ];
+    for _ in 0..2 {
+        let mut cmd = device.create_command_encoder(&Default::default());
+        let mut pass = bounce.filter().unwrap().begin(&mut cmd, &output, None);
+        bounce.frame(
+            &queue,
+            &mut pass,
+            View {
+                clip,
+                inverse,
+                eye: [0., 2., 0.],
+                reach: 16.,
+                sun: [0., 1., 0.],
+                seed: 0,
+                direct: [std::f32::consts::PI; 3],
+                samples: 1,
+                diffuse: [std::f32::consts::PI; 3],
+                bias: 0.01,
+            },
+            oxel_path::Motion {
+                previous: Some(clip),
+                jitter: [0.; 2],
+                render_per_output: [1.; 2],
+            },
+        );
+        drop(pass);
+        for stage in bounce.filter().unwrap().stages(&output) {
+            stage.draw(&mut cmd, None);
+        }
+        queue.submit([cmd.finish()]);
+    }
+    device.poll(PollType::wait_indefinitely()).expect("poll");
+}
