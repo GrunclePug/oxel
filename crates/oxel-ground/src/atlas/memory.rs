@@ -48,3 +48,11 @@ impl Atlas {
         Ok((self.dormant.clone(), self.reliefs.clone()))
     }
 }
+
+impl crate::Domain {
+    /// Cumulative wall time spent waiting on the ground store writer or
+    /// synchronous disk reads.
+    pub fn store_wait_time(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+}

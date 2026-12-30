@@ -143,8 +143,13 @@ const PAGE_CACHE_BYTES: usize = 4 * 1024 * 1024;
 const SLOT_INTERVAL: Duration = Duration::from_secs(1);
 // Generated columns kept for comparison across successive edits.
 const ORIGINAL_BYTES: usize = 96 << 20;
-// Cap on retired tiles staged in memory while the writer is busy or cooling.
+// Cap on retired tiles staged before merging a batch into `pending`.
 const STAGED_BYTES: usize = 32 << 20;
+// Hard cap on uncommitted staged + pending bytes before a tick may wait
+// for the disk. At 60–80 km/h on the Divide (~25 retiring tiles/s × ~72 KiB
+// ≈ 108–180 MiB/min), 512 MiB absorbs 3–5 minutes of a stalled disk
+// without blocking a simulation step.
+const HARD_PENDING_BYTES: usize = 512 << 20;
 
 struct State {
     pending: KeyMap<Tile>,
@@ -491,6 +496,8 @@ pub(super) struct Store {
     staged: KeyMap<Tile>,
     staged_bytes: usize,
     staged_limit: usize,
+    hard_limit: usize,
+    warned_limit: bool,
     // A coarse preview cannot reconstruct the onset of individual drips.
     // Keep a reference to the exact sheet for the duration of its heat row.
     held: KeyMap<Tile>,
@@ -501,6 +508,7 @@ pub(super) struct Store {
     reads: pump::Reads,
     stats: Loading,
     waits: Arc<std::sync::atomic::AtomicU64>,
+    wait_ns: std::sync::atomic::AtomicU64,
 }
 
 fn check_open(stop: &AtomicBool) -> io::Result<()> {
@@ -641,6 +649,8 @@ impl Store {
             staged: Default::default(),
             staged_bytes: 0,
             staged_limit: STAGED_BYTES,
+            hard_limit: HARD_PENDING_BYTES,
+            warned_limit: false,
             held: Default::default(),
             amounts,
             captured: Default::default(),
@@ -649,6 +659,7 @@ impl Store {
             reads,
             stats: Loading::default(),
             waits: Default::default(),
+            wait_ns: Default::default(),
         })
     }
 
@@ -656,10 +667,22 @@ impl Store {
         !self.reads.active.contains_key(&key)
     }
 
+    fn record_wait(&self, began: Instant) {
+        let ns = began.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        self.wait_ns.fetch_add(ns, Ordering::Relaxed);
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, State> {
+        let began = Instant::now();
+        let guard = self.writer.state.lock().expect("store lock");
+        self.record_wait(began);
+        guard
+    }
+
     /// Whether the background writer can start a new commit now without
     /// overwriting a still-pending snapshot or waiting out `SLOT_INTERVAL`.
     pub(super) fn writer_ready(&self) -> bool {
-        let state = self.writer.state.lock().expect("store lock");
+        let state = self.lock_state();
         state.error.is_some()
             || (!state.busy
                 && state.pending.is_empty()
@@ -667,7 +690,7 @@ impl Store {
     }
 
     fn writer_pending_bytes(&self) -> (bool, usize) {
-        let state = self.writer.state.lock().expect("store lock");
+        let state = self.lock_state();
         (!state.pending.is_empty(), state.pending_bytes)
     }
 
@@ -687,7 +710,7 @@ impl Store {
             return Ok(None);
         }
         {
-            let state = self.writer.state.lock().expect("store lock");
+            let state = self.lock_state();
             if let Some(t) = state.pending.get(&key) {
                 return Ok(Some(t.clone()));
             }
@@ -697,14 +720,30 @@ impl Store {
         }
         self.waits
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let began = Instant::now();
         let db = &self.writer.db;
-        let data = db.read_head_cube(address(key))?;
+        let data = match db.read_head_cube(address(key)) {
+            Ok(data) => data,
+            Err(error) => {
+                self.record_wait(began);
+                return Err(error);
+            }
+        };
         if data.is_empty() {
+            self.record_wait(began);
             return Ok(None);
         }
-        let tile = bands::decode(&self.writer.site, key, data)?;
+        let tile = match bands::decode(&self.writer.site, key, data) {
+            Ok(tile) => tile,
+            Err(error) => {
+                self.record_wait(began);
+                return Err(error);
+            }
+        };
         let mut state = self.writer.state.lock().expect("store lock");
         state.remember(key, &tile);
+        drop(state);
+        self.record_wait(began);
         Ok(Some(tile))
     }
 
@@ -758,8 +797,11 @@ impl Store {
             let was = self.amounts.insert(key, now).unwrap_or_default();
             ledger.change(was, now);
         }
+        let mut dropped = Vec::new();
         {
+            let began = Instant::now();
             let mut state = self.writer.state.lock().expect("store lock");
+            self.record_wait(began);
             state.ledger.include(ledger);
             if clock.is_some() {
                 self.clock = clock;
@@ -783,14 +825,18 @@ impl Store {
                 if let Some(old) = state.pending.insert(key, tile) {
                     state.pending_bytes = state.pending_bytes.saturating_sub(old.memory_bytes());
                     self.stats.merged += 1;
+                    dropped.push(old);
                 }
                 state.pending_bytes = state.pending_bytes.saturating_add(added);
             }
             // Keep subsequent edits in memory if this disk has failed.
             if state.error.is_some() {
+                drop(state);
+                drop(dropped);
                 return;
             }
         }
+        drop(dropped);
         match self
             .tx
             .as_ref()
@@ -800,22 +846,25 @@ impl Store {
             Ok(()) => {}
             Err(mpsc::TrySendError::Full(_)) => self.stats.coalesced += 1,
             Err(mpsc::TrySendError::Disconnected(_)) => self
-                .writer
-                .state
-                .lock()
-                .expect("store lock")
+                .lock_state()
                 .fail(io::Error::other("ground writer exited")),
         }
     }
 
     fn flush(&self) -> io::Result<()> {
+        let began = Instant::now();
         self.waits
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
-        self.send(Work::Flush(tx))?;
-        rx.recv()
-            .map_err(|_| io::Error::other("ground writer exited"))?;
-        self.writer.state.lock().expect("store lock").check()
+        let result = self
+            .send(Work::Flush(tx))
+            .and_then(|()| {
+                rx.recv()
+                    .map_err(|_| io::Error::other("ground writer exited"))
+            })
+            .and_then(|()| self.writer.state.lock().expect("store lock").check());
+        self.record_wait(began);
+        result
     }
 }
 
@@ -1096,12 +1145,21 @@ impl Atlas {
             store.stats.save_time += start.elapsed();
             return;
         }
-        // When a slow disk lets staged or pending tiles reach the byte cap
-        // while a previous batch is still queued in `pending`, drain that
-        // pending batch before publishing another so uncommitted memory stays
-        // bounded (including when a periodic cloud save fires mid-stall).
+        // Below the hard cap, merge staged tiles into `pending` without
+        // waiting for the disk. Only wait at the hard cap so a permanently
+        // stalled disk cannot exhaust memory.
         let (has_pending, pending_bytes) = store.writer_pending_bytes();
-        if !ready && has_pending && (over_limit || pending_bytes >= store.staged_limit) {
+        let projected = pending_bytes
+            .saturating_add(store.staged_bytes)
+            .saturating_add(retiring_bytes);
+        if !ready && has_pending && projected >= store.hard_limit {
+            if !store.warned_limit {
+                store.warned_limit = true;
+                eprintln!(
+                    "Ground store reached {:.1} MiB hard limit while writer is busy; waiting for disk",
+                    store.hard_limit as f64 / (1 << 20) as f64
+                );
+            }
             let _ = store.flush();
         }
         let live = self.changed_slots(candidates);
@@ -1649,6 +1707,14 @@ impl crate::Domain {
 
     pub fn store_enabled(&self) -> bool {
         self.bed.map.store.is_some()
+    }
+
+    /// Cumulative wall time spent waiting on the ground store writer or
+    /// synchronous disk reads.
+    pub fn store_wait_time(&self) -> Duration {
+        self.bed.map.store.as_ref().map_or(Duration::ZERO, |s| {
+            Duration::from_nanos(s.wait_ns.load(Ordering::Relaxed))
+        })
     }
 
     /// Wait for a durable root including edits under the player.
@@ -2961,9 +3027,133 @@ fn killing_between_staging_and_publishing_keeps_balanced_disk_and_publishes_afte
 }
 
 #[test]
-fn staged_retirements_bound_memory_when_writer_stalls() -> io::Result<()> {
+fn staged_retirements_merge_without_waiting_while_disk_stalls() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("bounded");
+    let path = dir.path().join("no-wait-stall");
+    let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column {
+        water_level: Some(1.),
+        ..Default::default()
+    }));
+    let mut map = Atlas::new(site.clone());
+    map.store = Some(Store::open(site.clone(), &path, 3, 2, 1)?);
+    let writer = map.store.as_ref().unwrap().writer.clone();
+
+    let make = |x: i128| {
+        let mut t = Patch::new([x, 0], &site, 0);
+        t.data[0].layer.bed -= 0.01 * (x as f64 + 1.);
+        t.data[0].sync();
+        ([x, 0], Archive::exact(&mut t))
+    };
+    let one_bytes = make(0).1.memory_bytes();
+    assert!(one_bytes > 0);
+    {
+        let store = map.store.as_mut().unwrap();
+        store.staged_limit = one_bytes * 3;
+        store.hard_limit = one_bytes * 32;
+    }
+
+    // Hold the disk gate across both `staged_limit` cycles (with a bounded
+    // safety timeout so a blocking regression fails quickly without deadlocking).
+    // Every `sleep_tiles` call must merge into `pending` without waiting.
+    const SAFETY_HOLD: Duration = Duration::from_secs(2);
+    const MAX_NONBLOCKING: Duration = Duration::from_millis(200);
+    let (locked_tx, locked_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let writer_bg = writer.clone();
+    let holder = thread::spawn(move || {
+        let _hold = writer_bg.disk.lock().unwrap();
+        let _ = locked_tx.send(());
+        let _ = release_rx.recv_timeout(SAFETY_HOLD);
+    });
+    locked_rx.recv().unwrap();
+    {
+        let mut state = writer.state.lock().unwrap();
+        state.busy = true;
+        state.next_due = Some(Instant::now() + Duration::from_secs(60));
+    }
+
+    // First cycle: tiles 0..=2 hit `staged_limit` and publish into empty `pending`.
+    for x in 0..=2 {
+        let began = Instant::now();
+        map.sleep_tiles(vec![make(x)], false);
+        assert!(
+            began.elapsed() < MAX_NONBLOCKING,
+            "tile {x} waited {:?} while disk gate was held",
+            began.elapsed()
+        );
+    }
+    {
+        let store = map.store.as_ref().unwrap();
+        assert!(store.staged.is_empty());
+        assert_eq!(store.waits.load(Ordering::Relaxed), 0);
+        assert_eq!(writer.state.lock().unwrap().pending.len(), 3);
+    }
+
+    // Second cycle: `pending` is non-empty and the disk gate is still held.
+    // Also transfer water across a retiring-to-live border so both sides must
+    // merge into the same pending root with zero waits.
+    let live_slot = map.ensure([6, 0], 0);
+    map.patches[live_slot].data[0].env.water.depth += 0.125;
+    map.patches[live_slot].touch_water(1, CellMask::ALL);
+    let mut border = Patch::new([5, 0], &site, 0);
+    border.data[15].env.water.depth -= 0.125;
+    border.data[15].sync();
+    let border_archive = Archive::exact(&mut border);
+
+    let mut worst_call = Duration::ZERO;
+    for (key, archive) in [make(3), make(4), ([5, 0], border_archive)] {
+        let began = Instant::now();
+        map.sleep_tiles(vec![(key, archive)], false);
+        worst_call = worst_call.max(began.elapsed());
+    }
+    assert!(
+        worst_call < MAX_NONBLOCKING,
+        "sleep_tiles below hard_limit blocked for {worst_call:?} (disk held up to {SAFETY_HOLD:?})"
+    );
+    {
+        let store = map.store.as_ref().unwrap();
+        assert!(store.staged.is_empty());
+        assert_eq!(store.staged_bytes, 0);
+        assert_eq!(store.waits.load(Ordering::Relaxed), 0);
+        assert!(!store.warned_limit);
+        let state = writer.state.lock().unwrap();
+        assert_eq!(state.pending.len(), 7);
+        assert!(state.pending.contains_key(&[5, 0]));
+        assert!(state.pending.contains_key(&[6, 0]));
+    }
+    writer.state.lock().unwrap().busy = false;
+    let _ = release_tx.send(());
+    holder.join().unwrap();
+
+    // The slot opens again only when the last handle to its database is gone.
+    drop(writer);
+    map.finish_store();
+    let reopened = Store::open(site, &path, 3, 2, 1)?;
+    let mut water_delta = 0.;
+    for x in 0..=6 {
+        let saved = reopened
+            .read([x, 0])?
+            .expect("every merged tile durable");
+        if x <= 4 {
+            let bed = saved.archive.as_ref().unwrap().exact.as_ref().unwrap().data[0]
+                .layer
+                .bed;
+            assert!((bed + 0.01 * (x as f64 + 1.)).abs() < 1e-12);
+        } else {
+            water_delta += saved.difference().water_m3;
+        }
+    }
+    assert!(
+        water_delta.abs() < 1e-12,
+        "border transfer across merged batch must close: {water_delta}"
+    );
+    Ok(())
+}
+
+#[test]
+fn staged_retirements_wait_only_at_hard_pending_limit() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("hard-limit");
     let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column::default()));
     let mut map = Atlas::new(site.clone());
     map.store = Some(Store::open(site.clone(), &path, 3, 2, 1)?);
@@ -2977,10 +3167,13 @@ fn staged_retirements_bound_memory_when_writer_stalls() -> io::Result<()> {
     };
     let one_bytes = make(0).1.memory_bytes();
     assert!(one_bytes > 0);
-    map.store.as_mut().unwrap().staged_limit = one_bytes * 3;
+    {
+        let store = map.store.as_mut().unwrap();
+        store.staged_limit = one_bytes * 2;
+        store.hard_limit = one_bytes * 6;
+    }
 
-    // Part A: writer is busy with an empty pending table. Staging buffers up
-    // to the limit and then publishes into pending with zero disk wait.
+    const HOLD: Duration = Duration::from_millis(120);
     let (locked_tx, locked_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let writer_bg = writer.clone();
@@ -2995,46 +3188,59 @@ fn staged_retirements_bound_memory_when_writer_stalls() -> io::Result<()> {
         state.busy = true;
         state.next_due = Some(Instant::now() + Duration::from_secs(60));
     }
-    map.sleep_tiles(vec![make(0)], false);
-    map.sleep_tiles(vec![make(1)], false);
-    {
-        let store = map.store.as_ref().unwrap();
-        assert_eq!(store.staged.len(), 2);
-        assert!(store.staged_bytes >= one_bytes * 2 && store.staged_bytes < store.staged_limit);
-        assert_eq!(store.waits.load(Ordering::Relaxed), 0);
+
+    // Two full `staged_limit` merges (4 tiles in `pending`) stay below `hard_limit`
+    // and never wait.
+    for x in 0..=3 {
+        let began = Instant::now();
+        map.sleep_tiles(vec![make(x)], false);
+        assert!(began.elapsed() < HOLD / 2);
     }
-    // Third tile hits `staged_limit`: publishes into empty `pending` without waiting.
-    map.sleep_tiles(vec![make(2)], false);
     {
         let store = map.store.as_ref().unwrap();
-        assert!(store.staged.is_empty());
-        assert_eq!(store.staged_bytes, 0);
         assert_eq!(store.waits.load(Ordering::Relaxed), 0);
-        assert_eq!(writer.state.lock().unwrap().pending.len(), 3);
+        assert!(!store.warned_limit);
+        assert_eq!(writer.state.lock().unwrap().pending.len(), 4);
     }
 
-    // Part B: pending is now non-empty while the disk is still held by the
-    // stalled writer. Retiring another full limit backpressures once to drain
-    // pending and keep staged bytes bounded, losing no tile.
-    map.sleep_tiles(vec![make(3)], false);
+    // Tile 4 stages (projected = 5 < 6). Tile 5 hits `hard_limit` (projected = 6):
+    // `save_tiles` logs once and blocks on `store.flush()` for the fixed disk hold.
     map.sleep_tiles(vec![make(4)], false);
-    assert_eq!(map.store.as_ref().unwrap().staged.len(), 2);
+    assert_eq!(map.store.as_ref().unwrap().waits.load(Ordering::Relaxed), 0);
     writer.state.lock().unwrap().busy = false;
     let waits = map.store.as_ref().unwrap().waits.clone();
+    let done = Arc::new(AtomicBool::new(false));
+    let done_bg = done.clone();
     let releaser = thread::spawn(move || {
-        while waits.load(Ordering::Relaxed) == 0 {
+        while waits.load(Ordering::Relaxed) == 0 && !done_bg.load(Ordering::Relaxed) {
             thread::yield_now();
+        }
+        if waits.load(Ordering::Relaxed) > 0 {
+            thread::sleep(HOLD);
         }
         let _ = release_tx.send(());
     });
+    let began = Instant::now();
     map.sleep_tiles(vec![make(5)], false);
+    let waited = began.elapsed();
+    done.store(true, Ordering::Relaxed);
     releaser.join().unwrap();
     holder.join().unwrap();
+
+    assert!(
+        waited >= HOLD - Duration::from_millis(20),
+        "hard-limit flush should wait for the {HOLD:?} disk hold, took {waited:?}"
+    );
     {
         let store = map.store.as_ref().unwrap();
         assert!(store.staged.is_empty());
-        assert_eq!(store.staged_bytes, 0);
-        assert!(store.waits.load(Ordering::Relaxed) >= 1);
+        assert_eq!(store.waits.load(Ordering::Relaxed), 1);
+        assert!(store.warned_limit);
+        let recorded = Duration::from_nanos(store.wait_ns.load(Ordering::Relaxed));
+        assert!(
+            recorded >= HOLD - Duration::from_millis(20),
+            "recorded store wait {recorded:?} must include the {HOLD:?} stall"
+        );
     }
     map.flush()?;
     for x in 0..=5 {
@@ -3049,5 +3255,97 @@ fn staged_retirements_bound_memory_when_writer_stalls() -> io::Result<()> {
             .bed;
         assert!((bed + 0.01 * (x as f64 + 1.)).abs() < 1e-12);
     }
+    Ok(())
+}
+
+#[test]
+fn stalled_pending_and_staged_tiles_all_save_on_quit() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("quit-after-stall");
+    let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column {
+        water_level: Some(1.),
+        ..Default::default()
+    }));
+    let mut map = Atlas::new(site.clone());
+    map.store = Some(Store::open(site.clone(), &path, 3, 2, 1)?);
+    let writer = map.store.as_ref().unwrap().writer.clone();
+
+    let make_bed = |x: i128| {
+        let mut t = Patch::new([x, 0], &site, 0);
+        t.data[0].layer.bed -= 0.02 * (x as f64 + 1.);
+        t.data[0].sync();
+        ([x, 0], Archive::exact(&mut t))
+    };
+    let one_bytes = make_bed(0).1.memory_bytes();
+    {
+        let store = map.store.as_mut().unwrap();
+        store.staged_limit = one_bytes * 2;
+        store.hard_limit = one_bytes * 32;
+    }
+
+    let (locked_tx, locked_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let writer_bg = writer.clone();
+    let holder = thread::spawn(move || {
+        let _hold = writer_bg.disk.lock().unwrap();
+        let _ = locked_tx.send(());
+        let _ = release_rx.recv();
+    });
+    locked_rx.recv().unwrap();
+    {
+        let mut state = writer.state.lock().unwrap();
+        state.busy = true;
+        state.next_due = Some(Instant::now() + Duration::from_secs(60));
+    }
+
+    // Put tiles 0..=1 into `pending` (via `staged_limit`), tile 2 into `staged`
+    // (below `staged_limit`), and edit a live neighbour `[3, 0]` that received
+    // water from staged tile `[2, 0]`.
+    map.sleep_tiles(vec![make_bed(0), make_bed(1)], false);
+    let live_slot = map.ensure([3, 0], 0);
+    map.patches[live_slot].data[0].env.water.depth += 0.25;
+    map.patches[live_slot].touch_water(1, CellMask::ALL);
+    let mut staged_tile = Patch::new([2, 0], &site, 0);
+    staged_tile.data[15].env.water.depth -= 0.25;
+    staged_tile.data[15].sync();
+    map.sleep_tiles(vec![([2, 0], Archive::exact(&mut staged_tile))], false);
+    {
+        let store = map.store.as_ref().unwrap();
+        assert_eq!(store.waits.load(Ordering::Relaxed), 0);
+        assert_eq!(store.staged.len(), 1);
+        assert_eq!(writer.state.lock().unwrap().pending.len(), 2);
+    }
+
+    // Release the disk shortly after quit begins so `finish_store` drains
+    // `pending`, `staged`, and the live border neighbour into one durable root.
+    writer.state.lock().unwrap().busy = false;
+    let releaser = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(60));
+        let _ = release_tx.send(());
+    });
+    map.finish_store();
+    releaser.join().unwrap();
+    holder.join().unwrap();
+    drop(writer);
+
+    let reopened = Store::open(site, &path, 3, 2, 1)?;
+    let mut water_delta = 0.;
+    for x in 0..=3 {
+        let saved = reopened
+            .read([x, 0])?
+            .expect("tile saved on quit after stall");
+        if x <= 1 {
+            let bed = saved.archive.as_ref().unwrap().exact.as_ref().unwrap().data[0]
+                .layer
+                .bed;
+            assert!((bed + 0.02 * (x as f64 + 1.)).abs() < 1e-12);
+        } else {
+            water_delta += saved.difference().water_m3;
+        }
+    }
+    assert!(
+        water_delta.abs() < 1e-12,
+        "staged + live border transfer must balance on quit: {water_delta}"
+    );
     Ok(())
 }
