@@ -144,7 +144,7 @@ const PAGE_CACHE_BYTES: usize = 4 * 1024 * 1024;
 const SLOT_INTERVAL: Duration = Duration::from_secs(1);
 // Generated columns kept for comparison across successive edits.
 const ORIGINAL_BYTES: usize = 96 << 20;
-// Cap on retired tiles staged before merging a batch into `pending`.
+// Merge this much new staged ground while the writer is busy.
 const STAGED_BYTES: usize = 32 << 20;
 // Hard cap on uncommitted staged + pending bytes before a tick may wait
 // for the disk. At 60–80 km/h on the Divide (~25 retiring tiles/s × ~72 KiB
@@ -497,7 +497,12 @@ pub(super) struct Store {
     // or while the writer was busy or inside `SLOT_INTERVAL`.
     // They can be read immediately, but publish together with live neighbours.
     staged: KeyMap<Tile>,
+    // A replacement can hide a gain followed by a loss, or vice versa.
+    staged_reversals: KeyMap<u16>,
     staged_bytes: usize,
+    // Transfers held for a preview already triggered a merge. Only net
+    // growth triggers the next one, but all bytes count at the hard limit.
+    staged_at_merge: usize,
     staged_limit: usize,
     hard_limit: usize,
     warned_limit: bool,
@@ -657,7 +662,9 @@ impl Store {
             air: clouds::Air::default(),
             clock,
             staged: Default::default(),
+            staged_reversals: Default::default(),
             staged_bytes: 0,
+            staged_at_merge: 0,
             staged_limit: STAGED_BYTES,
             hard_limit: HARD_PENDING_BYTES,
             warned_limit: false,
@@ -736,7 +743,7 @@ impl Store {
     fn movements(&self, key: Key, stocks: &crate::Inventory) -> u16 {
         let mut was = self.amounts.get(&key).copied().unwrap_or_default();
         let staged = self.staged.get(&key).map(Tile::difference);
-        let mut moves = 0;
+        let mut moves = self.staged_reversals.get(&key).copied().unwrap_or_default();
         for sheet in staged.iter().chain([stocks]) {
             let Ok(now) = balance::count(sheet) else {
                 return u16::MAX;
@@ -934,6 +941,7 @@ impl Store {
                     self.scuffs.remove(&key);
                 }
                 Self::unlink_transfer(&mut self.transfer_links, key);
+                self.staged_reversals.remove(&key);
                 // A prefetch may still be reading the previous root.
                 self.reads.preview.remove(&key);
                 state.recent.retain(|(k, _)| *k != key);
@@ -1329,12 +1337,7 @@ impl Atlas {
         }
         let ready = self.store.as_ref().expect("attached").writer_ready();
         let air_due = self.store.as_ref().expect("attached").air.due();
-        if tiles.is_empty()
-            && !ready
-            && !air_due
-            && self.store.as_ref().expect("attached").staged_bytes
-                < self.store.as_ref().expect("attached").staged_limit
-        {
+        if tiles.is_empty() && !ready && !air_due {
             if moved {
                 self.store.as_mut().expect("attached").deferred_live = true;
             }
@@ -1378,6 +1381,15 @@ impl Atlas {
         let store = self.store.as_mut().expect("attached");
         for (key, tile) in &batch {
             store.captured.remove(key);
+            // Keep both directions until publication. The replacement's
+            // net change alone can have the same sign as its donor's.
+            if store.staged.contains_key(key) {
+                let moves = store.movements(*key, &tile.difference());
+                let reversed = moves & moves.swap_bytes();
+                if reversed != 0 {
+                    store.staged_reversals.insert(*key, reversed);
+                }
+            }
             if self.climate.held(*key) {
                 store.held.insert(*key, tile.clone());
             }
@@ -1388,7 +1400,7 @@ impl Atlas {
             let staged = batch.iter().fold(store.staged_bytes, |bytes, (k, t)| {
                 bytes - store.staged.get(k).map_or(0, Tile::memory_bytes) + t.memory_bytes()
             });
-            if staged < store.staged_limit
+            if staged.saturating_sub(store.staged_at_merge) < store.staged_limit
                 && staged + store.lock_state().pending_bytes < store.hard_limit
             {
                 store.deferred_live |= moved || !batch.is_empty();
@@ -1595,6 +1607,7 @@ impl Atlas {
                     .any(|(k, t)| t.prints.is_some() && frame.contains_key(k))))
         .then_some(now);
         store.batch(batch, frame, clock);
+        store.staged_at_merge = store.staged_bytes;
     }
 
     fn flush(&mut self) -> io::Result<()> {

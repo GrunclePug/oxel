@@ -721,7 +721,10 @@ and independent tyre/rim clearance against the authored concrete profile.
   A blocked transfer waits for its preview without repeating live measurements on idle steps, even after
   a read failure. A handoff with no tiles, air or clock to write must leave the writer asleep.
   Soil, water and snow crossing between live and retiring neighbours must reach the same root.
-  Replacing a staged or pending key charges only the new sheet. The 512 MiB limit includes live captures.
+  While the writer is busy, each 32 MiB of net new staging triggers a merge. Sheets held for a
+  preview count once toward that threshold and always count toward the hard limit.
+  Replacing a staged or pending key charges only the new sheet. A staged replacement keeps both
+  directions of a transfer until publication. The 512 MiB limit includes live captures.
   Only at that limit may a step wait for the writer or a read blocking retirement, with one warning per store.
   `pump::tests::edits` checks merged and staged edits through return, quit and reopen. `pump::tests::errors` checks
   that a full slot keeps later edits in memory and reports the failure once on drop.
