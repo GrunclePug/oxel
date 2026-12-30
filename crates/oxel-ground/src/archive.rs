@@ -791,14 +791,17 @@ impl Archive {
         if t.rests() {
             t.stop();
         }
-        let base = site.tile(t.key);
+        let base: crate::shared::Shared<Vec<GroundCell>> = t
+            .untouched
+            .clone()
+            .unwrap_or_else(|| site.tile(t.key).into());
         if let Some(sky) = &mut t.sky {
             sky.forget(&mut t.data, &base);
         }
         let sky = t.sky.as_ref().and_then(|s| s.keep()).map(Box::new);
         // Rounding what is rounded already could move its last bits.
         if let Some(a) = &t.saved {
-            let mut cells = base.clone();
+            let mut cells = base.to_vec();
             a.apply(&mut cells);
             if alike(&cells, &t.data) {
                 t.data = cells.into();
@@ -818,7 +821,7 @@ impl Archive {
         let real: Vec<_> = t
             .data
             .iter()
-            .zip(&base)
+            .zip(base.iter())
             .enumerate()
             .map(|(i, (c, b))| {
                 if same(c, b) {
@@ -829,21 +832,23 @@ impl Archive {
             })
             .collect();
         let mut a = Self::rounded(&base, &real, held, now);
-        let mut cells = base;
         // Snow that nobody touched ages by itself, generated or stored.
         let ages = 1 << (STOCKS + SNOW_DEPTH) | 1 << (STOCKS + BOND) | 1 << (STOCKS + GRAIN);
         let still = a.coded & !ages == 0 && t.data.iter().all(|c| c.env.snow_rested_s == 0.);
         let kept = a.films != 0 || a.coded != 0 && !still;
-        if kept {
-            a.apply(&mut cells);
+        if !kept {
+            if !alike(&base, &t.data) {
+                t.stamp = next;
+            }
+            t.data = base;
+            return None;
         }
+        let mut cells = base.to_vec();
+        a.apply(&mut cells);
         if !alike(&cells, &t.data) {
             t.stamp = next;
         }
         t.data = cells.into();
-        if !kept {
-            return None;
-        }
         let mut difference = Inventory::from_cells(&t.data, CELL * CELL);
         difference.offset_bed(&t.baseline, -1.);
         let mut bytes = std::mem::take(&mut a.bytes).into_vec();
@@ -1885,5 +1890,46 @@ mod tests {
             tile / 1e3,
             fresh / 1e3
         );
+    }
+
+    #[test]
+    fn encode_reuses_untouched_base_without_regenerating_site() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+        struct Counted(Arc<AtomicUsize>);
+        impl crate::Geology for Counted {
+            fn column(&self, cell: [i128; 2]) -> crate::Column {
+                let [x, z] = cell.map(|c| (c as f64 + 0.5) * CELL);
+                crate::Column {
+                    height: 0.03 * x - 0.02 * z,
+                    soil: [0., 0.5, 0., 0.],
+                    ..Default::default()
+                }
+            }
+            fn ground(&self, cell: [i128; 2], air_c: f64) -> (GroundCell, f64) {
+                self.0.fetch_add(1, Relaxed);
+                let col = self.column(cell);
+                (col.cell(air_c), 0.05)
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let site = Site::new(Arc::new(Counted(calls.clone())));
+        let mut t = Patch::new([3, -4], &site, 0);
+        let after_new = calls.load(Relaxed);
+        t.data[17].layer.soil[1] += 0.05;
+        t.data[17].sync();
+        t.touch(2);
+        let mut reference = t.clone();
+        reference.untouched = None;
+        let cached = Archive::encode(&mut t, &site, 3, 120.).expect("encoded");
+        assert_eq!(
+            calls.load(Relaxed),
+            after_new,
+            "Archive::encode must reuse Patch::untouched instead of regenerating site.tile"
+        );
+        let fresh = Archive::encode(&mut reference, &site, 3, 120.).expect("reference");
+        assert_eq!(cached.bytes, fresh.bytes);
+        assert_eq!(t.data, reference.data);
     }
 }

@@ -98,6 +98,35 @@ fn kind_of(tree: &Tree) -> Option<(usize, f64)> {
         _ => None,
     }
 }
+/// Accumulates mean stand crown shade across layers without heap allocation.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CanopySum {
+    kinds: [f64; 4],
+}
+impl CanopySum {
+    pub fn add_layer(
+        &mut self,
+        mix: &[(&'static crate::species::Species, f64)],
+        stems: f64,
+        years: f64,
+        open: f64,
+        dead: f64,
+    ) {
+        let all: f64 = mix.iter().map(|(_, share)| *share).sum();
+        for &(species, share) in mix {
+            let tree = Tree::lit(species, years, open);
+            if let Some((kind, stops)) = kind_of(&tree) {
+                // As far as the shade of one reaches.
+                let reach = 0.5 * tree.crown_width();
+                let on_a_square_metre = stems * 1e-4 * (1. - dead) * share / all;
+                self.kinds[kind] += stops * PI * reach * reach * 1.1 * on_a_square_metre;
+            }
+        }
+    }
+    pub fn finish(self) -> Crowns {
+        Crowns::shared(1. - (-self.kinds.iter().sum::<f64>()).exp(), self.kinds)
+    }
+}
 impl Crowns {
     /// Of trees that stand so many metres away.
     pub fn over<'a>(trees: impl Iterator<Item = (&'a Tree, f64)>) -> Self {
@@ -117,20 +146,11 @@ impl Crowns {
     }
     /// The mean of a stand, for a place that no single tree is asked about.
     pub fn of(stand: &Cover) -> Self {
-        let mut kinds = [0.; 4];
+        let mut sum = CanopySum::default();
         for layer in &stand.layers {
-            let all: f64 = layer.mix.iter().map(|(_, share)| share).sum();
-            for (species, share) in &layer.mix {
-                let tree = Tree::lit(species, layer.years, layer.open);
-                if let Some((kind, stops)) = kind_of(&tree) {
-                    // As far as the shade of one reaches.
-                    let reach = 0.5 * tree.crown_width();
-                    let on_a_square_metre = layer.stems * 1e-4 * (1. - layer.dead) * share / all;
-                    kinds[kind] += stops * PI * reach * reach * 1.1 * on_a_square_metre;
-                }
-            }
+            sum.add_layer(&layer.mix, layer.stems, layer.years, layer.open, layer.dead);
         }
-        Self::shared(1. - (-kinds.iter().sum::<f64>()).exp(), kinds)
+        sum.finish()
     }
     fn shared(shade: f64, kinds: [f64; 4]) -> Self {
         let all: f64 = kinds.iter().sum();

@@ -182,6 +182,10 @@ pub struct Patch {
     pub key: Key,
     pub level: usize,
     pub data: Shared<Vec<GroundCell>>,
+    /// CoW handle to the freshly generated 256-cell base tile so retirement
+    /// (`Archive::encode_with`) does not regenerate `site.tile(key)`.
+    #[serde(skip)]
+    pub(crate) untouched: Option<Shared<Vec<GroundCell>>>,
     pub stamp: u64,
     pub active: bool,
     pub awake: f64,
@@ -355,6 +359,7 @@ impl Patch {
     }
     fn of(key: Key, site: &Site, cells: Vec<GroundCell>, level: usize) -> Self {
         let mut t = Self::blank(key, cells);
+        t.untouched = Some(t.data.clone());
         #[cfg(feature = "store")]
         t.original.keep(site, &t.data);
         t.baseline = crate::Inventory::from_cells(&t.data, CELL * CELL);
@@ -386,6 +391,7 @@ impl Patch {
             pool: None,
             level: 0,
             data,
+            untouched: None,
             stamp: 0,
             shows: Default::default(),
             active: true,

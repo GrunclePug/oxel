@@ -114,6 +114,27 @@ impl Divide {
     pub fn lie(&self, cell: [i128; 2]) -> Lie {
         alluvium::lie(cell, self.seed)
     }
+    /// Seed used to construct this map.
+    pub const fn seed(&self) -> u32 {
+        self.seed
+    }
+    /// Like [`Geology::ground`], deriving canopy shade from the already
+    /// evaluated survey relief and hillslope instead of reading them twice.
+    pub fn ground_with_canopy(
+        &self,
+        cell: [i128; 2],
+        air_c: f64,
+        canopy: impl FnOnce(Lie) -> f64,
+    ) -> (GroundCell, f64) {
+        if self.scenario == Scenario::ProvingGround {
+            let (mut ground, steepest) = alluvium::field_with(cell, self.seed, &self.track, canopy);
+            ground.env.snow_temp_c = self.air_c.min(0.);
+            ground.env.damp = ground.layer.moisture;
+            return (ground, steepest);
+        }
+        let shade = canopy(self.lie(cell));
+        self.under(shade).ground(cell, air_c)
+    }
     /// Only the flume between the two crests receives the imposed head
     /// difference. The unconnected regional channel crossing its alignment
     /// has a level free surface and hydrostatic pore filling from the start.
