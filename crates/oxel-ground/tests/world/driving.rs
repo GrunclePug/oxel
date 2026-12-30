@@ -480,9 +480,11 @@ mod mud_trucks {
     /// Climbs that spend time breaking out of their starting rut depend on where
     /// the tyres sit within one cell. The six-wheeler scatters by 0.4 to 0.7 m of
     /// 10 m over the starts at any rate, too much for a few of them to tell the
-    /// rates apart. Require every start to climb, and the means over nine starts
-    /// to agree to five percent, or to twice the error that this scatter leaves
-    /// in them if that is more.
+    /// rates apart. A pickup that breaks out late gets half as far as from the next
+    /// start, and which start that is depends on the last digit of the processor's
+    /// mathematics. So the ranges hold for the means over nine starts, and no start
+    /// may bog. The means agree to five percent, or to twice the error that this
+    /// scatter leaves in them if that is more.
     fn check_mean(
         build: Arc<Build>,
         tyre: RigTyre,
@@ -494,20 +496,22 @@ mod mud_trucks {
         const STARTS: u32 = 9;
         let n = f64::from(STARTS);
         let climb = &|hz| {
-            let ways: Vec<f64> = (0..STARTS)
+            let climbs: Vec<(f64, f64)> = (0..STARTS)
                 .map(|k| {
                     let z = ((f64::from(k) + 0.5) / n - 0.5) * oxel_ground::CELL;
-                    let (way, last) = drive(build.clone(), tyre, grade, water, hz, z);
-                    assert!(
-                        distance.contains(&way) && progress.contains(&last),
-                        "{} {hz} Hz z={z}: {way}, {last}",
-                        build.name
-                    );
-                    way
+                    drive(build.clone(), tyre, grade, water, hz, z)
                 })
                 .collect();
-            let mean = ways.iter().sum::<f64>() / n;
-            let spread = ways.iter().map(|w| (w - mean).powi(2)).sum::<f64>() / (n - 1.);
+            let mean = climbs.iter().map(|c| c.0).sum::<f64>() / n;
+            let last = climbs.iter().map(|c| c.1).sum::<f64>() / n;
+            assert!(
+                distance.contains(&mean)
+                    && progress.contains(&last)
+                    && climbs.iter().all(|c| c.1 > 1.),
+                "{} {hz} Hz: {mean}, {last} of {climbs:?}",
+                build.name
+            );
+            let spread = climbs.iter().map(|c| (c.0 - mean).powi(2)).sum::<f64>() / (n - 1.);
             (mean, spread / n)
         };
         let runs = std::thread::scope(|scope| {
@@ -577,8 +581,8 @@ mod mud_trucks {
     #[test]
     fn pickup_lug_climb_agrees_across_rates() {
         // GrunclePug/oxel#120.
-        // One start of nine breaks out late and gets 9 to 11 m, the others 12 to 18 m.
-        check_mean(fleet::pickup(), RigTyre::Mud, 0.14, 0., 8.0..20., 3.5..10.);
+        // One start of nine breaks out late and gets 6 to 11 m, the others 12 to 18 m.
+        check_mean(fleet::pickup(), RigTyre::Mud, 0.14, 0., 12.0..18., 4.5..10.);
     }
     #[test]
     fn six_wheeler_climbs_on_open_lugs() {
