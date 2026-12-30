@@ -5,10 +5,6 @@ fn unpack_normal(g:vec4f)->vec3f {
     return unpack_oct(g);
 }
 
-struct Estimate {
-    @location(0) light: vec4f,
-    @location(1) direct: vec4f,
-}
 fn luminance(rgb:vec3f)->f32 { return dot(rgb,vec3f(0.2126,0.7152,0.0722)); }
 
 // Schied, Peters & Dachsbacher (2018). Replay one path per 4x4 group
@@ -48,7 +44,8 @@ fn changed_near(pixel:vec2i,size:vec2u,z:f32,actor:u32)->bool {
         next_samples[index]=Sample();
         save_pick(pixel,size,Pick());
         // Negative alpha is resolved coverage, zero means no diffuse light.
-        return Estimate(vec4f(seam.rgb,-seam.a),vec4f(0.));
+        // Tag 0.5 bypasses the crown shadow filter so skipped/seam/out-of-reach pixels never bleed.
+        return finish_estimate(vec4f(seam.rgb,-seam.a),vec4f(0.),vec4f(0.,0.5,0.,0.));
     }
     let actor=u32(share.x);
     let base=textureLoad(albedo,pixel,0);
@@ -66,9 +63,11 @@ fn changed_near(pixel:vec2i,size:vec2u,z:f32,actor:u32)->bool {
     let choices=choose(size,at,g.z,n,actor,key);
     var pick=choices.pick;
     var beam=vec4f(0.);
+    var sun_vis=vec4f(0.);
     if FULL {
-        let incident=primary(origin,n,share.z,choices,key,&pick);
-        beam=vec4f(min(vec3f(65000.),share.y*base.rgb*incident),0.);
+        let direct=primary(origin,n,share.z,choices,key,&pick);
+        beam=vec4f(min(vec3f(65000.),share.y*base.rgb*direct.local),0.);
+        sun_vis=vec4f(direct.vis,direct.tag,0.,0.);
     }
     save_pick(pixel,size,pick);
     // Cover the entire hemisphere within each 4x4 footprint, including
@@ -140,11 +139,11 @@ fn changed_near(pixel:vec2i,size:vec2u,z:f32,actor:u32)->bool {
     if seam.a>0. {
         // Keep the centre contribution in the uncovered part of this pixel.
         let uncovered=(1.-seam.a)*share.y;
-        return Estimate(vec4f(seam.rgb+uncovered*base.rgb*mean,-seam.a),beam);
+        return finish_estimate(vec4f(seam.rgb+uncovered*base.rgb*mean,-seam.a),beam,sun_vis);
     }
     let l=luminance(mean);
     // Bootstrap variance on reveals and when all observations missed.
     let variance=max(m2-l*l,0.);
     let sigma=max(sqrt(variance/count),max(l,luminance(view.diffuse)*INV_PI)*0.3/count);
-    return Estimate(vec4f(mean,max(sigma,1e-5)),beam);
+    return finish_estimate(vec4f(mean,max(sigma,1e-5)),beam,sun_vis);
 }

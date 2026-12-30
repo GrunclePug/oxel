@@ -72,5 +72,7 @@ struct Finished { @location(0) colour:vec4f, @location(1) normal:vec4f }
 @fragment fn finish(@builtin(position) xy:vec4f)->Finished {
     let pixel=vec2i(xy.xy);
     let g=textureLoad(geometry,pixel,0);
-    return Finished(wave(pixel,4,true),vec4f(unpack_oct(g),g.z));
+    var out=wave(pixel,4,true);
+    if FULL { out=vec4f(out.rgb+sun_finish(pixel,g,out.a),out.a); }
+    return Finished(out,vec4f(unpack_oct(g),g.z));
 }

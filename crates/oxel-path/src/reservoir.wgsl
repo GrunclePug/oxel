@@ -138,24 +138,28 @@ fn sky_uv(seed:u32)->vec2f {
 fn rotated(seed:u32,key:u32)->vec2f {
     return fract(sky_uv(seed)+sky_uv(key^0x91d113u));
 }
-fn primary(p:vec3f,n:vec3f,shade:f32,choices:Choices,key:u32,save:ptr<function,Pick>)->vec3f {
+struct Direct { local:vec3f, vis:f32, tag:f32 }
+fn primary(p:vec3f,n:vec3f,shade:f32,choices:Choices,key:u32,save:ptr<function,Pick>)->Direct {
     let what=mask(dice(key^0xa5243u));
     var winner=NONE;
     let local=local_direct(p,n,choices,key,what,&winner);
     (*save).id=winner;
     (*save).penumbra=false;
-    if shade<=0. || dot(n,view.sun)<=0. || view.sun.y<=0. {return local;}
+    if shade<=0. || dot(n,view.sun)<=0. || view.sun.y<=0. {return Direct(local,0.,0.5);}
     let uv=rotated(choices.pick.seed^0xa11eu,key);
     // Decide the ray budget before observing this draw's samples.
     let count=select(2u,8u,choices.pick.penumbra);
-    var sum=vec3f(0.);
     var seen=0u;
+    var solid=false;
+    var crown=false;
     for(var i=0u;i<8u && i<count;i++) {
         let r=fract(uv+vec2f(0.61803399,1./f32(count))*f32(i));
-        let ray=solar(p,n,shade,r,mask(dice((key+i)^0x72db58u)));
-        sum+=ray;
-        seen+=u32(any(ray>vec3f(0.)));
+        let kind=solar_hit(p,r,mask(dice((key+i)^0x72db58u)));
+        seen+=u32(kind==0u);
+        solid=solid || kind==1u;
+        crown=crown || kind==2u;
     }
     (*save).penumbra=seen>0u && seen<count;
-    return local+sum/f32(count);
+    let tag=select(select(0.,0.5,solid),1.,crown);
+    return Direct(local,f32(seen)/f32(count),tag);
 }
