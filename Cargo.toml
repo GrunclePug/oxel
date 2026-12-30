@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "games/*"]
+members = ["crates/*", "games/*", "examples/drill", "examples/drive"]
 
 [workspace.package]
 version = "0.164.2"
@@ -11,11 +11,15 @@ publish = false
 repository = "https://github.com/grunclepug/oxel"
 
 [workspace.dependencies]
+oxel-camera = { path = "crates/oxel-camera" }
+oxel-replay = { path = "crates/oxel-replay" }
+oxel-capture = { path = "crates/oxel-capture" }
 oxel-asset = { path = "crates/oxel-asset", default-features = false }
 oxel-character = { path = "crates/oxel-character" }
 oxel-combat = { path = "crates/oxel-combat" }
 oxel-nav = { path = "crates/oxel-nav" }
 oxel-net = { path = "crates/oxel-net" }
+oxel-server = { path = "crates/oxel-server" }
 oxel-npc = { path = "crates/oxel-npc" }
 oxel-ui = { path = "crates/oxel-ui" }
 oxel-water = { path = "crates/oxel-water" }
@@ -45,13 +49,16 @@ oxel-whitewater = { path = "crates/oxel-whitewater" }
 oxel-drift = { path = "crates/oxel-drift" }
 oxel-sky = { path = "crates/oxel-sky" }
 oxel-plants = { path = "crates/oxel-plants" }
+oxel-plants-render = { path = "crates/oxel-plants-render" }
 oxel-matter = { path = "crates/oxel-matter" }
 oxel-coat = { path = "crates/oxel-coat" }
 oxel-coat-render = { path = "crates/oxel-coat-render" }
 oxel-systems = { path = "crates/oxel-systems" }
 oxel-bodies = { path = "crates/oxel-bodies" }
 oxel-vehicle = { path = "crates/oxel-vehicle" }
+oxel-vehicle-render = { path = "crates/oxel-vehicle-render" }
 oxel-boat = { path = "crates/oxel-boat" }
+oxel-mesh = { path = "crates/oxel-mesh" }
 oxel-walker = { path = "crates/oxel-walker" }
 oxel-cloth = { path = "crates/oxel-cloth" }
 oxel-bolts = { path = "crates/oxel-bolts" }
@@ -61,8 +68,11 @@ oxel-props = { path = "crates/oxel-props" }
 oxel-props-render = { path = "crates/oxel-props-render" }
 oxel-roads-render = { path = "crates/oxel-roads-render" }
 oxel-space = { path = "crates/oxel-space" }
+oxel-space-render = { path = "crates/oxel-space-render" }
 oxel-divide = { path = "crates/oxel-divide" }
+oxel-path = { path = "crates/oxel-path" }
 oxel-ground-render = { path = "crates/oxel-ground-render" }
+oxel-upscale = { path = "crates/oxel-upscale" }
 oxel-validation-scenes = { path = "crates/oxel-validation-scenes" }
 
 anyhow = "1.0.104"
@@ -83,6 +93,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 libm = "0.2.16"
 libtest-mimic = "0.8.2"
 log = "0.4.35"
+miniz_oxide = "0.9.1"
 num-complex = "0.4.6"
 png = { version = "0.18.1", features = ["zlib-rs"] }
 pollster = "0.4.0"
@@ -94,11 +105,12 @@ rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
 tokio = { version = "1", features = ["rt", "net", "time", "macros"] }
 redb = "5.0.1"
+postcard = { version = "1.2.0", default-features = false, features = ["alloc"] }
 ron = "0.12.3"
 rustfft = "6.4"
 rustix = { version = "1.1.6", default-features = false, features = ["std", "thread"] }
 # Match the alloc feature used by the asset pipeline in smaller builds too.
-serde = { version = "1.0.229", features = ["alloc", "derive"] }
+serde = { version = "1.0.229", features = ["alloc", "derive", "rc"] }
 serde_json = "1.0.150"
 stats_alloc = "0.1.10"
 tempfile = "3.27.0"
@@ -173,11 +185,16 @@ strip = false
 lto = false
 debug = "line-tables-only"
 
-# One unit each, so that their speed does not depend on how rustc splits them.
-[profile.play.package.oxel-ground]
+# For a build that somebody measures or keeps. One unit each, so that their speed does not
+# depend on how rustc splits them. The ground alone then takes 80 of the 97 seconds of a
+# rebuild, so daily builds and tests go without.
+[profile.timed]
+inherits = "play"
+
+[profile.timed.package.oxel-ground]
 codegen-units = 1
 
-[profile.play.package.oxel-divide]
+[profile.timed.package.oxel-divide]
 codegen-units = 1
 
 # Their tests simulate seconds of a world and are unusable without optimization.

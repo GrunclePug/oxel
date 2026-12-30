@@ -5,9 +5,14 @@
 pub mod build;
 pub mod fleet;
 pub mod rigid;
+pub mod state;
+pub mod traffic;
 pub mod tuning;
 pub use build::Build;
 pub use rigid::{
-    Cargo, Controls, DrivingHelp, PatchPlane, Road, Rolling, Tread, TreadCell, TyreKind, Vehicle,
-    Wheel,
+    Cargo, CoatLoad, Controls, Detail, DrivingHelp, PatchPlane, Road, Rolling, Tread, TreadCell,
+    TyreKind, Vehicle, Wheel,
 };
+
+#[cfg(feature = "work")]
+pub mod work;

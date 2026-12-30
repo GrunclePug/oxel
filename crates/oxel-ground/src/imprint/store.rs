@@ -32,7 +32,7 @@ const FRESH_S: f64 = 0.5;
 
 /// One point of a print: its height against the smooth surface of the cell in
 /// steps of a quarter millimetre, and how strongly the ground was worked.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Texel(u16);
 
 impl Texel {
@@ -71,7 +71,7 @@ impl std::fmt::Debug for Texel {
 }
 
 /// The print in one cell, in one material.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Cell {
     pub held: Held,
     /// Position in the tile, row by row.
@@ -84,6 +84,7 @@ pub(super) struct Cell {
     veiled: u64,
     /// How deep and how high the shape goes, in steps of [`SPAN_M`].
     span: [u8; 2],
+    #[serde(with = "oxel_hydro::flow::snapshot::array")]
     pub texels: [Texel; TEXELS],
     /// It is what a shape left, measured from the cell of 0.14 m.
     pub shape: bool,
@@ -113,8 +114,14 @@ pub(super) const SPAN_M: f32 = 2e-3;
 /// place in `cells`.
 type Slots = [[u16; CELLS]; 2];
 
+fn empty_slots() -> Box<Slots> {
+    Box::new([[0; CELLS]; 2])
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Tile {
     pub cells: Vec<Cell>,
+    #[serde(skip, default = "empty_slots")]
     slots: Box<Slots>,
     /// Cells where the print in the snow shows, not the one in the ground.
     front: [u64; 4],
@@ -135,7 +142,7 @@ impl Tile {
     fn new(time: f64, rained: f64) -> Self {
         Self {
             cells: Vec::new(),
-            slots: Box::new([[0; CELLS]; 2]),
+            slots: empty_slots(),
             front: [0; 4],
             stamp: 0,
             turned: 0,
@@ -290,8 +297,9 @@ impl Tile {
 
 /// Sparse prints, keyed like the atlas: tile `[x, z]` covers cells
 /// 16x..16x+15 by 16z..16z+15.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Store {
+    #[serde(deserialize_with = "indexed")]
     pub tiles: BTreeMap<Key, Tile>,
     pub removed: BTreeMap<Key, u64>,
     /// Cells in all tiles.
@@ -309,6 +317,21 @@ pub(super) struct Store {
     passed: u64,
     /// Where shapes lay in tiles that went away since the atlas was last told.
     bared: Vec<(Key, CellMask)>,
+}
+
+fn indexed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<Key, Tile>, D::Error> {
+    use serde::{Deserialize, de::Error};
+    let mut tiles = BTreeMap::<Key, Tile>::deserialize(d)?;
+    for tile in tiles.values_mut() {
+        if tile.cells.len() > 2 * CELLS {
+            return Err(D::Error::custom("too many prints in one tile"));
+        }
+        tile.index();
+        if tile.slots.iter().flatten().filter(|&&s| s != 0).count() != tile.cells.len() {
+            return Err(D::Error::custom("duplicate print in one layer"));
+        }
+    }
+    Ok(tiles)
 }
 
 impl Store {
@@ -570,7 +593,15 @@ impl MovingPrints {
                 continue;
             };
             tile.stamp = revision;
-            tile.turned = revision;
+            // The copy has its own clock. Keep its last full refresh while
+            // the old cells still occupy the same slots and face the camera.
+            // A new cell or another press carries its own stamp below.
+            let old = prints
+                .store
+                .tiles
+                .get(key)
+                .filter(|old| same && old.front == tile.front && tile.keeps(old));
+            tile.turned = old.map_or(revision, |t| t.turned);
             let mut kept = tile.kept.iter().enumerate();
             for c in &mut tile.cells {
                 c.stamp = revision;
@@ -634,6 +665,16 @@ struct TilePatch {
     cells: Vec<Cell>,
     veils: Vec<(u16, Veil)>,
 }
+impl TilePatch {
+    /// All old cells keep their slots. New prints, if any, follow them.
+    fn keeps(&self, old: &Tile) -> bool {
+        self.kept
+            .iter()
+            .copied()
+            .take(old.cells.len())
+            .eq(old.cells.iter().map(|c| (c.at, c.held.host)))
+    }
+}
 
 impl Store {
     fn changed(&self, since: u64) -> impl Iterator<Item = Key> + '_ {
@@ -685,20 +726,34 @@ impl Store {
             };
             let tile = self.tiles.entry(key).or_insert_with(|| Tile::new(0., 0.));
             self.held -= tile.cells.len();
-            let mut fresh = new.cells.into_iter().peekable();
-            let mut old: Vec<Option<Cell>> = std::mem::take(&mut tile.cells)
-                .into_iter()
-                .map(Some)
-                .collect();
-            tile.cells = Vec::with_capacity(new.kept.len());
-            for (at, host) in new.kept {
-                let mine = |c: &Cell| (c.at, c.held.host) == (at, host);
-                let cell = fresh.next_if(mine).or_else(|| {
-                    let slot = usize::from(tile.slots[host as usize][usize::from(at)]);
-                    old[slot - 1].take()
-                });
-                tile.cells
-                    .push(cell.expect("a patch holds what the copy lacks"));
+            if new.keeps(tile) {
+                for cell in new.cells {
+                    let slot = &mut tile.slots[cell.held.host as usize][usize::from(cell.at)];
+                    if *slot == 0 {
+                        tile.cells.push(cell);
+                        *slot = tile.cells.len() as u16;
+                    } else {
+                        tile.cells[usize::from(*slot) - 1] = cell;
+                    }
+                }
+                debug_assert_eq!(tile.cells.len(), new.kept.len());
+            } else {
+                let mut fresh = new.cells.into_iter().peekable();
+                let mut old: Vec<Option<Cell>> = std::mem::take(&mut tile.cells)
+                    .into_iter()
+                    .map(Some)
+                    .collect();
+                tile.cells = Vec::with_capacity(new.kept.len());
+                for (at, host) in new.kept {
+                    let mine = |c: &Cell| (c.at, c.held.host) == (at, host);
+                    let cell = fresh.next_if(mine).or_else(|| {
+                        let slot = usize::from(tile.slots[host as usize][usize::from(at)]);
+                        old[slot - 1].take()
+                    });
+                    tile.cells
+                        .push(cell.expect("a patch holds what the copy lacks"));
+                }
+                tile.index();
             }
             for (i, veil) in new.veils {
                 (
@@ -707,7 +762,6 @@ impl Store {
                 ) = (veil, new.stamp);
             }
             (tile.stamp, tile.turned, tile.front) = (new.stamp, new.turned, new.front);
-            tile.index();
             self.held += tile.cells.len();
         }
     }
@@ -851,4 +905,43 @@ fn a_print_keeps_time_with_the_wheel() {
         let gap = shown.store.texel([0, 0]).height() + t * travel;
         assert!(gap.abs() <= Texel::STEP * 0.5, "{t}: {gap} m");
     }
+}
+
+#[test]
+fn a_live_print_sends_only_its_changed_cells() {
+    let mut marks = MovingPrints::default();
+    let mut shown = super::Imprints::default();
+    let mut original = Store::default();
+    let key = [0, 0];
+    let press = |store: &mut Store, cell, next| {
+        store.press(cell, &GroundCell::default(), 0., next, |c| {
+            c.texels[3] = Texel::new(-0.02 * next as f32, 1.);
+            true
+        });
+    };
+    let mut apply = |shown: &mut super::Imprints, store: &Store, n| {
+        let old = shown.revision();
+        marks.apply(shown, store.patch(shown.owner, n, n - 1), true);
+        marks.sample(shown, 1.);
+        shown.reshaped(key, old)
+    };
+    press(&mut original, [1, 1], 1);
+    apply(&mut shown, &original, 1);
+    press(&mut original, [7, 3], 2);
+    assert_eq!(apply(&mut shown, &original, 2), Some([7, 3, 8, 4]));
+    let tile = original.tiles.get_mut(&key).expect("two prints");
+    tile.cells[0].veil.mark = 128;
+    tile.cells[0].veiled = 3;
+    tile.stamp = 3;
+    let cells = shown.store.tiles[&key].cells.as_ptr();
+    assert_eq!(apply(&mut shown, &original, 3), None);
+    assert_eq!(shown.store.tiles[&key].cells.as_ptr(), cells);
+    assert_eq!(shown.store.tiles[&key].cells[0].veil.mark, 128);
+    // A vanished shape has no cell left to report its own change.
+    original
+        .tiles
+        .get_mut(&key)
+        .expect("two prints")
+        .drop_cell(0, 4);
+    assert_eq!(apply(&mut shown, &original, 4), Some([0, 0, SIDE, SIDE]));
 }

@@ -138,8 +138,12 @@ impl Fields {
             } else {
                 1.
             };
+            // Rolls several streets across collect the smaller ones
+            // into banks. Keep the origin of both in the moving air.
+            let bank = snapshot.pattern.rolls(p.map(|v| v * 0.28), wind);
+            let rising = local + 0.85 * resolved * bank;
             let swing = (1. - snapshot.cover) * (0.42 + 1.38 * resolved);
-            (much * (1. + swing * local.tanh())).clamp(0., 2.) as f32
+            (much * (1. + swing * rising.tanh())).clamp(0., 2.) as f32
         };
         let low = centre.map(|v| v - TILES as i64 / 2);
         // A full rebuild shares every edge and corner. When the eye

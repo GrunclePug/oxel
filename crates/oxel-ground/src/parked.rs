@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 oxel_systems::params! {
     /// Thresholds for letting a standing vehicle sleep and waking it up.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct RestLimits {
         /// Seconds of stillness before sleeping.
         pub window_s: f64 = 0.28, "sleep window" [0.05..=2.0, "s", 0.01];
@@ -83,7 +83,7 @@ fn reach(truck: &Vehicle, margin: f64) -> f64 {
 }
 
 /// Where all of its parts are.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Pose {
     origin: Location,
     position: [f64; 3],
@@ -192,9 +192,11 @@ fn held_by_brakes(ext: [f64; 6], mass: f64, reach: f64, limits: &RestLimits) -> 
     horiz < cap && ext[1].abs() < 2. * cap && torque < cap * reach
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Watch {
     /// Any change makes it move again.
     controls: Controls,
+    #[serde(skip, default = "default_build")]
     build: Arc<Build>,
     pose: Pose,
     /// Seconds since, ground and water impulses in N s,
@@ -213,6 +215,7 @@ struct Watch {
     has_ext: bool,
     parked: Option<Rest>,
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Rest {
     /// The last tick that it took part in, by the world's count.
     tick: u64,
@@ -243,7 +246,7 @@ fn bear(bed: &mut Coupling, load: [f64; 6]) {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Parked {
     pub(crate) limits: RestLimits,
     watch: Option<Watch>,
@@ -256,7 +259,23 @@ pub(crate) struct Parked {
     /// Kept across wake cycles so sleeping never allocates.
     cells: Vec<(Key, [f64; 3])>,
 }
+fn default_build() -> Arc<Build> {
+    Vehicle::default().build
+}
+
 impl Parked {
+    pub(crate) fn resume(&mut self, truck: &Vehicle) {
+        for watch in self
+            .watch
+            .iter_mut()
+            .chain(self.patient.iter_mut().map(|p| &mut p.0))
+        {
+            watch.build = truck.build.clone();
+        }
+    }
+    pub fn asleep(&self) -> bool {
+        self.watch.as_ref().is_some_and(|w| w.parked.is_some())
+    }
     /// Whether it can stay as it is in this tick. The ground then bears it, and has let go
     /// of the water that it held back before, or the vehicle holds it back anew.
     pub fn stays(
@@ -350,6 +369,13 @@ impl Parked {
     }
     /// It has done its tick. Park it if it has stood still for long enough.
     pub fn watch(&mut self, bed: &mut Coupling, truck: &mut Vehicle, controls: Controls, dt: f64) {
+        // Holding the brakes after a tow must not freeze the drain, or
+        // a pause in a ford the water rising inside the air box.
+        if truck.power.has_water() {
+            self.watch = None;
+            self.patient = None;
+            return;
+        }
         let pose = Pose::of(bed, truck);
         let tau = self.limits.ema_s.max(1e-3);
         let alpha = 1. - (-dt / tau).exp();
@@ -360,7 +386,11 @@ impl Parked {
             _ => pose.position,
         };
         self.ema = Some((bed.origin, mean));
-        let never = truck.carriage.is_some() || bed.map.restless;
+        // Still wheels say nothing about the crank. Let the starter
+        // disengage or the last compressions finish before freezing it.
+        let drive = &truck.power.drive;
+        let changing = drive.motor.pedal.starter || (controls.engine_off && drive.crank != 0.);
+        let never = truck.carriage.is_some() || bed.map.restless || changing;
         let r = reach(truck, self.limits.margin_m);
         let horiz = truck.velocity[0].hypot(truck.velocity[2]);
         let calm =
@@ -564,10 +594,11 @@ pub(crate) fn untouched(bed: &Coupling, truck: &Vehicle, reach: f64, serial: u64
             if (0..2).any(|k| key[k] > high[k]) {
                 return true;
             }
-            bed.map
-                .ids
-                .get(&key)
-                .is_some_and(|&i| bed.map.patches[i].stamp <= serial)
+            bed.map.ids.get(&key).is_some_and(|&i| {
+                // Observer caches follow weather without stamping a physics tick.
+                let patch = &bed.map.patches[i];
+                patch.active && patch.stamp <= serial
+            })
         })
 }
 
@@ -612,6 +643,36 @@ mod tests {
                 .map(|t| t.stamp)
                 .max()
                 .unwrap()
+    }
+
+    #[test]
+    fn a_parked_pickup_finishes_stopping_and_starting_its_engine() {
+        for hz in [30, 60, 144] {
+            let dt = 1. / f64::from(hz);
+            let mut world = field([0.; 4]);
+            let idle = drive(0.);
+            run_at(dt, &mut world, 3., idle);
+            assert!(world.diagnostics().pickup_asleep, "{hz} Hz: still settling");
+            let off = crate::Controls {
+                engine_off: true,
+                ..idle
+            };
+            for _ in 0..5 * hz {
+                world.step(dt, off);
+                let crank = world.truck.power.drive.crank;
+                assert!(
+                    !world.diagnostics().pickup_asleep || crank == 0.,
+                    "{hz} Hz: asleep with {crank:.2} rad/s left"
+                );
+            }
+            assert_eq!(world.truck.power.drive.crank, 0.);
+            assert!(world.diagnostics().pickup_asleep);
+            run_at(dt, &mut world, 3., idle);
+            let drive = &world.truck.power.drive;
+            assert!(drive.motor.fires && !drive.motor.pedal.starter);
+            assert!(drive.crank > 0.6 * world.truck.power.make.idle);
+            assert!(world.diagnostics().pickup_asleep);
+        }
     }
 
     #[test]
@@ -675,6 +736,37 @@ mod tests {
             };
             let rest = (0..8).into_par_iter().filter(|&k| rests(k)).count();
             assert!(rest >= least, "{soil:?}: {rest} of 8 rest");
+        }
+    }
+
+    #[test]
+    fn it_drains_after_a_rescue_even_with_the_brake_held() {
+        for hz in [30, 60, 144] {
+            let dt = 1. / f64::from(hz);
+            let mut world = Domain::new_with_pickup(|[x, _]: [f64; 2]| {
+                if x < 8. {
+                    Column {
+                        height: -1.2,
+                        water_level: Some(0.),
+                        ..Column::default()
+                    }
+                } else {
+                    Column::default()
+                }
+            });
+            run_at(dt, &mut world, 0.3, drive(0.));
+            assert!(world.power().drowned());
+            world.relocate(Location::new(16., 0., 0.), 0.);
+            run_at(dt, &mut world, 1., drive(0.));
+            assert!(world.power().draining());
+            run_at(dt, &mut world, 3., drive(0.));
+            let power = world.power();
+            assert!(
+                !power.drowned() && power.drive.crank > 0.75 * power.make.idle,
+                "at {hz} Hz, draining {}, crank {} rad/s",
+                power.draining(),
+                power.drive.crank
+            );
         }
     }
 

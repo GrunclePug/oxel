@@ -7,6 +7,7 @@ pub struct Engine {
     pub litres: f64,
     pub compression: f64,
     pub inertia: f64,
+    pub seconds: f64,
     pub speeds: &'static [u16],
     pub firing: &'static [usize],
     pub collectors: &'static [f64],
@@ -14,12 +15,20 @@ pub struct Engine {
     pub filling: &'static [f64],
 }
 
-pub const FLEET: [Engine; 6] = [
+impl Engine {
+    /// A whole number of four-stroke cycles keeps the loop in phase.
+    pub fn cycles(&self, rpm: u16) -> usize {
+        (f64::from(rpm) * self.seconds / 120.).round() as usize
+    }
+}
+
+pub const FLEET: [Engine; 7] = [
     Engine {
         name: "pickup",
         litres: 4.3,
         compression: 11.,
         inertia: 0.25,
+        seconds: 1.5,
         speeds: &[600, 1000, 1500, 2100, 3000, 4000, 4900, 5600],
         firing: &[1, 6, 5, 4, 3, 2],
         collectors: &[0.93, 0.51],
@@ -27,10 +36,23 @@ pub const FLEET: [Engine; 6] = [
         filling: &[0.94, 1.04, 0.99, 1.06, 0.96, 1.01],
     },
     Engine {
+        name: "sedan",
+        litres: 1.998,
+        compression: 13.,
+        inertia: 0.16,
+        seconds: 0.375,
+        speeds: &[700, 1125, 1800, 2625, 3500, 4500, 5600, 6750],
+        firing: &[1, 3, 4, 2],
+        collectors: &[0.81],
+        primaries: &[0.44, 0.38, 0.34, 0.42],
+        filling: &[0.96, 1.03, 1.05, 0.96],
+    },
+    Engine {
         name: "rally",
         litres: 1.998,
         compression: 12.5,
         inertia: 0.07,
+        seconds: 1.5,
         speeds: &[1500, 2100, 3000, 4000, 5400, 7000, 8400],
         firing: &[1, 3, 4, 2],
         collectors: &[0.54],
@@ -42,6 +64,7 @@ pub const FLEET: [Engine; 6] = [
         litres: 0.689,
         compression: 11.5,
         inertia: 0.035,
+        seconds: 1.5,
         speeds: &[1350, 2000, 3000, 4200, 6000, 7350, 9800],
         firing: &[1, 2],
         collectors: &[0.28],
@@ -53,6 +76,7 @@ pub const FLEET: [Engine; 6] = [
         litres: 2.457,
         compression: 10.,
         inertia: 0.15,
+        seconds: 1.5,
         speeds: &[800, 1200, 1800, 2700, 3600, 4900, 6300],
         firing: &[1, 3, 2, 4],
         collectors: &[0.33, 0.76],
@@ -64,6 +88,7 @@ pub const FLEET: [Engine; 6] = [
         litres: 5.967,
         compression: 9.4,
         inertia: 0.32,
+        seconds: 1.5,
         speeds: &[700, 1050, 1500, 2100, 3000, 4000, 5250],
         firing: &[1, 8, 7, 2, 6, 5, 4, 3],
         collectors: &[1.09, 0.61],
@@ -75,6 +100,7 @@ pub const FLEET: [Engine; 6] = [
         litres: 2.785,
         compression: 9.,
         inertia: 0.25 * 2.785 / 4.3,
+        seconds: 1.5,
         speeds: &[700, 1050, 1500, 2250, 3150, 4500, 6000],
         firing: &[1, 3, 4, 2],
         collectors: &[0.35],

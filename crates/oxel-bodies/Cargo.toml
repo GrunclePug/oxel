@@ -9,7 +9,8 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
-rapier3d-f64.workspace = true
+serde.workspace = true
+rapier3d-f64 = { workspace = true, features = ["serde-serialize"] }
 oxel-ground.workspace = true
 oxel-hydro.workspace = true
 oxel-soil.workspace = true

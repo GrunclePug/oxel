@@ -1,9 +1,7 @@
 //! Vehicles of `oxel-vehicle` beside the pickup of the world. Each is a guest that moves
 //! itself: the ground gives way to its wheels, its springs move, and somebody sits in it
-//! while the player drives. A new one is a [`Sort`] and a card.
-mod model;
-mod rig;
-pub mod seat;
+//! while the player drives. The table below ties each build to its card.
+use oxel_vehicle_render::{self as models, Kind, rig};
 
 use super::{
     Camera, Card, Craft, Engine, Eye, Helm, Shape, Shown, Switch,
@@ -19,27 +17,12 @@ use oxel_ground::{
     },
 };
 use oxel_vehicle::{
-    Build, Vehicle, fleet,
+    Detail, Vehicle, fleet,
     rigid::{Lent, Parking, Power},
+    traffic::Candidate,
     tuning::Tuning,
 };
-use rig::Rig;
-use std::sync::{Arc, LazyLock};
-
-pub const CREDIT: &str = include_str!("../../../../../crates/oxel-vehicle/assets/ATTRIBUTION.md");
-
-/// What one kind of vehicle is.
-#[derive(Clone, Copy)]
-struct Sort {
-    build: fn() -> Arc<Build>,
-    /// Where the build counts from in the axes of the model.
-    middle: [f64; 3],
-    /// Made by `tools/vehicles/convert.py`. Without one it is drawn from its numbers.
-    model: Option<&'static [u8]>,
-    /// The ground knows its wheels by the numbers from here on.
-    first: usize,
-    sits: rig::Sits,
-}
+use std::sync::Arc;
 
 /// The view of whoever drives it.
 const fn seat(name: &'static str, at: [f64; 3]) -> Eye {
@@ -79,137 +62,92 @@ const fn card(
         bench: false,
     }
 }
-pub const MOTORCYCLE: Card = Card {
-    eyes: &[seat("Rider", [0., 0.8, -0.03])],
-    stick: ["Throttle, back", "Lean", "Brake"],
-    ..card(
-        "motorcycle",
-        "Motorcycle",
-        5.2,
-        0.35,
-        || Box::new(Rolls::new(&BIKE)),
-        || BIKE.shapes(),
-        &[[0., -0.3, 0.6], [0., 0., -0.9]],
-    )
-};
-pub const BUGGY: Card = Card {
-    eyes: &[seat("Seat", [0.32, 0.865, -0.03])],
-    switches: &[Switch::Lock],
-    ..card(
-        "buggy",
-        "Buggy",
-        7.5,
-        0.4,
-        || Box::new(Rolls::new(&RAIL)),
-        || RAIL.shapes(),
-        &[[0., 0.05, 2.35], [0., 0.1, -1.8]],
-    )
-};
-pub const SIXWHEELER: Card = Card {
-    eyes: &[seat("Cab", [0.42, 0.865, 1.115])],
-    switches: &[Switch::FourWheels, Switch::LowRange, Switch::Lock],
-    ..card(
-        "sixwheeler",
-        "Six-wheeler",
-        10.,
-        0.8,
-        || Box::new(Rolls::new(&SIX)),
-        || SIX.shapes(),
-        &[[0., -0.4, 2.8], [0., -0.4, -2.5]],
-    )
-};
-pub const RALLY: Card = Card {
-    eyes: &[
-        Eye {
-            name: "Bonnet",
-            at: [0., 0.65, 0.5],
-            down: 0.,
-        },
-        seat("Cab", [0.33, 0.735, -0.32]),
-    ],
-    switches: &[Switch::Lock],
-    ..card(
-        "rally",
-        "Rally car",
-        7.,
-        0.45,
-        || Box::new(Rolls::new(&GRAVEL)),
-        || GRAVEL.shapes(),
-        &[[0., -0.15, 1.95], [0., -0.1, -1.95]],
-    )
-};
-
-/// What the dashboard shows of an engine.
-pub fn engine(power: &Power) -> Engine {
-    Engine {
-        turns: power.drive.crank,
-        limit: power.make.limit,
-        gear: Some(power.drive.gear),
-        stalled: !power.drive.motor.fires,
-    }
-}
-
-/// A kind with its drawn parts.
-struct Kind {
-    sort: Sort,
-    rig: Rig,
-}
-impl Kind {
-    fn new(sort: Sort) -> Self {
-        let rig = Rig::new(&(sort.build)(), sort.middle, sort.model);
-        Self { sort, rig }
-    }
-    fn shapes(&self) -> Vec<Shape> {
-        self.rig.shapes()
-    }
-}
-macro_rules! model {
-    ($name:literal) => {
-        Some(include_bytes!(concat!(
-            "../../../../../crates/oxel-vehicle/assets/",
-            $name,
-            ".glb"
-        )))
+/// Each entry binds its card, model joints and physics. The same key names the
+/// asset, the build and the entry in replays. Leave eight tracks per vehicle.
+macro_rules! road_fleet {
+    ($($card:ident, $first:literal,
+       $label:literal, $range:literal, $lift:literal, $hooks:expr, {$($overrides:tt)*};)*) => {
+        $(
+            pub const $card: Card = Card {
+                $($overrides)*
+                ..card(models::$card.key, $label, $range, $lift,
+                    || Box::new(Rolls::new(&models::$card, $first)), || models::$card.rig().shapes(), $hooks)
+            };
+        )*
+        #[cfg(test)]
+        fn kinds() -> impl Iterator<Item = (&'static Kind, usize)> {
+            [$((&models::$card, $first)),*].into_iter()
+        }
     };
 }
-/// All kinds, in the order of the statics below.
-const fn sorts() -> [Sort; 4] {
-    use rig::Sits::*;
-    [
-        Sort {
-            build: fleet::motorcycle,
-            middle: fleet::MOTORCYCLE_MIDDLE,
-            model: model!("motorcycle"),
-            first: 8,
-            sits: Astride,
-        },
-        Sort {
-            build: fleet::buggy,
-            middle: fleet::BUGGY_MIDDLE,
-            model: model!("buggy"),
-            first: 16,
-            sits: Inside,
-        },
-        Sort {
-            build: fleet::sixwheeler,
-            middle: fleet::SIXWHEELER_MIDDLE,
-            model: model!("sixwheeler"),
-            first: 24,
-            sits: Inside,
-        },
-        Sort {
-            build: fleet::rally,
-            middle: fleet::RALLY_MIDDLE,
-            model: model!("rally"),
-            first: 32,
-            sits: Inside,
-        },
-    ]
+
+const fn bonnet(at: [f64; 3]) -> Eye {
+    Eye {
+        name: "Bonnet",
+        at,
+        down: 0.,
+    }
 }
-static BIKE: LazyLock<Kind> = LazyLock::new(|| Kind::new(sorts()[0]));
-static RAIL: LazyLock<Kind> = LazyLock::new(|| Kind::new(sorts()[1]));
-static SIX: LazyLock<Kind> = LazyLock::new(|| Kind::new(sorts()[2]));
-static GRAVEL: LazyLock<Kind> = LazyLock::new(|| Kind::new(sorts()[3]));
+
+// Positions in a card are relative to the sprung centre, unlike the joints.
+const fn sedan_at(x: f64, y: f64, z: f64) -> [f64; 3] {
+    let [a, b, c] = fleet::SEDAN_MIDDLE;
+    [x - a, y - b, z - c]
+}
+
+road_fleet! {
+    MOTORCYCLE, 8,
+    "Motorcycle", 5.2, 0.35, &[[0., -0.3, 0.6], [0., 0., -0.9]], {
+        eyes: &[seat("Rider", [0., 0.8, -0.03])],
+        stick: ["Throttle, back", "Lean", "Brake"],
+    };
+    BUGGY, 16,
+    "Buggy", 7.5, 0.4, &[[0., 0.05, 2.35], [0., 0.1, -1.8]], {
+        eyes: &[seat("Seat", [0.32, 0.865, -0.03])],
+        switches: &[Switch::Lock],
+    };
+    SIXWHEELER, 24,
+    "Six-wheeler", 10., 0.8, &[[0., -0.4, 2.8], [0., -0.4, -2.5]], {
+        eyes: &[seat("Cab", [0.42, 0.865, 1.115])],
+        switches: &[Switch::FourWheels, Switch::LowRange, Switch::Lock],
+    };
+    RALLY, 32,
+    "Rally car", 7., 0.45, &[[0., -0.15, 1.95], [0., -0.1, -1.95]], {
+        eyes: &[bonnet([0., 0.65, 0.5]), seat("Cab", [0.33, 0.735, -0.32])],
+        switches: &[Switch::Lock],
+    };
+    SEDAN, 40,
+    "Sedan", 7.2, 0.42, &[sedan_at(-0.45, 0.33, 2.16), sedan_at(0.45, 0.35, -2.31)], {
+        switches: &[Switch::Tyres],
+        eyes: &[
+            bonnet(sedan_at(0., 1., 1.04)),
+            seat("Cab", sedan_at(0.375, 1.196, -0.11)),
+        ],
+    };
+}
+
+impl Shown {
+    pub(super) fn driven(mut self, power: &Power, fallen: bool) -> Self {
+        self.engine = Some(Engine {
+            turns: power.drive.crank,
+            limit: power.make.limit,
+            gear: Some(power.drive.gear),
+            stalled: !power.drive.motor.fires,
+        });
+        self.engine_note = if fallen {
+            Some(("Bike down · R", "Bike down · R to recover"))
+        } else if power.draining() {
+            Some(("Draining", "Draining · restarts automatically"))
+        } else if power.drowned() {
+            Some(("Intake flooded", "Intake flooded · R to recover"))
+        } else if !power.drive.motor.fires && power.drive.motor.pedal.starter {
+            Some(("Starting", "Starting engine"))
+        } else {
+            None
+        };
+        self
+    }
+}
 
 /// One of them in the world.
 struct Rolls {
@@ -223,32 +161,36 @@ struct Rolls {
     controls: Controls,
     /// Somebody sits in it.
     manned: bool,
+    /// Its engine has run, or has been stopped before the first look at it.
+    settled: bool,
     placed: u64,
     solid: Pieces,
     /// Seconds of the last step.
     dt: f64,
     parking: Parking,
+    detail: Detail,
 }
 impl Rolls {
-    fn new(kind: &'static Kind) -> Self {
-        let build = (kind.sort.build)();
+    fn new(kind: &'static Kind, first: usize) -> Self {
+        let build = kind.build();
         let solid = build.pieces();
         Self {
             kind,
             tuned: Tuned::new(Tuning::of(&build)),
             fitted: 0,
             with: Vehicle {
-                first: kind.sort.first,
-                coated: true,
+                first,
                 ..Vehicle::new(build)
             },
             origin: Location::ZERO,
             controls: Controls::default(),
             manned: false,
+            settled: false,
             placed: 0,
             solid,
             dt: 1. / 60.,
             parking: Parking::default(),
+            detail: Detail::Full,
         }
     }
     /// Give its place in metres from here.
@@ -275,6 +217,28 @@ impl Ground for Lies<'_> {
 impl Road for Lies<'_> {}
 
 impl Craft for Rolls {
+    fn follow(&mut self, pose: &oxel_server::Pose, age: f64, amount: f64) -> f64 {
+        let velocity = glam::DVec3::from(pose.velocity);
+        let turn = glam::DQuat::from_array(pose.turn);
+        let shift = |from| (glam::DVec3::from(pose.at.relative_to(from)) + velocity * age) * amount;
+        let delta = shift(self.at());
+        self.with.translate(delta.to_array());
+        self.with.velocity = glam::DVec3::from(self.with.velocity)
+            .lerp(velocity, amount)
+            .to_array();
+        self.with.orientation = glam::DQuat::from_array(self.with.orientation)
+            .slerp(turn, amount)
+            .to_array();
+        self.with.sync_wheels();
+        if amount == 1. {
+            for (wheel, (at, q)) in self.with.wheels.iter_mut().zip(&pose.hubs) {
+                wheel.position = at.relative_to(self.origin);
+                wheel.orientation = *q;
+            }
+        }
+        self.manned = true;
+        delta.length()
+    }
     fn place(&mut self, world: &mut Domain, at: Location, heading: f64) {
         self.origin = at;
         self.with.position = [0.; 3];
@@ -288,9 +252,13 @@ impl Craft for Rolls {
         self.place(world, self.origin.translated([x, 0., z]), heading);
     }
     fn steer(&mut self, helm: Option<&Helm>, _: f64) {
+        self.detail = Detail::Full;
         self.manned = helm.is_some();
         if self.manned {
             self.parking.wake();
+        }
+        if !std::mem::replace(&mut self.settled, true) && !self.manned {
+            self.with.power.stop();
         }
         // Whoever gets out pulls the brake.
         self.controls = match helm {
@@ -300,6 +268,7 @@ impl Craft for Rolls {
                 steer: 0.,
                 brake: true,
                 handbrake: false,
+                engine_off: true,
                 ..self.controls
             },
         };
@@ -318,6 +287,17 @@ impl Craft for Rolls {
         let graph = world.graph();
         self.with.air = graph.look(&world.ports().air).at(at, above, graph.now());
     }
+    fn traffic(&mut self) -> Option<Candidate<'_>> {
+        if self.manned {
+            return None;
+        }
+        Some(Candidate {
+            at: self.at(),
+            vehicle: &self.with,
+            asleep: self.parking.asleep(),
+            next: &mut self.detail,
+        })
+    }
     fn moves(&mut self) -> Moves<'_> {
         Moves::Itself(self)
     }
@@ -325,16 +305,28 @@ impl Craft for Rolls {
         Some(&mut self.tuned)
     }
     fn wears(&mut self, _: &mut Domain, coats: &[Option<Arc<Coated>>]) {
-        let mut all = [[0f64; 2]; 8];
-        for (part, wheel) in self.kind.rig.rolling() {
-            let Some(coat) = coats.get(part).and_then(Option::as_ref) else {
-                continue;
-            };
-            let [kg, full] = coat.rides();
-            all[wheel] = [all[wheel][0] + kg, all[wheel][1].max(full)];
-        }
-        for (wheel, [kg, full]) in all.iter().enumerate().take(self.with.wheels.len()) {
-            self.with.wears(wheel, *kg, *full);
+        let (body, all) = self.kind.rig().weigh_parts(
+            &self.with,
+            rig::Shows {
+                manned: self.manned,
+            },
+            |i| coats.get(i)?.as_ref().map(|coat| coat.weigh()),
+        );
+        self.with.body_wears(oxel_vehicle::CoatLoad {
+            kg: body.kg,
+            first: body.first,
+            second: body.second,
+        });
+        for (wheel, (load, full)) in all.iter().enumerate().take(self.with.wheels.len()) {
+            self.with.wears(
+                wheel,
+                oxel_vehicle::CoatLoad {
+                    kg: load.kg,
+                    first: load.first,
+                    second: load.second,
+                },
+                *full,
+            );
         }
     }
     fn source<'a>(&'a self, _: &'a Domain) -> Option<crate::sound::Source<'a>> {
@@ -348,38 +340,26 @@ impl Craft for Rolls {
             velocity: v.velocity,
             placed: self.placed,
             rolls: v.speed() > super::STEP_OUT,
-            parts: self.kind.rig.parts(
+            lights: self.kind.rig().lights(v, at, self.manned),
+            parts: self.kind.rig().parts(
                 v,
                 rig::Shows {
                     manned: self.manned,
                 },
                 at,
             ),
+            contacts: self.kind.rig().contacts(v).collect(),
             seated: self
                 .manned
-                .then(|| self.kind.rig.driver(v, at, self.kind.sort.sits))
+                .then(|| self.kind.rig().driver(v, at, self.kind.sits))
                 .into_iter()
                 .collect(),
-            engine: Some(engine(&v.power)),
             ..Shown::new(
-                Card::find(self.card()).expect("every kind has a card in the fleet"),
+                Card::find(self.kind.key).expect("every kind has a card in the fleet"),
                 at,
             )
         }
-    }
-}
-impl Rolls {
-    fn card(&self) -> &'static str {
-        let own = std::ptr::from_ref(self.kind);
-        [
-            (&BIKE, MOTORCYCLE.key),
-            (&RAIL, BUGGY.key),
-            (&SIX, SIXWHEELER.key),
-            (&GRAVEL, RALLY.key),
-        ]
-        .into_iter()
-        .find(|(kind, _)| std::ptr::eq(own, &raw const ***kind))
-        .map_or(MOTORCYCLE.key, |(_, key)| key)
+        .driven(&v.power, v.fallen)
     }
 }
 impl Guest for Rolls {
@@ -387,53 +367,46 @@ impl Guest for Rolls {
         Rolls::at(self)
     }
     fn supports(&self, hold: &mut dyn FnMut(Location)) {
+        if self.detail == Detail::Far {
+            return;
+        }
         for wheel in &self.with.wheels {
             hold(self.origin.translated(wheel.position));
         }
     }
     fn undisturbed(&mut self, road: &dyn Road, origin: Location) -> bool {
         self.stand(origin);
-        self.parking.rests(&self.with, road)
+        let asleep = self.parking.asleep();
+        let rests = self.parking.rests(&self.with, road);
+        if asleep && !rests {
+            self.detail = Detail::Full;
+        }
+        rests
     }
     fn meet(&mut self, _: &mut dyn Ground, _: Location, _: f64) {
         unreachable!("it asks for the road in `drive`")
     }
     fn drive(&mut self, road: &mut dyn Road, origin: Location, dt: f64) {
         self.stand(origin);
-        self.with.step(dt, self.controls.into(), &mut Lent(road));
+        self.with
+            .step_at(self.detail, dt, self.controls.into(), &mut Lent(road));
         if !self.manned {
             self.parking.settle(&mut self.with, road, dt);
         }
     }
 }
+impl crate::craft::bumps::OnDeck for Rolls {}
 impl Mover for Rolls {
     fn solid(&mut self) -> Vec<(Body, Pieces)> {
-        let v = &self.with;
-        let ([x, y, z], [a, b, c]) = (v.velocity, v.angular_velocity);
-        let falls = !v.chassis_grounded && v.wheels.iter().all(|w| !w.grounded);
-        let body = Body {
-            at: self.at(),
-            turn: v.orientation,
-            twist: [x, y, z, a, b, c],
-            mobility: v.mobility(),
-            free: [
-                0.,
-                if falls { -v.gravity * self.dt } else { 0. },
-                0.,
-                0.,
-                0.,
-                0.,
-            ],
-        };
-        vec![(body, self.solid.clone())]
+        vec![(
+            oxel_bodies::bumps::vehicle_body(&self.with, self.at(), self.dt),
+            self.solid.clone(),
+        )]
     }
     fn shove(&mut self, _: usize, push: Push) {
-        if push.six == [0.; 6] {
-            return;
+        if oxel_bodies::bumps::shove_vehicle(&mut self.with, &mut self.parking, push) {
+            self.detail = Detail::Full;
         }
-        self.parking.wake();
-        let [x, y, z, a, b, c] = push.six;
-        self.with.apply_wrench([x, y, z], [a, b, c]);
     }
 }
 
@@ -443,11 +416,50 @@ mod tests {
     use oxel_ground::Column;
 
     #[test]
+    fn distant_sleeper_skips_fine_ground_and_wakes_in_full_on_a_push() {
+        const DT: f64 = 1. / 60.;
+        let mut world = Domain::new_empty(|_: [f64; 2]| Column::default());
+        let mut car = Rolls::new(&models::SEDAN, 40);
+        let at = Location::new(100., 0., 0.);
+        car.place(&mut world, at, 0.);
+        let step = |world: &mut Domain, car: &mut Rolls| {
+            world.step_among(DT, Controls::default(), Some(Location::ZERO), &mut [car]);
+        };
+        for _ in 0..480 {
+            car.steer(None, DT);
+            car.act(&mut world, DT);
+            car.detail = Detail::Far;
+            step(&mut world, &mut car);
+            if car.parking.asleep() {
+                break;
+            }
+        }
+        assert!(car.parking.asleep());
+        assert_eq!(car.with.detail(), Detail::Far);
+        assert_eq!(world.active_pitch(at), None);
+        step(&mut world, &mut car);
+        assert_eq!(world.guest_steps(), 0);
+        car.detail = Detail::Full;
+        step(&mut world, &mut car);
+        assert_eq!(world.guest_steps(), 0);
+        car.shove(
+            0,
+            Push {
+                six: [0., 0., car.with.mass(), 0., 0., 0.],
+                ..Default::default()
+            },
+        );
+        step(&mut world, &mut car);
+        assert_eq!(car.with.detail(), Detail::Full);
+        assert!(car.with.speed() > 0.1);
+    }
+
+    #[test]
     fn a_parked_one_sleeps_until_somebody_pushes_it_or_the_ground_gives_way() {
         const DT: f64 = 1. / 60.;
-        for kind in [&BIKE, &RAIL, &SIX, &GRAVEL] {
+        for (kind, first) in kinds() {
             let mut world = Domain::new_empty(|_: [f64; 2]| Column::default());
-            let mut craft = Rolls::new(kind);
+            let mut craft = Rolls::new(kind, first);
             craft.place(&mut world, Location::ZERO, 0.);
             let mut run = |craft: &mut Rolls, seconds: f64| {
                 for _ in 0..(seconds / DT) as usize {

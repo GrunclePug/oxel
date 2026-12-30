@@ -68,6 +68,12 @@ pub fn touch(
         };
         moved = [moved[0] + part[0], moved[1] + part[1]];
     }
+    if moved[0] > 0. || moved[1] > 0. {
+        a.refresh();
+        a.sweep();
+        b.refresh();
+        b.sweep();
+    }
     moved
 }
 

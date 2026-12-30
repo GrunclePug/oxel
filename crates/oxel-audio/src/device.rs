@@ -10,6 +10,17 @@ pub struct Device {
 }
 
 impl Device {
+    /// Put a live scene on the device thread. Keep the device alive in the
+    /// window and send new values from wherever the game advances.
+    pub fn play<S>(scene: S) -> anyhow::Result<(Self, crate::live::Sender<S::Tick>)>
+    where
+        S: crate::live::Scene + Send + 'static,
+    {
+        let (send, mut play) = crate::live::Playback::new(scene);
+        let device = Self::open(move |out| play.fill(out))?;
+        Ok((device, send))
+    }
+
     /// The callback supplies whole interleaved frames and must never block.
     pub fn open(fill: impl FnMut(&mut [f32]) + Send + 'static) -> anyhow::Result<Self> {
         let device = cpal::default_host()

@@ -14,7 +14,7 @@ use oxel_systems::GRAVITY as G;
 /// stocks are extensive depths [m] per horizontal area. cargo[0..4] is air
 /// and optically active sand/silt/clay grain volume. cargo[4..16] is
 /// mineral-major loose-equivalent depth by size. Only the latter adds mass.
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default, Debug, PartialEq)]
 pub struct Column {
     pub water: Cell<16>,
     /// Immersed solid volume per area [m]. Add to water.bed for the
@@ -92,7 +92,7 @@ pub(crate) fn dunes(depth: f64, speed: f64) -> f64 {
 /// table 3. We found no measurement of water on snow alone.
 const ICE_ROUGH: f64 = 1.3e-2;
 
-#[derive(Default, Debug, Clone, Copy, PartialEq)]
+#[derive(Default, Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Forcing {
     pub air_temp_c: f64,
     pub rain_mps: f64,
@@ -152,6 +152,12 @@ impl Column {
         // angle of repose. Only local skin friction starts the grains.
         let critical = 0.05 * relative * gravity * diameter;
         if self.soil[1] <= 0. || self.snow_depth > 0. || w.depth <= 0. || u == 0. {
+            return 0.;
+        }
+        // In water at least 100 grains deep the logarithmic drag is
+        // below 1/200. On a grade of at most 1 in 4 the threshold is
+        // still above half its level value. Most of a wake is weaker.
+        if w.depth >= 100. * diameter && fall.abs() <= 0.25 && speed2 <= 100. * critical {
             return 0.;
         }
         let drag = bed_drag(w.depth, diameter / 12.);
@@ -477,7 +483,7 @@ impl Column {
 
     /// Water enters as fast as gravity and the pull of the dry soil below its
     /// front take it (Green and Ampt).
-    fn infiltrate(&mut self, dt: f64, e: &mut Exchange) {
+    fn infiltrate_with(&mut self, dt: f64, e: &mut Exchange, pore_params: &pores::PoreParams) {
         let capacity = self.pore_capacity();
         self.expel_pores(capacity, e);
         if self.water.depth <= 0. || self.pore_water >= capacity {
@@ -488,7 +494,7 @@ impl Column {
         let speed = pores::conductivity(parts);
         let free = capacity / layer.depth();
         // dF/dt = K (1 + pull / F), solved for the end of the step.
-        let pull = (pores::front_suction(parts) + self.water.depth) * free;
+        let pull = (pores::front_suction_with(parts, pore_params) + self.water.depth) * free;
         let before = self.front * free;
         let gravity = before + speed * dt;
         let after = 0.5 * (gravity + (gravity * gravity + 4. * speed * dt * pull).sqrt());
@@ -741,13 +747,37 @@ fn mineral_exchange(c: &mut Column, dt: f64, stress: f64, e: &mut Exchange) {
 /// Apply local sources after a conservative face advance. This operator
 /// has no viewer or vehicle dependency. Each terrain scale uses SI time.
 pub fn advance_column(c: &mut Column, f: Forcing, dt: f64) -> Exchange {
-    advance(c, f, dt, true)
+    advance(c, f, dt, true, &oxel_soil::SoilParams::default())
+}
+/// Apply local sources using caller-supplied soil parameters.
+pub fn advance_column_with(
+    c: &mut Column,
+    f: Forcing,
+    dt: f64,
+    soil: &oxel_soil::SoilParams,
+) -> Exchange {
+    advance(c, f, dt, true, soil)
 }
 /// The same for water that a [`crate::flow::Flow`] runs, which also brakes it.
 pub fn exchange_column(c: &mut Column, f: Forcing, dt: f64) -> Exchange {
-    advance(c, f, dt, false)
+    advance(c, f, dt, false, &oxel_soil::SoilParams::default())
 }
-fn advance(c: &mut Column, f: Forcing, dt: f64, brakes: bool) -> Exchange {
+/// The same for water that a [`crate::flow::Flow`] runs, using caller-supplied soil parameters.
+pub fn exchange_column_with(
+    c: &mut Column,
+    f: Forcing,
+    dt: f64,
+    soil: &oxel_soil::SoilParams,
+) -> Exchange {
+    advance(c, f, dt, false, soil)
+}
+fn advance(
+    c: &mut Column,
+    f: Forcing,
+    dt: f64,
+    brakes: bool,
+    soil: &oxel_soil::SoilParams,
+) -> Exchange {
     let mut e = Exchange::default();
     if !dt.is_finite() || dt <= 0. {
         return e;
@@ -758,7 +788,7 @@ fn advance(c: &mut Column, f: Forcing, dt: f64, brakes: bool) -> Exchange {
     let mut w0 = [c.water.vx * c.water.depth, c.water.vz * c.water.depth];
     c.water_input(rain);
     if c.snow_swe > 0. || c.snow_liquid > 0. || f.snowfall_mps > 0. {
-        c.weather_snow(f, dt, &mut e);
+        c.weather_snow_with(f, dt, &mut e, &soil.snow_age, &soil.snow_bonds);
         // Freezing and drainage exchange momentum with the mobile
         // pack. Only infiltration and drag transfer it to the bed.
         w0 = [c.water.vx * c.water.depth, c.water.vz * c.water.depth];
@@ -771,7 +801,7 @@ fn advance(c: &mut Column, f: Forcing, dt: f64, brakes: bool) -> Exchange {
         c.snow_velocity = [0.; 2];
     }
     if c.water.depth > 0. || c.pore_water > 0. {
-        c.infiltrate(dt, &mut e);
+        c.infiltrate_with(dt, &mut e, &soil.pores);
     }
     let mut stress = c.stress_pa.max(0.);
     if c.water.vx != 0. || c.water.vz != 0. {

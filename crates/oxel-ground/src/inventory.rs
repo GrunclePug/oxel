@@ -1,9 +1,8 @@
 //! A balance relative to the unmodified site. Subtract the initial condition
 //! *on each patch* before summation. Extending the world adds no apparent mass.
 use crate::{Domain, ground::GroundCell};
-use oxel_soil::BULK_DENSITY;
 
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Inventory {
     /// Signed free, frozen, pore and retained-liquid differences, m³ water.
     pub water_m3: f64,
@@ -12,17 +11,15 @@ pub struct Inventory {
     pub snow_liquid_m3: f64,
     pub spray_m3: f64,
     pub airborne_snow_m3: f64,
-    pub tyre_snow_m3: f64,
     /// Mist that dried in flight and left the ground's budget.
     pub vapour_m3: f64,
     /// Water that this ground gave to the sky, less what it got, since it was
     /// first touched.
     pub sky_m3: f64,
-    /// Total mineral balance including bed, sediment, particles and tyres.
+    /// Total mineral balance including bed, sediment and particles.
     pub minerals_m3: [f64; 4],
     /// Suspended loose volumes only. Already included in minerals_m3.
     pub sediment_m3: [f64; 4],
-    pub tyre_m3: [f64; 4],
 }
 impl Inventory {
     pub fn water_equivalent_m3(&self) -> f64 {
@@ -32,7 +29,6 @@ impl Inventory {
             + self.snow_liquid_m3
             + self.spray_m3
             + self.airborne_snow_m3
-            + self.tyre_snow_m3
             + self.vapour_m3
             + self.sky_m3
     }
@@ -77,10 +73,16 @@ impl Domain {
             inv.offset_bed(&a, 1.);
             inv.sky_m3 -= t.sky.as_ref().map_or(0., |s| s.gave);
         }
-        for t in self.bed.map.dormant.values() {
+        for key in self.bed.map.sleeping_keys() {
+            let Some(t) = self.bed.map.archived(key) else {
+                continue;
+            };
             inv.offset_bed(&t.difference(), 1.);
             inv.sky_m3 -= t.sky.as_ref().map_or(0., |s| s.gave);
         }
+        let melted = self.bed.map.retained_melt_m3();
+        inv.snow_swe_m3 -= melted;
+        inv.snow_liquid_m3 += melted;
         inv.sky_m3 -= self.bed.map.weather.as_ref().map_or(0., |w| w.lost);
         let debris = &self.bed.debris;
         inv.spray_m3 = debris.water();
@@ -91,15 +93,6 @@ impl Domain {
         }
         for (v, x) in inv.minerals_m3.iter_mut().zip(self.bed.murk.minerals()) {
             *v += x;
-        }
-        for w in &self.truck.wheels {
-            let cargo = w.inventory();
-            inv.tyre_snow_m3 += cargo.snow_kg * 0.001;
-            for (j, rho) in BULK_DENSITY.iter().enumerate() {
-                let v = cargo.mineral_kg[j] / rho;
-                inv.tyre_m3[j] += v;
-                inv.minerals_m3[j] += v;
-            }
         }
         inv
     }

@@ -2,7 +2,7 @@
 use super::Controls;
 use crate::build::{Aids, Equipment};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DrivingHelp {
     /// Direct steering and pedals, with the usual mechanical limits.
     Off,
@@ -19,9 +19,17 @@ impl DrivingHelp {
     pub(super) fn traction(self, aids: &Aids) -> bool {
         self == Self::Full || self == Self::Some && aids.fitted == Equipment::Traction
     }
+    /// The share of the pedal by which the gears change. A foot says itself how much it wants.
+    pub(super) fn shifts(self, keys: bool, aids: &Aids) -> f64 {
+        if self == Self::Full && keys {
+            aids.unhurried
+        } else {
+            1.
+        }
+    }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pedal {
     left: f64,
     pressed: bool,

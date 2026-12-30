@@ -12,9 +12,14 @@ use oxel_cloth::{Cloth, Clothes, Fabric, Form, Net, Sheet, To, Weave, cord};
 use oxel_ground::{Column, Domain, Location, Wind, systems::Slot};
 use std::{collections::BTreeSet, sync::Arc};
 
-/// N at which an eyelet tears out. Set, not measured: no test of one was found.
-/// These are worn, so that a storm shows what happens.
+/// Assumed strength of the worn eyelets in the storm regression rig, N.
 pub const EYELET: f32 = 120.;
+/// Monarflex IcoScaff Clear, reinforced eyelet pull-out resistance in N.
+/// Only the eyelet rating is used. The sheet is our heavy canvas.
+const RATED: f32 = 300.;
+/// Peak wind at 10 m in the hall, m/s. Its magnitude is in the range
+/// of category 2 hurricane winds. The ramp is a load case.
+const PEAK: f64 = 46.;
 /// Points of the sheet, 10 cm apart, and every how many of them has an eyelet.
 pub const SIZE: [usize; 2] = [33, 25];
 pub const EVERY: usize = 8;
@@ -55,6 +60,9 @@ impl Tarp {
     /// Three crates under canvas. The eyelets are tied to pegs once it hangs, and
     /// one of them is left open if somebody was careless.
     pub fn new(open: bool, towards: f64) -> (Domain, Self) {
+        Self::with_strength(open, towards, EYELET)
+    }
+    fn with_strength(open: bool, towards: f64, strength: f32) -> (Domain, Self) {
         let corners = [[-4.5; 2], [4.5; 2]];
         let ground = |_: [f64; 2]| Column {
             hardness: 1.,
@@ -127,7 +135,7 @@ impl Tarp {
             let long = DVec3::from_array(at.relative_to(Location::new(x.x, x.y, x.z))).length();
             let peg = cord::peg(&mut world, &tarp.bodies, foot, long);
             tarp.clothes
-                .tie(&mut world, sheet, k, To::Place(at), long as f32, EYELET);
+                .tie(&mut world, sheet, k, To::Place(at), long as f32, strength);
             let steel = tarp.bodies.solid(&world, peg.0).expect("a new peg");
             tarp.kept.pegs.push(stake(&steel));
             tarp.cords.push((peg, vec![]));
@@ -160,17 +168,20 @@ impl Tarp {
     pub fn torn(&self, world: &Domain) -> usize {
         self.see(world, |c| c.pins.iter().filter(|p| p.torn).count())
     }
-    /// m/s of the storm in the hall, `t` seconds after it began.
+    /// m/s of the storm in the worn-eyelet rig, `t` seconds after it began.
     pub fn storm(&mut self, world: &Domain, t: f64) -> f64 {
+        self.wind(world, t, 35.)
+    }
+    fn wind(&mut self, world: &Domain, t: f64, peak: f64) -> f64 {
         if self.gone.is_none() && self.torn(world) == self.cords.len() {
             self.gone = Some(t);
         }
         let passes = self
             .gone
             .map_or(f64::INFINITY, |gone| 10. * (gone + LEFT - t));
-        (3. + 2. * t)
-            .min(35.)
-            .min(5. * (PASSED - t))
+        (3. + (peak - 3.) * t / 16.)
+            .min(peak)
+            .min(peak * (PASSED - t) / 7.)
             .min(passes)
             .max(0.)
     }
@@ -404,17 +415,18 @@ pub fn faces(
     scene::Form::Skin(scene::Skin(Arc::new(shape)))
 }
 pub fn scene() -> Scene {
-    let (world, mut tarp) = Tarp::new(true, TOWARDS);
+    let (world, mut tarp) = Tarp::with_strength(true, TOWARDS, RATED);
     let first = tarp.show(&world);
     let graph = Graph {
         axes: ["seconds", "newtons on peak eyelet"],
-        measured: vec![vec![[0., EYELET.into()], [PASSED, EYELET.into()]]],
+        measured: vec![vec![[0., RATED.into()], [PASSED + LEFT, RATED.into()]]],
         ours: vec![],
     };
+    let start = world.diagnostics().time;
     let mut scene = Scene::new(
         world,
-        "A tarpaulin over crates in a gusty wind that rises to a storm and passes. One eyelet was left open. At the line an eyelet tears out, and its neighbours have to hold its load as well.",
-        f64::INFINITY,
+        "Wind rises to 46 m/s. One corner is untied. The line marks the 300 N rating of each eyelet. Watch the load shift when a tie tears.",
+        PASSED + LEFT,
         View {
             middle: Location::new(0., 0.4, 0.),
             range: 6.,
@@ -424,22 +436,36 @@ pub fn scene() -> Scene {
         graph,
         move |world, seen, dt| {
             let t = seen.time;
-            let wind = tarp.storm(world, t);
-            // By assumption. The rig takes the storm without its gusts.
-            let gust = 1. + 0.16 * (1.7 * t).sin() * (0.73 * t + 0.4).cos();
-            tarp.go(world, dt, wind * gust);
+            let earlier = tarp.tore.len();
+            // Sample the rising load at the same time as its force is applied.
+            let (parts, part) = cut(dt, 1. / 60.);
+            let mut wind = 0.;
+            for _ in 0..parts {
+                let middle = world.diagnostics().time - start + 0.5 * part;
+                wind = tarp.wind(world, middle, PEAK);
+                tarp.part(world, part, wind);
+            }
+            // A torn pin retains its breaking load but no longer carries
+            // the sheet. Show it only in the sample where it let go.
+            let broken = &tarp.tore[earlier..];
+            let live = tarp.pull(world);
+            let peak = tarp.see(world, |c| {
+                broken.iter().map(|&i| f64::from(c.pins[i].load.length())).fold(live, f64::max)
+            });
+            let tore = !broken.is_empty();
+            seen.gauges = Some([(wind, "m/s wind"), (tarp.torn(world) as f64, "torn")]);
             seen.bodies = tarp.show(world);
-            let over = wind == 0. && tarp.rests(world) || t >= LIMIT;
-            seen.graph.record([t, tarp.pull(world)], 0.05, over);
+            let over = wind == 0. && tarp.rests(world) || t >= seen.lasts - 1e-6;
+            seen.graph.record([t, peak], 0.05, over || tore);
             if over {
                 seen.lasts = t;
             }
         },
     )
-    .cite("120 N worn-eyelet threshold")
+    .cite("Monarflex IcoScaff Clear (eyelet only)")
     .legend("eyelet limit", "peak load")
     .x_bounds(Some(0.), Some(PASSED + LEFT))
-    .y_bounds(Some(0.), Some(160.))
+    .y_bounds(Some(0.), Some(390.))
     .meadow(Meadow::around([[-4.5; 2], [4.5; 2]], -0.3));
     scene.play.seen.bodies = first;
     scene

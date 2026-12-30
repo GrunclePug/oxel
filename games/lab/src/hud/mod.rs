@@ -56,12 +56,14 @@ pub enum Panel {
 }
 
 pub struct Hud {
+    pub detail: Option<(u32, u32)>,
     pub panel: Option<Panel>,
     /// The one in the last picture.
     shown: Option<Panel>,
     dismissing: bool,
     /// The map whose places the player looks through.
     browsed: Option<&'static Map>,
+    confirm_fresh: Option<crate::making::Place>,
     /// Seconds for which the world has been slower than time, one at most.
     late: f64,
     pub menu: Menu,
@@ -210,6 +212,8 @@ fn heading(ui: &Ui, d: &Desk, x: f32, y: f32) {
         AMBER,
     );
 }
+const CAMERA_WIDTH: f32 = 195.;
+
 impl Hud {
     pub fn new(ctx: &Context) -> Self {
         let mut fonts = FontDefinitions::default();
@@ -241,6 +245,8 @@ impl Hud {
             shown: None,
             dismissing: false,
             browsed: None,
+            confirm_fresh: None,
+            detail: None,
             late: 0.,
             menu: Menu::default(),
         }
@@ -306,11 +312,45 @@ impl Hud {
             self.menu.leave(ui.ctx());
         }
         d.tuning = menu;
+        let warning = if g.offline {
+            Some("Connection lost · Rejoining your seat…")
+        } else if d.hud && (d.save_error.is_some() || d.resume_error.is_some()) {
+            Some("Save failed · Hover for details")
+        } else {
+            g.notice
+        };
+        if let Some(message) = warning {
+            let status = Rect::from_center_size(r.center_top() + Vec2::Y * 94., vec2(355., 34.));
+            ui.painter().rect_filled(status, 5, INK);
+            bold(
+                ui.painter(),
+                status.center(),
+                A::CENTER_CENTER,
+                message,
+                14.,
+                AMBER,
+            );
+            if !g.offline && (d.save_error.is_some() || d.resume_error.is_some()) {
+                ui.interact(status, ui.scope_id().with("save error"), Sense::hover())
+                    .on_hover_ui(|ui| {
+                        for error in [d.save_error.as_deref(), d.resume_error.as_deref()]
+                            .into_iter()
+                            .flatten()
+                        {
+                            ui.label(error);
+                        }
+                    });
+            }
+        }
         if d.hud && r.width() >= 400. && r.height() >= 230. {
             let diag = g.diagnostics;
             let width = r.width();
             let height = r.height();
-            let margin = if height < 550. { 8. } else { 20. };
+            let margin = if height < 550. || d.craft.bench && width < 700. {
+                8.
+            } else {
+                20.
+            };
             let compact = width < 955. || height < 510.;
             // On a very wide screen they stay where one can read them without turning the head.
             let side = margin + 0.5 * (width - d.comfort.interface.spread as f32 * height).max(0.);
@@ -423,13 +463,18 @@ impl Hud {
                     Self::footing(ui, under, pos2(r.center().x, y));
                     y += 35.;
                 }
-                if let Some((since, (map, _))) = d.leaves
+                if let Some((since, (map, _), land)) = &d.leaves
                     && since.elapsed().as_secs_f32() > 0.3
                 {
                     let note = bounds(r.center().x - 190., y, 380., 29.);
                     panel(ui, note, "on the way");
-                    let caption = opening::ground(map);
+                    let (caption, part) = opening::ground(map, land);
+                    let inner = note.shrink(2.);
+                    let bar = bounds(inner.left(), inner.bottom() - 2., inner.width() * part, 2.);
+                    p.rect_filled(bar, 1., map.colour);
                     bold(p, note.center(), A::CENTER_CENTER, caption, 12., AMBER);
+                } else if let Some((done, asked)) = self.detail {
+                    opening::detail(ui, y, done, asked);
                 } else if (late || slowed) && !d.paused {
                     let note = bounds(r.center().x - 160., y, 320., 29.);
                     panel(ui, note, "slow motion");
@@ -447,7 +492,7 @@ impl Hud {
                 let bench = here.card.bench;
                 let taken = side
                     + match () {
-                        _ if bench => Self::bench_width(here, compact),
+                        _ if bench && width >= 620. => Self::bench_width(here, compact),
                         _ if compact => 0.,
                         _ if here.exhibit.is_some() => 372.,
                         _ if here.flight.is_some() => 364.,
@@ -460,8 +505,12 @@ impl Hud {
                 }
                 // From a seat they would lie over the wheel and the hands. A key still takes one.
                 let hidden = d.looks_out().is_some() && d.brush.tool == Tool::Drive;
-                let tools = Self::tools(ui, d, r, margin, compact, taken, digs && !hidden);
+                let mut tools = Self::tools(ui, d, r, margin, compact, taken, digs && !hidden);
                 if bench {
+                    // The bolt circle takes space beside the gauges. Leave the
+                    // opposite corner clear for the camera controls.
+                    let right = width - side - if compact { 0. } else { CAMERA_WIDTH + 8. };
+                    tools.max.x = tools.right().min(right);
                     Self::hints(ui, here.card, tools);
                 }
                 if d.brush.tool != Tool::Drive && (self.panel.is_none() || menu) {
@@ -539,6 +588,7 @@ impl Hud {
             }
             if self.panel != Some(Panel::Sites) {
                 self.browsed = None;
+                self.confirm_fresh = None;
             }
             self.shown = self.panel;
         }
@@ -729,7 +779,7 @@ impl Hud {
         }
     }
     fn camera(ui: &Ui, d: &mut Desk, right: f32, bottom: f32) {
-        let r = bounds(right - 195., bottom - 73., 195., 73.);
+        let r = bounds(right - CAMERA_WIDTH, bottom - 73., CAMERA_WIDTH, 73.);
         panel(ui, r, "view");
         let p = ui.painter();
         let line = |offset: f32| bounds(r.left() + 4., r.top() + offset, r.width() - 8., 31.);

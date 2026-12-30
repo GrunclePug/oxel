@@ -1,11 +1,13 @@
 //! Draws crowds offscreen, on a graphics card or on Mesa's lavapipe.
 mod film;
+#[path = "crowd/foliage.rs"]
+mod foliage;
 
 use oxel_ground::{Column, Domain, Location, Mesh};
 use oxel_ground_render::{
     Actors, Crowd, Gpu, Renderer, Scene, Settings, Style, Sun,
     camera::Orbit,
-    crowd::{Coat, Copy, Corner, Joint, Level, Model, Picture, Pictures, Plot, Skin},
+    crowd::{Coat, Copy, Corner, FarTree, Joint, Level, Model, Picture, Pictures, Plot, Skin},
     offscreen,
 };
 use std::sync::Arc;
@@ -89,16 +91,34 @@ struct Stage {
 const NO_CARD: &str = "a graphics driver, which may be Mesa's lavapipe";
 impl Stage {
     fn new() -> Self {
+        Self::against("0.", false)
+    }
+    fn against(background: &str, linear: bool) -> Self {
         let gpu = Gpu::new(&wgpu::Instance::default(), None).expect(NO_CARD);
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        // Nothing but the crowd has a colour, and it is the same in shade and sun.
+        // The four-sample resolve downweights bright highlights. In the
+        // photometry rig, a common blue peak gives each sample equal weight.
+        let light = if linear {
+            "vec3f(m.albedo.rg,1.)"
+        } else {
+            "m.albedo"
+        };
         let style = Style {
             name: "Outline".into(),
-            light: "fn style_light(m:Material, p:vec3f, n:vec3f, sun:f32, env:vec3f)->vec3f { return m.albedo; }".into(),
-            ground: "fn style_ground(g:Ground)->Material { return material(vec3f(0.),1.,0.,g.n); }".into(),
-            sky: "fn style_sky(ray:vec3f)->vec3f { return vec3f(0.); }".into(),
+            light: format!("fn style_light(m:Material, p:vec3f, n:vec3f, sun:f32, env:vec3f)->vec3f {{ return {light}; }}").into(),
+            ground: format!("fn style_ground(g:Ground)->Material {{ return material(vec3f({background}),1.,0.,g.n); }}").into(),
+            sky: format!("fn style_sky(ray:vec3f)->vec3f {{ return vec3f({background}); }}").into(),
             air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
-            finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
+            // The non-sRGB output runs displayed() afterwards. Undo that transfer
+            // for measurements that integrate light or coverage.
+            finish: if linear {
+                "fn style_finish(uv:vec2f)->vec3f {
+                    let c=saturate(behind_at(uv));
+                    return select(pow((c+0.055)/1.055,vec3f(2.4)),c/12.92,c<=vec3f(0.04045));
+                }"
+            } else {
+                "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }"
+            }.into(),
             ..Style::natural()
         };
         let renderer = Renderer::new(&gpu, SIZE, format, style, Sun::default(), None)
@@ -193,9 +213,25 @@ impl Stage {
         self.sample(camera, false)
     }
     fn sample(&mut self, camera: Orbit, targets: bool) -> (image::RgbaImage, [f64; 3]) {
+        self.frame(
+            camera,
+            SIZE,
+            Settings {
+                targets,
+                rays: self.rays,
+                ..Default::default()
+            },
+        )
+    }
+    fn frame(
+        &mut self,
+        camera: Orbit,
+        size: [u32; 2],
+        settings: Settings,
+    ) -> (image::RgbaImage, [f64; 3]) {
         self.world.mesh(camera.target, 1800., 2, &mut self.mesh);
-        let lens = camera.lens(self.mesh.anchor, SIZE, f64::MIN);
-        let target = offscreen(&self.gpu.device, SIZE);
+        let lens = camera.lens(self.mesh.anchor, size, f64::MIN);
+        let target = offscreen(&self.gpu.device, size);
         let mut commands = self.gpu.device.create_command_encoder(&Default::default());
         let scene = Scene {
             mesh: &self.mesh,
@@ -208,11 +244,7 @@ impl Stage {
             wakes: &[],
             churns: &[],
             lens: &lens,
-            settings: Settings {
-                targets,
-                rays: self.rays,
-                ..Settings::default()
-            },
+            settings,
         };
         self.renderer.draw(
             &self.gpu,
@@ -617,7 +649,10 @@ fn no_shade_of_leaves_leaps_where_a_map_ends() {
 /// thinner than a pixel. Else a wood would thin out with the distance.
 #[test]
 fn cut_out_leaves_cover_as_much_from_afar() {
-    let mut stage = Stage::new();
+    // Compare linear cover. The four-sample resolve downweights bright
+    // green on black, while distant crowns blend a continuous fraction
+    // of each needle. Keep the blue peak equal in both the sky and the bush.
+    let mut stage = Stage::against("0.,0.,1.", true);
     let [_, leaves] = stage.plain_and_cut(64);
     stage.crowd.plots = leaves;
     // Nearer by the bush does not fit into the picture.
@@ -850,4 +885,61 @@ fn a_cut_stem_leaves_nothing_aside() {
     let (short, cut) = (seen(2), seen(4));
     let differ = short.pixels().zip(cut.pixels()).filter(|(a, b)| a != b);
     assert!(differ.count() < 4, "something lies beside the stump");
+}
+
+/// Trees uploaded into the GPU-culled distant band render past `woods.far` and disappear once
+/// their tile is removed.
+#[test]
+fn distant_wood_draws_from_far_band_and_clears() {
+    let mut stage = Stage::new();
+    let level = Level {
+        whole: f32::INFINITY,
+        least: 1.,
+        ..bush(stage.coat, 24, 4., f32::INFINITY)
+    };
+    let shape = stage.crowd.shape(&stage.gpu, &[level]);
+    stage.crowd.set_far_tile_side(64.);
+    let trees: Vec<FarTree> = (0..16)
+        .map(|i| {
+            let x = (((i % 4) as u32 * 16_000) + 8_000) as u16;
+            let z = (((i / 4) as u32 * 16_000) + 8_000) as u16;
+            FarTree::pack([x, z], 0., [2., 4.], shape, [0, 128, 255]).expect("shape fits")
+        })
+        .collect();
+    stage
+        .crowd
+        .set_far_tile(&stage.gpu, [0, 0], Location::new(-32., 0., -32.), &trees);
+    stage.crowd.set_far_wind([0.02, 0.], [1., 0.], 0.);
+    let green = |img: &image::RgbaImage| img.pixels().filter(|p| p.0[1] > 32).count();
+    let first = stage.picture(1500., 0.).0;
+    let shown = green(&first);
+    assert!(shown > 0, "distant wood drew no pixels at 1500 m");
+    stage.crowd.remove_far_tile([0, 0]);
+    let cleared = stage.picture(1500., 0.).0;
+    assert_eq!(green(&cleared), 0, "removed distant tile still drew pixels");
+}
+
+#[test]
+fn a_wood_above_the_eye_stays_on_the_side_of_the_picture() {
+    let mut stage = Stage::new();
+    let tree = bush(stage.coat, 18, 2., f32::INFINITY);
+    let shape = stage.crowd.shape(&stage.gpu, &[tree]);
+    stage.crowd.set_far_tile_side(12.);
+    let row = [FarTree::pack([32768, 32768], 650., [2., 3.], shape, [0, 128, 255]).unwrap()];
+    stage
+        .crowd
+        .set_far_tile(&stage.gpu, [16, 0], Location::new(192., 0., -6.), &row);
+    // A steep view from a valley. At the eye's height the same tile
+    // would be outside the right plane. The crown is inside it.
+    let camera = Orbit {
+        target: Location::new(0., 655., 0.),
+        yaw: 0.,
+        pitch: -1.1,
+        range: 720.,
+        fov: 0.4,
+        ..Orbit::default()
+    };
+    let picture = stage.seen(camera).0;
+    let shown = picture.pixels().filter(|p| p.0[1] > 32).count();
+    assert!(shown > 40, "lost the wood on the hillside, {shown} pixels");
 }

@@ -13,7 +13,7 @@ use oxel_systems::{Air, Field, Time, params::unit};
 use rapier3d_f64::prelude as engine;
 
 /// How one body stood on the ground in its last tick.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub(crate) struct Footing {
     /// Depth in m to which its edges and curves sank.
     pub sunk: f64,
@@ -404,13 +404,23 @@ impl Holds<'_> {
         context: &mut engine::ContactModificationContext,
         bodies: [engine::RigidBodyHandle; 2],
     ) {
-        // Guests have no slot in Entries. Leave their friction and all restitution alone.
+        // Guests have no slot in Entries. Only their sheet panels opt in.
         let [a, b] = [context.collider1, context.collider2].map(|c| {
             context.colliders[c]
                 .active_hooks()
                 .contains(engine::ActiveHooks::MODIFY_SOLVER_CONTACTS)
         });
-        if !(self.law.enabled && a && b) {
+        if !a || !b {
+            return;
+        }
+        let guests = [context.collider1, context.collider2]
+            .map(|c| context.colliders[c].collision_groups().memberships == crate::guest::THEIRS);
+        if guests == [true, true]
+            && let Some(m) = context.rigid_mut()
+        {
+            *m.restitution = self.law.panels;
+        }
+        if !self.law.enabled || guests.contains(&true) {
             return;
         }
         let [Some(a), Some(b)] =
@@ -437,6 +447,11 @@ impl engine::PhysicsHooks for Holds<'_> {
     fn filter_contact_pair(&self, pair: &engine::PairFilterContext) -> Option<engine::SolverFlags> {
         let first = pair.rigid_body1.is_some();
         let body = &pair.bodies[pair.rigid_body1.or(pair.rigid_body2)?];
+        // A sleeping body is already watched by `Bubble::listen` for ground motion under it;
+        // laying a floor tile for a neighbour must not wake untouched sleepers on the same tile.
+        if body.is_sleeping() {
+            return None;
+        }
         let (index, hold) = (body.user_data as u32, self.of(body)?);
         let meets = match Part::of(
             pair.colliders[if first {

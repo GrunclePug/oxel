@@ -46,6 +46,7 @@ These crates simulate ground, water, air and the things that move on them, using
 | `oxel-systems` | Systems that own their state, share it through ports and run at their own steps |
 | `oxel-bodies` | Rigid bodies on Rapier that share the ground, the water and each other |
 | `oxel-vehicle` | A pickup with tyres, suspension, engine and gearbox |
+| [`oxel-vehicle-render`](../crates/oxel-vehicle-render) | Fleet models, suspension, lamps, glass, coats and driver poses |
 | `oxel-boat` | A boat driven by its propellers |
 | `oxel-walker` | A person who walks, climbs, wades, swims and digs. `draw` adds the model |
 | `oxel-cloth` | Tarpaulins, flags and sails that drape, tear and hang from eyelets |

@@ -5,7 +5,7 @@
 use super::{
     cascades::{self, Hillslope},
     lattice::{Point, mix, smooth},
-    survey,
+    season, survey,
     track::{Track, Way, least, most},
 };
 use oxel_ground::{CELL, GroundCell};
@@ -76,26 +76,18 @@ struct Drift {
     fines: f64,
     /// How far the last two are from those of the four cells around, along X and Z.
     near: [f64; 2],
-    /// Where wind has laid more snow or less. Its lattices are turned against that of
-    /// the cells, so that no border runs along one.
-    laid: f64,
 }
 impl Drift {
     fn new(grid: [i128; 2], seed: u32) -> Self {
         let p = Point::new(grid[0], grid[1], 0.5, 0.5);
         let (ripple, r) = p.noise_near(2, seed ^ 0x6148);
         let (fines, f) = p.noise_near(1, seed ^ 0xaf13);
-        // Lengths of 7.2, 2.8 and 1.1 m.
-        let wide = p.turned([3, 4]).noise(8, seed ^ 0x51c7);
-        let middle = p.turned([5, 12]).noise(8, seed ^ 0x2d8b);
-        let small = p.turned([15, 8]).noise(7, seed ^ 0x90e5);
         Self {
             bar: p.noise(6, seed ^ 0x74ac),
             lens: p.noise(4, seed ^ 0x876b),
             ripple,
             fines,
             near: [0, 1].map(|i| ROUGH[0] * r[i] + ROUGH[1] * f[i]),
-            laid: 0.085 * wide + 0.045 * middle + 0.018 * small,
         }
     }
 }
@@ -105,7 +97,7 @@ const ROUGH: [f64; 2] = [1.92, 1.23];
 /// Snow thins out towards its border and does not end in a step. `supply` is what would
 /// lie on a wide field, in m.
 fn lies(supply: f64) -> f64 {
-    const THINS: f64 = 0.07;
+    const THINS: f64 = 0.1;
     let s = supply.max(0.);
     if s < THINS {
         s * s / (2. * THINS)
@@ -132,7 +124,7 @@ struct Deposit {
 /// this map, about a third soft, half slab and a tenth crust. They are not measured.
 fn snow_kind(shelter: f64, sun: f64) -> [f64; 3] {
     let [open, melted] = [1. - smooth(-0.04, 0.02, shelter), smooth(1.08, 1.3, sun)];
-    let [soft, slab, crust] = [[110., 0., 0.3e-3], [260., 0.45, 0.3e-3], [400., 1., 1.5e-3]];
+    let [soft, slab, crust] = [[280., 0., 0.3e-3], [350., 0.45, 0.3e-3], [400., 1., 1.5e-3]];
     std::array::from_fn(|i| mix(mix(soft[i], slab[i], open), crust[i], melted))
 }
 impl Deposit {
@@ -331,6 +323,8 @@ pub(crate) fn contains_water(c: [i128; 2]) -> bool {
 /// How a place lies in the valley, for whatever grows or gathers there.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lie {
+    /// Metres above the ford.
+    pub elevation: f64,
     /// Rise over run.
     pub slope: f64,
     /// Share of the water that the land around sends there, 0 to 1.
@@ -350,6 +344,7 @@ pub(crate) fn lie(key: [i128; 2], seed: u32) -> Lie {
     let position = site.position * site.weight;
     let low = site.weight * (1. - smooth(0.06, 1.85, site.hand));
     Lie {
+        elevation: h.elevation,
         slope,
         wet: wetness(h.convergence, low, position),
         position,
@@ -375,7 +370,7 @@ fn shelter(east: f64, site: &Hillslope) -> f64 {
 /// only gravel bedforms below that support. Exposed rock and surface
 /// armour are real reductions and changes in the granular stock.
 /// The second number is a slope that the land there surely stays below.
-fn hillside(key: [i128; 2], d: Drift, seed: u32, site: Hillslope) -> (Deposit, f64) {
+fn hillside(key: [i128; 2], d: Drift, seed: u32, site: Hillslope, canopy: f64) -> (Deposit, f64) {
     let h = survey::ground(key, seed);
     let [east, north] = h.slope;
     let steep = east.hypot(north);
@@ -405,17 +400,16 @@ fn hillside(key: [i128; 2], d: Drift, seed: u32, site: Hillslope) -> (Deposit, f
     let fines = blend([0.12, 0.64, 0.23, 0.01], [0.06, 0.22, 0.41, 0.31], seep);
     let material = blend(fines, [0.93, 0.053, 0.017, 0.], lag);
     let cover = (0.23 + 0.24 * wet + 0.105 * d.bar + 0.072 * d.lens + 0.18 * pocket) * (1. - face);
-    // An idealized late-season snowfall followed by melt on exposed
-    // south-facing surfaces. All terms are vertical snow depth in m.
     let sun = sunlit(north, steep, &site);
     let shelter = shelter(east, &site);
-    let lift = smooth(-45., 820., h.elevation);
-    let drift = d.laid + 0.33 * shelter - 0.014 * position;
-    let supply = 0.172 + drift + 0.26 * lift;
-    // The rise over the channel jumps from one catchment to the next, which a drift
-    // does not. So only the gathered water counts here.
-    let melt = 0.124 * sun + 0.050 * smooth(5.1, 10.8, h.convergence) + 0.064 * face;
-    let snow = lies(supply - melt) * (1. - smooth(0.34, 0.78, steep));
+    // The survey gives a dose relative to level ground. Remove the tilt
+    // already in that dose, leaving the share seen past the local skyline.
+    let open = sunlit(north, steep, &Hillslope { weight: 0., ..site });
+    let light = mix(1., ((site.sun + 0.1) / (open + 0.1)).min(1.), site.weight);
+    let rib = mix(h.rib, site.position, site.weight);
+    let water = season::snow(h.elevation, h.slope, steep, shelter, rib, canopy, light);
+    let kind = snow_kind(shelter, sun);
+    let snow = lies(water * 1e3 / kind[0]);
     // The forms of a neighbour are at most as high as those of the coarsest gravel, and
     // its bare rock may have none.
     let tall = grading::gravel(1., 0.).form_rms;
@@ -429,7 +423,7 @@ fn hillside(key: [i128; 2], d: Drift, seed: u32, site: Hillslope) -> (Deposit, f
         pack: 0.08 + 0.21 * lag,
         moisture: (0.043 + 0.38 * wet + 0.24 * seep + 0.045 * d.fines + 0.18 * low).clamp(0., 1.),
         snow,
-        snow_kind: snow_kind(shelter, sun),
+        snow_kind: kind,
         substrate: [competent, joint],
     };
     // A last digit is lost where a road or a creek could be, which changes nothing.
@@ -438,11 +432,11 @@ fn hillside(key: [i128; 2], d: Drift, seed: u32, site: Hillslope) -> (Deposit, f
 
 /// The ground at a cell, and a slope that it surely stays below. It is infinite near the
 /// creek and the track, where nobody has worked one out.
-pub(crate) fn field(key: [i128; 2], seed: u32, track: &Track) -> (GroundCell, f64) {
+pub(crate) fn field(key: [i128; 2], seed: u32, track: &Track, canopy: f64) -> (GroundCell, f64) {
     let mut c = GroundCell::default();
     let d = Drift::new(key, seed);
     let site = cascades::hillslope(key);
-    let (natural, steepest) = hillside(key, d, seed, site);
+    let (natural, steepest) = hillside(key, d, seed, site, canopy);
     if key.iter().any(|q| q.unsigned_abs() > 2048) {
         natural.blend(&mut c, 1.);
         no_trace(&mut c);

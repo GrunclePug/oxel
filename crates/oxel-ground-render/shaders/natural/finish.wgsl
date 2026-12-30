@@ -34,6 +34,25 @@ fn nat_exposed(uv:vec2f, clouds:f32)->vec3f {
         frame.picture.finish_folds_in_bright_clouds));
 }
 fn nat_bright(rgb:vec3f)->f32 { return sqrt(dot(rgb,vec3f(0.2126,0.7152,0.0722))); }
+// Recover local texture contrast on the display grid, outside the feedback
+// loop. Leave silhouettes and sharp highlights alone to avoid bright rims.
+fn nat_restore_contrast(uv:vec2f, color:vec3f)->vec3f {
+    let d=1./vec2f(textureDimensions(behind));
+    let mid=nat_bright(color);
+    let x=vec2f(d.x,0.);
+    let y=vec2f(0.,d.y);
+    let a=nat_bright(max(vec3f(0.),behind_at(uv-x)));
+    let b=nat_bright(max(vec3f(0.),behind_at(uv+x)));
+    let c=nat_bright(max(vec3f(0.),behind_at(uv-y)));
+    let e=nat_bright(max(vec3f(0.),behind_at(uv+y)));
+    let centre=nat_bright(max(vec3f(0.),behind_at(uv)));
+    let low=min(centre,min(min(a,b),min(c,e)));
+    let high=max(centre,max(max(a,b),max(c,e)));
+    let detail=1.-smoothstep(0.25,0.7,(high-low)/max(high,1.e-5));
+    let change=(centre-0.25*(a+b+c+e))/max(centre,1.e-5);
+    let gain=clamp(change*1.2,-0.18,0.18)*detail;
+    return color*(1.+gain*saturate((1.-mid)*3.));
+}
 // Soften only the edges multisampling cannot see: water, glass and dust.
 fn nat_antialias(uv:vec2f, c:vec3f, clouds:f32)->vec3f {
     let d=frame.viewport.zw;
@@ -69,19 +88,37 @@ fn nat_occlusion(uv:vec2f, p:vec3f, n:vec3f)->f32 {
     return clamp(1.-sum*(1.3/12.),0.5,1.);
 }
 fn style_finish(uv:vec2f)->vec3f {
-    let depth=behind_depth(uv);
-    let p=unproject(uv,max(1.e-7,depth));
-    let grad=cross(dpdy(p),dpdx(p));
+    // Reconstructed colour is on the display grid. Depth and the inverse
+    // projection are still on the displaced grid of the input raster.
+    let temporal=frame.picture.upscale!=0u && frame.settings.x==0.;
+    var at=uv;
+    if temporal {
+        at=(floor(uv*frame.viewport.xy+frame.sampling.xy)+0.5)*frame.viewport.zw;
+    }
+    let depth=behind_depth(at);
+    let p=unproject(at,max(1.e-7,depth));
+    var grad=cross(dpdy(p),dpdx(p));
+    if temporal {
+        // Adjacent output pixels can share one depth sample. Take the
+        // differences one input texel apart instead.
+        let right=at+vec2f(frame.viewport.z,0.);
+        let down=at+vec2f(0.,frame.viewport.w);
+        let dx=unproject(right,max(1.e-7,behind_depth(right)))-p;
+        let dy=unproject(down,max(1.e-7,behind_depth(down)))-p;
+        grad=cross(dy,dx);
+    }
     let clouds=dodge_clouds(uv);
     var color=nat_exposed(uv,clouds);
     if inspect_material() { return color; }
-    if frame.settings.y>0.5 { color=nat_antialias(uv,color,clouds); }
+    if temporal { color=nat_restore_contrast(uv,color); }
+    if !temporal && frame.settings.y>0.5 { color=nat_antialias(uv,color,clouds); }
     let range=distance(p,frame.eye.xyz);
     if depth>0. && frame.settings.y>1.5 && range<75. {
         let normal=grad*inverseSqrt(max(1.e-16,dot(grad,grad)));
         // Dust, mist and thrown water before it are not in its shade.
-        let seen=(1.-smoothstep(45.,75.,range))*haze_until(uv,frame.phase.w/depth).a*behind_shows(uv);
-        color*=mix(1.,nat_occlusion(uv,p,normal),seen);
+        var seen=(1.-smoothstep(45.,75.,range))*behind_shows(uv);
+        if !temporal { seen*=haze_until(at,frame.phase.w/depth).a; }
+        color*=mix(1.,nat_occlusion(at,p,normal),seen);
     }
     return color;
 }

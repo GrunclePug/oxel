@@ -94,6 +94,8 @@ pub struct Loose {
     pub nut: Option<usize>,
     /// The bolt broke, and its end is still in the nut.
     pub stub: bool,
+    /// Was the tool or hand still on this nut at release?
+    pub held: bool,
     pub part: Part,
 }
 /// How a nut sat when it lost its contacts, so that it wakes up the same.
@@ -712,6 +714,7 @@ impl Assembly {
         Loose {
             nut: Some(i),
             stub,
+            held: false,
             part,
         }
     }
@@ -735,6 +738,7 @@ impl Assembly {
         self.loose.push(Loose {
             nut: None,
             stub: false,
+            held: false,
             part: plate,
         });
     }
@@ -859,10 +863,12 @@ impl Assembly {
             if self.is_awake(i) {
                 if self.is_off(i) {
                     // Nothing is left to hold on to.
-                    if self.held.as_ref().is_some_and(|h| h.nut == i) {
+                    let held = self.held.as_ref().is_some_and(|h| h.nut == i);
+                    if held {
                         self.leave();
                     }
-                    let loose = self.take_off(i);
+                    let mut loose = self.take_off(i);
+                    loose.held = held;
                     self.loose.push(loose);
                     calm = false;
                     continue;

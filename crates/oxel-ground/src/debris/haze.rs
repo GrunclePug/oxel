@@ -109,7 +109,7 @@ impl Default for HazeParams {
 }
 const LAW: HazeParams = HazeParams::FITTED;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct Puff {
     pub origin: Location,
     pub at: Vec3,
@@ -148,7 +148,7 @@ pub(super) struct Puff {
 
 /// Eddies as large as the truck carry what its wheels raise, and these lift
 /// it in bursts. Both follow the way the wheels have rolled.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Wake {
     rolled: f64,
     /// Speed of the truck in m/s.
@@ -183,7 +183,7 @@ impl Wake {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Haze {
     pub(super) puffs: Vec<Puff>,
     /// Those that still form, with the time at which they began. Nobody has seen
@@ -197,6 +197,7 @@ pub(crate) struct Haze {
     pub vapour_m3: f64,
     /// How far the wind a metre up has moved the air of the world, in m.
     come: Vec3,
+    #[serde(skip)]
     near: Near,
 }
 
@@ -446,7 +447,7 @@ impl Puff {
                 snow_density: LAW.settled,
                 ..Default::default()
             };
-            crate::cargo::deposit_snow(cell, &flakes, area, [0.; 2], map.now);
+            crate::cargo::deposit_snow(cell, &flakes, area, [0.; 2], map.now, &map.soil);
         } else if cell.env.water.depth > 0.001 {
             for (k, v) in self.minerals.into_iter().enumerate() {
                 cell.env.suspend(k, v / area);
@@ -469,7 +470,8 @@ impl Puff {
         out: &mut Sink<'_>,
     ) -> bool {
         let steps = if self.age < LAW.new_s {
-            (time / FORMS_S - 1e-6).ceil().max(1.)
+            // Follow a new puff through the wake as finely as the tyre that raised it.
+            (time / oxel_vehicle::rigid::MAX_STEP - 1e-6).ceil().max(1.)
         } else {
             1.
         };
@@ -825,6 +827,25 @@ impl Haze {
         };
         self.add(puff, birth);
     }
+    fn intervals(dt: f64) -> (u32, f64) {
+        let steps = (dt / FORMS_S - 1e-6).ceil().max(1.) as u32;
+        (steps, dt / f64::from(steps))
+    }
+    fn drift(&mut self, dt: f64, flow: Flow) {
+        self.clock += dt;
+        self.come = add(self.come, scale(flow.wind().mean(1.), dt));
+    }
+    /// With no puff to follow, keep the same clock and wind for the next one.
+    pub(super) fn coast(&mut self, dt: f64, flow: Flow) -> bool {
+        if self.all().next().is_some() {
+            return false;
+        }
+        let (steps, h) = Self::intervals(dt);
+        for _ in 0..steps {
+            self.drift(h, flow);
+        }
+        true
+    }
     pub(super) fn step(
         &mut self,
         map: &mut Atlas,
@@ -836,8 +857,7 @@ impl Haze {
         // Pass and merge the existing trail each time another generation
         // forms. Otherwise the first puffs of a long tick join the last
         // before they have had their turn to settle or disperse.
-        let steps = (dt / FORMS_S - 1e-6).ceil().max(1.) as u32;
-        let h = dt / f64::from(steps);
+        let (steps, h) = Self::intervals(dt);
         for i in 0..steps {
             let elapsed = f64::from(i) * h;
             let remaining = f64::from(steps - i - 1) * h;
@@ -853,8 +873,7 @@ impl Haze {
         sky: &Weather<'_>,
         reactions: &mut Reactions,
     ) {
-        self.clock += dt;
-        self.come = add(self.come, scale(sky.flow.wind().mean(1.), dt));
+        self.drift(dt, sky.flow);
         let mut vapour = 0.;
         let mut sink = Sink {
             vapour: &mut vapour,

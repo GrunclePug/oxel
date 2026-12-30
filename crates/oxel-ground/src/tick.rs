@@ -29,12 +29,12 @@
 //! The domain hands out plain references to its ground and its pickup, so it
 //! keeps both at hand. For its ticks they change places with stand-ins that
 //! lie in the ports.
+mod relay;
 use crate::{
     CELL, Location,
     atlas::tile,
     contact::Coupling,
     dynamics::{Dynamics, Environment},
-    parked::Parked,
     recenter,
 };
 use oxel_hydro::Forcing;
@@ -43,7 +43,7 @@ use oxel_systems::{
     Wires, Write,
     ground::{Ground, Reaction},
 };
-use oxel_vehicle::{Controls, Road, Vehicle, rigid::GRAVITY};
+use oxel_vehicle::{Controls, Detail, Road, Vehicle, rigid::GRAVITY};
 use std::ops::{Deref, DerefMut};
 
 /// Something that you simulate yourself and that meets the ground and the water
@@ -51,6 +51,13 @@ use std::ops::{Deref, DerefMut};
 pub trait Guest {
     /// Where it is. Its forces are best given within a few metres of here.
     fn at(&self) -> Location;
+    /// Stable identity of an ordinary vehicle, including while parked. Give
+    /// its first wheel number, unique within the world. Consecutive vehicles
+    /// take their turns in wheel order. A custom guest keeps its place and
+    /// separates the vehicles before it from those after it.
+    fn first_wheel(&self) -> Option<usize> {
+        None
+    }
     /// Keep the tile under each support and its neighbours in full detail.
     /// A long vehicle can name its axles, a craft in flight can name none.
     fn supports(&self, hold: &mut dyn FnMut(Location)) {
@@ -142,8 +149,8 @@ impl Land {
     }
 }
 impl Keep for Land {
-    fn keep(&mut self, _: &mut Tape) {
-        panic!("the ground of a Domain cannot be saved yet")
+    fn keep(&mut self, tape: &mut Tape) {
+        tape.refuse("save the enclosing ground with Domain::checkpoint")
     }
 }
 
@@ -158,12 +165,12 @@ pub(crate) const MEET: i32 = GUESTS + 1;
 /// The slot of the reference pickup.
 pub(crate) const PICKUP: Slot = Slot::fixed(0);
 
-/// State that a save does not hold yet.
+/// Ports whose real state the enclosing Domain saves separately.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Held<T>(pub T);
 impl<T: Send + Sync + 'static> Keep for Held<T> {
-    fn keep(&mut self, _: &mut Tape) {
-        panic!("the pickup of a Domain cannot be saved yet")
+    fn keep(&mut self, tape: &mut Tape) {
+        tape.refuse("save the enclosing ground with Domain::checkpoint")
     }
 }
 impl<T> Deref for Held<T> {
@@ -184,6 +191,7 @@ pub(crate) struct Orders {
     /// Seconds, 0 while no tick runs.
     pub dt: f64,
     pub controls: Controls,
+    pub detail: Detail,
     /// Where the ground is simulated in full when there is no pickup.
     pub centre: Option<Location>,
     /// Another place where it is, for whatever the player is in.
@@ -198,10 +206,18 @@ impl Orders {
             .unwrap_or_else(|| bed.origin.translated(truck.position))
     }
     pub fn activate(&self, bed: &mut Coupling, truck: &Vehicle) {
-        let p = self.driver(bed, truck);
-        let focus = self.focus.map(|f| tile(f.cell));
-        bed.map.replan |= bed.map.focus != focus;
-        bed.map.focus = focus;
+        // Keep both patches through the handover and on any solver fallback.
+        let (p, focus) = match self.focus {
+            Some(player)
+                if self.detail == Detail::Far
+                    && (truck.detail() == Detail::Far
+                        || bed.trace.pickup_asleep && bed.trace.displaced_m3 == 0.) =>
+            {
+                (player, None)
+            }
+            _ => (self.driver(bed, truck), self.focus),
+        };
+        bed.map.set_focus(focus);
         bed.map.activate_around(p);
     }
 }
@@ -212,11 +228,13 @@ pub(crate) struct Tick {
     pub ground: Port<Land>,
     pub truck: Port<Held<Vehicle>>,
     pub dynamics: Port<Held<Dynamics>>,
-    water: Option<Node>,
+    water: Option<[Node; 2]>,
+    surface_rank: i32,
     water_rank: i32,
     pub ports: Ports,
     /// The turn of what the project simulates itself.
     guests: (Node, Write<Land>),
+    order: Vec<(Option<usize>, usize)>,
     pub guest_steps: usize,
     pickup: bool,
 }
@@ -230,6 +248,7 @@ impl Tick {
         let nobody = Orders {
             dt: 0.,
             controls: Controls::default(),
+            detail: Detail::Full,
             centre: None,
             focus: None,
             forcing: Forcing::default(),
@@ -279,9 +298,14 @@ impl Tick {
                 bed.gravity_field = Some(((*field).clone(), over.from));
                 bed.map.serial += 1;
                 bed.map.now = bed.trace.time;
+                bed.map.pass_wake(bed.gravity);
                 (bed.elapsed, bed.debris.emission_offset) = (0., 0.);
-                bed.map.begin_climate(orders.forcing);
-                orders.activate(bed, &io.read(&truck));
+                bed.map.prepare_climate(orders.forcing, orders.dt);
+                let truck = io.read(&truck);
+                orders.activate(bed, &truck);
+                let focus = orders.focus.unwrap_or_else(|| orders.driver(bed, &truck));
+                let g = field.down(focus, over.from);
+                bed.sync_wind_sea(focus, g);
                 Next::Again
             })
         });
@@ -294,7 +318,6 @@ impl Tick {
                     w.takes(&ports.pushes),
                     w.reads(&ports.air),
                 );
-                let mut parked = Parked::default();
                 Box::new(move |io, over| {
                     let (orders, mut land, mut truck) =
                         (io.read(&orders), io.write(&ground), io.write(&truck));
@@ -307,15 +330,44 @@ impl Tick {
                     }
                     let (bed, dt, controls) = (&mut land.0, orders.dt, orders.controls);
                     bed.elapsed = 0.;
+                    let mut parked = std::mem::take(&mut bed.map.parked);
+                    // Previous guests can still be holding water. Keep the
+                    // pickup's search local too, even when parked and wading.
+                    if !bed.map.guests.is_empty() || bed.map.holders.len() > 1 {
+                        bed.start_vehicles();
+                    }
+                    // The map can follow somebody else. Check water at the truck itself.
+                    if orders.detail == Detail::Far || truck.detail() == Detail::Far {
+                        bed.guest = Some(tile(bed.origin.translated(truck.position).cell));
+                    }
+                    let asleep = parked.asleep();
                     if !parked.stays(bed, &mut truck, controls, dt) {
                         let at = truck.position;
                         let above = (at[1] - bed.sample(at[0], at[2]).height).max(0.);
                         truck.air = io
                             .read(&air)
                             .at(bed.origin.translated(at), above, over.from);
-                        truck.step(dt, controls, bed);
+                        let detail = if asleep || push.six != [0.; 6] {
+                            Detail::Full
+                        } else {
+                            orders.detail
+                        };
+                        let before = truck.detail();
+                        truck.step_at(detail, dt, controls, bed);
+                        if truck.detail() == Detail::Far {
+                            // Guests release their water automatically when absent.
+                            // Clear the pickup's holder once and reset the shared gauge every tick.
+                            if before == Detail::Full {
+                                bed.leave_water();
+                            }
+                            bed.trace.displaced_m3 = 0.;
+                        }
                         parked.watch(bed, &mut truck, controls, dt);
                     }
+                    bed.guest = None;
+                    bed.trace.pickup_asleep = parked.asleep();
+                    bed.map.parked = parked;
+                    bed.end_vehicles();
                     *io.write(&waded) = truck.position;
                     Next::Again
                 })
@@ -378,27 +430,8 @@ impl Tick {
                 Next::Again
             })
         });
-        pass(&mut graph, &mut count, "surface", &|w| {
-            let (orders, ground) = (w.reads(&orders), w.writes(&ground));
-            Box::new(move |io, _| {
-                let Coupling {
-                    map, foam, swell, ..
-                } = &mut io.write(&ground).0;
-                let dt = io.read(&orders).dt;
-                // They look at thousands of places a second and need no slopes.
-                let water = |at: Location| {
-                    let e = map.full(at.cell).env;
-                    [
-                        e.water.vx,
-                        e.water.vz,
-                        (e.water.depth + e.displacement).max(0.),
-                    ]
-                };
-                swell.follow(dt, &|at| water(at)[2]);
-                foam.follow(dt, &water);
-                Next::Again
-            })
-        });
+        count += 1;
+        let surface_rank = 10 * count;
         pass(&mut graph, &mut count, "detail for landings", &|w| {
             let (orders, ground, truck) = (w.reads(&orders), w.writes(&ground), w.reads(&truck));
             Box::new(move |io, _| {
@@ -442,7 +475,9 @@ impl Tick {
                 };
                 let (b, dynamics, dt): (_, &mut Dynamics, _) =
                     (&mut land.0, &mut dynamics, orders.dt);
-                crate::workers::inside(|| dynamics.sources(&mut b.map, env, dt, &mut b.trace));
+                crate::workers::inside(|| {
+                    dynamics.sources_in(&mut b.map, env, dt, &mut b.trace, b.gravity)
+                });
                 Next::Again
             })
         });
@@ -538,6 +573,7 @@ impl Tick {
         let mut tick = Self {
             graph,
             water_rank,
+            surface_rank,
             water: None,
             orders,
             ground,
@@ -545,6 +581,7 @@ impl Tick {
             dynamics,
             ports,
             guests,
+            order: Vec::new(),
             guest_steps: 0,
             pickup,
         };
@@ -554,12 +591,47 @@ impl Tick {
     /// An absent water system owns no solver and has no turn in the graph.
     pub fn flow(&mut self, on: bool) {
         if !on {
-            if let Some(node) = self.water.take() {
-                self.graph.remove(node);
+            if let Some(nodes) = self.water.take() {
+                for node in nodes {
+                    self.graph.remove(node);
+                }
                 self.graph.edit(&self.dynamics).stop_flow();
             }
         } else if self.water.is_none() {
-            self.water = Some(self.graph.add("water", Step::new(0), |w| {
+            let surface = self.graph.add("surface", Step::new(0), |w| {
+                w.rank(self.surface_rank);
+                let (orders, ground) = (w.reads(&self.orders), w.writes(&self.ground));
+                move |io: &Io, _: Span| {
+                    let Coupling {
+                        map,
+                        foam,
+                        swell,
+                        gravity,
+                        gravity_field,
+                        ..
+                    } = &mut io.write(&ground).0;
+                    let dt = io.read(&orders).dt;
+                    let down = |at| {
+                        gravity_field
+                            .as_ref()
+                            .map_or(*gravity, |(field, now)| field.down(at, *now))
+                    };
+                    relay::relay(map, swell, &down);
+                    // They look at thousands of places a second and need no slopes.
+                    let water = |at: Location| {
+                        let e = map.full(at.cell).env;
+                        [
+                            e.water.vx,
+                            e.water.vz,
+                            (e.water.depth + e.displacement).max(0.),
+                        ]
+                    };
+                    swell.follow_in(dt, &|at| water(at)[2], &down);
+                    foam.follow(dt, &water);
+                    Next::Again
+                }
+            });
+            let flow = self.graph.add("water", Step::new(0), |w| {
                 w.rank(self.water_rank);
                 let (orders, ground, truck) = (
                     w.reads(&self.orders),
@@ -575,7 +647,8 @@ impl Tick {
                     crate::workers::inside(|| dynamics.flow(&mut b.map, at, dt, &mut b.trace));
                     Next::Again
                 }
-            }));
+            });
+            self.water = Some([surface, flow]);
         }
     }
     /// Lend the ports the ground and the pickup, or take them back.
@@ -586,6 +659,14 @@ impl Tick {
     /// The land is planned before anybody moves. Keep the same buffer across
     /// ticks, and replan only when a support crosses a tile or comes or goes.
     pub fn visit<G: Guest + ?Sized>(&mut self, dt: f64, guests: &mut [&mut G]) {
+        // Sort indices, never the caller's slice. The support plan, water
+        // holders, contact writes and particle births must all see one order.
+        let order = &mut self.order;
+        order.clear();
+        order.extend(guests.iter().enumerate().map(|(i, g)| (g.first_wheel(), i)));
+        for vehicles in order.split_mut(|(wheel, _)| wheel.is_none()) {
+            vehicles.sort_unstable();
+        }
         {
             let map = &mut self.graph.edit(&self.ground).0.map;
             let mut n = 0;
@@ -598,8 +679,8 @@ impl Tick {
                 }
                 n += 1;
             };
-            for guest in &*guests {
-                guest.supports(&mut hold);
+            for &(_, i) in order.iter() {
+                guests[i].supports(&mut hold);
             }
             if n < map.guests.len() {
                 map.guests.truncate(n);
@@ -617,15 +698,23 @@ impl Tick {
             if !pickup {
                 land.0.begin_guests();
             }
-            let many = guests.len() > 1;
-            for guest in guests.iter_mut() {
-                land.on_road(guest.at(), |road, origin| {
+            land.0.map.prepare_roads(
+                order
+                    .iter()
+                    .filter_map(|&(first, i)| first.map(|_| tile(guests[i].at().cell))),
+            );
+            for &(first, i) in order.iter() {
+                let guest = &mut *guests[i];
+                let at = guest.at();
+                land.0.map.select_road(first.map(|_| tile(at.cell)));
+                land.on_road(at, |road, origin| {
                     if !guest.undisturbed(road, origin) {
                         if let Some((vehicle, controls)) = guest.vehicle(origin) {
+                            debug_assert!(first.is_none_or(|n| n == vehicle.first));
                             assert!(vehicle.first >= 4, "guest wheels start at four");
-                            if many {
-                                road.start_vehicles();
-                            }
+                            // Even one guest can share water with the pickup
+                            // or vehicles that left since the last tick.
+                            road.start_vehicles();
                             vehicle.step(dt, controls, road);
                         } else {
                             road.end_vehicles();
@@ -635,6 +724,7 @@ impl Tick {
                     }
                 });
             }
+            land.0.map.select_road(None);
             land.0.end_vehicles();
         });
     }
@@ -675,9 +765,13 @@ pub(crate) fn body(bed: &Coupling, truck: &Vehicle, dt: f64) -> Body {
 mod tests {
     use super::*;
 
-    struct Driver(Location, Vehicle);
+    #[derive(Clone)]
+    struct Driver(Location, Vehicle, Controls);
 
     impl Guest for Driver {
+        fn first_wheel(&self) -> Option<usize> {
+            Some(self.1.first)
+        }
         fn at(&self) -> Location {
             self.0.translated(self.1.position)
         }
@@ -687,7 +781,156 @@ mod tests {
         fn vehicle(&mut self, origin: Location) -> Option<(&mut Vehicle, Controls)> {
             self.1.translate(self.0.relative_to(origin));
             self.0 = origin;
-            Some((&mut self.1, Controls::default()))
+            Some((&mut self.1, self.2))
+        }
+    }
+
+    #[test]
+    fn sleeping_vehicle_keeps_its_turn_and_custom_guests_keep_their_place() {
+        struct Visitor<'a>(Option<usize>, &'a std::sync::Mutex<Vec<Option<usize>>>);
+        impl Guest for Visitor<'_> {
+            fn first_wheel(&self) -> Option<usize> {
+                self.0
+            }
+            fn at(&self) -> Location {
+                Location::ZERO
+            }
+            fn undisturbed(&mut self, _: &dyn Road, _: Location) -> bool {
+                self.1.lock().unwrap().push(self.0);
+                self.0 == Some(12)
+            }
+            fn meet(&mut self, _: &mut dyn Ground, _: Location, _: f64) {
+                assert_ne!(self.0, Some(12));
+            }
+        }
+        let calls = std::sync::Mutex::new(Vec::new());
+        let input = [Some(16), Some(8), Some(12), None, Some(4)];
+        let mut visitors = input.map(|n| Visitor(n, &calls));
+        let mut guests = visitors.each_mut().map(|v| v as &mut (dyn Guest + Send));
+        let mut world = crate::Domain::new_empty(crate::TestBed::default());
+        world.step_among(1. / 60., crate::Controls::default(), None, &mut guests);
+        assert_eq!(guests.map(|g| g.first_wheel()), input);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [Some(8), Some(12), Some(16), None, Some(4)]
+        );
+    }
+
+    #[test]
+    fn trucks_sharing_wet_mud_keep_their_turn() {
+        let world = || {
+            crate::Domain::new_empty(crate::TestBed {
+                material: crate::Material::Mud,
+                depth: 0.3,
+                moisture: 0.85,
+                water: 0.12,
+                ..Default::default()
+            })
+        };
+        let (mut a, mut b) = (world(), world());
+        let mut drivers = std::array::from_fn::<_, 3, _>(|i| {
+            Driver(
+                Location::at_cell([1, 7, 14][i], 8),
+                Vehicle {
+                    first: 4 + i * 4,
+                    velocity: [0., 0., [2., -1., 0.][i]],
+                    ..Vehicle::default()
+                },
+                Controls {
+                    throttle: [0.8, -0.4, 0.][i],
+                    brake: i == 2,
+                    ..Controls::default()
+                },
+            )
+        });
+        assert!(
+            drivers
+                .iter()
+                .all(|d| tile(d.at().cell) == tile(drivers[0].at().cell))
+        );
+        let mut others = drivers.clone();
+        let mut wet = [false; 2];
+        for tick in 0..12 {
+            let mut forward = drivers.each_mut().map(|d| d as &mut (dyn Guest + Send));
+            let mut mixed = others.each_mut().map(|d| d as &mut (dyn Guest + Send));
+            mixed.rotate_left(1 + tick % 2);
+            a.step_among(1. / 60., crate::Controls::default(), None, &mut forward);
+            b.step_among(1. / 60., crate::Controls::default(), None, &mut mixed);
+            for (touched, driver) in wet.iter_mut().zip(&drivers) {
+                let first = driver.1.first;
+                *touched |= a.bed.memory[first..first + 4]
+                    .iter()
+                    .any(|m| *m != Default::default());
+            }
+            for (x, y) in drivers.iter().zip(&others) {
+                assert_eq!(x.at(), y.at());
+                assert!(x.1 == y.1, "different truck {} at tick {tick}", x.1.first);
+            }
+        }
+        assert!(
+            drivers
+                .iter()
+                .all(|d| d.1.wheels.iter().any(|w| w.normal_load > 0.))
+        );
+        assert_eq!(wet, [true; 2]);
+        for driver in &drivers[..2] {
+            let first = driver.1.first;
+            assert!((first..first + 4).any(|w| a.bed.map.imprints.has_track(w)));
+        }
+        assert_eq!(a.bed.map.holders.len(), 3);
+        assert!(a.bed.map.patches.iter().any(|p| p.contacted));
+        assert!(!a.bed.map.imprints.is_empty());
+        assert!(a.checkpoint().unwrap() == b.checkpoint().unwrap());
+    }
+
+    #[test]
+    fn dry_guest_prints_match_immediate_loads_on_mud_and_snow() {
+        struct Immediate(Driver);
+        impl Guest for Immediate {
+            fn at(&self) -> Location {
+                self.0.at()
+            }
+            fn meet(&mut self, _: &mut dyn Ground, _: Location, _: f64) {
+                unreachable!()
+            }
+            fn drive(&mut self, road: &mut dyn Road, origin: Location, dt: f64) {
+                let (vehicle, controls) = self.0.vehicle(origin).unwrap();
+                vehicle.step(dt, controls, &mut oxel_vehicle::rigid::Lent(road));
+            }
+        }
+
+        for material in [crate::Material::Mud, crate::Material::Snow] {
+            let world = || {
+                crate::Domain::new_empty(crate::TestBed {
+                    material,
+                    depth: 0.3,
+                    moisture: 0.85,
+                    snow_density: 200.,
+                    ..Default::default()
+                })
+            };
+            let (mut a, mut b) = (world(), world());
+            let mut car = Driver(
+                Location::at_cell(-1, 16),
+                Vehicle {
+                    first: 4,
+                    velocity: [0., 0., 3.],
+                    ..Default::default()
+                },
+                Controls {
+                    throttle: 0.7,
+                    steer: 0.3,
+                    ..Default::default()
+                },
+            );
+            let mut immediate = Immediate(car.clone());
+            for _ in 0..12 {
+                a.step_among(1. / 60., Default::default(), None, &mut [&mut car]);
+                b.step_among(1. / 60., Default::default(), None, &mut [&mut immediate]);
+                assert!(car.1 == immediate.0.1);
+            }
+            assert!(!a.bed.map.imprints.is_empty());
+            assert!(a.checkpoint().unwrap() == b.checkpoint().unwrap());
         }
     }
 
@@ -723,6 +966,7 @@ mod tests {
                     first: 4 + 4 * i,
                     ..Vehicle::default()
                 },
+                Controls::default(),
             )
         });
         let mut guests = cars.each_mut().map(|car| car as &mut (dyn Guest + Send));
@@ -731,5 +975,101 @@ mod tests {
         assert_eq!(bed.map.holders.len(), cars.len());
         // Once when the previous tick lets go, once when the first car comes.
         assert!(bed.searched > 0 && bed.searched <= 2 * bed.map.patches.len());
+    }
+
+    #[test]
+    fn wet_fleet_rebuilds_its_search_after_restore() {
+        let world = || {
+            crate::Domain::new_with_pickup(crate::TestBed {
+                water: 0.3,
+                ..Default::default()
+            })
+        };
+        let step = |w: &mut crate::Domain, guest: &mut Driver| {
+            w.step_among(1. / 60., crate::Controls::default(), None, &mut [guest]);
+        };
+        let mut running = world();
+        let mut car = Driver(
+            Location::at_cell(128, 0),
+            Vehicle {
+                first: 4,
+                ..Vehicle::default()
+            },
+            Controls::default(),
+        );
+        step(&mut running, &mut car);
+        assert_eq!(running.bed.map.holders.len(), 2);
+        assert!(running.bed.map.patches.iter().any(|t| t.contacted));
+        // Drivers outside the domain save their own state at the same tick.
+        let mut resumed = world();
+        resumed.restore(&running.checkpoint().unwrap()).unwrap();
+        let mut other = car.clone();
+        step(&mut running, &mut car);
+        step(&mut resumed, &mut other);
+        assert_eq!(car.at(), other.at());
+        assert_eq!(car.1, other.1);
+        assert!(running.checkpoint().unwrap() == resumed.checkpoint().unwrap());
+    }
+
+    #[test]
+    fn distant_cars_in_water_visit_only_nearby_contacts() {
+        for (n, pickup) in [1, 2, 4, 8]
+            .into_iter()
+            .flat_map(|n| [(n, true), (n, false)])
+        {
+            let site = crate::TestBed {
+                water: 0.3,
+                ..Default::default()
+            };
+            let mut world = if pickup {
+                crate::Domain::new_with_pickup(site)
+            } else {
+                crate::Domain::new_empty(site)
+            };
+            let mut cars: Vec<_> = (0..n)
+                .map(|i| {
+                    Driver(
+                        Location::at_cell(1024 * (i + 1) as i128, 0),
+                        Vehicle {
+                            first: 4 + 4 * i,
+                            ..Vehicle::default()
+                        },
+                        Controls::default(),
+                    )
+                })
+                .collect();
+            let mut guests: Vec<_> = cars
+                .iter_mut()
+                .map(|car| car as &mut (dyn Guest + Send))
+                .collect();
+            for tick in 0..3 {
+                // Departed guests still hold water until the end of the tick.
+                if tick == 2 {
+                    guests.truncate(1);
+                }
+                let n = guests.len();
+                world.bed.searched = 0;
+                world.step_among(1. / 60., crate::Controls::default(), None, &mut guests);
+                let bed = &world.bed;
+                let held = bed.map.patches.iter().filter(|t| t.contacted).count();
+                assert!(held >= n, "only {held} wet tiles for {n} cars");
+                // At this spacing every wet cell has just one candidate.
+                // Even the pickup must never compare two holders.
+                assert_eq!(
+                    bed.fleet
+                        .comparisons
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                    0,
+                    "{n} guests, pickup {pickup}"
+                );
+                let vehicles = n + usize::from(pickup);
+                let limit = 2 * bed.map.patches.len() + vehicles * 4 * 2 * 9;
+                assert!(
+                    bed.searched <= limit,
+                    "{n} guests, pickup {pickup} visited {} tiles, limit {limit}",
+                    bed.searched
+                );
+            }
+        }
     }
 }

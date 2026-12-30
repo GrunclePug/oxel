@@ -44,15 +44,9 @@ fn main() {
     println!("cargo:rustc-env=BUILD_WHEN={when}");
     println!("cargo:rustc-env=BUILD_SECONDS={seconds}");
 
-    // Whatever changes the game, and every commit and checkout.
-    for path in [
-        "build.rs",
-        "Cargo.toml",
-        "src",
-        "shaders",
-        "styles",
-        "../../crates",
-    ] {
+    // Whatever changes the game, and every commit and checkout. A path that does not exist
+    // would build it anew each time.
+    for path in ["build.rs", "Cargo.toml", "src", "styles", "../../crates"] {
         println!("cargo:rerun-if-changed={path}");
     }
     if let Some(log) =

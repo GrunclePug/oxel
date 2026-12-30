@@ -57,6 +57,19 @@ impl Point {
         mix(mix(a, b, ease(tx)), mix(c, d, ease(tx)), ease(tz))
     }
 
+    /// Value and gradient per metre from the same four corners.
+    pub fn plane(self, bits: u32, seed: u32) -> [f64; 3] {
+        let ([a, b, c, d], [x, z]) = self.corners(bits, seed);
+        let (u, v) = (ease(x), ease(z));
+        let (l, r) = (mix(a, b, u), mix(c, d, u));
+        let scale = 6. / ((1_i128 << bits) as f64 * CELL);
+        [
+            mix(l, r, v),
+            scale * x * (1. - x) * mix(b - a, d - c, v),
+            scale * z * (1. - z) * (r - l),
+        ]
+    }
+
     /// The same, and how much the noise can differ at most one cell further along X and
     /// along Z, to either side.
     pub fn noise_near(self, bits: u32, seed: u32) -> (f64, [f64; 2]) {

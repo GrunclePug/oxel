@@ -8,7 +8,7 @@ use super::step::Guide;
 use super::*;
 
 /// What one motion of the wheel follows.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub enum Drive {
     /// Held at this speed, whatever it takes.
     Held(f64),
@@ -17,7 +17,7 @@ pub enum Drive {
 }
 
 /// The settings of a carriage, and what its load cells read in the last tick.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Carriage {
     /// Dead weight on the axle, the wheel included, N.
     pub load: f64,
@@ -41,12 +41,15 @@ const ALOFT: f64 = 1000.;
 impl Carriage {
     /// A wheel that rolls with this slip, 1 when it turns on the spot and
     /// negative when it is braked, at a speed of the rim or of the travel in
-    /// m/s, whichever is higher.
+    /// m/s, whichever is higher. Set the spin for the loaded rolling radius.
+    /// Using the free radius would brake even the rolling reference wheel.
     pub fn slipping(load: f64, speed: f64, slip: f64) -> Self {
+        let tyre = pickup::TYRE;
+        let radius = tyre.radius - (load / tyre.stiffness).clamp(0., tyre.deepest());
         Self::held(
             load,
             speed * (1. - slip.max(0.)),
-            speed * (1. + slip.min(0.)) / RADIUS,
+            speed * (1. + slip.min(0.)) / radius,
         )
     }
     pub fn held(load: f64, speed: f64, omega: f64) -> Self {
@@ -128,14 +131,6 @@ impl Vehicle {
             motion.q.spin[0] = omega;
         }
         motion.store(self);
-        let turns: [_; W] =
-            std::array::from_fn(|i| (self.wheels[i].omega, self.wheels[i].travel_rate));
-        let still = (self.position, self.velocity, turns);
-        self.exchange_stock::<W>(ground, h);
-        (self.position, self.velocity, self.angular_velocity) = (still.0, still.1, [0.; 3]);
-        for (w, (omega, rate)) in self.wheels.iter_mut().zip(still.2) {
-            (w.omega, w.travel_rate) = (omega, rate);
-        }
         self.advance_carriage(0.5 * h);
         read
     }

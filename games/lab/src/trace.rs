@@ -3,16 +3,37 @@ use crate::{
     field::Field,
     game::Game,
     options::{MEDIA, entry},
-    woods::{Seen, Woods},
 };
 use oxel_ground::{Controls, Domain, Location, Mesh, TerrainSample, systems::clock::Frame};
+use oxel_plants::woods::{Seen, Woods};
 use serde_json::{Value, json};
 
 fn drive_input(control: &Controls) -> Value {
-    json!({"throttle":control.throttle,"steer":control.steer,"brake":control.brake,
+    json!({"throttle":control.throttle,"steer":control.steer,"brake":control.brake,"keys":control.keys,
         "handbrake":control.handbrake,"drivingHelp":format!("{:?}", control.help).to_lowercase(),
         "fourWheelDrive":control.four_wheel_drive,"diffLock":control.diff_lock,"lowGear":control.low_gear,
         "tyre":entry(crate::options::TYRES,control.tyre).key})
+}
+
+// The top-level wheel and pose readings always describe the ground's pickup.
+// Keep them available while also reporting the craft actually being driven.
+fn driver(game: &Game) -> Value {
+    let c = game.here();
+    let [x, y, z, w] = c.turn;
+    let lean = (-2. * (x * y + z * w)).atan2(1. - 2. * (x * x + z * z));
+    let mut row = json!({"position":c.at.relative_to(game.anchor),"velocity":c.velocity,
+        "heading":c.heading(),"lean":lean});
+    if let Some(e) = c.engine {
+        row["rpm"] = json!(e.turns * 30. / std::f64::consts::PI);
+        row["stalled"] = json!(e.stalled);
+        if let Some(gear) = e.gear {
+            row["gear"] = json!(gear);
+        }
+        if let Some((reason, _)) = c.engine_note {
+            row["reason"] = json!(reason);
+        }
+    }
+    row
 }
 
 pub fn desktop(game: &Game, frame: &Frame<'_, Field>, elapsed: f64) -> Value {
@@ -24,15 +45,21 @@ pub fn desktop(game: &Game, frame: &Frame<'_, Field>, elapsed: f64) -> Value {
         .iter()
         .filter_map(|r| r.applied.as_ref())
         .collect();
+    let terrain = json!({
+        "active_tiles":diag.active_tiles,"active_cells":diag.active_cells,
+        "dynamic_tiles":diag.dynamic_tiles,"offscreen_tiles":diag.offscreen_tiles,
+        "refreshed_cells":diag.refreshed_cells,"substeps":diag.substeps
+    });
     json!({
         "map":frame.states[1].map.key,"site":d.site.key,
-        "craft":d.craft.key,"epoch":frame.states[1].epoch,"dt":elapsed,"steps":applied.len(),"behind":d.debt,
+        "craft":d.craft.key,"driver":driver(game),"epoch":frame.states[1].epoch,"dt":elapsed,"steps":applied.len(),"behind":d.debt,
         "time":frame.time,"rate":frame.pace.rate,"step_ms":frame.pace.step_ms,
         "wait_ms":frame.pace.wait_ms,"look_ms":frame.pace.look_ms,"tick_ms":frame.pace.tick_ms,"ticks":frame.pace.ticks,
         // Of each tick since the last picture, as in the timings of a replay.
         "systems_ms":frame.passed.iter().map(|r| &*r.took).collect::<Vec<_>>(),
         "applied":applied.iter().map(|h| drive_input(&h.controls)).collect::<Vec<_>>(),
         "mended":oxel_ground::mend::mended(),
+        "terrain":terrain,
         "tick":diag.tick,"speed":diag.speed,"position":game.pose.position.relative_to(game.anchor),
         "camera":d.camera.target.relative_to(game.anchor),
         "heading":heading(game.pose.orientation),
@@ -149,7 +176,7 @@ pub fn row(game: &Game, w: &Domain, mesh: &Mesh, tick: u32) -> Value {
         .map(|u| json!({"at":relative(u.at),"why":u.why,"depth":u.depth,"speed":u.speed,"cells":u.cells}))
         .collect();
     let sky = game.desk.outside.map(|o| json!({"day":o.day,"hour":o.hour,"celsius":o.celsius,"wind":o.wind,"rain":o.rain,"snow":o.snow,"cloud":o.cloud}));
-    json!({"tick":tick,"sky":sky.unwrap_or(json!({})),"craft":game.here().card.key,"crafts":crafts,"input":input,"time":d.time,"position":relative(pose.position),"cell":pose.position.cell.map(|n|n.to_string()),
+    json!({"tick":tick,"sky":sky.unwrap_or(json!({})),"craft":game.here().card.key,"crafts":crafts,"driver":driver(game),"input":input,"time":d.time,"position":relative(pose.position),"cell":pose.position.cell.map(|n|n.to_string()),
         "orientation":pose.orientation,"velocity":pose.velocity,"angular_velocity":pose.angular_velocity,
         "wheels":wheels,"diagnostics":diagnostics,"unrest":unrest,"probe":game.probe.map(|p|field(w.sample(p))),
         "probes":probes,"position_local":pose.position.local,
@@ -163,8 +190,8 @@ pub fn inventory(world: &Domain) -> Value {
     let i = world.inventory();
     json!({"water_equivalent_m3":i.water_equivalent_m3(),"minerals_m3":i.minerals_m3,
            "surface_water_m3":i.water_m3,"snow_swe_m3":i.snow_swe_m3,"pore_m3":i.pore_m3,
-           "snow_liquid_m3":i.snow_liquid_m3,"spray_m3":i.spray_m3,"tyre_snow_m3":i.tyre_snow_m3,
-           "airborne_snow_m3":i.airborne_snow_m3,"tyre_m3":i.tyre_m3,"sediment_m3":i.sediment_m3})
+           "snow_liquid_m3":i.snow_liquid_m3,"spray_m3":i.spray_m3,
+           "airborne_snow_m3":i.airborne_snow_m3,"sediment_m3":i.sediment_m3})
 }
 /// What moves of the trees, what hangs on their roots, and the cable.
 pub fn trees(woods: &Woods, seen: &Seen, world: &Domain) -> Value {

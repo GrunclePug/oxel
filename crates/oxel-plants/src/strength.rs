@@ -65,14 +65,22 @@ pub struct Stands {
     pub breaks: bool,
 }
 pub fn stands(tree: &Tree, ground: &Ground) -> Stands {
+    stands_with(tree, ground, 1., 1.)
+}
+/// How strong a tree stands against the wind when wood strength and root grip are scaled.
+pub fn stands_with(tree: &Tree, ground: &Ground, wood: f64, roots: f64) -> Stands {
     let arm = tree.wind(20., AIR)[1];
     let p = ground.strata();
-    let most = tightest(tree, Roots::grow(tree, ground, |_| p, &LAW), arm);
+    let law = Law {
+        section: LAW.section * roots.max(1e-6),
+        ..LAW
+    };
+    let most = tightest(tree, Roots::grow(tree, ground, |_| p, &law), arm);
     // The bent stem hangs over: what gravity adds to a deflection.
     let stiff = Chain::new(tree, 40, 1e15);
     let more = (stiff.period(ground.gravity) / stiff.period(0.)).powi(2);
     let winch = (most.holds - most.leans) / arm;
-    let used = strained(tree, &most, arm, true);
+    let used = strained(tree, &most, arm, true) / wood.max(1e-6);
     Stands {
         force: (winch / more / used.max(1.)).max(0.),
         breaks: used > 1.,

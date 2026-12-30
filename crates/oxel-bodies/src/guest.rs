@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 /// neighbouring bays that reach into each other take alternate lanes (`LANES`), so each
 /// bay meets itself, vehicles, ground and other bodies without pinching the next bay.
 pub(crate) const OURS: engine::Group = engine::Group::GROUP_1;
-const THEIRS: engine::Group = engine::Group::GROUP_2;
+pub(crate) const THEIRS: engine::Group = engine::Group::GROUP_2;
 const FLOOR: engine::Group = engine::Group::GROUP_3;
 pub(crate) const LANES: [engine::Group; 3] = [
     engine::Group::GROUP_4,
@@ -49,6 +49,30 @@ pub(crate) fn lane_groups(lane: u8, held: bool) -> engine::InteractionGroups {
     }
     engine::InteractionGroups::new(own, filter, engine::InteractionTestMode::And)
 }
+/// Private floor-lane bit for one body's seat plate and pit (`GROUP_7..=GROUP_30`),
+/// keeping a moving plate or pit from waking unrelated neighbours via broadphase overlap.
+pub(crate) fn slot_group(slot: u32) -> engine::Group {
+    engine::Group::from_bits_retain(1 << (6 + (slot % 24)))
+}
+/// Collision groups for a body in `slot`, combining its lane/floor membership with its private bit.
+pub(crate) fn body_groups(lane: Option<u8>, held: bool, slot: u32) -> engine::InteractionGroups {
+    let mut groups = match lane {
+        Some(lane) => lane_groups(lane, held),
+        None if held => HELD,
+        None => FREE,
+    };
+    groups.memberships |= slot_group(slot);
+    groups
+}
+/// Ground group for a body's private plate or pit collider.
+pub(crate) fn private_ground(slot: u32) -> engine::InteractionGroups {
+    floor_groups(slot_group(slot))
+}
+/// Ground group for a heightfield slab, filtering to only the slot lanes that have woken over it
+/// so updating the slab shape does not wake untouched sleepers on the same tile.
+pub(crate) fn floor_groups(who: engine::Group) -> engine::InteractionGroups {
+    engine::InteractionGroups::new(FLOOR, who, engine::InteractionTestMode::And)
+}
 /// How far ahead of a stand-in the engine looks for what it will hit in one of its
 /// steps, m. At 240 km/h it goes 28 cm in one, and twice that against another one.
 const AHEAD: f64 = 1.;
@@ -58,6 +82,7 @@ pub(crate) struct Guest {
     pub pieces: Pieces,
     /// No part of it is farther from there, m.
     pub size: f64,
+    pub wheeled: bool,
     /// The stand-in in each bubble that the body is close to.
     here: BTreeMap<u32, Stand>,
     /// What the contacts give it in this tick, N s and N m s, as
@@ -69,6 +94,9 @@ pub(crate) struct Guest {
     lasts: Six,
     /// What is on its way to its owner and not in its speed yet, N s and N m s.
     due: Six,
+    /// The delayed part of a vehicle impact was measured at the old origin.
+    tail: Option<(Location, Vec3)>,
+    shift: Vec3,
     /// How it would have gone on from the start of the last tick with nothing but
     /// what its owner had told, m/s and rad/s.
     went: Option<Six>,
@@ -92,10 +120,15 @@ impl Guest {
         Some(Self {
             pieces: pieces.clone(),
             size,
+            wheeled: pieces
+                .iter()
+                .any(|p| p.meets.bodies && p.gives == oxel_systems::pieces::Gives::TYRE),
             here: BTreeMap::new(),
             gets: [[0.; 6]; 2],
             lasts: [0.; 6],
             due: [0.; 6],
+            tail: None,
+            shift: [0.; 3],
             went: None,
             stands: false,
         })
@@ -105,6 +138,7 @@ impl Guest {
     pub fn after(self, old: &Self) -> Self {
         Self {
             lasts: old.lasts,
+            tail: old.tail,
             ..self
         }
     }
@@ -137,10 +171,29 @@ impl Guest {
             std::array::from_fn(|k| self.lasts[k] + (bore[k] / dt - self.lasts[k]) * share);
         self.went = goes;
         self.due = due;
+        // Transfer the remaining impulse to the new origin before the
+        // stand-in and the owner take it. Both still act at the same
+        // world point even after a glancing blow or a change of origin.
+        self.shift = state.map_or([0.; 3], |now| self.shift_to(now.at));
+        self.tail = None;
+        for (turn, shift) in self.due[3..].iter_mut().zip(self.shift) {
+            *turn += shift;
+        }
     }
+    pub fn shift_to(&self, now: Location) -> Vec3 {
+        self.tail
+            .filter(|(at, _)| at.chart == now.chart)
+            .map_or([0.; 3], |(at, tail)| cross(at.relative_to(now), tail))
+    }
+
     /// What its owner is to get, N s and N m s: on average over the tick, and all.
     pub fn gets(&self) -> [Six; 2] {
-        self.gets
+        self.gets.map(|mut push| {
+            for (turn, shift) in push[3..].iter_mut().zip(self.shift) {
+                *turn += shift;
+            }
+            push
+        })
     }
     /// Put it where it is now into a bubble, or take it out when there is none for
     /// it. False if it is not there or sleeps. Whoever `holds` something stays awake.
@@ -193,6 +246,14 @@ impl Guest {
                         ALL_OURS | THEIRS,
                         engine::InteractionTestMode::And,
                     ));
+                // Only a pair of body panels has the vehicle impact law.
+                // Leave the default material pair for tyres and loose props.
+                let collider = if self.wheeled && piece.gives == oxel_systems::pieces::Gives::SHEET
+                {
+                    collider.active_hooks(engine::ActiveHooks::MODIFY_SOLVER_CONTACTS)
+                } else {
+                    collider
+                };
                 world.insert_collider(collider, Some(handle));
             }
             world.bodies[handle].recompute_mass_properties_from_colliders(&world.colliders);
@@ -264,6 +325,11 @@ impl Guest {
         for (gets, more) in self.gets.iter_mut().zip([mean, all]) {
             (0..6).for_each(|k| gets[k] += more[k] + dt * self.lasts[k]);
         }
+    }
+    pub fn strike(&mut self, at: Location, [mean, all]: [Six; 2]) {
+        self.gets = [mean, all];
+        let tail = std::array::from_fn(|i| all[i] - mean[i]);
+        self.tail = (tail != [0.; 3]).then_some((at, tail));
     }
     pub fn forget(&mut self, bubble: u32) {
         self.here.remove(&bubble);

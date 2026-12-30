@@ -3,7 +3,7 @@
 use crate::{
     Address, Band, Commit, Edit, Feedback, Merge, RayBrick, RayScene, RaySnapshot, WorldStore,
     object::invalid,
-    ray::{COLUMN, UNIFORM, layout},
+    ray::{COLUMN, PACKED, UNIFORM, layout},
 };
 use std::io;
 
@@ -17,10 +17,25 @@ impl RayBrick {
         let l = layout(self.flags & COLUMN != 0);
         let mut bands = RayBands(std::array::from_fn(|_| Vec::new()));
         bands.0[0].extend(self.bounds);
-        bands.0[0].push((self.flags & !31) as u8);
+        // Plain materials fit a byte per cell.
+        let packed = self.samples.iter().all(|&v| v < 256);
+        let kind = self.flags & (COLUMN | UNIFORM);
+        bands.0[0].push((kind | if packed { PACKED } else { 0 }) as u8);
         for (dst, step) in bands.0[1..].iter_mut().zip(STEPS[1..].iter().copied()) {
             let span = l.band_range(step).expect("fixed steps");
             if let Some(values) = self.samples.get(span.start / 4..span.end / 4) {
+                if packed {
+                    for run in values.chunk_by(|a, b| a == b) {
+                        for part in run.chunks(256) {
+                            dst.extend([(part.len() - 1) as u8, part[0] as u8]);
+                        }
+                    }
+                    if dst.len() >= values.len() {
+                        dst.clear();
+                        dst.extend(values.iter().map(|&v| v as u8));
+                    }
+                    continue;
+                }
                 // Use runs only when they save bytes. Uniform bricks have one word.
                 for run in values.chunk_by(|a, b| a == b) {
                     dst.extend((run.len() as u16).to_le_bytes());
@@ -60,7 +75,7 @@ impl RayBands {
 pub(super) fn header(data: &[u8]) -> io::Result<RayBrick> {
     let [x, y, z, i, j, k, flags] = <[u8; 7]>::try_from(data).map_err(|_| invalid("ray bounds"))?;
     let bounds = [x, y, z, i, j, k];
-    if u32::from(flags) & !(COLUMN | UNIFORM) != 0
+    if u32::from(flags) & !(COLUMN | UNIFORM | PACKED) != 0
         || bounds.iter().any(|&x| x > 16)
         || (bounds != [16, 16, 16, 0, 0, 0] && (x >= i || y >= j || z >= k))
     {
@@ -78,7 +93,22 @@ pub(super) fn append(b: &mut RayBrick, step: u32, bytes: &[u8]) -> io::Result<()
     if b.samples.len() != span.start / 4 {
         return Err(invalid("band gap"));
     }
-    if bytes.len() == span.len() {
+    if b.flags & PACKED != 0 {
+        let cells = span.len() / 4;
+        if bytes.len() == cells {
+            b.samples.extend(bytes.iter().map(|&v| u32::from(v)));
+        } else {
+            let (runs, rest) = bytes.as_chunks::<2>();
+            let sum: usize = runs.iter().map(|r| usize::from(r[0]) + 1).sum();
+            if sum != cells || !rest.is_empty() {
+                return Err(invalid("bad packed runs"));
+            }
+            for &[more, v] in runs {
+                let end = b.samples.len() + usize::from(more) + 1;
+                b.samples.resize(end, v.into());
+            }
+        }
+    } else if bytes.len() == span.len() {
         b.samples.extend(
             bytes
                 .as_chunks::<4>()
@@ -143,10 +173,36 @@ pub(super) fn validate(edits: &[Edit<'_>]) -> io::Result<()> {
             l.index(p).expect("local cell")
         }]
     });
-    if exact.bounds != b.bounds || exact.flags != b.flags {
+    if exact.bounds != b.bounds || exact.flags != b.flags & !PACKED {
         return Err(invalid("stale ray bounds"));
     }
     Ok(())
+}
+
+impl WorldStore {
+    /// Read one complete brick, for a host that edits it further.
+    pub fn ray_brick(
+        &self,
+        root: crate::Digest,
+        address: Address,
+        quantity: u16,
+    ) -> io::Result<Option<RayBrick>> {
+        let bands = self.read_cube(root, address)?;
+        let read = |step| bands.get(&Band { quantity, step });
+        let Some(bounds) = read(32) else {
+            return Ok(None);
+        };
+        let mut brick = header(bounds)?;
+        for step in STEPS[1..].iter().copied() {
+            if let Some(bytes) = read(step) {
+                append(&mut brick, step, bytes)?;
+            }
+        }
+        if brick.step() != 1 {
+            return Err(invalid("incomplete ray brick"));
+        }
+        Ok(Some(brick))
+    }
 }
 
 /// Keep the root pinned until all outstanding requests have been resolved.

@@ -189,6 +189,16 @@ fn a_partial_cache_only_needs_the_missing_bands() {
     );
     assert_eq!(client.read(c.root, address, band).unwrap().unwrap(), [9]);
     assert_eq!(
+        client.read_prefix(c.root, address, 64).unwrap(),
+        [(band, vec![9])].into()
+    );
+    assert!(client.read_prefix(c.root, address, 128).unwrap().is_empty());
+    assert!(client.read_prefix(c.root, address, 3).is_err());
+    assert_eq!(
+        client.read_prefix(c.root, address, 32).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(
         client.read(c.root, address, fine).unwrap_err().kind(),
         io::ErrorKind::NotFound
     );
@@ -596,4 +606,133 @@ fn abrupt_exit_after_publication_keeps_the_acknowledged_root() {
     let head = db.head().unwrap();
     assert_eq!(head.version, 1);
     assert_eq!(db.read(head.root, a, band).unwrap().unwrap(), [17]);
+}
+
+#[test]
+fn subscriptions_send_only_net_changes_in_the_box() -> io::Result<()> {
+    let store = WorldStore::memory(3, 42, 1, &Q)?;
+    let origin = store.head()?;
+    let at = |x| Address::flat(1, [x, 2, -3]);
+    let put = |address, step, values| Edit {
+        address,
+        band: Band { quantity: 7, step },
+        values,
+    };
+    let a = store.commit(
+        origin,
+        &[
+            put(at(-1), 4, Some(b"same")),
+            put(at(-1), 2, Some(b"old")),
+            put(at(-1), 1, Some(b"detail")),
+            put(at(0), 4, Some(b"reset")),
+        ],
+        &[],
+    )?;
+    let b = store.commit(
+        a,
+        &[
+            put(at(-1), 2, Some(b"new")),
+            put(at(-1), 1, None),
+            put(at(0), 4, None),
+            put(at(1), 4, Some(b"arrived")),
+            put(at(2), 4, Some(b"far")),
+            put(at(i128::MIN), 4, Some(b"min")),
+            put(at(i128::MAX), 4, Some(b"max")),
+            put(Address::flat(1, [0, 3, -3]), 4, Some(b"north")),
+            put(Address::flat(1, [0, 2, -2]), 4, Some(b"above")),
+            put(Address::flat(2, [0, 2, -3]), 4, Some(b"finer")),
+            put(
+                Address::planet(0, 2, [0, 2, -3]).unwrap(),
+                4,
+                Some(b"planet"),
+            ),
+        ],
+        &[],
+    )?;
+    let mut changes = vec![];
+    store.changes(a.root, b.root, at(-1), at(1), |c| {
+        changes.push(c);
+        Ok(())
+    })?;
+    assert_eq!(changes.len(), 4);
+    for change in &changes {
+        for (root, id) in [(a.root, change.before), (b.root, change.after)] {
+            let payload = store.read(root, change.address, change.band)?;
+            assert_eq!(
+                id,
+                payload.map(|v| digest(&Object::Values(v).encode().unwrap()))
+            );
+        }
+        assert_ne!(change.before, change.after);
+    }
+    assert_eq!(
+        changes
+            .iter()
+            .map(|c| (c.address, c.band.step))
+            .collect::<Vec<_>>(),
+        [(at(0), 4), (at(1), 4), (at(-1), 2), (at(-1), 1)]
+    );
+    for edge in [i128::MIN, i128::MAX] {
+        let mut count = 0;
+        store.changes(b.root, origin.root, at(edge), at(edge), |c| {
+            assert_eq!(c.address, at(edge));
+            assert!(c.after.is_none());
+            count += 1;
+            Ok(())
+        })?;
+        assert_eq!(count, 1);
+    }
+    store.changes(a.root, a.root, at(-1), at(1), |_| panic!())?;
+    assert!(
+        store
+            .changes(a.root, b.root, at(1), at(0), |_| Ok(()))
+            .is_err()
+    );
+    assert!(
+        store
+            .changes(a.root, b.root, at(0), Address::flat(2, [0; 3]), |_| Ok(()))
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn missing_values_and_disjoint_branches_do_not_block_subscriptions() -> io::Result<()> {
+    let source = WorldStore::memory(3, 42, 1, &Q)?;
+    let cache = WorldStore::memory(3, 42, 1, &Q)?;
+    let a = source.head()?;
+    let near = Address::flat(1, [0; 3]);
+    let b = source.commit(
+        a,
+        &[near, Address::flat(1, [-1; 3])].map(|address| Edit {
+            address,
+            band: Band {
+                quantity: 7,
+                step: 4,
+            },
+            values: Some(b"absent"),
+        }),
+        &[],
+    )?;
+    let mut path = vec![b.root];
+    while let Some(id) = path.pop() {
+        let data = source.object(id)?.unwrap();
+        match Object::decode(&data)? {
+            Object::Root { trees, .. } => path.extend(trees.into_values()),
+            Object::Node { children, .. } => path.push(children[&0]),
+            Object::Cube { address, .. } => assert_eq!(address, near),
+            Object::Values(_) => panic!(),
+        }
+        cache.import(id, &data)?;
+    }
+    let mut count = 0;
+    cache.changes(a.root, b.root, near, near, |c| {
+        assert_eq!(c.address, near);
+        assert_eq!(cache.object(c.after.unwrap())?, None);
+        count += 1;
+        Ok(())
+    })?;
+    assert_eq!(count, 1);
+    assert!(cache.walk(a.root, b.root, |_| Ok(())).is_err());
+    Ok(())
 }

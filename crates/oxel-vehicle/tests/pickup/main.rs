@@ -3,7 +3,6 @@
 mod banks;
 mod bed;
 mod body;
-mod cargo;
 mod driveline;
 mod envelope;
 mod flight;

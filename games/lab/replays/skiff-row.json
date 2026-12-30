@@ -1,0 +1,8 @@
+[
+  {"tick":0,"craft":"skiff"},
+  {"tick":3,"watch":{"beside":[5.8,2.8,-4.5]}},
+  {"tick":30,"keys":["J","K"]},
+  {"tick":270,"watch":{"beside":[-5.8,1.6,4.6]}},
+  {"tick":395,"keys":["J"]},
+  {"tick":450,"keys":[]}
+]

@@ -20,6 +20,7 @@ struct Frame {
     previous_origin: vec4f, // previous anchor in the current frame, elapsed seconds
     sampling: vec4f, // jitter and output pixels per rendered pixel
     cloud_drift:vec4f, // displacement in metres and a valid previous layer
+    mirror_origin:vec4f, // eye relative to the drifting sky image, metres
     light: array<mat4x4f,CASCADES>,
     eye: vec4f,
     sun: vec4f,        // direction, unit multiplier (direct irradiance in insolation.rgb)
@@ -96,6 +97,11 @@ struct Frame {
     lights_info: vec4u, // count of active local lights in x
     lights: array<LocalLight,MAX_LIGHTS>,
     ripples: array<vec4f,3>, // drift xz in m of ripple octaves -3..=1, then gravity (m/s^2) and sqrt(g/g0)
+    wind_waves: array<vec4f,16>, // [kx, kz, amplitude, phase_at_anchor] for fetch-limited WindSea
+    wind_meta: array<vec4f,4>,   // [u10, fetch_ramp, dir_x, dir_z], [active, var_u, var_c, cutoff_m], [lee_ox, lee_oz, 1/lee_w, side], [drift_u, time_s, 0, 0]
+    wind_gusts: array<vec4f,2>,  // 8 f64-anchored phases of oxel_sky::wind::GUSTS
+    lee_grid: array<vec4u,64>,   // 32x32 packed u8 upwind lee-shelter grid
+    afar: array<vec4f,20>,       // low corner, texel width and reach in m (zero when absent), then image origin and box centre
     tuning: array<vec4f,8>, // free parameters of the active style
     picture: Picture,       // numbers that a player can turn, by name, see picture.rs
 }
@@ -133,7 +139,7 @@ struct Frame {
 @group(0) @binding(24) var swell_maps: texture_2d_array<f32>;
 // Clouds over the land, see deck.wgsl.
 @group(0) @binding(21) var cloud_air: texture_3d<f32>;
-@group(0) @binding(26) var cloud_rain: texture_3d<f32>;
+@group(0) @binding(26) var reflected_sky: texture_2d<f32>;
 @group(0) @binding(27) var cloud_fields: texture_2d<f32>;
 @group(0) @binding(28) var cloud_shroud: texture_2d_array<f32>;
 // Bindings 18 and 19 are the chart of the water around the lens and the
@@ -145,9 +151,20 @@ struct Frame {
 @group(0) @binding(16) var veils: texture_2d_array<f32>;
 // How dark and rough tracks are from afar, above zero on the ground and below on snow.
 @group(0) @binding(17) var tracks: texture_2d<f32>;
+// How far land looks, four images for each box, see afar.wgsl.
+@group(0) @binding(32) var afar_images: texture_2d_array<f32>;
 fn rotate_frame(v:vec3f, q:vec4f)->vec3f {
     let t=2.*cross(q.xyz,v);
     return v + q.w*t + cross(q.xyz,t);
+}
+// Single support of a fleet wheel. The metal stays rigid even on a step.
+// The tyre and the film on it are drawn by separate actors.
+fn pressed_arm(at:vec3f,arm:vec3f,plane:vec4f)->vec3f {
+    let rim=length(plane.xyz);
+    if rim==0. {return arm;}
+    let n=plane.xyz/rim;
+    let stroke=max(length(at.yz)-rim,0.);
+    return arm+n*clamp(-dot(arm,n)-plane.w,0.,stroke);
 }
 /// A vertex of the ground as rays meet it: where, and its mean colour, see `laid_cs`.
 struct LaidPost { p:vec3f, colour:u32 }
@@ -207,7 +224,41 @@ fn ice_span(ray:vec3f, end:f32)->vec4f {
     let gaps=select(vec2f(tangent),inner,inner.x<inner.y);
     return vec4f(begins,clamp(gaps,vec2f(begins),vec2f(to)),to);
 }
+const CLOUD_TEXTURE_RANGE=7.5e4;
+fn cloud_planet()->f32 {
+    return frame.deck[12].z*smoothstep(8e3,2e4,frame.globe.y);
+}
+/// At a distance individual heaps become texture within a bank. The
+/// volume, its shadows and the planet material share this one transition.
+/// A world without a weather map still draws to the full local range.
+fn cloud_volume(t:f32)->f32 {
+    let sky=cloud_planet();
+    let local=1.-smoothstep(0.6,1.,t/frame.deck[9].y);
+    return local*(1.-sky*smoothstep(2.5e4,CLOUD_TEXTURE_RANGE,t));
+}
 /// How far a cloud ray is allowed to look even when there is no local deck.
 fn cloud_limit()->f32 {
     return select(frame.deck[9].y,1e9,frame.deck[6].w>0. && frame.globe.x>0.);
+}
+
+// The same bounds decide which rays to march and which to reproject.
+struct TrailBounds {
+    groups:u32,
+    span:vec2f,
+}
+fn trail_bounds_on(ray:vec3f)->TrailBounds {
+    var groups=0u;
+    var wakes=vec2f(1e9,0.);
+    let here=vec3f(0.,frame.deck[0].w,0.);
+    let count=u32(frame.deck[12].y);
+    for(var i=0u;i<16u && i*8u<count;i++) {
+        let ball=frame.trail_groups[i];
+        let to=ball.xyz-here;
+        let along=dot(to,ray);
+        let half=ball.w*ball.w-dot(to,to)+along*along;
+        if half<=0. || along+sqrt(half)<=0. { continue; }
+        groups|=1u<<i;
+        wakes=vec2f(min(wakes.x,along-sqrt(half)),max(wakes.y,along+sqrt(half)));
+    }
+    return TrailBounds(groups,wakes);
 }

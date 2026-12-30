@@ -38,6 +38,8 @@ pub struct Drawn {
     pub origin: Location,
     /// From the lowest to the highest.
     pub links: Vec<Held>,
+    /// The individual fronds of an awake palm, from its youngest onwards.
+    pub fronds: Vec<crate::moving::Frond>,
     /// Its lower and its upper end.
     pub ends: [Edge; 2],
     /// Radius and depth of the plate and the share of its soil that it has kept,
@@ -126,6 +128,8 @@ pub struct Held {
     /// By how much the tips of the limbs on each of these sides are pushed aside by the
     /// ground, a body or a tree, m, in the axes of the origin.
     pub press: [DVec3; WAYS],
+    /// Share of leaves and needle clusters left on this link, 0 to 1.
+    pub leaves: f64,
     /// The stem has broken at the lower end of this one, and still hangs on.
     pub hinge: Option<Hinge>,
 }
@@ -179,8 +183,12 @@ impl Bow {
 impl Piece {
     pub fn drawn(&self, slot: Slot) -> Drawn {
         let (mut ends, mut turns) = (self.body.joints(), self.body.turns());
+        let mut fronds: Vec<_> = self.body.fronds().collect();
         if let Some((next, long)) = &self.next {
             let share = self.owes / long;
+            for (tip, to) in fronds.iter_mut().zip(next.fronds()) {
+                *tip = tip.towards(to, share);
+            }
             for (end, to) in ends.iter_mut().zip(next.joints()) {
                 *end = end.lerp(to, share);
             }
@@ -204,6 +212,7 @@ impl Piece {
                 reach: l.limbs.reach,
                 widest: l.limbs.widest,
                 press: l.press,
+                leaves: l.leaves,
                 hinge: l.tear.map(|t| Hinge {
                     open: t.open,
                     parts: t.parts,
@@ -237,6 +246,7 @@ impl Piece {
             looks: super::looks(self.seed),
             origin: self.origin,
             links: links.collect(),
+            fronds,
             ends: self.ends,
             plate,
             home: self.body.plate.as_ref().map(|p| p.home),
@@ -464,6 +474,7 @@ mod tests {
                 reach: [0.; WAYS],
                 widest: 0.,
                 press: [DVec3::ZERO; WAYS],
+                leaves: 1.,
                 hinge: None,
             };
             let high = 0.5 * (cut + tree.height);

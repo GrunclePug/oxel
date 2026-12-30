@@ -83,18 +83,21 @@ fn dodge_along(uv:vec2f, way:vec2f)->vec4f {
 fn dodge_clouds(uv:vec2f)->f32 {
     // Without clouds there is one texel of nothing.
     if textureDimensions(behind_clouds).x<=1u { return 0.; }
-    let share=textureSampleLevel(behind_clouds,behind_sampler,uv,0.).b;
-    let own=behind_depth(uv);
+    let offset=select(vec2f(0.),frame.sampling.xy*frame.viewport.zw,
+        frame.picture.upscale!=0u && frame.settings.x==0.);
+    let at=uv+offset;
+    let share=textureSampleLevel(behind_clouds,behind_sampler,at,0.).b;
+    let own=behind_depth(at);
     if own<=0. { return share; }
     // The rim of a thing has some of the sky in it. Something dark is as much brighter there
     // as it has, and would else be a bright line before clouds that are held back.
     var sky=0.;
     for(var i=0;i<4;i++) {
         let there=uv+(vec2f(f32(i&1),f32(i>>1u))*2.-1.)*frame.viewport.zw;
-        if behind_depth(there)<=0. { sky=max(sky,dodge_luma(behind_at(there))); }
+        if behind_depth(there+offset)<=0. { sky=max(sky,dodge_luma(behind_at(there))); }
     }
     if sky>0. { return share*saturate(dodge_luma(behind_at(uv))/sky); }
-    return share*dodge_before(uv,own);
+    return share*dodge_before(at,own);
 }
 /// What a style shows of light behind it after the exposure, of which `clouds` is cloud:
 /// areas of them brighter than `start` come down by `held` of their powers of two over it.

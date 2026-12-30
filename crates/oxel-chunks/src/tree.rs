@@ -262,11 +262,57 @@ pub(crate) fn bands(
     Ok(None)
 }
 
+pub(crate) struct Bounds {
+    key: [u8; 2],
+    low: [i128; 3],
+    high: [i128; 3],
+}
+
+impl Bounds {
+    pub(crate) fn new(low: Address, high: Address) -> io::Result<Self> {
+        if chart(low) != chart(high) || (0..3).any(|i| low.ijh()[i] > high.ijh()[i]) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid change bounds",
+            ));
+        }
+        Ok(Self {
+            key: chart(low),
+            low: low.ijh(),
+            high: high.ijh(),
+        })
+    }
+
+    pub(crate) fn around(origin: Address, radius: [u32; 3]) -> Self {
+        Self {
+            key: chart(origin),
+            low: std::array::from_fn(|i| origin.ijh()[i].saturating_sub(radius[i].into())),
+            high: std::array::from_fn(|i| origin.ijh()[i].saturating_add(radius[i].into())),
+        }
+    }
+
+    pub(crate) fn contains(&self, at: [i128; 3]) -> bool {
+        (0..3).all(|i| (self.low[i]..=self.high[i]).contains(&at[i]))
+    }
+
+    // Include the sign bit in the prefix. At the top split each child
+    // spans half the signed axis, including i128::MIN or i128::MAX.
+    pub(crate) fn intersects(&self, at: [i128; 3], bit: u8, child: u8) -> bool {
+        let start = prefix(at, bit);
+        let mask = ((1_u128 << bit) - 1) as i128;
+        (0..3).all(|i| {
+            let first = start[i] | (i128::from((child >> i) & 1) << bit);
+            first <= self.high[i] && (first | mask) >= self.low[i]
+        })
+    }
+}
+
 pub(crate) fn difference(
     load: impl Fn(Digest) -> io::Result<Object>,
     old: &Forest,
     new: &Forest,
-    mut visit: impl FnMut(Address) -> io::Result<()>,
+    bounds: Option<Bounds>,
+    mut visit: impl FnMut(Address, BTreeMap<Band, Digest>, BTreeMap<Band, Digest>) -> io::Result<()>,
 ) -> io::Result<()> {
     for k in old
         .keys()
@@ -274,6 +320,9 @@ pub(crate) fn difference(
         .copied()
         .collect::<BTreeSet<_>>()
     {
+        if bounds.as_ref().is_some_and(|b| b.key != k) {
+            continue;
+        }
         let mut stack = vec![(old.get(&k).copied(), new.get(&k).copied(), 128)];
         while let Some((a, b, limit)) = stack.pop() {
             if a == b {
@@ -294,20 +343,36 @@ pub(crate) fn difference(
             if h > limit {
                 return Err(invalid("misplaced subtree"));
             }
+            let at = left
+                .as_ref()
+                .or(right.as_ref())
+                .expect("at least one side")
+                .at;
             if h == 0 {
-                let t = left.or(right).expect("a cube");
+                if bounds.as_ref().is_some_and(|b| !b.contains(at)) {
+                    continue;
+                }
                 let address = if k[0] == 255 {
-                    Address::flat(k[1], t.at)
+                    Address::flat(k[1], at)
                 } else {
-                    Address::planet(k[0], k[1], t.at).ok_or_else(|| invalid("invalid chart"))?
+                    Address::planet(k[0], k[1], at).ok_or_else(|| invalid("invalid chart"))?
                 };
-                visit(address)?;
+                let bands = |t: Subtree| t.bands;
+                visit(
+                    address,
+                    left.map(bands).unwrap_or_default(),
+                    right.map(bands).unwrap_or_default(),
+                )?;
             } else {
                 let split = |t: Subtree| t.split((h - 1) as u8);
                 let l = left.map_or_else(Children::new, split);
                 let r = right.map_or_else(Children::new, split);
                 for i in (0..8).rev() {
-                    if l.get(&i) != r.get(&i) {
+                    if l.get(&i) != r.get(&i)
+                        && bounds
+                            .as_ref()
+                            .is_none_or(|b| b.intersects(at, (h - 1) as u8, i))
+                    {
                         stack.push((l.get(&i).copied(), r.get(&i).copied(), h - 1));
                     }
                 }

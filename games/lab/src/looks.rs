@@ -27,7 +27,7 @@ fn cel() -> Style {
         grain: include_str!("../styles/cel/grain.wgsl").into(),
         spray: include_str!("../styles/cel/spray.wgsl").into(),
         finish: include_str!("../styles/cel/finish.wgsl").into(),
-        maps: vec![],
+        maps: oxel_ground_render::Maps::Layers(vec![]),
         tuning: [[0.; 4]; 8],
     }
 }
@@ -61,7 +61,7 @@ fn survey() -> Style {
             .into(),
         spray: "fn style_spray(tint:vec3f,light:vec3f)->vec3f { return vec3f(0.60,0.79,0.90); }".into(),
         finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
-        maps: vec![],
+        maps: oxel_ground_render::Maps::Layers(vec![]),
         tuning: [[0.; 4]; 8],
     }
 }

@@ -26,7 +26,7 @@ const SLIPS: [[f64; 3]; 11] = [
 const AXLE: f64 = 0.96;
 
 /// What slips between a crank and its gears while the car moves off.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Coupling {
     /// Whether fluid couples the shafts, independent of the shift schedule.
     pub converter: bool,
@@ -107,7 +107,7 @@ fn slips(table: &[[f64; 3]], crank: f64, out: f64) -> [f64; 2] {
 }
 
 /// A gearbox and an axle.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Gears {
     /// Turns of the converter's far side for one of the axle's shaft.
     pub ratios: Vec<f64>,
@@ -185,7 +185,7 @@ impl From<f64> for Feel {
 /// Torque on all driven wheels together at their mean speed: `torque` N m at `at`
 /// rad/s, and `slope` more for each rad/s faster, never above 0. Settle a step
 /// with the slope, or a stiff clutch swings.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pull {
     pub torque: f64,
     pub slope: f64,
@@ -198,7 +198,7 @@ impl Pull {
 }
 
 /// An engine with its gearbox, as they stand.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Drive {
     pub motor: Motor,
     /// rad/s
@@ -298,8 +298,17 @@ impl Drive {
         dt: f64,
     ) -> Pull {
         let feel = feel.into();
-        // The wheels have moved on since, and the crank with them.
-        self.crank = (self.crank + self.tied * (wheels - self.saw)).max(0.);
+        // The wheels have moved on since, and the crank with them. The
+        // linear response of a locked converter ends when the turbine
+        // falls below its release speed, e.g. when spinning tyres bite.
+        if gears.coupling.converter
+            && self.lock > 0.
+            && wheels * self.ratio(gears, low) <= gears.coupling.locks.1
+        {
+            self.lock = 0.;
+        } else {
+            self.crank = (self.crank + self.tied * (wheels - self.saw)).max(0.);
+        }
         (self.saw, self.tied) = (wheels, 0.);
         let shifting = self.cut(gears);
         let was = self.gear;
@@ -405,6 +414,16 @@ impl Drive {
             Lever::Reverse => -1,
             // Out of neutral it takes the gear that fits at once.
             Lever::Drive if was < 1 => (1..last).find(|&g| turns(g) < up).unwrap_or(last),
+            // If the turbine is already below lock speed under load,
+            // choose a usable ratio now even during a previous upshift.
+            Lever::Drive
+                if was > 1
+                    && gas > 0.
+                    && gears.coupling.converter
+                    && turns(was) < gears.coupling.locks.1 =>
+            {
+                (1..was).find(|&g| turns(g) < up).unwrap_or(was)
+            }
             Lever::Drive if self.since < 0.5_f64.max(2. * gears.takes) => was,
             Lever::Drive if turns(was) > up => (was + 1).min(last),
             Lever::Drive if turns(was) < gears.drops * up => {
@@ -632,6 +651,49 @@ mod tests {
             "expected multi-gear kickdown from 6th, got gear {}",
             drive.gear
         );
+    }
+
+    #[test]
+    fn a_sudden_load_releases_the_converter_before_the_engine_stalls() {
+        let make = Make::v6(&crate::gas::Gas::nasa());
+        let mut gears = Gears::six(make.limit);
+        gears.takes = 0.3;
+        let air = Air::default();
+        for hz in [240, 288] {
+            let dt = 1. / f64::from(hz);
+            let mut drive = Drive::running(&make, air);
+            for _ in 0..2 * hz {
+                drive.step(&make, &gears, Lever::Drive, 0.3, true, false, air, 40., dt);
+            }
+            assert!(drive.locked && drive.gear > 1);
+            // Spinning wheels find purchase. The driver still wants to
+            // accelerate but traction control has just lifted the pedal.
+            let limited = Feel {
+                gas: 0.1,
+                asks: 0.55,
+                bears: f64::INFINITY,
+            };
+            for _ in 0..hz {
+                drive.step(
+                    &make,
+                    &gears,
+                    Lever::Drive,
+                    limited,
+                    true,
+                    false,
+                    air,
+                    0.,
+                    dt,
+                );
+                assert!(
+                    drive.motor.fires && drive.crank > 0.5 * make.idle,
+                    "{} rpm in gear {}",
+                    drive.crank * 30. / PI,
+                    drive.gear
+                );
+                assert_eq!(drive.gear, 1, "still lugging in a cruising gear");
+            }
+        }
     }
 
     #[test]

@@ -19,7 +19,7 @@ mod mixing;
 pub use mixing::mixing_flux;
 
 mod snow;
-pub use snow::dry_snow_temperature;
+pub use snow::{MELT_J_M3, dry_snow_temperature};
 
 mod column;
 pub(crate) use column::dunes;

@@ -72,6 +72,7 @@ const DRAW: u64 = size_of::<util::DrawIndexedIndirectArgs>() as u64;
 /// A cursor over the current queue. Each call consumes one command per instance.
 pub struct Indirect<'a> {
     commands: &'a Buffer,
+    revealed: Option<&'a Buffer>,
     offset: u32,
     pub late: bool,
 }
@@ -83,6 +84,9 @@ impl Indirect<'_> {
                 u64::from(self.offset) * DRAW,
                 count as u32,
             );
+            if let Some(late) = self.revealed {
+                p.multi_draw_indexed_indirect(late, u64::from(self.offset) * DRAW, count as u32);
+            }
             self.offset += count as u32;
         }
     }
@@ -160,14 +164,17 @@ impl Pyramid {
             &[&format!("const SAMPLES={samples};"), code, bins],
         );
         let pipeline = |name| {
-            device.create_compute_pipeline(&ComputePipelineDescriptor {
-                label: Some(name),
-                layout: None,
-                module: &shader,
-                entry_point: Some(name),
-                compilation_options: Default::default(),
-                cache: None,
-            })
+            Gpu::compute_pipeline(
+                device,
+                &ComputePipelineDescriptor {
+                    label: Some(name),
+                    layout: None,
+                    module: &shader,
+                    entry_point: Some(name),
+                    compilation_options: Default::default(),
+                    cache: None,
+                },
+            )
         };
         let make = |label, usage, size| {
             device.create_buffer(&BufferDescriptor {
@@ -309,8 +316,17 @@ impl Pyramid {
     pub fn draws(&self, late: bool) -> Indirect<'_> {
         Indirect {
             commands: &self.output[usize::from(late)].buffer,
+            revealed: None,
             offset: 0,
             late,
+        }
+    }
+    /// After confirmation, blend newly visible batches in the same depth
+    /// order as the rest. Each instance belongs to at most one list.
+    pub fn confirmed(&self) -> Indirect<'_> {
+        Indirect {
+            revealed: Some(&self.output[1].buffer),
+            ..self.draws(false)
         }
     }
     pub fn finish(&self, draws: Indirect<'_>) {

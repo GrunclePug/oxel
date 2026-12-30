@@ -1,9 +1,10 @@
 //! The live simulation. Body addresses are independent of both the render
 //! mesh and the moving rigid frame. Only the rig integrates in a local chart.
+mod snapshot;
 use crate::{
-    Brush, Controls, Diagnostics, Geology, Location, Material, Particle, TerrainSample, TruckPose,
-    TyreKind, WheelPose,
-    atlas::{Atlas, leaf::Split, tile},
+    Brush, Controls, Diagnostics, Geology, GroundCell, Location, Material, Particle, TerrainSample,
+    TruckPose, TyreKind, WheelPose,
+    atlas::{Atlas, Key, SIDE, leaf::Split, local, tile},
     contact::Coupling,
     dynamics::Dynamics,
     site::Site,
@@ -12,7 +13,14 @@ use crate::{
 use oxel_hydro::Forcing;
 use oxel_systems::ground::Ground;
 use oxel_systems::{Air, Field, GRAVITY, Graph, Port, Ports, Slot, Time};
-use oxel_vehicle::{self as rig, Vehicle};
+use oxel_vehicle::{self as rig, Detail, Vehicle};
+
+fn base_cell([x, z]: Key, i: usize) -> Key {
+    [
+        x * SIDE as i128 + (i % SIDE) as i128,
+        z * SIDE as i128 + (i / SIDE) as i128,
+    ]
+}
 
 /// The longest step in seconds that a world takes in one tick. A longer one
 /// becomes ticks of 1/60 s.
@@ -30,12 +38,12 @@ pub enum Cells {
 
 oxel_systems::params! {
     /// What moves the surface water of a world.
-    #[derive(Debug)]
+    #[derive(Debug, serde::Serialize, serde::Deserialize)]
     pub enum WaterDetail {
         /// Keep the water in its columns at rest. No flow, pressure or sea boundary.
         Off = "off",
         /// All waves travel at the speed of long ones.
-        Shallow = "shallow water",
+        Shallow = "shallow",
         /// At sea, resolve the pressure that disperses and breaks short waves.
         Surf = "surf",
     }
@@ -43,16 +51,33 @@ oxel_systems::params! {
 
 oxel_systems::params! {
     /// Surface flow and the smallest currents worth following.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct WaterSettings {
         /// Surface flow, with optional dispersion at open sea boundaries.
-        pub detail: WaterDetail = WaterDetail::Surf, "water detail";
+        pub detail: WaterDetail = WaterDetail::Surf, "detail";
         /// Median size of loose sand carried along the bed.
         pub sand_mm: f64 = 0.25, "sand diameter" [0.063..=2.0, "mm", 0.01];
         /// Wait this long on either side of a wave's turn before calling it still.
         pub turn_s: f64 = 3., "wave turn" [1.0..=10.0, "s", 0.1];
         /// Far from activity, slower currents with no driving slope may rest after a full swing.
         pub drift_mps: f64 = 0.05, "visible drift" [0.0..=0.1, "m/s", 0.005];
+    }
+}
+
+oxel_systems::params! {
+    /// Tunable soil, bank, flow, underwater murk and wheel-throw parameters for a world.
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    pub struct SoilTuning {
+        /// Underlying soil, pore, ploughing, fragmentation and snow material laws.
+        pub soil: oxel_soil::SoilParams = oxel_soil::SoilParams::default(), "laws";
+        /// Stability thresholds for cohesive banks, ridges and isolated peaks.
+        pub bank: crate::BankParams = crate::BankParams::default(), "banks";
+        /// Rest-arrest thresholds for sliding soil films and rubble creeps.
+        pub flow: crate::SoilFlowParams = crate::SoilFlowParams::default(), "flow";
+        /// Underwater silt suspension and bubble plume parameters.
+        pub murk: crate::MurkParams = crate::MurkParams::default(), "murk";
+        /// Wheel-throw clod, stone and dust launch parameters.
+        pub roost: crate::RoostParams = crate::RoostParams::default(), "roost";
     }
 }
 
@@ -78,6 +103,8 @@ pub struct Domain {
     pub(crate) truck: Vehicle,
     pub(crate) tick: Tick,
     pub(crate) forcing: Forcing,
+    /// The initial values captured by the current air law, before gusts drift.
+    air_law: (crate::wind::Flow, f64, i64),
     tide: bool,
     /// The sky, once somebody put one over it.
     pub(crate) above: Option<crate::heaven::Overhead>,
@@ -110,6 +137,8 @@ impl From<Controls> for rig::Controls {
             steer: c.steer,
             brake: c.brake,
             handbrake: c.handbrake,
+            engine_off: c.engine_off,
+            keys: c.keys,
             help: c.help,
             four_wheel_drive: c.four_wheel_drive,
             diff_lock: c.diff_lock,
@@ -214,6 +243,11 @@ impl Domain {
     fn build(site: Site, pickup: bool) -> Self {
         Self::build_split(site, pickup, Split::usual())
     }
+    pub(crate) fn next_id() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
     fn build_split(site: Site, pickup: bool, split: Split) -> Self {
         let p = site.spawn();
         let air = site.temperature();
@@ -225,6 +259,7 @@ impl Domain {
         let mut map = Atlas::new(site);
         map.split = split;
         map.imprints.guest = !pickup;
+        map.pickup = pickup;
         map.activate_around(p);
         let origin = chart(p);
         let bed = Coupling::new(map, origin);
@@ -235,13 +270,12 @@ impl Domain {
             // The graph retains a slot for the optional pickup.
             Vehicle::default()
         };
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(1);
         let mut world = Self {
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            id: Self::next_id(),
             bed,
             truck,
             tick,
+            air_law: Default::default(),
             forcing: Forcing {
                 air_temp_c: air,
                 heat_transfer_wm2k: 10.,
@@ -270,19 +304,27 @@ impl Domain {
             site = site.within(walls, old.is_fine());
         }
         let (wind, above) = (self.wind(), self.above.take());
+        let (marks, tuning) = (self.bed.marks, self.soil_tuning());
         // Same store, so that a renderer sees the old prints being removed.
         let mut imprints = std::mem::take(&mut self.bed.map.imprints);
         let mut fresh = Self::build_split(site, self.pickup, self.bed.map.split);
         fresh.bed.map.water = self.bed.map.water;
+        fresh.set_water_reach(self.bed.map.water_reach);
+        fresh.set_sampling_seed(self.sampling_seed());
+        fresh.set_resolution(self.resolution());
+        fresh.set_resolution_zones(self.resolution_zones());
         std::mem::swap(&mut fresh.tick, &mut self.tick);
         *fresh.tick.graph.edit(&fresh.tick.dynamics) = tick::Held(Dynamics::default());
         *self = fresh;
+        self.set_marks(marks);
+        self.set_soil_tuning(tuning);
         imprints.clear();
         self.bed.map.imprints = imprints;
         self.bed.debris.flow.set(wind);
         self.above = above;
         self.count_anew();
         self.follow_sky();
+        self.sync_wind_sea();
         self.show_air();
         self.show_pickup();
     }
@@ -303,6 +345,7 @@ impl Domain {
             return;
         }
         self.bed.debris.flow.set(wind);
+        self.sync_wind_sea();
         self.show_air();
     }
     /// Velocity of the air in m/s with its gusts, `above` metres over the
@@ -374,6 +417,8 @@ impl Domain {
         Orders {
             dt: 0.,
             controls: Default::default(),
+            // A sleeper has not integrated since the last request.
+            detail: self.tick.graph.look(&self.tick.orders).detail,
             centre: (!self.pickup).then_some(self.centre),
             focus: self.focus,
             forcing: self.forcing,
@@ -400,14 +445,18 @@ impl Domain {
         if self.above.is_some() {
             return;
         }
-        let (flow, air_c, since) = (
+        self.air_law = (
             self.bed.debris.flow,
             self.forcing.air_temp_c,
-            self.tick.graph.now(),
+            self.tick.graph.now().0,
         );
+        *self.tick.graph.edit(&self.tick.ports.air) = Self::air_field(self.air_law);
+    }
+
+    fn air_field((flow, air_c, since): (crate::wind::Flow, f64, i64)) -> Field<Air> {
         let law = move |at: Location, above: f64, t: Time| {
             let mut flow = flow;
-            flow.pass(Time(t.0 - since.0).seconds());
+            flow.pass(Time(t.0 - since).seconds());
             let kelvin = 273.15 + air_c;
             // As much of it as rests on this height, all equally warm.
             let still = Air::earth(1., kelvin, 0.);
@@ -418,7 +467,7 @@ impl Domain {
                 ..still
             }
         };
-        *self.tick.graph.edit(&self.tick.ports.air) = Field::new(law);
+        Field::new(law)
     }
     /// Sets the pickup on its wheels, out of the water if it lies in a lake.
     pub fn rescue(&mut self) {
@@ -437,11 +486,13 @@ impl Domain {
     pub fn rebuild(&mut self, build: std::sync::Arc<rig::Build>) {
         self.truck.rebuild(build);
     }
+    /// The sprung body of the pickup wears a coat, see [`rig::Vehicle::body_wears`].
+    pub fn body_wears(&mut self, coat: rig::CoatLoad) {
+        self.truck.body_wears(coat);
+    }
     /// The wheels of the pickup wear coats, see [`rig::Vehicle::wears`].
-    pub fn wheel_wears(&mut self, wheel: usize, kg: f64, full: f64) {
-        if let Some(held) = self.truck.wears(wheel, kg, full) {
-            self.bed.cargo(held);
-        }
+    pub fn wheel_wears(&mut self, wheel: usize, coat: rig::CoatLoad, full: f64) {
+        self.truck.wears(wheel, coat, full);
     }
     /// Relocation places the tyres on the current bed. It is never called by
     /// ordinary driving, collision response or chart changes.
@@ -463,7 +514,9 @@ impl Domain {
             "this world has no pickup, use step_with or step_empty"
         );
         self.focus = None;
-        crate::workers::inside(|| self.advance::<dyn Guest>(dt, controls.into(), &mut []));
+        crate::workers::inside(|| {
+            self.advance::<dyn Guest>(Detail::Full, dt, controls.into(), &mut [])
+        });
     }
     /// Advance by `dt` seconds with a vehicle of your own, centred at `at`.
     /// `contact` runs once per tick, see [`LONGEST_TICK`]. It receives the ground,
@@ -483,17 +536,36 @@ impl Domain {
             "this world already has the reference pickup, use step_among"
         );
         self.centre = at;
-        self.advance::<dyn Guest + '_>(dt, Default::default(), &mut [&mut Contacts(at, contact)]);
+        self.advance::<dyn Guest + '_>(
+            Detail::Full,
+            dt,
+            Default::default(),
+            &mut [&mut Contacts(at, contact)],
+        );
     }
     /// Advance by `dt` seconds with the pickup, if this world has one, and with
     /// anything of your own beside it. The guests meet the ground once per tick,
-    /// see [`LONGEST_TICK`], in this order and after the pickup.
+    /// see [`LONGEST_TICK`], after the pickup. Consecutive vehicles that give
+    /// a [first wheel](Guest::first_wheel) run in that order. All other
+    /// guests retain their places in the supplied slice.
     ///
-    /// The ground runs in full around the pickup, and within 21 m of `focus`
+    /// The ground runs around the pickup and around `focus` (21 m by default)
     /// too, which is where the player is when they are not in the pickup. Other
     /// guests keep local patches around their [supports](Guest::supports).
     pub fn step_among(
         &mut self,
+        dt: f64,
+        controls: Controls,
+        focus: Option<Location>,
+        guests: &mut [&mut (dyn Guest + Send)],
+    ) {
+        self.step_among_at(Detail::Full, dt, controls, focus, guests);
+    }
+    /// As [`Self::step_among`], with a choice of wheel solver for an unattended
+    /// pickup. A push or disturbance can still require full detail.
+    pub fn step_among_at(
+        &mut self,
+        detail: Detail,
         dt: f64,
         controls: Controls,
         focus: Option<Location>,
@@ -504,7 +576,7 @@ impl Domain {
         } else if let Some(at) = focus {
             self.centre = at;
         }
-        crate::workers::inside(|| self.advance(dt, controls.into(), guests));
+        crate::workers::inside(|| self.advance(detail, dt, controls.into(), guests));
     }
     /// Step independent regions on the same workers that solve their ground.
     /// Each region owns its domain and guests. This lets the workers move on
@@ -518,10 +590,11 @@ impl Domain {
     pub fn step_empty(&mut self, dt: f64, at: Location) {
         debug_assert!(!self.pickup, "use step for a world with a pickup");
         self.centre = at;
-        self.advance::<dyn Guest>(dt, Default::default(), &mut []);
+        self.advance::<dyn Guest>(Detail::Full, dt, Default::default(), &mut []);
     }
     fn advance<G: Guest + ?Sized>(
         &mut self,
+        detail: Detail,
         dt: f64,
         controls: rig::Controls,
         guests: &mut [&mut G],
@@ -543,6 +616,7 @@ impl Domain {
         }
         self.follow_sky();
         let orders = Orders {
+            detail,
             dt,
             controls,
             ..self.orders()
@@ -591,6 +665,92 @@ impl Domain {
     pub fn physics_cell(&self, cell: [i128; 2]) -> crate::GroundCell {
         self.bed.map.full(cell)
     }
+    /// The base cell at generation, before edits.
+    pub fn generated_cell(&self, cell: Key) -> GroundCell {
+        self.bed.map.site.initial(cell)
+    }
+    /// Visit changed tiles between steps. A caller compares the cells against
+    /// its previous view. The return value is the cursor for the next call.
+    pub fn visit_edits(&self, since: u64, mut visit: impl FnMut(Key, GroundCell)) -> u64 {
+        let map = &self.bed.map;
+        for t in &map.patches {
+            if t.altered && t.stamp > since {
+                for i in 0..SIDE * SIDE {
+                    visit(base_cell(t.key, i), t.fine(i));
+                }
+            }
+        }
+        map.serial
+    }
+
+    /// Drain the base cells written since the last call, once per cell even
+    /// across several physics steps. One consumer per session. Call at setup
+    /// (including after restore) to subscribe to tiles that leave memory.
+    /// Neither these marks nor the subscription are part of a checkpoint.
+    pub fn drain_edits(&mut self, mut visit: impl FnMut(&Self, Key, GroundCell)) {
+        let retired = self.bed.map.unsent_tiles.replace(Default::default());
+        if let Some(keys) = retired {
+            for key in keys {
+                if let Some(&i) = self.bed.map.ids.get(&key) {
+                    // Left and came back in the same batch.
+                    self.bed.map.patches[i].unsent = Default::default();
+                }
+                for i in 0..SIDE * SIDE {
+                    let at = base_cell(key, i);
+                    visit(self, at, self.physics_cell(at));
+                }
+            }
+        }
+        for slot in 0..self.bed.map.patches.len() {
+            let tile = &mut self.bed.map.patches[slot];
+            let cells = std::mem::take(&mut tile.unsent);
+            if tile.altered && cells.any() {
+                let tile = &self.bed.map.patches[slot];
+                for i in cells.iter() {
+                    visit(self, base_cell(tile.key, i), tile.fine(i));
+                }
+            }
+        }
+    }
+
+    /// Validate the entire batch before exposing either side of a rut.
+    pub fn replace_cells(&mut self, changes: &[(Key, GroundCell)]) -> bool {
+        if !changes.iter().all(|(_, c)| c.is_sound()) {
+            return false;
+        }
+        if changes.is_empty() {
+            return true;
+        }
+        let map = &mut self.bed.map;
+        map.serial += 1;
+        for &(key, cell) in changes {
+            let id = map.ensure(tile(key), 0);
+            #[cfg(feature = "store")]
+            map.note_replacement(key);
+            let t = &mut map.patches[id];
+            let i = local(key);
+            t.data[i] = cell;
+            t.wet |= cell.env.water.depth > 0.;
+            t.soil_active = true;
+            // The solver may put still soil to rest immediately. Its stored
+            // load must keep fading even when nothing moves in this tile.
+            if cell.layer.confinement > 0. {
+                t.loads.mark(i);
+                t.fading = true;
+            }
+            t.touch_cell(map.serial, i);
+        }
+        map.hand_all_down();
+        true
+    }
+
+    /// Keep wheel coordinates in the same chart while reconciling a prediction.
+    pub fn correct_pickup(&mut self, correct: impl FnOnce(Location, &mut Vehicle)) {
+        if self.has_pickup() {
+            correct(self.bed.origin, &mut self.truck);
+            self.show_pickup();
+        }
+    }
     /// Finest resident sheet under a contact, from its first cell centre.
     /// Rows run along +X. Borrow it only between solver steps.
     pub fn contact_patch(&self, p: Location) -> Option<(Location, f64, &[crate::GroundCell])> {
@@ -620,7 +780,12 @@ impl Domain {
     }
     /// The snow of that column as it is now: its kind, warmth and what pressed it.
     pub fn snow_at(&self, p: Location) -> oxel_soil::snow::Snow {
-        self.bed.map.full(p.cell).env.snow(self.bed.map.now)
+        let soil = &self.bed.soil;
+        self.bed
+            .map
+            .full(p.cell)
+            .env
+            .snow_with(self.bed.map.now, &soil.snow_age, &soil.snow_bonds)
     }
     /// Finite-volume pitch in metres at a body address. None when the
     /// region has no active time integrator, even if it has stored edits.
@@ -632,6 +797,47 @@ impl Domain {
     }
     pub fn has_pickup(&self) -> bool {
         self.pickup
+    }
+    /// The current game, world or scene table for open ground.
+    pub fn resolution(&self) -> crate::Resolution {
+        self.bed.map.resolution.table
+    }
+    /// Change the step and extent in place between ticks. Contact and moving
+    /// matter can require finer cells. A closed box retains its authored grid.
+    /// Returns false without changing the world if a distance is out of range.
+    pub fn set_resolution(&mut self, table: crate::Resolution) -> bool {
+        if !table.valid() {
+            return false;
+        }
+        if table != self.resolution() {
+            self.bed.map.resolution.table = table;
+            self.apply_resolution();
+        }
+        true
+    }
+    /// Local overrides in order of increasing priority.
+    pub fn resolution_zones(&self) -> &[crate::ResolutionZone] {
+        &self.bed.map.resolution.zones
+    }
+    /// Replace local tables. Each tests the tile centre at its authored ground
+    /// elevation in chart 0. Pins keep a site fine even without a player.
+    /// Reject invalid shapes, more than 64 zones or pinned search windows
+    /// totalling more than 1024 tiles, leaving the previous settings intact.
+    pub fn set_resolution_zones(&mut self, zones: &[crate::ResolutionZone]) -> bool {
+        if !crate::resolution::Coverage::accepts(zones) {
+            return false;
+        }
+        if zones != self.resolution_zones() {
+            self.bed.map.resolution.zones = zones.to_vec();
+            self.apply_resolution();
+        }
+        true
+    }
+    fn apply_resolution(&mut self) {
+        // A reader may have drawn the old sheets already, even while paused.
+        self.bed.map.serial += 1;
+        self.bed.map.replan = true;
+        self.activate();
     }
     /// Surface flow settings in effect in this world.
     pub fn water(&self) -> WaterSettings {
@@ -646,13 +852,20 @@ impl Domain {
         let was_on = map.water.detail != WaterDetail::Off;
         if was_on != on {
             self.tick.flow(on);
+            if !on {
+                map.floats.stop();
+                map.stop_currents();
+                self.bed.foam.release();
+                self.bed.swell.release();
+            }
             let d = &mut self.bed.trace;
             d.pressure_impulse_ns = [0.; 3];
             d.pressure_couple_nms = [0.; 3];
             (d.substeps, d.water_cells) = (0, 0);
-            for t in &mut map.patches {
+            for t in map.patches.iter_mut().chain(&mut map.leaves) {
                 if !on {
                     t.halt_water(map.serial);
+                    t.moored = Vec::new();
                 } else if t.active && (t.wet || t.contacted) {
                     t.rouse();
                 }
@@ -661,6 +874,18 @@ impl Domain {
         }
         map.water = settings;
     }
+    /// Keep wet tiles fine this far from each simulation centre, in metres.
+    /// Beyond it a closed basin can use wider cells too. None restores the
+    /// site's own plan. A camera alone never changes the water grid.
+    pub fn set_water_reach(&mut self, metres: Option<f64>) {
+        assert!(metres.is_none_or(|m| m.is_finite() && m >= 0.));
+        let map = &mut self.bed.map;
+        if map.water_reach != metres {
+            map.water_reach = metres;
+            map.replan = true;
+        }
+    }
+
     /// Let the water go on into a sea. After each tick `meet` leads the cells at the
     /// edge to what the sea does there, as `oxel_sea::rim` does it, for so many
     /// seconds. It gives the water that came in, m³, which adds up in
@@ -730,7 +955,7 @@ impl Domain {
     /// pickup through the tick, and its pushes arrive in the next.
     ///
     /// A tick is as long as the world steps, up to [`LONGEST_TICK`], and it may
-    /// change between two steps. The graph of a world cannot be saved yet.
+    /// change between two steps. Save the enclosing world with [`Self::checkpoint`].
     pub fn graph_mut(&mut self) -> &mut Graph {
         &mut self.tick.graph
     }
@@ -798,7 +1023,8 @@ impl Domain {
     pub fn placements(&self) -> u64 {
         self.placements
     }
-    /// Pose of the reference pickup. Meaningless without one.
+    /// Pose of the reference pickup. A soil bin has only its first wheel.
+    /// Empty worlds keep a vehicle for later use but expose no wheels.
     pub fn pose(&self) -> TruckPose {
         let origin = self.bed.origin;
         let t = &self.truck;
@@ -808,6 +1034,12 @@ impl Domain {
             velocity: t.velocity,
             angular_velocity: t.angular_velocity,
             wheels: std::array::from_fn(|i| {
+                if !self.pickup || (i > 0 && t.carriage.is_some()) {
+                    return WheelPose {
+                        orientation: [0., 0., 0., 1.],
+                        ..WheelPose::default()
+                    };
+                }
                 let w = &t.wheels[i];
                 WheelPose {
                     patches: w.patches.map(|p| crate::PatchPlane {
@@ -932,10 +1164,62 @@ impl Domain {
             .0
             .set_soil_flow_params(params);
     }
+    /// Underlying soil, pore, ploughing, fragmentation and snow law parameters.
+    pub fn soil_params(&self) -> oxel_soil::SoilParams {
+        self.bed.soil
+    }
+    /// Apply soil law parameters across contact, banks, debris, ploughing and jets from now on.
+    pub fn set_soil_params(&mut self, params: oxel_soil::SoilParams) {
+        self.bed.soil = params;
+        self.bed.debris.soil = params;
+        self.bed.map.soil = params;
+        if let Some(w) = &mut self.bed.map.weather {
+            w.soil = params;
+        }
+        self.tick
+            .graph
+            .edit(&self.tick.dynamics)
+            .0
+            .set_soil_params(params);
+    }
+    /// Combined soil, bank, flow, murk and wheel-throw parameters of this world.
+    pub fn soil_tuning(&self) -> crate::SoilTuning {
+        crate::SoilTuning {
+            soil: self.soil_params(),
+            bank: self.bank_params(),
+            flow: self.soil_flow_params(),
+            murk: *self.murk_params(),
+            roost: *self.roost_params(),
+        }
+    }
+    /// Apply all soil, bank, flow, murk and wheel-throw parameters from now on.
+    pub fn set_soil_tuning(&mut self, tuning: crate::SoilTuning) {
+        self.set_soil_params(tuning.soil);
+        self.set_bank_params(tuning.bank);
+        self.set_soil_flow_params(tuning.flow);
+        self.set_murk_params(tuning.murk);
+        self.set_roost_params(tuning.roost);
+    }
     /// Waves that run on over the water when whoever made them has gone. Its
     /// [`wave`](Self::wave) lifts the water of a place over what the cells tell.
     pub fn swell(&self) -> &oxel_sea::swell::Swell {
         &self.bed.swell
+    }
+    /// Background fetch-limited wind waves shared between physics and rendering.
+    pub fn wind_sea(&self) -> &oxel_sea::wind_sea::WindSea {
+        &self.bed.wind_sea
+    }
+    /// The drifting wind field driving gusts on trees, dust, and wind waves.
+    pub fn wind_flow(&self) -> oxel_sky::wind::Flow {
+        self.bed.debris.flow
+    }
+    pub(crate) fn sync_wind_sea(&mut self) {
+        let focus = self.focus.unwrap_or(self.centre);
+        let g = self
+            .graph()
+            .look(&self.tick.ports.gravity)
+            .down(focus, self.graph().now());
+        self.bed.sync_wind_sea(focus, g);
     }
     /// Physical wheel frame. Row zero begins at the bottom, increasing
     /// around +X toward -Z. Columns run from -X to +X. Bins are centred.
@@ -946,6 +1230,10 @@ impl Domain {
     /// The pickup and all its contacts, except in a world with only a test wheel.
     pub fn pickup(&self) -> Option<&Vehicle> {
         (self.has_pickup() && self.carriage().is_none()).then_some(&self.truck)
+    }
+    /// The engine of the pickup stands from now on, until somebody runs it.
+    pub fn stop_engine(&mut self) {
+        self.truck.power.stop();
     }
     /// Engine and gearbox of the reference pickup, for its dashboard.
     pub fn power(&self) -> &oxel_vehicle::rigid::Power {
@@ -979,7 +1267,12 @@ impl Domain {
         self.bed.map.imprints.set_enabled(enabled);
     }
     pub fn brush(&mut self, center: Location, b: Brush, dt: f64) {
-        self.bed.paint(center, b, dt);
+        self.brush_with_air(center, b, dt);
+    }
+    /// Apply the stroke and report fines (kg) and their upward impulse (N s)
+    /// for shots that actually fired during this interval.
+    pub fn brush_with_air(&mut self, center: Location, b: Brush, dt: f64) -> [f64; 2] {
+        self.bed.paint(center, b, dt)
     }
     pub fn release_column(
         &mut self,
@@ -1050,7 +1343,22 @@ mod tests {
                 detail: WaterDetail::Off,
                 ..Default::default()
             });
-            assert!(!world.graph().systems().iter().any(|s| s.name == "water"));
+            assert!(
+                !world
+                    .graph()
+                    .systems()
+                    .iter()
+                    .any(|s| matches!(s.name.as_ref(), "water" | "surface"))
+            );
+            assert!(
+                world
+                    .bed
+                    .map
+                    .patches
+                    .iter()
+                    .all(|t| t.moored.capacity() == 0)
+            );
+            assert!(world.swell().is_empty() && world.foam().is_empty());
             let held = level(&world);
             for _ in 0..10 {
                 step(&mut world);
@@ -1189,25 +1497,21 @@ mod tests {
         assert!(!world.has_pickup());
     }
     #[test]
-    fn relocation_keeps_all_attached_ice_and_minerals() {
+    fn relocation_keeps_all_attached_coat_state() {
         let mut d = crate::divide::open(Scenario::ProvingGround, 42);
-        for (i, w) in d.truck.wheels.iter_mut().enumerate() {
-            w.cargo.mineral_kg[i] = 0.32;
-            w.cargo.snow_kg = 0.06;
-            w.cargo.snow_temperature = -5.;
-            w.cargo.moisture = 0.21;
-            w.coating_kg = 0.38;
-            w.coverage = 0.11;
+        d.body_wears(rig::CoatLoad::mass(12.));
+        for i in 0..4 {
+            d.wheel_wears(i, rig::CoatLoad::mass(0.38), 0.11);
         }
         let inv = d.inventory();
-        assert!(inv.tyre_snow_m3 > 0.);
         d.rescue();
         assert_eq!(d.inventory(), inv);
         d.relocate(Location::at_cell(-(1 << 96), 1 << 85), 0.6);
         assert_eq!(d.inventory(), inv);
+        assert_eq!(d.truck.body_coat.kg, 12.);
         for w in &d.truck.wheels {
-            assert_eq!(w.cargo.snow_temperature, -5.);
-            assert_eq!(w.cargo.moisture, 0.21);
+            assert_eq!(w.coating_kg, 0.38);
+            assert_eq!(w.coverage, 0.11);
         }
     }
 }
@@ -1282,26 +1586,22 @@ mod tread_tests {
         );
     }
     #[test]
-    fn recovery_keeps_the_loaded_physical_tread_and_wheel_phase() {
+    fn recovery_keeps_the_loaded_coat_and_wheel_phase() {
         use oxel_systems::math::{X, compose, turn};
         let mut w = crate::divide::open(Scenario::ProvingGround, 42);
         for i in 0..4 {
-            let mut grid = w.tread(i).clone();
-            let slot = (113 + i) * grid.across + 5 * i;
-            grid.cells[slot].mineral_kg[i] = 0.004;
-            grid.cells[slot].snow_kg = 0.001;
-            grid.cells[slot].coverage = 0.4;
-            grid.revision = 21 + i as u64;
-            w.truck.treads[i] = Some(Box::new(grid));
-            let wheel = &mut w.truck.wheels[i];
-            wheel.spin = 1.17 * (1. + i as f64);
-            wheel.cargo.mineral_kg[i] = 0.004;
-            wheel.cargo.snow_kg = 0.001;
-            wheel.coating_kg = 0.005;
-            wheel.coverage = 0.4;
+            let kg = 0.005 * (1. + i as f64);
+            let coat = rig::CoatLoad::mass(kg);
+            w.wheel_wears(i, coat, 0.4);
+            w.truck.wheels[i].spin = 1.17 * (1. + i as f64);
         }
         w.truck.sync_wheels();
-        let grids = w.truck.treads.clone();
+        let coats: Vec<_> = w
+            .truck
+            .wheels
+            .iter()
+            .map(|x| (x.coat, x.coverage))
+            .collect();
         let spins: Vec<_> = w.truck.wheels.iter().map(|x| x.spin).collect();
         let inventory = w.inventory();
         for at in [
@@ -1318,8 +1618,10 @@ mod tread_tests {
             assert_eq!(inventory.water_equivalent_m3(), after.water_equivalent_m3());
             assert_eq!(inventory.minerals_m3, after.minerals_m3);
             for i in 0..4 {
-                assert_eq!(w.tread(i).revision, 21 + i as u64);
-                assert!(w.tread(i) == grids[i].as_deref().unwrap());
+                assert_eq!(
+                    (w.truck.wheels[i].coat, w.truck.wheels[i].coverage),
+                    coats[i]
+                );
                 assert_eq!(w.pose().wheels[i].spin, spins[i]);
                 assert_eq!(
                     w.pose().wheels[i].orientation,
@@ -1383,6 +1685,64 @@ mod tread_tests {
             );
         }
     }
+    #[test]
+    fn distant_pickup_yields_the_ground_to_the_player_until_they_return() {
+        let mut world = Domain::new_with_pickup(|_: [f64; 2]| crate::Column::default());
+        let truck = world.pose().position;
+        let player = truck.translated([100., 0., 0.]);
+        let dt = 1. / 60.;
+        let controls = Controls {
+            brake: true,
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            world.step_among_at(Detail::Far, dt, controls, Some(player), &mut []);
+        }
+        assert_eq!(world.truck.detail(), Detail::Far);
+        assert_eq!(world.active_pitch(player), Some(CELL));
+        assert_eq!(world.active_pitch(truck), None);
+        // The lab refreshes its observer cache between ticks.
+        world.follow();
+        assert_eq!(world.active_pitch(truck), None);
+        world.step_among(dt, controls, Some(truck), &mut []);
+        assert_eq!(world.truck.detail(), Detail::Full);
+        assert_eq!(world.active_pitch(truck), Some(CELL));
+    }
+    #[test]
+    fn distant_sleeping_pickup_stays_unloaded_when_the_camera_moves() {
+        let mut world = Domain::new_with_pickup(|_: [f64; 2]| crate::Column::default());
+        let truck = world.pose().position;
+        let controls = Controls {
+            brake: true,
+            ..Default::default()
+        };
+        let dt = 1. / 60.;
+        for _ in 0..120 {
+            world.step(dt, controls);
+            if world.bed.trace.pickup_asleep {
+                break;
+            }
+        }
+        assert!(world.bed.trace.pickup_asleep);
+        let player = truck.translated([100., 0., 0.]);
+        world.step_among_at(Detail::Far, dt, controls, Some(player), &mut []);
+        assert_eq!(world.truck.detail(), Detail::Full);
+        assert!(world.bed.trace.pickup_asleep);
+        world.set_observer(truck);
+        assert_eq!(world.active_pitch(truck), None);
+        assert!(!crate::parked::untouched(
+            &world.bed,
+            &world.truck,
+            1.,
+            u64::MAX
+        ));
+        world.follow();
+        assert_eq!(world.active_pitch(truck), None);
+        world.step_among(dt, controls, Some(truck), &mut []);
+        assert!(world.bed.trace.pickup_asleep);
+        assert_eq!(world.active_pitch(truck), Some(CELL));
+    }
+
     #[test]
     fn guests_keep_only_the_ground_they_stand_on() {
         use std::sync::{
@@ -1498,5 +1858,175 @@ mod tread_tests {
         );
         w.reset(crate::divide::Divide::new(Scenario::ProvingGround, 42));
         assert_eq!(w.wind(), calm);
+    }
+
+    #[test]
+    fn soil_tuning_layers_resolve_affect_world_and_survive_reset() {
+        use oxel_systems::ground::Ground;
+        use oxel_systems::params::{
+            Configuration, Layer as ConfigLayer, Order, Scope, Tuned, Value,
+        };
+        let ground = |_: [f64; 2]| crate::Column {
+            soil: [0., 0.8, 0., 0.],
+            compaction: 0.6,
+            ..Default::default()
+        };
+        let mut w = Domain::new_box(ground, [[-1., -1.], [1., 1.]]);
+        let before = w.bed.strength(0., 0., 80e3, 0.27).unwrap();
+
+        let mut cfg = Configuration::default();
+        let beach = Scope {
+            world: "island",
+            scene: "beach",
+        };
+        let dune = Scope {
+            world: "island",
+            scene: "dune",
+        };
+        cfg.edit(
+            beach,
+            ConfigLayer::Game,
+            &Order::Set(
+                "laws/bearing/packed sand bearing".into(),
+                Value::Number(10.0),
+            ),
+        );
+        cfg.edit(
+            beach,
+            ConfigLayer::World,
+            &Order::Set("banks/gentle slope cutoff".into(), Value::Number(0.32)),
+        );
+        cfg.edit(
+            beach,
+            ConfigLayer::Scene,
+            &Order::Set(
+                "laws/sand shear/sand shear length ratio".into(),
+                Value::Number(0.96),
+            ),
+        );
+
+        let mut tuned = Tuned::new(w.soil_tuning());
+        assert_eq!(Order::Load(cfg.resolved(beach)).obey(&mut tuned), []);
+        w.set_soil_tuning(*tuned);
+        let after = w.bed.strength(0., 0., 80e3, 0.27).unwrap();
+        assert!(
+            after.sinkage < 0.8 * before.sinkage,
+            "Game layer bearing override must reach Domain::bed.strength: before={}, after={}",
+            before.sinkage,
+            after.sinkage
+        );
+        let before_ratio = before.shear_length / before.sinkage;
+        let after_ratio = after.shear_length / after.sinkage;
+        assert!(
+            after_ratio > 1.8 * before_ratio,
+            "Scene layer sand shear override must reach Domain::bed.strength: before={before_ratio}, after={after_ratio}"
+        );
+        assert!((w.bank_params().gentle - 0.32).abs() < 1e-12);
+
+        // Other scene in same world inherits Game + World but not beach's Scene override.
+        let mut dune_tuned = Tuned::new(SoilTuning::default());
+        assert_eq!(Order::Load(cfg.resolved(dune)).obey(&mut dune_tuned), []);
+        assert_eq!(dune_tuned.soil.bearing.sand, 10.0);
+        assert!((dune_tuned.bank.gentle - 0.32).abs() < 1e-12);
+        assert_eq!(
+            dune_tuned.soil.sand_shear.gives,
+            oxel_soil::SandShearParams::default().gives
+        );
+
+        // Reset preserves tuned SoilTuning across a fresh ground.
+        let expected = w.soil_tuning();
+        w.reset(ground);
+        assert_eq!(w.soil_tuning(), expected);
+    }
+
+    #[test]
+    fn soil_tuning_reaches_infiltration_snow_ageing_and_snow_slides() {
+        // 1. PoreParams::sand_suction_m changes wetting-front infiltration in Dynamics::sources.
+        let measure_infiltration = |sand_suction_m: f64| {
+            let ground = |_: [f64; 2]| crate::Column {
+                height: 0.5,
+                soil: [0., 0.5, 0., 0.],
+                moisture: 0.05,
+                water_level: None,
+                ..Default::default()
+            };
+            let mut w = Domain::new_empty(ground);
+            let mut soil = w.soil_params();
+            soil.pores.sand_suction_m = sand_suction_m;
+            w.set_soil_params(soil);
+            let (k, i) = w.bed.map.index(Location::ZERO.cell).expect("origin cell");
+            w.bed.map.patches[k].data[i].env.water.depth = 0.05;
+            w.bed.map.patches[k].wet = true;
+            w.bed.map.patches[k].awake = 1.;
+            w.bed.map.patches[k].altered = true;
+            w.step_empty(1. / 60., Location::ZERO);
+            w.bed.map.patches[k].data[i].env.pore_water
+        };
+        let low_suction = measure_infiltration(0.01);
+        let high_suction = measure_infiltration(0.25);
+        assert!(
+            high_suction > low_suction + 1e-6,
+            "PoreParams::sand_suction_m did not affect infiltration: low={low_suction:.6}, high={high_suction:.6}"
+        );
+
+        // 2. SnowAgeParams::settles_pa_s changes aged snow depth observed via Domain::snow_at.
+        let measure_aged_depth = |settles_pa_s: f64| {
+            let ground = |_: [f64; 2]| crate::Column {
+                height: 0.5,
+                soil: [0., 0.5, 0., 0.],
+                snow_depth: 0.4,
+                snow_density: 120.,
+                ..Default::default()
+            };
+            let mut w = Domain::new_empty(ground);
+            let mut soil = w.soil_params();
+            soil.snow_age.settles_pa_s = settles_pa_s;
+            w.set_soil_params(soil);
+            w.bed.map.now = 86_400.;
+            w.snow_at(Location::ZERO).depth
+        };
+        let soft_snow = measure_aged_depth(0.1e6);
+        let stiff_snow = measure_aged_depth(10e6);
+        assert!(
+            stiff_snow > soft_snow + 1e-3,
+            "SnowAgeParams::settles_pa_s did not affect snow ageing: soft={soft_snow:.5}, stiff={stiff_snow:.5}"
+        );
+
+        // 3. SnowBondParams::wet changes wet snow sliding flux in Dynamics::slide_snow.
+        let measure_snow_slide = |wet_decay: f64| {
+            let ground = |[x, _]: [f64; 2]| crate::Column {
+                height: 0.5,
+                soil: [0., 0.5, 0., 0.],
+                snow_depth: if x < 0. { 0.6 } else { 0. },
+                snow_density: 300.,
+                snow_bond: 0.85,
+                snow_water: 0.06,
+                ..Default::default()
+            };
+            let mut w = Domain::new_empty(ground);
+            let mut soil = w.soil_params();
+            soil.snow_bonds.wet = wet_decay;
+            w.set_soil_params(soil);
+            for t in &mut w.bed.map.patches {
+                for i in 0..t.data.len() {
+                    if t.data[i].env.snow_swe > 0. {
+                        t.data[i].env.snow_bond = 0.85;
+                        t.data[i].env.snow_liquid = 0.06 * t.data[i].env.snow_depth;
+                        t.data[i].env.snow_temp_c = 0.;
+                        t.disturb_snow(i);
+                    }
+                }
+            }
+            for _ in 0..20 {
+                w.step_empty(1. / 60., Location::ZERO);
+            }
+            w.snow_at(Location::new(0.07, 0., 0.)).swe
+        };
+        let strong_wet = measure_snow_slide(0.05);
+        let weak_wet = measure_snow_slide(0.95);
+        assert!(
+            weak_wet > strong_wet + 1e-4,
+            "SnowBondParams::wet did not affect snow sliding: strong={strong_wet:.6}, weak={weak_wet:.6}"
+        );
     }
 }

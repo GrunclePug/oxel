@@ -5,7 +5,7 @@ use std::f64::consts::TAU;
 
 /// The wind of a whole map: a mean at 10 m above open ground, what the ground
 /// does to it below, and its gusts. A weather system may change it every tick.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Wind {
     /// Mean speed 10 m above the ground in m/s. 3 is a usual day on land, 6 a
     /// fresh one, 10 moves sand and snow, 17 is a gale.
@@ -31,7 +31,7 @@ impl Default for Wind {
 /// towards +X and +Z, and phase in radians. They are 1800 to 58 m long, each
 /// 1.63 times shorter than the one before, and lie 22.5 degrees apart, so that a
 /// wind from anywhere meets most of them.
-const GUSTS: [[f64; 3]; 8] = [
+pub const GUSTS: [[f64; 3]; 8] = [
     [0.547, 0.096, 0.],
     [0.158, -0.894, 2.1],
     [1.214, -0.850, 4.4],
@@ -67,7 +67,7 @@ pub struct Breeze {
 /// The wind of a world at this moment. Its gusts are fixed in the air, and the
 /// air has come `drift` from where it was, so a change of the wind changes how
 /// they move on and not where they are.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Flow {
     wind: Wind,
     drift: Location,
@@ -146,6 +146,39 @@ impl Flow {
     pub fn way(&self) -> [f64; 2] {
         let [x, _, z] = self.drift.relative_to(Location::default());
         [x, z]
+    }
+    /// Normalized along-wind gust fluctuation (~N(0, 1)) at `place`, using the same
+    /// drifting wave bank that moves trees, dust, and spray.
+    pub fn gust_along(&self, place: impl Into<Location>) -> f64 {
+        let place = place.into();
+        let mut along = 0.;
+        for [to_x, to_z, phase] in GUSTS {
+            let per_m = [to_x * 1e-3, to_z * 1e-3];
+            let crests = turns(place, per_m) - turns(self.drift, per_m);
+            along += GUST * (TAU * crests.fract() + phase).sin();
+        }
+        along
+    }
+    /// Exact wrapped phases (rad) of the 8 gust waves at `anchor`, so shaders evaluate
+    /// the identical gust field without far-from-origin precision loss.
+    pub fn gust_phases(&self, anchor: Location) -> [f32; 8] {
+        std::array::from_fn(|i| {
+            let [to_x, to_z, phase] = GUSTS[i];
+            let per_m = [to_x * 1e-3, to_z * 1e-3];
+            let crests = turns(anchor, per_m) - turns(self.drift, per_m);
+            (TAU * crests.fract() + phase).rem_euclid(TAU) as f32
+        })
+    }
+    /// Copy of this flow rewound by `lag_s` seconds along the current mean wind so
+    /// interpolated rendering evaluates gusts at the exact same timestamp as waves.
+    pub fn rewound(&self, lag_s: f64) -> Self {
+        let mut out = *self;
+        if lag_s > 0. && out.wind.speed > 0. {
+            let [x, z] = out.wind.way();
+            let d = out.wind.speed * lag_s;
+            out.drift = out.drift.translated([-x * d, 0., -z * d]);
+        }
+        out
     }
     /// A new wind from now on. Refuses what is none and caps what the law does
     /// not hold for.

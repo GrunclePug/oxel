@@ -90,7 +90,11 @@ fn readout(v: f64) -> String {
         return String::new();
     }
     let a = v.abs();
-    if a >= 100. {
+    if a < 0.000005 {
+        "0".into()
+    } else if a < 0.001 {
+        format!("{v:.5}")
+    } else if a >= 100. || v.fract() == 0. {
         format!("{v:.0}")
     } else if a >= 10. {
         format!("{v:.1}")
@@ -426,14 +430,35 @@ impl Hud {
             );
             let vp = p.with_clip_rect(value_clip);
             vp.circle_filled(pos2(dot_x, x_axis_y), f32::from(3_u8), MINT);
-            text(
-                &vp,
-                pos2(dot_x + f32::from(7_u8), x_axis_y),
-                A::LEFT_CENTER,
-                readout(val[1]),
-                f32::from(10_u8),
-                MINT,
-            );
+            let mut cursor = dot_x + f32::from(7_u8);
+            let mut reading = |label: String, colour| {
+                let word = vp.text(
+                    pos2(cursor, x_axis_y),
+                    A::LEFT_CENTER,
+                    label,
+                    FontId::proportional(10.),
+                    colour,
+                );
+                cursor = word.right() + 10.;
+            };
+            reading(readout(val[1]), MINT);
+            if let Some(gauges) = seen.gauges {
+                for (value, unit) in gauges {
+                    reading(format!("{} {unit}", readout(value)), PAPER);
+                }
+            } else if let Some(reference) = graph.reference_at(val[0]) {
+                reading(format!("ref {}", readout(reference)), AMBER);
+                let gap = val[1] - reference;
+                let delta = readout(gap.abs());
+                let sign = if delta == "0" {
+                    ""
+                } else if gap < 0. {
+                    "−"
+                } else {
+                    "+"
+                };
+                reading(format!("gap {sign}{delta}"), PAPER);
+            }
         }
     }
 }
@@ -441,6 +466,20 @@ impl Hud {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eyelet_counts_read_as_whole_numbers() {
+        for n in 0..=14 {
+            assert_eq!(readout(f64::from(n)), n.to_string());
+        }
+    }
+
+    #[test]
+    fn the_last_heave_sample_is_distinct_from_zero() {
+        assert_eq!(readout(-0.0001511), "-0.00015");
+        assert_eq!(readout(-0.), "0");
+        assert_eq!(readout(-1e-12), "0");
+    }
 
     #[test]
     fn marks_fit_before_anything_has_happened() {

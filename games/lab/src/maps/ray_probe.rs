@@ -1,6 +1,7 @@
 //! Time the resident first-hit pass alone. Sampling the real generators,
 //! producing camera rays, reading back and checking them are outside the pass.
 mod bounds;
+mod sides;
 mod stream;
 mod world;
 

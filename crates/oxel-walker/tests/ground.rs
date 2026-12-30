@@ -316,6 +316,29 @@ fn who_rests_goes_down_with_the_ground() {
 }
 
 #[test]
+fn deep_water_under_a_dry_jetty_does_not_slow_a_walk() {
+    let mut world = strip(
+        |_| Column {
+            height: -4.,
+            water_level: Some(0.),
+            ..rock()
+        },
+        8.,
+    );
+    let mut who = Person::new(Location::new(0., 0.5, 0.), 0.);
+    who.decks.push(Deck {
+        boxes: vec![[[-1., 0.3, -1.], [1., 0.5, 7.]]],
+        ..Deck::default()
+    });
+    who.intent = ahead(false);
+    for _ in 0..120 {
+        step(&mut world, &mut who);
+    }
+    let [_, y, z] = who.at().relative_to(Location::ZERO);
+    assert!(z > 2.5 && (y - 0.5).abs() < 0.05, "y={y} z={z}");
+}
+
+#[test]
 fn a_moving_deck_carries_people_and_gets_their_weight() {
     let mut world = strip(|_| rock(), 20.);
     let mut who = Person::new(Location::new(0., 1.2, 0.), 0.);

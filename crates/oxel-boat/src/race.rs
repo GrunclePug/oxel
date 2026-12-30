@@ -17,6 +17,7 @@ pub struct Racing {
     /// Its hull from below, for the water that it stands in.
     bottom: Arc<Bottom>,
     work: Work,
+    washing: bool,
 }
 impl Racing {
     pub fn new(boat: Boat) -> Self {
@@ -24,12 +25,14 @@ impl Racing {
             bottom: Arc::new(bottom(&boat.vessel.hull)),
             boat,
             work: Work::default(),
+            washing: false,
             water: Stirred::new(),
         }
     }
     pub fn place(&mut self, at: Location, heading: f64) {
         self.boat.place(at, heading);
         self.water.clear();
+        self.washing = false;
     }
 }
 
@@ -146,8 +149,20 @@ impl Guest for Racing {
     fn at(&self) -> Location {
         self.boat.at()
     }
+    fn supports(&self, hold: &mut dyn FnMut(Location)) {
+        self.boat.supports(hold);
+    }
     fn meet(&mut self, ground: &mut dyn Ground, base: Location, dt: f64) {
         self.boat.meet(ground, base, dt);
+        if !self.boat.wash() {
+            // Leave new impulses to Boat, which returns them to the lake.
+            if self.washing {
+                self.water.finish(ground, base);
+                self.washing = false;
+            }
+            return;
+        }
+        self.washing = true;
         let previous = std::mem::replace(&mut self.work.contact, self.boat.shared_contact());
         let taken = self.boat.take_race();
         let work = &mut self.work;
@@ -179,6 +194,7 @@ impl Guest for Racing {
             bottom: self.bottom.clone(),
         });
         let boat = &self.boat;
+        self.water.keep(boat.wash_tiles());
         self.water
             .follow(ground, base, dt, &|at| boat.wave(at), work);
         work.contact = previous;

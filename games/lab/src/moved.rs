@@ -9,6 +9,7 @@ use oxel_ground::systems::params::Move;
 /// now, the oldest first. `""` in the place of the new one is for what is gone for good, and
 /// the menu says so to whoever loads it. An old path never comes back with another meaning.
 pub const MOVED: &[Move] = &[
+    ("ground/world kept in the store", "", 1.),
     // It was that of one engine of the two that the boat is made with.
     ("boat/engine/power", "boat/engine/total power", 2.),
     // These were those of the whole boat, and are now those of the hull without engines.

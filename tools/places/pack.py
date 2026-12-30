@@ -6,7 +6,6 @@
 
     uv run pack.py BAKED_FOLDER OUTPUT_FOLDER [NAME...]
 """
-import ctypes
 import io
 import json
 import pathlib
@@ -17,16 +16,12 @@ from concurrent.futures import ProcessPoolExecutor
 import meshoptimizer
 import numpy as np
 from PIL import Image
-from meshoptimizer._loader import lib
 from scipy.spatial import ConvexHull, QhullError, cKDTree
 
-CORNERS = 32
-# The package does not say what this function takes, so Python would pass its sizes as 32 bits.
-lib.meshopt_simplifyWithAttributes.restype = ctypes.c_size_t
-lib.meshopt_simplifyWithAttributes.argtypes = [
-    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t,
-    ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_float, ctypes.c_uint, ctypes.c_void_p]
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from outline import thin
 
+CORNERS = 32
 
 def indexed(place, normal, uv):
     """Corners that agree in everything become one vertex."""
@@ -39,18 +34,11 @@ def indexed(place, normal, uv):
     return place, normal[first].astype("<f4"), uv[first].astype("<f4"), triangles[real]
 
 
-def lighter(mesh, triangles, smooth):
+def lighter(mesh, triangles, smooth, pixels=None):
     """The same thing with about `triangles` triangles. Seams of the texture move together."""
     place, normal, uv, index = mesh
-    flat = np.ascontiguousarray(index.ravel().astype(np.uint32))
-    new = np.zeros_like(flat)
-    look = np.ascontiguousarray(np.concatenate([normal, uv], 1).astype(np.float32))
-    weights = np.array([0.02] * 3 + [0.05] * 2, np.float32)
-    count = meshoptimizer.simplify_with_attributes(
-        new, flat, np.ascontiguousarray(place), look, weights, target_index_count=triangles * 3, target_error=1.0)
-    index = new[:count].reshape(-1, 3).astype(np.int64)
-    a, b, c = (place[index[:, i]].astype(np.float64) for i in range(3))
-    index = index[np.linalg.norm(np.cross(b - a, c - a), axis=1) > 1e-10]
+    tolerance = None if pixels is None else 0.42 * np.linalg.norm(np.ptp(place, axis=0)) / pixels
+    index = thin(place, normal, uv, index, triangles, tolerance)
     if smooth:
         # The light has to follow the coarse surface, not single corners of the fine one.
         same = np.unique(np.round(place * 2e4).astype(np.int64), axis=0, return_inverse=True)[1].ravel()
@@ -336,9 +324,14 @@ def pack(source, target):
     for detail in ("mid", "far"):
         # Some are made by hand, some by taking triangles away, small things have none.
         by_hand = f"{detail}_place" in baked
-        mesh = read(detail) if by_hand else details["near"]
+        # The far model needs the foundation too. Simplify the same post,
+        # and the wheel stop with its original cast concrete and paint.
+        if detail == "far" and (name.endswith("_sign") or name == "wheel_stop"):
+            mesh = details.get("mid", details["near"])
+        else:
+            mesh = read(detail) if by_hand else details["near"]
         if facts.get(detail) and len(mesh[3]) > facts[detail]:
-            mesh = lighter(mesh, facts[detail], facts.get("smooth", False))
+            mesh = lighter(mesh, facts[detail], facts.get("smooth", False), 200 if detail == "mid" else 57)
         elif not by_hand:
             continue
         details[detail] = mesh

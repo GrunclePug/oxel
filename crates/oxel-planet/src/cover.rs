@@ -114,7 +114,7 @@ pub struct Growth {
 }
 /// °C that the air at the ground gets colder for each metre that a slope rises: 5.4 to 5.8
 /// on 1000 m in the Alps (Rolland 2003).
-pub const LAPSE: f32 = 0.0054;
+pub const LAPSE: f32 = oxel_ground::sky::climate::LAPSE as f32;
 
 /// A year in the air at one place.
 #[derive(Clone, Copy, Debug)]
@@ -124,17 +124,11 @@ pub struct Year {
     pub swing: f32,
 }
 impl Year {
-    /// At a height over the sea, where the year at the sea has the mean `sea`, so many km
-    /// from the edge of the continent. Seas even it out, and so does the sun near the
-    /// equator. Its numbers and those of [`LAPSE`] give the lines of trees and of snow of
-    /// 12 places between the equator and 78 degrees within some 300 m in the mean.
-    pub fn at(sea: f32, inland: f32, height: f32) -> Self {
-        let far = 0.4 + 0.5 * smooth(0., 800., inland);
-        // The ice of the poles never lets their summer come.
-        let ice = 1. - 0.6 * smooth(-12., -18., sea);
+    /// Lift the year of the belt to the height of the ground.
+    pub fn at(sea: f32, swing: f32, height: f32) -> Self {
         Self {
             mean: sea - LAPSE * height.max(0.),
-            swing: ((27. - sea).max(0.) * far).min(22.) * ice,
+            swing,
         }
     }
     /// How many days are warmer than 0.9 °C, and their mean warmth.
@@ -157,7 +151,7 @@ impl Year {
     /// (Paulsen and Körner 2014), and a closed wood needs somewhat more.
     fn trees(self) -> f32 {
         let [days, warm] = self.season();
-        smooth(80., 110., days) * smooth(5.4, 8.4, warm)
+        smooth(79., 109., days) * smooth(4.9, 7.9, warm)
     }
     /// Metres of water a year that fall as snow and melt there, by the summer (Ohmura et
     /// al. 1992, 70 glaciers). Where more falls, some lasts.
@@ -229,7 +223,7 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
         n,
         rule,
     } = *l;
-    let year = Year::at(g.warm, g.inland, rule.lies(z));
+    let year = Year::at(g.warm, g.swing, rule.lies(z));
     let warm = year.mean;
     let dry = 1. - smooth(0.15, 0.5, g.rain);
     // Soil of dry land is pale and full of sand: nothing darkens it, and wind takes the
@@ -376,6 +370,7 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
             soil: soil.map(f64::from),
             // What wind has laid down is loose, and waves pack the rest.
             compaction: (0.25 + 0.35 * dry * plain - 0.13 * loose).into(),
+            firmness: 0.,
             moisture: moisture.into(),
             water_level: level.map(f64::from),
             snow_depth: snow.into(),
@@ -498,7 +493,7 @@ pub(crate) struct Square {
     /// Rise over run of the whole, and the spread of that inside along each axis.
     pub slope: f32,
     pub rough: f32,
-    /// Depth of blown sand on four equal parts of it, m.
+    /// Share of blown sand on four equal parts before accounting for slope.
     pub sand: [f32; 4],
     /// What waves reach of it, 0 to 1.
     pub open: f32,
@@ -520,6 +515,7 @@ pub(crate) fn from_afar(c: &Cause, square: Square, rule: Covering) -> [f32; 3] {
         runoff: law::runoff(c.rain.into(), celsius) as f32,
         rain: c.rain,
         warm: c.warm,
+        swing: c.swing,
         inland: c.inland,
         ..Ground::default()
     };
@@ -532,6 +528,9 @@ pub(crate) fn from_afar(c: &Cause, square: Square, rule: Covering) -> [f32; 3] {
     let spread = [(-1f32, -0.6f32), (-1., 0.6), (1., -0.6), (1., 0.6)];
     for (((along, n), bar), sand) in spread.into_iter().zip(bars).zip(sand) {
         let slope = (slope + along * rough).hypot(rough);
+        let sand = crate::fine::dunes(f64::from(sand * crate::fine::retained(slope))) as f32;
+        // The sand was deposited before the player changed the relief.
+        let slope = slope * rule.steeper(z);
         let z = z + bar;
         let lie = Lie {
             z,
@@ -555,6 +554,35 @@ pub(crate) fn from_afar(c: &Cause, square: Square, rule: Covering) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_relief_does_not_add_sand_to_a_hillside() {
+        let c = Cause {
+            rain: 0.18,
+            warm: 8.,
+            ..Cause::default()
+        };
+        let rule = Covering {
+            relief: 0.,
+            sea: -100.,
+            ..Covering::default()
+        };
+        let colour = |slope, sand| {
+            from_afar(
+                &c,
+                Square {
+                    z: 500.,
+                    slope,
+                    rough: 0.,
+                    sand: [sand; 4],
+                    open: 0.,
+                },
+                rule,
+            )
+        };
+        assert_eq!(colour(0.12, 1.), colour(0.12, 0.));
+        assert_ne!(colour(0., 1.), colour(0., 0.));
+    }
 
     /// Yearly rain in m and mean warmth in °C of places that everybody knows.
     #[test]
@@ -589,7 +617,11 @@ mod tests {
     /// Where trees end and where snow lasts, m over the sea.
     #[test]
     fn trees_and_snow_end_where_they_do_on_earth() {
-        let sea = |latitude: f64| crate::climate::warmth(latitude) as f32;
+        let sky = crate::climate::Belts::new(oxel_ground::sky::planet::EARTH, Default::default());
+        let at = |latitude, inland, height| {
+            let [mean, swing] = sky.at(latitude, inland);
+            Year::at(mean, swing, height)
+        };
         let line = |crosses: &dyn Fn(f32) -> bool| {
             (0..320)
                 .map(|k| 25. * k as f32)
@@ -607,7 +639,7 @@ mod tests {
             ("Taimyr", 73., 900., 0.),
             ("Japan", 36., 80., 2500.),
         ] {
-            let z = line(&|z| Year::at(sea(latitude), inland, z).trees() < 0.5);
+            let z = line(&|z| at(latitude, inland, z).trees() < 0.5);
             println!("trees {name}: {z} m, on Earth {real} m");
             off.push((z - real).abs());
         }
@@ -620,7 +652,7 @@ mod tests {
             ("Greenland", 78., 500., 0.3, 0.),
         ] {
             let z = line(&|z| {
-                let year = Year::at(sea(latitude), inland, z);
+                let year = at(latitude, inland, z);
                 falls > year.melts() && year.mean < 0.5
             });
             println!("snow {name}: {z} m, on Earth {real} m");
@@ -629,7 +661,36 @@ mod tests {
         let mean = off.iter().sum::<f32>() / off.len() as f32;
         let most = off.iter().copied().fold(0., f32::max);
         println!("off by {mean} m in the mean, {most} m at most");
-        assert!(mean < 450. && most < 900.);
+        // Absolute errors of the old latitude table, in the same order.
+        let previous = [
+            25., 675., 100., 525., 575., 0., 700., 75., 825., 25., 175., 0.,
+        ];
+        assert_eq!(off.len(), previous.len());
+        for (error, limit) in off.into_iter().zip(previous) {
+            assert!(error <= limit, "{error} m, previously {limit} m");
+        }
+    }
+
+    #[test]
+    fn a_nearer_sun_lifts_the_snow_line() {
+        use oxel_ground::sky::planet::EARTH;
+        let line = |distance: f64| {
+            let orbit = oxel_ground::sky::Orbit {
+                sun: EARTH.sun / distance.powi(2),
+                ..EARTH
+            };
+            let [mean, swing] = crate::climate::Belts::new(orbit, Default::default()).at(46., 400.);
+            (0..8000)
+                .step_by(25)
+                .find(|&z| {
+                    let y = Year::at(mean, swing, z as f32);
+                    y.mean < 0.5 && y.melts() < 2.
+                })
+                .unwrap_or(8000)
+        };
+        let [near, here, far] = [0.98, 1., 1.02].map(line);
+        println!("Alpine snow line from near to far: {near}, {here}, {far} m");
+        assert!(near > here && here > far);
     }
 
     /// Whoever began at the bay stood on a brown plain without a detail. Rain of the woods

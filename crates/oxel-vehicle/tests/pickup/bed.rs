@@ -190,3 +190,21 @@ fn firm_sand_supports_a_rolling_wheel_until_it_ploughs() {
         assert!((firm.footing(load, slip).sinkage - rolls).abs() < 1e-7);
     }
 }
+
+#[test]
+fn braking_digs_with_the_square_of_skid_between_the_samples() {
+    let mut track = Track::new(sand(), 1.5, &TYRE);
+    // In loose sand the arc under shear and its travel both grow with
+    // skid. Stay short of lock and the limit where we touch the hub.
+    for load in [2048., 3072., 4096.] {
+        let at_thirty = track.footing(load, -0.3).dragged;
+        assert!(at_thirty > 0.);
+        for skid in [0.05_f64, 0.1, 0.2, 0.45, 0.71, 0.74] {
+            let ratio = track.footing(load, -skid).dragged / at_thirty;
+            assert!(
+                (ratio - (skid / 0.3).powi(2)).abs() < 1e-10,
+                "{ratio} times as deep at {skid} as at 0.3, {load} N"
+            );
+        }
+    }
+}

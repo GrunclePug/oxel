@@ -1,28 +1,30 @@
 //! The world and what acts on it each tick. The window runs it on its own
 //! thread, and a replay runs it in step with its frames.
+mod refine;
+mod store;
 use crate::{
     craft::{
         Card, Craft, FLEET, Helm, Shown,
         bumps::{self, Bumps, Moves},
-        coats::Wardrobe,
+        coats::{TrunkCoat, Wardrobe},
         exhibit::{self, Exhibit},
         poles::{self, Poles},
         ship::{self, Move},
     },
     drive::STEP,
+    making::{Job, Land, Place},
     maps::{
         Map, Site,
         things::{self, Things},
     },
     sight::Obstacle,
     weather::{self, Overhead, Passes},
-    woods::{self, Woods},
 };
 use glam::{DMat3, DQuat, DVec3};
 use oxel_bodies::Bodies;
 use oxel_drift::Drifts;
 use oxel_ground::{
-    Brush, Domain, Falling, Guest, Location, Marks, Stream, View, Wind,
+    Brush, Domain, Falling, Guest, Location, Marks, SoilTuning, View, WaterSettings, Wind,
     sky::{billows::bricks::Changes, outlook::Clouds},
     systems::{
         self, Body,
@@ -33,6 +35,11 @@ use oxel_ground::{
     },
 };
 use oxel_planet::{places, tuning::Covering};
+use oxel_plants::woods::{self, Woods};
+use oxel_vehicle::{
+    Detail,
+    traffic::{Candidate, Traffic},
+};
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     f64::consts::PI,
@@ -40,6 +47,19 @@ use std::{
     sync::{Arc, mpsc::Sender},
     time::Instant,
 };
+pub(crate) use store::{Files, LastSave};
+
+fn landing_zone() -> oxel_ground::ResolutionZone {
+    use crate::maps::lake::{APRON, PAD};
+    let [x, z] = PAD;
+    oxel_ground::ResolutionZone {
+        centre: Location::new(x, 0., z),
+        shape: oxel_ground::ResolutionShape::Box {
+            half: [APRON, 100., APRON],
+        },
+        ..Default::default()
+    }
+}
 
 params! {
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,6 +78,14 @@ params! {
         pub undergrowth: bool = true, "undergrowth";
         /// Mud, water and snow sticking to moving things. Turning this off clears their coats.
         pub coats: bool = true, "coats";
+        /// Ground simulation distances along each axis, from fine to coarse.
+        pub resolution: oxel_ground::Resolution = oxel_ground::Resolution::default(), "resolution";
+        /// Lake rocket pad. Pin to keep it fine even when the rocket has left.
+        pub pad: oxel_ground::ResolutionZone = landing_zone(), "launch pad";
+        /// Flow, breaking waves and transport over a sandy bed.
+        pub water: WaterSettings = WaterSettings::default(), "water";
+        /// Which unattended vehicles keep the full wheel solver.
+        pub traffic: Traffic = Traffic::default(), "distant vehicles";
     }
 }
 
@@ -172,10 +200,15 @@ pub enum Command {
     /// One tick during a pause.
     Step,
     Rescue,
+    Together,
     /// Get into this craft. One that is not in the world yet is put beside the
     /// one the player leaves.
     Enter(&'static Card),
     Reset(&'static Map, &'static Site),
+    /// The player confirmed this particular place, even if travel is in flight.
+    Fresh(&'static Map, &'static Site),
+    /// A prepared world may use its save once the old one lets go of it.
+    Arrive(Files),
     /// Tie a cable from the craft to the tree on this line of sight, or to the
     /// nearest one, or let go of it. On foot, saw it through.
     Tree(Option<(Location, [f64; 3])>),
@@ -188,6 +221,10 @@ pub enum Command {
 /// What a frame needs to know of a tick besides the world.
 #[derive(Clone)]
 pub struct Report {
+    pub remote: Option<Arc<crate::join::Remote>>,
+    pub notice: Option<&'static str>,
+    pub offline: bool,
+    pub save_error: Option<Arc<str>>,
     pub features: Features,
     pub epoch: u64,
     pub map: &'static Map,
@@ -202,6 +239,8 @@ pub struct Report {
     pub pickup: bool,
     /// On a map with trees.
     pub woods: Option<woods::Seen>,
+    /// Coats on moved or fallen tree trunks.
+    pub tree_coats: Arc<[TrunkCoat]>,
     pub things: things::Seen,
     pub footing: Option<Footing>,
     /// Where weather passes.
@@ -245,6 +284,7 @@ pub struct Footing {
 type Crafts = Vec<(&'static Card, Box<dyn Craft>)>;
 /// A map with everything on it, while the player is on other ground.
 struct Left {
+    fires: Vec<weather::Source>,
     changes: Option<Arc<Changes>>,
     world: Domain,
     pull: Pull,
@@ -263,7 +303,12 @@ pub fn stays(craft: &'static Card, site: &Site) -> Option<&'static Card> {
 }
 /// A new world and what is in it from the first moment, the pickup or an
 /// experiment.
-fn begin(map: &'static Map, site: &'static Site, seed: u32) -> (Domain, Crafts, Option<Woods>) {
+fn begin(
+    (map, site): Place,
+    seed: u32,
+    progress: Option<&Land>,
+    covering: Covering,
+) -> (Domain, Crafts, Option<Woods>) {
     if let Some(show) = site.show {
         let scene = (show.begin)();
         return (
@@ -275,7 +320,11 @@ fn begin(map: &'static Map, site: &'static Site, seed: u32) -> (Domain, Crafts, 
     if map.takes(&ship::LANDER) {
         ship::prepare();
     }
-    let mut world = map.world(site, seed);
+    let mut world = map.world_with(site, seed, covering);
+    world.set_sampling_seed(u64::from(seed));
+    if let Some(land) = progress {
+        land.begin(Job::Trees);
+    }
     let woods = (map.woods)(site).map(|plan| Woods::new(&mut world, plan));
     (world, vec![(&FLEET[0], (FLEET[0].build)())], woods)
 }
@@ -284,7 +333,17 @@ fn pull(world: &Domain) -> Pull {
     world.graph().look(&world.ports().gravity).clone()
 }
 
+/// A window can show the world before all of its surface maps are ready.
+/// A shared game replaces the local berths before anybody sees them.
+#[derive(Clone, Copy)]
+pub enum Start<'a> {
+    Replay,
+    Local(&'a Land),
+    Joining(&'a Land),
+}
+
 pub struct Field {
+    pub link: Option<crate::join::Game>,
     features: Tuned<Features>,
     pub world: Domain,
     pull: Pull,
@@ -326,17 +385,21 @@ pub struct Field {
     exit: Tuned<Exit>,
     /// The clouds of any world.
     heaven: Tuned<weather::Tuning>,
-    jets: Vec<oxel_ground::burn::blast::Blast>,
-    blows: Vec<oxel_ground::sky::billows::Blow>,
+    pub(crate) fires: Vec<weather::Source>,
+    sources: Vec<weather::Source>,
     /// What covers the planet, and what of that it has been told.
     planet: Tuned<Covering>,
+    terrain_cover: Covering,
     covered: u64,
     nature: Tuned<Nature>,
     marks: Tuned<Marks>,
-    /// Which news of `nature` and `marks` the worlds have.
-    weighed: [u64; 2],
+    soil: Tuned<SoilTuning>,
+    storage: Tuned<store::Storage>,
+    files: Option<store::Files>,
+    /// Which news of `nature`, `marks` and `soil` the worlds have.
+    weighed: [u64; 3],
     /// Tree stem currently being sawed by the person's chainsaw: `(target, which, height, heading)`.
-    pending_cut: Option<(Location, oxel_plants::forest::Which, f64, f64, f64)>,
+    pending_cut: Option<(Location, oxel_plants::forest::Which, f64, f64)>,
     /// What sticks to the crafts, and the time of a tick that has not acted on it yet, s.
     wardrobe: Option<Box<Wardrobe>>,
     habits: Tuned<oxel_coat::Habits>,
@@ -346,6 +409,7 @@ pub struct Field {
 
 impl Field {
     /// The player starts in `craft`, or in the pickup.
+    #[cfg(test)]
     pub fn new(
         map: &'static Map,
         site: &'static Site,
@@ -355,6 +419,7 @@ impl Field {
         Self::tuned(map, site, seed, craft, Configuration::default())
     }
     /// The same, with parameters that were tuned before.
+    #[cfg(test)]
     pub fn tuned(
         map: &'static Map,
         site: &'static Site,
@@ -362,16 +427,49 @@ impl Field {
         craft: Option<&'static Card>,
         tuned: Configuration,
     ) -> Self {
+        let mut field = Self::pending(map, site, seed, craft, tuned);
+        field.arrive(Files::default());
+        field
+    }
+    /// The window can still cancel this world or be playing the very same save.
+    #[cfg(test)]
+    pub fn pending(
+        map: &'static Map,
+        site: &'static Site,
+        seed: u32,
+        craft: Option<&'static Card>,
+        tuned: Configuration,
+    ) -> Self {
+        Self::prepare((map, site), seed, craft, tuned, Start::Replay)
+    }
+    /// Only replays wait for every coat. The first report already dresses
+    /// the crafts, before a window could change that choice.
+    pub fn prepare(
+        (map, site): Place,
+        seed: u32,
+        craft: Option<&'static Card>,
+        tuned: Configuration,
+        start: Start<'_>,
+    ) -> Self {
+        let progress = match start {
+            Start::Replay => None,
+            Start::Local(land) | Start::Joining(land) => Some(land),
+        };
         // The land is made by it.
         let mut planet = Tuned::default();
         let _ = Order::Load(tuned.resolved(map.scope(site))).obey(&mut PlanetRef(&mut planet));
         places::cover(*planet);
-        let (world, crafts, woods) = begin(map, site, seed);
+        let (world, crafts, woods) = begin((map, site), seed, progress, *planet);
         let mut field = Self {
+            link: None,
             pull: pull(&world),
             world,
             features: Tuned::default(),
             report: Report {
+                remote: None,
+                notice: None,
+                offline: false,
+                save_error: None,
                 features: Features::default(),
                 epoch: 0,
                 map,
@@ -382,6 +480,7 @@ impl Field {
                 helm: 0,
                 pickup: false,
                 woods: None,
+                tree_coats: Arc::new([]),
                 things: Things::default().seen(),
                 footing: None,
                 sky: None,
@@ -408,7 +507,7 @@ impl Field {
             drifts: None,
             overhead: Overhead::default(),
             whites: weather::Whites::default(),
-            patient: true,
+            patient: progress.is_none(),
             measured: false,
             sees: (1800., 2),
             bodies: None,
@@ -421,13 +520,17 @@ impl Field {
             stale: true,
             exit: Tuned::default(),
             heaven: Tuned::default(),
-            jets: vec![],
-            blows: vec![],
+            fires: vec![],
+            sources: vec![],
+            terrain_cover: *planet,
             planet,
             covered: 0,
             nature: Tuned::default(),
             marks: Tuned::default(),
-            weighed: [0; 2],
+            soil: Tuned::default(),
+            storage: Tuned::default(),
+            files: None,
+            weighed: [0; 3],
             pending_cut: None,
             wardrobe: None,
             habits: Tuned::default(),
@@ -435,12 +538,19 @@ impl Field {
             coats_ms: 0.,
             sound: Default::default(),
         };
-        field.settle(site, craft);
+        field.settle(site, craft, progress);
+        if !matches!(start, Start::Joining(_)) {
+            field.grow();
+        }
         field
     }
-    /// One tick before anybody looks. All that lies in a new world wakes in its first one,
-    /// and that takes as long as ten others. A replay does without, or it would be a tick late.
+    /// Wake contacts after the slot opens. The window can already show the
+    /// opening mesh. A replay does without, or it would be a tick late.
     pub fn warm(&mut self) {
+        // The first contact can dirty a tile and hide its saved copy.
+        if self.files.is_none() {
+            return;
+        }
         if self.report.site.show.is_none() {
             let here = self.here().at;
             self.weigh();
@@ -449,14 +559,94 @@ impl Field {
             self.look();
         }
     }
+    /// Enter with one predictive craft. Site props and the other local
+    /// berths belong to single player and cannot enter the shared solver.
+    pub fn join(&mut self, link: crate::join::Game) -> anyhow::Result<()> {
+        self.wardrobe = None;
+        self.mount(link)
+    }
+    fn mount(&mut self, mut link: crate::join::Game) -> anyhow::Result<()> {
+        let card =
+            Card::find(link.target.kind.key()).ok_or_else(|| anyhow::anyhow!("unknown craft"))?;
+        self.world = link.world();
+        self.crafts.clear();
+        self.helm = 0;
+        self.woods = None;
+        self.home = None;
+        self.yard.clear();
+        self.strokes.0.clear();
+        self.bumps = Bumps::default();
+        self.overhead = Overhead::default();
+        self.whites = weather::Whites::default();
+        self.report.changes = None;
+        self.report.epoch += 1;
+        self.pull = pull(&self.world);
+        self.weighed = [0; 3];
+        self.drifts = Some(Drifts::join(&mut self.world));
+        let bodies = Bodies::join(&mut self.world);
+        let mut craft = (card.build)();
+        craft.launch(&mut self.world, &bodies);
+        self.bodies = Some(bodies);
+        self.sound.change(&mut self.world, self.bodies.as_ref());
+        self.poles = Poles::default();
+        self.things = if self.report.map.key == "lake" {
+            Things::lay(
+                &self.world,
+                self.bodies.as_ref().expect("joined"),
+                &crate::maps::lakeside::beach(),
+            )
+        } else {
+            Things::default()
+        };
+        self.report.remote = Some(link.install(&mut self.world, craft.as_mut())?);
+        self.report.notice = None;
+        self.report.offline = false;
+        self.crafts.push((card, craft));
+        self.link = Some(link);
+        self.look();
+        Ok(())
+    }
+
+    fn session(&mut self, helm: Option<Helm>, dt: f64) {
+        let Some(link) = &mut self.link else {
+            return;
+        };
+        let (card, craft) = &mut self.crafts[self.helm];
+        let from = link.target.id;
+        let shown = link.step(&mut self.world, craft.as_mut(), helm, dt);
+        self.report.offline = link.offline();
+        self.report.remote = (!self.report.offline).then_some(shown);
+        self.report.notice = link
+            .lagging
+            .then_some("World saves are over five seconds behind");
+        if link.target.kind.key() != card.key {
+            let link = self.link.take().expect("session");
+            if let Some(wardrobe) = &mut self.wardrobe {
+                wardrobe.switch_guest(from, link.target.id);
+            }
+            if let Err(error) = self.mount(link) {
+                self.report.notice = Some("Could not change vehicle");
+                eprintln!("Changing vehicle: {error}");
+            }
+        }
+    }
+
     /// Start over somewhere.
     fn reset(&mut self, map: &'static Map, site: &'static Site) {
+        self.fires.clear();
+        self.sources.clear();
+        self.link = None;
+        self.report.remote = None;
+        self.report.notice = None;
+        self.report.offline = false;
         let craft = stays(self.crafts[self.helm].0, site);
         let _ = Order::Load(self.tuned.resolved(map.scope(site)))
             .obey(&mut PlanetRef(&mut self.planet));
         self.cover();
-        (self.world, self.crafts, self.woods) = begin(map, site, self.seed);
-        (self.pull, self.weighed) = (pull(&self.world), [0; 2]);
+        self.terrain_cover = *self.planet;
+        (self.world, self.crafts, self.woods) =
+            begin((map, site), self.seed, None, self.terrain_cover);
+        (self.pull, self.weighed) = (pull(&self.world), [0; 3]);
         self.overhead = Overhead::default();
         self.report.changes = None;
         self.bumps = Bumps::default();
@@ -464,10 +654,20 @@ impl Field {
         self.strokes.0.clear();
         self.report.epoch += 1;
         (self.report.map, self.report.site) = (map, site);
-        self.settle(site, craft);
+        self.settle(site, craft, None);
+        self.grow();
+        self.keep_ground();
     }
     /// Fill the berths of a new world.
-    fn settle(&mut self, site: &'static Site, craft: Option<&'static Card>) {
+    fn settle(
+        &mut self,
+        site: &'static Site,
+        craft: Option<&'static Card>,
+        progress: Option<&Land>,
+    ) {
+        if let Some(land) = progress {
+            land.begin(Job::Props);
+        }
         self.weigh();
         self.drifts = site.show.is_none().then(|| Drifts::join(&mut self.world));
         self.bodies = site.show.is_none().then(|| Bodies::join(&mut self.world));
@@ -485,6 +685,9 @@ impl Field {
             Things::default()
         };
         self.helm = 0;
+        if let Some(land) = progress {
+            land.begin(Job::Craft);
+        }
         for (card, at, heading) in site.crafts() {
             self.put(card, at, heading);
         }
@@ -496,7 +699,6 @@ impl Field {
             self.enter(card);
         }
         self.ensure_bench_worker();
-        self.grow();
     }
     /// Ensure a person is standing at the active bench so its tools are held in their hands.
     fn ensure_bench_worker(&mut self) {
@@ -561,6 +763,9 @@ impl Field {
                 let mut craft = self.fetch(card);
                 if let Some(bodies) = &self.bodies {
                     craft.launch(&mut self.world, bodies);
+                    if let (Some(woods), Some((port, slot))) = (&self.woods, craft.blasts()) {
+                        woods.forest.blow(&mut self.world, port, slot);
+                    }
                 }
                 self.crafts.push((card, craft));
                 self.crafts.len() - 1
@@ -571,6 +776,7 @@ impl Field {
     }
     /// Turn parameters now, and on whatever comes into the world later.
     pub fn tune(&mut self, order: &Order) -> Vec<Fault> {
+        let limit = self.storage.limit;
         let here = self.report.map.scope(self.report.site);
         let applied = match order {
             Order::Load(all) => Order::Load(all.resolved(here)),
@@ -592,6 +798,9 @@ impl Field {
         self.cover();
         self.features_changed();
         self.report.features = *self.features;
+        if self.storage.limit != limit {
+            self.change_limit();
+        }
         faults
     }
     /// Before the next map begins, which may be the planet.
@@ -614,8 +823,10 @@ impl Field {
     /// changed.
     fn weigh(&mut self) {
         let pulls = self.nature.news(&mut self.weighed[0]);
+        let marks = self.marks.news(&mut self.weighed[1]);
+        let soil = self.soil.news(&mut self.weighed[2]);
         // An experiment keeps the gravity and the ground that it was measured with.
-        if !(self.marks.news(&mut self.weighed[1]) || pulls) || self.report.site.show.is_some() {
+        if !(marks || soil || pulls) || self.report.site.show.is_some() {
             return;
         }
         let home = self.home.iter_mut().map(|h| (&mut h.world, &h.pull));
@@ -623,6 +834,7 @@ impl Field {
             let port = world.ports().gravity;
             *world.graph_mut().edit(&port) = pull.times(self.nature.gravity);
             world.set_marks(*self.marks);
+            world.set_soil_tuning(*self.soil);
         }
     }
     /// The ship that the player flies has come to other ground. What is on the map
@@ -636,8 +848,9 @@ impl Field {
                 let bodies = Bodies::join(&mut world);
                 ship.1.launch(&mut world, &bodies);
                 let drifts = Some(Drifts::join(&mut world));
-                self.weighed = [0; 2];
+                self.weighed = [0; 3];
                 Left {
+                    fires: vec![],
                     changes: None,
                     pull: pull(&world),
                     world: *world,
@@ -652,7 +865,9 @@ impl Field {
                 }
             }
         };
+        self.sources.clear();
         let left = Left {
+            fires: replace(&mut self.fires, next.fires),
             changes: replace(&mut self.report.changes, next.changes),
             world: replace(&mut self.world, next.world),
             pull: replace(&mut self.pull, next.pull),
@@ -690,6 +905,7 @@ impl Field {
         if !self.report.map.takes(card) || here.sealed() || jumps {
             return;
         }
+        let leaving = self.helm;
         let known = self.crafts.iter().position(|(c, _)| *c == card);
         self.helm = known.unwrap_or_else(|| {
             let (from, craft) = &self.crafts[self.helm];
@@ -719,12 +935,31 @@ impl Field {
             let clear = |at: &Location| dry(at) && bumps::is_free(&self.world, *at, 0.35);
             let sides = [0., PI, 0.5 * PI, -0.5 * PI, 0.25 * PI, 0.75 * PI].map(beside);
             let find = |good: &dyn Fn(&Location) -> bool| sides.into_iter().find(good);
+            if card.is_person()
+                && let Some(deck) = sides
+                    .into_iter()
+                    .filter(&free)
+                    .find_map(|at| self.bumps.landing(&self.world, from, at))
+            {
+                let i = self.put(card, deck, here.heading());
+                if let Some(person) = self.crafts[i].1.walker() {
+                    person.relocate(deck, here.heading());
+                }
+                return i;
+            }
             let at = find(&|at| !card.is_person() || clear(at) && free(at))
                 .or_else(|| find(&clear))
                 .or_else(|| find(&dry))
                 .unwrap_or(sides[0]);
             self.put(card, at, here.heading())
         });
+        if let Ok([(_, from), (_, into)]) = self.crafts.get_disjoint_mut([leaving, self.helm]) {
+            if let Some(person) = from.walker() {
+                into.exchange(person, true);
+            } else if let Some(person) = into.walker() {
+                from.exchange(person, false);
+            }
+        }
         // Nobody stays behind when the player gets into a vehicle,
         // but a person who steps up to a bench stays there and holds its tools.
         if !card.is_person()
@@ -738,10 +973,29 @@ impl Field {
         self.ensure_bench_worker();
         self.taps.0.clear();
     }
-    /// Drop the surfaces and their weight, including on the map a ship left behind.
+    /// Apply live switches also to the map a ship left behind.
     fn features_changed(&mut self) {
-        if !self.features.coats && self.wardrobe.take().is_some() {
+        self.world.set_water(self.features.water);
+        self.world.set_resolution(self.features.resolution);
+        if let Some(home) = &mut self.home {
+            home.world.set_water(self.features.water);
+            home.world.set_resolution(self.features.resolution);
+        }
+        if self.report.map.key == "lake" {
+            let world = self.home.as_mut().map_or(&mut self.world, |h| &mut h.world);
+            let pad = &self.features.pad;
+            let zones = if *pad == landing_zone() {
+                &[][..]
+            } else {
+                std::slice::from_ref(pad)
+            };
+            world.set_resolution_zones(zones);
+        }
+        if !(self.features.coats && self.habits.on) && self.wardrobe.take().is_some() {
             self.due = None;
+            if let Some(link) = &mut self.link {
+                link.clean();
+            }
             self.coats_ms = 0.;
             let home = self.home.iter_mut().map(|h| (&mut h.world, &mut h.crafts));
             for (world, crafts) in home.chain([(&mut self.world, &mut self.crafts)]) {
@@ -752,43 +1006,45 @@ impl Field {
             }
         }
     }
-    /// A jet changes the world once per tick, even with no observer.
+    /// All exchanges change one wind chart once per tick, even with no observer.
     fn stir_clouds(&mut self, dt: f64) {
         // Keep the world edits while hidden. Changes::step catches up from
         // its weather clock when the store is shown again.
         if !self.features.clouds || self.heaven.look.mode != oxel_ground_render::CloudMode::Store {
             return;
         }
-        self.jets.clear();
+        self.sources.extend_from_slice(&self.fires);
         for (_, craft) in &self.crafts {
-            craft.exhaust(&mut self.jets);
+            craft.stir(&self.world, dt, &mut self.sources);
         }
-        if self.jets.is_empty() && self.report.changes.is_none() {
+        if let Some((at, radius, push, dust)) =
+            self.drifts.as_ref().and_then(|d| d.storm(&self.world))
+        {
+            self.sources
+                .push(weather::Source::dust(at, radius, push, dust));
+        }
+        if self.sources.is_empty() && self.report.changes.is_none() {
             return;
         }
-        let mut clouds = self.world.clouds();
-        if self.world.outlook().is_none() {
-            clouds = weather::by_hand(
-                Some(clouds),
-                &self.report.map.climate,
-                &self.heaven,
-                (Location::default(), 0.),
-                0.,
-            )
-            .clouds;
+        let mut clouds = weather::local(&self.world, &self.report.map.climate, &self.heaven);
+        if let Some(air) = &self.report.changes {
+            air.align(&mut clouds);
         }
-        self.blows.clear();
-        self.blows.extend(
-            self.jets
-                .iter()
-                .filter(|b| b.plume.force > 0.)
-                .map(|b| weather::blow(&clouds, b)),
-        );
+        self.sources.retain(|s| {
+            s.cargo != oxel_ground::sky::billows::Cargo::Passage
+                || clouds.cover > 0. && s.at.local[1] + s.radius >= clouds.base
+        });
+        if self.sources.is_empty() && self.report.changes.is_none() {
+            return;
+        }
         let local = self
             .report
             .changes
             .get_or_insert_with(|| Arc::new(Changes::new(clouds.pattern.age() - dt)));
-        Arc::make_mut(local).step(&clouds, &self.heaven.habit, dt, &self.blows);
+        self.world.update_clouds(local, |air| {
+            let inputs = self.sources.drain(..).map(|s| s.chart(&clouds));
+            air.stir(&clouds, &self.heaven.habit, dt, inputs);
+        });
     }
     /// See what frames will see.
     fn look(&mut self) {
@@ -797,28 +1053,66 @@ impl Field {
             .iter()
             .map(|(_, craft)| craft.show(&self.world))
             .collect();
-        if self.features.coats {
+        if self
+            .link
+            .as_ref()
+            .is_some_and(|link| link.target.aboard.is_some())
+        {
+            // The skiff already draws the person on their thwart.
+            let here = &mut crafts[self.helm];
+            here.person = None;
+            here.parts.clear();
+        }
+        let cold = self.report.map.temperature < 1.;
+        let woods = self.woods.as_mut().map(|w| w.see(&self.world, cold));
+        let due = self.due.take();
+        let settings = oxel_coat::Settings {
+            on: self.features.coats && self.habits.on,
+            habits: *self.habits,
+        };
+        let mut tree_coats: Arc<[TrunkCoat]> = Arc::new([]);
+        if settings.on {
             let start = Instant::now();
-            self.wardrobe.get_or_insert_default().dress(
-                &mut self.world,
-                &mut crafts,
-                self.due.take(),
-                self.patient,
-                &self.habits,
-            );
-            for ((_, craft), shown) in self.crafts.iter_mut().zip(&crafts) {
+            let wardrobe = self.wardrobe.get_or_insert_default();
+            wardrobe.dress(&mut self.world, &mut crafts, &settings, due, self.patient);
+            for ((_, craft), shown) in self.crafts.iter_mut().zip(&mut crafts) {
+                wardrobe.mark(shown, |coats| craft.mark(coats));
                 if let Some(coats) = &shown.coats {
                     craft.wears(&mut self.world, coats);
                 }
             }
+            if let Some(link) = &mut self.link
+                && let Some(remote) = &mut self.report.remote
+            {
+                link.dress(
+                    &crafts[self.helm],
+                    wardrobe,
+                    Arc::make_mut(remote),
+                    self.patient,
+                );
+            }
+            if let Some(woods) = &woods {
+                tree_coats = wardrobe.dress_woods(&mut self.world, woods, &settings, due);
+            }
             self.coats_ms = start.elapsed().as_secs_f64() * 1000.;
+        } else {
+            if self.wardrobe.take().is_some() {
+                for (_, craft) in &mut self.crafts {
+                    craft.wears(&mut self.world, &[]);
+                }
+            }
+            if let Some(link) = &mut self.link {
+                link.clean();
+            }
+            self.coats_ms = 0.;
         }
+        self.report.obstacles = self.obstacles(&mut crafts);
         self.report.crafts = crafts.into();
         self.report.poles = self.poles.see(&self.world, self.bodies.as_ref());
         self.report.helm = self.helm;
         self.report.pickup = self.world.has_pickup() && self.world.carriage().is_none();
-        let cold = self.report.map.temperature < 1.;
-        self.report.woods = self.woods.as_mut().map(|w| w.see(&self.world, cold));
+        self.report.woods = woods;
+        self.report.tree_coats = tree_coats;
         self.report.things = self.things.seen();
         self.report.footing = self.footing();
         self.report.sky = self.overhead.see(&self.world);
@@ -840,7 +1134,6 @@ impl Field {
             .graph()
             .look(&self.world.ports().gravity)
             .down(here, self.world.graph().now());
-        self.report.obstacles = self.obstacles();
         if !self.orders.is_some_and(|o| o.tuning) {
             (self.report.board, self.stale) = (None, true);
         } else if std::mem::take(&mut self.stale) {
@@ -856,8 +1149,8 @@ impl Field {
         }
     }
     /// Whatever is solid within [`AROUND`] of the player, but for an experiment.
-    fn obstacles(&self) -> Arc<[Obstacle]> {
-        let here = self.here();
+    fn obstacles(&self, crafts: &mut [Shown]) -> Arc<[Obstacle]> {
+        let here = &crafts[self.helm];
         if here.away() || here.exhibit.is_some() {
             return Arc::default();
         }
@@ -874,13 +1167,17 @@ impl Field {
                 (way < AROUND).then_some((k, body, pieces, way))
             })
             .collect();
-        let slot = if here.card.is_pickup() {
-            Some(Domain::PICKUP)
-        } else {
-            // One that is made of bodies of the world has its place from one of them.
-            let first = near.iter().find(|n| n.3 < 1e-3);
-            self.bumps.slot(here.card).or(first.map(|n| n.0))
+        // A mover's solid can still be at the start of the step. Match
+        // its slot, even when it has travelled a body length since then.
+        let chassis = |card: &Card| {
+            if card.is_pickup() {
+                Some(Domain::PICKUP)
+            } else {
+                self.bumps.slot(card)
+            }
         };
+        // One that is made of bodies of the world has its place from one of them.
+        let slot = chassis(here.card).or_else(|| near.iter().find(|n| n.3 < 1e-3).map(|n| n.0));
         let own = near.iter().find(|n| Some(n.0) == slot);
         let all = near.iter().map(|&(k, body, pieces, way)| Obstacle {
             at: body.at,
@@ -891,7 +1188,12 @@ impl Field {
                 // A bench is all that stands there.
                 || here.card.bench && way + reach(pieces) < here.card.reach,
         });
-        all.collect()
+        let obstacles = all.collect();
+        for craft in crafts {
+            craft.obstacle =
+                chassis(craft.card).and_then(|slot| near.iter().position(|n| n.0 == slot));
+        }
+        obstacles
     }
     /// What each system of the last tick took, in milliseconds. One that slept took nothing.
     pub fn took(&self) -> BTreeMap<String, f64> {
@@ -974,6 +1276,27 @@ impl Field {
     /// Do it at once. Only an order that turns a parameter can fail.
     pub fn take(&mut self, command: Command) -> Vec<Fault> {
         match command {
+            Command::Together => {
+                if self.link.is_some() {
+                    self.reset(self.report.map, self.report.site);
+                } else {
+                    let key = self.report.map.key;
+                    let kind = oxel_server::Kind::craft(self.crafts[self.helm].0.key)
+                        .unwrap_or(oxel_server::Kind::Pickup);
+                    if let Err(error) =
+                        crate::join::menu::enter(key, kind).and_then(|game| self.join(game))
+                    {
+                        self.report.notice = Some("Could not join the local game");
+                        eprintln!("Local host: {error:#}");
+                    }
+                }
+            }
+            Command::Enter(card) if self.link.is_some() => self
+                .link
+                .as_mut()
+                .expect("joined")
+                .select(card, &self.report.crafts[self.helm]),
+            Command::Rescue if self.link.is_some() => {}
             Command::Orders(orders) => self.orders = Some(orders),
             Command::Sound(feed) => {
                 self.sound.feed = feed;
@@ -1003,6 +1326,12 @@ impl Field {
                 }
             }
             Command::Reset(map, site) => self.reset(map, site),
+            Command::Fresh(map, site) => {
+                if (map, site) == (self.report.map, self.report.site) {
+                    self.start_fresh();
+                }
+            }
+            Command::Arrive(files) => self.finish_arrival(files),
             Command::Tune(order) => return self.tune(&order),
             // Perhaps they want to go somewhere else by now.
             Command::Pack(to) => drop(to.send(self.tuned.clone())),
@@ -1025,16 +1354,20 @@ impl Field {
                             .tree_tool(crate::craft::TreeTool::DropHook);
                         return vec![];
                     }
-                    // Near a tree: swing the chainsaw in both hands and cut when the bar sweeps through.
-                    if let Some((at, which, height, dbh)) = self
+                    // Near a tree: walk up until the guide bar lies on the bark, then saw through.
+                    if let Some(target) = self
                         .woods
                         .as_ref()
                         .and_then(|w| w.find_saw(&self.world, here.at, aim))
                     {
-                        self.pending_cut = Some((at, which, height, dbh, here.heading()));
+                        self.pending_cut =
+                            Some((target.at, target.which, target.dbh, target.radius));
                         self.crafts[self.helm]
                             .1
-                            .tree_tool(crate::craft::TreeTool::Saw(at));
+                            .tree_tool(crate::craft::TreeTool::Saw {
+                                at: target.at,
+                                radius: target.radius,
+                            });
                         return vec![];
                     }
                     // Near a vehicle with winch hooks: pick up the winch hook and rope in both hands.
@@ -1073,6 +1406,10 @@ impl Field {
                         self.crafts[self.helm]
                             .1
                             .tree_tool(crate::craft::TreeTool::PickHook(slot, best));
+                    } else {
+                        self.crafts[self.helm]
+                            .1
+                            .tree_tool(crate::craft::TreeTool::Stow);
                     }
                     return vec![];
                 }
@@ -1087,6 +1424,47 @@ impl Field {
             }
         }
         vec![]
+    }
+    /// Use the player and the bodies about to move, even with the camera detached.
+    fn traffic(&mut self, focus: Option<Location>) -> Detail {
+        let mut pickup = Detail::Full;
+        if !self.features.traffic.enabled || self.crafts.len() < 2 {
+            return pickup;
+        }
+        let card = self.crafts[self.helm].0;
+        let ports = self.world.ports();
+        let bodies = self.world.graph().look(&ports.bodies);
+        let truck = bodies.last(Domain::PICKUP).and_then(|b| b.first());
+        let driver = if card.is_pickup() {
+            truck
+        } else {
+            self.bumps
+                .slot(card)
+                .and_then(|slot| bodies.last(slot)?.first())
+        };
+        let Some(at) = focus.or_else(|| driver.map(|b| b.at)) else {
+            return pickup;
+        };
+        let velocity = driver.map_or([0.; 3], |b| b.speed([0.; 3]));
+        let guests = self.crafts.iter_mut().filter_map(|(_, c)| c.traffic());
+        let reference = if card.is_pickup() {
+            None
+        } else {
+            self.world
+                .pickup()
+                .zip(truck)
+                .map(|(vehicle, body)| Candidate {
+                    at: body.at,
+                    vehicle,
+                    asleep: self.world.diagnostics().pickup_asleep,
+                    next: &mut pickup,
+                })
+        };
+        // One live craft per card, including the reference pickup.
+        let mut live = reference.into_iter().chain(guests);
+        let mut cars: [_; FLEET.len()] = std::array::from_fn(|_| live.next());
+        self.features.traffic.choose(&[(at, velocity)], &mut cars);
+        pickup
     }
     /// Pass the held orders on to the world.
     pub fn obey(&mut self) {
@@ -1109,9 +1487,20 @@ impl Field {
             passes,
             self.patient,
         );
-        // Choosing another sky changes the origin and clock of the wind.
+        // The first forecast can arrive after the saved world. Choosing
+        // another sky later changes the origin and clock of the wind.
         if before != self.overhead.turn() {
-            self.report.changes = None;
+            if self.overhead.restoring
+                && let Some(air) = &mut self.report.changes
+            {
+                Arc::make_mut(air).anchor(&self.world.clouds());
+            } else {
+                self.report.changes = None;
+                self.world.save_clouds(None);
+            }
+        }
+        if passes.is_none() || self.overhead.turn().is_some() {
+            self.overhead.restoring = false;
         }
         // Under a sky only the tide listens.
         self.world
@@ -1138,7 +1527,9 @@ impl Params for Field {
         }
         to.group("clouds", |to| self.heaven.params(to));
         to.group("ground", |to| {
+            self.storage.params(to);
             to.group("ruts", |to| self.marks.params(to));
+            to.group("soil", |to| self.soil.params(to));
         });
         for card in FLEET {
             let away = self.home.iter_mut().flat_map(|h| &mut h.crafts);
@@ -1164,7 +1555,7 @@ impl Simulation for Field {
     /// All that one frame asks for. No tick starts between two parts of it.
     type Command = Vec<Command>;
     type State = Report;
-    type Picture = Stream;
+    type Picture = refine::Landscape;
 
     fn command(&mut self, frame: Vec<Command>) {
         for command in frame {
@@ -1175,6 +1566,9 @@ impl Simulation for Field {
     }
 
     fn step(&mut self, dt: f64) -> bool {
+        if self.files.is_none() {
+            return false;
+        }
         self.obey();
         self.weigh();
         self.report.applied = None;
@@ -1184,9 +1578,11 @@ impl Simulation for Field {
         let single = self.steps > 0;
         self.steps = self.steps.saturating_sub(1);
         if orders.paused && !single {
+            self.session(None, dt);
             self.taps.0.clear();
             return false;
         }
+        self.sources.clear();
         // Clicks first, and what is left of the tick for a button that is down.
         // An experiment is only for the eyes.
         let on_foot = self.crafts[self.helm].0.is_person();
@@ -1219,7 +1615,21 @@ impl Simulation for Field {
                 }
                 continue;
             }
-            self.world.brush(at, brush, time);
+            if let Some(link) = &mut self.link {
+                link.stroke(at, brush.tool);
+            } else {
+                let [kg, push] = self.world.brush_with_air(at, brush, time);
+                if kg > 0. {
+                    let mut from = at;
+                    from.local[1] = self.world.sample(at).height + brush.radius;
+                    self.sources.push(weather::Source::dust(
+                        from,
+                        brush.radius,
+                        push / dt,
+                        kg / dt,
+                    ));
+                }
+            }
             self.sound.stroke(at, brush);
             // Roots notice a hole that is dug beside them.
             if let Some(woods) = &self.woods {
@@ -1264,21 +1674,30 @@ impl Simulation for Field {
                 .1
                 .use_tool(&self.world, tool_order, dt);
             if let Some((at, brush, time)) = out.bite {
-                self.world.brush(at, brush, time);
+                if let Some(link) = &mut self.link {
+                    link.stroke(at, brush.tool);
+                } else {
+                    self.world.brush(at, brush, time);
+                }
                 self.sound.stroke(at, brush);
                 if let Some(woods) = &self.woods {
                     woods.forest.watch(&mut self.world, Some(at));
                 }
             }
-            if out.sawed
-                && let Some((cut_at, which, height, dbh, heading)) = self.pending_cut.take()
+            if out.saw_cancelled {
+                self.pending_cut = None;
+            }
+            if let Some(bar_at) = out.sawed
+                && let Some((cut_at, which, dbh, _radius)) = self.pending_cut.take()
                 && let Some(woods) = &self.woods
             {
                 let here = self.crafts[self.helm].1.show(&self.world);
-                if woods.in_reach(here.at, cut_at) {
-                    woods.cut(&mut self.world, which, height, heading);
-                    self.sound.saw(Some((cut_at, dbh)));
-                }
+                let rel = cut_at.relative_to(here.at);
+                let heading = rel[0].atan2(rel[2]);
+                let min_h = oxel_walker::ToolTuning::default().saw_min_height;
+                let cut_h = woods.stem_height(&self.world, which, cut_at, bar_at, min_h);
+                woods.cut(&mut self.world, which, cut_h, heading);
+                self.sound.saw(Some((cut_at, dbh)));
             }
         }
         self.bumps.meet(&mut self.world, &mut self.crafts);
@@ -1298,14 +1717,25 @@ impl Simulation for Field {
             }
         }
         let helmed = &mut self.crafts[self.helm].1;
-        let focus = match helmed.moves() {
+        let focus = helmed.here(&self.world).or_else(|| match helmed.moves() {
             Moves::Itself(craft) => Some(craft.at()),
-            Moves::World | Moves::Away => helmed.here(&self.world),
-        };
+            Moves::World | Moves::Away => None,
+        });
+        let player = focus.or_else(|| self.world.has_pickup().then(|| self.world.pose().position));
+        let tied = self.woods.as_ref().and_then(|woods| woods.tied());
+        for (card, craft) in &mut self.crafts {
+            let on_line = tied.is_some() && self.bumps.slot(card) == tied;
+            craft.observe(player.as_slice(), on_line);
+        }
+        let pickup = self.traffic(focus);
         self.things.gather(&mut self.world);
         let mut met = self.bumps.guests(&mut self.crafts);
         let mut guests: Vec<&mut (dyn Guest + Send)> = met.iter_mut().map(|m| m as _).collect();
-        self.world.step_among(dt, drive, focus, &mut guests);
+        self.world
+            .step_among_at(pickup, dt, drive, focus, &mut guests);
+        drop(guests);
+        drop(met);
+        self.session(Some(helm), dt);
         // Refresh bench grips after the step so rendered hands never lag moving tools by one tick.
         if self.crafts[self.helm].0.bench {
             let fresh = self.crafts[self.helm].1.bench_worker(&self.world);
@@ -1334,6 +1764,7 @@ impl Simulation for Field {
     }
 
     fn state(&mut self) -> Report {
+        self.check_store();
         self.look();
         self.sound.publish(
             &self.world,
@@ -1351,7 +1782,15 @@ impl Simulation for Field {
                 world,
                 centre: here,
                 radius_m: self.sees.0,
-                detail: self.sees.1,
+                // Before the first orders, cover the whole horizon with the
+                // smallest grid. The first orders carry the chosen detail.
+                // Saved ground must be read on the world thread. Read
+                // it just once rather than at both resolutions.
+                detail: if self.patient || world.store_enabled() {
+                    self.sees.1
+                } else {
+                    0
+                },
             },
             |o| View {
                 world,
@@ -1379,16 +1818,219 @@ pub(crate) mod tests {
     const DT: f64 = 1. / 60.;
 
     #[test]
+    fn a_blast_feeds_the_air_only_when_a_shot_leaves_the_ground() {
+        let mut field = grounds();
+        let at = field.world.pose().position.translated([6., 0., 6.]);
+        let brush = Brush {
+            tool: Tool::Blast,
+            strength: 10.,
+            ..Brush::default()
+        };
+        let Command::Orders(mut orders) = driving(field.report.map) else {
+            unreachable!()
+        };
+        orders.stroke = Some((at, brush));
+        field.command(vec![Command::Orders(orders)]);
+        assert!(field.step(0.5 * DT));
+        assert!(field.report.changes.is_none());
+        assert!(field.step(0.5 * DT));
+        let air = field.report.changes.as_ref().unwrap();
+        assert!(air.wakes.puffs().any(|p| p.haze() < 0.));
+        assert!(air.wakes.puffs().all(|p| p.haze() <= 0.));
+    }
+
+    #[test]
+    fn only_a_live_fire_adds_smoke_to_the_world() {
+        let mut field = grounds();
+        field.stir_clouds(DT);
+        assert!(field.report.changes.is_none());
+        let at = Location::new(20., 15., 0.);
+        field.fires.push(weather::Source::fire(at, 3., 2e6, 0.2));
+        field.command(vec![driving(field.report.map)]);
+        assert!(field.step(DT));
+        let smoked = |field: &Field| {
+            field
+                .report
+                .changes
+                .as_ref()
+                .unwrap()
+                .wakes
+                .puffs()
+                .filter_map(|p| {
+                    if let oxel_ground::sky::billows::Cargo::Smoke(kg) = p.cargo {
+                        Some(kg)
+                    } else {
+                        None
+                    }
+                })
+                .sum::<f64>()
+        };
+        let kg = smoked(&field);
+        assert!((kg - DT * 0.2).abs() < 1e-9);
+        field.fires.clear();
+        assert!(field.step(DT));
+        assert_eq!(smoked(&field), kg);
+    }
+
+    #[test]
     fn cloud_store_belongs_to_one_world() {
         let mut field = grounds();
         field.report.changes = Some(Arc::new(Changes::new(0.)));
+        field
+            .fires
+            .push(weather::Source::fire(Location::ZERO, 1., 1e5, 0.01));
         field.reset(field.report.map, field.report.site);
+        assert!(field.fires.is_empty());
         assert!(field.report.changes.is_none());
+    }
+
+    #[test]
+    fn the_window_never_waits_for_a_coat_to_be_cut() {
+        use crate::{game::Game, options::Options, tuning::Habits};
+        use clap::Parser;
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = Options::parse_from(["lab", "--map", "grounds"]);
+        opts.store = Some(dir.path().to_owned());
+        let (_, mut field) = Game::start(
+            &opts,
+            opts.site().unwrap(),
+            Some((&Habits::default(), &Land::default())),
+        )
+        .unwrap();
+        assert_eq!(field.wardrobe.as_ref().unwrap().blocking_cuts, 0);
+        let view = field.view();
+        let mut mesh = oxel_ground::Mesh::default();
+        view.world
+            .look(view.centre, view.radius_m, view.detail, &mut mesh);
+        // 75,985 samples including the overlap between levels and the outer edges.
+        let read = mesh.places_read();
+        assert!(
+            read > 0 && read <= 76_000,
+            "{read} places in the first picture"
+        );
+        // Even with a real slot, the opening mesh needs neither a file
+        // read nor a speculative tyre contact. Orders take effect on arrival.
+        field.warm();
+        assert!(!field.step(STEP));
+        assert_eq!(field.world.diagnostics().time, 0.);
+        assert!(dir.path().read_dir().unwrap().next().is_none());
+        field.command(vec![Command::Arrive(Files::new(&opts, None)), orders(true)]);
+        assert!(field.world.store_enabled());
+        assert!(field.world.diagnostics().time > 0.);
+        assert!(field.report.save_error.is_none());
+        let chosen = field.view();
+        assert_eq!((chosen.detail, chosen.radius_m), (1, 300.));
+    }
+
+    #[test]
+    fn a_shared_game_does_not_start_coats_for_the_discarded_local_fleet() {
+        let map = crate::maps::find("grounds").unwrap();
+        let field = Field::prepare(
+            (map, &map.sites[0]),
+            42,
+            None,
+            Configuration::default(),
+            Start::Joining(&Land::default()),
+        );
+        assert!(field.wardrobe.is_none());
     }
 
     fn grounds() -> Field {
         let map = crate::maps::find("grounds").unwrap();
         Field::new(map, &map.sites[0], 42, None)
+    }
+
+    #[test]
+    fn distant_vehicles_follow_the_player_and_the_scene_budget() {
+        use oxel_ground::systems::params::Layer;
+        let mut field = grounds();
+        let site = field.report.map.scope(field.report.site);
+        let mut settings = Configuration::default();
+        let enabled = |on| {
+            Order::Set(
+                "features/distant vehicles/enabled".into(),
+                Value::Switch(on),
+            )
+        };
+        settings.edit(site, Layer::Game, &enabled(true));
+        settings.edit(site, Layer::World, &enabled(false));
+        assert!(field.tune(&Order::Load(settings.clone())).is_empty());
+        assert!(!field.features.traffic.enabled);
+        settings.edit(site, Layer::Scene, &enabled(true));
+        settings.edit(
+            site,
+            Layer::Scene,
+            &Order::Set(
+                "features/distant vehicles/extra full vehicles".into(),
+                Value::Number(0.),
+            ),
+        );
+        assert!(field.tune(&Order::Load(settings)).is_empty());
+        let at = field.world.pose().position.translated([0., 0., 100.]);
+        let sedan = Card::find("sedan").unwrap();
+        let guest = field.put(sedan, at, 0.);
+        let Command::Orders(mut held) = orders(false) else {
+            unreachable!()
+        };
+        held.observer = Some(at);
+        field.command(vec![Command::Orders(held)]);
+        let details = |f: &mut Field| {
+            for _ in 0..3 {
+                assert!(f.step(DT));
+            }
+            let Some(crate::sound::Source::Road(car)) = f.crafts[guest].1.source(&f.world) else {
+                unreachable!()
+            };
+            [f.world.pickup().unwrap().detail(), car.detail()]
+        };
+        use Detail::{Far, Full};
+        assert_eq!(details(&mut field), [Full, Far]);
+        field.enter(sedan);
+        assert_eq!(details(&mut field), [Far, Full]);
+        assert!(field.tune(&enabled(false)).is_empty());
+        assert_eq!(details(&mut field), [Full, Full]);
+    }
+
+    #[test]
+    fn launch_pad_can_stay_fine_from_the_beach() {
+        let map = crate::maps::find("lake").unwrap();
+        let mut field = Field::new(map, map.site(Some("beach")).unwrap(), 42, None);
+        let pad = landing_zone().centre;
+        assert_eq!(field.world.active_pitch(pad), None);
+        assert!(
+            field
+                .tune(&Order::Set(
+                    "features/launch pad/pin".into(),
+                    Value::Switch(true)
+                ))
+                .is_empty()
+        );
+        assert_eq!(field.world.active_pitch(pad), Some(oxel_ground::CELL));
+        assert!(
+            field
+                .tune(&Order::Reset("features/launch pad".into()))
+                .is_empty()
+        );
+        assert_eq!(field.world.active_pitch(pad), None);
+    }
+
+    #[test]
+    fn terrain_resolution_follows_local_settings_between_sites() {
+        use oxel_ground::systems::params::Layer;
+        let mut field = grounds();
+        let (map, site) = (field.report.map, field.report.site);
+        let mut settings = Configuration::default();
+        settings.edit(
+            map.scope(site),
+            Layer::Scene,
+            &Order::Set("features/resolution/fine/x".into(), Value::Number(9.)),
+        );
+        assert!(field.tune(&Order::Load(settings)).is_empty());
+        assert_eq!(field.world.resolution().fine.x, 9.);
+        field.reset(map, &map.sites[1]);
+        assert_eq!(field.world.resolution(), oxel_ground::Resolution::default());
+        field.reset(map, site);
+        assert_eq!(field.world.resolution().fine.x, 9.);
     }
 
     #[test]
@@ -1413,7 +2055,14 @@ pub(crate) mod tests {
             Arc::downgrade(&body.cut)
         };
         let cut = pickup(&field);
-        field.world.wheel_wears(0, 1., 0.5);
+        field.world.wheel_wears(
+            0,
+            oxel_vehicle::CoatLoad {
+                kg: 1.,
+                ..Default::default()
+            },
+            0.5,
+        );
         assert!(field.tune(&coats(false)).is_empty());
         assert_eq!(field.world.pose().wheels[0].coating, 0.);
         field.command(vec![drives(0.)]);
@@ -1712,6 +2361,22 @@ pub(crate) mod tests {
             assert_eq!(field.world.marks().spread, wide, "{map}");
         }
     }
+    /// Soil, bank, flow, murk and roost tuning reaches each world and leaves experiments alone.
+    #[test]
+    fn soil_tuning_reaches_each_world_but_not_experiments() {
+        let find = |key| crate::maps::find(key).unwrap();
+        let mut field = Field::new(find("lake"), &find("lake").sites[0], 42, None);
+        let default_gentle = oxel_ground::BankParams::default().gentle;
+        let path = "ground/soil/banks/gentle slope cutoff";
+        let order = Order::Set(path.into(), Value::Number(0.35));
+        assert_eq!(field.tune(&order), []);
+        for (map, gentle) in [("lake", 0.35), ("hall", default_gentle), ("grounds", 0.35)] {
+            field.command(vec![Command::Reset(find(map), &find(map).sites[0])]);
+            field.command(vec![orders(false)]);
+            field.step(DT);
+            assert_eq!(field.world.bank_params().gentle, gentle, "{map}");
+        }
+    }
     #[test]
     fn nobody_gets_out_of_a_crate_into_the_next() {
         let lake = crate::maps::find("lake").unwrap();
@@ -1806,20 +2471,33 @@ pub(crate) mod tests {
         assert!(field.world.has_pickup() && field.step(DT));
     }
 
-    /// The world of a wheel in a soil bin is one with a pickup, of which only that
-    /// wheel is there.
+    /// The pickup has a slot even in an empty world. Only actual tyres can go
+    /// to the renderer, including on the first picture after changing site.
     #[test]
-    fn only_a_whole_pickup_shows_in_the_hall() {
+    fn only_the_wheels_in_each_fixture_reach_the_picture() {
         let map = crate::maps::find("hall").unwrap();
-        let shows = |site| {
-            Field::new(map, map.site(Some(site)).unwrap(), 42, None)
-                .state()
-                .pickup
-        };
-        assert_eq!(
-            ["strapped-crate", "rut-in-loose-sand", "dam-break-profile"].map(shows),
-            [true, false, false]
-        );
+        for site in &map.sites {
+            let count = match site.key {
+                "strapped-crate" | "wheel" | "flange" => 4,
+                "rut-in-loose-sand"
+                | "ruts-of-trucks"
+                | "pull-and-tow-on-clay"
+                | "days-of-thaw" => 1,
+                _ => 0,
+            };
+            let mut field = Field::new(map, site, 42, None);
+            for _ in 0..2 {
+                assert_eq!(field.state().pickup, count == 4, "{}", site.key);
+                let wheels = field.world.pose().wheels;
+                assert_eq!(
+                    wheels.map(|w| w.radius > 0.),
+                    std::array::from_fn(|i| i < count),
+                    "{}",
+                    site.key
+                );
+                field.step(DT);
+            }
+        }
     }
 
     #[test]
@@ -1828,7 +2506,9 @@ pub(crate) mod tests {
         let mut field = Field::new(lake, lake.site(Some("trees")).unwrap(), 42, None);
         field.command(vec![orders(false)]);
         assert!(field.step(DT));
-        assert_eq!(field.world.guest_steps(), 4);
+        // The pickup belongs to the ground. All the other parked cars are guests.
+        let visitors = oxel_vehicle::fleet::all().len() - 1;
+        assert_eq!(field.world.guest_steps(), visitors);
         for _ in 0..360 {
             assert!(field.step(DT));
         }
@@ -2091,27 +2771,46 @@ pub(crate) mod tests {
         (0..150).for_each(|_| assert!(field.step(DT)));
         ahead.helm.controls.throttle = 1.;
         field.command(vec![Command::Orders(ahead), Command::Tree(None)]);
+        let tied = field
+            .woods
+            .as_mut()
+            .unwrap()
+            .see(&field.world, false)
+            .line
+            .expect("a cable")
+            .ends[0];
         (0..480).for_each(|_| assert!(field.step(DT)));
         let seen = field.state().woods.unwrap();
         let line = seen.line.expect("a cable");
         assert!(line.state != "Holds" && line.most > 1e3, "{line:?}");
-        // Its stem breaks on the way. No piece lies on the bed, though a crown hangs
-        // below the surface by most of its width.
-        let mut wet = 0;
+        // The cable stays on the butt. The crown can break away and float
+        // over the shallows, so its links do not measure how far we towed.
+        let [x, _, z] = line.ends[0].relative_to(tied);
+        let distance = x.hypot(z);
+        assert!(distance > 40., "towed the birch only {distance} m");
+        assert!(field.world.sample(line.ends[0]).water > 1.8, "{line:?}");
+        assert!(!seen.pieces.is_empty());
+        // Even a crown submerged by most of its width must clear the bed.
         for piece in seen.pieces.iter() {
+            let mut afloat = false;
             for link in &piece.links {
                 let at = piece.origin.translated(link.at.to_array());
                 let here = field.world.sample(at);
                 let above = at.local[1] - here.height - here.water;
-                wet += u32::from(here.water > 1.8);
+                let near_surface = (-1.1..0.8).contains(&above);
+                afloat |= here.water > 0. && near_surface;
                 assert!(
-                    here.water <= 1.8 || (-1.1..0.8).contains(&above),
+                    at.local[1] > here.height && (here.water <= 1.8 || near_surface),
                     "{above} m above {} m of water",
                     here.water
                 );
             }
+            assert!(
+                afloat,
+                "piece {:?} has sunk or left the water",
+                piece.span()
+            );
         }
-        assert!(wet > 5, "{wet} links over deep water");
     }
     /// Sand that a blast throws at a boat and at a person ends at them. It used to fly
     /// through all but the pickup.
@@ -2338,15 +3037,17 @@ pub(crate) mod tests {
         let map = crate::maps::find("hall").unwrap();
         let flange = Card::find("flange").unwrap();
         let mut field = Field::new(map, map.site(Some("flange")).unwrap(), 42, Some(flange));
-        // Switch from open spanner to long ring spanner (Q), then pull hard (Shift + throttle -1).
+        // Switch from open spanner to long ring spanner (Q), then tighten hard (Shift + throttle +1).
         let Command::Orders(mut o) = orders(false) else {
             unreachable!()
         };
+        o.helm.tapped = Keys::from_iter([egui::Key::Q]);
         o.helm.held = Keys::from_iter([egui::Key::Q]);
         field.command(vec![Command::Orders(o)]);
         assert!(field.step(DT));
+        o.helm.tapped = Keys::default();
         o.helm.held = Keys::from_iter([egui::Key::ShiftLeft]);
-        o.helm.controls.throttle = -1.;
+        o.helm.controls.throttle = 1.;
         field.command(vec![Command::Orders(o)]);
         let mut both_ticks = 0usize;
         let mut checked = 0usize;
@@ -2398,6 +3099,80 @@ pub(crate) mod tests {
         assert!(checked > 40, "expected two-handed ticks, checked {checked}");
     }
 
+    /// Pulling hard on the long ring spanner makes the worker lean, bend knees, and step with torque.
+    #[test]
+    fn on_flange_the_worker_leans_and_steps_with_long_spanner_torque() {
+        let map = crate::maps::find("hall").unwrap();
+        let flange = Card::find("flange").unwrap();
+        let mut field = Field::new(map, map.site(Some("flange")).unwrap(), 42, Some(flange));
+        let Command::Orders(mut o) = orders(false) else {
+            unreachable!()
+        };
+        o.helm.tapped = Keys::from_iter([egui::Key::Q]);
+        o.helm.held = Keys::from_iter([egui::Key::Q]);
+        field.command(vec![Command::Orders(o)]);
+        assert!(field.step(DT));
+        o.helm.tapped = Keys::default();
+        o.helm.held = Keys::from_iter([egui::Key::ShiftLeft]);
+        o.helm.controls.throttle = 1.;
+        field.command(vec![Command::Orders(o)]);
+
+        let pelvis_y = |shown: oxel_walker::Shown| {
+            let pose = shown.pose();
+            pose.place.local[1] + pose.joints[oxel_walker::skeleton::Joint::Pelvis as usize].at[1]
+        };
+        let start = field
+            .state()
+            .crafts
+            .iter()
+            .find(|c| c.card.is_person())
+            .expect("person at flange")
+            .at;
+        let mut max_pull = 0.0_f64;
+        let mut max_step = 0.0_f64;
+        let mut max_knee_drop = 0.0_f64;
+        let base_pelvis_y = pelvis_y(
+            field
+                .state()
+                .crafts
+                .iter()
+                .find(|c| c.card.is_person())
+                .expect("person at flange")
+                .person
+                .expect("person pose"),
+        );
+        for _ in 0..220 {
+            assert!(field.step(DT));
+            let state = field.state();
+            let worker = state
+                .crafts
+                .iter()
+                .find(|c| c.card.is_person())
+                .expect("person at flange");
+            let bench_worker = field.crafts[field.helm]
+                .1
+                .bench_worker(&field.world)
+                .expect("worker pose");
+            max_pull = max_pull.max(bench_worker.pull[0].hypot(bench_worker.pull[1]));
+            let moved = worker.at.relative_to(start);
+            max_step = max_step.max(moved[0].hypot(moved[2]));
+            max_knee_drop =
+                max_knee_drop.max(base_pelvis_y - pelvis_y(worker.person.expect("person pose")));
+        }
+        assert!(
+            max_pull > 100.,
+            "expected substantial spanner hand force from torque, got {max_pull:.1} N"
+        );
+        assert!(
+            max_step > 0.06,
+            "expected worker to step with long spanner pull, moved only {max_step:.3} m"
+        );
+        assert!(
+            max_knee_drop > 0.02,
+            "expected worker knees to bend under torque, dropped only {max_knee_drop:.3} m"
+        );
+    }
+
     /// On foot with Dig selected, the shovel sits in both hands and digs where its blade bites.
     #[test]
     fn on_foot_the_shovel_is_in_both_hands_and_bites_at_its_blade() {
@@ -2440,6 +3215,88 @@ pub(crate) mod tests {
         assert!(
             after < before - 1e-3,
             "shovel did not dig where its blade bit: {before:.4} -> {after:.4}"
+        );
+    }
+
+    /// Sawing walks up until the guide bar lies on the bark, deepens through the trunk,
+    /// and cuts nothing when out of reach.
+    #[test]
+    fn chainsaw_walks_up_to_bark_and_cuts_nothing_out_of_reach() {
+        let map = crate::maps::find("lake").unwrap();
+        let person = Card::find("person").unwrap();
+        let mut field = Field::new(map, map.site(Some("trees")).unwrap(), 42, Some(person));
+        // Out of reach in the open clearing: pressing Tree cuts nothing.
+        field.put(person, Location::new(10., 0., -54.5), 0.);
+        field.command(vec![orders(false), Command::Tree(None)]);
+        for _ in 0..90 {
+            assert!(field.step(DT));
+        }
+        let pieces_far = field.state().woods.map_or(0, |w| w.pieces.len());
+        assert_eq!(pieces_far, 0, "out of reach should cut nothing");
+
+        // Place person 1.9 m west of the pine at (15, -46): walks up to ~0.8 m and fells it.
+        let trunk = Location::new(15., 0., -46.);
+        field.put(person, Location::new(13.1, 0., -46.), 0.);
+        field.command(vec![orders(false)]);
+        (0..10).for_each(|_| assert!(field.step(DT)));
+        field.command(vec![Command::Tree(None)]);
+        let mut approached = false;
+        let mut cut_while_far = false;
+        for _ in 0..240 {
+            assert!(field.step(DT));
+            let state = field.state();
+            let here = &state.crafts[state.helm];
+            let [dx, _, dz] = trunk.relative_to(here.at);
+            let dist = dx.hypot(dz);
+            let pieces = state.woods.as_ref().map_or(0, |w| w.pieces.len());
+            if dist > 1.15 && pieces > 0 {
+                cut_while_far = true;
+            }
+            if dist < 0.95 {
+                approached = true;
+            }
+        }
+        assert!(!cut_while_far, "tree was cut before the person walked up");
+        assert!(approached, "person did not walk up to the pine trunk");
+        let pieces_after = field.state().woods.map_or(0, |w| w.pieces.len());
+        assert!(
+            pieces_after >= 2,
+            "pine should be felled after bar-in-wood cut, got {pieces_after}"
+        );
+        // Chainsaw stays visibly in the hands well past saw_linger until put away.
+        for _ in 0..140 {
+            assert!(field.step(DT));
+        }
+        let held_after = field.state().crafts[field.helm]
+            .parts
+            .iter()
+            .any(|p| p.shape == 0);
+        assert!(
+            held_after,
+            "chainsaw disappeared after cutting instead of staying in hand"
+        );
+        // Putting it away animates visibly over draw_time before emptying the hands.
+        field.crafts[field.helm]
+            .1
+            .tree_tool(crate::craft::TreeTool::Stow);
+        let mut stow_frames = 0;
+        for _ in 0..40 {
+            assert!(field.step(DT));
+            if field.state().crafts[field.helm]
+                .parts
+                .iter()
+                .any(|p| p.shape == 0)
+            {
+                stow_frames += 1;
+            }
+        }
+        let still_held = field.state().crafts[field.helm]
+            .parts
+            .iter()
+            .any(|p| p.shape == 0);
+        assert!(
+            stow_frames > 0 && !still_held,
+            "saw should stow visibly then leave hands"
         );
     }
 }

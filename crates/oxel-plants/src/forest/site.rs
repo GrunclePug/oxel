@@ -45,7 +45,7 @@ pub fn now(land: &Land, at: Location, gravity: f64) -> Ground {
     .damp()
 }
 /// Roots of a tree that stands at a place, in the soil that is there now.
-pub fn roots(land: &Land, tree: &Tree, at: Location, gravity: f64) -> Roots {
+pub fn roots(land: &Land, tree: &Tree, at: Location, gravity: f64, grip: f64) -> Roots {
     // Many roots leave through one patch of ground.
     const PATCH: f64 = 2. * CELL;
     let known = RefCell::new(BTreeMap::new());
@@ -57,7 +57,11 @@ pub fn roots(land: &Land, tree: &Tree, at: Location, gravity: f64) -> Roots {
             now(land, at.translated([x, 0., z]), gravity).strata()
         })
     };
-    Roots::grow(tree, &home(land, at, gravity), here, &LAW)
+    let law = crate::roots::Law {
+        section: LAW.section * grip.max(1e-6),
+        ..LAW
+    };
+    Roots::grow(tree, &home(land, at, gravity), here, &law)
 }
 
 /// The bed below a point, and the water that stands there.

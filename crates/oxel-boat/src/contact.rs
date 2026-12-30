@@ -5,7 +5,7 @@ use glam::DVec3;
 use oxel_whitewater::{HullContact, Strip};
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default)]
 struct Sample {
     inner: DVec3,
     root: DVec3,
@@ -19,7 +19,7 @@ struct Sample {
     touched: bool,
 }
 
-#[derive(Clone, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
 pub(crate) struct Contact {
     pub picture: Arc<HullContact>,
     rows: Vec<[Sample; 2]>,

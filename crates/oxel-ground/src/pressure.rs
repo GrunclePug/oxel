@@ -1,15 +1,17 @@
 //! Horizontal pressure on the excluded body. The mechanical contact solve
 //! needs a prediction before braking and support. The hydraulic update owns
 //! the final impulse. Differences are reconciled about a common world point.
+mod fleet;
 use crate::{
     CELL, Location,
-    atlas::{Atlas, Key, add},
+    atlas::{Atlas, Key, KeyMap, add},
 };
+pub(crate) use fleet::{Fleet, check_contact};
 use oxel_systems::{ground::Reaction, math::cross};
 
 /// What the bodies of a system of its own displace in one cell, in m over the
 /// whole cell, and the level in m of the water that they displace.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Afloat {
     pub cell: Key,
     pub depth: f64,
@@ -18,10 +20,14 @@ pub struct Afloat {
 
 /// The water under bodies that take their turn after the pickup. The pickup
 /// starts every pass of its own with a clean slate, and these stay on it.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Floats {
     /// In the order of their cells.
     cells: Vec<Afloat>,
+    /// A face keeps asking for both columns during contact and the
+    /// hydraulic substeps. The sorted cells alone survive a checkpoint.
+    #[serde(skip)]
+    slots: KeyMap<usize>,
     /// What the water did to each since they last asked, N s: on its faces towards
     /// -X, -Z, +X and +Z. A face between two of them counts for the first.
     felt: Vec<[f64; 4]>,
@@ -31,10 +37,14 @@ pub(crate) struct Floats {
 impl Floats {
     pub fn new(cells: Vec<Afloat>, mut before: Self) -> (Self, Vec<Afloat>) {
         let left = before.take();
+        let mut slots = before.slots;
+        slots.clear();
+        slots.extend(cells.iter().enumerate().map(|(i, f)| (f.cell, i)));
         (
             Self {
-                felt: vec![[0.; 4]; cells.len()],
+                felt: Vec::new(),
                 cells,
+                slots,
                 left,
             },
             before.cells,
@@ -43,8 +53,18 @@ impl Floats {
     pub fn cells(&self) -> &[Afloat] {
         &self.cells
     }
+    /// Retain displacement for buoyancy and any impulse already owed.
+    /// Pressure scratch is needed again only when the water runs.
+    pub fn stop(&mut self) {
+        self.left = self.take();
+        self.felt = Vec::new();
+    }
     fn find(&self, cell: Key) -> Option<usize> {
-        self.cells.binary_search_by_key(&cell, |f| f.cell).ok()
+        if self.slots.is_empty() {
+            self.cells.binary_search_by_key(&cell, |f| f.cell).ok()
+        } else {
+            self.slots.get(&cell).copied()
+        }
     }
     pub fn at(&self, cell: Key) -> Option<Afloat> {
         self.find(cell).map(|i| self.cells[i])
@@ -53,14 +73,7 @@ impl Floats {
     pub fn others(&self, cell: Key, all: f64) -> f64 {
         rest(all, self.at(cell).map_or(0., |f| f.depth))
     }
-    /// The share of the step between two cells that is theirs, and with it that
-    /// of the pressure on it.
-    pub fn share(&self, cells: [Key; 2], all: [f64; 2]) -> f64 {
-        if self.cells.is_empty() {
-            return 0.;
-        }
-        self.part(cells.map(|c| self.find(c)), all)
-    }
+    /// Share of the pressure that belongs to these floating bodies.
     fn part(&self, at: [Option<usize>; 2], all: [f64; 2]) -> f64 {
         let own = at.map(|i| i.map_or(0., |i| self.cells[i].depth));
         if own == [0.; 2] {
@@ -77,18 +90,32 @@ impl Floats {
             1.
         }
     }
-    /// Books their share of a push in N s on the face between two cells, and answers
-    /// with it.
-    pub fn feel(&mut self, cells: [Key; 2], all: [f64; 2], axis: usize, push: f64) -> f64 {
+    /// Book their share of the impulses in N s on one face, and return it.
+    pub fn feel(
+        &mut self,
+        cells: [Key; 2],
+        all: [f64; 2],
+        axis: usize,
+        pushes: impl IntoIterator<Item = f64>,
+    ) -> f64 {
         if self.cells.is_empty() {
             return 0.;
         }
         let at = cells.map(|c| self.find(c));
         let share = self.part(at, all);
-        match at {
-            [Some(front), _] => self.felt[front][2 + axis] += push * share,
-            [_, Some(back)] => self.felt[back][axis] += push * share,
-            _ => {}
+        if share == 0. {
+            return 0.;
+        }
+        if self.felt.is_empty() {
+            self.felt.resize(self.cells.len(), [0.; 4]);
+        }
+        let total = match at {
+            [Some(front), _] => &mut self.felt[front][2 + axis],
+            [_, Some(back)] => &mut self.felt[back][axis],
+            _ => return 0.,
+        };
+        for push in pushes {
+            *total += push * share;
         }
         share
     }
@@ -113,7 +140,7 @@ impl Floats {
 }
 /// Who drives through the water, by the number of the first wheel, and where. What a cell
 /// holds back belongs to the nearest of them, for no two of them can be in one place.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Holder {
     pub first: usize,
     pub at: Location,
@@ -130,8 +157,9 @@ pub(crate) fn owner(holders: &[Holder], place: Location) -> usize {
     };
     holders
         .iter()
-        .min_by(|a, b| far(a).total_cmp(&far(b)))
-        .map_or(0, |h| h.first)
+        .map(|h| (h.first, far(h)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(0, |(first, _)| first)
 }
 /// What is left of `all` without a part. The sum of both was rounded.
 pub(crate) fn rest(all: f64, part: f64) -> f64 {
@@ -167,37 +195,55 @@ impl Load {
 /// These cells and their immediate neighbours use the finest truck spacing.
 /// Visit each occupied/occupied face once, including across chart seams.
 /// Only what the vehicle with this first wheel holds back counts.
-fn footprint(map: &Atlas, centre: Location, first: usize) -> Load {
+fn footprint(map: &Atlas, fleet: &mut Fleet, centre: Location, first: usize) -> Load {
     let mut load = Load::default();
     // The tiles lie in the order they were loaded in, which an observer has
     // a part in. A sum in that order would let the truck feel the camera.
-    let mut tiles = map
-        .patches
-        .iter()
-        .filter(|t| t.contacted)
-        .collect::<Vec<_>>();
-    tiles.sort_unstable_by_key(|t| t.key);
-    let shared = map.holders.iter().any(|h| h.first != first);
-    for t in tiles {
+    fleet.tiles.sort_unstable_by_key(|&k| map.patches[k].key);
+    for &k in &fleet.tiles {
+        let t = &map.patches[k];
+        let holders = fleet.holders(t.key, &map.holders);
+        let shared = holders.iter().any(|h| h.first != first);
         for (i, c) in t.data.iter().enumerate() {
             if c.env.displacement == 0. {
                 continue;
             }
             debug_assert_eq!(t.level, 0);
             let p = t.point(i);
-            if shared && owner(&map.holders, p) != first {
-                continue;
-            }
-            let arm = p.relative_to(centre);
+            let here = map.floats.find(p.cell);
+            let mut arm = None;
             for (dx, dz, axis) in [(-1, 0, 0), (1, 0, 0), (0, -1, 1), (0, 1, 1)] {
-                let Some((j, k)) = map.index(add(p.cell, dx, dz)) else {
+                // Most faces are inside this tile. Only the outer ring
+                // needs the map, including a change of pitch at a seam.
+                let neighbour = add(p.cell, dx, dz);
+                let other = if crate::atlas::tile(neighbour) == t.key {
+                    &t.data[t.index(neighbour)].env
+                } else if let Some((j, k)) = map.index(neighbour) {
+                    &map.patches[j].data[k].env
+                } else {
                     continue;
                 };
-                let other = &map.patches[j].data[k].env;
                 let plus = dx + dz > 0;
                 if !plus && other.displacement != 0. {
                     continue;
                 }
+                // Most faces of a floating hull have nothing to do
+                // with the vehicle. Ask who owns the rest only once.
+                let own = if map.floats.cells.is_empty() {
+                    1.
+                } else {
+                    1. - map.floats.part(
+                        [here, map.floats.find(neighbour)],
+                        [c.env.displacement, other.displacement],
+                    )
+                };
+                if own == 0. {
+                    continue;
+                }
+                if arm.is_none() && shared && !fleet.owns(holders, p, first) {
+                    break;
+                }
+                let mut r = *arm.get_or_insert_with(|| p.relative_to(centre));
                 let (a, b) = if plus {
                     (&c.env, other)
                 } else {
@@ -207,13 +253,7 @@ fn footprint(map: &Atlas, centre: Location, first: usize) -> Load {
                 if f == 0. && m == 0. {
                     continue;
                 }
-                let own = 1.
-                    - map.floats.share(
-                        [p.cell, add(p.cell, dx, dz)],
-                        [c.env.displacement, other.displacement],
-                    );
                 let (f, m) = (f * own, m * own);
-                let mut r = arm;
                 r[axis * 2] += if plus { 0.5 * CELL } else { -0.5 * CELL };
                 load.add(axis, CELL, [f, m], r);
             }
@@ -224,7 +264,7 @@ fn footprint(map: &Atlas, centre: Location, first: usize) -> Load {
 
 /// Sum of the pressure reactions already paid, about the *initial* local
 /// chart origin of this tick. This avoids forming absolute float positions.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Prediction(Reaction);
 impl Prediction {
     /// The push of the water on a vehicle for `dt` seconds. That on the pickup, whose
@@ -232,12 +272,13 @@ impl Prediction {
     pub fn predict(
         &mut self,
         map: &Atlas,
+        fleet: &mut Fleet,
         origin: Location,
         point: [f64; 3],
         first: usize,
         dt: f64,
     ) -> Reaction {
-        let load = footprint(map, origin.translated(point), first);
+        let load = footprint(map, fleet, origin.translated(point), first);
         let r = Reaction {
             impulse: load.force.map(|f| dt * f),
             moment: load.torque.map(|m| dt * m),
@@ -268,6 +309,84 @@ impl Prediction {
 mod tests {
     use super::*;
 
+    #[test]
+    fn floats_alone_need_no_vehicle_pressure_search() {
+        let mut map = Atlas::new(crate::site::Site::new(std::sync::Arc::new(
+            crate::TestBed::default(),
+        )));
+        // A floating body ends just before the boundary of a tile.
+        let k = map.ensure([-1, 0], 0);
+        let n = map.ensure([0, 0], 0);
+        let cell = [-1, 1];
+        let body = Afloat {
+            cell,
+            depth: 0.1,
+            level: 1.,
+        };
+        map.floats = Floats::new(vec![body], Floats::default()).0;
+        for k in [k, n] {
+            let t = &mut map.patches[k];
+            t.contacted = true;
+            for c in t.data.iter_mut() {
+                *c = Default::default();
+                c.env.water.depth = 1.;
+            }
+        }
+        let i = map.patches[k].index(cell);
+        let a = &mut map.patches[k].data[i].env;
+        a.displacement = body.depth;
+        a.displacement_level_m = Some(body.level);
+        map.holders.extend([0, 4].map(|first| Holder {
+            first,
+            at: Location::at_cell(10 * first as i128, 0),
+            tick: 0,
+        }));
+        let mut fleet = Fleet::default();
+        fleet.select(&map, None);
+        let before = footprint(&map, &mut fleet, Location::ZERO, 0);
+        assert_eq!([before.force, before.torque], [[0.; 3]; 2]);
+        assert_eq!(
+            fleet.comparisons.load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        // At the seam the float owns the negative side, the pickup the
+        // positive. Their common face still contributes to both.
+        let j = map.patches[n].index([0, 1]);
+        let b = &mut map.patches[n].data[j].env;
+        b.displacement = 0.25;
+        b.displacement_level_m = Some(body.level);
+        let after = footprint(&map, &mut fleet, Location::ZERO, 0);
+        let [a, b, c] = [
+            &map.patches[k].data[i].env,
+            &map.patches[n].data[j].env,
+            &map.patches[n].data[j + 1].env,
+        ];
+        let (left, _) = oxel_hydro::column_pressure_moment(a, b);
+        let (right, _) = oxel_hydro::column_pressure_moment(b, c);
+        let share = b.displacement / (a.displacement + b.displacement);
+        assert_ne!(left, 0.);
+        assert!((after.force[0] - 1000. * CELL * (left * share + right)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn stopping_flow_frees_pressure_scratch_and_keeps_the_last_push_once() {
+        let body = Afloat {
+            cell: [0, 0],
+            depth: 0.1,
+            level: 0.,
+        };
+        let (mut floats, _) = Floats::new(vec![body], Floats::default());
+        assert_eq!(floats.felt.capacity(), 0);
+        let push = |floats: &mut Floats| floats.feel([[0, 0], [1, 0]], [0.1, 0.], 0, [1.5, 0.5]);
+        assert_eq!(push(&mut floats), 1.);
+        floats.stop();
+        assert_eq!(floats.felt.capacity(), 0);
+        assert_eq!(floats.cells(), &[body]);
+        assert_eq!(floats.take(), vec![(([0, 0], 0), 2.)]);
+        assert!(floats.take().is_empty());
+        assert_eq!(push(&mut floats), 1.);
+    }
+
     /// Tiles are stored in the order they were last loaded, and an observer
     /// loads tiles too. The truck may not feel that, not even by rounding.
     #[test]
@@ -287,7 +406,9 @@ mod tests {
                     c.env.displacement = 0.01 * ((7 * k + 3 * i) % 11) as f64;
                 }
             }
-            let l = footprint(&map, Location::new(0.7, 1.3, 0.9), 0);
+            let mut fleet = Fleet::default();
+            fleet.select(&map, None);
+            let l = footprint(&map, &mut fleet, Location::new(0.7, 1.3, 0.9), 0);
             [l.force, l.torque].map(|v| v.map(f64::to_bits))
         };
         let first = load(&[0, 1, 2, 3, 4]);

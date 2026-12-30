@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 const CELLS: usize = crate::atlas::SIDE * crate::atlas::SIDE;
 const STOCKS: usize = 20;
-const LABELS: usize = 29;
+const LABELS: usize = 30;
 const REST: usize = 17;
 
 /// Steps of the stocks as depths in m, in the order of [`lanes`]. A restored
@@ -53,6 +53,7 @@ const PAVING: usize = 15;
 const SOAK: usize = 21;
 #[cfg(test)]
 const FRONT: usize = 22;
+const FIRMNESS: usize = 29;
 /// Step, least and greatest value of everything that is no stock, in the order
 /// of [`lanes`]. A restored cell is off by half a step at most.
 const LABEL: [(f64, f64, f64); LABELS] = {
@@ -110,6 +111,8 @@ const LABEL: [(f64, f64, f64); LABELS] = {
         (1. / 256., 0., 1.),
         (1. / 256., 0., 1.),
         (1. / 256., 0., 1.),
+        // Added structural/root/stone cone index: 1 kPa step (~0.1 % of forest till).
+        (1024., 0., INF),
     ]
 };
 #[cfg(test)]
@@ -163,6 +166,7 @@ const NAME: [&str; STOCKS + LABELS] = [
     "moss",
     "litter",
     "crowns",
+    "firmness",
 ];
 /// Fresh snow on ground that had none, as a share of the density of water.
 const FRESH: f64 = 0.15;
@@ -199,6 +203,7 @@ fn lanes(c: &mut GroundCell) -> Lanes<'_> {
         passes,
         rut,
         confinement,
+        firmness,
     } = layer;
     let Column {
         water,
@@ -301,6 +306,7 @@ fn lanes(c: &mut GroundCell) -> Lanes<'_> {
             moss,
             litter,
             crowns,
+            firmness,
         ],
         // One time holds for all snow of a tile. Bubbles have risen after half
         // a second.
@@ -348,9 +354,7 @@ fn books(inv: &mut Inventory) -> [&mut f64; 12] {
         sediment_m3: [e, f, g, h],
         spray_m3: _,
         airborne_snow_m3: _,
-        tyre_snow_m3: _,
         vapour_m3: _,
-        tyre_m3: _,
         sky_m3: _,
     } = inv;
     [
@@ -380,7 +384,7 @@ fn alike(a: &[GroundCell], b: &[GroundCell]) -> bool {
 }
 
 /// What most of the snow in a tile has in common.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct Snowpack {
     /// Time in s up to which it has aged.
     now: f64,
@@ -422,12 +426,12 @@ impl Snowpack {
     }
 }
 /// The same cell with its snow brought up to a time.
-fn aged(c: &GroundCell, now: f64) -> GroundCell {
+fn aged(c: &GroundCell, now: f64, soil: &oxel_soil::SoilParams) -> GroundCell {
     let mut c = *c;
     if c.env.snow_swe > 0. {
         let since = c.env.snow_rested_s;
-        let mut s = c.env.snow(since);
-        s.rest(now - since);
+        let mut s = c.env.snow_with(since, &soil.snow_age, &soil.snow_bonds);
+        s.rest_with(now - since, &soil.snow_age, &soil.snow_bonds);
         let e = &mut c.env;
         (
             e.snow_depth,
@@ -607,8 +611,50 @@ fn read(bytes: &[u8], at: usize, k: usize, width: usize) -> u32 {
     (u64::from_le_bytes(word) >> (bit % 8) & ((1 << width) - 1)) as u32
 }
 
-#[derive(Clone)]
+/// A footprint narrower than a coarse cell has both shoulders in it.
+/// Its soil and ice stocks stay put. Only the packing and load history change.
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Track {
+    pub packing: f64,
+    #[serde(default)]
+    pub firmness_drop: f64,
+    pub rut: f64,
+    pub passes: f64,
+    pub snow: f64,
+    pub time: f64,
+}
+impl Track {
+    /// The 4 by 4 cells at level two, 56 cm each.
+    pub const LEVEL: usize = 2;
+    pub fn index(i: usize) -> usize {
+        let side = crate::atlas::SIDE;
+        ((i / side) >> Self::LEVEL) * (side >> Self::LEVEL) + ((i % side) >> Self::LEVEL)
+    }
+    pub fn apply(&self, c: &mut GroundCell) {
+        if self.snow > 0. && c.env.snow_swe > 0. {
+            c.env.sink_in_snow(self.snow, 1., self.time);
+        }
+        if (self.passes > 0. || self.rut > 0.) && c.asphalt <= 0.5 && c.layer.loose_depth() > 0. {
+            let l = &mut c.layer;
+            let depth = l.depth();
+            l.compaction = (l.compaction + self.packing).min(1.);
+            l.firmness = (l.firmness - self.firmness_drop).max(0.);
+            l.travel[1] += l.depth() - depth;
+            l.rut += self.rut;
+            l.passes += self.passes;
+            c.sync();
+        }
+    }
+}
+
+type Tracks = Box<[Track; CELLS >> (2 * Track::LEVEL)]>;
+
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Archive {
+    pub(crate) exact: Option<Box<Exact>>,
+    /// Traffic since this tile was put away. No fine tile is generated to
+    /// write these. They enter the ordinary archive lanes on the next visit.
+    tracks: Option<Tracks>,
     /// Lanes with steps, and which of them go below the generated ground.
     /// Labels follow after the stocks.
     coded: u64,
@@ -634,11 +680,90 @@ pub(crate) struct Archive {
     bytes: Box<[u8]>,
 }
 
+/// A store-backed patch keeps every bit until its columns have reached disk.
+/// A sleeping patch in the ordinary in-memory archive uses the rounded form.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Exact {
+    pub data: crate::shared::Shared<Vec<GroundCell>>,
+    pub rubble: crate::atlas::rubble::Rubble,
+    pub difference: Inventory,
+}
+
 impl Archive {
+    pub(crate) fn exact(t: &mut Patch) -> Arc<Self> {
+        t.adapt(0);
+        let mut difference = Inventory::from_cells(&t.data, CELL * CELL);
+        difference.offset_bed(&t.baseline, -1.);
+        Self::from_columns(
+            Exact {
+                data: t.data.clone(),
+                rubble: t.rubble.clone(),
+                difference,
+            },
+            t.data
+                .iter()
+                .any(|c| c.env.snow_swe > 0. || c.env.snow_liquid > 0.),
+            t.stamp,
+            t.sky.as_ref().and_then(|s| s.keep()).map(Box::new),
+        )
+    }
+
+    pub(crate) fn from_columns(
+        exact: Exact,
+        has_snow: bool,
+        stamp: u64,
+        sky: Option<Box<Kept>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            exact: Some(Box::new(exact)),
+            tracks: None,
+            coded: 0,
+            signed: 0,
+            films: 0,
+            spots: 0,
+            books: 0,
+            has_snow,
+            stamp,
+            cells: CellMask::ALL,
+            snow: Snowpack::default(),
+            sky,
+            bytes: Default::default(),
+        })
+    }
+
+    /// Weather can have brought the snow that a distant wheel packed.
+    /// Rejoin it before applying that load.
+    pub fn take_tracks(archive: &mut Arc<Self>) -> Option<Tracks> {
+        archive.tracks.as_ref()?;
+        Arc::make_mut(archive).tracks.take()
+    }
+    pub fn track(&mut self, i: usize, change: Track, serial: u64) {
+        let old = &mut self.tracks.get_or_insert_with(Default::default)[Track::index(i)];
+        old.packing += change.packing;
+        old.firmness_drop += change.firmness_drop;
+        old.rut += change.rut;
+        old.passes += change.passes;
+        old.snow += change.snow;
+        old.time = change.time;
+        self.has_snow |= change.snow > 0.;
+        self.stamp = serial;
+    }
     /// Puts a tile away at the time `now` in s and leaves in it what will come
     /// back. `next` is the revision of ground that had to be rounded for it.
     /// Nothing remains of a tile that is as generated.
+    #[cfg(test)]
     pub fn encode(t: &mut Patch, site: &Site, next: u64, now: f64) -> Option<Arc<Self>> {
+        Self::encode_with(t, site, next, now, &oxel_soil::SoilParams::default())
+    }
+
+    /// Put a tile away using caller-supplied snow ageing and bond parameters.
+    pub fn encode_with(
+        t: &mut Patch,
+        site: &Site,
+        next: u64,
+        now: f64,
+        soil: &oxel_soil::SoilParams,
+    ) -> Option<Arc<Self>> {
         if !t.altered {
             return None;
         }
@@ -683,7 +808,7 @@ impl Archive {
                     return *b;
                 }
                 held.mark(i);
-                aged(c, now)
+                aged(c, now, soil)
             })
             .collect();
         let mut a = Self::rounded(&base, &real, held, now);
@@ -727,6 +852,8 @@ impl Archive {
     fn rounded(base: &[GroundCell], real: &[GroundCell], cells: CellMask, now: f64) -> Self {
         let snow = Snowpack::of(base, real, cells, now);
         let mut a = Self {
+            exact: None,
+            tracks: None,
             coded: 0,
             signed: 0,
             films: 0,
@@ -783,7 +910,7 @@ impl Archive {
                 // Dust that is thinner than a step has neither a grain that
                 // shows nor a height that packing could change.
                 let stock = match k {
-                    PACKING | TRAVEL..DRIFT => new[..4].iter().map(|s| s[i]).sum(),
+                    PACKING | FIRMNESS | TRAVEL..DRIFT => new[..4].iter().map(|s| s[i]).sum(),
                     DRIFT..PAVING | BOND | GRAIN => ice[i],
                     _ => f64::INFINITY,
                 };
@@ -826,6 +953,9 @@ impl Archive {
     }
 
     pub fn difference(&self) -> Inventory {
+        if let Some(e) = &self.exact {
+            return e.difference;
+        }
         let mut inv = Inventory::default();
         let mut from = self.bytes[self.bytes.len() - 8 * self.books.count_ones() as usize..]
             .as_chunks::<8>()
@@ -841,6 +971,25 @@ impl Archive {
     /// Lays what is stored of cell `i` over the generated one.
     #[inline]
     fn lay(&self, c: &mut GroundCell, i: usize) {
+        self.restore_cell(c, i);
+        self.apply_track(c, i);
+    }
+    pub fn apply_track(&self, c: &mut GroundCell, i: usize) {
+        if let Some(tracks) = &self.tracks {
+            tracks[Track::index(i)].apply(c);
+        }
+    }
+    pub fn restore_cell(&self, c: &mut GroundCell, i: usize) {
+        if let Some(e) = &self.exact {
+            #[cfg(feature = "store")]
+            let i = if e.data.len() == 4 {
+                crate::atlas::store::quarter(i)
+            } else {
+                i
+            };
+            *c = e.data[i];
+            return;
+        }
         if !self.cells.contains(i) {
             return;
         }
@@ -963,11 +1112,33 @@ impl Archive {
     /// The way back into a patch of generated ground.
     pub fn restore(self: Arc<Self>, t: &mut Patch) {
         debug_assert_eq!(t.level, 0);
-        self.apply(&mut t.data);
+        if let Some(e) = &self.exact {
+            #[cfg(feature = "store")]
+            if e.data.len() == 4 {
+                for (i, cell) in t.data.iter_mut().enumerate() {
+                    *cell = e.data[crate::atlas::store::quarter(i)];
+                }
+            } else {
+                t.data = e.data.clone();
+                t.rubble = e.rubble.clone();
+            }
+            #[cfg(not(feature = "store"))]
+            {
+                t.data = e.data.clone();
+                t.rubble = e.rubble.clone();
+            }
+            if self.tracks.is_some() {
+                for (i, c) in t.data.iter_mut().enumerate() {
+                    self.apply_track(c, i);
+                }
+            }
+        } else {
+            self.apply(&mut t.data);
+        }
         t.wet = t.data.iter().any(|c| c.env.water.depth > 0.);
         t.since(self.stamp);
         t.altered = true;
-        t.saved = Some(self);
+        t.saved = self.exact.is_none().then_some(self);
     }
     /// How many cells it stores.
     #[cfg(test)]
@@ -997,6 +1168,7 @@ impl Archive {
     pub fn bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.bytes.len()
+            + self.tracks.as_deref().map_or(0, std::mem::size_of_val)
             + self.sky.as_deref().map_or(0, std::mem::size_of_val)
     }
 }
@@ -1014,7 +1186,8 @@ fn cell_key(k: crate::atlas::Key, i: usize) -> crate::atlas::Key {
 #[cfg(test)]
 pub(crate) fn assert_near(was: &GroundCell, is: &GroundCell, place: impl std::fmt::Debug) {
     // Its snow has rested since.
-    let (mut a, mut b) = (aged(was, is.env.snow_rested_s), *is);
+    let soil = oxel_soil::SoilParams::default();
+    let (mut a, mut b) = (aged(was, is.env.snow_rested_s, &soil), *is);
     // Under a tyre a trace of snow can get denser than ice. It comes back as ice.
     if a.env.snow_swe > 0. {
         a.env.snow_depth = a.env.snow_depth.max(b.env.snow_swe / ICE);
@@ -1031,7 +1204,7 @@ pub(crate) fn assert_near(was: &GroundCell, is: &GroundCell, place: impl std::fm
         .zip(b.stocks.into_iter().chain(b.labels));
     let thin = [was.layer.loose_depth(), was.env.snow_swe].map(|h| h < 2. * STOCK[0]);
     for ((name, step), (a, b)) in NAME.iter().zip(tolerance).zip(pairs) {
-        if thin[0] && (name.starts_with("travel") || *name == "packing")
+        if thin[0] && (name.starts_with("travel") || matches!(*name, "packing" | "firmness"))
             || thin[1] && ["drift x", "drift z", "bond", "grain"].contains(name)
             || was.env.snow_swe <= 0. && ["pressed", "snow depth"].contains(name)
             || !sinks && ["soak", "front"].contains(name)
@@ -1451,7 +1624,12 @@ mod tests {
                         c.env.snow_temp_c,
                     ) = (0.0002 * density, 0.2, bond, celsius);
                     (c.env.snow_liquid, c.env.snow_pressed_m) = (wet * c.env.snow_swe, 0.1);
-                    let [a, b] = [aged(&c, end), aged(&aged(&c, end * part), end)].map(|c| c.env);
+                    let soil = oxel_soil::SoilParams::default();
+                    let [a, b] = [
+                        aged(&c, end, &soil),
+                        aged(&aged(&c, end * part, &soil), end, &soil),
+                    ]
+                    .map(|c| c.env);
                     let apart = (a.snow_depth / b.snow_depth - 1.)
                         .abs()
                         .max((a.snow_pressed_m / b.snow_pressed_m - 1.).abs());
@@ -1524,7 +1702,9 @@ mod tests {
                         .zip(books(&mut stored))
                         .zip(books(&mut held))
                     {
-                        let bits = CELLS as f64 * f64::EPSILON / 2. * *held;
+                        // The least step between two numbers is all that a trace near zero has.
+                        let step = (f64::EPSILON / 2. * *held).max(f64::from_bits(1));
+                        let bits = CELLS as f64 * step;
                         assert!(
                             (*b - *a).abs() <= bits,
                             "{air} °C {k:?}: {a:e} became {b:e} of {held:e} m3"
@@ -1566,7 +1746,6 @@ mod tests {
                 let Some(a) = w.bed.map.dormant.get(k).cloned() else {
                     continue;
                 };
-                visits += 1;
                 go(&mut w, Location::at_cell(k[0] * 16, k[1] * 16));
                 assert!(w.bed.map.ids.contains_key(k));
                 assert_eq!(look(&w, *k), was);
@@ -1577,7 +1756,12 @@ mod tests {
                 }
                 let held = books(&mut held).map(|n| *n);
                 go(&mut w, Location::at_cell(1 << 60, -(1 << 61)));
-                let same = a.stamp == w.bed.map.dormant.get(k).unwrap().stamp;
+                // Or this visit has.
+                let Some(again) = w.bed.map.dormant.get(k) else {
+                    continue;
+                };
+                visits += 1;
+                let same = a.stamp == again.stamp;
                 // Only snow that has cooled meanwhile is another ground.
                 assert_eq!(
                     same,
@@ -1585,7 +1769,9 @@ mod tests {
                         .all(|i| a.point(w.bed.map.site.initial(cell_key(*k, i)), i) == was[i])
                 );
                 if same {
-                    assert!(Arc::ptr_eq(&a, w.bed.map.dormant.get(k).unwrap()));
+                    // Snow that melts by itself lies here unrounded. At the same moment it is the
+                    // same, in a copy of its own.
+                    assert!(again.exact.is_some() || Arc::ptr_eq(&a, again));
                     assert_eq!(look(&w, *k), was);
                 }
                 let after = books(&mut w.inventory()).map(|n| *n);

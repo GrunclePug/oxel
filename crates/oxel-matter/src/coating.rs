@@ -19,8 +19,9 @@ pub enum Stuff {
     Snow,
     Ice,
     Water,
+    Soot,
 }
-pub const STUFFS: usize = 7;
+pub const STUFFS: usize = 8;
 pub const ALL: [Stuff; STUFFS] = [
     Stuff::Gravel,
     Stuff::Sand,
@@ -29,14 +30,16 @@ pub const ALL: [Stuff; STUFFS] = [
     Stuff::Snow,
     Stuff::Ice,
     Stuff::Water,
+    Stuff::Soot,
 ];
 
 /// That in which drops, films and dust were measured.
 const STANDARD: f32 = oxel_systems::STANDARD_GRAVITY as f32;
-/// Quartz, ice and water without any voids, kg/m³.
+/// Quartz, ice, water and amorphous carbon soot without voids, kg/m³.
 const GRAIN: f32 = 2650.;
 const ICE: f32 = 917.;
 const WATER: f32 = 1000.;
+const SOOT: f32 = 1800.;
 /// Surface tension of water, N/m, and its viscosity at 15 °C, Pa s.
 const TENSION: f32 = 0.0735;
 const VISCOSITY: f32 = 1.14e-3;
@@ -48,6 +51,7 @@ impl Stuff {
             Self::Gravel | Self::Sand | Self::Dirt | Self::Mud => GRAIN,
             Self::Snow | Self::Ice => ICE,
             Self::Water => WATER,
+            Self::Soot => SOOT,
         }
     }
     /// Width of its grains, m. For soils with crumbs that of the grains in them.
@@ -57,6 +61,7 @@ impl Stuff {
             Self::Sand => 0.00085,
             Self::Dirt | Self::Mud => 0.000_075,
             Self::Snow => 0.0005,
+            Self::Soot => 1e-6,
             Self::Ice | Self::Water => 0.,
         }
     }
@@ -68,11 +73,15 @@ impl Stuff {
             Self::Dirt => 0.532,
             Self::Mud => 0.483,
             Self::Snow => 0.11,
+            Self::Soot => 0.25,
             Self::Ice | Self::Water => 1.,
         }
     }
     pub const fn is_soil(self) -> bool {
         (self as u8) < Self::Snow as u8
+    }
+    pub const fn is_soot(self) -> bool {
+        matches!(self, Self::Soot)
     }
 }
 
@@ -95,6 +104,8 @@ params! {
     /// is 100 %.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Habits {
+        /// Turn coats on or off. Off keeps no texture, runs no tick and draws no pass.
+        pub on: bool = true, "coats";
         /// How firmly mud holds on to things. At nothing it falls off whatever is not flat.
         pub sticks: f32 = 1., "mud sticks" [0.0..=20., unit::PERCENT, 0.1];
         /// Strength of mud in itself. Weak mud runs, strong mud lies thick and comes off in
@@ -107,6 +118,8 @@ params! {
         pub slips: f32 = 0.6, "mud lets go at" [0.05..=20., "m/s", 0.1];
         /// Dust that no wind and no turning takes off.
         pub dust: f32 = 1., "dust clings" [0.0..=20., unit::PERCENT, 0.1];
+        /// How strongly exhaust soot clings to paint and steel.
+        pub soot: f32 = 1., "soot clings" [0.0..=10., unit::PERCENT, 0.1];
         /// How fast dust and mist out of the air settle on things.
         pub settles: f32 = 1., "dust settles" [0.0..=50., unit::PERCENT, 0.1];
         /// How firmly snow holds on to things.
@@ -124,12 +137,11 @@ params! {
         pub looks: f32 = 30., "looks each second" [5.0..=240., "", 1.];
     }
 }
-/// Rain starts to run off upright glass when 0.08 kg/m² are on it (Blocken and Carmeliet
-/// 2006). Metal roofs hold 0.2 (Hollis and Ovenden 1988). Clay holds on steel with 1 to
-/// 18 kPa where rubber has up to 34 (Basmenj 2016, Yuan and others 2025). Nobody has
-/// compared paint with either, so it has the number of steel. Dry sand slides on painted
-/// steel at 0.44 to 0.49, sandy gravel on steel at 0.55, and sand on sheets of rubber at
-/// 0.63 to 0.82.
+/// Residual water after draining on vertical panels, distinct from the
+/// amount at first runoff. See the coat measurements for the estimates on
+/// paint, tyres, trim and metal. Wet clay adheres more strongly to rubber,
+/// and dry sand slides on painted steel at friction coefficients 0.44–0.49,
+/// sandy gravel on steel at 0.55, and sand on sheets of rubber at 0.63–0.82.
 impl Base {
     const fn new(beads: f32, sticks: f32, rubs: f32, warms: f32) -> Self {
         Self {
@@ -139,10 +151,13 @@ impl Base {
             warms,
         }
     }
-    pub const RUBBER: Self = Self::new(0.12, 1., 0.65, 9e3);
-    pub const PAINT: Self = Self::new(0.1, 0.55, 0.45, 3.5e3);
-    pub const STEEL: Self = Self::new(0.15, 0.55, 0.5, 1.1e4);
-    pub const GLASS: Self = Self::new(0.08, 0.55, 0.4, 8e3);
+    pub const RUBBER: Self = Self::new(0.078, 1., 0.65, 9e3);
+    pub const PAINT: Self = Self::new(0.055, 0.55, 0.45, 3.5e3);
+    pub const STEEL: Self = Self::new(0.06, 0.55, 0.5, 1.1e4);
+    pub const PLASTIC: Self = Self::new(0.065, 0.65, 0.5, 5e3);
+    pub const GLASS: Self = Self::new(0.03, 0.55, 0.4, 8e3);
+    pub const CLOTH: Self = Self::new(0.25, 1., 0.5, 2e3);
+    pub const BARK: Self = Self::new(0.25, 1., 1., 1e4);
 }
 
 /// What lies on a piece of a surface.
@@ -229,49 +244,162 @@ fn stiffened(coarse: f32) -> f32 {
     ((1. - c) * (1. - c / 0.57).powf(-1.425)).sqrt()
 }
 
-/// Pull-off stress of wet fines from rubber, Pa, by the same index and the share of
-/// mud. After Yuan and others 2025, table 1 and figure 6: it grows up to the liquid
-/// limit and falls beyond, and dry soil does not stick at all.
-pub fn pull_off_pa(index: f32, mud: f32) -> f32 {
-    // Strength over index for their soils with 16 and 50 % of clay.
-    const LEAN: [[f32; 2]; 6] = [
-        [0., 2620.],
-        [0.5, 10_150.],
-        [0.8, 12_830.],
-        [0.96, 14_830.],
-        [1.1, 18_240.],
-        [1.53, 10_810.],
-    ];
-    const FAT: [[f32; 2]; 6] = [
-        [-0.17, 2440.],
-        [0.41, 9420.],
-        [0.61, 14_600.],
-        [0.72, 20_490.],
-        [0.96, 34_490.],
-        [1.02, 17_800.],
-    ];
-    let of = |curve: &[[f32; 2]; 6]| {
-        let [first, last] = [curve[0], curve[5]];
-        if index <= first[0] {
-            // Down to nothing at an index of -1.5, which is nearly dry.
-            let left = ((index + 1.5) / (first[0] + 1.5)).max(0.);
-            return first[1] * left * left;
+/// Calibration coupon from Yuan et al. (2025), Tables 1–2 and Fig. 6.
+/// Clay, plastic limit, liquid limit and gravimetric water fractions are stored in
+/// parts of 10 000; pull-off stresses are in Pa.
+struct Coupon {
+    clay: u16,
+    plastic: u16,
+    liquid: u16,
+    curve: [(u16, u16); 6],
+}
+
+const COUPONS: [Coupon; 4] = [
+    Coupon {
+        clay: 1587,
+        plastic: 1961,
+        liquid: 2904,
+        curve: [
+            (1963, 2620),
+            (2431, 10150),
+            (2721, 12830),
+            (2865, 14830),
+            (3005, 18240),
+            (3405, 10810),
+        ],
+    },
+    Coupon {
+        clay: 3181,
+        plastic: 2521,
+        liquid: 3537,
+        curve: [
+            (1903, 880),
+            (2693, 3030),
+            (3025, 4930),
+            (3312, 14910),
+            (3524, 23490),
+            (3761, 15310),
+        ],
+    },
+    Coupon {
+        clay: 3679,
+        plastic: 2433,
+        liquid: 3695,
+        curve: [
+            (1945, 3120),
+            (2718, 8980),
+            (3185, 12740),
+            (3556, 19310),
+            (3756, 26410),
+            (3951, 12740),
+        ],
+    },
+    Coupon {
+        clay: 4952,
+        plastic: 2258,
+        liquid: 4148,
+        curve: [
+            (1943, 2440),
+            (3027, 9420),
+            (3416, 14600),
+            (3617, 20490),
+            (4069, 34490),
+            (4178, 17800),
+        ],
+    },
+];
+
+impl Coupon {
+    fn frac(x: u16) -> f64 {
+        f64::from(x) * 1e-4
+    }
+    fn stress(&self, water: f64) -> f64 {
+        let (w0, p0) = (Self::frac(self.curve[0].0), f64::from(self.curve[0].1));
+        if water <= 0. {
+            return 0.;
         }
-        if index >= last[0] {
-            return last[1] * (last[0] / index).powi(3);
+        if water < w0 {
+            let ratio = water / w0;
+            return p0 * ratio * ratio;
         }
-        let k = curve.partition_point(|p| p[0] < index).max(1);
-        let ([a, pa], [b, pb]) = (curve[k - 1], curve[k]);
-        pa + (pb - pa) * (index - a) / (b - a)
+        let (wl, pl) = (Self::frac(self.curve[5].0), f64::from(self.curve[5].1));
+        if water >= wl {
+            return pl * (wl / water).powi(3);
+        }
+        for i in 1..self.curve.len() {
+            let (b, pb) = (Self::frac(self.curve[i].0), f64::from(self.curve[i].1));
+            if water <= b {
+                let (a, pa) = (
+                    Self::frac(self.curve[i - 1].0),
+                    f64::from(self.curve[i - 1].1),
+                );
+                return pa + (water - a) * (pb - pa) / (b - a);
+            }
+        }
+        0.
+    }
+}
+
+/// Static normal pull-off stress from rubber in Pa (Yuan et al. 2025, Tables 1–2 and Fig. 6).
+/// Inputs are gravimetric fractions (clay, plastic limit, liquid limit, water per dry mass).
+/// Dry and invalid samples return zero.
+pub fn pull_off_soil_pa(clay: f64, plastic: f64, liquid: f64, water: f64) -> f64 {
+    if water <= 0.
+        || liquid <= plastic
+        || ![clay, plastic, liquid, water].iter().all(|x| x.is_finite())
+    {
+        return 0.;
+    }
+    let hi = if clay <= Coupon::frac(COUPONS[1].clay) {
+        1
+    } else if clay <= Coupon::frac(COUPONS[2].clay) {
+        2
+    } else {
+        3
     };
-    let lean = of(&LEAN);
-    lean + mud * (of(&FAT) - lean)
+    let (a, b) = (&COUPONS[hi - 1], &COUPONS[hi]);
+    let (ca, cb) = (Coupon::frac(a.clay), Coupon::frac(b.clay));
+    let f = ((clay - ca) / (cb - ca)).clamp(0., 1.);
+    let li = (water - plastic) / (liquid - plastic);
+    let stress = |s: &Coupon| {
+        let wp = Coupon::frac(s.plastic);
+        let wl = Coupon::frac(s.liquid);
+        s.stress(wp + li * (wl - wp))
+    };
+    let pa = stress(a);
+    pa + f * (stress(b) - pa)
+}
+
+/// Pull-off stress of wet fines from rubber, Pa, by liquidity index and share of mud (0..=1).
+/// After Yuan and others 2025, table 1 and figure 6: it grows up to the liquid limit and
+/// falls beyond, and dry soil does not stick at all.
+pub fn pull_off_pa(index: f32, mud: f32) -> f32 {
+    let mud = f64::from(mud.clamp(0., 1.));
+    let c0 = Coupon::frac(COUPONS[0].clay);
+    let c3 = Coupon::frac(COUPONS[3].clay);
+    let clay = c0 + (c3 - c0) * mud;
+    let hi = if clay <= Coupon::frac(COUPONS[1].clay) {
+        1
+    } else if clay <= Coupon::frac(COUPONS[2].clay) {
+        2
+    } else {
+        3
+    };
+    let (a, b) = (&COUPONS[hi - 1], &COUPONS[hi]);
+    let (ca, cb) = (Coupon::frac(a.clay), Coupon::frac(b.clay));
+    let f = ((clay - ca) / (cb - ca)).clamp(0., 1.);
+    let wp = Coupon::frac(a.plastic) + f * (Coupon::frac(b.plastic) - Coupon::frac(a.plastic));
+    let wl = Coupon::frac(a.liquid) + f * (Coupon::frac(b.liquid) - Coupon::frac(a.liquid));
+    let water = wp + f64::from(index) * (wl - wp);
+    pull_off_soil_pa(clay, wp, wl, water) as f32
 }
 
 /// Pull of the water between two grains of this width in Pa, by the share of the pores
 /// that it fills. Dry grains have no water between them, drowned ones no surface.
 fn bridges_pa(grain: f32, filled: f32) -> f32 {
-    4. * TENSION / grain * (4. * filled * (1. - filled)).max(0.)
+    // Below ~1% pore saturation water stays adsorbed in asperities and forms no meniscus bridges.
+    let menisci = smooth(0.01, 0.1, filled);
+    4. * TENSION / grain * menisci * (4. * filled * (1. - filled)).max(0.)
 }
 
 impl Habits {
@@ -280,6 +408,15 @@ impl Habits {
         self.dust * clings(gravity)
     }
 }
+/// Capacity for liquid, alongside the limits used to compute its strength.
+struct Space {
+    pores: f32,
+    in_soil: f32,
+    total: f32,
+    plastic: f32,
+    liquid: f32,
+}
+
 impl Stock {
     pub fn mass(&self) -> f32 {
         self.kg.iter().sum()
@@ -308,39 +445,70 @@ impl Stock {
             of(Stuff::Snow, 5e-4),
         ]
     }
+    /// Area of soot grains against the light on each m². Carbon soot is much finer and darker
+    /// than road dust, so a fraction of a gram visibly darkens white paint.
+    pub fn hides_soot(&self) -> f32 {
+        self.kg[Stuff::Soot as usize] * 2. / (Stuff::Soot.density() * Stuff::Soot.grain())
+    }
+    /// Water in the pores, in the paste and in the snow. The rest is loose.
+    #[inline]
+    fn space(&self) -> Space {
+        let [gravel, sand, dirt, mud, snow, ..] = self.kg;
+        let fines = dirt + mud;
+        let pores = (self.soil - (gravel + sand + fines) / GRAIN).max(0.) * WATER;
+        let share = if fines > 0. { mud / fines } else { 0. };
+        let [plastic, liquid] = limits(share);
+        let in_soil = pores.max(fines * (plastic + SLURRY * (liquid - plastic)));
+        // Snow holds some 7% of its mass (Coléou and Lesaffre 1998).
+        Space {
+            pores,
+            in_soil,
+            total: in_soil + 0.07 * snow,
+            plastic,
+            liquid,
+        }
+    }
+    /// Additional water in kg/m² needed for saturation. Wetting a
+    /// deposit needs none of its strength or viscosity calculations.
+    #[inline]
+    pub fn soaks(&self) -> f32 {
+        (self.space().total - self.kg[Stuff::Water as usize]).max(0.)
+    }
     /// What it is like on this surface at this temperature in °C.
     pub fn state(&self, base: &Base, habits: &Habits, celsius: f32) -> State {
-        let [gravel, sand, dirt, mud, snow, ice, water] = self.kg;
+        let [gravel, sand, dirt, mud, snow, ice, water, soot] = self.kg;
         let (coarse, fines) = (gravel + sand, dirt + mud);
         let soil = coarse + fines;
-        let dry = soil + snow + ice;
+        let dry = soil + snow + ice + soot;
         if dry <= 0. {
             return State {
                 free: water,
                 ..State::default()
             };
         }
-        // Water in the pores, in the paste and in the snow. The rest is loose.
         let solid = soil / GRAIN;
-        let pores = (self.soil - solid).max(0.) * WATER;
         let share = if fines > 0. { mud / fines } else { 0. };
-        let [plastic, liquid] = limits(share);
-        let takes = fines * (plastic + SLURRY * (liquid - plastic));
-        // Snow holds what fits between its grains against its weight, some 7 % of
-        // their mass (Coléou and Lesaffre 1998).
-        let held = water.min(pores.max(takes) + 0.07 * snow);
-        let in_soil = held.min(pores.max(takes));
+        let Space {
+            pores,
+            in_soil,
+            total,
+            plastic,
+            liquid,
+        } = self.space();
+        let held = water.min(total);
+        let in_soil = held.min(in_soil);
         let free = water - held;
         let wet = in_soil / WATER;
-        let deep = (self.soil).max(solid + wet) + self.snow + ice / ICE;
+        let soot_deep = soot / (SOOT * Stuff::Soot.loose());
+        let deep = (self.soil).max(solid + wet) + self.snow + ice / ICE + soot_deep;
         let filled = if pores > 0. {
             (in_soil / pores).min(1.)
         } else {
             0.
         };
 
-        // Shares of the layer: paste of fines, coarse grains, snow and ice.
-        let volume = (solid + wet + self.snow + ice / ICE).max(1e-12);
+        // Shares of the layer: paste of fines, coarse grains, snow, ice and soot.
+        let volume = (solid + wet + self.snow + ice / ICE + soot_deep).max(1e-12);
         let paste = if fines > 0. {
             (fines / GRAIN + wet * (fines / soil).max(filled.min(0.9))) / volume
         } else {
@@ -349,6 +517,7 @@ impl Stock {
         let grit = (coarse / GRAIN) / volume;
         let packed = self.snow / volume;
         let frozen = (ice / ICE) / volume;
+        let carbon = soot_deep / volume;
 
         let index = if fines > 0. {
             (in_soil / fines - plastic) / (liquid - plastic)
@@ -379,8 +548,10 @@ impl Stock {
         let peels = (PEELS_M / deep).powi(2).min(1.);
         let crust = joined * CRUST_PA * smooth(0.3, -0.6, index) * peels;
         let mud = (joined * base.sticks * pull_off_pa(index, share)).max(crust);
-        let stuck =
-            habits.sticks * (paste * mud + grit * bridge) + habits.snow * packed * snow_sticks;
+        let soot_holds = habits.soot * carbon * CRUST_PA;
+        let stuck = habits.sticks * (paste * mud + 0.25 * base.sticks * grit * bridge)
+            + habits.snow * packed * snow_sticks
+            + soot_holds;
         let ices = if ice > 0. {
             ice_pa(celsius) * frozen.min(1.)
         } else {
@@ -393,7 +564,7 @@ impl Stock {
             mass: dry + held,
             free,
             deep,
-            stays: own + cement,
+            stays: own + cement + soot_holds,
             rubs: base.rubs * (1. - floats).max(0.) * (1. - 0.4 * packed),
             thick: if flows {
                 habits.thick * paste_viscosity(index)
@@ -401,8 +572,8 @@ impl Stock {
                 0.
             },
             sticks: stuck + habits.ice * ices,
-            tears: 2. * own + cement,
-            dust: habits.dust * fines / dry,
+            tears: 2. * own + cement + soot_holds,
+            dust: (habits.dust * fines + habits.soot * 10. * soot) / dry,
         }
     }
 }

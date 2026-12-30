@@ -18,6 +18,25 @@ Hold B (A and B together on the pad) for the rear brake. Or floor the throttle,
 lift and floor it again within 0.4 seconds. Either gives direct control until
 released. Space or A alone is the ordinary service brake.
 
+## Steering the motorcycle
+
+Ask for the side you want to go to. The rider looks and leans that way.
+At a walk they point the bars into the bend and can put a boot down.
+When walking backwards the rear wheel backs towards the requested side
+and the front swings out. At speed the rider briefly presses the inside
+grip forward to start the roll, then steers under the falling weight.
+This is the [press and lean described by the Motorcycle Safety Foundation](https://msf-usa.org/wp-content/uploads/2021/07/Street_Motorcycle_Tips.pdf#page=21).
+The front contact can move outwards at first. The rider knows which lean
+they asked for, so they do not plant a boot to undo it. In the air the
+hands line up the front tyre for landing. Moving the torso exchanges
+angular momentum with the machine until the wheels take load again.
+
+With full help the rider also eases out the clutch when the rear wheel
+has to spin up the engine. As the bike slows, weight leaves the rear
+wheel and the rider can let the clutch transmit less torque. The
+[Motorcycle Operator Manual](https://msf-usa.org/wp-content/uploads/2023/02/motorcycle-operator-manual.pdf#page=12)
+describes the risk of a rear skid on a hurried shift into a bend.
+
 ## What is fitted in Some
 
 * **Rally car** — mechanical only. [FIA Appendix J, article 254A](https://argent.fia.com/web/fia-public.nsf/AA14B02E46310FC5C1257A8A00392E92/%24FILE/254A%20%2812-13%29-%2828.09.2012%29.pdf)
@@ -35,6 +54,28 @@ released. Space or A alone is the ordinary service brake.
   The fictional build borrows an engine and gearbox from a van. Neither it
   nor the buggy has a unique production specification.
 * **Pickup and sedan** — ABS and traction control, using the [Silverado](https://www.chevrolet.com/ownercenter/content/dam/gmownercenter/gmna/dynamic/manuals/2018/Chevrolet/Silverado/2018-chevrolet-silverado-owners-manual.pdf#page=277)
-  and [Mazda3](https://www.mazdausa.com/siteassets/pdf/owners-optimized/2016/mazda3-4door/2016-mazda3-owners-manual.pdf#page=191)
+  and a 2016 compact four-door
   as references. The pickup uses the existing brake intervention. Neither
   simulates a manufacturer's complete stability programme.
+
+## Water and the automatic gearbox
+
+A [Hilux](https://mag.toyota.co.uk/hilux-wading-water/) has a published
+wading depth of 700 mm. A [standard Ranger](https://www.fromtheroad.ford.com/content/dam/fordmediasite/eur/en/library/2026/ready-set-ford-ranger-super-duty/2026_Ford_Ranger_Super_Duty_spec_sheet_EUR.pdf)
+is rated for 800 mm. These are reference operating depths. Waves, pitch
+and the height of the air inlet all matter.
+
+On the model the left headlamp lens sits 0.22–0.31 m above the body origin.
+The lower lip of the inlet behind it stands about 0.93 m over level ground.
+We estimate a 70 × 60 mm opening, a discharge coefficient of 0.62 and a
+0.45 litre pocket below the filter. Water flows in under the head over the
+wet part of the opening. When the pocket fills, ignition cuts out. Once the
+inlet clears it takes two seconds to drain a full pocket. The starter then
+tries again. This models a blocked air supply and assumes no internal damage.
+**R** looks for nearby dry ground. Moving the truck preserves the water
+already in the box.
+
+When a spinning tyre catches, a locked torque converter releases below its
+lock speed, even during a shift. With power requested the box can then drop
+several gears. The pickup, sedan and six-wheeler all request earlier shifts
+on keys with full help. A full trigger can still request the late upshift.

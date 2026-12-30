@@ -1,10 +1,5 @@
 //! What a body is made of: forms of known density, joined for good.
-use crate::{
-    Surface,
-    guest::{FREE, HELD, lane_groups},
-    inertia::Weight,
-    yard::Entry,
-};
+use crate::{Surface, guest::body_groups, inertia::Weight, yard::Entry};
 use oxel_hydro::Form;
 use oxel_systems::math::{
     IDENTITY, X, Z, add, compose, cross, inverse, norm, rotate, scale, sub, turn,
@@ -18,7 +13,7 @@ use oxel_systems::{
 use rapier3d_f64::prelude as engine;
 
 /// One form in a [`Solid`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Part {
     pub shape: Shape,
     /// Where it sits in the axes of the solid.
@@ -32,7 +27,7 @@ pub struct Part {
 
 /// A rigid thing before it is anywhere. Its axes and its origin are yours:
 /// the centre of mass follows from the parts.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Solid {
     pub parts: Vec<Part>,
     /// A known surface takes precedence when the other one is known too.
@@ -141,7 +136,10 @@ impl Solid {
     }
     /// What of it others run into, from its centre of mass: all but ballast.
     pub fn pieces(&self) -> Pieces {
-        let com = self.centre_of_mass();
+        self.pieces_about(self.centre_of_mass())
+    }
+    /// The same, measured from a shifted centre of mass (e.g. with a coat on).
+    pub(crate) fn pieces_about(&self, com: Vec3) -> Pieces {
         let parts = self.parts.iter().filter(|p| p.touches);
         Pieces::new(parts.map(|p| {
             Piece::new(p.shape.clone())
@@ -175,7 +173,7 @@ impl Solid {
                 .collect(),
         )
     }
-    pub(crate) fn weight(&self) -> engine::MassProperties {
+    pub(crate) fn bare_weight(&self) -> Weight {
         let parts: Vec<_> = self
             .parts
             .iter()
@@ -190,7 +188,10 @@ impl Solid {
             "a body needs a mass, not {} kg",
             all.mass
         );
-        all.engine()
+        all
+    }
+    pub(crate) fn weight(&self) -> engine::MassProperties {
+        self.bare_weight().engine()
     }
 }
 
@@ -366,11 +367,8 @@ impl Drag {
 /// Give the engine all of a body that touches others.
 pub(crate) fn clothe(world: &mut engine::PhysicsWorld, entry: &Entry) {
     let held = entry.root().is_some();
-    let groups = match entry.frail.as_ref().and_then(|f| f.rod.lane) {
-        Some(lane) => lane_groups(lane, held),
-        None if held => HELD,
-        None => FREE,
-    };
+    let slot = world.bodies[entry.handle].user_data as u32;
+    let groups = body_groups(entry.frail.as_ref().and_then(|f| f.rod.lane), held, slot);
     let hooks = if entry.solid.surface.is_some() {
         engine::ActiveHooks::MODIFY_SOLVER_CONTACTS
     } else {

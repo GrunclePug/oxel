@@ -177,12 +177,13 @@ impl Person {
     }
     /// Stand on what is under the feet, as deep as it lets them.
     pub(crate) fn settle(&mut self, ground: &dyn Ground, ahead: f64) {
+        let weight = 0.25 * self.mass() * self.gravity;
         for i in 0..2 {
             let at = self.feet[i].at;
             let (deck, bed) = self.under(ground, at[0], at[1] + self.habit.step_up, at[2], ahead);
             let f = &mut self.feet[i];
             (f.bed, f.seen) = (bed, bed.top);
-            f.sink = bed.depth(0.25 * (self.build.mass + self.build.load) * self.gravity);
+            f.sink = bed.depth(weight);
             f.at[1] = bed.top - f.sink;
             f.normal = bed.normal;
             f.deck = deck.map(|d| (d, self.decks[d].local(f.at, self.origin, ahead)));
@@ -210,7 +211,16 @@ impl Person {
             }
         };
         self.way.rough = if s.snow_depth > 0.004 { 0.3 } else { 0. };
-        let on_deck = self.feet.iter().any(|f| f.down && f.deck.is_some());
+        let deck = self
+            .feet
+            .iter()
+            .filter(|f| f.down && f.deck.is_some())
+            .map(|f| f.at[1])
+            .reduce(f64::min);
+        if let Some(floor) = deck {
+            // Water below the planks does not slow a walker on top.
+            self.wet.depth = self.wet.depth.min((self.wet.top - floor).max(0.));
+        }
         // Who wants to go somewhere swims once the water is at their chest, where
         // legs hardly hold them any more. Who stands waits until it is at the neck.
         // Nobody has measured where people change over.
@@ -230,7 +240,7 @@ impl Person {
             };
         // Who loses their balance there falls first.
         let falls = !was && self.sway[0].hypot(self.sway[1]) > self.habit.lost;
-        self.floating = s.water_depth > deep && !on_deck && sunk && !falls;
+        self.floating = s.water_depth > deep && deck.is_none() && sunk && !falls;
         if self.fall.is_none() {
             if self.floating && !was {
                 self.swim = Swim::default();
@@ -555,10 +565,16 @@ impl Person {
         let along = |v: [f64; 2]| v[0] * way[0] + v[1] * way[1];
         let more = along(rel) - along(self.wish).max(0.);
         let swept = way.map(|w| w * 1.5 * smooth(pushed / 2.) * more.max(0.) / omega);
+        let left = side(self.yaw, 0);
+        let face = heading(self.yaw);
+        let coat_com = [
+            (self.coat_first[0] * left[0] + self.coat_first[2] * face[0]) / m,
+            (self.coat_first[0] * left[1] + self.coat_first[2] * face[1]) / m,
+        ];
         for k in 0..2 {
             let turn = 1.3 * blow[2 * k] + 0.5 * wet * wade[2 * k];
             let lean = if grounded {
-                turn / (m * g - lifted).max(0.15 * m * g) + swept[k]
+                turn / (m * g - lifted).max(0.15 * m * g) + swept[k] + coat_com[k]
             } else {
                 0.
             };
@@ -583,6 +599,10 @@ impl Person {
         let a = scale(total, 1. / m);
         for k in 0..2 {
             self.pull[k] += (a[2 * k] - self.pull[k]) * (h / 0.15).min(1.);
+        }
+        let brace_s = (h / self.reach.brace_tau.max(h)).min(1.);
+        for k in 0..2 {
+            self.brace_now[k] += (self.brace[k] - self.brace_now[k]) * brace_s;
         }
         let off = self.sway[0].hypot(self.sway[1]);
         // The legs gave way. Snow and mud that they sink into are no floor yet.
@@ -1452,7 +1472,7 @@ impl Person {
         {
             return kick(s.time, s.push, s.speed).clamp(0., self.build.legs * 1.1);
         }
-        let crouch = 0.34 * self.limbs.crouches();
+        let crouch = 0.34 * (self.limbs.crouches() + self.brace_dip()).clamp(0., 1.);
         if self.run && !self.hard && self.spring.is_none() {
             let f = self
                 .feet

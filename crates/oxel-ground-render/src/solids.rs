@@ -41,6 +41,30 @@ pub struct Part {
     pub turn: [f64; 4],
 }
 
+/// Support of a wheel at its hub, shared with the coat that rides on it.
+/// xyz is the outward unit normal times the radius of the rigid rim, w
+/// the signed distance to the plane. A zero normal means no contact.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct WheelPress(pub [f32; 4]);
+
+impl WheelPress {
+    /// Interpolate a moving plane without changing the radius of the rim.
+    pub fn towards(self, next: Self, t: f32) -> Self {
+        let a = Vec3::from_slice(&self.0);
+        let b = Vec3::from_slice(&next.0);
+        if a == Vec3::ZERO || b == Vec3::ZERO {
+            return next;
+        }
+        let rim = b.length();
+        let n = a.lerp(b, t).normalize_or(b / rim);
+        let d = self.0[3] + t * (next.0[3] - self.0[3]);
+        Self((n * rim).extend(d).to_array())
+    }
+}
+
+type Previous = (usize, Location, [f64; 4], WheelPress);
+
 /// What of a shape one sees.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sort {
@@ -62,6 +86,7 @@ struct Shape {
     exterior: u32,
     shown: u32,
     sort: Sort,
+    single_sided: bool,
     caster: Option<Caster>,
 }
 
@@ -70,6 +95,7 @@ struct Shape {
 struct Instance {
     turn: [f32; 4],
     offset: [f32; 3],
+    load: WheelPress,
 }
 
 #[repr(C)]
@@ -78,11 +104,14 @@ struct PrevInstance {
     turn: [f32; 4],
     /// xyz in current anchor, w = 1 if known in last frame else 0.
     offset: [f32; 4],
+    load: WheelPress,
 }
 
 struct Pipelines {
     opaque: RenderPipeline,
     opaque_gbuf: RenderPipeline,
+    shell: RenderPipeline,
+    shell_gbuf: RenderPipeline,
     lid: RenderPipeline,
     lid_gbuf: RenderPipeline,
     shadow: RenderPipeline,
@@ -94,10 +123,14 @@ struct Pipelines {
 /// [`Actors`], or from inside an `Actors` of your own that draws more than this.
 #[derive(Default)]
 pub struct Solids {
+    /// Lights attached to the parts in the current picture.
+    pub lights: Vec<crate::Light>,
+    path: bool,
     shapes: Vec<Shape>,
     parts: Vec<Part>,
-    next_parts: HashMap<u64, (usize, Location, [f64; 4])>,
-    prev_parts: HashMap<u64, (usize, Location, [f64; 4])>,
+    next_parts: HashMap<u64, Previous>,
+    prev_parts: HashMap<u64, Previous>,
+    loads: HashMap<u64, WheelPress>,
     /// What of them is near enough, in the order of `draws`.
     placed: Vec<Instance>,
     instances: Option<Buffer>,
@@ -130,11 +163,45 @@ fn keep(list: &mut Vec<Draw>, shape: usize, i: u32) {
 }
 
 impl Solids {
+    /// Upload coloured primitives as one rigid shape. Each mesh has a local
+    /// translation in metres and a colour in linear RGB. For other materials
+    /// or different normals use [Self::shape] directly.
+    pub fn compound(
+        &mut self,
+        gpu: &Gpu,
+        rough: f32,
+        pieces: impl IntoIterator<Item = (crate::Shape, [f32; 3], [f32; 3])>,
+    ) -> usize {
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        for (mesh, offset, colour) in pieces {
+            let first = vertices.len() as u32;
+            indices.extend(mesh.triangles.into_iter().flatten().map(|i| i + first));
+            for (point, normal) in mesh.corners.into_iter().zip(mesh.normals) {
+                let position = (Vec3::from(point) + Vec3::from(offset)).to_array();
+                vertices.push(SolidVertex {
+                    position,
+                    normal,
+                    colour,
+                    rough,
+                    ..SolidVertex::default()
+                });
+            }
+        }
+        self.shape(gpu, &vertices, &indices)
+    }
+
     /// Keeps the triangles on the graphics card. Both sides of them show.
     pub fn shape(&mut self, gpu: &Gpu, vertices: &[SolidVertex], indices: &[u32]) -> usize {
         self.shapes
             .push(upload(gpu, vertices, indices, Sort::Solid, None));
         self.shapes.len() - 1
+    }
+    /// A shell whose triangles wind outwards. Looking through an opening
+    /// must show the world behind the shell, not the back of its skin.
+    pub fn shell(&mut self, gpu: &Gpu, vertices: &[SolidVertex], indices: &[u32]) -> usize {
+        let shape = self.shape(gpu, vertices, indices);
+        self.shapes[shape].single_sided = true;
+        shape
     }
     /// A shape that is not seen itself but hides the ground and the water behind
     /// it, though no solid. Laid over an open hull, it keeps the lake out.
@@ -163,6 +230,7 @@ impl Solids {
             !vertices.is_empty() && vertices.len() == drawn.0.len() && indices == drawn.1;
         let prev = same_topology.then_some(drawn.0.as_slice());
         let mut next = upload(gpu, vertices, indices, old.sort, prev);
+        next.single_sided = old.single_sided;
         next.prev_vert_valid = same_topology;
         next.drawn = Some(drawn);
         next.dirty_prev = true;
@@ -174,10 +242,15 @@ impl Solids {
     }
     /// What the next frames show, instead of what they showed before.
     pub fn show(&mut self, parts: impl IntoIterator<Item = Part>) {
+        self.loads.clear();
         self.parts.clear();
         self.parts.extend(parts);
         // One draw per shape.
         self.parts.sort_by_key(|p| p.shape);
+    }
+    /// After [Self::show], give the wheel with this [Part::key] its support.
+    pub fn press(&mut self, key: u64, load: WheelPress) {
+        self.loads.insert(key, load);
     }
     fn draw(
         &self,
@@ -202,13 +275,26 @@ impl Solids {
         if wanted.peek().is_none() {
             return;
         }
-        pass.set_pipeline(pipeline(look));
+        // Keep the order of the indirect commands. Only change pipeline
+        // between batches with different winding requirements.
+        let mut shell = None;
         pass.set_vertex_buffer(1, instances.slice(..));
         if gbuf && let Some(prev) = &self.prev_instances {
             pass.set_vertex_buffer(3, prev.slice(..));
         }
         for (shape, range) in wanted {
             let shape = &self.shapes[*shape];
+            let outside = camera.is_some() && shape.single_sided;
+            if shell != Some(outside) {
+                pass.set_pipeline(if !outside {
+                    pipeline(look)
+                } else if gbuf {
+                    &look.shell_gbuf
+                } else {
+                    &look.shell
+                });
+                shell = Some(outside);
+            }
             pass.set_vertex_buffer(0, shape.vertices.slice(..));
             if gbuf {
                 pass.set_vertex_buffer(2, shape.prev_positions.slice(..));
@@ -289,6 +375,7 @@ fn upload(
         ),
         count: indices.len() as u32,
         sort,
+        single_sided: false,
         caster: None,
     }
 }
@@ -314,6 +401,9 @@ impl Solids {
 }
 
 impl Actors for Solids {
+    fn lights(&self, out: &mut Vec<crate::Light>) {
+        out.extend_from_slice(&self.lights);
+    }
     fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
         let device = &kit.gpu.device;
         let occluders = format!("const OCCLUDERS={}u;", crate::OCCLUDERS);
@@ -324,10 +414,7 @@ impl Actors for Solids {
         ]
         .join("\n");
         let module = checked(kit.gpu, "Solids", || {
-            device.create_shader_module(ShaderModuleDescriptor {
-                label: Some("Solids"),
-                source: ShaderSource::Wgsl(code.into()),
-            })
+            Gpu::shader(device, "Solids", &[&code])
         })?;
         let make = |label,
                     group,
@@ -337,7 +424,8 @@ impl Actors for Solids {
                     samples,
                     compare,
                     bias,
-                    gbuf: bool| {
+                    gbuf: bool,
+                    cull_mode| {
             // Glass covers a part of what is behind it and does not hide what comes after it.
             let glass = fragment == Some("solid_glass_fs");
             let motion = fragment == Some("solid_motion_fs");
@@ -377,7 +465,7 @@ impl Actors for Solids {
                 Some(VertexBufferLayout {
                     array_stride: size_of::<Instance>() as u64,
                     step_mode: VertexStepMode::Instance,
-                    attributes: &vertex_attr_array![4=>Float32x4,5=>Float32x3],
+                    attributes: &vertex_attr_array![4=>Float32x4,5=>Float32x3,9=>Float32x4],
                 }),
             ];
             let gbuf_buffers = [
@@ -391,43 +479,49 @@ impl Actors for Solids {
                 Some(VertexBufferLayout {
                     array_stride: size_of::<PrevInstance>() as u64,
                     step_mode: VertexStepMode::Instance,
-                    attributes: &vertex_attr_array![7=>Float32x4,8=>Float32x4],
+                    attributes: &vertex_attr_array![7=>Float32x4,8=>Float32x4,10=>Float32x4],
                 }),
             ];
-            device.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            Gpu::render_pipeline(
+                device,
+                &RenderPipelineDescriptor {
                     label: Some(label),
-                    bind_group_layouts: &[Some(group)],
-                    immediate_size: 0,
-                })),
-                vertex: VertexState {
-                    module: &module,
-                    entry_point: Some(vertex),
-                    buffers: if gbuf { &gbuf_buffers } else { &base_buffers },
-                    compilation_options: Default::default(),
+                    layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                        label: Some(label),
+                        bind_group_layouts: &[Some(group)],
+                        immediate_size: 0,
+                    })),
+                    vertex: VertexState {
+                        module: &module,
+                        entry_point: Some(vertex),
+                        buffers: if gbuf { &gbuf_buffers } else { &base_buffers },
+                        compilation_options: Default::default(),
+                    },
+                    primitive: PrimitiveState {
+                        cull_mode,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(!glass),
+                        depth_compare: Some(compare),
+                        stencil: Default::default(),
+                        bias,
+                    }),
+                    multisample: MultisampleState {
+                        count: samples,
+                        ..Default::default()
+                    },
+                    fragment: fragment.map(|entry| FragmentState {
+                        module: &module,
+                        entry_point: Some(entry),
+                        targets: if gbuf && !motion { &four } else { &one },
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                primitive: PrimitiveState::default(),
-                depth_stencil: Some(DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: Some(!glass),
-                    depth_compare: Some(compare),
-                    stencil: Default::default(),
-                    bias,
-                }),
-                multisample: MultisampleState {
-                    count: samples,
-                    ..Default::default()
-                },
-                fragment: fragment.map(|entry| FragmentState {
-                    module: &module,
-                    entry_point: Some(entry),
-                    targets: if gbuf && !motion { &four } else { &one },
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            )
         };
         let raised = DepthBiasState {
             constant: 2,
@@ -438,29 +532,25 @@ impl Actors for Solids {
         let shade = Some("solid_fs");
         let shade_gbuf = Some("solid_gbuf_fs");
         use CompareFunction::{GreaterEqual, LessEqual};
+        let opaque = |label, gbuf: bool, cull| {
+            make(
+                label,
+                kit.scene,
+                if gbuf { "solid_gbuf_vs" } else { "solid_vs" },
+                if gbuf { shade_gbuf } else { shade },
+                ColorWrites::ALL,
+                if gbuf { 1 } else { SAMPLES },
+                GreaterEqual,
+                level,
+                gbuf,
+                cull,
+            )
+        };
         self.look = Some(checked(kit.gpu, "Solids", || Pipelines {
-            opaque: make(
-                "Solids",
-                kit.scene,
-                "solid_vs",
-                shade,
-                ColorWrites::ALL,
-                SAMPLES,
-                GreaterEqual,
-                level,
-                false,
-            ),
-            opaque_gbuf: make(
-                "Solids (G-buffer)",
-                kit.scene,
-                "solid_gbuf_vs",
-                shade_gbuf,
-                ColorWrites::ALL,
-                1,
-                GreaterEqual,
-                level,
-                true,
-            ),
+            opaque: opaque("Solids", false, None),
+            opaque_gbuf: opaque("Solids (G-buffer)", true, None),
+            shell: opaque("Shells", false, Some(Face::Back)),
+            shell_gbuf: opaque("Shells (G-buffer)", true, Some(Face::Back)),
             lid: make(
                 "Lids",
                 kit.scene,
@@ -471,6 +561,7 @@ impl Actors for Solids {
                 GreaterEqual,
                 level,
                 false,
+                None,
             ),
             lid_gbuf: make(
                 "Lids (G-buffer)",
@@ -482,6 +573,7 @@ impl Actors for Solids {
                 GreaterEqual,
                 level,
                 true,
+                None,
             ),
             shadow: make(
                 "Shadows of solids",
@@ -493,6 +585,7 @@ impl Actors for Solids {
                 LessEqual,
                 raised,
                 false,
+                None,
             ),
             glass_motion: make(
                 "Pane motion",
@@ -504,6 +597,7 @@ impl Actors for Solids {
                 GreaterEqual,
                 level,
                 true,
+                None,
             ),
             glass: make(
                 "Panes",
@@ -515,9 +609,11 @@ impl Actors for Solids {
                 GreaterEqual,
                 level,
                 false,
+                None,
             ),
         })?);
         if !kit.rays {
+            self.path = false;
             for shape in &mut self.shapes {
                 shape.caster = None;
             }
@@ -572,16 +668,23 @@ impl Actors for Solids {
                 Some((shape, range)) if *shape == part.shape => range.end = i + 1,
                 _ => self.draws.push((part.shape, i..i + 1)),
             }
+            let load = if self.shapes[part.shape].single_sided {
+                self.loads.get(&part.key).copied().unwrap_or_default()
+            } else {
+                WheelPress::default()
+            };
             instances.push(Instance {
                 turn: Quat::from_array(part.turn.map(|v| v as f32))
                     .normalize()
                     .to_array(),
                 offset: at.map(|v| v as f32),
+                load,
             });
             if wants_targets {
                 let prev = if part.key != 0
                     && self.shapes[part.shape].prev_vert_valid
-                    && let Some(&(prev_shape, prev_at, prev_turn)) = self.prev_parts.get(&part.key)
+                    && let Some(&(prev_shape, prev_at, prev_turn, prev_load)) =
+                        self.prev_parts.get(&part.key)
                     && prev_shape == part.shape
                 {
                     let p = prev_at.relative_to(scene.mesh.anchor);
@@ -590,11 +693,13 @@ impl Actors for Solids {
                             .normalize()
                             .to_array(),
                         offset: [p[0] as f32, p[1] as f32, p[2] as f32, 1.],
+                        load: prev_load,
                     }
                 } else {
                     PrevInstance {
                         turn: [0., 0., 0., 1.],
                         offset: [0., 0., 0., 0.],
+                        load: WheelPress::default(),
                     }
                 };
                 prev_out.push(prev);
@@ -604,7 +709,7 @@ impl Actors for Solids {
                     || view.sees(instances[i as usize].ball(&self.shapes[part.shape])))
             {
                 self.next_parts
-                    .insert(part.key, (part.shape, part.at, part.turn));
+                    .insert(part.key, (part.shape, part.at, part.turn, load));
             }
         }
         let bytes: &[u8] = bytemuck::cast_slice(&instances);
@@ -752,9 +857,18 @@ impl Actors for Solids {
     }
 
     fn cast(&mut self, gpu: &Gpu, _: &mut CommandEncoder, _: &Scene<'_>, casters: &mut Casters) {
+        if self.path != casters.path {
+            self.path = casters.path;
+            for shape in &mut self.shapes {
+                shape.caster = None;
+            }
+        }
         for (shape, range) in &self.draws {
             let shape = &mut self.shapes[*shape];
             if shape.sort != Sort::Solid || shape.count == 0 {
+                continue;
+            }
+            if shape.caster.is_none() && !casters.queue.admit(1) {
                 continue;
             }
             let caster = shape.caster.get_or_insert_with(|| {
@@ -764,7 +878,7 @@ impl Actors for Solids {
                     first: 0,
                     count: shape.curr_positions.len() as u32,
                 };
-                casters.indexed(gpu, "Solid", corners, &shape.indices, shape.count)
+                casters.solid(gpu, corners, &shape.indices, shape.count)
             });
             for part in &self.placed[range.start as usize..range.end as usize] {
                 casters.place(

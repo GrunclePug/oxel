@@ -42,6 +42,22 @@ pub struct Seen {
     at: Location,
     turn: [f64; 4],
 }
+impl Seen {
+    pub fn board(id: usize, pose: &oxel_server::Pose, length: f64) -> Self {
+        let mut rod = Rod::new(
+            Stuff::WOOD,
+            Section::board([oxel_server::BOARD_HALF; 2]),
+            length,
+        );
+        rod.span = [-length * 0.5, length * 0.5];
+        Self {
+            key: 1 << 61 | id as u64,
+            rod: Arc::new(rod),
+            at: pose.at,
+            turn: pose.turn,
+        }
+    }
+}
 impl Poles {
     pub fn plant(world: &mut Domain, bodies: &Bodies, poles: &[Pole]) -> Self {
         for (i, pole) in poles.iter().enumerate() {

@@ -69,6 +69,10 @@ pub(crate) trait Land {
     fn finer(&self) -> usize {
         0
     }
+    /// A closed view can discard a grid before all rows are ready.
+    fn cancelled(&self) -> bool {
+        false
+    }
     /// Someone who reads many places one after the other, best along rows.
     fn reader(&self) -> impl Reads;
     /// The latest revision of all.
@@ -96,6 +100,8 @@ pub(crate) trait Reads {
     fn ground(&mut self, at: Location) -> TerrainSample {
         self.sample(at)
     }
+    /// Average stored changes across the area served by a distant vertex.
+    fn distant(&self, _: Location, _: usize, _: &mut f64) {}
     /// The free water alone.
     fn water(&mut self, at: Location) -> Wet;
     /// What covers the square of a vertex at a level of the mesh, from the water
@@ -317,7 +323,7 @@ pub(crate) struct Cache {
     held: Vec<Held>,
     /// Where a mesh that is made anew shall have its anchor and its levels.
     #[cfg(test)]
-    stands: Option<(Location, Vec<[i128; 2]>)>,
+    pub(crate) stands: Option<(Location, Vec<[i128; 2]>)>,
     /// How many places the latest update has asked for.
     places: usize,
     /// Whether an update has looked at the land and has still to draw it.
@@ -621,6 +627,9 @@ pub(crate) fn draw(out: &mut Mesh, later: &(impl Land + Sync)) {
         return;
     }
     read::read(&mut cache.levels, &mut cache.found, later, true);
+    if later.cancelled() {
+        return;
+    }
     pieces::show(cache, &mut out.vertices, &mut out.changed);
     if pieces::list(cache, out.anchor, &mut out.pieces) || !out.changed.is_empty() {
         out.revision = out.revision.wrapping_add(1);

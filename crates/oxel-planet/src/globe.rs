@@ -4,6 +4,7 @@ use crate::law::{self, Ground};
 use crate::noise::{self, fbm, hash, ramp, unit, warp};
 use crate::sphere::*;
 use crate::store::{Progress, Step};
+use oxel_ground::sky::{Orbit, climate::Balance, planet::EARTH};
 use rayon::prelude::*;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -32,8 +33,10 @@ pub struct Cause {
     /// Rain in m per year, and mean air temperature at sea level in °C.
     pub rain: f32,
     pub warm: f32,
+    /// Half the annual range of air temperature, K.
+    pub swing: f32,
 }
-pub const CAUSES: usize = 8;
+pub const CAUSES: usize = 9;
 impl Cause {
     pub fn array(self) -> [f32; CAUSES] {
         [
@@ -45,10 +48,11 @@ impl Cause {
             self.beds,
             self.rain,
             self.warm,
+            self.swing,
         ]
     }
     pub fn from(a: [f32; CAUSES]) -> Self {
-        let [top, lift, inland, across, fold, beds, rain, warm] = a;
+        let [top, lift, inland, across, fold, beds, rain, warm, swing] = a;
         Self {
             top,
             lift,
@@ -58,6 +62,7 @@ impl Cause {
             beds,
             rain,
             warm,
+            swing,
         }
     }
 }
@@ -546,11 +551,15 @@ impl Draft {
     }
     /// The same for somebody who shows how far it is.
     pub fn tell(seed: u64, level: u8, progress: &Progress) -> Self {
+        Self::under(seed, level, progress, EARTH, Balance::default())
+    }
+    /// Build in a different orbit, without reusing the Earth's disk cache.
+    pub fn under(seed: u64, level: u8, progress: &Progress, orbit: Orbit, air: Balance) -> Self {
         // On a thread of the pool. From outside, each of thousands of small steps
         // would have to be handed over and waited for.
-        rayon::scope(|_| Self::make(seed, level, progress))
+        rayon::scope(|_| Self::make(seed, level, progress, orbit, air))
     }
-    fn make(seed: u64, level: u8, progress: &Progress) -> Self {
+    fn make(seed: u64, level: u8, progress: &Progress, orbit: Orbit, air: Balance) -> Self {
         progress.set(Step::Plates, 0.);
         let mut t = Tectonics::new(seed);
         let plain = Sphere::new([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
@@ -576,7 +585,7 @@ impl Draft {
             noise: Vec::new(),
         };
         progress.set(Step::Climate, CLIMATE as f32);
-        crate::climate::rain(&mut g);
+        crate::climate::rain(&mut g, &crate::climate::Belts::new(orbit, air));
         g.solve(progress);
         g
     }

@@ -15,6 +15,7 @@
 - `Renderer`: owns pipelines, shadow maps, and targets (`Renderer::new`, `Renderer::draw`, `Renderer::set_style`, `Renderer::set_sun`, `Renderer::follow`, `Renderer::targets`).
 - `Scene` and `Settings`: per-frame inputs (mesh, particles, imprints, foam, swell, wakes, churns, flames, globe, lens, quality, debug views, and G-buffer toggle).
 - `Picture`: numbers of the picture that a player can turn, in `Settings`. Shaders read them by name as `frame.picture.finish_contrast`. Among them is how far the ground keeps real depth.
+- `picture/upscale` defaults to `off` (four coverage samples). `calm` accumulates full-size pictures. `ultra quality`, `quality`, `balanced` and `performance` draw at 77, 67, 59 and 50 percent per side. Choose it per game, world or scene. Supply the output-size lens. The renderer selects a single-sample motion pass, sets jitter and reconstructs before tone mapping through [oxel-upscale](../oxel-upscale). Debug views stay at native resolution. At the waterline, the underwater portion of a split view has no separate motion field and is composited without temporal history.
 - `Style`: ten replaceable WGSL shader hooks, optional square power-of-two texture layers, and `tuning` parameters; start from `Style::natural()`.
 - `Actors`: trait for custom scene objects sharing the same light and shadows, with built-in `Solids` and `Crowd`.
 - `camera::Orbit` and `camera::Lens`: local-frame camera, reversed-Z projection, and terrain ray intersection.
@@ -37,7 +38,9 @@ Requires `oxel-ground` (mesh, vertices, particles, imprints, foam, swell, precip
 
 ## Limits
 
-- Requires a `wgpu` adapter supporting `max_sampled_textures_per_shader_stage >= 24` (Vulkan, Metal, Direct3D 12; above base WebGPU's 16).
+- Requires a `wgpu` adapter supporting `max_sampled_textures_per_shader_stage >= 27` (Vulkan, Metal, Direct3D 12; above base WebGPU's 16).
 - `Meter` requires `Features::TIMESTAMP_QUERY`; deep-print early-Z optimization uses `Features::SHADER_EARLY_DEPTH_TEST` when available.
-- Volumetric haze froxels cover 0.8 m to 140 m from the eye; clouds come from a box of 12.8 km that repeats itself, in cells of 100 m, and are drawn half as fine as the picture. Water and gloss mirror them without their small shapes. The globe from afar has none.
+- Volumetric haze froxels cover 0.8 m to 140 m from the eye. Clouds come from a repeating box of 12.8 km with 100 m cells. The direct view draws them at half resolution per axis. The globe from afar has none.
+- Water and gloss share a 1536 × 1536 map of the upper sky. It uses the direct cloud march with a fixed sample phase. A rolling update covers the whole map in 0.2 s. A cubic spline gives magnified clouds a continuous slope. Camera and wind motion shift the lookup between updates using a single cloud height. Rough surfaces sample wider filtered levels. Each material adds its own sun glint.
+- Water can reflect and refract objects visible in the opaque picture. Reflections beyond it use the sky. When the refracted ray loses sight of the bed, the renderer shades a sample of the bed there. A cut through a tank shows the water in section. A spill shows an accelerating, aerated sheet on the surface mesh.
 - Fixed per-frame slot caps: 4 `WAKES`, 2 `CHURNS`, 5 `OCCLUDERS`; `Crowd` allows up to 256 coats and 4 detail levels per shape.

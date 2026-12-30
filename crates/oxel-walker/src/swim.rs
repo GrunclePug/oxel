@@ -55,7 +55,7 @@ const TREAD: f64 = 1.;
 const HEAVE: f64 = 60.;
 
 /// How a swimmer moves now.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Swim {
     /// 0 upright, a quarter turn flat on the chest, more goes down. Radians, and
     /// radians per second.
@@ -516,7 +516,7 @@ pub(crate) struct Edge {
     pub drag: f64,
 }
 /// What one of them does to the water in a tick.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Breaks {
     entry: Entry,
     /// Air that it leaves behind, m³, and the sums of its places and speeds, times that.
@@ -759,7 +759,9 @@ impl Swim {
         let off = to - self.tilt;
         let ask = (6. * off - 1.5 * self.spin).clamp(-1., 1.);
         let surface = self.flat * (1. - self.dive);
-        self.tip = ease(self.tip, ask * ((off.abs() - 0.2) / 0.3).clamp(0., 1.), 0.1);
+        // Treading lets the trunk rock with each stroke. Trim sooner when flat.
+        let trim = (off.abs() - 0.1 * (2. - want.go.max(below))) / 0.25;
+        self.tip = ease(self.tip, ask * trim.clamp(0., 1.), 0.1);
         self.press = ease(
             self.press,
             (0.25 - ask + 4. * low - want.rise).clamp(0., 1.),

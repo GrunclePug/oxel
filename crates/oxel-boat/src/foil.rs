@@ -15,7 +15,7 @@ pub struct Force {
     pub along: f64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub struct Foil {
     /// Lift slope per radian of the attached flow.
     pub slope: f64,

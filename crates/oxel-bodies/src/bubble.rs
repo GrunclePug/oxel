@@ -71,7 +71,7 @@ pub(crate) struct Bubble {
     pub before: crate::impact::Before,
     /// In the order of their slots.
     pub members: Vec<Slot>,
-    floor: Floor,
+    pub(crate) floor: Floor,
     watch: BTreeMap<Key, Watch>,
     /// What lay under each sleeper when it fell asleep.
     beds: BTreeMap<Slot, Under>,
@@ -96,9 +96,6 @@ pub(crate) struct Bubble {
 impl Bubble {
     pub fn new(near: Location) -> Self {
         let mut world = engine::PhysicsWorld::new();
-        world.narrow_phase.set_query_dispatcher(floor::Ground {
-            tolerance: world.integration_parameters.allowed_linear_error(),
-        });
         world.gravity = engine::Vector::ZERO;
         let rules = &mut world.integration_parameters;
         // Four short steps with one round each cost and hold as much as a tick
@@ -109,8 +106,19 @@ impl Bubble {
         // and it slides as if a twelfth of the friction were missing.
         rules.friction_model = engine::FrictionModel::Simplified;
         rules.normalized_max_linear_velocity = f64::MAX;
+        Self::with_solver(
+            Location::at_cell(near.cell[0] & !15, near.cell[1] & !15),
+            world,
+        )
+    }
+
+    // Rapier omits the query dispatcher from a serialized narrow phase.
+    pub(crate) fn with_solver(origin: Location, mut world: engine::PhysicsWorld) -> Self {
+        world.narrow_phase.set_query_dispatcher(floor::Ground {
+            tolerance: world.integration_parameters.allowed_linear_error(),
+        });
         Self {
-            origin: Location::at_cell(near.cell[0] & !15, near.cell[1] & !15),
+            origin,
             world,
             members: vec![],
             before: Default::default(),
@@ -206,6 +214,10 @@ impl Bubble {
     /// Give a body to the engine, in the state that others see.
     pub fn take_in(&mut self, slot: Slot, entry: &mut Entry, state: &Body, asleep: bool) {
         self.embody(slot, entry, state, asleep);
+        self.register(slot, entry, state, asleep);
+    }
+
+    pub(crate) fn register(&mut self, slot: Slot, entry: &Entry, state: &Body, asleep: bool) {
         self.before.enter(entry.handle, slot);
         let at = state.at.relative_to(self.origin);
         self.bounds = reach(self.bounds, at);
@@ -233,6 +245,20 @@ impl Bubble {
         .angvel(v(&state.twist[3..]))
         .additional_mass_properties(weight)
         .user_data(u128::from(slot.index()))
+        // Small parts can cross their own thickness before the next floor contact.
+        .soft_ccd_prediction(
+            if entry
+                .solid
+                .parts
+                .iter()
+                .filter(|p| p.touches)
+                .all(|p| norm(sub(p.at, entry.com)) + p.shape.reach() < oxel_ground::CELL)
+            {
+                oxel_ground::CELL
+            } else {
+                0.
+            },
+        )
         .sleeping(asleep)
         .build();
         entry.handle = self.world.insert_body(body);
@@ -349,6 +375,7 @@ impl Bubble {
     ) {
         let dt = out.over.dt();
         let mut visits = Vec::new();
+        let mut pairs = crate::collision::Pairs::default();
         for (slot, guest) in guests.iter_mut() {
             let far = out
                 .motion
@@ -368,6 +395,15 @@ impl Bubble {
                 let handle = guest.stand(name).expect("it entered this bubble");
                 self.before.enter(handle, slot);
                 visits.push((slot, handle, grips_here));
+            }
+            // Use the same solved impulse at both ends of a guest pair.
+            // A joint also transmits forces outside the contact manifolds,
+            // so its owner still needs the full change in motion.
+            if !grips_here
+                && let Some(handle) = guest.stand(name)
+                && let Some(body) = state
+            {
+                pairs.enter(handle, slot, body.at);
             }
         }
         for (holder, held) in grips.iter_mut() {
@@ -475,11 +511,25 @@ impl Bubble {
                         out.motion,
                     );
                 }
-                let gone = gone(entry, &mut self.world, self.origin, out.land);
+                let gone = gone(
+                    entry,
+                    &mut self.world,
+                    self.origin,
+                    out.land,
+                    0.1 * out.motion.touch,
+                );
                 Hold {
                     bounce,
                     gone,
-                    ..stand(entry, &mut self.world, slot, self.origin, out.land, dt)
+                    ..stand(
+                        entry,
+                        &mut self.world,
+                        slot,
+                        self.origin,
+                        out.land,
+                        dt,
+                        out.motion.touch,
+                    )
                 }
             };
             entry.fall = out
@@ -509,12 +559,15 @@ impl Bubble {
                 dt,
             );
             self.stirred |= swims || raft.is_some();
-            let [mut slow, mut long] = if raft.is_some() {
+            let floating = raft.is_some()
+                && !(entry.foot.seat.is_some()
+                    && entry.foot.bears > 0.5 * entry.weight.mass() * pull);
+            let [mut slow, mut long] = if floating {
                 [out.motion.water_sleep_speed, out.motion.water_sleep_time]
             } else {
                 [out.motion.sleep_speed, out.motion.sleep_time]
             };
-            if raft.is_some() {
+            if floating {
                 // Where it pulls less all swings take longer.
                 let longer = (GRAVITY / pull).sqrt();
                 (slow, long) = (slow / longer, long * longer);
@@ -551,7 +604,14 @@ impl Bubble {
                 breaks: None,
             });
         }
-        self.lay(entries, &awake, holds, out.land, dt);
+        self.lay(
+            entries,
+            &awake,
+            holds,
+            out.land,
+            dt,
+            out.motion.floor_change,
+        );
         let parts = (dt / STEP - 1e-9).ceil().max(1.);
         let h = dt / parts;
         self.world.integration_parameters.dt = h;
@@ -633,7 +693,10 @@ impl Bubble {
                 air: out.air,
                 time: out.over.from,
             };
+            pairs.before(&self.world, self.origin);
             self.world.step_with_events(&hooks, &());
+            // The solver kicks before drifting through this part.
+            pairs.collect(&self.world, self.origin, dt, (parts - step as f64) / parts);
             if let Some(hits) = &mut out.impacts {
                 self.before
                     .report(&self.world, self.origin, entries, guests, hits);
@@ -748,7 +811,11 @@ impl Bubble {
                 }
             }
         }
-        for (slot, _, touched) in visits {
+        pairs.deliver(guests);
+        for (slot, handle, touched) in visits {
+            if pairs.struck(handle) {
+                continue;
+            }
             if !touched {
                 continue;
             }
@@ -968,7 +1035,15 @@ impl Bubble {
         }
     }
     /// Ground under all that moves.
-    fn lay(&mut self, entries: &Entries, awake: &[Slot], holds: &[Hold], land: &mut Land, dt: f64) {
+    fn lay(
+        &mut self,
+        entries: &Entries,
+        awake: &[Slot],
+        holds: &[Hold],
+        land: &mut Land,
+        dt: f64,
+        tol: f64,
+    ) {
         for &slot in awake {
             let Some((mut low, mut high)) = self.extent(entries, slot, dt) else {
                 continue;
@@ -981,11 +1056,12 @@ impl Bubble {
                 high = high.map(|x| x + THROWN);
             }
             let bare = breaks || !holds[slot.index() as usize].clear;
+            let who = crate::guest::slot_group(slot.index());
             for tile in
                 floor::tiles(self.origin, [low[0], low[2]], [high[0], high[2]]).filter(|_| bare)
             {
                 self.floor
-                    .lay(&mut self.world, self.origin, land, tile, low[1]);
+                    .lay(&mut self.world, self.origin, land, tile, (low[1], tol), who);
             }
             self.bounds = reach(reach(self.bounds, low), high);
         }
@@ -1391,6 +1467,7 @@ fn stand(
     origin: Location,
     land: &Land,
     dt: f64,
+    touch: f64,
 ) -> Hold {
     let mut hold = Hold {
         grip: entry.foot.grip,
@@ -1417,7 +1494,15 @@ fn stand(
         }
     }
     match &hold.seat {
-        Some(held) => entry.plate = Some(Plate::lay(entry.plate.take(), world, slot.index(), held)),
+        Some(held) => {
+            entry.plate = Some(Plate::lay(
+                entry.plate.take(),
+                world,
+                slot.index(),
+                held,
+                touch,
+            ))
+        }
         None => {
             if let Some(plate) = entry.plate.take() {
                 world.remove_collider(plate.collider);
@@ -1545,12 +1630,13 @@ fn gone(
     world: &mut engine::PhysicsWorld,
     origin: Location,
     land: &Land,
+    tol: f64,
 ) -> Option<Gone> {
     if let Some(dig) = &entry.dig {
         return Some(Gone {
             low: [f64::NEG_INFINITY; 2],
             high: [f64::INFINITY; 2],
-            top: dig.top(),
+            top: dig.top(land, origin),
         });
     }
     let pit = entry.pit.as_mut()?;
@@ -1559,7 +1645,7 @@ fn gone(
         entry.pit = None;
         return None;
     }
-    let top = pit.follow(world, land, origin);
+    let top = pit.follow(world, land, origin, tol);
     Some(Gone {
         low: pit.low,
         high: pit.high,

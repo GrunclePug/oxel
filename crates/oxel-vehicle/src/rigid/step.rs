@@ -1,4 +1,5 @@
 //! Drive, travel constraints and integration at a bounded mechanical substep.
+use super::contact::Contacts;
 use super::dynamics::*;
 use super::power::Around;
 use super::rider::Hands;
@@ -47,7 +48,7 @@ impl<const W: usize> Traction<W> {
 /// Shaft speed in rad/s at which the anti-lock valve lets go of a wheel.
 /// The wheels keep turning, so they still steer, and in the air the body
 /// does not take over their spin. Below walking pace they lock.
-fn release_speed(aids: &Aids, forward: f64, w: &Wheel) -> f64 {
+pub(super) fn release_speed(aids: &Aids, forward: f64, w: &Wheel) -> f64 {
     if !aids.holds_free {
         return 0.;
     }
@@ -187,12 +188,120 @@ impl<const W: usize> Guide<W> {
     }
 }
 
+/// Pedal share and clutch capacity at the measured multiple of the
+/// target slip speed. Both solvers use the same traction controller.
+pub(super) fn traction(excess: f64, capacity: f64) -> [f64; 2] {
+    if excess > 1. {
+        let share = (2. - excess).max(0.);
+        [share, capacity * share]
+    } else {
+        [1., f64::INFINITY]
+    }
+}
+
+/// A tick divided by elapsed time exactly as in [`Vehicle::step`].
+/// Finish each round of deliveries before preparing the next one.
+#[must_use]
+pub struct FullStep<'a> {
+    vehicle: &'a mut Vehicle,
+    build: Arc<Build>,
+    controls: Controls,
+    h: f64,
+    remaining: usize,
+    driven: f64,
+}
+
+struct Kick<const W: usize> {
+    motion: Motion<W>,
+    brakes: [f64; W],
+    free_guides: [bool; W],
+    input: Controls,
+    h: f64,
+}
+struct Loads<const W: usize> {
+    motion: Motion<W>,
+    brakes: [f64; W],
+    free_guides: [bool; W],
+    contacts: Contacts<W>,
+    h: f64,
+}
+
+/// Midpoint after turning and exchanging water, before contact search.
+#[must_use]
+pub struct Prepared<'a>(&'a mut Vehicle, Midpoint);
+
+/// Solved wheel loads awaiting delivery to their original road.
+#[must_use]
+pub struct Solved<'a>(&'a mut Vehicle, Delivery);
+
+// Keep all wheel sizes on the same work list without a heap allocation
+// per vehicle per substep. The solver still uses rows sized for exactly W wheels.
+macro_rules! stages {
+    ($($name:ident: $n:literal),*) => {
+        #[expect(clippy::large_enum_variant, reason = "keep midpoint dynamics inline on the serial path")]
+        enum Midpoint { $($name(Kick<$n>)),* }
+        #[expect(clippy::large_enum_variant, reason = "keep solved dynamics inline on the serial path")]
+        enum Delivery { $($name(Loads<$n>)),* }
+
+        impl FullStep<'_> {
+            /// Run turns, water and rider exchanges serially. Return None
+            /// after the last substep. Do not drop an unfinished midpoint.
+            pub fn prepare(&mut self, road: &mut impl Road) -> Option<Prepared<'_>> {
+                self.remaining = self.remaining.checked_sub(1)?;
+                let mid = match self.vehicle.wheels.len() {
+                    $($n => Midpoint::$name(self.vehicle.midpoint(
+                        self.h, self.controls, &self.build, self.driven, road,
+                    )),)*
+                    _ => unreachable!("unsupported wheel count"),
+                };
+                Some(Prepared(self.vehicle, mid))
+            }
+        }
+        impl<'a> Prepared<'a> {
+            /// Only this phase can run concurrently on disjoint ground.
+            /// The view must see the preceding water exchanges.
+            pub fn solve(self, road: &impl Road) -> Solved<'a> {
+                let delivery = match self.1 {
+                    $(Midpoint::$name(kick) => Delivery::$name(self.0.solve(kick, road))),*
+                };
+                Solved(self.0, delivery)
+            }
+        }
+        impl Solved<'_> {
+            /// In stable vehicle order, write wheel loads, update contact
+            /// memory and complete the second half of the drift.
+            pub fn deliver(self, road: &mut impl Road) {
+                match self.1 {
+                    $(Delivery::$name(loads) => self.0.deliver(loads, road)),*
+                }
+            }
+        }
+    };
+}
+stages!(One:1, Two:2, Three:3, Four:4, Six:6, Eight:8);
+
 impl Vehicle {
     pub fn step(&mut self, dt: f64, controls: Controls, ground: &mut impl Road) {
+        self.step_at(Detail::Full, dt, controls, ground);
+    }
+    /// Advance by elapsed seconds. Unsupported standing conditions keep full detail.
+    pub fn step_at(&mut self, detail: Detail, dt: f64, controls: Controls, ground: &mut impl Road) {
         if !dt.is_finite() || dt <= 0. {
             return;
         }
-        let mut controls = controls;
+        let decision = self.prepare(detail, dt, controls, ground);
+        self.finish(dt, decision, ground);
+    }
+
+    /// Far vehicles can read the same ground in parallel. A rejected step
+    /// keeps its processed controls so a pedal tap is counted only once.
+    pub(crate) fn prepare(
+        &mut self,
+        detail: Detail,
+        dt: f64,
+        mut controls: Controls,
+        ground: &impl Road,
+    ) -> Result<Reaction, Controls> {
         if !controls.steer.is_finite() {
             controls.steer = 0.;
         }
@@ -200,9 +309,59 @@ impl Vehicle {
             controls.throttle = 0.;
         }
         self.pedal.read(&mut controls, &self.build.aids, dt);
+        self.tyre = controls.tyre;
+        let reaction = if detail == Detail::Far && self.can_simplify() {
+            self.far(dt, controls, ground)
+        } else {
+            None
+        };
+        self.distant = reaction.is_some();
+        reaction.ok_or(controls)
+    }
+
+    pub(crate) fn finish(
+        &mut self,
+        dt: f64,
+        decision: Result<Reaction, Controls>,
+        ground: &mut impl Road,
+    ) {
+        let controls = match decision {
+            Ok(reaction) => return self.stamp(ground, dt, reaction),
+            Err(controls) => controls,
+        };
+        if let Some(mut tick) = self.start_full(dt, controls, ground) {
+            while let Some(mid) = tick.prepare(ground) {
+                mid.solve(ground).deliver(ground);
+            }
+        }
+    }
+
+    /// Start one full-detail tick for a group of independent vehicles.
+    /// Use the same local road frame throughout the tick. Only the vehicle
+    /// stays borrowed. An invalid interval is ignored and a test carriage
+    /// runs serially here. In either case there is no work left to return.
+    pub fn begin_full(
+        &mut self,
+        dt: f64,
+        controls: Controls,
+        ground: &mut impl Road,
+    ) -> Option<FullStep<'_>> {
+        if !dt.is_finite() || dt <= 0. {
+            return None;
+        }
+        let controls = self.prepare(Detail::Full, dt, controls, ground).err()?;
+        self.start_full(dt, controls, ground)
+    }
+
+    fn start_full(
+        &mut self,
+        dt: f64,
+        controls: Controls,
+        ground: &mut impl Road,
+    ) -> Option<FullStep<'_>> {
+        ground.support(self);
         let steps = (dt / MAX_STEP).ceil() as usize;
         let h = dt / steps as f64;
-        self.tyre = controls.tyre;
         if self.carriage.is_some() {
             let mut sum = [0.; 2];
             for _ in 0..steps {
@@ -214,64 +373,84 @@ impl Vehicle {
                 .as_mut()
                 .expect("no step takes the carriage away");
             [c.pull, c.torque] = sum.map(|v| v / dt);
-            return;
+            return None;
         }
         for w in &mut self.wheels {
             let way = &w.mount.spring;
             w.travel = w.travel.clamp(way.shortest, way.longest);
         }
         self.sync_wheels();
-        sized!(self, W => self.advance::<W>(h, steps, controls, ground));
+        self.gravity = ground.gravity();
+        sized!(self, W => {
+            let mut m = Motion::<W>::from_body(self);
+            m.stop_limits(self, self.travels());
+            m.store(self);
+        });
+        let driven = self
+            .build
+            .axles
+            .iter()
+            .filter(|a| a.pulls(controls.four_wheel_drive))
+            .flat_map(Axle::all)
+            .count()
+            .max(1) as f64;
+        Some(FullStep {
+            driven,
+            build: self.build.clone(),
+            vehicle: self,
+            controls,
+            h,
+            remaining: steps,
+        })
     }
-    fn advance<const W: usize>(
+
+    fn midpoint<const W: usize>(
         &mut self,
         h: f64,
-        steps: usize,
         controls: Controls,
+        build: &Build,
+        count: f64,
         ground: &mut impl Road,
-    ) {
-        let build = self.build.clone();
-        self.gravity = ground.gravity();
-        let mut m = Motion::<W>::from_body(self);
-        m.stop_limits(self, self.travels());
-        m.store(self);
+    ) -> Kick<W> {
         let pulled = |a: &&Axle| a.pulls(controls.four_wheel_drive);
         let driven = || build.axles.iter().filter(pulled).flat_map(Axle::all);
-        let count = driven().count().max(1) as f64;
-        for _ in 0..steps {
-            let hands = self.drives(controls);
-            let hands = match &build.rider {
-                Some(rider) => self.rides(rider, hands, ground, h),
-                None if controls.help.traction(&build.aids)
-                    && build.aids.limits_spin
-                    && hands.controls.throttle != 0. =>
-                {
-                    self.limit_spin(hands, driven())
-                }
-                None => hands,
-            };
-            let bites = h / build.aids.bites.max(h);
-            let pressed = f64::from(u8::from(hands.controls.brake));
-            self.braking += (pressed - self.braking).clamp(-bites, bites);
-            let mean = driven().map(|i| self.wheels[i].omega).sum::<f64>() / count;
-            let around = Around {
-                air: self.air,
-                // A switch turns the engine of a motorcycle off when it lies down.
-                drowns: self.fallen || self.drowns(ground),
-                walking_back: build.rider.is_some() && hands.controls.throttle < 0.,
-                eases: hands.eases,
-                bears: hands.bears,
-                wheels: mean,
-                dries: build.aids.dries,
-                idle_release: build.aids.idle_release,
-            };
-            self.power.step(hands.controls, around, h);
-            self.substep::<W>(h, hands, &build, ground);
-        }
+        let hands = self.drives(controls);
+        let hands = match &build.rider {
+            Some(rider) => self.rides(rider, hands, ground, h),
+            None if controls.help.traction(&build.aids)
+                && build.aids.limits_spin
+                && hands.controls.throttle != 0. =>
+            {
+                self.limit_spin(hands, driven())
+            }
+            None => hands,
+        };
+        let bites = h / build.aids.bites.max(h);
+        let pressed = f64::from(u8::from(hands.controls.brake));
+        self.braking += (pressed - self.braking).clamp(-bites, bites);
+        self.pressed = hands.controls.brake || hands.controls.handbrake;
+        let mean = driven().map(|i| self.wheels[i].omega).sum::<f64>() / count;
+        let around = Around {
+            air: self.air,
+            intake_flow: self.intake_flow(ground),
+            walking_back: build.rider.is_some() && hands.controls.throttle < 0.,
+            eases: hands.eases,
+            bears: hands.bears,
+            wheels: mean,
+            dries: build.aids.dries,
+            idle_release: build.aids.idle_release,
+            unhurried: controls.help.shifts(controls.keys, &build.aids),
+        };
+        self.power.step(hands.controls, around, h);
+        self.substep::<W>(h, hands, build, ground)
     }
     // Braking the faster half-shaft cannot catch two wheels spinning together.
     // Judge excess tread speed at each loaded patch, allowing for cornering.
-    fn limit_spin(&self, mut hands: Hands, driven: impl Iterator<Item = usize>) -> Hands {
+    pub(super) fn limit_spin(
+        &self,
+        mut hands: Hands,
+        driven: impl Iterator<Item = usize>,
+    ) -> Hands {
         let aids = self.build.aids;
         let direction = hands.controls.throttle.signum();
         let mut load = 0.;
@@ -301,27 +480,44 @@ impl Vehicle {
             hands.angle = (hands.angle + straight * aids.corrects * turn).clamp(-lock, lock);
         }
         if excess > load {
-            hands.eases = (2. - excess / load).max(0.);
-            hands.bears = torque * hands.eases;
+            [hands.eases, hands.bears] = traction(excess / load, torque);
         }
         hands
     }
-    /// Whether water stands where the engine draws its air.
-    fn drowns(&self, ground: &impl Road) -> bool {
+    /// Water through the submerged part of the air duct, m³/s. A splash
+    /// over a wheel or the tailpipe alone cannot reach this point.
+    fn intake_flow(&self, ground: &impl Road) -> f64 {
         let intake = rotate(self.orientation, self.build.body.intake);
         let [x, y, z] = add(self.position, intake);
         let s = ground.sample(x, z);
-        s.water_depth > 0. && y < s.height + s.water_depth + ground.wave(x, z).height
+        if s.water_depth <= 0. {
+            return 0.;
+        }
+        let head = s.height + s.water_depth + ground.wave(x, z).height - y;
+        if head <= 0. {
+            return 0.;
+        }
+        // Torricelli at the centre of the wetted opening. Estimate a
+        // 70 × 60 mm duct with a sharp-edged entrance (Cd ≈ 0.62).
+        let height = head.min(0.06);
+        0.62 * 0.07 * height * (2. * self.gravity * (head - 0.5 * height)).sqrt()
     }
     /// What somebody at the wheel does with what is asked of them.
-    fn drives(&self, mut controls: Controls) -> Hands {
+    pub(super) fn drives(&self, mut controls: Controls) -> Hands {
         let ahead = dot(self.velocity, self.forward());
         // Nobody throws a gearbox into reverse on the move. In the air there is no move.
         let rolls = self.wheels.iter().any(|w| w.grounded);
         let against = controls.throttle * ahead < 0.;
         let back = rolls && against && ahead.abs() > self.build.aids.turns_back;
-        if back {
+        if back && self.build.rider.is_some() {
+            // Who balances takes both brakes, and as much of them as the front wheel holds.
             (controls.throttle, controls.brake) = (0., true);
+        } else if back && controls.throttle < 0. {
+            // The pedal for the way back holds the rear axle until it nearly stands.
+            (controls.throttle, controls.handbrake) = (0., true);
+        } else if back {
+            // The brakes help an engine that pulls against the roll.
+            controls.brake = true;
         }
         // The way that the front of it goes.
         let arm = rotate(self.orientation, [0., 0., self.build.mounts[0].at[2]]);
@@ -354,7 +550,7 @@ impl Vehicle {
         hands: Hands,
         build: &Build,
         ground: &mut impl Road,
-    ) {
+    ) -> Kick<W> {
         let input = hands.controls;
         // Drift-kick-drift. All reactions act on the common midpoint
         // geometry, so a resting support has zero translational drift.
@@ -383,6 +579,24 @@ impl Vehicle {
             let turn = scale(self.forward(), hands.leans);
             motion.impulse(&body_row([0.; 3], inverse(self.orientation, turn)));
         }
+        Kick {
+            motion,
+            brakes,
+            free_guides,
+            input,
+            h,
+        }
+    }
+
+    fn solve<const W: usize>(&mut self, kick: Kick<W>, ground: &impl Road) -> Loads<W> {
+        let Kick {
+            mut motion,
+            mut brakes,
+            free_guides,
+            input,
+            h,
+        } = kick;
+        let build = &self.build;
         let shafts: [Row<W>; W] = from_fn(|i| spin_row(i, &self.wheels[i]));
         let pulls = |a: &&Axle| a.pulls(input.four_wheel_drive);
         // A transfer case without a differential gives all driven axles one speed.
@@ -408,7 +622,7 @@ impl Vehicle {
                 motion.impulse(&travel_row(i, w).map(|x| x * h * force));
             }
         }
-        let mut contacts = super::contact::Contacts::build(self, &motion, &initial, ground, h);
+        let mut contacts = Contacts::build(self, &motion, &initial, ground, h);
         contacts.recall(&mut motion, self, h);
         let forward = dot(self.velocity, rotate(self.orientation, Z));
         let mut guides: [Guide<W>; W] = from_fn(|i| {
@@ -484,9 +698,25 @@ impl Vehicle {
         for (b, g) in brakes.iter_mut().zip(&guides) {
             *b = (*b - g.shaft.impulse.abs()).max(0.);
         }
+        Loads {
+            motion,
+            contacts,
+            brakes,
+            free_guides,
+            h,
+        }
+    }
+
+    fn deliver<const W: usize>(&mut self, loads: Loads<W>, ground: &mut impl Road) {
+        let Loads {
+            motion,
+            contacts,
+            mut brakes,
+            free_guides,
+            h,
+        } = loads;
         contacts.send(&motion, self, ground, h);
         motion.store(self);
-        self.exchange_stock::<W>(ground, h);
         self.drift(0.5 * h, &mut brakes, free_guides);
     }
     /// Turn the wheels towards an angle of the steering, and say how all of it moves

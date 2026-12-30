@@ -9,6 +9,7 @@ struct Flat {
     lies: Stock,
     ends: f64,
     water: f64,
+    flow: Vec3,
     /// kg that came less those that went, on the ground and on the road.
     books: [[f64; STUFFS]; 2],
 }
@@ -26,6 +27,7 @@ impl Flat {
             lies,
             ends: 1e9,
             water: f64::NEG_INFINITY,
+            flow: [0.; 3],
             books: [[0.; STUFFS]; 2],
         }
     }
@@ -41,7 +43,7 @@ impl Bed for Flat {
         Some(Under {
             ground: -at[1],
             water: self.water - at[1],
-            flow: [0.; 3],
+            flow: self.flow,
             murk: [0.; 4],
         })
     }
@@ -244,6 +246,52 @@ fn water_washes_and_wets() {
     assert!((coat.kg() - brought + pond.sum() + thrown).abs() < 1e-6);
 }
 
+/// Walking through a shallow puddle washes mud off a rubber boot while conserving mass.
+#[test]
+fn walking_through_a_puddle_washes_boots() {
+    let mut puddle = Flat {
+        water: 0.12,
+        ..Flat::soil(Stuff::Sand, 0.)
+    };
+    let mut boot = Coat::new(
+        surface(&Mesh::block([0.11, 0.14, 0.30], 0.04), 0.02),
+        Base::RUBBER,
+    );
+    boot.spread(Stuff::Mud, 1.2, 0.5, |p| p[1] < 0.02);
+    boot.spread(Stuff::Water, 0.4, 1., |p| p[1] < 0.02);
+    let mud_before = boot.by_stuff()[Stuff::Mud as usize];
+    let brought = boot.kg();
+    let mut gone = vec![];
+    let dt = 1. / 60.;
+    // 4 seconds of walking steps through a 12 cm puddle at ~1.5 m/s.
+    for i in 0..240 {
+        let t = f64::from(i) * dt;
+        let step_y = 0.08 + 0.06 * (t * std::f64::consts::TAU * 1.5).sin().max(0.);
+        let step_vy = if (t * std::f64::consts::TAU * 1.5).sin() > 0. {
+            0.06 * std::f64::consts::TAU * 1.5 * (t * std::f64::consts::TAU * 1.5).cos()
+        } else {
+            0.
+        };
+        let motion = Motion {
+            at: [0., step_y, 1.5 * t],
+            velocity: [0., step_vy, 1.5],
+            ..Motion::default()
+        };
+        dip(&mut boot, &motion, &mut puddle, dt);
+        boot.step(&motion, &DAMP, dt, &mut gone);
+    }
+    let mud_after = boot.by_stuff()[Stuff::Mud as usize];
+    let thrown: f64 = gone.iter().map(Piece::kg).sum();
+    assert!(
+        mud_after < 0.4 * mud_before,
+        "puddle should wash muddy boots: before={mud_before:.4} kg, after={mud_after:.4} kg"
+    );
+    assert!(
+        (boot.kg() - brought + puddle.sum() + thrown).abs() < 1e-6,
+        "mass conservation failed during puddle wash"
+    );
+}
+
 /// A wheel that rolls on this ground for some seconds: what it throws in kg/s, and what it
 /// carries in kg.
 fn rolls(ground: Flat, speed: f64) -> [f64; 2] {
@@ -284,4 +332,289 @@ fn a_wheel_is_no_conveyor_belt() {
     println!("mud at 3, 12 and 22 m/s: {slow:.2?} {usual:.2?} {fast:.2?}, kg/s and kg");
     assert!(slow[1] > 2. * usual[1] && usual[1] > fast[1] && usual[1] > 0.3);
     assert!((0.1..6.).contains(&usual[0]) && fast[0] > usual[0] && fast[0] < 20.);
+}
+
+#[test]
+fn a_shoreline_stops_at_the_last_wet_spot() {
+    struct Shore(Flat);
+    impl Bed for Shore {
+        fn under(&self, at: Vec3) -> Option<Under> {
+            let mut u = self.0.under(at)?;
+            if self.0.side(at) == 1 {
+                u.water = f64::NEG_INFINITY;
+            }
+            Some(u)
+        }
+        fn top(&self, at: Vec3, deep: f32) -> (Stock, f32) {
+            self.0.top(at, deep)
+        }
+        fn take(&mut self, at: Vec3, kg: [f64; STUFFS]) -> [f64; STUFFS] {
+            self.0.take(at, kg)
+        }
+        fn give(&mut self, at: Vec3, v: Vec3, kg: [f64; STUFFS]) {
+            self.0.give(at, v, kg);
+        }
+    }
+    let mut pond = Shore(Flat {
+        water: 1.,
+        ends: -0.013,
+        ..Flat::soil(Stuff::Sand, 0.)
+    });
+    let mesh = Mesh::block([0.35; 3], 0.1);
+    let mut coat = Coat::new(surface(&mesh, 0.02), Base::PAINT);
+    for y in [0.55, 1.4] {
+        dip(
+            &mut coat,
+            &Motion {
+                at: [0., y, 0.],
+                velocity: [0., 1., 0.],
+                ..Motion::default()
+            },
+            &mut pond,
+            1. / 60.,
+        );
+    }
+    assert!(coat.kg() > 0.002);
+    assert_eq!(on(&coat, |s| f64::from(s.at[2]) > pond.0.ends)[0], 0.);
+    assert_eq!(pond.0.books[1][Stuff::Water as usize], 0.);
+    assert!((coat.kg() + pond.0.sum()).abs() < 1e-9);
+}
+
+#[test]
+fn crossing_the_waterline_again_only_tops_up_the_film() {
+    let mut pond = Flat {
+        water: 1.,
+        ..Flat::soil(Stuff::Sand, 0.)
+    };
+    let mut coat = Coat::new(surface(&Mesh::block([0.24; 3], 0.1), 0.02), Base::PAINT);
+    let mut first = 0.;
+    for pass in 0..8 {
+        for y in [0.5, 1.5] {
+            let motion = Motion {
+                at: [0., y, 0.],
+                velocity: [6., 0.9, 0.],
+                ..Motion::default()
+            };
+            dip(&mut coat, &motion, &mut pond, 1. / 30.);
+        }
+        if pass == 0 {
+            first = coat.kg();
+        }
+    }
+    let film = first / coat.surface().area();
+    assert!((0.04..0.23).contains(&film), "{film} kg per square metre");
+    assert!(coat.kg() <= first * 1.02, "{first} to {} kg", coat.kg());
+    assert!((coat.kg() + pond.sum()).abs() < 1e-9);
+}
+
+#[test]
+fn moving_out_of_a_pond_releases_the_drying_mask() {
+    let mut pond = Flat {
+        water: 1.,
+        ..Flat::soil(Stuff::Sand, 0.)
+    };
+    let mut coat = Coat::new(surface(&Mesh::block([0.24; 3], 0.1), 0.02), Base::PAINT);
+    coat.spread(Stuff::Water, 0.03, 1., |_| true);
+    let motion = Motion {
+        at: [0., 0.5, 0.],
+        ..Motion::default()
+    };
+    dip(&mut coat, &motion, &mut pond, 1. / 60.);
+    let dry = Air {
+        humidity: 0.2,
+        wind: [10., 0., 0.],
+        sun: 400.,
+        ..DAMP
+    };
+    let mut gone = vec![];
+    for _ in 0..60 {
+        coat.step(&motion, &dry, 1. / 60., &mut gone);
+    }
+    assert_eq!(coat.dried(), 0);
+    assert!(gone.is_empty());
+    coat.moved();
+    let motion = Motion {
+        at: [0., 3., 0.],
+        ..Motion::default()
+    };
+    dip(&mut coat, &motion, &mut pond, 1. / 60.);
+    for _ in 0..300 {
+        coat.step(&motion, &dry, 1. / 60., &mut gone);
+    }
+    assert!(coat.dried() > 0, "a moved coat dried nothing");
+}
+
+/// Wet a clean plate slowly enough for the retained drops to dominate.
+#[test]
+fn clean_glass_holds_less_than_paint_or_trim() {
+    let panel = surface(&Mesh::block([0.4, 0.5, 0.015], 0.1), 0.01);
+    let retained = |base| {
+        let mut pond = Flat {
+            water: 1.,
+            ..Flat::soil(Stuff::Sand, 0.)
+        };
+        let mut c = Coat::new(panel.clone(), base);
+        for y in [0.5, 1.5] {
+            dip(
+                &mut c,
+                &Motion {
+                    at: [0., y, 0.],
+                    ..Motion::default()
+                },
+                &mut pond,
+                1. / 60.,
+            );
+        }
+        let side = |s: &Spot| s.out[2].abs() > 0.99;
+        let area = panel
+            .spots
+            .iter()
+            .filter(|s| side(s))
+            .map(|s| f64::from(s.area))
+            .sum::<f64>();
+        assert!((c.kg() + pond.sum()).abs() < 1e-9);
+        1000. * on(&c, side)[0] / area
+    };
+    let [glass, paint, rubber, steel] =
+        [Base::GLASS, Base::PAINT, Base::RUBBER, Base::STEEL].map(retained);
+    println!(
+        "vertical panel g/m² glass {glass:.2}, paint {paint:.2}, tyre {rubber:.2}, steel {steel:.2}"
+    );
+    assert!((25.0..36.0).contains(&glass));
+    assert!((40.0..78.0).contains(&paint));
+    assert!((55.0..100.0).contains(&rubber));
+    assert!((36.0..80.0).contains(&steel));
+}
+
+/// A tyre resting in a steady current still sees its entire duration.
+/// Wear at the same relative speed must match a tyre drawn through still water.
+#[test]
+fn the_current_takes_its_share_even_when_the_tyre_rests() {
+    let panel = surface(&Mesh::block([0.22, 0.18, 0.09], 0.07), 0.02);
+    for rate in [30, 60, 144] {
+        let mut losses = vec![];
+        for speed in [0., 1.] {
+            let mut pond = Flat {
+                water: 1.,
+                flow: [speed - 1., 0., 0.],
+                ..Flat::soil(Stuff::Sand, 0.)
+            };
+            let mut coat = Coat::new(panel.clone(), Base::RUBBER);
+            coat.spread(Stuff::Mud, 1., 0.5, |_| true);
+            let before = coat.kg();
+            let motion = Motion {
+                at: [0., 0.5, 0.],
+                velocity: [speed, 0., 0.],
+                ..Motion::default()
+            };
+            let dt = 1. / f64::from(rate);
+            for _ in 0..4 * rate {
+                dip(&mut coat, &motion, &mut pond, dt);
+            }
+            let left = coat.by_stuff()[Stuff::Mud as usize];
+            assert!((coat.kg() - before + pond.sum()).abs() < 1e-6);
+            losses.push(1. - left / before);
+        }
+        println!(
+            "{rate} Hz current wore {:.1}%, moving tyre {:.1}%",
+            100. * losses[0],
+            100. * losses[1]
+        );
+        assert!(losses[0] > 0.4 && (losses[0] - losses[1]).abs() < 0.04);
+    }
+}
+
+#[test]
+fn a_gentle_current_picks_up_sand_before_clay_or_gravel() {
+    let panel = surface(&Mesh::block([0.22, 0.18, 0.09], 0.07), 0.02);
+    for rate in [30, 60, 144] {
+        let losses = [Stuff::Sand, Stuff::Mud, Stuff::Gravel].map(|stuff| {
+            let mut pond = Flat {
+                water: 1.,
+                ..Flat::soil(Stuff::Sand, 0.)
+            };
+            let mut coat = Coat::new(panel.clone(), Base::RUBBER);
+            coat.spread(stuff, 1., 0.5, |_| true);
+            let before = coat.kg();
+            let motion = Motion {
+                at: [0., 0.5, 0.],
+                velocity: [0.12, 0., 0.],
+                ..Motion::default()
+            };
+            for _ in 0..rate {
+                dip(&mut coat, &motion, &mut pond, 1. / f64::from(rate));
+            }
+            assert!((coat.kg() - before + pond.sum()).abs() < 1e-6);
+            1. - coat.by_stuff()[stuff as usize] / before
+        });
+        // 1.83 Pa over a thin exposed layer. The single-grain pick-up
+        // law for 0.85 mm sand gives 0.55 kg/m²/s. Gravel stays put.
+        println!("{rate} Hz grain losses {losses:.5?}");
+        assert!((0.52..0.58).contains(&losses[0]));
+        assert!(losses[1] < 0.002 && losses[2] < 0.0001);
+    }
+}
+
+/// At a diagonal a pickup's horizontal box can cover more than four
+/// thousand cells even though only one narrow channel holds water.
+#[test]
+fn one_wet_row_survives_a_wide_sweep() {
+    struct Channel {
+        bed: Flat,
+        grid: Option<f64>,
+    }
+    impl Bed for Channel {
+        fn grid(&self) -> Option<(f64, [f64; 2])> {
+            self.grid.map(|side| (side, [0.; 2]))
+        }
+        fn under(&self, at: Vec3) -> Option<Under> {
+            let mut u = self.bed.under(at)?;
+            if !(0.07..0.14).contains(&at[2]) {
+                u.water = f64::NEG_INFINITY;
+            }
+            Some(u)
+        }
+        fn top(&self, at: Vec3, deep: f32) -> (Stock, f32) {
+            self.bed.top(at, deep)
+        }
+        fn take(&mut self, at: Vec3, kg: [f64; STUFFS]) -> [f64; STUFFS] {
+            assert!((0.07..0.14).contains(&at[2]), "{at:?}");
+            self.bed.take(at, kg)
+        }
+        fn give(&mut self, at: Vec3, v: Vec3, kg: [f64; STUFFS]) {
+            self.bed.give(at, v, kg);
+        }
+    }
+    let skin = surface(&Mesh::block([5., 0.08, 5.], 0.5), 0.039);
+    // Exercise both the shared read-only scan and direct spot queries.
+    assert!(skin.tiles() >= 384);
+    let picked_up = |grid| {
+        let mut coat = Coat::new(skin.clone(), Base::PAINT);
+        let mut pond = Channel {
+            bed: Flat {
+                water: 0.6,
+                ..Flat::soil(Stuff::Sand, 0.)
+            },
+            grid,
+        };
+        for y in [0.45, 0.85] {
+            let motion = Motion {
+                at: [0., y, 0.],
+                velocity: [0., 1., 0.],
+                ..Motion::default()
+            };
+            dip(&mut coat, &motion, &mut pond, 1. / 60.);
+        }
+        assert!(coat.kg() > 0.002, "missed the channel at {grid:?} m");
+        assert_eq!(
+            on(&coat, |s| !(0.07..0.14).contains(&f64::from(s.at[2])))[0],
+            0.
+        );
+        assert!((coat.kg() + pond.bed.sum()).abs() < 1e-9);
+        state::encode(&coat).expect("coat state")
+    };
+    let exact = picked_up(None);
+    assert!(picked_up(Some(0.07)) == exact);
+    // Even when the fine grid exceeds the scratch budget.
+    assert!(picked_up(Some(0.01)) == exact);
 }

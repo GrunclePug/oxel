@@ -43,11 +43,16 @@ fn dug(slip: f64) -> f64 {
 /// Turnage 1975, AFWL-TR-74-315, table II). The factor is fitted to the angles at which a
 /// braked rigid wheel met loose dry sand at 5 to 74 % of skid (AD0451678, 1964, figures 27 to
 /// 37). They are read to some 1.5 degrees, which gives 4 to 5. The nearly locked pneumatic
-/// tyre in table II still sinks farther. Keep the mean through the measured arc
-/// angles. Fit the last part of the wedge to that tyre on the denser bed.
+/// tyre in table II still sinks farther. Beyond the last measured arc,
+/// interpolate to the full wedge. Its size at lock already accounts for
+/// the skid over the whole arc. The loose-bed fit gives six times the
+/// rolling depth. Fit the packed endpoint to both drag and sinkage of
+/// the pneumatic tyre at 94% skid in table II, test 7.
 fn shoved(skid: f64, packed: f64) -> f64 {
-    let locking = ((skid - 0.74) / (1. - 0.74)).max(0.);
-    1. + (4.5 + (0.5 + 0.25 * packed) * locking) * skid * skid
+    const LAST: f64 = 0.74;
+    let sliding = skid.min(LAST);
+    let locking = (skid - sliding) / (1. - LAST);
+    lerp(1. + 4.5 * sliding * sliding, 6. + packed, locking)
 }
 
 /// Dry sand carries a wheel better at speed. The sand number of the same pull at
@@ -156,14 +161,17 @@ impl Footing {
         if drives { whole.min(self.most) } else { whole }
     }
     fn towards(self, b: Self, t: f64) -> Self {
+        self.between(b, t, t)
+    }
+    fn between(self, b: Self, t: f64, depth: f64) -> Self {
         Self {
             grip: lerp(self.grip, b.grip, t),
             drag: lerp(self.drag, b.drag, t),
             deeper: lerp(self.deeper, b.deeper, t),
             most: lerp(self.most, b.most, t),
-            sinkage: lerp(self.sinkage, b.sinkage, t),
-            first: lerp(self.first, b.first, t),
-            dragged: lerp(self.dragged, b.dragged, t),
+            sinkage: lerp(self.sinkage, b.sinkage, depth),
+            first: lerp(self.first, b.first, depth),
+            dragged: lerp(self.dragged, b.dragged, depth),
         }
     }
 }
@@ -238,8 +246,20 @@ impl Track {
         let k = SLIPS
             .partition_point(|&s| s < slip)
             .clamp(1, SLIPS.len() - 1);
-        let t = (slip - SLIPS[k - 1]) / (SLIPS[k] - SLIPS[k - 1]);
-        let [low, high] = [&rows[0].1, &rows[1].1].map(|r| r[k - 1].towards(r[k], t));
+        let (a, b) = (SLIPS[k - 1], SLIPS[k]);
+        let t = (slip - a) / (b - a);
+        // Shear is tabulated against slip. For a braked wheel interpolate
+        // the depths against the volume the tread shoves ahead of it.
+        // Linear interpolation in skid overestimates that quadratic rise,
+        // most noticeably under light braking on a ribbed road tyre.
+        let depth = if braked {
+            let packed = self.bed.sand * self.bed.packing;
+            let from = shoved(a, packed);
+            (shoved(slip, packed) - from) / (shoved(b, packed) - from)
+        } else {
+            t
+        };
+        let [low, high] = [&rows[0].1, &rows[1].1].map(|r| r[k - 1].between(r[k], t, depth));
         low.towards(high, load / f64::from(octave).exp2() - 1.)
     }
 
@@ -368,5 +388,69 @@ impl Track {
         });
         let most = row[DEAREST].drag + row[DEAREST].deeper;
         row.map(|f| Footing { most, ..f })
+    }
+}
+
+impl Bed {
+    /// One representative arc for an axle. Integrate the same pressure
+    /// distribution at two Gauss stations instead of tabulating every slip
+    /// and load. The average shear displacement sets the elastic slip
+    /// needed to mobilise the available pull.
+    pub(super) fn axle(self, t: &Tyre, load: f64, speed: f64, slip: f64) -> [f64; 4] {
+        let radius = t.radius;
+        let chord = |d: f64| {
+            let y = d.min(radius);
+            (y * (2. * radius - y)).sqrt()
+        };
+        let give = (load / t.stiffness).min(0.5 * radius);
+        let back = chord(give);
+        let pressure = self.pressure * (1. + self.sand * (hurried(speed) - 1.));
+        let point = 0.5 / 3_f64.sqrt();
+        let stations = [0.5 - point, 0.5 + point];
+        let shares = stations.map(|u| (1. - lerp(peak(0.), 1., u).powi(2)).powf(self.exponent));
+        let total = shares[0] + shares[1];
+        let length = 2. * load / (t.width * pressure * total);
+        let mut first = self.sinkage;
+        for _ in 0..2 {
+            let front = chord(first + give);
+            let slope =
+                self.exponent + first * (radius - first - give).max(0.) / (front * (front + back));
+            first = (first
+                * (length / (front + back) * (self.sinkage / first).powf(self.exponent))
+                    .powf(1. / slope))
+            .min(radius);
+        }
+        let packed = self.packing * self.sand;
+        let digs = if slip < 0. {
+            shoved(-slip, packed)
+        } else {
+            dug(slip)
+        };
+        let mut depth = deeper(self.rut, first) * lerp(1., digs, ASIDE);
+        if packed > 0. {
+            let diameter = 2. * radius;
+            let number = lerp(2.17e6, 3.42e6, self.packing) * (t.width * diameter).powf(1.5) / load;
+            let sunk = deeper(self.rut, diameter * 0.16 * (-number / 10.5).exp());
+            depth -=
+                (depth - sunk).max(0.) * packed * (1. - slip.abs() / SLIPS[DEAREST - 1]).max(0.);
+        }
+        let front = chord(depth + give);
+        let span = front + back;
+        let edge = peak(slip.abs()) * front;
+        let mut mean = 0.;
+        for (u, p) in stations.into_iter().zip(shares) {
+            mean += p
+                * ((front - edge) * lerp(edge, front, u)
+                    + (edge + back) * lerp(edge, -back, u).max(0.));
+        }
+        mean /= span * total;
+        let drag = 2. * depth * mean / (front * front);
+        // Only part of the loosened layer stays behind in a rut,
+        // but all of it contributes to shear along the tread.
+        let dragged = (deeper(self.rut, first) * digs).min(radius);
+        let bearing = chord(dragged + give) + back;
+        let grip = self.friction + self.cohesion * t.width * bearing / load;
+        let displacement = (self.shear[0] + self.shear[1] * first).max(1e-4);
+        [grip, drag, depth, displacement / (front - mean).max(1e-4)]
     }
 }

@@ -65,7 +65,7 @@ fn push(terrain: &mut impl WaterDomain, p: &Patch, pushed: &mut Vec<Before>) {
         if w > 0.
             && terrain
                 .water_cell(x, z)
-                .is_some_and(|(c, _)| c.water.depth > 0.)
+                .is_some_and(|(c, _)| submerged(c, p.measured_inflow))
         {
             weight += w;
         }
@@ -80,7 +80,7 @@ fn push(terrain: &mut impl WaterDomain, p: &Patch, pushed: &mut Vec<Before>) {
         let Some((c, area)) = terrain.water_cell(x, z) else {
             continue;
         };
-        if c.water.depth <= 0. {
+        if !submerged(c, p.measured_inflow) {
             continue;
         }
         let was = c.standing();
@@ -103,6 +103,11 @@ fn push(terrain: &mut impl WaterDomain, p: &Patch, pushed: &mut Vec<Before>) {
             Some(old) if was.body > 0. => old + (level - old) * (added / c.displacement),
             _ => level,
         });
+        // The pressure correction has already been applied when a
+        // bank blocks the gauges. Such columns never enter the sum.
+        if !p.measured_inflow {
+            continue;
+        }
         let whole = grid.is_some_and(|g| (g[2] * g[2] - area).abs() < 1e-12 * area);
         if whole && !pushed.iter().any(|p| p.is_at(x, z, area.sqrt())) {
             pushed.push(Before { x, z, was });

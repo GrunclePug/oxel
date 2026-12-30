@@ -119,6 +119,11 @@ impl Stirred {
     pub fn race(&mut self) -> &Race {
         &self.moving.here().race
     }
+    /// How many tiles may stay on after the next step. Surplus tiles
+    /// deliver their water, foam and impulse as at any other end.
+    pub fn keep(&mut self, tiles: usize) {
+        self.moving.here().race.limit = tiles.clamp(1, crate::race::MOST);
+    }
     /// Where the coordinates of the race count from.
     pub fn origin(&self) -> Location {
         self.origin
@@ -135,6 +140,21 @@ impl Stirred {
             throws: self.throws,
             ..Self::new()
         };
+    }
+    /// Close the race when its owner moves out of detail. Give the tiles
+    /// back as at their normal end. Spray still waiting here stays in the
+    /// water, carrying its horizontal impulse into the deep.
+    pub fn finish(&mut self, ground: &mut dyn Ground, base: Location) {
+        let race = &mut self.moving.here().race;
+        race.water.end(&race.water.map.live.clone());
+        for t in race.take_thrown() {
+            for k in [0, 2] {
+                self.deep[k] += t.velocity[k] * t.volume * RHO;
+            }
+        }
+        let over = race.take_over();
+        self.hand_on(over, ground, self.origin.relative_to(base));
+        self.clear();
     }
     /// Hands on what the last tick has stirred, and lets the water move on by `dt`
     /// seconds. `ground` counts in metres from `base`, and `wave` tells how much higher

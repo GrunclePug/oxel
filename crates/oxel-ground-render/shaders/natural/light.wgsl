@@ -44,8 +44,22 @@ fn style_light(m:Material, p:vec3f, n:vec3f, visibility:f32, env:vec3f) -> vec3f
     // Only what is smooth shows clouds.
     var seen=style_sky(reflection);
     if r<0.5 { seen=mix(sky_smeared(p,reflection,r*r),seen,smoothstep(0.3,0.5,r)); }
+    // On saturated mud a thin film lies over rough grains. Keep their
+    // broad specular lobe and change just what its glossy fraction sees.
+    let gloss=max(1.-smoothstep(0.22,0.5,r),smoothstep(0.4,0.9,m.film));
+    if path_gloss && m.coat<=0. && gloss>0. {
+        let returned=mirror_light(p,m.outer,reflection,seen);
+        seen=mix(seen,returned,gloss);
+    }
     let spec_light=mix(seen,env*0.318309886,r);
     let indirect=env*albedo*(1.-metal)*(1.-reflectance)*0.318309886;
+    if path_share > 0. {
+        // Ray visibility replaces ambient occlusion. Local and solar
+        // light must not be dimmed a second time by the sky aperture.
+        path_weight = path_share*(1.-metal)*(1.-reflectance);
+        let sun_diffuse=diffuse*nl*visibility*frame.sun.w*frame.insolation.xyz;
+        return direct - path_share*sun_diffuse + indirect*(1.-path_share) + spec_light*reflectance;
+    }
     return direct + indirect + spec_light*reflectance;
 }
 

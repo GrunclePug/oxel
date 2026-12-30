@@ -1,5 +1,6 @@
 //! The rig owns both ends of one authenticated connection. Every frame goes
 //! through Quinn before a simulated delivery time is attached to it.
+pub mod local;
 use crate::Identity;
 use crate::loopback::MAX;
 use quinn::{ClientConfig, Connection, Endpoint, ServerConfig, TransportConfig};

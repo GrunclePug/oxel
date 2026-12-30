@@ -160,6 +160,56 @@ struct Place {
     fade: [f32; 3],
 }
 
+/// Most places have no planet. Keep the module for that first trip instead of
+/// compiling six atmosphere and land variants for every map. Offline renders
+/// prepare them up front, so validating a style still visits all entry points.
+pub(crate) enum Distant {
+    Unseen(ShaderModule),
+    Preparing(Option<std::thread::JoinHandle<Pipelines>>),
+    Ready(Box<Pipelines>),
+}
+
+impl Distant {
+    pub fn new(gpu: &Gpu, module: &ShaderModule, scene: &BindGroupLayout) -> Self {
+        if gpu.window {
+            Self::Unseen(module.clone())
+        } else {
+            Self::Ready(Box::new(Pipelines::new(&gpu.device, module, scene)))
+        }
+    }
+
+    pub fn visit(&mut self, gpu: &Gpu, scene: &BindGroupLayout, wait: bool) {
+        if let Self::Unseen(module) = self {
+            let (module, scene, gpu) = (module.clone(), scene.clone(), gpu.beside());
+            gpu.compiling.expect(1);
+            *self = Self::Preparing(Some(
+                std::thread::Builder::new()
+                    .name("planet shaders".into())
+                    .stack_size(8 << 20)
+                    .spawn(move || {
+                        gpu.compiling
+                            .one(|| Pipelines::new(&gpu.device, &module, &scene))
+                    })
+                    .expect("the system refused a thread"),
+            ));
+        }
+        if let Self::Preparing(slot) = self
+            && let Some(job) = slot.take_if(|job| wait || job.is_finished())
+        {
+            *self = Self::Ready(Box::new(
+                job.join().unwrap_or_else(|p| std::panic::resume_unwind(p)),
+            ));
+        }
+    }
+
+    pub fn get(&self) -> Option<&Pipelines> {
+        match self {
+            Self::Ready(pipelines) => Some(pipelines),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) struct Pipelines {
     land: RenderPipeline,
     land_gbuf: RenderPipeline,
@@ -921,7 +971,7 @@ mod tests {
                 yaw: 0.,
                 pitch: 0.6,
                 range: height / 0.6f64.sin(),
-                ..crate::camera::Orbit::chase(Default::default())
+                ..crate::camera::Orbit::default()
             };
             let globe = Globe {
                 skin: &self.skin,
@@ -1143,7 +1193,7 @@ mod tests {
             yaw: 0.,
             pitch: 0.3,
             range: height / 0.3f64.sin(),
-            ..crate::camera::Orbit::chase(Default::default())
+            ..crate::camera::Orbit::default()
         };
         let globe = Globe {
             skin: &skin,

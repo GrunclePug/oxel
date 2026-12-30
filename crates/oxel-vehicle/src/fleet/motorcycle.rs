@@ -24,6 +24,7 @@ const RAKE: f64 = 26.5;
 const TRAIL: f64 = 0.139;
 
 const FRONT: Tyre = Tyre {
+    design: TreadDesign::AdventureFront,
     radius: 0.345,
     width: 0.09,
     // The crown is a circle of 5 cm, so it rolls over from one side to the other.
@@ -47,6 +48,7 @@ const FRONT: Tyre = Tyre {
     loss: 0.02,
 };
 const REAR: Tyre = Tyre {
+    design: TreadDesign::AdventureRear,
     radius: 0.335,
     width: 0.15,
     core: 0.26,

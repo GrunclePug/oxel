@@ -7,7 +7,7 @@ use oxel_systems::{GRAVITY, math::*};
 use std::f64::consts::{PI, TAU};
 
 /// The body of somebody who fell.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Fall {
     /// From upright and facing +Z, and rad/s about the axes of the world.
     pub turn: Quat,
@@ -21,7 +21,7 @@ pub(crate) struct Fall {
 }
 
 /// Getting up: from where, to which place for the soles, and which way to face.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Rise {
     pub time: f64,
     /// Seconds that all of it takes.
@@ -146,7 +146,13 @@ impl Fall {
 impl Person {
     /// Moments of inertia of the whole body about its own axes to the left, up and ahead.
     pub fn inertia(&self) -> Vec3 {
-        GYRATION.map(|r| self.mass() * r * r)
+        let base = self.build.mass + self.build.load;
+        let extra = if self.coat_inertia == [0.; 3] {
+            GYRATION.map(|r| self.coat_kg * r * r)
+        } else {
+            self.coat_inertia
+        };
+        std::array::from_fn(|i| base * GYRATION[i] * GYRATION[i] + extra[i].max(0.))
     }
     /// The turn of the whole body of somebody who swims.
     pub fn floats(&self) -> Option<Quat> {

@@ -257,7 +257,9 @@ fn steering_brake_and_reverse_taps_survive_only_until_the_next_tick() {
             .collect(),
     );
     let counter = d.advance().unwrap();
-    assert_eq!((counter.steer, counter.throttle), (0., 0.));
+    // Gas against the rear brake. Left and right cancel.
+    assert_eq!((counter.steer, counter.throttle), (0., 1.));
+    assert!(counter.handbrake && !counter.brake);
 }
 #[test]
 fn reset_focus_loss_and_pause_drop_pending_taps() {
@@ -530,8 +532,8 @@ fn weather_passes_when_the_player_asks_for_it() {
         "{noon:?}"
     );
     assert!(test.field.world.sky().is_some() && test.game.light().day.unwrap().sun[1] > 0.3);
-    // Its snow does not melt on the days around.
-    assert!(noon.celsius < -2., "{noon:?}");
+    // At the ford the last spring snow thaws during the day.
+    assert!(noon.celsius > 0. && noon.snow == 0., "{noon:?}");
     // Near the left end of the third row: after midnight.
     click(&mut test, 254., 190.);
     assert!(
@@ -544,6 +546,43 @@ fn weather_passes_when_the_player_asks_for_it() {
     assert!(test.game.light().day.is_none() && test.field.world.sky().is_none());
     assert_eq!(test.field.world.wind(), test.game.desk.map.wind);
 }
+#[test]
+fn board_the_skiff_from_the_jetty_and_fill_the_spare_seats() {
+    let mut d = Driver::with(&["--map", "lake", "--site", "slip", "--craft", "skiff"]);
+    let step = |d: &mut Driver, events| {
+        d.input(events);
+        d.advance();
+        d.show();
+    };
+    step(&mut d, vec![]);
+    assert_eq!(d.game.here().seated.len(), 1);
+    step(&mut d, tap(Key::E));
+    assert!(d.game.here().card.is_person());
+    let at = d.game.here().at;
+    let bed = d.field.world.sample(at);
+    let [x, y, _] = at.relative_to(oxel_ground::Location::ZERO);
+    assert!(
+        bed.water > 0.7 && y > bed.height + bed.water && (x - 31.).abs() < 0.8,
+        "off the jetty at {at:?} in {} m of water",
+        bed.water
+    );
+    assert_eq!(d.game.desk.near.unwrap().key, "skiff");
+    assert!(
+        d.game
+            .crafts
+            .iter()
+            .find(|s| s.card.key == "skiff")
+            .unwrap()
+            .seated
+            .is_empty()
+    );
+    for (n, key) in [Key::E, Key::N, Key::Y].into_iter().enumerate() {
+        step(&mut d, tap(key));
+        assert_eq!(d.game.here().card.key, "skiff");
+        assert_eq!(d.game.here().seated.len(), n + 1);
+    }
+}
+
 #[test]
 fn a_key_gets_out_and_into_what_is_near_and_the_pickup_stays_behind_braked() {
     let mut d = Driver::new();
@@ -665,10 +704,23 @@ fn the_wheel_zooms_out_of_a_craft_and_back() {
     d.game.desk.zoom(-50.);
     viewed(&mut d, vec![]);
     assert!((d.game.desk.camera.fov - own).abs() < 1e-9);
-    d.game.desk.zoom(5.);
-    for _ in 0..3 {
-        viewed(&mut d, tap(Key::C));
+    // One step more leaves the craft, and enough of them the other way lead to its seat.
+    d.game.desk.zoom(-1.);
+    assert_eq!(viewed(&mut d, vec![]), "Chase camera");
+    let outside = d.game.desk.camera.range;
+    assert!(outside > 4., "{outside} m");
+    d.game.desk.zoom(-1.);
+    assert_eq!(viewed(&mut d, vec![]), "Chase camera");
+    for _ in 0..40 {
+        d.game.desk.zoom(1.);
+        if viewed(&mut d, vec![]) == "Cab" {
+            break;
+        }
     }
+    assert_eq!(viewed(&mut d, vec![]), "Cab");
+    d.game.desk.zoom(-60.);
+    d.game.desk.zoom(-1.);
+    assert_eq!(viewed(&mut d, vec![]), "Chase camera");
     assert_eq!(d.game.desk.camera.fov, usual);
 }
 #[test]
@@ -918,6 +970,43 @@ fn every_place_and_craft_can_be_reached_in_a_window_of_any_height() {
     }
 }
 #[test]
+fn starting_fresh_requires_one_confirmation_for_this_place() {
+    fn click(d: &mut Driver, label: &str) {
+        let pos = texts(d, SIZE)
+            .into_iter()
+            .find(|(s, _)| s == label)
+            .unwrap()
+            .1
+            .center();
+        for pressed in [true, false] {
+            d.input(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+    }
+    let mut d = Driver::on("grounds");
+    d.hud.panel = Some(Panel::Sites);
+    let epoch = d.field.report.epoch;
+    click(&mut d, "Start this place fresh");
+    assert_eq!(d.field.report.epoch, epoch);
+    click(&mut d, "Cancel");
+    assert_eq!(d.field.report.epoch, epoch);
+    click(&mut d, "Start this place fresh");
+    d.input(tap(Key::Escape));
+    d.hud.panel = Some(Panel::Sites);
+    click(&mut d, "Start this place fresh");
+    click(&mut d, "Start fresh");
+    assert_eq!(d.field.report.epoch, epoch + 1);
+    assert_eq!(d.hud.panel, None);
+}
+
+#[test]
 fn the_panel_opens_where_the_player_is() {
     let mut d = Driver::on("divide");
     let hall = MAPS.iter().find(|m| m.key == "hall").unwrap();
@@ -972,6 +1061,63 @@ fn the_compass_agrees_with_the_sun() {
     }
 }
 
+/// Leave room for the worker's back between the nuts and the camera,
+/// both when starting here and after walking up to the bench.
+#[test]
+fn the_bench_keeps_the_worker_out_of_the_sightline() {
+    for site in ["wheel", "flange"] {
+        let mut d = Driver::with(&["--map", "hall", "--site", site]);
+        for returning in [false, true] {
+            if returning {
+                for leaving in [true, false] {
+                    d.input(tap(Key::E));
+                    d.advance();
+                    d.show();
+                    assert_eq!(d.game.here().card.is_person(), leaving);
+                    for _ in 0..40 {
+                        d.advance();
+                        d.show();
+                    }
+                }
+            } else {
+                d.advance();
+                d.show();
+            }
+            assert_eq!(d.game.here().card.key, site);
+            let camera = &d.game.desk.camera;
+            let worker = d.game.crafts.iter().find(|c| c.card.is_person()).unwrap();
+            let [x, _, z] = worker.at.relative_to(camera.target);
+            let [dx, _, dz] = camera.eye().relative_to(camera.target);
+            let clear = (dx * z - dz * x).abs() / dx.hypot(dz);
+            assert!(
+                clear > 0.4,
+                "{site}, returning {returning}, only {clear} m clear"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_bench_marks_the_selected_fastener() {
+    for (site, count) in [("wheel", 5), ("flange", 8)] {
+        let mut d = Driver::with(&["--map", "hall", "--site", site]);
+        for expected in 0..count {
+            if expected > 0 {
+                d.input(vec![key(Key::A, Key::A, true, Modifiers::NONE)]);
+            }
+            d.advance();
+            d.show();
+            let dots = &d.game.here().dots;
+            assert_eq!(dots.len(), count, "{site} bolt circle");
+            assert_eq!(dots.iter().filter(|d| d.chosen).count(), 1);
+            assert!(dots[expected].chosen, "{site} nut {expected}");
+            d.input(vec![key(Key::A, Key::A, false, Modifiers::NONE)]);
+            d.advance();
+            d.show();
+        }
+    }
+}
+
 /// The dashboard and the keys, for everything one can be in.
 #[test]
 fn every_craft_has_a_dashboard_that_can_be_read() {
@@ -991,7 +1137,8 @@ fn every_craft_has_a_dashboard_that_can_be_read() {
         assert_eq!(card.key, craft);
         let pixels = Easel::new(&mut d).draw(&mut d);
         keep(&format!("dash-{craft}"), pixels);
-        for size in [[1440, 900], [1280, 720], [960, 540], [800, 480]] {
+        let sizes = [[1440, 900], [1280, 720], [960, 540], [800, 480]];
+        for size in sizes.into_iter().chain(card.bench.then_some([620, 550])) {
             texts(&mut d, size);
             let all = texts(&mut d, size);
             let has = |word: &str| all.iter().any(|(t, _)| t.contains(word));
@@ -1128,4 +1275,19 @@ fn the_controls_can_be_read_in_every_craft_with_a_gamepad_too() {
             }
         }
     }
+}
+#[test]
+fn both_pedals_work_at_once() {
+    let mut d = Driver::new();
+    let press = |k| key(k, k, true, Modifiers::NONE);
+    d.input(vec![press(Key::W), press(Key::S)]);
+    let c = d.advance().unwrap();
+    assert!(c.throttle == 1. && c.handbrake && !c.brake, "{c:?}");
+    d.input(vec![
+        key(Key::S, Key::S, false, Modifiers::NONE),
+        press(Key::Space),
+    ]);
+    d.advance();
+    let c = d.advance().unwrap();
+    assert!(c.throttle == 1. && !c.handbrake && c.brake, "{c:?}");
 }

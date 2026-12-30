@@ -69,11 +69,11 @@ fn stuck(ticks: &AtomicU32, looks: u32, pause: Duration) -> u32 {
     last / 2
 }
 /// A world that stands still fails the replay. Whoever waits for it would wait for ever.
-fn guard() {
-    const LONGEST_S: u32 = 20;
-    thread::spawn(|| {
-        let tick = stuck(&TICKS, LONGEST_S, Duration::from_secs(1));
-        eprintln!("The world stands still: tick {tick} has not ended in {LONGEST_S} s");
+fn guard(joined: bool) {
+    let longest_s = if joined { 90 } else { 20 };
+    thread::spawn(move || {
+        let tick = stuck(&TICKS, longest_s, Duration::from_secs(1));
+        eprintln!("The world stands still: tick {tick} has not ended in {longest_s} s");
         // The world holds the card and will not let go. Whoever still loads gets to an end.
         crate::memory::rest(Duration::from_secs(5));
         std::process::exit(1);
@@ -82,7 +82,7 @@ fn guard() {
 
 /// Let the hands of the script and the world do one tick, but for the first, which
 /// only puts everything in its place.
-fn advance(game: &mut Game, field: &mut Field, tick: u32, step: f64, size: [u32; 2]) {
+fn advance(game: &mut Game, field: &mut Field, tick: u32, step: f64, size: [u32; 2]) -> Result<()> {
     TICKS.fetch_add(1, Relaxed);
     game.pilot(if tick == 0 { 0. } else { step });
     let asked = game.commands(size, |p| field.world.sample(p).height);
@@ -96,6 +96,10 @@ fn advance(game: &mut Game, field: &mut Field, tick: u32, step: f64, size: [u32;
     game.watch(field, elapsed);
     game.bystand(&field.world);
     TICKS.fetch_add(1, Relaxed);
+    if let Some(error) = &field.report.save_error {
+        anyhow::bail!("could not save replay at tick {tick}: {error}");
+    }
+    Ok(())
 }
 fn note(
     file: &mut impl Write,
@@ -106,6 +110,9 @@ fn note(
     tick: u32,
 ) -> Result<()> {
     let mut row = trace::row(game, &field.world, mesh, tick);
+    if let Some(link) = &field.link {
+        row["joined"] = link.trace(field.report.remote.as_deref());
+    }
     if opts
         .inventory_every
         .is_some_and(|n| tick.is_multiple_of(n) || tick + 1 == opts.frames)
@@ -128,18 +135,10 @@ fn effort(field: &Field, tick: u32, physics: f64) -> Value {
     json!({"tick":tick,"step":d.tick,"physics_ms":physics,
         "particles":d.particles,"active_cells":d.active_cells,
         "active_tiles":d.active_tiles,"dynamic_tiles":d.dynamic_tiles,
+        "sampling":field.world.sampling(),
         "offscreen_tiles":d.offscreen_tiles,"soil_steps":d.soil_steps,"cut_steps":d.cut_steps,"snow_steps":d.snow_steps,
         "substeps":d.substeps,"water_cells":d.water_cells,"systems_ms":field.took(),
     })
-}
-/// Lengths without any order from 1/240 to 1/30 s, as many short ones as long ones.
-fn uneven(tick: u32) -> f64 {
-    let share = f64::from(
-        tick.wrapping_mul(0x9e37_79b9)
-            .rotate_left(15)
-            .wrapping_mul(0x85eb_ca6b),
-    ) / f64::from(u32::MAX);
-    8_f64.powf(share) / 240.
 }
 /// The same drive without a picture, for a machine whose graphics card is missing
 /// or busy. So a script can be tried before anybody films it.
@@ -154,26 +153,29 @@ fn blind(opts: &Options, events: &[Event]) -> Result<()> {
     let mut timings = opts.timings.as_deref().map(output).transpose()?;
     let mesh = Mesh::default();
     let even = opts.ticks.map_or(STEP, |n| 1. / n);
-    let mut events = events.iter().peekable();
-    let mut passed = 0.;
-    for tick in 0.. {
-        let step = if opts.uneven { uneven(tick) } else { even };
-        let now = if opts.uneven {
-            passed + 0.5 * step
-        } else {
-            (f64::from(tick) + 0.5) * step
-        };
-        if now > f64::from(opts.frames) * even {
-            break;
-        }
-        passed += step;
-        while let Some(e) = events.next_if(|e| f64::from(e.tick) * STEP < now) {
+    let mut events = events;
+    let mut moments = oxel_replay::ticks(opts.frames, even, opts.uneven).peekable();
+    if moments.peek().is_none() {
+        field.flush_ground()?;
+        return Ok(());
+    }
+    while let Some(moment) = moments.next() {
+        let (tick, step) = (moment.number, moment.seconds);
+        for e in moment.events(&mut events, |e| f64::from(e.tick) * STEP) {
             game.event(&mut field, e)?;
         }
         let begin = Instant::now();
-        advance(&mut game, &mut field, tick, step, opts.size());
+        advance(&mut game, &mut field, tick, step, opts.size())?;
+        if let Some(link) = &field.link {
+            link.check()?;
+        }
         if let Some(file) = &mut timings {
             writeln!(file, "{}", effort(&field, tick, ms(begin)))?;
+        }
+        // The final trace should describe the saved terrain. The last
+        // read can replace a coarse preview without advancing the clock.
+        if moments.peek().is_none() {
+            field.flush_ground()?;
         }
         if let Some(file) = &mut log {
             note(file, opts, &game, &field, &mesh, tick)?;
@@ -187,7 +189,12 @@ fn blind(opts: &Options, events: &[Event]) -> Result<()> {
 
 pub fn run(opts: &Options) -> Result<()> {
     let start = Instant::now();
-    guard();
+    let joined = opts.join.is_some() || opts.together;
+    guard(joined);
+    ensure!(
+        !joined || !opts.uneven && opts.ticks.is_none_or(|n| n == 60.),
+        "joined film uses the host's 60 Hz clock"
+    );
     let events = load_script(opts.script.as_deref())?;
     if opts.blind {
         return blind(opts, &events);
@@ -201,11 +208,35 @@ pub fn run(opts: &Options) -> Result<()> {
     let (mut game, mut field) = Game::start(opts, site, None)?;
     let mut mesh = Mesh::default();
     game.desk.traces = gpu.rays;
-    let mut stage = Stage::new(&gpu, size, target.format(), &game.desk)?;
+    let mut stage = if opts.impatient {
+        let nursery = oxel_plants_render::Nursery::default();
+        let (send, recv) = std::sync::mpsc::channel();
+        let ahead = crate::stage::begin(
+            (opts.map, field.report.woods.as_ref()),
+            game.view().eye(),
+            game.desk.picture.woods.far,
+            &nursery,
+        );
+        let _ = send.send(crate::stage::First::new(&field.report, ahead));
+        let mut stage = Stage::open(
+            &gpu,
+            size,
+            target.format(),
+            (game.desk.look, game.desk.map),
+            (nursery, &recv),
+            &crate::making::Steps::default(),
+        )?;
+        stage.stand(&gpu, Instant::now() + crate::making::PATIENCE);
+        stage
+    } else {
+        Stage::new(&gpu, size, target.format(), &game.desk)?
+    };
     stage.patient = !opts.impatient;
-    if let Some(path) = &opts.capture {
-        fs::create_dir_all(path)?;
-    }
+    let capture = opts
+        .capture
+        .as_ref()
+        .map(|dir| oxel_capture::Sequence::new(dir, opts.from, opts.frames - 1, opts.every))
+        .transpose()?;
     if opts.timings.is_some() {
         stage.renderer.meter = Meter::start(&gpu)?;
     }
@@ -213,18 +244,18 @@ pub fn run(opts: &Options) -> Result<()> {
     let mut log = opts.trace.as_deref().map(output).transpose()?;
     let mut timings = opts.timings.as_deref().map(output).transpose()?;
     let init = ms(start);
-    let mut events = events.iter().peekable();
+    let mut events = events.as_slice();
     let mut costs = Vec::new();
     let mut swell = oxel_ground::swell::Picture::default();
     let mut when = Instant::now();
     let mut missed = 0u32;
     let step = opts.ticks.map_or(STEP, |n| 1. / n);
-    for tick in 0..opts.frames {
+    for moment in oxel_replay::ticks(opts.frames, step, false) {
+        let tick = moment.number;
         let frame = Instant::now();
         crate::memory::check()?;
         // A script counts sixtieths of a second, whatever the ticks are.
-        let now = (f64::from(tick) + 0.5) * step;
-        while let Some(e) = events.next_if(|e| f64::from(e.tick) * STEP < now) {
+        for e in moment.events(&mut events, |e| f64::from(e.tick) * STEP) {
             game.event(&mut field, e)?;
             if let (Some(display), Some(panel)) = (&mut display, e.panel) {
                 display.hud.panel = panel;
@@ -233,11 +264,12 @@ pub fn run(opts: &Options) -> Result<()> {
                 display.hud.menu.search(words);
             }
         }
-        advance(&mut game, &mut field, tick, step, size);
-        let saved = opts.capture.is_some()
-            && tick >= opts.from
-            && (tick % opts.every == 0 || tick + 1 == opts.frames);
-        if opts.sparse && !saved {
+        advance(&mut game, &mut field, tick, step, size)?;
+        if let Some(link) = &field.link {
+            link.check()?;
+        }
+        let saved = capture.as_ref().and_then(|shots| shots.path(tick));
+        if opts.sparse && saved.is_none() {
             if let Some(file) = &mut log {
                 note(file, opts, &game, &field, &mesh, tick)?;
             }
@@ -278,7 +310,7 @@ pub fn run(opts: &Options) -> Result<()> {
             "invalid body at tick {tick}"
         );
         stage.renderer.meter.begin_cpu();
-        game.patient = saved && !opts.impatient;
+        game.patient = saved.is_some() && !opts.impatient;
         let mut commands = gpu.device.create_command_encoder(&Default::default());
         let foam: Vec<_> = field.world.foam().shown().collect();
         swell.take(field.world.swell());
@@ -291,9 +323,13 @@ pub fn run(opts: &Options) -> Result<()> {
                 report: &field.report,
                 crafts: game.in_sight(),
                 woods: game.woods.as_ref().filter(|_| !game.aloft.abroad()),
+                tree_coats: if game.aloft.abroad() {
+                    &[]
+                } else {
+                    &game.tree_coats
+                },
                 things: game.things.as_ref().filter(|_| !game.aloft.abroad()),
                 pose,
-                treads: std::array::from_fn(|i| field.world.tread(i)),
                 scene: game.scene(
                     &lens,
                     ground,
@@ -303,6 +339,7 @@ pub fn run(opts: &Options) -> Result<()> {
                 ),
                 sky: game.light(),
                 lately: &game.lately,
+                sea: (field.world.wind_sea(), field.world.wind_flow()),
             },
         )?;
         game.desk.visibility = stage.renderer.counts();
@@ -375,9 +412,8 @@ pub fn run(opts: &Options) -> Result<()> {
         if let Some(file) = &mut log {
             note(file, opts, &game, &field, &mesh, tick)?;
         }
-        if let Some(dir) = opts.capture.as_ref().filter(|_| saved) {
-            gpu.screenshot(&target)?
-                .save(dir.join(format!("frame-{tick:06}.png")))?;
+        if let Some(path) = saved {
+            gpu.screenshot(&target)?.save(path)?;
         }
         if when.elapsed().as_secs() >= 30 {
             for file in [&mut log, &mut timings].into_iter().flatten() {
@@ -391,6 +427,7 @@ pub fn run(opts: &Options) -> Result<()> {
             when = Instant::now();
         }
     }
+    field.flush_ground()?;
     for file in [&mut log, &mut timings].into_iter().flatten() {
         file.flush()?;
     }
@@ -442,6 +479,83 @@ pub fn run(opts: &Options) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn terrain_film_reopens_both_digs_from_the_returning_camera() -> Result<()> {
+        use clap::Parser;
+        let dir = tempfile::tempdir()?;
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("replays/terrain.json");
+        let events = load_script(Some(&script))?;
+        let mut opts = Options::parse_from(["test", "--headless", "--map", "grounds"]);
+        for saved in [false, true] {
+            opts.store = saved.then(|| dir.path().to_owned());
+            let (mut game, mut field) = Game::start(&opts, opts.site()?, None)?;
+            let mut first = None;
+            let mut restarts = Vec::new();
+            // Play the brush strokes at their actual duration. Between shots only
+            // advance the camera, so this test needs neither a GPU nor a full film.
+            for (i, event) in events.iter().enumerate() {
+                game.event(&mut field, event)?;
+                if event.probes.is_some() {
+                    let heights: Vec<_> = game
+                        .probes
+                        .iter()
+                        .map(|&p| field.world.sample(p).height)
+                        .collect();
+                    first = Some((game.view().eye(), game.view().target, heights));
+                }
+                if let Some(fly) = &event.fly {
+                    game.pilot(fly.seconds);
+                    let eye = game.view().eye();
+                    let (start, dig, _) = first.as_ref().unwrap();
+                    let [x, _, z] = eye.relative_to(*start);
+                    let ray =
+                        glam::DVec3::from_array(game.view().target.relative_to(eye)).normalize();
+                    let aim = glam::DVec3::from_array(dig.relative_to(eye));
+                    assert!(aim.dot(ray) > 0. && aim.cross(ray).length() < 0.001);
+                    assert!((x.hypot(z) - if fly.to[1] > 100. { 2000. } else { 0. }).abs() < 1e-6);
+                }
+                if event.restart {
+                    let (eye, _, original) = first.take().unwrap();
+                    assert_eq!(eye, game.view().eye());
+                    for (&p, before) in game.probes.iter().zip(original) {
+                        let depth = before - field.world.sample(p).height;
+                        assert!(
+                            if saved {
+                                depth > 0.05
+                            } else {
+                                depth.abs() < 1e-6
+                            },
+                            "{} at {p:?}: depth {depth} with store {saved}",
+                            game.desk.map.key
+                        );
+                    }
+                    restarts.push(game.desk.map.key);
+                }
+                if let Some(Some(b)) = &event.brush {
+                    let duration = events[i + 1].tick - event.tick;
+                    let brush = oxel_ground::Brush {
+                        tool: crate::options::find(crate::options::TOOLS, &b.tool)?,
+                        radius: b.radius.unwrap(),
+                        strength: b.strength.unwrap(),
+                        ..Default::default()
+                    };
+                    field.world.brush(
+                        game.anchor.translated(b.point),
+                        brush,
+                        STEP * f64::from(duration),
+                    );
+                }
+                if let Some(place) = &event.place {
+                    let (map, site) = place.find()?;
+                    assert!(game.desk.reset.is_none());
+                    assert!(field.report.map == map && field.report.site == site);
+                }
+            }
+            assert_eq!(restarts, ["grounds", "lake"]);
+        }
+        Ok(())
+    }
+
     #[test]
     fn warm_measurements_never_invent_samples() {
         assert_eq!(stats(vec![]), Value::Null);

@@ -58,10 +58,11 @@ fn main() {
             width: 1.2,
         }),
         weather: Weather {
-            wind: 19.,
+            wind: glam::Vec3::Z * 19.,
             rain: 0.01,
             water: true,
             roof: false,
+            ..Default::default()
         },
         ..Default::default()
     };

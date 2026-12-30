@@ -11,7 +11,7 @@ use std::f64::consts::TAU;
 
 params! {
     /// How loose and how lively the upper body is.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
     pub struct Manner {
         /// Pace at which muscles bring an arm back.
         pub hold: f64 = 7.5, "arms are held" [3.0..=25., "rad/s", 0.5];
@@ -110,7 +110,7 @@ const POSED: [Arm; POSTURES] = [
 /// The arms of somebody who crouches.
 const CROUCHED: Arm = [0.45, 0.14, 0.75, 0.3];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Limbs {
     pub mix: Mix,
     /// Where in the stride arms and trunk are. It follows the feet without a jump.

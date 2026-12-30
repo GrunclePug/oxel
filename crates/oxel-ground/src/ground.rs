@@ -8,7 +8,7 @@ use oxel_soil::{Layer, Profile, Strata};
 use std::{borrow::Borrow, sync::Arc};
 type Water = oxel_hydro::Cell<16>;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct GroundCell {
     pub substrate: [f64; 2],
     pub layer: Layer,
@@ -142,6 +142,7 @@ impl GroundCell {
             .chain(&stocks)
             .chain(&w.cargo)
             .any(|v| *v < 0.)
+            || l.firmness < 0.
         {
             return false;
         }
@@ -160,6 +161,7 @@ impl GroundCell {
             l.passes,
             l.rut,
             l.confinement,
+            l.firmness,
             w.bed,
             w.depth,
             w.vx,
@@ -251,6 +253,7 @@ impl GroundCell {
                 [0.; 2]
             },
             compaction: l.compaction,
+            firmness: l.firmness,
             rut: l.rut,
             snow_transport: self.snow_drift,
             phase: [0.; 2],
@@ -341,6 +344,7 @@ fn restrict<C: Borrow<GroundCell>>(c: &[C; 4], dx: f64) -> GroundCell {
         q.layer.compaction += k * s.layer.compaction;
         q.layer.passes += 0.25 * s.layer.passes;
         q.layer.confinement += 0.25 * s.layer.confinement;
+        q.layer.firmness += 0.25 * s.layer.firmness;
         for i in 0..4 {
             q.layer.soil[i] += 0.25 * s.layer.soil[i];
         }
@@ -509,6 +513,7 @@ fn expand(mut c: [&mut GroundCell; 4], q: &GroundCell, before: &GroundCell, dx: 
         }
         v.layer.passes = distribute(v.layer.passes, b.passes, l.passes);
         v.layer.confinement = distribute(v.layer.confinement, b.confinement, l.confinement);
+        v.layer.firmness = distribute(v.layer.firmness, b.firmness, l.firmness);
         v.layer.rut = distribute(v.layer.rut, b.rut, l.rut);
         s.snow_swe = distribute(s.snow_swe, old.snow_swe, e.snow_swe);
         // Melt water stays in the ice that holds it, and bare ground has none.
@@ -817,7 +822,7 @@ pub fn compress(src: &[GroundCell], n: usize) -> Vec<GroundCell> {
         .collect()
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Residual {
     pub pixels: Shared<Vec<GroundCell>>,
     pub mean: Shared<Vec<GroundCell>>,

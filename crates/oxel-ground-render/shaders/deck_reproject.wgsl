@@ -67,10 +67,6 @@ const REPROJ_SUB = array<vec2i, 4>(vec2i(0, 0), vec2i(1, 1), vec2i(1, 0), vec2i(
 
 fn reproj_far() -> f32 { return frame.deck[9].y; }
 
-fn reproj_ends(t: f32) -> f32 {
-    return 1. - smoothstep(0.6, 1., t / reproj_far());
-}
-
 fn reproj_pass(here: f32, ray: vec3f, high: f32) -> vec2f {
     let a = max((1. - ray.y * ray.y) / (2. * REPROJ_EARTH), 1e-12);
     let c = here - high;
@@ -107,7 +103,8 @@ fn reproj_can_hit(ray: vec3f, z: f32, end_dist: f32, over_land: bool) -> bool {
     }
     let span = reproj_span(here, ray);
     let end = min(span.y, min(end_dist, reproj_far()));
-    return span.x < end && reproj_ends(span.x) > 0.;
+    if span.x < end && cloud_volume(span.x) > 0. { return true; }
+    return trail_bounds_on(ray).span.x < min(end_dist, reproj_far());
 }
 
 fn reproj_end_dist(uv: vec2f, z: f32) -> f32 {
@@ -128,21 +125,6 @@ fn reproj_depth_ok(km_a: f32, km_b: f32) -> bool {
     }
     let tol = max(0.025, 0.10 * max(km_a, km_b));
     return abs(km_a - km_b) <= tol;
-}
-
-fn reproj_near_wakes(ray: vec3f) -> bool {
-    let count = u32(frame.deck[12].y);
-    if count == 0u { return false; }
-    let here = vec3f(0., frame.deck[0].w, 0.);
-    var hit = false;
-    for (var i = 0u; i < 16u && i * 8u < count; i++) {
-        let ball = frame.trail_groups[i];
-        let to = ball.xyz - here;
-        let along = dot(to, ray);
-        let half = ball.w * ball.w - dot(to, to) + along * along;
-        if half > 0. && along + sqrt(half) > 0. { hit = true; }
-    }
-    return hit;
 }
 
 fn project_prev_uv(ray: vec3f, far_km: f32, drift: vec3f) -> vec3f {
@@ -302,7 +284,7 @@ struct ReprojOut {
     }
 
     let rainy = frame.deck[4].w > 0.;
-    let near_wake = reproj_near_wakes(ray);
+    let near_wake = trail_bounds_on(ray).groups != 0u;
     let motion_px = select(0., length((prev_uv - uv) * reproj.half_size.xy), hist.valid);
     let motion_boost = saturate((motion_px - 1.5) / 16.) * 0.35 + saturate(reproj.state.w / 0.25) * 0.35;
     let dyn_boost = max(reproj.state.z, select(0., 0.45, near_wake));

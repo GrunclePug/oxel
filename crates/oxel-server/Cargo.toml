@@ -11,13 +11,19 @@ repository.workspace = true
 [dependencies]
 anyhow.workspace = true
 glam.workspace = true
+libm.workspace = true
+miniz_oxide.workspace = true
 oxel-boat.workspace = true
+oxel-bodies.workspace = true
+oxel-coat.workspace = true
+oxel-walker.workspace = true
 oxel-chunks = { workspace = true, features = ["disk"] }
-oxel-ground.workspace = true
+oxel-ground = { workspace = true, features = ["store"] }
 oxel-net.workspace = true
 oxel-soil.workspace = true
 oxel-vehicle.workspace = true
 redb.workspace = true
+serde.workspace = true
 tempfile.workspace = true
 
 [lints]

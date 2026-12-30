@@ -6,7 +6,9 @@ use super::{BULK_DENSITY, G, Layer, dot, measured, total, weighted};
 use aero::{Packet, SAND_M, tensile};
 pub use aero::{TreadRelease, air_drag_rate};
 pub use breakup::{
-    BreakupParams, Shard, bearing_pressure, crush_pressure, largest_spinning, shards, throw_of_dice,
+    BreakupParams, Shard, bearing_pressure, bearing_pressure_with, crush_pressure,
+    crush_pressure_with, largest_spinning, largest_spinning_with, shards, shards_with,
+    throw_of_dice,
 };
 use std::f64::consts::PI;
 
@@ -36,7 +38,7 @@ impl Default for Ground {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Grain {
     pub position: [f64; 3],
     pub velocity: [f64; 3],
@@ -246,9 +248,11 @@ impl Layer {
                 ..Self::default()
             };
         } else {
+            let cut = self.depth() * f;
             for h in &mut self.soil {
                 *h *= 1. - f;
             }
+            self.loosen(cut);
         }
         Some(g)
     }

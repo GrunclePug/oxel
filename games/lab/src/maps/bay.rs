@@ -1,9 +1,9 @@
 //! What grows on the planet around the place where a game begins: whatever the planet
 //! says for its warmth and its rain, see `oxel_planet::cover`.
 use super::noise::{bumps, hills, smooth};
-use crate::woods::{Plan, between_cells, feeds};
 use oxel_ground::{CELL, Column, Geology, Location};
 use oxel_planet::places::{PLACES, planet};
+use oxel_plants::woods::{Plan, between_cells, feeds};
 use oxel_plants::{
     Species,
     floor::Site,
@@ -83,41 +83,11 @@ fn ground(at: Location) -> f64 {
             .height
     })
 }
-/// How high waves of a height, m, and a period, s, run up a beach of some slope (Stockdon et
-/// al. 2006), m.
-fn run_up(slope: f64, high: f64, period: f64) -> f64 {
-    let long = high * 9.81 * period * period / (2. * std::f64::consts::PI);
-    let swash = (long * (0.563 * slope * slope + 0.004)).sqrt();
-    1.1 * (0.35 * slope * long.sqrt() + 0.5 * swash)
-}
-/// The line of the last storm on land that lies so high over the sea: how much weed it still
-/// has, and how far that place lies over it, m.
-fn storm(place: Location, height: f64) -> (f64, Option<f64>) {
-    if !(0.15..12.).contains(&height) {
-        return (0., None);
-    }
-    // Along 11 m, so that no ripple counts.
-    let [x, z] = place.cell;
-    let up = |x, z| HERE.ground.column([x, z]).height;
-    let rise = |a: f64, b: f64| (a - b) / (80. * CELL);
-    let slope = rise(up(x + 40, z), up(x - 40, z)).hypot(rise(up(x, z + 40), up(x, z - 40)));
-    let slope = slope.clamp(0.01, 0.12);
-    let at = place.cell.map(|c| c as f64 * CELL);
-    let over = height - run_up(slope, 2.5, 10.);
-    // Half a metre wide, and no two waves come equally far.
-    let off = over / slope - 2. * bumps(at, 17., 87);
-    let left = 0.8 * smooth(-0.3, 0.3, bumps(at, 23., 86));
-    (left * (-(off / 0.6).powi(2)).exp(), Some(over))
-}
 fn site(place: Location) -> Site {
     let land = HERE.ground.column(place.cell);
-    let (weed, storm) = storm(place, land.height);
-    let here = Site::of(&land, HERE.sea_warm - LAPSE * land.height.max(0.));
     Site {
         grown: Some(land.turf),
-        strand: here.strand.max(weed),
-        storm,
-        ..here
+        ..Site::of(&land, HERE.sea_warm - LAPSE * land.height.max(0.))
     }
 }
 /// Shares of the kinds in a wood, by the warmth of the year in °C and by how high it is

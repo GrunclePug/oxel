@@ -74,6 +74,8 @@ struct Size {
     steep: f32,
 }
 
+/// Width of the largest channel, m.
+const WIDEST: f32 = 480.;
 /// Width and depth at bankfull flow after Parker et al. (2007), from 72 gravel rivers:
 /// B = 4.63 g^-1/5 Q^2/5 (Q / √(gD) D²)^0.0667 and H = 0.382 g^-1/5 Q^2/5. The stones are as
 /// large as that flow can just move, with the mean Shields number of those rivers, 0.049.
@@ -98,7 +100,7 @@ fn channel(f: &Flow, fall: f32) -> Size {
     let stones = deep * fall / (1.65 * 0.049);
     let wide = 2.72 * exp2(0.4667 * log2(q) - 0.1667 * log2(stones.clamp(0.02, 0.3)));
     Size {
-        wide: (wide * start).min(480.),
+        wide: (wide * start).min(WIDEST),
         // The mean over the cross-section is H.
         deep: deep * start * (1. + 1. / FLAT as f32),
         wet,
@@ -905,6 +907,12 @@ impl Course {
         };
         take(&mut net, [1, 1]);
         let mouths = level + 1 >= crate::fine::LAST;
+        let pitch_m = pitch(level) as f32;
+        let least = SEEN * pitch_m;
+        let outside = |v: usize| v.abs_diff(v.clamp(edge, edge + SIDE - 1));
+        // Two nodes per parent, plus the channel and the smoothing of
+        // its centre line, which is limited by distance from the edge.
+        let span_of = |width: f32| 2. + 2. * width / pitch_m;
         for part in (0..9).filter(|&k| k != 4).map(|k| [k % 3, k / 3]) {
             let span = part.map(|p| [0..edge, edge..edge + SIDE, edge + SIDE..wide][p].clone());
             let nodes = || {
@@ -927,6 +935,16 @@ impl Course {
             for k in nodes() {
                 if let Some((c, turn)) = s.resolve(id(k)) {
                     let (_, f, z) = above(c);
+                    // A channel can graze an edge or a corner without
+                    // flowing across it. Include its real bends and banks.
+                    let away = outside(k % wide).max(outside(k / wide)) as f32;
+                    if f.to < 8 && away <= span_of(WIDEST) {
+                        let width = channel(&f, 0.).wide;
+                        if width >= least && away <= span_of(width) {
+                            take(&mut net, part);
+                            break;
+                        }
+                    }
                     (net.mean[k], net.flow[k].pool) = (z, f.pool);
                     (net.key[k], net.turns[k]) = (Some(c), turn);
                 }
@@ -934,7 +952,6 @@ impl Course {
         }
 
         // The first piece of each river beyond the border.
-        let least = SEEN * pitch(level) as f32;
         let near = step(wide);
         let ring = (0..n).filter(|&k| own(k % wide) && own(k / wide) && net.border(k) == 0);
         for k in ring.collect::<Vec<_>>() {
@@ -1295,8 +1312,7 @@ mod tests {
         assert!(mouth.near([88., 60.]) && !mouth.near([92., 60.]));
     }
 
-    /// Each tile draws its own rivers from afar and knows its neighbours only from the level
-    /// above. A river still goes on where one ends.
+    /// Each tile draws its own rivers from afar. A river still goes on where one ends.
     #[test]
     fn rivers_from_afar_go_on_beyond_their_tile() {
         let folder = crate::store::folder();
@@ -1307,13 +1323,32 @@ mod tests {
         let side = SIDE as i32;
         let mut seen = 0;
         // Wet land away from the edges of a face.
-        let land = (0..globe.len())
+        let tile = |id| {
+            let c = globe.sphere.cell(globe.sphere.centre(id), level);
+            (c.face, c.i / side, c.j / side)
+        };
+        let wet = (0..globe.len())
             .map(|k| (hash(9, k as u64) % globe.len() as u64) as usize)
             .filter(|&k| globe.mean(k) > 100. && globe.flow(k).water > 3e9)
-            .map(|k| globe.sphere.cell(globe.sphere.centre(id_of(8, k)), level))
-            .map(|c| (c.face, c.i / side, c.j / side))
-            .filter(|t| (1..30).contains(&t.1));
-        let land: Vec<_> = land.take(4).collect();
+            .map(|k| (id_of(globe.level, k), globe.flow(k).to))
+            .filter(|&(id, _)| (1..30).contains(&tile(id).1));
+        let mut land: Vec<_> = wet.clone().take(4).map(|(id, _)| tile(id)).collect();
+        // A wet tile need not have a river at its eastern edge. Also
+        // sample where the global drainage actually crosses that edge.
+        let crossings = wet.filter_map(|(id, to)| {
+            if to >= 8 {
+                return None;
+            }
+            let down = globe.sphere.neighbour(id, usize::from(to))?;
+            let (f, x, y) = tile(id);
+            (tile(down) == (f, x + 1, y)).then_some((f, x, y))
+        });
+        land.extend(crossings.take(4));
+        // The river just east of this corner touches both tiles.
+        let corner = (4, 19, 26);
+        if !land.contains(&corner) {
+            land.push(corner);
+        }
         let tiles = land
             .iter()
             .flat_map(|&(f, x, y)| [(level, f, x, y), (level, f, x + 1, y)]);

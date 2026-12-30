@@ -186,7 +186,7 @@ fn bounds_follow_the_commit_and_only_visible_bands_load() {
     cache.advance(&db, cleared).unwrap();
     let f = cast(&cache.snapshot(), 0.).feedback.unwrap();
     assert_eq!(f.address, a(-1, 0, -1));
-    assert_eq!(cache.fill(&db, f).unwrap(), 4);
+    assert_eq!(cache.fill(&db, f).unwrap(), 1, "a uniform cube is one byte");
     assert_eq!(cast(&cache.snapshot(), 0.).hit.unwrap().material, 9);
     assert_eq!(cast(&full, 0.).hit.unwrap().distance, 10.);
 }

@@ -10,10 +10,14 @@ struct FloorMaps { fine: vec4f, wide: vec4f, pressed: array<vec4f,2>, under: vec
 /// `BLOCK_NEAR` around it.
 @group(0) @binding(5) var<storage,read_write> trodden: array<atomic<u32>,BLOCKS*BLOCKS/32>;
 
-/// Nothing on the ground is higher than that, m.
-const FREE=1.;
 /// Stems that bent rise within a second or two, s. Broken ones take as long as `under.w`.
 const SPRINGS=1.3;
+/// Inverse of floor_height. Keep actual metres for the body and its
+/// neighbours, switch scale only where we write to the pressure map.
+fn floor_room(h:f32)->f32 {
+    if h<=0.75 { return h; }
+    return 0.75+(sqrt(1.+4.*CURVE*(h-0.75))-1.)/(2.*CURVE);
+}
 /// Something is over once it is so much higher than it was at its lowest, m.
 const LEAVES=0.12;
 /// What is added to the share that lies while something touches it, and twice that for
@@ -26,14 +30,14 @@ fn lays(low:f32, broad:bool)->f32 {
     return whole+0.03*(1.-smoothstep(0.1,0.25,low));
 }
 
-/// Metres of air between the ground and what is over it, or FREE.
+/// Metres of air between the ground and what is over it, or ROOM.
 fn gap_at(texel:vec2i, layer:i32)->f32 {
     let map=maps.pressed[layer];
     let size=i32(map.w);
     let t=clamp(texel,vec2i(0),vec2i(size-1));
     // The eye below the ground sees left and right the other way round.
     let depth=textureLoad(sides,vec2i(size-1-t.x,t.y),layer,0);
-    if depth>=1. { return FREE; }
+    if depth>=1. { return ROOM; }
     let at=(vec2f(t)+0.5-0.5*map.w)/map.z+map.xy;
     var cell=vec2i(floor((at-maps.fine.xy)*maps.fine.z+0.5*maps.fine.w));
     var ground_layer=0;
@@ -42,11 +46,11 @@ fn gap_at(texel:vec2i, layer:i32)->f32 {
         ground_layer=1;
     }
     let lies=textureLoad(ground,cell,ground_layer,0);
-    if lies.w>=0. { return FREE; }
+    if lies.w>=0. { return ROOM; }
     let gap=maps.under.x+depth*maps.under.y-lies.x;
     // Roots and foundations are in the ground, and touch nothing on it.
-    if gap<-1.2 { return FREE; }
-    return clamp(gap,0.,FREE);
+    if gap<-1.2 { return ROOM; }
+    return clamp(gap,0.,ROOM);
 }
 /// How low something is there, and how high the highest of it is close around. Legs, and the
 /// bulge of a tyre, push aside what stands close to a sole, and stems that lie take the next
@@ -58,8 +62,13 @@ fn around(texel:vec2i, layer:i32)->vec2f {
     if layer==1 { return vec2f(own); }
     let n=vec4f(gap_at(texel+vec2i(1,0),0),gap_at(texel-vec2i(1,0),0),
                 gap_at(texel+vec2i(0,1),0),gap_at(texel-vec2i(0,1),0));
-    let low=min(min(n.x,n.y),min(n.z,n.w));
-    return vec2f(min(own,min(low+BESIDE,FREE)),max(max(n.x,n.y),max(n.z,n.w)));
+    var low=min(min(n.x,n.y),min(n.z,n.w));
+    // Round and angled rims (lander footpads, fallen logs, hulls) also press diagonal neighbours.
+    let d=vec4f(gap_at(texel+vec2i(1,1),0),gap_at(texel+vec2i(-1,1),0),
+                gap_at(texel+vec2i(1,-1),0),gap_at(texel+vec2i(-1,-1),0));
+    let diag=min(min(d.x,d.y),min(d.z,d.w));
+    if diag<BESIDE { low=min(low,diag); }
+    return vec2f(min(own,min(low+BESIDE,ROOM)),max(max(n.x,n.y),max(n.z,n.w)));
 }
 /// What the fine map had there in the last picture, for a texel of the wide one. That one cannot
 /// tell a shoe from a tyre, and a shoe misses the middle of most of its texels. The last number
@@ -119,11 +128,11 @@ fn pressed(texel:vec2i, layer:i32)->vec4f {
     var touched=floor(s.w/TOUCHED);
     s.w=(s.w-touched*TOUCHED)*exp(-dt/max(maps.under.w,1.));
     let near=around(texel,layer);
-    let gap=near.x;
+    let gap=floor_room(near.x);
     // It counts once, as it goes, and by its lowest, so that a slow wheel does as much as one
     // that is gone in three pictures. Between two pictures nothing is seen: at 15 a second a wheel
     // at 20 m/s leaves out half of its way.
-    if touched>0. && gap>=min(s.x+LEAVES,FREE) {
+    if touched>0. && near.x>=min(floor_height(s.x)+LEAVES,ROOM) {
         s.w+=(1.-s.w)*lays(s.x,touched>1.);
         touched=0.;
     }
@@ -132,8 +141,8 @@ fn pressed(texel:vec2i, layer:i32)->vec4f {
     if gap<s.x {
         // It gives way to where the body is higher: ahead of a wheel, and to both sides.
         let e=select(2,1,layer==1);
-        let slope=vec2f(rises(texel+vec2i(e,0),layer,gap)-rises(texel-vec2i(e,0),layer,gap),
-                        rises(texel+vec2i(0,e),layer,gap)-rises(texel-vec2i(0,e),layer,gap));
+        let slope=vec2f(rises(texel+vec2i(e,0),layer,near.x)-rises(texel-vec2i(e,0),layer,near.x),
+                        rises(texel+vec2i(0,e),layer,near.x)-rises(texel-vec2i(0,e),layer,near.x));
         let far=length(slope);
         let way=slope/max(far,1e-6);
         // What a wheel laid ahead of it stays so when the next picture shows it past its axle.

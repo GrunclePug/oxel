@@ -24,7 +24,7 @@ fn dot(a: Vec3, b: Vec3) -> f64 {
 
 oxel_systems::params! {
     /// Resistive-force and ploughing parameters for bodies moving through soil (Li et al. 2013).
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct PloughParams {
         /// Base downward-vs-upward face bearing ratio offset.
         pub turn_base: f64 = 0.2, "face tilt base" [0.0..=1.0, "", 0.05];
@@ -173,6 +173,10 @@ impl Bearing {
     /// For a face that looks along `out`, with y up. `soaked` is the share of the
     /// ground that is mud with its pores full.
     pub fn hold(&self, out: Vec3, grip: Grip, soaked: f64) -> Hold {
+        self.hold_with(out, grip, soaked, &PloughParams::default())
+    }
+    /// Face resistance using caller-supplied ploughing parameters.
+    pub fn hold_with(&self, out: Vec3, grip: Grip, soaked: f64, p: &PloughParams) -> Hold {
         let Soil {
             cohesion,
             friction,
@@ -191,7 +195,6 @@ impl Bearing {
         // In loose grains the width hardly counts (Albert and others 1999). There
         // the root and its end are a fit to that rod and to the plate of Gravish
         // and others (2010).
-        let p = PloughParams::default();
         let narrow = self.reach.depth / self.reach.across(out);
         let wall = deep(narrow);
         let side = [
@@ -256,11 +259,14 @@ impl Hold {
     /// Pa on a face that looks along `out` and moves at `velocity` m/s against the
     /// ground, with y up. It never points along the velocity.
     pub fn push(&self, out: Vec3, velocity: Vec3) -> Vec3 {
+        self.push_with(out, velocity, &PloughParams::default())
+    }
+    /// Stress on a moving face using caller-supplied ploughing parameters.
+    pub fn push_with(&self, out: Vec3, velocity: Vec3, p: &PloughParams) -> Vec3 {
         let speed = dot(velocity, velocity).sqrt();
         if speed <= 0. {
             return [0.; 3];
         }
-        let p = PloughParams::default();
         let way = velocity.map(|v| v / speed);
         let into = dot(way, out);
         let hurry = if speed > p.hurry_mps {

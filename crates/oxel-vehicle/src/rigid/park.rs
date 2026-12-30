@@ -3,7 +3,7 @@
 use super::*;
 use crate::build::MOST_WHEELS;
 
-#[derive(Clone, Copy, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default)]
 struct Support {
     clearance: f64,
     coating: f64,
@@ -13,7 +13,7 @@ struct Support {
 
 /// Keep one beside each vehicle that can be parked. Wake it on a push,
 /// relocation, change of build or when someone takes the controls.
-#[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
 pub struct Parking {
     still: f64,
     asleep: bool,
@@ -70,7 +70,7 @@ impl Parking {
         let limits = v.build.aids;
         let moves = v.speed().max(norm(v.angular_velocity));
         let falls = !v.chassis_grounded && v.wheels.iter().all(|w| !w.grounded);
-        if limits.sleep_after <= 0. || moves > limits.still || falls {
+        if limits.sleep_after <= 0. || moves > limits.still || falls || v.power.has_water() {
             self.wake();
             return;
         }

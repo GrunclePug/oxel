@@ -10,6 +10,49 @@ fn near(a: f64, b: f64) {
 fn minerals(c: &Column) -> [f64; 4] {
     std::array::from_fn(|j| c.soil[j] + c.water.cargo[4 + 3 * j..7 + 3 * j].iter().sum::<f64>())
 }
+
+#[test]
+fn retained_melt_stops_at_the_shrinking_capacity() {
+    // Both limits bind in this sweep, from airy snow to nearly solid ice.
+    for swe in [0.015, 0.04, 0.085, 0.09] {
+        let mut pack = Column {
+            snow_swe: swe,
+            snow_depth: 0.10,
+            snow_pressed_m: 0.007,
+            snow_liquid: 0.0001,
+            ..Default::default()
+        };
+        let room = pack.melt_room();
+        assert!(room > 0.);
+        let before = pack.water_equivalent();
+        let mut edge = pack;
+        let last = room.next_up();
+        edge.retain_melt(last);
+        assert_eq!(edge.snow_liquid, pack.snow_liquid + last);
+        assert_eq!(edge.snow_swe, pack.snow_swe - last);
+        near(edge.water_equivalent(), before);
+        let mut full = pack;
+        let heat = |metres| Forcing {
+            solar_wm2: metres * oxel_hydro::MELT_J_M3,
+            ..Default::default()
+        };
+        let melt = 0.999 * room;
+        pack.retain_melt(melt);
+        let e = advance_column(&mut full, heat(melt), 1.);
+        near(e.melt_m, melt);
+        near(e.heat_j_m2, melt * oxel_hydro::MELT_J_M3);
+        near(pack.snow_depth, full.snow_depth);
+        near(pack.snow_pressed_m, full.snow_pressed_m);
+        near(pack.snow_liquid, full.snow_liquid);
+        near(pack.snow_swe, full.snow_swe);
+        near(pack.water_equivalent(), before);
+        assert_eq!(full.water.depth, 0.);
+        advance_column(&mut full, heat(0.002 * room), 1.);
+        assert!(full.water.depth > 0.);
+        near(full.water_equivalent(), before);
+    }
+}
+
 #[test]
 fn compaction_expels_exact_excess_pore_volume() {
     let mut c = Column {

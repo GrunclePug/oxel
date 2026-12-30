@@ -347,6 +347,77 @@ fn the_view_turns_by_the_second_and_not_by_the_frame() {
     }
 }
 #[test]
+fn keys_and_the_stick_steer_the_motorcycle_into_the_requested_bend() {
+    for (keys, steer) in [(true, 1.), (false, -1.)] {
+        let mut rig = Rig::new(&[
+            "--map",
+            "grounds",
+            "--site",
+            "dirt",
+            "--craft",
+            "motorcycle",
+        ]);
+        if keys {
+            rig.keys(&[(Key::W, true)]);
+        } else {
+            rig.frame(FRAME, &[Comes, Moves(GAS, 0.55)]);
+        }
+        for _ in 0..60 {
+            rig.tick();
+        }
+        rig.show();
+        let heading = rig.game.here().heading();
+        if keys {
+            rig.keys(&[(Key::A, true)]);
+        } else {
+            rig.frame(FRAME, &[Moves(Axis::LeftX, 1.)]);
+        }
+        for _ in 0..30 {
+            let c = rig.tick();
+            assert_eq!(c.keys, keys);
+            assert!(steer * c.steer > 0., "{c:?}");
+        }
+        rig.show();
+        let bike = rig.game.here();
+        let [x, y, z, w] = bike.turn;
+        assert!(steer * (-x * y - z * w) > 0., "lean {:?}", bike.turn);
+        let delta = bike.heading() - heading;
+        assert!(
+            steer * delta.sin() > 0.,
+            "turn {} degrees",
+            delta.to_degrees()
+        );
+    }
+}
+
+#[test]
+fn the_dashboard_explains_a_flooded_pickup_and_its_restart() {
+    let mut rig = Rig::new(&["--map", "lake", "--site", "slip", "--craft", "pickup"]);
+    rig.field
+        .world
+        .relocate(oxel_ground::Location::new(-3.4, 0., 22.), 0.);
+    rig.keys(&[(Key::Space, true)]);
+    for _ in 0..12 {
+        rig.tick();
+    }
+    rig.show();
+    let messages = rig.draw(FRAME, &[], &[]);
+    assert!(
+        messages.iter().any(|s| s.contains("Intake flooded")),
+        "{messages:?}"
+    );
+    rig.keys(&[(Key::R, true)]);
+    rig.tick();
+    rig.show();
+    let messages = rig.draw(FRAME, &[], &[]);
+    assert!(
+        messages.iter().any(|s| s.contains("Draining")),
+        "{messages:?}"
+    );
+    assert!(rig.game.here().engine.unwrap().stalled);
+}
+
+#[test]
 fn buttons_do_what_their_keys_do() {
     let mut rig = Rig::truck();
     let press = |rig: &mut Rig, b| rig.frame(FRAME, &[Down(b), Up(b)]);
@@ -429,6 +500,44 @@ fn a_trigger_is_a_button_where_a_craft_wants_one() {
         assert_eq!(rig.desk().axes(false).brake, up, "then at {to}");
     }
 }
+#[test]
+fn shoulders_row_and_the_stick_shifts_weight_until_a_trigger_steers() {
+    let mut rig = Rig::truck();
+    let card = Card::find("skiff").unwrap();
+    rig.desk().craft = card;
+    let desk = rig.desk();
+    let mut drive = |events: &[What]| {
+        for &what in events {
+            desk.pads.queue(Event { pad: 0, what });
+        }
+        desk.feel();
+        desk.sticks(FRAME);
+        desk.helm()
+    };
+    let h = drive(&[Comes, Down(Button::LeftTrigger), Down(Button::RightTrigger)]);
+    assert!(h.held.has(Key::J) && h.held.has(Key::K));
+    let h = drive(&[
+        Up(Button::LeftTrigger),
+        Moves(Axis::LeftX, -1.),
+        Down(Button::West),
+    ]);
+    assert!(!h.held.has(Key::J) && h.held.has(Key::K));
+    assert!(h.lean > 0. && h.held.has(Key::I));
+    let h = drive(&[Moves(Axis::LeftX, 1.), Up(Button::West), Down(Button::East)]);
+    assert!(h.lean < 0. && h.held.has(Key::B) && !h.controls.handbrake);
+    let h = drive(&[Moves(GAS, 1.), Up(Button::East)]);
+    assert!(h.controls.steer < 0. && h.controls.throttle > 0.);
+    assert!(h.lean == 0. && !h.held.has(Key::B));
+    let labels = help(card, card.help);
+    assert!(labels.iter().any(|(_, keys)| keys == "LB    RB"));
+    assert!(
+        labels
+            .iter()
+            .any(|(_, keys)| keys.contains("Left stick left at idle"))
+    );
+    assert!(labels.iter().any(|(_, keys)| keys == "D-pad left, right"));
+}
+
 #[test]
 fn every_key_of_a_craft_is_on_the_pad_or_known_to_be_missing() {
     let left = [Key::Y, Key::L, Key::Backspace];

@@ -19,22 +19,29 @@ struct ChartPoint {
     @location(0) land:f32,
     @location(1) load:vec4f,
     @location(2) depth:f32,  // below zero where the surface goes on under dry land
+    @location(3) rim:vec2f,
 }
 @vertex fn chart_vs(c:PostCorner)->ChartPoint {
     let a=post_of(c);
     let pool=frame.pools[cascade_index.x];
     let uv=(a.point.xz-pool.xy)*pool.z;
-    let depth=a.point.w+wake_lift(wake_at(a.point.xz,false).x,a.point.w);
+    let step=max(CELL,0.012*distance(a.point.xz,frame.focus.xz));
+    let wave=wake_at(a.point.xz,false).x+wind_wave_height(a.point.xz,a.point.w,step);
+    let depth=a.point.w+wake_lift(wave,a.point.w);
     // The chart has 16 bits, which are 3 cm coarse 40 m from where it counts, and
     // each such step gathered light into a bright line.
-    return ChartPoint(vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),0.5,1.),a.point.y-frame.pools[0].w,a.sediment,depth);
+    return ChartPoint(vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),0.5,1.),
+        a.point.y-frame.pools[0].w,a.sediment,depth,wet_rim(a,depth,frame.pools[0].w));
 }
 @fragment fn chart_fs(s:ChartPoint)->@location(0) vec4f {
     let size=max(s.load.yzw,vec3f(0.))*1.5/vec3f(0.00025,0.000056,0.000008);
     // In little water most bubbles have come up, see `water_bubbles`.
-    let depth=max(s.depth,0.);
+    let depth=select(max(s.depth,0.),0.,wet_ends(s.land+s.depth,s.depth,s.rim));
     let air=clamp(s.load.x,0.,1.)*depth*(1.-exp(-depth/BUBBLES_HANG_M));
-    return vec4f(s.land+depth,dot(size,vec3f(1.)),dot(size,GRAINS_PALE),select(-1.,air,depth>0.));
+    // Preserve the sub-texel crossing on the dry side of the bank for the
+    // history pass. Negative values still mean no water and no bubbles.
+    let dry=select(-1.,clamp(s.depth/max(fwidth(s.depth),1e-5),-1.,-1e-4),s.depth<0.);
+    return vec4f(s.land+depth,dot(size,vec3f(1.)),dot(size,GRAINS_PALE),select(dry,air,depth>0.));
 }
 
 @group(1) @binding(0) var<uniform> swash_step: vec4f; // texel shift xz, decay damp, decay film (negative when dry)
@@ -56,24 +63,13 @@ struct SwashOut {
         prev=textureLoad(swash_was,prev_at,0).rg*decay;
     }
     var covered=0.;
-    var wet=0.;
     if !dry_frame {
-        let here=textureLoad(swash_now,at,0);
-        covered=select(0.,1.,here.w>=0.);
-        wet=covered;
-        // Capillary fringe: water wicks into adjacent dry sand cells along the waterline.
-        if covered<=0. {
-            var near=0.;
-            for(var k=0;k<4;k++) {
-                let off=vec2i(select(0,select(-1,1,k==0),k<2),select(0,select(-1,1,k==2),k>=2));
-                let q=clamp(at+off,vec2i(0),size-vec2i(1));
-                if textureLoad(swash_now,q,0).w>=0. { near=1.; }
-            }
-            wet=0.55*near;
-        }
+        covered=saturate(1.+textureLoad(swash_now,at,0).w);
     }
-    let next=vec2f(max(prev.x,wet),max(prev.y,covered));
-    return SwashOut(next,vec4f(next,0.,0.));
+    // The present margin and capillary fringe come from the signed mesh in the
+    // ground shader. Only show the part of this texel the water has left.
+    let next=max(prev,vec2f(covered));
+    return SwashOut(next,vec4f(next-covered,0.,0.));
 }
 
 const NET_GRID=256.;
@@ -187,16 +183,19 @@ fn depths_lobe(mu:f32)->f32 {
     let dn_y=dpdy(s.normal);
     let geo_var=min(0.25*(dot(dn_x,dn_x)+dot(dn_y,dn_y)),0.08);
     let edge=fwidth(s.p.w);
+    let level=vec2f(dpdx(s.level),dpdy(s.level));
     let runs=mat2x2f(dpdx(s.flow),dpdy(s.flow));
     let brush=brush_at(s.p.xyz);
-    var w=water_seen(s,dx,dy,runs,edge,geo_var);
-    if s.p.w<=0.00001 { discard; }
+    var w=water_seen(s,dx,dy,runs,edge,geo_var,level);
+    if wet_ends(s.p.y,s.p.w,s.rim) { discard; }
     wet_here=s;
     // At a flat angle a pixel is far longer than wide. What it is too long for would
     // sparkle in the mirror, and blurs it instead.
     w.pixel=max(w.pixel,0.7*max(length(dx),length(dy)));
     if inspect_material() { return vec4f(vec3f(0.045,0.54,0.96)+w.silt,brush); }
-    return vec4f(style_depths(depths_even(w.p,style_roof(w),0.)),brush);
+    // No matching motion for the refracted sky above the eye.
+    let left=select(brush,0.,frame.picture.upscale!=0u && frame.settings.x==0. && brush<=1.);
+    return vec4f(style_depths(depths_even(w.p,style_roof(w),0.)),left);
 }
 
 // The lens is a glass a few centimetres in front of the eye, and a dome, so both

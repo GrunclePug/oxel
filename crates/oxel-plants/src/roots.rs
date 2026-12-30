@@ -30,10 +30,10 @@ pub struct Law {
     pub widens: f64,
 }
 pub const LAW: Law = Law {
-    section: 0.302,
-    slender: 663.,
+    section: 0.270,
+    slender: 706.,
     reach: 0.01115,
-    slide: 0.0724,
+    slide: 0.082,
     widens: 0.298,
 };
 

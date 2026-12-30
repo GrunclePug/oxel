@@ -5,7 +5,7 @@ use std::time::Instant;
 use wgpu::*;
 
 /// Passes in one frame, at most.
-const SLOTS: u32 = 64;
+const SLOTS: u32 = 80;
 
 struct Queries {
     set: QuerySet,
@@ -62,6 +62,12 @@ impl Meter {
         self.cpu.clear();
         self.mark = self.queries.as_ref().map(|_| Instant::now());
     }
+    /// The desktop session log needs only the CPU laps, even on adapters
+    /// without timestamp queries.
+    pub fn record_cpu(&mut self) {
+        self.cpu.clear();
+        self.mark = Some(Instant::now());
+    }
     /// Record time since the previous mark, including any wait on the driver.
     pub fn lap(&mut self, label: &'static str) {
         if let Some(last) = &mut self.mark {
@@ -101,10 +107,8 @@ impl Meter {
             end_of_pass_write_index: end,
         })
     }
-    pub(crate) fn compute(
-        &mut self,
-        label: &'static str,
-    ) -> Option<ComputePassTimestampWrites<'_>> {
+    /// Timestamp an application compute pass in the same frame as the terrain.
+    pub fn compute(&mut self, label: &'static str) -> Option<ComputePassTimestampWrites<'_>> {
         let (query_set, [begin, end]) = self.slots(label)?;
         Some(ComputePassTimestampWrites {
             query_set,
@@ -112,6 +116,26 @@ impl Meter {
             end_of_pass_write_index: end,
         })
     }
+    /// Builds are encoder commands outside render and compute passes.
+    pub(crate) fn start_builds(&mut self, gpu: &Gpu, cmd: &mut CommandEncoder) -> Option<u32> {
+        if !gpu
+            .device
+            .features()
+            .contains(Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
+        {
+            return None;
+        }
+        let (set, [begin, end]) = self.slots("Ray scene")?;
+        cmd.write_timestamp(set, begin?);
+        end
+    }
+
+    pub(crate) fn end_builds(&self, cmd: &mut CommandEncoder, end: Option<u32>) {
+        if let (Some(q), Some(end)) = (&self.queries, end) {
+            cmd.write_timestamp(&q.set, end);
+        }
+    }
+
     pub(crate) fn end_frame(&self, cmd: &mut CommandEncoder) {
         if let Some(q) = &self.queries
             && !self.labels.is_empty()

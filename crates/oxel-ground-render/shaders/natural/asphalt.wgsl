@@ -16,7 +16,8 @@ fn nat_crack(q:vec3f, k:i32, shift:vec3f)->f32 {
     return abs(n.w)*CELL*exp2(f32(k))/max(0.35,length(n.xyz));
 }
 fn nat_asphalt(g:Ground)->NatLayer {
-    let on=marks_at(g.p,g.dx,g.dy);
+    var on:Marks;
+    if g.n.y>0.43 { on=marks_at(g.p,g.dx,g.dy); }
     let near=1.-smoothstep(0.0015,0.005,g.pixel);
     let broad=noise_at(g.p,5,vec3f(4.)).w;
     let worn=noise_at(g.p,3,vec3f(4.)).w;
@@ -27,11 +28,12 @@ fn nat_asphalt(g:Ground)->NatLayer {
     var color=mix(vec3f(0.030,0.031,0.034),vec3f(0.092,0.0925,0.093),old);
     color*=1.+old*(0.08*broad+0.07*worn+0.05*blot);
     // Stones and grit as they were scanned. New asphalt still has bitumen on them.
-    let scan=nat_scan_on(NAT_ASPHALT,nat_axes(g.n),fine(g.p),g.dx,g.dy,nat_patch(g.p));
+    let axes=nat_axes(g.n);
+    let scan=nat_scan_on(NAT_ASPHALT,axes,fine(g.p),g.dx,g.dy,nat_patch(g.p));
     let own=nat_scan(NAT_ASPHALT);
     let tops=scan.height-own.mean;
     // The scanned road had earth on it, so only its light and dark count.
-    let tone=dot(scan.ratio*nat_broad(NAT_ASPHALT,g.p,g.dx,g.dy),vec3f(0.2126,0.7152,0.0722));
+    let tone=dot(scan.ratio*nat_broad(NAT_ASPHALT,axes,g.p,g.dx,g.dy),vec3f(0.2126,0.7152,0.0722));
     color*=mix(1.,tone,0.4+0.6*old);
     var slope=2.*scan.slope*(frame.picture.road_stone_height/own.rise)*mix(0.6,1.,old);
     let grain=nat_grain(g.p,g.pixel);

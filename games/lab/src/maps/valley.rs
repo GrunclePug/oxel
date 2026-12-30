@@ -6,10 +6,10 @@ use super::{
     road::{Paint, Spot},
     things::{Strewn, Thing, kinds, strewn},
 };
-use crate::woods::{Plan, between_cells};
-use oxel_divide::{Divide, Lie, Scenario};
-use oxel_ground::{CELL, Column, Domain, Geology, GroundCell, Location};
+use oxel_divide::{Divide, Lie, Scenario, season};
+use oxel_ground::{CELL, Column, Domain, Geology, GroundCell, GroundKind, Location};
 use oxel_ground_render::Mark;
+use oxel_plants::woods::{Plan, between_cells};
 use oxel_plants::{
     Species,
     floor::{Crowns, Season, Site, turf},
@@ -31,6 +31,11 @@ pub static PLAN: Plan = Plan {
 pub const SEED: u32 = 42;
 static LAND: LazyLock<Divide> = LazyLock::new(|| Divide::new(Scenario::ProvingGround, SEED));
 
+/// Outside the wheel tracks, out to the shoulder.
+const EDGE: f64 = 2.5;
+fn off_track(distance: f64) -> f64 {
+    smooth(1.7, EDGE, distance)
+}
 /// Metres from the middle of the track to where the ditch beside it ends.
 const CLEAR: f64 = 3.6;
 /// No tree stands nearer than this to it, so that one sees around the bends.
@@ -44,8 +49,11 @@ const FORD: [f64; 2] = [0., 16.2];
 struct Valley(Divide);
 impl Geology for Valley {
     fn column(&self, cell: [i128; 2]) -> Column {
-        let mut land = self.0.column(cell);
-        (land.turf, land.crowns) = grown(cell, &land);
+        let trees = canopy(cell);
+        let mut land = self.0.under(trees.shade).column(cell);
+        let (turf, crowns) = grown(cell, &land, &trees);
+        (land.turf, land.crowns) = (turf, crowns);
+        apply_ground(middle(cell), &mut land, turf, crowns);
         land
     }
     fn temperature(&self) -> f64 {
@@ -58,14 +66,19 @@ impl Geology for Valley {
         self.0.still_water(tile)
     }
     fn ground(&self, cell: [i128; 2], air_c: f64) -> (GroundCell, f64) {
-        let (mut ground, steepest) = self.0.ground(cell, air_c);
-        let land = Column {
+        let trees = canopy(cell);
+        let (mut ground, steepest) = self.0.under(trees.shade).ground(cell, air_c);
+        let mut land = Column {
             height: ground.layer.height(),
             soil: ground.layer.soil,
+            compaction: ground.layer.compaction,
             moisture: ground.layer.moisture,
+            asphalt: ground.asphalt,
             ..Column::default()
         };
-        (ground.turf, ground.crowns) = grown(cell, &land);
+        (ground.turf, ground.crowns) = grown(cell, &land, &trees);
+        apply_ground(middle(cell), &mut land, ground.turf, ground.crowns);
+        ground.layer.firmness = land.firmness;
         (ground, steepest)
     }
     fn flood(&self, cell: [i128; 2], ground: GroundCell) -> GroundCell {
@@ -76,12 +89,27 @@ pub fn world(seed: u32) -> Domain {
     Domain::new_with_pickup(Valley(Divide::new(Scenario::ProvingGround, seed)))
 }
 
+/// Assign published ground firmness from vegetation and track cover; submerged
+/// creek beds and paved surfaces stay untouched.
+fn apply_ground(at: [f64; 2], land: &mut Column, turf: [f64; 4], shade: f64) {
+    if land.asphalt > 0. || over_creek(at, || land.height) <= 0. {
+        return;
+    }
+    let meadow = (turf[0] + turf[1] + turf[2]).clamp(0., 1.);
+    land.blend_ground(GroundKind::Meadow, meadow);
+    land.blend_ground(GroundKind::ForestFloor, shade);
+    let track = 1. - off_track(beside(at));
+    land.blend_ground(GroundKind::DirtRoad, track);
+}
+
+fn canopy(cell: [i128; 2]) -> Crowns {
+    cover(Location::at_cell(cell[0], cell[1])).map_or(Crowns::default(), |stand| Crowns::of(&stand))
+}
 /// Shares under grass, straw, moss and litter, and under crowns.
-fn grown(cell: [i128; 2], land: &Column) -> ([f64; 4], f64) {
+fn grown(cell: [i128; 2], land: &Column, crowns: &Crowns) -> ([f64; 4], f64) {
     let at = middle(cell);
     let place = Location::at_cell(cell[0], cell[1]);
-    let crowns = cover(place).map_or(Crowns::default(), |stand| Crowns::of(&stand));
-    let turf = turf(place, &on(at, land), &crowns, Season::Winter, 0.);
+    let turf = turf(place, &on(at, land), crowns, Season::Summer, 0.);
     (turf, crowns.shade)
 }
 fn middle(cell: [i128; 2]) -> [f64; 2] {
@@ -101,15 +129,13 @@ fn ground(at: Location) -> f64 {
 fn site(place: Location) -> Site {
     on(metres(place), &LAND.column(place.cell))
 }
-/// Mean temperature of the year, °C.
-const WARM: f64 = 0.;
 /// Wheels keep the track bare, and little grows on the banks that a grader cuts.
 fn on(at: [f64; 2], land: &Column) -> Site {
     let off = beside(at);
     Site {
         above: over_creek(at, || land.height),
-        trodden: 1. - 0.7 * smooth(1.7, 2.5, off) - 0.3 * smooth(2.5, CLEAR + 1., off),
-        ..Site::of(land, WARM)
+        trodden: 1. - 0.7 * off_track(off) - 0.3 * smooth(EDGE, CLEAR + 1., off),
+        ..Site::of(land, season::year(land.height).mean)
     }
 }
 /// Metres from the middle of the track. Infinite where it has ended.
@@ -134,7 +160,8 @@ fn thrives(at: [f64; 2], lie: &Lie) -> f64 {
         + 0.9 * lie.shelter
         - 0.1 * (lie.sun - 1.)
         - 0.08;
-    smooth(0., 0.45, chance)
+    season::biome(lie.elevation).woodland()
+        * smooth(0., 0.45, chance)
         * (1. - smooth(0.5, 0.85, lie.slope))
         * smooth(14., 75., far).max(0.12)
         * (1. - smooth(WOODS[0], WOODS[1], far))
@@ -320,22 +347,45 @@ mod tests {
             );
         }
     }
-    /// Plants are the only thing that the game adds to the land.
+    /// Plants change the firmness and the snow beneath them.
     #[test]
     fn the_valley_is_the_land_of_divide() {
         let valley = Valley(*LAND);
         let mut green = 0;
+        let mut shaded = 0;
         for i in 0..4000 {
             let cell = [i * 37 % 901 - 450, i * 53 % 1301 - 650];
-            let (land, plain) = (valley.column(cell), LAND.column(cell));
+            let land = valley.column(cell);
+            let plain = LAND.under(land.crowns).column(cell);
+            if land.crowns > 0. && land.snow_depth != LAND.column(cell).snow_depth {
+                shaded += 1;
+                let actual = valley.ground(cell, 0.).0.env;
+                assert_eq!(land.snow_depth, actual.snow_depth);
+            }
             green += usize::from(land.turf.iter().sum::<f64>() > 0.3);
             let bare = Column {
                 turf: plain.turf,
                 crowns: plain.crowns,
+                firmness: plain.firmness,
                 ..land
             };
             assert_eq!(bare, plain);
         }
         assert!(green > 1000, "{green} of 4000 places are grown over");
+        assert!(shaded > 0, "no canopy affected the snow");
+    }
+
+    #[test]
+    fn the_survey_and_the_live_sun_agree_on_north() {
+        use oxel_ground::sky::planet::EARTH;
+        let map = super::super::MAPS
+            .iter()
+            .find(|map| map.key == "divide")
+            .expect("Divide");
+        assert!(map.sun.elevation > 0. && (0.0..180.).contains(&map.sun.azimuth));
+        let site = map.climate.site();
+        let season = EARTH.season(map.climate.day * EARTH.day);
+        let noon = site.axes(EARTH.stands(site.latitude, season, 0.5).at);
+        assert!(noon[2] < 0., "the sun must be south of the ford at noon");
     }
 }

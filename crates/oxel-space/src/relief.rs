@@ -165,6 +165,7 @@ impl Geology for ChartGround {
                 height,
                 soil: std::array::from_fn(|i| mix(&|c| c.soil[i])),
                 compaction: mix(&|c| c.compaction),
+                firmness: mix(&|c| c.firmness),
                 moisture: mix(&|c| c.moisture),
                 water_level: if inner.iter().all(|c| c.water_level.is_some()) {
                     Some(mix(&level))
@@ -192,6 +193,9 @@ impl Geology for ChartGround {
     }
     fn spawn(&self) -> Location {
         self.start
+    }
+    fn fetch(&self) -> f64 {
+        200_000.
     }
 }
 

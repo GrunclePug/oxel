@@ -185,7 +185,6 @@ const SWINGS: f64 = 3e-3;
 impl Dogs {
     /// `inertia` is that of the anvil and of the hammer.
     pub fn new(way: f64, stiff: f64, jumps: f64, inertia: [f64; 2]) -> Self {
-        let rings = (stiff * inertia.iter().map(|i| 1. / i).sum::<f64>()).sqrt();
         Self {
             way,
             stiff,
@@ -200,8 +199,18 @@ impl Dogs {
             landed: 0.,
             axis: V::Y,
             fast: 0.,
-            short: 0.4 / rings,
+            short: Self::stride(stiff, inertia),
         }
+    }
+    fn stride(stiff: f64, inertia: [f64; 2]) -> f64 {
+        0.4 / (stiff * inertia.iter().map(|i| 1. / i).sum::<f64>()).sqrt()
+    }
+    /// The period of the blow changes with both rotating masses. Keep
+    /// the current gap, angular phase and history of blows.
+    pub(crate) fn tune(&mut self, stiff: f64, jumps: f64, inertia: [f64; 2]) {
+        self.stiff = stiff;
+        self.jumps = jumps;
+        self.short = Self::stride(stiff, inertia);
     }
     /// How fast the hammer comes closer, rad/s.
     fn closes(&self, anvil: &Part, hammer: &Part) -> f64 {

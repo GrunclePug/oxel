@@ -17,7 +17,7 @@ use oxel_ground::{CELL, Land, Location, Pool, Waves, swell::Wave};
 use oxel_systems::{Quat, Six, Vec3, math::*};
 use rapier3d_f64::{parry::query::Ray, prelude as engine};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     sync::{Arc, OnceLock},
 };
 
@@ -28,7 +28,7 @@ const AREA: f64 = CELL * CELL;
 const RING: i64 = 3;
 
 /// What a body keeps of the water from tick to tick.
-#[derive(Clone, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub(crate) struct Swim {
     /// Level of the water that it displaces, m from the origin of its bubble.
     pub level: Option<f64>,
@@ -177,6 +177,8 @@ struct Spot {
 }
 /// Cells along a tile.
 const SIDE: i128 = 16;
+/// Cells along a block that asks once for the waves that pass.
+const BLOCK: i128 = 2;
 /// The water around the bodies of a bubble, read once and written once in a step,
 /// tile by tile. Heights are from the origin of the bubble.
 #[derive(Default)]
@@ -192,6 +194,9 @@ pub(crate) struct Basin {
     known: Vec<(u32, Cell)>,
     /// Those with waves in this step.
     waved: Vec<u32>,
+    /// The waves that pass in the middle of each block of cells that this step asked for.
+    /// None where that is dry.
+    passing: HashMap<Cell, Option<Wave>>,
 }
 
 /// How a body stands and moves.
@@ -216,6 +221,7 @@ impl Basin {
     /// Begin a step. `all` is what every body of the bubble displaces.
     pub fn begin<'a>(&mut self, all: impl Iterator<Item = &'a Swim> + Clone, waves: &Waves) {
         self.step += 1;
+        self.passing.clear();
         self.known.clear();
         for i in self.waved.drain(..) {
             let spot = &mut self.spots[i as usize];
@@ -297,8 +303,24 @@ impl Basin {
                 ..Pool::default()
             });
             pool.bed -= origin.local[1];
-            let passes = if pool.depth > self.motion.water_film {
-                land.wave(cell)
+            let film = self.motion.water_film;
+            let passes = if pool.depth > film {
+                // One look for a block, and from there along its slope. A wave that lifts a
+                // body is much longer than that.
+                let middle = cell.map(|v| (v & !(BLOCK - 1)) + BLOCK / 2);
+                let near = *self.passing.entry(middle).or_insert_with(|| {
+                    let deep = land.pool(middle).is_some_and(|p| p.depth > film);
+                    deep.then(|| land.wave(middle))
+                });
+                near.map_or_else(
+                    || land.wave(cell),
+                    |mut wave| {
+                        for k in 0..2 {
+                            wave.height += wave.slope[k] * (cell[k] - middle[k]) as f64 * CELL;
+                        }
+                        wave
+                    },
+                )
             } else {
                 Wave::default()
             };

@@ -75,6 +75,7 @@ impl Head {
         // Estimated mouth-to-plenum length (m) and plenum volume (L).
         let (cylinders, duct, litres) = match engine {
             Engine::Pickup => (6., 0.43, 6.02),
+            Engine::Sedan => (4., 0.48, 2.80),
             Engine::Rally => (4., 0.28, 2.80),
             Engine::Motorcycle => (2., 0.21, 0.96),
             Engine::Buggy => (4., 0.36, 3.44),
@@ -107,10 +108,14 @@ impl Head {
                 Mode::new(15. * quarter, 0.48, 0.080),
             ],
             casting: [
-                Mode::new(114., 9., 0.16),
-                Mode::new(327., 4.1, 0.20),
-                Mode::new(733., 2.8, 0.17),
-                Mode::new(1580., 1.2, 0.14),
+                if engine == Engine::Pickup {
+                    Mode::new(78., 7.5, 0.19)
+                } else {
+                    Mode::new(114., 9., 0.16)
+                },
+                Mode::new(327., 4.1, 0.31),
+                Mode::new(733., 2.8, 0.35),
+                Mode::new(1580., 1.2, 0.23),
             ],
             seats: [
                 Mode::new(2470., 1.1, 0.046),
@@ -129,7 +134,7 @@ impl Head {
             Engine::Pickup => [0., 2., 2., 1., 1., 0.][index],
             Engine::SixWheeler => [0., 3., 3., 0., 2., 2., 1., 1.][index],
             Engine::Buggy => [0., 1., 0., 1.][index],
-            Engine::Rally | Engine::Outboard => [0., 2., 3., 1.][index],
+            Engine::Rally | Engine::Sedan | Engine::Outboard => [0., 2., 3., 1.][index],
             Engine::Motorcycle => index as f32,
         };
         1.15 - 0.11 * gap
@@ -162,6 +167,7 @@ impl Head {
 
     pub fn sample(&mut self, start: f64, phase: f64, load: f32, cycle: Cycle) -> Stroke {
         let mut thrust = 0.;
+        let mut rocking = 0.;
         let mut compression = 0.;
         if let Some(index) = self.crossing(start, phase, 0.) {
             // Idle has greater residual-gas and charge variation. Draw
@@ -179,6 +185,22 @@ impl Head {
             }
             self.offset = (2.5 - 1.3 * load) * noise(&mut self.seed) * self.cylinders as f32 / 720.;
             thrust = self.burn * self.visibility(index) * (1. + 0.1 * load);
+            // Opposite heads push across the mounts in opposite directions.
+            // Follow the bank of each firing, including consecutive hits on
+            // the same side of a cross-plane V8.
+            let side = match self.engine {
+                Engine::Pickup => [1., -1., 1., -1., 1., -1.][index],
+                Engine::SixWheeler => [1., -1., 1., -1., -1., 1., -1., 1.][index],
+                Engine::Buggy => [1., 1., -1., -1.][index],
+                _ => 0.,
+            };
+            // The pickup body radiates the two banks unevenly. Vary the
+            // impulse passed to the mounts without changing the crank.
+            rocking = if self.engine == Engine::Pickup {
+                side * thrust * (0.50 + 1.85 * load) * (1. + 0.63 * noise(&mut self.seed))
+            } else {
+                side * thrust * (0.25 + 1.65 * load)
+            };
         }
         // Smooth timing over a firing. Even the V8's worst 5° change
         // over its 90° interval perturbs the read rate by less than 6%.
@@ -233,8 +255,10 @@ impl Head {
         let rate = step * RATE;
         let scale = (180. / rate.max(180.)).sqrt();
         let mouth = scale * sum(&mut self.intake, induction);
+        // The number of valve and injector impacts per second already
+        // falls at idle. Keep the strength of each contact.
         let steel = sum(&mut self.seats, contact) + sum(&mut self.injector, needle);
-        let impact = 0.55 + 1.10 * (rate / 150.).min(1.);
+
         // Approximate a 120-tooth ring gear. Pinion impacts slow down
         // on each compression and stop as the overrunning clutch releases.
         let mut tooth = 0.;
@@ -247,8 +271,16 @@ impl Head {
                 tooth = 0.8 + 0.15 * noise(&mut self.seed);
             }
         }
-        let block = scale * (sum(&mut self.casting, thrust + compression) + impact * steel)
-            + sum(&mut self.starter, tooth);
+        let force = thrust + compression;
+        let low = self.casting[0].excite(force + rocking);
+        let body = sum(&mut self.casting[1..], force);
+        // The hood screens the higher casting and valve sounds.
+        let block = if self.engine == Engine::Pickup {
+            low + 0.55 * (body + 1.65 * steel)
+        } else {
+            low + body + 1.65 * steel
+        };
+        let block = scale * block + sum(&mut self.starter, tooth);
         Stroke {
             phase: phase + f64::from(self.timing),
             charge: self.pressure,

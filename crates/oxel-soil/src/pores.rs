@@ -19,7 +19,7 @@ const RETENTION: [Option<[f64; 3]>; 4] = [
 ];
 oxel_systems::params! {
     /// Capillary suction and saturated hydraulic conductivity parameters (Rawls et al. 1983).
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct PoreParams {
         /// Capillary cracking suction cap for dry clay, Pa.
         pub hardest_pull_pa: f64 = 20e3, "max capillary suction" [2e3..=100e3, "Pa", 1e3];
@@ -54,7 +54,11 @@ pub fn conductivity(fractions: [f64; 4]) -> f64 {
 /// How much the dry soil below a wetting front pulls, as a height of water in m.
 #[inline]
 pub fn front_suction(fractions: [f64; 4]) -> f64 {
-    let p = PoreParams::default();
+    front_suction_with(fractions, &PoreParams::default())
+}
+/// Wetting-front suction head using caller-supplied pore parameters, m.
+#[inline]
+pub fn front_suction_with(fractions: [f64; 4], p: &PoreParams) -> f64 {
     weighted(
         fractions,
         [0., p.sand_suction_m, p.dirt_suction_m, p.mud_suction_m],
@@ -80,7 +84,11 @@ pub fn power(fractions: [f64; 4]) -> f64 {
 /// the share of the pores it fills (Lu, Godt and Wu 2010, eq. 3). It is gone when
 /// they are full, and when the last bridges between the grains have dried.
 pub fn pull(fractions: [f64; 4], filled: f64) -> [f64; 4] {
-    let p = PoreParams::default();
+    pull_with(fractions, filled, &PoreParams::default())
+}
+
+/// Capillary suction stress using caller-supplied pore parameters, Pa.
+pub fn pull_with(fractions: [f64; 4], filled: f64, p: &PoreParams) -> [f64; 4] {
     let filled = filled.clamp(0., 1.);
     std::array::from_fn(|i| {
         let Some([alpha, n, residual]) = RETENTION[i] else {
@@ -130,22 +138,29 @@ impl Layer {
     /// slide, 0 for what is not in it. Clay grains are smooth. Seen with the weight that its water carries,
     /// 0.40 becomes the 0.18 of the soaked clay in the plate tests.
     pub fn grain_friction(&self) -> [f64; 4] {
+        self.grain_friction_with(&PoreParams::default())
+    }
+    /// Grain friction using caller-supplied pore parameters.
+    pub fn grain_friction_with(&self, p: &PoreParams) -> [f64; 4] {
         static ANGLES: LazyLock<[f64; 4]> = LazyLock::new(|| LOOSEST.map(f64::atan));
-        self.rubs(&ANGLES)
+        self.rubs(&ANGLES, p)
     }
     /// The same for sand that slides already.
     pub fn sliding_friction(&self) -> [f64; 4] {
+        self.sliding_friction_with(&PoreParams::default())
+    }
+    /// Sliding grain friction using caller-supplied pore parameters.
+    pub fn sliding_friction_with(&self, p: &PoreParams) -> [f64; 4] {
         static ANGLES: LazyLock<[f64; 4]> = LazyLock::new(|| {
             let [gravel, _, dirt, mud] = LOOSEST;
             [gravel, super::FLOWING_SAND, dirt, mud].map(f64::atan)
         });
-        self.rubs(&ANGLES)
+        self.rubs(&ANGLES, p)
     }
-    fn rubs(&self, angles: &[f64; 4]) -> [f64; 4] {
+    fn rubs(&self, angles: &[f64; 4], p: &PoreParams) -> [f64; 4] {
         // Yuma sand has 34.5° at its loosest and 37° at its densest (Freitag,
         // Green and Melzer 1970, fig. 26). The other soils follow it.
-        let packed =
-            (PoreParams::default().packing_deg * self.compaction.clamp(0., 1.)).to_radians();
+        let packed = (p.packing_deg * self.compaction.clamp(0., 1.)).to_radians();
         // What it has none of counts for nothing.
         std::array::from_fn(|i| {
             if self.soil[i] > 0. {

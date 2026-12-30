@@ -4,6 +4,7 @@
 // What is smaller comes from noise that eats into the edges, where the air mixes.
 
 @group(3) @binding(0) var cloud_cells: texture_3d<f32>;
+@group(3) @binding(1) var cloud_rain: texture_3d<f32>;
 
 const BILLOWS_STEPS=400;
 /// A ray gives up when so little gets through.
@@ -72,10 +73,12 @@ fn billows_thick(thick:f32, place:vec3f, high:f32, least:f32, how:f32)->f32 {
 /// bit for each.
 struct Trail {
     dries:vec2f,  // water that is dried up in a cloud and beside one, kg/m3
+    haze:vec2f,   // smoke and mineral extinction, 1/m
+    shade:f32,    // optical depth toward the sun inside the puff
     away:f32,     // no puff is nearer than this, m
 }
 fn trail_at(groups:u32, p:vec3f, torn:f32)->Trail {
-    var out=Trail(vec2f(0.),1e6);
+    var out=Trail(vec2f(0.),vec2f(0.),0.,1e6);
     let count=u32(frame.deck[12].y);
     var left=groups;
     for(var n=0u;n<16u;n++) {
@@ -85,7 +88,7 @@ fn trail_at(groups:u32, p:vec3f, torn:f32)->Trail {
         let ball=frame.trail_groups[group];
         let to_ball=distance(p,ball.xyz)-ball.w;
         // Steps that get ever smaller would never come to the ball.
-        if to_ball>0. { out.away=min(out.away,max(to_ball,15.)); continue; }
+        if to_ball>0. { out.away=min(out.away,max(to_ball,0.5)); continue; }
         for(var i=8u*group;i<min(8u*group+8u,count);i++) {
             let a=frame.trail_puffs[2u*i];
             let has=frame.trail_puffs[2u*i+1u];
@@ -94,14 +97,38 @@ fn trail_at(groups:u32, p:vec3f, torn:f32)->Trail {
             if has.z>0. && i+1u<count { b=frame.trail_puffs[2u*i+2u]; other=frame.trail_puffs[2u*i+3u]; }
             let way=b.xyz-a.xyz;
             let s=saturate(dot(p-a.xyz,way)/max(dot(way,way),1.));
-            let wide=mix(a.w,b.w,s);
-            let far=distance(p,a.xyz+way*s);
-            out.away=min(out.away,max(max(0.3*wide,4.),0.7*(far-1.9*wide)));
+            let wide=max(mix(a.w,b.w,s),0.01);
+            let offset=p-(a.xyz+way*s);
+            let far=length(offset);
+            let load=mix(has.w,other.w,s);
+            // A dispersed plume must leave steps for the cloud behind it.
+            // Sample in proportion to its radius even after it grows wide.
+            let step=select(max(0.3*wide,4.),max(0.14*wide,0.2),load!=0.);
+            out.away=min(out.away,max(step,0.7*(far-1.9*wide)));
             // Most in the middle, and next to nothing at twice the radius.
             let out_there=far/wide*torn;
             let share=exp(-out_there*out_there);
             let dries=mix(has.xy,other.xy,s)*share;
             out.dries=select(out.dries,dries,abs(dries)>abs(out.dries));
+            if load!=0. && far<2.5*wide {
+                // Roll the rim on the scale of a chimney. The wind chart
+                // carries the eddies with the plume as the eye moves.
+                let at=deck_place(p.xz,p.y);
+                let eddy=select(128.,64.,load<0.);
+                let q=vec3f(at.xy*billows_wide(),p.y-6400.*frame.deck[3].z)/eddy;
+                let roll=textureSampleLevel(noise_volume,pack_sampler,q,0.);
+                let fine=textureSampleLevel(noise_volume,pack_sampler,2.6*q+0.04*roll.xyz,0.).w;
+                let r=far/wide;
+                let roll_out=select(1.,1.8,load<0.);
+                let d=max(0.,r+roll_out*(0.32*roll.w+0.17*fine));
+                let haze=load*exp(-d*d)*(1.-smoothstep(1.7,2.5,r));
+                out.haze=max(out.haze,vec2f(haze,-haze));
+                // The Gaussian column in front of this point is short
+                // on the sunny face and nearly complete on the back.
+                let along=dot(offset,frame.solar.xyz)/wide;
+                let column=abs(load)*wide*1.77245*exp(min(0.,along*along-d*d));
+                out.shade=max(out.shade,column*(1.-smoothstep(-1.3,1.3,along)));
+            }
         }
     }
     return out;
@@ -119,15 +146,71 @@ struct Billows {
 // must not change the weight or depth of a cloud in front of it.
 fn billows_weight(through:f32,passes:f32,t:f32)->f32 {
     let taken=through-max(through*passes,BILLOWS_LEFT);
-    return taken*deck_ends(t)/(1.-BILLOWS_LEFT);
+    return taken*cloud_volume(t)/(1.-BILLOWS_LEFT);
+}
+/// When looking down on a whole column, the forecast gives its
+/// coverage and incident light. The march resolves holes and folds
+/// inside that footprint. Do not put a second cloud under the first.
+fn bank_resolved(ray:vec3f, end:f32, heaps:Billows, face:f32)->Billows {
+    let chart=bank_share(ray);
+    if chart<=0. { return heaps; }
+    let t=bank_range(ray);
+    if t<=0. || t>=end { return heaps; }
+    let weight=cloud_volume(t);
+    let up=bank_up(ray,t);
+    let bank=bank_column(frame.eye.xyz+ray*t,up);
+    let seen=1.-heaps.through;
+    let detail=1.-smoothstep(9e3,6.2e4,t);
+    // The march already includes its share of the transition. Its
+    // gaps cut through the thinner edges before the core of a bank.
+    let wet=saturate(seen/max(weight,1e-5));
+    let holes=detail*mix(1.,0.38,smoothstep(0.16,0.74,bank.y));
+    // Sharpen the rims of resolved towers without cutting new
+    // gaps through the column where the march sees few drops.
+    let near=1.-smoothstep(1.4e4,3.8e4,t);
+    let rim=max(wet,smoothstep(0.,0.55,wet));
+    let cover=weight*bank.x*mix(1.,mix(wet,rim,0.65*near),holes);
+    let cut=cover*bank_cut(bank.y);
+    let local=(1.-chart)*seen;
+    let blocked=chart*cut+local;
+    if blocked<=1e-6 { return Billows(vec3f(0.),1.,1e9); }
+    if cut<=0. { return Billows((1.-chart)*heaps.light,1.-local,heaps.far); }
+    let c=dot(up,frame.sun.xyz);
+    let beam=GLOBE_SUN*globe_sunlight(bank.z,c)*max(c,0.);
+    let white=bank_white(c,bank.z);
+    let sent=bank.y*white*0.318309886*(beam+globe_daylight(c));
+    // Use the contrast of the resolved towers before atmospheric haze.
+    // Thin edges do not receive the full contrast of an opaque face.
+    let crest=smoothstep(0.,0.75,wet);
+    // Most faces point away from the beam. Deepening every shadow
+    // would make a whole bank go dark as the eye approaches it.
+    let relief=clamp(0.72*(face+0.5),0.,0.24);
+    let folds=1.+detail*(crest*(0.85*face+near*relief)+0.18*(crest-0.65));
+    globe_below=vec4f(bank.y*white,smoothstep(0.,0.3,-dot(ray,up)));
+    let air=globe_air(ray,min(deck_pass(frame.deck[0].w,ray,0.).x,end));
+    globe_below=vec4f(0.);
+    let light=cover*sent*folds*air.through+cut*air.light;
+    let depth=mix(heaps.far,t,chart*cut/blocked);
+    return Billows(mix(heaps.light,light,chart),1.-blocked,depth);
 }
 /// The clouds on a ray that ends at `end`. `dice` is a number of its own for each pixel.
 fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
     var out=Billows(vec3f(0.),1.,1e9);
     if frame.deck[2].w<=0. { return out; }
     var span=deck_span(frame.deck[0].w,ray);
+    let trail_bounds=trail_bounds_on(ray);
+    let groups=trail_bounds.groups;
+    let wakes=trail_bounds.span;
+    if groups!=0u && wakes.x<end {
+        // Smoke may be far below the first cloud. Only a ray passing
+        // through the plume needs to visit that part of the atmosphere.
+        if span.x>=span.y { span=wakes; }
+        else { span=vec2f(min(span.x,wakes.x),max(span.y,wakes.y)); }
+        span.x=max(0.,span.x);
+    }
     span.y=min(span.y,min(end,deck_far()));
-    if span.x>=span.y || deck_ends(span.x)<=0. { return out; }
+    if cloud_planet()>=1. { span.y=min(span.y,CLOUD_TEXTURE_RANGE); }
+    if span.x>=span.y || cloud_volume(span.x)<=0. { return out; }
     let sun=frame.solar.xyz;
     let turns=deck_turns(dot(ray,sun));
     // Light on a cloud from all sides, for each unit of what it takes.
@@ -143,25 +226,15 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
     var since=0.;
     // So many short steps are left, behind the place where a cloud begins.
     var slow=0;
-    // Where it is near the wakes of engines.
-    var groups=0u;
-    var wakes=vec2f(1e9,0.);
-    let here=vec3f(0.,frame.deck[0].w,0.);
-    let count=u32(frame.deck[12].y);
-    for(var i=0u;i<16u && i*8u<count;i++) {
-        let ball=frame.trail_groups[i];
-        let to=ball.xyz-here;
-        let along=dot(to,ray);
-        let half=ball.w*ball.w-dot(to,to)+along*along;
-        if half<=0. || along+sqrt(half)<=0. { continue; }
-        groups|=1u<<i;
-        wakes=vec2f(min(wakes.x,along-sqrt(half)),max(wakes.y,along+sqrt(half)));
-    }
     for(var i=0;i<BILLOWS_STEPS;i++) {
         if t>=span.y || out.through<=BILLOWS_LEFT { break; }
         var fine=billows_step(t,span.y,BILLOWS_STEPS-i);
         if slow>0 { fine*=0.25; slow-=1; }
-        if first { t+=dice*fine; first=false; }
+        if first {
+            // The first cloud step can span a whole narrow trail.
+            t+=dice*select(fine,min(fine,0.25),groups!=0u && t+fine>=wakes.x);
+            first=false;
+        }
         let high=deck_height(frame.deck[0].w,ray,t);
         let place=deck_place(ray.xz*t,high);
         let quilt=quilt_at(ray.xz*t,high);
@@ -204,14 +277,15 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
         }
         var cell=deck_at(quilt,place);
         let near=groups!=0u && t>=wakes.x && t<=wakes.y;
-        var trail=Trail(vec2f(0.),1e6);
+        var trail=Trail(vec2f(0.),vec2f(0.),0.,1e6);
         if near {
             trail=trail_at(groups,vec3f(ray.x*t,high,ray.z*t),trail_torn(place,high));
             fine=min(fine,trail.away);
             if cell.r>0. { cell.r=trail_thick(trail_water(cell.r)-trail.dries.x); }
         }
         // Empty for two cells around.
-        if cell.a<=0.01 && trail.dries.y>=-1e-6 {
+        let haze=trail.haze.x+trail.haze.y;
+        if cell.a<=0.01 && trail.dries.y>=-1e-6 && haze<=1e-6 {
             var next=t+min(max(140.,2.*fine),trail.away);
             if t<wakes.x { next=min(next,max(wakes.x,t+1.)); }
             // Keep the last gap for the entry search. A compressed
@@ -227,6 +301,7 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
             thick=trail_thick(-trail.dries.y)*clamp(1.+0.8*torn,0.2,1.);
         }
         let fill=saturate(thick/deck_dense());
+        thick+=haze;
         if thick>1e-5 && was<=0. && since>0. && slow==0 {
             // Back to where it began.
             t-=0.75*since;
@@ -261,8 +336,17 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
             let visible=1./(1.+deck_creases()*recess);
             let open=visible/(1.+0.55*cell.b);
             let deep=max(high-frame.deck[3].x,0.);
-            let sent=frame.deck[4].rgb*deck_sunlit(turns,depth)*visible
+            var sent=frame.deck[4].rgb*deck_sunlit(turns,depth)*visible
                 +above*open+below*(0.33*exp(-deep/350.)+0.06);
+            if haze>0. {
+                // Dry grains attenuate with the droplets but return less
+                // light. Coarse sand scatters more red than blue.
+                let tint=(trail.haze.x*vec3f(0.092,0.094,0.098)
+                         +trail.haze.y*vec3f(0.21,0.14,0.075))/haze;
+                let lit=frame.deck[4].rgb*deck_sunlit(turns,depth+trail.shade);
+                let diffuse=(above+0.25*below)/(1.+0.45*trail.shade);
+                sent=mix(sent,tint*(lit+diffuse),haze/thick);
+            }
             let passes=exp(-takes);
             let weight=billows_weight(out.through,passes,t);
             out.light+=weight*sent;
@@ -272,13 +356,15 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
         }
         t+=fine;
     }
-    if seen<=0. { return Billows(vec3f(0.),1.,1e9); }
+    if seen<=0. { return bank_resolved(ray,end,Billows(vec3f(0.),1.,1e9),0.); }
+    let mean=seen*(above.g+frame.deck[4].g*deck_sunlit(turns,1.));
+    let face=(out.light.g-mean)/max(out.light.g+mean,1e-6);
     far/=seen;
     out.through=1.-saturate(seen);
     out.far=far;
     let clear=deck_clear(frame.deck[0].w,ray,far);
     out.light=out.light*clear+style_sky(vec3f(ray.x,max(ray.y,0.02),ray.z))*((1.-clear)*(1.-out.through));
-    return out;
+    return bank_resolved(ray,end,out,face);
 }
 
 const RAIN_STEPS=32;
@@ -475,7 +561,8 @@ fn billows_can_hit(ray: vec3f, z: f32, end_dist: f32, over_land: bool) -> bool {
     }
     let span = deck_span(here, ray);
     let end = min(span.y, min(end_dist, deck_far()));
-    return span.x < end && deck_ends(span.x) > 0.;
+    if span.x < end && cloud_volume(span.x) > 0. { return true; }
+    return trail_bounds_on(ray).span.x < min(end_dist, deck_far());
 }
 
 fn billows_dice(h: vec2i, beat: u32) -> f32 {
@@ -693,4 +780,35 @@ fn billows_over(f: Fullscreen) -> VeilSample {
     let ray = normalize(unproject(f.uv,0.001)-frame.eye.xyz);
     let p = frame.eye.xyz + ray*(1000.*cloud.km) - frame.cloud_drift.xyz;
     return motion_px(f.clip.xy, p, frame.cloud_drift.w>0. && cloud.km>0.);
+}
+
+/// Every reflective material sees the same clouds, including clouds behind
+/// the camera. The subpixel sun is handled by the materials' own glints.
+@fragment fn mirror_sky_fs(f:Fullscreen)->@location(0) vec4f {
+    let q=2.*f.uv-1.;
+    // Inverse of the lookup in sky_smeared. Keep every row in the
+    // same moving coordinates, even as cloud and camera travel.
+    let way=vec3f(0.5*(q.x+q.y),1.-max(abs(q.x),abs(q.y)),0.5*(q.x-q.y));
+    let at=frame.mirror_origin;
+    let ray=normalize(way-at.xyz*(way.y/max(at.w+at.y,100.)));
+    let clouds=billows_on(ray,cloud_limit(),0.5);
+    let sky=sky_between(ray);
+    let open=select(1.,1.-deck_higher(),frame.deck[2].w>0.);
+    let clear=sky+globe_stars(ray,sky)*open;
+    let light=style_clouds(ray,clear,vec4f(clouds.light,clouds.through));
+    return vec4f(light,1.);
+}
+
+@group(1) @binding(0) var mirror_level:texture_2d<f32>;
+@group(1) @binding(1) var mirror_sampler:sampler;
+
+/// Separable 1-3-3-1 filter. Its overlapping footprints leave no hard
+/// boundaries between blocks of the broader paint reflections.
+@fragment fn mirror_filter_fs(f:Fullscreen)->@location(0) vec4f {
+    let d=vec2f(0.75)/vec2f(textureDimensions(mirror_level));
+    let across=vec2f(d.x,-d.y);
+    return 0.25*(textureSampleLevel(mirror_level,mirror_sampler,f.uv+d,0.)+
+                 textureSampleLevel(mirror_level,mirror_sampler,f.uv-d,0.)+
+                 textureSampleLevel(mirror_level,mirror_sampler,f.uv+across,0.)+
+                 textureSampleLevel(mirror_level,mirror_sampler,f.uv-across,0.));
 }

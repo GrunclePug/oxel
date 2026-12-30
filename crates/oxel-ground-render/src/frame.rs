@@ -79,7 +79,7 @@ impl Default for Settings {
 impl Settings {
     /// Whether this frame needs the G-buffer and motion targets.
     pub fn wants_targets(&self) -> bool {
-        self.targets || self.view >= 3
+        self.targets || self.view >= 3 || (self.rays && self.view == 0 && self.picture.bounce != 0)
     }
 }
 #[repr(C)]
@@ -93,6 +93,7 @@ pub struct Frame {
     pub(super) previous_origin: Vec4,
     sampling: Vec4,
     pub(super) cloud_drift: Vec4,
+    pub(super) mirror_origin: Vec4,
     pub(super) light: [Mat4; CASCADES],
     eye: Vec4,
     sun: Vec4,
@@ -130,6 +131,11 @@ pub struct Frame {
     pub(super) lights_info: [u32; 4],
     pub(super) lights: [crate::lights::GpuLight; crate::lights::LIGHTS],
     pub(super) ripples: [Vec4; 3],
+    pub(super) wind_waves: [Vec4; oxel_ground::wind_sea::COMPONENTS],
+    pub(super) wind_meta: [Vec4; 4],
+    pub(super) wind_gusts: [Vec4; 2],
+    pub(super) lee_grid: [[u32; 4]; 64],
+    pub(super) afar: [Vec4; 2 * crate::afar::LAYERS],
     tuning: [[f32; 4]; 8],
 }
 
@@ -207,6 +213,38 @@ fn cascade_radii(range: f32) -> [f32; CASCADES] {
 }
 
 impl Frame {
+    pub(super) fn sources(&self) -> oxel_path::Sources {
+        // The same photometric conversion as local_light_at in lights.wgsl.
+        let unit = Vec4::new(0.0259, 0.0266, 0.0234, 1.);
+        oxel_path::Sources {
+            lights: self.lights.map(|light| oxel_path::Emitter {
+                position: light.place.to_array(),
+                intensity: (light.light * unit).to_array(),
+                aim: light.aim.to_array(),
+            }),
+            count: self.lights_info[0],
+            rebased: u32::from(self.previous_origin.truncate() != Vec3::ZERO),
+            radius: 0.00465045,
+            clear: self.ambient.w,
+            pools: self.pools.map(|p| p.to_array()),
+        }
+    }
+
+    pub(super) fn bounce(&self, samples: u32) -> oxel_path::View {
+        oxel_path::View {
+            clip: self.view_proj.to_cols_array_2d(),
+            inverse: self.inv.to_cols_array_2d(),
+            eye: self.eye.truncate().to_array(),
+            reach: crate::rays::REACH,
+            sun: self.sun.truncate().to_array(),
+            direct: self.insolation.truncate().to_array(),
+            diffuse: self.ambient.truncate().to_array(),
+            samples,
+            seed: 0,
+            bias: 0.006,
+        }
+    }
+
     pub fn new(
         lens: &Lens,
         light: Conditions,
@@ -250,6 +288,7 @@ impl Frame {
             prev_planet: Vec4::W,
             previous_origin: Vec4::ZERO,
             cloud_drift: Vec4::ZERO,
+            mirror_origin: Vec4::ZERO,
             sampling: Vec4::new(
                 settings.jitter[0],
                 settings.jitter[1],
@@ -303,6 +342,11 @@ impl Frame {
                     Vec4::new(0., 0., g as f32, (g / STANDARD_GRAVITY).sqrt() as f32),
                 ]
             },
+            wind_waves: [Vec4::ZERO; oxel_ground::wind_sea::COMPONENTS],
+            wind_meta: [Vec4::ZERO; 4],
+            wind_gusts: [Vec4::ZERO; 2],
+            lee_grid: [[u32::MAX; 4]; 64],
+            afar: [Vec4::ZERO; 2 * crate::afar::LAYERS],
             settings: Vec4::new(
                 settings.view as f32,
                 settings.quality as f32,

@@ -101,7 +101,7 @@ impl Debris {
     }
     /// Dry snow leaves as grains that hang in the air, wet snow as crumbs.
     pub(crate) fn blow_snow(&mut self, from: Launch, snow: Cargo) {
-        let kg = snow::kind(&snow).dry() * snow.snow_kg;
+        let kg = snow::kind(&snow).dry_with(&self.soil.snow_loft) * snow.snow_kg;
         if kg > 0. {
             self.powder(from.puff(), kg, snow.snow_temperature);
         }
@@ -116,7 +116,14 @@ impl Debris {
         };
         if rest.snow_kg > 1e-9 * snow.snow_kg {
             let (id, birth) = (self.number(), self.emission_offset);
-            let crumbs = Flakes::crumbs(from.anchor, rest, id, birth, from.scatter());
+            let crumbs = Flakes::crumbs(
+                from.anchor,
+                rest,
+                id,
+                birth,
+                from.scatter(),
+                &self.soil.snow_loft,
+            );
             self.flakes.push(crumbs);
         }
     }
@@ -207,7 +214,7 @@ pub(super) fn drift(
         let offset = tile.point(i).relative_to(start.translated(off));
         let area = tile.area();
         let travel = [offset[0], offset[2]];
-        crate::cargo::deposit_snow(&mut tile.data[i], &part, area, travel, map.now);
+        crate::cargo::deposit_snow(&mut tile.data[i], &part, area, travel, map.now, &map.soil);
         map.replan |= !tile.snow_active;
         tile.disturb_snow(i);
         tile.strew(map.serial, i);

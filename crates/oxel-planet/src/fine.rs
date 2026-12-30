@@ -69,6 +69,11 @@ pub fn blown_over(seed: u64, p: V3, rain: f32, detail: f64) -> [f64; 4] {
     [-1.36, 0.38, -0.38, 1.36].map(|n| ramp(0.05, 0.4, much + n * spread.sqrt()) * dry)
 }
 
+/// Share of blown sand that stays on a slope, both near and far.
+pub(crate) fn retained(slope: f32) -> f32 {
+    1. - smooth(0.03, 0.09, slope)
+}
+
 /// Mean depth of the dunes there, m, see `Patch::spot`.
 pub fn dunes(much: f64) -> f64 {
     much * (0.95 + 5.5 * much)
@@ -243,7 +248,7 @@ impl World {
                     + (mean[c + WIDE] - mean[c - WIDE]).powi(2))
                 .sqrt()
                     / (2. * h);
-                sand[k] *= (1. - smooth(0.03, 0.09, slope)) * (1. - smooth(4e5, 3e6, flow[k].area));
+                sand[k] *= retained(slope) * (1. - smooth(4e5, 3e6, flow[k].area));
             }
             for (by, _) in [(1, 0), (WIDE, 0), (1, 1), (WIDE, 1)] {
                 let old = sand.clone();

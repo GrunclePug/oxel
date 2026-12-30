@@ -608,6 +608,11 @@ impl Mesh {
         let [land, depth] = self.drawn_at(at)?;
         (depth > 0.).then_some(self.anchor.local[1] + land + depth)
     }
+    /// Water surface height and depth (m) from the drawn mesh at `at`, when wet.
+    pub fn water_depth_at(&self, at: Location) -> Option<[f64; 2]> {
+        let [land, depth] = self.drawn_at(at)?;
+        (depth > 0.).then_some([self.anchor.local[1] + land + depth, depth])
+    }
     /// Whether water is drawn within so many metres of the observer, or not much farther.
     pub fn is_wet_around(&self, reach_m: f64) -> bool {
         self.pieces.iter().any(|p| {

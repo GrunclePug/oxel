@@ -22,7 +22,7 @@ pub struct Carried {
     lands: f64,
     /// Maximum catch-up lag before a busy bench slows down, s.
     pub max_lag: f64,
-    /// Catch-up pace multiplier when nuts or rings can fall freely.
+    /// Catch-up pace multiplier with nuts still on the threads.
     pub fall_pace: f64,
 }
 /// Jolts below this do not wake what sleeps, m/s^2.
@@ -98,9 +98,12 @@ impl Carried {
         self.owes = (self.owes + dt).min(self.max_lag.max(dt));
         let stop = self.all.all.cost + BUDGET;
         let (mut push, mut about) = (V::ZERO, V::ZERO);
-        // Gently when a nut or ring can fall, or it would be seen to fall
-        // faster than gravity. Tightening can catch up faster within budget.
-        let pace = if self.all.tightens() {
+        // The last nut can leave a backlog from the driver's impacts.
+        // Advancing extra time while the flange is free makes it fall
+        // faster than gravity. Let the bench settle on the world's clock.
+        let pace = if self.all.nuts.iter().all(|n| n.gone) {
+            1.
+        } else if self.all.tightens() {
             2.
         } else {
             self.fall_pace

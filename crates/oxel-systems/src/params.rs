@@ -540,7 +540,7 @@ pub fn choose<T: Copy + PartialEq>(
 
 /// Parameters in the hands of the system that reads them, with the values that they were
 /// made with.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Tuned<T> {
     now: T,
     made: T,

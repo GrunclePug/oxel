@@ -165,9 +165,10 @@ pub fn two_splashes() -> Scene {
             Location::new(gauge[0] + 0.045 * s, DEEP, gauge[1] + 0.045 * c)
         })
         .collect();
+    let mut last = 0.;
     let mut scene = Scene::new(
         world,
-        "A stone and a ball of wood fall into 35 cm of water over mud. The stone stays in the mud, the wood comes up, and the ring reaches the pole when the line says.",
+        "Stone and wood fall into 35 cm of water. Time the first 1 mm rise at the pole against a long wave from the near edge of the stone.",
         8.,
         View {
             middle: Location::new(-0.2, 0.8, -0.2),
@@ -180,14 +181,17 @@ pub fn two_splashes() -> Scene {
             world.step_empty(dt, Location::ZERO);
             seen.bodies = show(world);
             let s = world.sample(pole);
-            seen.graph.record(
-                [seen.time, 1e3 * (s.height + s.water - DEEP)],
-                0.02,
-                seen.time >= 8. - 1e-6,
-            );
+            let mm = 1e3 * (s.height + s.liquid - DEEP);
+            let rose = seen.gauges.is_none() && last < 1. && mm >= 1.;
+            if rose {
+                let t = seen.time - dt + dt * (1. - last) / (mm - last);
+                seen.gauges = Some([(t, "s rise"), (comes, "s ideal")]);
+            }
+            seen.graph.record([seen.time, mm], 0.02, rose || seen.time >= 8. - 1e-6);
+            last = mm;
         },
     )
-    .legend("sqrt(g h) arrival", "wave at pole")
+    .legend("long wave", "pole")
     .cite("Shallow-water wave speed sqrt(g h)")
     .x_bounds(Some(0.), Some(8.))
     .y_bounds(Some(-35.), Some(35.))

@@ -380,7 +380,7 @@ fn solve(a: f64, b: f64, ha: f64, hb: f64, u: f64, w: f64) -> (f64, f64, f64) {
 /// `LONG` faces lie in a row of memory, in `LINES` rows. Nothing crosses between two
 /// dry rows of cells.
 #[inline(always)]
-fn faces<const NEXT: usize, const LONG: usize, const LINES: usize>(
+fn faces<const NEXT: usize, const LONG: usize, const LINES: usize, const WAVES: bool>(
     f: &Field,
     wet: &[bool; WIDE],
     s: &Slopes,
@@ -431,33 +431,39 @@ fn faces<const NEXT: usize, const LONG: usize, const LINES: usize>(
             let even = (a - b).abs() <= error([z[0][i], z[1][i], ha, hb]);
             let still = (ua == 0.) & (ub == 0.) & (a > 0.) & (b > 0.) & even;
             let b = pick(still, a, b);
-            // Upwinding eats what a cell cannot show of a wave. Where all is
-            // smooth both sides move together, as far as that stays stable.
-            let least = low(a, b);
-            let apart = high(G * (a - b) * (a - b), least * (ua - ub) * (ua - ub));
-            let held = HELD * low(f64::from(held[0][i]), f64::from(held[1][i]));
-            let smooth = (held > GENTLE) & (apart < held * held * G * least * least);
-            let share = low(
-                UPWIND * per * (0.5 * (ua + ub).abs() + (G * least).sqrt()),
-                1.,
-            );
-            let own = pick(smooth, 0.5 + 0.5 * share, 1.);
-            let mix = |mine: f64, other: f64| own * mine + (1. - own) * other;
-            // And the change to the next cell mends what the slopes get wrong.
-            let up = (z[1][i] - z[0][i]) + (h[1][i] - h[0][i]);
-            let up = pick(
-                up.abs() <= error([z[0][i], z[1][i], h[0][i], h[1][i]]),
-                0.,
-                up,
-            );
-            let mend =
-                |step: f64, slope: [f64; 2]| slope.map(|s| pick(smooth, THIRD * (step - s), 0.));
-            let ([ma, mb], [na, nb]) = (
-                mend(up, [level[0][i], level[1][i]]),
-                mend(u[1][i] - u[0][i], [du[0][i], du[1][i]]),
-            );
-            let (near, far) = (mix(a + ma, b - mb), mix(b - mb, a + ma));
-            let (us, ut) = (mix(ua + na, ub - nb), mix(ub - nb, ua + na));
+            let (near, far, us, ut) = if WAVES {
+                // Upwinding eats what a cell cannot show of a wave. Where all is
+                // smooth both sides move together, as far as that stays stable.
+                let least = low(a, b);
+                let apart = high(G * (a - b) * (a - b), least * (ua - ub) * (ua - ub));
+                let held = HELD * low(f64::from(held[0][i]), f64::from(held[1][i]));
+                let smooth = (held > GENTLE) & (apart < held * held * G * least * least);
+                let share = low(
+                    UPWIND * per * (0.5 * (ua + ub).abs() + (G * least).sqrt()),
+                    1.,
+                );
+                let own = pick(smooth, 0.5 + 0.5 * share, 1.);
+                let mix = |mine: f64, other: f64| own * mine + (1. - own) * other;
+                // And the change to the next cell mends what the slopes get wrong.
+                let up = (z[1][i] - z[0][i]) + (h[1][i] - h[0][i]);
+                let up = pick(
+                    up.abs() <= error([z[0][i], z[1][i], h[0][i], h[1][i]]),
+                    0.,
+                    up,
+                );
+                let mend = |step: f64, slope: [f64; 2]| {
+                    slope.map(|s| pick(smooth, THIRD * (step - s), 0.))
+                };
+                let ([ma, mb], [na, nb]) = (
+                    mend(up, [level[0][i], level[1][i]]),
+                    mend(u[1][i] - u[0][i], [du[0][i], du[1][i]]),
+                );
+                let (near, far) = (mix(a + ma, b - mb), mix(b - mb, a + ma));
+                let (us, ut) = (mix(ua + na, ub - nb), mix(ub - nb, ua + na));
+                (near, far, us, ut)
+            } else {
+                (a, b, ua, ub)
+            };
             let (q, l, r) = solve(near, far, ha, hb, us, ut);
             flux[i] = q;
             front[i] = l + 0.5 * G * (a - near) * (a + near);
@@ -523,8 +529,15 @@ fn run(f: &Field, cell: f64, dt: f64, slits: &mut [Slit], out: &mut [Faces; 2], 
     slopes::<WIDE>(f, wet, 1, cell, &mut s);
     advance(f, wet, 0.5 * dt / cell, &mut s);
     let [x, z] = out;
-    faces::<1, { SIDE + 1 }, SIDE>(f, wet, &s, 0, dt / cell, x);
-    faces::<WIDE, SIDE, { SIDE + 1 }>(f, wet, &s, 1, dt / cell, z);
+    // In the shallow-water solve no cell holds a dispersive wave.
+    // Check once per field, before the two vector loops over its faces.
+    if f.held.iter().all(|&v| v == 0.) {
+        faces::<1, { SIDE + 1 }, SIDE, false>(f, wet, &s, 0, dt / cell, x);
+        faces::<WIDE, SIDE, { SIDE + 1 }, false>(f, wet, &s, 1, dt / cell, z);
+    } else {
+        faces::<1, { SIDE + 1 }, SIDE, true>(f, wet, &s, 0, dt / cell, x);
+        faces::<WIDE, SIDE, { SIDE + 1 }, true>(f, wet, &s, 1, dt / cell, z);
+    }
     slits.iter_mut().for_each(|k| slit(f, &s, k, out));
     for (axis, lean) in lean.iter_mut().enumerate() {
         for row in 0..SIDE {
@@ -600,14 +613,21 @@ pub struct Gain<'a> {
 }
 
 /// The water of a chunk, one row of cells after the other, and what it runs over.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Rows {
     /// Where its water sees it, see [`Field::bump`].
+    #[serde(with = "crate::flow::snapshot::array")]
     pub bed: [f64; CELLS],
+    #[serde(with = "crate::flow::snapshot::array")]
     pub depth: [f64; CELLS],
+    #[serde(with = "crate::flow::snapshot::pair")]
     pub speed: Pair,
     /// What pushed it in its last own step, m/s².
+    #[serde(with = "crate::flow::snapshot::pair")]
     pub pull: Pair,
+    #[serde(with = "crate::flow::snapshot::array")]
     pub rough: [f64; CELLS],
+    #[serde(with = "crate::flow::snapshot::array")]
     pub dunes: [f64; CELLS],
 }
 impl Default for Rows {
@@ -786,6 +806,8 @@ fn sum(
 /// and second.
 pub struct Mixing<'a> {
     pub flux: &'a [f64; FACES],
+    pub aside: &'a mut [f64; FACES],
+    pub shear: bool,
     /// Seconds that each face runs times its width.
     pub time: &'a [f64; FACES],
     /// Between the middles of the cells beside it.
@@ -800,7 +822,7 @@ pub struct Mixing<'a> {
 #[inline(always)]
 fn stir<const NEXT: usize, const LONG: usize, const LINES: usize>(
     f: &Field,
-    m: &Mixing,
+    m: &mut Mixing,
     axis: usize,
     out: &mut [f64; FACES],
 ) {
@@ -814,15 +836,32 @@ fn stir<const NEXT: usize, const LONG: usize, const LINES: usize>(
             |a: &'_ [f64; FACES]| -> [f64; LONG] { a[to.clone()].try_into().expect("so many") };
         let (flux, time, apart, open) = (of(m.flux), of(m.time), of(m.apart), of(m.open));
         let mut mix = [0.; LONG];
+        let mut stress = [0.; LONG];
         for i in 0..LONG {
             let speed = 0.5 * (along[0][i].abs() + along[1][i].abs());
             let shallow = low(h[0][i], h[1][i]);
             let wet = low(z[0][i] + h[0][i], z[1][i] + h[1][i]) - high(z[0][i], z[1][i]);
             let wet = pick(open[i].is_nan(), wet, open[i]);
-            let more = crate::mixing::mixing(speed, wet, apart[i]) * time[i] - 0.5 * flux[i].abs();
-            let more = low(high(more, 0.), 0.02 * shallow * m.area);
+            let exchange = crate::mixing::mixing(speed, wet, apart[i]) * time[i];
+            let limit = 0.02 * shallow * m.area;
+            let more = low(high(exchange - 0.5 * flux[i].abs(), 0.), limit);
             let runs = (time[i] > 0.) & (speed > 0.) & (shallow > 0.) & (wet > 0.);
             mix[i] = pick(runs, more, 0.);
+            // The tracer is upwinded at first order. Momentum uses
+            // reconstructed velocities, so it gets no such credit.
+            stress[i] = pick(runs, low(exchange, limit), 0.);
+        }
+        // A slip surface carries momentum even if no tracer is present
+        // and the normal discharge is zero. Use the same exchange for
+        // both (unit turbulent Schmidt number). The 0.15 in mixing()
+        // is in the 0.1 to 0.2 range for straight uniform channels,
+        // USGS OFR 85-96, §7, before eq. 7.22. With no bed stress the
+        // inviscid tests retain their contact discontinuity.
+        if m.shear {
+            let aside = &mut m.aside[to.clone()];
+            for i in 0..LONG {
+                aside[i] += stress[i] * (along[0][i] - along[1][i]);
+            }
         }
         out[to].copy_from_slice(&mix);
     }
@@ -900,7 +939,7 @@ pub struct Kernel {
     pub faces: fn(&Field, f64, f64, &mut [Slit], &mut [Faces; 2], &mut Pair),
     pub give: fn(&Gain, &mut Rows),
     pub sum: fn(&[Faces; 2], &Pair, &mut [f64; CELLS], &mut Pair, &mut [f64; CELLS]),
-    pub stir: fn(&Field, &Mixing, usize, &mut [f64; FACES]),
+    pub stir: fn(&Field, &mut Mixing, usize, &mut [f64; FACES]),
     pub cross: fn([f64; 2], [&Cargo; 2], f64) -> Cargo,
     pub carry: fn(&Drift, &mut [Cargo; CELLS], &mut [u16; SIDE]),
     pub fastest: fn(&[f64; CELLS], &Pair, Option<&[f64; CELLS]>) -> f64,
@@ -926,7 +965,7 @@ macro_rules! with {
             sum(faces, lean, volume, push, lost);
         }
         $(#[target_feature(enable = $features)])?
-        unsafe fn wide_stir(f: &Field, mixing: &Mixing, axis: usize, out: &mut [f64; FACES]) {
+        unsafe fn wide_stir(f: &Field, mixing: &mut Mixing, axis: usize, out: &mut [f64; FACES]) {
             if axis == 0 {
                 stir::<1, { SIDE + 1 }, SIDE>(f, mixing, axis, out);
             } else {
@@ -1002,4 +1041,31 @@ mod tests {
             assert!((a / b - 1.).abs() < 1e-9, "{bare}: {a} {b}");
         }
     }
+}
+
+#[test]
+fn diagonal_advection_does_not_cancel_the_tangential_stress() {
+    let mut field = Field::default();
+    for i in 0..ROOM {
+        field.put(
+            i,
+            [0., 0.2, 0.],
+            [0.1, if i % WIDE < 3 { 0.2 } else { 0.1 }],
+        );
+    }
+    let mut aside = [0.; FACES];
+    let mut tracer = [0.; FACES];
+    let mut m = Mixing {
+        flux: &[0.2 * 0.1 * 0.01 * 0.14; FACES],
+        aside: &mut aside,
+        shear: true,
+        time: &[0.01 * 0.14; FACES],
+        apart: &[0.14; FACES],
+        open: &[f64::NAN; FACES],
+        area: 0.14 * 0.14,
+    };
+    stir::<1, { SIDE + 1 }, SIDE>(&field, &mut m, 0, &mut tracer);
+    assert_eq!(tracer[1], 0.);
+    let stress = crate::mixing::mixing(0.15, 0.2, 0.14) * 0.01 * 0.14 * 0.1;
+    assert!((aside[1] - stress).abs() < 1e-16);
 }

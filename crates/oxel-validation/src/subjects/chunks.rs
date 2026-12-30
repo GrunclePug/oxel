@@ -383,6 +383,7 @@ fn waves_choose_their_cells(bench: &mut Bench) {
     worlds[0].set_restless(true);
     let (mut wave, mut wrong, mut crest) = (0., [0.; 2], [0_f64; 2]);
     let mut coarse = 0;
+    let mut gauge = Vec::new();
     for i in 1..=ticks(5.) {
         for world in &mut worlds {
             world.step_empty(tick(), Location::ZERO);
@@ -400,16 +401,31 @@ fn waves_choose_their_cells(bench: &mut Bench) {
                 f64::from(i) * tick(),
             );
             wave += truth * truth;
-            for (world, wrong) in worlds.iter().zip(&mut wrong) {
+            // The player and a hull encounter the sum at one instant.
+            // A crest arriving late in swell cannot make up an earlier loss.
+            for (j, world) in worlds.iter().enumerate() {
                 let s = world.sample(at);
-                *wrong += (s.height + s.liquid - truth).powi(2);
+                let flow = s.height + s.liquid;
+                let swell = world.swell().at(at).height;
+                let height = flow + swell;
+                wrong[j] += (height - truth).powi(2);
+                if j == 1 && r == 20. {
+                    crest = [crest[0].max(truth), crest[1].max(height)];
+                    gauge.push((f64::from(i) * tick(), [truth, flow, swell, height]));
+                }
             }
             coarse += usize::from(worlds[1].active_pitch(at).is_some_and(|p| p > 1.));
-            if r == 20. {
-                let s = worlds[1].sample(at);
-                crest = [crest[0].max(truth), crest[1].max(s.height + s.liquid)];
-            }
         }
+    }
+    for (i, name) in ["long-wave theory", "flow", "swell", "combined"]
+        .iter()
+        .enumerate()
+    {
+        bench.curve(
+            &format!("{name} at 20 m"),
+            ["s", "m"],
+            gauge.iter().map(|(t, h)| [*t, h[i]]),
+        );
     }
     let [fine, ours] = wrong.map(|w: f64| (w / wave).sqrt());
     bench

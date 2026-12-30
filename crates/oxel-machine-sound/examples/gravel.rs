@@ -60,7 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         w.grounded = true;
                         w.normal_load = w.mount.load();
                         w.material = material;
-                        w.cargo.moisture = wetness;
+                        w.moisture = wetness;
                         w.patches[0].forward = DVec3::Z.to_array();
                         w.patches[0].normal = DVec3::Y.to_array();
                         w.velocity = (hub * DVec3::Z).to_array();

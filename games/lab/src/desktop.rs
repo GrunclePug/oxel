@@ -1,23 +1,25 @@
 //! Native desktop event loop. The world steps on its own thread, and each
 //! frame draws the moment between two ticks that is due now.
+mod detail;
 use crate::{
     display::Display,
-    field::{Command, Field},
+    field::{Command, Field, Files},
     game::Game,
-    making::{Making, PATIENCE, Place, Step, Steps, Travels},
+    making::{Job, Making, Place, Step, Steps, Travels},
     options::Options,
     pad::Reader,
-    stage::{Picture, Stage, begin},
+    stage::{Picture, begin},
     tuning::Habits,
-    woods::{Ahead, Nursery},
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
+use detail::Drawing;
 use oxel_ground::systems::{
     clock::Live,
     cores,
     params::{Order, Value},
 };
 use oxel_ground_render::{Gpu, texture};
+use oxel_plants_render::Nursery;
 use oxel_window::{Pace, Screen};
 use std::{
     fs::File,
@@ -25,7 +27,8 @@ use std::{
     mem::replace,
     panic::resume_unwind,
     sync::{
-        Arc,
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, Sender, channel},
     },
     time::{Duration, Instant},
@@ -42,22 +45,33 @@ use winit::{
 /// Between two pictures of the opening, which leave the processors to those who make the world.
 const CALM: Duration = Duration::from_millis(33);
 
-pub fn run(options: Options) -> Result<()> {
+// There is one event loop per process. Only its final close can leave
+// speculative CPU work behind, never a change of map or settings.
+pub(crate) static CLOSING: LazyLock<Arc<AtomicBool>> = LazyLock::new(Arc::default);
+
+pub(crate) fn closing() -> bool {
+    CLOSING.load(Ordering::Relaxed)
+}
+
+pub fn run(mut options: Options) -> Result<()> {
     // The time of the start counts from here.
     let steps = Arc::<Steps>::default();
+    let habits = Habits::last();
+    if std::env::args_os().len() == 1 {
+        habits.resume(&mut options);
+    }
     // A place that does not exist needs no window.
     options.site()?;
     let event_loop = EventLoop::new()?;
     // The world needs no card, and the driver takes longer to wake than the window to open.
     let instance = Making::start("lab-driver", Instance::default);
-    let habits = Habits::last();
     let nursery = Nursery::default();
     let (grows, wood) = channel();
     let world = Making::start("lab-world", {
         let (options, habits, steps) = (options.clone(), habits.clone(), steps.clone());
         let nursery = nursery.clone();
         move || {
-            let world = Play::world(&options, &habits, &nursery, &grows);
+            let world = Play::world(&options, &habits, &nursery, &grows, &steps);
             steps.done(Step::Ground);
             world
         }
@@ -77,9 +91,15 @@ pub fn run(options: Options) -> Result<()> {
         error: None,
     };
     let ran = oxel_window::run(event_loop, &mut app);
-    // Nobody opened a window. The driver must not be waking when the program ends.
+    // Even a window-system error must wait for the last ground writer. Each
+    // arrival owns the previous world's farewell until the slot is released.
+    app.leave();
+    if let Some(last) = app.farewell.take() {
+        last.take().unwrap_or_else(|panic| resume_unwind(panic));
+    }
     if let Some(begun) = app.begun.take() {
         drop(begun.instance.take());
+        drop(begun.world.take());
     }
     ran?;
     if let Some(err) = app.error {
@@ -88,10 +108,9 @@ pub fn run(options: Options) -> Result<()> {
     Ok(())
 }
 
-/// With when its ground was there.
-type World = (Game, Live<Field>, Instant);
+type World = (Game, Live<Field>);
 /// Tells of the first wood, or that there is none, long before its world is there.
-type Wood = Receiver<Option<Ahead>>;
+type Wood = Receiver<crate::stage::First>;
 /// What goes on before there is a window.
 struct Begun {
     instance: Making<Instance>,
@@ -105,30 +124,39 @@ struct Application {
     options: Options,
     begun: Option<Begun>,
     active: Option<Session>,
-    /// The window is gone, and somebody waits for those who still use the card.
+    /// The window is gone. The last tick and its save must finish.
     farewell: Option<Making<()>>,
     error: Option<anyhow::Error>,
 }
 impl Application {
-    /// Closes the window at once. The driver crashes when the program ends while one of our
-    /// threads has it compile shaders, so the end waits for them without a window.
+    /// No draw owns a save. Let the world close while the last shaders are
+    /// still compiling. The card stays with the renderer right to the end.
     fn leave(&mut self) {
         let Some(Session { phase, gpu, .. }) = self.active.take() else {
             return;
         };
+        CLOSING.store(true, Ordering::Relaxed);
+        gpu.stop_loading();
         self.farewell = Some(Making::start("lab-farewell", move || {
             match phase {
                 Phase::Opening(opening) => {
-                    opening.steps.give_up();
-                    // What it says is of no use to anybody now.
-                    drop(opening.play.map(Making::take));
+                    if opening.steps.give_up() {
+                        // The slot may already be saving its first contact.
+                        drop(opening.play.map(Making::take));
+                    }
                 }
                 Phase::Playing(mut play) => {
                     play.note();
-                    play.stage.rest();
+                    let mut stage = play.stage;
+                    let _graphics = Making::start("lab-release", move || {
+                        stage.rest();
+                        drop(stage);
+                        drop(gpu);
+                    });
+                    // Dropping the rest of Play joins the clock and the
+                    // writers of this world and any it travelled through.
                 }
             }
-            drop(gpu);
         }));
     }
 }
@@ -257,7 +285,7 @@ struct Opening {
 /// The game, once there is a world to draw.
 struct Play {
     sound: crate::sound::Output,
-    stage: Stage,
+    stage: Drawing,
     game: Game,
     live: Live<Field>,
     orders: Sender<Vec<Command>>,
@@ -291,25 +319,18 @@ impl Session {
         // The driver wakes up to the end, also when there is no window.
         let instance = instance.take().unwrap_or_else(|panic| resume_unwind(panic));
         let window = Arc::new(window?);
-        let size = window.inner_size();
         let surface = instance.create_surface(window.clone())?;
-        let gpu = crate::memory::open(&instance, Some(&surface))?;
-        let mut config = surface
-            .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
-            .context("no suitable window format")?;
-        let caps = surface.get_capabilities(&gpu.adapter);
-        if let Some(format) = caps.formats.into_iter().find(|f| {
-            matches!(
-                f,
-                wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
-            )
-        }) {
-            config.format = format;
+        let mut gpu = crate::memory::open(&instance, Some(&surface))?;
+        if let Some(folder) = crate::tuning::config() {
+            gpu = gpu.with_cache(folder);
         }
-        config.present_mode = wgpu::PresentMode::Fifo;
-        config.desired_maximum_frame_latency = 2;
-        let format = config.format;
-        let mut screen = Screen::new(window.clone(), &instance, &gpu.device, surface, config);
+        let (mut screen, format) = Screen::linear(
+            window.clone(),
+            &instance,
+            &gpu.adapter,
+            &gpu.device,
+            surface,
+        )?;
         let display = Display::new(&gpu, format);
         let input = egui_winit::State::new(
             display.ctx.clone(),
@@ -380,6 +401,8 @@ impl Session {
         if play.frames == 0 {
             play.remember(&self.display.ctx);
         }
+        play.stage.advance(&self.gpu)?;
+        self.display.hud.detail = play.stage.detail(&self.gpu);
         let mut overlay = self.display.ui(raw, &mut play.game, Some(elapsed));
         let says = std::mem::take(&mut overlay.platform_output);
         self.input.handle_platform_output(&self.screen.window, says);
@@ -397,6 +420,9 @@ impl Session {
         self.display
             .paint(&self.gpu, encoder, &target, size, overlay);
         self.screen.present(&self.gpu.queue, image);
+        if play.options.start_within.is_none() {
+            play.stage.presented();
+        }
         if let (Some(file), Some(mut record)) = (&mut play.log, record) {
             // Processor time of this frame: panels, world, scene and submission.
             let marks = [now, asked, taken, drawn, Instant::now()];
@@ -404,6 +430,10 @@ impl Session {
                 .windows(2)
                 .map(|w| 1000. * (w[1] - w[0]).as_secs_f64());
             record["cpu_ms"] = costs.collect();
+            record["detail"] = matches!(play.stage, Drawing::Full(_)).into();
+            if let Drawing::Full(stage) = &play.stage {
+                record["draw_ms"] = serde_json::to_value(stage.renderer.meter.cpu_ms())?;
+            }
             anyhow::ensure!(
                 crate::trace::finite(&record),
                 "Nonfinite desktop measurement"
@@ -437,13 +467,14 @@ impl Play {
         (world, nursery, wood): (Making<Result<World>>, Nursery, Wood),
         steps: &Steps,
     ) -> Result<Self> {
-        let look = (habits.look(&options), options.map);
-        let stage = Stage::open(gpu, size, format, look, (nursery.clone(), &wood), steps);
+        let first = crate::first::First::new(gpu, format);
+        steps.done(Step::Light);
         // Also if nobody waits any more, or its hands would go on as the program ends.
-        let world = world.take().unwrap_or_else(|panic| resume_unwind(panic));
+        let world = world.take().unwrap_or_else(|panic| resume_unwind(panic))?;
         anyhow::ensure!(!steps.are_over(), "nobody waits for this world");
-        let (mut stage, (mut game, live, since)) = (stage?, world?);
-        stage.grown().stand(gpu, since + PATIENCE);
+        let (mut game, live) = world;
+        let stage = Drawing::new(first?, format, nursery.clone(), wood);
+        steps.done(Step::Crafts);
         game.desk.traces = gpu.rays;
         let mut play = Self {
             sound: Default::default(),
@@ -474,31 +505,40 @@ impl Play {
         opts: &Options,
         habits: &Habits,
         nursery: &Nursery,
-        grows: &Sender<Option<Ahead>>,
+        grows: &Sender<crate::stage::First>,
+        steps: &Steps,
     ) -> Result<World> {
+        let land = &steps.land;
         let site = opts.site()?;
-        let (game, mut field) = Game::start(opts, site, Some(habits))?;
+        let (game, mut field) = Game::start(opts, site, Some((habits, land)))?;
+        anyhow::ensure!(!steps.are_over(), "nobody waits for this world");
         field.measured = opts.session_log.is_some();
-        // The first orders will want the same.
+        // Keep the chosen sight distance even in the first, coarser picture.
         field.sees = (game.desk.sees(), game.desk.drawing.quality);
         field.grow();
         let woods = field.report.woods.as_ref();
         let woods = woods.filter(|_| !game.aloft.abroad());
         let (eye, far) = (game.desk.camera.eye(), game.desk.picture.woods.far);
         // Nobody hears it if there is no window.
-        let _ = grows.send(begin((opts.map, woods), eye, far, nursery));
-        field.warm();
+        let wood = begin((opts.map, woods), eye, far, nursery);
+        let _ = grows.send(crate::stage::First::new(&field.report, wood));
+        land.begin(Job::Tick);
+        let mut files = Files::new(opts, None);
+        files.opening = opts.join.is_none().then(|| CLOSING.clone());
+        files.last = game.last_save.clone();
+        land.begin(Job::Mesh);
         let live = Live::start(field, cores::near_the_cache);
-        Ok((game, live, Instant::now()))
+        // The opening mesh is ready. Restore the slot before the first
+        // contact, without holding back the window or its first picture.
+        anyhow::ensure!(steps.claim_slot(), "nobody waits for this world");
+        live.send(vec![Command::Arrive(files)]);
+        Ok((game, live))
     }
     /// Sets out for where the player wants to go, and changes over to the new world in one
     /// frame when it is there. Until then the old one goes on.
     fn travel(&mut self, gpu: &Gpu) {
         self.travels.set_out(&mut self.game.desk, &self.orders);
-        if let Some(wood) = self.travels.wood() {
-            self.stage.grown().sow(gpu, wood);
-        }
-        let stands = self.stage.grown().tend(gpu);
+        let stands = self.stage.travel(gpu, self.travels.wood());
         let Some(new) = self.travels.arrive(&mut self.game.desk, stands) else {
             return;
         };
@@ -506,8 +546,16 @@ impl Play {
         self.orders = new.live.sender();
         let old = replace(&mut self.live, new.live);
         // Its last tick may take a while.
-        drop(Making::start("lab-farewell", move || drop(old)));
-        let _ = self.orders.send(new.news);
+        let farewell = Making::start("lab-farewell", move || drop(old));
+        let mut news = new.news;
+        // Travel always builds a local world, even when the first visit
+        // belonged to a server.
+        self.options.join = None;
+        self.options.together = false;
+        let mut files = Files::new(&self.options, Some(farewell));
+        files.last = self.game.last_save.clone();
+        news.push(Command::Arrive(files));
+        let _ = self.orders.send(news);
         self.game.arrive(new.place);
     }
     /// Draws the moment that is due now, `elapsed` seconds after the last one. Nobody sees or
@@ -546,13 +594,17 @@ impl Play {
                 .woods
                 .as_ref()
                 .filter(|_| !self.game.aloft.abroad()),
+            tree_coats: if self.game.aloft.abroad() {
+                &[]
+            } else {
+                &self.game.tree_coats
+            },
             things: self
                 .game
                 .things
                 .as_ref()
                 .filter(|_| !self.game.aloft.abroad()),
             pose: self.game.pose,
-            treads: shown.treads.each_ref().map(|t| &**t),
             scene: self.game.scene(
                 &lens,
                 mesh,
@@ -562,11 +614,20 @@ impl Play {
             ),
             sky: self.game.light(),
             lately: &self.game.lately,
+            sea: (&shown.wind_sea, shown.wind_flow),
         };
-        self.stage
-            .draw(gpu, encoder, target, &self.game.desk, picture)?;
-        self.game.desk.visibility = self.stage.renderer.counts();
-        self.game.desk.learns = self.stage.learns();
+        self.stage.draw(
+            gpu,
+            encoder,
+            target,
+            &self.options,
+            &self.game.desk,
+            picture,
+        )?;
+        if let Drawing::Full(stage) = &self.stage {
+            self.game.desk.visibility = stage.renderer.counts();
+            self.game.desk.learns = stage.learns();
+        }
         let record = (self.log.as_ref().zip(elapsed))
             .map(|(_, elapsed)| crate::trace::desktop(&self.game, &frame, elapsed));
         Ok((taken, record))
@@ -595,10 +656,16 @@ impl Play {
     }
     fn note(&mut self) {
         let now = self.habits.next(&mut self.game.desk, &self.options);
-        if now != self.habits {
-            // A disk that is full does not end a game.
-            let _ = now.save();
-            self.habits = now;
+        let warning = &mut self.game.desk.resume_error;
+        match self.habits.remember(now, Habits::save) {
+            Ok(()) => *warning = None,
+            Err(e) => {
+                let message = format!("Could not remember where to resume play: {e}");
+                if warning.as_ref() != Some(&message) {
+                    eprintln!("{message}");
+                    *warning = Some(message);
+                }
+            }
         }
     }
 }

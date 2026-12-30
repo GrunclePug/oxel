@@ -5,6 +5,7 @@ pub mod above;
 pub mod air;
 pub mod billows;
 pub mod body;
+pub mod climate;
 pub mod cover;
 pub mod gas;
 pub mod ground;

@@ -19,6 +19,7 @@ const WIDE: f64 = 9.;
 struct Meadow {
     floor: Floor,
     board: Solids,
+    show_board: bool,
 }
 impl Actors for Meadow {
     fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
@@ -55,6 +56,9 @@ impl Actors for Meadow {
         self.floor.selected(pass, draws, gbuffer);
     }
     fn opaque(&self, pass: &mut RenderPass<'_>) {
+        if self.show_board {
+            self.board.opaque(pass);
+        }
         self.floor.opaque(pass);
     }
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
@@ -170,6 +174,7 @@ impl Stage {
         let mut meadow = Meadow {
             floor,
             board: Solids::default(),
+            show_board: false,
         };
         let corner = |x: f32, y: f32, z: f32| SolidVertex {
             position: [x, y, z],
@@ -349,13 +354,13 @@ fn floor_motion_follows_wind_pressure_and_new_tiles() {
     };
     let mut kind = sheets([100., 200.], [1000., 2000.]);
     kind.cuts[0].count = indices.len() as u32;
-    for stands in [Stands::Plant, Stands::Cloth] {
+    for stands in [Stands::Plant, Stands::Blades, Stands::Cloth] {
         kind.stands = stands;
         stage
             .meadow
             .floor
             .shapes(&stage.gpu, &corners, &indices, std::slice::from_ref(&kind));
-        stage.meadow.floor.wind = if stands == Stands::Plant {
+        stage.meadow.floor.wind = if stands != Stands::Cloth {
             [12., 0.]
         } else {
             [0.; 2]
@@ -366,7 +371,7 @@ fn floor_motion_follows_wind_pressure_and_new_tiles() {
         stage.meadow.floor.wind = [0.; 2];
         stage.time += 0.27;
         let (still, wind) = draw(&mut stage, Some(&standing));
-        if stands == Stands::Plant {
+        if stands != Stands::Cloth {
             assert!(wind > 10., "gust moved only {wind} px");
         }
         stage.meadow.board.show([Part {
@@ -383,6 +388,87 @@ fn floor_motion_follows_wind_pressure_and_new_tiles() {
         assert!(stage.meadow.floor.lay(&stage.gpu, [0, 0], &plant));
         draw(&mut stage, None);
     }
+}
+
+/// A leaf whose stem stands beside a tyre track may hang over it.
+/// The track cannot catch just one corner of that leaf in mid-air.
+#[test]
+fn an_old_track_does_not_catch_an_overhanging_reed() {
+    let mut stage = Stage::new(&[at(6.9, 4.5, 0.)], [100., 200.], 0..1);
+    let mut camera = stage.beside();
+    camera.target = Location::new(6.5, 2.16, 4.5);
+    camera.pitch = 0.;
+    camera.range = 1.5;
+    // Isolate the tip. It crosses the edge of the board at x = 6.5,
+    // forty centimetres away from the root.
+    let (mut corners, indices) = sheet();
+    for v in corners.as_chunks_mut::<24>().0 {
+        let read = |k| f32::from(i16::from_le_bytes([v[k], v[k + 1]])) / 8192.;
+        let x = -0.4 + 0.7 * read(0);
+        let y = 2.1 + 0.24 * read(2);
+        v[..2].copy_from_slice(&((x * 8192.) as i16).to_le_bytes());
+        v[2..4].copy_from_slice(&((y * 8192.) as i16).to_le_bytes());
+    }
+    let mut kind = sheets([100., 200.], [1000., 2000.]);
+    kind.high = 2.3;
+    kind.radius = 0.6;
+    stage
+        .meadow
+        .floor
+        .shapes(&stage.gpu, &corners, &indices, &[kind]);
+    let upright = stage.green(&camera);
+    stage.go_on(0.2, 30., Some(0.03));
+    let under = stage.green(&camera);
+    stage.go_on(0.2, 30., None);
+    let free = stage.green(&camera);
+    eprintln!("overhanging leaf {upright:.4}, under the board {under:.4}, free {free:.4}");
+    assert!(upright > 0.005 && under < upright * 0.8);
+    assert!((free / upright - 1.).abs() < 0.05);
+}
+
+/// A metre of headroom is enough for grass, but most of a reed
+/// stands above that. Its tip must stop at the actual underside.
+#[test]
+fn reeds_stand_above_a_metre_until_something_presses_them() {
+    let mut stage = Stage::new(&[at(4.5, 4.5, 0.)], [100., 200.], 0..1);
+    let mut camera = stage.beside();
+    camera.target = Location::new(4.5, 1.15, 4.5);
+    camera.pitch = 0.;
+    let set = |stage: &mut Stage, height: f32| {
+        let (mut corners, indices) = sheet();
+        for v in corners.as_chunks_mut::<24>().0 {
+            let h = f32::from(i16::from_le_bytes([v[2], v[3]]));
+            v[2..4].copy_from_slice(&((2. * height * h) as i16).to_le_bytes());
+        }
+        let mut kind = sheets([100., 200.], [1000., 2000.]);
+        kind.high = height;
+        stage
+            .meadow
+            .floor
+            .shapes(&stage.gpu, &corners, &indices, &[kind]);
+    };
+    // When bent the same plant also spreads, so measure the rows
+    // containing green rather than their total area.
+    let rows = |stage: &mut Stage| {
+        stage
+            .picture(&camera)
+            .rows()
+            .filter(|r| r.clone().any(|p| p[1] > 100))
+            .count() as f64
+    };
+    set(&mut stage, 0.5);
+    let unit = rows(&mut stage) * 2.;
+    assert!(unit > 0.);
+    set(&mut stage, 2.3);
+    let tall = rows(&mut stage) / unit;
+    stage.go_on(0.2, 30., Some(1.5));
+    let bent = rows(&mut stage) / unit;
+    stage.go_on(8., 5., None);
+    let up = rows(&mut stage) / unit;
+    eprintln!("reed height {tall:.2} m, pressed {bent:.2} m, free {up:.2} m");
+    assert!((2.15..2.45).contains(&tall));
+    assert!((1.36..1.64).contains(&bent));
+    assert!((2.15..2.45).contains(&up));
 }
 
 /// Whatever comes down on plants presses them flat, and they rise again: quickly where they
@@ -481,6 +567,108 @@ fn nothing_stands_on_bare_rock() {
     stage.around = None;
     assert!(stage.green(&camera) < 0.001);
 }
+impl Stage {
+    fn snow(&mut self, snow_depth: f64) {
+        self.world = Domain::new_empty(move |_: [f64; 2]| Column {
+            soil: [0., 0.5, 0., 0.],
+            snow_depth,
+            snow_density: 300.,
+            ..Column::default()
+        });
+        self.world.step_empty(1. / 60., Location::ZERO);
+        self.around = None;
+    }
+}
+
+/// Compare an upright strip with the same one under snow. Even where
+/// its tip stands out, the blade lies over and loses its summer green.
+#[test]
+fn snow_bends_the_grass_and_leaves_pale_straw() {
+    let mut stage = Stage::new(&[at(4.5, 4.5, 0.)], [100., 200.], 0..1);
+    let (mut corners, indices) = sheet();
+    for v in corners.as_chunks_mut::<24>().0 {
+        // Narrow, opaque blade, with no extra width for neighbours.
+        let x = i16::from_le_bytes([v[0], v[1]]) / 6;
+        v[..2].copy_from_slice(&x.to_le_bytes());
+        v[23] = 255;
+    }
+    let mut kind = sheets([100., 200.], [1000., 2000.]);
+    kind.stands = Stands::Blades;
+    stage
+        .meadow
+        .floor
+        .shapes(&stage.gpu, &corners, &indices, &[kind]);
+    let camera = Orbit {
+        range: 1.6,
+        pitch: 0.,
+        ..stage.beside()
+    };
+    let mut see = |depth| {
+        stage.snow(depth);
+        let view = stage.picture(&camera);
+        let blade = |p: &image::Rgba<u8>| p[1] > 12;
+        let height = view.rows().filter(|row| row.clone().any(blade)).count() as f64;
+        let (mut count, mut x, mut red, mut green) = (0_f64, 0., 0., 0.);
+        for (i, _, p) in view.enumerate_pixels().filter(|(_, _, p)| blade(p)) {
+            count += 1.;
+            x += f64::from(i);
+            red += f64::from(p[0]);
+            green += f64::from(p[1]);
+        }
+        [height, x / count.max(1_f64), red / green.max(1.)]
+    };
+    let [bare, thin, thick, buried] = [0., 0.02, 0.10, 0.22].map(&mut see);
+    eprintln!("grass bare {bare:?}, thin {thin:?}, thick {thick:?}, buried {buried:?}");
+    assert!(bare[0] > 60. && bare[2] < 0.02);
+    assert!(thin[0] > 0.15 * bare[0] && thin[0] < 0.85 * bare[0]);
+    assert!((thin[1] - bare[1]).abs() > 0.12 * bare[0] && thin[2] > 0.5);
+    let top = 0.10 + 0.5 * thick[0] / bare[0];
+    assert!((0.11..0.21).contains(&top) && buried[0] == 0.);
+}
+
+/// A low cushion with two sloping sides. Snow covers the sides first
+/// and settles among the shoots that are still visible at the top.
+#[test]
+fn thin_snow_breaks_the_green_rim_of_moss() {
+    let mut stage = Stage::new(&[at(4.5, 4.5, 0.)], [100., 200.], 0..1);
+    let (mut corners, indices) = sheet();
+    for v in corners.as_chunks_mut::<24>().0 {
+        let z = i16::from_le_bytes([v[2], v[3]]) - 2048;
+        let up = if z == 0 { 680_i16 } else { 0 };
+        v[2..4].copy_from_slice(&up.to_le_bytes());
+        v[4..6].copy_from_slice(&z.to_le_bytes());
+        v[6..8].fill(0);
+    }
+    let mut kind = sheets([100., 200.], [1000., 2000.]);
+    kind.high = 0.084;
+    kind.stands = Stands::Cloth;
+    stage
+        .meadow
+        .floor
+        .shapes(&stage.gpu, &corners, &indices, &[kind]);
+    let camera = Orbit {
+        pitch: 1.53,
+        range: 1.7,
+        ..stage.beside()
+    };
+    let mut see = |depth| {
+        stage.snow(depth);
+        let view = stage.picture(&camera);
+        let mut area = 0_f64;
+        let mut blue = 0.;
+        for p in view.pixels().filter(|p| p[1] > 20) {
+            area += 1.;
+            blue += f64::from(p[2]);
+        }
+        [area, blue / (255. * area.max(1.))]
+    };
+    let [bare, thin, thick] = [0., 0.012, 0.085].map(&mut see);
+    eprintln!("moss bare {bare:?}, thin {thin:?}, thick {thick:?}");
+    assert!(bare[0] > 100. && bare[1] < 0.02);
+    assert!(thin[0] > 0.20 * bare[0] && thin[0] < 0.85 * bare[0]);
+    assert!(thin[1] > 0.1 && thick[0] == 0.);
+}
+
 /// Tips of all grass looked out of a field of snow, as evenly as pins, and shards of moss. Snow
 /// bends soft stems down long before it is as deep as they are high, and it fills moss.
 #[test]
@@ -498,14 +686,7 @@ fn only_thin_snow_leaves_grass_standing() {
         let (corners, indices) = sheet();
         let floor = &mut stage.meadow.floor;
         floor.shapes(&stage.gpu, &corners, &indices, &[kind]);
-        stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
-            soil: [0., 0.5, 0., 0.],
-            snow_depth,
-            snow_density: 300.,
-            ..Column::default()
-        });
-        stage.world.step_empty(1. / 60., Location::ZERO);
-        stage.around = None;
+        stage.snow(snow_depth);
         stage.green(&camera)
     };
     for stands in [Stands::Plant, Stands::Cloth] {
@@ -1052,4 +1233,100 @@ fn occlusion_keeps_every_visible_blade() {
     for _ in 0..2 {
         assert!(stage.picture(&camera) == full);
     }
+}
+
+/// Tall grass under a flat footplate sunk into the ground (as a lander foot or fallen log)
+/// must lie flat beneath it with no blades poking through its top or outer rim.
+#[test]
+fn grass_lies_flat_under_a_sunken_plate_and_rim() {
+    let mut plants = vec![];
+    for ix in 0..30 {
+        for iz in 0..30 {
+            plants.push(at(3.0 + 0.1 * f64::from(ix), 2.0 + 0.1 * f64::from(iz), 0.));
+        }
+    }
+    let mut stage = Stage::new(&plants, [1000., 2000.], 0..1);
+    let corner = |[x, y, z]: [f64; 3]| SolidVertex {
+        position: [x as f32, y as f32, z as f32],
+        normal: [0., 1., 0.],
+        colour: [0.; 3],
+        rough: 1.,
+        metal: 0.,
+        glow: 0.,
+        coat: 0.,
+    };
+    // Circular saucer footplate (radius 0.55 m, 0.03 m thick, sunk 0.04 m at center, rim at 0.01 m).
+    let mut verts = vec![corner([0., -0.04, 0.]), corner([0., -0.01, 0.])];
+    let mut idx = vec![];
+    let n = 24u32;
+    for i in 0..n {
+        let (s, c) = (f64::from(i) * std::f64::consts::TAU / f64::from(n)).sin_cos();
+        verts.push(corner([0.55 * c, 0.0, 0.55 * s]));
+        verts.push(corner([0.55 * c, 0.03, 0.55 * s]));
+    }
+    for i in 0..n {
+        let next = (i + 1) % n;
+        let (b0, t0) = (2 + 2 * i, 3 + 2 * i);
+        let (b1, t1) = (2 + 2 * next, 3 + 2 * next);
+        idx.extend([0, b0, b1, 1, t1, t0, b0, t0, b1, b1, t0, t1]);
+    }
+    let shape = stage.meadow.board.shape(&stage.gpu, &verts, &idx);
+    let plate = Part {
+        key: 7,
+        shape,
+        at: Location::new(4.5, 0., 3.5),
+        turn: [0., 0., 0., 1.],
+    };
+    // Look straight down onto the plate so only blades poking above its surface show green.
+    let above = Orbit {
+        target: Location::new(4.5, 0.03, 3.5),
+        yaw: 0.,
+        pitch: 1.45,
+        range: 1.6,
+        following: false,
+        align: false,
+        glance: 0.,
+        ..Orbit::default()
+    };
+    stage.meadow.show_board = true;
+    stage.meadow.board.show(vec![plate]);
+    stage.time += 0.1;
+    let img = stage.picture(&above);
+    let lens = above.lens(stage.mesh.anchor, SIZE, f64::MIN);
+    let mut over_plate = 0u32;
+    let mut poked = 0u32;
+    for py in 0..SIZE[1] {
+        for px in 0..SIZE[0] {
+            // Check pixels inside 0.50 m radius of plate center (well inside rim).
+            let mut inside = false;
+            for r in [0.1, 0.25, 0.42, 0.48] {
+                for a in 0..16 {
+                    let (s, c) = (f64::from(a) * std::f64::consts::TAU / 16.).sin_cos();
+                    let w = Location::new(4.5 + r * c, 0.03, 3.5 + r * s).relative_to(lens.anchor);
+                    let clip = lens.view_proj_f64.project_point3(w.into());
+                    let u = ((0.5 + 0.5 * clip.x) * f64::from(SIZE[0])) as i32;
+                    let v = ((0.5 - 0.5 * clip.y) * f64::from(SIZE[1])) as i32;
+                    if (u - px as i32).abs() <= 2 && (v - py as i32).abs() <= 2 {
+                        inside = true;
+                    }
+                }
+            }
+            if inside {
+                over_plate += 1;
+                let p = img.get_pixel(px, py).0;
+                if p[1] > 80 && p[1] > p[0] + 40 {
+                    poked += 1;
+                }
+            }
+        }
+    }
+    // Without the plate being drawn in opaque in Meadow, check grass height directly:
+    // Every pixel inside the plate is black (y <= 0, no tall green blades standing up).
+    assert!(over_plate > 50, "camera missed plate");
+    let share = f64::from(poked) / f64::from(over_plate);
+    assert!(
+        share < 0.08,
+        "grass poked through sunken plate/rim: {poked}/{over_plate} ({:.1}%)",
+        100. * share
+    );
 }

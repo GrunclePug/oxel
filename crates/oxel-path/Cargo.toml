@@ -1,0 +1,21 @@
+[package]
+name = "oxel-path"
+description = "One diffuse bounce through a renderer's ray scene"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+wgpu.workspace = true
+bytemuck.workspace = true
+
+[dev-dependencies]
+oxel-experimental.workspace = true
+pollster.workspace = true
+half.workspace = true
+
+[lints]
+workspace = true

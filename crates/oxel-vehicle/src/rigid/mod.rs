@@ -1,12 +1,14 @@
 //! Native multi-body vehicle on any wheels of a [`Build`]. Body frame is right-handed,
 //! nose +Z, axle +X, up +Y. Positions in metres are relative to the caller's signed
 //! world tile.
-pub mod adhesion;
 pub mod bed;
 mod carriage;
 pub use carriage::{Carriage, Drive};
 mod contact;
 mod drag;
+mod far;
+pub use far::Detail;
+pub(crate) use far::Reaction;
 mod dynamics;
 mod geometry;
 pub use geometry::{Mould, tyre_distance, tyre_support};
@@ -26,10 +28,10 @@ mod rider;
 pub use rider::Feels;
 mod road;
 mod rubber;
-use road::DEFAULT_GRAVEL_D50;
 pub use road::{Lent, PLATE_PRESSURES, Road, Rolling};
 mod sizes;
 mod step;
+pub use step::{FullStep, Prepared, Solved};
 mod tread;
 pub use tread::{Tread, TreadCell};
 mod water;
@@ -69,7 +71,7 @@ pub fn spring_energy(travel: f64) -> f64 {
 /// Longest step in s of the solver.
 pub const MAX_STEP: f64 = 1. / 240.;
 
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TyreKind {
     Highway,
     AllTerrain,
@@ -79,12 +81,18 @@ pub enum TyreKind {
     Chains,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Controls {
     pub throttle: f64,
     pub steer: f64,
     pub brake: bool,
+    /// Holds the rear axle alone.
     pub handbrake: bool,
+    /// Nobody is there to run the engine. It turns until its friction stops it, and the
+    /// starter brings it back.
+    pub engine_off: bool,
+    /// The pedals are keys, which know only the floor.
+    pub keys: bool,
     pub help: DrivingHelp,
     pub four_wheel_drive: bool,
     pub diff_lock: bool,
@@ -98,6 +106,8 @@ impl Default for Controls {
             steer: 0.,
             brake: false,
             handbrake: false,
+            engine_off: false,
+            keys: false,
             help: DrivingHelp::Full,
             four_wheel_drive: true,
             diff_lock: false,
@@ -111,7 +121,7 @@ impl Default for Controls {
 /// gravel, sand, dirt, mud order and water-equivalent snow mass. Taking
 /// from the bed returns the source material's velocity and thermal state.
 /// Returning from a wheel carries the actual release velocity in m/s.
-#[derive(Default, Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone, Copy, Debug, PartialEq)]
 pub struct Cargo {
     pub wheel: usize,
     pub point: Vec3,
@@ -147,7 +157,7 @@ pub struct Cargo {
 
 /// Finite contact at the last mechanical impulse in the truck's local world
 /// frame. A zero load marks an unused slot. A rebase translates the point.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct PatchPlane {
     /// Compressed surface witness in metres before any pressure centre shift.
     pub point: Vec3,
@@ -165,7 +175,39 @@ pub struct PatchPlane {
     pub load: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Extra mass sticking to a body or wheel, about its origin and in its own axes.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+pub struct CoatLoad {
+    pub kg: f64,
+    /// First moment in kg m, sum of `m r`.
+    pub first: Vec3,
+    /// Second moments in kg m², sums of `m (x², y², z², x y, y z, z x)`.
+    pub second: [f64; 6],
+}
+impl CoatLoad {
+    /// Mass centred at the origin, kg.
+    pub fn mass(kg: f64) -> Self {
+        Self {
+            kg,
+            ..Self::default()
+        }
+    }
+    /// Inertia tensor about the origin, kg m².
+    pub fn inertia(&self) -> [Vec3; 3] {
+        let [xx, yy, zz, xy, yz, zx] = self.second;
+        [
+            [yy + zz, -xy, -zx],
+            [-xy, zz + xx, -yz],
+            [-zx, -yz, xx + yy],
+        ]
+    }
+    /// Angular momentum `I ω` about the origin, kg m²/s.
+    pub fn moment(&self, w: Vec3) -> Vec3 {
+        self.inertia().map(|row| dot(row, w))
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Wheel {
     /// How it hangs on the body, as the build has it.
     pub mount: Mount,
@@ -191,9 +233,10 @@ pub struct Wheel {
     pub slip: f64,
     pub patch_speed: PatchSpeed,
     pub coating_kg: f64,
-    pub cargo: Cargo,
+    pub coat: CoatLoad,
     pub coverage: f64,
     pub material: u32,
+    pub moisture: f64,
     pub grounded: bool,
     pub tractive_force: f64,
     pub lateral_force: f64,
@@ -233,9 +276,10 @@ impl Wheel {
             slip: 0.,
             patch_speed: PatchSpeed::default(),
             coating_kg: 0.,
-            cargo: Cargo::default(),
+            coat: CoatLoad::default(),
             coverage: 0.,
             material: 0,
+            moisture: 0.,
             grounded: false,
             tractive_force: 0.,
             lateral_force: 0.,
@@ -251,19 +295,17 @@ impl Wheel {
     pub fn right(&self) -> bool {
         self.mount.at[0] < 0.
     }
-    pub fn inventory(&self) -> Cargo {
-        Cargo {
-            point: self.position,
-            velocity: self.velocity,
-            take: false,
-            ..self.cargo
-        }
-    }
     pub fn mass(&self) -> f64 {
         self.mount.mass + self.coating_kg
     }
     pub fn inertia(&self) -> f64 {
-        self.mount.inertia + self.coating_kg * self.mount.tyre.radius.powi(2)
+        let spin_extra = self.coat.second[1] + self.coat.second[2];
+        let extra = if spin_extra > 0. {
+            spin_extra
+        } else {
+            self.coating_kg * self.mount.tyre.radius.powi(2)
+        };
+        self.mount.inertia + extra
     }
     /// Its middle from the reference of the body.
     pub fn local_position(&self) -> Vec3 {
@@ -275,7 +317,7 @@ impl Wheel {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Vehicle {
     pub build: Arc<Build>,
     /// What the ground knows its first wheel by. The others count on from there. Two
@@ -287,17 +329,18 @@ pub struct Vehicle {
     pub orientation: Quat,
     pub angular_velocity: Vec3,
     pub wheels: Vec<Wheel>,
-    /// Shared clean meshes are borrowed until a real deposit arrives.
-    pub treads: Vec<Option<Box<Tread>>>,
     /// The shapes of its tyres, one for each wheel, from the build.
+    #[serde(skip)]
     pub moulds: Vec<Arc<Mould>>,
-    /// Its wheels wear coats, see [`Self::wears`].
-    pub coated: bool,
+    /// Mass, first moment and second moments sticking to the sprung body, in body axes.
+    pub body_coat: CoatLoad,
     pub chassis_grounded: bool,
     /// N that each point of the body bears along the normal, ahead and aside.
     pub leans: Vec<Vec3>,
     /// How far its brakes have taken hold, 0 to 1.
     pub braking: f64,
+    /// A foot is on the pedal, whichever axles it brakes. The brake lights burn.
+    pub pressed: bool,
     /// The pedal edges seen by this driver.
     pub pedal: Pedal,
     /// What a [`Rider`](crate::build::Rider) has felt so far.
@@ -315,6 +358,8 @@ pub struct Vehicle {
     pub air: Air,
     /// How strongly the ground pulls on which it was last, m/s².
     pub gravity: f64,
+    /// Whether the last advance used axle mechanics.
+    pub distant: bool,
 }
 impl Default for Vehicle {
     fn default() -> Self {
@@ -338,12 +383,12 @@ impl Vehicle {
             orientation: IDENTITY,
             angular_velocity: [0.; 3],
             wheels: build.mounts.iter().copied().map(Wheel::on).collect(),
-            treads: build.mounts.iter().map(|_| None).collect(),
             moulds: build.mounts.iter().map(|m| Mould::of(&m.tyre)).collect(),
-            coated: false,
+            body_coat: CoatLoad::default(),
             chassis_grounded: false,
             leans: vec![[0.; 3]; build.body.points.len()],
             braking: 0.,
+            pressed: false,
             pedal: help::Pedal::default(),
             feels: Feels::default(),
             fallen: false,
@@ -352,6 +397,7 @@ impl Vehicle {
             power: Power::new(&build, air),
             air,
             gravity: GRAVITY,
+            distant: false,
             build,
         };
         v.sync_wheels();
@@ -370,11 +416,6 @@ impl Vehicle {
         for (i, (w, mount)) in self.wheels.iter_mut().zip(&build.mounts).enumerate() {
             if w.mount.tyre != mount.tyre {
                 self.moulds[i] = Mould::of(&mount.tyre);
-                // A tread of another size cannot hold what stuck to the old one.
-                if !self.moulds[i].fits(self.treads[i].as_deref()) {
-                    self.treads[i] = None;
-                    (w.coating_kg, w.cargo, w.coverage) = (0., Cargo::default(), 0.);
-                }
             }
             w.mount = *mount;
             w.width = mount.tyre.width;
@@ -501,23 +542,27 @@ impl Vehicle {
             .find(|&at| fits(at))
             .unwrap_or(here)
     }
-    /// Somebody else keeps what sticks to a wheel: so many kg, which fill this share of the
-    /// voids of its tread. From then on its own treads take nothing and give nothing.
-    /// Returns what this one held until now, if anything.
-    pub fn wears(&mut self, wheel: usize, kg: f64, full: f64) -> Option<Cargo> {
-        self.coated = true;
+    /// What sticks to the sprung body: mass, first moment and second moments in body axes.
+    pub fn body_wears(&mut self, coat: CoatLoad) {
+        self.body_coat = if coat.kg > 0. {
+            coat
+        } else {
+            CoatLoad::default()
+        };
+    }
+    /// What sticks to a wheel: its mass distribution in wheel axes, and which share of the
+    /// voids of its tread it fills.
+    pub fn wears(&mut self, wheel: usize, coat: CoatLoad, full: f64) {
         let w = &mut self.wheels[wheel];
-        (w.coating_kg, w.coverage) = (kg, full.clamp(0., 1.));
-        self.treads[wheel].take()?;
-        let held = std::mem::take(&mut w.cargo);
-        Some(Cargo {
-            point: w.point,
-            contact: true,
-            ..held
-        })
+        w.coat = if coat.kg > 0. {
+            coat
+        } else {
+            CoatLoad::default()
+        };
+        (w.coating_kg, w.coverage) = (w.coat.kg, full.clamp(0., 1.));
     }
     /// Explicit tow or rescue. Stop translation and angular velocity, but
-    /// preserve tyre construction, material phase and all attached inventory.
+    /// preserve tyre construction, material phase and all attached coat state.
     pub fn relocate(&mut self, x: f64, z: f64, yaw: f64, ground: &impl Road) {
         let mut v = match self.carriage {
             Some(carriage) => Self::on_carriage(x, z, carriage, ground),
@@ -525,14 +570,13 @@ impl Vehicle {
         };
         v.first = self.first;
         v.tyre = self.tyre;
-        v.treads = std::mem::take(&mut self.treads);
-        v.coated = self.coated;
+        v.body_coat = self.body_coat;
         v.power = self.power.clone();
         v.power.stands();
         v.air = self.air;
         for (w, old) in v.wheels.iter_mut().zip(&self.wheels) {
             w.coating_kg = old.coating_kg;
-            w.cargo = old.cargo;
+            w.coat = old.coat;
             w.coverage = old.coverage;
             w.spin = old.spin;
         }

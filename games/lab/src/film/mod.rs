@@ -1,6 +1,5 @@
 //! Films of a few neighbouring frames, which show what a still picture hides:
 //! whether an effect keeps its shape while the camera moves.
-mod measure;
 mod scenes;
 mod sheet;
 
@@ -17,7 +16,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
 use image::RgbaImage;
-use measure::{Flicker, Judge, KEPT, Layer, blur};
+use oxel_capture::{Flicker, Judge, KEPT, Layer, blur};
 use oxel_ground::{Domain, Location, Mesh, Particle};
 use oxel_ground_render::{
     Actors, Churn, Gpu, Renderer, Settings, Style, Wake,
@@ -270,7 +269,7 @@ fn depth_style() -> Style {
             return select(pow((code+0.055)/1.055,vec3f(2.4)),code/12.92,code<=vec3f(0.04045));
         }"
         .into(),
-        maps: vec![],
+        maps: oxel_ground_render::Maps::Layers(vec![]),
         tuning: [[0.; 4]; 8],
     }
 }
@@ -399,6 +398,7 @@ impl<'a> Studio<'a> {
             settings,
         };
         eye.renderer.weather(self.gpu, &world.lately());
+        eye.renderer.wind_sea(world.wind_sea(), world.wind_flow());
         eye.renderer
             .draw(self.gpu, &mut commands, &self.view, scene, eye.actors);
         self.gpu.queue.submit([commands.finish()]);
@@ -530,7 +530,7 @@ impl<'a> Studio<'a> {
             pictures.push_front(picture);
             for ((judge, strips), layer) in parts_of_it.iter_mut().zip(layers) {
                 if judge.add(layer) {
-                    *strips = sheet::strips(&pictures, judge);
+                    *strips = oxel_capture::sheet::strips(&pictures, judge);
                 }
             }
         }
@@ -794,15 +794,18 @@ pub fn at_the_end(gpu: &Gpu, opts: &Options, field: &Field, game: &Game) -> Resu
         })
         .collect::<Result<Vec<_>>>()?;
     for stage in &mut stages {
-        let treads = std::array::from_fn(|i| world.tread(i));
         stage.patient = true;
         stage.dress(
             gpu,
             &game.desk,
             &field.report,
-            (&game.crafts, game.woods.as_ref(), game.things.as_ref()),
+            (
+                &game.crafts,
+                game.woods.as_ref(),
+                &game.tree_coats,
+                game.things.as_ref(),
+            ),
             game.pose,
-            treads,
         )?;
         stage
             .renderer

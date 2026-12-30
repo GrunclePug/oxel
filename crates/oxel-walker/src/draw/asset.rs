@@ -244,7 +244,7 @@ impl Asset {
         let picture = |t: &Value| -> Result<RgbaImage> {
             let source = &json["textures"][number(&t["index"])?]["source"];
             let bytes = view(&json["images"][number(source)?]["bufferView"])?;
-            Ok(image::load_from_memory(bytes)?.to_rgba8())
+            Ok(image::load_from_memory(bytes)?.into_rgba8())
         };
 
         let mut heads = [[0.; 3]; JOINTS];
@@ -263,37 +263,32 @@ impl Asset {
             heads[i] = [12, 13, 14].map(|k| -f32::from_le_bytes(m[k]));
         }
 
-        // Unpacking the pictures takes longest, so all of them at once.
+        // Keep a worker per material. Its pictures can reuse the same
+        // decoder scratch space instead of starting three more workers.
+        let material = |m: &Value| -> Result<Coat> {
+            let pbr = &m["pbrMetallicRoughness"];
+            let base = picture(&pbr["baseColorTexture"])?;
+            let mut finish = picture(&pbr["metallicRoughnessTexture"])?;
+            // It may be stored smaller than the rest.
+            if finish.dimensions() != base.dimensions() {
+                let (wide, high) = base.dimensions();
+                finish = imageops::resize(&finish, wide, high, imageops::FilterType::Triangle);
+            }
+            Ok(Coat {
+                base,
+                finish,
+                normal: picture(&m["normalTexture"])?,
+            })
+        };
         let coats = std::thread::scope(|s| {
             let materials = json["materials"].as_array().context("materials")?;
-            let jobs: Vec<_> = (materials.iter())
-                .map(|m| {
-                    let pbr = &m["pbrMetallicRoughness"];
-                    let names = [
-                        &pbr["baseColorTexture"],
-                        &pbr["metallicRoughnessTexture"],
-                        &m["normalTexture"],
-                    ];
-                    names.map(|name| s.spawn(|| picture(name)))
+            let jobs: Vec<_> = materials.iter().map(|m| s.spawn(|| material(m))).collect();
+            jobs.into_iter()
+                .map(|job| {
+                    job.join()
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("a picture is broken")))
                 })
-                .collect();
-            let coats = jobs.into_iter().map(|three| {
-                let [base, finish, normal] = three.map(|job| {
-                    (job.join()).unwrap_or_else(|_| Err(anyhow::anyhow!("a picture is broken")))
-                });
-                let (base, mut finish) = (base?, finish?);
-                // It may be stored smaller than the rest.
-                if finish.dimensions() != base.dimensions() {
-                    let (wide, high) = base.dimensions();
-                    finish = imageops::resize(&finish, wide, high, imageops::FilterType::Triangle);
-                }
-                Ok(Coat {
-                    base,
-                    finish,
-                    normal: normal?,
-                })
-            });
-            coats.collect::<Result<Vec<_>>>()
+                .collect::<Result<Vec<_>>>()
         })?;
 
         let mut out = Self {

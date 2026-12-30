@@ -156,7 +156,7 @@ pub(crate) fn middle(feet: &[Rect]) -> Vec3 {
         add(sum, scale(f.middle, 1. / feet.len() as f64))
     })
 }
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub(crate) struct Seat {
     pub base: usize,
     pub slope: Slope,

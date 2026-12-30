@@ -28,10 +28,9 @@ fn cell(r:Ray,base:vec3f,t:f32)->vec3u {
 
 fn rank(p:vec3u,column:bool)->u32 {
     let axes=select(3u,2u,column);
-    var m=0u;
-    for(var b=0u;b<4u;b++) {
-        for(var k=0u;k<axes;k++) { m|=((p[k]>>b)&1u)<<(b*axes+k); }
-    }
+    let s=axes-1u;
+    let q=(p&vec3u(1u))|((p&vec3u(2u))<<vec3u(s))|((p&vec3u(4u))<<vec3u(2u*s))|((p&vec3u(8u))<<vec3u(3u*s));
+    let m=q.x|(q.y<<1u)|select(q.z<<2u,0u,column);
     if m==0u { return 0u; }
     let shift=(countTrailingZeros(m)/axes+1u)*axes;
     return (1u<<(4u*axes-shift))+(m>>(shift-axes))-(m>>shift)-1u;
@@ -89,6 +88,7 @@ fn walk(r:Ray)->Result {
             let step=flags&31u;
             let column=(flags&32u)!=0u;
             let uniform_block=(flags&64u)!=0u;
+            let packed=(flags&128u)!=0u;
             var wanted=1u;
             for(var k=1u;k<5u;k++) {
                 if f32(1u<<k)<=t*r.width {wanted=1u<<k;}
@@ -110,7 +110,8 @@ fn walk(r:Ray)->Result {
                 }
                 var idx=0u;
                 if !uniform_block {idx=rank(p/step*step,column);}
-                let value=words[data+idx];
+                var value=words[data+select(idx,idx/4u,packed)];
+                if packed {value=(value>>(8u*(idx%4u)))&255u;}
                 var end=last;
                 var next=6u;
                 for(var k=0u;k<select(3u,2u,column);k++) {

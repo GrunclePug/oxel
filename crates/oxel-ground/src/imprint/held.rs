@@ -40,14 +40,14 @@ const CLAY: [f64; 4] = [0., 0.01, 0.2, 0.4];
 const CLOSE_S: f64 = 1200.;
 
 /// The material a print was pressed into.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Host {
     Ground,
     Snow,
 }
 
 /// How a print shows at the surface above it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Veil {
     /// Share of its height that its own layer has kept, 255 for all.
     pub relief: u8,
@@ -80,7 +80,7 @@ impl Veil {
 }
 
 /// The part of a print in one cell, without its shape.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct Held {
     pub host: Host,
     /// Its own material below it: loose mineral, or snow as water (m).

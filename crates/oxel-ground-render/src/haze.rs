@@ -178,7 +178,7 @@ pub struct Pipelines {
     shade: ComputePipeline,
     fill: ComputePipeline,
     sum: ComputePipeline,
-    show: RenderPipeline,
+    show: [RenderPipeline; 2],
 }
 
 impl Pipelines {
@@ -221,23 +221,31 @@ impl Pipelines {
                 "haze_sum_cs",
                 &[Some(scene), Some(sum)],
             ),
-            show: Pipeline {
-                label: "Haze",
-                shader: module,
-                layouts: &[Some(scene), Some(behind), Some(air)],
-                buffers: &[],
-                vertex: "full_vs",
-                fragment: Some("haze_fs"),
-                format: HDR,
-                depth: Some(CompareFunction::Always),
-                blend: Some(BlendState {
-                    color: over,
-                    alpha: BlendComponent::OVER,
-                }),
-                cull: None,
-                samples: 1,
-            }
-            .create(device),
+            // In a temporal picture, alpha carries the remaining coverage
+            // through the haze, including when a splash later refracts it.
+            show: [
+                BlendComponent::OVER,
+                BlendComponent {
+                    src_factor: BlendFactor::Zero,
+                    ..over
+                },
+            ]
+            .map(|alpha| {
+                Pipeline {
+                    label: "Haze",
+                    shader: module,
+                    layouts: &[Some(scene), Some(behind), Some(air)],
+                    buffers: &[],
+                    vertex: "full_vs",
+                    fragment: Some("haze_fs"),
+                    format: HDR,
+                    depth: Some(CompareFunction::Always),
+                    blend: Some(BlendState { color: over, alpha }),
+                    cull: None,
+                    samples: 1,
+                }
+                .create(device)
+            }),
         }
     }
 }
@@ -612,9 +620,9 @@ impl Haze {
         pass.set_bind_group(1, &g.sum, &[]);
         pass.dispatch_workgroups(g.tiles[0], g.tiles[1], 1);
     }
-    pub fn draw(&self, pass: &mut RenderPass<'_>, look: &Pipelines) {
+    pub fn draw(&self, pass: &mut RenderPass<'_>, look: &Pipelines, coverage: bool) {
         if self.visible() {
-            pass.set_pipeline(&look.show);
+            pass.set_pipeline(&look.show[usize::from(coverage)]);
             pass.draw(0..3, 0..1);
         }
     }

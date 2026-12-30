@@ -1,0 +1,27 @@
+Temporal reprojection, surface rejection, reservoir resampling and the world
+cache in src/reuse.wgsl and src/reservoir.wgsl follow ideas from Bevy
+Solari 0.20.0 by the Bevy contributors (src/realtime/restir.wesl,
+gbuffer_utils.wesl, world_cache_query.wesl and world_cache_update.wesl).
+https://github.com/bevyengine/bevy/tree/v0.20.0/crates/bevy_solari
+Used under the MIT option. The diffuse estimator, storage and shading code
+are specific to oxel.
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

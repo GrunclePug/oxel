@@ -13,7 +13,7 @@ use oxel_systems::{
     Body, Look, Push, Slot, Time,
     pieces::{Pieces, Seen, Shape, Solids},
 };
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// What stops lies this far before the side that it met, m.
 const SKIN_M: f64 = 1e-6;
@@ -142,8 +142,6 @@ struct Wall {
 struct Known {
     walls: Arc<[Wall]>,
     reach: f64,
-    /// Where it stood when they last met.
-    stood: Option<(Location, Quat)>,
 }
 impl Known {
     fn of(pieces: &Pieces) -> Option<Self> {
@@ -174,34 +172,32 @@ impl Known {
             .iter()
             .map(|w| norm(w.at) + w.reach)
             .fold(0., f64::max);
-        (!walls.is_empty()).then_some(Self {
-            walls,
-            reach,
-            stood: None,
-        })
+        (!walls.is_empty()).then_some(Self { walls, reach })
     }
 }
 
 /// The bodies beside the pickup, for what flies.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Others {
+    /// The last pose survives a restart. The pieces rebuild the walls on the next look.
+    stood: BTreeMap<Slot, (Location, Quat)>,
+    #[serde(skip)]
     known: Seen<Known>,
     /// Where they are at the end of this tick, and how fast.
+    #[serde(skip)]
     here: Vec<(Slot, Body)>,
     /// What each got in the last tick.
+    #[serde(skip)]
     pub blows: Vec<(Slot, Push)>,
 }
 impl Others {
     /// Look where they are at the end of a tick of `dt` seconds, all `but` one. One of
     /// several parts is where its first one is.
     pub fn look(&mut self, solids: &Solids, bodies: &Look<Body>, but: Slot, (to, dt): (Time, f64)) {
-        self.known.look(solids, |slot, pieces, was| {
-            let known = Known::of(pieces).filter(|_| slot != but)?;
-            Some(Known {
-                stood: was.and_then(|w| w.stood),
-                ..known
-            })
+        self.known.look(solids, |slot, pieces, _| {
+            Known::of(pieces).filter(|_| slot != but)
         });
+        self.stood.retain(|slot, _| self.known.get(*slot).is_some());
         let there = |(slot, _)| {
             let mut body = bodies.at(slot, 0, to)?;
             // Who moves itself only says where it was before the tick.
@@ -217,11 +213,18 @@ impl Others {
         };
         self.here = self.known.iter().filter_map(there).collect();
     }
+    /// Keep both ends of the next sweep even when nothing flies this tick.
+    pub fn remember(&mut self) {
+        for (slot, body) in &self.here {
+            self.stood.insert(*slot, (body.at, body.turn));
+        }
+        self.blows.clear();
+    }
     /// Those of them that something can meet in a tick, in metres from `origin`.
     pub fn around(&mut self, origin: Location, dt: f64) -> Around {
         let mut all = vec![];
         for (slot, body) in &self.here {
-            let Some(known) = self.known.get_mut(*slot) else {
+            let Some(known) = self.known.get(*slot) else {
                 continue;
             };
             let at = body.at;
@@ -231,10 +234,13 @@ impl Others {
             };
             let [x, y, z, a, b, c] = body.twist;
             let (velocity, spin) = ([x, y, z], [a, b, c]);
-            let was = known.stood.replace((at, body.turn)).map(|(at, turn)| Pose {
-                at: at.relative_to(origin),
-                turn,
-            });
+            let was = self
+                .stood
+                .insert(*slot, (at, body.turn))
+                .map(|(at, turn)| Pose {
+                    at: at.relative_to(origin),
+                    turn,
+                });
             // Somebody may have put it elsewhere, or turned it round.
             let goes = |w: &Pose| {
                 norm(sub(w.at, now.at)) < 0.3 + 2. * dt * (5. + norm(velocity))
@@ -505,6 +511,32 @@ impl Around {
 mod tests {
     use super::*;
     use oxel_systems::pieces::Piece;
+
+    #[test]
+    fn restart_rebuilds_the_walls_but_keeps_the_previous_pose() {
+        let mut bodies = Look::default();
+        let slot = bodies.enter(vec![Body::default()]);
+        let mut solids = Solids::default();
+        solids.set(slot, Pieces::new([Piece::new(Shape::ball(0.2))]));
+        let mut live = Others::default();
+        let dt = 1. / 60.;
+        let but = Slot::fixed(1);
+        live.look(&solids, &bodies, but, (Time(1), dt));
+        live.remember();
+        let saved = postcard::to_allocvec(&live).unwrap();
+        let mut back: Others = postcard::from_bytes(&saved).unwrap();
+        bodies.set(
+            slot,
+            vec![Body {
+                at: Location::new(0.125, 0., 0.),
+                ..Body::default()
+            }],
+        );
+        back.look(&solids, &bodies, but, (Time(2), dt));
+        let around = back.around(Location::ZERO, dt);
+        assert_eq!(around.all[0].was.at, [0.; 3]);
+        assert_eq!(around.all[0].now.at, [0.125, 0., 0.]);
+    }
 
     fn shapes() -> [Shape; 5] {
         let corner = |i: usize| [0, 1, 2].map(|k| if i >> k & 1 == 0 { -0.3 } else { 0.4 });

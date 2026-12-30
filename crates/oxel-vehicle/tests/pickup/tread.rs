@@ -1,7 +1,7 @@
 use oxel_systems::ground::{Contact, Ground, Immersion, Reaction, Surface};
 use oxel_systems::math::{add, cross, norm, scale, sub};
 use oxel_vehicle::rigid::{GRAVITY, MAX_STEP, RADIUS, WIDTH};
-use oxel_vehicle::{Controls, Road, Rolling, Tread, TyreKind, Vehicle};
+use oxel_vehicle::{CoatLoad, Controls, Road, Rolling, Tread, TyreKind, Vehicle};
 
 #[derive(Default)]
 struct Fluid(usize, usize);
@@ -73,14 +73,17 @@ fn clean_grid_is_wheel_fixed_mirrored_and_quiet() {
         let left = v.tread(0);
         let right = v.tread(1);
         assert_eq!((left.around, left.across), (448, 32));
-        assert_eq!(left.revision, 0);
-        assert_eq!(left.revision, right.revision);
         assert!(std::ptr::eq(left, v.tread(2)));
         assert_eq!(left.cells.len(), left.around * left.across);
         let mut recess = 0.;
-        for (a, b) in left.cells.iter().zip(right.cells.iter().rev()) {
-            assert_eq!(a, b);
-            assert_eq!((a.coverage, a.depth_m, a.film_m), (0., 0., 0.));
+        for (i, a) in left.cells.iter().enumerate() {
+            let j = if tyre == TyreKind::Mud {
+                // The arrow of a directional tyre points the same way on either side.
+                i / left.across * left.across + left.across - i % left.across - 1
+            } else {
+                left.cells.len() - 1 - i
+            };
+            assert_eq!(*a, right.cells[j]);
             assert!(a.recess_m >= 0. && a.relief_m >= 0.);
             recess += a.recess_m as f64;
         }
@@ -154,15 +157,10 @@ fn orientation_shifts_the_load_without_changing_the_resultant() {
 fn rescue_preserves_attached_payload_phase() {
     let mut v = Vehicle::default();
     let g = Fluid::default();
-    let mut tread = v.tread(0).clone();
-    tread.cells[112].mineral_kg[1] = 0.0004;
-    tread.revision = 14;
-    v.treads[0] = Some(Box::new(tread.clone()));
+    v.wears(0, CoatLoad::mass(0.0004), 0.35);
     let w = &mut v.wheels[0];
     w.spin = -1.25;
     w.omega = 10.;
-    w.coating_kg = 0.0004;
-    w.cargo.mineral_kg[1] = w.coating_kg;
     v.sync_wheels();
     let rot = v.wheels[0].orientation;
     let mass = v.mass();
@@ -170,13 +168,12 @@ fn rescue_preserves_attached_payload_phase() {
     assert_eq!(v.wheels[0].spin, -1.25);
     assert_eq!(v.wheels[0].omega, 0.);
     assert_eq!(v.wheels[0].orientation, rot);
-    assert_eq!(v.tread(0).revision, 14);
-    assert!(v.tread(0) == &tread);
+    assert_eq!(v.wheels[0].coverage, 0.35);
     assert_eq!(v.mass(), mass);
     v.relocate(7., -3., 0.625, &g);
     assert_eq!(v.wheels[0].spin, -1.25);
+    assert_eq!(v.wheels[0].coverage, 0.35);
     assert_eq!(v.mass(), mass);
-    assert!(v.tread(0) == &tread);
     use oxel_systems::math::{Y, compose, turn};
     assert_eq!(v.wheels[0].orientation, compose(turn(Y, 0.625), rot));
 }
@@ -209,9 +206,9 @@ fn independent_geometric_area_preserves_local_lug_pressure() {
 }
 
 #[test]
-fn a_filled_arc_only_moves_pressure_when_it_meets_the_ground() {
+fn groove_coverage_evens_out_footprint_pressure() {
     let v = Vehicle::default();
-    let mut t = v.tread(1).clone();
+    let t = v.tread(1);
     let c = Contact {
         wheel: Some(1),
         normal_load: 3300.,
@@ -219,11 +216,12 @@ fn a_filled_arc_only_moves_pressure_when_it_meets_the_ground() {
         width: WIDTH,
         ..Contact::default()
     };
-    let weights = |patch_angle: f64, grid: Option<&Tread>| {
+    let weights = |patch_angle: f64, coverage: f64, grid: Option<&Tread>| {
         let mut data = Vec::new();
         let (mut total, mut mx, mut mz, mut ar) = (0., 0., 0., 0.);
         let wheel = Rolling {
             patch_angle,
+            coverage,
             ..Rolling::default()
         };
         wheel.footprint(&c, 9. / 64., grid, |x, z, w, area| {
@@ -237,24 +235,100 @@ fn a_filled_arc_only_moves_pressure_when_it_meets_the_ground() {
         assert!((ar - c.width * c.length).abs() < 1e-13);
         data
     };
-    assert_eq!(weights(0., None), weights(0., Some(&t)));
-    for row in 0..t.around {
-        if row > 12 && row < t.around - 12 {
-            continue;
-        }
-        for col in 8..24 {
-            let cell = &mut t.cells[row * t.across + col];
-            cell.depth_m = cell.recess_m;
-            cell.mineral_kg[3] = 1280. * Tread::BIN_AREA_M2 * cell.depth_m as f64;
+    assert_eq!(weights(0., 0., None), weights(0., 0., Some(t)));
+    let clean = weights(0., 0., Some(t));
+    let filled = weights(0., 1., Some(t));
+    let spread = |w: &[f64]| {
+        let lo = w.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = w.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        hi - lo
+    };
+    assert!(spread(&filled) < spread(&clean) * 0.1);
+    for (a, b) in clean
+        .into_iter()
+        .zip(weights(std::f64::consts::TAU, 0., Some(t)))
+    {
+        assert!((a - b).abs() < 1e-13);
+    }
+}
+
+/// Changing the depth or the cut plane of one relief never changes the
+/// order of its highs and lows. A different mould has some different cuts.
+fn different_blocks(a: &Tread, b: &Tread) -> bool {
+    let opposed = (0..a.cells.len()).filter(|&i| {
+        let j = (i + 7 * a.across + 5) % a.cells.len();
+        let step = |t: &Tread| t.cells[i].recess_m - t.cells[j].recess_m;
+        step(a) * step(b) < -1e-7
+    });
+    opposed.count() > a.cells.len() / 50
+}
+
+#[test]
+fn each_tyre_option_has_its_own_cuts() {
+    use TyreKind::*;
+    use oxel_vehicle::fleet;
+    for mut v in [
+        Vehicle::default(),
+        Vehicle::new(fleet::motorcycle()),
+        Vehicle::new(fleet::buggy()),
+        Vehicle::new(fleet::sixwheeler()),
+        Vehicle::new(fleet::rally()),
+        Vehicle::new(fleet::sedan()),
+    ] {
+        for wheel in [0, v.wheels.len() - 1] {
+            let mut tyres = vec![];
+            for kind in [Highway, AllTerrain, OffRoad, Mud, Chains] {
+                v.tyre = kind;
+                for (other, map) in &tyres {
+                    assert!(
+                        different_blocks(v.tread(wheel), map),
+                        "{} wheel {wheel}, {kind:?} and {other:?}",
+                        v.build.name
+                    );
+                }
+                tyres.push((kind, v.tread(wheel).clone()));
+            }
         }
     }
-    let on = weights(0., Some(&t));
-    let dry = weights(0., None);
-    let mid = on.len() / 2;
-    assert!(on[mid] > dry[mid] + 0.002, "{} -> {}", dry[mid], on[mid]);
-    let back = std::f64::consts::PI;
-    assert_eq!(weights(back, Some(&t)), weights(back, None));
-    for (a, b) in on.into_iter().zip(weights(std::f64::consts::TAU, Some(&t))) {
-        assert!((a - b).abs() < 1e-13)
+}
+
+#[test]
+fn the_fleet_prints_its_own_rubber_with_the_mounted_direction() {
+    use oxel_vehicle::fleet;
+    let pickup = Vehicle {
+        tyre: TyreKind::AllTerrain,
+        ..Vehicle::default()
+    };
+    for build in [
+        fleet::motorcycle(),
+        fleet::sixwheeler(),
+        fleet::buggy(),
+        fleet::rally(),
+        fleet::sedan(),
+    ] {
+        let mut v = Vehicle::new(build.clone());
+        v.tyre = pickup.tyre;
+        for (i, w) in v.wheels.iter().enumerate() {
+            let tread = v.tread(i);
+            assert_eq!(tread.width, w.mount.tyre.width);
+            assert!(
+                different_blocks(tread, pickup.tread(0)),
+                "{} wheel {i}",
+                build.name
+            );
+            if !w.right() {
+                continue;
+            }
+            let other = v.tread(i + 1);
+            // The guest assets reflect only X. Turning the ring end for
+            // end would reverse the pitch on one side of a directional pair.
+            for (a, b) in tread
+                .cells
+                .chunks_exact(tread.across)
+                .zip(other.cells.chunks_exact(other.across))
+            {
+                assert!(a.iter().eq(b.iter().rev()), "{} wheel {i}", build.name);
+            }
+        }
     }
 }

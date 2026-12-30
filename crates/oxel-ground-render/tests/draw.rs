@@ -1,5 +1,7 @@
 //! Draws real frames offscreen, on a graphics card or on Mesa's lavapipe.
+mod drops;
 mod film;
+mod wet;
 
 use oxel_divide::{Scenario, open};
 use oxel_ground::{Column, Controls, Domain, Falling, Location, Mesh, Particle};
@@ -237,6 +239,218 @@ fn a_parameter_of_the_picture_shows() {
     assert!(with(|_| ()) == before, "back to how it was");
 }
 
+fn cut_stage() -> Stage {
+    let mut stage = Stage::new();
+    let style = Style {
+        name: "Cut relief".into(),
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {
+            let slope=n/max(0.01,dot(n,m.outer))-m.outer;
+            return vec3f(0.5*length(slope),m.albedo.r,m.albedo.b);
+        }"
+        .into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
+        ..Style::natural()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, style, &mut ())
+        .expect("cut relief");
+    stage
+}
+
+fn cut_readings(image: &image::RgbaImage) -> [f64; 3] {
+    let mut slope = 0.;
+    let mut count = 0.;
+    let mut sum = [0.; 2];
+    for x in 135..345 {
+        for y in 92..178 {
+            let this = image.get_pixel(x, y);
+            // The off-screen display pass encodes linear light as sRGB.
+            slope += (2. * linear(this[0])).powi(2);
+            for (j, (i, k)) in [(x + 3, y), (x, y + 3)].into_iter().enumerate() {
+                let neighbour = image.get_pixel(i, k);
+                sum[j] += f64::from(this[1].abs_diff(neighbour[1])).powi(2);
+            }
+            count += 1.;
+        }
+    }
+    let rms = (slope / count).sqrt();
+    let [across, up] = sum.map(|a| (a / count).sqrt());
+    [rms, across, up]
+}
+
+/// A scan of sand has slopes around 0.2. Measure relief in the tangent
+/// plane and differences in albedo both up and along the cut. A texture
+/// pulled down the face changes only along it.
+#[test]
+fn sand_keeps_grains_in_both_directions_on_a_cut() {
+    let mut stage = cut_stage();
+    for axis in [0, 1] {
+        stage.world = Domain::new_box(
+            move |p: [f64; 2]| {
+                let high = if p[axis] > 0. { 1.2 } else { 0. };
+                Column {
+                    height: high,
+                    soil: [0., high, 0., 0.],
+                    ..Column::default()
+                }
+            },
+            [[-2.; 2], [2.; 2]],
+        );
+        let camera = Orbit {
+            target: Location::new(0., 0.6, 0.),
+            yaw: if axis == 0 { 0.5 * PI } else { 0. },
+            pitch: 0.02,
+            range: 1.4,
+            following: false,
+            align: false,
+            glance: 0.,
+            ..Orbit::default()
+        };
+        let image = stage.seen(&camera, SIZE, &[]).expect("a picture");
+        let [rms, across, up] = cut_readings(&image);
+        println!("axis {axis}: sand slope {rms}, colour differences across {across}, up {up}");
+        assert!((0.04..0.32).contains(&rms), "sand slope {rms}");
+        assert!(
+            across > 2. && up > 2. && (0.55..1.8).contains(&(up / across)),
+            "{up} / {across}"
+        );
+    }
+}
+
+/// Lowering a column preserves its horizontal soil label. The new
+/// bank can face sideways even though those labels still lie in a plane.
+#[test]
+fn grains_on_a_dug_slope_do_not_follow_the_flat_top_down() {
+    use oxel_ground::{Brush, CELL, Cells, Tool};
+
+    let mut stage = cut_stage();
+    let dig = Brush {
+        tool: Tool::Excavate,
+        radius: 0.5 * CELL,
+        strength: 1.,
+        ..Brush::default()
+    };
+    let grade: f64 = 1.35;
+    for axis in [0, 1] {
+        stage.world = Domain::new_box_of(
+            Cells::Halved(0),
+            |_: [f64; 2]| Column {
+                height: 0.6,
+                soil: [0., 0., 1.5, 0.],
+                ..Column::default()
+            },
+            [[-2.; 2], [2.; 2]],
+        );
+        let centre = |i| (f64::from(i) + 0.5) * CELL;
+        for i in -12..4 {
+            let depth = (0.6 - grade * centre(i)).clamp(0., 1.2);
+            for k in -8..8 {
+                let [x, z] = if axis == 0 { [i, k] } else { [k, i] }.map(centre);
+                // The circular spade covers pi/4 of this one cell.
+                stage
+                    .world
+                    .brush(Location::new(x, 0., z), dig, 4. * depth / PI);
+            }
+        }
+        let height = |q| {
+            let [x, z] = if axis == 0 { [q, 0.] } else { [0., q] };
+            stage.world.sample(Location::new(x, 0., z)).height
+        };
+        let slope = (height(CELL) - height(-CELL)) / (2. * CELL);
+        assert!((slope - grade).abs() < 0.01, "bank slope {slope}");
+        let camera = Orbit {
+            target: Location::ZERO,
+            yaw: if axis == 0 { 0.5 * PI } else { 0. },
+            pitch: grade.recip().atan(),
+            range: 1.4,
+            following: false,
+            align: false,
+            glance: 0.,
+            ..Orbit::default()
+        };
+        let image = stage.seen(&camera, SIZE, &[]).expect("excavated bank");
+        let [_, across, up] = cut_readings(&image);
+        println!("axis {axis}: colour differences across {across}, up {up}");
+        assert!(
+            across > 2. && up > 2. && (0.55..1.8).contains(&(up / across)),
+            "axis {axis}: {up} / {across}"
+        );
+    }
+}
+
+/// The side exposes the column. A snow-covered top must not paint the
+/// whole bank white, or suppress the mineral beneath the snow everywhere.
+#[test]
+fn a_cut_exposes_soil_below_the_snow_on_both_axes() {
+    let mut stage = Stage::new();
+    stage.view = 1;
+    for axis in [0, 1] {
+        let bank = move |p: [f64; 2]| {
+            if p[axis] > 0. {
+                Column {
+                    height: 0.90,
+                    soil: [0., 0., 0.55, 0.],
+                    snow_depth: 0.30,
+                    snow_density: 150.,
+                    ..Column::default()
+                }
+            } else {
+                Column {
+                    asphalt: 1.,
+                    ..Column::default()
+                }
+            }
+        };
+        stage.world = Domain::new_box(bank, [[-2.; 2], [2.; 2]]);
+        let camera = Orbit {
+            target: Location::new(0., 0.6, 0.),
+            yaw: if axis == 0 { 0.5 * PI } else { 0. },
+            pitch: 0.05,
+            range: 2.,
+            following: false,
+            align: false,
+            glance: 0.,
+            ..Orbit::default()
+        };
+        let image = stage.seen(&camera, SIZE, &[]).expect("a picture");
+        let lens = camera.lens(stage.mesh.anchor, SIZE, 0.);
+        let colour = |height: f64, along| {
+            let across = oxel_ground::CELL * (height / 1.2 - 0.5);
+            let [x, z] = if axis == 0 {
+                [across, along]
+            } else {
+                [along, across]
+            };
+            let p = Location::new(x, height, z).relative_to(stage.mesh.anchor);
+            let at = lens.view_proj_f64.project_point3(p.into());
+            let [x, y] = [0.5 + 0.5 * at.x, 0.5 - 0.5 * at.y];
+            let [r, _, b, _] = image
+                .get_pixel(
+                    (x * f64::from(SIZE[0])) as u32,
+                    (y * f64::from(SIZE[1])) as u32,
+                )
+                .0;
+            [f64::from(r), f64::from(b)]
+        };
+        for i in -6..=6 {
+            let along = f64::from(i) * 0.11;
+            let [rock, buried, soil, snow] = [0.22, 0.52, 0.77, 1.02].map(|y| colour(y, along));
+            // A finer piece has an extra vertex halfway down the face.
+            // It must not start a second snow cap halfway down.
+            assert!(
+                buried[0] > 1.25 * buried[1],
+                "a second snow cap at {along} m: {buried:?}"
+            );
+            assert!(
+                soil[0] > 1.25 * soil[1] && rock[1] < 0.85 * snow[1] && snow[0] < 1.1 * snow[1],
+                "axis {axis}, at {along} m: rock {rock:?}, soil {soil:?}, snow {snow:?}"
+            );
+        }
+    }
+}
+
 /// The materials without shadows or any pattern on them show which way the ground looks.
 #[test]
 fn a_wall_is_evenly_lit_and_the_ground_over_it_level_up_to_its_edge() {
@@ -373,10 +587,10 @@ fn a_refused_look_leaves_the_whole_current_one() {
         ..Style::natural()
     };
     let odd = Style {
-        maps: vec![oxel_ground_render::Map {
+        maps: oxel_ground_render::Maps::Layers(vec![oxel_ground_render::Map {
             image: std::sync::Arc::new(image::RgbaImage::new(3, 3)),
             roots: false,
-        }],
+        }]),
         ..magenta.clone()
     };
     assert!(stage.renderer.set_style(&stage.gpu, odd, &mut ()).is_err());
@@ -595,6 +809,12 @@ fn clouds_are_a_number_from_orbit() {
             let up=3.14159265*(uv.x-0.5);
             let ray=vec3f(cos(up),sin(up),0.);
             let far=pow(10.,2.+4.5*uv.y);
+            // Moving the same bank from one pass to the other leaves
+            // the light through it unchanged, even at a thin edge.
+            let cut=bank_cut(fract(17.*uv.y));
+            let near=uv.x*uv.y*cut;
+            let both=near+(1.-near)*bank_remainder(uv.x,uv.y,cut)*cut;
+            if !(abs(both-uv.x*cut)<1e-5) { return vec3f(1.,0.,1.); }
             let clear=deck_clear(frame.globe.y,ray,far);
             if no_number(clear) { return vec3f(1.,0.,0.); }
             if any(clear<vec3f(0.)) || any(clear>vec3f(1.)) { return vec3f(0.,0.,1.); }
@@ -5955,6 +6175,7 @@ fn cloud_store_keeps_a_hole_on_a_forty_km_trip() {
     let mut clouds = stage.world.clouds();
     clouds.cover = 0.95;
     clouds.base = 2800.;
+    let fresh_clouds = clouds.clone();
     let camera = |x| Orbit {
         target: Location::new(x, 3000., 0.),
         pitch: -1.55,
@@ -6008,6 +6229,18 @@ fn cloud_store_keeps_a_hole_on_a_forty_km_trip() {
     sky.changes = Some(std::sync::Arc::new(local));
     let hole = draw(&mut sky, 0.);
     sky.blows.clear();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("world");
+    let open = || {
+        let mut world = Domain::new_empty(|_: [f64; 2]| Column::default());
+        world.open_store(&path, 77, 42, 1).unwrap();
+        world
+    };
+    {
+        let mut world = open();
+        world.save_clouds(sky.changes.as_ref());
+        world.flush_store().unwrap();
+    }
     if std::env::var_os("CLOUD_TRIP").is_some() {
         for i in 1..25 {
             draw(&mut sky, 40_000. * (f64::from(i) / 25.).powi(2));
@@ -6043,11 +6276,21 @@ fn cloud_store_keeps_a_hole_on_a_forty_km_trip() {
     sky.look.mode = CloudMode::Store;
     let restored = draw(&mut sky, 0.);
     assert!(change(&restored, &back) < 1.);
-    let saved = sky.changes.take();
+    sky.changes = None;
     let clear = draw(&mut sky, 0.);
     println!("clear {}", change(&clear, &back));
     assert!(change(&clear, &back) > 5.);
     assert!(change(&before, &hole) > 5.);
+    // The old writer, cubes and renderer cache have all gone away.
+    let mut fresh = fresh_clouds;
+    sky.changes = open().load_clouds(&fresh).unwrap();
+    sky.changes.as_ref().unwrap().align(&mut fresh);
+    sky.clouds = fresh;
+    let loaded = draw(&mut sky, 0.);
+    println!("reload {}", change(&loaded, &hole));
+    assert!(change(&loaded, &hole) < 1.);
+    assert!(change(&loaded, &clear) > 5.);
+    let saved = sky.changes.take();
     // Wind carries the same cube 1.6 km. The old location closes.
     let [east, north, _] = sky.clouds.towards([80., 0., 0.]);
     sky.clouds.pattern.drift([east, north], 20.);
@@ -6167,4 +6410,439 @@ fn occlusion_rechecks_a_wall_before_hiding_the_crowd() {
     }
     assert!(stage.renderer.counts().eye.hidden.pieces >= 16);
     assert!(expected == stage.among(&camera, SIZE, &[], &mut alone).unwrap());
+}
+
+/// Fine stripes on the ground cover only a fraction of some pixels. Integrate
+/// the same view over an 8 by 8 grid on the card, including the real projection,
+/// material path, exposure and output conversion.
+#[test]
+fn calm_converges_to_a_supersampled_ground_and_forgets_cuts() {
+    use oxel_ground_render::Upscale;
+    let mut stage = Stage::new();
+    let style = Style {
+        name: "Stripes".into(),
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return m.albedo; }".into(),
+        ground: "fn style_ground(g:Ground)->Material {
+            let ink = select(0.15,0.75,fract(dot(g.p.xz,vec2f(3.7,1.3)))<0.35);
+            return material(vec3f(ink),1.,0.,g.n);
+        }".into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
+        ..Style::natural()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, style, &mut ())
+        .unwrap();
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column::default());
+    let camera = Orbit {
+        target: Location::ZERO,
+        yaw: 0.,
+        pitch: 0.8,
+        range: 8.,
+        ..Default::default()
+    };
+    stage.world.mesh(camera.target, 1800., 2, &mut stage.mesh);
+    let size = [192, 108];
+    let mut draw = |mode, jitter, cut| {
+        let settings = Settings {
+            targets: jitter != [0.; 2],
+            jitter,
+            cut,
+            picture: Picture {
+                upscale: mode,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        draw_prepared(&mut stage, &camera, size, settings, &mut (), &[]).0
+    };
+    let four = draw(Upscale::Off, [0.; 2], false);
+    let mut truth = vec![0.; four.len()];
+    for i in 0..64 {
+        let offset = [i % 8, i / 8].map(|x| (x as f32 - 3.5) / 8.);
+        let shot = draw(Upscale::Off, offset, true);
+        for (v, &s) in truth.iter_mut().zip(shot.as_raw()) {
+            *v += f64::from(s) / 64.;
+        }
+    }
+    let first = draw(Upscale::Calm, [0.; 2], true);
+    let mut calm = first.clone();
+    for _ in 1..16 {
+        calm = draw(Upscale::Calm, [0.; 2], false);
+    }
+    let error = |image: &image::RgbaImage| {
+        truth
+            .iter()
+            .zip(image.as_raw())
+            .step_by(4)
+            .map(|(v, &s)| (v - f64::from(s)).abs())
+            .sum::<f64>()
+            / (truth.len() / 4) as f64
+    };
+    let (base, temporal) = (error(&four), error(&calm));
+    eprintln!("Ground error to 64 samples in 8-bit levels, four {base:.3}, calm {temporal:.3}");
+    assert!(temporal < 6. && temporal < base);
+    for mode in [
+        Upscale::UltraQuality,
+        Upscale::Quality,
+        Upscale::Balanced,
+        Upscale::Performance,
+    ] {
+        let image = draw(mode, [0.; 2], false);
+        assert_eq!(image.dimensions(), (size[0], size[1]));
+        assert!(image.pixels().any(|p| p[0] > 100));
+    }
+    assert!(draw(Upscale::Calm, [0.; 2], true) == first);
+    assert!(draw(Upscale::Off, [0.; 2], false) == four);
+    assert!(stage.renderer.targets().is_none());
+}
+/// The card is behind the camera. Its colour can only reach black paint and
+/// glass in a reflection. Moving it away should restore the sky on that draw.
+#[test]
+fn a_card_behind_the_camera_shows_in_paint_and_glass() {
+    let mut stage = Stage::new();
+    // Bounced light crashes inside lavapipe 25.2, which reads the instance of a ray that met
+    // nothing. Mesa 26.3 draws it.
+    let info = stage.gpu.adapter.get_info();
+    if !stage.gpu.rays || (info.driver == "llvmpipe" && info.driver_info.starts_with("Mesa 25.")) {
+        return;
+    }
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column::default());
+    stage.rays = true;
+    stage.picture.bounce = 1;
+    stage.picture.finish.adapts = 0.;
+    let camera = Orbit {
+        target: Location::new(0., 2., 0.),
+        yaw: 0.,
+        pitch: 0.,
+        range: 5.,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    let side = camera.eye().relative_to(camera.target)[2].signum() as f32;
+    let panel = |a, b, z, colour, coat| {
+        [(a, 0.5), (b, 0.5), (b, 3.5), (a, 3.5)].map(|(x, y)| SolidVertex {
+            position: [x, y, z * side],
+            normal: [0., 0., if z > 0. { -side } else { side }],
+            colour,
+            coat,
+            rough: 0.6,
+            ..Default::default()
+        })
+    };
+    let two = [0, 1, 2, 0, 2, 3];
+    let mut solids = Solids::default();
+    let gpu = &stage.gpu;
+    let paint = solids.shape(gpu, &panel(-2., 0., 0., [0.; 3], 1.), &two);
+    let pane = solids.glass(gpu, &panel(0., 2., 0., [0.; 3], 0.), &two);
+    let card = solids.shape(gpu, &panel(-7., 7., 7., [0.95, 0., 0.], 0.), &two);
+    solids.restyle(&stage.renderer.kit(gpu)).unwrap();
+    let mut image = |x| {
+        solids.show([(paint, 0.), (pane, 0.), (card, x)].map(|(shape, x)| Part {
+            key: shape as u64 + 1,
+            shape,
+            at: Location::new(x, 0., 0.),
+            turn: [0., 0., 0., 1.],
+        }));
+        stage.among(&camera, SIZE, &[], &mut solids).unwrap()
+    };
+    for _ in 0..8 {
+        image(0.);
+    }
+    let red = image(0.);
+    let sky = image(30.);
+    for x in [205, 275] {
+        let [r, _, b, _] = red.get_pixel(x, 135).0;
+        let [_, _, clear, _] = sky.get_pixel(x, 135).0;
+        assert!(
+            r.saturating_sub(b) > 10 && clear.saturating_sub(b) > 10,
+            "x={x} red {r} blue {b} sky {clear}"
+        );
+    }
+}
+
+/// Ground smoke has no business moving the cloud base on the other side of the sky.
+#[test]
+fn cloud_store_keeps_smoke_local_to_its_column() {
+    use oxel_ground::sky::billows::{Cargo, bricks::Changes};
+    let mut stage = Stage::new();
+    let at = Location::new(0., 125., 0.);
+    let camera = Orbit {
+        target: at,
+        pitch: -0.25,
+        range: 200.,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    let mut clouds = stage.world.clouds();
+    clouds.cover = 0.95;
+    clouds.base = 1800.;
+    let mut sky = Skylight {
+        day: None,
+        clouds,
+        pace: 1.,
+        blows: vec![],
+        changes: None,
+        habit: Default::default(),
+        look: Default::default(),
+        snow: 0.,
+        shroud: None,
+        eye: camera.eye(),
+        time: 0.,
+    };
+    let mut draw = |sky: &Skylight, name: &str| {
+        stage.renderer.reset();
+        stage.renderer.follow(&stage.gpu, Some(sky), true);
+        let image = stage.seen(&camera, SIZE, &[]).expect("cloud picture");
+        if let Some(dir) = std::env::var_os("CLOUD_SOURCE") {
+            image
+                .save(std::path::Path::new(&dir).join(format!("{name}.png")))
+                .unwrap();
+        }
+        image
+    };
+    let clean = draw(&sky, "clear");
+    for (name, cargo, heat) in [
+        ("smoke", Cargo::Smoke(3.), 8e7),
+        ("dust", Cargo::Dust(400.), 0.),
+    ] {
+        let mut local = Changes::new(sky.clouds.pattern.age() - 1.);
+        let source = sky.clouds.blow(at, [0., 1e5, 0.], 30., [heat, 0.]);
+        local.stir(
+            &sky.clouds,
+            &sky.habit,
+            1.,
+            std::iter::once((source, cargo)),
+        );
+        sky.changes = Some(std::sync::Arc::new(local));
+        let plume = draw(&sky, name);
+        let delta = |left, width| {
+            let part = |im: &image::RgbaImage| {
+                image::imageops::crop_imm(im, left, 0, width, SIZE[1]).to_image()
+            };
+            differ(&part(&clean), &part(&plume))
+        };
+        let middle = delta(200, 80);
+        let side = delta(0, 90);
+        println!("{name} centre {middle:.3}, outside {side:.3}");
+        assert!(
+            middle > 1. && side < 0.1,
+            "{name} moved the sky or disappeared"
+        );
+    }
+    // A trace of dust in a broad gust must leave enough samples for
+    // the distant cloud deck. Keep the gust and its bounds identical.
+    let (s, c) = camera.yaw.sin_cos();
+    let from = at.translated([1200. * s, 0., 1200. * c]);
+    let broad = sky.clouds.blow(from, [0., 5e10, 0.], 400., [0.; 2]);
+    let mut gust = |kg, name| {
+        let mut local = Changes::new(sky.clouds.pattern.age() - 1.);
+        local.stir(
+            &sky.clouds,
+            &sky.habit,
+            1.,
+            std::iter::once((broad, Cargo::Dust(kg))),
+        );
+        assert!(local.wakes.puffs().any(|p| p.wide > 300.));
+        sky.changes = Some(std::sync::Arc::new(local));
+        draw(&sky, name)
+    };
+    let plain = gust(0., "broad");
+    let trace = gust(1e-5, "trace");
+    let change = differ(&plain, &trace);
+    println!("trace of dust over a broad front {change:.3}");
+    assert!(change < 1., "faint dust hid the clouds behind it");
+}
+
+#[test]
+fn water_kinds_match_measured_spectral_hues() {
+    use oxel_ground_render::{Water, WaterKind};
+    let mut pond = Pond::new();
+    // Sample deep-water water-leaving reflectance directly from `water_medium(0,0,0).shine`
+    // in linear RGB so each body of water's published spectral hue is verified deterministically.
+    let style = flat(
+        "vec3f(0.)",
+        "let m=water_medium(0.,0.,0.); return 4.*water_out(m.shine);",
+        "fn style_depths(d:Depths)->vec3f { return vec3f(0.); }",
+    );
+    pond.stage
+        .renderer
+        .set_style(&pond.stage.gpu, style, &mut ())
+        .unwrap();
+    let mut mean_rgb = |kind: WaterKind| -> [f64; 3] {
+        pond.stage.picture = Picture {
+            water: Water {
+                kind,
+                ..Water::default()
+            },
+            ..Picture::default()
+        };
+        let img = pond.at(2.5, 0.8, &[]);
+        let mut sum = [0.; 3];
+        let n = f64::from(SIZE[0] * SIZE[1]);
+        for p in img.pixels() {
+            for c in 0..3 {
+                sum[c] += f64::from(p[c]) / n;
+            }
+        }
+        sum
+    };
+    let clear = mean_rgb(WaterKind::ClearMountain);
+    let humic = mean_rgb(WaterKind::HumicForest);
+    let glacial = mean_rgb(WaterKind::GlacialFlour);
+    let muddy = mean_rgb(WaterKind::Muddy);
+    println!(
+        "WaterKind deep RGB: clear={clear:?} humic={humic:?} glacial={glacial:?} muddy={muddy:?}"
+    );
+    // Clear mountain: blue-dominated alpine water (B > G > R).
+    assert!(
+        clear[2] > clear[1] && clear[1] > clear[0],
+        "clear not blue: {clear:?}"
+    );
+    // Humic forest: dark brown-green with blue strongly absorbed by CDOM (R,G > B, dark overall).
+    assert!(
+        humic[0] > humic[2] && humic[1] > humic[2] && humic[1] < 80.,
+        "humic not dark forest brown-green: {humic:?}"
+    );
+    // Glacial flour: bright milky turquoise (G,B >> R and much brighter than clear/humic).
+    assert!(
+        glacial[1] > glacial[0] + 15.
+            && glacial[2] > glacial[0] + 15.
+            && glacial[1] > clear[1] + 50.,
+        "glacial not luminous turquoise: {glacial:?}"
+    );
+    // Muddy: bright opaque silt-brown (R > G > B).
+    assert!(
+        muddy[0] > muddy[1] && muddy[1] > muddy[2] && muddy[0] > humic[0] + 40.,
+        "muddy not warm brown: {muddy:?}"
+    );
+}
+
+/// At 200 m the individual floor meshes have almost all gone. Test the
+/// turf alone through a long lens, with a crest at the horizontal centre.
+#[test]
+fn wind_runs_across_a_meadow_and_its_skyline_two_hundred_metres_away() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|[_, z]: [f64; 2]| Column {
+        height: -0.5 * z.max(0.),
+        soil: [0., 0., 0.48, 0.],
+        turf: [0.82, 0.13, 0., 0.],
+        ..Column::default()
+    });
+    stage.wind = [8., -3.];
+    let camera = Orbit {
+        target: Location::ZERO,
+        yaw: 0.,
+        pitch: 0.08,
+        range: 200.,
+        fov: 0.08,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    let mut render = |dense: f64, time: f64| {
+        stage.picture.undergrowth.dense = dense;
+        stage.time = time;
+        stage.seen(&camera, SIZE, &[]).expect("a picture")
+    };
+    let flat = render(0., 0.);
+    let full = render(1., 0.);
+    let breeze = render(1., 0.21);
+    let mean = |a: &image::RgbaImage, b: &image::RgbaImage, rows: std::ops::Range<u32>| {
+        let n = rows.len() as f64 * f64::from(SIZE[0]);
+        let mut delta = 0.;
+        for y in rows {
+            for x in 0..SIZE[0] {
+                delta += f64::from(a[(x, y)][1].abs_diff(b[(x, y)][1]));
+            }
+        }
+        delta / n
+    };
+    // New coverage above the soil. The second strip is below the crest
+    // and looks across the sunlit tops of the distant grass.
+    let skyline = mean(&flat, &full, 128..134);
+    let light = mean(&full, &breeze, 150..235);
+    let contrast = |image: &image::RgbaImage, dx: u32, dy: u32| {
+        let mut change = 0.;
+        for y in 150..235 {
+            for x in 0..SIZE[0] - 1 {
+                change += f64::from(image[(x, y)][1].abs_diff(image[(x + dx, y + dy)][1]));
+            }
+        }
+        change / (85. * f64::from(SIZE[0] - 1))
+    };
+    let stripes = |image| contrast(image, 0, 1) / contrast(image, 1, 0);
+    println!(
+        "skyline {skyline:.3}, moving light {light:.3}, stripes {:.3} to {:.3}",
+        stripes(&flat),
+        stripes(&full)
+    );
+    assert!(skyline > 2. && light > 0.8);
+    assert!(
+        stripes(&full) < 0.65 * stripes(&flat),
+        "parallel bands in pasture"
+    );
+}
+
+/// A steep face shares its upper vertices with the slope behind it.
+/// Blades, distant tree cover and soil labels stop at that edge.
+#[test]
+fn turf_crowns_and_labels_stop_at_the_cut() {
+    let mut stage = Stage::new();
+    let style = Style {
+        name: "Crowned pasture".into(),
+        ground: "fn style_ground(g:Ground)->Material {
+            return material(vec3f(g.turf.x,g.crowns,g.label_fit),1.,0.,g.n);
+        }".into(),
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return m.albedo; }".into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
+        ..Style::natural()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, style, &mut ())
+        .unwrap();
+    stage.picture.woods.far = 200.;
+    stage.world = Domain::new_empty(|[x, _]: [f64; 2]| Column {
+        height: if x > 0. { 1.2 + 0.22 * x.min(6.) } else { 0. },
+        soil: [0., 0., 0.35, 0.],
+        turf: [0.78, 0., 0., 0.],
+        crowns: 0.87,
+        ..Column::default()
+    });
+    let mut sample = |x, y, pitch| {
+        let camera = Orbit {
+            target: Location::new(x, y, 0.),
+            yaw: 0.5 * PI,
+            pitch,
+            range: 224.,
+            fov: 0.011,
+            following: false,
+            align: false,
+            glance: 0.,
+            ..Orbit::default()
+        };
+        let image = stage.seen(&camera, SIZE, &[]).expect("a picture");
+        let mut sums = [0u32; 3];
+        let [cx, cy] = SIZE.map(|n| n / 2);
+        let (w, h) = (42, 15);
+        for y in cy - h..cy + h {
+            for x in cx - w..cx + w {
+                let colour = image[(x, y)];
+                for (total, channel) in sums.iter_mut().zip(colour.0) {
+                    *total += u32::from(channel);
+                }
+            }
+        }
+        sums.map(|s| s / (4 * w * h))
+    };
+    let face = sample(0., 0.6, 0.04);
+    let pasture = sample(3., 1.86, 0.27);
+    eprintln!("turf crowns labels on rock {face:?}, on the slope {pasture:?}");
+    assert!(face.iter().all(|&v| v < 20));
+    assert!(pasture.iter().all(|&v| v > 120));
 }

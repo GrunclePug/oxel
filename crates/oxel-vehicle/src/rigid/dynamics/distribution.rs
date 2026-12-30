@@ -4,21 +4,12 @@
 //! same for one occupied bin and a completely filled casing.
 use super::*;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq)]
 pub(in crate::rigid) struct Distribution {
     pub first: Vec3,
     pub inertia: [Vec3; 3],
 }
 impl Distribution {
-    pub fn add_mass(&mut self, mass: f64, r: Vec3) {
-        self.first = add(self.first, scale(r, mass));
-        let d = dot(r, r);
-        for (i, row) in self.inertia.iter_mut().enumerate() {
-            for (j, x) in row.iter_mut().enumerate() {
-                *x += mass * ((if i == j { d } else { 0. }) - r[i] * r[j]);
-            }
-        }
-    }
     pub fn moment(&self, w: Vec3) -> Vec3 {
         self.inertia.map(|row| dot(row, w))
     }
@@ -44,12 +35,6 @@ impl Distribution {
     pub fn world(&self, w: &Wheel) -> Self {
         let q = w.orientation;
         self.oriented(rotate(q, X), rotate(q, Y), rotate(q, Z))
-    }
-    pub fn difference(self, old: Self) -> Self {
-        Self {
-            first: sub(self.first, old.first),
-            inertia: std::array::from_fn(|i| sub(self.inertia[i], old.inertia[i])),
-        }
     }
 }
 
@@ -119,11 +104,17 @@ impl Coupled {
 }
 
 impl Vehicle {
+    pub(super) fn wheel_distribution(&self, i: usize) -> Option<Distribution> {
+        let w = &self.wheels[i];
+        (w.coat.kg > 0. && (w.coat.first != [0.; 3] || w.coat.second != [0.; 6])).then(|| {
+            Distribution {
+                first: w.coat.first,
+                inertia: w.coat.inertia(),
+            }
+        })
+    }
     pub(super) fn distribution(&self, i: usize) -> Option<Distribution> {
-        self.treads[i]
-            .as_deref()
-            .filter(|_| self.wheels[i].coating_kg > 0.)
-            .map(|t| t.distribution.body(&self.wheels[i]))
+        self.wheel_distribution(i).map(|d| d.body(&self.wheels[i]))
     }
     /// Canonical momenta per unit hub mass and spin inertia, in a frame
     /// translating with velocity origin. Rotating the spindle conserves
@@ -187,7 +178,7 @@ impl<const W: usize> Motion<W> {
             let hxa = cross(axis, d.first);
             r.guide_speed += dot(dh, way) / w.mass();
             r.spin_speed += (dot(axis, add(j, cross(d.first, hub)))
-                - w.coating_kg * w.mount.tyre.radius.powi(2) * r.spin_speed)
+                - (w.inertia() - w.mount.inertia) * r.spin_speed)
                 / w.inertia();
             // Partial derivatives of kinetic energy w.r.t. travel and
             // relative spin angle at fixed generalized velocity.

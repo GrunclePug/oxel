@@ -1,7 +1,7 @@
 //! Wooden crates, small boxes, a drum and a football. `oxel-bodies` moves them, with the
 //! ground, the water and all that they run into. Here the player gets hands to push the
 //! first crate with. On foot they have [their own](super::hands).
-use super::{Camera, Card, Craft, Helm, Shape, Shown, bumps::Moves};
+use super::{Camera, Card, Craft, Helm, Shape, Shown, bumps::Moves, coats::Coated};
 use egui::Key;
 use glam::{DVec3, dvec3};
 use oxel_bodies::{Bodies, Part as Piece, Pose, Shape as Form, Solid, Surface};
@@ -10,7 +10,7 @@ use oxel_ground::{
     systems::{Body, Slot},
 };
 use oxel_ground_render::{Part, SolidVertex};
-use std::f64::consts::TAU;
+use std::{f64::consts::TAU, sync::Arc};
 
 pub const CARD: Card = Card {
     key: "crate",
@@ -214,6 +214,17 @@ impl Craft for Cargo {
     fn moves(&mut self) -> Moves<'_> {
         Moves::World
     }
+    fn wears(&mut self, world: &mut Domain, coats: &[Option<Arc<Coated>>]) {
+        let Some(bodies) = &self.bodies else { return };
+        for (i, &slot) in self.slots.iter().enumerate() {
+            let load = coats
+                .get(i)
+                .and_then(Option::as_ref)
+                .map(|c| c.weigh().0)
+                .unwrap_or_default();
+            bodies.weigh(world, slot, load.kg, load.first, load.second);
+        }
+    }
     fn here(&self, world: &Domain) -> Option<Location> {
         Some(self.first(world)?.at)
     }
@@ -248,6 +259,7 @@ impl Craft for Cargo {
             velocity: [x, y, z],
             placed: self.placed,
             parts: parts.collect(),
+            slots: self.slots.clone(),
             gauges: vec![("Draught", format!("{deep:.2} m"))],
             ..Shown::new(card, at)
         }

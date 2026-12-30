@@ -1,7 +1,10 @@
 //! Trees in the ground of a world, among everything else that lives there.
-use oxel_ground::{Brush, Column, Controls, Domain, Location, Tool, Wind};
+use oxel_ground::{
+    Brush, Column, Controls, Domain, Location, Tool, Wind,
+    burn::{blast::Blast, plume::Plume},
+};
 use oxel_plants::{Tree, forest::*, grove::*, math::*, shape, species::*};
-use oxel_systems::Field;
+use oxel_systems::{Field, Look};
 use std::sync::{Arc, Mutex};
 
 const TICK: f64 = 1. / 60.;
@@ -784,4 +787,572 @@ fn gravity_that_changes_wakes_all_and_throws_nobody() {
             forest.awake(&world)
         );
     }
+}
+
+/// Standing trees in calm wind cost next to nothing, yet still wake when ground is dug or a storm rises.
+#[test]
+fn an_idle_forest_in_calm_wind_costs_nothing() {
+    let mut world = Domain::new_empty(loam);
+    let forest = Forest::join(&mut world);
+    let here = at(0., 0.);
+    forest.grow(&mut world, 3, spruces(2200.));
+    forest.watch(&mut world, Some(here));
+    world.set_wind(Wind {
+        speed: 3.,
+        towards: 0.5,
+        roughness: 0.003,
+    });
+    for _ in 0..30 {
+        world.step_empty(TICK, here);
+    }
+    let mut took: Vec<f64> = (0..120)
+        .map(|_| {
+            world.step_empty(TICK, here);
+            world
+                .graph()
+                .systems()
+                .iter()
+                .find(|s| s.name == "trees")
+                .map_or(0., |s| s.last_us / 1e3)
+        })
+        .collect();
+    took.sort_by(f64::total_cmp);
+    let median = took[took.len() / 2];
+    println!("idle forest median tick: {median:.4} ms");
+    assert_eq!(forest.awake(&world), 0);
+    assert!(median < 0.05, "idle forest took {median:.4} ms/tick");
+
+    // Digging around a planted tree still wakes and uproots it (it may hang up in the dense stand).
+    let tree = at(4., 4.);
+    let planted = forest.plant(&mut world, Tree::new(&SPRUCE, 0.2, 17.), tree, 0.);
+    let brush = Brush {
+        tool: Tool::Excavate,
+        ..Brush::default()
+    };
+    let mut fell = false;
+    for i in 0..60 * 30 {
+        let (s, c) = (i as f64 / 60.).sin_cos();
+        world.brush(at(4. + 0.9 * c, 4. + 0.9 * s), brush, TICK);
+        world.step_empty(TICK, here);
+        if forest
+            .moved(&world)
+            .iter()
+            .any(|d| d.name == planted && (!d.rooted || top(d).y < 9.))
+        {
+            fell = true;
+            break;
+        }
+    }
+    assert!(fell, "dug tree did not uproot after idle");
+}
+
+/// Least distance between the axes of two stems, less both radii, m.
+fn between(a: &Drawn, b: &Drawn) -> f64 {
+    let zero = at(0., 0.);
+    let points = |d: &Drawn| -> Vec<(DVec3, f64)> {
+        let from = DVec3::from_array(d.origin.relative_to(zero));
+        let on = |l: &Held, k: usize| {
+            let z = l.span[0] + (l.span[1] - l.span[0]) * k as f64 / 40.;
+            let (at, turn) = l.body;
+            let p = at + (z - l.span[0]) * (turn * DVec3::Y);
+            (p + from, 0.5 * d.tree.diameter(z))
+        };
+        let all = d.links.iter();
+        all.flat_map(|l| (0..=40).map(move |k| on(l, k))).collect()
+    };
+    let (a, b) = (points(a), points(b));
+    let gap = |p: &(DVec3, f64)| {
+        let far = b.iter().map(|q| p.0.distance(q.0) - p.1 - q.1);
+        far.fold(f64::INFINITY, f64::min)
+    };
+    a.iter().map(gap).fold(f64::INFINITY, f64::min)
+}
+
+/// A tree falls into its neighbour: that one feels it, branches break, no stem goes through the
+/// other, and both come to rest. In front of it a thin one goes down with it, and a thick one
+/// stops it.
+#[test]
+fn a_falling_tree_meets_its_neighbour() {
+    let mut problems = vec![];
+    for (thick, aside, far, expect_small_down) in [
+        (0.35, 0.05, 6., false),
+        (0.35, 0.3, 12., false),
+        (0.1, 0., 6., false),
+        (0.1, 0., 10., true),
+    ] {
+        let mut world = Domain::new_empty(loam);
+        let forest = Forest::join(&mut world);
+        let here = at(4., 4.);
+        let first = forest.plant(&mut world, Tree::thick(&SPRUCE, 0.25), here, 0.);
+        let next = at(4. + far, 4. + aside);
+        let second = forest.plant(&mut world, Tree::thick(&SPRUCE, thick), next, 0.);
+        forest.saw(&mut world, first, 0.4, [1., 0., 0.]);
+        let mut least = f64::INFINITY;
+        let mut felt = false;
+        for i in 0..60 * 30 {
+            world.step_empty(TICK, here);
+            let moved = forest.moved(&world);
+            let (ours, theirs): (Vec<_>, Vec<_>) = moved.iter().partition(|d| d.name == first);
+            felt |= !theirs.is_empty();
+            if i % 5 == 0 {
+                for a in ours.iter().filter(|d| !d.rooted) {
+                    let gaps = theirs.iter().map(|b| between(a, b));
+                    least = gaps.fold(least, f64::min);
+                }
+            }
+        }
+        let moved = forest.moved(&world);
+        let log = moved
+            .iter()
+            .filter(|d| d.name == first && !d.rooted)
+            .max_by(|a, b| top(a).y.total_cmp(&top(b).y));
+        let broken_limbs = moved.iter().any(|d| {
+            d.links
+                .iter()
+                .any(|l| l.widest > 0.05 && l.reach.iter().any(|&r| r < 0.95 * l.widest))
+        });
+        let small_down = moved
+            .iter()
+            .filter(|d| d.name == second)
+            .any(|d| top(d).y < 0.6 * d.tree.height);
+        let line = format!(
+            "{thick} m, {far} m off, {aside} m aside: gap {least:.2} m, top of the log at {:.1}, {} pieces, {} awake, broken_limbs={broken_limbs}, small_down={small_down}",
+            top(log.expect("a log")),
+            moved.len(),
+            forest.awake(&world)
+        );
+        println!("{line}");
+        let high = top(log.expect("a log")).y;
+        if !(felt && least > -0.15)
+            || forest.awake(&world) != 0
+            || !broken_limbs
+            || (expect_small_down && !small_down)
+            || (thick >= 0.2 && high <= 3.)
+            || (thick < 0.2 && high > 3.)
+        {
+            problems.push(line);
+        }
+    }
+    assert!(problems.is_empty(), "failures:\n{}", problems.join("\n"));
+}
+
+/// The Lake pine pair behind the plots: a 0.30 m pine felled into a 0.10 m pine 5 m away knocks
+/// the small pine cleanly to the ground even slightly off dead-center.
+#[test]
+fn a_falling_pine_knocks_down_the_small_pine() {
+    for aside in [0., 0.15] {
+        let mut world = Domain::new_empty(loam);
+        let forest = Forest::join(&mut world);
+        let big = forest.plant(&mut world, Tree::alone(&PINE, 0.3), at(18., 0.), 0.);
+        let small = forest.plant(&mut world, Tree::alone(&PINE, 0.10), at(13., aside), 0.);
+        forest.saw(&mut world, big, 0.4, [-1., 0., 0.]);
+        let mut first_touch = None;
+        let mut hit_ground = None;
+        for tick in 0..60 * 15 {
+            world.step_empty(TICK, at(15., 0.));
+            let moved = forest.moved(&world);
+            if let Some(s) = moved
+                .iter()
+                .filter(|d| d.name == small)
+                .max_by(|a, b| top(a).y.total_cmp(&top(b).y))
+            {
+                if first_touch.is_none() {
+                    first_touch = Some(tick);
+                }
+                if hit_ground.is_none() && top(s).y < 0.35 * s.tree.height {
+                    hit_ground = Some(tick);
+                }
+            }
+        }
+        let moved = forest.moved(&world);
+        let small_top = moved
+            .iter()
+            .filter(|d| d.name == small)
+            .map(|d| top(d).y)
+            .fold(f64::INFINITY, f64::min);
+        let small_h = Tree::alone(&PINE, 0.10).height;
+        println!(
+            "pine knock (aside={aside:.2}): first_touch={first_touch:?}, hit_ground={hit_ground:?}, small_top={small_top:.2} m / {small_h:.2} m, awake={}",
+            forest.awake(&world)
+        );
+        assert!(
+            first_touch.is_some(),
+            "aside={aside}: falling pine never touched small pine"
+        );
+        assert!(
+            small_top < 0.5 * small_h,
+            "aside={aside}: small pine did not go down: top {small_top:.2} m of {small_h:.2} m"
+        );
+    }
+}
+
+/// A falling tree landing on an already-sleeping log with a lower slot must not pass through it.
+#[test]
+fn a_falling_tree_rests_on_a_sleeping_log() {
+    let mut world = Domain::new_empty(loam);
+    let forest = Forest::join(&mut world);
+    let here = at(4., 4.);
+    // First tree falls along +Z and goes to sleep first (gets lower slots).
+    let sleeper = forest.plant(&mut world, Tree::thick(&SPRUCE, 0.35), at(10., 0.), 0.);
+    forest.saw(&mut world, sleeper, 0.4, [0., 0., 1.]);
+    for _ in 0..60 * 25 {
+        world.step_empty(TICK, here);
+    }
+    assert_eq!(forest.awake(&world), 0, "first log should be asleep");
+    // Second tree falls along +X right across the sleeping log.
+    let second = forest.plant(&mut world, Tree::thick(&SPRUCE, 0.25), here, 0.);
+    forest.saw(&mut world, second, 0.4, [1., 0., 0.]);
+    let mut least = f64::INFINITY;
+    for i in 0..60 * 25 {
+        world.step_empty(TICK, here);
+        if i % 5 == 0 {
+            let moved = forest.moved(&world);
+            let (ours, theirs): (Vec<_>, Vec<_>) = moved.iter().partition(|d| d.name == second);
+            for a in ours.iter().filter(|d| !d.rooted) {
+                for b in theirs.iter().filter(|d| !d.rooted) {
+                    least = least.min(between(a, b));
+                }
+            }
+        }
+    }
+    let moved = forest.moved(&world);
+    let (ours, theirs): (Vec<_>, Vec<_>) = moved.iter().partition(|d| d.name == second);
+    let rest_gap = ours
+        .iter()
+        .filter(|d| !d.rooted)
+        .flat_map(|a| {
+            theirs
+                .iter()
+                .filter(|d| !d.rooted)
+                .map(move |b| between(a, b))
+        })
+        .fold(f64::INFINITY, f64::min);
+    println!("sleeping log: min gap {least:.2} m, rest gap {rest_gap:.2} m");
+    assert!(
+        least > -0.22 && rest_gap > -0.08,
+        "falling tree passed through sleeping log: min gap {least:.2} m, rest gap {rest_gap:.2} m"
+    );
+    assert_eq!(forest.awake(&world), 0);
+}
+
+/// Turning tree-tree contact off leaves standing neighbours undisturbed.
+#[test]
+fn trees_do_not_meet_when_switched_off() {
+    let mut world = Domain::new_empty(loam);
+    let forest = Forest::join(&mut world);
+    forest.set_meet(&mut world, oxel_plants::forest::Meet::off());
+    let here = at(4., 4.);
+    let first = forest.plant(&mut world, Tree::thick(&SPRUCE, 0.25), here, 0.);
+    forest.plant(&mut world, Tree::thick(&SPRUCE, 0.35), at(10., 4.05), 0.);
+    forest.saw(&mut world, first, 0.4, [1., 0., 0.]);
+    for _ in 0..60 * 15 {
+        world.step_empty(TICK, here);
+    }
+    let moved = forest.moved(&world);
+    assert!(
+        moved.iter().all(|d| d.name == first),
+        "neighbour woke despite Meet::off()"
+    );
+}
+
+fn rocket_blast(at: Location) -> Blast {
+    Blast {
+        from: at.translated([0., 6., 0.]),
+        way: [0., -1., 0.],
+        plume: Plume {
+            force: 2.5e6,
+            flow: 750.,
+            t0: 3400.,
+            r: 350.,
+            t: 1600.,
+            mach: 3.2,
+            exit: 2.4,
+            throat: 0.55,
+            pc: 1.5e7,
+            gamma: 1.2,
+        },
+    }
+}
+
+/// Rocket exhaust bends, strips, and breaks or uproots trees around the pad, while leaving distant
+/// trees alone and letting everything settle once the engines shut off.
+#[test]
+fn rocket_exhaust_bends_strips_and_fells_nearby_trees() {
+    let mut world = Domain::new_empty(loam);
+    let forest = Forest::join(&mut world);
+    let pad = at(0., 0.);
+    let close = forest.plant(&mut world, Tree::new(&SPRUCE, 0.16, 12.), at(14., 0.), 0.);
+    let mid = forest.plant(&mut world, Tree::new(&PINE, 0.28, 20.), at(28., 0.), 0.);
+    let far = forest.plant(&mut world, Tree::new(&SPRUCE, 0.16, 12.), at(160., 0.), 0.);
+
+    let mut look = Look::default();
+    let slot = look.enter(vec![rocket_blast(pad)]);
+    let jets = world.graph_mut().port("rocket blasts", "N", look);
+    forest.blow(&mut world, &jets, slot);
+
+    for _ in 0..60 * 6 {
+        world.step_empty(TICK, pad);
+    }
+    let waves = forest.blasts(&world);
+    assert!(
+        !waves.is_empty() && waves[0].speed > 100. && waves[0].reach > 50.,
+        "expected strong blast wave, got {waves:?}"
+    );
+    let moved = forest.moved(&world);
+    let close_pieces: Vec<_> = moved.iter().filter(|d| d.name == close).collect();
+    let mid_pieces: Vec<_> = moved.iter().filter(|d| d.name == mid).collect();
+    assert!(!close_pieces.is_empty(), "tree at 14 m did not wake");
+    assert!(!mid_pieces.is_empty(), "tree at 28 m did not wake");
+    assert!(
+        moved.iter().all(|d| d.name != far),
+        "distant tree at 160 m should stay standing"
+    );
+    let close_down = close_pieces
+        .iter()
+        .any(|d| !d.rooted || d.ends.contains(&Edge::Torn) || top(d).y < 9.);
+    let close_min_leaves = close_pieces
+        .iter()
+        .flat_map(|d| &d.links)
+        .filter(|l| l.widest > 0.05)
+        .map(|l| l.leaves)
+        .fold(1.0f64, f64::min);
+    let close_top = close_pieces
+        .iter()
+        .map(|d| top(d))
+        .fold(DVec3::ZERO, |a, b| if b.y > a.y { b } else { a });
+    println!(
+        "rocket blast: close pieces={}, down={close_down}, top=({:.2}, {:.2}), min_leaves={close_min_leaves:.2}, mid pieces={}",
+        close_pieces.len(),
+        close_top.x,
+        close_top.y,
+        mid_pieces.len()
+    );
+    assert!(close_down, "tree at 14 m did not bend/break/uproot");
+    assert!(
+        close_min_leaves < 0.8,
+        "tree at 14 m did not lose leaves: min_leaves={close_min_leaves:.2}"
+    );
+
+    // Cut engines: blast waves clear and all trees come to rest.
+    world
+        .graph_mut()
+        .edit(&jets)
+        .set(slot, vec![Blast::default()]);
+    for _ in 0..60 * 45 {
+        world.step_empty(TICK, pad);
+    }
+    assert!(
+        forest.blasts(&world).is_empty(),
+        "blasts should clear after engine cutoff"
+    );
+    assert_eq!(forest.awake(&world), 0, "trees should settle after cutoff");
+}
+
+/// Turning rocket exhaust off leaves trees undisturbed and exposes no blast waves.
+#[test]
+fn rocket_exhaust_does_nothing_when_switched_off() {
+    let mut world = Domain::new_empty(loam);
+    let forest = Forest::join(&mut world);
+    forest.set_exhaust(&mut world, Exhaust::off());
+    let pad = at(0., 0.);
+    forest.plant(&mut world, Tree::new(&SPRUCE, 0.16, 12.), at(14., 0.), 0.);
+
+    let mut look = Look::default();
+    let slot = look.enter(vec![rocket_blast(pad)]);
+    let jets = world.graph_mut().port("rocket blasts", "N", look);
+    forest.blow(&mut world, &jets, slot);
+
+    for _ in 0..60 * 3 {
+        world.step_empty(TICK, pad);
+    }
+    assert!(forest.blasts(&world).is_empty());
+    assert_eq!(forest.awake(&world), 0);
+    assert!(forest.moved(&world).is_empty());
+}
+
+/// Integrated radial momentum flux of a canopy exhaust wave never exceeds the jet's thrust.
+#[test]
+fn rocket_exhaust_canopy_conserves_momentum() {
+    let mut world = Domain::new_empty(loam);
+    let forest = Forest::join(&mut world);
+    let pad = at(0., 0.);
+    let blast = rocket_blast(pad);
+    let mut look = Look::default();
+    let slot = look.enter(vec![blast]);
+    let jets = world.graph_mut().port("rocket blasts", "N", look);
+    forest.blow(&mut world, &jets, slot);
+    world.step_empty(TICK, pad);
+    let waves = forest.blasts(&world);
+    assert_eq!(waves.len(), 1);
+    let wave = &waves[0];
+    let dz = 0.25;
+    for r in [10., 14., 28., 50.] {
+        let mut flux = 0.;
+        let mut z = 0.5 * dz;
+        while z < 80. {
+            let p = pad.translated([r, z, 0.]);
+            let w = wave.wind_at(p);
+            let radial = w.x.hypot(w.z);
+            flux += 2. * PI * r * AIR * radial * radial * dz;
+            z += dz;
+        }
+        assert!(
+            flux <= 1.05 * blast.plume.force,
+            "at r={r} m integrated radial momentum flux {flux:.0} N exceeds thrust {:.0} N",
+            blast.plume.force
+        );
+    }
+}
+
+/// Removing a supporting tree wakes a lodged log resting on it regardless of slot order.
+#[test]
+fn lodged_log_falls_when_support_is_cut_in_both_slot_orders() {
+    for support_first in [false, true] {
+        let mut world = Domain::new_empty(loam);
+        let forest = Forest::join(&mut world);
+        let fell = forest.plant(&mut world, Tree::new(&SPRUCE, 0.26, 20.), at(0., 0.), 0.);
+        let catch = forest.plant(&mut world, Tree::new(&PINE, 0.42, 24.), at(8., 0.), 0.);
+        if support_first {
+            // Wake the catcher first so it owns the lower piece slot while `fell` falls onto it.
+            let pull = forest.tie(&mut world, catch, 6., End::Place(at(25., 0.)));
+            forest.wind(&mut world, pull, 1., 1e3);
+            world.step_empty(TICK, at(0., 0.));
+            forest.untie(&mut world, pull);
+        }
+        forest.saw(&mut world, Which::Stem(fell), 0.3, [1., 0., 0.]);
+        for _ in 0..60 * 25 {
+            world.step_empty(TICK, at(0., 0.));
+            if forest.awake(&world) == 0 {
+                break;
+            }
+        }
+        let moved = forest.moved(&world);
+        let fell_piece = moved
+            .iter()
+            .find(|d| d.name == fell && d.span()[1] > 10.)
+            .expect("felled trunk");
+        let catch_piece = moved
+            .iter()
+            .find(|d| d.name == catch)
+            .expect("supporting tree");
+        assert_eq!(
+            catch_piece.slot < fell_piece.slot,
+            support_first,
+            "expected slot order support_first={support_first}, got catch={:?} fell={:?}",
+            catch_piece.slot,
+            fell_piece.slot
+        );
+        let lodged_y = top(fell_piece).y;
+        assert!(
+            lodged_y > 2.5,
+            "support_first={support_first}: felled tree did not lodge on catcher (top y={lodged_y:.2})"
+        );
+        // Now fell the supporting pine away from the lodged log; the lodged log must wake and drop.
+        forest.saw(&mut world, Which::Stem(catch), 0.3, [1., 0., 0.]);
+        for _ in 0..60 * 15 {
+            world.step_empty(TICK, at(0., 0.));
+        }
+        let after_y = forest
+            .moved(&world)
+            .into_iter()
+            .filter(|d| d.name == fell && d.span()[1] > 10.)
+            .map(|d| top(&d).y)
+            .fold(0.0f64, f64::max);
+        assert!(
+            after_y < lodged_y - 1.0,
+            "support_first={support_first}: lodged log stayed suspended after support was cut (before={lodged_y:.2}, after={after_y:.2})"
+        );
+    }
+}
+
+/// Turning wood strength and root grip down switches whether a pulled tree snaps or uproots.
+#[test]
+fn wood_strength_and_root_grip_parameters_scale_failure() {
+    use oxel_plants::{forest::Hold, soil::Ground, strength::stands_with};
+    let tree = Tree::new(&SPRUCE, 0.25, 19.);
+    let g = Ground::new([0.1, 0.4, 0.5, 0.], 1.5, 0.3);
+    let base = stands_with(&tree, &g, 1., 1.);
+    let weak_wood = stands_with(&tree, &g, 0.3, 2.);
+    let weak_roots = stands_with(&tree, &g, 2., 0.3);
+    assert!(
+        weak_wood.breaks && weak_wood.force < 0.6 * base.force,
+        "weak wood should break earlier: base={base:?}, weak_wood={weak_wood:?}"
+    );
+    assert!(
+        !weak_roots.breaks && weak_roots.force < 0.6 * base.force,
+        "weak roots should uproot earlier: base={base:?}, weak_roots={weak_roots:?}"
+    );
+    let run = |hold: Hold| {
+        let mut world = Domain::new_empty(loam);
+        let forest = Forest::join(&mut world);
+        forest.set_hold(&mut world, hold);
+        let name = forest.plant(&mut world, Tree::new(&SPRUCE, 0.2, 16.), at(4., 4.), 0.);
+        let rope = forest.tie(&mut world, name, 5., End::Place(at(24., 4.)));
+        forest.wind(&mut world, rope, 2., 2e5);
+        for _ in 0..60 * 5 {
+            world.step_empty(TICK, at(4., 4.));
+        }
+        forest.moved(&world)
+    };
+    let snapped = run(Hold {
+        wood: 0.25,
+        roots: 2.5,
+    });
+    assert!(
+        snapped.len() >= 2,
+        "weak wood + strong roots should snap into pieces, got {}",
+        snapped.len()
+    );
+    let uprooted = run(Hold {
+        wood: 2.5,
+        roots: 0.25,
+    });
+    assert!(
+        uprooted.len() == 1 && uprooted[0].plate.is_some(),
+        "strong wood + weak roots should uproot whole, got {} pieces",
+        uprooted.len()
+    );
+}
+
+/// A low rosette's fronds reach beyond the ends of the stem. Exercise
+/// the forest's broad phase, contact solve and drawn pose together.
+#[test]
+fn the_pickup_carries_a_frond_with_it_without_touching_the_trunk() {
+    let mut world = Domain::new_with_pickup(loam);
+    let forest = Forest::join(&mut world);
+    world.relocate(at(0., 0.), 0.);
+    let palm = Tree::new(&PALM, 0.3, 1.25);
+    forest.plant(&mut world, palm, at(2.8, 11.), 0.67);
+    forest.plant(&mut world, palm, at(11., 11.), 0.67);
+    let go = Controls {
+        throttle: 1.,
+        ..Controls::default()
+    };
+    let mut bend = 0_f64;
+    let mut broken = 0;
+    for _ in 0..360 {
+        world.step(TICK, go);
+        let moved = forest.moved(&world);
+        assert!(moved.len() <= 1, "an untouched crown woke");
+        for piece in &moved {
+            for tip in &piece.fronds {
+                bend = bend.max(tip.bend.length());
+            }
+            broken = broken.max(
+                piece
+                    .fronds
+                    .iter()
+                    .filter(|tip| tip.release.is_some())
+                    .count(),
+            );
+        }
+        if world.pose().position.relative_to(at(0., 0.))[2] > 20. {
+            break;
+        }
+    }
+    assert!(
+        bend > 0.1,
+        "largest visible bend {bend} m, {broken} stalks broke"
+    );
+    assert!(broken < 20, "the whole crown broke off");
 }

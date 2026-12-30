@@ -29,6 +29,32 @@ fn height(world: &Domain, bodies: &Bodies, body: oxel_ground::systems::Slot) -> 
 }
 
 #[test]
+fn a_ball_cannot_bounce_on_sand_it_has_pushed_away() {
+    for hz in [30, 60, 144, 165, 240] {
+        let mut world = soil([0., 2., 0., 0.]);
+        let bodies = Bodies::join(&mut world);
+        let ball = bodies.add(
+            &mut world,
+            Solid::new(Shape::ball(0.45), 1.).weighing(850.),
+            at(0.03, 5.45, 0.02),
+        );
+        let mut lowest = 5.45_f64;
+        for _ in 0..2 * hz {
+            world.step_empty(1. / f64::from(hz), Location::ZERO);
+            lowest = lowest.min(height(&world, &bodies, ball));
+        }
+        let settled = height(&world, &bodies, ball);
+        let depth = 0.45 - settled;
+        assert!(
+            settled - lowest < 0.02,
+            "{hz} Hz, rose {} m",
+            settled - lowest
+        );
+        assert!((depth - 0.35).abs() < 0.05, "{hz} Hz, {depth} m deep");
+    }
+}
+
+#[test]
 fn a_crate_falls_and_rests_on_every_ground() {
     for depth in [
         [0.; 4],
@@ -607,9 +633,15 @@ fn a_tilted_cobble_slides_on_a_steep_bank() {
         let bodies = Bodies::join(&mut world);
         let start = at(0., 0.02, 0.).turned([0., 0., 1.], slope + 0.24);
         let one = bodies.throw(&mut world, stone.clone(), start, [-0.5, 0., 0.], [0.; 3]);
+        let mut twin = Domain::new_box(bank, [[-4., -1.], [1., 1.]]);
+        let other = Bodies::join(&mut twin);
+        let bytes = oxel_bodies::state::encode_group(&bodies, &world, one).unwrap();
+        let copy = oxel_bodies::state::restore_group(&other, &mut twin, &bytes).unwrap()[0];
         for _ in 0..rate {
             world.step_empty(1. / f64::from(rate), Location::ZERO);
+            twin.step_empty(1. / f64::from(rate), Location::ZERO);
             let spot = bodies.pose(&world, one).unwrap().at;
+            assert_eq!(spot, other.pose(&twin, copy).unwrap().at);
             let above = spot.local[1] - world.sample(spot).height;
             assert!(above >= 0., "centre at {above} m above rock at {rate} Hz");
         }
@@ -797,5 +829,53 @@ fn a_wet_body_dries_while_sleeping() {
     assert!(
         wet < 0.1,
         "wetness should decay while sleeping, got {wet:.3}"
+    );
+}
+
+#[test]
+fn laying_floor_and_plates_does_not_wake_untouched_sleepers_or_stall_sleep() {
+    use oxel_ground::{Brush, Tool};
+    let sand = |[x, _]: [f64; 2]| Column {
+        height: if x >= 0.8 { 0.15 } else { -0.05 },
+        soil: [0., 0.8, 0., 0.],
+        moisture: 0.9,
+        water_level: (x < 0.8).then_some(0.),
+        ..Column::default()
+    };
+    let mut world = Domain::new_box(sand, [[-6., -6.], [6., 6.]]);
+    let bodies = Bodies::join(&mut world);
+    let stone = Solid::new(Shape::cuboid([0.25, 0.2, 0.25]), 2200.);
+    // Lay a sleeping stone on the bank of the same heightfield tile as the nearby shallow water.
+    let sleeper = bodies.lay(&mut world, stone, at(1.4, 0.35, 0.2), false);
+    // Register the sleeper on tick 1 without laying a heightfield tile yet.
+    world.step_empty(1. / 60., Location::ZERO);
+    assert!(bodies.rests(&world, sleeper));
+    // Drop a heavy crate 1.4 m away on the same heightfield tile in shallow water.
+    let crate_ = Solid::new(Shape::cuboid([0.5, 0.35, 0.5]), 700.);
+    let active = bodies.add(&mut world, crate_, at(0., 0.35, 0.));
+    for tick in 0..240 {
+        world.step_empty(1. / 60., Location::ZERO);
+        assert!(
+            bodies.rests(&world, sleeper),
+            "neighbour heightfield or plate must not wake untouched sleeper (tick {tick})"
+        );
+    }
+    assert!(
+        bodies.rests(&world, active),
+        "grounded crate in shallow water should sleep once settled: {:?}",
+        bodies.state(&world, active)
+    );
+    // Real excavation directly under the sleeper still wakes it.
+    let brush = Brush {
+        tool: Tool::Excavate,
+        radius: 0.6,
+        strength: 1.,
+        ..Brush::default()
+    };
+    world.brush(Location::new(1.4, 0.15, 0.2), brush, 0.4);
+    world.step_empty(1. / 60., Location::ZERO);
+    assert!(
+        !bodies.rests(&world, sleeper),
+        "excavating under sleeper must still wake it"
     );
 }

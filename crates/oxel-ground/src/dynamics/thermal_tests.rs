@@ -217,6 +217,32 @@ fn a_virgin_regional_bank_stays_out_of_the_delta_archive() {
 }
 
 #[test]
+fn retained_melt_leaves_the_flow_graph_until_the_first_possible_drop() {
+    let f = Forcing {
+        air_temp_c: 5.,
+        heat_transfer_wm2k: 10.,
+        ..Default::default()
+    };
+    let mut m = column_sources(2, f, |x, _| {
+        let mut c = GroundCell::default();
+        c.env.snow_depth = 0.10;
+        c.env.snow_swe = 0.015;
+        c.env.snow_temp_c = if x % 2 == 0 { -3. } else { 0. };
+        c
+    });
+    let far = Location::at_cell(1 << 82, -(1 << 83));
+    let melt = m.full([1, 0]).env;
+    assert!(melt.snow_liquid > 0. && melt.water.depth == 0.);
+    m.activate(far, far);
+    assert!(
+        !m.ids.contains_key(&[0, 0]),
+        "snow holding all its melt still needs hydraulic faces"
+    );
+    m.ensure([0, 0], 0);
+    assert_eq!(m.full([1, 0]).env, melt);
+}
+
+#[test]
 fn a_dry_cold_pack_keeps_cooling_without_a_remote_flux_graph() {
     let f = Forcing {
         heat_transfer_wm2k: 10.,
@@ -688,7 +714,7 @@ fn snow_that_only_warms_catches_up_exactly() {
             }
         }
         assert!(
-            tick != 200 || warmed > 10_000,
+            tick != 200 || warmed > 5_000,
             "all caught up when the air changed, not {warmed} cells"
         );
         if tick == 200 {

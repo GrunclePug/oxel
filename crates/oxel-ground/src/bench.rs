@@ -24,6 +24,9 @@ pub struct TestBed {
 }
 
 impl Geology for TestBed {
+    fn repeats(&self) -> bool {
+        self.grade == 0. && self.step == 0.
+    }
     fn column(&self, cell: [i128; 2]) -> Column {
         let z = (cell[1] as f64 + 0.5) * crate::CELL;
         let height = self.grade * z
@@ -34,6 +37,13 @@ impl Geology for TestBed {
             };
         let depth = self.depth.max(0.);
         let bare = Column {
+            // Only cells touching a step need the four-neighbour slope
+            // search. Everywhere else this plane has a known gradient.
+            steepest: if self.step == 0. || (z - self.step_z).abs() > crate::CELL {
+                self.grade.abs()
+            } else {
+                f64::INFINITY
+            },
             height,
             moisture: 0.,
             hardness: 1.,
@@ -392,6 +402,73 @@ mod settling {
             };
             let trace = long_drive(Domain::on_test_bed(bed), 1000.);
             levels_off(&format!("{material:?}"), &trace, 1000.);
+        }
+    }
+}
+
+#[cfg(test)]
+mod traffic {
+    use super::*;
+    use oxel_vehicle::{Controls, Detail, Vehicle, fleet, traffic::Lot};
+    use std::time::Instant;
+
+    #[test]
+    #[ignore = "time real ground separately from the uniform-column vehicle rig"]
+    fn distant_on_the_map() {
+        for material in [
+            Material::Asphalt,
+            Material::Gravel,
+            Material::Mud,
+            Material::Snow,
+        ] {
+            let mut d = Domain::new_empty(TestBed {
+                material,
+                depth: if material == Material::Snow {
+                    0.12
+                } else {
+                    0.5
+                },
+                moisture: if material == Material::Mud { 0.7 } else { 0.05 },
+                snow_density: 260.,
+                ..Default::default()
+            });
+            let mut lot = Lot::default();
+            let controls = Controls {
+                throttle: 0.65,
+                steer: 0.01,
+                ..Default::default()
+            };
+            let builds = [fleet::pickup(), fleet::sedan(), fleet::sixwheeler()];
+            let tiles = d.bed.map.patches.len();
+            for i in 0..200 {
+                let mut v =
+                    Vehicle::new(builds[i % 3].clone()).put(300. + i as f64 * 5., 0., 0., &d.bed);
+                v.first = i * 8;
+                lot.add(v, controls, Detail::Far);
+            }
+            let dt = 1. / 60.;
+            for _ in 0..60 {
+                lot.step(dt, &mut d.bed);
+            }
+            let before = d.bed.trace.dry_contacts;
+            let mut runs = [0.; 21];
+            for time in &mut runs {
+                let start = Instant::now();
+                for _ in 0..10 {
+                    assert_eq!(lot.step(dt, &mut d.bed), 200);
+                }
+                *time = start.elapsed().as_secs_f64() * 1e6 / 10.;
+            }
+            let contacts = d.bed.trace.dry_contacts - before;
+            assert_eq!(contacts, 932 * 210, "{material:?}");
+            let moving = (0..200).filter(|&i| lot.get(i).speed() > 0.1).count();
+            runs.sort_by(f64::total_cmp);
+            eprintln!(
+                "{material:?}, {moving} moving, 200 far with map, median {:.1} us, p95 {:.1} us",
+                runs[10], runs[19]
+            );
+            assert!((0..200).all(|i| lot.get(i).detail() == Detail::Far));
+            assert_eq!(d.bed.map.patches.len(), tiles);
         }
     }
 }

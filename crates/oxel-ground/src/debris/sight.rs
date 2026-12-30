@@ -8,10 +8,11 @@ use std::{
 /// A list that each tick writes once. Pictures get the list itself, and as long as one
 /// of them holds it the next tick writes into another. So it costs the same to hand
 /// over, however long it is.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Sight {
     now: Arc<Vec<Particle>>,
     /// Lists of the ticks before, the oldest first. Their memory comes back.
+    #[serde(skip)]
     before: Vec<Arc<Vec<Particle>>>,
 }
 /// So many lists are on their way at the same time at most, or somebody keeps them.

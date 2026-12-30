@@ -1,0 +1,18 @@
+[package]
+name = "oxel-upscale"
+description = "Temporal antialiasing and reconstruction of HDR pictures on wgpu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+wgpu.workspace = true
+
+[dev-dependencies]
+half.workspace = true
+pollster.workspace = true
+
+[lints]
+workspace = true

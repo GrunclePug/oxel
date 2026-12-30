@@ -248,6 +248,7 @@ pub(crate) fn pipeline(
     device: &Device,
     module: &ShaderModule,
     scene: &BindGroupLayout,
+    coverage: bool,
 ) -> RenderPipeline {
     let over = BlendComponent {
         src_factor: BlendFactor::SrcAlpha,
@@ -256,7 +257,11 @@ pub(crate) fn pipeline(
     };
     let keep = BlendComponent {
         src_factor: BlendFactor::Zero,
-        dst_factor: BlendFactor::One,
+        dst_factor: if coverage {
+            BlendFactor::OneMinusSrcAlpha
+        } else {
+            BlendFactor::One
+        },
         operation: BlendOperation::Add,
     };
     Pipeline {

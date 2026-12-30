@@ -7,7 +7,7 @@ use crate::{
     coat::{Coat, Motion},
     surface::{GROUP, STEP, Surface, TEXELS, chance, chances},
 };
-use oxel_matter::coating::{ALL, STUFFS};
+use oxel_matter::coating::{ALL, STUFFS, Stuff};
 use oxel_systems::math::{Vec3, add, dot, inverse, norm, scale, sub};
 
 /// A group looks this often whether it has saved up enough, s.
@@ -42,7 +42,7 @@ pub struct Puff {
 }
 
 /// What a group of tiles has saved up.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Dose {
     /// By [`Stuff`], in steps of weight.
     pub steps: [u32; STUFFS],
@@ -104,17 +104,102 @@ pub fn settle(
     puff: &Puff,
     [beside, above, behind]: [f64; 3],
 ) -> [f64; STUFFS] {
+    let mut grains = *puff;
+    let water = std::mem::take(&mut grains.kg[Stuff::Water as usize]);
+    let mut kept = if grains.kg == [0.; STUFFS] {
+        [0.; STUFFS]
+    } else {
+        dust(coat, motion, &grains, [beside, above, behind])
+    };
+    if water > 0. && puff.sigma > 0. && beside + above > 0. {
+        kept[Stuff::Water as usize] = mist(coat, motion, puff, beside, above);
+    }
+    kept
+}
+
+/// Only droplets in the cloud can wet the part of the surface facing
+/// them. A recirculating wake transports fine dry dust much farther.
+fn mist(coat: &mut Coat, motion: &Motion, puff: &Puff, beside: f64, above: f64) -> f64 {
+    let surface = coat.surface().clone();
+    let at = inverse(motion.turn, sub(puff.at, motion.at));
+    let radius = f64::from(ENDS) * puff.sigma;
+    if dot(at, at) > (surface.reach + radius).powi(2) {
+        return 0.;
+    }
+    let water = puff.kg[Stuff::Water as usize];
+    let unit = surface.unit();
+    let all = (water / unit) as u64;
+    if all == 0 {
+        return 0.;
+    }
+    let up = inverse(motion.turn, [0., 1., 0.]);
+    let density = water / (std::f64::consts::TAU.sqrt() * puff.sigma).powi(3);
+    let tick = coat.count();
+    let mut left = all;
+    let mut hit = |spot: u32, scale: f64| {
+        let p = surface.spots[spot as usize];
+        let toward = sub(at, p.at.map(f64::from));
+        let range = dot(toward, toward);
+        let out = p.out.map(f64::from);
+        if range > radius * radius
+            || dot(out, toward) <= 0.
+            || surface.open[spot as usize] & crate::way(toward.map(|v| v as f32)) == 0
+        {
+            return;
+        }
+        let deep = beside + above * dot(up, out).max(0.);
+        let near = density * (-0.5 * range / puff.sigma.powi(2)).exp();
+        let kg = near * deep * f64::from(p.area) * scale;
+        let steps = (kg / unit + f64::from(chance([tick, spot, 28, 0]))) as u32;
+        let due = u64::from(steps).min(left) as u32;
+        if due > 0 {
+            left -= u64::from(due - coat.put(spot, Stuff::Water, due, 1.));
+        }
+    };
+    if radius < 12. * surface.pitch {
+        for spot in surface.within(at, radius) {
+            hit(spot, 1.);
+        }
+    } else {
+        // The density varies slowly across a tile of a wide cloud.
+        // Stratify by tile, rotating samples so all texels can collect mist.
+        for group in &surface.groups {
+            let (mid, reach) = group.ball;
+            let off = sub(at, mid.map(f64::from));
+            if dot(off, off) > (radius + f64::from(reach)).powi(2) {
+                continue;
+            }
+            for &tile in &surface.order[group.tiles.clone()] {
+                let first = tile * TEXELS as u32;
+                let phase = (chance([tick, tile, 27, 0]) * 16.) as u32;
+                for offset in (phase..TEXELS as u32).step_by(16) {
+                    hit(first + offset, 16.);
+                }
+            }
+        }
+    }
+    (all - left) as f64 * unit
+}
+
+fn dust(
+    coat: &mut Coat,
+    motion: &Motion,
+    puff: &Puff,
+    [beside, above, behind]: [f64; 3],
+) -> [f64; STUFFS] {
     let mut stays = [0.; STUFFS];
     let surface = coat.surface().clone();
     let own = inverse(motion.turn, sub(puff.at, motion.at));
     let far = f64::from(ENDS) * puff.sigma;
-    if puff.sigma <= 0. || beside + above <= 0. || norm(own) > far + (1. + 2. * LEE) * surface.reach
-    {
+    let own_d2 = dot(own, own);
+    let max_reach = far + (1. + 2. * LEE) * surface.reach;
+    if puff.sigma <= 0. || beside + above <= 0. || own_d2 > max_reach * max_reach {
         return stays;
     }
     let flow = inverse(motion.turn, sub(puff.wind, motion.velocity));
     let lees = lees(&surface, own, puff.sigma, flow);
-    let around = norm(own) <= far + surface.reach;
+    let around_r = far + surface.reach;
+    let around = own_d2 <= around_r * around_r;
     // Less than a share in a million settles, all in all.
     if !around && lees.iter().all(|(_, dense)| dense * behind < 1e-6) {
         return stays;
@@ -123,16 +208,21 @@ pub fn settle(
     let middle = 1. / (std::f64::consts::TAU.sqrt() * puff.sigma).powi(3);
     let up = inverse(motion.turn, [0., 1., 0.]);
     let mut left = puff.kg.map(|kg| (kg / unit) as u32);
+    if left == [0; STUFFS] {
+        return stays;
+    }
     let all: f64 = puff.kg.iter().sum();
     let tick = coat.count();
     let salt = (puff.at[0].to_bits() ^ puff.at[2].to_bits()) as u32;
     let most = clean(coat, motion);
-    coat.doses.resize(surface.groups.len(), Dose::default());
+    let inv_two_sigma2 = -0.5 / (puff.sigma * puff.sigma);
     for (g, group) in surface.groups.iter().enumerate() {
         let (at, reach) = group.ball;
         let away = sub(own, at.map(f64::from));
-        let off = norm(away);
-        let close = around && off <= far + f64::from(reach);
+        let off2 = dot(away, away);
+        let reach_f = f64::from(reach);
+        let close_r = far + reach_f;
+        let close = around && off2 <= close_r * close_r;
         // What comes from there and not from the cloud itself.
         let lee = |dense: f64| -> f64 {
             let each = lees.iter();
@@ -145,22 +235,50 @@ pub fn settle(
             continue;
         }
         // A wide cloud is about as dense all over the group. A small one is not.
-        let thins = |off: f64| middle * (-0.5 * (off / puff.sigma).powi(2)).exp();
-        let wide = (puff.sigma > 2. * f64::from(reach)).then(|| thins(off));
+        let thins2 = |d2: f64| middle * (d2 * inv_two_sigma2).exp();
+        let wide = (puff.sigma > 2. * reach_f).then(|| thins2(off2));
         // Air that touches it, m³, and what of the cloud is in there.
-        let (mut air, mut room) = (0., 0.);
-        let tiles = if close { group.tiles.clone() } else { 0..0 };
-        for tile in &surface.order[tiles] {
-            let front = &surface.fronts[*tile as usize];
-            let tops = dot(front.sum.map(f64::from), up).max(0.);
-            let own_air = beside * f64::from(front.area) + above * tops;
-            let at = surface.balls[*tile as usize].0.map(f64::from);
-            let dense = wide.unwrap_or_else(|| thins(norm(sub(own, at))));
-            air += own_air;
-            room += own_air * dense;
-        }
+        let (air, mut room) = if let Some(dense) = wide {
+            if close {
+                let tops: f64 = if above > 0. {
+                    (0..3)
+                        .map(|k| {
+                            f64::from(group.faces[2 * k]) * up[k].max(0.)
+                                + f64::from(group.faces[2 * k + 1]) * (-up[k]).max(0.)
+                        })
+                        .sum()
+                } else {
+                    0.
+                };
+                let air = beside * f64::from(group.area) + above * tops;
+                (air, air * dense)
+            } else {
+                (0., 0.)
+            }
+        } else if close {
+            let (mut air, mut room) = (0., 0.);
+            for tile in &surface.order[group.tiles.clone()] {
+                let front = &surface.fronts[*tile as usize];
+                let tops = dot(front.sum.map(f64::from), up).max(0.);
+                let own_air = beside * f64::from(front.area) + above * tops;
+                let at = surface.balls[*tile as usize].0.map(f64::from);
+                let d = sub(own, at);
+                let dense = thins2(dot(d, d));
+                air += own_air;
+                room += own_air * dense;
+            }
+            (air, room)
+        } else {
+            (0., 0.)
+        };
         let dense = room / air.max(1e-300);
         room += lee(dense);
+        if room <= 0. {
+            continue;
+        }
+        if coat.doses.is_empty() {
+            coat.doses.resize(surface.groups.len(), Dose::default());
+        }
         let dose = &mut coat.doses[g];
         let clings = dose.room.unwrap_or(most * f64::from(group.area));
         let soil = |dose: &Dose| dose.steps[..4].iter().map(|s| f64::from(*s)).sum::<f64>();
@@ -187,6 +305,12 @@ pub fn settle(
         dose.above += all * dense * above;
         let leans = all * dense * (beside + above) / puff.sigma.powi(2);
         dose.leans = add(dose.leans, scale(away, leans));
+        if left == [0; STUFFS] {
+            break;
+        }
+    }
+    if stays != [0.; STUFFS] {
+        coat.wake_calm();
     }
     stays
 }
@@ -223,6 +347,9 @@ impl Coat {
             }
             let dose = *dose;
             self.doses[g] = self.lay_group(surface, (up, most), g, dose, tick);
+        }
+        if !self.has_doses() {
+            self.doses.clear();
         }
     }
     /// Returns what found no hold.

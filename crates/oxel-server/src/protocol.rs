@@ -1,0 +1,356 @@
+//! Shared by the standalone host, its two-process proof and the lab.
+
+mod distant;
+mod picture;
+const VERSION: u16 = 7;
+use anyhow::{Result, ensure};
+use oxel_ground::{Location, systems::state};
+use oxel_net::transport::local::Link;
+use oxel_vehicle::Controls;
+use serde::{Deserialize, Serialize};
+use std::{
+    net::{Ipv4Addr, SocketAddrV4},
+    path::PathBuf,
+};
+
+pub const SEATS: usize = 8;
+/// Minimum interval between published stains on the 60 Hz simulation clock.
+pub const FINISH_TICKS: u64 = 30;
+/// Half the width and thickness of a loose square-section timber.
+pub const BOARD_HALF: f64 = 0.045;
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Map {
+    #[default]
+    Grounds,
+    Lake,
+}
+
+// The stable card keys are also the choice of build. The same descriptor
+// drives admission, spawning, restore checks and the client's choice of mesh.
+macro_rules! fleet {
+    ($($name:ident: $build:ident),+) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        pub enum Kind { $($name,)+ Boat, Skiff, Person, Wood }
+        impl Kind {
+            pub(crate) const ROAD_BUILDS: usize = [$(Self::$name,)+].len();
+            pub fn boat(self)->bool{matches!(self,Self::Boat|Self::Skiff)}
+            pub fn key(self) -> &'static str {
+                match self { $(Self::$name => stringify!($build),)+ Self::Boat => "boat", Self::Skiff => "skiff", Self::Person => "person", Self::Wood => "wood" }
+            }
+            pub fn craft(key: &str) -> Option<Self> {
+                match key { $(stringify!($build) => Some(Self::$name),)+ "boat" => Some(Self::Boat), "skiff" => Some(Self::Skiff), "person" => Some(Self::Person), _ => None }
+            }
+            pub fn build(self) -> Option<std::sync::Arc<oxel_vehicle::Build>> {
+                match self { $(Self::$name => Some(oxel_vehicle::fleet::$build()),)+ _ => None }
+            }
+        }
+    };
+}
+fleet!(Pickup:pickup, Motorcycle:motorcycle, Buggy:buggy, Sixwheeler:sixwheeler, Rally:rally, Sedan:sedan);
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum Action {
+    Grab,
+    Cut,
+    Enter,
+    Exit,
+}
+
+use crate::{Cell, Window};
+use std::collections::BTreeMap;
+
+/// A display-only sample on the axes of a guest's parts. No world addresses,
+/// material quantities or authority over loads. This fits even a full PLAY.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finish(pub [[u8; 32]; 8]);
+
+/// Brake lamps, where the driver looks, and travel and tyre squash in mm.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trim {
+    pub brake: bool,
+    pub gaze: i8,
+    pub travel: [i16; 4],
+    pub squash: [u8; 4],
+}
+
+/// A local seat preference is honored only on admission. The connection,
+/// never a subsequent packet, selects the truck that a player controls.
+#[derive(Default, Clone, Copy, Serialize, Deserialize)]
+pub struct Input {
+    pub seat: Option<u8>,
+    pub session: u64,
+    pub ack: Option<oxel_chunks::Digest>,
+    /// Zero in interactive play. In a film all participants submit one
+    /// sample for the same tick before the host takes a step.
+    pub film: u8,
+    pub map: Map,
+    pub craft: Option<Kind>,
+    /// While changing craft this can be the last picture of the departing one.
+    pub finish: Option<(Kind, Finish)>,
+    pub drive: Controls,
+    pub look: [f64; 2],
+    pub action: Option<Action>,
+    pub run: bool,
+    pub crouch: bool,
+    pub jump: bool,
+    pub lift: i8,
+    pub crew: oxel_boat::skiff::Orders,
+    pub dig: Option<[f64; 2]>,
+    pub leave: bool,
+}
+
+impl Input {
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
+        let input: Self = state::decode(*b"PLAY", VERSION, bytes)?;
+        ensure!(
+            input.seat.is_none_or(|s| usize::from(s) < SEATS)
+                && usize::from(input.film) <= SEATS
+                && input.look.iter().all(|x| x.is_finite())
+                && (-1..=1).contains(&input.lift)
+                && input.craft != Some(Kind::Wood)
+                && (!input.craft.is_some_and(Kind::boat) || input.map == Map::Lake)
+                && (-1.0..=1.0).contains(&input.crew.side)
+                && [input.drive.steer, input.drive.throttle]
+                    .into_iter()
+                    .all(|x| (-1.0..=1.0).contains(&x))
+                && input.dig.is_none_or(|at| at.iter().all(|x| x.is_finite())),
+            "invalid controls"
+        );
+        Ok(input)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GuestRow {
+    pub id: usize,
+    pub kind: Kind,
+    pub owner: Option<u8>,
+    pub driver: Option<u8>,
+    pub length: f64,
+    pub trim: Option<Trim>,
+    pub aboard: Option<crate::Aboard>,
+    pub crew: Option<crate::Crew>,
+    pub finish: Option<Finish>,
+    #[serde(with = "picture")]
+    pub pose: Pose,
+}
+
+impl GuestRow {
+    pub(crate) fn shows_finish(&self, seat: u8, area: Window) -> bool {
+        self.driver != Some(seat) && area.contains(crate::tile(self.pose.at.cell))
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Pose {
+    pub at: Location,
+    pub turn: [f64; 4],
+    pub velocity: [f64; 3],
+    pub hubs: Vec<(Location, [f64; 4])>,
+    pub asleep: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Frame {
+    pub tick: u64,
+    pub seat: u8,
+    pub guests: Vec<GuestRow>,
+    pub dug: [u32; SEATS],
+    pub lag_ms: u32,
+    #[serde(with = "crate::visible::deltas")]
+    pub cells: Vec<Cell>,
+    pub area: Window,
+}
+
+const PAGE_CELLS: usize = 8192;
+
+impl Frame {
+    /// Merge before the mailbox drops intermediate poses. Keep distant
+    /// entries for re-entry, but only display them inside the host window.
+    pub(crate) fn apply_finishes(&mut self, cache: &mut BTreeMap<usize, Finish>) {
+        for row in &mut self.guests {
+            if !row.shows_finish(self.seat, self.area) {
+                row.finish = None;
+            } else if let Some(f) = row.finish {
+                cache.insert(row.id, f);
+            } else {
+                row.finish = cache.get(&row.id).copied();
+            }
+        }
+    }
+
+    pub fn mine(&self) -> Option<&GuestRow> {
+        self.guests
+            .iter()
+            .find(|g| g.driver == Some(self.seat) && g.kind != Kind::Wood)
+    }
+
+    /// Every page belongs to this one tick. Never re-sample a moving host
+    /// halfway through the first view, even on a slow connection.
+    pub fn pages(mut self) -> impl ExactSizeIterator<Item = std::io::Result<Vec<u8>>> {
+        self.shorten();
+        let mut cells = std::mem::take(&mut self.cells).into_iter();
+        let pages = cells.len().div_ceil(PAGE_CELLS).max(1);
+        (0..pages).map(move |_| {
+            self.cells.clear();
+            self.cells.extend(cells.by_ref().take(PAGE_CELLS));
+            // Run on the per-connection worker. The longer match search
+            // pays for repeated ground values in large driving batches.
+            Ok(miniz_oxide::deflate::compress_to_vec_zlib(
+                &state::encode(*b"VIEW", VERSION, &self)?,
+                6,
+            ))
+        })
+    }
+
+    fn append(view: &mut Option<Self>, bytes: &[u8]) -> std::io::Result<()> {
+        let payload = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(bytes, 8 << 20)
+            .map_err(|_| state::invalid("invalid view compression"))?;
+        let page: Self = state::decode(*b"VIEW", VERSION, &payload)?;
+        if usize::from(page.seat) >= SEATS || page.cells.len() > PAGE_CELLS {
+            return Err(state::invalid("invalid view page"));
+        }
+        if let Some(first) = view {
+            if first.tick != page.tick
+                || first.seat != page.seat
+                || first.area != page.area
+                || first.guests != page.guests
+                || first.dug != page.dug
+                || first.lag_ms != page.lag_ms
+                || page.cells.is_empty()
+            {
+                return Err(state::invalid("mixed view pages"));
+            }
+            first.cells.extend(page.cells);
+        } else {
+            *view = Some(page);
+        }
+        Ok(())
+    }
+}
+
+/// A short-lived public DER certificate shared only between processes on
+/// this computer. The private key never leaves the server endpoint.
+pub fn certificate(at: SocketAddrV4) -> PathBuf {
+    std::env::temp_dir().join(format!("oxel-loopback-{}.der", at.port()))
+}
+
+pub struct Client {
+    pub(crate) link: Link,
+    pub received: usize,
+    pub sent: usize,
+    ack: Option<oxel_chunks::Digest>,
+    sent_finish: Option<(Kind, Finish)>,
+    finishes: BTreeMap<usize, Finish>,
+}
+
+impl Client {
+    pub fn connect(at: SocketAddrV4) -> Result<Self> {
+        ensure!(
+            *at.ip() == Ipv4Addr::LOCALHOST && at.port() != 0,
+            "expected 127.0.0.1:<port>"
+        );
+        let cert = std::fs::read(certificate(at))?;
+        ensure!(cert.len() <= 4096, "bad local certificate");
+        Ok(Self {
+            link: Link::connect(at, cert)?,
+            received: 0,
+            sent: 0,
+            ack: None,
+            sent_finish: None,
+            finishes: Default::default(),
+        })
+    }
+
+    pub fn exchange(&mut self, mut input: Input) -> Result<Frame> {
+        input.ack = self.ack;
+        let finish = input.finish;
+        if finish == self.sent_finish {
+            input.finish = None;
+        }
+        let data = state::encode(*b"PLAY", VERSION, &input)?;
+        self.sent += data.len();
+        let mut view = None;
+        self.received += self
+            .link
+            .exchange(&data, |page| Frame::append(&mut view, page))?;
+        let mut frame = view.ok_or_else(|| anyhow::anyhow!("host refused seat or input"))?;
+        frame.wheels()?;
+        self.sent_finish = finish;
+        frame.apply_finishes(&mut self.finishes);
+        self.ack = Some(frame.area.root);
+        Ok(frame)
+    }
+}
+
+#[test]
+fn only_finite_controls_and_local_seats() {
+    let mut input = Input::default();
+    let valid = |p: &Input| Input::parse(&state::encode(*b"PLAY", VERSION, p).unwrap()).is_ok();
+    assert!(valid(&input));
+    let full = Input {
+        seat: Some(1),
+        session: u64::MAX,
+        ack: Some([u8::MAX; 32]),
+        craft: Some(Kind::Pickup),
+        finish: Some((Kind::Pickup, Finish([[u8::MAX; 32]; 8]))),
+        dig: Some([1., 1.]),
+        action: Some(Action::Grab),
+        ..input
+    };
+    let bytes = state::encode(*b"PLAY", VERSION, &full).unwrap();
+    assert!(bytes.len() <= 512);
+    assert_eq!(Input::parse(&bytes).unwrap().finish, full.finish);
+    input.seat = Some(SEATS as u8);
+    assert!(!valid(&input));
+    input.seat = Some(1);
+    input.drive.throttle = -1.1;
+    assert!(!valid(&input));
+    input.drive.throttle = 1.;
+    input.dig = Some([f64::NAN, 0.]);
+    assert!(!valid(&input));
+    input.dig = Some([0., -100.]);
+    assert!(valid(&input));
+}
+
+#[test]
+fn large_compact_rejoin_crosses_page_boundaries() -> Result<()> {
+    use oxel_net::transport::local::{Event, Listener};
+    let mut listener = Listener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
+    let mut client = Client {
+        link: Link::connect(listener.address, listener.certificate.clone())?,
+        received: 0,
+        sent: 0,
+        ack: None,
+        sent_finish: None,
+        finishes: Default::default(),
+    };
+    let at = Location::ZERO;
+    let cell = None;
+    let n = 8 * PAGE_CELLS + 1;
+    let saved = Frame {
+        tick: 601,
+        area: Window::new(at, [0; 32]),
+        seat: 0,
+        guests: Vec::new(),
+        dug: [3; SEATS],
+        lag_ms: 0,
+        cells: (0..n).map(|i| ([i as i128, 0], cell)).collect(),
+    };
+    let received = std::thread::scope(|s| -> Result<_> {
+        let run = s.spawn(|| client.exchange(Input::default()));
+        let Some(Event::Request(call)) = listener.events.blocking_recv() else {
+            anyhow::bail!("no admission request");
+        };
+        call.pages(saved.pages());
+        run.join().expect("returning driver")
+    })?;
+    assert!(client.received < 1 << 20);
+    assert_eq!(received.tick, 601);
+    assert_eq!(received.cells.len(), n);
+    for (i, row) in received.cells.iter().enumerate() {
+        assert_eq!(*row, ([i as i128, 0], cell));
+    }
+    Ok(())
+}

@@ -4,7 +4,7 @@
 use super::{Alert, Atlas, Diagnostics, Dynamics, Edge, Network, Patch, Pick};
 use crate::{atlas::CellMask, ground::GroundCell};
 use oxel_soil::Flux;
-use oxel_soil::snow::{self, GRAIN_M, Snow, broken, grown};
+use oxel_soil::snow::{self, GRAIN_M, Snow, SnowBondParams, broken_with, grown_with};
 
 /// Bonds count as they were when something last happened to this snow. They hardly grow
 /// while it slides.
@@ -41,9 +41,15 @@ fn lying(map: &Atlas, sheet: usize, cell: usize, dt: f64) -> Snow {
 /// too much moved at 60 Hz vs 240), while snow accelerating from rest stood still until the
 /// next step (leaving cold broken-snow heaps a degree too steep at 60 Hz). Averaging over
 /// the step handles both using the whole cell's resolved stress.
-fn glide(old: &Snow, stress: oxel_soil::Change, area: f64, dt: f64) -> Option<[f64; 2]> {
+fn glide(
+    old: &Snow,
+    stress: oxel_soil::Change,
+    area: f64,
+    dt: f64,
+    bonds: &SnowBondParams,
+) -> Option<[f64; 2]> {
     let mut end = *old;
-    snow::advance_resolved(old, &mut end, area, dt, stress);
+    snow::advance_resolved_with(old, &mut end, area, dt, stress, bonds);
     if end.velocity == old.velocity {
         return None;
     }
@@ -58,7 +64,7 @@ fn glide(old: &Snow, stress: oxel_soil::Change, area: f64, dt: f64) -> Option<[f
     for _ in 0..4 {
         let mid = 0.5 * (lo + hi);
         let mut probe = *old;
-        snow::advance_resolved(old, &mut probe, area, mid * dt, stress);
+        snow::advance_resolved_with(old, &mut probe, area, mid * dt, stress, bonds);
         if probe.velocity == [0.; 2] {
             hi = mid;
         } else {
@@ -233,7 +239,15 @@ impl PatchStep {
     }
 
     /// What pushes each cell, and what that makes of its speed.
-    fn forces(&mut self, k: usize, map: &Atlas, net: &Network, dt: f64, awake: CellMask) {
+    fn forces(
+        &mut self,
+        k: usize,
+        map: &Atlas,
+        net: &Network,
+        dt: f64,
+        awake: CellMask,
+        bonds: &SnowBondParams,
+    ) {
         self.fluxes.clear();
         if self.edges.is_empty() {
             return;
@@ -245,7 +259,7 @@ impl PatchStep {
             let s = net.span(*id);
             let (face, offset) = s.face(e);
             let [l, r] = [(s.a, e.a), (s.b, e.b)].map(|(t, i)| lying(map, t, i, dt));
-            let mut f = snow::flux_between(&l, &r, face, offset, dt);
+            let mut f = snow::flux_between_with(&l, &r, face, offset, dt, bonds);
             if !f.volume.is_finite() {
                 crate::mend::wrong(format_args!("snow flux {f:?} between {l:?} and {r:?}"));
                 f = Flux {
@@ -259,7 +273,7 @@ impl PatchStep {
             for (t, i, first) in [(s.a, e.a, true), (s.b, e.b, false)] {
                 if t == k {
                     let own = slot(&mut self.cells, &mut self.lookup, i);
-                    snow::add_force(&mut own.stress, &l, &r, &f, first);
+                    snow::add_force_with(&mut own.stress, &l, &r, &f, first, bonds);
                 }
             }
             self.fluxes.push(f);
@@ -268,10 +282,14 @@ impl PatchStep {
         self.glides.resize(me.data.len(), None);
         // The others have faces that take no part, so nobody knows what pushes them.
         for c in self.cells.iter().filter(|c| awake.contains(c.i)) {
-            self.glides[c.i] = glide(&lying(map, k, c.i, dt), c.stress, me.area(), dt);
+            self.glides[c.i] = glide(&lying(map, k, c.i, dt), c.stress, me.area(), dt, bonds);
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "per-patch snow flux update takes patch id, map, network, step, glides, alert and live bond parameters"
+    )]
     fn fluxes(
         &mut self,
         k: usize,
@@ -280,6 +298,7 @@ impl PatchStep {
         dt: f64,
         glides: &[Vec<Option<[f64; 2]>>],
         alert: &Alert,
+        bonds: &SnowBondParams,
     ) {
         if self.edges.is_empty() {
             return;
@@ -302,7 +321,7 @@ impl PatchStep {
                     }
                     snow
                 });
-                snow::flux_between(&l, &r, face, offset, dt).volume
+                snow::flux_between_with(&l, &r, face, offset, dt, bonds).volume
             };
             if volume == 0. {
                 continue;
@@ -328,6 +347,10 @@ impl PatchStep {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "per-patch snow transport takes patch id, map, network, step, requests, alert and live bond parameters"
+    )]
     fn transport(
         &mut self,
         k: usize,
@@ -336,6 +359,7 @@ impl PatchStep {
         dt: f64,
         requests: &[Vec<f64>],
         alert: &Alert,
+        bonds: &SnowBondParams,
     ) {
         if self.edges.is_empty() {
             return;
@@ -343,6 +367,7 @@ impl PatchStep {
         let patch = map.sheet(k);
         let awake = alert.cells[k];
         let area = patch.area();
+        let broken = broken_with(bonds);
         let mut complete = false;
         for t in &mut self.transfers {
             let donor = map.sheet(t.donor);
@@ -362,7 +387,7 @@ impl PatchStep {
                 let dest = &mut self.cells[self.lookup[t.to] as usize];
                 // What slides over an edge comes apart.
                 dest.pack
-                    .add(c, take * (donor.area() / area), t.offset, broken());
+                    .add(c, take * (donor.area() / area), t.offset, broken);
                 dest.moved = true;
                 complete |= !awake.contains(t.to);
             }
@@ -387,11 +412,11 @@ impl PatchStep {
                 let (face, offset) = s.face(e);
                 let l = pack(&map.sheet(s.a).data[e.a]);
                 let r = pack(&map.sheet(s.b).data[e.b]);
-                let f = snow::flux_between(&l, &r, face, offset, dt);
+                let f = snow::flux_between_with(&l, &r, face, offset, dt, bonds);
                 for (t, i, first) in [(s.a, e.a, true), (s.b, e.b, false)] {
                     if t == k && moved.contains(i) {
                         let own = &mut self.cells[self.lookup[i] as usize].stress;
-                        snow::add_force(own, &l, &r, &f, first);
+                        snow::add_force_with(own, &l, &r, &f, first, bonds);
                     }
                 }
             });
@@ -405,7 +430,7 @@ impl PatchStep {
             let mut next = old;
             if slot.moved {
                 let rested = map.now - c.env.snow_rested_s;
-                let bond = grown(c.env.snow_bond, rested, c.env.snow_temp_c);
+                let bond = grown_with(c.env.snow_bond, rested, c.env.snow_temp_c, bonds);
                 slot.pack.add(c, 1. - slot.lost, [0.; 2], bond);
                 if slot.pack.ice > 0. && slot.pack.depth > 0. {
                     next.depth = slot.pack.depth;
@@ -426,7 +451,7 @@ impl PatchStep {
                     };
                 }
             }
-            snow::advance_resolved(&old, &mut next, area, dt, slot.stress);
+            snow::advance_resolved_with(&old, &mut next, area, dt, slot.stress, bonds);
             if !next.velocity.into_iter().all(f64::is_finite) {
                 crate::mend::wrong(format_args!("snow {old:?} became {next:?}"));
                 next = old;
@@ -490,6 +515,7 @@ impl Dynamics {
         }
         let count = map.patches.len();
         let net = &self.network;
+        let bonds = &self.bank.soil.snow_bonds;
         let Solver {
             work,
             requested,
@@ -511,19 +537,19 @@ impl Dynamics {
             let rate = work.iter().map(|p| p.rate).fold(0_f64, f64::max);
             let step = even_step(remaining, dt, rate, &mut d.cut_steps);
             crate::workers::each(work, 4, |n, p| {
-                p.forces(busy[n], map, net, step, alert.cells[busy[n]])
+                p.forces(busy[n], map, net, step, alert.cells[busy[n]], bonds)
             });
             for (p, all) in work.iter_mut().zip(&mut *glides) {
                 std::mem::swap(&mut p.glides, all);
             }
             crate::workers::each(work, 4, |n, p| {
-                p.fluxes(busy[n], map, net, step, glides, alert);
+                p.fluxes(busy[n], map, net, step, glides, alert, bonds);
             });
             for (p, all) in work.iter_mut().zip(&mut *requested) {
                 std::mem::swap(&mut p.amounts, all);
             }
             crate::workers::each(work, 4, |n, p| {
-                p.transport(busy[n], map, net, step, requested, alert);
+                p.transport(busy[n], map, net, step, requested, alert, bonds);
             });
             let (work, serial, now) = (&*work, map.serial, map.now);
             // Snow moves in few of the hundreds of tiles.

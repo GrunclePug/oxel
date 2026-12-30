@@ -1,7 +1,7 @@
 //! The benches of `oxel-bolts`: a wheel of the pickup with five nuts, and two
 //! flanges with a gasket. The bolts, the tools and the hands are all there. Here
 //! they get keys, a place and gauges.
-use super::{Camera, Card, Craft, Helm, Shape, Shown, bumps::Moves};
+use super::{Camera, Card, Craft, Dot, Helm, Shape, Shown, bumps::Moves};
 use egui::Key;
 use glam::DQuat;
 use oxel_bodies::Bodies;
@@ -13,12 +13,12 @@ use std::f64::consts::PI;
 pub const WHEEL: Card = Card {
     key: "wheel",
     label: "Wheel, nuts",
-    stick: ["Tighten, loosen", "Next nut", "Put a nut or the wheel on"],
+    stick: ["Tighten, loosen", "Next nut", "Fit nut or wheel"],
     keys: &[Key::Q, Key::G, Key::ShiftLeft],
     help: &[
         ("Next tool", "Q"),
         ("With both arms", "Shift"),
-        ("Pull it off without nuts", "G"),
+        ("Pull off when free", "G"),
     ],
     camera: Camera {
         range: 1.6,
@@ -37,7 +37,7 @@ pub const WHEEL: Card = Card {
 pub const FLANGE: Card = Card {
     key: "flange",
     label: "Pipe flange",
-    stick: ["Tighten, loosen", "Next nut", "Put a nut or the flange on"],
+    stick: ["Tighten, loosen", "Next nut", "Fit nut or flange"],
     camera: Camera {
         range: 1.15,
         lift: 0.72,
@@ -153,6 +153,8 @@ impl Craft for Bench {
             return Shown::new(card, Location::ZERO);
         };
         let pieces = works.pieces(world);
+        let bench = works.bench(world);
+        let all = &bench.on.all;
         let [x, y, z, ..] = body.twist;
         Shown {
             turn: (DQuat::from_array(body.turn) * DQuat::from_rotation_y(PI)).to_array(),
@@ -167,9 +169,29 @@ impl Craft for Bench {
                     turn: p.turn,
                 })
                 .collect(),
-            // The tool in hand, since fingers are not drawn.
-            title: Some(self.kind.tools()[works.bench(world).tool].0),
-            gauges: works.bench(world).gauges(),
+            // Name the selected tool even when the hand is at rest.
+            title: Some(self.kind.tools()[bench.tool].0),
+            gauges: bench.gauges(),
+            // Look square at the wheel or down on the flange from the worker's side.
+            dots: all
+                .nuts
+                .iter()
+                .enumerate()
+                .map(|(i, nut)| {
+                    let (s, c) = self.kind.angle(i).sin_cos();
+                    let at = match self.kind {
+                        Exhibit::Wheel => [c, s],
+                        Exhibit::Flange => [s, -c],
+                    };
+                    let joint = &nut.joint;
+                    let limit = (joint.steel[0] * joint.area()).min(joint.strip());
+                    Dot {
+                        at: at.map(|v| (0.75 * v) as f32),
+                        chosen: i == bench.nut,
+                        fill: (all.tension(i).max(0.) / limit) as f32,
+                    }
+                })
+                .collect(),
             ..Shown::new(card, body.at)
         }
     }

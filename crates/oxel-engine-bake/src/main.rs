@@ -113,7 +113,7 @@ fn bake(engine: &Engine) -> Vec<u8> {
     let mut bank = Vec::new();
     let mut previous = [vec![], vec![]];
     for &rpm in engine.speeds {
-        let cycles = (f64::from(rpm) / 80.).round() as usize;
+        let cycles = engine.cycles(rpm);
         let pair = [false, true]
             .map(|open| spectrum(dyno::capture(engine, rpm, open, cycles), cycles, count));
         let [a, b] = align(&pair, cycles, count, &mut previous);

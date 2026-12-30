@@ -8,7 +8,9 @@ mod gravel;
 mod head;
 mod knocks;
 mod motor;
+mod outdoors;
 mod pipe;
+mod recording;
 pub mod tools;
 pub use fire::Fire;
 mod tyres;
@@ -17,7 +19,7 @@ pub use water::{Surf, Water};
 
 use glam::DVec3;
 use oxel_audio::{
-    live::{Path, Scene, Voice, impacts::Events},
+    live::{Path, Scene, Voice, calls, impacts::Events},
     weather::{Air, Weather},
 };
 use oxel_burn::piston::{Make, Motor as Piston};
@@ -49,20 +51,24 @@ params! {
         pub tyres: f64 = 1., "tyres" [0.0..=2., unit::PERCENT, 0.05];
         /// Knocks, boots, gear levers, breaking wood and tools.
         pub knocks: f64 = 1., "impacts and steps" [0.0..=2., unit::PERCENT, 0.05];
-        /// Bow wave, splashes and wake.
+        /// Bow wave, splashes, runoff and wake.
         pub water: f64 = 1., "water" [0.0..=2., unit::PERCENT, 0.05];
         /// Rockets and flames.
         pub fire: f64 = 1., "rockets and fire" [0.0..=2., unit::PERCENT, 0.05];
         /// Gusts at the ears and rain on the roof, ground or water.
         pub weather: f64 = 1., "wind and rain" [0.0..=2., unit::PERCENT, 0.05];
+        /// Birds, frogs and insects in the landscape.
+        pub animals: f64 = 1., "animal calls" [0.0..=2., unit::PERCENT, 0.05];
     }
 }
 
 impl Engine {
-    /// The two road fours differ in compression even with a tuned limiter.
+    /// The road fours retain their compression ratios (10, 12.5, 13)
+    /// even when the player changes power, inertia or the limiter.
     pub fn road(make: &Make) -> Self {
         match make.cylinders as u32 {
             1 | 2 => Self::Motorcycle,
+            3 | 4 if make.cycle.ratio >= 12.75 => Self::Sedan,
             3 | 4 if make.cycle.ratio >= 11. => Self::Rally,
             3 | 4 => Self::Buggy,
             5 | 6 => Self::Pickup,
@@ -122,9 +128,11 @@ impl Drive {
         // Estimate a single 52 mm outlet on the 4.3 L, area scaled with size.
         let area = 0.002124 * make.size / 0.0043;
         Self {
+            recorded: engine == Engine::Pickup,
             hz: (crank.abs() * make.cylinders / (2. * std::f64::consts::TAU)) as f32,
             cycle: Cycle {
                 cut: cut as f32,
+                coasting: !motor.pedal.on || motor.pedal.gas <= 0.,
                 // Throttle can stay wide open through a limiter cut.
                 induction: if motor.pedal.gas > 0. {
                     (cut * made.air / full.air.max(1e-12)) as f32
@@ -222,6 +230,17 @@ impl Machine {
         [DVec3::from(body.pipe), mouth, head]
     }
 
+    /// Outside a vehicle, use one acoustic centre. The pipe, intake
+    /// and block share a firing cycle. Delaying their correlated pressures
+    /// independently creates moving comb filters as the ear circles them.
+    /// Both the ear and the outlets are relative to the centre in body axes.
+    pub fn radiate(&mut self, pipe: DVec3, ear: DVec3, submerged: [bool; 3]) {
+        let pipe = pipe.with_y(0.).normalize_or_zero();
+        // Broad exhaust lobe, about 2.1 dB from one end to the other.
+        let pressure = 1. + 0.12 * pipe.dot(ear.normalize_or_zero()) as f32;
+        self.engine_paths = Some(submerged.map(|wet| self.path.emitted(pressure, wet)));
+    }
+
     pub fn vehicle(path: Path, v: &Vehicle) -> Self {
         let d = &v.power.drive;
         let body = &v.build.body;
@@ -266,7 +285,7 @@ impl Machine {
                     length: patch.length as f32,
                     width: patch.width as f32,
                     afloat: w.afloat as f32,
-                    wetness: w.cargo.moisture as f32,
+                    wetness: w.moisture as f32,
                     gravel_d50_m: 0.,
                 };
             }
@@ -294,6 +313,10 @@ impl Machine {
 pub struct Tick<const N: usize> {
     pub machines: [Machine; N],
     pub weather: Weather,
+    pub calls: calls::Calls,
+    /// Water leaving the bodywork, on the water level control.
+    pub runoff: calls::Calls,
+    pub enclosed: bool,
     pub events: Events,
     pub water: Water,
     pub fire: [Fire; 3],
@@ -304,11 +327,50 @@ impl<const N: usize> Default for Tick<N> {
         Self {
             machines: [Machine::default(); N],
             weather: Weather::default(),
+            calls: Default::default(),
+            runoff: Default::default(),
+            enclosed: false,
             events: Events::default(),
             water: Water::default(),
             fire: Default::default(),
             sound: Sound::default(),
         }
+    }
+}
+
+impl Tick<1> {
+    /// One vehicle followed by a level camera. The source travels with the
+    /// listener, so the Doppler shift is zero. Use [Machine::vehicle] with a
+    /// relative velocity for a pass-by, or separate paths for a cab.
+    pub fn following(
+        car: &Vehicle,
+        from_eye: DVec3,
+        forward: DVec3,
+    ) -> (Self, oxel_audio::live::Mix) {
+        let ears = oxel_audio::Listener {
+            pos: DVec3::ZERO,
+            forward: forward.normalize_or_zero(),
+            right: forward.cross(DVec3::Y).normalize_or_zero(),
+        };
+        let path = Path::new(&ears, from_eye, DVec3::ZERO, false);
+        let mut machine = Machine::vehicle(path, car);
+        let turn = glam::DQuat::from_array(car.orientation);
+        machine.radiate(
+            Machine::engine_offsets(car)[0],
+            turn.inverse() * -from_eye,
+            [false; 3],
+        );
+        let tick = Self {
+            machines: [machine],
+            ..Self::default()
+        };
+        let mix = oxel_audio::live::Mix {
+            volume: tick.sound.volume as f32,
+            level: tick.sound.level,
+            speed: 1.,
+            ..Default::default()
+        };
+        (tick, mix)
     }
 }
 
@@ -324,14 +386,18 @@ struct Running {
     voice: Voice,
     paths: [Voice; 3],
     motor: motor::Motor,
+    reflects: bool,
     tyres: tyres::Tyres,
 }
 
 pub struct Traffic<const N: usize> {
     slots: Box<[Running]>,
     air: Air,
-    gains: [f32; 6],
-    target: [f32; 6],
+    calls: calls::Voices,
+    runoff: calls::Voices,
+    echoes: outdoors::Return,
+    gains: [f32; 7],
+    target: [f32; 7],
     knocks: knocks::Knocks,
     water: Voice,
     surf: Surf,
@@ -345,14 +411,18 @@ impl<const N: usize> Default for Traffic<N> {
                 voice: Voice::default(),
                 paths: std::array::from_fn(|_| Voice::default()),
                 motor: motor(i),
+                reflects: false,
                 tyres: tyres(i),
             })
             .collect();
         Self {
             slots,
             air: Air::default(),
-            gains: [0.; 6],
-            target: [0.; 6],
+            calls: Default::default(),
+            runoff: Default::default(),
+            echoes: Default::default(),
+            gains: [0.; 7],
+            target: [0.; 7],
             knocks: knocks::Knocks::default(),
             water: Voice::default(),
             surf: Surf::default(),
@@ -372,6 +442,7 @@ impl<const N: usize> Scene for Traffic<N> {
             sound.knocks,
             sound.water,
             sound.fire,
+            sound.animals,
         ]
         .map(|v| {
             if v.is_finite() {
@@ -382,6 +453,9 @@ impl<const N: usize> Scene for Traffic<N> {
         });
         if self.knocks.tune(&tick.events) {
             self.air = Air::default();
+            self.calls = Default::default();
+            self.runoff = Default::default();
+            self.echoes.reset();
             self.water.reset();
             for fire in &mut self.fires {
                 fire.reset();
@@ -411,10 +485,13 @@ impl<const N: usize> Scene for Traffic<N> {
             }
             let mut drive = source.drive;
             drive.pipe *= sound.pipe as f32;
+            slot.reflects = drive.recorded && !tick.enclosed;
             slot.motor.tune(drive);
             slot.tyres.tune(source.surface());
         }
         self.air.tune(tick.weather);
+        self.calls.tune(&tick.calls);
+        self.runoff.tune(&tick.runoff);
         if self.water.aim(tick.water.path) {
             self.surf = Surf::default();
         }
@@ -431,8 +508,10 @@ impl<const N: usize> Scene for Traffic<N> {
                 *gain = 0.;
             }
         }
-        let [engine, road, weather, knocks, water, fire] = self.gains;
-        let mut frame = self.air.sample().map(|s| s * weather);
+        let [engine, road, weather, knocks, water, fire, animals] = self.gains;
+        let mut frame = self.air.mix(weather, water);
+        self.calls.mix(&mut frame, animals);
+        self.runoff.mix(&mut frame, water);
         for (ear, hit) in frame.iter_mut().zip(self.knocks.sample()) {
             *ear += knocks * hit;
         }
@@ -440,20 +519,29 @@ impl<const N: usize> Scene for Traffic<N> {
         for flame in &mut self.fires {
             flame.mix(&mut frame, fire);
         }
+        let mut reflected = [0.; 2];
         for slot in &mut self.slots {
             slot.voice.mix(&mut frame, || road * slot.tyres.sample());
             // A shared crank advances once, even if one of the three paths
             // falls out of earshot. A distant engine does no synthesis.
             let mut emitted = None;
+            let mut direct = [0.; 2];
             for (i, voice) in slot.paths.iter_mut().enumerate() {
-                voice.mix(&mut frame, || {
+                voice.mix(&mut direct, || {
                     if engine == 0. {
                         return 0.;
                     }
                     engine * emitted.get_or_insert_with(|| slot.motor.sample())[i]
                 });
             }
+            for i in 0..2 {
+                frame[i] += direct[i];
+                if slot.reflects {
+                    reflected[i] += direct[i];
+                }
+            }
         }
+        self.echoes.mix(reflected, &mut frame);
         frame
     }
 }

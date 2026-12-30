@@ -20,7 +20,7 @@ pub const MOST_WHEELS: usize = 8;
 macro_rules! named {
     ($($(#[$about:meta])* $name:ident: $count:literal = $words:expr;)*) => {$(
         $(#[$about])*
-        #[derive(Clone, Copy, Debug, PartialEq)]
+        #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
         pub struct $name(pub [f64; $count]);
         impl std::ops::Deref for $name {
             type Target = [f64; $count];
@@ -55,10 +55,13 @@ named! {
     Throttle: 2 = ["throttle closed", "throttle open"];
 }
 
+type BuildName = &'static str;
+
 /// A vehicle as data.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Build {
-    pub name: &'static str,
+    #[serde(deserialize_with = "crate::state::build_name")]
+    pub name: BuildName,
     pub body: Body,
     /// One for each wheel, those of an axle one after the other: 1, 2, 3, 4, 6 or 8.
     pub mounts: Vec<Mount>,
@@ -89,7 +92,7 @@ impl PartialEq for Build {
 
 params! {
     /// All that its springs carry.
-    #[derive(Clone, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
     pub struct Body {
         /// Of all that its springs carry.
         pub mass: f64 = 1500., "mass" [20.0..=1e5, "kg", 10.];
@@ -107,7 +110,7 @@ params! {
         pub floats: Vec<Float> = vec![];
         /// End of the exhaust pipe.
         pub pipe: Vec3 = [0.; 3];
-        /// Where the engine draws its air. Under water it dies.
+        /// Lower lip of the engine air inlet, in body coordinates.
         pub intake: Vec3 = [0.; 3];
         /// How much air it holds up: from the side, from above and from ahead.
         pub areas: Sides = Sides([5., 8., 1.]), "drag area" [0.0..=100., "m²", 0.05];
@@ -118,7 +121,7 @@ params! {
     }
 }
 /// A closed cylinder that lies across the body.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Float {
     pub at: Vec3,
     pub radius: f64,
@@ -127,7 +130,7 @@ pub struct Float {
 
 params! {
     /// How a wheel hangs on the body.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
     pub struct Mount {
         /// Middle of the wheel straight ahead, at the upper end of its way.
         pub at: Vec3 = [0.; 3];
@@ -236,7 +239,7 @@ fn about(axis: Vec3, v: Vec3, by: f64) -> Vec3 {
 params! {
     /// A coil with its damper and a piece of rubber at the end of its way. Travel counts
     /// from the upper end of the way, so a wheel that hangs free has the most of it.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
     pub struct Spring {
         /// What it holds up when its travel is the one at rest. More of it lifts the body.
         pub carries: f64 = pickup::SPRING.carries, "load" [1.0..=1e4, "kg", 5.];
@@ -280,10 +283,26 @@ impl Spring {
     }
 }
 
+/// The rubber fitted to each axle. Width alone cannot identify a mould.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreadDesign {
+    Pickup,
+    AdventureFront,
+    AdventureRear,
+    BuggyFront,
+    BuggyRear,
+    Cargo,
+    Rally,
+    Sedan,
+    Trailer,
+}
+
 params! {
     /// A tyre on its rim.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
     pub struct Tyre {
+        /// Its stock tread.
+        pub design: TreadDesign = pickup::TYRE.design;
         /// From the axle to the tread.
         pub radius: f64 = pickup::TYRE.radius;
         /// Of its tread.
@@ -344,7 +363,7 @@ impl Tyre {
 params! {
     /// Friction of rubber on each kind of ground. Where the ground says itself how much
     /// shear it bears, that counts instead.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
     pub struct Grips {
         /// Bend the tread on a hard road before it begins to slide.
         pub compliant: bool = true, "tyre flex";
@@ -390,7 +409,7 @@ impl Grips {
 }
 
 /// Wheels that share a differential.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Axle {
     /// Its first wheel, and how many it has: one or two.
     pub first: usize,
@@ -398,7 +417,7 @@ pub struct Axle {
     pub drives: Drives,
 }
 params! {
-    #[derive(Debug, Default)]
+    #[derive(serde::Serialize, serde::Deserialize, Debug, Default)]
     pub enum Drives {
         /// They only roll.
         #[default]
@@ -421,7 +440,7 @@ impl Axle {
 /// body level in corners. One that pushes the other way joins the two axles of a bogie:
 /// where it takes half the rate of their springs, a beam between them turns freely and
 /// both always carry the same.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Bar {
     pub wheels: [usize; 2],
     /// N at each of them for every metre between their travels.
@@ -429,7 +448,7 @@ pub struct Bar {
 }
 
 params! {
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
     pub struct Steering {
         /// How far the wheels turn to each side.
         pub lock: f64 = 0.56, "lock" [0.02..=1.4, unit::DEGREE, unit::DEGREE.one];
@@ -477,7 +496,7 @@ impl Steering {
 }
 params! {
     /// Systems fitted to the actual vehicle. See DRIVING.md.
-    #[derive(Debug, Default)]
+    #[derive(serde::Serialize, serde::Deserialize, Debug, Default)]
     pub enum Equipment {
         #[default]
         Mechanical = "mechanical",
@@ -487,7 +506,7 @@ params! {
 }
 params! {
     /// What helps the driver.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
     pub struct Aids {
         /// What remains with driving help set to some.
         pub fitted: Equipment = Equipment::Mechanical, "factory equipment";
@@ -535,6 +554,10 @@ params! {
         pub corrects: f64 = 0.8, "countersteer on loose ground" [0.0..=1., unit::PERCENT, 0.05];
         /// Forward speed below which lateral motion needs less correction.
         pub slide_speed: f64 = 2., "countersteer speed floor" [0.1..=10., "m/s", 0.1];
+        /// The share of the pedal by which the gears change while the driver has all help and
+        /// drives with keys. A key has only a floored pedal, and nobody takes every gear to
+        /// its limit. A second quick press does.
+        pub unhurried: f64 = 1., "revs before a shift" [0.0..=1., unit::PERCENT, 0.05];
         /// Times idle speed below which an engine without gas stops creeping.
         pub idle_release: f64 = 1.5, "release at idle" [1.0..=3., "×", 0.05];
         /// Until the brakes take hold all the way, and let go.
@@ -552,7 +575,7 @@ params! {
 params! {
     /// Who sits on two wheels and keeps them upright. All they have for that is the
     /// handlebar, and near a stand their feet.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
     pub struct Rider {
         /// The farthest lean that they ask for.
         pub leans: f64 = 0.75, "lean" [0.05..=1.2, unit::DEGREE, unit::DEGREE.one];

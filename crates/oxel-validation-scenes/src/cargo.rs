@@ -61,11 +61,16 @@ pub struct Strap {
     /// Its length when it hangs loose, m.
     pub long: f64,
     pub was: Option<f64>,
+    /// Tension in each leg at the last force evaluation, N.
+    pub pull: f64,
 }
 /// N/m: 5 kN stretch the 2.1 m by the 7 % that EN 12195-2 allows.
 pub const STIFF: f64 = 5e3 / (0.07 * 2.1);
 /// N s/m. Webbing gives back about two thirds of the work.
 pub const DAMPS: f64 = 600.;
+/// With two legs on 200 kg the strap has a period near 0.34 s.
+/// Give the spring and its damper at least forty samples per cycle.
+const STEP: f64 = 1. / 120.;
 /// The pickup is in the world, and this is on it.
 pub struct Cargo {
     pub bodies: Bodies,
@@ -151,6 +156,7 @@ impl Cargo {
             edges: [[-x, y, 0.], [x, y, 0.]],
             long: 0.,
             was: None,
+            pull,
         };
         strap.long = span(&self.ends(world, &strap)) - pull / STIFF;
         self.strap = Some(strap);
@@ -175,7 +181,7 @@ impl Cargo {
     }
     /// The strap pulls once in each part, and in a long one it would pull far too late.
     pub fn step(&mut self, world: &mut Domain, dt: f64, controls: Controls) {
-        let (parts, part) = cut(dt, 1. / 60.);
+        let (parts, part) = cut(dt, STEP);
         (0..parts).for_each(|_| self.part(world, part, controls));
     }
     fn part(&mut self, world: &mut Domain, dt: f64, controls: Controls) {
@@ -185,6 +191,7 @@ impl Cargo {
             let speed = strap.was.map_or(0., |was| (long - was) / dt);
             strap.was = Some(long);
             let pull = (STIFF * (long - strap.long) + DAMPS * speed).max(0.);
+            strap.pull = pull;
             for [hook, edge] in ends {
                 let push = scale(unit_or(edge.relative_to(hook), Y), pull * dt);
                 self.bodies.push(world, Domain::PICKUP, hook, push);
@@ -237,60 +244,62 @@ pub fn hard_brakes() -> Scene {
         pitch: 0.42,
     };
     let mut webs = Lengths::new(web);
-    // `off` is the strap that somebody took off, and for how long it has been falling.
-    let mut bodies = move |world: &Domain, cargo: &Cargo, off: Option<([[V; 2]; 2], f64)>| {
+    let mut bodies = move |world: &Domain, cargo: &Cargo| {
         let load = cargo.bodies.pose(world, cargo.load).expect("a crate");
         let mut out = vec![Body {
             form: wood.clone(),
             at: load.at,
             turn: load.turn,
         }];
-        let tight = cargo.strap.as_ref();
-        let strap = tight.map(|s| (cargo.laid(world, s), 0.)).or(off);
-        if let Some((laid, since)) = strap {
-            let pieces = pieces(laid, (since / FALLS).min(1.));
+        if let Some(strap) = &cargo.strap {
+            let [hooks, edges] = cargo.laid(world, strap);
+            let pieces = [[hooks[0], edges[0]], edges, [edges[1], hooks[1]]];
             out.extend(pieces.map(|ends| webbing(world, &mut webs, ends)));
         }
         out
     };
-    let (middle, first) = (view(&world), bodies(&world, &cargo, None));
+    let (middle, first) = (view(&world), bodies(&world, &cargo));
     let graph = Graph {
         axes: ["seconds", "metres that the crate slid"],
-        measured: vec![vec![[0., 0.], [0.5 * LASTS, 0.]]],
+        measured: vec![vec![[0., 0.], [0., 0.]]],
         ours: vec![],
     };
     let start = cargo.sits(&world)[2];
-    let (mut braking, mut since, mut off) = (false, 0., None);
+    let (mut braking, mut since) = (false, 0.);
     let mut scene = Scene::new(
         world,
-        "The pickup brakes twice from 43 km/h. The first time a strap holds the crate, pulled as EN 12195-1 asks for. Then it is loose.",
+        "Brake twice from 43 km/h. First, size a strap for 1.1 g with the EN formula. At rest, remove it and try again with the same crate.",
         LASTS,
         middle,
         graph,
         move |world, seen, dt| {
-            let speed = cargo.speeds(world)[0];
-            since += dt;
-            if !braking && speed > 12. {
-                (braking, since) = (true, 0.);
-            } else if braking && speed < 0.05 && since > 4. && cargo.strap.is_some() {
-                let strap = cargo.strap.take();
-                off = strap.map(|s| (cargo.laid(world, &s), 0.));
-                (braking, since) = (false, 0.);
+            // Resolve both the driver's decision and the elastic force
+            // within a frame, at the same rate as the cargo rig.
+            let (parts, part) = cut(dt, STEP);
+            for i in 0..parts {
+                let t = seen.time - dt + i as f64 * part;
+                let speed = cargo.speeds(world)[0];
+                if !braking && speed >= 12. {
+                    (braking, since) = (true, 0.);
+                } else if braking && speed.abs() < 0.05
+                    && since >= 4. - 1e-9 && cargo.strap.is_some()
+                {
+                    cargo.strap = None;
+                    (braking, since) = (false, 0.);
+                }
+                let controls = if braking || t + 0.5 * part < 0.5 { brake() } else { gas() };
+                cargo.part(world, part, controls);
+                since += part;
+                if cargo.strap.is_some() {
+                    seen.graph.measured[0][1][0] = t + part;
+                }
             }
-            cargo.step(
-                world,
-                dt,
-                if braking || seen.time < 0.5 {
-                    brake()
-                } else {
-                    gas()
-                },
-            );
-            off = off.map(|(laid, falls)| (laid, falls + dt));
+            let tension = cargo.strap.as_ref().map_or(0., |s| s.pull);
+            seen.gauges = Some([(3.6 * cargo.speeds(world)[0], "km/h"), (tension, "N strap")]);
             let slid = cargo.sits(world)[2] - start;
             let over = seen.time >= seen.lasts - 1e-6;
             seen.graph.record([seen.time, slid], 0.05, over);
-            (seen.view, seen.bodies) = (view(world), bodies(world, &cargo, off));
+            (seen.view, seen.bodies) = (view(world), bodies(world, &cargo));
         },
     )
     .cite("EN 12195-1 / MariTerm 2008")
@@ -307,27 +316,6 @@ pub fn hard_brakes() -> Scene {
 }
 /// How long that takes, s.
 pub const LASTS: f64 = 16.;
-/// How long a strap takes to fall from the crate onto the bed, s.
-const FALLS: f64 = 0.3;
-/// A strap in four pieces, each from its left to its right end, in the axes of the pickup:
-/// from a hook up to the edge of the crate, to the middle over it, to the other edge and
-/// down to the other hook. `fell` is 0 while it holds, and at 1 both halves lie on the bed.
-fn pieces([hooks, edges]: [[V; 2]; 2], fell: f64) -> [[V; 2]; 4] {
-    let middle = 0.5 * (edges[0] + edges[1]);
-    // Its ends slip off the top before they fall, or they would go through the crate.
-    let slips = (2. * fell).min(1.);
-    let falls = (2. * fell - 1.).max(0.).powi(2);
-    let half = |i: usize| {
-        let side = hooks[i].x.signum();
-        let beside = edges[i] + V::X * (0.03 * side * slips);
-        // Between the crate and the wheel arch.
-        let lies = V::new(0.5 * side, bed() + 0.006, edges[i].z);
-        let (bend, over) = (beside.lerp(lies, falls), middle - edges[i]);
-        (bend, bend + over.slerp(V::Z * over.length(), slips))
-    };
-    let [(a, b), (d, c)] = [half(0), half(1)];
-    [[hooks[0], a], [a, b], [c, d], [d, hooks[1]]]
-}
 /// A flat band along X, 5 cm wide.
 fn web(half: f64) -> Form {
     let mut band = mesh::Shape::default();

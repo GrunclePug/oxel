@@ -2,10 +2,14 @@
 //! Y up, +Z truck nose. Orientations are local-to-world [x,y,z,w].
 use oxel_hydro::Seam;
 pub use oxel_systems::Location;
-use std::ops::Range;
+use std::{
+    ops::Range,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u32)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Material {
     Asphalt,
     Gravel,
@@ -42,7 +46,12 @@ pub struct Controls {
     pub throttle: f64,
     pub steer: f64,
     pub brake: bool,
+    /// Holds the rear axle alone.
     pub handbrake: bool,
+    /// Nobody runs the engine.
+    pub engine_off: bool,
+    /// The pedals are keys, which know only the floor.
+    pub keys: bool,
     pub help: oxel_vehicle::DrivingHelp,
     pub four_wheel_drive: bool,
     pub diff_lock: bool,
@@ -56,6 +65,8 @@ impl Default for Controls {
             steer: 0.,
             brake: false,
             handbrake: false,
+            engine_off: false,
+            keys: false,
             help: oxel_vehicle::DrivingHelp::Full,
             four_wheel_drive: true,
             diff_lock: false,
@@ -117,6 +128,7 @@ pub struct WheelPose {
     pub load: f64,
     pub slip: f64,
     pub grounded: bool,
+    /// Unloaded radius in metres. Zero marks a vacant wheel slot.
     pub radius: f64,
     pub width: f64,
     /// Radial deflection in metres. Coating is area coverage in [0,1].
@@ -139,7 +151,7 @@ pub struct TruckPose {
     pub wheels: [WheelPose; 4],
 }
 /// What surrounds a parcel.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Medium {
     #[default]
     Air,
@@ -175,7 +187,7 @@ pub enum Medium {
 /// `position` is where the parcel is at the end of the latest tick. A frame
 /// drawn `s` seconds before that shows it at `position - pace * s`, with the
 /// drift `drift - breeze * s` and the scatter `scatter - widens * s`.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Particle {
     pub within: Medium,
     /// Radius of one piece in metres and how many of them the parcel stands
@@ -248,7 +260,7 @@ pub struct Particle {
 
 /// What has gone into the air since the start. None of it depends on how often a
 /// second the world steps, which a rig compares.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Aloft {
     /// Soil and snow that slipping lugs flung, kg.
     pub flung_kg: [f64; 2],
@@ -260,8 +272,23 @@ pub struct Aloft {
     pub puffs: u64,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+/// Work done away from the hydraulic graph in the last simulation step.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct GroundSampling {
+    /// Snow packs whose water cannot yet run off.
+    pub held: usize,
+    /// Distinct rows serviced this step.
+    pub sampled: usize,
+    /// Longest elapsed interval covered by one of those rows, seconds.
+    pub elapsed_s: f64,
+    /// At capacity further packs keep their ordinary solver faces.
+    pub full: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Diagnostics {
+    /// The reference pickup is resting and needs no solver slot.
+    pub pickup_asleep: bool,
     /// Cumulative solid impacts on the vehicle, including the subset on
     /// wheels. Signed vehicle recoil and momentum transferred to air (N s).
     pub solid_hits: u64,
@@ -463,6 +490,8 @@ pub struct TerrainSample {
     pub moisture: f64,
     pub flow: [f64; 2],
     pub compaction: f64,
+    /// Additional 0–15 cm cone index above the mineral plate baseline, Pa.
+    pub firmness: f64,
     /// Effective mineral loading cycles at the contact patch.
     pub passes: f64,
     pub rut: f64,
@@ -482,7 +511,9 @@ pub struct TerrainSample {
 /// into the next level is not in them, see [`Self::post`].
 #[derive(Default)]
 pub struct Mesh {
+    pub(crate) stop: Option<Arc<AtomicBool>>,
     pub(crate) owner: u64,
+    pub(crate) untouched: Option<crate::Untouched>,
     pub(crate) cache: crate::mesh::Cache,
     pub(crate) fresh: Option<Box<crate::shown::Fresh>>,
     /// Of what this is a copy, see [`Self::apply`].
@@ -499,9 +530,22 @@ pub struct Mesh {
 }
 
 impl Mesh {
+    /// A grid for a view that can close while it is being read. Once set,
+    /// leave the flag set. The grid then discards any unfinished picture.
+    pub fn until(stop: Arc<AtomicBool>) -> Self {
+        Self {
+            stop: Some(stop),
+            ..Self::default()
+        }
+    }
     /// The world the samples came from, 0 before the first.
     pub fn owner(&self) -> u64 {
         self.owner
+    }
+    /// The land of that world before anything happened to it, if there is more of it to
+    /// see than the vertices show.
+    pub fn untouched(&self) -> Option<&crate::Untouched> {
+        self.untouched.as_ref()
     }
     /// How many places the latest picture read in the world: new ones, and those where
     /// something has changed. The next tick waits for them, so this tells what a
@@ -513,6 +557,7 @@ impl Mesh {
     /// revisions. Domain changes trigger this automatically.
     pub fn invalidate(&mut self) {
         self.owner = 0;
+        self.untouched = None;
         self.cache = Default::default();
         self.fresh = None;
         self.pieces.clear();

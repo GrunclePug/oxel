@@ -19,6 +19,7 @@
 //! # Ok(()) }
 //! ```
 
+mod blend;
 mod rays;
 mod snapshot;
 pub use snapshot::{Sample, Snapshot};
@@ -26,14 +27,39 @@ pub use snapshot::{Sample, Snapshot};
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Mat4, Quat, Vec3};
-use oxel_coat::{Coat, STUFFS, Stuff, Surface, TEXELS, TILE, shapes::Mesh};
+use oxel_coat::{Coat, Finish, Stuff, Surface, TEXELS, TILE, shapes::Mesh};
 use oxel_ground::Location;
+use oxel_ground_render::WheelPress;
 use oxel_ground_render::{
-    Actors, Ball, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, MOTION,
+    Actors, Ball, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, MOTION, Meter,
     OCCLUDERS, SAMPLES, Scene, View, Visibility, camera::FAR, checked,
 };
 use std::{collections::HashMap, sync::Arc};
 use wgpu::{util::DeviceExt, *};
+
+/// How the ground presses a tyre, in a shader that has a `track_map`.
+pub const RUBBER: &str = include_str!("rubber.wgsl");
+/// Longest edge of a coat on rubber that is pressed, m, and how far from the hub that begins.
+const SOFT: [f32; 2] = [0.012, 0.25];
+/// How near the eye has to be for anybody to see it, m.
+const SEEN: f32 = 20.;
+
+/// How the ground presses a tyre. Whoever draws the tyre knows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bend {
+    /// Normals of the two planes that carry it, and how far the hub is above each.
+    pub planes: [[f32; 4]; 2],
+    /// How far each of them presses the rubber in, m.
+    pub pressed: [f32; 2],
+    /// Of the tyre over that of its model.
+    pub size: f32,
+}
+
+#[derive(Clone, Copy)]
+enum Support {
+    Pair(Bend),
+    Single(WheelPress),
+}
 
 /// What a thing looks like where nothing sticks to it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,6 +78,11 @@ struct Corner {
     lift: [f32; 3],
     uv: [f32; 2],
     home: [f32; 2],
+    /// Height/radius of a water cap at rest (negative marks an outside-only
+    /// face on a mixed panel) and how much light reaches
+    /// the rough substrate through its wet pores, then the pinning
+    /// thickness on a vertical panel, m.
+    contact: [f32; 3],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -60,6 +91,9 @@ struct Place {
     offset: [f32; 3],
     prev_turn: [f32; 4],
     prev_offset: [f32; 4],
+    planes: [[f32; 4]; 2],
+    /// Depths, mode (1 for two planes, -1 for one) and scale.
+    pressed: [f32; 4],
 }
 /// Layers of the texture, see `coat.wgsl`.
 const LAYERS: u32 = 3;
@@ -74,15 +108,17 @@ struct Shape {
     /// Those from here on lie on glass.
     glass: u32,
     vertices: u32,
+    /// The same with finer rubber, for a tyre under a load.
+    soft: Option<(Buffer, Buffer, u32)>,
+    /// Its corners and triangles, for whoever refines them.
+    raw: (Vec<Corner>, Vec<u32>),
     caster: Option<Caster>,
-    /// The texel that each place of the picture shows, or none.
-    shows: Vec<u32>,
-    /// Tiles that show texels of a tile besides itself.
-    beside: HashMap<u32, Vec<u32>>,
+    /// For each real spot, where else a filtered sample reads it.
+    aliases: Buffer,
 }
 struct Thing {
-    /// Largest lift in each uploaded tile, including aliases and half-float rounding.
-    depth: Vec<f32>,
+    next: Option<Sample>,
+    blend: blend::Layer,
     lift: f32,
     bounds: Ball,
     eye: bool,
@@ -90,6 +126,8 @@ struct Thing {
     shape: usize,
     /// Somebody else draws the thing itself.
     over: bool,
+    /// It is drawn with its finer rubber.
+    soft: bool,
     maps: Texture,
     paint: Buffer,
     group: Option<BindGroup>,
@@ -99,6 +137,8 @@ struct Thing {
     raised: Option<rays::Raised>,
     previous: Option<(Location, [f64; 4])>,
     at: Option<(Location, [f64; 4])>,
+    bend: Option<Support>,
+    last_load: WheelPress,
 }
 struct Pipelines {
     opaque: RenderPipeline,
@@ -112,6 +152,7 @@ struct Pipelines {
     lift: Option<rays::Lift>,
     layout: BindGroupLayout,
     sampler: Sampler,
+    support: TextureView,
 }
 
 /// Whoever draws a thing keeps its shape.
@@ -126,7 +167,7 @@ pub struct Coats {
     places: Option<Buffer>,
     placed: Vec<Place>,
     drawn: Vec<usize>,
-    due: Vec<u32>,
+    blend: blend::Batch,
     look: Option<Pipelines>,
 }
 
@@ -149,33 +190,36 @@ impl Coats {
             }
         }
         let (mut corners, mut indices, mut known) = (vec![], vec![], HashMap::new());
-        for (t, places) in mesh.triangles.iter().zip(&surface.places) {
+        for (id, (t, places)) in mesh.triangles.iter().zip(&surface.places).enumerate() {
+            let finish = surface.faces.get(id).copied().unwrap_or(Finish::Paint);
+            let porous = match finish {
+                Finish::Rubber | Finish::Tyre => 1.,
+                Finish::Plastic => 0.92,
+                Finish::Paint => 0.14,
+                Finish::Steel => 0.08,
+                Finish::Glass => 0.,
+            };
+            let cap = (0.5 * finish.angle().to_radians()).tan();
+            let contact = [
+                if finish == Finish::Tyre { -cap } else { cap },
+                porous,
+                finish.base().beads * 1e-3,
+            ];
             for (i, uv) in t.iter().zip(places) {
-                let index = *known.entry((*i, uv.map(f32::to_bits))).or_insert_with(|| {
-                    corners.push(Corner {
-                        position: mesh.corners[*i as usize],
-                        normal: mesh.normals[*i as usize],
-                        lift: lifts[&key(*i)].normalize_or_zero().to_array(),
-                        uv: *uv,
-                        home: homes[&key(*i)],
+                let index = *known
+                    .entry((*i, uv.map(f32::to_bits), finish))
+                    .or_insert_with(|| {
+                        corners.push(Corner {
+                            position: mesh.corners[*i as usize],
+                            normal: mesh.normals[*i as usize],
+                            lift: lifts[&key(*i)].normalize_or_zero().to_array(),
+                            uv: *uv,
+                            home: homes[&key(*i)],
+                            contact,
+                        });
+                        corners.len() as u32 - 1
                     });
-                    corners.len() as u32 - 1
-                });
                 indices.push(index);
-            }
-        }
-        let none = u32::MAX;
-        let there = surface.spots.iter().enumerate();
-        let mut shows: Vec<u32> = there
-            .map(|(i, s)| if s.area > 0. { i as u32 } else { none })
-            .collect();
-        let mut beside: HashMap<u32, Vec<u32>> = HashMap::new();
-        for (place, from) in &surface.aliases {
-            shows[*place as usize] = *from;
-            let [to, of] = [*place, *from].map(|i| i / TEXELS as u32);
-            let others = beside.entry(of).or_default();
-            if to != of && !others.contains(&to) {
-                others.push(to);
             }
         }
         let make = |label, usage, contents: &[u8]| {
@@ -203,9 +247,14 @@ impl Coats {
             count: indices.len() as u32,
             glass: indices.len() as u32,
             vertices: corners.len() as u32,
+            soft: None,
             caster: None,
-            shows,
-            beside,
+            aliases: make(
+                "Coat gutters",
+                BufferUsages::STORAGE,
+                bytemuck::cast_slice(&blend::aliases(surface)),
+            ),
+            raw: (corners, indices),
         };
         let free = self.shapes.iter().position(Option::is_none);
         let i = free.unwrap_or(self.shapes.len());
@@ -214,6 +263,45 @@ impl Coats {
         }
         self.shapes[i] = Some(new);
         i
+    }
+    /// The ground will press this shape out of its form, see [`bend`](Self::bend).
+    pub fn soften(&mut self, gpu: &Gpu, shape: usize) {
+        let Some(shape) = &mut self.shapes[shape] else {
+            return;
+        };
+        let (corners, indices) = refined(&shape.raw.0, &shape.raw.1);
+        let make = |label, usage, contents: &[u8]| {
+            gpu.device.create_buffer_init(&util::BufferInitDescriptor {
+                label: Some(label),
+                usage,
+                contents,
+            })
+        };
+        shape.soft = Some((
+            make(
+                "Coated rubber",
+                BufferUsages::VERTEX,
+                bytemuck::cast_slice(&corners),
+            ),
+            make(
+                "Triangles of coated rubber",
+                BufferUsages::INDEX,
+                bytemuck::cast_slice(&indices),
+            ),
+            indices.len() as u32,
+        ));
+    }
+    /// What presses a thing from now on.
+    pub fn bend(&mut self, thing: usize, bend: Option<Bend>) {
+        if let Some(thing) = &mut self.things[thing] {
+            thing.bend = bend.map(Support::Pair);
+        }
+    }
+    /// The one support of a wheel drawn by the solids renderer.
+    pub fn press(&mut self, thing: usize, load: WheelPress) {
+        if let Some(thing) = &mut self.things[thing] {
+            thing.bend = Some(Support::Single(load));
+        }
     }
     /// No thing has this shape any more.
     pub fn forget_shape(&mut self, shape: usize) {
@@ -241,10 +329,16 @@ impl Coats {
     /// Only what lies on a thing of a shape, for things that somebody else draws. It has
     /// to be drawn after them.
     pub fn layer(&mut self, gpu: &Gpu, shape: usize) -> usize {
+        self.layer_on(gpu, shape, false)
+    }
+    /// Match the visible sides of the underlying mesh, even if its vertices
+    /// bend under load or the overlay is only a thin film.
+    pub fn layer_on(&mut self, gpu: &Gpu, shape: usize, single_sided: bool) -> usize {
         let none = Paint {
             colour: [0.; 3],
             rough: 0.5,
-            metal: -1.,
+            // The two overlay tags in the Thing uniform.
+            metal: if single_sided { -2. } else { -1. },
         };
         self.thing(gpu, shape, none)
     }
@@ -265,10 +359,13 @@ impl Coats {
             dimension: TextureDimension::D2,
             format: TextureFormat::Rgba16Float,
             usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::STORAGE_BINDING
                 | TextureUsages::COPY_DST
                 | TextureUsages::COPY_SRC,
             view_formats: &[],
         });
+        let free = self.things.iter().position(Option::is_none);
+        let i = free.unwrap_or(self.things.len());
         let [r, g, b] = paint.colour;
         let numbers = [
             r,
@@ -279,6 +376,10 @@ impl Coats {
             1. / height as f32,
             paint.metal,
             surface.pitch as f32,
+            i as f32,
+            0.,
+            0.,
+            0.,
         ];
         let paint = gpu.device.create_buffer_init(&util::BufferInitDescriptor {
             label: Some("Paint"),
@@ -286,13 +387,15 @@ impl Coats {
             contents: bytemuck::cast_slice(&numbers),
         });
         let new = Thing {
-            depth: vec![0.; surface.tiles()],
+            next: None,
+            blend: blend::Layer::default(),
             lift: 0.,
             bounds: Ball::default(),
             eye: true,
             shadow: [true; 4],
             shape,
             over,
+            soft: false,
             maps,
             paint,
             group: None,
@@ -301,9 +404,9 @@ impl Coats {
             changed: false,
             raised: None,
             at: None,
+            bend: None,
+            last_load: WheelPress::default(),
         };
-        let free = self.things.iter().position(Option::is_none);
-        let i = free.unwrap_or(self.things.len());
         if free.is_none() {
             self.things.push(None);
         }
@@ -324,81 +427,35 @@ impl Coats {
     /// that changed since the last time go to the card.
     pub fn show(&mut self, gpu: &Gpu, thing: usize, coat: &Coat, at: Location, turn: [f64; 4]) {
         if let Some(old) = &self.things[thing] {
-            self.show_sample(gpu, thing, old.shown.next(coat), at, turn);
+            let last = old.next.as_ref().unwrap_or(&old.shown);
+            self.show_sample(gpu, thing, last.next(coat), at, turn);
         }
     }
 
     /// Show the snapshot or the blend selected by the same clock as the pose.
     pub fn show_sample(
         &mut self,
-        gpu: &Gpu,
+        _gpu: &Gpu,
         thing: usize,
         sample: Sample,
         at: Location,
         turn: [f64; 4],
     ) {
-        let Some(thing) = &mut self.things[thing] else {
-            return;
-        };
-        let shape = self.shapes[thing.shape].as_ref().expect(KNOWN);
-        thing.at = Some((at, turn));
-        let due = &mut self.due;
-        due.clear();
-        sample.changes(&thing.shown, due);
-        thing.shown = sample;
-        if due.is_empty() {
-            return;
+        if let Some(thing) = &mut self.things[thing] {
+            thing.at = Some((at, turn));
+            thing.next = Some(sample);
+            self.blend.pending = true;
         }
-        thing.changed = true;
-        if let Some(raised) = &mut thing.raised {
-            raised.dirty = true;
-        }
-        for i in 0..due.len() {
-            if let Some(others) = shape.beside.get(&due[i]) {
-                due.extend_from_slice(others);
-            }
-        }
-        due.sort_unstable();
-        due.dedup();
-        let wide = shape.surface.size[0];
-        for &place in due.iter() {
-            let mut texels = [[[half::f16::ZERO; 4]; TEXELS]; LAYERS as usize];
-            for i in 0..TEXELS {
-                let from = shape.shows[place as usize * TEXELS + i];
-                if from != u32::MAX {
-                    for (layer, texel) in texels.iter_mut().zip(thing.shown.pixel(from)) {
-                        layer[i] = texel;
-                    }
-                }
-            }
-            thing.depth[place as usize] = texels[0]
-                .iter()
-                .map(|t| t[0].to_f32().abs())
-                .fold(0., f32::max);
-            gpu.queue.write_texture(
-                TexelCopyTextureInfo {
-                    origin: Origin3d {
-                        x: (place as usize % wide * TILE) as u32,
-                        y: (place as usize / wide * TILE) as u32,
-                        z: 0,
-                    },
-                    ..thing.maps.as_image_copy()
-                },
-                bytemuck::cast_slice(&texels),
-                TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some((TILE * size_of::<Texel>()) as u32),
-                    rows_per_image: Some(TILE as u32),
-                },
-                Extent3d {
-                    width: TILE as u32,
-                    height: TILE as u32,
-                    depth_or_array_layers: LAYERS,
-                },
-            );
-        }
-        thing.lift = thing.depth.iter().copied().fold(0., f32::max);
     }
+
+    /// Send changed endpoints from all parts together. Applications may
+    /// do this explicitly to time the work. Otherwise `prepare` does it.
+    pub fn upload(&mut self, gpu: &Gpu) {
+        if self.blend.pending {
+            self.blend.upload(gpu, &self.shapes, &mut self.things);
+        }
+    }
+
     fn draw(
         &self,
         pass: &mut RenderPass<'_>,
@@ -410,6 +467,13 @@ impl Coats {
         let (Some(look), Some(places)) = (&self.look, &self.places) else {
             return;
         };
+        if !self
+            .drawn
+            .iter()
+            .any(|i| self.things[*i].as_ref().is_some_and(|t| t.over == over))
+        {
+            return;
+        }
         pass.set_pipeline(pipeline(look));
         pass.set_vertex_buffer(1, places.slice(..));
         for (n, i) in self.drawn.iter().enumerate() {
@@ -421,6 +485,15 @@ impl Coats {
             }
             let shape = self.shapes[thing.shape].as_ref().expect(KNOWN);
             pass.set_bind_group(1, &thing.group, &[]);
+            if let Some((corners, indices, count)) = shape.soft.as_ref().filter(|_| thing.soft) {
+                // Rubber has no glass.
+                if !glass {
+                    pass.set_vertex_buffer(0, corners.slice(..));
+                    pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
+                    pass.draw_indexed(0..*count, 0, n as u32..n as u32 + 1);
+                }
+                continue;
+            }
             pass.set_vertex_buffer(0, shape.corners.slice(..));
             pass.set_index_buffer(shape.indices.slice(..), IndexFormat::Uint32);
             let part = match (over, glass) {
@@ -435,26 +508,97 @@ impl Coats {
     }
 }
 
+/// The same surface in smaller triangles outside of the rim. An edge is cut by its length
+/// alone, so two that share one cut it at the same place.
+fn refined(corners: &[Corner], indices: &[u32]) -> (Vec<Corner>, Vec<u32>) {
+    let [longest, rim] = SOFT;
+    let (mut corners, mut indices) = (corners.to_vec(), indices.to_vec());
+    let place = |c: &Corner| Vec3::from(c.position);
+    let mut homes = HashMap::new();
+    loop {
+        let mut middles: HashMap<[u32; 2], u32> = HashMap::new();
+        let mut next = Vec::with_capacity(indices.len());
+        for &t in indices.as_chunks::<3>().0 {
+            let mut cut = |k: usize| {
+                let (i, j) = (t[k], t[(k + 1) % 3]);
+                let [a, b] = [i, j].map(|i| corners[i as usize]);
+                let (from, to) = (place(&a), place(&b));
+                let outside = |p: Vec3| p.y.hypot(p.z) > rim;
+                if from.distance(to) <= longest || !(outside(from) || outside(to)) {
+                    return None;
+                }
+                Some(*middles.entry([i.min(j), i.max(j)]).or_insert_with(|| {
+                    let mean = |a: [f32; 3], b: [f32; 3]| 0.5 * (Vec3::from(a) + Vec3::from(b));
+                    let uv = [0, 1].map(|k| 0.5 * (a.uv[k] + b.uv[k]));
+                    let at = mean(a.position, b.position);
+                    let key = at.to_array().map(|v| (f64::from(v) * 1e5).round() as i64);
+                    corners.push(Corner {
+                        position: at.to_array(),
+                        normal: mean(a.normal, b.normal).normalize_or_zero().to_array(),
+                        lift: mean(a.lift, b.lift).normalize_or_zero().to_array(),
+                        uv,
+                        home: *homes.entry(key).or_insert(uv),
+                        contact: a.contact,
+                    });
+                    corners.len() as u32 - 1
+                }))
+            };
+            let [a, b, c] = t;
+            match [cut(0), cut(1), cut(2)] {
+                [None, None, None] => next.extend(t),
+                [Some(x), None, None] => next.extend([a, x, c, x, b, c]),
+                [None, Some(y), None] => next.extend([b, y, a, y, c, a]),
+                [None, None, Some(z)] => next.extend([c, z, b, z, a, b]),
+                [Some(x), Some(y), None] => next.extend([x, b, y, a, x, y, a, y, c]),
+                [None, Some(y), Some(z)] => next.extend([y, c, z, b, y, z, b, z, a]),
+                [Some(x), None, Some(z)] => next.extend([z, a, x, c, z, x, c, x, b]),
+                [Some(x), Some(y), Some(z)] => {
+                    next.extend([a, x, z, x, b, y, z, y, c, x, y, z]);
+                }
+            }
+        }
+        indices = next;
+        if middles.is_empty() {
+            return (corners, indices);
+        }
+    }
+}
+
 /// What one texel of a coat looks like.
 fn texel(coat: &Coat, spot: u32) -> [Texel; LAYERS as usize] {
+    if let Some(water) = coat.clear_water(spot) {
+        let mut pixel = [[half::f16::ZERO; 4]; LAYERS as usize];
+        pixel[0][1] = half::f16::from_f32(water);
+        return pixel;
+    }
     let stock = coat.stock(spot);
+    let sear = coat.sear_at(spot);
     let mass = stock.mass();
-    if mass <= 0. {
+    if mass <= 0. && sear <= 0. {
         return [[half::f16::ZERO; 4]; LAYERS as usize];
     }
-    let state = stock.state(coat.base(), coat.habits(), 0.);
+    let (deep, free) = coat.state_surface(spot).unwrap_or_else(|| {
+        let s = stock.state(coat.base(), coat.habits(), 0.);
+        (s.deep, s.free)
+    });
     let [minerals @ .., snow] = stock.hides();
     let soil: f32 = minerals.iter().sum();
     let cover = |depth: f32| -(-depth).exp_m1();
     let solid: f32 = stock.kg[..4].iter().sum();
-    let water = stock.kg[STUFFS - 1] - state.free;
+    let water = stock.kg[Stuff::Water as usize] - free;
     let wet = (water / (0.3 * solid + 0.07 * stock.kg[Stuff::Snow as usize]).max(1e-6)).min(1.);
-    let share = cover(soil) / soil.max(1e-9);
+    let hidden = cover(soil);
+    let share = hidden / soil.max(1e-9);
     let [g, s, d, m] = minerals.map(|v| v * share);
     [
-        [state.deep, state.free, wet, cover(snow)],
+        [deep, free, wet, cover(snow)],
         [g, s, d, m],
-        [stock.kg[Stuff::Ice as usize], cover(soil), 0., 0.],
+        [
+            stock.kg[Stuff::Ice as usize],
+            hidden,
+            cover(stock.hides_soot()),
+            sear,
+        ],
     ]
     .map(|texel| texel.map(half::f16::from_f32))
 }
@@ -467,20 +611,17 @@ impl Actors for Coats {
             }
         }
         let device = &kit.gpu.device;
+        self.blend.init(device);
         let occluders = format!("const OCCLUDERS={OCCLUDERS}u;");
         let code = [
             kit.prelude,
             &occluders,
+            RUBBER,
             include_str!("lift.wgsl"),
             include_str!("coat.wgsl"),
         ]
         .join("\n");
-        let module = checked(kit.gpu, "Coats", || {
-            device.create_shader_module(ShaderModuleDescriptor {
-                label: Some("Coats"),
-                source: ShaderSource::Wgsl(code.into()),
-            })
-        })?;
+        let module = checked(kit.gpu, "Coats", || Gpu::shader(device, "Coats", &[&code]))?;
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("Coat"),
             entries: &[
@@ -510,6 +651,16 @@ impl Actors for Coats {
                     },
                     count: None,
                 },
+                BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: ShaderStages::VERTEX,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: false },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let sampler = device.create_sampler(&SamplerDescriptor {
@@ -527,48 +678,54 @@ impl Actors for Coats {
                     bias,
                     writes,
                     targets: &[Option<ColorTargetState>]| {
-            device.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            Gpu::render_pipeline(
+                device,
+                &RenderPipelineDescriptor {
                     label: Some(label),
-                    bind_group_layouts: &[Some(group), Some(&layout)],
-                    immediate_size: 0,
-                })),
-                vertex: VertexState {
-                    module: &module,
-                    entry_point: Some(vertex),
-                    buffers: &[
-                        Some(VertexBufferLayout {
-                            array_stride: size_of::<Corner>() as u64,
-                            step_mode: VertexStepMode::Vertex,
-                            attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Float32x2,4=>Float32x2],
-                        }),
-                        Some(VertexBufferLayout {
-                            array_stride: size_of::<Place>() as u64,
-                            step_mode: VertexStepMode::Instance,
-                            attributes: &vertex_attr_array![5=>Float32x4,6=>Float32x3,7=>Float32x4,8=>Float32x4],
-                        }),
-                    ],
-                    compilation_options: Default::default(),
+                    layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                        label: Some(label),
+                        bind_group_layouts: &[Some(group), Some(&layout)],
+                        immediate_size: 0,
+                    })),
+                    vertex: VertexState {
+                        module: &module,
+                        entry_point: Some(vertex),
+                        buffers: &[
+                            Some(VertexBufferLayout {
+                                array_stride: size_of::<Corner>() as u64,
+                                step_mode: VertexStepMode::Vertex,
+                                attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Float32x2,4=>Float32x2,12=>Float32x3],
+                            }),
+                            Some(VertexBufferLayout {
+                                array_stride: size_of::<Place>() as u64,
+                                step_mode: VertexStepMode::Instance,
+                                attributes: &vertex_attr_array![5=>Float32x4,6=>Float32x3,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4,11=>Float32x4],
+                            }),
+                        ],
+                        compilation_options: Default::default(),
+                    },
+                    primitive: PrimitiveState::default(),
+                    depth_stencil: Some(DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(writes),
+                        depth_compare: Some(compare),
+                        stencil: Default::default(),
+                        bias,
+                    }),
+                    multisample: MultisampleState {
+                        count: samples,
+                        ..Default::default()
+                    },
+                    fragment: fragment.map(|entry| FragmentState {
+                        module: &module,
+                        entry_point: Some(entry),
+                        targets,
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                primitive: PrimitiveState::default(),
-                depth_stencil: Some(DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: Some(writes),
-                    depth_compare: Some(compare),
-                    stencil: Default::default(),
-                    bias,
-                }),
-                multisample: MultisampleState { count: samples, ..Default::default() },
-                fragment: fragment.map(|entry| FragmentState {
-                    module: &module,
-                    entry_point: Some(entry),
-                    targets,
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            )
         };
         let raised = DepthBiasState {
             constant: 2,
@@ -723,10 +880,15 @@ impl Actors for Coats {
             shadow,
             layout,
             sampler,
+            support: kit.support.clone(),
         });
         Ok(())
     }
+    fn resolve(&mut self, cmd: &mut CommandEncoder, meter: &mut Meter) {
+        self.blend.resolve(cmd, meter, &mut self.things);
+    }
     fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {
+        self.upload(gpu);
         let Some(look) = &self.look else {
             return;
         };
@@ -736,6 +898,9 @@ impl Actors for Coats {
         for (i, thing) in self.things.iter_mut().enumerate() {
             let Some(thing) = thing else { continue };
             thing.eye = false;
+            if thing.over && thing.shown.clean() {
+                continue;
+            }
             let Some((at, turn)) = thing.at else {
                 continue;
             };
@@ -761,6 +926,10 @@ impl Actors for Coats {
                             binding: 2,
                             resource: thing.paint.as_entire_binding(),
                         },
+                        BindGroupEntry {
+                            binding: 3,
+                            resource: BindingResource::TextureView(&look.support),
+                        },
                     ],
                 })
             });
@@ -778,6 +947,20 @@ impl Actors for Coats {
                 offset,
                 ..Place::zeroed()
             };
+            let near = scene.lens.eye.distance(offset.into()) < SEEN;
+            thing.soft = false;
+            match thing.bend {
+                Some(Support::Pair(bend)) if near && shape.soft.is_some() => {
+                    thing.soft = true;
+                    place.planes = bend.planes;
+                    place.pressed = [bend.pressed[0], bend.pressed[1], 1., bend.size];
+                }
+                Some(Support::Single(load)) => {
+                    place.planes = [load.0, thing.last_load.0];
+                    place.pressed[2] = -1.;
+                }
+                _ => {}
+            }
             if !scene.settings.cut
                 && let Some((at, turn)) = thing.previous
             {
@@ -788,6 +971,9 @@ impl Actors for Coats {
                 place.prev_offset = [x, y, z, 1.];
             }
             self.placed.push(place);
+        }
+        if self.placed.is_empty() {
+            return;
         }
         let bytes: &[u8] = bytemuck::cast_slice(&self.placed);
         if self
@@ -891,6 +1077,9 @@ impl Actors for Coats {
     fn finish_picture(&mut self, encoder: &mut CommandEncoder) {
         for thing in self.things.iter_mut().flatten() {
             thing.previous = if thing.eye { thing.at } else { None };
+            if let Some(Support::Single(load)) = thing.bend {
+                thing.last_load = load;
+            }
             if thing.eye && std::mem::take(&mut thing.changed) {
                 let maps = &thing.maps;
                 encoder.copy_texture_to_texture(

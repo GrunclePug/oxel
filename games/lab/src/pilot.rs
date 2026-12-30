@@ -25,6 +25,25 @@ pub struct Driver {
     /// or another place of the same line is there only after it.
     pub begun: bool,
 }
+/// A straight camera move, eased at both ends so the view holds still on arrival.
+pub struct Flight {
+    pub from: Location,
+    pub to: Location,
+    pub seconds: f64,
+    pub elapsed: f64,
+}
+impl Flight {
+    pub fn fly(&mut self, desk: &mut Desk, dt: f64) -> bool {
+        self.elapsed += dt;
+        let t = (self.elapsed / self.seconds).min(1.);
+        let share = glam::FloatExt::smoothstep(t, 0., 1.);
+        desk.camera.following = false;
+        desk.camera.target = self
+            .from
+            .translated(self.to.relative_to(self.from).map(|v| v * share));
+        t < 1.
+    }
+}
 /// Where somebody stands who looks at the craft the player is in.
 #[derive(Clone, Copy, Debug)]
 pub enum Watch {

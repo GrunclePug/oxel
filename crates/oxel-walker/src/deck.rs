@@ -4,7 +4,7 @@ use oxel_systems::math::*;
 
 /// Flat boxes on a body that somebody else moves. Tell it where the body is
 /// before each tick, and take what the feet gave it afterwards.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Deck {
     /// The point of the body that `boxes`, `velocity` and `given` refer to.
     pub at: Location,
@@ -58,7 +58,7 @@ impl Deck {
         add(self.velocity, cross(self.spin, arm))
     }
     /// The highest top at or below `y` over a place, and its normal.
-    pub(crate) fn top(&self, [x, y, z]: Vec3, origin: Location, ahead: f64) -> Option<(f64, Vec3)> {
+    pub fn top(&self, [x, y, z]: Vec3, origin: Location, ahead: f64) -> Option<(f64, Vec3)> {
         let up = inverse(self.turn, Y);
         if up[1] < 0.5 {
             return None;

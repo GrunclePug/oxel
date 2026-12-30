@@ -5,12 +5,13 @@ use super::{
     pictures::{Card, Kind},
     stand::{dice, unit},
 };
+use crate::math::DVec3;
 
 pub const UP: V3 = [0., 1., 0.];
 /// Golden angle.
 const TURN: f64 = 2.399_963;
 /// One twig in the tree, m.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tuft {
     /// Its foot, on wood.
     pub at: V3,
@@ -29,6 +30,8 @@ pub struct Tuft {
     pub away: V3,
     /// Which of its colours, 0 to 1.
     pub tone: f64,
+    /// Outer spray that keeps the outline when fewer are drawn.
+    pub rim: bool,
 }
 impl Tuft {
     fn dice(&self, i: usize) -> f64 {
@@ -68,6 +71,33 @@ fn choose<'a>(cards: &'a [Card], kind: Kind, t: &Tuft) -> Option<(&'a Card, f64)
     let card = some().nth(which)?;
     let [wide, high] = card.size.map(f64::from);
     Some((card, wide / (f64::from(card.foot[1]) * high)))
+}
+/// The tip, two pairs of shoulders, and the heel of a spray of
+/// leaves. The sheet can be markedly asymmetric about its midrib.
+pub(super) fn profile(cards: &[Card], kind: Kind, t: &Tuft, flat: bool) -> [DVec3; 6] {
+    let [across, up] = t.sides().map(DVec3::from);
+    let (foot, width) =
+        choose(cards, kind, t).map_or((0.5, 0.68), |(card, w)| (f64::from(card.foot[0]), w));
+    let reverse = if t.dice(6) < 0.5 { -1. } else { 1. };
+    let left = -foot * reverse * width * t.long;
+    let right = (1. - foot) * reverse * width * t.long;
+    let drop = (left.abs() * (1. - foot) + right.abs() * foot) * 0.30;
+    let on = |s: f64, side: f64| {
+        let (mid, down) = if flat {
+            (DVec3::from(t.at).lerp(t.axis(1.).into(), s), drop)
+        } else {
+            (DVec3::from(t.axis(s)), 0.30 * side.abs())
+        };
+        mid + side * across - down * up
+    };
+    [
+        on(0.98, 0.),
+        on(0.07, 0.),
+        on(0.32, left * 0.83),
+        on(0.32, right * 0.83),
+        on(0.66, left * 0.91),
+        on(0.66, right * 0.91),
+    ]
 }
 /// One of the cards of a page, as a strip along its twig that droops and hangs down on both
 /// sides. Its first two corners are its foot.
@@ -116,6 +146,7 @@ pub fn card(skin: &mut Skin, cards: &[Card], kind: Kind, t: &Tuft, cut: Cut) {
                 top + (1. - share) * foot[1] * (bottom - top),
             ];
             now[k] = skin.vertex(p, n, uv, t.hangs, t.limb, 0.35 + 0.65 * share);
+            skin.part.vertices[now[k] as usize].rim = t.rim;
         }
         if row > 0 {
             if cut.folded {
@@ -137,7 +168,15 @@ pub fn card(skin: &mut Skin, cards: &[Card], kind: Kind, t: &Tuft, cut: Cut) {
 
 /// A frond of a coconut palm: a card that arches under its weight and folds its leaflets
 /// down on both sides of the rib.
-pub fn frond(skin: &mut Skin, cards: &[Card], kind: Kind, t: &Tuft, rows: usize) {
+pub fn frond(
+    skin: &mut Skin,
+    cards: &[Card],
+    kind: Kind,
+    t: &Tuft,
+    number: u8,
+    rows: usize,
+    entire: bool,
+) {
     let some = || cards.iter().filter(|c| c.kind == kind);
     let Some(card) = some().nth((t.dice(3) * some().count() as f64) as usize) else {
         return;
@@ -148,21 +187,35 @@ pub fn frond(skin: &mut Skin, cards: &[Card], kind: Kind, t: &Tuft, rows: usize)
     let [side, _] = t.sides();
     (skin.tone, skin.open) = (t.tone, t.open);
     let mut last = [0; 3];
-    let rib = arch(t, rows);
+    let rib = arch(t.at, t.out, t.long, rows);
     for (row, (middle, way)) in rib.iter().enumerate() {
         let share = row as f64 / rows as f64;
         let up = cross(side, *way);
         // Half open near its foot, a roof farther out.
         let fold = 0.35 + 0.30 * share;
         let now = [0., 1., foot[0]].map(|x| {
-            let aside = (x - foot[0]) * wide;
+            // The first leaves are unsplit, pleated blades. Draw a tapering
+            // fold from the central strip of the same leaf texture.
+            let span = if entire {
+                0.04 + 0.52 * (4. * share * (1. - share))
+            } else {
+                1.
+            };
+            let aside = (x - foot[0]) * wide * span;
             let p = sub(
                 add(*middle, scale(side, aside * (1. - 0.3 * fold))),
                 scale(up, fold * aside.abs()),
             );
             let n = unit(add(up, scale(side, 0.8 * (aside / wide * 2.))));
+            let x = if entire {
+                foot[0] + (x - foot[0]) * 0.04
+            } else {
+                x
+            };
             let uv = [left + x * (right - left), bottom + share * (top - bottom)];
-            skin.vertex(p, n, uv, t.hangs, t.limb, 0.5 * share)
+            let vertex = skin.vertex(p, n, uv, t.hangs, t.limb, 0.5 * share);
+            skin.part.vertices[vertex as usize].rib = Some(number);
+            vertex
         });
         if row > 0 {
             for [a, b, c, d] in [
@@ -177,15 +230,14 @@ pub fn frond(skin: &mut Skin, cards: &[Card], kind: Kind, t: &Tuft, rows: usize)
     }
 }
 /// Places and directions along a frond that arches under its weight.
-fn arch(t: &Tuft, steps: usize) -> Vec<(V3, V3)> {
+pub(super) fn arch(mut at: V3, mut way: V3, long: f64, steps: usize) -> Vec<(V3, V3)> {
     const FINE: usize = 24;
-    let (mut at, mut way) = (t.at, t.out);
-    let mut all = vec![];
+    let mut all = Vec::with_capacity(steps + 1);
     for k in 0..=FINE {
         if (k * steps).is_multiple_of(FINE) {
             all.push((at, way));
         }
-        at = add(at, scale(way, t.long / FINE as f64));
+        at = add(at, scale(way, long / FINE as f64));
         // The stalk is stiff, the end thin.
         let share = k as f64 / FINE as f64;
         way = unit(sub(way, scale(UP, (0.5 + 2.6 * share) / FINE as f64)));
@@ -210,12 +262,26 @@ pub fn nut(skin: &mut Skin, bud: V3, index: usize, seed: u32) {
 }
 
 /// Snow along a bare twig, one triangle on edge.
-pub fn line(skin: &mut Skin, t: &Tuft, depth: f64) {
-    let high = scale(UP, depth.min(0.10 * t.long));
+pub fn line(skin: &mut Skin, t: &Tuft, depth: f64, flat: bool) {
+    // In the distance the narrow ridge represents the sides of the
+    // snow and some of its top. Leave a sloping face visible from above.
+    let high = depth.min(0.1 * t.long);
+    let side = if !flat {
+        0.
+    } else if t.seed & 1 == 0 {
+        0.50
+    } else {
+        -0.50
+    };
+    let high = add(scale(UP, high), scale(cross(t.out, UP), side * high));
     (skin.tone, skin.open) = (t.tone, t.open);
     let n = unit(add(UP, scale(t.away, 0.3)));
     let p = [t.at, add(t.axis(0.45), high), t.axis(0.92)];
-    let v = p.map(|p| skin.vertex(p, n, [0.; 2], t.hangs, t.limb, 0.35));
+    let v = p.map(|p| {
+        let i = skin.vertex(p, n, [0.; 2], t.hangs, t.limb, 0.35);
+        skin.part.vertices[i as usize].rim = t.rim;
+        i
+    });
     skin.face(v[0], v[1], v[2]);
 }
 /// Triangles of a cushion with so many pieces along it.
@@ -233,7 +299,14 @@ pub fn pad(skin: &mut Skin, cards: &[Card], t: &Tuft, depth: f64, rows: usize) {
         up = scale(up, -1.);
     }
     // A flat sheet has no sides that show, so it is a little wider.
-    let half = if rows < 2 { 0.42 } else { 0.36 } * broad * t.long;
+    let half = if rows < 2 {
+        0.70
+    } else if rows == 2 {
+        0.42
+    } else {
+        0.36
+    } * broad
+        * t.long;
     // No higher than it is wide, and little on what is steep.
     let high = depth.min(0.55 * half) * (0.6 + 0.4 * up[1]);
     (skin.tone, skin.open) = (t.tone, t.open);

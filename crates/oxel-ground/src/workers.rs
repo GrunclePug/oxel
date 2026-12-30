@@ -1,5 +1,5 @@
-//! One small pool shared by every Domain in this process, and another
-//! for their meshes. The first one stays on the cores with the largest cache, see
+//! One small pool shared by every Domain in this process, and separate
+//! ones for live and background meshes. The first one stays on the cores with the largest cache, see
 //! [`oxel_systems::cores`]. The caller retains the serial solver when the platform
 //! cannot create workers.
 #[cfg(not(target_arch = "wasm32"))]
@@ -10,6 +10,10 @@ static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
 /// the whole mesh of the tick before, and the world would wait for a picture.
 #[cfg(not(target_arch = "wasm32"))]
 static ARTISTS: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+/// A whole horizon can keep every artist busy for seconds. The next
+/// frame still needs them to update the ground under a moving wheel.
+#[cfg(not(target_arch = "wasm32"))]
+static HORIZON: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
 
 #[cfg(not(target_arch = "wasm32"))]
 fn build(
@@ -69,7 +73,7 @@ impl Crew {
 /// Whether the current thread is one of ours, and not one of the host's.
 pub(crate) fn employed() -> bool {
     #[cfg(not(target_arch = "wasm32"))]
-    return [&POOL, &ARTISTS]
+    return [&POOL, &ARTISTS, &HORIZON]
         .iter()
         .filter_map(|pool| pool.get()?.as_ref())
         .any(|pool| pool.current_thread_index().is_some());
@@ -116,13 +120,26 @@ pub(crate) fn inside<R: Send>(body: impl FnOnce() -> R + Send) -> R {
 }
 
 /// The same for work beside a tick that no tick may wait for.
-pub(crate) fn beside<R: Send>(body: impl FnOnce() -> R + Send) -> R {
+pub(crate) fn beside<R: Send>(background: bool, body: impl FnOnce() -> R + Send) -> R {
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(pool) =
-        ARTISTS.get_or_init(|| build("ground-mesh", solvers()?.current_num_threads(), |_| {}))
     {
-        return pool.install(body);
+        let pool = if background {
+            HORIZON.get_or_init(|| {
+                build(
+                    "horizon",
+                    solvers()?.current_num_threads().div_ceil(2),
+                    |_| {},
+                )
+            })
+        } else {
+            ARTISTS.get_or_init(|| build("ground-mesh", solvers()?.current_num_threads(), |_| {}))
+        };
+        if let Some(pool) = pool {
+            return pool.install(body);
+        }
     }
+    #[cfg(target_arch = "wasm32")]
+    let _ = background;
     body()
 }
 
@@ -148,6 +165,17 @@ fn fill<T: Send>(from: usize, answers: &mut [Option<T>], f: &(impl Fn(usize) -> 
             rayon::join(|| fill(from, a, f), || fill(from + half, b, f));
         }
     }
+}
+
+/// Run two independent parts of the same step on the solver pool.
+pub(crate) fn together(a: impl FnOnce() + Send, b: impl FnOnce() + Send) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if employed() {
+        rayon::join(a, b);
+        return;
+    }
+    a();
+    b();
 }
 
 /// Share one piece of work that `split` cuts in two until it is too small for that.

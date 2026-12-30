@@ -14,3 +14,4 @@ pub mod rim;
 pub mod surf;
 pub mod swell;
 pub mod wind;
+pub mod wind_sea;

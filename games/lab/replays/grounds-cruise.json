@@ -1,0 +1,6 @@
+[
+  {"tick":0,"brake":true,"yaw":-0.28,"pitch":0.36,"range":11},
+  {"tick":20,"brush":{"tool":"excavate","point":[-22.5,0,26],"radius":0.65,"strength":0.5}},
+  {"tick":35,"brush":null},
+  {"tick":50,"brake":false,"throttle":0.85}
+]

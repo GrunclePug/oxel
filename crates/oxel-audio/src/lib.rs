@@ -8,11 +8,14 @@
 //! and tests check it exactly, and hands each block to an [`Output`]: memory
 //! for tests and headless runs, or a device supplied by the client.
 
+mod ambience;
 #[cfg(feature = "device")]
 pub mod device;
 pub mod live;
 pub mod mixer;
+pub mod occlusion;
 pub mod output;
+mod rustle;
 pub mod sound;
 pub mod spatial;
 pub mod synth;

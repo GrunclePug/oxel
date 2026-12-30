@@ -1,6 +1,23 @@
 # Engine recordings
 
-Generate all six dry exhaust banks from the workspace root with
+The live pickup uses the Chevrolet recordings credited in [NOTICES.md](NOTICES.md).
+The six-cylinder driveline still sets crank speed. The player follows each
+720-degree cycle of the donor, including on fuel cut. Setting `Drive::recorded`
+to false selects the simulated pickup described below. The other engines
+use the simulated banks.
+
+The closed-throttle bank runs from about 875 to 5540 rpm. Follow the
+falling revs of the 350 into the slower Caprice, then the idle cycles.
+Fuel can come back while the throttle is still shut. The pressure of
+the last compressions falls with crank speed after ignition is off.
+
+For the lift test, use the Caprice from 12.80 to 16.25 seconds in mono at
+48 kHz. Measure RMS every 50 ms against the median of the 50 ms windows
+from 48 to 52.5 seconds. The quietest interval is 0.82 dB below idle
+and the largest step between adjacent intervals is 4.91 dB. Sliding the
+same pair one sample at a time gives 1.45 and 5.07 dB respectively.
+
+Generate all seven dry exhaust banks from the workspace root with
 
 ```sh
 cargo run --locked --profile play -p oxel-engine-bake
@@ -21,14 +38,24 @@ marine designs. The exhaust dimensions and filling differences are
 estimates. Cylinder numbers start at one. Opposite heads carry odd
 and even numbers.
 
-| Engine | Layout | Firing order |
-| --- | --- | --- |
-| Pickup | Even-fire V6 | 1 6 5 4 3 2 |
-| Rally | Inline four | 1 3 4 2 |
-| Motorcycle | Parallel twin | 1 2 at 0° and 270° |
-| Buggy | Opposed four | 1 3 2 4 |
-| Six-wheeler | Cross-plane V8 | 1 8 7 2 6 5 4 3 |
-| Outboard | Inline four | 1 3 4 2 |
+| Engine | Layout | Firing order | Idle / limit (rpm) | Crank inertia (kg m²) |
+| --- | --- | --- | ---: | ---: |
+| Pickup | 4.3 L even-fire V6 | 1 6 5 4 3 2 | 600 / 5800 | 0.25 |
+| Sedan | 2 L inline four | 1 3 4 2 | 700 / 6800 | 0.16 |
+| Rally | 2 L inline four | 1 3 4 2 | 1500 / 8800 | 0.07 |
+| Motorcycle | 689 cc parallel twin | 1 2 at 0° and 270° | 1300 / 10000 | 0.035 |
+| Buggy | 2.5 L opposed four | 1 3 2 4 | 800 / 6500 | 0.15 |
+| Six-wheeler | 6 L cross-plane V8 | 1 8 7 2 6 5 4 3 | 650 / 5400 | 0.32 |
+| Outboard | 2.785 L inline four | 1 3 4 2 | 700 / 6200 | 0.162 |
+
+The [road designs](../../oxel-vehicle/src/fleet/mod.rs) set idle and
+limiter speeds independently of the nearest recorded band. Inertia
+includes the flywheel and is estimated. Each head has one collector.
+The live exhaust uses two chambers and a tailpipe scaled to the
+distance from intake to outlet. The pickup uses a longer return path
+and models the two chambers as lossy volumes. The outboard also has a
+submerged
+hub and an idle relief.
 
 ## What the dyno solves
 
@@ -61,7 +88,9 @@ the entire periodic trace. Both loads and all speeds share the same
 firing phase. Of the possible whole-firing shifts, the packer picks the
 pair that best preserves half orders across load and speed blends.
 
-Each dry track stores about 1.5 s at 11.025 kHz. The player uses the
+The dry tracks sample at 11.025 kHz. The sedan stores roughly 0.375 s per
+track to fit eight speeds and both loads within the 3 MB fleet budget. The
+other six banks keep their original 1.5 s tracks. The player uses the
 exact length in firings to recover the speed between anchor speeds.
 
 Each record starts with rpm (u16), cycles (u8), cylinders (u8) and frame
@@ -137,3 +166,37 @@ The [Strouhal number](https://ntrs.nasa.gov/citations/19790050524)
 sets their rate. The effective shear layer scale of 18 mm, outlet area
 and radiation gain are estimates. The model describes a turbulent
 source at the outlet and leaves the rest of the mix alone.
+
+## Truck comparisons
+
+The pickup follows the [GM LV3](https://gmauthority.com/blog/gm/gm-engines/lv3/).
+Its two heads alternate. The lateral reaction at the mounts repeats every
+two firings, or 1.5 times crank speed. Both heads still excite the higher
+casting modes in phase. The V8 and boxer follow their own bank sequences.
+On the pickup a 78 Hz body mode carries this motion to the cab. The
+outlet reflects a damped wave back through the pipe. Each of the two
+chambers rolls off at about 140 Hz, leaving the faster flow fluctuations
+audible above the exhaust note. Pressure pulses modulate the wake, and
+the air box admits more of the turbulent sound with the throttle open.
+These gains, losses and dimensions are estimates. An upshift changes
+sound through the crank and the charge.
+The gear number alone no longer cuts the sound during a loaded shift.
+
+These Freesound recordings are listening references only. Each row gives
+the median of one-second Hann windows of the high-quality MP3 preview
+downmixed to mono at 48 kHz. Ignore frequencies below 20 Hz. The centroid
+weights by power. Levels are relative to total power.
+
+| Recording | Seconds | Below 200 Hz | Centroid | Above 2 kHz |
+| --- | ---: | ---: | ---: | ---: |
+| [Silverado 5.3 idle, Therancher01, CC0](https://freesound.org/people/Therancher01/sounds/610776/) | 5–11 | 75% | 245 Hz | −17 dB |
+| [Dakota V6 cab, jodybruchon, CC0](https://freesound.org/people/jodybruchon/sounds/519577/) | 20–35 | 47% | 212 Hz | −30 dB |
+| [Pickup passing under load, kyles, CC0](https://freesound.org/people/kyles/sounds/450825/) | 4–7 | 50% | 403 Hz | −17 dB |
+| [V6 deceleration, EvanBoyerman, CC BY 4.0](https://freesound.org/people/EvanBoyerman/sounds/755997/) | 15–19 | 52% | 377 Hz | −18 dB |
+
+The pass has −19 to −15 dB between 2 and 4 kHz. The earlier fast-pull
+check used a sports car exhaust. The truck check includes the separate
+paths from the block, intake and pipe. The idle reference is a V8, the
+Dakota has an open window and a replacement exhaust, and the deceleration
+mix combines two microphones. Road speed and crank speed are unknown.
+Allow for these differences and for the 25 Hz bins of the listening tests.

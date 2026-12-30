@@ -61,7 +61,7 @@ params! {
         pub jumps: f64 = 3., "cam jump torque" [0.5..=15., "N m", 0.5];
         /// Maximum catch-up lag before a busy bench slows down.
         pub max_lag: f64 = 0.75, "solver lag cap" [0.1..=2.0, "s", 0.05];
-        /// Catch-up pace multiplier when nuts or rings are free to fall.
+        /// Catch-up pace while loosening a nut still on its thread.
         pub fall_pace: f64 = 1.05, "free catch-up pace" [1.0..=2.0, "", 0.05];
     }
 }

@@ -40,6 +40,26 @@ fn run(flow: &mut Flow, seconds: f64) {
 }
 
 #[test]
+fn opposing_currents_mix_momentum_even_without_sediment() {
+    let cell = 0.14;
+    let mut flow = basin(cell, [2, 2], |[x, _]| Water {
+        depth: 0.2,
+        rough: 0.0002,
+        speed: [0., if x < SIDE as f64 * cell { 0.2 } else { -0.2 }],
+        ..Water::default()
+    });
+    flow.endless(32);
+    let volume = flow.volume();
+    run(&mut flow, 0.1);
+    let speed = |i: usize| at(&flow, cell, [(i as f64 + 0.5) * cell, cell]).speed[1];
+    // Equal drag in the two streams. Additional loss at the shear layer
+    // can only be due to momentum crossing the chunk boundary.
+    assert!(speed(15) > 0. && speed(15) < speed(5) - 0.0001);
+    assert!((speed(15) + speed(16)).abs() < 1e-12);
+    assert_eq!(flow.volume(), volume);
+}
+
+#[test]
 fn a_lake_around_islands_rests_to_the_bit() {
     let bump = |[x, z]: [f64; 2]| {
         0.4 * (2.1 * x).sin() * (1.7 * z).cos() + 0.05 * (13. * x + 7. * z).sin()
@@ -1069,4 +1089,33 @@ fn a_ditch_fills_from_a_lake_without_help() {
         (before, highest) = (energy, highest.max(top));
     }
     assert!(highest < 0.45, "it stands {highest} m over the lake");
+}
+
+#[test]
+fn a_current_only_loads_chunks_the_sediment_reaches() {
+    let mut flow = basin(0.14, [2, 1], |_| Water {
+        depth: 1.,
+        speed: [-0.3, 0.],
+        ..Water::default()
+    });
+    let [left, right] = [0, 1].map(|x| Place {
+        level: 0,
+        key: [x, 0],
+    });
+    let mut load = Cargo::default();
+    load[4] = 0.01;
+    flow.load(right, [(CELLS - 1, load)]);
+    let before = flow.volume();
+    run(&mut flow, 0.025);
+    assert!(flow.done.crossed > 0.);
+    assert!(flow.chunk(left).unwrap().cargo(0).is_none());
+    flow.load(right, [(0, load)]);
+    run(&mut flow, 0.025);
+    assert!(flow.chunk(left).unwrap().cargo(SIDE - 1).unwrap()[4] > 0.);
+    let total = flow
+        .chunks()
+        .flat_map(|c| (0..CELLS).map(move |i| c.cargo(i).unwrap()[4]))
+        .sum::<f64>();
+    assert!((total - 0.02).abs() < 1e-12);
+    assert!((flow.volume() - before).abs() < 1e-12);
 }

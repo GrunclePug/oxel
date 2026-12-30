@@ -426,10 +426,14 @@ impl Bed<'_> {
         let cell = &self.land.map.patches[t as usize].data[c as usize];
         let profile = cell.profile();
         self.work.grounds.push(Ground {
-            strata: profile.strata(),
+            strata: profile.strata_with(&self.land.soil),
             height: cell.env.water.bed,
             soil: cell.layer.height(),
-            snow: cell.env.snow(self.land.map.now),
+            snow: cell.env.snow_with(
+                self.land.map.now,
+                &self.land.soil.snow_age,
+                &self.land.soil.snow_bonds,
+            ),
             mud: cell.layer.fractions()[3],
             sand: cell.layer.fractions()[1],
             water: cell.env.water.depth,
@@ -463,11 +467,22 @@ impl Bed<'_> {
         let soaked = |z: f64| if z >= ground.table { ground.mud } else { 0. };
         if below < 0. && ground.snow.depth > DUSTING {
             let down = (-face.out[1]).clamp(0., 1.);
-            let under = ground.snow.carries_under(cover.max(0.05));
-            let crush = under + (ground.snow.hardness() - under) * (1. - down * down);
+            let under = ground.snow.carries_under_with(
+                cover.max(0.05),
+                &self.land.soil.snow_press,
+                &self.land.soil.snow_bonds,
+            );
+            let crush = under
+                + (ground.snow.hardness_with(&self.land.soil.snow_bonds) - under)
+                    * (1. - down * down);
             let snow = Hold::snow(crush, ground.snow.density(), grip.rubs * 2. * SNOW_RUBS);
             // Packed hard enough it hands the load on to the soil.
-            let bearing = Bearing::new(strong(0.), reach).hold(face.out, grip, soaked(0.));
+            let bearing = Bearing::new(strong(0.), reach).hold_with(
+                face.out,
+                grip,
+                soaked(0.),
+                &self.land.soil.plough,
+            );
             return Some(if down > 0.5 && bearing.head() < snow.head() {
                 (bearing, false)
             } else {
@@ -490,7 +505,12 @@ impl Bed<'_> {
             }
         });
         Some((
-            Bearing::new(soil, reach).hold(face.out, grip, soaked(below)),
+            Bearing::new(soil, reach).hold_with(
+                face.out,
+                grip,
+                soaked(below),
+                &self.land.soil.plough,
+            ),
             false,
         ))
     }
@@ -567,7 +587,13 @@ impl Bed<'_> {
             let (taken, friction) = if sweep.snow {
                 // What lies below gets denser where it is.
                 let down = (sweep.down / sweep.volume).clamp(0., 1.);
-                cell.env.sink_in_snow(deep * down, cover, now);
+                cell.env.sink_in_snow_with(
+                    deep * down,
+                    cover,
+                    now,
+                    &self.land.soil.snow_bonds,
+                    &self.land.soil.snow_age,
+                );
                 let aside = (deep * (1. - down)).min(cell.env.snow_depth);
                 left = 0.;
                 (
@@ -781,7 +807,7 @@ impl Bed<'_> {
         }
         if taken.snow_swe > 0. {
             let cargo = snow_of(taken, area, [0.; 3], [0.; 3]);
-            crate::cargo::deposit_snow(cell, &cargo, whole, moved, now);
+            crate::cargo::deposit_snow(cell, &cargo, whole, moved, now, &self.land.soil);
             cell.env.snow_liquid += taken.snow_liquid * share;
         }
         self.wake(t, i, taken.snow_swe > 0.);
@@ -978,7 +1004,7 @@ impl Medium for Bed<'_> {
             still: [0.; 3],
             drag: held
                 .hold
-                .push(face.out, face.velocity)
+                .push_with(face.out, face.velocity, &self.land.soil.plough)
                 .map(|p| p * held.area),
         }
     }
@@ -1054,14 +1080,16 @@ impl Medium for Bed<'_> {
 }
 
 /// Who has a skin in the ground: a guest or a body by its slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub(crate) enum Who {
     Guest(u64),
     Slot(u64),
 }
 
 /// What is known about a body from the last time.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Record {
     /// Tick in which it was here last.
     seen: u64,
@@ -1107,8 +1135,9 @@ impl Record {
 }
 
 /// All bodies that the ground meets by their skin.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Skins {
+    #[serde(skip)]
     work: Work,
     records: BTreeMap<Who, Record>,
 }

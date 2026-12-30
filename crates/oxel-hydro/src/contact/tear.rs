@@ -86,7 +86,7 @@ fn mean_drop(thread: f64, wind: f64, stir: f64) -> f64 {
 
 /// Where in a splash a patch of water left. Patches next to each other there
 /// are parts of one sheet.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Seam {
     /// A number for the edge it left from. Zero for a patch without neighbours.
     pub edge: u32,
@@ -106,7 +106,7 @@ pub struct Seam {
 /// are its two edges: one along the road it left from, one from the crest of
 /// the wave down to its foot. They grow by its own flight, so it needs no
 /// neighbours, and its thickness is its volume over their area.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Sheet {
     /// Seconds from its launch to the middle of the step that launched it.
     pub flown: f64,
@@ -243,7 +243,7 @@ impl Sheet {
 /// but where the water in a splash outweighs the air it sets that moving and
 /// flies on through it. The rows and sheets beside this one fill the space
 /// next to it, so its own edges give the room it has.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Wake {
     mass: f64,
     velocity: V,

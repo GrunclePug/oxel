@@ -27,7 +27,7 @@ const AIR_R: f64 = 287.;
 const ROOM: f64 = 298.15;
 
 /// What a perfect cycle makes of the fuel, for one compression ratio.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Cycle {
     pub ratio: f64,
     /// Share of the heat of the fuel that becomes work.
@@ -107,7 +107,7 @@ const WARM: f64 = 363.;
 const RICH: f64 = 0.78;
 
 /// One make of engine.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Make {
     pub cycle: Cycle,
     /// m³ swept, and how many cylinders share it.
@@ -294,7 +294,7 @@ fn oil(metal: f64) -> f64 {
 }
 
 /// What an engine makes at one speed.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Made {
     /// N m on the crank.
     pub torque: f64,
@@ -308,7 +308,7 @@ pub struct Made {
 }
 
 /// What the driver asks for.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pedal {
     /// 0 to 1.
     pub gas: f64,
@@ -318,7 +318,7 @@ pub struct Pedal {
 }
 
 /// An engine that runs, or does not.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Motor {
     /// Pa in the manifold.
     pub p: f64,

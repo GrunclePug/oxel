@@ -1,7 +1,10 @@
 //! Rigid-body exchange with the same mineral and liquid columns used by
 //! the finite-volume solver. Positions presented to the rig are frame-local.
+mod coarse;
+mod dry;
+
 use crate::{
-    CELL, Diagnostics, Location, Material,
+    CELL, Diagnostics, Location, Material, TerrainSample,
     atlas::{
         Atlas, CellMask, Key, add,
         leaf::{Split, Spot},
@@ -25,22 +28,28 @@ use oxel_systems::{
 use oxel_vehicle::{self as rig, Road, Rolling, Tread};
 use std::collections::BTreeMap;
 
-/// Snow that slipping lugs carry off, for a depth in m of snow too loose to carry them.
-/// They press with so many Pa on a share of the cell. They only polish what does. Melt water stays in the cell.
+/// Slipping lugs lift loose snow. Empty grooves can also tear packed snow.
+/// The cut is in metres and pressure in Pa. Melt water stays in the cell.
 fn take_snow(
     cell: &mut crate::ground::GroundCell,
     depth: f64,
-    [pressure, covered, before]: [f64; 3],
+    [pressure, covered, before, empty]: [f64; 4],
     area: f64,
     now: f64,
+    soil: &oxel_soil::SoilParams,
 ) -> rig::Cargo {
     let density = cell.density();
-    let snow = cell.env.snow(now);
+    let snow = cell.env.snow_with(now, &soil.snow_age, &soil.snow_bonds);
     // The lugs shear while the tyre packs the snow. Using only its final
     // strength misses more of the loose snow the longer the step lasts.
     let loose_at = |strength: f64| (1. - strength / pressure).max(0.);
-    let loose = 0.5 * (loose_at(before) + loose_at(snow.carries(covered)));
-    let ice = cell.lift_snow(depth * loose / cell.env.snow_depth);
+    let loose = 0.5
+        * (loose_at(before)
+            + loose_at(snow.carries_with(covered, &soil.snow_press, &soil.snow_bonds)));
+    // An empty groove tears snow out by its bonds even when it bears the load.
+    let pores = 1. - snow.density() / oxel_soil::snow::ICE;
+    let torn = empty * pores * loose_at(snow.tensile_pa_with(&soil.snow_bonds));
+    let ice = cell.lift_snow(depth * loose.max(torn) / cell.env.snow_depth);
     if ice <= 0. {
         return Default::default();
     }
@@ -68,7 +77,7 @@ struct Bearing {
 
 oxel_systems::params! {
     /// How wheels, boots and hulls shape the ground that they press on.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct Marks {
         /// How far out the soil beside a rut swells, in half widths of the tyre or boot.
         /// Small makes steep walls, large a low and broad swell.
@@ -122,14 +131,41 @@ impl Marks {
             hill / hill.min(500.).exp_m1()
         }
     }
+    /// How deep on fresh ground. The rut counts the wheels by itself.
+    fn target_sinkage(
+        &self,
+        layer: &Layer,
+        target: Option<f64>,
+        width: f64,
+        pressure: f64,
+        soil: &oxel_soil::SoilParams,
+    ) -> Option<f64> {
+        target.or_else(|| {
+            let share = self.squeezes(layer, width);
+            (share < 1.).then(|| {
+                let fresh = Layer {
+                    passes: 0.,
+                    ..*layer
+                };
+                fresh.strength_with(share * pressure, width, soil).sinkage
+            })
+        })
+    }
     /// What a load meets, on a layer that may be too thin to give way as deep soil does.
-    fn strength(&self, layer: &Layer, pressure: f64, width: f64, substrate: [f64; 2]) -> Strength {
-        let whole = layer.strength_with_bed(pressure, width, substrate);
+    fn strength(
+        &self,
+        layer: &Layer,
+        pressure: f64,
+        width: f64,
+        substrate: [f64; 2],
+        soil: &oxel_soil::SoilParams,
+    ) -> Strength {
+        let whole = layer.strength_with_bed_params(pressure, width, substrate, soil);
         let share = self.squeezes(layer, width);
         if share == 1. {
             return whole;
         }
-        let held = layer.strength(share * pressure, width);
+        let held = layer.strength_with(share * pressure, width, soil);
         let less = held.sinkage / whole.sinkage.max(f64::MIN_POSITIVE);
         Strength {
             sinkage: held.sinkage,
@@ -273,6 +309,7 @@ pub struct Coupling {
     pub(crate) gravity_field: Option<(Field<[f64; 3]>, Time)>,
     pub(crate) gravity: f64,
     pub marks: Marks,
+    pub soil: oxel_soil::SoilParams,
     pub trace: Diagnostics,
     pub debris: Debris,
     /// Share of the time to the next shot of a tool that blasts.
@@ -283,24 +320,31 @@ pub struct Coupling {
     pub foam: oxel_sea::foam::Foam,
     /// Waves on their way over open water. The cells of `map` do not know of them.
     pub swell: oxel_sea::swell::Swell,
+    /// Fetch-limited wind waves shared between floating bodies and the renderer.
+    pub wind_sea: oxel_sea::wind_sea::WindSea,
+    /// Monotonic counter bumped whenever the lee-shelter grid is rebuilt.
+    lee_stamp: u64,
     pub pressure: crate::pressure::Prediction,
     /// Of each wheel by its number, and of each part of a hull by the number of the
     /// first wheel of its vehicle and its own.
     pub(crate) memory: Vec<WheelMemory>,
-    hulls: BTreeMap<[usize; 2], WheelMemory>,
+    pub(crate) hulls: BTreeMap<[usize; 2], WheelMemory>,
     /// Whose parts meet the water now, by its first wheel, and how many have.
     pub(crate) party: usize,
     /// During consecutive borrowed vehicles, index their holders once and
     /// remember whether any column can still have water to give back.
+    pub(crate) fleet: pressure::Fleet,
     unheld: Option<bool>,
     slots: std::collections::HashMap<usize, usize>,
     #[cfg(test)]
     pub(crate) searched: usize,
-    hull: usize,
+    pub(crate) hull: usize,
     /// The tile where a guest is while it moves.
     pub(crate) guest: Option<Key>,
     /// Mechanical time elapsed within one finite-volume tick, in seconds.
     pub elapsed: f64,
+    batch: coarse::Batch,
+    dry: dry::Batch,
     footprint: Vec<Bearing>,
     /// How finely the ground under the latest footprint is split.
     grid: Split,
@@ -325,10 +369,12 @@ impl Coupling {
             gravity_field: None,
             gravity: GRAVITY,
             marks: Marks::default(),
+            soil: oxel_soil::SoilParams::default(),
             trace: Diagnostics::default(),
             memory: Vec::new(),
             hulls: BTreeMap::new(),
             party: 0,
+            fleet: Default::default(),
             unheld: None,
             slots: Default::default(),
             #[cfg(test)]
@@ -337,6 +383,8 @@ impl Coupling {
             pressure: Default::default(),
             hull: 0,
             elapsed: 0.,
+            batch: Default::default(),
+            dry: Default::default(),
             footprint: Vec::with_capacity(32),
             grid: Split(0),
             reached: Vec::new(),
@@ -348,10 +396,97 @@ impl Coupling {
             murk: Default::default(),
             foam: Default::default(),
             swell: Default::default(),
+            wind_sea: Default::default(),
+            lee_stamp: 0,
             wet_near: false,
             skins: Default::default(),
             shed: Vec::new(),
         }
+    }
+    /// Keep the fetch-limited wind wave state and its upwind lee map in sync with the
+    /// active wind, gravity, and visible water. Does zero work on dry maps or in calm air.
+    pub(crate) fn sync_wind_sea(&mut self, focus: Location, gravity: f64) {
+        let wind = self.debris.flow.wind();
+        if wind.speed <= 1e-4 {
+            if !self.wind_sea.is_calm() || self.wind_sea.lee.is_some() {
+                self.wind_sea = oxel_sea::wind_sea::WindSea::default();
+            }
+            return;
+        }
+        // Check all wet tiles for a qualifying water depth before building any wave spectrum or
+        // lee grid; dry maps keep an empty calm state with zero ongoing cost.
+        let water_level = self.map.patches.iter().filter(|t| t.wet).find_map(|t| {
+            t.data
+                .iter()
+                .find(|c| c.env.water.depth > 0.05)
+                .map(|c| c.env.water.bed + c.env.water.depth)
+        });
+        let Some(ref_level) = water_level else {
+            if !self.wind_sea.is_calm() || self.wind_sea.lee.is_some() {
+                self.wind_sea = oxel_sea::wind_sea::WindSea::default();
+            }
+            return;
+        };
+        let fetch = self.map.site.fetch();
+        let g = gravity.max(1e-3);
+        let changed = (self.wind_sea.wind_mps - wind.speed).abs() > 1e-4
+            || (self.wind_sea.towards - wind.towards).abs() > 1e-4
+            || (self.wind_sea.fetch_m - fetch).abs() > 1e-3
+            || (self.wind_sea.gravity - g).abs() > 1e-4;
+        if changed {
+            let old_lee = self.wind_sea.lee.take();
+            self.wind_sea = self.wind_sea.rebuild_preserving_phase(
+                wind.speed,
+                wind.towards,
+                fetch,
+                g,
+                focus,
+                self.trace.time,
+            );
+            if wind.speed > 0.1 {
+                self.wind_sea.lee = old_lee;
+            }
+        }
+        if wind.speed <= 0.1 {
+            self.wind_sea.lee = None;
+            return;
+        }
+        let dir = self.wind_sea.wind_dir;
+        let needs_lee = match &self.wind_sea.lee {
+            None => true,
+            Some(lee) => {
+                let half = 0.5 * lee.side as f64 * lee.spacing_m;
+                let centre = lee.origin.translated([half, 0., half]);
+                let [dx, _, dz] = focus.relative_to(centre);
+                let turned = lee.wind_dir[0] * dir[0] + lee.wind_dir[1] * dir[1] < 0.9986;
+                dx.hypot(dz) > 48. || turned
+            }
+        };
+        if needs_lee {
+            self.lee_stamp = self.lee_stamp.wrapping_add(1);
+            let site = &self.map.site;
+            let lee = oxel_sea::wind_sea::LeeMap::build(focus, dir, self.lee_stamp, |p| {
+                let col = site.column(p.cell);
+                if col.water_level.is_some_and(|wl| col.height < wl) {
+                    0.
+                } else {
+                    (col.height - ref_level).max(0.) + 18. * col.crowns
+                }
+            });
+            self.wind_sea.lee = Some(std::sync::Arc::new(lee));
+        }
+    }
+    /// Background fetch-limited wind wave at world `at`. Zero cost when calm or dry.
+    pub(crate) fn wind_wave_at(&self, at: Location) -> ground::Wave {
+        if self.wind_sea.active == 0 {
+            return ground::Wave::default();
+        }
+        let depth = self.map.sample(at).water;
+        if depth <= 1e-4 {
+            return ground::Wave::default();
+        }
+        let gust = (1. + 0.35 * self.debris.flow.gust_along(at)).clamp(0.35, 1.75);
+        self.wind_sea.eval(at, self.trace.time, depth, gust)
     }
     /// The pickup has gone somewhere else.
     pub fn leave_water(&mut self) {
@@ -368,16 +503,7 @@ impl Coupling {
     }
     /// Whether there is water near a tile.
     pub(crate) fn wet_around(&self, key: Key) -> bool {
-        // Many bodies ask, each for its own place, and a land has thousands of tiles.
-        (-3..=3).any(|x| {
-            (-3..=3).any(|z| {
-                self.map
-                    .ids
-                    .get(&add(key, x, z))
-                    .map(|&i| &self.map.patches[i])
-                    .is_some_and(|t| t.active && t.wet)
-            })
-        })
+        self.map.wet_around(key)
     }
     /// The order of holders still breaks ties. The index only finds a
     /// vehicle's own entry. No outside guest can change it during the batch.
@@ -391,7 +517,7 @@ impl Coupling {
                     .enumerate()
                     .map(|(i, h)| (h.first, i)),
             );
-            self.unheld = Some(!self.map.patches.iter().any(|t| t.contacted));
+            self.unheld = Some(self.fleet.start(&self.map));
             #[cfg(test)]
             {
                 self.searched += self.map.patches.len();
@@ -399,13 +525,28 @@ impl Coupling {
         }
     }
     pub(crate) fn water_contact(&mut self, tile: usize) {
-        self.map.patches[tile].contacted = true;
-        if let Some(unheld) = &mut self.unheld {
+        let t = &mut self.map.patches[tile];
+        if !std::mem::replace(&mut t.contacted, true)
+            && let Some(unheld) = &mut self.unheld
+        {
             *unheld = false;
+            self.fleet.contact(t.key, tile);
         }
     }
     pub(crate) fn end_vehicles(&mut self) {
         self.unheld = None;
+    }
+    fn contact_tiles(&mut self, first: usize) {
+        let slot = self.unheld.and_then(|_| self.slots.get(&first).copied());
+        self.fleet.select(&self.map, slot);
+        #[cfg(test)]
+        {
+            self.searched += if slot.is_some() {
+                self.fleet.tiles.len()
+            } else {
+                self.map.patches.len()
+            };
+        }
     }
     /// Lets go of the water that the vehicle whose turn it is held back in its last step.
     fn begin_pass(&mut self) {
@@ -415,11 +556,11 @@ impl Coupling {
         if self.unheld == Some(true) {
             return;
         }
-        #[cfg(test)]
-        {
-            self.searched += self.map.patches.len();
-        }
         let party = self.party;
+        if self.unheld.is_some() {
+            self.fleet.release(&mut self.map);
+        }
+        self.contact_tiles(party);
         let Atlas {
             patches,
             floats,
@@ -427,19 +568,28 @@ impl Coupling {
             serial,
             ..
         } = &mut self.map;
-        let shared = holders.iter().any(|h| h.first != party);
-        for t in patches {
-            if !std::mem::take(&mut t.contacted) {
-                continue;
+        // In a world without a pickup the initial pass has no holder.
+        // Only empty contact flags can change, regardless of who is nearest.
+        let missing = if self.unheld.is_some() {
+            !self.slots.contains_key(&party)
+        } else {
+            !holders.iter().any(|h| h.first == party)
+        };
+        if !holders.is_empty() && missing {
+            for &k in &self.fleet.tiles {
+                pressure::check_contact(&mut patches[k]);
             }
+            return;
+        }
+        for j in 0..self.fleet.tiles.len() {
+            let t = &mut patches[self.fleet.tiles[j]];
+            let holders = self.fleet.holders(t.key, holders);
+            let shared = holders.iter().any(|h| h.first != party);
             let mut changed = CellMask::default();
             for i in 0..t.data.len() {
                 let c = &t.data[i].env;
                 let held = [c.displacement, c.previous_displacement];
                 if held == [0.; 2] {
-                    continue;
-                }
-                if shared && owner(holders, t.point(i)) != party {
                     continue;
                 }
                 // What floats stays where its own turn has put it.
@@ -452,7 +602,7 @@ impl Coupling {
                     None
                 };
                 let depth = float.map_or(0., |f| f.depth);
-                if held == [depth; 2] {
+                if held == [depth; 2] || shared && !self.fleet.owns(holders, t.point(i), party) {
                     continue;
                 }
                 changed.mark_block(i, t.level);
@@ -461,10 +611,10 @@ impl Coupling {
                 c.displacement = depth;
                 c.displacement_level_m = float.map(|f| f.level);
             }
-            t.contacted = t
-                .data
-                .iter()
-                .any(|c| c.env.displacement != 0. || c.env.previous_displacement != 0.);
+            pressure::check_contact(t);
+            if !t.contacted {
+                self.fleet.forget(t.key);
+            }
             if changed.any() {
                 t.touch_water(*serial, changed);
             }
@@ -521,9 +671,8 @@ impl Coupling {
             self.let_go(h.first);
         }
     }
-    /// Get finer cells for a contact with loose ground, and for as much around
-    /// it as it pushes up. Firm ground has nothing finer to show.
-    fn split_ground(&mut self, c: &Contact, centre: Location, [fx, fz]: [f64; 2]) {
+    /// A contact on firm or kneaded ground uses the whole solver cell.
+    fn pitch_for(&self, c: &Contact, centre: Location, [fx, fz]: [f64; 2]) -> Split {
         let half = [0.5 * c.width, 0.5 * c.length];
         let (mut loose, mut kneaded) = (false, false);
         for [u, v] in [[0., 0.], [1., 1.], [1., -1.], [-1., 1.], [-1., -1.]] {
@@ -539,11 +688,15 @@ impl Coupling {
             // where it should get through.
             kneaded |= c.wheel.is_some() && ground.env.snow_depth <= 0. && ground.is_soaked();
         }
-        self.grid = if loose && !kneaded {
+        if loose && !kneaded {
             self.map.split
         } else {
             Split(0)
-        };
+        }
+    }
+    /// Refine the footprint and its shoulders only when it takes its turn.
+    fn split_ground(&mut self, c: &Contact, centre: Location, [fx, fz]: [f64; 2]) {
+        let half = [0.5 * c.width, 0.5 * c.length];
         if self.grid.0 == 0 {
             return;
         }
@@ -559,74 +712,47 @@ impl Coupling {
     fn spot_at(&self, p: Location) -> Option<Spot> {
         self.spot(self.grid.at(p))
     }
-    /// A moving tread integrates to one normal load, with first moment at the
-    /// contact centre. Quadrature is bilinearly distributed to four centres.
-    fn stencil(&mut self, c: &Contact, wheel: &Rolling, tread: Option<&Tread>) -> [f64; 2] {
-        /// Samples along each side of a footprint, at most.
-        const BINS: f64 = 12.;
+    fn direction(c: &Contact) -> [f64; 2] {
         let d = c.forward[0].hypot(c.forward[2]);
         let (fx, fz) = if d > 1e-12 {
             (c.forward[0] / d, c.forward[2] / d)
         } else {
             (0., 1.)
         };
+        [fx, fz]
+    }
+
+    #[cfg(test)]
+    fn stencil(&mut self, c: &Contact, wheel: &Rolling, tread: Option<&Tread>) -> [f64; 2] {
+        self.set_print(c, wheel, tread, None)
+    }
+
+    fn set_print(
+        &mut self,
+        c: &Contact,
+        wheel: &Rolling,
+        tread: Option<&Tread>,
+        prepared: Option<&mut dry::Print>,
+    ) -> [f64; 2] {
         let centre = self.origin.translated(c.point);
+        let [fx, fz] = Self::direction(c);
+        self.grid = self.pitch_for(c, centre, [fx, fz]);
         self.split_ground(c, centre, [fx, fz]);
-        let (grid, pitch) = (self.grid, self.grid.pitch());
-        let reach = (0.5 * c.width.hypot(c.length) / pitch).ceil() as i128 + 2;
-        let wide = 2 * reach + 1;
-        let first = grid.at(centre).map(|k| k - reach);
-        let reached = &mut self.reached;
-        reached.clear();
-        reached.resize((wide * wide) as usize, Bearing::default());
-        // A sample of a wide footprint stands for several cells.
-        let [across, along] = [c.width, c.length].map(|v| (v / BINS / pitch).ceil().max(1.));
-        let part = 1. / (across * along);
-        let step = [c.width, c.length].map(|v| v / BINS);
-        wheel.footprint(c, pitch, tread, |a, b, share, area| {
-            for n in 0..(across * along) as usize {
-                let (i, j) = (n % across as usize, n / across as usize);
-                let a = a + if across > 1. {
-                    ((i as f64 + 0.5) / across - 0.5) * step[0]
-                } else {
-                    0.
-                };
-                let b = b + if along > 1. {
-                    ((j as f64 + 0.5) / along - 0.5) * step[1]
-                } else {
-                    0.
-                };
-                let p = centre.translated([
-                    a * fz + b * fx - pitch / 2.,
-                    0.,
-                    b * fz - a * fx - pitch / 2.,
-                ]);
-                let k = grid.at(p);
-                let inside = |axis: usize| {
-                    let sub = (k[axis] - (p.cell[axis] << grid.0)) as f64;
-                    (p.local[2 * axis] - sub * pitch) / pitch
-                };
-                let (x, z) = (inside(0), inside(1));
-                for (dx, dz, u) in [
-                    (0, 0, (1. - x) * (1. - z)),
-                    (1, 0, x * (1. - z)),
-                    (0, 1, (1. - x) * z),
-                    (1, 1, x * z),
-                ] {
-                    if u <= 0. {
-                        continue;
-                    }
-                    let key = add(k, dx, dz);
-                    let v = &mut reached[(key[0] - first[0] + wide * (key[1] - first[1])) as usize];
-                    v.key = key;
-                    v.share += u * share * part;
-                    v.area += u * area * part;
-                }
-            }
-        });
-        self.footprint.clear();
-        self.footprint
-            .extend(reached.iter().filter(|v| v.area > 0. || v.share > 0.));
+        // The pitch is the only input read from the ground. If another
+        // wheel changed it, rasterize again on the live grid.
+        if let Some(print) = prepared.filter(|p| p.grid == self.grid) {
+            std::mem::swap(&mut self.footprint, &mut print.cells);
+        } else {
+            dry::draw(
+                c,
+                wheel,
+                tread,
+                centre,
+                self.grid,
+                &mut self.reached,
+                &mut self.footprint,
+            );
+        }
         [fz, -fx]
     }
     /// Bring the leaves under the footprint up to date before they change.
@@ -709,6 +835,7 @@ impl Coupling {
                 area,
                 [travel[0], travel[2]],
                 now,
+                &self.soil,
             );
             cell.env.squeeze_into(depth, snow.snow_density);
             cell.sync();
@@ -732,8 +859,7 @@ fn plate(s: Strength) -> ground::Strength {
 
 impl Coupling {
     /// The loose soil at a place and the rock under it. None on a road or snow.
-    fn soil(&self, x: f64, z: f64) -> Option<(Layer, [f64; 2])> {
-        let s = self.map.sample(self.origin.translated([x, 0., z]));
+    fn soil(s: TerrainSample) -> Option<(Layer, [f64; 2])> {
         if matches!(s.dominant(), Material::Asphalt | Material::Snow) {
             return None;
         }
@@ -743,12 +869,108 @@ impl Coupling {
                 soil: s.soil,
                 moisture: s.moisture,
                 compaction: s.compaction,
+                firmness: s.firmness,
                 rut: s.rut,
                 passes: s.passes,
                 ..Default::default()
             },
             s.substrate,
         ))
+    }
+    fn loaded_cell(&self, c: &GroundCell, pressure: f64, width: f64) -> f64 {
+        #[cfg(feature = "work")]
+        oxel_vehicle::work::CELLS.add(1);
+        c.env.water.bed
+            - if c.env.snow_depth > 0.004 {
+                c.env
+                    .snow_with(self.map.now, &self.soil.snow_age, &self.soil.snow_bonds)
+                    .sinks_with(
+                        pressure,
+                        width,
+                        &self.soil.snow_press,
+                        &self.soil.snow_bonds,
+                    )
+            } else {
+                c.layer
+                    .slurry_yield_with(pressure, width, &self.soil.bearing)
+            }
+    }
+    fn wheel_sample(&self, x: f64, z: f64) -> TerrainSample {
+        #[cfg(feature = "work")]
+        oxel_vehicle::work::SAMPLES.add(1);
+        self.map.sample(self.origin.translated([x, 0., z]))
+    }
+    fn surface(s: TerrainSample) -> ground::Surface {
+        ground::Surface {
+            height: s.height,
+            normal: s.normal,
+            material: s.dominant() as u32,
+            moisture: s.moisture,
+            compaction: s.compaction,
+            soil_depth: s.overburden,
+            snow_depth: s.snow,
+            snow_density: s.snow_density,
+            water_depth: s.water,
+            water_velocity: s.flow,
+        }
+    }
+    fn wheel_bed(&self, s: TerrainSample, width: f64) -> Option<rig::rigid::bed::Bed> {
+        let (soil, substrate) = Self::soil(s)?;
+        // The absolute elevation of this column plays no part in bearing.
+        let stamp = crate::sunk::Plate {
+            layer: Layer { bed: 0., ..soil },
+            substrate,
+            width,
+            thin: self.marks.thin,
+        };
+        crate::sunk::fit(stamp, &self.soil, || self.fit_bed(soil, substrate, width))
+    }
+    fn fit_bed(
+        &self,
+        soil: Layer,
+        substrate: [f64; 2],
+        width: f64,
+    ) -> Option<rig::rigid::bed::Bed> {
+        use rig::rigid::{PLATE_PRESSURES, bed::Bed};
+        // Mud with its pores full runs back behind the wheel. No wheel has been
+        // measured in it here, and the law for solid ground stops a pickup dead.
+        if soil.slurry() > 0.5 {
+            return None;
+        }
+        // The wheel takes multi-pass rut growth into account itself, so cap passes at 1
+        // for single-pass plate sinkage; any rut already in the bed ahead of the tyre
+        // was left by an earlier pass and counts as a completed pass for remoulding.
+        let first = Layer {
+            passes: if soil.rut > 0. && soil.passes > 0. {
+                1.
+            } else {
+                0.
+            },
+            ..soil
+        };
+        let plates = PLATE_PRESSURES
+            .map(|p| plate(self.marks.strength(&first, p, width, substrate, &self.soil)));
+        #[cfg(feature = "work")]
+        oxel_vehicle::work::PLATES.add(PLATE_PRESSURES.len());
+        // The cone test precedes the pass. Packing in the rut itself
+        // already enters through the depth left by earlier wheels.
+        let sand = soil.dry_sand();
+        let loose = soil.loose_depth();
+        let packed = (loose - soil.depth() - soil.rut).max(0.);
+        Some(Bed {
+            rut: soil.rut,
+            sand,
+            // Yuma sand at 1590 and 1610 kg/m³, about 8 and 12.6 psi/in
+            // (Turnage 1972, plate 6 and Smith and Turnage 1975, table II).
+            // Full packing removes 1/16 of the loose volume.
+            packing: if loose > 0. {
+                // Use the sand law only where sand forms the majority of the bed.
+                ((sand - 0.5) / 0.4).clamp(0., 1.) * (packed / (0.0125 * loose)).min(1.)
+            } else {
+                0.
+            },
+            ..Bed::from_plates(PLATE_PRESSURES, plates)?
+        })
     }
     /// How far down in m the rubber can still push a cell, since it pushes the ground
     /// no lower than it is itself. The tyre stands on the ground as `height` has it,
@@ -774,7 +996,7 @@ impl Coupling {
         if c.wheel.is_none() || idle || pace < self.marks.rests {
             return;
         }
-        let (lug, open) = wheel.tyre.tread();
+        let (lug, open) = wheel.size.tread(wheel.tyre);
         // A nearly unloaded tyre skims over the surface.
         let load = (c.normal_load / 1000.).min(1.);
         // Between a shoulder that bears and the middle of the tread the lugs
@@ -858,7 +1080,14 @@ impl Coupling {
                 (
                     [0.; 4],
                     [0.; 4],
-                    take_snow(cell, depth, [lugs, covered / area, carried], area, now),
+                    take_snow(
+                        cell,
+                        depth,
+                        [lugs, covered / area, carried, 1. - bare],
+                        area,
+                        now,
+                        &self.soil,
+                    ),
                 )
             } else {
                 (
@@ -1164,7 +1393,14 @@ impl Coupling {
         }
         if spoil.snow.snow_kg > 0. {
             let drift = std::array::from_fn(|k| spoil.drift[k] / spoil.snow.snow_kg + at[2 * k]);
-            crate::cargo::deposit_snow(&mut tile.data[i], &spoil.snow, area, drift, now);
+            crate::cargo::deposit_snow(
+                &mut tile.data[i],
+                &spoil.snow,
+                area,
+                drift,
+                now,
+                &self.soil,
+            );
             asleep |= !tile.snow_active;
             tile.disturb_snow(i);
         }
@@ -1215,7 +1451,9 @@ impl Coupling {
                 self.murk.rolled(i, f.rolled_m3);
             }
         }
-        if f.drag_ns > 0. || f.entry_ns > 0. || f.tread_ns > 0. {
+        if self.map.water.detail != crate::WaterDetail::Off
+            && (f.drag_ns > 0. || f.entry_ns > 0. || f.tread_ns > 0.)
+        {
             // A tyre can leave an active wake when the player departs.
             let p = self.origin.translated(r.position);
             if let Some((k, i)) = self.map.index(p.cell) {
@@ -1262,9 +1500,10 @@ pub(crate) fn plunge(
     pool: &mut impl SplashDomain,
 ) -> Plunge {
     let mut f = if let Some((t, spin)) = tread {
+        let open = 1. - r.coverage.clamp(0., 1.);
         let opening = |j: usize, i: usize| {
             let c = &t.cells[j * t.across + i];
-            f64::from((c.recess_m - c.depth_m).max(0.))
+            f64::from(c.recess_m.max(0.)) * open
         };
         water::immerse_tread(
             *r,
@@ -1285,6 +1524,60 @@ pub(crate) fn plunge(
     (f, air)
 }
 
+fn sound(c: &Contact) -> bool {
+    // A load that is not a number would spread through the whole bed.
+    let sound = [c.dt, c.normal_load, c.pressure, c.length, c.width]
+        .iter()
+        .chain(&c.point)
+        .chain(&c.impulse)
+        .chain(&c.normal)
+        .chain(&c.forward)
+        .all(|v| v.is_finite());
+    sound && c.dt > 0. && c.normal_load > 0.
+}
+
+impl Coupling {
+    fn count_contact(&mut self, c: &Contact, wet: Option<bool>) -> [f64; 2] {
+        let normal = c
+            .impulse
+            .iter()
+            .zip(c.normal)
+            .map(|(j, n)| j * n)
+            .sum::<f64>();
+        let tangent = [
+            c.impulse[0] - normal * c.normal[0],
+            c.impulse[2] - normal * c.normal[2],
+        ];
+        // Include support from intact rock, pavement, snow and unyielded
+        // soil. Transfer only the resolved moving fraction out of the bed.
+        for k in 0..3 {
+            self.trace.ground_impulse_ns[k] += c.impulse[k];
+            self.trace.ground_normal_ns[k] += normal * c.normal[k];
+        }
+        for j in 0..2 {
+            self.trace.substrate_ns[j] += c.impulse[2 * j];
+        }
+        if c.wheel.is_some() {
+            self.trace.tyre_work_j += c.work;
+            self.trace.dry_contacts += 1;
+            if c.target_sinkage.is_some() {
+                self.trace.dry_ns += tangent[0].hypot(tangent[1]);
+                if wet.unwrap_or_else(|| {
+                    self.map
+                        .full(self.origin.translated(c.point).cell)
+                        .env
+                        .water
+                        .depth
+                        > 0.
+                }) {
+                    self.trace.wet_contacts += 1;
+                }
+            }
+        }
+        tangent
+    }
+}
+
 impl Ground for Coupling {
     fn gravity(&self) -> f64 {
         self.gravity
@@ -1296,14 +1589,9 @@ impl Ground for Coupling {
         self.map.height(self.origin.translated([x, 0., z]))
     }
     fn loaded(&self, x: f64, z: f64, pressure: f64, width: f64) -> f64 {
-        let height = |c: &GroundCell| {
-            c.env.water.bed
-                - if c.env.snow_depth > 0.004 {
-                    c.env.snow(self.map.now).sinks(pressure, width)
-                } else {
-                    c.layer.slurry_yield(pressure, width)
-                }
-        };
+        #[cfg(feature = "work")]
+        oxel_vehicle::work::HEIGHTS.add(1);
+        let height = |c: &GroundCell| self.loaded_cell(c, pressure, width);
         self.map.mix(
             self.map.weather.as_ref(),
             self.origin.translated([x, 0., z]),
@@ -1318,23 +1606,15 @@ impl Ground for Coupling {
         )
     }
     fn sample(&self, x: f64, z: f64) -> ground::Surface {
-        let s = self.map.sample(self.origin.translated([x, 0., z]));
-        ground::Surface {
-            height: s.height,
-            normal: s.normal,
-            material: s.dominant() as u32,
-            moisture: s.moisture,
-            compaction: s.compaction,
-            soil_depth: s.overburden,
-            snow_depth: s.snow,
-            snow_density: s.snow_density,
-            water_depth: s.water,
-            water_velocity: s.flow,
-        }
+        let s = self.wheel_sample(x, z);
+        Self::surface(s)
     }
     fn strength(&self, x: f64, z: f64, pressure: f64, width: f64) -> Option<ground::Strength> {
-        let (l, substrate) = self.soil(x, z)?;
-        Some(plate(self.marks.strength(&l, pressure, width, substrate)))
+        let (l, substrate) = Self::soil(self.wheel_sample(x, z))?;
+        Some(plate(
+            self.marks
+                .strength(&l, pressure, width, substrate, &self.soil),
+        ))
     }
     fn apply(&mut self, c: Contact) {
         // What a guest rolls is smooth, unless it says more.
@@ -1353,6 +1633,9 @@ impl Ground for Coupling {
         self.map.imprints.pause(false);
     }
     fn stir(&mut self, point: [f64; 3], impulse: [f64; 3]) -> [f64; 3] {
+        if self.map.water.detail == crate::WaterDetail::Off {
+            return [0.; 3];
+        }
         let at = self.origin.translated(point);
         let Some((t, i)) = self
             .map
@@ -1363,6 +1646,7 @@ impl Ground for Coupling {
         };
         let tile = &mut self.map.patches[t];
         let area = tile.area();
+        let old = tile.data[i].env.water;
         let [x, z] = tile.data[i].env.add_impulse(area, [impulse[0], impulse[2]]);
         if x != 0. || z != 0. {
             tile.stir_cell(self.map.serial, i);
@@ -1370,7 +1654,15 @@ impl Ground for Coupling {
             // What runs off from here goes on when whoever made it has left, in
             // cells as wide as other waves get. Too little for a wave wakes nobody.
             let w = &tile.data[i].env.water;
-            if crate::dynamics::carries_wave(w.depth, w.vx.hypot(w.vz), tile.far, || {
+            // A stationary tyre can take momentum from a quiet current.
+            // Judge the disturbance by the change it made, not the
+            // whole current. A moving tread also wakes its footprint in book.
+            let speed = if tile.pace.trail.free {
+                (w.vx - old.vx).hypot(w.vz - old.vz)
+            } else {
+                w.vx.hypot(w.vz)
+            };
+            if crate::dynamics::carries_wave(w.depth, speed, tile.far, || {
                 crate::dynamics::falls(tile, i, |_, _| true)
             }) {
                 self.map.replan |= tile.rouse();
@@ -1410,6 +1702,9 @@ impl Ground for Coupling {
             .breathe(self.origin, at, velocity, air_m3, largest_m);
     }
     fn froth(&mut self, from: [f64; 3], to: [f64; 3], radius: f64, froth: Froth) {
+        if self.map.water.detail == crate::WaterDetail::Off {
+            return;
+        }
         self.foam.add(
             self.origin.translated(from),
             self.origin.translated(to),
@@ -1418,13 +1713,31 @@ impl Ground for Coupling {
         );
     }
     fn waves(&mut self) -> Option<&mut dyn ground::Waves> {
+        if self.map.water.detail == crate::WaterDetail::Off {
+            return None;
+        }
         Some(&mut self.swell)
     }
     fn wave(&self, x: f64, z: f64) -> ground::Wave {
-        if self.swell.is_empty() {
-            return Default::default();
+        let at = self.origin.translated([x, 0., z]);
+        let mut w = if self.swell.is_empty() {
+            ground::Wave::default()
+        } else {
+            self.swell.at(at)
+        };
+        if self.wind_sea.active > 0 {
+            let ww = self.wind_wave_at(at);
+            w.height += ww.height;
+            w.slope[0] += ww.slope[0];
+            w.slope[1] += ww.slope[1];
+            w.velocity[0] += ww.velocity[0];
+            w.velocity[1] += ww.velocity[1];
+            w.velocity[2] += ww.velocity[2];
         }
-        self.swell.at(self.origin.translated([x, 0., z]))
+        w
+    }
+    fn wind_wave(&self, x: f64, z: f64) -> ground::Wave {
+        self.wind_wave_at(self.origin.translated([x, 0., z]))
     }
     fn peel(&mut self, jet: &ground::Jet) -> [f64; 3] {
         crate::jet::peel(self, jet)
@@ -1434,6 +1747,23 @@ impl Ground for Coupling {
     }
 }
 impl Road for Coupling {
+    fn chassis(&self, x: f64, z: f64) -> ground::Surface {
+        let (height, normal, snow_depth) = self.map.chassis(self.origin.translated([x, 0., z]));
+        ground::Surface {
+            height,
+            normal,
+            snow_depth,
+            ..Default::default()
+        }
+    }
+    fn in_air(&self, hub: [f64; 3], reach: f64) -> bool {
+        self.map.in_air(self.origin.translated(hub), reach)
+    }
+    fn support(&mut self, v: &rig::Vehicle) {
+        if self.guest.is_some() {
+            self.support_on_return(v);
+        }
+    }
     fn revision(&self) -> u64 {
         // A later guest can still disturb a tile during this tick.
         self.map.serial.saturating_sub(1)
@@ -1447,15 +1777,19 @@ impl Road for Coupling {
             at: self.origin.translated(vehicle.position),
             tick: self.trace.tick,
         };
-        let holders = &mut self.map.holders;
+        let holders = &self.map.holders;
         let slot = if self.unheld.is_some() {
-            *self.slots.entry(vehicle.first).or_insert(holders.len())
+            let slot = *self.slots.entry(vehicle.first).or_insert(holders.len());
+            self.fleet
+                .moved(&self.map, slot, crate::atlas::tile(holder.at.cell));
+            slot
         } else {
             holders
                 .iter()
                 .position(|h| h.first == vehicle.first)
                 .unwrap_or(holders.len())
         };
+        let holders = &mut self.map.holders;
         if let Some(known) = holders.get_mut(slot) {
             *known = holder;
         } else {
@@ -1468,6 +1802,9 @@ impl Road for Coupling {
             [self.elapsed + 0.5 * dt, dt],
             &mut self.trace,
         );
+    }
+    fn traffic<T: Send>(&self, entries: &mut [T], run: impl Fn(&Self, &mut T) + Sync) {
+        crate::workers::each(entries, 1, |_, e| run(self, e));
     }
     fn wheels<T: Send, const N: usize>(&self, find: impl Fn(&Self, usize) -> T + Sync) -> [T; N] {
         crate::workers::few(|i| crate::sunk::look(|| find(self, i)))
@@ -1482,31 +1819,35 @@ impl Road for Coupling {
         meet: impl Fn(&mut dyn Road, usize) -> T + Sync,
     ) -> [T; N] {
         self.begin_wheels(first, dt);
-        // A guest used to meet the columns through a borrowed road, in order.
-        // Keep that order even when it lends its wheels for the contact search.
-        if self.guest.is_some() {
+        // Independent wheels can sample together. The wake is committed
+        // in wheel order, including a guest's probes of an earlier wake.
+        // Stage wet reads even on one core so the saved edit counts agree.
+        if self.guest.is_some() && !self.wet_near {
             return std::array::from_fn(|i| meet(self, i));
         }
         crate::wade::all(self, first, meet)
     }
     fn gravel_d50(&self, x: f64, z: f64) -> f64 {
-        let s = self.map.sample(self.origin.translated([x, 0., z]));
+        let s = self.wheel_sample(x, z);
         s.gravel_d50()
     }
     fn mineral_density(&self) -> [f64; 4] {
         oxel_soil::BULK_DENSITY
     }
     fn loading(&self, x: f64, z: f64, pressure: f64, width: f64) -> f64 {
+        let soil = self.soil;
         self.map.bilinear(self.origin.translated([x, 0., z]), |c| {
             if c.env.snow_depth > 0.004 {
-                c.env.snow(self.map.now).gives(pressure, width)[1]
+                c.env
+                    .snow_with(self.map.now, &soil.snow_age, &soil.snow_bonds)
+                    .gives_with(pressure, width, &soil.snow_press, &soil.snow_bonds)[1]
             } else {
                 0.
             }
         })
     }
     fn mineral_fractions(&self, x: f64, z: f64) -> Option<[f64; 4]> {
-        let s = self.map.sample(self.origin.translated([x, 0., z]));
+        let s = self.wheel_sample(x, z);
         Some(if s.snow > 0.004 || s.overburden <= 0. || s.asphalt > 0.5 {
             [0.; 4]
         } else {
@@ -1517,49 +1858,100 @@ impl Road for Coupling {
         self.cargo(r)
     }
     fn bed(&self, x: f64, z: f64, width: f64) -> Option<rig::rigid::bed::Bed> {
-        use rig::rigid::{PLATE_PRESSURES, bed::Bed};
-        let (soil, substrate) = self.soil(x, z)?;
-        // Mud with its pores full runs back behind the wheel. No wheel has been
-        // measured in it here, and the law for solid ground stops a pickup dead.
-        if soil.slurry() > 0.5 {
-            return None;
-        }
-        // The wheel takes the rut into account itself.
-        let first = Layer { passes: 0., ..soil };
-        let plates =
-            PLATE_PRESSURES.map(|p| plate(self.marks.strength(&first, p, width, substrate)));
-        // The cone test precedes the pass. Packing in the rut itself
-        // already enters through the depth left by earlier wheels.
-        let sand = soil.dry_sand();
-        let loose = soil.loose_depth();
-        let packed = (loose - soil.depth() - soil.rut).max(0.);
-        Some(Bed {
-            rut: soil.rut,
-            sand,
-            // Yuma sand at 1590 and 1610 kg/m³, about 8 and 12.6 psi/in
-            // (Turnage 1972, plate 6 and Smith and Turnage 1975, table II).
-            // Full packing removes 1/16 of the loose volume.
-            packing: if loose > 0. {
-                // Use the sand law only where sand forms the majority of the bed.
-                ((sand - 0.5) / 0.4).clamp(0., 1.) * (packed / (0.0125 * loose)).min(1.)
+        #[cfg(feature = "work")]
+        oxel_vehicle::work::BEDS.add(1);
+        self.wheel_bed(self.wheel_sample(x, z), width)
+    }
+    fn coarse(
+        &self,
+        x: f64,
+        z: f64,
+        pressure: f64,
+        width: f64,
+    ) -> (ground::Surface, Option<rig::rigid::bed::Bed>, f64, f64) {
+        let point = self.origin.translated([x, 0., z]);
+        let soil = &self.soil;
+        // Adjacent columns under the same snowpack have the same
+        // pressure integral. Reuse it only within this axle reading.
+        let mut previous = None;
+        let (s, height, work) = self.map.coarse(point, |c| {
+            if c.env.snow_depth > 0.004 {
+                let snow = c
+                    .env
+                    .snow_with(self.map.now, &soil.snow_age, &soil.snow_bonds);
+                let [sink, work] = match previous {
+                    Some((pack, result)) if pack == snow => result,
+                    _ => {
+                        let result =
+                            snow.gives_with(pressure, width, &soil.snow_press, &soil.snow_bonds);
+                        previous = Some((snow, result));
+                        result
+                    }
+                };
+                [c.env.water.bed - sink, work]
             } else {
-                0.
-            },
-            ..Bed::from_plates(PLATE_PRESSURES, plates)?
-        })
+                [self.loaded_cell(c, pressure, width), 0.]
+            }
+        });
+        (Self::surface(s), self.wheel_bed(s, width), height, work)
+    }
+    fn pavement(&mut self, c: Contact) {
+        self.count_contact(&c, Some(false));
+    }
+    fn track(&mut self, c: Contact) {
+        self.leave_track(c);
+    }
+    fn tracks(&mut self, prints: &mut dyn Iterator<Item = (Contact, bool)>) {
+        self.leave_tracks(prints);
+    }
+    fn contacts(
+        &mut self,
+        vehicle: &mut rig::Vehicle,
+        send: impl FnOnce(&mut rig::Vehicle, &mut Self),
+    ) {
+        if self.guest.is_none() {
+            return send(vehicle, self);
+        }
+        self.collect_contacts(vehicle, send);
     }
     fn roll(&mut self, c: Contact, wheel: Rolling, tread: Option<&Tread>) {
-        // A load that is not a number would spread through the whole bed.
-        let sound = [c.dt, c.normal_load, c.pressure, c.length, c.width]
-            .iter()
-            .chain(&c.point)
-            .chain(&c.impulse)
-            .chain(&c.normal)
-            .chain(&c.forward)
-            .all(|v| v.is_finite());
-        if !sound || c.dt <= 0. || c.normal_load <= 0. {
+        if !sound(&c) {
             return;
         }
+        if self.dry.collect {
+            self.dry.add(c, wheel, tread.is_some());
+            return;
+        }
+        self.press_print(c, wheel, tread, None);
+    }
+    fn immerse_tread(&mut self, r: Immersion, tread: &Tread, spin: f64) -> Reaction {
+        self.immersion_pass(r, Some((tread, spin)))
+    }
+    fn oncoming_water(&mut self, r: Immersion) -> [f64; 2] {
+        if self.wet_near {
+            water::oncoming(&r, self)
+        } else {
+            [0.; 2]
+        }
+    }
+    fn finish_immersion(&mut self, vehicle: &rig::Vehicle, dt: f64) -> Reaction {
+        if self.map.water.detail == crate::WaterDetail::Off || self.trace.displaced_m3 == 0. {
+            return Reaction::default();
+        }
+        let (at, first) = (vehicle.position, vehicle.first);
+        self.contact_tiles(first);
+        self.pressure
+            .predict(&self.map, &mut self.fleet, self.origin, at, first, dt)
+    }
+}
+impl Coupling {
+    fn press_print(
+        &mut self,
+        c: Contact,
+        wheel: Rolling,
+        tread: Option<&Tread>,
+        prepared: Option<&mut dry::Print>,
+    ) {
         self.map.imprints.note(
             c,
             wheel,
@@ -1567,56 +1959,23 @@ impl Road for Coupling {
             self.elapsed,
             tread,
         );
-        let normal = c
-            .impulse
-            .iter()
-            .zip(c.normal)
-            .map(|(j, n)| j * n)
-            .sum::<f64>();
-        let tangent = [
-            c.impulse[0] - normal * c.normal[0],
-            c.impulse[2] - normal * c.normal[2],
-        ];
-        // Include support from intact rock, pavement, snow and unyielded
-        // soil. Transfer only the resolved moving fraction out of the bed.
-        for k in 0..3 {
-            self.trace.ground_impulse_ns[k] += c.impulse[k];
-            self.trace.ground_normal_ns[k] += normal * c.normal[k];
-        }
-        for j in 0..2 {
-            self.trace.substrate_ns[j] += c.impulse[2 * j];
-        }
-        if c.wheel.is_some() {
-            self.trace.tyre_work_j += c.work;
-            self.trace.dry_contacts += 1;
-            if c.target_sinkage.is_some() {
-                self.trace.dry_ns += tangent[0].hypot(tangent[1]);
-                if self
-                    .map
-                    .full(self.origin.translated(c.point).cell)
-                    .env
-                    .water
-                    .depth
-                    > 0.
-                {
-                    self.trace.wet_contacts += 1;
-                }
-            }
-        }
-        let axle = self.stencil(&c, &wheel, tread);
+        let tangent = self.count_contact(&c, None);
+        let axle = self.set_print(&c, &wheel, tread, prepared);
         // A hull has no lugs and scrapes as deep as the best of them.
         let lug = if c.wheel.is_some() {
-            wheel.tyre.tread().0
+            wheel.size.tread(wheel.tyre).0
         } else {
             0.028
         };
         let centre = self.origin.translated(c.point);
         self.open_ground();
         let (serial, now) = (self.map.serial, self.map.now + self.elapsed);
-        let marks = self.marks;
+        let (marks, soil_params) = (self.marks, self.soil);
         let mut shoves = std::mem::take(&mut self.shoves);
         let mut footprint = std::mem::take(&mut self.footprint);
         for bearing in &mut footprint {
+            #[cfg(feature = "work")]
+            oxel_vehicle::work::PRESS.add(1);
             let Bearing {
                 key,
                 share: w,
@@ -1629,13 +1988,24 @@ impl Road for Coupling {
             let Some(Spot { sheet: t, cell: i }) = self.spot(key) else {
                 continue;
             };
-            let reach = self.reach(&wheel, Spot { sheet: t, cell: i });
-            let tile = self.map.sheet_mut(t);
-            let area = tile.area();
-            let s = &mut tile.data[i];
+            let s = &self.map.sheet(t).data[i];
             if s.layer.loose_depth() == 0. && s.env.snow_depth == 0. {
                 continue;
             }
+            let on_snow = wheel.on_snow || s.env.snow_depth > 0.004;
+            let reach = if on_snow {
+                None
+            } else if c.wheel.is_none() && c.sinkage > 0. && c.target_sinkage.is_none() {
+                // A chassis impact reports how far the body swept inward.
+                // A boot only supplies pressure. Other bodies can prescribe
+                // a target depth of their own.
+                Some(c.sinkage)
+            } else {
+                self.reach(&wheel, Spot { sheet: t, cell: i })
+            };
+            let tile = self.map.sheet_mut(t);
+            let area = tile.area();
+            let s = &mut tile.data[i];
             let covered = patch.min(area);
             let fraction = covered / area;
             let pressure = c.normal_load * w / covered;
@@ -1646,7 +2016,6 @@ impl Road for Coupling {
             };
             let mut berm = [0.; 4];
             let mut aside = rig::Cargo::default();
-            let on_snow = wheel.on_snow || s.env.snow_depth > 0.004;
             if on_snow {
                 let passes = if c.length > 0. {
                     c.hub_speed.abs() * c.dt / c.length
@@ -1660,15 +2029,30 @@ impl Road for Coupling {
                     passes,
                     dt: c.dt,
                 };
-                bearing.carried = s.env.snow(now).carries(fraction);
-                s.env.press_snow(load, now);
+                bearing.carried = s
+                    .env
+                    .snow_with(now, &soil_params.snow_age, &soil_params.snow_bonds)
+                    .carries_with(fraction, &soil_params.snow_press, &soil_params.snow_bonds);
+                s.env.press_snow_with(
+                    load,
+                    now,
+                    &soil_params.snow_press,
+                    &soil_params.snow_bonds,
+                    &soil_params.snow_age,
+                );
                 // What is left lies under all of the tyre, whose mean pressure squeezes it
                 // out. A single lug only presses its own shape into it.
                 let whole = Press {
                     pascals: pressure.min(c.pressure),
                     ..load
                 };
-                let [ice, density] = s.env.squeeze_snow(whole, now);
+                let [ice, density] = s.env.squeeze_snow_with(
+                    whole,
+                    now,
+                    &soil_params.snow_press,
+                    &soil_params.snow_bonds,
+                    &soil_params.snow_age,
+                );
                 if ice > 0. {
                     aside = rig::Cargo {
                         snow_kg: ice * 1000. * area,
@@ -1691,22 +2075,20 @@ impl Road for Coupling {
                     exposure,
                     dt: c.dt,
                     impulse: tangent.map(|v| v * w * thin),
-                    target_sinkage: c.target_sinkage.or_else(|| {
-                        let share = marks.squeezes(&s.layer, c.width);
-                        // How deep on fresh ground: the rut counts the wheels by itself.
-                        let fresh = Layer {
-                            passes: 0.,
-                            ..s.layer
-                        };
-                        let held = || fresh.strength(share * pressure, c.width).sinkage;
-                        (share < 1.).then(held)
-                    }),
+                    target_sinkage: marks.target_sinkage(
+                        &s.layer,
+                        c.target_sinkage,
+                        c.width,
+                        pressure,
+                        &soil_params,
+                    ),
                 };
-                let rut = s.layer.press_covered(
+                let rut = s.layer.press_covered_with(
                     load,
                     area,
                     thin * c.slip_speed.hypot(c.lateral_speed),
                     fraction,
+                    &soil_params,
                 );
                 // Whatever rubble lay there is pressed onto the ground, unless its
                 // pores are full. Then a wheel kneads the soil as deep as it is
@@ -1743,11 +2125,13 @@ impl Road for Coupling {
                 tile.disturb(i);
             }
             let asleep = std::mem::replace(&mut tile.awake, 1.) <= 0.;
-            let (point, slope) = (tile.point(i), tile.data[i].layer.rest_slope());
+
+            let changed = berm != [0.; 4] || aside.snow_kg > 0.;
+            let displaced = changed.then(|| (tile.point(i), tile.data[i].layer.rest_slope()));
             self.map.replan |= asleep;
-            if berm == [0.; 4] && aside.snow_kg == 0. {
+            let Some((point, slope)) = displaced else {
                 continue;
-            }
+            };
             let arm = point.relative_to(centre);
             let [middle, half] = sides(&c, &wheel);
             let side = arm[0] * axle[0] + arm[2] * axle[1] + middle;
@@ -1784,24 +2168,8 @@ impl Road for Coupling {
         self.dig(c, wheel, axle);
         self.close_ground();
     }
-    fn immerse_tread(&mut self, r: Immersion, tread: &Tread, spin: f64) -> Reaction {
-        self.immersion_pass(r, Some((tread, spin)))
-    }
-    fn oncoming_water(&mut self, r: Immersion) -> [f64; 2] {
-        if self.wet_near {
-            water::oncoming(&r, self)
-        } else {
-            [0.; 2]
-        }
-    }
-    fn finish_immersion(&mut self, vehicle: &rig::Vehicle, dt: f64) -> Reaction {
-        if self.map.water.detail == crate::WaterDetail::Off || self.trace.displaced_m3 == 0. {
-            return Reaction::default();
-        }
-        let (at, first) = (vehicle.position, vehicle.first);
-        self.pressure.predict(&self.map, self.origin, at, first, dt)
-    }
 }
+
 impl WaterDomain for Coupling {
     fn water_cell(&mut self, x: f64, z: f64) -> Option<(&mut Column, f64)> {
         let at = self.origin.translated([x, 0., z]);
@@ -1839,6 +2207,18 @@ mod tests {
     use crate::divide::Scenario;
 
     #[test]
+    fn a_high_corner_at_the_edge_of_an_airborne_wheel_keeps_the_search() {
+        let mut world = Domain::on_test_bed(crate::TestBed::default());
+        let bed = &mut world.bed;
+        let hub = [0., 2., 0.];
+        assert!(bed.in_air(hub, 0.5));
+        let corner = bed.origin.translated([0.5, 0., 0.5]);
+        let (t, i) = bed.map.index(corner.cell).expect("active corner");
+        bed.map.patches[t].data[i].env.water.bed = 2.;
+        assert!(!bed.in_air(hub, 0.5));
+    }
+
+    #[test]
     fn a_turning_rim_wakes_water_even_if_the_hub_is_over_land() {
         let mut world = crate::divide::open(Scenario::Rollover, 42);
         let b = &mut world.bed;
@@ -1873,11 +2253,10 @@ mod tests {
                 }
             }
             for (i, c) in tread.cells.iter_mut().enumerate() {
-                c.recess_m = 0.018;
-                c.depth_m = if blocked || i / tread.across >= 12 {
-                    0.018
-                } else {
+                c.recess_m = if blocked || i / tread.across >= 12 {
                     0.
+                } else {
+                    0.018
                 };
             }
             let q = Immersion {
@@ -2159,7 +2538,7 @@ mod tests {
     #[test]
     fn only_the_contacted_filled_lugs_project_onto_the_bed() {
         let mut w = crate::divide::open(Scenario::ProvingGround, 42);
-        let mut tread = w.tread(0).clone();
+        let tread = w.tread(0).clone();
         let c = Contact {
             wheel: Some(0),
             point: [0.07, 0., 1.26],
@@ -2178,10 +2557,11 @@ mod tests {
         let b = &mut w.bed;
         b.stencil(&c, &wheel, Some(&tread));
         let dry = b.footprint.clone();
-        for v in &mut tread.cells[..32 * tread.across] {
-            v.depth_m = 0.03;
-        }
-        b.stencil(&c, &wheel, Some(&tread));
+        let filled = Rolling {
+            coverage: 1.,
+            ..wheel
+        };
+        b.stencil(&c, &filled, Some(&tread));
         let diff: f64 = b
             .footprint
             .iter()
@@ -2250,6 +2630,28 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn an_empty_borrow_ends_when_a_distant_car_starts() {
+        let mut world = Domain::new_empty(crate::TestBed::default());
+        let b = &mut world.bed;
+        let k = b.map.ensure([0, 0], 0);
+        let mut car = rig::Vehicle {
+            first: 4,
+            ..Default::default()
+        };
+        let dt = 1. / 240.;
+        b.start_vehicles();
+        b.origin = Location::ZERO;
+        b.turns(&car, dt);
+        b.begin_wheels(car.first, dt);
+        b.water_contact(k);
+        car.first = 8;
+        b.origin = Location::at_cell(1024, 0);
+        b.turns(&car, dt);
+        b.begin_wheels(car.first, dt);
+        assert!(!b.map.patches[k].contacted);
+    }
+
     #[test]
     fn disappearing_film_releases_the_last_hull_footprint() {
         let mut w = crate::divide::open(Scenario::ProvingGround, 42);

@@ -1,11 +1,13 @@
 //! Continuous sound. Only the audio thread touches the generators and their delay lines.
 //! The simulation replaces a complete snapshot. A late callback takes the newest one.
+pub mod calls;
 pub mod impacts;
-use crate::{Falloff, Listener, SAMPLE_RATE, spatial_gains};
+use crate::{Falloff, Listener, SAMPLE_RATE, spatial::ear_gains};
 use glam::DVec3;
 
 const RATE: f32 = SAMPLE_RATE as f32;
 const AIR: f32 = 343.;
+const UNDERWATER: f32 = 480.;
 const HISTORY: usize = 65_536;
 pub const REACH: f64 = 300.;
 
@@ -24,6 +26,32 @@ impl Path {
         self.gains != [0.; 2]
     }
 
+    /// Several outlets can share a flight path while differing in
+    /// radiated pressure and whether the outlet is under water.
+    pub fn emitted(mut self, pressure: f32, submerged: bool) -> Self {
+        if !pressure.is_finite() || pressure <= 0. {
+            return Self::default();
+        }
+        self.gains = self.gains.map(|gain| gain * pressure);
+        if submerged {
+            self.filter = self.filter.min(low_pass(UNDERWATER));
+        }
+        self
+    }
+
+    /// Full cover costs 12 dB and rolls off above 800 Hz. Leave a
+    /// submerged path alone if its water filter already cuts more.
+    pub fn occluded(mut self, share: f32) -> Self {
+        if share > 0. && self.audible() {
+            let fraction = share.min(1.);
+            let gain = libm::powf(10., -0.6 * fraction);
+            self.gains = self.gains.map(|g| g * gain);
+            let closed = low_pass(800.).min(self.filter);
+            self.filter *= libm::powf(closed / self.filter, fraction);
+        }
+        self
+    }
+
     pub fn new(listener: &Listener, at: DVec3, relative_velocity: DVec3, muffled: bool) -> Self {
         let offset = at - listener.pos;
         let distance = offset.length() as f32;
@@ -40,13 +68,8 @@ impl Path {
             max: REACH,
             ..Default::default()
         };
-        let [l, r] = spatial_gains(listener, at, &falloff);
-        // The far ear still hears the exhaust. Narrow the equal-power pan,
-        // preserve the total energy and delay that ear by the extra way across
-        // the head (assume 18 cm between the ears).
-        let [a, b] = [l + 0.45 * r, r + 0.45 * l];
-        let norm = ((l * l + r * r) / (a * a + b * b).max(f32::MIN_POSITIVE)).sqrt();
-        let gains = [a * norm, b * norm];
+        let gains = ear_gains(listener, at, &falloff);
+        // Delay the far ear by the extra way across the head (18 cm).
         let side = offset
             .normalize_or_zero()
             .dot(listener.right)
@@ -57,7 +80,7 @@ impl Path {
         let radial = (offset.normalize_or_zero().dot(relative_velocity) as f32).clamp(-110., 110.);
         let delay = RATE * distance / (AIR + radial);
         let cutoff = if muffled {
-            480.
+            UNDERWATER
         } else {
             16_000. / (1. + distance * 0.035)
         };
@@ -78,6 +101,42 @@ pub(crate) fn low_pass(hz: f32) -> f32 {
 /// One mono generator's way to both ears. Allocate once, before playback starts.
 pub struct Voice {
     history: Box<[f32]>,
+    route: Route,
+}
+
+impl Default for Voice {
+    fn default() -> Self {
+        Self {
+            history: vec![0.; HISTORY].into_boxed_slice(),
+            route: Route::default(),
+        }
+    }
+}
+
+impl Voice {
+    /// Forget the old world without replacing the delay buffer.
+    pub fn reset(&mut self) {
+        self.route.reset();
+    }
+
+    /// Returns true when the generator should start afresh.
+    pub fn aim(&mut self, path: Path) -> bool {
+        self.route.aim(path)
+    }
+
+    pub fn mix(&mut self, out: &mut [f32; 2], generate: impl FnOnce() -> f32) {
+        let history = &mut self.history;
+        self.route.mix(out, move |now| {
+            history[now % HISTORY] = generate();
+            move |then: usize| history[then % HISTORY]
+        });
+    }
+}
+
+// Generated sound needs a ring of past pressures. A recording already
+// has that history. Both use the same path, delay and moving taps.
+#[derive(Default)]
+struct Route {
     written: usize,
     path: Path,
     delay: f64,
@@ -88,34 +147,15 @@ pub struct Voice {
     active: bool,
 }
 
-impl Default for Voice {
-    fn default() -> Self {
-        Self {
-            history: vec![0.; HISTORY].into_boxed_slice(),
-            written: 0,
-            path: Path::default(),
-            gains: [0.; 2],
-            delay: 0.,
-            lag: 0.,
-            low: [0.; 2],
-            filter: 0.,
-            active: false,
-        }
-    }
-}
-
-impl Voice {
-    /// Forget the old world without replacing the delay buffer.
-    pub fn reset(&mut self) {
+impl Route {
+    fn reset(&mut self) {
         self.active = false;
         self.gains = [0.; 2];
         self.low = [0.; 2];
         self.written = 0;
     }
 
-    /// No generator work for an absent source once the fade has finished.
-    /// Returns true when the generator should start afresh.
-    pub fn aim(&mut self, path: Path) -> bool {
+    fn aim(&mut self, path: Path) -> bool {
         let starts = !self.active && path.audible();
         if starts {
             self.delay = f64::from(path.delay);
@@ -128,7 +168,7 @@ impl Voice {
         starts
     }
 
-    pub fn mix(&mut self, out: &mut [f32; 2], generate: impl FnOnce() -> f32) {
+    fn mix<R: Fn(usize) -> f32>(&mut self, out: &mut [f32; 2], source: impl FnOnce(usize) -> R) {
         if !self.active {
             return;
         }
@@ -143,13 +183,12 @@ impl Voice {
             self.gains = [0.; 2];
             return;
         }
-        let i = self.written % HISTORY;
-        self.history[i] = generate();
+        let pressure = source(self.written);
         let read = |age: usize| {
             if age > self.written {
                 0.
             } else {
-                self.history[(i + HISTORY - age) % HISTORY]
+                pressure(self.written - age)
             }
         };
         self.filter += 0.004 * (path.filter - self.filter);
@@ -359,6 +398,17 @@ mod tests {
         };
         assert!(treble(false, false) > 4. * treble(true, false));
         assert!(treble(true, false) > 2. * treble(false, true));
+    }
+
+    #[test]
+    fn a_solid_screen_costs_twelve_db_and_passes_low_notes() {
+        let open = Path::new(&Listener::default(), -DVec3::Z * 8., DVec3::ZERO, false);
+        let half = open.occluded(0.5);
+        let shut = open.occluded(1.);
+        assert!((shut.gains[0] / open.gains[0] - 0.25119).abs() < 0.0001);
+        assert!((shut.filter - low_pass(800.)).abs() < 0.0001);
+        assert!(shut.filter < half.filter && half.filter < open.filter);
+        assert!(shut.gains[1] < half.gains[1] && half.gains[1] < open.gains[1]);
     }
 
     struct Tone(usize);

@@ -6,6 +6,7 @@
 //! surface it covers, to the last sliver, and which others it touches and how
 //! widely, also where the surface goes on in another chart. So what moves over the
 //! surface never meets a seam.
+use crate::Base;
 use oxel_systems::math::{Vec3, add, cross, dot, norm, scale, sub};
 use std::collections::{BTreeMap, HashMap};
 
@@ -61,6 +62,8 @@ pub struct Front {
     pub area: f32,
     /// The ways that are open for any texel of it, see [`Surface::open`].
     pub open: u32,
+    /// Texels accessible from at least one direction.
+    pub(crate) exposed: u64,
 }
 
 /// Tiles that lie close together, so that what is far from all of them asks only once.
@@ -71,8 +74,46 @@ pub struct Group {
     pub area: f32,
     /// How much of that looks along each axis and against it, as seen from there, m².
     pub looks: [f32; 6],
+    /// Projected area along each axis and against it regardless of shelter, m².
+    pub faces: [f32; 6],
     /// Its tiles in [`Surface::order`].
     pub tiles: std::ops::Range<usize>,
+}
+
+/// The finish of an individual triangle on a mixed surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Finish {
+    Paint,
+    Glass,
+    Plastic,
+    Steel,
+    Rubber,
+    /// The outside of a tyre, even when it is carried on a mixed panel.
+    Tyre,
+}
+
+impl Finish {
+    pub const fn base(self) -> Base {
+        match self {
+            Self::Paint => Base::PAINT,
+            Self::Glass => Base::GLASS,
+            Self::Plastic => Base::PLASTIC,
+            Self::Steel => Base::STEEL,
+            Self::Rubber | Self::Tyre => Base::RUBBER,
+        }
+    }
+
+    /// Approximate static water contact angle, in degrees. It sets the
+    /// shape of the beads, independently of how much water stays pinned.
+    pub const fn angle(self) -> f32 {
+        match self {
+            Self::Paint => 70.,
+            Self::Glass => 25.,
+            Self::Plastic => 94.,
+            Self::Steel => 84.,
+            Self::Rubber | Self::Tyre => 103.,
+        }
+    }
 }
 
 /// The texture of one shape. All objects of that shape share it.
@@ -84,10 +125,19 @@ pub struct Surface {
     pub size: [usize; 2],
     /// By tile, and row by row in it.
     pub spots: Vec<Spot>,
+    /// The finish that covers the largest part of each spot on mixed meshes.
+    finishes: Vec<Finish>,
+    /// One entry per triangle or empty for a single user-specified base.
+    pub faces: Vec<Finish>,
     links: Vec<Link>,
     first: Vec<u32>,
     /// Middle and radius of what each tile covers.
     pub balls: Vec<([f32; 3], f32)>,
+    /// Middle and radius of each 4×4 quarter of each tile (4 per tile).
+    pub quarter_balls: Vec<([f32; 3], f32)>,
+    /// Farthest extent along each local axis about a tile or quarter
+    /// centre. Often negligible along one axis on a wide, flat panel.
+    pub(crate) extents: Vec<[[f32; 3]; 5]>,
     pub fronts: Vec<Front>,
     /// Ways by which something can come to each texel in a straight line, one bit each,
     /// see [`way`]. Nothing lies on a texel without any: that is inside.
@@ -167,6 +217,8 @@ struct Chart {
 }
 #[derive(Clone, Copy, Default)]
 struct Cell {
+    largest: f32,
+    face: u32,
     area: f64,
     at: Vec3,
     out: Vec3,
@@ -221,6 +273,7 @@ impl Face {
                         area: area * pitch * pitch / lean,
                         at: self.back(middle, pitch),
                         out: self.out,
+                        ..Cell::default()
                     };
                     all.push(([u, v], cell));
                 }
@@ -273,6 +326,18 @@ impl Surface {
     /// Lay a texture over these triangles, whose corners go against the clock seen
     /// from outside. `pitch` is about the width of a texel in m, see [`pitch_near`].
     pub fn new(corners: &[[f32; 3]], triangles: &[[u32; 3]], pitch: f64) -> Self {
+        Self::with_finishes(corners, triangles, pitch, Vec::new())
+    }
+
+    /// As [`Self::new`], with the material of each triangle on mixed meshes.
+    /// The atlas and therefore existing saves do not move at material seams.
+    pub fn with_finishes(
+        corners: &[[f32; 3]],
+        triangles: &[[u32; 3]],
+        pitch: f64,
+        finishes: Vec<Finish>,
+    ) -> Self {
+        assert!(finishes.is_empty() || finishes.len() == triangles.len());
         let pitch = pitch_near(pitch);
         let welded = weld(corners);
         let mut kept = vec![];
@@ -324,9 +389,13 @@ impl Surface {
             pitch,
             size,
             spots: vec![Spot::default(); size[0] * size[1] * TEXELS],
+            faces: finishes,
+            finishes: Vec::new(),
             links: vec![],
             first: vec![],
             balls: vec![],
+            quarter_balls: vec![],
+            extents: vec![],
             fronts: vec![],
             open: vec![],
             beside: vec![],
@@ -355,6 +424,10 @@ impl Surface {
             for (&cell, own) in &chart.cells {
                 let to = of[&cell];
                 let sum = &mut sums[place(to) as usize];
+                if own.largest > sum.largest {
+                    sum.face = own.face;
+                    sum.largest = own.largest;
+                }
                 sum.area += own.area;
                 sum.at = add(sum.at, own.at);
                 sum.out = add(sum.out, own.out);
@@ -376,6 +449,12 @@ impl Surface {
                 area: sum.area as f32,
             };
         }
+        if !surface.faces.is_empty() && !kept.is_empty() {
+            surface.finishes = sums
+                .iter()
+                .map(|s| surface.faces[kept[s.face as usize]])
+                .collect();
+        }
         surface.open = Things::new(&faces).open(&surface.spots, pitch);
         for (spot, open) in surface.spots.iter_mut().zip(&surface.open) {
             if *open == 0 {
@@ -394,6 +473,17 @@ impl Surface {
         surface.join(&charts, &owner, &faces, &of, &edges, pitch);
         surface.finish(&charts, &owner);
         surface
+    }
+
+    pub(crate) fn finish_at(&self, spot: usize) -> Option<Finish> {
+        self.finishes.get(spot).copied()
+    }
+
+    /// Local response to water and soil, or the coat's configurable base on
+    /// a mesh with one finish.
+    #[inline]
+    pub fn base_at(&self, spot: usize, uniform: Base) -> Base {
+        self.finish_at(spot).map_or(uniform, Finish::base)
     }
 
     /// Find who touches whom.
@@ -562,6 +652,62 @@ impl Surface {
                 (middle.map(|v| v as f32), reach as f32)
             })
             .collect();
+        self.quarter_balls = self
+            .spots
+            .as_chunks::<TEXELS>()
+            .0
+            .iter()
+            .flat_map(|tile| {
+                (0..4).map(move |q| {
+                    let mut sum = [0.; 3];
+                    let mut pts = [[0.; 3]; 16];
+                    let mut n = 0usize;
+                    for k in 0..16 {
+                        let i = q / 2 * 32 + q % 2 * 4 + k / 4 * 8 + k % 4;
+                        if tile[i].area > 0. {
+                            let p = tile[i].at.map(f64::from);
+                            sum = add(sum, p);
+                            pts[n] = p;
+                            n += 1;
+                        }
+                    }
+                    if n == 0 {
+                        return ([0.; 3], -1.);
+                    }
+                    let middle = scale(sum, 1. / n as f64);
+                    let reach = pts[..n]
+                        .iter()
+                        .map(|p| norm(sub(*p, middle)))
+                        .fold(0., f64::max);
+                    (middle.map(|v| v as f32), reach as f32)
+                })
+            })
+            .collect();
+        self.extents = self
+            .spots
+            .as_chunks::<TEXELS>()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(t, tile)| {
+                let mut extents = [[0_f32; 3]; 5];
+                for (i, spot) in tile.iter().enumerate() {
+                    if spot.area == 0. {
+                        continue;
+                    }
+                    let q = i / 32 * 2 + i % 8 / 4;
+                    for (j, center) in [
+                        (0, self.balls[t].0),
+                        (q + 1, self.quarter_balls[4 * t + q].0),
+                    ] {
+                        for k in 0..3 {
+                            extents[j][k] = extents[j][k].max((spot.at[k] - center[k]).abs());
+                        }
+                    }
+                }
+                extents
+            })
+            .collect();
         self.fronts = self
             .spots
             .as_chunks::<TEXELS>()
@@ -570,6 +716,10 @@ impl Surface {
             .zip(self.open.as_chunks::<TEXELS>().0)
             .map(|(tile, open)| Front {
                 open: open.iter().fold(0, |all, one| all | one),
+                exposed: open
+                    .iter()
+                    .enumerate()
+                    .fold(0, |all, (i, bits)| all | (u64::from(*bits != 0) << i)),
                 ..front(tile)
             })
             .collect();
@@ -617,12 +767,15 @@ impl Surface {
                 off.sqrt() + reach
             };
             let mut looks = [0.; 6];
+            let mut faces = [0.; 6];
             for front in tiles.iter().map(|t| &self.fronts[*t as usize]) {
-                for (side, sum) in looks.iter_mut().enumerate() {
+                for (side, (sum, face)) in looks.iter_mut().zip(&mut faces).enumerate() {
                     let mut out = [0.; 3];
                     out[side / 2] = [1., -1.][side % 2];
+                    let proj = (front.sum[side / 2] * out[side / 2]).max(0.);
+                    *face += proj;
                     if front.open & way(out) != 0 {
-                        *sum += (front.sum[side / 2] * out[side / 2]).max(0.);
+                        *sum += proj;
                     }
                 }
             }
@@ -631,6 +784,7 @@ impl Surface {
             }
             self.groups.push(Group {
                 looks,
+                faces,
                 ball: (middle, tiles.iter().map(off).fold(0., f32::max)),
                 area: tiles.iter().map(|t| self.fronts[*t as usize].area).sum(),
                 tiles: start..start + tiles.len(),
@@ -664,21 +818,192 @@ impl Surface {
         let bit = self.cells.bit(self.cells.of(at));
         bit.is_some_and(|bit| self.cells.beside[bit / 64] >> (bit % 64) & 1 == 1)
     }
+    /// Exact slab intersection of segment `origin + t * dir` (`t` in `[t_min, t_max]`)
+    /// against this surface's bounding box padded by `pad`, m.
+    #[inline]
+    pub fn hits_box(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        mut t_min: f64,
+        mut t_max: f64,
+        pad: f64,
+    ) -> Option<[f64; 2]> {
+        for k in 0..3 {
+            let lo = f64::from(self.low[k]) - pad;
+            let hi = f64::from(self.high[k]) + pad;
+            let d = dir[k];
+            if d.abs() < 1e-12 {
+                if origin[k] < lo || origin[k] > hi {
+                    return None;
+                }
+            } else {
+                let inv = 1. / d;
+                let mut a = (lo - origin[k]) * inv;
+                let mut b = (hi - origin[k]) * inv;
+                if a > b {
+                    std::mem::swap(&mut a, &mut b);
+                }
+                t_min = t_min.max(a);
+                t_max = t_max.min(b);
+                if t_min > t_max {
+                    return None;
+                }
+            }
+        }
+        Some([t_min, t_max])
+    }
     /// All texels whose middle is no farther than `reach` from a point, m.
     pub fn within(&self, at: Vec3, reach: f64) -> impl Iterator<Item = u32> + '_ {
-        let [low, high] = [-reach, reach].map(|r| self.cells.of(at.map(|v| v + r)));
+        let r2 = reach * reach;
+        let outside = (0..3).any(|k| {
+            at[k] < f64::from(self.low[k]) - reach || at[k] > f64::from(self.high[k]) + reach
+        });
+        let skip = reach < 0. || outside || (reach <= self.cells.side && !self.crowds(at));
+        let [low, high] = if skip {
+            [[1; 3], [0; 3]]
+        } else {
+            let [lo, hi] = [-reach, reach].map(|r| self.cells.of(at.map(|v| v + r)));
+            [
+                std::array::from_fn(|k| lo[k].max(self.cells.corner[k])),
+                std::array::from_fn(|k| hi[k].min(self.cells.corner[k] + self.cells.count[k] - 1)),
+            ]
+        };
         (low[0]..=high[0])
             .flat_map(move |x| (low[1]..=high[1]).map(move |y| [x, y]))
             .flat_map(move |[x, y]| (low[2]..=high[2]).map(move |z| [x, y, z]))
             .flat_map(|cell| self.cells.at(cell))
             .copied()
-            .filter(move |i| norm(sub(self.spots[*i as usize].at.map(f64::from), at)) <= reach)
+            .filter(move |i| {
+                let p = self.spots[*i as usize].at;
+                let dx = f64::from(p[0]) - at[0];
+                let dy = f64::from(p[1]) - at[1];
+                let dz = f64::from(p[2]) - at[2];
+                dx * dx + dy * dy + dz * dz <= r2
+            })
     }
     /// The nearest of those.
     pub fn near(&self, at: Vec3, reach: f64) -> Option<u32> {
-        let off = |i: &u32| norm(sub(self.spots[*i as usize].at.map(f64::from), at));
-        self.within(at, reach)
-            .min_by(|a, b| off(a).total_cmp(&off(b)).then(a.cmp(b)))
+        let side = self.cells.side;
+        if side <= 0.
+            || reach < 0.
+            || (0..3).any(|k| {
+                at[k] < f64::from(self.low[k]) - reach || at[k] > f64::from(self.high[k]) + reach
+            })
+            || (reach <= side && !self.crowds(at))
+        {
+            return None;
+        }
+        let center = self.cells.of(at);
+        let [lo, hi] = [-reach, reach].map(|r| self.cells.of(at.map(|v| v + r)));
+        let low: [i32; 3] = std::array::from_fn(|k| lo[k].max(self.cells.corner[k]));
+        let high: [i32; 3] =
+            std::array::from_fn(|k| hi[k].min(self.cells.corner[k] + self.cells.count[k] - 1));
+        if (0..3).any(|k| low[k] > high[k]) {
+            return None;
+        }
+        let max_shell = (0..3).fold(0, |m, k| {
+            m.max((center[k] - low[k]).abs())
+                .max((high[k] - center[k]).abs())
+        });
+        let mut best: Option<(u32, f64)> = None;
+        let mut best_d2 = reach * reach;
+        if max_shell <= 1 {
+            let [ax, ay, az] = at;
+            for x in low[0]..=high[0] {
+                for y in low[1]..=high[1] {
+                    for z in low[2]..=high[2] {
+                        for &i in self.cells.at([x, y, z]) {
+                            let p = self.spots[i as usize].at;
+                            let dx = f64::from(p[0]) - ax;
+                            let dy = f64::from(p[1]) - ay;
+                            let dz = f64::from(p[2]) - az;
+                            let d2 = dx * dx + dy * dy + dz * dz;
+                            if d2 <= best_d2 {
+                                let better = match best {
+                                    None => true,
+                                    Some((bi, bd2)) => d2 < bd2 || (d2 == bd2 && i < bi),
+                                };
+                                if better {
+                                    best = Some((i, d2));
+                                    best_d2 = d2;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return best.map(|(i, _)| i);
+        }
+        let cell_d2 = |cell: [i32; 3]| -> f64 {
+            let mut sum = 0.;
+            for k in 0..3 {
+                let lo = f64::from(cell[k]) * side;
+                let hi = lo + side;
+                let d = if at[k] < lo {
+                    lo - at[k]
+                } else if at[k] > hi {
+                    at[k] - hi
+                } else {
+                    0.
+                };
+                sum += d * d;
+            }
+            sum
+        };
+        for shell in 0..=max_shell {
+            if best.is_some() && shell > 0 {
+                // Closest possible point on any cube at Chebyshev distance `shell`.
+                let mut min_axis = f64::INFINITY;
+                for k in 0..3 {
+                    let lo = f64::from(center[k] - shell + 1) * side;
+                    let hi = f64::from(center[k] + shell) * side;
+                    min_axis = min_axis.min((at[k] - lo).max(0.)).min((hi - at[k]).max(0.));
+                }
+                if min_axis * min_axis > best_d2 {
+                    break;
+                }
+            }
+            let x0 = (center[0] - shell).max(low[0]);
+            let x1 = (center[0] + shell).min(high[0]);
+            let y0 = (center[1] - shell).max(low[1]);
+            let y1 = (center[1] + shell).min(high[1]);
+            let z0 = (center[2] - shell).max(low[2]);
+            let z1 = (center[2] + shell).min(high[2]);
+            for x in x0..=x1 {
+                let bx = (x - center[0]).abs() == shell;
+                for y in y0..=y1 {
+                    let by = bx || (y - center[1]).abs() == shell;
+                    for z in z0..=z1 {
+                        if !by && (z - center[2]).abs() != shell {
+                            continue;
+                        }
+                        let cell = [x, y, z];
+                        if cell_d2(cell) > best_d2 {
+                            continue;
+                        }
+                        for &i in self.cells.at(cell) {
+                            let p = self.spots[i as usize].at;
+                            let dx = f64::from(p[0]) - at[0];
+                            let dy = f64::from(p[1]) - at[1];
+                            let dz = f64::from(p[2]) - at[2];
+                            let d2 = dx * dx + dy * dy + dz * dz;
+                            if d2 <= best_d2 {
+                                let better = match best {
+                                    None => true,
+                                    Some((bi, bd2)) => d2 < bd2 || (d2 == bd2 && i < bi),
+                                };
+                                if better {
+                                    best = Some((i, d2));
+                                    best_d2 = d2;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|(i, _)| i)
     }
 }
 
@@ -1018,6 +1343,10 @@ fn charts(faces: &[Face], beside: &[Vec<usize>], pitch: f64) -> (Vec<Chart>, Vec
             chart.faces.push(f);
             for (cell, new) in cells {
                 let sum = chart.cells.entry(cell).or_default();
+                if new.area as f32 > sum.largest {
+                    sum.face = f as u32;
+                    sum.largest = new.area as f32;
+                }
                 sum.area += new.area;
                 sum.at = add(sum.at, scale(new.at, new.area));
                 sum.out = add(sum.out, scale(new.out, new.area));
@@ -1185,5 +1514,6 @@ fn front(tile: &[Spot; TEXELS]) -> Front {
         },
         area,
         open: 0,
+        exposed: 0,
     }
 }

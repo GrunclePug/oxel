@@ -1,5 +1,5 @@
 //! The off-road pickup: four sprung wheels, a 4.3 L engine, six gears and four driven
-//! wheels. Its shape is that of the model in `games/lab/assets`.
+//! wheels. Its shape is that of the model in `crates/oxel-vehicle-render/assets`.
 use super::mirrored;
 use crate::{build::*, rigid::*};
 use oxel_burn::{gas::Gas, gears::Gears, piston::Make};
@@ -34,6 +34,7 @@ const HULL: &[Vec3] = &[
 ];
 /// The tyre, with its rubber and its alloy fitted to the licensed model.
 pub const TYRE: Tyre = Tyre {
+    design: TreadDesign::Pickup,
     radius: RADIUS,
     width: WIDTH,
     core: 0.420,
@@ -127,8 +128,9 @@ fn build() -> Build {
             .to_vec(),
             // Below the rear bumper. By assumption, the model of the body has none.
             pipe: [0.6, -0.24, -2.35],
-            // Behind a headlamp, as high as the makers let it wade.
-            intake: [0.6, 0.1, 1.75],
+            // Lower lip of the duct behind the left projector. The lens on
+            // the model spans y = 0.218..0.310 m, z = 1.986..2.029 m.
+            intake: [0.6, 0.23, 1.90],
             // Ahead: with `loss` fitted from 22 to 100 mph to how five pickups with four
             // driven wheels roll out (Chevrolet Colorado and Toyota Tacoma, EPA, test
             // cars of 2012 and 2016). What their tyres lose more at speed is in it. The
@@ -187,6 +189,8 @@ fn build() -> Build {
         },
         aids: Aids {
             fitted: Equipment::Traction,
+            // At 3800 rev/min instead of 5500.
+            unhurried: 0.55,
             ..Aids::default()
         },
         gears: Arc::new(Gears {

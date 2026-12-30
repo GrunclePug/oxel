@@ -11,9 +11,37 @@ use oxel_ground::systems::{
 };
 
 params! {
+    /// Fraction of the output width and height drawn before reconstruction.
+    #[derive(Debug)]
+    pub enum Upscale {
+        Off = "off",
+        Calm = "calm",
+        UltraQuality = "ultra quality",
+        Quality = "quality",
+        Balanced = "balanced",
+        Performance = "performance",
+    }
+}
+
+impl Upscale {
+    pub(crate) fn size(self, output: [u32; 2]) -> [u32; 2] {
+        let percent = match self {
+            Self::Off | Self::Calm => 100,
+            Self::UltraQuality => 77,
+            Self::Quality => 67,
+            Self::Balanced => 59,
+            Self::Performance => 50,
+        };
+        output.map(|side| ((side * percent + 50) / 100).max(1))
+    }
+}
+
+params! {
     /// What of the picture is a matter of taste. Hand it over in [`Settings`](crate::Settings).
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Picture {
+        /// Calm edges over time at full size, or draw at 77, 67, 59 or 50 percent per side.
+        pub upscale: Upscale = Upscale::Off, "upscale";
         /// The last step, from the light in the scene to the screen.
         pub finish: Finish = Finish::default(), "finish";
         /// Soil, stones and asphalt.
@@ -30,6 +58,12 @@ params! {
         pub water: Water = Water::default(), "water";
         /// Asphalt and the paint on it.
         pub road: Road = Road::default(), "road";
+        /// Diffuse reference with ray traced light. Zero keeps normal shading.
+        pub bounce: u32 = 0, "bounce samples" [0.0..=256.];
+        /// Use matching samples from the previous draw with one ray per pixel.
+        pub reuse: bool = true, "reuse bounce";
+        /// Filter the incident light before applying the surface colour.
+        pub filter: bool = true, "filter bounce";
     }
 }
 params! {
@@ -43,6 +77,9 @@ params! {
         pub flat: f64 = 70., "depth ends at" [1.0..=600., "m", 1.];
         /// How high lumps and stones are, beside the ground that was scanned.
         pub rough: f64 = 1., "height of lumps" [0.0..=2.5, "×", 0.05];
+        /// How far away land shows more than the corners of its triangles know: 0 blurs it
+        /// between them, 1 shows all that a pixel can.
+        pub sharp: f64 = 1., "sharp far land" [0.0..=1., unit::PERCENT, 0.1];
         /// Prints of boots, tyres and whatever else pressed on it.
         pub prints: Prints = Prints::default(), "prints";
         /// Walls and steep slopes.

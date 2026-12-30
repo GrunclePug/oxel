@@ -42,8 +42,10 @@ params! {
 }
 
 /// Texels along the maps of the ground, and how many of its cells one is wide in each.
-const GROUND_SIDE: u32 = 512;
-const GROUND_CELLS: [i128; 2] = [1, 6];
+const GROUND_SIDE: u32 = 1024;
+const GROUND_CELLS: [i128; 2] = [1, 9];
+/// Allow two texels for snapping to the grid and two for sampling a slope.
+pub const FLOOR_RADIUS: f64 = (GROUND_SIDE / 2 - 4) as f64 * GROUND_CELLS[1] as f64 * CELL;
 /// The same for the maps of what is pressed, with so many texels to a cell. The first reaches as
 /// far as the first of the others, and the second keeps tracks up to 140 m away.
 const PRESS_SIDE: u32 = 1024;
@@ -53,7 +55,19 @@ const BLOCK: u32 = 4;
 const BLOCKS: u32 = PRESS_SIDE / BLOCK;
 /// The same for the shaders. A bit answers also for so much around its block, m.
 fn blocks() -> String {
-    format!("const BLOCK={BLOCK}.; const BLOCKS={BLOCKS}; const BLOCK_NEAR=1.5;")
+    // Keep 0..0.75 m at the original scale for short grass and ruts,
+    // including their spring time and the averaging in the coarse map.
+    // The top quarter of the range opens smoothly out to 4 m for reeds.
+    format!(
+        "const BLOCK={BLOCK}.; const BLOCKS={BLOCKS}; const BLOCK_NEAR=1.5;
+         const FREE=1.;
+         const ROOM=4.;
+         const CURVE=(ROOM-FREE)/0.0625;
+         fn floor_height(x:f32)->f32 {{
+             let above=max(x-0.75,0.);
+             return x+CURVE*above*above;
+         }}"
+    )
 }
 /// Bodies count from so far below the eye, m, and up to as far above it.
 const DEEP: f32 = 60.;
@@ -424,7 +438,8 @@ pub struct Kind {
     pub cuts: Vec<Cut>,
     /// All of them are there up to the first distance, m, and none from the second one on.
     pub shows: [f32; 2],
-    /// The same for the pieces of one.
+    /// The same for the pieces of one. Zero for a continuous sheet
+    /// that changes its tessellation by pixel size like a solid.
     pub whole: [f32; 2],
     pub rough: f32,
     /// Light that its leaves let through over the light that they send back, 0 for what is solid.
@@ -445,6 +460,10 @@ pub enum Stands {
     Cloth,
     /// It is stiff, and nothing presses it down.
     Solid,
+    /// A loose stone keeps its size and does not thin with the plants.
+    Stone,
+    /// An upright plant whose edges are triangles.
+    Blades,
 }
 /// Some of the triangles.
 #[derive(Clone, Copy, Debug)]
@@ -452,7 +471,7 @@ pub struct Cut {
     pub first: u32,
     pub count: u32,
     pub base: u32,
-    /// Of something solid, metres on it that a pixel covers where the next one takes over. Of
+    /// Of a solid or continuous sheet, metres covered by a pixel at the next cut. Of
     /// others the highest rank of a piece in it.
     pub until: f32,
 }
@@ -480,6 +499,7 @@ struct Previous {
     base: Vec4,
     wind: Vec4,
     eye: Vec4,
+    blasts: [Vec4; 4],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -489,6 +509,7 @@ struct Sight {
     wind: Vec4,
     more: Vec4,
     previous: Previous,
+    blasts: [Vec4; 4],
 }
 
 /// Kinds, cuts of each, and draws of both views, as in the shader.
@@ -526,8 +547,8 @@ struct Pipelines {
     cover: RenderPipeline,
     /// Behind that, and for what is not cut out.
     lit: [RenderPipeline; 2],
-    gbuffer: RenderPipeline,
-    shadow: RenderPipeline,
+    gbuffer: [RenderPipeline; 2],
+    shadow: [RenderPipeline; 2],
     pick: ComputePipeline,
     count: ComputePipeline,
     sort: ComputePipeline,
@@ -595,6 +616,7 @@ struct Kept {
 /// Give it pictures, shapes and tiles, and pass on to it what [`Actors`] get.
 #[derive(Default)]
 pub struct Floor {
+    path: bool,
     pictures: Option<Pictures>,
     shapes: Option<Shapes>,
     kept: Option<Kept>,
@@ -613,6 +635,8 @@ pub struct Floor {
     pub side: i128,
     /// Wind near the ground along X and Z, m/s.
     pub wind: [f32; 2],
+    /// Local jet blasts on the ground: impact point, speed scale (m/s at 1 m), and outer reach (m).
+    pub blasts: Vec<(Location, f32, f32)>,
     zoom: f32,
     history: Option<History>,
     last: Option<Previous>,
@@ -650,7 +674,15 @@ impl Floor {
                 }));
                 let wide = |[r, g, b]: [f32; 3], w| [r, g, b, w];
                 PackedKind {
-                    size: [k.radius, k.high, k.stands as u8 as f32, first as f32],
+                    size: [
+                        k.radius,
+                        k.high,
+                        match k.stands {
+                            Stands::Blades => -1.,
+                            other => other as u8 as f32,
+                        },
+                        first as f32,
+                    ],
                     reach: [k.shows[0], k.shows[1], k.whole[0], k.whole[1]],
                     look: [k.rough, k.through, f32::from(u8::from(k.shades)), k.grows],
                     dyes: k.dyes.map(|d| wide(d, 1.)),
@@ -684,7 +716,10 @@ impl Floor {
                 bytemuck::cast_slice(&cuts),
                 BufferUsages::STORAGE,
             ),
-            solid: kinds.iter().map(|k| k.stands == Stands::Solid).collect(),
+            solid: kinds
+                .iter()
+                .map(|k| matches!(k.stands, Stands::Solid | Stands::Stone | Stands::Blades))
+                .collect(),
             shades: kinds.iter().map(|k| k.shades).collect(),
             count: kinds.iter().map(|k| k.cuts.len()).collect(),
         });
@@ -877,8 +912,12 @@ impl Floor {
             return;
         }
         let Some(look) = &self.look else { return };
-        pass.set_pipeline(&look.shadow);
-        self.draw(pass, 1, |shapes, kind| shapes.shades[kind]);
+        for solid in [true, false] {
+            pass.set_pipeline(&look.shadow[usize::from(solid)]);
+            self.draw(pass, 1, |shapes, kind| {
+                shapes.shades[kind] && shapes.solid[kind] == solid
+            });
+        }
     }
 }
 impl Kept {
@@ -971,7 +1010,7 @@ impl Actors for Floor {
                 "Ground and view of plants",
                 &[
                     uniform(0, VISIBLE, false),
-                    uniform(1, VISIBLE, false),
+                    uniform(1, all, false),
                     buffer(2, all, read, false),
                     picture(3, TextureViewDimension::D2Array),
                     picture(4, TextureViewDimension::D2Array),
@@ -1034,52 +1073,55 @@ impl Actors for Floor {
                     compare: CompareFunction,
                     writes| {
             let lowers = compare == CompareFunction::LessEqual;
-            device.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            Gpu::render_pipeline(
+                device,
+                &RenderPipelineDescriptor {
                     label: Some(label),
-                    bind_group_layouts: &[Some(group), Some(&layouts[0]), Some(&layouts[2])],
-                    immediate_size: 0,
-                })),
-                vertex: VertexState {
-                    module: &module,
-                    entry_point: Some(vertex),
-                    buffers: &[Some(VertexBufferLayout {
-                        array_stride: CORNER,
-                        step_mode: VertexStepMode::Vertex,
-                        attributes: &vertex_attr_array![0=>Sint16x4,1=>Sint16x2,2=>Unorm16x2,3=>Snorm8x4,4=>Uint8x4],
-                    })],
-                    compilation_options: Default::default(),
-                },
-                primitive: PrimitiveState::default(),
-                depth_stencil: Some(DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: Some(writes),
-                    depth_compare: Some(compare),
-                    stencil: Default::default(),
-                    bias: if lowers {
-                        DepthBiasState {
-                            constant: 2,
-                            slope_scale: 1.6,
-                            clamp: 0.,
-                        }
-                    } else {
-                        DepthBiasState::default()
+                    layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                        label: Some(label),
+                        bind_group_layouts: &[Some(group), Some(&layouts[0]), Some(&layouts[2])],
+                        immediate_size: 0,
+                    })),
+                    vertex: VertexState {
+                        module: &module,
+                        entry_point: Some(vertex),
+                        buffers: &[Some(VertexBufferLayout {
+                            array_stride: CORNER,
+                            step_mode: VertexStepMode::Vertex,
+                            attributes: &vertex_attr_array![0=>Sint16x4,1=>Sint16x2,2=>Unorm16x2,3=>Snorm8x4,4=>Uint8x4],
+                        })],
+                        compilation_options: Default::default(),
                     },
-                }),
-                multisample: MultisampleState {
-                    count: samples,
-                    ..Default::default()
+                    primitive: PrimitiveState::default(),
+                    depth_stencil: Some(DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(writes),
+                        depth_compare: Some(compare),
+                        stencil: Default::default(),
+                        bias: if lowers {
+                            DepthBiasState {
+                                constant: 2,
+                                slope_scale: 1.6,
+                                clamp: 0.,
+                            }
+                        } else {
+                            DepthBiasState::default()
+                        },
+                    }),
+                    multisample: MultisampleState {
+                        count: samples,
+                        ..Default::default()
+                    },
+                    fragment: Some(FragmentState {
+                        module: &module,
+                        entry_point: Some(fragment),
+                        targets,
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                fragment: Some(FragmentState {
-                    module: &module,
-                    entry_point: Some(fragment),
-                    targets,
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            )
         };
         let target = |write_mask| {
             [Some(ColorTargetState {
@@ -1126,26 +1168,30 @@ impl Actors for Floor {
                         true,
                     ),
                 ],
-                gbuffer: make(
-                    "Plants (G-buffer)",
-                    kit.scene,
-                    "floor_gbuf_vs",
-                    "floor_gbuf_fs",
-                    &GBUFFER_TARGETS,
-                    1,
-                    GreaterEqual,
-                    true,
-                ),
-                shadow: make(
-                    "Shade of plants",
-                    kit.cascade,
-                    "floor_shadow_vs",
-                    "floor_shadow_fs",
-                    &[],
-                    1,
-                    LessEqual,
-                    true,
-                ),
+                gbuffer: ["floor_gbuf_fs", "floor_solid_gbuf_fs"].map(|entry| {
+                    make(
+                        "Plants (G-buffer)",
+                        kit.scene,
+                        "floor_gbuf_vs",
+                        entry,
+                        &GBUFFER_TARGETS,
+                        1,
+                        GreaterEqual,
+                        true,
+                    )
+                }),
+                shadow: ["floor_shadow_fs", "floor_solid_shadow_fs"].map(|entry| {
+                    make(
+                        "Shade of plants",
+                        kit.cascade,
+                        "floor_shadow_vs",
+                        entry,
+                        &[],
+                        1,
+                        LessEqual,
+                        true,
+                    )
+                }),
                 pick: step("Picking plants", "floor_pick"),
                 count: step("Counting plants", "floor_count"),
                 sort: step("Sorting plants", "floor_sort"),
@@ -1173,6 +1219,8 @@ impl Actors for Floor {
         scene: &Scene<'_>,
         on: &mut Growth<'_>,
     ) {
+        self.path =
+            scene.settings.rays && scene.settings.view == 0 && scene.settings.picture.bounce != 0;
         self.drawing = None;
         if self.hidden || self.kept.is_none() {
             return;
@@ -1265,12 +1313,28 @@ impl Actors for Floor {
             wind: Vec2::from(self.wind).extend(came.x).extend(came.y),
             more: Vec4::new(0., self.dense, self.zoom, self.lists.len() as f32),
             previous,
+            blasts: {
+                let mut packed = [Vec4::ZERO; 4];
+                let mut n = 0;
+                for &(at, speed, reach) in &self.blasts {
+                    if n >= packed.len() {
+                        break;
+                    }
+                    if speed > 0. && reach > 0. {
+                        let rel = at.relative_to(lens.anchor);
+                        packed[n] = Vec4::new(rel[0] as f32, rel[2] as f32, speed, reach);
+                        n += 1;
+                    }
+                }
+                packed
+            },
         };
         self.drawing = Some(Previous {
             maps: on.under.placed,
             base: sight.base,
             wind: sight.wind,
             eye: lens.eye.extend(1.),
+            blasts: sight.blasts,
         });
         gpu.queue
             .write_buffer(&kept.sight, 0, bytemuck::bytes_of(&sight));
@@ -1358,6 +1422,10 @@ impl Actors for Floor {
         }
     }
     fn opaque(&self, pass: &mut RenderPass<'_>) {
+        // The G-buffer already drew the grass. It has no plain panel seams.
+        if self.path {
+            return;
+        }
         let Some(look) = self.look.as_ref().filter(|_| self.shows()) else {
             return;
         };
@@ -1372,8 +1440,10 @@ impl Actors for Floor {
         let Some(look) = self.look.as_ref().filter(|_| self.shows()) else {
             return;
         };
-        pass.set_pipeline(&look.gbuffer);
-        self.draw(pass, 0, |_, _| true);
+        for solid in [true, false] {
+            pass.set_pipeline(&look.gbuffer[usize::from(solid)]);
+            self.draw(pass, 0, |shapes, kind| shapes.solid[kind] == solid);
+        }
     }
 }
 /// What [`Actors::grow`] gets of a frame.

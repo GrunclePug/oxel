@@ -12,7 +12,7 @@ pub mod exhibit;
 mod feet;
 mod hands;
 pub mod person;
-mod pickup;
+pub(crate) mod pickup;
 pub mod poles;
 pub mod ship;
 pub mod wheels;
@@ -23,9 +23,11 @@ use glam::{DQuat, DVec3};
 use oxel_boat::Wake;
 use oxel_bodies::Bodies;
 use oxel_ground::{
-    Controls, Domain, Location, TruckPose, burn::blast::Blast, systems::params::Params,
+    Controls, Domain, Location, TruckPose,
+    burn::blast::Blast,
+    systems::{Look, Port, Slot, params::Params},
 };
-use oxel_ground_render::{Flame, Light, Part, SolidVertex};
+use oxel_ground_render::{Flame, Light, Part};
 use oxel_validation_scenes::scene::Seen;
 use oxel_walker::skeleton::{Placed, Pose};
 use std::{collections::BTreeSet, sync::Arc};
@@ -40,11 +42,13 @@ pub static FLEET: &[Card] = &[
     wheels::BUGGY,
     wheels::SIXWHEELER,
     wheels::RALLY,
+    wheels::SEDAN,
     ship::LANDER,
     ship::ROCKET,
     ship::ORBITER,
     bolts::WHEEL,
     bolts::FLANGE,
+    boat::SKIFF,
 ];
 
 pub struct Card {
@@ -102,7 +106,7 @@ pub struct Camera {
     pub behind: bool,
 }
 /// Speed in m/s above which nobody gets out of a vehicle.
-const STEP_OUT: f64 = 3.;
+pub(crate) const STEP_OUT: f64 = 3.;
 
 /// A place to look out from.
 #[derive(Debug, PartialEq)]
@@ -114,43 +118,7 @@ pub struct Eye {
     /// How far down it looks by itself, rad, to have the instruments in view.
     pub down: f64,
 }
-/// Triangles in the craft's own axes: +Z ahead, +X to the left, +Y up.
-#[derive(Clone, Debug, Default)]
-pub struct Shape {
-    pub corners: Vec<SolidVertex>,
-    pub indices: Vec<u32>,
-    /// Unseen, but the water behind it is not drawn. For an open hull.
-    pub lid: bool,
-    /// Panes. The mean of their colour is the share of light that they let through.
-    pub glass: bool,
-    /// A wheel with its tyre.
-    pub rubber: bool,
-}
-impl Shape {
-    /// Adds a box, given by its middle and half its size.
-    pub fn block(&mut self, middle: DVec3, half: DVec3, colour: [f32; 3], rough: f32) {
-        for axis in 0..3 {
-            for side in [-1., 1.] {
-                let mut normal = DVec3::ZERO;
-                normal[axis] = side;
-                let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-                let first = self.corners.len() as u32;
-                for (a, b) in [(-1., -1.), (side, -side), (1., 1.), (-side, side)] {
-                    let mut corner = normal;
-                    (corner[u], corner[v]) = (a, b);
-                    self.corners.push(SolidVertex {
-                        position: (middle + corner * half).as_vec3().to_array(),
-                        normal: normal.as_vec3().to_array(),
-                        colour,
-                        rough,
-                        ..Default::default()
-                    });
-                }
-                self.indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
-            }
-        }
-    }
-}
+pub use oxel_vehicle_render::Shape;
 
 impl Card {
     pub fn find(key: &str) -> Option<&'static Card> {
@@ -180,6 +148,18 @@ impl std::fmt::Debug for Card {
 
 /// Something the player can get into. It lives on the thread of the world.
 pub trait Craft: Send {
+    /// Apply a server pose without advancing another physics step.
+    fn follow(&mut self, _pose: &oxel_server::Pose, _age: f64, _amount: f64) -> f64 {
+        0.
+    }
+    /// Apply the motion of the people whose seats the host assigned.
+    fn aboard(&mut self, _crew: oxel_server::Crew, _places: [bool; 3], _swimmer: Option<Location>) {
+    }
+    /// A craft that carries the walker can take them along and bring them back.
+    fn walker(&mut self) -> Option<&mut oxel_walker::Person> {
+        None
+    }
+    fn exchange(&mut self, _who: &mut oxel_walker::Person, _entering: bool) {}
     /// Once in every world, before it is first there. For systems of its own in the
     /// graph of the world, and for the rigid bodies there.
     fn launch(&mut self, _world: &mut Domain, _bodies: &Bodies) {}
@@ -193,12 +173,14 @@ pub trait Craft: Send {
     /// Before every tick of `dt` seconds. Nobody holds the helm of a craft the
     /// player has left.
     fn steer(&mut self, helm: Option<&Helm>, dt: f64);
+    /// Player positions in the simulation, independent of the drawing camera.
+    fn observe(&mut self, _players: &[Location], _tied: bool) {}
     /// Before every tick too: what its hands do to the world.
     fn act(&mut self, _world: &mut Domain, _dt: f64) {}
     /// Who moves it, and with that how all that is solid in the world runs into it.
     /// Every craft has to say so, or people would walk through the next one.
     fn moves(&mut self) -> Moves<'_>;
-    /// Where one is that is made of bodies of the world.
+    /// Where the player is if the craft has no guest or the player has left its hull.
     fn here(&self, _world: &Domain) -> Option<Location> {
         None
     }
@@ -214,6 +196,12 @@ pub trait Craft: Send {
     }
     /// What sticks to its parts now, which it carries around.
     fn wears(&mut self, _world: &mut Domain, _coats: &[Option<Arc<coats::Coated>>]) {}
+    /// Apply self-generated exhaust soot or thermal marks to live coats in the wardrobe.
+    fn mark(&mut self, _coats: &mut [Option<&mut oxel_coat::Coat>]) {}
+    /// An unattended wheeled guest whose solver the scene can choose.
+    fn traffic(&mut self) -> Option<oxel_vehicle::traffic::Candidate<'_>> {
+        None
+    }
     /// What the pickup is told to do.
     fn drive(&self) -> Option<Controls> {
         None
@@ -245,10 +233,14 @@ pub trait Craft: Send {
     fn carried_hook(&self) -> Option<(oxel_ground::systems::Slot, [f64; 3])> {
         None
     }
+    /// Where this craft publishes its engine exhaust blasts, if it has any.
+    fn blasts(&self) -> Option<(&Port<Look<Blast>>, Slot)> {
+        None
+    }
     /// After the tick.
     fn show(&self, world: &Domain) -> Shown;
-    /// Jets acting on the air this tick, even when no frame is drawn.
-    fn exhaust(&self, _out: &mut Vec<Blast>) {}
+    /// Exchanges with the air this tick, even when no frame is drawn.
+    fn stir(&self, _world: &Domain, _dt: f64, _sources: &mut Vec<crate::weather::Source>) {}
 }
 
 /// Handheld tool state handed to a person each tick.
@@ -266,19 +258,23 @@ pub struct ToolOrder {
 pub struct ToolOut {
     /// Shovel blade bite: where the cutting edge is, which brush, and effective time.
     pub bite: Option<(Location, oxel_ground::Brush, f64)>,
-    /// Chainsaw finished sweeping through the trunk this tick.
-    pub sawed: bool,
+    /// Chainsaw finished cutting through the trunk with the guide bar at this world point.
+    pub sawed: Option<Location>,
+    /// Active saw job was cancelled (walked away or out of reach).
+    pub saw_cancelled: bool,
 }
 
 /// A tree or winch action requested on foot via G.
 #[derive(Clone, Copy, Debug)]
 pub enum TreeTool {
-    /// Swing the chainsaw through the trunk at this world location.
-    Saw(Location),
+    /// Walk up to the trunk at `at` (radius `radius` m) and saw where the guide bar meets the bark.
+    Saw { at: Location, radius: f64 },
     /// Pick up the winch hook from this vehicle body and its local hook offset.
     PickHook(oxel_ground::systems::Slot, [f64; 3]),
     /// Release the carried winch hook (after tying to a tree or dropping it).
     DropHook,
+    /// Visibly put away a carried forestry tool (such as the chainsaw).
+    Stow,
 }
 
 /// What the player's hands do.
@@ -291,6 +287,8 @@ pub struct Helm {
     pub look: [f64; 2],
     /// They look out of the eyes of the person they are.
     pub own_eyes: bool,
+    /// How far the stick shifts weight to port. Swimmers still use both axes.
+    pub lean: f64,
     /// Those keys of the card that are down.
     pub held: Keys,
     /// Those that went down since the last tick, also when they are up again.
@@ -342,10 +340,24 @@ pub struct Dot {
     pub chosen: bool,
 }
 
+/// Liquid water that actually left a craft during one coat update.
+#[derive(Clone, Copy, Debug)]
+pub struct Runoff {
+    /// Centre of the discharged mass in the world.
+    pub at: Location,
+    pub kg: f64,
+    /// Representative drop diameter in metres.
+    pub diameter: f64,
+    /// Elapsed simulation time covered by this discharge.
+    pub seconds: f64,
+}
+
 /// What frames see of a craft at a tick.
 #[derive(Clone, Debug)]
 pub struct Shown {
     pub card: &'static Card,
+    /// Main body in this report's obstacles, even when another craft is driven.
+    pub obstacle: Option<usize>,
     pub at: Location,
     pub turn: [f64; 4],
     pub velocity: [f64; 3],
@@ -353,6 +365,8 @@ pub struct Shown {
     pub placed: u64,
     /// Their `shape` counts through the shapes of the card.
     pub parts: Vec<Part>,
+    /// Loaded tyres by index into parts. The wheel and coat share the plane.
+    pub contacts: Vec<(usize, oxel_ground_render::WheelPress)>,
     /// Its wheels, if they are drawn by somebody else.
     pub hubs: Vec<(Location, [f64; 4])>,
     /// Its own shapes in place of those of the card, as many as those, and a number that
@@ -364,6 +378,8 @@ pub struct Shown {
     pub gauges: Vec<(&'static str, String)>,
     /// What drives it.
     pub engine: Option<Engine>,
+    /// Why the engine is off, in compact and full dashboard sizes.
+    pub engine_note: Option<(&'static str, &'static str)>,
     pub dots: Vec<Dot>,
     /// The experiment that this is.
     pub exhibit: Option<Arc<Seen>>,
@@ -388,8 +404,14 @@ pub struct Shown {
     pub blasts: Vec<Blast>,
     /// The dry ground below them and its normal.
     pub ground: Option<(Location, [f64; 3])>,
+    /// Rigid-body slot carried by a person's hands, if any.
+    pub held: Option<oxel_ground::systems::Slot>,
+    /// Rigid-body slots for crafts made of `oxel-bodies` (indexed by `parts`).
+    pub slots: Vec<oxel_ground::systems::Slot>,
     /// What sticks to each part, or to the craft where it has none.
     pub coats: Option<coats::Parts>,
+    /// Only the current discharge, absent between coat updates.
+    pub runoff: Option<Runoff>,
     /// The other end and fraction of the same blend as the parts.
     pub coat_from: Option<(coats::Parts, f32)>,
 }
@@ -404,15 +426,18 @@ impl Shown {
     pub fn new(card: &'static Card, at: Location) -> Self {
         Self {
             card,
+            obstacle: None,
             at,
             turn: [0., 0., 0., 1.],
             velocity: [0.; 3],
             placed: 0,
             parts: vec![],
+            contacts: vec![],
             fitted: None,
             title: None,
             gauges: vec![],
             engine: None,
+            engine_note: None,
             dots: vec![],
             exhibit: None,
             exhibit_from: None,
@@ -427,12 +452,22 @@ impl Shown {
             lights: vec![],
             blasts: vec![],
             ground: None,
+            held: None,
+            slots: vec![],
             coats: None,
+            runoff: None,
             coat_from: None,
         }
     }
     /// Where a part is, or the craft where it has none.
     pub fn place(&self, part: usize) -> (Location, [f64; 4]) {
+        if let Some(person) = &self.person
+            && let Some(&joint) = oxel_walker::draw::SEGMENTS.get(part)
+        {
+            let pose = person.pose();
+            let placed = pose.joints[joint as usize];
+            return (pose.place.translated(placed.at), placed.turn);
+        }
         let hub = part.checked_sub(1).and_then(|i| self.hubs.get(i).copied());
         let part = self.parts.get(part).map(|p| (p.at, p.turn));
         part.or(hub).unwrap_or((self.at, self.turn))
@@ -454,7 +489,13 @@ impl Shown {
                 .as_ref()
                 .map(|f| (f.chart, std::ptr::from_ref(f.home)))
         };
-        if self.placed != next.placed || self.card != next.card || chart(self) != chart(next) {
+        // Changing passengers can change both the order of seats and the
+        // point the hull counts from. The next picture already has both.
+        if self.placed != next.placed
+            || self.card != next.card
+            || chart(self) != chart(next)
+            || self.seated.len() != next.seated.len()
+        {
             return out;
         }
         if let (Some(a), Some(b)) = (&self.exhibit, &next.exhibit)
@@ -465,6 +506,11 @@ impl Shown {
         }
         out.coat_from = self.coats.as_ref().map(|parts| (parts.clone(), t as f32));
         (out.at, out.turn) = between((self.at, self.turn), (next.at, next.turn), t);
+        for ((i, load), (j, old)) in out.contacts.iter_mut().zip(&self.contacts) {
+            if i == j {
+                *load = old.towards(*load, t as f32);
+            }
+        }
         if let (Some(a), Some(b)) = (&self.person, &next.person) {
             out.person = Some(a.blend(b, t));
         }
@@ -569,11 +615,26 @@ impl Shown {
     pub fn speed(&self) -> f64 {
         DVec3::from_array(self.velocity).length()
     }
+    /// The rower can turn, stand, leave the boat and swim. Follow the
+    /// interpolated skeleton across all of those movements.
+    pub fn rower_eye(&self) -> Option<(Location, DQuat)> {
+        if self.card != &boat::SKIFF {
+            return None;
+        }
+        let pose = self.seated.first()?;
+        let head = pose.joints[oxel_walker::skeleton::Joint::Head as usize];
+        let turn = DQuat::from_array(head.turn);
+        let at = DVec3::from_array(head.at) + turn * DVec3::new(0., 0.043, 0.1);
+        Some((pose.place.translated(at.to_array()), turn))
+    }
     /// What the camera follows. It looks a little above the place it is given.
     pub fn subject(&self) -> TruckPose {
         const EYE: f64 = 0.38;
         TruckPose {
-            position: self.at.translated([0., self.card.camera.lift - EYE, 0.]),
+            position: self.rower_eye().map_or_else(
+                || self.at.translated([0., self.card.camera.lift - EYE, 0.]),
+                |(at, _)| at.translated([0., -EYE, 0.]),
+            ),
             orientation: self.turn,
             velocity: self.velocity,
             ..Default::default()

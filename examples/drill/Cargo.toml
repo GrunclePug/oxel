@@ -1,0 +1,33 @@
+[package]
+name = "oxel-drill"
+description = "Fly and drill through an endless block of rock, to try the chunks on their own"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "drill"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+clap.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+image.workspace = true
+libm.workspace = true
+oxel-chunks = { workspace = true, features = ["disk"] }
+oxel-window.workspace = true
+pollster.workspace = true
+wgpu.workspace = true
+winit.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

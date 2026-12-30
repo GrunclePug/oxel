@@ -25,6 +25,12 @@ done
 
 `--capture` writes a PNG every `--every` frames and always the last one. `--from` leaves out all pictures before that frame, which is quicker. `--every` counts from frame 0 and not from `--from`: `--from 50 --every 40` saves frame 80 first. `--metrics` summarises frame times and the final state. `--timings` writes one JSON line per frame with wall times, what each system of the tick took and the graphics card's time per pass, and `--trace` one with the physical state, on a map with trees also the force in the cable and what became of the tree. Its `unrest` lists the tiles that have not come to rest, and why. Leave out `--capture` when timing, and run nothing else on the machine. `--blind` with `--trace` or `--timings` draws nothing, so a script can be tried, and its ticks measured, where there is no graphics card. `--sparse` draws only the frames that `--capture` saves, which makes a film at `--every 2` nearly twice as fast. A tick that has not ended after 20 s ends the replay with an error that names it.
 
+The trace and the window session log include a `driver` record for the craft
+under control. Heading and lean are in radians, positive to the left. An engine
+adds rpm and firing state, a gearbox adds the selected gear, and `reason`
+carries any dashboard warning. The top-level wheel and pose records continue
+to describe the pickup.
+
 `draw_cpu_ms` in the timing log breaks down the wall time of each rendered frame after building the mesh. `submit` measures the queue call, `wait` the time until the submitted work finishes. With the HUD, `submit` includes painting the panels and finishing the command encoder. Use `--no-hud` to see `finish` separately. The wait overlaps the times in `gpu_ms`, so do not add them. The desktop runs the simulation in parallel and does not wait on the card after each frame.
 
 `tools/lab/compare.py` plays every script in `replays/` on two builds and says where they part:
@@ -32,6 +38,10 @@ done
 ```sh
 python3 tools/lab/compare.py old/oxel-lab target/play/oxel-lab
 ```
+
+Replays begin with generated terrain. `--store DIR` opens and updates slots under that directory. Use a new directory to record from scratch or reuse it to continue. `--no-store` explicitly disables saving. The [terrain film](README.md#watch-the-terrain-survive-a-restart) shows both runs.
+
+The last `--blind` trace includes the terrain detail loaded by the final save. Use `--frames 1` with probes to check a slot without driving. Earlier traces show what the simulation could see on that tick, including any coarse previews.
 
 A script is a list of changes. Each applies before its `tick` and holds until changed again.
 
@@ -47,24 +57,27 @@ A script is a list of changes. Each applies before its `tick` and holds until ch
 
 | Field | Meaning |
 | --- | --- |
-| `craft` | get into pickup, crate, boat, person, and on Lake lander, rocket or orbiter. One that is not on the map yet appears beside the last. The person looks out of their own eyes at a `range` below 0.5 |
+| `craft` | get into pickup, sedan, rally, buggy, sixwheeler, motorcycle, crate, boat, skiff, person, and on Lake lander, rocket or orbiter. One that is not on the map yet appears beside the last. The person looks out of their own eyes at a `range` below 0.5 |
 | `throttle`, `steer` | −1 to 1, in every craft |
 | `keys` | the keys of the craft that are held, `["ShiftLeft","B"]`. `[]` lets go |
 | `press` | taps keys of the lab once, as a finger does: `["E"]` gets out, or into what is near |
 | `place` | go to another place, as with a click in the panel of places: `{"map":"lake","site":"slip"}` |
+| `restart` | `true` saves the terrain if a store is open, rebuilds this world and reopens its slot. Set `target`, `yaw`, `pitch` and `range` in the same line for the first view |
+| `fly` | glide the detached camera to another target in seconds while keeping its viewing angle, e.g. `{"to":[0,1000,-2000],"seconds":2}`. A new target, follow command or place ends the flight |
 | `drive` | steer through places at a speed in m/s and brake at the last: `{"to":[[0,20],[12,30]],"speed":8}`. A place may name the speed on the way to it, backwards when negative: `[12,30,-2]`. On foot, walk there. `null` lets go. A drive with a fixed `throttle` and `steer` ends elsewhere after each change to the ground, this one does not |
 | `watch` | look at the craft from outside: `{"from":[20,4],"height":1.7}` stands at a place, `{"beside":[12,3,0]}` keeps to its left, above and ahead. `null` goes back behind it. The world does the same as without |
 | `set` | turn parameters, by their path and in SI: `{"boat/engine/total power":1000000}`. `null` puts one back, or all below a path. `picture/finish/exposure`, `contrast` and `colour` are those of the picture. An unknown path ends the replay. One of an older version is converted, or named on the terminal if it is gone for good |
 | `brake`, `fourWheelDrive`, `diffLock`, `lowGear` | true or false |
 | `tyre` | highway, allTerrain, offRoad, mud, chains |
 | `yaw`, `pitch`, `range` | camera angles in radians and distance in metres |
-| `camera` | where to look from, by the name in the panel: `behind`, `orbit`, which does not turn behind, or out of the craft, `bonnet` and `cab` of the pickup, `bow` and `helm` of the boat. Out of it `yaw` counts from straight ahead and `pitch` from where the eye looks by itself, and `range` says nothing. A new `craft` or `place` starts looking ahead, so turn the view in a later line |
+| `camera` | where to look from, by the name in the panel: `behind`, `orbit`, which does not turn behind, or out of the craft, `bonnet` and `cab` of the pickup and sedan, `bow` and `helm` of the boat. Out of it `yaw` counts from straight ahead and `pitch` from where the eye looks by itself, and `range` says nothing. A new `craft` or `place` starts looking ahead, so turn the view in a later line |
 | `aboveWater` | hold the eye this many metres above the water, or below it when negative, on the side where `yaw` puts it. Over land it counts from the ground. `null` lets go |
 | `target`, `follow` | detach the camera to a point, or follow the truck again |
 | `brush` | tool (drive, excavate, soil, water, blast, grade) at a point, held until null, or one click of it with `"click":true` |
 | `tree` | tie the cable of the pickup or the boat to a tree, or let go of it when it is tied. On foot, saw a tree through. `null` takes the nearest tree, and `[[x,y,z],[x,y,z]]` the first one on the way from one point to the other. The `keys` Q and Z wind the cable of the pickup in and out |
 | `column` | release a cylinder of material once: point, radius, height, material |
 | `rain`, `temperature`, `tide` | mm/h, °C, true or false |
+| `fires` | replace the burning sources in this world. Each has `at` in metres from the anchor, `radius` in metres, `heat` in watts and `smoke` in kg/s. With clouds set to Store, `[{"at":[0,2,38],"radius":6,"heat":24000000,"smoke":0.3}]` starts a rising plume. Send `[]` to stop supplying it. Smoke already aloft keeps drifting |
 | `wind`, `windTowards` | m/s at 10 m above the ground, and the way it blows in radians from +Z towards +X. Each map starts with its own |
 | `sky` | weather that passes instead of the four above, but for the tide: `{"hour":17,"pace":60}` with the hour by the sun and the seconds of the planet in one of the game, and `day` since New Year unless the season of the map will do. `null` goes back |
 | `skyPace` | another pace, without a new day |
@@ -80,12 +93,28 @@ Distances are metres, Y is up and the truck starts facing +Z.
 
 For a repeatable drive, set `"set":{"driving help":"full"}`, `"some"` or
 `"off"`. With `"by device"` a replay starts on the keyboard setting, full.
+At `--map lake --site slip`, [row the skiff](replays/skiff-row.json) for
+560 frames or [stand at the rail and right it](replays/skiff-stand.json) for
+610 frames. Hold J and K together to row, either one to turn. I stands up,
+U and O shift weight to port and starboard, and B pulls the boat upright
+and bails it. W and S run the outboard, A and D turn its tiller.
+
 On wheeled vehicles `"keys":["B"]` holds the handbrake. Release it with
 `"keys":[]`. The trace records the selected level in `input.drivingHelp`
 and the brake in `input.handbrake`. A held handbrake or a double press of
 the throttle suspends help without changing the selection. See
 [the rally drive](replays/driving-help.json) and [the equipment on each
 vehicle](../../crates/oxel-vehicle/DRIVING.md).
+
+At `--map grounds --site gravel --craft sedan`, [the sedan drive](replays/sedan.json)
+starts on road tyres with factory aids. It shows the gauges and bonnet, then
+the brake lights as the car stops. The driver gets out and back in. Take 541
+frames. At the same site [the night views](replays/sedan-lamps.json) show the
+low beams from outside and inside, then the three stop lamps (241 frames).
+For the engine sound from the cab and behind, set
+`OXEL_SOUND` to an existing directory and run the lab test
+`the_sedan_is_audible_from_the_cab_and_behind`. Its four-second drive records
+`sedan.wav` independently of the silent replay.
 
 At `--map divide --site route`, use `loose-ground.json` for the buggy
 and motorcycle. They back away from the snow-covered rock and turn
@@ -142,5 +171,30 @@ A replay's `set` edits Game. Use `configuration` to change all layers together.
 Low, Medium, High and Ultra set `drawing/detail` from 0 through 3, enable
 `features/clouds` from Medium and `features/undergrowth` from High. They leave
 `drawing/ray traced light` and `features/coats` alone. Rays require hardware support.
+The light switch defaults to off. Turning it on selects one diffuse bounce,
+sample reuse and filtering. For a single-frame reference, set
+`picture/bounce samples` to 256 on the capture tick. See the
+[ray lighting guide](../../crates/oxel-path/README.md) for replay overrides.
+
 Turning coats off clears the material carried on vehicles. Turning clouds off leaves
 rain and the day cycle running.
+
+Under `features/distant vehicles`, set `enabled` to false to keep full wheel
+physics everywhere. By default, an unattended car gets full detail within
+60 m of a player or when it will come that close in the next second. The two
+closest other awake cars within 180 m also get full detail. Change
+`extra full vehicles` to budget those slots per scene. The margin keeps cars
+from switching back and forth at the boundary. A detached camera has no vote.
+
+Ground settings use the same layers. `ground/save limit` takes decimal GB.
+`features/resolution/adaptive` selects graded or uniformly fine simulation.
+Set each reach in metres under `features/resolution/{fine,half,quarter,eighth}/{x,z,above,below}`.
+For example, `{"tick":0,"set":{"features/resolution/fine/x":9}}` extends the
+finest tier east and west. Where ranges overlap, the finest tier wins.
+
+On Lake, `{"tick":0,"set":{"features/launch pad/pin":true}}` keeps the
+26 m square around the rocket pad at full resolution even from the beach.
+Unpinned, give the pad its own rows under `features/launch pad/table`, for
+example `features/launch pad/table/half/above`. Reset the group to follow
+the map again. The [ground table](../../crates/oxel-ground/README.md)
+lists the default distances and vertical limits.

@@ -1,5 +1,5 @@
 //! Puts single plants, leaves and stones where the rule has them.
-use super::{Crowns, Floor, Kind, Models, Season, Site, cover, smooth};
+use super::{Crowns, Floor, Kind, Models, Season, Site, cover, meadow, noise::Field, smooth};
 use crate::{grove::Stem, math::*};
 use oxel_ground::{CELL, Location};
 
@@ -27,7 +27,8 @@ pub struct Plant {
     pub rank: u16,
     /// Share of the sky that the crowns above leave open.
     pub sky: u8,
-    /// How long it has been wet there, which makes it lush, 0 to 255.
+    /// Strength of the site colour, from 0 to 255. Straw for the
+    /// meadow grasses, moisture on stones, lush growth elsewhere.
     pub lush: u8,
 }
 
@@ -122,22 +123,22 @@ static SPREADS: &[Spread] = &[
         count: |f, _| (0.6 * f.leaves + 0.12 * f.moss) * f.oak,
     },
     Spread {
-        kinds: &[Kind::GrassTall],
+        kinds: meadow::HIGH,
         size: TALL,
         count: |f, h| h.count(0.75 * high(f) * f.green, Kind::GrassTall, TALL),
     },
     Spread {
-        kinds: &[Kind::GrassShort],
+        kinds: meadow::LOW,
         size: SHORT,
         count: |f, h| h.count((1. - 0.6 * high(f)) * f.green, Kind::GrassShort, SHORT),
     },
     Spread {
-        kinds: &[Kind::GrassDry],
+        kinds: meadow::DRY,
         size: TALL,
         count: |f, h| h.count(f.dry, Kind::GrassDry, TALL),
     },
     Spread {
-        kinds: &[Kind::Fern, Kind::Fern, Kind::FernSmall],
+        kinds: meadow::FERNS,
         size: WHOLE,
         count: |f, h| h.count(f.fern, Kind::Fern, WHOLE),
     },
@@ -169,7 +170,9 @@ static SPREADS: &[Spread] = &[
     Spread {
         kinds: &[Kind::Nettle],
         size: TALL,
-        count: |f, h| h.count(f.nettle, Kind::Nettle, TALL),
+        // Summer stands reach 270 shoots/m² (data/MEADOW.md). Each clump
+        // has four shoots. Thin them gradually along the edge of the bank.
+        count: |f, _| (270. / 4.) * f.nettle.powf(0.70),
     },
     Spread {
         kinds: &[Kind::Fir],
@@ -260,7 +263,10 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
         let to = |k: usize| sites[i + k * along - at * along].height;
         (to(high) - to(low)) / ((high - low) as f64 * EVERY)
     };
-    let posts: Vec<(Floor, f64)> = (0..POSTS * POSTS)
+    let stones_only = Kind::ALL.iter().all(|&kind| {
+        matches!(kind, Kind::StoneA | Kind::StoneB | Kind::StoneC) || (ask.keep)(kind) <= 0.
+    });
+    let posts: Vec<(Floor, f64, f64)> = (0..POSTS * POSTS)
         .map(|i| {
             let p = place(i);
             let crowns = Crowns::over(near.iter().map(|(q, s, _)| (&s.tree, apart(p, *q))));
@@ -269,14 +275,37 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
                 ..sites[i]
             };
             let at = corner.translated([p[0], 0., p[1]]);
-            (cover(at, &site, &crowns, ask.season, 0.), crowns.shade)
+            let floor = if stones_only {
+                let chances = super::Chances::new(at, &site, &crowns, 0.);
+                Floor {
+                    stones: chances.stones(at, &site, 0.),
+                    ..Floor::default()
+                }
+            } else {
+                cover(at, &site, &crowns, ask.season, 0.)
+            };
+            let patch = if stones_only {
+                0.
+            } else {
+                Field::new(at, 7.7, 41, 0.).value()
+            };
+            (floor, crowns.shade, patch)
         })
         .collect();
     let hides = Hides::new();
     let mut all = Vec::new();
     let mut counts = [0.; POSTS * POSTS];
     for (number, spread) in SPREADS.iter().enumerate() {
-        for (count, (floor, _)) in counts.iter_mut().zip(&posts) {
+        let most_wanted = spread
+            .kinds
+            .iter()
+            .copied()
+            .map(ask.keep)
+            .fold(0., f64::max);
+        if most_wanted <= 0. {
+            continue;
+        }
+        for (count, (floor, ..)) in counts.iter_mut().zip(&posts) {
             *count = (spread.count)(floor, &hides);
         }
         let most = counts.iter().copied().fold(0., f64::max);
@@ -293,15 +322,9 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
         let chance = most * (WIDE / across).powi(2);
         for square in 0..(across * across) as usize {
             let [a, b, takes, turn, size, tint, rank, which] = std::array::from_fn(|_| dice.next());
-            // What stays longest are the large ones.
-            let rank = if spread.kinds.len() == 3 && spread.kinds[0] == Kind::StoneA {
-                (rank * (1.2 - size)).min(1.)
-            } else {
-                rank
-            };
-            let kind = spread.kinds[(which * spread.kinds.len() as f64) as usize];
+
             // Of most tiles far away only few are wanted, and nothing more is asked about the rest.
-            if rank > (ask.keep)(kind) {
+            if rank > most_wanted {
                 continue;
             }
             let row = across as usize;
@@ -318,6 +341,19 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
                 row(j) * (1. - v) + row(j + 1) * v
             };
             if takes * most > mean(&|k| counts[k]) * chance {
+                continue;
+            }
+            let post = (j + v.round() as usize) * POSTS + i + u.round() as usize;
+            let shade = mean(&|k| posts[k].1);
+            let kind = meadow::choose(
+                spread.kinds,
+                &sites[post],
+                ask.season,
+                shade,
+                mean(&|k| posts[k].2),
+                which,
+            );
+            if rank > (ask.keep)(kind) {
                 continue;
             }
             let [low, top] = spread.size;
@@ -341,7 +377,6 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
             // Water lays weed and wood along its edge, which is as high everywhere.
             let turn = match kind {
                 Kind::Wrack | Kind::DriftA | Kind::DriftB => {
-                    let post = (j + v.round() as usize) * POSTS + i + u.round() as usize;
                     let [x, z] = [rise(post, 1, post % POSTS), rise(post, POSTS, post / POSTS)];
                     let loose = if kind == Kind::Wrack { 0.1 } else { 0.25 };
                     let side = 0.5 * f64::from(turn > 0.5);
@@ -350,7 +385,6 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
                 }
                 _ => turn,
             };
-            let shade = mean(&|k| posts[k].1);
             let part = |v: f64| (v.clamp(0., 1.) * 255.).round() as u8;
             all.push(Plant {
                 at: p.map(|v| (v / WIDE * 65536.).min(65535.) as u16),
@@ -362,9 +396,74 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
                 ],
                 rank: (rank * 65535.) as u16,
                 sky: part(1. - 0.75 * shade),
-                lush: part(mean(&|k| posts[k].0.moss + posts[k].0.fern)),
+                lush: part(
+                    if matches!(kind, Kind::StoneA | Kind::StoneB | Kind::StoneC) {
+                        mean(&|k| sites[k].moisture)
+                    } else if kind.blades() {
+                        // Some species occur in both the green and the
+                        // standing dead layer. Preserve which one grew it.
+                        if spread.kinds[0] == Kind::GrassDry {
+                            0.8 + 0.2 * tint
+                        } else {
+                            0.
+                        }
+                    } else {
+                        mean(&|k| posts[k].0.moss + posts[k].0.fern)
+                    },
+                ),
             });
         }
     }
     all
+}
+
+#[test]
+fn a_nettle_bank_has_a_summer_stand_of_shoots() {
+    use super::VERTEX;
+    use std::collections::BTreeSet;
+
+    let spread = SPREADS
+        .iter()
+        .find(|s| s.kinds == [Kind::Nettle])
+        .expect("nettle spread");
+    let hides = Hides::new();
+    let clumps = |nettle| {
+        (spread.count)(
+            &Floor {
+                nettle,
+                ..Floor::default()
+            },
+            &hides,
+        )
+    };
+    assert_eq!(clumps(0.), 0.);
+    let models = Models::get();
+    let look = models.look(Kind::Nettle);
+    let shoots: Vec<_> = look
+        .cuts
+        .iter()
+        .map(|cut| {
+            let first = cut.first as usize;
+            let mut feet = BTreeSet::new();
+            for &index in &models.indices[first..first + cut.count as usize] {
+                let start = (cut.base as usize + usize::from(index)) * VERTEX;
+                feet.insert(&models.corners[start + 8..start + 12]);
+            }
+            feet.len()
+        })
+        .collect();
+    let dense = clumps(1.) * shoots[0] as f64;
+    assert!(
+        (260. ..=280.).contains(&dense),
+        "{dense} shoots per square metre"
+    );
+    // The bank still has individual shoots between the bare soil and
+    // the continuous stand. Check the thin edge independently of its peak.
+    let fringe = clumps(0.1) * shoots[0] as f64;
+    assert!(
+        (45. ..=60.).contains(&fringe),
+        "{fringe} shoots on the fringe"
+    );
+    assert_eq!(shoots, [4, 3, 2, 1]);
+    assert!((0.05..=0.08).contains(&look.hides));
 }

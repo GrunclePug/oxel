@@ -417,6 +417,28 @@ fn plain() -> Domain {
     })
 }
 
+#[test]
+fn restart_keeps_the_track_under_a_tyre_that_lifts_next_tick() {
+    let d = crate::divide::open(Scenario::ProvingGround, 42);
+    let mut live = Imprints::default();
+    roll(&d, &mut live, Location::ZERO, 2., 0., 7, |_| DIRT);
+    assert!(!live.is_empty());
+    let saved = postcard::to_allocvec(&live).unwrap();
+    let mut back: Imprints = postcard::from_bytes(&saved).unwrap();
+    assert_ne!(back.owner(), live.owner());
+    assert!(saved == postcard::to_allocvec(&back).unwrap());
+    let (mut a, mut b) = (vec![Texel::default(); AREA], vec![Texel::default(); AREA]);
+    for &key in live.store.tiles.keys() {
+        assert!(live.read(key, &mut a) && back.read(key, &mut b) && a == b);
+    }
+    let before = texels(&live);
+    for im in [&mut live, &mut back] {
+        im.update(&d.bed.map, |_| None, |_| DIRT, [1. / 60.; 2], 0.);
+    }
+    assert!(before != texels(&live));
+    assert!(postcard::to_allocvec(&live).unwrap() == postcard::to_allocvec(&back).unwrap());
+}
+
 /// Texels were cut hard where a wall ran through them, and a sole had stairs of 9 mm.
 #[test]
 fn the_edge_of_a_sole_is_as_smooth_as_the_sole() {
@@ -1723,5 +1745,139 @@ fn distant_vehicles_read_only_their_own_wheel_contacts() {
     assert!(one >= 16);
     for cars in [2, 4, 8, 16] {
         assert_eq!(reads(cars), cars * one, "{cars} cars");
+    }
+}
+
+#[test]
+fn a_leaning_motorcycle_prints_only_the_loaded_strip() {
+    let v = rig::Vehicle::new(rig::fleet::motorcycle());
+    let wheel = &v.wheels[0].mount.tyre;
+    let (mut c, mut w) = contact([0., 1.], 6., 0., 0.);
+    c.width = 0.052;
+    w.size = *wheel;
+    w.across = 0.015;
+    w.axle = [0.8, -0.6, 0.];
+    w.hub = [0., 0.273, 0.];
+    c.point = [-0.186, 0., 0.];
+    let n = Note {
+        contact: c,
+        wheel: w,
+        centre: Location::ZERO.translated(c.point),
+        at: c.dt,
+        radius: wheel.radius,
+        shape: None,
+    };
+    let joined = merge(&[&n], true);
+    assert!(
+        (joined.contact.width - c.width).abs() < 1e-6,
+        "{} m",
+        joined.contact.width
+    );
+    let [x, _, _] = joined.centre.relative_to(n.centre);
+    assert!(x.abs() < 0.005, "centre moved by {x} m");
+}
+
+#[test]
+fn packed_grooves_cannot_stamp_the_clean_pattern() {
+    let v = rig::Vehicle::default();
+    let (c, mut w) = contact([0., 1.], 6., 0., 0.);
+    w.coverage = 1.;
+    let n = Note {
+        contact: c,
+        wheel: w,
+        centre: Location::ZERO,
+        at: c.dt,
+        radius: w.size.radius,
+        shape: None,
+    };
+    let p = Pattern::new(v.tread(0));
+    let print = touch(&n, Some(&p), DIRT);
+    assert!(print.mark > 0.);
+    assert_eq!(print.amp, 0.);
+}
+
+/// Send a mounted guest wheel through the same journal and track cache as
+/// the game. Its unrolled, unsmoothed rubber should line up with the print
+/// in world coordinates independently of the size of a tick.
+#[test]
+fn the_fitted_rings_line_up_with_their_prints_in_soil() {
+    use rig::build::TreadDesign;
+    use rig::fleet;
+    use std::sync::Arc;
+
+    let domain = crate::divide::open(Scenario::ProvingGround, 42);
+    let mut trailer = fleet::sedan();
+    // The only boat trailer stands in a parking bay. Put its 165 R 13
+    // on a rolling rig here, using the section in tools/places/trailer.py.
+    let tyre = &mut Arc::make_mut(&mut trailer).mounts[0].tyre;
+    tyre.design = TreadDesign::Trailer;
+    tyre.radius = 0.30;
+    tyre.width = 0.165;
+    tyre.flat = 0.016;
+    tyre.core = 0.27;
+    tyre.rim = [[0.1651, 0.001], [0.001, 0.058]];
+    for (build, i) in [
+        (fleet::motorcycle(), 0),
+        (fleet::motorcycle(), 1),
+        (fleet::buggy(), 0),
+        (fleet::buggy(), 3),
+        (fleet::sixwheeler(), 0),
+        (fleet::rally(), 1),
+        (fleet::sedan(), 0),
+        (trailer, 0),
+    ] {
+        let mut v = rig::Vehicle::new(build);
+        v.tyre = rig::TyreKind::AllTerrain;
+        let tyre = v.wheels[i].mount.tyre;
+        let ring = v.tread(i);
+        let (_, void) = tyre.tread(v.tyre);
+        let mean = ring
+            .cells
+            .iter()
+            .map(|c| f64::from(c.recess_m))
+            .sum::<f64>()
+            / ring.cells.len() as f64;
+        assert!((mean - tyre.tread(v.tyre).0 * void).abs() < 1e-8);
+        for hz in [30, 60, 144] {
+            let mut im = Imprints::default();
+            let dt = 1. / f64::from(hz);
+            for k in 0..hz {
+                let t = f64::from(k) * dt;
+                let z = 2. * t;
+                let (mut c, mut w) = contact([0., 1.], 2., 0., -z / tyre.radius);
+                c.wheel = Some(TRUCK);
+                c.point = [0., 0., z];
+                c.width = tyre.width;
+                c.dt = dt;
+                w.tyre = v.tyre;
+                w.size = tyre;
+                w.hub = [0., tyre.radius, z];
+                w.axle = [1., 0., 0.];
+                im.note(c, w, Location::ZERO.translated(c.point), dt, Some(ring));
+                im.update(&domain.bed.map, |_| None, |_| DIRT, [t, dt], 0.);
+            }
+            let mut cross = 0.;
+            let mut soil = 0.;
+            let mut rubber = 0.;
+            let half = (0.42 * tyre.width / TEXEL) as i128;
+            for x in -half..half {
+                let u = ((x as f64 + 0.5) * TEXEL / tyre.width + 0.5) * ring.across as f64;
+                for z in 36..172 {
+                    let angle = -(z as f64 + 0.5) * TEXEL / tyre.radius;
+                    let j = (angle.rem_euclid(TAU) * ring.around as f64 / TAU) as usize;
+                    let gap = f64::from(ring.cells[j * ring.across + u as usize].recess_m) - mean;
+                    let h = f64::from(texel(&im, x, z).height());
+                    cross += h * gap;
+                    soil += h * h;
+                    rubber += gap * gap;
+                }
+            }
+            let corr = cross / (soil * rubber).sqrt();
+            assert!(
+                corr > 0.7,
+                "{:?} at {hz} Hz, correlation {corr}",
+                tyre.design
+            );
+        }
     }
 }

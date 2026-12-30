@@ -5,7 +5,6 @@ mod aloft;
 mod ground;
 pub mod home;
 mod hull;
-mod look;
 
 use super::{
     Camera, Card, Craft, Helm, Shape, Shown,
@@ -18,7 +17,6 @@ pub use ground::Move;
 use ground::{Below, Firm};
 use home::Home;
 pub use home::prepare;
-use look::{Piece, lamps, pieces, places};
 use oxel_bodies::Bodies;
 use oxel_ground::{
     Domain, Ground, Guest, Location,
@@ -34,6 +32,7 @@ use oxel_space::{
     Auto, Bubble, CREEP, Controls, Design, Flight, Free, Instruments, Jet, Kind, Motion, News,
     Nose, PartsParams, Pose, Power, Set, Ship, SpaceParams, VACUUM, compass,
 };
+use oxel_space_render::{Piece, lamps, pieces, places};
 use std::{
     collections::VecDeque,
     sync::{Arc, LazyLock},
@@ -146,7 +145,7 @@ static ORBITER_MADE: LazyLock<Made> = LazyLock::new(|| Made {
 static ROCKET_MADE: LazyLock<Made> = LazyLock::new(|| Made::new("rocket", Design::on_booster()));
 
 fn shapes(made: &Made) -> Vec<Shape> {
-    let vertex = |c: &oxel_boat::look::Corner| SolidVertex {
+    let vertex = |c: &oxel_space_render::Corner| SolidVertex {
         position: c.position,
         normal: c.normal,
         colour: c.colour,
@@ -250,6 +249,7 @@ struct Vessel {
     /// Where the ground reads what its engines blow, on the map and elsewhere.
     blasts: Vec<(Port<Look<Blast>>, Slot)>,
     blasts_active: bool,
+    wash: Vec<(Port<oxel_ground::Blown>, oxel_ground::Blown)>,
     ground_capped: bool,
     /// Tunable flight, autopilot and ship parameters.
     params: Tuned<SpaceParams>,
@@ -257,6 +257,8 @@ struct Vessel {
     fitted: u64,
     /// What is solid of it and of what fell off.
     hulls: Vec<hull::Kept>,
+    /// Last flight clock time applied to hull coats, s.
+    last_wear_s: Option<f64>,
 }
 const NOSES: [Nose; 5] = [Nose::Free, Nose::Ahead, Nose::Back, Nose::Up, Nose::Down];
 
@@ -309,11 +311,13 @@ impl Vessel {
             below: Below::home(home),
             blasts: vec![],
             blasts_active: false,
+            wash: vec![],
             ground_capped: false,
             params: Tuned::new(SpaceParams::default()),
             applied_parts: PartsParams::default(),
             fitted: 0,
             hulls: vec![],
+            last_wear_s: None,
         }
     }
     fn sync_params(&mut self) {
@@ -869,11 +873,16 @@ impl Craft for Vessel {
         let slot = look.enter(vec![Blast::default()]);
         let name = self.made.key;
         let port = world.graph_mut().port(format!("{name} blasts"), "N", look);
-        world.raise_dust(name, &port, slot);
+        let raised = world.raise_dust(name, &port, slot);
+        self.wash.truncate(1);
+        self.wash.push((raised, oxel_ground::Blown::default()));
         // The last ground away from the map is gone.
         self.blasts.truncate(1);
         self.blasts.push((port, slot));
         self.blasts_active = false;
+    }
+    fn blasts(&self) -> Option<(&Port<Look<Blast>>, Slot)> {
+        self.blasts.last().map(|(port, slot)| (port, *slot))
     }
     fn act(&mut self, world: &mut Domain, _: f64) {
         let near = self.is_near();
@@ -914,6 +923,8 @@ impl Craft for Vessel {
                     way: way.to_array(),
                     plume,
                 }];
+                let (raised, before) = &mut self.wash[usize::from(!self.below.here.map)];
+                *before = *world.graph().look(raised);
                 self.blasts_active = true;
                 if world.graph().look(port).last(*slot) != Some(&jets[..]) {
                     world.graph_mut().edit(port).set(*slot, jets);
@@ -973,10 +984,139 @@ impl Craft for Vessel {
             self.hear(news);
         }
     }
-    fn exhaust(&self, out: &mut Vec<Blast>) {
-        if let Some(f) = &self.flight {
-            let pose = f.pose();
-            out.extend(f.ship.jets().map(|jet| blast(&pose, jet)));
+    fn stir(&self, world: &Domain, dt: f64, sources: &mut Vec<crate::weather::Source>) {
+        use crate::weather::Source;
+        use oxel_ground::sky::billows::Cargo;
+        let Some(f) = &self.flight else { return };
+        let pose = f.pose();
+        if pose.place.chart != self.below.here.chart {
+            return;
+        }
+        sources.extend(
+            f.ship
+                .jets()
+                .filter(|j| j.plume.force > 0.)
+                .map(|jet| crate::weather::exhaust(&blast(&pose, jet))),
+        );
+        let at = pose
+            .place
+            .on(0)
+            .translated((pose.turn * f.ship.weighed.centre).to_array());
+        let radius = 0.5 * f.ship.design.width;
+        // The aerodynamic reaction already includes lift and drag, even
+        // with the engines off. Neither heat nor water is added by a hull.
+        if !f.ship.afloat
+            && !f.ship.asleep
+            && !f.ship.lies()
+            && f.ship.blown[0].length_squared() > 0.
+            && (0. ..12_800.).contains(&at.local[1])
+        {
+            sources.push(Source {
+                at,
+                radius,
+                force: (pose.turn * -f.ship.blown[0]).to_array(),
+                heat: 0.,
+                vapour: 0.,
+                cargo: Cargo::Passage,
+            });
+        }
+        if !self.blasts_active || !self.is_near() || dt <= 0. {
+            return;
+        }
+        let index = usize::from(!self.below.here.map);
+        let (raised, before) = &self.wash[index];
+        let after = world.graph().look(raised);
+        let dust = (after.dust - before.dust).max(0.) / dt;
+        let shear = (after.dragged - before.dragged).max(0.) / dt;
+        if shear <= 0. && dust <= 0. {
+            return;
+        }
+        let (port, slot) = &self.blasts[index];
+        let jets = world.graph().look(port);
+        let Some(jet) = jets.last(*slot).and_then(|jets| jets.first()) else {
+            return;
+        };
+        let ground = world.sample(jet.from);
+        let height = (jet.from.local[1] - ground.height - ground.water).max(0.);
+        let reach = height / (-jet.way[1]).max(0.15);
+        let at = jet.from.translated(jet.way.map(|s| s * reach));
+        // Only the returning wall flow acts here. The exhaust above
+        // has already accounted for the heat and the downward jet.
+        let radius = radius.max(jet.plume.exit + 0.15 * reach);
+        sources.push(Source::dust(
+            at.translated([0., radius, 0.]),
+            radius,
+            shear,
+            dust,
+        ));
+    }
+    fn mark(&mut self, coats: &mut [Option<&mut oxel_coat::Coat>]) {
+        let Some(f) = &self.flight else { return };
+        let now = f.time.seconds();
+        let dt = self
+            .last_wear_s
+            .replace(now)
+            .map_or(0., |prev| (now - prev).max(0.));
+        if dt <= 0. {
+            return;
+        }
+        let onset = f64::from(700u16);
+        let mut idx = 0;
+        for ship in std::iter::once(&f.ship).chain(f.others()) {
+            let shown = ship.shown();
+            let hot = shown.iter().map(|p| p.heat).fold(0f64, f64::max);
+            let jets: Vec<_> = ship.jets().filter(|j| j.plume.force > 0.).collect();
+            let pieces = places(&self.made.pieces, ship).count();
+            if hot <= onset && jets.is_empty() {
+                idx += pieces;
+                continue;
+            }
+            let vel = ship.at.q.inverse() * ship.at.v;
+            let windward = vel.normalize_or_zero().as_vec3();
+            for (shape, at, turn) in places(&self.made.pieces, ship) {
+                let Some(coat) = coats.get_mut(idx).and_then(Option::as_deref_mut) else {
+                    idx += 1;
+                    continue;
+                };
+                idx += 1;
+                let part_heat = self
+                    .made
+                    .pieces
+                    .get(shape)
+                    .and_then(|p| shown.iter().find(|s| s.part == p.part))
+                    .map_or(0., |p| p.heat);
+                if part_heat > onset {
+                    let back = turn.inverse();
+                    let into = (back * windward.as_dvec3()).as_vec3().to_array();
+                    let temp = part_heat as f32;
+                    coat.sear(
+                        |_, out| {
+                            let face =
+                                (out[0] * into[0] + out[1] * into[1] + out[2] * into[2]).max(0.);
+                            // Windward faces take full stagnation heat; leeward stays cooler.
+                            temp * (0.25 + (1. - 0.25) * face)
+                        },
+                        dt,
+                    );
+                }
+                if !jets.is_empty() {
+                    let back = turn.inverse();
+                    let rest = oxel_coat::Motion::default();
+                    for jet in &jets {
+                        let local = (back * (jet.at - at)).to_array();
+                        let mut kg = [0.; oxel_coat::STUFFS];
+                        // Trace exhaust carbon proportional to thrust (kg/s * dt).
+                        kg[oxel_coat::Stuff::Soot as usize] = 1e-9 * jet.plume.force * dt;
+                        let puff = oxel_coat::Puff {
+                            at: local,
+                            sigma: (2. * jet.plume.exit).max(1.),
+                            wind: [0.; 3],
+                            kg,
+                        };
+                        oxel_coat::settle(coat, &rest, &puff, [1., 1., 1.]);
+                    }
+                }
+            }
         }
     }
     fn show(&self, world: &Domain) -> Shown {
@@ -1043,6 +1183,7 @@ impl Guest for Vessel {
         self.hear(news);
     }
 }
+impl crate::craft::bumps::OnDeck for Vessel {}
 impl Mover for Vessel {
     fn solid(&mut self) -> Vec<(Body, Pieces)> {
         let Some(f) = &self.flight else { return vec![] };
@@ -1167,6 +1308,17 @@ mod tests {
         let grass = meadow(&h);
         let up = h.hold(6., true, 0., &[]);
         assert!(meadow(&h) < grass, "its jets raise no dust");
+        let air = h.field.report.changes.as_ref().unwrap();
+        assert!(
+            air.wakes.puffs().any(|p| p.haze() < 0.),
+            "no airborne landing dust"
+        );
+        assert!(
+            !air.wakes
+                .puffs()
+                .any(|p| p.cargo == oxel_ground::sky::billows::Cargo::Passage),
+            "the hull opened a lane below cloud base"
+        );
         let haze = h
             .field
             .world

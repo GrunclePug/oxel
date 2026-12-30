@@ -1,19 +1,25 @@
-//! The landing craft of `oxel-boat`: hull, engines and waves are all there.
+//! The landing craft and skiff of `oxel-boat`: hull, engines and waves are all there.
 //! Here it only gets a helm, a place on the water and gauges.
+mod bail;
+mod crew;
+mod poses;
+
 use super::{
     Camera, Card, Craft, Engine, Eye, Helm, Shape, Shown,
     bumps::{Mover, Moves},
+    coats::Coated,
 };
 use egui::Key;
 use glam::{DQuat, DVec3};
-use oxel_boat::{Boat, Controls, designs::FIRST, look, race::Racing, vessel::Vessel};
+use oxel_boat::{
+    Boat, Controls, look,
+    race::Racing,
+    skiff::{Design, Orders},
+    solid::Hull,
+};
 use oxel_ground::{
     Domain, Ground, Guest, Location,
-    systems::{
-        Body, Push,
-        params::Params,
-        pieces::{Meets, Piece, Pieces, Shape as Form},
-    },
+    systems::{Body, Push, params::Params, pieces::Pieces},
 };
 use oxel_ground_render::{Part, SolidVertex};
 use std::{f64::consts::TAU, sync::Arc};
@@ -57,43 +63,130 @@ pub const CARD: Card = Card {
     bench: false,
 };
 
+pub const SKIFF: Card = Card {
+    key: "skiff",
+    label: "Skiff",
+    stick: ["Ahead, astern", "Tiller", "Stop with the engine"],
+    keys: &[
+        Key::J,
+        Key::K,
+        Key::U,
+        Key::I,
+        Key::O,
+        Key::B,
+        Key::N,
+        Key::Y,
+        Key::Q,
+        Key::Z,
+    ],
+    help: &[
+        ("Row port, starboard", "J    K"),
+        ("Move to port, starboard", "U    O"),
+        ("Stand", "I"),
+        ("Swim back, right, climb in, bail", "B"),
+        ("Passengers aft, forward", "N    Y"),
+        ("Engine up, down", "Q    Z"),
+    ],
+    camera: Camera {
+        range: 8.,
+        lift: 0.5,
+        behind: true,
+    },
+    // At rest in the middle seat. In motion the view follows the head.
+    eyes: &[Eye {
+        name: "Rower",
+        at: [0., 0.602, -0.046],
+        down: 0.,
+    }],
+    // A step from the jetty, leaving room for the full sweep of the oars.
+    reach: 6.6,
+    only: None,
+    build: || Box::new(Launch::with(skiff())),
+    shapes: || bail::shapes(&skiff()).into_iter().map(shown).collect(),
+    hooks: &[],
+    switches: &[],
+    bench: false,
+};
+
+fn skiff() -> Boat {
+    Design::example().launch(Location::ZERO, 0.)
+}
+
+fn fitted(boat: &Boat) -> Arc<Vec<Shape>> {
+    let shapes = if boat.skiff().is_some() {
+        bail::shapes(boat)
+    } else {
+        look::shapes_of(&boat.vessel)
+    };
+    Arc::new(shapes.into_iter().map(shown).collect())
+}
+
 struct Launch {
     with: Racing,
+    crew: Option<Box<crew::Crew>>,
+    shared: Option<Box<crew::Shared>>,
     placed: u64,
+    /// Its engines have run, or have been stopped before the first look at it.
+    settled: bool,
     /// What it looks like with the engines and propellers it has now.
     fitted: (u64, Arc<Vec<Shape>>),
     /// What others run into.
-    solid: Pieces,
+    solid: Hull,
 }
 impl Launch {
     fn new() -> Self {
-        let boat = Boat::landing_craft(Location::ZERO, 0.);
+        Self::with(Boat::landing_craft(Location::ZERO, 0.))
+    }
+    fn with(mut boat: Boat) -> Self {
+        let crew = boat.skiff().map(|_| Box::<crew::Crew>::default());
+        if let Some(c) = &crew {
+            c.weigh(&mut boat);
+        }
         Self {
-            fitted: (boat.fit(), Arc::new(shapes())),
-            solid: solid(&boat.vessel),
+            crew,
+            shared: None,
+            fitted: (boat.fit(), fitted(&boat)),
+            solid: Hull::new(&boat),
             with: Racing::new(boat),
             placed: 0,
+            settled: false,
         }
     }
     /// After a tick in which somebody may have put other parts on it.
     fn refit(&mut self) {
         let boat = &self.with.boat;
         if self.fitted.0 != boat.fit() {
-            let shapes = look::shapes_of(&boat.vessel);
-            self.fitted = (
-                boat.fit(),
-                Arc::new(shapes.into_iter().map(shown).collect()),
-            );
-            self.solid = solid(&boat.vessel);
+            self.fitted = (boat.fit(), fitted(boat));
         }
     }
 }
 impl Craft for Launch {
+    fn follow(&mut self, pose: &oxel_server::Pose, age: f64, amount: f64) -> f64 {
+        let velocity = glam::DVec3::from(pose.velocity);
+        let turn = glam::DQuat::from_array(pose.turn);
+        let shift = |from| (glam::DVec3::from(pose.at.relative_to(from)) + velocity * age) * amount;
+        let delta = shift(self.with.boat.pose().at);
+        let b = &mut self.with.boat.vessel.body;
+        b.at += delta;
+        b.velocity = b.velocity.lerp(velocity, amount);
+        b.turn = b.turn.slerp(turn, amount);
+        delta.length()
+    }
+    fn aboard(&mut self, crew: oxel_server::Crew, places: [bool; 3], swimmer: Option<Location>) {
+        let boat = &self.with.boat;
+        self.shared
+            .get_or_insert_with(|| Box::new(crew::Shared::new(boat)))
+            .follow(boat, crew, places, swimmer);
+    }
     fn place(&mut self, world: &mut Domain, mut at: Location, heading: f64) {
         let bed = world.sample(at);
         // On land it stands on its keel.
         at.local[1] = bed.height + bed.water.max(0.35);
         self.with.place(at, heading);
+        if let Some(c) = &mut self.crew {
+            **c = crew::Crew::default();
+            c.weigh(&mut self.with.boat);
+        }
         self.refit();
         self.placed += 1;
     }
@@ -118,16 +211,35 @@ impl Craft for Launch {
         self.place(world, found, heading);
     }
     fn steer(&mut self, helm: Option<&Helm>, dt: f64) {
+        let helm = if let Some(c) = &mut self.crew {
+            let seated = c.steer(&mut self.with.boat, helm, dt);
+            self.refit();
+            helm.filter(|_| seated)
+        } else {
+            helm
+        };
         let way = self.with.boat.gauges().speed;
+        let settled = std::mem::replace(&mut self.settled, true);
         let c = &mut self.with.boat.controls;
         let Some(helm) = helm else {
             *c = Controls {
                 tilt: c.tilt,
+                off: true,
                 ..Controls::default()
             };
+            if !settled {
+                let drives = &mut self.with.boat.vessel.drives;
+                drives.iter_mut().for_each(oxel_boat::vessel::Drive::stop);
+            }
             return;
         };
-        (c.throttle, c.wheel) = (helm.controls.throttle, helm.controls.steer);
+        c.off = false;
+        c.throttle = helm.controls.throttle;
+        c.wheel = if helm.lean == 0. {
+            helm.controls.steer
+        } else {
+            0.
+        };
         if helm.controls.brake {
             c.throttle = if way.abs() > 0.4 {
                 (-0.6 * way).clamp(-1., 1.)
@@ -139,6 +251,17 @@ impl Craft for Launch {
         let lift = f64::from(helm.held.has(Key::Q)) - f64::from(helm.held.has(Key::Z));
         c.tilt = (c.tilt + lift * dt / 3.).clamp(0., 1.);
     }
+    fn exchange(&mut self, who: &mut oxel_walker::Person, entering: bool) {
+        if let Some(c) = &mut self.crew {
+            c.exchange(who, entering);
+        }
+    }
+    fn here(&self, _: &Domain) -> Option<Location> {
+        self.crew.as_ref()?.swimmer().map(oxel_walker::Person::hips)
+    }
+    fn observe(&mut self, players: &[Location], tied: bool) {
+        self.with.boat.observe(players, tied);
+    }
     fn moves(&mut self) -> Moves<'_> {
         Moves::Itself(self)
     }
@@ -148,8 +271,31 @@ impl Craft for Launch {
     fn source<'a>(&'a self, _: &'a Domain) -> Option<crate::sound::Source<'a>> {
         Some(crate::sound::Source::Water(&self.with.boat))
     }
+    fn wears(&mut self, _: &mut Domain, coats: &[Option<Arc<Coated>>]) {
+        let pose = self.with.boat.pose();
+        let hull_origin = pose.place(DVec3::ZERO);
+        let inv_turn = pose.turn.inverse();
+        let mut total = oxel_coat::Load::default();
+        let parts = if self.crew.is_some() {
+            look::skiff::parts(&self.with.boat)
+        } else {
+            look::parts(&pose)
+        };
+        for (part, coat) in parts.iter().zip(coats) {
+            let Some(coat) = coat else { continue };
+            let (load, _) = coat.weigh();
+            if load.kg <= 0. {
+                continue;
+            }
+            let at = inv_turn * DVec3::from(part.at.relative_to(hull_origin));
+            let turn = inv_turn * part.turn;
+            total.add(&load.in_frame(at.to_array(), turn.to_array()));
+        }
+        self.with.boat.wear(total.kg, total.first, total.second);
+    }
     fn show(&self, _: &Domain) -> Shown {
-        let (pose, g) = (self.with.boat.pose(), self.with.boat.gauges());
+        let model = self.shared.as_ref().map_or(&self.with.boat, |s| &s.model);
+        let (pose, g) = (model.pose(), model.gauges());
         let below = if g.aground {
             "aground".into()
         } else {
@@ -163,11 +309,40 @@ impl Craft for Launch {
         } else {
             ("Trim", format!("{:.1}\u{b0}", g.trim))
         };
+        let (card, parts, gauges) = if let Some(crew) = &self.crew {
+            let heel = g.heel;
+            let mut parts = look::skiff::parts(model);
+            parts.push(bail::pail(
+                model,
+                self.fitted.1.len() - 1,
+                self.shared.as_ref().map_or(crew.bailing, |s| s.bail),
+            ));
+            (
+                SKIFF.key,
+                parts,
+                vec![
+                    ("Heel", format!("{heel:.0}°")),
+                    ("Aboard", format!("{:.0} L", g.aboard * 1000.)),
+                    ("Water below", below),
+                ],
+            )
+        } else {
+            (
+                CARD.key,
+                look::parts(&pose),
+                vec![lies, ("Water below", below)],
+            )
+        };
         Shown {
             turn: pose.turn.to_array(),
             velocity: pose.velocity.to_array(),
             placed: self.placed,
-            parts: look::parts(&pose)
+            seated: if let Some(shared) = &self.shared {
+                shared.poses()
+            } else {
+                self.crew.as_ref().map_or_else(Vec::new, |c| c.poses(model))
+            },
+            parts: parts
                 .iter()
                 .map(|p| Part {
                     key: 0,
@@ -177,7 +352,7 @@ impl Craft for Launch {
                 })
                 .collect(),
             fitted: Some(self.fitted.clone()),
-            gauges: vec![lies, ("Water below", below)],
+            gauges,
             engine: Some(Engine {
                 turns: g.rpm * TAU / 60.,
                 limit: g.limit * TAU / 60.,
@@ -186,7 +361,7 @@ impl Craft for Launch {
             }),
             churn: self.with.water.shown().cloned(),
             wake: self.with.boat.wake().cloned(),
-            ..Shown::new(Card::find(CARD.key).expect("in the fleet"), pose.at)
+            ..Shown::new(Card::find(card).expect("in the fleet"), pose.at)
         }
     }
 }
@@ -195,105 +370,44 @@ impl Guest for Launch {
     fn at(&self) -> Location {
         self.with.at()
     }
+    fn supports(&self, hold: &mut dyn FnMut(Location)) {
+        self.with.supports(hold);
+        if let Some(c) = &self.crew {
+            c.supports(hold);
+        }
+    }
     fn meet(&mut self, ground: &mut dyn Ground, origin: Location, dt: f64) {
         self.with.meet(ground, origin, dt);
+        if let Some(c) = &mut self.crew {
+            c.meet(&mut self.with.boat, ground, origin, dt);
+        }
         self.refit();
     }
 }
+impl crate::craft::bumps::OnDeck for Launch {}
 impl Mover for Launch {
     fn solid(&mut self) -> Vec<(Body, Pieces)> {
-        let (pose, own) = (self.with.boat.pose(), self.with.boat.body());
-        let body = Body {
-            at: pose.at,
-            turn: pose.turn.to_array(),
-            twist: own.twist(),
-            mobility: own.mobility(),
-            free: [0.; 6],
-        };
-        vec![(body, self.solid.clone())]
+        let mut bodies = vec![self.solid.solid(&self.with.boat)];
+        if let Some(crew) = &mut self.crew {
+            bodies.extend(crew.swimmers().map(|p| p.solid()));
+        }
+        bodies
     }
-    fn shove(&mut self, _: usize, push: Push) {
-        self.with.boat.shove(&push.six);
+    fn shove(&mut self, which: usize, push: Push) {
+        if which == 0 {
+            self.with.boat.shove(&push.six);
+        } else {
+            self.crew
+                .as_mut()
+                .expect("skiff")
+                .swimmers()
+                .nth(which - 1)
+                .expect("registered swimmer")
+                .hit(push);
+        }
     }
 }
 
-/// What `look` shows of it, between two corners each, from the keel at the transom: the
-/// open deck between its sides, the wheelhouse, and the bow with the ramp folded up.
-fn solid(boat: &Vessel) -> Pieces {
-    let centre = boat.centre;
-    let place = |cm: [i32; 3]| 0.01 * DVec3::from(cm.map(f64::from)) - centre;
-    let block = |ends: [DVec3; 2]| Piece::block(ends.map(|end| end.to_array()));
-    // In whole centimetres.
-    let mut open: Vec<_> = [
-        [[-140, 10, 0], [140, 46, 780]],
-        [[-140, 46, 0], [140, 115, 9]],
-        [[-78, 46, 55], [78, 229, 195]],
-        [[-110, 50, 898], [110, 150, 950]],
-        // The bottom under the bow, so that nothing gets stuck there.
-        [[-110, 30, 780], [110, 50, 898]],
-        // The sides, which come closer towards the bow.
-        [[141, 30, 0], [152, 115, 780]],
-        [[-152, 30, 0], [-141, 115, 780]],
-        [[128, 50, 780], [139, 115, 920]],
-        [[-139, 50, 780], [-128, 115, 920]],
-    ]
-    .map(|ends| ends.map(place))
-    .into();
-    // The engines, with the bracket that carries them.
-    for d in &boat.drives {
-        let pin = d.pivot - centre;
-        let (low, high) = (place([-24, 5, -55]), place([24, 80, 0]));
-        open.push([low, high].map(|end| pin + (end + centre) * d.size));
-        let mut arm = [place([-30, 16, 0]), place([30, 66, 0])];
-        arm.iter_mut().for_each(|end| end.x += d.pivot.x);
-        arm[0].z = pin.z;
-        open.push(arm);
-    }
-    // There the deck climbs with the bottom, from 46 to 88 cm over two metres.
-    let climbs = Piece::new(Form::cuboid([1.2, 0.15, 1.]))
-        .at((DVec3::new(0., 0.523, 8.057) - centre).to_array())
-        .turned(DQuat::from_rotation_x(-0.212).to_array());
-    // A trunk stays outside of it all.
-    let closed = [
-        [[-140, 10, 0], [140, 115, 780]],
-        [[-100, 50, 780], [100, 135, 950]],
-        [[-78, 115, 55], [78, 229, 195]],
-    ];
-    // The painted side steps in towards the bow. A square corner there can
-    // catch a timber on the quay. The rubber outside it is one smooth rail.
-    let rails = [-1., 1.].into_iter().flat_map(|side| {
-        let at = move |z| {
-            let p = look::fender(&FIRST, z);
-            DVec3::new(side * p.x, p.y, p.z) - centre
-        };
-        let bow = FIRST.length;
-        let ends = [
-            0.,
-            FIRST.shoulder * bow,
-            0.82 * bow,
-            0.94 * bow,
-            0.98 * bow,
-            bow,
-        ];
-        (1..ends.len()).map(move |i| {
-            let (a, b) = (at(ends[i - 1]), at(ends[i]));
-            Piece::new(Form::Capsule {
-                radius: look::FENDER_RADIUS,
-                half: 0.5 * a.distance(b),
-            })
-            .turned(DQuat::from_rotation_arc(DVec3::Y, (b - a).normalize()).to_array())
-            .at(((a + b) * 0.5).to_array())
-            .meets(Meets::BODIES)
-        })
-    });
-    let open = open
-        .into_iter()
-        .map(block)
-        .chain([climbs])
-        .map(|p| p.meets(Meets::BODIES.and(Meets::GRAINS)));
-    let closed = closed.map(|ends| block(ends.map(place)).meets(Meets::TRUNKS));
-    Pieces::new(open.chain(closed).chain(rails))
-}
 fn shapes() -> Vec<Shape> {
     look::shapes().into_iter().map(shown).collect()
 }
@@ -320,6 +434,53 @@ mod tests {
     use super::*;
     use oxel_ground::Column;
 
+    #[test]
+    fn the_skiff_keeps_its_own_parts_and_helm_after_placement() {
+        let mut world = Domain::new_empty(|_: [f64; 2]| Column {
+            height: -5.,
+            water_level: Some(0.),
+            ..Column::default()
+        });
+        let mut craft = Launch::with(skiff());
+        craft.place(&mut world, Location::ZERO, 0.);
+        let before = craft.solid().remove(0).1;
+        let helm = Helm {
+            held: [Key::I, Key::O].into_iter().collect(),
+            ..Helm::default()
+        };
+        craft.steer(Some(&helm), 1. / 60.);
+        world.step_among(
+            1. / 60.,
+            oxel_ground::Controls::default(),
+            Some(craft.at()),
+            &mut [&mut craft],
+        );
+        let view = craft.show(&world);
+        assert_eq!(view.card.key, SKIFF.key);
+        assert_ne!(before, craft.solid().remove(0).1);
+        let skiff = craft.with.boat.skiff().expect("still a skiff");
+        assert!(skiff.hip().x < 0.);
+        let meshes = view.fitted.expect("fitted").1;
+        assert!(view.parts.iter().all(|p| p.shape < meshes.len()));
+    }
+
+    #[test]
+    fn its_own_spray_cannot_keep_the_distant_launch_in_full_detail() {
+        let mut craft = Launch::new();
+        let close = craft.solid().remove(0).1;
+        assert!(close.iter().any(|p| p.meets.grains));
+        craft.observe(&[], false);
+        let distant = craft.solid().remove(0).1;
+        assert_eq!(close.iter().len(), distant.iter().len());
+        for (a, b) in close.iter().zip(distant.iter()) {
+            assert!(!b.meets.grains);
+            assert_eq!(a.meets.bodies, b.meets.bodies);
+            assert_eq!(a.meets.trunks, b.meets.trunks);
+        }
+        craft.observe(&[], true);
+        assert_eq!(craft.solid()[0].1, close);
+    }
+
     /// The timber projects 15 cm from the 2 m concrete blocks centred at
     /// x = 0.35 m. The ladder reaches equally far (tools/places/furniture.py).
     #[test]
@@ -336,13 +497,13 @@ mod tests {
             let set = Order::Set("engine/total power".into(), Value::Number(power));
             assert!(set.obey(&mut boat).is_empty());
             boat.place(Location::ZERO, 0.);
-            let shape = solid(&boat.vessel);
+            let shape = Hull::new(&boat).solid(&boat).1;
             let gap = shape
                 .iter()
                 .filter(|p| p.meets.bodies)
                 .map(|p| {
                     let left = match p.shape {
-                        Form::Capsule { radius, half } => {
+                        oxel_ground::systems::pieces::Shape::Capsule { radius, half } => {
                             let axis = DQuat::from_array(p.turn) * DVec3::Y;
                             -radius - half * axis.x.abs()
                         }
@@ -392,3 +553,8 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod fleet;
+#[cfg(test)]
+mod trials;

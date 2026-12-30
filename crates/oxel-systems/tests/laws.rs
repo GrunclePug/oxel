@@ -149,7 +149,7 @@ const FINE: &[(&str, &str, &str)] = &[
     ),
     (
         "oxel-boat/src/craft.rs",
-        "self.step += 1",
+        "self.step = self.step.wrapping_add(1)",
         "which jets are of one sheet",
     ),
 ];

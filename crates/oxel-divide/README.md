@@ -6,10 +6,12 @@ Divide, a surveyed mountain valley in the Oregon Cascades with a hand-measured c
 
 For any 128-bit cell coordinate, the crate constructs initial elevation, four-fraction soil depth (gravel, sand, dirt, mud), compaction, moisture, pore water, open water, snow depth/SWE/bond/grain, asphalt, and bedrock hardness/joints independently of solver resolution or camera position.
 
-- `Scenario::ProvingGround`: interpolates a 5-level USGS 3DEP bare-earth DEM pyramid (1, 4, 16, 64, 256 m pitch) with Catmull-Rom tensor cubic interpolation and smooth radial crossfades (85.5% to 98.5% of each level's radius), transitioning to non-repeating procedural relief beyond ~64.6 km. Within 278 m of the ford, bilinearly sampled 1 m hillslope fields (D8 HAND drainage height, multi-scale relative position, Winstral upwind shelter angle, direct-beam solar ratio) and a panel-integrated wetted creek cross-section set local relief, soil sorting, and an idealized late-season snowpack.
+- `Scenario::ProvingGround`: interpolates a 5-level USGS 3DEP bare-earth DEM pyramid (1, 4, 16, 64, 256 m pitch) with Catmull-Rom tensor cubic interpolation and smooth radial crossfades (85.5% to 98.5% of each level's radius), transitioning to non-repeating procedural relief beyond ~64.6 km. Within 278 m of the ford, bilinearly sampled 1 m hillslope fields (D8 HAND drainage height, multi-scale relative position, Winstral upwind shelter angle, direct-beam solar ratio) and a panel-integrated wetted creek cross-section set local relief, soil sorting, and the wind and shade that shape the seasonal snowpack.
 - `MudBog`, `SandcastleCoast`, `QuarryDig`, `Rollover`, `DamBreak`: blend authored test landforms over a procedural 12-channel surface (`Surface`), with a tidal `Inlet` on `SandcastleCoast`.
 
 This crate provides static initial ground conditions rather than a time-stepping solver; its integration tests step `oxel_ground::Domain` at 60 Hz (`1. / 60.`).
+
+The lab starts near the end of spring. The survey is placed in the climate of the Colorado Rockies. `season` supplies its date, normal temperature, biome and seasonal snow. [The data notes](data/README.md) distinguish the survey from assumptions about snowfall, shelter and melt.
 
 ## Starting points
 

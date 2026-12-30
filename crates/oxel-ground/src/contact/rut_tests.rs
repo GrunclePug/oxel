@@ -180,14 +180,21 @@ fn sits(bed: Column, dt: f64, [speed, slip]: [f64; 2], load: f64) -> f64 {
     };
     (0..(0.5 / dt).round() as usize).for_each(|_| w.step(dt, controls));
     *w.carriage_mut().unwrap() = Carriage::slipping(load, speed, slip);
-    let (mut sum, mut count) = (0., 0.);
+    let (mut sum, mut actual, mut count) = (0., 0., 0.);
     for tick in 0..(1.2 / dt).round() as usize {
         w.step(dt, controls);
         if tick as f64 * dt > 0.8 {
             let wheel = &w.pose().wheels[0];
             sum += hub - wheel.position.local[1] - wheel.compression;
+            actual += wheel.slip;
             count += 1.;
         }
+    }
+    // Until the wheel ploughs a wedge and its load fluctuates, the
+    // prescribed travel and spin should give the skid we asked for.
+    if slip.abs() <= 0.2 {
+        let measured = actual / count;
+        assert!((measured - slip).abs() < 0.01, "{measured} at slip {slip}");
     }
     sum / count
 }
@@ -278,31 +285,38 @@ fn dry_sand() -> Column {
 }
 #[test]
 fn a_nearly_locked_wheel_digs_itself_into_sand() {
-    // Smith and Turnage 1975, as in that rig: 0.117 of the diameter, and another run a tenth
-    // more.
-    let depth = sits(dry_sand(), 1. / 60., [1.5, -0.94], 9205.) / (2. * RADIUS);
-    assert!((0.0975..0.134).contains(&depth), "{depth} of the diameter");
+    // Smith and Turnage 1975, table II, test 7. Use the same allowance
+    // as the instrumented soil bin around 0.1173 of the diameter.
+    for hz in [30., 60., 144.] {
+        let depth = sits(dry_sand(), 1. / hz, [1.5, -0.94], 9205.) / (2. * RADIUS);
+        assert!(
+            (0.1006..0.134).contains(&depth),
+            "{hz} Hz, {depth} of the diameter"
+        );
+    }
 }
 #[test]
 fn a_brake_digs_little_until_the_wheel_nearly_locks() {
     // What skid adds to the depth of a rolling wheel, over what it adds at 94 %. The least and
     // the most in the eight runs on dry sand that went so far (Smith and Turnage 1975, table II).
-    let depth = |skid: f64| sits(dry_sand(), 1. / 60., [1.5, -skid], 9205.);
-    let rolling = depth(0.);
-    let whole = depth(0.94) - rolling;
-    for (skid, least, most, sinkage) in [
-        (0.2, 0., 0.043, 0.0064),
-        (0.45, 0.103, 0.28, 0.029),
-        (0.71, 0.601, 0.744, 0.0763),
-    ] {
-        let share = (depth(skid) - rolling) / whole;
-        // The rig leaves 0.005 of the diameter and a tenth of the depth as room. Here two
-        // depths are compared, and at 94 % skid had added 0.114 of the diameter.
-        let room = 0.005_f64.hypot(0.005 + 0.1 * sinkage) / 0.114;
-        assert!(
-            (least - room..most + room).contains(&share),
-            "{share} at skid {skid}, measured {least} to {most}"
-        );
+    for hz in [30., 60., 144.] {
+        let depth = |skid: f64| sits(dry_sand(), 1. / hz, [1.5, -skid], 9205.);
+        let rolling = depth(0.);
+        let whole = depth(0.94) - rolling;
+        for (skid, least, most, sinkage) in [
+            (0.2, 0., 0.043, 0.0064),
+            (0.45, 0.103, 0.28, 0.029),
+            (0.71, 0.601, 0.744, 0.0763),
+        ] {
+            let share = (depth(skid) - rolling) / whole;
+            // The rig leaves 0.005 of the diameter and a tenth of the depth as room. Here two
+            // depths are compared, and at 94 % skid had added 0.114 of the diameter.
+            let room = 0.005_f64.hypot(0.005 + 0.1 * sinkage) / 0.114;
+            assert!(
+                (least - room..most + room).contains(&share),
+                "{hz} Hz, {share} at skid {skid}, measured {least} to {most}"
+            );
+        }
     }
 }
 #[test]

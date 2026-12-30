@@ -26,8 +26,14 @@ fn is_snow(bed: &Surface) -> bool {
 }
 /// What a tyre holds on this ground at most and what its rolling takes, both over its
 /// load. Where the ground says itself how much shear it bears, that counts instead.
-pub(super) fn holds(grips: &Grips, kind: TyreKind, tyre: &Tyre, bed: &Surface) -> [f64; 2] {
-    let tread = bite(grips, kind, bed);
+pub(super) fn holds(
+    grips: &Grips,
+    kind: TyreKind,
+    tyre: &Tyre,
+    bed: &Surface,
+    fill: f64,
+) -> [f64; 2] {
+    let tread = bite(grips, kind, bed, fill);
     if is_snow(bed) {
         let frozen = ((bed.snow_density - 550.) / 367.).clamp(0., 1.);
         let mu = if kind == TyreKind::Chains {
@@ -48,20 +54,37 @@ pub(super) fn holds(grips: &Grips, kind: TyreKind, tyre: &Tyre, bed: &Surface) -
     // Somebody may turn up what water or ice takes until nothing is left.
     [(mu * tread).max(0.), rolling]
 }
-/// Grip relative to the off-road tyre on the same ground.
-fn bite(grips: &Grips, tyre: TyreKind, bed: &Surface) -> f64 {
+/// Grip relative to the off-road tyre on the same ground, reduced when mud or snow fills
+/// the grooves (`fill` in 0..=1).
+pub(super) fn bite(grips: &Grips, tyre: TyreKind, bed: &Surface, fill: f64) -> f64 {
+    let fill = if tyre == TyreKind::Chains {
+        0.
+    } else {
+        fill.clamp(0., 1.)
+    };
     let [road, dry, wet, snow] = grips.kind(tyre);
     if is_snow(bed) {
-        return snow;
+        return snow * (1. - 0.5 * fill);
     }
     if bed.material == 0 {
-        return road;
+        return road * (1. - 0.5 * fill);
     }
     // In dry sand the grains shear first. Even smooth road tyres can
     // mobilise the full strength of the sand (Turnage 1972, TR 3-666).
     let dry = if bed.material == 2 { 1. } else { dry };
-    let t = ((bed.moisture - 0.44) / 0.56).clamp(0., 1.);
-    dry + (wet - dry) * t * t * (3. - 2. * t)
+    // Clay smears the rubber even while the pores still drain.
+    let t = if bed.material == 4 {
+        bed.moisture.clamp(0., 1.)
+    } else {
+        ((bed.moisture - 0.44) / 0.56).clamp(0., 1.)
+    };
+    let bare = dry + (wet - dry) * t * t * (3. - 2. * t);
+    let loss = if bed.material == 4 {
+        0.5
+    } else {
+        0.25 + 0.25 * t
+    };
+    bare * (1. - loss * fill)
 }
 
 struct Patch<const W: usize> {
@@ -137,10 +160,11 @@ impl<const W: usize> Patch<W> {
         let mount = hit.wheel.map(|i| v.wheels[i].mount);
         let tyre = mount.map_or(pickup::TYRE, |m| m.tyre);
         let (radius, wide) = (tyre.radius, tyre.width);
-        let normal = Constraint::new(m, constraint(v, &hit, hit.n, false));
-        if hit.gap > 0. && hit.gap + h * normal.speed(m) > 0. {
+        let row = constraint(v, &hit, hit.n, false);
+        if hit.gap > 0. && hit.gap + h * product(&row, &m.q) > 0. {
             return None;
         }
+        let normal = Constraint::new(m, row);
         let rolling_hub = Constraint::new(m, constraint(v, &hit, hit.f, true));
         let long = Constraint::new(m, constraint(v, &hit, hit.f, false));
         let side = Constraint::new(m, constraint(v, &hit, lat, false));
@@ -179,9 +203,18 @@ impl<const W: usize> Patch<W> {
         });
         let length = if wheel { 0. } else { 0.16 };
         let on_snow = is_snow(&hit.bed);
+        // A chassis support receives the impulse of a rigid stop. Its peak
+        // pressure is no measure of how deep it went into loose ground.
+        // Pass the vertical part of its inward sweep, including any initial
+        // overlap, to the soil contact just as the tyre supplies its shape.
+        let mut sunk = if wheel {
+            0.
+        } else {
+            let closing = (-product(&normal.row, incoming)).max(0.);
+            (h * closing - hit.gap).max(0.) * hit.n[1].max(0.)
+        };
         // Collapsible cover is pressed down ahead of the tyre, where its
         // front meets the surface. The work done there is the resistance.
-        let mut sunk = 0.;
         let mut compaction_n = 0.;
         // A wheel at rest looks ahead of the truck, or the last bit of its speed would
         // choose between two places in every step.
@@ -199,13 +232,14 @@ impl<const W: usize> Patch<W> {
             sunk = g.height(x, z) - g.loaded(x, z, presses, wide);
             compaction_n = g.loading(x, z, presses, wide) * wide;
         }
+        let fill = hit.wheel.map_or(0., |i| v.wheels[i].coverage);
         let tread = if wheel {
-            bite(grips, v.tyre, &hit.bed)
+            bite(grips, v.tyre, &hit.bed, fill)
         } else {
             1.
         };
         let [grip, rolling] = if wheel {
-            holds(grips, v.tyre, &tyre, &hit.bed)
+            holds(grips, v.tyre, &tyre, &hit.bed, fill)
         } else {
             [v.build.body.slides[usize::from(on_snow)], 0.]
         };
@@ -285,6 +319,8 @@ impl<const W: usize> Patch<W> {
         })
     }
     fn solve(&mut self, m: &mut Motion<W>, guides: &mut [Guide<W>; W], g: &impl Road, h: f64) {
+        #[cfg(feature = "work")]
+        crate::work::PATCH_STEPS.add(1);
         let Tyre {
             radius,
             width,
@@ -518,6 +554,7 @@ impl<const W: usize> Patch<W> {
                 w.bent = self.rubber.map_or([0.; 2], |r| r.bent());
                 w.pressure = pressure;
                 w.material = hit.bed.material;
+                w.moisture = hit.bed.moisture;
             } else {
                 w.patches[1] = plane;
             }
@@ -606,7 +643,19 @@ impl<const W: usize> Contacts<W> {
         let mut patches = Vec::with_capacity(2 * W + 4);
         let bench = v.carriage.is_some();
         let wheels: [[_; 2]; W] = g.wheels(|g, i| {
-            let hits = if bench && i > 0 {
+            let w = &v.wheels[i];
+            let clear = || {
+                let [x, y, z, a, b, c] = m.q.body;
+                let tyre = &w.mount.tyre;
+                // The furthest rubber plus a whole step of hub and
+                // suspension motion. Spin cannot extend the envelope.
+                let reach = tyre.radius.hypot(0.5 * tyre.width);
+                let speed = norm([x, y, z])
+                    + m.q.guide[i].abs()
+                    + norm([a, b, c]) * (norm(w.local_position()) + reach);
+                g.in_air(w.position, reach + h * speed)
+            };
+            let hits = if (bench && i > 0) || (!w.grounded && clear()) {
                 [None; 2]
             } else {
                 wheel_hits(v, i, g)
@@ -626,7 +675,7 @@ impl<const W: usize> Contacts<W> {
         }
         for (k, &at) in v.build.body.points.iter().enumerate() {
             let p = add(v.position, rotate(v.orientation, at));
-            let bed = g.sample(p[0], p[2]);
+            let bed = g.chassis(p[0], p[2]);
             let n = normal(bed);
             let gap = (p[1] - bed.height) * n[1];
             let hit = Hit {
@@ -705,12 +754,14 @@ impl<const W: usize> Contacts<W> {
         }
         let mut reports = [WheelReport::default(); W];
         v.leans.fill([0.; 3]);
-        for p in &self.0 {
-            if let Some(spot) = p.spot {
-                v.leans[spot] = [&p.normal, &p.long, &p.side].map(|c| c.impulse / h);
+        g.contacts(v, |v, g| {
+            for p in &self.0 {
+                if let Some(spot) = p.spot {
+                    v.leans[spot] = [&p.normal, &p.long, &p.side].map(|c| c.impulse / h);
+                }
+                p.send(m, v, g, h, &mut reports);
             }
-            p.send(m, v, g, h, &mut reports);
-        }
+        });
         for (w, report) in v.wheels.iter_mut().zip(reports) {
             w.tractive_force = dot(report.shear, report.forward) / h;
             w.lateral_force = dot(report.shear, cross(w.normal, report.forward)) / h;

@@ -131,14 +131,37 @@ fn shapes() -> Vec<Vec<[u8; 4]>> {
 pub(crate) fn layout(device: &Device) -> BindGroupLayout {
     device.create_bind_group_layout(&BindGroupLayoutDescriptor {
         label: Some("Cloud cells"),
-        entries: &[BindGroupLayoutEntry {
-            visibility: ShaderStages::FRAGMENT,
-            ..texture_entry(0, FLOAT, TextureViewDimension::D3)
-        }],
+        entries: &[0, 1].map(|slot| texture_entry(slot, FLOAT, TextureViewDimension::D3)),
     })
 }
 
-pub(crate) fn group(gpu: &Gpu, layout: &BindGroupLayout) -> BindGroup {
+/// Only the two volume passes need the rain field. Keep it beside the
+/// detail noise, leaving a scene texture slot for the reflected light.
+pub(crate) struct Detail {
+    noise: TextureView,
+    pub group: BindGroup,
+}
+
+impl Detail {
+    pub fn bind(&mut self, device: &Device, layout: &BindGroupLayout, rain: Option<&TextureView>) {
+        self.group = volumes(device, layout, &self.noise, rain.unwrap_or(&self.noise));
+    }
+}
+
+fn volumes(
+    device: &Device,
+    layout: &BindGroupLayout,
+    noise: &TextureView,
+    rain: &TextureView,
+) -> BindGroup {
+    crate::gpu::group(
+        device,
+        layout,
+        &[noise, rain].map(BindingResource::TextureView),
+    )
+}
+
+pub(crate) fn group(gpu: &Gpu, layout: &BindGroupLayout) -> Detail {
     static SHAPES: OnceLock<Vec<Vec<[u8; 4]>>> = OnceLock::new();
     let size = |side| Extent3d {
         width: side,
@@ -171,14 +194,11 @@ pub(crate) fn group(gpu: &Gpu, layout: &BindGroupLayout) -> BindGroup {
             size(side),
         );
     }
-    gpu.device.create_bind_group(&BindGroupDescriptor {
-        label: Some("Cloud cells"),
-        layout,
-        entries: &[BindGroupEntry {
-            binding: 0,
-            resource: BindingResource::TextureView(&texture.create_view(&Default::default())),
-        }],
-    })
+    let noise = texture.create_view(&Default::default());
+    Detail {
+        group: volumes(&gpu.device, layout, &noise, &noise),
+        noise,
+    }
 }
 
 #[cfg(test)]

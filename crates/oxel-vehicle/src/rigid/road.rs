@@ -46,6 +46,65 @@ pub struct Rolling {
 /// A [`Ground`] with wheels on it. Everything here has an answer for a road that
 /// is hard, dry and clean.
 pub trait Road: Ground {
+    /// Just the surface fields a sliding chassis needs: height, normal
+    /// and snow cover. Other fields need not be reconstructed.
+    fn chassis(&self, x: f64, z: f64) -> Surface {
+        self.sample(x, z)
+    }
+    /// Whether the whole box of half-width `reach` around a hub is
+    /// above the ground. A road without a bound keeps the exact search.
+    fn in_air(&self, _hub: Vec3, _reach: f64) -> bool {
+        false
+    }
+
+    /// A just-promoted vehicle or a rejected far step needs fine supports
+    /// before immersion and wheel contacts, even on a dormant patch.
+    fn support(&mut self, _vehicle: &Vehicle) {}
+
+    /// One reading of the coarse cell, its plate law and the height under
+    /// pressure, with snow compaction work per unit area in J/m².
+    /// Uniform test roads need no second representation.
+    fn coarse(
+        &self,
+        x: f64,
+        z: f64,
+        pressure: f64,
+        width: f64,
+    ) -> (Surface, Option<bed::Bed>, f64, f64) {
+        let s = self.sample(x, z);
+        let work = if s.snow_depth > 0. {
+            self.loading(x, z, pressure, width)
+        } else {
+            0.
+        };
+        (
+            s,
+            self.bed(x, z, width),
+            self.loaded(x, z, pressure, width),
+            work,
+        )
+    }
+    /// The bearing of a distant wheel on hard pavement, without edits.
+    fn pavement(&mut self, contact: Contact) {
+        self.apply(contact);
+    }
+    /// Pressure and work left by a distant wheel without a tread raster.
+    fn track(&mut self, contact: Contact) {
+        self.apply(contact);
+    }
+
+    /// A run of distant vehicles on the same starting bed, in vehicle
+    /// and wheel order. The flag says whether the tyre can leave a track.
+    fn tracks(&mut self, prints: &mut dyn Iterator<Item = (Contact, bool)>) {
+        for (contact, soft) in prints {
+            if soft {
+                self.track(contact);
+            } else {
+                self.pavement(contact);
+            }
+        }
+    }
+
     /// Last completed revision. A road without change tracking samples the supports.
     fn revision(&self) -> u64 {
         0
@@ -58,11 +117,32 @@ pub trait Road: Ground {
     /// [`MAX_STEP`](super::MAX_STEP) and before they meet the ground in it.
     fn turns(&mut self, _vehicle: &Vehicle, _dt: f64) {}
 
+    /// Deliver the solved contacts of one substep, in order. The solver
+    /// calls only `roll` with this vehicle's treads and `apply` for its hull
+    /// until it returns. The road can prepare those loads together.
+    fn contacts(&mut self, vehicle: &mut Vehicle, send: impl FnOnce(&mut Vehicle, &mut Self))
+    where
+        Self: Sized,
+    {
+        send(vehicle, self);
+    }
+
     /// The load of a wheel, whose tread is as it was before the ground takes from it
     /// and gives to it. A clean one gives none.
     fn roll(&mut self, contact: Contact, _rolling: Rolling, _tread: Option<&Tread>) {
         self.apply(contact)
     }
+    /// Integrate each member against the ground at the start of a traffic
+    /// step. Only the following serial pass can change that ground.
+    fn traffic<T: Send>(&self, entries: &mut [T], run: impl Fn(&Self, &mut T) + Sync)
+    where
+        Self: Sized,
+    {
+        for e in entries {
+            run(self, e);
+        }
+    }
+
     /// The answers of `find` for each wheel. It only reads the ground,
     /// so a ground with threads to spare can ask for all of them at once.
     fn wheels<T: Send, const W: usize>(&self, find: impl Fn(&Self, usize) -> T + Sync) -> [T; W]
@@ -201,16 +281,47 @@ impl Ground for Lent<'_> {
     fn wave(&self, x: f64, z: f64) -> Wave {
         self.0.wave(x, z)
     }
+    fn wind_wave(&self, x: f64, z: f64) -> Wave {
+        self.0.wind_wave(x, z)
+    }
     fn waves(&mut self) -> Option<&mut dyn Waves> {
         self.0.waves()
     }
 }
 impl Road for Lent<'_> {
+    fn chassis(&self, x: f64, z: f64) -> Surface {
+        self.0.chassis(x, z)
+    }
+    fn in_air(&self, hub: Vec3, reach: f64) -> bool {
+        self.0.in_air(hub, reach)
+    }
+    fn coarse(
+        &self,
+        x: f64,
+        z: f64,
+        pressure: f64,
+        width: f64,
+    ) -> (Surface, Option<bed::Bed>, f64, f64) {
+        self.0.coarse(x, z, pressure, width)
+    }
+    fn pavement(&mut self, contact: Contact) {
+        self.0.pavement(contact);
+    }
+    fn track(&mut self, contact: Contact) {
+        self.0.track(contact);
+    }
+    fn tracks(&mut self, prints: &mut dyn Iterator<Item = (Contact, bool)>) {
+        self.0.tracks(prints);
+    }
+
     fn revision(&self) -> u64 {
         self.0.revision()
     }
     fn unchanged(&self, v: &Vehicle, reach: f64, since: u64) -> bool {
         self.0.unchanged(v, reach, since)
+    }
+    fn support(&mut self, vehicle: &Vehicle) {
+        self.0.support(vehicle);
     }
     fn turns(&mut self, vehicle: &Vehicle, dt: f64) {
         self.0.turns(vehicle, dt)

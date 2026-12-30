@@ -17,6 +17,7 @@ const BARE: Column = Column {
     height: 0.,
     soil: [0.; 4],
     compaction: 0.,
+    firmness: 0.,
     moisture: 0.,
     water_level: None,
     snow_depth: 0.,

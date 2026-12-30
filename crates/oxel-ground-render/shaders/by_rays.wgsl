@@ -60,7 +60,7 @@ const SUN_EACH = 4. / f32(SUN_FIRST);
 /// The same for the triangle that is drawn here, over all of the pixel. Four pixels see
 /// together with the first few rays whether all is in light or all in shade.
 fn sun_across(m: Material, p: vec3f) -> f32 {
-    if frame.lens.w == 0. { return sun_on(m, p); }
+    if frame.lens.w <= 0. { return sun_on(m, p); }
     // Derivatives need all four pixels, so they come before any choice.
     let far = distance(p, frame.eye.xyz);
     var wide = array<vec3f, 2>(dpdxFine(p), dpdyFine(p));
@@ -124,6 +124,7 @@ fn shade_solid(m: Material, p: vec3f, brush: f32) -> vec4f {
         // As far as rays go, and there it fades like the shadows of the sun.
         sheltered = 1. - smoothstep(0.8, 1., distance(p, frame.eye.xyz) / frame.lens.w);
     }
+    path_gloss=frame.lens.w<0. && m.kind==SURFACE_PLAIN && water_down(p)<=0.;
     let light = shade_material(m, p);
     if sheltered <= 0. { return vec4f(light, brush); }
     let bright = vec3f(0.2126, 0.7152, 0.0722);
@@ -139,4 +140,27 @@ fn solid_share(alpha: f32) -> vec2f {
         return vec2f(alpha - 2. * whole, whole / 31.);
     }
     return vec2f(1., alpha - 1.);
+}
+
+// Negative tags reserve the four-sample coverage resolve for opaque actors.
+fn surface_guide(m:Material,n:vec3f,z:f32,share:f32)->vec4f {
+    if frame.lens.w>=0. {return vec4f(n,z);}
+    let plain = m.kind==SURFACE_PLAIN;
+    // 15 actor slots, 6 bits of transmission and 5 bits of solar
+    // attenuation. Stay within the normal finite range of binary16.
+    let owner = select(10u+m.kind,1u+min(m.owner,9u),plain);
+    let bits=1024u+((owner-1u)<<11u)+(u32(round(31.*saturate(path_sun)))<<6u)
+        +u32(round(63.*saturate(share)));
+    let tag=unpack2x16float(bits).x;
+    let signed_tag=select(tag,-tag,plain);
+    if frame.picture.bounce_samples==1u &&
+        frame.picture.reuse_bounce!=0u && frame.picture.filter_bounce!=0u {
+        // Temporary layout for oxel_path. The bounce expands the octahedral
+        // normal back to XYZ and passes previous Z on to reconstruction.
+        let v = n / max(dot(abs(n),vec3f(1.)),1e-6);
+        let sign_xy = select(vec2f(-1.),vec2f(1.),v.xy>=vec2f(0.));
+        let oct = select(v.xy,(1.-abs(v.yx))*sign_xy,v.z<0.);
+        return vec4f(oct,z,signed_tag);
+    }
+    return vec4f(n,signed_tag);
 }

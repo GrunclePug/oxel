@@ -50,7 +50,13 @@ impl<T: Keep> AnyPort for Shared<T> {
         self.revision.load(Relaxed)
     }
     fn keep(&self, tape: &mut Tape) {
-        whole(self.value.write()).keep(tape);
+        // A snapshot may be requested through a shared reference while a
+        // caller still holds a read guard on this very thread.
+        let Ok(mut value) = self.value.try_write() else {
+            tape.refuse("a graph port is borrowed during a save or load");
+            return;
+        };
+        value.keep(tape);
         if tape.plays {
             self.revision.fetch_add(1, Relaxed);
         }
@@ -139,6 +145,28 @@ struct Running {
     cost: f64,
     last: f64,
 }
+impl Running {
+    fn keep(&mut self, tape: &mut Tape) {
+        self.next.keep(tape);
+        self.parts.keep(tape);
+        self.limit.keep(tape);
+        self.asleep.keep(tape);
+        self.alarm.keep(tape);
+        self.steps.keep(tape);
+        for s in &mut self.senses {
+            let mut fresh = s.seen == s.port.revision();
+            fresh.keep(tape);
+            s.seen = if fresh {
+                s.port.revision()
+            } else {
+                s.port.revision().wrapping_sub(1)
+            };
+            s.sense.iter_mut().for_each(|s| s.keep(tape));
+        }
+        self.system.keep(tape);
+    }
+}
+
 struct Entry {
     id: u64,
     name: String,
@@ -522,8 +550,39 @@ impl Graph {
     /// Everything that is needed to go on with the same bits, or why something
     /// in it cannot be saved.
     pub fn save(&mut self) -> Result<Vec<u8>, String> {
+        self.ports.retain(|_, p| Arc::strong_count(p) > 1);
+        self.save_except(&[])
+    }
+    /// Save between ticks when an enclosing world owns some ports separately.
+    /// Pass the same names to [`Self::load_except`]. Stand-ins in those ports
+    /// are deliberately excluded, while system clocks and inboxes are kept.
+    pub fn save_except(&self, separate: &[&str]) -> Result<Vec<u8>, String> {
         let mut tape = Tape::default();
-        self.tape(&mut tape);
+        let ports: Vec<_> = self
+            .ports
+            .iter()
+            .filter(|(_, p)| Arc::strong_count(p) > 1)
+            .collect();
+        (
+            self.names(),
+            ports.iter().map(|(n, _)| (*n).clone()).collect::<Vec<_>>(),
+        )
+            .keep(&mut tape);
+        let (mut now, mut ladder) = (self.now, self.ladder);
+        now.0.keep(&mut tape);
+        ladder.keep(&mut tape);
+        for (name, port) in ports {
+            if !separate.contains(&name.as_str()) {
+                port.keep(&mut tape);
+            }
+        }
+        let mut sorted: Vec<_> = self.entries.iter().collect();
+        sorted.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        for entry in sorted {
+            let mut step = entry.step;
+            step.keep(&mut tape);
+            whole(entry.running.lock()).keep(&mut tape);
+        }
         match tape.refused {
             Some(why) => Err(why.into()),
             None => Ok(tape.bytes),
@@ -532,6 +591,11 @@ impl Graph {
     /// Go on from a save. The graph must have the same systems and ports, in
     /// whatever order they were added. After an error the place is unusable.
     pub fn load(&mut self, save: &[u8]) -> Result<(), String> {
+        self.load_except(save, &[])
+    }
+    /// Resume a [`Self::save_except`] snapshot in the same graph. As with
+    /// [`Self::load`], discard the graph on failure.
+    pub fn load_except(&mut self, save: &[u8], separate: &[&str]) -> Result<(), String> {
         let mut tape = Tape {
             bytes: save.to_vec(),
             plays: true,
@@ -556,8 +620,23 @@ impl Graph {
                 differ(&own, &all)
             ));
         }
-        tape.at = 0;
-        self.tape(&mut tape);
+        self.now.0.keep(&mut tape);
+        self.ladder.keep(&mut tape);
+        for (name, port) in &self.ports {
+            if !separate.contains(&name.as_str()) {
+                port.keep(&mut tape);
+            }
+        }
+        let mut sorted: Vec<_> = self.entries.iter_mut().collect();
+        sorted.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        for entry in sorted {
+            entry.step.keep(&mut tape);
+            whole(entry.running.get_mut()).keep(&mut tape);
+        }
+        self.sort();
+        if let Some(why) = tape.refused {
+            return Err(why.into());
+        }
         if tape.torn || tape.at != save.len() {
             Err("the save is damaged".into())
         } else {
@@ -569,38 +648,6 @@ impl Graph {
         names.sort();
         names
     }
-    fn tape(&mut self, tape: &mut Tape) {
-        self.ports.retain(|_, p| Arc::strong_count(p) > 1);
-        (self.names(), self.ports.keys().cloned().collect::<Vec<_>>()).keep(tape);
-        self.now.0.keep(tape);
-        self.ladder.keep(tape);
-        self.ports.values().for_each(|p| p.keep(tape));
-        let mut sorted: Vec<_> = self.entries.iter_mut().collect();
-        sorted.sort_by(|a, b| a.name.cmp(&b.name));
-        for e in sorted {
-            e.step.keep(tape);
-            let r = whole(e.running.get_mut());
-            r.next.keep(tape);
-            r.parts.keep(tape);
-            r.limit.keep(tape);
-            r.asleep.keep(tape);
-            r.alarm.keep(tape);
-            r.steps.keep(tape);
-            for s in &mut r.senses {
-                let mut fresh = s.seen == s.port.revision();
-                fresh.keep(tape);
-                s.seen = if fresh {
-                    s.port.revision()
-                } else {
-                    s.port.revision() - 1
-                };
-                s.sense.iter_mut().for_each(|s| s.keep(tape));
-            }
-            r.system.keep(tape);
-        }
-        self.sort();
-    }
-
     pub fn systems(&self) -> Vec<Info> {
         let one = |e: &Entry| {
             let r = whole(e.running.lock());

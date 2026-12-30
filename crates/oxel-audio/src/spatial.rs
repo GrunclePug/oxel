@@ -95,6 +95,15 @@ pub fn spatial_gains(listener: &Listener, pos: DVec3, falloff: &Falloff) -> [f32
     [gain * libm::cosf(angle), gain * libm::sinf(angle)]
 }
 
+/// A sound outside the head always reaches both ears. Narrow the
+/// equal-power pan without changing the power received from a patch.
+pub(crate) fn ear_gains(listener: &Listener, pos: DVec3, falloff: &Falloff) -> [f32; 2] {
+    let [l, r] = spatial_gains(listener, pos, falloff);
+    let [a, b] = [l + 0.45 * r, r + 0.45 * l];
+    let norm = ((l * l + r * r) / (a * a + b * b).max(f32::MIN_POSITIVE)).sqrt();
+    [a * norm, b * norm]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

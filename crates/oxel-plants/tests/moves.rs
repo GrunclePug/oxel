@@ -467,3 +467,37 @@ fn weight_slows_a_sway_and_holds_a_plate() {
         "{moon:.0} N instead of {earth:.0}, of which {heavy:.0} is weight"
     );
 }
+
+/// The cab goes through the fronds of a young palm. Its lower edge
+/// clears the growing point and its flank misses the stem by 1.9 m.
+#[test]
+fn fronds_above_the_bud_push_a_passing_cab() {
+    for offset in [2.8, 8.] {
+        let mut results = Vec::new();
+        for hz in [30, 60, 144] {
+            let mut tree = planted(&Tree::new(&PALM, 0.30, 1.25));
+            let mut cab = [block(dvec3(-7., 1.9, offset), dvec3(1.2, 0.5, 0.9), 6.)];
+            for _ in 0..3 * hz {
+                tree.step(1. / f64::from(hz), &still(&tree), &mut cab, &mut []);
+            }
+            let push = cab[0].got[0];
+            assert!((push + tree.books.guests).length() < 1e-7);
+            let drag = -push.x;
+            if offset > 7. {
+                assert_eq!(drag, 0.);
+            } else {
+                assert!(
+                    (1.0..500.).contains(&drag),
+                    "{hz} Hz, impulse {push:.3} N s"
+                );
+            }
+            results.push(drag);
+        }
+        for drag in &results {
+            assert!(
+                (drag - results[0]).abs() < 0.03 * results[0] + 0.1,
+                "{results:?}"
+            );
+        }
+    }
+}

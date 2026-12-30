@@ -211,6 +211,7 @@ impl GroundCell {
                 ..Layer::default()
             };
         } else {
+            self.layer.loosen(cut);
             // What comes to light was as wet as the soil down there.
             self.sync();
             self.layer.moisture = self.profile().filled(0.05);
@@ -240,7 +241,14 @@ impl GroundCell {
     }
 }
 
-fn place(s: &mut GroundCell, material: Material, height: f64, moisture: f64, now: f64) {
+fn place(
+    s: &mut GroundCell,
+    material: Material,
+    height: f64,
+    moisture: f64,
+    now: f64,
+    soil: &oxel_soil::SoilParams,
+) {
     if height <= 0. {
         return;
     }
@@ -256,13 +264,15 @@ fn place(s: &mut GroundCell, material: Material, height: f64, moisture: f64, now
             s.env.snow_velocity = s.env.snow_velocity.map(|u| u * vel_scale);
             s.snow_drift = s.snow_drift.map(|d| d * retained);
             let depth = height;
-            s.env.cover_with(
+            s.env.cover_with_params(
                 &Snow {
                     swe: added,
                     depth,
                     ..Default::default()
                 },
                 now,
+                &soil.snow_age,
+                &soil.snow_bonds,
             );
         }
         Material::Asphalt => {
@@ -345,10 +355,28 @@ fn cells(map: &mut Atlas, at: Location, r: f64, solid: bool) -> Reach {
     let (pitch, first) = (grid.pitch(), grid.at(at));
     let half = pitch / 2.;
     let n = (r / pitch).ceil() as i128 + 1;
+    // A resident tile may straddle a wall. A deposit can start on either
+    // side, but the footprint must stay on the same side as the tool.
+    let walls = if grid.0 == 0 {
+        map.site.walls()
+    } else {
+        map.site
+            .corners()
+            .map(|corners| corners.map(|p| grid.at(p)))
+    };
+    let inside = |k: Key| {
+        walls.is_some_and(|[low, high]| {
+            (0..2).all(|axis| (low[axis]..high[axis]).contains(&k[axis]))
+        })
+    };
+    let from_inside = inside(first);
     let mut list = Vec::new();
     for z in -n..=n {
         for x in -n..=n {
             let k = add(first, x, z);
+            if inside(k) != from_inside {
+                continue;
+            }
             let [dx, _, dz] = grid.centre(k).relative_to(at);
             if (dx.abs() - half).max(0.).hypot((dz.abs() - half).max(0.)) >= r {
                 continue;
@@ -408,7 +436,7 @@ impl Coupling {
             let s = &mut tile.data[i];
             let before = Stocks::of(s);
             let thick = s.layer.depth();
-            place(s, m, dh, 0., now);
+            place(s, m, dh, 0., now, &self.soil);
             s.sync();
             let added = s.layer.depth() - thick;
             Stocks::record_delta(before, Stocks::of(s), area, &mut self.trace);
@@ -423,7 +451,8 @@ impl Coupling {
         reach.close(&mut self.map);
     }
 
-    pub fn paint(&mut self, at: Location, b: Brush, dt: f64) {
+    pub fn paint(&mut self, at: Location, b: Brush, dt: f64) -> [f64; 2] {
+        let mut lofted = [0.; 2];
         if b.tool == Tool::Drive
             || !(dt > 0.
                 && b.radius > 0.
@@ -433,22 +462,24 @@ impl Coupling {
                 && b.strength.is_finite()
                 && at.local.iter().all(|v| v.is_finite()))
         {
-            return;
+            return lofted;
         }
         if b.tool != Tool::Blast {
-            return self.stroke(at, b, dt);
+            self.stroke(at, b, dt, &mut lofted);
+            return lofted;
         }
         let shot_s = EditParams::default().shot_s;
         self.shots += dt / shot_s;
         while self.shots > 1. - 1e-9 {
             self.shots = (self.shots - 1.).max(0.);
             self.debris.emission_offset = (dt - self.shots * shot_s).max(0.);
-            self.stroke(at, b, shot_s);
+            self.stroke(at, b, shot_s, &mut lofted);
         }
         self.debris.emission_offset = 0.;
+        lofted
     }
 
-    fn stroke(&mut self, at: Location, b: Brush, dt: f64) {
+    fn stroke(&mut self, at: Location, b: Brush, dt: f64, lofted: &mut [f64; 2]) {
         let moisture = if b.tool == Tool::PourSoil {
             if !b.moisture.is_finite() {
                 return;
@@ -496,7 +527,7 @@ impl Coupling {
                 Tool::PourSoil => {
                     let before = Stocks::of(s);
                     let thick = s.layer.depth();
-                    place(s, b.material, dh, moisture, now);
+                    place(s, b.material, dh, moisture, now, &self.soil);
                     s.sync();
                     let added = s.layer.depth() - thick;
                     Stocks::record_delta(before, Stocks::of(s), area, &mut self.trace);
@@ -554,7 +585,18 @@ impl Coupling {
                         u * (z / a * (1. + push) + x / a * turn),
                     ];
                     let p = [0., s.env.water.bed + radius, 0.];
+                    let water = crate::jets::water_of(s);
                     if let Some(g) = s.layer.detach(v, area, p, velocity) {
+                        // Track the suspended fraction of what was detached.
+                        // Debris remains the sole owner of the mineral mass.
+                        if s.env.water.depth <= 0. && s.env.snow_swe <= 0. {
+                            let fine = crate::debris::fines(water);
+                            let kg = (0..4)
+                                .map(|k| g.volumes[k] * BULK_DENSITY[k] * fine[k])
+                                .sum::<f64>();
+                            lofted[0] += kg;
+                            lofted[1] += kg * g.velocity[1];
+                        }
                         s.tear(v / area);
                         // The blast fades outward over the crater, which
                         // turns and stretches each lump at that rate.
@@ -675,6 +717,8 @@ impl Coupling {
                     };
                     pore_pool += s.env.pore_water;
                     s.dry_out();
+                } else {
+                    s.layer.loosen(cut);
                 }
             }
             for (bin, v) in pool.iter_mut().zip(removed) {
@@ -744,6 +788,26 @@ impl Coupling {
 mod tests {
     use super::*;
     use crate::divide::Scenario;
+
+    #[test]
+    fn deposits_stop_at_the_box_even_inside_a_resident_tile() {
+        let mut w = crate::Domain::new_box(
+            |_: [f64; 2]| crate::Column::default(),
+            [[-2. * CELL; 2], [2. * CELL; 2]],
+        );
+        w.release_column(Location::ZERO, 1., 0.1, Material::Snow);
+        let snow = |k| w.physics_cell(k).env.snow_depth;
+        assert!((snow([-2, 1]) - 0.1).abs() < 1e-6);
+        assert_eq!(snow([2, 0]), 0.);
+        assert_eq!(snow([0, -3]), 0.);
+        let added = 16. * CELL * CELL * 0.1 * 0.15;
+        assert!((w.diagnostics().edit_water_m3 - added).abs() < 1e-9);
+        // A second pour centred on the apron must leave the box alone.
+        let outside = Location::new(2.5 * CELL, 0., 0.5 * CELL);
+        w.release_column(outside, 1.5 * CELL, 0.2, Material::Snow);
+        assert!((w.physics_cell([2, 0]).env.snow_depth - 0.2).abs() < 1e-6);
+        assert!((w.physics_cell([1, 0]).env.snow_depth - 0.1).abs() < 1e-6);
+    }
 
     /// A second of each tool does the same at any number of ticks, and a blast throws
     /// as many lumps.

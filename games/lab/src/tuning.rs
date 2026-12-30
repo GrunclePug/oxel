@@ -9,11 +9,11 @@ use crate::{
     options::Options,
 };
 use anyhow::{Context, Result, bail, ensure};
+use oxel_camera::{Clear, FOV, Follow};
 use oxel_ground::systems::{
     params,
     params::{Configuration, Order, Row, Unit, Value, unit},
 };
-use oxel_ground_render::camera::FOV;
 use serde::{Deserialize, Serialize};
 use std::{
     env,
@@ -78,17 +78,17 @@ params! {
         pub enabled: bool = true, "enabled";
         /// So far both sticks may stand from their middle and still do nothing. More of it for
         /// a worn stick that drifts.
-        pub dead: f64 = 0.12, "dead zone" [0.0..=0.5, unit::PERCENT, 0.01];
+        pub dead: f64 = oxel_input::pad::Settings::STANDARD.dead, "dead zone" [0.0..=0.5, unit::PERCENT, 0.01];
         /// So far out a stick does all it can.
-        pub full: f64 = 0.95, "full at" [0.6..=1., unit::PERCENT, 0.01];
+        pub full: f64 = oxel_input::pad::Settings::STANDARD.full, "full at" [0.6..=1., unit::PERCENT, 0.01];
         /// The same as the dead zone, for the triggers.
-        pub slack: f64 = 0.04, "dead zone of the triggers" [0.0..=0.5, unit::PERCENT, 0.01];
+        pub slack: f64 = oxel_input::pad::Settings::STANDARD.slack, "dead zone of the triggers" [0.0..=0.5, unit::PERCENT, 0.01];
         /// Of the left stick. 1 is even, and more is finer near the middle.
-        pub steers: f64 = 1.5, "steering curve" [0.5..=4., "", 0.1];
+        pub steers: f64 = oxel_input::pad::Settings::STANDARD.steers, "steering curve" [0.5..=4., "", 0.1];
         /// Of the throttle. 1 is even, and more is finer at the beginning.
-        pub pulls: f64 = 1.2, "trigger curve" [0.5..=4., "", 0.1];
+        pub pulls: f64 = oxel_input::pad::Settings::STANDARD.pulls, "trigger curve" [0.5..=4., "", 0.1];
         /// Of the right stick. 1 is even, and more is finer near the middle.
-        pub looks: f64 = 1.8, "look curve" [0.5..=4., "", 0.1];
+        pub looks: f64 = oxel_input::pad::Settings::STANDARD.looks, "look curve" [0.5..=4., "", 0.1];
         /// How fast the right stick turns the view, its sensitivity.
         pub turns: f64 = 170. * unit::DEGREE.one, "look speed" [10. * unit::DEGREE.one..=720. * unit::DEGREE.one, unit::DEGREE_PER_SECOND, 10. * unit::DEGREE.one];
         /// The same up and down.
@@ -98,11 +98,11 @@ params! {
         /// Notches of the wheel for each second that the button is down.
         pub zooms: f64 = 10., "zoom speed" [1.0..=60., "1/s", 1.];
         /// So far a trigger is pulled when it does what a button does.
-        pub press: f64 = 0.5, "trigger as a button" [0.1..=0.9, unit::PERCENT, 0.05];
+        pub press: f64 = oxel_input::pad::Settings::STANDARD.press, "trigger as a button" [0.1..=0.9, unit::PERCENT, 0.05];
         /// So far a stick has to move to take over from a key that is down.
-        pub takes: f64 = 0.1, "takes over after" [0.02..=0.5, unit::PERCENT, 0.01];
+        pub takes: f64 = oxel_input::pad::Settings::STANDARD.takes, "takes over after" [0.02..=0.5, unit::PERCENT, 0.01];
         /// How long throttle and steering take to go over between keys and pad.
-        pub hands: f64 = 0.1, "change of hands" [0.01..=1., "s", 0.01];
+        pub hands: f64 = oxel_input::pad::Settings::STANDARD.hands, "change of hands" [0.01..=1., "s", 0.01];
     }
 }
 params! {
@@ -131,39 +131,6 @@ params! {
         pub follow: Follow = Follow::default(), "follow";
         /// How the view keeps out of what is solid.
         pub clear: Clear = Clear::default(), "obstacles";
-    }
-}
-params! {
-    #[derive(Clone, Debug)]
-    pub struct Follow {
-        /// Share of a slope that the view goes along with. All of it would hide that there
-        /// is one.
-        pub slope: f64 = 0.6, "along a slope" [0.0..=1., unit::PERCENT, 0.05];
-        /// How long the view takes for about two thirds of a slope.
-        pub settles: f64 = 0.6, "time for a slope" [0.05..=5., "s", 0.05];
-        /// How quickly the view comes round behind the craft.
-        pub turns: f64 = 3.2, "turn behind" [0.2..=20., "1/s", 0.1];
-        /// Faster backwards than this, and the view goes round to look there.
-        pub reverse: f64 = 2.2, "reverse speed" [0.5..=50., unit::KMH];
-        /// How long the craft has to go backwards until then.
-        pub patience: f64 = 0.8, "reverse time" [0.0..=10., "s", 0.1];
-        /// How quickly the view takes up the steps of somebody who walks.
-        pub steps: f64 = 5., "steps of a walk" [1.0..=60., "1/s", 0.5];
-        /// The view is never farther than this below or above where it should be.
-        pub lags: f64 = 0.3, "late on a walk" [0.0..=2., "m", 0.05];
-    }
-}
-params! {
-    #[derive(Clone, Debug)]
-    pub struct Clear {
-        /// Room between the eye and a wall behind it.
-        pub room: f64 = 0.35, "room" [0.05..=2., "m", 0.05];
-        /// Half the width of a post or a trunk that may stand in the way.
-        pub slim: f64 = 0.35, "slim" [0.0..=5., "m", 0.05];
-        /// How quickly the view comes nearer when something is in the way.
-        pub nears: f64 = 14., "nearer" [1.0..=60., "1/s", 0.5];
-        /// How quickly it goes back once the way is free.
-        pub backs: f64 = 2.5, "and back" [0.2..=60., "1/s", 0.1];
     }
 }
 params! {
@@ -294,6 +261,8 @@ pub struct Habits {
     rays: bool,
     /// The parameters of the [`Desk`] as a configuration, as it is written.
     comfort: String,
+    place: Option<(String, String, u32)>,
+    terrain: Configuration,
 }
 impl Default for Habits {
     fn default() -> Self {
@@ -302,9 +271,22 @@ impl Default for Habits {
             look: LOOKS[0].to_owned(),
             rays: false,
             comfort: String::new(),
+            place: None,
+            terrain: Configuration::default(),
         }
     }
 }
+pub(crate) const STORE_LIMIT: &str = "ground/save limit";
+
+// Read these before constructing terrain and opening a save. Keep explicit
+// overrides at the same scope, including the generator settings on Planet.
+fn terrain(path: &str) -> bool {
+    path == STORE_LIMIT
+        || path.starts_with("planet/")
+        || path.starts_with("features/resolution/")
+        || path.starts_with("features/launch pad/")
+}
+
 /// What of the desk the player likes. Weather and slow motion belong to a game.
 fn comfort(desk: &mut Desk) -> Configuration {
     let mut all = if desk.settings.worlds.is_empty() {
@@ -328,9 +310,10 @@ fn comfort(desk: &mut Desk) -> Configuration {
 impl Habits {
     pub fn features(&self) -> Configuration {
         let mut settings = Configuration::read(&self.comfort).unwrap_or_default();
-        settings
-            .values
-            .retain(|k, _| matches!(k.as_str(), "features/clouds" | "features/undergrowth"));
+        settings.visit(|values| {
+            values.retain(|k, _| matches!(k.as_str(), "features/clouds" | "features/undergrowth"));
+        });
+        settings.note(&Order::Add(self.terrain.clone()));
         settings
     }
     pub fn of(desk: &mut Desk) -> Self {
@@ -345,16 +328,31 @@ impl Habits {
             }
             let _ = Order::Load(game).obey(&mut drawing);
         }
+        let mut ground = desk.settings.clone();
+        ground.name.clear();
+        ground.visit(|values| values.retain(|path, _| terrain(path)));
         Self {
+            terrain: ground,
             quality: drawing.quality,
             look: LOOKS[desk.look].to_owned(),
             rays: drawing.rays,
             comfort: comfort(desk).json(),
+            place: Some((desk.map.key.into(), desk.site.key.into(), desk.seed)),
         }
     }
     /// The same after some play. What only the command line asked for is no habit.
     pub fn next(&self, desk: &mut Desk, options: &Options) -> Self {
         let mut now = Self::of(desk);
+        if options.no_store
+            || options.join.is_some()
+            || options.together
+            || desk.shared
+            || options.start_within.is_some()
+            || options.store.is_some()
+        {
+            now.place.clone_from(&self.place);
+            now.terrain.clone_from(&self.terrain);
+        }
         if options.quality == Some(now.quality) {
             now.quality = self.quality;
         }
@@ -365,6 +363,11 @@ impl Habits {
             now.rays = self.rays;
         }
         now
+    }
+    pub fn resume(&self, options: &mut Options) {
+        if let Some((map, site, seed)) = &self.place {
+            options.resume(map, site, *seed);
+        }
     }
     fn file() -> Option<PathBuf> {
         Some(config()?.join("habits.json"))
@@ -384,7 +387,11 @@ impl Habits {
     pub fn take_up(&self, desk: &mut Desk, options: &Options) {
         desk.look = self.look(options);
 
-        if let Ok(comfort) = Configuration::read(&self.comfort) {
+        if let Ok(mut comfort) = Configuration::read(&self.comfort) {
+            // A named configuration decides this before a world reads any saved ground.
+            if options.configuration.is_none() {
+                comfort.note(&Order::Add(self.terrain.clone()));
+            }
             // One from an older game may have others.
             let _ = desk.turn(Order::Add(comfort.moved(MOVED).0));
         }
@@ -395,6 +402,14 @@ impl Habits {
         if self.rays && !desk.drawing.rays {
             desk.set("drawing/ray traced light", Value::Switch(true));
         }
+    }
+    /// A failed write must be retried even if the player changes nothing else.
+    pub fn remember(&mut self, now: Self, write: impl FnOnce(&Self) -> Result<()>) -> Result<()> {
+        if now != *self {
+            write(&now)?;
+            *self = now;
+        }
+        Ok(())
     }
     pub fn save(&self) -> Result<()> {
         let file = Self::file().context("there is no home folder")?;
@@ -427,7 +442,7 @@ fn absolute(name: &str) -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
 }
 /// Where the game keeps what is for this player alone.
-fn config() -> Option<PathBuf> {
+pub(crate) fn config() -> Option<PathBuf> {
     absolute("XDG_CONFIG_HOME")
         .or_else(|| absolute("HOME").map(|h| h.join(".config")))
         .or_else(|| absolute("APPDATA"))
@@ -687,6 +702,93 @@ mod tests {
                 ..Habits::default()
             }
         );
+    }
+    #[test]
+    fn reopening_the_window_remembers_the_map_place_and_seed() {
+        use clap::Parser;
+        let first =
+            Options::parse_from(["test", "--map", "grounds", "--site", "sand", "--seed", "73"]);
+        let site = first.site().unwrap();
+        let mut field = crate::field::Field::new(first.map, site, first.seed, None);
+        let mut desk = crate::game::Game::new(&first, site, &mut field).desk;
+        let saved = Habits::default().next(&mut desk, &first);
+        let mut launch = Options::parse_from(["test"]);
+        saved.resume(&mut launch);
+        assert_eq!(
+            (launch.map, launch.site().unwrap(), launch.seed),
+            (first.map, site, 73)
+        );
+        launch.resume("grounds", "gone", 12);
+        assert_eq!(launch.seed, 73);
+    }
+
+    #[test]
+    fn save_limit_remembers_its_scope_on_restart() {
+        use clap::Parser;
+        use oxel_ground::systems::params::Layer;
+        let mut options = Options::parse_from(["test", "--map", "grounds"]);
+        let map = options.map;
+        let site = &map.sites[0];
+        let mut field = crate::field::Field::new(map, site, 42, None);
+        let mut desk = crate::game::Game::new(&options, site, &mut field).desk;
+        let limit = |gb| Order::Set(STORE_LIMIT.into(), Value::Number(gb));
+        assert!(desk.turn_at(Layer::World, limit(3.)).is_empty());
+        assert!(desk.turn_at(Layer::Scene, limit(0.5)).is_empty());
+        let sea = "planet/sea level";
+        let pitch = "features/resolution/fine/x";
+        desk.set(sea, Value::Number(30.));
+        assert!(
+            desk.turn_at(Layer::Scene, Order::Set(pitch.into(), Value::Number(9.)))
+                .is_empty()
+        );
+        let json = serde_json::to_string(&Habits::of(&mut desk)).unwrap();
+        let saved: Habits = serde_json::from_str(&json).unwrap();
+        let choices = saved.features();
+        let here = choices.resolved(map.scope(site));
+        assert_eq!(here.values.get(sea), Some(&Value::Number(30.)));
+        assert_eq!(here.values.get(pitch), Some(&Value::Number(9.)));
+        assert!(
+            !choices
+                .resolved(map.scope(&map.sites[1]))
+                .values
+                .contains_key(pitch)
+        );
+        let value = |map: &Map, site| {
+            choices
+                .resolved(map.scope(site))
+                .values
+                .get(STORE_LIMIT)
+                .cloned()
+        };
+        assert_eq!(value(map, site), Some(Value::Number(0.5)));
+        assert_eq!(value(map, &map.sites[1]), Some(Value::Number(3.)));
+        assert_eq!(value(crate::maps::find("lake").unwrap(), site), None);
+
+        let mut next = crate::game::Game::new(&options, site, &mut field).desk;
+        saved.take_up(&mut next, &options);
+        assert_eq!(Habits::of(&mut next).features(), choices);
+        next.set(sea, Value::Number(50.));
+        assert!(next.turn_at(Layer::Scene, limit(1.)).is_empty());
+        for flags in [&["--no-store"][..], &["--store", "film"]] {
+            let temporary = Options::parse_from(["test"].into_iter().chain(flags.iter().copied()));
+            assert_eq!(saved.next(&mut next, &temporary).features(), choices);
+        }
+        options.configuration = Some("fresh ground".into());
+        let mut fresh = crate::game::Game::new(&options, site, &mut field).desk;
+        saved.take_up(&mut fresh, &options);
+        assert!(Habits::of(&mut fresh).features().is_empty());
+    }
+    #[test]
+    fn an_unwritable_file_does_not_acknowledge_resume_settings() {
+        let mut last = Habits::default();
+        let next = Habits {
+            place: Some(("lake".into(), "beach".into(), 9)),
+            ..last.clone()
+        };
+        assert!(last.remember(next.clone(), |_| bail!("full")).is_err());
+        assert_eq!(last, Habits::default());
+        last.remember(next.clone(), |_| Ok(())).unwrap();
+        assert_eq!(last, next);
     }
     #[test]
     fn configurations_survive_a_restart_and_never_run_over_each_other() {

@@ -85,10 +85,12 @@ fn depths_mirror(w:Water, ray:vec3f, spread:f32)->vec3f {
 /// Light that the surface sends down to an eye below it: the world above
 /// through Snell's window, and around it the bed in a mirror.
 fn style_roof(w:Water)->vec3f {
+    if w.cut { return behind_at(w.uv); }
     let up=-w.view;
     let ripples=water_ripples(w);
     let g=-w.n.xz/max(w.n.y,0.05)+ripples.slope;
-    let n=normalize(vec3f(-g.x,1.,-g.y));
+    var n=normalize(vec3f(-g.x,1.,-g.y));
+    if w.n.y<0.3 { n=sheet_normal(w.n,ripples.slope); }
     let c=max(dot(up,n),0.001);
     let s2=1.777*(1.-c*c);
     // Ripples finer than a pixel blur the rim of the window.

@@ -5,7 +5,7 @@ use super::{
     site::{self, FILM},
 };
 use crate::{
-    around::{Around, Bed},
+    around::{Around, Bed, Form, Shape},
     grove::{Name, Stem},
     math::*,
     moving::{Books, Link, Moving, Touch},
@@ -173,6 +173,10 @@ pub struct Piece {
     loose: f64,
     /// The piece on whose end this one still stands.
     pub perch: Option<Slot>,
+    /// Pieces of other trees that it touched when it moved last, and the largest push of others
+    /// that it slept under, N.
+    pub mates: Vec<Slot>,
+    pub bears: f64,
     /// The stand in which it grew.
     pub canopy: Canopy,
     /// Share of the wind that it feels, and of the sway of a stem that pictures
@@ -202,6 +206,7 @@ pub struct Piece {
     /// Ground below its roots when they last looked, and the time since, s.
     pub stamp: u64,
     looked: f64,
+    roots_dirty: bool,
     pub draw: Draw,
     /// Its lower and its upper end.
     pub ends: [Edge; 2],
@@ -228,6 +233,8 @@ impl Piece {
             tears: 0.,
             loose: 0.,
             perch: None,
+            mates: vec![],
+            bears: 0.,
             canopy: Canopy::default(),
             gust: 0.,
             sways: 1.,
@@ -243,6 +250,7 @@ impl Piece {
             next: None,
             stamp: 0,
             looked: 0.,
+            roots_dirty: false,
             draw: Draw(seed),
             ends: Default::default(),
             breaks: [None; 2],
@@ -544,29 +552,54 @@ impl Piece {
         }
     }
 
+    /// Force a root-grip recomputation on the next step (e.g. after `set_hold`).
+    pub fn mark_roots_dirty(&mut self) {
+        self.roots_dirty = true;
+        self.looked = f64::INFINITY;
+    }
+
     /// Somebody digs at its roots, or water comes to them. Twice a second is
     /// enough.
-    pub fn regrow(&mut self, land: &Land, dt: f64) {
+    pub fn regrow(&mut self, land: &Land, dt: f64, grip: f64) {
         self.looked += dt;
-        if self.looked < 0.5 || self.clod.is_some() || !self.body.is_rooted() {
+        if (!self.roots_dirty && self.looked < 0.5) || self.clod.is_some() || !self.body.is_rooted()
+        {
             return;
         }
         self.looked = 0.;
         let home = self.body.plate.as_ref().expect("roots").home;
         let at = self.place(home);
-        if land.stamp(at.cell.map(|c| c >> 4)) > self.stamp {
+        if self.roots_dirty || land.stamp(at.cell.map(|c| c >> 4)) > self.stamp {
+            self.roots_dirty = false;
             self.stamp = land.serial();
             let gravity = self.body.gravity();
             self.body
-                .regrow(site::roots(land, &self.body.tree, at, gravity));
+                .regrow(site::roots(land, &self.body.tree, at, gravity, grip));
+        }
+    }
+    /// A stretch of a stem as another tree finds it, half as long as this, m. Wood that is
+    /// pressed across its grain gives 10 N/mm² times its thickness (Lundström 2009), and two of
+    /// them half of that.
+    pub fn bar(half: f64, radius: f64, crushes: f64, springs: f64, grip: f64) -> Shape {
+        let inner = (half - radius).max(0.);
+        Shape {
+            form: Form::Round {
+                low: -inner * DVec3::Y,
+                high: inner * DVec3::Y,
+                radius,
+            },
+            turn: DQuat::IDENTITY,
+            stiff: 0.5 * crushes * 2. * radius,
+            springs,
+            grip,
         }
     }
     /// Something else pulls at it from now on, m/s².
-    pub fn weighs(&mut self, land: &Land, gravity: f64) {
+    pub fn weighs(&mut self, land: &Land, gravity: f64, grip: f64) {
         (self.next, self.stood) = (None, 0.);
         self.body.feel(gravity);
         if let Some(plate) = self.body.plate.as_ref().filter(|p| p.roots.is_some()) {
-            let roots = site::roots(land, &self.body.tree, self.place(plate.home), gravity);
+            let roots = site::roots(land, &self.body.tree, self.place(plate.home), gravity, grip);
             self.body.regrow(roots);
         }
     }
@@ -614,15 +647,16 @@ impl Piece {
             (_, true) => SEIZED,
             _ => 1.,
         });
+        let settles = !self.stands() || !self.mates.is_empty() || self.gust == 0.;
         let now = self.body.joints();
         let (was, stays) = &mut self.stays;
         let far = |(a, b): (&DVec3, &DVec3)| a.distance(*b) > DRIFTS[0];
-        if held || !lies || was.len() != now.len() || was.iter().zip(&now).any(far) {
+        if held || !settles || was.len() != now.len() || was.iter().zip(&now).any(far) {
             (*was, *stays) = (now, 0.);
         } else {
             *stays += dt;
         }
-        let trembles = lies && *stays > slower * DRIFTS[1];
+        let trembles = settles && *stays > slower * DRIFTS[1];
         let bare = self.is_stump();
         trembles || (self.still > long && (!self.stands() || bare || self.gust == 0.))
     }

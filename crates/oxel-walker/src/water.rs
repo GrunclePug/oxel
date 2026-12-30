@@ -3,7 +3,7 @@ use oxel_systems::{math::*, params};
 
 params! {
     /// Hydrodynamic body properties for wading, buoyancy and swimming.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
     pub struct WaterBody {
         /// Density of a person with half-full lungs and wet clothes.
         pub density: f64 = 985., "body density" [900.0..=1100., "kg/m³", 5.];

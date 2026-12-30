@@ -6,7 +6,7 @@
 //! mix, near enough, between two pressures at which the law was asked.
 
 /// Ground under a plate of one width.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Plate {
     /// Pa that press the plate a metre deep, and the power of the depth.
     pub stiff: f64,

@@ -55,6 +55,7 @@ impl Dice {
             passes: 3. * self.share(),
             rut: 0.1 * self.share(),
             confinement: 1e5 * self.share(),
+            firmness: 1e6 * self.share(),
         }
     }
 }
@@ -70,6 +71,7 @@ fn unsound(l: &Layer) -> Vec<&'static str> {
         passes,
         rut,
         confinement,
+        firmness,
     } = *l;
     let least = soil.into_iter().fold(0., f64::min);
     let all = [
@@ -83,6 +85,7 @@ fn unsound(l: &Layer) -> Vec<&'static str> {
         ("passes", passes),
         ("rut", rut),
         ("confinement", confinement),
+        ("firmness", firmness),
         ("depth", l.depth()),
         ("density", l.density()),
     ];

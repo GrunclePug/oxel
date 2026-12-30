@@ -23,9 +23,25 @@ Select a world with `--map`, a starting site with `--site` (alias `--scenario`),
 - `grounds`: soil strips — `dirt` (default), `gravel`, `sand`, `wet-sand`, `mud`, `flooded`
 - `snow`: snow strips, slope, and bank — `start` (default), `powder`, `settled`, `old`, `slab`, `wet`, `deep`, `slope`, `bank`
 - `planet`: `bay` (first visit generates and caches the planet, which takes several minutes)
-- `hall`: 21 published-experiment scenes from `oxel-validation-scenes` (`floating-sphere`, `drop-into-sand`, `tarpaulin-in-a-storm`, `puff-in-wind`, `ridges-under-snowfall`, `rut-in-loose-sand`, `column-collapse`, `waves-on-a-beach`, `ruts-of-trucks`, `plate-on-tilled-loam`, `bolted-joint`, `strapped-crate`, `breached-dam`, `run-ashore`, `into-shallow-water`, `winched-into-a-pond`, `raft-under-sail`, `days-of-thaw`, `pull-and-tow-on-clay`, `dam-break-profile`, `dam-break-box`) plus interactive benches (`wheel`, `flange`)
+- `hall`: [23 live experiments](../../docs/fixture-hall.md) from `oxel-validation-scenes` (`floating-sphere`, `drop-into-sand`, `pipe-flange`, `tarpaulin-in-a-storm`, `puff-in-wind`, `motorcycle-lean-and-balance`, `ridges-under-snowfall`, `rut-in-loose-sand`, `column-collapse`, `waves-on-a-beach`, `ruts-of-trucks`, `plate-on-tilled-loam`, `bolted-joint`, `strapped-crate`, `breached-dam`, `run-ashore`, `into-shallow-water`, `winched-into-a-pond`, `raft-under-sail`, `days-of-thaw`, `pull-and-tow-on-clay`, `dam-break-profile`, `dam-break-box`) plus interactive benches (`wheel`, `flange`)
 
 Crafts (`--craft`): `pickup` (default), `person`, `crate`, `boat`, `wheel`, `flange`, and on `lake` only: `lander`, `rocket`, `orbiter`. Any craft without a berth on the map spawns beside the current craft.
+
+## Saved terrain
+
+The window saves changes to the ground and clouds together as you play. Launch without arguments to return to the last map, site and seed. Picking a site or pressing `Shift+R` puts the crafts back at their starting positions and keeps the terrain. Vehicles, people, loose objects and the time of day start again.
+
+Each map has a slot in `$XDG_CONFIG_HOME/oxel-lab/worlds` (usually `~/.config/oxel-lab/worlds`). Sites on the same terrain share a file. Divide scenarios and Planet locations use separate files within their map because different terrain occupies the same coordinates. Hall experiments always start on their measured beds. The server owns the terrain when you join a game. On Planet the local terrain keeps the covering it started with. Changes to sea level, snow line and other covering parameters take effect on the ground at the next restart, when a different covering gets a fresh slot and the previous file is kept.
+
+Click the place name, choose **Start this place fresh**, then **Start fresh**. This covers all sites sharing that terrain. The previous file is set aside, as are incompatible files, including a different seed. The terminal prints their paths. Older per-site saves remain in their original folders.
+
+Search for **save limit** in `F2` to change the budget per active terrain file. It starts at 2 GB (2,000,000,000 bytes). Old intermediate versions go first. The store needs free pages for its next write. If the next allocation would cross the limit, saving stops and play continues in memory. This can happen below the displayed budget because the file grows in blocks. The last successful save stays on disk. Lowering the limit never truncates the file. Files set aside (`.previous-1`, `.previous-2`, and so on) still take up disk space. A warning in the window shows when saving fails. Hover over it to see which terrain or resume settings could not be saved. The lab retries the settings file when it next records preferences. A failed terrain writer stays stopped for the rest of the visit. Reopen with more space or confirm a fresh start to keep the last successful file and discard unsaved edits.
+
+The [ground tests](../../crates/oxel-ground/tests/ground_store.rs) measure terrain alone. Moving a simulation centre 240 m in two minutes without digging added zero bytes. One cut per second on the same walk added 2.25 MB, about **67 MB per hour** at that rate. The 300 m/s test cut fresh ground every 10 m for 5 km and returned over it. Across three runs it added 16.10 to 16.90 MB in 33.3 seconds, about **1.74 to 1.82 GB per hour**. These are short runs extrapolated by game time. Reusing free pages, revisiting terrain and pruning old versions all change the rate.
+
+Allow space for the first write as well. One run of the [terrain film](#watch-the-terrain-survive-a-restart) on a fresh pair of slots left **71 MB on Grounds and 289 MB at Lake** after about eight seconds of play on each map. Those sizes include allocated pages. They do not predict hourly growth.
+
+Use `--no-store` for a temporary game or `--store DIR` to keep a separate set of slots. Headless replays use temporary terrain unless you give them `--store DIR`.
 
 ## Controls
 
@@ -66,7 +82,7 @@ Craft-specific controls:
 - Crates (`crate`): `Shift` push harder, `B` bob downward
 - Boat (`boat`): `Q`/`Z` tilt engines up/down, release controls to restart stalled engines, `G` tow/release tree
 - Ships (`lander`, `rocket`, `orbiter`): `Space`/`Shift` climb/descend or throttle, `Z`/`X` yaw spin, `T` hover/rocket mode, `N` nose-hold mode, `Q` autopilot (orbit/land), `B` drop stage, `G` legs, `.`/`,` time warp, `Y` refill tanks, `Backspace` engines off
-- Benches (`wheel`, `flange`): `Q` next tool, `Shift` both arms, `G` pull wheel/flange off when unbolted
+- Benches (`wheel`, `flange`): `Q` next tool, `Shift` both arms, `G` pull wheel/flange off when unbolted. The amber circle marks the selected nut. A fuller dot means more bolt tension.
 
 ## Parameters
 
@@ -93,6 +109,31 @@ cargo run --release --locked -p oxel-lab -- --headless --no-hud \
   --frames 361 --capture target/captures/field --every 60 --metrics target/captures/field.json
 ```
 
+### Watch the terrain survive a restart
+
+[The terrain film](replays/terrain.json) cuts an eight-metre trench and blasts a crater on Grounds, then repeats the trip at Lake. The camera flies 2 km back, climbs 1 km, holds the shot and returns. The world closes and reopens at frames 438 and 918. Compare frames 436 and 438 on Grounds, then 916 and 918 at Lake. The trace samples the trench first and the crater second in `probes`.
+
+With a new set of slots for each run, both cuts remain after reopening.
+
+```sh
+mkdir -p target/captures
+target/play/oxel-lab --headless --no-hud --map grounds --site dirt \
+  --script games/lab/replays/terrain.json --frames 961 --every 2 --sparse \
+  --width 960 --height 540 --store "$(mktemp -d target/captures/slots.XXXXXX)" \
+  --capture target/captures/kept --trace target/captures/kept.jsonl
+```
+
+Without the store, both cuts disappear on reopening.
+
+```sh
+target/play/oxel-lab --headless --no-hud --map grounds --site dirt \
+  --script games/lab/replays/terrain.json --frames 961 --every 2 --sparse \
+  --width 960 --height 540 --no-store \
+  --capture target/captures/temporary --trace target/captures/temporary.jsonl
+```
+
+Play each PNG sequence in filename order at 30 frames per second. For a physics-only run, replace `--every 2 --sparse` and `--capture DIR` with `--blind`.
+
 See [REPLAY.md](REPLAY.md) for the full JSON script format and `--film` flicker sheets.
 
 ## Dependencies and assets
@@ -101,6 +142,8 @@ Builds on `oxel-ground` (core solver), `oxel-ground-render` (wgpu renderer), `ox
 
 Third-party assets and licences:
 
-- Pickup 3D model and baked occlusion texture: [assets/ATTRIBUTION.md](assets/ATTRIBUTION.md) (CC BY 4.0)
+- Pickup 3D model and baked occlusion texture: [pickup credits](../../crates/oxel-vehicle-render/assets/ATTRIBUTION.md) (CC BY 4.0)
+- [Fleet models and credits](../../crates/oxel-vehicle-render/assets/fleet/ATTRIBUTION.md)
+- [Animal calls](../../crates/oxel-audio/recordings/calls/NOTICES.md) (CC0 and CC BY 4.0)
 - Person, clothes and walk: [ATTRIBUTION.md](../../crates/oxel-walker/assets/ATTRIBUTION.md) (CC BY 4.0)
 - Embedded HUD fonts (`SurveySans`): [fonts/README.md](fonts/README.md) and [fonts/OFL.txt](fonts/OFL.txt) (SIL OFL 1.1)

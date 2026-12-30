@@ -7,6 +7,7 @@
 //! 1985, Esseen et al. 1997, Hedwall et al. 2013, Tonteri et al. 2016). Below dense spruce there
 //! are hardly any but needles, grass wants light, ferns and moss want water.
 mod lay;
+mod meadow;
 mod model;
 mod noise;
 #[cfg(test)]
@@ -267,27 +268,57 @@ impl Chances {
                 * mix(0.35, 1., rich.max(wet)),
         }
     }
+    /// Beyond the turf only stones need to be placed. Their number does not depend on
+    /// which plants would have grown beside them.
+    fn stones(&self, at: Location, site: &Site, detail: f64) -> f64 {
+        if self.holds <= 0. {
+            return 0.8 * self.gravel * (1. - site.paved) * smooth(-0.1, 0.1, site.above);
+        }
+        self.holds
+            * (0.05 + 1.3 * self.gravel + 0.10 * Field::new(at, 7.3, 14, detail).share(0.25))
+            * (1. - 0.5 * site.trodden)
+    }
     /// What the sea leaves on its beach, and the first grass above it.
-    fn shore(&self, at: Location, site: &Site, crowns: &Crowns, turf: f64, detail: f64) -> Floor {
+    fn shore(
+        &self,
+        at: Location,
+        site: &Site,
+        crowns: &Crowns,
+        grass: f64,
+        other: f64,
+        detail: f64,
+    ) -> (Floor, f64) {
         let lies = self.lies * (1. - site.trodden);
+        let sandy = smooth(0.5, 0.9, self.coarse * (1. - self.gravel));
+        let warm = smooth(0., 7., site.warm);
+        let open = 1. - crowns.shade;
+        let turf = grass + other;
+        let low_coast = |up| 1. - smooth(5., 10., up);
+        let sparse = 0.2;
+        // On coastal sand dunes from the planet (`grown` present, low coastal elevation, dry sand,
+        // no strand), marram replaces ordinary grass tufts (Huiskes 1979).
+        let dune = if site.grown.is_some() && site.storm.is_none() && site.strand <= 0. {
+            let bare = 1. - smooth(0., sparse, other);
+            lies * sandy * open * warm * low_coast(site.height) * bare
+        } else {
+            0.
+        };
         let above = site
             .storm
-            .map_or(0., |up| smooth(0.03, 0.35, up) * (1. - smooth(5., 10., up)));
+            .map_or(0., |up| smooth(0.03, 0.35, up) * low_coast(up));
         // It holds the sand that the wind blows together behind the line of storms, in tufts with
         // bare sand between them, and other grass follows once that lies still (Huiskes 1979).
-        let marram = lies
-            * 0.2
-            * above
-            * smooth(0.5, 0.9, self.coarse * (1. - self.gravel))
-            * (1. - crowns.shade)
-            * (1. - smooth(0.2, 0.7, turf))
-            * smooth(0., 7., site.warm);
-        Floor {
-            wrack: lies * Field::new(at, 2.9, 15, detail).share(0.8 * site.strand),
-            drift: lies * 0.16 * site.strand,
-            marram: Field::new(at, 3.3, 16, detail).share(marram),
-            ..Floor::default()
-        }
+        let marram = lies * sparse * above * sandy * open * (1. - smooth(sparse, 0.7, turf)) * warm;
+        let marram = Field::new(at, 3.3, 16, detail).share(marram) + dune * grass;
+        (
+            Floor {
+                wrack: lies * Field::new(at, 2.9, 15, detail).share(0.8 * site.strand),
+                drift: lies * 0.16 * site.strand,
+                marram: marram.min(1.),
+                ..Floor::default()
+            },
+            dune,
+        )
     }
     /// Shares under green grass, dry grass, moss and litter.
     fn turf(
@@ -383,10 +414,9 @@ pub fn cover(at: Location, site: &Site, crowns: &Crowns, season: Season, detail:
         grows,
     } = chances;
     if holds <= 0. {
-        let stony = site.soil[0] / site.soil.iter().sum::<f64>().max(1e-6);
         return Floor {
-            stones: 0.8 * stony * (1. - site.paved) * smooth(-0.1, 0.1, site.above),
-            ..chances.shore(at, site, crowns, 0., detail)
+            stones: chances.stones(at, site, detail),
+            ..chances.shore(at, site, crowns, 0., 0., detail).0
         };
     }
     let field = |size, salt| Field::new(at, size, salt, detail);
@@ -400,7 +430,8 @@ pub fn cover(at: Location, site: &Site, crowns: &Crowns, season: Season, detail:
         Season::Winter => [0., 0.15],
     };
     let [green, dry, moss, litter] = chances.turf(at, site, crowns, season, detail);
-    let shore = chances.shore(at, site, crowns, green + dry + moss + litter, detail);
+    let (shore, dune) = chances.shore(at, site, crowns, green + dry, moss + litter, detail);
+    let (green, dry) = (green * (1. - dune), dry * (1. - dune));
     let pointed = field(2.3, 6).share(conifers.clamp(0.02, 0.98));
 
     let field_layer = grows * (1. - 0.85 * dark);
@@ -469,9 +500,7 @@ pub fn cover(at: Location, site: &Site, crowns: &Crowns, season: Season, detail:
                 0.05 * gaps * (0.1 + oak),
             ]
         },
-        stones: holds
-            * (0.05 + 1.3 * gravel + 0.10 * field(7.3, 14).share(0.25))
-            * (1. - 0.5 * worn),
+        stones: chances.stones(at, site, detail),
         branches: holds * (1. - worn) * 0.22 * smooth(0.05, 0.5, crowns.shade),
         // 40 to 90 m³ lie on a hectare of old forest and 6 m³ in a managed one (Siitonen 2001,
         // Fridman and Walheim 2000). One of these holds 0.4 m³.

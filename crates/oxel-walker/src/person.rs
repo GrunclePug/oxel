@@ -18,7 +18,7 @@ use oxel_systems::{
 };
 
 /// What the player asks for. Set it whenever it changes.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Intent {
     /// Where to go in world x and z, with a length up to 1.
     pub go: [f64; 2],
@@ -51,7 +51,7 @@ impl Intent {
 params! {
     /// The body. The default is an ordinary adult in outdoor clothes. All of it may change
     /// while somebody walks.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
     pub struct Build {
         /// Their weight with clothes and boots.
         pub mass: f64 = 80., "mass" [40.0..=160., "kg", 1.];
@@ -76,7 +76,7 @@ params! {
         pub clothes: f64 = WaterBody::default().clothes, "drag of clothes in water" [1.0..=3., "", 0.02];
     }
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Foot {
     /// Centre of the sole at its lower side, metres from the person's origin.
     pub at: Vec3,
@@ -115,7 +115,7 @@ pub(crate) struct Foot {
 }
 
 /// A jump from the dip to the moment the feet leave.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Spring {
     pub time: f64,
     pub dip: f64,
@@ -124,7 +124,7 @@ pub(crate) struct Spring {
 }
 
 /// Where a hand is on something that it holds.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Touch {
     /// From the middle between the hips, in the axes of the world, m.
     pub at: Vec3,
@@ -147,6 +147,7 @@ impl Touch {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Person {
     pub build: Build,
     /// How the upper body moves on top of the steps.
@@ -157,6 +158,8 @@ pub struct Person {
     pub effort: Effort,
     /// Buoyancy and hydrodynamic drag properties of the body in water.
     pub water_body: WaterBody,
+    /// Trunk lean, knee bend and hand-grip posture adaptation parameters.
+    pub reach: crate::pose::ReachPose,
     pub intent: Intent,
     /// Metres per second squared, straight down.
     pub gravity: f64,
@@ -165,6 +168,8 @@ pub struct Person {
     pub air: f64,
     /// Where the hands hold something, the left and the right one. None lets an arm swing.
     pub hands: [Option<Touch>; 2],
+    /// Horizontal hand effort exerted on a tool or bench in world `[x, z]`, N.
+    pub brace: [f64; 2],
     /// Shovel held in the hands, relative to the hips, when using one.
     pub shovel: Option<crate::skeleton::Placed>,
     /// Signed [min, max] relative hip yaw while carrying, in radians. Unset for free turning.
@@ -175,6 +180,8 @@ pub struct Person {
     /// of others and from wheels: heel and toes, left and right.
     pub prints: usize,
 
+    /// Smoothly filtered horizontal brace force for torso lean and knee bend, N.
+    pub(crate) brace_now: [f64; 2],
     /// How far each hand is on its way to what it holds, 0 to 1, and where that is or was.
     pub(crate) grasps: [(f64, Touch); 2],
     /// All positions are metres from here. It follows the person.
@@ -261,10 +268,15 @@ pub struct Person {
     pub(crate) limbs: Limbs,
     /// Neither foot was on the ground at the end of the last step of time.
     pub(crate) airborne: bool,
+    /// Extra coat mass (kg), first moment (kg m) and added inertia (kg m²) about the hips
+    /// in the person's own facing axes (+X left, +Y up, +Z ahead).
+    pub(crate) coat_kg: f64,
+    pub(crate) coat_first: Vec3,
+    pub(crate) coat_inertia: Vec3,
 }
 
 /// The water around the body in this tick.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Wet {
     /// Elevation of the surface over the origin. Meaningless without depth.
     pub top: f64,
@@ -303,7 +315,7 @@ pub struct Swimming {
 }
 
 /// Sums since the start, for whoever checks.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Books {
     /// Impulse from the feet, water, wind and weight on this person, N s.
     pub feet: Vec3,
@@ -337,6 +349,10 @@ impl Params for Person {
         to.group("water", |to| {
             self.water_body.walk(&WaterBody::default(), &GROUP, to);
         });
+        to.group("reach", |to| {
+            self.reach
+                .walk(&crate::pose::ReachPose::default(), &GROUP, to);
+        });
     }
 }
 impl Person {
@@ -349,15 +365,18 @@ impl Person {
             habit: Habit::default(),
             effort: Effort::default(),
             water_body: WaterBody::default(),
+            reach: crate::pose::ReachPose::default(),
             intent: Intent::default(),
             gravity: GRAVITY,
             wind: [0.; 3],
             air: 1.225,
             hands: [None; 2],
+            brace: [0.; 2],
             shovel: None,
             hip_turn: None,
             decks: Vec::new(),
             prints: 1000,
+            brace_now: [0.; 2],
             grasps: [(0., Touch::default()); 2],
             origin: at,
             hip: [0., STAND, 0.],
@@ -413,6 +432,9 @@ impl Person {
             books: Books::default(),
             limbs: Limbs::default(),
             airborne: false,
+            coat_kg: 0.,
+            coat_first: [0.; 3],
+            coat_inertia: [0.; 3],
         };
         person.plant();
         person
@@ -440,6 +462,14 @@ impl Person {
             };
         }
     }
+    /// Shift a predicted pose toward an authoritative one without restarting
+    /// the gait or losing the current foot placements relative to the hips.
+    pub fn correct_pose(&mut self, by: Vec3, yaw: f64, velocity: Vec3) {
+        self.origin = self.origin.translated(by);
+        self.yaw = yaw;
+        self.velocity = velocity;
+    }
+
     /// Put this person somewhere else, at rest.
     pub fn relocate(&mut self, at: Location, yaw: f64) {
         let old = std::mem::replace(self, Self::new(at, yaw));
@@ -475,7 +505,23 @@ impl Person {
         self.yaw
     }
     pub fn mass(&self) -> f64 {
-        self.build.mass + self.build.load
+        self.build.mass + self.build.load + self.coat_kg
+    }
+    /// Set what sticks to this person's clothes and boots: mass in kg, first moment in kg m
+    /// and added moments of inertia in kg m² about the hips in person axes (+X left, +Y up, +Z ahead).
+    pub fn wear(&mut self, kg: f64, first: Vec3, inertia: Vec3) {
+        let (kg, first, inertia) = if kg > 0. {
+            (kg, first, inertia)
+        } else {
+            (0., [0.; 3], [0.; 3])
+        };
+        let changed = (kg - self.coat_kg).abs() > 1e-4
+            || norm(sub(first, self.coat_first)) > 1e-4
+            || norm(sub(inertia, self.coat_inertia)) > 1e-4;
+        (self.coat_kg, self.coat_first, self.coat_inertia) = (kg, first, inertia);
+        if changed {
+            self.still = 0.;
+        }
     }
     /// 1 fresh, 0 spent.
     pub fn stamina(&self) -> f64 {
@@ -679,4 +725,42 @@ pub(crate) fn reach_back(aside: f64) -> f64 {
 /// for a foot that comes down on it.
 pub(crate) fn tips_toward(pitch: f64) -> f64 {
     (20. * (pitch + 0.1)).clamp(-1., 1.)
+}
+
+#[cfg(test)]
+mod coat_tests {
+    use super::*;
+    use oxel_ground::{Column, Domain};
+
+    #[test]
+    fn coat_weight_increases_mass_inertia_sinkage_and_lean() {
+        let mud = |_: [f64; 2]| Column {
+            soil: [0., 0., 0., 0.5],
+            moisture: 0.9,
+            ..Column::default()
+        };
+        let mut world_clean = Domain::new_empty(mud);
+        let mut world_muddy = Domain::new_empty(mud);
+        let mut clean = Person::new(Location::ZERO, 0.);
+        let mut muddy = Person::new(Location::ZERO, 0.);
+        muddy.wear(20., [4., -10., 0.], [6., 2., 6.]);
+        assert!((muddy.mass() - (clean.mass() + 20.)).abs() < 1e-9);
+        assert!(muddy.inertia()[0] > clean.inertia()[0] + 5.);
+        for _ in 0..30 {
+            world_clean.step_with(1. / 60., Location::ZERO, |g, o, dt| clean.meet(g, o, dt));
+            world_muddy.step_with(1. / 60., Location::ZERO, |g, o, dt| muddy.meet(g, o, dt));
+        }
+        assert!(
+            muddy.soles()[0].sunk > clean.soles()[0].sunk,
+            "mud-laden person should sink deeper: clean={}, muddy={}",
+            clean.soles()[0].sunk,
+            muddy.soles()[0].sunk
+        );
+        assert!(
+            muddy.tip[0].abs() > clean.tip[0].abs() + 0.02,
+            "asymmetric coat should shift balance tip: clean={:?}, muddy={:?}",
+            clean.tip,
+            muddy.tip
+        );
+    }
 }

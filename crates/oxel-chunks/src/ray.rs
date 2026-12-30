@@ -7,7 +7,9 @@ pub const RAY_WGSL: &str = include_str!("ray.wgsl");
 pub const WATER: u16 = 255;
 pub(super) const COLUMN: u32 = 32;
 pub(super) const UNIFORM: u32 = 64;
-const MASK_WORDS: usize = 19;
+/// Four cells to a word, for a volume without fog and with materials below 256.
+pub(super) const PACKED: u32 = 128;
+pub(super) const MASK_WORDS: usize = 19;
 
 /// Heights are measured from the bottom of this 16-cell cube in cell units.
 /// Zero water or a water level below ground means dry.
@@ -54,7 +56,6 @@ impl RayBrick {
         })
     }
     pub(super) fn build(columns: bool, mut read: impl FnMut([u32; 3]) -> u32) -> Self {
-        let l = layout(columns);
         let mut samples = vec![0u32; if columns { 256 } else { 4096 }];
         let mut bounds = [16, 16, 16, 0, 0, 0];
         for h in 0..if columns { 1 } else { 16 } {
@@ -62,7 +63,7 @@ impl RayBrick {
                 for i in 0..16 {
                     let at = [i, j, h];
                     let v = read(at);
-                    samples[l.index(at).expect("local cell")] = v;
+                    samples[rank(at, columns)] = v;
                     let top = if columns {
                         ((v >> 20).max((v >> 8) & 4095)).div_ceil(128)
                     } else if v != 0 {
@@ -90,6 +91,19 @@ impl RayBrick {
             samples,
         }
     }
+    /// One cell of a complete volume, as the reader of [`Self::volume`] gave it.
+    pub fn voxel(&self, at: [u32; 3]) -> Voxel {
+        assert!(
+            self.step() == 1 && self.flags & COLUMN == 0,
+            "a complete volume"
+        );
+        let uniform = self.flags & UNIFORM != 0;
+        let v = self.samples[if uniform { 0 } else { rank(at, false) }];
+        Voxel {
+            material: v as u16,
+            density: (v >> 16) as u16,
+        }
+    }
     pub fn step(&self) -> u32 {
         self.flags & 31
     }
@@ -107,6 +121,24 @@ impl RayBrick {
             );
         }
         self
+    }
+    /// The words that a walk reads for this brick. Cells take a byte where that is enough.
+    pub(super) fn write(&self, out: &mut Vec<u32>) {
+        let volume = self.flags & (COLUMN | UNIFORM) == 0 && self.step() != 0;
+        let packed = volume && self.samples.iter().all(|&v| v < 256);
+        out.push((self.flags & !PACKED) | if packed { PACKED } else { 0 });
+        if volume {
+            out.extend(self.mask());
+        }
+        if packed {
+            out.extend(self.samples.chunks(4).map(|four| {
+                (0..)
+                    .zip(four)
+                    .fold(0, |word, (k, v)| word | (v << (8 * k)))
+            }));
+        } else {
+            out.extend(&self.samples);
+        }
     }
     // One bit per possible uniform volume of side 2, 4 or 8. Store no
     // representative samples. The ray always reads the original array.
@@ -154,19 +186,42 @@ fn marked(mask: &[u32], at: [u32; 3], edge: u32) -> bool {
 }
 
 /// Rank within a single 16-wide Layout block. CPU and WGSL use the same bit order.
-fn rank(at: [u32; 3], column: bool) -> usize {
-    let axes = if column { 2 } else { 3 };
-    let mut m = 0;
-    for b in 0..4 {
-        for (k, x) in at[..axes].iter().enumerate() {
-            m |= ((x >> b) & 1) << (b * axes + k);
+const fn ranked(at: [u32; 3], axes: u32) -> u16 {
+    let (mut m, mut b) = (0, 0);
+    while b < 4 {
+        let mut k = 0;
+        while k < axes {
+            m |= ((at[k as usize] >> b) & 1) << (b * axes + k);
+            k += 1;
         }
+        b += 1;
     }
     if m == 0 {
         return 0;
     }
-    let shift = (m.trailing_zeros() as usize / axes + 1) * axes;
-    ((1 << (4 * axes - shift)) + (m >> (shift - axes)) - (m >> shift) - 1) as usize
+    let shift = (m.trailing_zeros() / axes + 1) * axes;
+    ((1 << (4 * axes - shift)) + (m >> (shift - axes)) - (m >> shift) - 1) as u16
+}
+const fn ranks<const CELLS: usize>(axes: u32) -> [u16; CELLS] {
+    let mut table = [0; CELLS];
+    let mut i = 0;
+    while i < CELLS {
+        let c = i as u32;
+        table[i] = ranked([c % 16, c / 16 % 16, c / 256], axes);
+        i += 1;
+    }
+    table
+}
+static COLUMN_RANKS: [u16; 256] = ranks(2);
+static VOLUME_RANKS: [u16; 4096] = ranks(3);
+
+fn rank([x, y, z]: [u32; 3], column: bool) -> usize {
+    let flat = (x + 16 * y) as usize;
+    if column {
+        COLUMN_RANKS[flat].into()
+    } else {
+        VOLUME_RANKS[flat + 256 * z as usize].into()
+    }
 }
 
 pub struct RayScene {
@@ -200,12 +255,12 @@ pub struct RayHit {
 }
 pub struct RaySnapshot {
     pub version: Version,
-    pitch: f32,
-    quantity: u16,
-    addresses: Vec<Address>,
-    strides: Vec<u32>,
-    nodes: Vec<[u32; 8]>,
-    words: Vec<u32>,
+    pub(super) pitch: f32,
+    pub(super) quantity: u16,
+    pub(super) addresses: Vec<Address>,
+    pub(super) strides: Vec<u32>,
+    pub(super) nodes: Vec<[u32; 8]>,
+    pub(super) words: Vec<u32>,
 }
 
 impl RayScene {
@@ -266,10 +321,22 @@ impl RayScene {
             .iter()
             .chain(fallback)
             .filter(|(_, b)| b.bounds[3] != 0)
-            .map(|(&a, b)| (a, b, local(self.origin, a).expect("local chart")))
+            .map(|(&a, b)| Leaf {
+                item: (a, b),
+                at: local(self.origin, a).expect("local chart"),
+                bounds: b.bounds,
+            })
             .collect::<Vec<_>>();
         if !items.is_empty() {
-            view.branch(&mut items, 0);
+            let mut nodes = vec![];
+            plant(&mut nodes, &mut items, 0, &mut |&(a, b)| {
+                let place = [view.addresses.len() as u32, view.words.len() as u32];
+                view.addresses.push(a);
+                view.strides.push(b.step());
+                b.write(&mut view.words);
+                place
+            });
+            view.nodes = nodes;
         }
         view
     }
@@ -290,50 +357,59 @@ pub(super) fn local(o: Address, a: Address) -> Option<[i32; 3]> {
     }
     Some(offset)
 }
-type Entry<'a> = (Address, &'a RayBrick, [i32; 3]);
-impl RaySnapshot {
-    // Split along an integer plane, never across a cube. The two halves
-    // cannot overlap, so the direction fixes traversal order even in fog.
-    fn branch(&mut self, items: &mut [Entry<'_>], depth: u32) -> u32 {
-        let id = self.nodes.len() as u32;
-        self.nodes.push([0; 8]);
-        let mut lo = [i32::MAX; 3];
-        let mut hi = [i32::MIN; 3];
-        for &(_, b, p) in items.iter() {
-            for k in 0..3 {
-                lo[k] = lo[k].min(p[k] + i32::from(b.bounds[k]));
-                hi[k] = hi[k].max(p[k] + i32::from(b.bounds[k + 3]));
+/// A cube in local cells with the bounds of what it holds.
+pub(super) struct Leaf<T> {
+    pub item: T,
+    pub at: [i32; 3],
+    pub bounds: [u8; 6],
+}
+
+/// Split along integer planes, never across a cube. The two halves cannot
+/// overlap, so the direction fixes traversal order even in fog. `place` says
+/// which slot and which word belong to a leaf.
+pub(super) fn plant<T>(
+    nodes: &mut Vec<[u32; 8]>,
+    leaves: &mut [Leaf<T>],
+    depth: u32,
+    place: &mut impl FnMut(&T) -> [u32; 2],
+) -> u32 {
+    let id = nodes.len() as u32;
+    nodes.push([0; 8]);
+    let mut lo = [i32::MAX; 3];
+    let mut hi = [i32::MIN; 3];
+    for leaf in leaves.iter() {
+        for k in 0..3 {
+            lo[k] = lo[k].min(leaf.at[k] + i32::from(leaf.bounds[k]));
+            hi[k] = hi[k].max(leaf.at[k] + i32::from(leaf.bounds[k + 3]));
+        }
+    }
+    let (kind, ptr) = if let [leaf] = leaves {
+        let [slot, ptr] = place(&leaf.item);
+        (slot + 3, ptr)
+    } else {
+        assert!(depth < 64, "local chart too deep");
+        let axis = (0..3)
+            .max_by_key(|&k| (hi[k] - 1).div_euclid(16) - lo[k].div_euclid(16))
+            .expect("three axes");
+        let pivot = (lo[axis].div_euclid(16) + (hi[axis] - 1).div_euclid(16)).div_euclid(2) * 16;
+        let mut split = 0;
+        for i in 0..leaves.len() {
+            if leaves[i].at[axis] <= pivot {
+                leaves.swap(i, split);
+                split += 1;
             }
         }
-        let (kind, ptr) = if let [(a, b, _)] = items {
-            let slot = self.addresses.len() as u32;
-            self.addresses.push(*a);
-            self.strides.push(b.step());
-            let ptr = self.words.len() as u32;
-            self.words.push(b.flags);
-            if b.flags & (COLUMN | UNIFORM) == 0 && b.step() != 0 {
-                self.words.extend(b.mask());
-            }
-            self.words.extend(&b.samples);
-            (slot + 3, ptr)
-        } else {
-            assert!(depth < 64, "local chart too deep");
-            let axis = (0..3)
-                .max_by_key(|&k| (hi[k] - 1).div_euclid(16) - lo[k].div_euclid(16))
-                .expect("three axes");
-            let pivot =
-                (lo[axis].div_euclid(16) + (hi[axis] - 1).div_euclid(16)).div_euclid(2) * 16;
-            items.sort_unstable_by_key(|entry| entry.2[axis]);
-            let split = items.partition_point(|entry| entry.2[axis] <= pivot);
-            let (left, right) = items.split_at_mut(split);
-            self.branch(left, depth + 1);
-            (axis as u32, self.branch(right, depth + 1))
-        };
-        let [x, y, z] = lo.map(|x| (x as f32).to_bits());
-        let [u, v, w] = hi.map(|x| (x as f32).to_bits());
-        self.nodes[id as usize] = [x, y, z, kind, u, v, w, ptr];
-        id
-    }
+        let (left, right) = leaves.split_at_mut(split);
+        plant(nodes, left, depth + 1, place);
+        (axis as u32, plant(nodes, right, depth + 1, place))
+    };
+    let [x, y, z] = lo.map(|x| (x as f32).to_bits());
+    let [u, v, w] = hi.map(|x| (x as f32).to_bits());
+    nodes[id as usize] = [x, y, z, kind, u, v, w, ptr];
+    id
+}
+
+impl RaySnapshot {
     pub fn nodes(&self) -> &[[u32; 8]] {
         &self.nodes
     }
@@ -496,6 +572,7 @@ impl RaySnapshot {
                 let step = flags & 31;
                 let column = flags & COLUMN != 0;
                 let uniform = flags & UNIFORM != 0;
+                let packed = flags & PACKED != 0;
                 let mut wanted = 1;
                 while wanted < 16 && (2 * wanted) as f32 <= t * r[3] {
                     wanted *= 2;
@@ -525,7 +602,11 @@ impl RaySnapshot {
                     } else {
                         rank(at.map(|i| i / step * step), column)
                     };
-                    let value = self.words[data + sample];
+                    let value = if packed {
+                        (self.words[data + sample / 4] >> (8 * (sample % 4))) & 255
+                    } else {
+                        self.words[data + sample]
+                    };
                     let (mut end, mut next) = (exit, 6);
                     for k in 0..if column { 2 } else { 3 } {
                         let d = r[4 + k];

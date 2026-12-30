@@ -60,7 +60,11 @@ impl Soil {
             draws: 0.,
         }
     }
+    #[cfg(test)]
     fn of(mix: &Mix) -> Self {
+        Self::of_with(mix, &pores::PoreParams::default())
+    }
+    fn of_with(mix: &Mix, pore_params: &pores::PoreParams) -> Self {
         let sum: f64 = mix.iter().sum::<f64>().max(1e-12);
         let of = |lane: fn(&Self) -> f64| {
             let all = SOILS.iter().zip(mix).map(|(s, m)| m * lane(s));
@@ -74,7 +78,7 @@ impl Soil {
             quick: of(|s| s.quick),
             takes: pores::WATER_DENSITY * pores::conductivity(mix),
             power: pores::power(mix),
-            draws: pores::WATER_DENSITY * pores::front_suction(mix),
+            draws: pores::WATER_DENSITY * pores::front_suction_with(mix, pore_params),
         }
     }
     /// Water of the top when all its pores are full, kg/m2.
@@ -151,7 +155,7 @@ pub struct Cover {
 /// Ground that nobody touched since the start goes the way of the tracks of the
 /// stations, so that everyone who asks about it gets the same, whether it was
 /// looked at in the meantime or not.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Began {
     /// Snow, kg/m2 and m.
     pub snow: f32,
@@ -235,11 +239,20 @@ impl Cover {
     }
     /// Lives through the weather between two readings of the stations.
     pub fn weather(&mut self, a: &Reading, b: &Reading) -> Took {
+        self.weather_with(a, b, &pores::PoreParams::default())
+    }
+    /// Lives through the weather between two readings using caller-supplied pore parameters.
+    pub fn weather_with(
+        &mut self,
+        a: &Reading,
+        b: &Reading,
+        pore_params: &pores::PoreParams,
+    ) -> Took {
         let dt = b.clock - a.clock;
         if dt <= 0. {
             return Took::default();
         }
-        let soil = Soil::of(&self.mix);
+        let soil = Soil::of_with(&self.mix, pore_params);
         let began = self.began;
         let of = |r: &Reading| r.moisture(f64::from(began.moisture), &self.mix);
         let calm = began.snow == 0. && (self.moisture - of(a)).abs() < SAME;

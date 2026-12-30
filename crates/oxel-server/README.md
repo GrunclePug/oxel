@@ -1,8 +1,10 @@
 # Headless multiplayer proof
 
 Run each case from the workspace root. No graphics device is required.
-During the drive each client has its own disk cache. Both share a process
-with the host until the restart. Quinn binds only to `127.0.0.1`.
+In the default drive each client has its own disk cache. Both share a
+process with the host until the restart. Quinn binds only to `127.0.0.1`.
+See [Two pickups on Grounds](#two-pickups-on-grounds) for a standalone
+host and two lab processes.
 
 ```sh
 cargo run --profile play --locked -p oxel-server
@@ -10,10 +12,14 @@ cargo run --profile play --locked -p oxel-server -- --contacts trace.csv
 cargo run --profile play --locked -p oxel-server -- --saves
 cargo run --profile play --locked -p oxel-server -- --eight
 cargo run --profile play --locked -p oxel-server -- --profile-eight
+cargo run --profile play --locked -p oxel-server -- --profile-traffic
 cargo run --profile play --locked -p oxel-server -- --late
 cargo run --profile play --locked -p oxel-server -- --rollback push.csv
 cargo run --profile play --locked -p oxel-server -- --hour
 cargo run --profile play --locked -p oxel-server -- --bursts
+cargo run --profile play --locked -p oxel-server -- --restart
+cargo run --profile play --locked -p oxel-server -- --restart --shared-keys
+cargo run --profile play --locked -p oxel-server -- --sizes
 ```
 
 Use a fresh output path for each trace. `--measure` runs bursts and the
@@ -495,27 +501,600 @@ The disk was variable. In an earlier run median totals were 251, 251 and
 filesystem journal. These are observations on one worker. Only this older
 stress case waits for each durable commit before starting the next one.
 
-## What an exact restart needs
+## Park overnight
 
-Take a coherent cut after a fixed solver step. Stop mutating those pages,
-then encode on the worker. Use a versioned little-endian row format and
-preserve floating-point bits for solver state. Name shared assets by a
-stable build or content ID. Load all entities before resolving links.
-Test by saving mid-contact, advancing for another 120 ticks and comparing
-each resumed tick with the uninterrupted run, including amounts by material.
+`--restart` saves seven driving pickups on separate mud tracks, an eighth
+asleep on concrete, a landing craft with 400 kg secured at its centre, a
+walker and a falling crate. The cargo changes the mass the hull solver sees.
+After two seconds the host drains its background writer and closes the file.
+A new process opens the last root and resumes without replaying inputs from
+before the save. It compares every row by BLAKE3 digest at that instant and
+after each of the next 120 steps at 60 Hz against a world that kept running.
+The test also reads the previous commit to check the ground, vehicle, boat,
+person and crate all advanced together.
 
-| Owner and source | State to keep and gap |
+A disconnect clears the throttle and applies the brake. The truck keeps
+its owner and stays where it settles. The pickup sleeps after 1.5 s below
+its parking threshold (0.01 m/s and 0.01 rad/s) on stable support. Taking
+the controls wakes it. A change under the wheels can wake it too. By
+default only the owner can come back and drive. With `--restart --shared-keys`
+anyone may borrow an empty sleeping truck. Borrowing never transfers the
+title or displaces a driver. Both settings survive a restart. The test
+tries a stranger's key again in the new process.
+
+### What goes into a save
+
+[Postcard](../oxel-systems/src/state.rs) uses Serde derives, compact integer
+lengths and little-endian float bits. The files are independent of Rust
+layout, addresses, pointer width and alignment. Each row carries a four-byte
+kind, per-type revision, length and CRC32 of the payload. A different kind or revision,
+an incomplete or trailing payload, a row over 64 MiB and incompatible shapes
+are errors. These are local solver rows. Only the host can write them. Keep
+them out of public subtree replies. Bump the revision when field order,
+meaning, the asset set or the embedded Rapier format changes. Bitwise
+continuation was tested with one build on one CPU.
+
+| Owner | Stored between steps |
 | --- | --- |
-| [Ground](../oxel-ground/src/tick.rs) | `Domain`, `Land` and `GroundCell` need the chart and origin, tile addresses, refinement and active masks, terrain rows, substrate, asphalt, plants, snow drift, thrown material, contacts, weather, forcing and solver clocks. `Land::keep` and `Held::keep` panic. The private [archive](../oxel-ground/src/archive.rs) quantises settled cells and omits active lanes. |
-| [Soil](../oxel-soil/src/lib.rs) | `Layer` carries bed, four mineral stocks, velocity, travel, moisture, compaction, passes, rut and confinement. Reconstruct `Profile` from the same pore, front, frost, table, load and rock inputs. [Snow](../oxel-soil/src/snow.rs) needs bed, depth, ice equivalent, liquid, temperature, velocity, pressing, bonds and grain. Preserve the age clock in the owner column. Public values lack a versioned exact codec. |
-| [Hydro](../oxel-hydro/src/column.rs) | `Column` owns pore water, soak, front, damp, snow age and state, stress, compaction, roughness, present and previous displacement and incident level. `Cell<16>` holds bed, depth, both speeds, air, three optical channels and twelve mineral loads. Only the last twelve count as transported soil. Store duplicated bed and mineral stocks once. [Flow](../oxel-hydro/src/flow/chunk.rs) also needs active rows, deferred face transfers, cargo, body occupancy, relief, swell, step limits, time and agenda. Loading cargo alone misses pending flux. |
-| [Vehicle](../oxel-vehicle/src/rigid/mod.rs) | `Vehicle` needs build and contact IDs, origin, transform, twist, brake and rider state, all wheel, suspension, slip, cargo and tread state. [Power](../oxel-vehicle/src/rigid/power.rs) hides low range, wet timer, pull and previous wheel speed. Save these with engine, gearing, controller and air. A pose cannot resume wheel contact. |
-| [Boat](../oxel-boat/src/craft.rs) | `Boat` and `Vessel` need origin, motion, mass and load, engine and shaft state, propeller wakes, waves, accumulated impulses, fuel, trim and sleep. The pose omits internal hull and drive state. |
-| [Walker](../oxel-walker/src/person.rs) | `Person` needs build, intent, origin, hip and velocity, feet and supports, gait phase, jump and fall timers, stamina, wind, swimming, carried velocity, prints and grasps. The public pose omits private gait state and contact history. |
-| [Lab](../../games/lab/src/craft/person.rs) | `Walk` owns the person, hands, ordered floor references and placement counter. A foot uses the floor index. Rebuild that order and resolve stable deck, hand, joint and seat identities after loading the entities. |
+| [Vehicle](../oxel-vehicle/src/state.rs) | Build, engine, gears, controls, rider, brake, chassis, suspension, wheels, cargo, tread cells and sector sums, support and parking clock. Rebuild tyre moulds. Accept registered fleet names only. The server adds the origin, owner and driver. |
+| [Boat](../oxel-boat/src/state.rs) | Guest and standalone vessel, load, shafts, wakes, wave grids, impulses, sleep and pending exchanges. Rebuild hull skins and FFT plans and scratch space. |
+| [Walker](../oxel-walker/src/state.rs) | Person including gait, hands, stance, intent, stamina, deck indices and ordered supports. |
+| [Bodies](../oxel-bodies/src/state.rs) | Shape and ballast, pose at the centre of mass, velocity, support, water, penetration, broken rod and sleep. An active contact also keeps the local Rapier world, including impulses and sleep timers. Save a touching group once with `encode_group` and restore it as a unit. Held, rooted, attached and driven bodies need their other endpoints. The town uses independent free bodies. |
+| [Track](src/rollback/road.rs) | Full changed sheets of ground cells including soil, snow, water and displaced stock. Regenerate untouched sheets with the same generator. |
 
-The host must bind these rows to one tick and durable root with the clock,
-generator, input acknowledgements, entity allocator and schema. Rebuild
-derived caches from those rows. Do not count the same mass twice when
-material moves from ground to tyre or bucket. The proof currently persists
-the sampled heights and the separate integer transfer fixture.
+The [server](src/restart/store.rs) cuts the clock, policy, roster, actors and
+tracks at one tick. It compares 64 KiB vehicle pages and 2 KiB other pages by kind,
+slot and page. Each changed page has its own zlib stream so a change in
+compressed length cannot shift its neighbours. It retires old tail pages
+on a shrink or removal. The [writer](src/save.rs)
+compares again with the durable parent and publishes all changes under one
+world root. An unchanged save leaves the head alone. Load every row through
+the same pinned root. A power cut can lose the latest unsaved seconds of
+both truck and ruts together.
+
+The host uses the SOIL row revision (3) as the generator number in the
+world root. Both the full ground checkpoint and the road sheets store
+`Inventory`. Generator 1 covered saves from before and after the removal
+of five tyre amounts. The host refuses all of those saves at open and
+leaves them in place. Use a new path for a new world. There is no
+automatic migration.
+
+This is a fixed roster with private tracks, a flat lake and a separate floor
+for loose objects. The loopback drive still shares sampled heights. Running
+a general lab world still needs these parts of the same cut.
+
+* [Ground](../oxel-ground/src/tick.rs) owns the chart and origin, active
+  tiles, refinement masks, asphalt, plants, thrown material, snow drift,
+  contacts, weather and scheduler clocks. The settled-cell archive quantises
+  its values. The track proof uses the full cell bits.
+* [Water](../oxel-hydro/src/flow/chunk.rs) needs the active rows, deferred
+  face transfers, body occupancy, relief, swell, time limits and agenda.
+  Count material once as it moves between a cell, a wheel and a bucket.
+* [Lab](../../games/lab/src/craft/person.rs) needs stable IDs for held
+  objects, seats, joints and decks. Load the roster before resolving links
+  and rebuild decks in saved order. Keep the allocator and input acknowledgements
+  with the host clock.
+
+The offline `--restart` comparison encodes all actors on the caller to
+fingerprint every step. Live saves below use the background worker.
+
+### Live saves and muddy tyres
+
+The world stores its mover interval. Start with **5 s**. Ground and clock
+stay on the one-second deadline. A disconnect, entry to sleep or shutdown
+hands off the current pickup immediately. A forced save between deadlines
+leaves the next deadline in place. The simulation hands over owned snapshots.
+The [worker](src/save.rs) encodes, compresses, compares against the durable
+parent, retires old tail pages and publishes one root. A stalled writer has
+one cut in flight and the newest pending value per row. Only shutdown waits.
+
+On a power cut the last published root survives. A moving truck can lag the
+last saved ruts by up to one mover interval. The ground has no extra delay
+from that interval. The still-unpublished part of the current second and any
+outstanding disk lag can be lost for both. Sleep, departure and shutdown
+cost an extra snapshot when they fall between saves.
+
+In `RIGS` revision 3, each inventory is a column. A constant column needs
+one exact value. Reuse the mould and the tyre solver for the five surface
+dimensions. Keep the original bits wherever that reconstruction differs.
+Sector sums and timers stay exact. Serde derives cover new fields directly.
+Exhaustive patterns and struct literals make Rust reject an unclassified
+field in the manual body, guest and tread conversions. Reinstall the ground
+dispatcher on solver load and carry sleep age across the clock change.
+
+Run `target/play/oxel-server --cadence`. Eight pickups in one mud domain,
+60 ticks/s, 20 simulated seconds after the initial cut, 32 loaded wheels.
+All three files receive the same drive. Read each saved rig back and compare
+the uncompressed vehicle bits. The measurement waits between samples so no
+cut can coalesce. The last column includes the clock, one physical ground
+probe per driver per second and tree objects before deduplication. It is
+neither a whole-map estimate nor a measurement of device traffic.
+
+| Interval | Mover cuts | Mover B | Mover B/s | Staged B/s with probes |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 s | 10 | 14,782,079 | 739,103 | 749,302 |
+| 5 s | 4 | 5,186,271 | 259,313 | 264,881 |
+| 10 s | 2 | 2,676,119 | 133,805 | 137,678 |
+
+### Previous format, reference measurements
+
+Before the new tread columns and cadence, `--sizes` measured four one-second saves after the initial snapshot, at
+60 steps/s in the play profile. These are bytes per simulated second on a
+Linux worker. The first two runs use the full ground solver and count the
+pickups alone. Every wheel picked up mud. Each pickup then held four
+448 × 32 grids. Dirty treads dominate the save even at modest speed.
+
+| Pickups on mud | Full actor rows, mean B | Changed pages, mean B/s | Range, B/s | Staged, mean B/s |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 4,847,242 | 1,180,102 | 1,120,752–1,221,144 | 1,828,616 |
+| 8 | 38,777,921 | 9,428,908 | 9,076,899–9,761,098 | 13,531,596 |
+
+The other driving runs use the restart proof's tracks. These press soil
+and cut ruts but never put mud in the tread. Mean compressed payloads
+include the clock in the total. Do not add these to the full-solver runs.
+
+| Pickups on tracks | Pickups, B/s | Soil, B/s | Total, B/s | Staged, B/s |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 5,029 | 25,963 | 31,016 | 101,668 |
+| 8 | 40,192 | 207,660 | 247,876 | 557,900 |
+
+A clean parked pickup took **13,187 B** before compression. Across 1,000
+positions the mean was **5,140 B** after compression. A previously muddy
+truck retains its tread even while asleep. The town also includes 2,500
+each of crates, convex stones with ballast, logs and cut poles.
+
+| Town | Full rows, B | Changed pages, B |
+| --- | ---: | ---: |
+| 1,000 clean parked pickups | 13,190,823 | 5,140,221 |
+| 10,000 sleeping objects | 9,442,300 | 1,956,277 |
+| First save including clock | 22,633,141 | 7,096,524 |
+| Save the same tick after reopening | — | 0 |
+| Drive pickup 23 for a second | — | 5,643 |
+
+The last save changed seven pages of that pickup (5,617 B) and the clock
+(26 B). All 999 other pickups and 10,000 loose bodies compared equal.
+The writer staged 8,367,699 B for the first town save and 10,427 B for the
+return. An unchanged tick created no commit.
+
+Changed pages count zlib payloads at level 1. Staged bytes come from
+`Prepared::bytes()` and include commit metadata and distinct objects in
+the prepared tree before reuse of objects already on disk. Neither measure
+includes database allocation, journaling or device traffic. These short
+runs measure storage volume. They do not establish a sustained save rate.
+
+## Play together on this computer
+
+Choose Grounds or Lake in **Places**, then **Play together on this computer**.
+Repeat in the other window on the same map. The first window starts a
+background copy of the lab. Either window can leave first. Choose **Leave
+the local game** to return to your own map. The first free seat is yours.
+For a particular parking space pass `--seat 0` through `--seat 7`. This
+is a game between local windows with no accounts. Any process with the
+same access to the local files can take an unoccupied seat.
+
+The equivalent commands for two windows on Lake are
+
+```sh
+target/play/oxel-lab --together --map lake --craft skiff --seat 0 &
+target/play/oxel-lab --together --map lake --craft person --seat 1 &
+wait
+```
+
+J and K row the skiff. On foot, F takes or drops a board within 1.7 m.
+T cuts a held board in two and releases both pieces. A player gets a
+board on first going on foot. Get out with E and use E beside a parked
+vehicle to get back in. The vehicle menu also lets you change craft.
+The six road builds are pickup, sedan, motorcycle, sixwheeler, buggy and
+rally. The landing craft and rowing skiff need Lake. Space experiments,
+the cargo demo and workshop displays stay in single player.
+
+The lab keeps a separate `together/<map>.world` under its settings folder.
+A startup lock elects one host per map and the host advertises a temporary
+loopback address there. Reconnection reads the address again. The save
+contains the map identity, the exact Domain checkpoint, the visible bands
+and one ordered list of guest IDs, owners and builds. The rows belong to
+the same world commit. Moving guests normally save every five simulated
+seconds. Parking, changing the list and stopping force a save. A crash can
+roll movement back to that last row. The ground follows its own one-second
+schedule. Storage stalls can extend both intervals.
+
+Vehicles carry the wheel coats and their physical loads. Loose boards
+restore in contact groups with fresh solver slots. A board held at the
+last save is released on restart. Remote controls are never restored.
+The server takes the input of the connection assigned to each seat in
+seat order and steps all the guests in one Domain. The server solves vehicle
+contacts once. Only the driver predicts and gets gradual corrections.
+Remote hand and oar animation are outside this demonstration.
+
+A person on foot keeps the WALK row. For a person aboard a skiff, the
+[passenger row](src/restart/world/guests/passenger.rs) wraps that same
+walker and the stable boat id and seat number in PASS 1. The hull holds
+the physical loads. Only the people identify the occupants. Restore checks
+the places after all guests exist, so it accepts a person saved before
+the boat and rejects a duplicate place or a missing skiff. A change of
+place must mark the roster dirty so the hull and people save together.
+
+### A pickup on its own
+
+The hosted chassis stands in for the vehicle in contacts with bodies
+and trunks. Its shell and fixed wheel shapes used to catch the soil
+thrown by its moving tyres. A solo run on Grounds recorded 170 calls
+to `shove` (164 nonzero) and no body impacts. The net longitudinal
+impulse was −852 N s. Disabling airborne hits on these shapes alone
+restored travel from 6.421 to 7.143 m. This also means they do not
+intercept spray from a second truck. The tyres still exchange material
+with the ground.
+
+The [solo test](src/restart/world/guests/lone.rs) applies the traffic
+controls with and without the collector. It compares the encoded rig,
+including its wheels and coats, at every one of the 330 steps and checks
+the final ground inventory. The [wrapper test](../oxel-bodies/tests/traffic.rs)
+checks every guest call, including the first wheel number used to order
+the road passes, and Clippy rejects any unforwarded `Guest` method on `Met`.
+
+### Two pickups collide
+
+```sh
+RAYON_NUM_THREADS=6 cargo run --locked --profile play -p oxel-server -- --bumps
+```
+
+The [host](src/restart/world/guests.rs) registers the vehicle solids in
+stable guest order before each step. The ground calls the contact collector
+before the wheels. A hit wakes a parked chassis. Registering the collector
+before restoring the clock also keeps a saved system list in order. Within
+a compatible store, MAPS 4 worlds acquire the collector after loading.
+SEAT 4 carries the remainder of a blow about the saved centre of mass.
+SEAT 3 had no such blows. Boards keep their own solver groups.
+A copied group drops registered
+vehicle stand-ins so that restarting cannot add a second truck. The solver
+rebuilds contacts with those stand-ins on the next step.
+
+The [proof](src/restart/world/guests/impact.rs) uses two Quinn clients
+on loopback, flat ground, 96 host steps and 33 snapshots at 20 Hz. One
+driver gets out and the second truck goes to sleep in the push case.
+In the other case both start at 30 km/h. The host holds the approaching
+driver's reply across the blow for 12 steps (200 ms of simulation time).
+The other driver gets all 33 replies. The delayed driver gets 29 and
+cannot request a new frame during the stall. The 29 common snapshots
+agree on both clients. Chassis position, rotation, velocity and sleep
+match the host exactly. Hubs use the usual millimetre and quaternion
+quantisation.
+
+Replay follows the delivery schedule through the lab's
+[prediction and drawing code](src/presentation.rs) at 60 pictures/s.
+The local pickup keeps moving during the stall. At close range both
+trucks share its remaining offset from the interpolated host frame.
+As updates resume, the neighbour moves from its last displayed position.
+The local correction is capped at half a picture of travel at 30 km/h
+(6.94 cm). The neighbour can travel a picture at the approach speed plus
+that correction (20.83 cm at 30 km/h). A faster vehicle can travel at its
+own speed. Initial placement and clocked films use the host pose directly.
+
+| Case | Speed before impact, km/h | Minimum centres on host / delayed screen, m | Worst driver error, m | Final driver error, m |
+| --- | --- | --- | --- | --- |
+| Push | 29.76 and 0 | 4.774 / 4.774 | 0.448 | 0.037 |
+| Head-on | 29.85 each | 4.623 / 4.965 | 1.366 | <0.001 |
+
+The parked truck woke and moved 2.735 m. Both trucks reversed velocity
+in the head-on. The checks compare signed longitudinal separation at
+every tick with the straight pickup shells, 4.77 m nose to tail and
+4.56 m nose to nose. A driver who missed the hit can see the other
+truck turn back with about 40 cm still between bumpers. Smoothing cannot
+recreate missed pictures. These are straight passes and a single blocked
+reply, measured on the simulation clock. They do not bound arbitrary
+driving angles or a sustained network outage.
+
+### What the other window draws
+
+The pickup in each window uses the same meshes, finishes, lamps, glass,
+shadows and driver. Paint follows the seat on both screens. Only painted
+panels change colour. Each truck has its own pose buffers and motion
+history. Wheel travel and compression use millimetres. The remote
+tyre uses an upright contact normal and the build's radius. The driver
+looks into the turn and disappears from the cab on getting out.
+
+A lab window samples the visible coat of its current guest every half
+second of world time. The picture has 256 boxes in the parts' local axes,
+one byte per box for the dominant material and coverage. The pickup gives
+128 boxes to the shell and 32 to each tyre. The driver keeps the full
+coat while switching craft. A clean picture removes the marks. When getting
+out, the driver sends one last sample tagged with the outgoing craft.
+Only changed pictures cross the link. The host accepts pictures of the
+guest the seat controls before or after a switch. It limits each nearby
+observer to one change per 30 ticks per guest. A new observer gets the
+latest picture right away. The receiving window reuses unchanged layers
+and moves them with their parts.
+
+This picture approximates the pattern a visitor sees. It cannot change
+the server's tyre loads, terrain or saved quantities. A process restart
+discards cosmetic pictures. The server saves the physical tyre coats.
+These controls and views use version 7 of PLAY and VIEW. Rebuild both
+ends together.
+
+### Distant vehicles
+
+The [host](src/restart/world/guests.rs) runs the full wheel solver for
+every driver. For unattended vehicles it asks the engine's traffic policy
+before requesting fine ground. Anyone within 60 m of a player, or about
+to come that close within a second, gets full detail. The engine allows
+an 8 m margin for vehicles already at full detail, plus two spare slots
+for the nearest awake vehicles out to 180 m. Eligible distant vehicles
+roll on coarse axles and leave coarse tracks. A shove, unsupported ground
+or water can bring back full contact in the same step. The
+[road test](src/restart/world/guests/distance.rs) checks a coarse track
+across restart and four wheel supports when the driver returns.
+
+The [view for each seat](src/protocol/distant.rs) keeps the exact moving
+chassis. When the closest predicted distance over the next second exceeds
+68 m, the host omits the remote hubs. The client draws straight wheels
+from the build, with pickup spring travel in millimetres. Spin and steering
+return with the next full picture on approach. A nearby vehicle with
+missing hubs is an error. Other windows never run a second contact solver.
+
+In one compressed VIEW containing a pickup driver and one other vehicle
+110 m away, without terrain changes, the [codec test](src/protocol/distant.rs)
+measured these application bytes. The second vehicle is turned and its
+wheels have different spin angles. Compression varies with the pose.
+
+| Other vehicle | Full | Distant |
+| --- | ---: | ---: |
+| Pickup | 203 | 143 |
+| Motorcycle | 188 | 155 |
+| Six-wheeler | 260 | 157 |
+| Sedan | 216 | 157 |
+| Buggy | 215 | 156 |
+| Rally | 217 | 156 |
+
+### Film two pickups on Grounds
+
+Start with a fresh file for each film. The world format has changed since
+the first two-seat experiment. Use the same path again to resume play.
+
+```sh
+cargo build --locked --profile play -p oxel-server -p oxel-lab
+target/play/oxel-server --serve 127.0.0.1:40860 target/grounds9.world 5
+```
+
+Run both games concurrently in another terminal. For a CPU-only replay
+replace `--capture "target/seat-$i" --every 2` with `--blind`.
+
+```sh
+for i in 0 1; do
+  target/play/oxel-lab --headless --join 127.0.0.1:40860 --seat "$i" \
+    --players 2 --site mud --script games/lab/replays/grounds-join.json \
+    --frames 241 --trace "target/seat-$i.jsonl" \
+    --capture "target/seat-$i" --every 2 &
+done
+wait
+```
+
+The host waits for both film samples, applies them in seat order and takes
+one step of 1/60 s. Picture zero is the starting pose. Each picture uses
+the same host tick and ground root in both games. A missed tick fails the
+film. With one camera use `--players 1`. A film waits up to 55 seconds for
+a participant. Interactive games run independently of the camera at 20
+updates per second and three physics steps per update.
+
+Only 127.0.0.1 is accepted. The host publishes its temporary certificate
+in the shared temporary directory. No accounts are involved. A transport
+thread runs Quinn even when the game stops drawing. Keep-alives are two
+seconds apart and the idle limit is 60 seconds. A second worker exchanges
+interactive inputs, brakes stale controls after half a second and keeps
+only the newest poses and outstanding ground changes. Loss hides the
+previous view and displays a message. A redial reclaims the same seat
+using a local reservation held for 30 seconds. A normal leave parks the
+vehicle immediately. The host drains its saves on shutdown.
+
+The exact `Domain` checkpoint and the guests share one durable world
+root. The host freezes the ground between steps. It shares large cell
+arrays until the next write, copies the remaining sheet state and encodes
+the graph, clocks and dynamics at that boundary. The save worker encodes
+the sheets, compresses and compares pages, publishes the root and releases
+the snapshot. The session keeps the live atlas in memory. A caller with a
+separate attached terrain store must still materialise its distant tiles
+when making a portable checkpoint.
+
+A late live turn skips the scheduled capture. The next turn can retry
+before taking inputs, when it has a fresh time budget. If a sync is
+outstanding the host keeps stepping and
+merging changed bands until the writer is free. It captures any overdue
+moving guests with that same ground. Parking, leaving and a clean stop
+always capture both. A power loss returns to the last published root.
+While the disk stalls, the unsaved interval can exceed the usual one
+second of ground and five seconds of driving.
+
+Each client sees a square of 11 by 11 tiles centred on its own
+guest. A tile covers 16 by 16 cells. Five bands group samples by step.
+Heights, snow, ruts and water use 2 mm offsets from the generator.
+Compaction and moisture use 32 steps per unit. A cleared sample restores
+the generated column. These values are only for drawing and prediction.
+
+The solver marks base cells as it writes. One 256-bit mask per tile
+accumulates those writes across all steps of a turn. A tile that leaves
+memory gets a final check against the archive. These marks are independent
+of the solver and renderer cursors and never enter saved state.
+
+Once per picture the host rounds marked cells and publishes only bands
+with visible changes to its memory store. A peer that acknowledges the
+previous root without changing tiles gets the sorted changes inside its
+window. Other peers catch up through `WorldStore::changes`, which skips
+equal hashes and distant branches. Entering a new area also asks for the
+newly visible strip even if its root is unchanged. Each compressed page has
+at most 8,192 changes. The connection worker uses zlib level 6. Both
+poses and edits belong to the same tick.
+
+Wheel centres use millimetre offsets from their exact chassis position.
+Wheel orientations use four signed 16-bit components, normalised on
+receipt. The durable rows stay unrounded. The trace records guest ID,
+kind, driver (−1 if unoccupied) and board length in `joined.guests`.
+With another player present, `joined.drivers` counts visible seated
+drivers and `joined.coated` counts guests with remote coat layers.
+`joined.tick` counts host ticks and `joined.correction_m` measures the
+translation applied during one local update. Unavailable positions are
+omitted. The local seat number determines who can drive a parked vehicle.
+
+### Film a skiff and a person on Lake
+
+Use a fresh settings directory so the board starts at the player's feet.
+The host starts automatically. Both cameras must use the same directory.
+The boat starts offshore and the person starts on the quay. Substitute
+`--blind` for the capture arguments to verify the traces on a CPU.
+
+```sh
+(
+  export XDG_CONFIG_HOME="$(mktemp -d)"
+  for i in 0 1; do
+    if [ "$i" = 0 ]; then craft=skiff; script=lake-join; else craft=person; script=lake-board; fi
+    target/play/oxel-lab --headless --together --map lake --craft "$craft" \
+      --seat "$i" --players 2 --frames 181 --trace "target/lake-$i.jsonl" \
+      --script "games/lab/replays/$script.json" --capture "target/lake-$i" --every 2 &
+  done
+  wait
+)
+```
+
+### Measure the session
+
+Run `target/play/oxel-server --traffic` for 2, 4 and 8 clients on the mud
+strip in pairs 8 m apart. Every client uses the real Quinn link. Each run
+starts with half a second of settling, one second with the brake held,
+one second with 20 digs per person and three seconds at 65% throttle.
+The harness checks every acknowledged tick and dig and rejects a stationary
+drive. It has no game renderer. During driving it changes all 256 cosmetic
+bytes per guest twice a second with deterministic, poorly compressible
+data to exercise the full coat budget. The game replays below use real
+mud. Rates count compressed application payloads per simulated second,
+excluding QUIC, TLS, UDP, IP and admission. Each of 20 batches per second
+covers three 60 Hz steps. Timing runs from receipt of a complete batch
+through the handoff of all replies, including preparation of the ground
+checkpoint. Compression, network transit and disk sync run separately.
+A batch over 50 ms is late. Costs below are batch times divided by three.
+
+This run used a shared Linux worker with a Xeon E5-2680, the play profile
+and six Rayon threads. The ranges cover all seats. Times are milliseconds
+per simulation step.
+
+| Seats | Activity | Down B/s each | Up B/s each | Median | p95 | Worst | Late batches |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | idle | 7,339–7,340 | 2,160 | 14.97 | 18.88 | 128.54 | 3/20 |
+| 2 | dig | 11,031–11,034 | 2,480 | 18.67 | 22.48 | 137.61 | 14/20 |
+| 2 | drive | 27,351–27,358 | 2,676 | 71.15 | 99.80 | 244.57 | 60/60 |
+| 4 | idle | 12,074–12,088 | 2,160 | 23.42 | 29.56 | 217.19 | 20/20 |
+| 4 | dig | 18,176–18,186 | 2,480 | 38.42 | 46.51 | 198.70 | 20/20 |
+| 4 | drive | 50,109–51,891 | 2,676 | 120.68 | 159.32 | 361.71 | 60/60 |
+| 8 | idle | 21,075–21,172 | 2,160 | 48.61 | 56.42 | 149.39 | 20/20 |
+| 8 | dig | 27,344–29,841 | 2,480 | 75.66 | 98.51 | 259.93 | 20/20 |
+| 8 | drive | 61,838–81,028 | 2,676 | 203.72 | 282.02 | 427.33 | 60/60 |
+
+The eight drivers travelled 6.76 to 7.36 m. Each completed all 20 digs.
+Adding both directions, the busiest seat used 83,704 B/s driving and
+32,321 B/s digging, within the 100 and 300 kB/s budgets respectively.
+The worker missed real time in every driving batch. Ground checkpoint
+creation still runs on the host thread. Across this short run the three
+hosts handed 34.1, 48.0 and 75.6 MB of compressed rows and bands to
+storage, including startup and drain. These totals include the complete
+checkpoint and are separate from client traffic.
+
+For live corrections start a fresh host with `--serve` as above, then run
+
+```sh
+OXEL_TEST_SERVER=127.0.0.1:40860 cargo test --locked --profile play \
+  -p oxel-server -p oxel-lab --lib --bins join::tests::live_correction \
+  -- --exact --ignored --nocapture
+```
+
+This drives two local predicted pickups on the interactive clock for
+eight wall seconds and sums the actual correction distances in successive
+one-second windows. The film mode corrects directly to each host tick,
+so its traces answer a different question.
+
+| Interactive run | Seat | Pictures in 8 s | Host distance | Median m/s | Worst m/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0 | 240 | 3.99 m | 0.380 | 0.599 |
+| 1 | 1 | 240 | 3.51 m | 0.328 | 0.552 |
+| 2 | 0 | 250 | 4.04 m | 0.365 | 0.585 |
+| 2 | 1 | 250 | 3.67 m | 0.347 | 0.519 |
+
+Both predictors share a thread in this measurement. Neither run kept
+up with 60 Hz. The median over all 32 driver-seconds was about 0.34 m
+of cumulative correction, the worst 0.60 m. This measures many small
+moves, including vertical motion. A single snap would be a separate measure.
+
+The two CPU-only games agreed on both positions and all 15 digs per seat
+at every tick from 0 to 240. Both traces had a seated driver throughout
+and mud from tick 31. The games received 192,665 and 192,786 B in four
+simulated seconds. In a separate 75-frame run a driver got out at tick
+30 and returned at 52. The other window kept the marks on the parked
+pickup while its cab was empty.
+
+With `grounds-cruise.json` and 541 pictures the pickups drove 49.72 and
+44.43 m. The two games still agreed on every tick. They received 518,199
+and 519,427 B over nine simulated seconds and kept at most 5,678 changed
+cells in view. These checks use game traces and do not compare pixels.
+
+The independent `--grounds` run compared 52 shared pictures, a 138 mm
+hole and 868 rut cells. The host restarted at tick 501 with both parked
+pickups asleep and all 5,576 nearby samples identical. It also checked
+the saved hole directly, since a pickup can coast out of sight of it
+before parking.
+
+### Where a driving tick goes
+
+```sh
+RAYON_NUM_THREADS=6 cargo run --profile play --locked -p oxel-server -- --profile-traffic
+```
+
+Run on a quiet machine when possible. This uses the same Grounds mud,
+digging, controls and tyre loads as `--traffic`. For one pickup and then
+eight it drives directly and through the loopback server. Each measured
+drive lasts 180 physics ticks. The direct run needs no sockets and skips
+views, ground updates for clients and saves during the drive. Both runs must dig 20 times
+per driver, move forward and agree on all chassis and wheel poses after
+each of the 60 batches.
+
+The median and p95 are three-step batch times divided by three. The
+pass breakdown uses arithmetic means per physics tick so small costs
+and occasional saves both count. The indented graph systems are part of
+the Domain time. In this workload `guests` runs the vehicles and their
+wheel contacts. Coats measure `Domain::wear` on the tyres. Loads include
+reading the resulting mass and tread coverage. Bands include reading
+changed terrain, rounding samples and updating the memory tree. Checkpoint
+includes taking the exact state and handing it to the save worker.
+Views include comparing the nearby roots and queuing each response.
+
+Three measurements run outside that host total. Packing adds the time
+spent encoding and compressing the replies across parallel workers.
+Waiting measures the remaining wall time until the next complete set of
+inputs, including loopback transport, clients and input parsing. It uses
+the 59 gaps inside the drive and can overlap packing. The save worker
+reports the mean preparation and durable publish time per commit over
+the whole run, including initialisation and shutdown.
+
+#### Cost of hosting on the shared Xeon
+
+One pass before and one after, six Rayon workers, in ms per physics tick.
+The host column adds controls, band updates, checkpoint capture and views.
+It excludes simulation work shared by both runs, in particular the tyre
+loads, and the parallel reply workers. The generator cache holds at most
+65,536 six-value references, about 6 MiB including their cell keys.
+
+| Drivers | Run | Ground except guests | Guests | Wear | Loads | Bands | Capture | Views | Host | Pack | Wait | Mean tick |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | Direct before | 13.41 | 5.52 | 11.38 | 0.09 | — | — | — | — | — | — | 30.42 |
+| 1 | Hosted before | 14.19 | 5.93 | 11.71 | 0.08 | 4.72 | 6.39 | 0.08 | 11.19 | 0.07 | 0.50 | 43.14 |
+| 8 | Direct before | 45.41 | 47.62 | 98.46 | 0.79 | — | — | — | — | — | — | 192.32 |
+| 8 | Hosted before | 45.67 | 47.84 | 99.12 | 0.82 | 17.92 | 12.13 | 1.99 | 32.04 | 1.95 | 0.45 | 225.55 |
+| 1 | Direct after | 81.44 | 18.70 | 30.92 | 0.21 | — | — | — | — | — | — | 131.33 |
+| 1 | Hosted after | 41.37 | 19.42 | 24.58 | 0.21 | 1.00 | 0.38 | 0.24 | 1.62 | 0.07 | 2.51 | 87.30 |
+| 8 | Direct after | 91.97 | 71.03 | 129.58 | 1.04 | — | — | — | — | — | — | 293.66 |
+| 8 | Hosted after | 66.12 | 60.00 | 110.96 | 0.95 | 2.71 | 0.72 | 0.68 | 4.11 | 2.11 | 1.30 | 242.20 |
+
+Concurrent builds and simulations varied considerably during these passes.
+The one-driver direct p95 went from 42 to 431 ms. Subtracting separate
+wall times would give a misleading cost of hosting. Both hosted runs after
+the change missed all 60 driving deadlines. The profiler charges all the
+scheduled checkpoints, with no live deadline to defer them. Both driver
+counts published eight durable commits over the complete run. All 60 sets
+of chassis and wheel poses agreed with direct play. Every seat received
+the same number of driving edits as before, including 8,107 for a single
+driver and 35,780 to 58,395 per seat with eight.

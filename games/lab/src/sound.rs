@@ -1,6 +1,10 @@
 //! Connect the ears of the current window to the ticking world. Replays and
 //! background worlds have no connection and never open an audio device.
+mod air;
+mod animals;
+mod banks;
 mod contacts;
+mod runoff;
 #[cfg(test)]
 mod tests;
 mod water;
@@ -15,14 +19,14 @@ use glam::DVec3;
 use oxel_audio::{
     Listener,
     device::Device,
-    live::{Mix, Path, Playback, Sender},
+    live::{Mix, Path, Sender},
     weather::Weather,
 };
 use oxel_boat::Boat;
 use oxel_bodies::Bodies;
 use oxel_ground::{Domain, Location};
 use oxel_ground_render::camera::Lens;
-use oxel_machine_sound::{Drive, Engine, Machine, Sound, Tick, Traffic};
+use oxel_machine_sound::{Drive, Engine, Machine, Sound, Tick, Traffic, Water};
 use oxel_vehicle::Vehicle;
 
 // A card keeps its own slot when the player gets out or fetches another craft.
@@ -59,9 +63,8 @@ impl Output {
         }
         if !self.tried {
             self.tried = true;
-            let (send, mut play) = Playback::new(Traffic::<SLOTS>::default());
-            match Device::open(move |out| play.fill(out)) {
-                Ok(device) => {
+            match Device::play(Traffic::<SLOTS>::default()) {
+                Ok((device, send)) => {
                     self.device = Some(device);
                     orders.push(Command::Sound(Some(send)));
                 }
@@ -126,6 +129,7 @@ impl Ears {
     ) -> (Tick<SLOTS>, Mix) {
         let mut tick = Tick {
             sound: self.sound,
+            enclosed: self.mix.cab,
             ..Default::default()
         };
         let mut mix = self.mix;
@@ -152,25 +156,68 @@ impl Ears {
         let below = world.sample(at);
         let above = at.local[1] - below.height - below.water;
         mix.underwater = below.water > 0. && above < 0.;
-        let wind = DVec3::from(world.wind_at(at, above.max(0.))) - velocity;
-        tick.weather = Weather {
-            wind: if mix.underwater || mix.cab {
-                0.
-            } else {
-                wind.length() as f32
-            },
-            rain: report.falling.rain as f32,
-            roof: mix.cab || report.falling.misses(at),
-            water: below.water > 0.,
+        tick.weather = contacts.surroundings.weather(
+            world,
+            report,
+            &self.listener,
+            at,
+            self.follows
+                .filter(|(card, _)| *card == here.card)
+                .map(|_| velocity),
+            mix,
+        );
+        let probe = |source: Location, emitter| {
+            let offset = DVec3::from(source.relative_to(at));
+            if !(1. ..oxel_audio::live::REACH).contains(&offset.length()) {
+                return 0.;
+            }
+            oxel_audio::occlusion::obstruction(&self.listener, offset, |_, end| {
+                air::blocked_over(
+                    report,
+                    emitter,
+                    source,
+                    at.translated(end.to_array()),
+                    |p| world.sample(p).height,
+                )
+            })
         };
+        let now = world.graph().now().seconds();
+        tick.calls = contacts.animals.hear(
+            &contacts.surroundings.banks,
+            animals::View {
+                world,
+                report,
+                eye: at,
+                listener: &self.listener,
+                velocity: velocity * self.velocity_scale,
+                underwater: mix.underwater,
+            },
+        );
+        let mut nearest_wake = f64::INFINITY;
         for ((card, craft), shown) in crafts.iter().zip(report.crafts.iter()) {
             if shown.at.chart != at.chart || airless(shown) {
                 continue;
             }
             // With normal pitch in slow motion the delay line runs in wall time.
             let relative = (DVec3::from(shown.velocity) - velocity) * self.velocity_scale;
+            // Keep the three engine outlets and wheels behind the same
+            // screen. A gear change or a new contact cannot move it.
+            let slot = FLEET.iter().position(|c| c == *card);
+            let cover = slot.map_or(0., |i| {
+                contacts.screens[i].update(now, || probe(shown.at, shown.obstacle))
+            });
             let path = |source: Location, wet| {
                 Path::new(&self.listener, source.relative_to(at).into(), relative, wet)
+                    .occluded(cover)
+            };
+            let turn = glam::DQuat::from_array(shown.turn);
+            let radiate = |machine: &mut Machine, outlets: [(Location, bool); 3]| {
+                if mix.cab && *card == here.card {
+                    machine.engine_paths = Some(outlets.map(|(p, wet)| path(p, wet)));
+                } else {
+                    let local = |p: Location| turn.inverse() * DVec3::from(p.relative_to(shown.at));
+                    machine.radiate(local(outlets[0].0), local(at), outlets.map(|(_, wet)| wet));
+                }
             };
             if let Some(i) = [
                 crate::craft::ship::LANDER,
@@ -187,18 +234,33 @@ impl Ears {
                     fire.add(&jet.plume);
                 }
             }
+            if let Some(i) = slot {
+                let spray = if card.is_pickup() {
+                    contacts.pickup(world, path(shown.at, false))
+                } else {
+                    0.
+                };
+                contacts.drips[i].hear(
+                    now,
+                    i,
+                    shown,
+                    spray,
+                    |p| path(p, submerged(world, p)),
+                    &mut tick.runoff,
+                );
+            }
             match craft.source(world) {
                 Some(Source::Boots(who)) => contacts.boots(world, who, path),
                 Some(Source::Bench(wrench)) => contacts.wrench(card, wrench, path(shown.at, false)),
                 Some(Source::Road(v)) => {
-                    if let Some(i) = FLEET.iter().position(|c| c == *card) {
+                    if let Some(i) = slot {
                         let route = path(shown.at, false);
                         let mut machine = Machine::vehicle(route, v);
-                        let turn = glam::DQuat::from_array(shown.turn);
-                        machine.engine_paths = Some(Machine::engine_offsets(v).map(|offset| {
-                            let point = shown.at.translated((turn * offset).to_array());
-                            path(point, submerged(world, point))
-                        }));
+                        let outlets = Machine::engine_offsets(v).map(|offset| {
+                            let p = shown.at.translated((turn * offset).to_array());
+                            (p, submerged(world, p))
+                        });
+                        radiate(&mut machine, outlets);
                         if route.audible() {
                             for (foot, wheel) in machine.feet.iter_mut().zip(&v.wheels) {
                                 if foot.load > 0. {
@@ -217,18 +279,29 @@ impl Ears {
                             }
                         }
                         tick.machines[i] = machine;
-                        if card.is_pickup() {
-                            contacts.pickup(world, route);
-                        }
                     }
                 }
                 Some(Source::Water(boat)) => {
                     let pose = boat.pose();
-                    tick.water = water::water(boat, world, path(pose.at, false));
-                    for (slot, d) in tick.machines[FLEET.len()..]
-                        .iter_mut()
-                        .zip(&boat.vessel.drives)
-                    {
+                    // One wake voice follows the nearer boat. Keep the skiff's
+                    // motor in its own card slot even when both are running.
+                    let distance = DVec3::from(pose.at.relative_to(at)).length_squared();
+                    if distance < nearest_wake {
+                        let wake = water::water(boat, world, path(pose.at, false));
+                        if has_wake(wake) {
+                            nearest_wake = distance;
+                            tick.water = wake;
+                        }
+                    }
+                    let start = if boat.skiff().is_some() {
+                        FLEET
+                            .iter()
+                            .position(|c| c == *card)
+                            .expect("registered skiff")
+                    } else {
+                        FLEET.len()
+                    };
+                    for (slot, d) in tick.machines[start..].iter_mut().zip(&boat.vessel.drives) {
                         let leg = d.hub - d.pivot;
                         let hub = pose.place(d.pivot + d.lean(boat.vessel.wheel) * leg);
                         let depth = immersion(world, hub);
@@ -236,12 +309,15 @@ impl Ears {
                         let up = -(d.lean(boat.vessel.wheel) * leg).normalize_or_zero();
                         let mouth = pose.place(d.pivot + up * 0.42);
                         let head = pose.place(d.pivot + up * 0.22);
-                        slot.path = path(pose.place(d.pivot), false);
-                        slot.engine_paths = Some([
-                            path(hub, wet),
-                            path(mouth, submerged(world, mouth)),
-                            path(head, submerged(world, head)),
-                        ]);
+                        slot.path = path(shown.at, false);
+                        radiate(
+                            slot,
+                            [
+                                (hub, wet),
+                                (mouth, submerged(world, mouth)),
+                                (head, submerged(world, head)),
+                            ],
+                        );
                         slot.drive = Drive::piston(
                             Engine::Outboard,
                             &d.make,
@@ -271,10 +347,15 @@ impl Ears {
                 DVec3::ZERO,
                 !surface && submerged(world, point),
             )
+            .occluded(probe(point, None))
         });
         tick.events = contacts.events;
         (tick, mix)
     }
+}
+
+fn has_wake(w: Water) -> bool {
+    w.speed > 0. || w.bow > 0. || w.spray > 0. || w.wash > 0.
 }
 
 fn submerged(world: &Domain, point: Location) -> bool {
@@ -335,6 +416,19 @@ mod connection {
     use oxel_ground::systems::clock::Simulation;
 
     #[test]
+    fn a_quiet_hull_leaves_the_wake_voice_for_the_other_boat() {
+        assert!(!has_wake(Water::default()));
+        assert!(has_wake(Water {
+            speed: 1.,
+            ..Water::default()
+        }));
+        assert!(has_wake(Water {
+            wash: 500.,
+            ..Water::default()
+        }));
+    }
+
+    #[test]
     fn a_live_pickup_reaches_only_the_connected_ears() {
         let options = Options::parse_from(["lab", "--map", "grounds"]);
         let site = options.site().unwrap();
@@ -343,7 +437,7 @@ mod connection {
         let camera = game.view();
         let lens = camera.lens(camera.target, [800, 600], f64::MIN);
         let ears = Ears::new(&game, &lens);
-        let (tx, mut play) = Playback::new(Traffic::<SLOTS>::default());
+        let (tx, mut play) = oxel_audio::live::Playback::new(Traffic::<SLOTS>::default());
         field.command(vec![Command::Sound(Some(tx)), Command::Listen(ears)]);
         field.state();
         let mut out = vec![0.; 24_000];

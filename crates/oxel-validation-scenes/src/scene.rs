@@ -58,15 +58,34 @@ pub struct Seen {
     pub cite: &'static str,
     /// Legend names for the orange reference line and green simulated line.
     pub legend: [&'static str; 2],
+    /// Extra live instrument readings, with their units, beside the curve value.
+    pub gauges: Option<[(f64, &'static str); 2]>,
     /// Optional fixed `[low, high]` bounds for X and Y on the board.
     pub bounds: [[Option<f64>; 2]; 2],
     pub view: View,
     /// Surrounding outdoor meadow where real grass tufts grow outside the testing pad.
     pub meadow: Option<Meadow>,
     pub bodies: Vec<Body>,
+    /// Live trees use the normal bark, needles and moving branch surfaces.
+    pub trees: Option<Trees>,
     /// Lines through what was measured, where it lies in this world now.
     pub outlines: Vec<Vec<Location>>,
     pub graph: Graph,
+}
+
+#[derive(Clone)]
+pub struct Trees(pub Arc<oxel_plants::woods::Seen>);
+impl PartialEq for Trees {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl std::fmt::Debug for Trees {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Trees")
+            .field("pieces", &self.0.pieces.len())
+            .finish()
+    }
 }
 
 /// Surrounding proving-ground meadow outside an exhibit's paved apron and gravel curb.
@@ -125,7 +144,7 @@ impl Meadow {
             ..Site::of(&col, WARM)
         }
     }
-    /// Pack nearby grass, clover, moss and stone tufts within ~42 m of `around` for GPU drawing.
+    /// Pack nearby grass, clover, moss and stone tufts within 72 m of `around` for GPU drawing.
     pub fn lay_tiles(&self, around: Location) -> Vec<([i128; 2], Vec<[u32; 3]>)> {
         let here = tile_of(around);
         let wide = SIDE as f64 * CELL;
@@ -135,13 +154,13 @@ impl Meadow {
             Season::Summer
         };
         let mut out = Vec::new();
-        for dz in -4..=4 {
-            for dx in -4..=4 {
+        for dz in -8..=8 {
+            for dx in -8..=8 {
                 let tile = [here[0] + dx, here[1] + dz];
                 let corner = tile_corner(tile).translated([0.5 * wide, 0., 0.5 * wide]);
                 let [rx, _, rz] = corner.relative_to(around);
                 let far = (rx.hypot(rz) - 0.7 * wide).max(0.);
-                if far >= 42. {
+                if far >= 72. {
                     continue;
                 }
                 let plants = lay(
@@ -166,16 +185,16 @@ impl Meadow {
 fn meadow_keep(kind: Kind, far: f64) -> f64 {
     use Kind::*;
     let base = match kind {
-        GrassTall | GrassShort | GrassDry => 0.72,
+        _ if kind.blades() && !kind.fern() => 0.72,
         Dandelion => 0.85,
         MossA | MossB => 0.45,
         StoneA | StoneB | StoneC => 0.40,
         _ => return 0.,
     };
-    if far >= 42. {
+    if far >= 72. {
         return 0.;
     }
-    base * (18. / far.max(18.)).powf(1.5)
+    base * (34. / far.max(34.)).powi(2) * ((72. - far) / 19.).clamp(0., 1.)
 }
 
 /// Smooth hash value noise in `[0, 1]` at scale `size` m, rotated by `angle` so no grid shows.
@@ -316,6 +335,20 @@ pub struct Graph {
     pub ours: Vec<[f64; 2]>,
 }
 impl Graph {
+    /// Read the orange polyline at the same abscissa as the simulation.
+    /// Bands, vertical marks and separate points have no single reference value.
+    pub fn reference_at(&self, x: f64) -> Option<f64> {
+        let [line] = self.measured.as_slice() else {
+            return None;
+        };
+        if !line.windows(2).all(|pair| pair[0][0] < pair[1][0]) {
+            return None;
+        }
+        let pair = line.windows(2).find(|p| p[0][0] <= x && x <= p[1][0])?;
+        let ([a, left], [b, right]) = (pair[0], pair[1]);
+        Some(left + (right - left) * ((x - a) / (b - a)))
+    }
+
     /// Append `point` when the curve is empty, `force` is set, or the x step
     /// since the last stored sample is at least `min_step`. Keeps sample counts
     /// bounded and independent of tick rate.
@@ -442,10 +475,12 @@ impl Scene {
             what,
             cite: "",
             legend: ["measured", "simulated"],
+            gauges: None,
             bounds: [[None; 2]; 2],
             view,
             meadow: None,
             bodies: vec![],
+            trees: None,
             outlines: vec![],
             graph,
         };
@@ -502,6 +537,356 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_puff_reaches_each_measured_cross_section() {
+        for rate in [30., 60., 144.] {
+            let Scene {
+                mut world,
+                mut play,
+            } = crate::cases::puff_in_wind();
+            while play.step(&mut world, 1. / rate) {}
+            let (x, t) = (play.seen.graph.ours.last().unwrap()[0], play.seen.time);
+            assert!((x - 300.).abs() < 1e-6, "stopped at {x} m after {t} s");
+            for [station, reference, spread] in
+                [[100., 4.2, 1.1], [200., 8.9, 2.4], [300., 13.8, 3.5]]
+            {
+                assert_eq!(play.seen.graph.reference_at(station), Some(reference));
+                let p = play
+                    .seen
+                    .graph
+                    .ours
+                    .iter()
+                    .find(|p| p[0] == station)
+                    .unwrap();
+                assert!(
+                    (p[1] - reference).abs() < spread,
+                    "at {station} m: {}",
+                    p[1]
+                );
+            }
+            let cloud = world.particles().first().expect("the measured cloud");
+            let [x, _, z] = cloud.position.relative_to(Location::ZERO);
+            assert!(x.hypot(z) >= 300. && x.hypot(z) <= 300. + 10. / rate);
+        }
+    }
+
+    #[test]
+    fn the_first_rise_at_the_pole_is_timed_separately_from_the_estimate() {
+        let Scene {
+            mut world,
+            mut play,
+        } = crate::splash::two_splashes();
+        while play.seen.time < 1.5 {
+            play.step(&mut world, 1. / 60.);
+        }
+        let [(rise, _), (prediction, _)] = play.seen.gauges.expect("rise and prediction");
+        assert!((prediction - play.seen.graph.measured[0][0][0]).abs() < 1e-6);
+        let [t, _] = play
+            .seen
+            .graph
+            .ours
+            .iter()
+            .find(|p| p[1] >= 1.)
+            .copied()
+            .unwrap();
+        assert!((t - rise).abs() < 0.04 && rise < prediction);
+    }
+
+    #[test]
+    fn the_beach_compares_at_the_four_stations() {
+        let Scene {
+            mut world,
+            mut play,
+        } = crate::beach::surf();
+        while play.seen.time < 3. * crate::beach::period() {
+            play.step(&mut world, 1. / 30.);
+        }
+        // A reading compares entire waves at all four stations. It must
+        // stay paired with its profile until another wave is complete.
+        let complete = play.seen.graph.ours.clone();
+        let gauges = play.seen.gauges;
+        let outlines = play.seen.outlines.clone();
+        while play.seen.time < 3.75 * crate::beach::period() {
+            play.step(&mut world, 1. / 30.);
+        }
+        assert_eq!(play.seen.graph.ours, complete);
+        assert_eq!(play.seen.gauges, gauges);
+        assert_eq!(play.seen.outlines, outlines);
+        let [(station, _), (error, _)] = play.seen.gauges.expect("largest gap and where");
+        let g = &play.seen.graph;
+        let (x, peak) = g.measured[0]
+            .iter()
+            .map(|&[x, y]| {
+                let p = g
+                    .ours
+                    .iter()
+                    .find(|p| (p[0] - x).abs() < 1e-8)
+                    .expect("gauge position");
+                (x, (p[1] - y).abs() * 1000.)
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap();
+        assert!((station - x).abs() < 1e-6 && (peak - error).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_landing_opens_the_throttle_after_one_second() {
+        let coast = |rate: usize| {
+            let Scene {
+                mut world,
+                mut play,
+            } = crate::shore::landing();
+            for _ in 0..rate {
+                play.step(&mut world, 1. / rate as f64);
+            }
+            play.seen.bodies[0].at
+        };
+        // Grouping two steps into one picture must not change the
+        // throttle command on the last step of the idle interval.
+        let [x, y, z] = coast(30).relative_to(coast(60));
+        assert!(
+            x.abs() + y.abs() + z.abs() < 1e-7,
+            "boat moved early by {z} m"
+        );
+    }
+
+    #[test]
+    fn brakes_and_webbing_respond_between_pictures() {
+        let mut runs = vec![];
+        for rate in [30., 60., 144.] {
+            let Scene {
+                mut world,
+                mut play,
+            } = crate::cargo::hard_brakes();
+            let mut slip = 0_f64;
+            while play.step(&mut world, 1. / rate) && play.seen.bodies.len() > 1 {
+                slip = slip.max(play.seen.graph.ours.last().unwrap()[1]);
+            }
+            runs.push([play.seen.graph.measured[0][1][0], slip]);
+        }
+        for &[off, slip] in &runs {
+            let [time, far] = runs[1];
+            assert!(
+                (off - time).abs() < 0.012,
+                "release changed by a frame: {runs:?}"
+            );
+            assert!(
+                (slip - far).abs() < 0.002,
+                "slip changed with the clock: {runs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_gust_loads_the_sheet_over_the_whole_step() {
+        for rate in [30., 60., 144.] {
+            let Scene {
+                mut world,
+                mut play,
+            } = crate::tarp::scene();
+            let dt = 1. / rate;
+            play.step(&mut world, dt);
+            let [(wind, _), _] = play.seen.gauges.unwrap();
+            // The average of a linear ramp occurs at the middle of
+            // each force evaluation. A long step is split in two.
+            let midpoint = dt - 0.5 * dt.min(1. / 60.);
+            let expected = 3. + (46. - 3.) * midpoint / 16.;
+            assert!(
+                (wind - expected).abs() < 1e-9,
+                "sampled the end of the gust: {wind} m/s"
+            );
+        }
+    }
+
+    #[test]
+    fn the_landing_compares_both_reactions_over_the_same_interval() {
+        let Scene {
+            mut world,
+            mut play,
+        } = crate::shore::landing();
+        let mut probe = crate::shore::Landing::new();
+        let h = crate::tick();
+        let mut loss = 0.;
+        for _ in 0..crate::ticks(0.5) {
+            play.step(&mut world, h);
+            probe.step(0.);
+            loss += (1. - probe.floats() - loss) * (1. - (-h / 0.33).exp());
+            if let Some(&[stamp, shown]) = play.seen.graph.measured[0].last()
+                && (stamp - play.seen.time).abs() < 1e-9
+            {
+                assert!(
+                    (shown - loss).abs() < 1e-6,
+                    "at {stamp} s: {shown} vs {loss}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_cargo_limit_ends_when_the_strap_is_removed_at_rest() {
+        let Scene {
+            mut world,
+            mut play,
+        } = crate::cargo::hard_brakes();
+        let mut off = None;
+        let mut largest = 0_f64;
+        while play.step(&mut world, 1. / 60.) {
+            let seen = &play.seen;
+            if seen.bodies.len() == 1 {
+                off.get_or_insert_with(|| {
+                    assert!(
+                        world.pose().velocity[2].abs() < 0.2,
+                        "second trial already in motion"
+                    );
+                    seen.time
+                });
+                largest = largest.max(seen.graph.ours.last().unwrap()[1]);
+            } else {
+                assert!(off.is_none(), "detached webbing came back");
+            }
+        }
+        let time = off.expect("the strap comes off before the second run");
+        assert!((play.seen.graph.measured[0][1][0] - time).abs() <= 1. / 60. + 1e-6);
+        assert!(largest > 0.2, "even the loose crate moved only {largest} m");
+    }
+
+    #[test]
+    fn torn_eyelets_show_the_force_that_tore_them() {
+        for rate in [30., 60., 144.] {
+            let Scene {
+                mut world,
+                mut play,
+            } = crate::tarp::scene();
+            let mut peak = 0_f64;
+            let mut torn = 0.;
+            while play.step(&mut world, 1. / rate) {
+                let seen = &play.seen;
+                peak = peak.max(seen.graph.ours.last().unwrap()[1]);
+                if let Some([(_, _), (count, _)]) = seen.gauges
+                    && count > torn
+                {
+                    torn = count;
+                    assert!(
+                        seen.graph.ours.last().unwrap()[1] >= seen.graph.measured[0][0][1],
+                        "tear {count} below the limit at {rate} Hz"
+                    );
+                }
+            }
+            assert!(torn > 0., "no tear at {rate} Hz, highest reading {peak} N");
+            assert!(
+                play.seen.time <= crate::tarp::PASSED + crate::tarp::LEFT + 1e-7,
+                "{rate} Hz, clock ran off the chart at {} s",
+                play.seen.time
+            );
+        }
+    }
+
+    #[test]
+    fn the_flange_times_the_fall_between_two_known_heights() {
+        for rate in [30., 60., 144.] {
+            let Scene {
+                mut world,
+                mut play,
+            } = crate::flange::pipe_flange();
+            while play.step(&mut world, 1. / rate) {}
+            let [(time, _), (ideal, _)] = play.seen.gauges.expect("flight time and ballistic time");
+            assert!(ideal > 70. && ideal < 240. && time < 1.3 * ideal);
+            // Sliding friction can delay the landing. The finite difference
+            // for entry speed is centred up to half a substep from the mark.
+            let uncertainty = 500. / rate.max(120.);
+            assert!(
+                time + uncertainty >= ideal,
+                "flange outran gravity at {rate} Hz: {time} ms, ballistic {ideal} ms"
+            );
+        }
+    }
+
+    #[test]
+    fn each_flume_photograph_compares_the_same_moment() {
+        let Scene {
+            mut world,
+            mut play,
+        } = crate::cases::dam_break_flume();
+        let mut last = Graph::default();
+        let mut photos = 0;
+        while play.step(&mut world, 1. / 30.) {
+            let seen = &play.seen;
+            if seen.graph.measured.is_empty() {
+                continue;
+            }
+            if last.measured == seen.graph.measured {
+                assert!(
+                    last.ours == seen.graph.ours,
+                    "the simulated profile moved between photographs"
+                );
+            } else {
+                photos += 1;
+                last = seen.graph.clone();
+            }
+        }
+        assert!(photos >= 3, "only {photos} photographs");
+    }
+
+    /// Both posts across the wall and the whole corner carry the same
+    /// top. The interactive mesh has a continuous cap, also at each bend.
+    #[test]
+    fn the_four_tank_corners_join_the_full_thickness_of_both_walls() {
+        use oxel_ground::Mesh;
+        let corners = [[-4. * CELL; 2], [4. * CELL; 2]];
+        let tank =
+            Stand::new(|_: [f64; 2]| Column::default(), corners, -0.5).rims(1., [[true; 2]; 2]);
+        for x in -7i128..7 {
+            for z in -7i128..7 {
+                let edge = x.max(-x - 1).max(z.max(-z - 1));
+                let y = if edge < 4 {
+                    0.
+                } else if edge < 6 {
+                    1.
+                } else {
+                    -0.5
+                };
+                assert_eq!(tank.column([x, z]).height, y);
+            }
+        }
+        let world = Domain::new_box(tank, corners);
+        for detail in [0, 2] {
+            let mut mesh = Mesh::default();
+            world.mesh(Location::ZERO, 8., detail, &mut mesh);
+            let mut caps = [false; 4];
+            for t in mesh.triangles() {
+                if !t.iter().all(|v| (v.position[1] - 1.).abs() < 1e-5) {
+                    continue;
+                }
+                let p = t.map(|v| {
+                    mesh.anchor
+                        .translated(v.position.map(f64::from))
+                        .relative_to(Location::ZERO)
+                });
+                let [x, z] = [0, 2].map(|i| p.iter().map(|v| v[i]).sum::<f64>() / (3. * CELL));
+                if (4.0..6.).contains(&x.abs()) && (4.0..6.).contains(&z.abs()) {
+                    caps[2 * usize::from(x > 0.) + usize::from(z > 0.)] = true;
+                }
+            }
+            assert_eq!(caps, [true; 4], "missing a cap at detail {detail}");
+        }
+    }
+
+    #[test]
+    fn the_board_compares_at_the_same_point_and_never_extrapolates() {
+        let mut graph = Graph {
+            measured: vec![vec![[1., 5.], [2., 3.], [3., 2.]]],
+            ..Graph::default()
+        };
+        assert_eq!(graph.reference_at(1.5), Some(4.));
+        assert_eq!(graph.reference_at(3.), Some(2.));
+        assert_eq!(graph.reference_at(0.), None);
+        assert_eq!(graph.reference_at(4.), None);
+        graph.measured.push(vec![[1., 4.], [3., 4.]]);
+        assert_eq!(graph.reference_at(2.), None);
+        graph.measured = vec![vec![[1., 0.], [1., 4.]]];
+        assert_eq!(graph.reference_at(1.), None);
+    }
+
+    #[test]
     fn meadow_varies_far_and_keeps_pad_clear_of_tufts() {
         let corners = [[-2., -2.], [2., 2.]];
         let meadow = Meadow::around(corners, 0.);
@@ -524,5 +909,20 @@ mod tests {
         assert!(!tiles.is_empty(), "expected nearby meadow tuft tiles");
         let total: usize = tiles.iter().map(|(_, p)| p.len()).sum();
         assert!(total > 100, "expected real nearby tufts, got {total}");
+        // Beyond the old ring even the furthest corner of a tile was
+        // bare. Count blades, not stones or leaves lying on the turf.
+        let distant = tiles
+            .iter()
+            .filter(|(tile, _)| {
+                let half = 0.5 * SIDE as f64 * CELL;
+                let [x, _, z] = tile_corner(*tile)
+                    .translated([half, 0., half])
+                    .relative_to(Location::ZERO);
+                (54. ..70.).contains(&x.hypot(z))
+            })
+            .flat_map(|(_, plants)| plants)
+            .filter(|p| Kind::ALL[(p[1] & 255) as usize].blades())
+            .count();
+        assert!(distant > 300, "only {distant} distant blades in the hall");
     }
 }

@@ -5,6 +5,7 @@
 /// How a column of water treats light.
 struct Medium {
     absorb:vec3f, // taken out of it
+    bb:vec3f,     // background spectral backscattering (1/m)
     turn:f32,     // turned back by clouds of silt and air, for light from all sides
     veil:f32,     // what clouds take from a picture by bending its light
     lost:vec3f,   // what a picture loses on its way, taken or bent by more than 10 degrees
@@ -16,46 +17,75 @@ struct Medium {
 const BUBBLE_M=0.0025;
 /// How pale the three classes of suspended grains are, the coarsest first.
 const GRAINS_PALE=vec3f(0.90,0.80,0.70);
+/// Published spectral absorption, backscattering, and total scattering (400–700 nm
+/// integrated over sRGB R/G/B passbands) for each body-of-water class:
+/// - `0u` HumicForest: boreal/temperate forest lake (Kallio 1999, Boreal Env. Res. 4,
+///   241–252; Ylöstalo et al. 2014, Remote Sens. Environ. 148, 190–205: a_CDOM(440)=1.25/m,
+///   S_g=0.0155/nm, Chl-a=3.5 mg/m³, a_NAP(440)=0.14/m, b_bp(550)=0.018/m, eta=0.8).
+/// - `1u` ClearMountain: oligotrophic alpine lake / clear coast (Smith, Tyler & Goldman
+///   1973, Limnol. Oceanogr. 18, 189–199, Lake Tahoe; Boss et al. 2007, Crater Lake:
+///   a_CDOM(440)=0.04/m, Chl-a=0.25 mg/m³, b_bp(550)=0.0020/m, eta=1.0).
+/// - `2u` GlacialFlour: rock-flour alpine lake (Gallegos, Davies-Colley & Gall 2008,
+///   Limnol. Oceanogr. 53, 2021–2034; Binding et al. 2012: a_CDOM(440)=0.05/m,
+///   a_NAP(440)=0.035/m, b_bp(550)=0.22/m, fine-flour eta=2.0, bb/b=0.030).
+/// - `3u` Muddy: turbid clay/silt inland water (Babin et al. 2003, J. Geophys. Res. 108,
+///   3211; Kirk 2011 Table 4.1: a_CDOM(440)=1.00/m, a_NAP(440)=1.65/m, b_bp(550)=0.34/m,
+///   eta=0.3, bb/b=0.022).
+struct WaterIops {
+    absorb:vec3f,
+    bb:vec3f,
+    scatter:f32,
+}
+fn water_kind_iops(kind:u32)->WaterIops {
+    // Pure water baseline: Pope & Fry (1997) absorption + Morel (1974) Rayleigh backscatter.
+    let a_w=vec3f(0.249,0.057,0.011);
+    let bb_w=vec3f(0.0006,0.0011,0.0021);
+    switch kind {
+        case 0u: {
+            // Humic forest lake: strong blue CDOM absorption, warm olive-brown water body.
+            return WaterIops(a_w+vec3f(0.112,0.347,1.196), bb_w+vec3f(0.0165,0.0183,0.0208), 1.00);
+        }
+        case 2u: {
+            // Glacial rock flour: low absorption + strong blue-green Mie backscattering.
+            return WaterIops(a_w+vec3f(0.006,0.021,0.073), bb_w+vec3f(0.110,0.228,0.295), 7.34);
+        }
+        case 3u: {
+            // Muddy clay/silt: high mineral/CDOM absorption + strong red-shifted backscattering.
+            return WaterIops(a_w+vec3f(0.317,0.811,2.293), bb_w+vec3f(0.329,0.342,0.359), 15.46);
+        }
+        default: {
+            // Clear mountain lake / open coast: deep alpine blue, long visibility.
+            return WaterIops(a_w+vec3f(0.002,0.009,0.042), bb_w+vec3f(0.0018,0.0020,0.0024), 0.12);
+        }
+    }
+}
 /// `silt` is the cross section of suspended grains per volume, 3φ/(2D)
 /// summed over the three classes of the transport model, `pale` how pale they
 /// are, `air` the cross section of bubbles per volume.
 ///
-/// The bands come from daylight on a bed of brown sand, seen through 1 to 8 m
-/// of water with the eye's three curves. Pure water after Pope and Fry 1997
-/// then takes 0.268, 0.049 and 0.002 per metre of red, green and blue, and
-/// sends back half of what it scatters, 0.0045 at 450 nm with the power 4.3 (Morel 1974).
-/// The rest can be turned, and is a clear lake over sand at rest. Its dissolved matter takes
-/// 0.05 per metre at 440 nm, a little more than Crater Lake (0.03, Boss and others 2007) and a
-/// quarter of the clearest of the Pomeranian lakes (0.20, Ocean Science 12, 1013, 2016),
-/// and falls by 0.017 per nm. A third of a gram of dust hangs in each cubic metre.
-/// Dust scatters 0.5 m² per gram, 6.6 of its cross sections (Babin and others
-/// 2003), and takes 0.02 m² per gram at 443 nm, falling by 0.0123 per nm: half
-/// of what Babin, Stramski and others 2003 found along coasts, because this
-/// dust is mostly quartz. Of the light that particles scatter, 1.8 % goes back
-/// and 33 % turns by more than 10 degrees (the mean of Petzold's waters,
-/// SIO 72-78).
-///
-/// Stirred silt takes what makes a thick cloud of it as brown and dark as wet loam,
-/// by assumption: 10YR 3/3 in Munsell's book. Of sand it is 10YR 4/3. Bubbles take
-/// nothing. Rays traced through a
-/// ball of air in water by Snell and Fresnel turn with a mean cosine of 0.69, and
-/// 93 % of them by more than 10 degrees. Three quarters of what is missing to one is
-/// what they turn back of light from all sides (two streams, Eddington).
+/// Interactive `dissolved matter` and `dust` sliders offset the chosen [`WaterKind`]
+/// around their defaults (`0.05` and `0.02`) while respecting the pure-water floor
+/// (Pope & Fry 1997; Morel 1974).
 fn water_medium(silt:f32, pale:f32, air:f32)->Medium {
     var m:Medium;
-    // The dust that never settles is as pale as the hills.
-    let dust=frame.picture.water_dust;
-    m.absorb=vec3f(0.268,0.049,0.002)+frame.picture.water_dissolved_matter*vec3f(0.002,0.14,0.84)+dust*vec3f(0.010,0.077,0.28)
-        +silt*5.*(1.-pale)*vec3f(0.165,0.291,0.684);
-    let clear=vec3f(0.0005,0.0010,0.0021);
+    let base=water_kind_iops(frame.picture.water_kind);
+    let a_w=vec3f(0.249,0.057,0.011);
+    let bb_w=vec3f(0.0006,0.0011,0.0021);
+    let d_cdom=frame.picture.water_dissolved_matter-0.05;
+    let d_dust=frame.picture.water_dust-0.02;
+    let bg_absorb=max(base.absorb+d_cdom*vec3f(0.002,0.14,0.84)+d_dust*vec3f(0.010,0.077,0.28),a_w);
+    let bg_bb=max(base.bb+vec3f(d_dust*0.8*0.12),bb_w);
+    let bg_scatter=max(base.scatter+6.6*d_dust,0.0045);
+    m.absorb=bg_absorb+silt*5.*(1.-pale)*vec3f(0.165,0.291,0.684);
+    m.bb=bg_bb;
     // Four thirds of what goes back of a straight ray, so that a thin cloud agrees
     // with Kirk's equation below.
     m.turn=1.33*0.12*silt+0.232*air;
-    // Share of the light in the water that goes up again (Kirk 1984, equation 3).
-    m.shine=0.33*(dust*0.8*0.12+clear)/(m.absorb+0.33*(clear+0.12*dust));
-    let scatter=0.02+6.6*(silt+dust);
+    // Bounded Gordon (1975) / Kirk (1984, eq. 3) subsurface irradiance reflectance R(0-) = 0.33 * bb / (a + bb).
+    m.shine=0.33*bg_bb/(m.absorb+bg_bb);
+    let scatter=bg_scatter+6.6*silt;
     m.veil=0.33*6.6*silt+0.93*air;
-    m.lost=m.absorb+vec3f(0.33*(0.02+6.6*dust)+m.veil);
+    m.lost=m.absorb+vec3f(0.33*bg_scatter+m.veil);
     // Kirk 1984, equations 1 and 11, for the cosine of the sun's rays below.
     let mu=water_sun().y;
     m.fade=sqrt(m.absorb*m.absorb+(0.425*mu-0.19)*scatter*m.absorb)/mu;
@@ -105,7 +135,7 @@ fn water_shaded(sunlit:f32)->vec3f {
 // The water around the eye as seen from straight above, while the lens is in
 // it or close to it: height of its surface over the eye, `silt`, the same
 // times `pale`, and metres of air in its bubbles, one above the other. Dry land
-// counts as a surface with nothing below, and with -1 m of air.
+// counts as a surface with nothing below, with a negative air field carrying the dry fraction for swash.
 @group(0) @binding(18) var pool_chart: texture_2d_array<f32>;
 fn pool_at(p:vec2f)->vec4f {
     let near=(p-frame.pools[0].xy)*frame.pools[0].z;

@@ -3,19 +3,36 @@
 use crate::globe::*;
 use crate::noise;
 use crate::sphere::*;
+use oxel_ground::sky::{
+    Orbit,
+    climate::{Balance, Belt},
+};
 use rayon::prelude::*;
 
 const LEVEL: u8 = 8;
 
-/// Mean air temperature at sea level against latitude in degrees.
-pub fn warmth(lat: f64) -> f64 {
-    const T: [f64; 7] = [27., 26., 20.5, 10.5, -1., -14., -25.];
-    let x = (lat.abs() / 15.).min(5.999);
-    let k = x as usize;
-    T[k] + (T[k + 1] - T[k]) * (x - k as f64)
+/// One energy balance per degree, shared by the millions of cells of the globe.
+pub(crate) struct Belts(Vec<Belt>);
+
+impl Belts {
+    pub fn new(orbit: Orbit, air: Balance) -> Self {
+        Self(
+            (-90..=90)
+                .map(|lat| air.belt(orbit, f64::from(lat)))
+                .collect(),
+        )
+    }
+    /// Sea-level mean and half range, °C. The globe keeps distances in km.
+    pub fn at(&self, lat: f64, inland: f32) -> [f32; 2] {
+        let x = (lat + 90.).clamp(0., 180.);
+        let i = (x as usize).min(179);
+        let [a, b] = [i, i + 1].map(|k| self.0[k].year(f64::from(inland) * 1e3, 0.));
+        let mix = |a: f64, b: f64| (a + (b - a) * (x - i as f64)) as f32;
+        [mix(a.mean, b.mean), mix(a.swing, b.swing)]
+    }
 }
 
-pub fn rain(g: &mut Draft) {
+pub(crate) fn rain(g: &mut Draft, sky: &Belts) {
     let s = &g.sphere;
     let n = count(LEVEL);
     let step = g.level - LEVEL;
@@ -69,7 +86,11 @@ pub fn rain(g: &mut Draft) {
     let full: Vec<f64> = (0..n)
         .into_par_iter()
         .map(|k| {
-            (0.062 * (warmth(air[k].3.to_degrees()) - 27. - 0.0065 * height[k].max(0.) * 0.6)).exp()
+            (0.062
+                * (f64::from(sky.at(air[k].3.to_degrees(), 0.)[0])
+                    - 27.
+                    - 0.0065 * height[k].max(0.) * 0.6))
+                .exp()
         })
         .collect();
     // Air rises at the equator and in the storm belts, sinks near 25. This and
@@ -136,7 +157,7 @@ pub fn rain(g: &mut Draft) {
     }
     let k = 0.75 * land / sum;
     let scale = 1. / side as f64;
-    let field: Vec<[f32; 2]> = (0..g.cause.len())
+    let field: Vec<[f32; 3]> = (0..g.cause.len())
         .into_par_iter()
         .map(|i| {
             let id = id_of(g.level, i);
@@ -150,14 +171,12 @@ pub fn rain(g: &mut Draft) {
                 ),
                 |c| [rain[c] as f32],
             );
-            [
-                (r as f64 * k) as f32,
-                warmth(lat(s.centre(id)).to_degrees()) as f32,
-            ]
+            let [warm, swing] = sky.at(lat(s.centre(id)).to_degrees(), g.cause[i].inland);
+            [(r as f64 * k) as f32, warm, swing]
         })
         .collect();
     g.cause
         .par_iter_mut()
         .zip(field)
-        .for_each(|(c, [r, t])| (c.rain, c.warm) = (r, t));
+        .for_each(|(c, [r, t, s])| (c.rain, c.warm, c.swing) = (r, t, s));
 }

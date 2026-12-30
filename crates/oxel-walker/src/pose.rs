@@ -12,50 +12,59 @@ use oxel_systems::{math::*, params};
 
 params! {
     /// How the trunk, pelvis, shoulders and fingers adapt to hand grips.
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    struct ReachPose {
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+    pub struct ReachPose {
         /// Hand height above hips below which the trunk starts bowing.
-        low_start: f64 = 0.12, "bow onset height" [-0.3..=0.4, "m", 0.02];
+        pub low_start: f64 = 0.12, "bow onset height" [-0.3..=0.4, "m", 0.02];
         /// Forward trunk bow per metre of low reach.
-        bow_low: f64 = 1.15, "low reach bow" [0.2..=2.0, "rad/m", 0.05];
+        pub bow_low: f64 = 1.15, "low reach bow" [0.2..=2.0, "rad/m", 0.05];
         /// Forward trunk bow per metre of forward reach beyond chest.
-        bow_ahead: f64 = 0.55, "forward reach bow" [0.0..=1.5, "rad/m", 0.05];
+        pub bow_ahead: f64 = 0.55, "forward reach bow" [0.0..=1.5, "rad/m", 0.05];
         /// Maximum trunk bow from hand grips.
-        bow_max: f64 = 0.75, "max grip bow" [0.2..=1.1, "rad", 0.05];
+        pub bow_max: f64 = 0.75, "max grip bow" [0.2..=1.1, "rad", 0.05];
         /// Pelvis drop per metre of low reach past knee-bend onset.
-        drop_gain: f64 = 0.38, "knee drop gain" [0.0..=0.8, "", 0.02];
+        pub drop_gain: f64 = 0.38, "knee drop gain" [0.0..=0.8, "", 0.02];
         /// Low-reach depth before knees begin bending.
-        drop_onset: f64 = 0.15, "knee drop onset" [0.0..=0.4, "m", 0.02];
+        pub drop_onset: f64 = 0.15, "knee drop onset" [0.0..=0.4, "m", 0.02];
         /// Maximum pelvis drop while reaching low.
-        drop_max: f64 = 0.24, "max knee drop" [0.0..=0.4, "m", 0.02];
+        pub drop_max: f64 = 0.24, "max knee drop" [0.0..=0.4, "m", 0.02];
         /// Chest twist gain per metre of sideways grip offset.
-        twist_gain: f64 = 1.1, "grip twist gain" [0.0..=2.0, "rad/m", 0.05];
+        pub twist_gain: f64 = 1.1, "grip twist gain" [0.0..=2.0, "rad/m", 0.05];
         /// Maximum torso twist toward a grip.
-        twist_max: f64 = 0.45, "max grip twist" [0.0..=0.8, "rad", 0.05];
+        pub twist_max: f64 = 0.45, "max grip twist" [0.0..=0.8, "rad", 0.05];
         /// Share of grip bow taken by the pelvis.
-        pelvis_bow: f64 = 0.35, "pelvis bow share" [0.0..=0.6, "", 0.05];
+        pub pelvis_bow: f64 = 0.35, "pelvis bow share" [0.0..=0.6, "", 0.05];
         /// Share of grip twist taken by the pelvis.
-        pelvis_twist: f64 = 0.3, "pelvis twist share" [0.0..=0.6, "", 0.05];
+        pub pelvis_twist: f64 = 0.3, "pelvis twist share" [0.0..=0.6, "", 0.05];
         /// Share of grip bow taken by the lower spine.
-        spine_bow: f64 = 0.75, "spine bow share" [0.2..=1.0, "", 0.05];
+        pub spine_bow: f64 = 0.75, "spine bow share" [0.2..=1.0, "", 0.05];
         /// Share of grip twist taken by the lower spine.
-        spine_twist: f64 = 0.65, "spine twist share" [0.2..=1.0, "", 0.05];
+        pub spine_twist: f64 = 0.65, "spine twist share" [0.2..=1.0, "", 0.05];
         /// Arm extension fraction where clavicle protraction starts.
-        collar_onset: f64 = 0.72, "collar reach onset" [0.5..=0.95, "", 0.02];
+        pub collar_onset: f64 = 0.72, "collar reach onset" [0.5..=0.95, "", 0.02];
         /// Maximum clavicle yaw protraction on full reach.
-        collar_max: f64 = 0.22, "collar protraction" [0.0..=0.4, "rad", 0.02];
+        pub collar_max: f64 = 0.22, "collar protraction" [0.0..=0.4, "rad", 0.02];
         /// Wrist-to-palm offset for an open hand.
-        palm_open: f64 = 0.085, "open palm offset" [0.04..=0.12, "m", 0.005];
+        pub palm_open: f64 = 0.085, "open palm offset" [0.04..=0.12, "m", 0.005];
         /// Wrist-to-palm shortening as fingers curl into a fist.
-        palm_curl: f64 = 0.015, "curled palm pull" [0.0..=0.04, "m", 0.005];
+        pub palm_curl: f64 = 0.015, "curled palm pull" [0.0..=0.04, "m", 0.005];
         /// Half-thickness offset into handle when fingers wrap shut.
-        handle_thick: f64 = 0.022, "handle palm depth" [0.0..=0.05, "m", 0.002];
+        pub handle_thick: f64 = 0.022, "handle palm depth" [0.0..=0.05, "m", 0.002];
         /// Open-palm finger curl during a flat push.
-        curl_open: f64 = 0.35, "flat palm curl" [0.0..=0.8, "rad", 0.05];
+        pub curl_open: f64 = 0.35, "flat palm curl" [0.0..=0.8, "rad", 0.05];
         /// Extra finger curl for a closed fist around a handle.
-        curl_fist: f64 = 1.95, "fist wrap curl" [0.8..=2.6, "rad", 0.05];
+        pub curl_fist: f64 = 1.95, "fist wrap curl" [0.8..=2.6, "rad", 0.05];
+        /// Maximum trunk lean angle when bracing against heavy tool torque.
+        pub brace_lean_max: f64 = 0.34, "max torque lean" [0.0..=0.6, "rad", 0.02];
+        /// Knee bend per unit of hand force over body weight when bracing.
+        pub brace_knee_gain: f64 = 0.65, "torque knee bend" [0.0..=1.5, "", 0.05];
+        /// Maximum crouch share added by bracing against tool torque.
+        pub brace_knee_max: f64 = 0.4, "max torque knee bend" [0.0..=0.7, "", 0.02];
+        /// Smoothing time constant for horizontal brace force, s.
+        pub brace_tau: f64 = 0.08, "brace response" [0.02..=0.4, "s", 0.01];
     }
 }
+
 use std::f64::consts::TAU;
 
 /// The sole as it is drawn: metres from the hips.
@@ -92,11 +101,20 @@ pub struct Shown {
     pub(crate) swim: Swim,
     /// How far each hand is on what it holds, and where that is.
     pub(crate) grasps: [(f64, Touch); 2],
+    pub(crate) reach: ReachPose,
     /// Shovel in the hands, relative to [`Self::place`], if held.
     pub shovel: Option<Placed>,
 }
 
 impl Person {
+    pub(crate) fn brace_dip(&self) -> f64 {
+        let r = self.reach;
+        let g = self.gravity.max(2.);
+        let weight = (self.mass() * g).max(1.);
+        (self.brace_now[0].hypot(self.brace_now[1]) / weight * r.brace_knee_gain)
+            .clamp(0., r.brace_knee_max)
+            * (1. - self.limbs.flies())
+    }
     /// What a frame shows of this person.
     pub fn shown(&self) -> Shown {
         let speed = (self.velocity[0] - self.carried[0]).hypot(self.velocity[2] - self.carried[2]);
@@ -106,10 +124,17 @@ impl Person {
         let air = self.limbs.flies();
         let forward = 0.02 * speed + 0.045 * run * speed.min(4.) / 4.;
         let slope = (self.way.grade * speed.min(1.)).clamp(-0.25, 0.6) * 0.35;
+        let r = self.reach;
+        let weight = (self.mass() * g).max(1.);
+        let brace_lean = [0, 1].map(|k| {
+            (self.brace_now[k] / weight).clamp(-r.brace_lean_max, r.brace_lean_max) * (1. - air)
+        });
+        let brace_dip = self.brace_dip();
         let lean = [0, 1].map(|k| {
             (0.45 * self.pull[k] / g).clamp(-0.35, 0.35) * (1. - 0.7 * air) + self.sway[k] * 1.2
                 - self.tip[k] * 0.9
                 + (forward + slope) * head[k]
+                + brace_lean[k]
         });
         let hip = add(self.hip, self.shifts());
         let soles = self.feet.map(|f| Boot {
@@ -129,13 +154,14 @@ impl Person {
             hold: self.holds(),
             soles,
             lean,
-            crouch: self.limbs.crouches(),
+            crouch: (self.limbs.crouches() + brace_dip).clamp(0., 1.),
             fall: self.fall.map_or(0., |f| f.shows()),
             lies: self.fall.map_or(turn(Y, self.yaw), |f| f.lies()),
             limp: self.fall.map_or(Limp::default(), |f| f.limp(self.hip)),
             water: self.afloat,
             swim: self.swim,
             grasps: self.grasps,
+            reach: self.reach,
             shovel: self.shovel,
         }
     }
@@ -232,6 +258,7 @@ impl Shown {
                 };
                 (mix(a, b, s), touch)
             }),
+            reach: to.reach,
             shovel: match (self.shovel, to.shovel) {
                 (Some(a), Some(b)) => Some(Placed {
                     at: [0, 1, 2].map(|k| mix(a.at[k], b.at[k], s)),
@@ -429,7 +456,7 @@ impl Solver {
         let crouch = s.crouch * upright;
 
         // Reaching low or swinging a tool bows the trunk, bends the knees and twists the chest.
-        let r = ReachPose::default();
+        let r = s.reach;
         let mut grip_weight: f64 = 0.;
         let mut grip_low: f64 = 0.;
         let mut grip_side: f64 = 0.;
@@ -757,7 +784,7 @@ impl Solver {
         let (holds, touch) = s.grasps[i];
         let holds = holds * holds * (3. - 2. * holds) * (1. - s.fall) * (1. - s.water);
         if holds > 0. {
-            let r = ReachPose::default();
+            let r = s.reach;
             // Protract the clavicle slightly when the hand stretches far ahead.
             let at0 = self.hang(upper, collar, shoulder);
             let long = [norm(sub(f, u)), norm(sub(h, f))];

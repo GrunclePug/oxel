@@ -9,19 +9,6 @@ use super::*;
 const COLD_GAS: f64 = 287. * 290.;
 const DOWN_THERE: f64 = 500.;
 
-impl TyreKind {
-    /// Mechanical tread geometry (height in metres, plan void fraction).
-    pub fn tread(self) -> (f64, f64) {
-        match self {
-            Self::Highway => (0.004, 0.28),
-            Self::AllTerrain => (0.010, 0.44),
-            Self::OffRoad => (0.018, 0.60),
-            Self::Mud => (0.028, 0.70),
-            Self::Chains => (0.012, 0.65),
-        }
-    }
-}
-
 /// Impulse of the water on wheel `i`, and how much of the wheel it carries.
 fn wade<const W: usize>(
     v: &Vehicle,
@@ -30,10 +17,10 @@ fn wade<const W: usize>(
     dt: f64,
 ) -> (Row<W>, f64) {
     let orientation = v.orientation;
-    let (lug_height, void_fraction) = v.tyre.tread();
     let (w, up, omega) = (&v.wheels[i], v.up(), v.angular_velocity);
     let axle = rotate(orientation, w.local_axle());
     let Mount { tyre, arch, .. } = w.mount;
+    let (lug_height, void_fraction) = tyre.tread(v.tyre);
     let mut request = Immersion {
         wheel: Some(v.first + i),
         position: w.position,

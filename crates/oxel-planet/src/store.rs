@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// Count up when any change makes another globe from the same seed, or another
 /// file of the same globe.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 const MAGIC: [u8; 8] = *b"terrain\n";
 
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -23,11 +23,33 @@ struct Cell {
     z: f32,
     pool: f32,
     mean: f32,
-    /// The eight causes, then catchment, water and rock in units that suit
+    /// All but the seasonal swing, then catchment, water and rock in units that suit
     /// half floats.
-    cause: [u16; CAUSES],
+    cause: [u16; CAUSES - 1],
     flow: [u16; 3],
-    to: u16,
+    to: u8,
+    /// Seasonal range in what used to be the high byte of the outlet.
+    swing: u8,
+}
+// Eighths of a kelvin through 24 K, eighths of an octave beyond, so
+// that a more eccentric orbit does not clip at the limit of Earth's seasons.
+const SCALE: f32 = 8.;
+const KNEE: f32 = 24.;
+fn pack_swing(k: f32) -> u8 {
+    let value = if k <= KNEE {
+        k
+    } else {
+        KNEE + (k / KNEE).log2()
+    };
+    (value * SCALE).round() as u8
+}
+fn unpack_swing(code: u8) -> f32 {
+    let value = f32::from(code) / SCALE;
+    if value <= KNEE {
+        value
+    } else {
+        KNEE * (value - KNEE).exp2()
+    }
 }
 const UNITS: [f32; 3] = [1e9, 1e9, 1e6];
 
@@ -114,9 +136,10 @@ impl From<Draft> for Globe {
                 z: f.z,
                 pool: f.pool,
                 mean: 0.,
-                cause: c.array().map(small),
+                cause: std::array::from_fn(|i| small(c.array()[i])),
                 flow: [f.area / UNITS[0], f.water / UNITS[1], f.load / UNITS[2]].map(small),
-                to: f.to as u16,
+                to: f.to,
+                swing: pack_swing(c.swing),
             })
             .collect();
         let mut g = Self {
@@ -147,7 +170,11 @@ impl Globe {
         self.cells.len()
     }
     pub fn cause(&self, k: usize) -> Cause {
-        Cause::from(self.cells[k].cause.map(|v| f16::from_bits(v).to_f32()))
+        let cell = &self.cells[k];
+        let mut a = [0.; CAUSES];
+        a[..CAUSES - 1].copy_from_slice(&cell.cause.map(|v| f16::from_bits(v).to_f32()));
+        a[CAUSES - 1] = unpack_swing(cell.swing);
+        Cause::from(a)
     }
     pub fn flow(&self, k: usize) -> Flow {
         let c = &self.cells[k];
@@ -159,7 +186,7 @@ impl Globe {
             area,
             water,
             load,
-            to: c.to as u8,
+            to: c.to,
             ..Flow::default()
         }
     }
@@ -367,7 +394,8 @@ mod tests {
                 z: k as f32,
                 pool: 0.,
                 mean: 0.,
-                cause: [k as u16; CAUSES],
+                cause: [k as u16; CAUSES - 1],
+                swing: 80,
                 flow: [0; 3],
                 to: 1,
             })
@@ -413,6 +441,14 @@ mod tests {
     impl Drop for Folder {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_year_fits_in_the_unused_byte() {
+        assert_eq!(size_of::<Cell>(), 36);
+        for k in [0., 0.2, 7.42, 23.99, 24., 38., 107., 333.] {
+            assert!((unpack_swing(pack_swing(k)) - k).abs() <= 0.0625_f32.max(k * 0.05));
         }
     }
 

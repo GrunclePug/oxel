@@ -313,8 +313,10 @@ mod tests {
             }
         }
         assert!(far.is_empty(), "{far:#?}");
-        // The pickup and four more.
-        assert!(seats >= 5, "only {seats} have a driver");
+        assert!(
+            seats >= oxel_vehicle::fleet::all().len(),
+            "only {seats} have a driver"
+        );
     }
     #[test]
     fn every_eye_is_in_or_on_its_craft() {

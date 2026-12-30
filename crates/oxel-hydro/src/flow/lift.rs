@@ -32,16 +32,20 @@ const MOST: f64 = 8.;
 const FAINT: f64 = 2e-6;
 
 /// What a chunk keeps for its waves.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Swell {
     /// Pressure from vertical motion, summed over the depth, over the density, m³/s².
+    #[serde(with = "crate::flow::snapshot::array")]
     pub lift: [f32; CELLS],
     /// How white the water is. At 1 it breaks right now. White water has less of
     /// this pressure, down to none.
+    #[serde(with = "crate::flow::snapshot::array")]
     pub white: [f32; CELLS],
     /// The pressure before that.
+    #[serde(with = "crate::flow::snapshot::array")]
     pub before: [f32; CELLS],
     /// Depth when it last looked, m.
+    #[serde(with = "crate::flow::snapshot::array")]
     pub was: [f64; CELLS],
     /// When that was, and how long before it looked for the time before.
     pub at: Time,

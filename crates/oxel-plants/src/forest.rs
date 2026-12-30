@@ -70,15 +70,16 @@ mod site;
 mod woods;
 pub use drawn::{Bow, Break, Drawn, Edge, Held, Hinge, Root};
 pub use piece::Canopy;
-use woods::{Order, Outside, Woods};
+pub use woods::{BlastWave, Exhaust, Hold, Meet};
+use woods::{Order, Outside, Woods, build_blasts};
 
 use crate::{
     grove::{Cover, Grove, Lush, Name, Stem, Tile},
     math::*,
     species::Tree,
 };
-use oxel_ground::{Domain, Location};
-use oxel_systems::{Io, Next, Port, Ports, Slot, Span, Step};
+use oxel_ground::{Domain, Location, burn::blast::Blast};
+use oxel_systems::{Io, Look, Next, Port, Ports, Slot, Span, Step};
 
 /// The trees of one [`Domain`]. Clones speak of the same trees.
 #[derive(Clone)]
@@ -183,6 +184,64 @@ impl Forest {
     /// planted stay, and none comes where a body is.
     pub fn turn(&self, world: &mut Domain, lush: Lush) {
         world.graph_mut().edit(&self.woods).turn(lush);
+    }
+    /// Configure how falling trees meet neighbours and fallen logs.
+    pub fn set_meet(&self, world: &mut Domain, meet: Meet) {
+        world.graph_mut().edit(&self.woods).meet = meet;
+    }
+    /// Configure how rocket and lander exhaust acts on trees and floor cover.
+    pub fn set_exhaust(&self, world: &mut Domain, exhaust: Exhaust) {
+        world.graph_mut().edit(&self.woods).exhaust = exhaust;
+    }
+    /// Configure stem/limb breaking strength and root anchorage grip.
+    pub fn set_hold(&self, world: &mut Domain, hold: Hold) {
+        world.graph_mut().edit(&self.woods).set_hold(hold);
+    }
+    /// Let engine exhaust jets in `jets` bend, break and strip nearby trees and floor cover.
+    /// Jets that are off sleep and cost nothing.
+    pub fn blow(&self, world: &mut Domain, jets: &Port<Look<Blast>>, slot: Slot) {
+        let source = world.graph_mut().edit(&self.woods).next_blast_source();
+        let (ports, ground, woods) = (world.ports(), world.ground(), self.woods.clone());
+        world
+            .graph_mut()
+            .add(format!("exhaust on trees {source}"), Step::new(0), |w| {
+                // Before `trees`, so trees see current blasts in the same tick.
+                w.rank(Domain::TOUCH - 2);
+                let on = move |l: &Look<Blast>| {
+                    l.last(slot)
+                        .is_some_and(|list| list.iter().any(|j| j.plume.force > 0.))
+                };
+                let jets = w.senses(jets, on, |was, is| was != is);
+                let air = w.senses(&ports.air, |_| 0u32, |_, _| false);
+                let land = w.senses(&ground, |_| 0u32, |_, _| false);
+                let woods = w.writes(&woods);
+                move |io: &Io, over: Span| {
+                    let jets = io.read(&jets);
+                    if !on(&jets) {
+                        io.write(&woods).set_blasts(source, Vec::new());
+                        return Next::Sleep;
+                    }
+                    let list = jets.last(slot).unwrap_or_default();
+                    if list.is_empty() {
+                        io.write(&woods).set_blasts(source, Vec::new());
+                        return Next::Sleep;
+                    }
+                    let air = io.read(&air).at(list[0].from, 0., over.from);
+                    let land = io.read(&land);
+                    let mut woods = io.write(&woods);
+                    if !woods.exhaust.enabled {
+                        woods.set_blasts(source, Vec::new());
+                        return Next::Again;
+                    }
+                    let built = build_blasts(list, &air, &land, woods.exhaust.reach);
+                    woods.set_blasts(source, built);
+                    Next::Again
+                }
+            });
+    }
+    /// Active ground-impinging exhaust waves seen by trees, grass and flying debris.
+    pub fn blasts(&self, world: &Domain) -> Vec<BlastWave> {
+        world.graph().look(&self.woods).blasts()
     }
     /// Plant one tree. It stands on the ground whatever height is given.
     pub fn plant(&self, world: &mut Domain, tree: Tree, at: Location, yaw: f64) -> Name {

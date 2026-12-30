@@ -29,15 +29,17 @@ fn debug_colour(at: vec2i) -> vec3f {
         return mix(vec3f(0.08), hue, strength);
     }
     let n = textureLoad(dbg_normal, at, 0);
+    // A surface can have no previous depth after a cut. Sky has no normal.
+    let surface = dot(n.xyz,n.xyz) > 0.5;
     if mode == 4 {
-        return select(vec3f(0.), n.xyz * 0.5 + 0.5, n.w > 0.5);
+        return select(vec3f(0.), n.xyz * 0.5 + 0.5, surface);
     }
     let alb = textureLoad(dbg_albedo, at, 0);
     if mode == 5 {
-        return select(vec3f(0.), saturate(alb.rgb), n.w > 0.5);
+        return select(vec3f(0.), saturate(alb.rgb), surface);
     }
     if mode == 6 {
-        return select(vec3f(0.), vec3f(saturate(alb.a)), n.w > 0.5);
+        return select(vec3f(0.), vec3f(saturate(alb.a)), surface);
     }
     let z = textureLoad(dbg_depth, at, 0);
     if z <= 0. { return vec3f(0.); }

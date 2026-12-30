@@ -101,7 +101,16 @@ fn controls(d: &Desk) -> Vec<(&'static str, &'static str)> {
     let craft = d.craft;
     let [throttle, steer, brake] = craft.stick;
     let mut all = vec![(throttle, "W S"), (steer, "A D"), (brake, "Space")];
-    all.extend(craft.help);
+    if d.shared && craft.key == "person" {
+        all.extend(craft.help.iter().filter_map(|&(label, key)| match key {
+            "F" => Some(("Pick up or drop a board", key)),
+            "T" => Some(("Cut a held board in two", key)),
+            "G" => None,
+            _ => Some((label, key)),
+        }));
+    } else {
+        all.extend(craft.help);
+    }
     // Those that its own lines do not name.
     let named = |key: Key| {
         let mut keys = craft.help.iter().flat_map(|line| line.1.split("    "));
@@ -170,6 +179,7 @@ struct Places {
     crafts: f32,
     end: f32,
     fleet: Vec<&'static Card>,
+    together: bool,
 }
 impl Places {
     const CHIP: f32 = 33.;
@@ -182,8 +192,15 @@ impl Places {
         let fleet: Vec<_> = FLEET
             .iter()
             .filter(|_| d.site.show.is_none() && map == d.map)
+            .filter(|card| {
+                !d.shared
+                    || oxel_server::Kind::craft(card.key)
+                        .is_some_and(|kind| !kind.boat() || map.key == "lake")
+            })
             .collect();
-        let sites = rows(MAPS.len(), 3) * Self::CHIP + 7.;
+        let together =
+            map == d.map && matches!(map.key, "grounds" | "lake") && d.site.show.is_none();
+        let sites = rows(MAPS.len(), 3) * Self::CHIP + 7. + if together { Self::CHIP } else { 0. };
         let mut end = sites + rows(map.sites.len(), columns) * pitch;
         let crafts = end + 7.;
         if !fleet.is_empty() {
@@ -196,6 +213,7 @@ impl Places {
             crafts,
             end,
             fleet,
+            together,
         }
     }
 }
@@ -242,6 +260,18 @@ impl Hud {
                         self.browsed = Some(one);
                     }
                 }
+                if rows.together {
+                    let label = if d.shared {
+                        "Leave the local game"
+                    } else {
+                        "Play together on this computer"
+                    };
+                    let place = cell(0, 1, rows.sites - Places::CHIP, Places::CHIP);
+                    if chip(ui, place, "together", label, d.shared) {
+                        d.together = true;
+                        self.panel = None;
+                    }
+                }
                 for (i, site) in map.sites.iter().enumerate() {
                     let b = cell(i, rows.columns, rows.sites, rows.pitch);
                     let here = map == d.map && site == d.site;
@@ -277,8 +307,7 @@ impl Hud {
                             12.,
                             DIM,
                         );
-                        res.clone()
-                            .on_hover_text(format!("Goes to {}, on fresh terrain", map.label));
+                        res.clone().on_hover_text(format!("Goes to {}", map.label));
                     }
                     if res.clicked() && *card != d.craft {
                         d.reset = elsewhere.or(d.reset);
@@ -441,15 +470,38 @@ impl Hud {
                 let list =
                     Rect::from_min_max(pos2(x, top + 21.), pos2(r.right() - 4., r.bottom() - 32.));
                 self.places(ui, d, list, w);
-                let note = "A click on a place goes there, on fresh terrain.";
-                text(
-                    p,
-                    r.left_bottom() + vec2(15., -15.),
-                    A::LEFT_CENTER,
-                    note,
-                    12.,
-                    DIM,
-                );
+                let here = (d.map, d.site);
+                let footer = bounds(x, list.bottom() + 2., w, line(0.).height());
+                let caption =
+                    |s, colour| text(p, footer.left_center(), A::LEFT_CENTER, s, 12., colour);
+                if self.browsed(d) != d.map
+                    || d.site.show.is_some()
+                    || d.leaves.is_some()
+                    || d.shared
+                {
+                    self.confirm_fresh = None;
+                    caption("Choose a place to go there.", DIM);
+                } else if self.confirm_fresh == Some(here) {
+                    let question = if d.map.shared_terrain() {
+                        "Reset the whole map?"
+                    } else {
+                        "Reset this terrain?"
+                    };
+                    caption(question, AMBER);
+                    let width = footer.width() * 0.25;
+                    let yes = bounds(footer.right() - width, footer.top(), width, footer.height());
+                    let no = yes.translate(-Vec2::X * (width + ui.spacing().item_spacing.x));
+                    if chip(ui, no, "keep terrain", "Cancel", false) {
+                        self.confirm_fresh = None;
+                    }
+                    if chip(ui, yes, "reset terrain", "Start fresh", false) {
+                        self.confirm_fresh = None;
+                        d.fresh = Some(here);
+                        self.panel = None;
+                    }
+                } else if chip(ui, footer, "fresh terrain", "Start this place fresh", false) {
+                    self.confirm_fresh = Some(here);
+                }
             }
             Panel::Setup => {
                 let row = |i: usize| line(i as f32 * rows);
@@ -557,9 +609,9 @@ impl Hud {
                 let mut last = row(9);
                 if d.traces {
                     let label = if d.drawing.rays && d.learns {
-                        "Rays in a moment"
+                        "Preparing rays…"
                     } else {
-                        "Shadows by rays"
+                        "Ray traced light"
                     };
                     if chip(
                         ui,

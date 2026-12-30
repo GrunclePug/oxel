@@ -81,6 +81,20 @@ fn parse_ticks(value: &str) -> Result<f64> {
 #[derive(Clone, Parser, Debug)]
 #[command(version = stamp::VERSION, about)]
 pub struct Options {
+    #[arg(long, hide = true, conflicts_with = "join")]
+    pub local_host: bool,
+    /// Start or join the same local session as the Places menu.
+    #[arg(long,conflicts_with_all=["local_host","join"])]
+    pub together: bool,
+    /// Join a local Grounds or Lake server at 127.0.0.1:PORT.
+    #[arg(long)]
+    pub join: Option<std::net::SocketAddrV4>,
+    /// Seats in a synchronised film. Explicit seats default to a pair.
+    #[arg(long,requires="headless",value_parser=clap::value_parser!(u8).range(1..=8))]
+    pub players: Option<u8>,
+    /// Local parking space. Omit to take the first available space.
+    #[arg(long,value_parser=clap::value_parser!(u8).range(0..=7))]
+    pub seat: Option<u8>,
     /// divide, lake, grounds, snow, planet, hall
     #[arg(long,default_value=maps::MAPS[0].key,value_parser=parse_map)]
     pub map: &'static Map,
@@ -94,7 +108,7 @@ pub struct Options {
     /// dirt, gravel, sand, wet-sand, mud and flooded. A wrong name lists them
     #[arg(long, visible_alias = "site")]
     scenario: Option<String>,
-    /// What to start in: pickup, person, crate, boat, wheel or flange, and on the
+    /// What to start in: pickup, person, crate, boat, skiff, wheel or flange, and on the
     /// lake lander, rocket or orbiter. Any other than the pickup is put beside it
     /// where the map has no place for it.
     #[arg(long, value_parser=craft)]
@@ -125,6 +139,12 @@ pub struct Options {
     /// Run scripted input and GPU rendering without a window.
     #[arg(long)]
     pub headless: bool,
+    /// Read and save terrain here. Headless runs otherwise use only memory.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["no_store", "join"])]
+    pub store: Option<PathBuf>,
+    /// Play without loading or saving terrain.
+    #[arg(long)]
+    pub no_store: bool,
     /// Number of frames, including initial frame zero.
     #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
     pub frames: u32,
@@ -177,7 +197,7 @@ pub struct Options {
     pub no_hud: bool,
     #[command(flatten)]
     pub film: Film,
-    /// Print the credits of the embedded models and exit.
+    /// Print the credits of the embedded models and field recordings and exit.
     #[arg(long)]
     pub credits: bool,
 }
@@ -187,6 +207,16 @@ impl Options {
     }
     pub fn quality(&self) -> u8 {
         self.quality.unwrap_or(2)
+    }
+    /// The catalogue can change between visits. Ignore a place that went away.
+    pub fn resume(&mut self, key: &str, site: &str, seed: u32) {
+        if let Ok(map) = maps::find(key)
+            && map.site(Some(site)).is_ok()
+        {
+            self.map = map;
+            self.scenario = Some(site.to_owned());
+            self.seed = seed;
+        }
     }
     /// Where to begin on the chosen map.
     pub fn site(&self) -> Result<&'static Site> {
@@ -282,6 +312,22 @@ impl PlaceInput {
         Ok((map, map.site(self.site.as_deref())?))
     }
 }
+/// Heat in W and smoke in kg/s from burning material at a map position.
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Fire {
+    pub at: [f64; 3],
+    pub radius: f64,
+    pub heat: f64,
+    pub smoke: f64,
+}
+/// Fly the detached camera to another target without changing the viewing angle.
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FlightInput {
+    pub to: [f64; 3],
+    pub seconds: f64,
+}
 /// Weather that passes over the map.
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
@@ -318,6 +364,9 @@ pub struct Event {
     pub keys: Option<Vec<String>>,
     pub press: Option<Vec<String>>,
     pub place: Option<PlaceInput>,
+    #[serde(default)]
+    pub restart: bool,
+    pub fly: Option<FlightInput>,
     #[serde(default, deserialize_with = "optional")]
     pub drive: Option<Option<DriveInput>>,
     #[serde(default, deserialize_with = "optional")]
@@ -351,6 +400,7 @@ pub struct Event {
     #[serde(default, deserialize_with = "optional")]
     pub sky: Option<Option<SkyInput>>,
     pub sky_pace: Option<f64>,
+    pub fires: Option<Vec<Fire>>,
     pub tide: Option<bool>,
     /// A configuration by its name or file.
     pub configuration: Option<String>,
@@ -439,6 +489,17 @@ impl Event {
             self.wind_towards.is_none_or(f64::is_finite),
             "the wind blows nowhere"
         );
+        if let Some(fires) = &self.fires {
+            ensure!(
+                fires.len() <= 128
+                    && fires.iter().all(|f| f.at.iter().all(|p| p.abs() <= 1e7)
+                        && (0.1..=400.).contains(&f.radius)
+                        && (0. ..=1e12).contains(&f.heat)
+                        && (0. ..=1e5).contains(&f.smoke)
+                        && f.heat + f.smoke > 0.),
+                "invalid fire position, radius, heat, smoke or count"
+            );
+        }
         let paces = self
             .sky
             .iter()
@@ -461,7 +522,15 @@ impl Event {
         for name in self.keys.iter().chain(&self.press).flatten() {
             key(name)?;
         }
+        if let Some(fly) = &self.fly {
+            coordinates(fly.to)?;
+            ensure!(
+                fly.seconds.is_finite() && fly.seconds > 0.,
+                "flight needs a positive duration"
+            );
+        }
         if let Some(place) = &self.place {
+            ensure!(!self.restart, "choose a place or restart this one");
             place.find()?;
         }
         if let Some(Some(way)) = &self.drive {

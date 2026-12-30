@@ -7,8 +7,8 @@ use anyhow::Context;
 use oxel_audio::{NullOutput, Output, SoundBank};
 use oxel_core::{Game, InputFrame, InputScript, MAX_TICKS, SimRunner, check_actions};
 
+use crate::Clock;
 use crate::bindings::{Input, InputState};
-use crate::clock::Clock;
 #[cfg(feature = "audio")]
 use crate::sound::Sounder;
 

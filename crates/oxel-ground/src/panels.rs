@@ -6,7 +6,7 @@ use oxel_systems::math::*;
 use oxel_vehicle::rigid::HULL_BOXES;
 
 /// One side of a panel.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Face {
     pub panel: u8,
     pub axis: u8,
@@ -14,7 +14,7 @@ pub(crate) struct Face {
     pub up: bool,
 }
 /// What water finds at an edge.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Next {
     Open,
     /// A side that goes on as this one does.
@@ -112,6 +112,17 @@ impl Face {
         (p[first], p[second]) = (a, b);
         p[self.axis()] = self.end(self.axis(), self.up) + self.sign() * off;
         p
+    }
+    /// When two boxes overlap, the surface of the body in this direction
+    /// is on the outermost box. Each such step advances along the normal.
+    pub fn covering(self, from: [f64; 2]) -> Option<Self> {
+        let end = |face: Self| face.sign() * face.end(face.axis(), face.up);
+        holding(self.at(from, Self::STEP_M))
+            .map(|i| Self {
+                panel: i as u8,
+                ..self
+            })
+            .max_by(|&a, &b| end(a).total_cmp(&end(b)))
     }
     /// Where the side ends for somebody who goes from a place on it along the first or
     /// second of its axes, up or down, and what is there.

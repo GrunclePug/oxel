@@ -6,6 +6,7 @@ use crate::{
     options::Options,
 };
 use clap::Parser;
+use oxel_audio::live::Playback;
 use oxel_bodies::{Pose, Shape, Solid};
 use oxel_ground::systems::clock::Simulation;
 
@@ -133,3 +134,83 @@ fn the_walker_plants_one_boot_after_another() {
     }
     assert!((4..=18).contains(&steps), "{steps} steps");
 }
+
+/// Exercise selection, the moving ears, and the mixer without an audio device.
+#[test]
+fn the_sedan_is_audible_from_the_cab_and_behind() {
+    let options = Options::parse_from(["lab", "--map", "grounds", "--craft", "sedan"]);
+    let site = options.site().unwrap();
+    let mut field = Field::new(options.map, site, 42, options.craft);
+    let mut game = Game::new(&options, site, &mut field);
+    let sedan = options.craft.unwrap();
+    assert_eq!(game.here().card, sedan);
+    let (tx, mut play) = Playback::new(Traffic::<SLOTS>::default());
+    field.command(vec![Command::Sound(Some(tx))]);
+    let Command::Orders(mut drive) = orders(false) else {
+        unreachable!()
+    };
+    let mut pcm = Vec::new();
+    for view in ["Cab", "behind"] {
+        game.desk.view_from(sedan, view).unwrap();
+        let start = pcm.len();
+        for i in 0..120 {
+            if i == 30 {
+                drive.helm.controls.throttle = 0.65;
+            }
+            game.watch(&mut field, 1. / 60.);
+            let camera = game.view();
+            let mut ears = Ears::new(&game, &camera.lens(camera.target, [800, 600], f64::MIN));
+            assert_eq!(ears.mix.cab, view == "Cab");
+            ears.sound.tyres = 0.;
+            ears.sound.weather = 0.;
+            ears.sound.knocks = 0.;
+            field.command(vec![Command::Orders(drive), Command::Listen(ears)]);
+            assert!(field.step(1. / 60.));
+            let report = field.state();
+            let body = report.crafts[report.helm].obstacle.expect("sedan body");
+            assert!(report.obstacles[body].own);
+            let mut block = [0.; 1600];
+            play.fill(&mut block);
+            pcm.extend(block);
+        }
+        assert!(
+            pcm[start + 96_000..].iter().any(|s| s.abs() > 0.005),
+            "{view}"
+        );
+    }
+    if let Some(dir) = std::env::var_os("OXEL_SOUND") {
+        oxel_audio::wav::write(&std::path::PathBuf::from(dir).join("sedan.wav"), &pcm).unwrap();
+    }
+}
+
+#[test]
+fn a_ridge_and_a_body_screen_the_same_sound() {
+    use oxel_camera::sight::Obstacle;
+    use oxel_ground::{
+        Column,
+        systems::pieces::{Piece, Pieces},
+    };
+    let options = Options::parse_from(["lab", "--map", "grounds"]);
+    let mut field = Field::new(options.map, options.site().unwrap(), 42, None);
+    let mut report = field.state();
+    report.obstacles = Default::default();
+    let world = Domain::new_empty(|[x, _]: [f64; 2]| Column {
+        height: if x.abs() < 1. { 4. } else { 0. },
+        ..Default::default()
+    });
+    let from = Location::new(-5., 2., 0.);
+    let to = Location::new(5., 2., 0.);
+    assert!(air::blocked(&world, &report, from, to));
+    let high = |p: Location| p.translated([0., 5., 0.]);
+    assert!(!air::blocked(&world, &report, high(from), high(to)));
+    report.obstacles = vec![Obstacle {
+        at: Location::new(0., 7., 0.),
+        turn: glam::DQuat::from_rotation_y(0.7).to_array(),
+        pieces: Pieces::new([Piece::new(Shape::cuboid([0.12, 1., 1.]))]),
+        own: false,
+    }]
+    .into();
+    assert!(air::blocked(&world, &report, high(from), high(to)));
+}
+
+mod listening;

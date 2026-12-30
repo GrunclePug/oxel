@@ -1,7 +1,10 @@
 //! The ground as the engine sees it: one height field for each tile that a
 //! body is over, read again when that tile has changed.
 mod contact;
-use crate::{guest::GROUND, seat::Held};
+use crate::{
+    guest::{GROUND, floor_groups, private_ground, slot_group},
+    seat::Held,
+};
 pub(crate) use contact::Ground;
 use oxel_ground::{CELL, FLOOR, Land, Location};
 use oxel_systems::Vec3;
@@ -34,7 +37,7 @@ impl Part {
         let index = (data >> 2) as u32;
         [Self::World, Self::Pit(index), Self::Plate(index)][(data & 3) as usize]
     }
-    fn data(self) -> u128 {
+    pub(crate) fn data(self) -> u128 {
         match self {
             Self::World => 0,
             Self::Pit(i) => u128::from(i) << 2 | 1,
@@ -42,17 +45,21 @@ impl Part {
         }
     }
     pub fn collider(self, shape: engine::SharedShape) -> engine::ColliderBuilder {
+        let groups = match self {
+            Self::World => GROUND,
+            Self::Pit(owner) | Self::Plate(owner) => private_ground(owner),
+        };
         // The hook gives the friction of a contact.
         engine::ColliderBuilder::new(shape)
             .friction(0.)
-            .collision_groups(GROUND)
+            .collision_groups(groups)
             .active_hooks(HOOKS)
             .user_data(self.data())
     }
 }
 /// The plane on which a flat side stands. A contact with it costs a thirtieth of
 /// one with the triangles of the ground under a crate.
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub(crate) struct Plate {
     pub collider: engine::ColliderHandle,
     wide: f64,
@@ -66,6 +73,7 @@ impl Plate {
         world: &mut engine::PhysicsWorld,
         slot: u32,
         held: &Held,
+        touch: f64,
     ) -> Self {
         const THICK: f64 = 0.5;
         let wide = 0.5 * (held.high[0] - held.low[0]).hypot(held.high[1] - held.low[1]);
@@ -83,10 +91,11 @@ impl Plate {
             if wide > old.wide {
                 world.remove_collider(old.collider);
             } else {
-                // It has a margin, so it need not follow each step to the side.
+                // It has a margin, so it need not follow each step to the side, and
+                // sub-millimetre soil relaxation must not keep resetting sleep.
                 let to = sub(held.at, old.at);
-                let same = dot(to, held.up).abs() < 1e-7
-                    && dot(held.up, old.up) > 1. - 1e-12
+                let same = dot(to, held.up).abs() < 0.1 * touch
+                    && dot(held.up, old.up) > 1. - 1e-6
                     && norm(to) < 0.1;
                 if same {
                     return old;
@@ -112,15 +121,16 @@ impl Plate {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Slab {
     collider: engine::ColliderHandle,
     /// The change of the tile that it shows, and the tick that read it.
     stamp: u64,
     read: u64,
-    heights: Box<[f64; FLOOR * FLOOR]>,
+    heights: Box<[f64]>,
     top: f64,
 }
-#[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize, Default)]
 pub(crate) struct Floor(BTreeMap<Key, Slab>);
 
 /// Tiles under a box that reaches from `low` to `high`, in m from `origin`.
@@ -135,17 +145,33 @@ pub(crate) fn tiles(origin: Location, low: [f64; 2], high: [f64; 2]) -> impl Ite
 }
 
 impl Floor {
-    /// Bring a tile up to date for a body whose lowest point is at `low`.
+    pub(crate) fn fits(&self, world: &engine::PhysicsWorld) -> bool {
+        self.0.values().all(|s| {
+            s.heights.len() == FLOOR * FLOOR
+                && world
+                    .colliders
+                    .get(s.collider)
+                    .is_some_and(|c| c.parent().is_none())
+        })
+    }
+
+    /// Bring a tile up to date for an awake body in `who` whose lowest point is at `low`.
     pub fn lay(
         &mut self,
         world: &mut engine::PhysicsWorld,
         origin: Location,
         land: &Land,
         tile: Key,
-        low: f64,
+        (low, tol): (f64, f64),
+        who: engine::Group,
     ) {
         let (stamp, now) = (land.stamp(tile), land.serial());
         if let Some(slab) = self.0.get_mut(&tile) {
+            let mut groups = world.colliders[slab.collider].collision_groups();
+            if !groups.filter.contains(who) {
+                groups.filter |= who;
+                world.colliders[slab.collider].set_collision_groups(groups);
+            }
             // It may have changed again in the tick that read it.
             let same = slab.stamp == stamp && stamp < slab.read;
             if same || low > slab.top + 1. {
@@ -154,7 +180,11 @@ impl Floor {
             let mut heights = Box::new([0.; FLOOR * FLOOR]);
             land.floor(tile, &mut heights);
             (slab.stamp, slab.read) = (stamp, now);
-            if heights != slab.heights {
+            if heights
+                .iter()
+                .zip(slab.heights.iter())
+                .any(|(a, b)| (a - b).abs() >= tol)
+            {
                 slab.top = top(&heights[..]);
                 world.colliders[slab.collider].set_shape(shape(&heights));
                 slab.heights = heights;
@@ -167,6 +197,7 @@ impl Floor {
         let middle = 0.5 * (TILE + CELL);
         let collider = Part::World
             .collider(shape(&heights))
+            .collision_groups(floor_groups(who))
             .translation(engine::Vector::new(
                 corner[0] + middle,
                 0.,
@@ -183,6 +214,20 @@ impl Floor {
                 heights,
             },
         );
+    }
+    /// Add a rebound slot's private bit to any slab that already filtered for its old slot.
+    pub fn rebind(&self, world: &mut engine::PhysicsWorld, old: u32, new: u32) {
+        let (old_bit, new_bit) = (slot_group(old), slot_group(new));
+        if old_bit == new_bit {
+            return;
+        }
+        for slab in self.0.values() {
+            let mut groups = world.colliders[slab.collider].collision_groups();
+            if groups.filter.contains(old_bit) && !groups.filter.contains(new_bit) {
+                groups.filter |= new_bit;
+                world.colliders[slab.collider].set_collision_groups(groups);
+            }
+        }
     }
     /// Forget the tiles that nothing is over.
     pub fn sweep(&mut self, world: &mut engine::PhysicsWorld, used: impl Fn(&Key) -> bool) {

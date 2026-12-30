@@ -52,6 +52,34 @@ impl Weight {
             inertia: Matrix::from_diagonal(Vector::splat(trace)) - second,
         }
     }
+    /// Extra mass sticking to a body, about the origin and in the axes of its solid.
+    pub fn from_load(kg: f64, first: [f64; 3], second: [f64; 6]) -> Option<Self> {
+        if kg <= 0. || !kg.is_finite() {
+            return None;
+        }
+        let middle = Vector::from_array(first) / kg;
+        let [xx, yy, zz, xy, yz, zx] = second;
+        let s = Matrix::from_cols_array_2d(&[[xx, xy, zx], [xy, yy, yz], [zx, yz, zz]]);
+        let cm = s - outer(middle, middle) * kg;
+        let trace = (cm.x_axis.x + cm.y_axis.y + cm.z_axis.z).max(0.);
+        let mut inertia = Matrix::from_diagonal(Vector::splat(trace)) - cm;
+        for (i, col) in [
+            &mut inertia.x_axis.x,
+            &mut inertia.y_axis.y,
+            &mut inertia.z_axis.z,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let _ = i;
+            *col = col.max(0.);
+        }
+        Some(Self {
+            mass: kg,
+            middle,
+            inertia,
+        })
+    }
     pub fn moved(self, at: Vector, turn: Rotation) -> Self {
         let axes = Matrix::from_quat(turn);
         Self {

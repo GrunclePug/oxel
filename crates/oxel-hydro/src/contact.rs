@@ -50,7 +50,7 @@ fn friction(q: &Immersion) -> f64 {
 }
 
 /// Memory remains in world X,Z under a change of tile.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct WheelMemory {
     pub momentum_ns: [f64; 2],
     /// Advances only on actual discharge, independent of the camera
@@ -95,6 +95,7 @@ impl Reaction {
 
 const AXIAL: usize = 4;
 const ACROSS: usize = 8;
+const MOST_STRIPS: usize = 64;
 #[derive(Clone, Copy, Default)]
 struct Patch {
     site: V,
@@ -358,6 +359,14 @@ fn local_film(
     }
     (bed, h)
 }
+/// A body can have squeezed out the last drop below it. Its room
+/// remains occupied while independent gauges still see water and
+/// the clipped geometry still reaches this column. Without those
+/// gauges, only actual liquid can establish new immersion.
+fn submerged(c: &crate::Column, measured: bool) -> bool {
+    c.water.depth > 0. || measured && c.previous_displacement > 0.
+}
+
 /// Split along the axle and horizontal disk tangent. Integrate the local
 /// vertical clipping analytically, including a partially immersed end cap.
 fn sample(
@@ -394,6 +403,11 @@ fn sample(
         own[0] / (std::f64::consts::PI * r * r),
     ]
     .map(|c| q.drag.unwrap_or(c));
+    // Water levels and grades change along the axle, the boundaries
+    // of each disk strip do not. Leave dry strips unevaluated.
+    let edges = [const { std::cell::OnceCell::new() }; MOST_STRIPS + 1];
+    let cut = |i: usize| r * (2. * i as f64 / across_count as f64 - 1.);
+    let edge = |i: usize| edges[i].get_or_init(|| crate::cylinder::Edge::new(r, cut(i)));
     let mut count = 0;
     for j in 0..axial_count {
         let start = ds * j as f64 - q.width * 0.5;
@@ -422,8 +436,7 @@ fn sample(
         };
         let bound = geom.half_height();
         for i in 0..across_count {
-            let a = r * (2. * i as f64 / across_count as f64 - 1.);
-            let b = r * (2. * (i + 1) as f64 / across_count as f64 - 1.);
+            let (a, b) = (cut(i), cut(i + 1));
             for band in 0..radial_count {
                 let y = [band, band + 1].map(|k| r * (2. * k as f64 / radial_count as f64 - 1.));
                 let x_min = if a >= 0. { a } else { -b };
@@ -451,7 +464,7 @@ fn sample(
                     continue;
                 };
                 let w = &c.water;
-                if w.depth <= 0. {
+                if !submerged(c, ambient.is_some()) {
                     continue;
                 }
                 let local = w.bed;
@@ -469,7 +482,8 @@ fn sample(
                 if head <= -bound || bed >= bound {
                     continue;
                 }
-                let m = geom.band([start, end], [a, b], y, bed, head);
+                let strip = [edge(i), edge(i + 1)];
+                let m = geom.band([start, end], strip, y, bed, head);
                 let volume = m[0];
                 if volume <= 1e-12 * r * r * ds {
                     continue;
@@ -487,7 +501,7 @@ fn sample(
                 let Some((touch, _)) = terrain.water_cell(site[0], site[2]) else {
                     continue;
                 };
-                if touch.water.depth <= 0. {
+                if !submerged(touch, ambient.is_some()) {
                     continue;
                 }
                 let current = ambient.map_or([touch.water.vx, 0., touch.water.vz], |far| far.flow);
@@ -498,7 +512,12 @@ fn sample(
                 let cap_vel = add(q.velocity, cross(q.angular_velocity, lever));
                 let speed = rel[0].hypot(rel[2]);
                 let h = head.min(bound) - bed.max(-bound);
-                let wet = geom.clip([-q.width * 0.5, q.width * 0.5], [-r, r], bed, head)[0];
+                let wet = geom.clip(
+                    [-q.width * 0.5, q.width * 0.5],
+                    [edge(0), edge(across_count)],
+                    bed,
+                    head,
+                )[0];
                 let share = volume / wet.max(volume);
                 let frontal = geom.projected(bed, head) * share;
 
@@ -532,8 +551,7 @@ fn sample(
                         };
                         let origin =
                             q.position[1] + grade * (slope * ax - q.axle[1] * (y[0] + y[1]) * 0.5);
-                        let [area, px, py] =
-                            geom.cap(ax, [a, b], y, floor - origin, stage - origin);
+                        let [area, px, py] = geom.cap(ax, strip, y, floor - origin, stage - origin);
                         if area > 1e-12 * r * r {
                             face = area;
                             cap = add(
@@ -723,7 +741,7 @@ fn solve_in(
     }
     let dx = terrain.water_lattice().map_or(f64::INFINITY, |p| p[2]);
     let count = |size: f64, min: usize| {
-        (((size / (2. * dx) - 1e-10).ceil() as usize).clamp(min / 2, 32)) * 2
+        (((size / (2. * dx) - 1e-10).ceil() as usize).clamp(min / 2, MOST_STRIPS / 2)) * 2
     };
     let nx = count(2. * q.radius, ACROSS);
     let ny = count(q.width, AXIAL);

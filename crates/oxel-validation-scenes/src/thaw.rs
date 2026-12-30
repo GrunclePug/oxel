@@ -7,7 +7,7 @@ use crate::{
 };
 use oxel_ground::{CELL, Column, Controls, Geology, Location};
 use oxel_hydro::{Forcing, advance_column};
-use oxel_vehicle::rigid::{Carriage, RADIUS};
+use oxel_vehicle::rigid::Carriage;
 use std::f64::consts::FRAC_1_SQRT_2;
 
 pub const HOUR: f64 = 3600.;
@@ -132,7 +132,6 @@ pub fn from_snow_to_mud() -> Scene {
         LOAD,
     );
     world.set_imprints_enabled(true);
-    *world.carriage_mut().expect("a wheel") = Carriage::slipping(LOAD, 1. / (1. - SLIP), SLIP);
     let dividers = EDGES
         .map(|z| {
             let y = world.sample(Location::new(0., 0., z)).height + 0.02;
@@ -159,10 +158,9 @@ pub fn from_snow_to_mud() -> Scene {
         ],
         ours: vec![],
     };
-    let mut smooth = 0.;
     let mut scene = Scene::new(
         world,
-        "One April field across snow, slush, and mud. The orange band is measured snow traction, floor bars mark the zone borders, and mud stays firmer than expected.",
+        "The bars divide one soil after 0, 36 and 132 hours of thaw. The tyre pulls on each strip. Only the snow strip has a measured range.",
         RUN,
         View {
             middle: hub,
@@ -172,15 +170,13 @@ pub fn from_snow_to_mud() -> Scene {
         },
         graph,
         move |world, seen, dt| {
-            world.step(dt, Controls::default());
+            let pull = crate::soil_bin::drive_bin(world, Controls::default(), crate::soil_bin::Slip::Nominal(SLIP), dt);
             let hub = world.pose().wheels[0].position;
             seen.view.middle = hub;
             seen.bodies = axle(hub);
-            let pull = world.carriage().expect("a wheel").pull / LOAD;
-            smooth += (pull - smooth) * (1. - (-dt / 0.15).exp());
-            let place = (hub.relative_to(Location::ZERO)[2] - 0.2 * RADIUS).max(0.);
+            let place = hub.relative_to(Location::ZERO)[2];
             seen.graph
-                .record([place, smooth], 0.02, seen.time >= RUN - 1e-6);
+                .record([place, pull], 0.02, seen.time >= RUN - 1e-6);
         },
     )
     .cite("VTI 911A / WSDOT (snow strip)")

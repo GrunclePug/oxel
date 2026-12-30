@@ -28,9 +28,14 @@ use wgpu::{util::DeviceExt, *};
 
 /// How many pixels a thing is wide where its next detail takes over, twice, and where it
 /// goes. An edge of a stone is about 9 pixels long then.
-const FADES: [f32; 3] = [160., 45., 1.4];
+const FADES: [f32; 3] = [136., 39., 0.8];
 /// Two details share a stretch in which the distance grows by this factor to both sides.
 const BAND: f32 = 1.25;
+/// Largest projected diameter in pixels at which a coarser level can
+/// first show. Two-level props use the later of the two changes.
+pub fn detail_pixels(levels: usize, level: usize) -> f32 {
+    FADES[level + 2 - levels] * BAND
+}
 /// No detail before this one.
 const NONE: u32 = 3;
 /// Rays find what is this close, m. The renderer follows them to 125 m.
@@ -88,6 +93,8 @@ fn read(kinds: &[&'static Kind]) -> Vec<Read> {
 /// The same on the card.
 struct Model {
     kind: &'static Kind,
+    /// A closed model has an inboard face of its own.
+    closed: bool,
     corners: Buffer,
     indices: Buffer,
     levels: Vec<Level>,
@@ -125,6 +132,9 @@ impl Model {
         };
         Self {
             kind,
+            // The boat trailer is a parked prop. Its tyres, rims, guards
+            // and frame have both walls, unlike sheets on other props.
+            closed: kind == &oxel_props::kinds::BOAT_TRAILER,
             corners: make(
                 "Corners of a thing",
                 BufferUsages::VERTEX | gpu.traced(),
@@ -190,10 +200,11 @@ fn image(gpu: &Gpu, levels: &[RgbaImage], format: TextureFormat) -> TextureView 
 }
 
 struct Pipelines {
-    opaque: RenderPipeline,
+    /// Two-sided sheets, then closed models drawn from the outside.
+    opaque: [RenderPipeline; 2],
     /// For those that turn into another detail.
-    part: RenderPipeline,
-    gbuffer: RenderPipeline,
+    part: [RenderPipeline; 2],
+    gbuffer: [RenderPipeline; 2],
     shadow: RenderPipeline,
 }
 struct Shared {
@@ -602,8 +613,11 @@ impl Props {
     }
     /// How many pixels of the picture one is wide. The shader has the same.
     fn pixels(own: &Own, shift: Vec3, lens: &Lens) -> f32 {
-        let away = (own.at + shift).distance(lens.eye).max(0.1);
-        2. * own.radius / lens.pixel_at(away)
+        let at = own.at + shift;
+        let depth = lens.view_proj.row(3).dot(at.extend(1.)).max(0.1);
+        // At the sides of a wide picture a sphere stretches along the radius.
+        let stretch = at.distance(lens.eye).max(depth) / depth;
+        2. * own.radius * stretch / lens.pixel_at(depth)
     }
     /// The detail that has most of it.
     fn level(model: &Model, pixels: f32) -> usize {
@@ -621,8 +635,10 @@ impl Props {
     ) {
         self.bins.resize_with(self.models.len() * PARTS, Vec::new);
         let near = |g: &&Group| {
-            let nearest = (g.middle + shift).distance(lens.eye) - g.radius;
-            let pixels = 2. * g.largest / lens.pixel_at(nearest.max(0.1));
+            let at = g.middle + shift;
+            let depth = (lens.view_proj.row(3).dot(at.extend(1.)) - g.radius - g.largest).max(0.1);
+            let stretch = ((at.distance(lens.eye) + g.radius + g.largest) / depth).max(1.);
+            let pixels = 2. * g.largest * stretch / lens.pixel_at(depth);
             pixels > FADES[2] / BAND && sees(g.middle + shift, g.radius).is_some()
         };
         for &i in self.groups.iter().filter(near).flat_map(|g| &g.all) {
@@ -650,7 +666,7 @@ impl Props {
             }
             for level in 0..=last {
                 let [begins, ends] = model.spans(level);
-                let come = begins == NONE || pixels < FADES[begins as usize] * BAND;
+                let come = begins == NONE || pixels < detail_pixels(model.levels.len(), level);
                 let left = pixels <= FADES[ends as usize] / BAND;
                 if come && !left {
                     let whole = (begins == NONE || pixels <= FADES[begins as usize] / BAND)
@@ -673,19 +689,30 @@ impl Props {
         &self,
         pass: &mut RenderPass<'_>,
         which: usize,
-        pipeline: [&RenderPipeline; 2],
+        gbuffer: bool,
         mut indirect: Option<&mut oxel_ground_render::Indirect<'_>>,
     ) {
-        let Some(numbers) = &self.numbers else { return };
+        let (Some(numbers), Some(look)) = (&self.numbers, &self.look) else {
+            return;
+        };
         pass.set_vertex_buffer(1, numbers.slice(..));
         let mut last = None;
         for (key, range) in &self.draws[which] {
             let model = &self.models[key / PARTS];
             let (level, part) = (key % PARTS / 2, key % 2);
             let Some(group) = &model.group else { continue };
-            if last != Some(part) {
-                last = Some(part);
-                pass.set_pipeline(pipeline[part]);
+            let closed = usize::from(which == 0 && model.closed);
+            if last != Some((part, closed)) {
+                last = Some((part, closed));
+                pass.set_pipeline(if which != 0 {
+                    &look.shadow
+                } else if gbuffer {
+                    &look.gbuffer[closed]
+                } else if part == 0 {
+                    &look.opaque[closed]
+                } else {
+                    &look.part[closed]
+                });
             }
             pass.set_bind_group(1, group, &[]);
             pass.set_vertex_buffer(0, model.corners.slice(..));
@@ -738,97 +765,102 @@ impl Actors for Props {
         let occluders = format!("const OCCLUDERS={}u;", oxel_ground_render::OCCLUDERS);
         let own = include_str!("../shaders/things.wgsl");
         let code = [kit.prelude, &occluders, own].join("\n");
-        let module = checked(kit.gpu, "Things", || {
-            d.create_shader_module(ShaderModuleDescriptor {
-                label: Some("Things"),
-                source: ShaderSource::Wgsl(code.into()),
-            })
-        })?;
+        let module = checked(kit.gpu, "Things", || Gpu::shader(d, "Things", &[&code]))?;
         let one = [Some(ColorTargetState {
             format: HDR,
             blend: None,
             write_mask: ColorWrites::ALL,
         })];
-        let make = |label, scene, vertex, fragment: Option<&str>, samples, gbuffer: bool| {
+        let make = |label,
+                    scene,
+                    vertex,
+                    fragment: Option<&str>,
+                    samples,
+                    gbuffer: bool,
+                    cull_mode| {
             let shadow = fragment.is_none();
             let layouts = [Some(scene), Some(&shared.layout)];
-            d.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&d.create_pipeline_layout(&PipelineLayoutDescriptor {
+            Gpu::render_pipeline(
+                d,
+                &RenderPipelineDescriptor {
                     label: Some(label),
-                    bind_group_layouts: &layouts,
-                    immediate_size: 0,
-                })),
-                vertex: VertexState {
-                    module: &module,
-                    entry_point: Some(vertex),
-                    buffers: &[
-                        Some(VertexBufferLayout {
-                            array_stride: size_of::<Corner>() as u64,
-                            step_mode: VertexStepMode::Vertex,
-                            attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Unorm8x4],
-                        }),
-                        Some(VertexBufferLayout {
-                            array_stride: 4,
-                            step_mode: VertexStepMode::Instance,
-                            attributes: &vertex_attr_array![4=>Uint32],
-                        }),
-                    ],
-                    compilation_options: Default::default(),
-                },
-                primitive: PrimitiveState::default(),
-                depth_stencil: Some(DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(if shadow {
-                        CompareFunction::LessEqual
-                    } else {
-                        CompareFunction::GreaterEqual
-                    }),
-                    stencil: Default::default(),
-                    bias: if shadow {
-                        DepthBiasState {
-                            constant: 2,
-                            slope_scale: 1.6,
-                            clamp: 0.,
-                        }
-                    } else {
-                        DepthBiasState::default()
+                    layout: Some(&d.create_pipeline_layout(&PipelineLayoutDescriptor {
+                        label: Some(label),
+                        bind_group_layouts: &layouts,
+                        immediate_size: 0,
+                    })),
+                    vertex: VertexState {
+                        module: &module,
+                        entry_point: Some(vertex),
+                        buffers: &[
+                            Some(VertexBufferLayout {
+                                array_stride: size_of::<Corner>() as u64,
+                                step_mode: VertexStepMode::Vertex,
+                                attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Unorm8x4],
+                            }),
+                            Some(VertexBufferLayout {
+                                array_stride: 4,
+                                step_mode: VertexStepMode::Instance,
+                                attributes: &vertex_attr_array![4=>Uint32],
+                            }),
+                        ],
+                        compilation_options: Default::default(),
                     },
-                }),
-                multisample: MultisampleState {
-                    count: samples,
-                    ..Default::default()
+                    primitive: PrimitiveState {
+                        cull_mode,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(if shadow {
+                            CompareFunction::LessEqual
+                        } else {
+                            CompareFunction::GreaterEqual
+                        }),
+                        stencil: Default::default(),
+                        bias: if shadow {
+                            DepthBiasState {
+                                constant: 2,
+                                slope_scale: 1.6,
+                                clamp: 0.,
+                            }
+                        } else {
+                            DepthBiasState::default()
+                        },
+                    }),
+                    multisample: MultisampleState {
+                        count: samples,
+                        ..Default::default()
+                    },
+                    fragment: fragment.map(|entry| FragmentState {
+                        module: &module,
+                        entry_point: Some(entry),
+                        targets: if gbuffer { &GBUFFER_TARGETS } else { &one },
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                fragment: fragment.map(|entry| FragmentState {
-                    module: &module,
-                    entry_point: Some(entry),
-                    targets: if gbuffer { &GBUFFER_TARGETS } else { &one },
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
+            )
+        };
+        let pair = |label, fragment, samples, gbuffer| {
+            [None, Some(Face::Back)].map(|cull| {
+                make(
+                    label,
+                    kit.scene,
+                    "thing_vs",
+                    Some(fragment),
+                    samples,
+                    gbuffer,
+                    cull,
+                )
             })
         };
-        let (scene, whole) = (kit.scene, Some("thing_fs"));
         self.look = Some(checked(kit.gpu, "Things", || Pipelines {
-            opaque: make("Things", scene, "thing_vs", whole, SAMPLES, false),
-            part: make(
-                "Things between details",
-                scene,
-                "thing_vs",
-                Some("thing_part_fs"),
-                SAMPLES,
-                false,
-            ),
-            gbuffer: make(
-                "Things (G-buffer)",
-                scene,
-                "thing_vs",
-                Some("thing_gbuf_fs"),
-                1,
-                true,
-            ),
+            opaque: pair("Things", "thing_fs", SAMPLES, false),
+            part: pair("Things between details", "thing_part_fs", SAMPLES, false),
+            gbuffer: pair("Things (G-buffer)", "thing_gbuf_fs", 1, true),
             shadow: make(
                 "Shadows of things",
                 kit.cascade,
@@ -836,6 +868,7 @@ impl Actors for Props {
                 None,
                 1,
                 false,
+                None,
             ),
         })?);
         Ok(())
@@ -1042,9 +1075,7 @@ impl Actors for Props {
         if !self.settings.enabled {
             return;
         }
-        if let Some(look) = &self.look {
-            self.draw(pass, cascade + 1, [&look.shadow; 2], None);
-        }
+        self.draw(pass, cascade + 1, false, None);
     }
 
     fn candidates(&self, list: &mut oxel_ground_render::Candidates) {
@@ -1079,35 +1110,20 @@ impl Actors for Props {
         draws: &mut oxel_ground_render::Indirect<'_>,
         gbuf: bool,
     ) {
-        if let Some(look) = &self.look {
-            self.draw(
-                pass,
-                0,
-                if gbuf {
-                    [&look.gbuffer; 2]
-                } else {
-                    [&look.opaque, &look.part]
-                },
-                Some(draws),
-            );
-        }
+        self.draw(pass, 0, gbuf, Some(draws));
     }
     fn opaque(&self, pass: &mut RenderPass<'_>) {
         if !self.settings.enabled {
             return;
         }
-        if let Some(look) = &self.look {
-            self.draw(pass, 0, [&look.opaque, &look.part], None);
-        }
+        self.draw(pass, 0, false, None);
     }
 
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
         if !self.settings.enabled {
             return;
         }
-        if let Some(look) = &self.look {
-            self.draw(pass, 0, [&look.gbuffer; 2], None);
-        }
+        self.draw(pass, 0, true, None);
     }
 }
 
@@ -1166,6 +1182,33 @@ impl Shared {
                 anisotropy_clamp: 8,
                 ..Default::default()
             }),
+        }
+    }
+}
+
+#[test]
+fn a_pixel_wide_rock_is_whole_even_at_the_side_of_the_picture() {
+    let lens =
+        oxel_ground_render::camera::Orbit::default().lens(Location::ZERO, [5120, 1440], -100.);
+    let ahead = (lens.focus - lens.eye).normalize();
+    let right = ahead.cross(Vec3::Y).normalize();
+    for depth in [30., 130., 500.] {
+        for offset in [0., 1.5] {
+            let at = lens.eye + (ahead + right * offset) * depth;
+            let own = Own {
+                at,
+                middle: at,
+                radius: 0.5 * lens.pixel_at(depth),
+                model: None,
+                goes: false,
+                gone: false,
+                picture: 0,
+                dirty: false,
+                group: 0,
+            };
+            let pixels = Props::pixels(&own, Vec3::ZERO, &lens);
+            assert!(pixels + 1e-5 >= FADES[2] * BAND);
+            assert!((pixels - (1. + offset * offset).sqrt()).abs() < 1e-5);
         }
     }
 }

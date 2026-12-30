@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 const PARTS: usize = 8;
 
 /// A body on its way into the ground.
-#[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
 pub(crate) struct Dig {
     /// The ground as it was before the body came, by cell. `None` does not give way.
     soils: BTreeMap<Cell, Option<Bearing>>,
@@ -35,7 +35,7 @@ pub(crate) struct Dig {
     time: f64,
 }
 /// The ground around a body that has dug itself in.
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub(crate) struct Pit {
     pub collider: engine::ColliderHandle,
     /// The box that it covers along X and Z, and the highest point in it, m from
@@ -230,12 +230,14 @@ impl Dig {
             });
         }
     }
-    /// Highest ground that gives way to it, m.
-    pub fn top(&self) -> f64 {
+    /// Highest ground that gives way to it, m. Pressure uses the undisturbed
+    /// surface. The rigid height field already has the spoil around the dent,
+    /// which must not strike the body a second time. Keep hard cells out.
+    pub fn top(&self, land: &Land, origin: Location) -> f64 {
         self.soils
-            .values()
-            .flatten()
-            .fold(f64::NEG_INFINITY, |top, s| top.max(s.top))
+            .iter()
+            .filter_map(|(&cell, soil)| soil.map(|s| s.top.max(land.bed(cell) - origin.local[1])))
+            .fold(f64::NEG_INFINITY, f64::max)
     }
 }
 
@@ -313,7 +315,7 @@ impl Pit {
             .iter()
             .copied()
             .fold(f64::NEG_INFINITY, f64::max)
-            .max(dig.top());
+            .max(dig.top(land, origin));
         let collider = floor::Part::Pit(slot)
             .collider(floor::field(heights, size))
             .translation(engine::Vector::new(middle[0], 0., middle[1]));
@@ -336,11 +338,12 @@ impl Pit {
         world: &mut engine::PhysicsWorld,
         land: &Land,
         origin: Location,
+        tol: f64,
     ) -> f64 {
         let middle = [0, 1].map(|k| 0.5 * (self.low[k] + self.high[k]));
         let rise = land.bed(cell(origin, middle[0], middle[1])) - origin.local[1] - self.bed;
         let lower = rise.min(0.);
-        if lower != self.lower {
+        if (lower - self.lower).abs() >= tol {
             let pit = &mut world.colliders[self.collider];
             let at = pit.translation() + engine::Vector::new(0., lower - self.lower, 0.);
             pit.set_translation(at);

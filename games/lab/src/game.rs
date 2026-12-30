@@ -3,18 +3,18 @@
 //! world, except for the events of a replay.
 use crate::{
     chase::Chase,
-    craft::{Card, Shown, ship::Aloft},
+    craft::{Card, Shown, coats::TrunkCoat, ship::Aloft},
     drive::{Desk, NEAREST, chase},
-    field::{Command, Field, Footing, Orders, Report},
+    field::{Command, Field, Files, Footing, Orders, Report, Start},
     lookout::{Lookout, Mount},
-    making::Place,
+    making::{Land, Place},
     maps::Site,
     maps::things,
     moved::MOVED,
     options::{self, Options, WatchInput},
-    pilot::{Driver, Watch},
+    pilot::{Driver, Flight, Watch},
     sight::{Along, Sight},
-    tuning, weather, woods,
+    tuning, weather,
 };
 use anyhow::{Result, bail};
 use glam::{DQuat, DVec3};
@@ -32,10 +32,14 @@ use oxel_ground_render::{
     Scene, Settings, Skylight,
     camera::{Lens, Orbit},
 };
-use std::{f64::consts::TAU, iter::zip};
+use oxel_plants::woods;
+use std::{f64::consts::TAU, iter::zip, sync::Arc};
 
 pub struct Game {
     pub desk: Desk,
+    pub(crate) last_save: crate::field::LastSave,
+    pub offline: bool,
+    pub notice: Option<&'static str>,
     pub anchor: Location,
     pub probe: Option<Location>,
     pub probes: Vec<Location>,
@@ -45,12 +49,14 @@ pub struct Game {
     clicks: bool,
     /// Who drives and who looks on in a film.
     driver: Option<Driver>,
+    flight: Option<Flight>,
     bystander: Option<Watch>,
     /// The shown moment: the pickup in all its parts, and every craft.
     pub pose: TruckPose,
     pub crafts: Vec<Shown>,
     pub helm: usize,
     pub woods: Option<woods::Seen>,
+    pub tree_coats: Arc<[TrunkCoat]>,
     pub things: Option<things::Seen>,
     pub footing: Option<Footing>,
     /// The sky over the world, where weather passes.
@@ -81,6 +87,10 @@ pub struct Game {
     glide: f64,
     chase: Chase,
     sight: Sight,
+    /// Latest solid obstacles, craft motion, and step duration for bystander sight checks.
+    solid: std::sync::Arc<[crate::sight::Obstacle]>,
+    along: Along,
+    step_s: f64,
     lookout: Lookout,
     pub diagnostics: Diagnostics,
     time: f64,
@@ -100,10 +110,14 @@ impl Game {
         let report = field.state();
         let here = &report.crafts[report.helm];
         let mut game = Self {
+            offline: false,
+            notice: None,
+            last_save: Default::default(),
             desk: Desk::new(args, site, here),
             crafts: Vec::new(),
             helm: 0,
             woods: None,
+            tree_coats: Arc::new([]),
             things: None,
             footing: None,
             sky: None,
@@ -122,6 +136,12 @@ impl Game {
             glide: 0.,
             chase: Chase::default(),
             sight: Sight::default(),
+            solid: std::sync::Arc::default(),
+            along: Along {
+                from: (Location::ZERO, DQuat::IDENTITY),
+                to: (Location::ZERO, DQuat::IDENTITY),
+            },
+            step_s: 0.,
             lookout: Lookout::default(),
             anchor: Location::ZERO,
             probe: None,
@@ -130,6 +150,7 @@ impl Game {
             scripted: None,
             clicks: false,
             driver: None,
+            flight: None,
             bystander: None,
             pose: TruckPose::default(),
             diagnostics: Diagnostics::default(),
@@ -145,33 +166,61 @@ impl Game {
     pub fn start(
         opts: &Options,
         site: &'static Site,
-        habits: Option<&tuning::Habits>,
+        window: Option<(&tuning::Habits, &Land)>,
     ) -> Result<(Self, Field)> {
         let saved = opts
             .configuration
             .as_deref()
             .map(tuning::named)
             .transpose()?;
-        let mut field = match &saved {
-            Some(all) => Field::tuned(opts.map, site, opts.seed, opts.craft, all.clone()),
-            None if habits.is_some() => Field::tuned(
-                opts.map,
-                site,
-                opts.seed,
-                opts.craft,
-                habits.map(tuning::Habits::features).unwrap_or_default(),
-            ),
-            None => Field::new(opts.map, site, opts.seed, opts.craft),
+        let joining = opts.join.is_some() || opts.together;
+        let start = match window {
+            Some((_, land)) if joining => Start::Joining(land),
+            Some((_, land)) => Start::Local(land),
+            None => Start::Replay,
         };
-        field.patient = habits.is_none();
+        let settings = saved
+            .clone()
+            .or_else(|| window.map(|(habits, _)| habits.features()))
+            .unwrap_or_default();
+        let mut field = Field::prepare((opts.map, site), opts.seed, opts.craft, settings, start);
+        if joining {
+            let film = if opts.headless {
+                opts.players
+                    .unwrap_or(if opts.seat.is_some() { 2 } else { 1 })
+            } else {
+                0
+            };
+            let map = crate::join::menu::scene(opts.map.key)?.map;
+            let kind = crate::join::menu::craft(opts.craft.map_or("pickup", |c| c.key), map)?;
+            // Initial map construction can take longer than the idle
+            // lifetime of an empty host. Elect it only when ready to dial.
+            let at = match opts.join {
+                Some(at) => at,
+                None => crate::join::menu::start(opts.map.key)?,
+            };
+            field.join(crate::join::Game::connect(
+                at,
+                opts.seat,
+                film,
+                map,
+                kind,
+                opts.together,
+            )?)?;
+        }
+        // Replays read synchronously. In a window Live captures its
+        // opening picture first, then Arrive opens the slot on the tick thread.
+        if window.is_none() {
+            field.arrive(Files::new(opts, None));
+        }
         let mut game = Self::new(opts, site, &mut field);
-        if let Some(habits) = habits {
+        if let Some((habits, _)) = window {
             habits.take_up(&mut game.desk, opts);
         }
         if let Some(all) = saved {
             let name = opts.configuration.as_deref().expect("loaded by name");
             for fault in turn(Order::Load(all), &mut game.desk, &mut field) {
-                if habits.is_none() {
+                if window.is_none() {
                     bail!("configuration {name:?}: {fault}");
                 }
                 eprintln!("Configuration {name:?}: {fault}");
@@ -198,11 +247,16 @@ impl Game {
         self.crafts = report.crafts.to_vec();
         self.helm = report.helm;
         self.woods = report.woods.clone();
+        self.tree_coats = report.tree_coats.clone();
         self.things = Some(report.things.clone());
         self.follow(&report, elapsed);
     }
     /// Let the camera keep up with the craft the player is in.
     fn follow(&mut self, report: &Report, elapsed: f64) {
+        self.offline = report.offline;
+        self.notice = report.notice;
+        self.desk.shared = report.remote.is_some() || report.offline;
+        self.desk.save_error.clone_from(&report.save_error);
         self.footing = report.footing;
         self.sky.clone_from(&report.sky);
         self.falling = report.falling;
@@ -277,10 +331,17 @@ impl Game {
         d.look_from(d.eye.filter(|e| here.card.eyes.contains(e)));
         if let Some(eye) = d.looks_out() {
             // As it is drawn, and that is how the ground stream has the pickup.
-            let (at, turn) = if here.card.is_pickup() {
-                (self.pose.position, self.pose.orientation)
+            let moving;
+            let (at, turn, eye) = if let Some((at, turn)) = here.rower_eye() {
+                moving = crate::craft::Eye {
+                    at: [0.; 3],
+                    ..*eye
+                };
+                (at, turn.to_array(), &moving)
+            } else if here.card.is_pickup() {
+                (self.pose.position, self.pose.orientation, eye)
             } else {
-                (here.at, here.turn)
+                (here.at, here.turn, eye)
             };
             let turn = DQuat::from_array(turn).normalize();
             let on = Mount {
@@ -306,9 +367,15 @@ impl Game {
             let way = to.target.relative_to(d.camera.target);
             d.camera.target = d.camera.target.translated(way.map(|w| w * share));
             d.camera.range += (to.range - d.camera.range) * share;
-            if here.card.is_person() {
-                // Behind their back, or the first step goes into what they got out of.
-                let turn = here.heading() - d.camera.yaw;
+            if here.card.is_person() || here.card.bench {
+                // Behind a walker, but off to one side of a worker at the bench.
+                let yaw = if here.card.bench {
+                    d.camera.pitch += (to.pitch - d.camera.pitch) * share;
+                    to.yaw
+                } else {
+                    here.heading()
+                };
+                let turn = yaw - d.camera.yaw;
                 d.camera.yaw += turn.sin().atan2(turn.cos()) * share;
             }
         } else if elapsed > 0. {
@@ -328,7 +395,7 @@ impl Game {
                 let went = d.camera.target.relative_to(before)[1];
                 d.camera.target = d.camera.target.translated([0., gap - late - went, 0.]);
             }
-            self.chase.go(&mut d.camera, &subject, like, elapsed);
+            self.chase.go(&mut d.camera, subject, like, elapsed);
         }
         // Weather by hand is that of the season of the map.
         let season = 86_400. * d.map.climate.day + self.time;
@@ -356,13 +423,16 @@ impl Game {
             d.camera.target = who.eye().translated(way.map(|w| -w));
         }
         let out = d.own_eyes() || d.looks_out().is_some();
+        let place = |c: &Shown| (c.at, DQuat::from_array(c.turn));
+        let along = Along {
+            from: place(&report.crafts[report.helm]),
+            to: place(here),
+        };
+        self.solid.clone_from(&report.obstacles);
+        self.along = along;
+        self.step_s = elapsed;
         if d.camera.following && !out && self.bystander.is_none() {
             let like = &d.comfort.camera.clear;
-            let place = |c: &Shown| (c.at, DQuat::from_array(c.turn));
-            let along = Along {
-                from: place(&report.crafts[report.helm]),
-                to: place(here),
-            };
             let (solid, gliding) = (&report.obstacles, self.glide > 0.);
             let mut camera = d.camera.clone();
             if gliding {
@@ -372,7 +442,7 @@ impl Game {
             self.sight
                 .keep(&mut camera, solid, &along, like, elapsed, gliding);
             d.camera.range = camera.range;
-        } else {
+        } else if !matches!(self.bystander, Some(Watch::Beside(_))) {
             self.sight = Sight::default();
         }
         d.camera.fov = d.fov();
@@ -383,9 +453,22 @@ impl Game {
             let [x, _, z] = c.at.relative_to(here.at);
             (c.card, x.hypot(z) - c.card.reach - here.card.reach)
         });
-        let nearest = others
-            .filter(|o| o.1 < 0.)
-            .min_by(|a, b| a.1.total_cmp(&b.1));
+        let parked = report
+            .remote
+            .iter()
+            .flat_map(|r| &r.parked)
+            .map(|&(card, at)| {
+                let [x, _, z] = at.relative_to(here.at);
+                (card, x.hypot(z) - card.reach - here.card.reach)
+            });
+        // A bench is only in reach at arm's length. Give it priority there,
+        // or the pickup's wider boarding area can cover the whole bench.
+        let working = |card: &Card| here.card.is_person() && card.bench;
+        let nearest = others.chain(parked).filter(|o| o.1 < 0.).min_by(|a, b| {
+            working(b.0)
+                .cmp(&working(a.0))
+                .then_with(|| a.1.total_cmp(&b.1))
+        });
         d.near = nearest.map(|o| o.0).filter(|_| !here.sealed());
         d.sealed = here.sealed() || here.rolls;
     }
@@ -409,6 +492,11 @@ impl Game {
             (Some(a), Some(b)) if before.epoch == after.epoch => Some(a.towards(b, frame.blend)),
             _ => after.woods.clone(),
         };
+        self.tree_coats = if before.epoch == after.epoch {
+            TrunkCoat::blend(&before.tree_coats, &after.tree_coats, frame.blend)
+        } else {
+            after.tree_coats.clone()
+        };
         self.things = Some(before.things.towards(&after.things, frame.blend));
         self.helm = after.helm;
         self.follow(after, seconds.min(0.1));
@@ -428,6 +516,7 @@ impl Game {
         if d.map != map {
             d.move_to(map);
         }
+        d.shared = false;
         d.settle(site);
         (d.map, d.site, d.leaves) = (map, site, None);
         if !d.settings.worlds.is_empty() {
@@ -446,6 +535,12 @@ impl Game {
         let d = &mut self.desk;
         if d.paused && !d.single_step {
             d.clear_taps();
+        }
+        if std::mem::take(&mut d.together) {
+            out.push(Command::Together);
+        }
+        if let Some((map, site)) = d.fresh.take() {
+            out.push(Command::Fresh(map, site));
         }
         if let Some((map, site)) = d.reset.take() {
             out.push(Command::Reset(map, site));
@@ -572,6 +667,11 @@ impl Game {
         if !self.show_clouds {
             return light;
         }
+        if light.look.mode == oxel_ground_render::CloudMode::Store
+            && let Some(air) = &self.changes
+        {
+            air.align(&mut light.clouds);
+        }
         match self.aloft.carried() {
             Some((turned, middle)) => {
                 light.clouds = light.clouds.carried(turned, middle);
@@ -587,7 +687,7 @@ impl Game {
         let blasts = self.crafts.iter().flat_map(|c| &c.blasts);
         light.blows = blasts
             .filter(|b| b.plume.force > 0.)
-            .map(|b| weather::blow(&light.clouds, b))
+            .map(|b| weather::exhaust(b).chart(&light.clouds).0)
             .collect();
         light
     }
@@ -614,6 +714,11 @@ impl Game {
     }
     /// Let the driver of a film do their part for the next tick.
     pub fn pilot(&mut self, dt: f64) {
+        if let Some(flight) = &mut self.flight
+            && !flight.fly(&mut self.desk, dt)
+        {
+            self.flight = None;
+        }
         if let Some(driver) = &mut self.driver {
             driver.steer(&self.crafts[self.helm], &mut self.desk, dt);
         }
@@ -622,11 +727,39 @@ impl Game {
     pub fn bystand(&mut self, world: &oxel_ground::Domain) {
         if let Some(watch) = self.bystander {
             watch.look(&self.crafts[self.helm], &mut self.desk, world);
+            if matches!(watch, Watch::Beside(_)) {
+                let like = &self.desk.comfort.camera.clear;
+                let mut camera = self.desk.camera.clone();
+                self.sight.keep(
+                    &mut camera,
+                    &self.solid,
+                    &self.along,
+                    like,
+                    self.step_s,
+                    false,
+                );
+            }
         }
     }
     /// Apply one line of a replay script.
     pub fn event(&mut self, field: &mut Field, e: &options::Event) -> Result<()> {
         use options::{MEDIA, TOOLS, TYRES, find};
+        // Like the first load, a place change can finish a large save and
+        // generate an entire map. Complete it between simulation ticks.
+        if e.restart || e.place.is_some() {
+            if e.restart && field.link.is_some() {
+                bail!("a joined world belongs to its server");
+            }
+            field.flush_ground()?;
+            let (map, site) = match &e.place {
+                Some(place) => place.find()?,
+                None => (self.desk.map, self.desk.site),
+            };
+            field.command(vec![Command::Reset(map, site)]);
+            self.arrive((map, site));
+            // The first frame of the replacement world can use the same shot.
+            self.watch(field, 0.);
+        }
         if let Some(origin) = &e.anchor {
             self.anchor = options::chart(origin)?;
         }
@@ -693,9 +826,6 @@ impl Game {
         for name in e.press.iter().flatten() {
             d.key(options::key(name)?, false);
         }
-        if let Some(place) = &e.place {
-            d.reset = Some(place.find()?);
-        }
         if let Some(way) = &e.drive {
             self.driver = way.as_ref().map(|w| Driver {
                 way: w.places().map(|([x, z], v)| (at([x, 0., z]), v)).collect(),
@@ -715,6 +845,9 @@ impl Game {
                 WatchInput::Beside { beside } => Watch::Beside(beside),
             });
         }
+        if e.target.is_some() || e.follow.is_some() || e.place.is_some() || e.restart {
+            self.flight = None;
+        }
         if let Some(p) = e.target {
             d.camera.target = base(&e.target_cell)?.translated(p);
             d.camera.following = false;
@@ -726,6 +859,14 @@ impl Game {
                 d.camera.target = chase(&report.crafts[report.helm]).target;
             }
         }
+        if let Some(fly) = &e.fly {
+            self.flight = Some(Flight {
+                from: d.camera.target,
+                to: at(fly.to),
+                seconds: fly.seconds,
+                elapsed: 0.,
+            });
+        }
         if let Some(name) = &e.camera {
             // One that they get into in this line is not there yet.
             let craft = e.craft.as_deref().map_or(Ok(d.craft), options::craft)?;
@@ -736,6 +877,7 @@ impl Game {
                 let align = d.camera.align;
                 d.camera = chase(&report.crafts[report.helm]);
                 d.camera.align = align;
+                self.sight = Sight::default();
             }
         }
         let out = d.looks_out().is_some();
@@ -781,6 +923,14 @@ impl Game {
         }
         if let Some(x) = e.rain {
             d.wait_with("rain", Value::Number(x / 3_600_000.));
+        }
+        if let Some(fires) = &e.fires {
+            field.fires.clear();
+            field.fires.extend(
+                fires
+                    .iter()
+                    .map(|f| weather::Source::fire(at(f.at), f.radius, f.heat, f.smoke)),
+            );
         }
         if let Some(sky) = &e.sky {
             if let Some(s) = sky {

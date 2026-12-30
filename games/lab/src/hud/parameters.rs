@@ -283,6 +283,14 @@ impl Menu {
             self.world.clone_from(&d.world);
             self.board = Board::default();
             self.board.read(d);
+            // Reference integrator overrides are for captures. The player
+            // chooses the whole mode with drawing/ray traced light.
+            self.board.rows.retain(|row| {
+                !matches!(
+                    row.path.as_str(),
+                    "picture/bounce samples" | "picture/reuse bounce" | "picture/filter bounce"
+                )
+            });
             if let Some(world) = &self.world {
                 self.board.rows.extend_from_slice(&world.board.rows);
             }
@@ -1166,7 +1174,14 @@ impl Menu {
             }
             Value::Switch(on) => {
                 let both = Rect::from_min_max(pos2(slider.left(), value.top()), value.max);
-                for (n, (caption, which)) in [("Off", false), ("On", true)].into_iter().enumerate()
+                let enabled =
+                    if row.path == "drawing/ray traced light" && on && d.drawing.rays && d.learns {
+                        "Preparing…"
+                    } else {
+                        "On"
+                    };
+                for (n, (caption, which)) in
+                    [("Off", false), (enabled, true)].into_iter().enumerate()
                 {
                     let half = 0.5 * both.width();
                     let b = bounds(

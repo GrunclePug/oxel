@@ -365,7 +365,7 @@ fn a_crown_keeps_to_its_size() {
             }
             let long = tree.crown_length();
             let out = out / (0.5 * tree.crown_width()) - 1.;
-            let over = (high - tree.height) / long;
+            let over = (high - tree.crown_top()) / long;
             let under = (tree.height - long - low) / long;
             println!(
                 "{:<36} {detail:?}: out by {out:+.2}, over by {over:+.2}, under by {under:+.2}",
@@ -674,4 +674,63 @@ fn a_wood_from_above_has_the_colour_of_its_page() {
     }
     assert!(green(&SPRUCE, false) < green(&PINE, false));
     assert!(green(&PINE, false) < green(&BIRCH, false));
+}
+
+#[test]
+fn coconut_leaves_mature_before_the_trunk_gains_height() {
+    // Tall coconut, PROSEA and Pacific Island Agroforestry, see data/GROWTH.md.
+    for (years, count, long) in [
+        (1., 7..=10, 0.7..=1.6),
+        (3., 16..=25, 2.8..=4.2),
+        (7., 30..=35, 4.5..=6.),
+        (20., 30..=35, 4.5..=6.),
+        (55., 30..=35, 4.5..=6.),
+    ] {
+        let tree = Tree::aged(&PALM, years);
+        let open = Tree::lit(&PALM, years, 1.);
+        assert_eq!(tree.dbh, open.dbh);
+        assert!((0.2..=0.4).contains(&tree.dbh));
+        for t in [tree, open] {
+            let stand = Stand::new(&t, 2);
+            let crown = grow(&stand, 0.);
+            let mature = crown.sprigs.iter().map(|f| f.long).fold(0., f64::max);
+            let leaves = crown.sprigs.len();
+            assert!(
+                count.contains(&leaves) && long.contains(&mature),
+                "age {years}: {leaves} leaves up to {mature:.2} m"
+            );
+            assert!(crown.sprigs.iter().all(|f| f.foot.y >= 0.));
+            let leaves = mesh(&t, 2, Detail::Near, SUMMER);
+            let heights = leaves
+                .iter()
+                .filter(|p| p.material.surface == Surface::Leaf)
+                .flat_map(|p| &p.vertices)
+                .map(|v| f64::from(v.position[1]));
+            let (low, high) = heights.fold((f64::MAX, 0_f64), |(lo, hi), y| (lo.min(y), hi.max(y)));
+            assert!(low > -0.1, "age {years}, blade buried to {low:.2} m");
+            assert!(
+                (high - t.crown_top()).abs() < 0.18 * mature,
+                "age {years}, {high:.2} m"
+            );
+        }
+    }
+}
+
+#[test]
+fn seedlings_do_not_get_the_crown_of_a_taller_tree() {
+    for kind in KINDS.iter().filter(|k| k.palm == 0.) {
+        for open in [0., 1.] {
+            for years in [1., 2., 4., 6., 10., 16., 25.] {
+                let tree = Tree::lit(kind, years, open);
+                let ratio = if kind.shape == "hazel" { 1.6 } else { 1.1 };
+                assert!(
+                    tree.crown_width() <= ratio * tree.height + 0.01,
+                    "{} at {years} years is {:.2} m wide by {:.2} m high",
+                    kind.name,
+                    tree.crown_width(),
+                    tree.height
+                );
+            }
+        }
+    }
 }

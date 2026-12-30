@@ -9,7 +9,14 @@ use oxel_systems::GRAVITY;
 use oxel_vehicle::Cargo;
 
 /// Snow lands at a time in s. Its bonds broke when it was torn off.
-pub fn deposit_snow(cell: &mut GroundCell, cargo: &Cargo, area: f64, travel: [f64; 2], now: f64) {
+pub fn deposit_snow(
+    cell: &mut GroundCell,
+    cargo: &Cargo,
+    area: f64,
+    travel: [f64; 2],
+    now: f64,
+    soil: &oxel_soil::SoilParams,
+) {
     let snow = &mut cell.env;
     let added = cargo.snow_kg / (1000. * area);
     if added <= 0. {
@@ -21,7 +28,7 @@ pub fn deposit_snow(cell: &mut GroundCell, cargo: &Cargo, area: f64, travel: [f6
         *v += (cargo.velocity[2 * axis] - *v) * mass_fraction;
     }
     let depth = 1000. * added / cargo.snow_density.clamp(50., ICE);
-    snow.cover_with(
+    snow.cover_with_params(
         &Snow {
             swe: added,
             depth,
@@ -29,6 +36,8 @@ pub fn deposit_snow(cell: &mut GroundCell, cargo: &Cargo, area: f64, travel: [f6
             ..Default::default()
         },
         now,
+        &soil.snow_age,
+        &soil.snow_bonds,
     );
     snow.snow_temp_c += fraction * (cargo.snow_temperature.min(0.) - snow.snow_temp_c);
     for (s, x) in cell.snow_drift.iter_mut().zip(travel) {
@@ -144,7 +153,7 @@ impl Coupling {
                 if airborne {
                     self.debris.shed_snow(self.origin, r);
                 } else {
-                    deposit_snow(cell, &r, area, [receiver[0], receiver[2]], now);
+                    deposit_snow(cell, &r, area, [receiver[0], receiver[2]], now, &self.soil);
                 }
             }
         }

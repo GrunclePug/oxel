@@ -1,4 +1,4 @@
-//! What engines leave behind them in the air, where it is finer than the cells of
+//! What moves with the air on a scale finer than the cells of
 //! [`Billows`](super::Billows): rows of puffs. A puff keeps its push, its heat and its
 //! vapour while air of the sky mixes into it, so it gets wide, slow and cool. In a cloud
 //! its warmth dries up drops. Where the air is cold its vapour turns to drops itself.
@@ -48,8 +48,37 @@ impl Around {
     }
 }
 
+/// What rides with a plume. Smoke and mineral dust are dry mass, in
+/// kg/s at the source and kg in a puff. Neither is condensed water.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+pub enum Cargo {
+    #[default]
+    Exhaust,
+    Passage,
+    Smoke(f64),
+    Dust(f64),
+}
+impl Cargo {
+    fn mass(self) -> f64 {
+        match self {
+            Self::Smoke(kg) | Self::Dust(kg) => kg,
+            _ => 0.,
+        }
+    }
+    fn with_mass(self, kg: f64) -> Self {
+        match self {
+            Self::Smoke(_) => Self::Smoke(kg),
+            Self::Dust(_) => Self::Dust(kg),
+            other => other,
+        }
+    }
+    fn same(self, other: Self) -> bool {
+        std::mem::discriminant(&self) == std::mem::discriminant(&other)
+    }
+}
+
 /// A part of a row.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Puff {
     /// Metres to the east, to the north and up, as [`Blow::at`].
     pub at: [f64; 3],
@@ -69,6 +98,7 @@ pub struct Puff {
     age: f64,
     /// How much of it still shows, once the cells have its heat, vapour and push.
     fades: Option<f64>,
+    pub cargo: Cargo,
 }
 impl Puff {
     fn new(at: [f64; 3], wide: f64) -> Self {
@@ -83,7 +113,20 @@ impl Puff {
             vapour: 0.,
             age: 0.,
             fades: None,
+            cargo: Cargo::Exhaust,
         }
+    }
+    /// Extinction at the centre of a Gaussian puff, per metre. Positive
+    /// for smoke, negative for dust. Integrate the profile over its volume.
+    pub fn haze(&self) -> f64 {
+        // Fine smoke scatters much more per kg than coarse mineral grains.
+        // For dust take Q=2, 40 µm diameter and 2650 kg/m³ as in drift.
+        let area = match self.cargo {
+            Cargo::Smoke(kg) => 4000. * kg,
+            Cargo::Dust(kg) => -3. * kg / (40e-6 * 2650.),
+            _ => return 0.,
+        };
+        area / (PI.sqrt() * self.wide.max(0.01)).powi(3)
     }
     /// Both as one.
     fn joined(&self, other: &Self) -> Self {
@@ -102,6 +145,7 @@ impl Puff {
             heat: self.heat + other.heat,
             vapour: self.vapour + other.vapour,
             age: mean(self.age, other.age),
+            cargo: self.cargo.with_mass(self.cargo.mass() + other.cargo.mass()),
             fades: None,
         }
     }
@@ -128,18 +172,92 @@ impl Puff {
     }
 }
 
-/// Everything that engines left behind and that is still finer than a cell.
-#[derive(Clone, Debug, Default)]
+/// Version one of the world store, before puffs carried dry material.
+/// Postcard stores struct fields in order, with no names or padding.
+#[derive(serde::Deserialize)]
+pub struct Engines {
+    rows: Vec<EngineRow>,
+    spent: Vec<Exhaust>,
+}
+#[derive(serde::Deserialize)]
+struct EngineRow {
+    puffs: Vec<Exhaust>,
+    from: [f64; 3],
+    filled: f64,
+    blows: bool,
+}
+#[derive(serde::Deserialize)]
+struct Exhaust {
+    at: [f64; 3],
+    wide: f64,
+    dries: [f64; 2],
+    linked: bool,
+    mass: f64,
+    push: [f64; 3],
+    heat: f64,
+    vapour: f64,
+    age: f64,
+    fades: Option<f64>,
+}
+impl From<Exhaust> for Puff {
+    fn from(old: Exhaust) -> Self {
+        let Exhaust {
+            at,
+            wide,
+            dries,
+            linked,
+            mass,
+            push,
+            heat,
+            vapour,
+            age,
+            fades,
+        } = old;
+        Self {
+            at,
+            wide,
+            dries,
+            linked,
+            mass,
+            push,
+            heat,
+            vapour,
+            age,
+            fades,
+            cargo: Cargo::Exhaust,
+        }
+    }
+}
+impl From<Engines> for Wakes {
+    fn from(old: Engines) -> Self {
+        Self {
+            rows: old
+                .rows
+                .into_iter()
+                .map(|row| Row {
+                    puffs: row.puffs.into_iter().map(Puff::from).collect(),
+                    from: row.from,
+                    filled: row.filled,
+                    blows: row.blows,
+                })
+                .collect(),
+            spent: old.spent.into_iter().map(Puff::from).collect(),
+        }
+    }
+}
+
+/// Live plumes and the impulses waiting to enter the cells.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub struct Wakes {
     /// From the oldest on, row after row.
     rows: Vec<Row>,
     /// What has got as wide as a cell, or was too much.
     spent: Vec<Puff>,
 }
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 struct Row {
     puffs: Vec<Puff>,
-    /// Where the engine is, and for how long it blew into the last puff.
+    /// Where the source is, and for how long it fed the last puff.
     from: [f64; 3],
     filled: f64,
     blows: bool,
@@ -187,34 +305,94 @@ fn takes_up(t: f64, vapour: f64, pressure: f64) -> f64 {
 }
 
 impl Wakes {
+    /// Only snapshots taken after draining spent puffs can be resumed.
+    pub(super) fn valid(&self) -> bool {
+        self.spent.is_empty()
+            && self.rows.len() <= MOST
+            && self.puffs().count() <= MOST
+            && self.rows.iter().all(|r| {
+                !r.puffs.is_empty()
+                    // Only the first puff can precede a row's first fill.
+                    && r.puffs.iter().skip(1).all(|p| p.mass > 0.)
+                    && r.puffs.iter().all(|p| p.cargo.same(r.puffs[0].cargo))
+                    && r.from.into_iter().all(f64::is_finite)
+                    && r.filled.is_finite()
+                    && r.filled >= 0.
+            })
+            && self.puffs().all(|p| {
+                p.at.into_iter()
+                    .chain(p.dries)
+                    .chain(p.push)
+                    .chain([p.wide, p.mass, p.heat, p.vapour, p.age])
+                    .all(f64::is_finite)
+                    // Row::fill leaves an empty puff above the atmosphere.
+                    && (p.mass > 0. && p.wide > 0.
+                        || p.mass == 0. && p.wide >= 0. && p.push == [0.; 3]
+                            && p.heat == 0. && p.vapour == 0.)
+                    && p.cargo.mass().is_finite() && p.cargo.mass() >= 0.
+                    && (p.mass > 0. || p.cargo.mass() == 0.)
+                    && p.age >= 0.
+                    && p.fades.is_none_or(|f| (0. ..=1.).contains(&f))
+            })
+    }
+
     /// There are never more puffs.
     pub const MOST: usize = MOST;
 
     /// Engines that blow for `lasts` seconds, wherever they are at the end of it.
     pub fn feel(&mut self, lasts: f64, blows: &[Blow], around: impl Fn(f64) -> Around) {
+        self.gather(lasts, blows.iter().map(|&b| (b, Cargo::Exhaust)), around);
+    }
+
+    pub(super) fn gather(
+        &mut self,
+        lasts: f64,
+        sources: impl Iterator<Item = (Blow, Cargo)>,
+        around: impl Fn(f64) -> Around,
+    ) {
         self.rows.iter_mut().for_each(|row| row.blows = false);
         if lasts <= 0. {
             return;
         }
-        for blow in together(blows) {
-            let near = |row: &Row| long(off(row.from, blow.at));
-            let known = (0..self.rows.len())
-                .filter(|&i| !self.rows[i].blows && near(&self.rows[i]) < 100. + 3e3 * lasts)
-                .min_by(|&a, &b| near(&self.rows[a]).total_cmp(&near(&self.rows[b])));
-            let row = match known {
-                Some(i) => &mut self.rows[i],
-                None => {
-                    self.rows.push(Row {
-                        puffs: vec![Puff::new(blow.at, blow.wide)],
-                        from: blow.at,
-                        filled: 0.,
-                        blows: true,
-                    });
-                    self.rows.last_mut().expect("just added")
-                }
-            };
-            row.fill(&blow, lasts, around(blow.at[2]).density());
+        let jets = sources.filter_map(|(blow, cargo)| {
+            if cargo == Cargo::Exhaust {
+                return Some(blow);
+            }
+            self.feed(lasts, blow, cargo, around(blow.at[2]));
+            None
+        });
+        for (blow, _) in together(jets) {
+            self.feed(lasts, blow, Cargo::Exhaust, around(blow.at[2]));
         }
+    }
+
+    /// Keep unlike sources separate even at the same place. A ship can
+    /// cross a cloud with its engines running and lift dust on landing.
+    fn feed(&mut self, lasts: f64, blow: Blow, cargo: Cargo, air: Around) {
+        if lasts <= 0. || blow.wide <= 0. || air.density() < 1e-6 && cargo != Cargo::Exhaust {
+            return;
+        }
+        let near = |row: &Row| long(off(row.from, blow.at));
+        let known = (0..self.rows.len())
+            .filter(|&i| {
+                !self.rows[i].blows
+                    && self.rows[i].puffs[0].cargo.same(cargo)
+                    && near(&self.rows[i]) < 100. + 3e3 * lasts
+            })
+            .min_by(|&a, &b| near(&self.rows[a]).total_cmp(&near(&self.rows[b])));
+        let row = match known {
+            Some(i) => &mut self.rows[i],
+            None => {
+                self.rows.push(Row {
+                    puffs: vec![Puff::new(blow.at, blow.wide)],
+                    from: blow.at,
+                    filled: 0.,
+                    blows: true,
+                });
+                self.rows.last_mut().expect("just added")
+            }
+        };
+        row.fill(&blow, lasts, air, cargo);
     }
     /// They live on for some seconds, in air that is `around` them at each height. If the
     /// clock leaps or goes back, all are for the cells.
@@ -237,8 +415,12 @@ impl Wakes {
             row.join();
             // Who still blows keeps the last one.
             let ends = row.puffs.len().saturating_sub(usize::from(row.blows));
-            // A trail stays one in air that has no drops, however wide it gets.
-            let over = |puff: &Puff| puff.age >= OLD || puff.wide >= WIDE && puff.dries[1] >= 0.;
+            // The coarse cells can carry heat and vapour. Keep visible
+            // contrails and dry material in the saved puff pool as they spread.
+            let over = |puff: &Puff| {
+                puff.age >= OLD
+                    || puff.wide >= WIDE && puff.dries[1] >= 0. && puff.cargo.mass() == 0.
+            };
             for puff in &mut row.puffs[..ends] {
                 if puff.fades.is_none() && over(puff) {
                     self.spent.push(puff.leaves());
@@ -275,7 +457,7 @@ impl Wakes {
     }
 }
 /// Engines side by side blow as one.
-fn together(blows: &[Blow]) -> Vec<Blow> {
+fn together(blows: impl Iterator<Item = Blow>) -> Vec<(Blow, f64)> {
     let mut all: Vec<(Blow, f64)> = Vec::new();
     for blow in blows {
         let force = long(blow.force);
@@ -286,7 +468,7 @@ fn together(blows: &[Blow]) -> Vec<Blow> {
             .iter_mut()
             .find(|(one, _)| long(off(one.at, blow.at)) < ONE);
         let Some((one, sum)) = same else {
-            all.push((*blow, force));
+            all.push((blow, force));
             continue;
         };
         let share = force / (*sum + force);
@@ -299,11 +481,12 @@ fn together(blows: &[Blow]) -> Vec<Blow> {
         one.vapour += blow.vapour;
         *sum += force;
     }
-    all.into_iter().map(|(blow, _)| blow).collect()
+    all
 }
 
 impl Row {
-    fn fill(&mut self, blow: &Blow, lasts: f64, density: f64) {
+    fn fill(&mut self, blow: &Blow, lasts: f64, air: Around, cargo: Cargo) {
+        let density = air.density();
         self.blows = true;
         // In next to no air there is nothing to blow at.
         if density < 1e-6 || blow.wide <= 0. {
@@ -321,12 +504,23 @@ impl Row {
         let area = PI * blow.wide * blow.wide;
         let force = long(blow.force);
         // A jet of such a width has this speed, and leaves the engine behind it.
-        let speed = (force / (density * area)).sqrt();
+        // A fire entrains air even when it supplies no thrust. Use its
+        // buoyancy flux to estimate the speed through the source area.
+        let speed = if force > 0. {
+            (force / (density * area)).sqrt()
+        } else {
+            (air.gravity * blow.heat / (density * CP * air.t * blow.wide))
+                .cbrt()
+                .max(0.1)
+        };
         let moved = off(blow.at, self.from);
-        let apart = [0, 1, 2].map(|k| blow.force[k] / force * speed - moved[k] / lasts);
+        let apart = [0, 1, 2]
+            .map(|k| blow.force[k] / force.max(f64::MIN_POSITIVE) * speed - moved[k] / lasts);
         let mut more = Puff::new(blow.at, blow.wide);
         // Who brakes flies after the own jet, which still brings what it has.
-        more.mass = density * area * long(apart).max(0.2 * speed) * lasts;
+        let floor = if force > 0. { 0.2 * speed } else { speed };
+        more.mass = density * area * long(apart).max(floor) * lasts;
+        more.cargo = cargo.with_mass(cargo.mass() * lasts);
         more.push = blow.force.map(|f| f * lasts);
         more.heat = blow.heat * lasts;
         more.vapour = blow.vapour * lasts;
@@ -360,6 +554,9 @@ impl Row {
             if let Some(left) = &mut puff.fades {
                 let next = (*left - dt / HANDS).max(0.);
                 puff.dries = puff.dries.map(|dries| dries * next / left.max(1e-9));
+                puff.cargo = puff
+                    .cargo
+                    .with_mass(puff.cargo.mass() * next / left.max(1e-9));
                 *left = next;
                 continue;
             }
@@ -396,12 +593,24 @@ impl Row {
             for k in 0..3 {
                 puff.at[k] += puff.push[k] / puff.mass * dt;
             }
+            if let Cargo::Dust(_) = puff.cargo {
+                // Coarse dust falls relative to the rising air and settles.
+                puff.at[2] -= 0.1 * dt;
+                if puff.at[2] <= 0. {
+                    puff.cargo = Cargo::Dust(0.);
+                }
+            }
             puff.at[2] = puff.at[2].max(0.);
             puff.age += dt;
             let (warm, wet) = (puff.heat / (CP * puff.mass), puff.vapour / puff.mass);
             let full = holds(air.t, air.pressure);
             puff.dries = [1., air.humid.min(1.)]
                 .map(|humid| density * takes_up(air.t + warm, humid * full + wet, air.pressure));
+            if puff.cargo == Cargo::Passage {
+                // As in Bricks::deposit, move drops one radius in four
+                // seconds. The live wake resolves the lane before handoff.
+                puff.dries[0] += 5e-4 * density * (4. * speed / puff.wide).min(1.);
+            }
         }
     }
     /// Those that have come too close to each other are one from now on.
@@ -437,6 +646,92 @@ mod tests {
             gravity: STANDARD_GRAVITY,
         }
     }
+    #[test]
+    fn a_wide_smoke_column_stays_in_the_air_past_the_cell_handoff() {
+        let mut wakes = Wakes::default();
+        let source = Blow {
+            at: [0., 0., 40.],
+            wide: 350.,
+            heat: 2e10,
+            ..Blow::default()
+        };
+        wakes.gather(2., std::iter::once((source, Cargo::Smoke(1.))), fair);
+        wakes.live(2., fair);
+        wakes.feel(1., &[], fair);
+        wakes.live(5., fair);
+        let p = wakes.puffs().next().unwrap();
+        assert!(p.wide > WIDE && p.haze() > 0.);
+        assert_eq!(p.cargo.mass(), 2.);
+    }
+
+    #[test]
+    fn a_stationary_fire_rises_and_carries_smoke_separately_from_dust() {
+        for hz in [15, 60, 240] {
+            let dt = 1. / f64::from(hz);
+            let mut wakes = Wakes::default();
+            let fire = Blow {
+                at: [0., 0., 10.],
+                wide: 5.,
+                heat: 3e6,
+                ..Blow::default()
+            };
+            let soil = Blow {
+                force: [0., 0., 500.],
+                heat: 0.,
+                ..fire
+            };
+            for _ in 0..hz {
+                let inputs = [(fire, Cargo::Smoke(0.2)), (soil, Cargo::Dust(0.3))];
+                wakes.gather(dt, inputs.into_iter(), fair);
+                wakes.live(dt, fair);
+            }
+            assert!(wakes.valid());
+            let sum = |f: fn(&Puff) -> f64| wakes.puffs().map(f).sum::<f64>();
+            assert!((sum(|p| p.heat) - 3e6).abs() < 1e-6);
+            assert_eq!(sum(|p| p.vapour), 0.);
+            assert!((sum(|p| p.cargo.mass()) - 0.5).abs() < 1e-9);
+            assert!(
+                wakes
+                    .puffs()
+                    .any(|p| p.haze() > 0. && p.at[2] > 10. && p.dries[0] > 0.)
+            );
+            assert!(wakes.puffs().any(|p| p.haze() < 0. && p.at[2] > 10.));
+        }
+    }
+
+    #[test]
+    fn a_cold_passage_clears_a_lane_without_exhaust() {
+        let mut wakes = Wakes::default();
+        let dt = 1. / 60.;
+        // Follow the hull for four seconds, across 480 m of cloud.
+        for i in 0..240 {
+            let blow = Blow {
+                at: [f64::from(i) * 2., 0., 1500.],
+                force: [8e4, 0., 0.],
+                wide: 6.,
+                ..Blow::default()
+            };
+            wakes.gather(dt, std::iter::once((blow, Cargo::Passage)), fair);
+            wakes.live(dt, fair);
+        }
+        assert!(wakes.valid());
+        let lane = wakes.puffs().filter(|p| p.linked && p.dries[0] > 1e-4);
+        let distance = lane.map(|p| p.at[0]).collect::<Vec<_>>();
+        assert!(distance.len() >= 3, "{distance:?}");
+        assert!(
+            distance.last().unwrap() - distance[0] > 200.,
+            "{distance:?}"
+        );
+        assert!(
+            wakes
+                .puffs()
+                .all(|p| p.heat == 0. && p.vapour == 0. && p.haze() == 0.)
+        );
+        wakes.live(21., fair);
+        let push = wakes.spent(23.).map(|gust| gust.blow.force[0]).sum::<f64>();
+        assert!((push - 3.2e5).abs() < 1e-6);
+    }
+
     fn engine(at: [f64; 3], force: [f64; 3]) -> Blow {
         Blow {
             at,
@@ -446,6 +741,25 @@ mod tests {
             vapour: 0.,
         }
     }
+    #[test]
+    fn empty_exhaust_in_thin_air_can_resume() {
+        let mut wakes = Wakes::default();
+        let jet = engine([0., 0., 80_000.], [0., 0., -4e6]);
+        wakes.feel(0.1, &[jet], |_| Around {
+            pressure: 0.,
+            ..fair(0.)
+        });
+        wakes.live(0.1, fair);
+        assert_eq!(wakes.puffs().next().unwrap().mass, 0.);
+        assert!(wakes.valid());
+        let empty = wakes.rows[0].puffs[0];
+        wakes.rows[0].puffs.push(empty);
+        assert!(!wakes.valid());
+        wakes.rows[0].puffs.pop();
+        wakes.rows[0].puffs[0].heat = f64::NAN;
+        assert!(!wakes.valid());
+    }
+
     /// Flies up at a speed and blows down behind it.
     fn climb(speed: f64, blow: Blow, dt: f64, until: f64) -> Wakes {
         let mut wakes = Wakes::default();

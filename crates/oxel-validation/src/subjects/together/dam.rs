@@ -182,6 +182,11 @@ pub fn breached_dam(bench: &mut Bench) {
         highest / HIGH,
         0.1,
     );
+    // Open gap: early discharge in the plane dike (sand_dike). Removing
+    // Smart's 18% slope cap here lowered the crest left at 10 s from
+    // 85.15% to 80.09%. That extrapolates beyond his 20% tests on our
+    // 50% face. Schmocker (VAW 218, §5.3.7, fig. 5.31) found Nielsen
+    // closer after 10 s, but all laws missed the early bed load.
     for (what, got, t) in [("10 s", at_ten, 10.), ("20 s", at_twenty, 20.)] {
         // Sand of a fifth of a millimetre goes sooner than his of 2 mm. How much
         // sooner is our guess.

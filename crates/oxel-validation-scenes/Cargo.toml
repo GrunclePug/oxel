@@ -12,7 +12,7 @@ repository.workspace = true
 glam = { version = "0.33.12", features = ["bytemuck"] }
 rayon.workspace = true
 oxel-ground.workspace = true
-oxel-boat.workspace = true
+oxel-boat = { workspace = true, features = ["draw"] }
 oxel-bodies.workspace = true
 oxel-bolts.workspace = true
 oxel-cloth.workspace = true

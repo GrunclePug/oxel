@@ -90,6 +90,34 @@ fn check_device(lost: &OnceLock<String>) -> Result<()> {
 }
 
 impl Screen {
+    /// A swap chain for renderers that encode the final colours themselves.
+    /// Prefer a linear format so the hardware does not convert to sRGB twice.
+    pub fn linear(
+        window: Arc<Window>,
+        instance: &Instance,
+        adapter: &wgpu::Adapter,
+        device: &Device,
+        surface: Surface<'static>,
+    ) -> Result<(Self, wgpu::TextureFormat)> {
+        let size = window.inner_size();
+        let mut config = surface
+            .get_default_config(adapter, size.width.max(1), size.height.max(1))
+            .context("no suitable window format")?;
+        let caps = surface.get_capabilities(adapter);
+        if let Some(format) = caps.formats.into_iter().find(|f| {
+            matches!(
+                f,
+                wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
+            )
+        }) {
+            config.format = format;
+        }
+        config.present_mode = wgpu::PresentMode::Fifo;
+        config.desired_maximum_frame_latency = 2;
+        let format = config.format;
+        Ok((Self::new(window, instance, device, surface, config), format))
+    }
+
     pub fn new(
         window: Arc<Window>,
         instance: &Instance,

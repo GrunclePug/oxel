@@ -52,6 +52,10 @@ pub struct Kit<'a> {
     reason = "the names tell an implementer what each default leaves out"
 )]
 pub trait Actors {
+    /// Baked visibility for the occluders, when building a landscape.
+    fn access(&self) -> Option<&'static [u8]> {
+        None
+    }
     /// Build pipelines. Runs once and again for every style. On an error,
     /// for example from [`checked`](super::checked), keep the previous ones:
     /// the renderer then keeps its previous style too.
@@ -60,6 +64,8 @@ pub trait Actors {
     }
     /// Upload this frame's state.
     fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {}
+    /// Compute maps shared by the shadow, ray and raster passes, after `prepare`.
+    fn resolve(&mut self, cmd: &mut CommandEncoder, meter: &mut crate::Meter) {}
     /// Comes after `prepare` with the way from the scene to each shadow map, for
     /// those with so many parts that they leave out what a map does not see.
     fn light(&mut self, gpu: &Gpu, scene: &Scene<'_>, maps: &[Mat4; CASCADES]) {}
@@ -119,6 +125,11 @@ pub trait Actors {
     fn opaque(&self, pass: &mut RenderPass<'_>) {}
     /// Same opaque shapes writing [`super::GBUFFER_TARGETS`] and [`super::DEPTH`], 1 sample.
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {}
+    /// The crowd whose cut-outs can show a fraction of the sky behind them.
+    /// Forward this alongside `opaque_gbuffer` to keep fine edges in a single sample.
+    fn foliage(&mut self) -> Option<&mut crate::Crowd> {
+        None
+    }
     /// GPU totals of camera and shadow instances and triangles after picking.
     fn picked_totals(&self) -> Option<&Buffer> {
         None

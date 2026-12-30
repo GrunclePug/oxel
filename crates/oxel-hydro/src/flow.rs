@@ -11,6 +11,7 @@
 mod chunk;
 mod kernel;
 mod lift;
+pub mod snapshot;
 #[cfg(test)]
 mod speed;
 mod ties;
@@ -41,7 +42,19 @@ const DRAIN: f64 = 0.9;
 const FASTEST: f64 = 15.;
 
 /// Where a chunk is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub struct Place {
     /// Its cells are 2^level times as wide as the finest ones.
     pub level: u8,
@@ -50,7 +63,7 @@ pub struct Place {
 }
 
 /// Cells of a chunk, one bit each, in rows along X.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cells(pub [u16; SIDE]);
 impl Cells {
     pub const ALL: Self = Self([u16::MAX; SIDE]);
@@ -71,7 +84,7 @@ impl Cells {
 /// was read there.
 pub type Body = (f64, Option<f64>);
 /// Push of the water on what stands in it, over one face in one step.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Press {
     /// The cell behind the face, counted in cells of the finer side.
     pub level: u8,
@@ -134,7 +147,8 @@ pub struct Flow {
     presses: Vec<Press>,
     /// Bodies stand in the water somewhere.
     crowded: bool,
-    /// Whether the bed brakes a steady current here. Waves lose to it anyway.
+    /// Whether bed friction slows the currents. Shallow channels also
+    /// mix momentum laterally. Dispersive waves lose energy by breaking.
     pub brakes: bool,
     /// Whether each wave has the speed of its length and breaks where it is too
     /// steep. Without it every wave runs as a long one does. Bodies do not feel this
@@ -189,7 +203,7 @@ struct Lists {
     works: usize,
 }
 /// What the water did, to see what it costs.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Done {
     /// Cells solved, once for each step.
     pub cells: u64,
@@ -511,10 +525,24 @@ impl Flow {
             ties: &self.ties,
             kernel: self.kernel,
             waves: self.waves,
+            // The straight-channel exchange law needs a mean current.
+            // With dispersion the instantaneous speed includes orbital
+            // motion. Applying that law to it damps the surf and drift.
+            shear: self.brakes && !self.waves,
         };
-        crew.each(turns, |turn| turn.work(world, None));
-        if self.crowded {
-            press(world, &turns[..self.list.works], &mut self.presses);
+        // Each owner knows the water on both sides of all its faces
+        // now. Collect their impulses in the same order on any crew.
+        let crowded = self.crowded;
+        crew.each(turns, |turn| {
+            turn.work(world, None);
+            if crowded && turn.works {
+                press(world, turn);
+            }
+        });
+        if crowded {
+            for turn in &mut turns[..self.list.works] {
+                self.presses.append(&mut turn.out.presses);
+            }
         }
         let (outs, at) = (&mut self.outs, &self.list.turn);
         outs.resize_with(outs.len().max(turns.len()), Out::default);
@@ -685,57 +713,57 @@ impl Flow {
 }
 
 /// Work out how the water presses on bodies, for as long as the faces run.
-fn press(world: &World, turns: &[Turn], presses: &mut Vec<Press>) {
-    for work in turns {
-        let (me, ties) = (world.chunk(work.slot), &world.ties[work.slot as usize]);
-        let width = me.width(world.cell);
-        let corner = me.place.key.map(|k| k * SIDE as i128);
-        let mut face = |axis: usize, f: usize, front: Standing, back: Standing, time: f64| {
-            let (push, moment) = crate::standing_pressure(&front, &back);
-            if push == 0. && moment == 0. {
-                return;
-            }
-            let long = SIDE + 1 - axis;
-            presses.push(Press {
-                level: me.place.level,
-                cell: [
-                    corner[0] + (f % long) as i128,
-                    corner[1] + (f / long) as i128,
-                ],
-                axis,
-                push: [push, moment].map(|p| p * width * time),
-                bodies: [front.body, back.body],
-            });
-        };
-        for axis in 0..2 {
-            if let Some(bodies) = me.bodies.as_ref().filter(|_| work.due.is_some()) {
-                for f in 0..FACES {
-                    let [Some(front), Some(back)] = ties::beside(axis, f) else {
-                        continue;
-                    };
-                    let stands = bodies[front].0 != 0. || bodies[back].0 != 0.;
-                    if stands && me.mine.has(front) && me.mine.has(back) {
-                        face(axis, f, me.standing(front), me.standing(back), work.dt);
-                    }
-                }
-            }
-            for (link, open) in ties
-                .links
-                .iter()
-                .zip(&work.out.links)
-                .filter(|(_, open)| **open > 0.)
-            {
-                let other = world.chunk(link.slot);
-                if me.bodies.is_none() && other.bodies.is_none() {
+fn press(world: &World, work: &mut Turn) {
+    let presses = &mut work.out.presses;
+    debug_assert!(presses.is_empty());
+    let (me, ties) = (world.chunk(work.slot), &world.ties[work.slot as usize]);
+    let width = me.width(world.cell);
+    let corner = me.place.key.map(|k| k * SIDE as i128);
+    let mut face = |axis: usize, f: usize, front: Standing, back: Standing, time: f64| {
+        let (push, moment) = crate::standing_pressure(&front, &back);
+        if push == 0. && moment == 0. {
+            return;
+        }
+        let long = SIDE + 1 - axis;
+        presses.push(Press {
+            level: me.place.level,
+            cell: [
+                corner[0] + (f % long) as i128,
+                corner[1] + (f / long) as i128,
+            ],
+            axis,
+            push: [push, moment].map(|p| p * width * time),
+            bodies: [front.body, back.body],
+        });
+    };
+    for axis in 0..2 {
+        if let Some(bodies) = me.bodies.as_ref().filter(|_| work.due.is_some()) {
+            for f in 0..FACES {
+                let [Some(front), Some(back)] = ties::beside(axis, f) else {
                     continue;
+                };
+                let stands = bodies[front].0 != 0. || bodies[back].0 != 0.;
+                if stands && me.mine.has(front) && me.mine.has(back) {
+                    face(axis, f, me.standing(front), me.standing(back), work.dt);
                 }
-                for tie in &link.faces[axis] {
-                    let f = usize::from(tie.face);
-                    let own = ties::beside(axis, f)[usize::from(!tie.behind)].expect("it is mine");
-                    let (own, it) = (me.standing(own), other.standing(usize::from(tie.cell)));
-                    let (front, back) = if tie.behind { (own, it) } else { (it, own) };
-                    face(axis, f, front, back, *open);
-                }
+            }
+        }
+        for (link, open) in ties
+            .links
+            .iter()
+            .zip(&work.out.links)
+            .filter(|(_, open)| **open > 0.)
+        {
+            let other = world.chunk(link.slot);
+            if me.bodies.is_none() && other.bodies.is_none() {
+                continue;
+            }
+            for tie in &link.faces[axis] {
+                let f = usize::from(tie.face);
+                let own = ties::beside(axis, f)[usize::from(!tie.behind)].expect("it is mine");
+                let (own, it) = (me.standing(own), other.standing(usize::from(tie.cell)));
+                let (front, back) = if tie.behind { (own, it) } else { (it, own) };
+                face(axis, f, front, back, *open);
             }
         }
     }

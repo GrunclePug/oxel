@@ -1,6 +1,6 @@
 //! What pulls on the tree at the end of the cable, and what gives way.
 use super::*;
-use crate::woods::Line;
+use oxel_plants::woods::Line;
 
 impl Hud {
     pub(super) fn cable(ui: &Ui, line: &Line, right: f32, bottom: f32) {

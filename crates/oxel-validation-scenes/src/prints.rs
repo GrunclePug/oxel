@@ -23,15 +23,20 @@ impl Bed {
     /// from the middle of what will touch the ground.
     pub fn carve(mut self, depth: impl Fn(f64) -> f64) -> Self {
         let (around, across) = (self.pad.around, self.pad.across);
-        for (k, cell) in self.pad.cells.iter_mut().enumerate() {
-            let turn = ((k / across) as f64 + 0.5) / around as f64 - 0.5;
-            cell.recess_m =
-                depth(turn * std::f64::consts::TAU * oxel_vehicle::rigid::RADIUS) as f32;
-            cell.depth_m = 0.;
-        }
-        // Or it goes on printing what it printed before.
-        self.pad.revision += 1;
-        self.pad.sector_revision.fill(self.pad.revision);
+        self.pad.cells = self
+            .pad
+            .cells
+            .iter()
+            .enumerate()
+            .map(|(k, cell)| {
+                let turn = ((k / across) as f64 + 0.5) / around as f64 - 0.5;
+                oxel_ground::TreadCell {
+                    recess_m: depth(turn * std::f64::consts::TAU * oxel_vehicle::rigid::RADIUS)
+                        as f32,
+                    ..*cell
+                }
+            })
+            .collect();
         self
     }
     /// Press the pad down, half a metre long and turned by some radians, and
@@ -41,6 +46,11 @@ impl Bed {
         self.wait(0.5);
     }
     pub fn press_at(&mut self, at: Location, turn: f64) {
+        self.press_pad(0, at, turn);
+    }
+    /// Give each physical pad its own contact history. A groove carved
+    /// into a copy of a tyre does not change the name of its casting.
+    pub(crate) fn press_pad(&mut self, slot: usize, at: Location, turn: f64) {
         let load = 6000.;
         let (length, width) = (0.5, oxel_vehicle::rigid::WIDTH);
         let pad = &self.pad;
@@ -48,7 +58,7 @@ impl Bed {
             let [x, _, z] = at.relative_to(origin);
             ground.roll(
                 Contact {
-                    wheel: Some(0),
+                    wheel: Some(slot),
                     point: [x, ground.sample(x, z).height, z],
                     normal: [0., 1., 0.],
                     forward: [turn.sin(), 0., turn.cos()],
@@ -62,7 +72,8 @@ impl Bed {
                 },
                 Rolling {
                     patch_angle: std::f64::consts::PI,
-                    coverage: 1.,
+                    // Both pads are clean. Filled grooves would leave a smooth band.
+                    coverage: 0.,
                     ..Rolling::default()
                 },
                 Some(pad),

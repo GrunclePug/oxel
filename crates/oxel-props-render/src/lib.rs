@@ -1,10 +1,10 @@
 //! Draws all things of `oxel-props` on the graphics card for `oxel-ground-render`.
 mod cut;
-mod finish;
+pub mod finish;
 mod show;
 
 pub use oxel_props::Settings;
-pub use show::Props;
+pub use show::{Props, detail_pixels};
 
 #[cfg(test)]
 mod tests {

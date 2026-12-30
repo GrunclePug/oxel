@@ -1,7 +1,7 @@
 //! What a jet leaves in wind-relative air. Only recently stirred cubes have
 //! individual cells. Each cube keeps its totals even while its cells are in use.
 mod payload;
-use super::{Blow, Gust, Habit, VAPORISE, Wakes};
+use super::{Blow, Cargo, Gust, Habit, VAPORISE, Wakes};
 use crate::outlook::Clouds;
 pub use payload::Amounts;
 use std::sync::Arc;
@@ -14,7 +14,9 @@ pub struct Changes {
     /// Distinct even for two worlds restored with the same seed and revision.
     pub source: Arc<()>,
     pub bricks: Arc<Bricks>,
-    clock: f64,
+    // East and north travelled (m), followed by the sky clock (s).
+    stamp: [f64; 3],
+    offset: [f64; 3],
 }
 
 impl Changes {
@@ -23,20 +25,79 @@ impl Changes {
             wakes: Wakes::default(),
             source: Arc::new(()),
             bricks: Arc::new(Bricks::new(RAM)),
-            clock,
+            stamp: [0., 0., clock],
+            offset: [0.; 3],
         }
+    }
+
+    /// Wind chart at the last simulation tick, including the map origin.
+    pub fn stamp(&self) -> [f64; 3] {
+        self.stamp
+    }
+
+    /// Reopen in a world whose weather clock may have started over.
+    pub fn resume(stamp: [f64; 3], wakes: Wakes, sky: &Clouds) -> Option<Self> {
+        if !stamp.into_iter().all(f64::is_finite) || !wakes.valid() {
+            return None;
+        }
+        let mut air = Self::new(stamp[2]);
+        air.wakes = wakes;
+        air.stamp = stamp;
+        air.anchor(sky);
+        air.offset.into_iter().all(f64::is_finite).then_some(air)
+    }
+
+    /// A forecast can arrive after the world has opened under temporary weather.
+    pub fn anchor(&mut self, sky: &Clouds) {
+        let [east, north] = sky.pattern.moved();
+        self.offset = [
+            self.stamp[0] - east,
+            self.stamp[1] - north,
+            self.stamp[2] - sky.pattern.age(),
+        ];
+    }
+
+    /// Apply once to a fresh weather sample, before locating jets or the view.
+    pub fn align(&self, sky: &mut Clouds) {
+        let [east, north, seconds] = self.offset;
+        sky.pattern.shift([east, north]);
+        sky.pattern.drift([0.; 2], seconds);
     }
 
     /// All engines of one tick. Neither seeing a cube nor loading a finer
     /// picture of it can stir it, age it or change what another player sees.
     pub fn step(&mut self, clouds: &Clouds, habit: &Habit, seconds: f64, blows: &[Blow]) {
+        self.stir(
+            clouds,
+            habit,
+            seconds,
+            blows.iter().map(|&b| (b, Cargo::Exhaust)),
+        );
+    }
+
+    /// All sources for this tick, in one wind chart. Only engine exhaust
+    /// can be combined before mixing, since the others carry different loads.
+    pub fn stir(
+        &mut self,
+        clouds: &Clouds,
+        habit: &Habit,
+        seconds: f64,
+        sources: impl Iterator<Item = (Blow, Cargo)>,
+    ) {
         let clock = clouds.pattern.age();
-        let passed = clock - self.clock;
-        self.clock = clock;
+        let mut passed = clock - self.stamp[2];
+        // Subtracting the new origin and adding it back can round down.
+        // A paused forecast must not hand every live puff to the cubes.
+        let error = 2. * f64::EPSILON * self.offset[2].abs().max(clock.abs());
+        if passed < 0. && passed >= -error {
+            passed = 0.;
+        }
+        let [east, north] = clouds.pattern.moved();
+        self.stamp = [east, north, clock];
         let order = clouds.order();
         let around = |z| order.around(habit, z);
         if passed > 0. {
-            self.wakes.feel(seconds, blows, around);
+            self.wakes.gather(seconds, sources, around);
         }
         self.wakes.live(passed, around);
         for jet in self.wakes.spent(clock) {
@@ -441,6 +502,25 @@ mod tests {
             }
         }
         sum
+    }
+
+    #[test]
+    fn a_paused_reload_keeps_live_puffs_across_clock_rounding() {
+        let mut sky = Clouds::default();
+        sky.pattern.drift([0.; 2], 0.1);
+        let mut air = Changes::new(0.);
+        let mut jet = gust([0., 0., 2000.]).blow;
+        jet.force = [0., 0., -4e6];
+        air.step(&sky, &Habit::default(), 0.1, &[jet]);
+        assert!(air.wakes.puffs().next().is_some());
+        sky.pattern.drift([0.; 2], 0.9);
+        let mut loaded = Changes::resume(air.stamp(), air.wakes.clone(), &sky).unwrap();
+        loaded.align(&mut sky);
+        assert!(sky.pattern.age() < air.stamp()[2]);
+        loaded.step(&sky, &Habit::default(), 0., &[]);
+        assert!(air.wakes.puffs().eq(loaded.wakes.puffs()));
+        sky.pattern.drift([0.; 2], -f64::MAX);
+        assert!(Changes::resume([0., 0., f64::MAX], air.wakes, &sky).is_none());
     }
 
     #[test]

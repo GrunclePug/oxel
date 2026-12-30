@@ -22,6 +22,7 @@ const SPARSE: usize = 4;
 pub(crate) struct News {
     changed: Vec<Changed>,
     tiles: Vec<Tile>,
+    coasting: Vec<Key>,
 }
 
 /// A tile that has changed, with all that every level asks of it.
@@ -125,6 +126,7 @@ impl StampIndex {
         News {
             mut changed,
             mut tiles,
+            mut coasting,
         }: News,
     ) -> News {
         self.changed(
@@ -151,7 +153,20 @@ impl StampIndex {
             t.wide = shapes_near(map, t.key);
             t.cells = self.cells(t.key, last);
         });
-        News { changed, tiles }
+        // Bed drag changes the sampled velocity even when no stored
+        // column was edited. Leave the physics and the terrain asleep.
+        coasting.clear();
+        if since < map.serial && !map.drifts.is_empty() {
+            map.drifts
+                .within([x[0] >> 4, z[0] >> 4], [x[1] >> 4, z[1] >> 4], |k| {
+                    coasting.push(k)
+                });
+        }
+        News {
+            changed,
+            tiles,
+            coasting,
+        }
     }
 }
 impl News {
@@ -169,6 +184,24 @@ impl News {
                 None => between_cells(index, t, since, asks),
                 Some(level) if level < SPARSE => on_cells(index, t, since, level, asks),
                 Some(level) => far_apart(index, t, since, level, asks),
+            }
+        }
+        if since < index.serial() {
+            // At cell centres velocity is local. Between centres the
+            // four enclosing cells contribute to the interpolation.
+            let by = grid.finer.saturating_sub(grid.level);
+            for &key in self.coasting.iter().filter(|&&k| near(k)) {
+                asks.square(
+                    key.map(|k| {
+                        let first = k * ALL;
+                        if by == 0 {
+                            places(&grid, [first, first + ALL - 1])
+                        } else {
+                            [((first - 1) << by) + 1, ((first + ALL) << by) - 1]
+                        }
+                    }),
+                    WATER,
+                );
             }
         }
         let (paint, serial) = index.paint();
@@ -268,6 +301,16 @@ fn far_apart(index: &StampIndex, t: &Tile, since: u64, level: usize, asks: &mut 
         return;
     }
     let [_, solid] = t.cells(index, since);
+    if index.stored {
+        // A vertex averages all edited ground in its half-open square,
+        // including cuts that touch none of the usual sample locations.
+        let half = 1_i128 << (level - 1);
+        asks.square(
+            t.key
+                .map(|k| over([k * ALL - half + 1, k * ALL + ALL - 1 + half], level)),
+            GROUND,
+        );
+    }
     // Which place reads the tile from so many cells away, and which of its cells.
     let from = |axis: usize, away: i128| {
         let first = t.key[axis] * ALL;

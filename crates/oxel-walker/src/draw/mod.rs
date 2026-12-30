@@ -13,7 +13,7 @@ mod asset;
 mod coat;
 mod skin;
 
-use crate::skeleton::{JOINTS, PERSON, Placed, Pose};
+use crate::skeleton::{JOINTS, Joint, PERSON, Placed, Pose};
 use anyhow::Result;
 use asset::{Asset, Kind, Mesh, Point};
 use bytemuck::{Pod, Zeroable};
@@ -33,6 +33,139 @@ pub const CREDIT: &str = include_str!("../../assets/ATTRIBUTION.md");
 
 /// Hairs of the beard are drawn until a pixel is wider than this at the person, metres.
 const HAIRS_M: f32 = 0.0028;
+
+/// Rigid anatomical segments of the person mesh, in the order used by [`segments`].
+pub const SEGMENTS: [Joint; 15] = [
+    Joint::FootL,
+    Joint::FootR,
+    Joint::ShinL,
+    Joint::ShinR,
+    Joint::ThighL,
+    Joint::ThighR,
+    Joint::Pelvis,
+    Joint::Chest,
+    Joint::UpperArmL,
+    Joint::UpperArmR,
+    Joint::ForearmL,
+    Joint::ForearmR,
+    Joint::HandL,
+    Joint::HandR,
+    Joint::Head,
+];
+
+/// One bone-local piece of the person's outer surface, for surface coats.
+#[derive(Clone, Debug)]
+pub struct Segment {
+    pub joint: Joint,
+    pub boot: bool,
+    pub head: bool,
+    pub corners: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
+fn bucket(joint: usize) -> usize {
+    use Joint::*;
+    match joint {
+        j if j == FootL as usize || j == ToesL as usize => 0,
+        j if j == FootR as usize || j == ToesR as usize => 1,
+        j if j == ShinL as usize => 2,
+        j if j == ShinR as usize => 3,
+        j if j == ThighL as usize => 4,
+        j if j == ThighR as usize => 5,
+        j if j == Pelvis as usize || j == Spine as usize => 6,
+        j if j == Chest as usize
+            || j == ClavicleL as usize
+            || j == ClavicleR as usize
+            || j == Neck as usize =>
+        {
+            7
+        }
+        j if j == UpperArmL as usize => 8,
+        j if j == UpperArmR as usize => 9,
+        j if j == ForearmL as usize => 10,
+        j if j == ForearmR as usize => 11,
+        j if j == HandL as usize => 12,
+        j if j == HandR as usize => 13,
+        j if j == Head as usize => 14,
+        // Finger joints alternate L (odd index >= 21) and R (even index >= 22).
+        j if j >= Thumb1L as usize && j % 2 == 1 => 12,
+        j if j >= Thumb1L as usize => 13,
+        _ => 7,
+    }
+}
+
+/// Extract the 15 bone-local anatomical segments of the default person mesh for surface coats.
+pub fn segments() -> Result<Vec<Segment>> {
+    let asset = Asset::read(asset::PERSON)?;
+    let mut out: Vec<Segment> = SEGMENTS
+        .iter()
+        .enumerate()
+        .map(|(i, &joint)| Segment {
+            joint,
+            boot: i < 2,
+            head: i == 14,
+            corners: vec![],
+            normals: vec![],
+            triangles: vec![],
+        })
+        .collect();
+    let mut maps: Vec<HashMap<u32, u32>> = (0..SEGMENTS.len()).map(|_| HashMap::new()).collect();
+    let scale = 1. / f32::from(i16::MAX);
+    for part in &asset.middle.parts {
+        if !matches!(part.kind, Kind::Body | Kind::Head) {
+            continue;
+        }
+        let range = part.indices.start as usize..part.indices.end as usize;
+        for tri in asset.indices[range].as_chunks::<3>().0 {
+            let group = if part.kind == Kind::Head {
+                14
+            } else {
+                let mut sums = [0u32; 15];
+                for &vi in tri {
+                    let pt = &asset.points[vi as usize];
+                    for set in 0..2 {
+                        for k in 0..4 {
+                            let w = u32::from(pt.weights[set][k]);
+                            if w > 0 {
+                                sums[bucket(usize::from(pt.joints[set][k]))] += w;
+                            }
+                        }
+                    }
+                }
+                sums.iter()
+                    .enumerate()
+                    .max_by_key(|&(_, &w)| w)
+                    .map_or(7, |(i, _)| i)
+            };
+            let head = asset.heads[SEGMENTS[group] as usize];
+            let seg = &mut out[group];
+            let map = &mut maps[group];
+            let local_tri = tri.map(|vi| {
+                *map.entry(vi).or_insert_with(|| {
+                    let pt = &asset.points[vi as usize];
+                    let pos = [
+                        pt.position[0] - head[0],
+                        pt.position[1] - head[1],
+                        pt.position[2] - head[2],
+                    ];
+                    let n = Vec3::new(
+                        f32::from(pt.normal[0]) * scale,
+                        f32::from(pt.normal[1]) * scale,
+                        f32::from(pt.normal[2]) * scale,
+                    )
+                    .normalize_or(Vec3::Y);
+                    let idx = seg.corners.len() as u32;
+                    seg.corners.push(pos);
+                    seg.normals.push(n.to_array());
+                    idx
+                })
+            });
+            seg.triangles.push(local_tri);
+        }
+    }
+    Ok(out)
+}
 /// The same for the fine mesh and for the middle one.
 const LEVELS_M: [f32; 2] = [0.0065, 0.022];
 /// They come back once a pixel is narrower than this part of that, or whoever stands right
@@ -445,12 +578,7 @@ impl Actors for Figure {
         }
         let d = &kit.gpu.device;
         let code = [kit.prelude, include_str!("figure.wgsl"), &skin::shape()].join("\n");
-        let module = checked(kit.gpu, "People", || {
-            d.create_shader_module(ShaderModuleDescriptor {
-                label: Some("People"),
-                source: ShaderSource::Wgsl(code.into()),
-            })
-        })?;
+        let module = checked(kit.gpu, "People", || Gpu::shader(d, "People", &[&code]))?;
         let points = [Some(VertexBufferLayout {
             array_stride: size_of::<Point>() as u64,
             step_mode: VertexStepMode::Vertex,
@@ -475,56 +603,59 @@ impl Actors for Figure {
                     write_mask: ColorWrites::ALL,
                 })
             });
-            d.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&d.create_pipeline_layout(&PipelineLayoutDescriptor {
+            Gpu::render_pipeline(
+                d,
+                &RenderPipelineDescriptor {
                     label: Some(label),
-                    bind_group_layouts: &[Some(scene), Some(&self.layout)],
-                    immediate_size: 0,
-                })),
-                vertex: VertexState {
-                    module: &module,
-                    entry_point: Some(vertex),
-                    buffers: if shadow || flat { &points } else { &[] },
-                    compilation_options: Default::default(),
-                },
-                primitive: PrimitiveState::default(),
-                depth_stencil: Some(DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: Some(shadow || flat),
-                    depth_compare: Some(if shadow {
-                        CompareFunction::LessEqual
-                    } else {
-                        CompareFunction::GreaterEqual
+                    layout: Some(&d.create_pipeline_layout(&PipelineLayoutDescriptor {
+                        label: Some(label),
+                        bind_group_layouts: &[Some(scene), Some(&self.layout)],
+                        immediate_size: 0,
+                    })),
+                    vertex: VertexState {
+                        module: &module,
+                        entry_point: Some(vertex),
+                        buffers: if shadow || flat { &points } else { &[] },
+                        compilation_options: Default::default(),
+                    },
+                    primitive: PrimitiveState::default(),
+                    depth_stencil: Some(DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(shadow || flat),
+                        depth_compare: Some(if shadow {
+                            CompareFunction::LessEqual
+                        } else {
+                            CompareFunction::GreaterEqual
+                        }),
+                        stencil: Default::default(),
+                        bias: if shadow {
+                            DepthBiasState {
+                                constant: 2,
+                                slope_scale: 1.6,
+                                clamp: 0.,
+                            }
+                        } else {
+                            DepthBiasState::default()
+                        },
                     }),
-                    stencil: Default::default(),
-                    bias: if shadow {
-                        DepthBiasState {
-                            constant: 2,
-                            slope_scale: 1.6,
-                            clamp: 0.,
-                        }
-                    } else {
-                        DepthBiasState::default()
+                    multisample: MultisampleState {
+                        count: if flat && !gbuf { SAMPLES } else { 1 },
+                        ..Default::default()
                     },
-                }),
-                multisample: MultisampleState {
-                    count: if flat && !gbuf { SAMPLES } else { 1 },
-                    ..Default::default()
+                    fragment: fragment.map(|entry| FragmentState {
+                        module: &module,
+                        entry_point: Some(entry),
+                        targets: if gbuf {
+                            &GBUFFER_TARGETS
+                        } else {
+                            targets.as_slice()
+                        },
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                fragment: fragment.map(|entry| FragmentState {
-                    module: &module,
-                    entry_point: Some(entry),
-                    targets: if gbuf {
-                        &GBUFFER_TARGETS
-                    } else {
-                        targets.as_slice()
-                    },
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            )
         };
         let darken = BlendState {
             color: BlendComponent {
@@ -610,18 +741,21 @@ impl Actors for Figure {
                     label: Some("Skin"),
                     entries: &[buffer(0, true), buffer(1, false)],
                 });
-                let pipeline = d.create_compute_pipeline(&ComputePipelineDescriptor {
-                    label: Some("Skin for rays"),
-                    layout: Some(&d.create_pipeline_layout(&PipelineLayoutDescriptor {
+                let pipeline = Gpu::compute_pipeline(
+                    d,
+                    &ComputePipelineDescriptor {
                         label: Some("Skin for rays"),
-                        bind_group_layouts: &[None, Some(&self.layout), Some(&layout)],
-                        immediate_size: 0,
-                    })),
-                    module: &module,
-                    entry_point: Some("figure_skin_cs"),
-                    compilation_options: Default::default(),
-                    cache: None,
-                });
+                        layout: Some(&d.create_pipeline_layout(&PipelineLayoutDescriptor {
+                            label: Some("Skin for rays"),
+                            bind_group_layouts: &[None, Some(&self.layout), Some(&layout)],
+                            immediate_size: 0,
+                        })),
+                        module: &module,
+                        entry_point: Some("figure_skin_cs"),
+                        compilation_options: Default::default(),
+                        cache: None,
+                    },
+                );
                 (pipeline, layout)
             }),
         })?);

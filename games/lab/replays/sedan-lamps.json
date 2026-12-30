@@ -1,0 +1,7 @@
+[
+  {"tick":0,"craft":"sedan","sky":{"hour":22,"pace":1},"watch":{"beside":[-3.4,1.2,5.6]}},
+  {"tick":60,"watch":null,"camera":"cab"},
+  {"tick":120,"camera":"behind","watch":{"beside":[1.9,0.95,-4.6]}},
+  {"tick":150,"brake":true},
+  {"tick":210,"brake":false}
+]

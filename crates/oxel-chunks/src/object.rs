@@ -33,6 +33,16 @@ impl PartialOrd for Band {
     }
 }
 
+/// A band's net change between two roots. The digests name `Object::Values`.
+/// An absent band takes its value from the generator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BandChange {
+    pub address: Address,
+    pub band: Band,
+    pub before: Option<Digest>,
+    pub after: Option<Digest>,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Edit<'a> {
     pub address: Address,

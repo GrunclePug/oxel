@@ -5,21 +5,22 @@ mod bay;
 mod firs;
 mod grounds;
 pub mod lake;
-mod lakeside;
-mod noise;
+pub(crate) mod lakeside;
+use oxel_server::grounds::noise;
 mod shore;
 mod snow;
 mod strips;
 mod valley;
 
+use crate::craft::Card;
 pub use crate::craft::poles::Pole;
-use crate::{craft::Card, woods::Plan};
 use anyhow::{Result, bail};
 use egui::Color32;
-use oxel_divide::{Scenario, open};
+use oxel_divide::{Scenario, open, season};
 use oxel_ground::{CELL, Column, Domain, Geology, Location, Wind};
-use oxel_ground_render::{Mark, Sun};
+use oxel_ground_render::{Mark, Sun, WaterKind};
 use oxel_planet::places::{PLACES, Place, planet};
+use oxel_plants::woods::Plan;
 pub use oxel_props as things;
 pub use oxel_roads_render as road;
 use oxel_validation_scenes::{Show, scene::Stand};
@@ -34,11 +35,13 @@ pub struct Map {
     pub wind: Wind,
     /// Where on Earth the weather passes that a player may ask for.
     pub climate: Climate,
+    /// Optical body-of-water class for lakes, rivers, and coasts on this map.
+    pub water: WaterKind,
     /// The pickup's paint, linear.
     pub paint: [f32; 3],
     /// Of the emblem in the panel.
     pub colour: Color32,
-    build: fn(&Site, u32) -> Domain,
+    build: fn(&Site, u32, oxel_planet::tuning::Covering) -> Domain,
     /// What grows there.
     pub woods: fn(&Site) -> Option<&'static Plan>,
     /// Whether places have names to show, such as the kind of their snow.
@@ -56,11 +59,23 @@ pub struct Climate {
     latitude: f64,
     longitude: f64,
     height: f64,
-    /// Days since New Year. Where a map brings its own snow, no day of the weeks
-    /// around it is so warm that the snow would go.
+    north: f64,
+    /// Days since New Year.
     pub day: f64,
 }
 impl Climate {
+    /// Even with the clock stopped, place the sun on its path for this day.
+    fn sunlight(&self, local_seconds: f64) -> Sun {
+        use oxel_ground::sky::planet::EARTH;
+        let season = EARTH.season(self.day * EARTH.day);
+        let sun = EARTH.stands(self.latitude, season, local_seconds / EARTH.day);
+        let [x, up, z] = self.site().axes(sun.at);
+        sky(
+            x.atan2(z).to_degrees() as f32,
+            up.asin().to_degrees() as f32,
+        )
+    }
+
     pub fn site(&self) -> oxel_ground::sky::Site {
         let Self {
             latitude,
@@ -72,7 +87,7 @@ impl Climate {
             latitude,
             longitude,
             height,
-            ..Default::default()
+            north: self.north,
         }
     }
 }
@@ -133,7 +148,8 @@ const DIVIDE: [Site; 6] = [
     site(
         "route",
         "Field route",
-        &[berth("crate", [-6.5, 4.], FRAC_PI_2)],
+        // On level snow, where the first crate can slide towards the track.
+        &[berth("crate", [-9.5, 4.], FRAC_PI_2)],
     ),
     survey("bog", "Mud bog", Scenario::MudBog),
     survey("coast", "Sandcastle coast", Scenario::SandcastleCoast),
@@ -211,12 +227,14 @@ const fn climate([latitude, longitude, height]: [f64; 3], day: f64) -> Climate {
         latitude,
         longitude,
         height,
+        north: std::f64::consts::PI,
         day,
     }
 }
 const LAKE_AIR: f64 = 17.;
 
 /// Whoever left these in the car park has gone for a walk, with the keys in them.
+const SEDAN: Berth = berth("sedan", [11.4, -9.7], 1.6);
 const RALLY: Berth = berth("rally", [11.4, -12.6], 1.6);
 const MOTORCYCLE: Berth = berth("motorcycle", [12., -15.2], 1.3);
 const BUGGY: Berth = berth("buggy", [-11.4, -5.8], 1.54);
@@ -231,8 +249,11 @@ const LAKE: [Site; 8] = [
             // Allow for a six-engine refit in place. The outer cowling
             // reaches 2.05 m from centre and the timber face is at x = 1.5.
             berth("boat", [3.75, 8.], 0.),
+            // At the deep end of the beach jetty, clear of the launch's way out.
+            berth("skiff", [34.24, 37.], 0.),
             berth("crate", [-11., 21.], 0.5),
             RALLY,
+            SEDAN,
             MOTORCYCLE,
             BUGGY,
             SIXWHEELER,
@@ -244,6 +265,7 @@ const LAKE: [Site; 8] = [
         &[
             berth("pickup", [64., 2.], 0.),
             RALLY,
+            SEDAN,
             MOTORCYCLE,
             BUGGY,
             SIXWHEELER,
@@ -255,6 +277,7 @@ const LAKE: [Site; 8] = [
         &[
             berth("pickup", [2., -54.5], 1.57),
             RALLY,
+            SEDAN,
             MOTORCYCLE,
             BUGGY,
             SIXWHEELER,
@@ -333,18 +356,23 @@ const GROUNDS: [Site; 6] = [
 /// The first is where the lab starts. Each has a usual day there, and the wind
 /// stands where it shows the dust.
 pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
+    let divide = Climate {
+        north: 0.,
+        ..climate(season::SITE, season::DAY)
+    };
     vec![
         Map {
             key: "divide",
             label: "Divide",
             sites: Vec::from(DIVIDE),
-            sun: sky(81., 27.),
-            temperature: -2.,
+            sun: divide.sunlight(17. * crate::tuning::HOUR.one),
+            temperature: season::temperature(),
             wind: wind(4., 1.9, 0.01),
-            climate: climate([39.6, -105.9, 2600.], 25.),
+            climate: divide,
+            water: WaterKind::Muddy,
             paint: [0.52, 0.075, 0.03],
             colour: Color32::from_rgb(139, 224, 193),
-            build: |site, seed| match site.scenario {
+            build: |site, seed, _| match site.scenario {
                 Scenario::ProvingGround => valley::world(seed),
                 other => open(other, seed),
             },
@@ -368,9 +396,10 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             temperature: LAKE_AIR,
             wind: wind(3., 0.9, 0.003),
             climate: climate([57., 14., 200.], 190.),
+            water: WaterKind::HumicForest,
             paint: [0.62, 0.6, 0.52],
             colour: Color32::from_rgb(112, 169, 245),
-            build: lake::world,
+            build: |site, seed, _| lake::world(site, seed),
             woods: |_| Some(&shore::PLAN),
             name: None,
             poles: Vec::new,
@@ -385,9 +414,10 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             temperature: grounds::AIR,
             wind: wind(3., 1.2, 0.005),
             climate: climate([38., -110., 1500.], 130.),
+            water: WaterKind::Muddy,
             paint: [0.093, 0.31, 0.342],
             colour: Color32::from_rgb(255, 151, 83),
-            build: grounds::world,
+            build: |site, seed, _| grounds::world(site, seed),
             woods: |_| None,
             name: Some(grounds::name),
             poles: grounds::poles,
@@ -402,9 +432,10 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             temperature: snow::AIR,
             wind: wind(2.5, 1.2, 0.002),
             climate: climate([46., 8., 1800.], 20.),
+            water: WaterKind::HumicForest,
             paint: [0.62, 0.17, 0.036],
             colour: Color32::from_rgb(204, 226, 240),
-            build: snow::world,
+            build: |site, seed, _| snow::world(site, seed),
             woods: |_| Some(&firs::PLAN),
             name: Some(snow::name),
             poles: snow::poles,
@@ -419,12 +450,14 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             temperature: 21.,
             wind: wind(4., 2.6, 0.005),
             climate: climate([38., 14., 0.], 150.),
+            water: WaterKind::ClearMountain,
             paint: [0.62, 0.6, 0.52],
             colour: Color32::from_rgb(126, 186, 160),
             // The first visit on a machine makes the planet, which takes seconds.
-            build: |site, _| {
+            build: |site, _, covering| {
                 let place = Place::find(site.key).expect("a place of the planet");
-                Domain::new_with_pickup(place.ground(&planet().expect("a planet")))
+                let local = planet().expect("a planet").with_covering(covering);
+                Domain::new_with_pickup(place.ground(&std::sync::Arc::new(local)))
             },
             woods: |_| Some(&bay::PLAN),
             name: None,
@@ -441,9 +474,10 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             temperature: 15.,
             wind: wind(0., 0., 0.01),
             climate: climate([48.4, 2.6, 100.], 150.),
+            water: WaterKind::ClearMountain,
             paint: [0.52, 0.075, 0.03],
             colour: Color32::from_rgb(236, 226, 196),
-            build: |site, _| {
+            build: |site, _, _| {
                 if let Some(show) = site.show {
                     return (show.begin)().world;
                 }
@@ -493,7 +527,15 @@ impl Map {
     }
     /// The land with the pickup in the middle of it, before the berths are filled.
     pub fn world(&self, site: &Site, seed: u32) -> Domain {
-        (self.build)(site, seed)
+        self.world_with(site, seed, oxel_planet::places::covering())
+    }
+    pub fn world_with(
+        &self,
+        site: &Site,
+        seed: u32,
+        covering: oxel_planet::tuning::Covering,
+    ) -> Domain {
+        (self.build)(site, seed, covering)
     }
     /// Where a site lies on the generated planet, if it does.
     pub fn place(&self, site: &Site) -> Option<&'static Place> {

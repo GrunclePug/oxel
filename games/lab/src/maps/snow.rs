@@ -425,7 +425,7 @@ pub(super) fn column(at: [f64; 2]) -> Column {
     let ground = base_h + bank_h - depth;
     let far_rock = if out > CRAGS_START { crags(at) } else { 0. };
     let rock = far_rock.max(crest_rock).clamp(0., 1.);
-    Column {
+    let mut land = Column {
         height: ground,
         soil: [0.04, 0., 0.36, 0.].map(|m| m * (1. - rock)),
         compaction: 0.6,
@@ -438,7 +438,9 @@ pub(super) fn column(at: [f64; 2]) -> Column {
         hardness: 0.85,
         joints: 0.3,
         ..Column::default()
-    }
+    };
+    land.blend_ground(oxel_ground::GroundKind::Meadow, 1. - rock);
+    land
 }
 
 #[cfg(test)]

@@ -66,7 +66,7 @@ impl Land {
         }
         // Ground that nobody has touched comes as a whole. Cell by cell, each one asks
         // for its four neighbours again to see how steep it is.
-        if patch.is_none() && map.weather.is_none() && map.dormant.get(&tile).is_none() {
+        if patch.is_none() && map.weather.is_none() && map.archived(tile).is_none() {
             for (i, (cover, cell)) in covers.iter_mut().zip(map.site.tile(tile)).enumerate() {
                 *cover = map.lies(&cell, cell_of(tile, i));
             }
@@ -101,7 +101,7 @@ impl Land {
             .filter(|t| t.altered && t.stamp > since)
             .map(|t| t.key);
         let far = (since == 0)
-            .then(|| map.dormant.keys())
+            .then(|| map.sleeping_keys())
             .into_iter()
             .flatten();
         let mut all: Vec<_> = near.chain(far).collect();
@@ -127,7 +127,7 @@ impl Land {
         let map = &mut self.0.map;
         let runs = map.ids.get(&tile).is_some_and(|&i| map.patches[i].active);
         let k = map.ensure(tile, 0);
-        let (serial, now) = (map.serial, map.now);
+        let (serial, now, soil) = (map.serial, map.now, map.soil);
         let t = &mut map.patches[k];
         let mut edited = CellMask::default();
         let old: [f64; CELLS] = std::array::from_fn(|i| t.data[i].env.water.bed);
@@ -152,6 +152,7 @@ impl Land {
                     area,
                     [0.; 2],
                     now,
+                    &soil,
                 );
                 booked[0] += snow * area;
             } else if snow < 0. {

@@ -4,7 +4,6 @@
 
 mod boot;
 mod cli;
-mod clock;
 #[cfg(feature = "audio-device")]
 mod device;
 mod headless;
@@ -31,7 +30,9 @@ pub use oxel_ui::{UiDrawList, menu, ui};
 
 pub use bindings::{Input, InputState, KeyCode, MouseButton, RELEASE_KEY};
 pub use cli::{Cli, Command, HeadlessArgs, PlayArgs, ReplayArgs, Resolution};
-pub use clock::{Clock, Due, MAX_TICKS_PER_FRAME};
+pub use oxel_window::{Due, MAX_TICKS_PER_FRAME};
+/// The fixed tick rate of the simulation.
+pub type Clock = oxel_window::Clock<{ oxel_core::TICK_HZ }>;
 pub use menu::{
     DeltaKind, IconGridLayout, IconLayer, IconSlotView, ItemTooltip, ProgressRow, TabItem,
     TooltipDelta, TooltipSocket, UiTheme, WindowConfig, WindowFrame,

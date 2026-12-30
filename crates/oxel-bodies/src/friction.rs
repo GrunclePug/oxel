@@ -22,7 +22,7 @@ use oxel_ground::{Land, Location, TerrainSample};
 use oxel_systems::params;
 
 /// The outer face of a solid, regardless of its bulk density.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
     Wood,
     Steel,
@@ -66,6 +66,9 @@ params! {
     pub(crate) struct Friction {
         /// Use the two surfaces where both are known.
         pub enabled: bool = true, "material pairs";
+        /// Restitution between vehicle panels. Monson (1995), fig. 5.32,
+        /// full frontal, transverse engine, closing at about 61 km/h.
+        pub panels: f64 = 0.14, "vehicle panel restitution" [0.0..=1., "", 0.01];
         /// Temperature below melting at which the cold values apply.
         cold: f64 = 20., "cold limit" [1.0..=50., "K"];
         /// Time for a film away from water to thin by a factor of e.

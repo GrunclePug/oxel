@@ -15,7 +15,7 @@ pub struct Section {
     /// The point of `side` where the bottom ends.
     pub chine: usize,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 struct Facet {
     /// Inner and outer edge.
     a: DVec3,
@@ -24,7 +24,7 @@ struct Facet {
     normal: DVec3,
     bottom: bool,
 }
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 struct Station {
     outline: Vec<[f64; 2]>,
     facets: [Facet; 4],
@@ -34,7 +34,7 @@ struct Station {
 
 params! {
     /// Constants of the method. All others are geometry.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
     pub struct Law {
         /// Length over which the pressure falls to nothing at a dry transom, over
         /// beam and speed coefficient (Garme 2005).
@@ -70,7 +70,7 @@ const LEVER: [f64; 2] = [2. / PI, 4. / (3. * PI)];
 /// on it does so again.
 const SPREAD: f64 = 0.6;
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Hull {
     stations: Vec<Station>,
     dz: f64,
@@ -96,7 +96,7 @@ pub struct Hull {
     pub rough: f64,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub struct Wet {
     pub impulse: Six,
     /// Per line across the hull: middle and half width of its wet part,
@@ -132,7 +132,7 @@ pub struct Wet {
 
 /// One wetted half-station in hull axes. The solver fills the impulse after
 /// it knows the hull's final velocity.
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub(crate) struct Foot {
     pub inner: DVec3,
     pub root: DVec3,
@@ -143,7 +143,7 @@ pub(crate) struct Foot {
 
 /// The jet that shoots out along the bottom from the root of the spray, as it
 /// leaves one station at the chine.
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub struct Spray {
     /// Number of the station, and 1 to port or -1 to starboard.
     pub station: usize,
@@ -206,6 +206,16 @@ fn below(p: &[[f64; 2]], c: f64, a: f64, b: f64) -> (f64, [f64; 2]) {
 }
 
 impl Hull {
+    pub(crate) fn fits(&self) -> bool {
+        let n = self.count();
+        n >= 2
+            && self.reach.len() == n
+            && self.bottom.len() == n
+            && (self.held.is_empty() || self.held.len() == n)
+            && self.dz.is_finite()
+            && self.dz > 0.
+    }
+
     /// Stations every `dz` from the stern at `z = 0`. `shape` gives the
     /// section at a distance from the stern.
     pub fn new(length: f64, count: usize, transom: bool, shape: impl Fn(f64) -> Section) -> Self {

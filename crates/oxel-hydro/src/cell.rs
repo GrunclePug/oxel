@@ -36,7 +36,11 @@ pub fn bed_drag(depth: f64, rough: f64) -> f64 {
 /// Primitive water state in metres and seconds. Cargo is stored as extensive
 /// volume per horizontal area, never concentration. The bed is fixed within
 /// an advance. Caller-owned sources can move it between advances.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(bound(
+    serialize = "[f64; K]: serde::Serialize",
+    deserialize = "[f64; K]: serde::Deserialize<'de>"
+))]
 pub struct Cell<const K: usize> {
     pub bed: f64,
     pub depth: f64,

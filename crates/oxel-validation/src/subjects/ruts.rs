@@ -207,7 +207,7 @@ fn pit(bench: &mut Bench, bed: Bed, rest: Option<f64>, swells: Option<&'static s
 /// where the tyre lifts off the ground. Nothing else can rise.
 ///
 /// `gaps` are the notes of the two readings after the first: what bubbles, and the pull.
-const CAVES_IN: &str = "oxel-ground/dynamics/bank.rs slumps thrown broken-mud heaps beside the tyre by 3.9 cm, which this rig cannot distinguish from bubbling";
+const CAVES_IN: &str = "oxel-ground/dynamics/bank.rs slumps thrown broken-mud heaps beside the tyre, which this rig cannot distinguish from bubbling";
 fn spin(bench: &mut Bench, bed: Bed, gaps: [Option<&'static str>; 2]) {
     let [bubbles, pulls] = gaps;
     let mut bin = SoilBin::new(bed, [-1.5..1.5, -3.5..1.5], CORNER_WEIGHT);

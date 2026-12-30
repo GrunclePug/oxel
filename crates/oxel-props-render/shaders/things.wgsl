@@ -65,8 +65,10 @@ fn thing_gone(pixels: f32, until: f32) -> f32 {
     o.id = a.id & 0xffffffu;
     o.was = thing_at(a.position, own.was_turn, own.was_place);
     // `Props::pixels` has the same.
-    let away = max(distance(own.place.xyz + all_things.base.xyz, frame.eye.xyz), 0.1);
-    let pixels = 2. * own.more.w / (all_things.lens.x * away);
+    let at = own.place.xyz + all_things.base.xyz;
+    let depth = max((frame.view_proj * vec4f(at, 1.)).w, 0.1);
+    let stretch = max(distance(at, frame.eye.xyz), depth) / depth;
+    let pixels = 2. * own.more.w * stretch / (all_things.lens.x * depth);
     // It has those samples that finer details have given up and it has not yet.
     let begins = (a.id >> 24u) & 3u;
     o.shown = vec2f(thing_gone(pixels, all_things.fades[(a.id >> 26u) & 3u]), 1.);

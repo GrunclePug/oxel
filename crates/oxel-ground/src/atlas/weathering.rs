@@ -47,7 +47,7 @@ const UNDER: f64 = 5.;
 static START: LazyLock<Reading> = LazyLock::new(Reading::start);
 
 /// How a cell lies, and how it was before the weather came.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Lie {
     rise: [f32; 2],
     height: f32,
@@ -137,7 +137,7 @@ impl Lie {
             }
         }
         let was = now;
-        let mut ran = now.weather(a, b).ran;
+        let mut ran = now.weather_with(a, b, &today.soil.pores).ran;
         if self.fed {
             now.moisture = now.moisture.max(began);
         }
@@ -211,6 +211,7 @@ struct Today<'a> {
     clock: f64,
     /// Share of the water that stays on top of the ground, the rest has run off.
     runs: f64,
+    soil: &'a oxel_soil::SoilParams,
 }
 #[derive(Default)]
 struct Change {
@@ -253,7 +254,7 @@ fn lay(c: &mut GroundCell, now: &Cover, clock: f64) {
 }
 
 /// The weather that archived ground had when it was put away.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Kept {
     reading: Reading,
     lie: Lie,
@@ -269,7 +270,7 @@ impl Kept {
 }
 
 /// Until when a tile knows the weather.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 enum Until {
     Start,
     /// And at which second of the world.
@@ -277,7 +278,7 @@ enum Until {
     /// Cells that came out of an archive, and the others as authored.
     Kept(Box<Reading>, CellMask),
 }
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Since {
     lies: Arc<[Lie]>,
     mean: Lie,
@@ -287,6 +288,17 @@ pub(crate) struct Since {
     pub gave: f64,
 }
 impl Since {
+    /// A station can advance without moving a visible cell.
+    #[cfg(feature = "store")]
+    pub(super) fn revision(&self) -> Option<(u64, u64)> {
+        let clock = match &self.until {
+            Until::Start => return None,
+            Until::At(then, _) => then.clock(),
+            Until::Kept(then, _) => then.clock,
+        };
+        Some((clock.to_bits(), self.gave.to_bits()))
+    }
+
     /// Ground as authored.
     fn new(lies: Arc<[Lie]>) -> Self {
         let (mean, until) = (Lie::mean(&lies), Until::Start);
@@ -452,7 +464,7 @@ impl Known<'_> {
 }
 
 /// The weather over the whole map.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Weathering {
     /// What land takes in when it is its turn.
     now: Readings,
@@ -477,6 +489,7 @@ pub(crate) struct Weathering {
     clock: f64,
     pace: f64,
     painted: f64,
+    pub(crate) soil: oxel_soil::SoilParams,
 }
 impl Weathering {
     pub fn new(now: Readings) -> Self {
@@ -600,11 +613,19 @@ impl Weathering {
             says,
             clock,
             runs: 0.,
+            soil: &self.soil,
         }
     }
     /// Lies of the cells of a tile, which are as authored.
     pub fn since(&self, cells: &[(GroundCell, [f32; 2])]) -> Since {
         Since::new(cells.iter().map(|(c, rise)| Lie::new(c, *rise)).collect())
+    }
+    /// Catch an observer's cached tile up once before the first load on it.
+    pub(super) fn join_if_due(&self, t: &mut Patch) {
+        if !matches!(t.sky.as_ref().map(|s| &s.until), Some(Until::At(then, _)) if then.is(&self.now))
+        {
+            self.join(t);
+        }
     }
     /// The ground of a tile as it is today.
     pub fn join(&self, t: &mut Patch) {
@@ -623,7 +644,12 @@ impl Weathering {
         t.fresh = Fresh::ALL;
     }
     /// One cell of ground that nobody works on.
-    pub(super) fn read(&self, map: &Atlas, c: Key) -> GroundCell {
+    pub(super) fn read(
+        &self,
+        map: &Atlas,
+        c: Key,
+        originals: Option<&crate::site::Originals>,
+    ) -> GroundCell {
         let (key, i) = (tile(c), super::local(c));
         if let Some(t) = map.ids.get(&key).map(|&k| &map.patches[k]) {
             let mut s = t.data[i];
@@ -632,23 +658,22 @@ impl Weathering {
             }
             return s;
         }
-        let (raw, rise) = map.site.lying(c);
+        let (raw, rise) = map.site.lying_with(c, originals);
         let lie = Lie::new(&raw, rise);
         let mut s = raw;
-        if let Some(a) = map.dormant.get(&key)
-            && a.holds(i)
-        {
-            s = a.point(raw, i);
-            match &a.sky {
-                Some(kept) => kept.read(&mut s, &lie, self.today()),
-                None => {
-                    lie.weather(&mut s, [&START, &lie.at(&self.now)], self.today())
-                        .gave
-                }
-            };
-            return s;
+        let archive = map.archived(key);
+        let stored = archive.as_ref();
+        if let Some(a) = stored {
+            s = map.stored_column(a, c, raw);
         }
-        lie.weather(&mut s, [&START, &lie.at(&self.now)], self.today());
+        if let Some(kept) = stored.filter(|a| a.holds(i)).and_then(|a| a.sky.as_ref()) {
+            kept.read(&mut s, &lie, self.today());
+        } else {
+            lie.weather(&mut s, [&START, &lie.at(&self.now)], self.today());
+        }
+        if let Some(a) = stored {
+            a.apply_track(&mut s, i);
+        }
         s
     }
 }
@@ -656,7 +681,8 @@ impl Weathering {
 impl Atlas {
     /// Lets the weather work on this ground from now on.
     pub fn begin_weather(&mut self, first: Readings) {
-        let weather = Weathering::new(first);
+        let mut weather = Weathering::new(first);
+        weather.soil = self.soil;
         let site = &self.site;
         crate::workers::each(&mut self.patches, 2, |_, t| {
             t.sky = Some(weather.since(&site.lying_tile(t.key)));
@@ -680,8 +706,47 @@ impl Atlas {
     ) {
         let Some(w) = &mut self.weather else { return };
         let [now, next] = [&w.now, &w.next].map(Readings::clock);
+        let before = (!self.snow_tracks.is_empty()).then(|| (w.now.clone(), w.clock));
         let all = w.hear(readings, [from, until]);
         if w.now.clock() != now {
+            // Fold this interval's snow loads into the ordinary archive
+            // before the weather changes. Otherwise a thaw followed by
+            // fresh snow would inherit yesterday's ruts. Only tiles that
+            // received new tracks are visited, without activating them.
+            if let Some((readings, clock)) = before {
+                let mut previous = Weathering::new(readings);
+                previous.clock = clock;
+                for key in std::mem::take(&mut self.snow_tracks) {
+                    let Some(a) = self.dormant.remove(&key) else {
+                        continue;
+                    };
+                    let mut patch = Patch::load(
+                        key,
+                        &self.site,
+                        0,
+                        Some(a),
+                        self.climate.resume(key),
+                        Some(&previous),
+                        false,
+                    );
+                    let folded = if self.exact_retirement {
+                        Some(Archive::exact(&mut patch))
+                    } else {
+                        Archive::encode_with(
+                            &mut patch,
+                            &self.site,
+                            self.serial,
+                            self.now,
+                            &self.soil,
+                        )
+                    };
+                    if let Some(stored) = folded {
+                        self.dormant.insert(key, stored);
+                    } else if let Some(s) = patch.sky {
+                        w.lost += s.gave;
+                    }
+                }
+            }
             let ready = all || w.paint.is_none() || from >= w.painted + REST;
             if ready && w.now.shows(&w.shown) {
                 w.faded = std::mem::replace(&mut w.shown, w.now.clone());
@@ -708,10 +773,11 @@ impl Atlas {
         };
         let over = over.filter(|(at, _)| self.patches.iter().any(|t| due(t) && near(t, *at)));
         let over = over.map(|(at, falling)| (at, falling()));
+        let soil = &self.soil;
         let work = |t: &mut Patch| {
             if due(t) {
                 let over = over.as_ref().filter(|(at, _)| near(t, *at));
-                t.feel(now, serial, clock, over.map(|(_, falling)| falling));
+                t.feel(now, serial, clock, over.map(|(_, falling)| falling), soil);
             }
         };
         if all {
@@ -732,7 +798,14 @@ fn phase(key: Key) -> i64 {
 impl Patch {
     /// Takes in the weather since the last time, unless it is too little. From then
     /// on `over` says what keeps it off.
-    fn feel(&mut self, now: &Readings, serial: u64, clock: f64, over: Option<&Falling>) {
+    fn feel(
+        &mut self,
+        now: &Readings,
+        serial: u64,
+        clock: f64,
+        over: Option<&Falling>,
+        soil: &oxel_soil::SoilParams,
+    ) {
         let Some(mut since) = self.sky.take() else {
             return;
         };
@@ -770,6 +843,7 @@ impl Patch {
             says: now,
             clock,
             runs,
+            soil,
         });
         for i in 0..self.data.len() {
             self.transform(i, |leaf, k| {
@@ -835,12 +909,12 @@ fn matters(a: &Reading, b: &Reading) -> bool {
 }
 
 /// Land that only the weather changed is drawn again block by block.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Paint {
     now: Coat,
     before: Coat,
 }
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 struct Coat {
     /// Revision with which it began, 0 for bare land.
     begun: u64,

@@ -6,16 +6,21 @@ pub mod body;
 mod checkpoint;
 mod contact;
 mod craft;
+pub use craft::state;
 pub mod data;
 pub mod designs;
 pub mod fin;
 pub mod foil;
 pub mod hull;
 pub mod limbs;
+/// Painted hulls and moving parts, available with the `draw` feature.
+#[cfg(any(feature = "draw", test))]
 pub mod look;
 pub mod prop;
 pub mod race;
 pub mod shapes;
+pub mod skiff;
+pub mod solid;
 pub mod tow;
 pub mod tuning;
 pub mod vessel;

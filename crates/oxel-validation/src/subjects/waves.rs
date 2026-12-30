@@ -9,7 +9,27 @@ use oxel_ground::{
 use oxel_hydro::flow::{Alone, Flow, Place, SIDE, Water};
 use std::f64::consts::{PI, TAU};
 
+mod band;
+mod rough;
+mod valley;
+mod vortex;
+
 pub const RIGS: &[Rig] = &[
+    Rig::new(
+        "water/flood-down-a-valley",
+        "The same flood down a rock valley, fine throughout and with wider cells beyond 100 m",
+        valley::flood,
+    ).slow(),
+    Rig::new(
+        "wake/rough-bed",
+        "Shallow mixing layers over a rough bed, JFM doi:10.1017/jfm.2026.12237, fig. 4",
+        rough::rough,
+    ),
+    Rig::new(
+        "wake/free-vortex",
+        "Wave-induced shallow-water monopolar vortex, JFM doi:10.1017/jfm.2020.980, fig. 13a",
+        vortex::vortex,
+    ).slow(),
     Rig::new(
         "water/lone-wave",
         "Scott Russell 1837 in Keulegan 1948, J. Res. NBS 40, 487, table 2; speed from Daily and Stephan 1952, Proc. 3rd Conf. Coastal Eng., fig. 13",
@@ -240,15 +260,33 @@ fn bore(bench: &mut Bench) {
 /// Trains of low waves as a boat leaves them, on the three wider sizes of cells,
 /// until real ones have run 100 m. They go round in a tank without ends.
 fn far_waves(bench: &mut Bench) {
+    band::drawn(bench);
+    // Keep the bare physical solver as a control, before the handoff.
     const DEEP: f64 = 4.;
     const HIGH: f64 = 0.1;
     // 36 m, in which all of these waves fit.
     const CELLS: usize = 256;
     for (waves, law) in [(true, "own speeds"), (false, "one speed")] {
         for level in 1..4_u8 {
-            let (width, count) = (CELL * f64::from(1 << level), CELLS >> level);
+            let width = CELL * f64::from(1 << level);
+            let carries = oxel_sea::swell::transfer::shortest(usize::from(level));
             // Two cells are the least that hold a wave at all.
-            for length in [2., 3., 4., 6.].into_iter().filter(|l| *l > 2. * width) {
+            for length in [2., 3., 4., 6.]
+                .into_iter()
+                .chain(waves.then_some(carries))
+                .filter(|l| *l > 2. * width)
+            {
+                // For the limiting wavelength, choose a whole number of
+                // chunks fitting a whole number of waves on the ring.
+                let count = if length == carries {
+                    let n = (length / width).round() as usize;
+                    (2..=n)
+                        .map(|i| i * SIDE)
+                        .find(|m| m.is_multiple_of(n))
+                        .expect("a full wave")
+                } else {
+                    CELLS >> level
+                };
                 let k = TAU / length;
                 let real = (G * k * (k * DEEP).tanh()).sqrt() / k;
                 let group = 0.5 * real * (1. + 2. * k * DEEP / (2. * k * DEEP).sinh());
@@ -261,7 +299,7 @@ fn far_waves(bench: &mut Bench) {
                 };
                 let own = (G * DEEP * own).sqrt();
                 let mut flow = Flow::new(CELL, Time(0));
-                flow.endless(CELLS as i128);
+                flow.endless((count << level) as i128);
                 flow.waves = waves;
                 flow.brakes = false;
                 let place = |i: usize| {
@@ -301,46 +339,51 @@ fn far_waves(bench: &mut Bench) {
                 let ladder = Ladder::new(tick(), Time(0));
                 flow.follow(ladder);
                 let [first, mut before] = look(&flow);
-                let (mut turned, mut ran, mut left, mut curve) = (0., 0., 1., vec![[0., 1.]]);
+                let (mut turned, mut ran, mut left, mut curve) = (0., 0_usize, 1., vec![[0., 1.]]);
                 let last = (100. / group / tick()) as usize;
                 for i in 1..=last {
                     flow.advance(ladder.after(flow.now(), 1), &Alone);
                     let [height, phase] = look(&flow);
                     // What is lower than a hundredth is what the wave leaves behind, and runs its own way.
-                    if left > 0.01 {
+                    if left > 0.01 && ran == i - 1 {
                         turned += (phase - before + PI).rem_euclid(TAU) - PI;
-                        ran += tick();
+                        ran += 1;
                     }
                     (before, left) = (phase, height / first);
                     if i * 10 / last > (i - 1) * 10 / last {
                         curve.push([i as f64 * tick() * group, left]);
                     }
                 }
-                let name = format!("{length} m long, cells of {width:.2} m, {law}");
-                bench
-                    .within(
-                        &format!("height left after 100 m, {name}"),
-                        "1",
-                        left,
-                        0.7..=1.01,
-                    )
-                    .gap("wide cells eat waves this short");
+                let name = format!("flow alone, {length} m long, cells of {width:.2} m, {law}");
+                let signal = bench.within(
+                    &format!("height left after 100 m, {name}"),
+                    "1",
+                    left,
+                    0.7..=1.01,
+                );
+                if length < carries {
+                    signal.gap("flow alone loses short waves");
+                }
+                bench.curve(&name, ["way m", "height left"], curve);
+                // For a lost wave, this measures speed only until
+                // the amplitude first falls below one percent.
                 let speed = bench.near(
                     &format!("speed over the real one, {name}"),
                     "1",
-                    turned / k / ran / real,
+                    turned / k / (ran as f64 * tick()) / real,
                     1.,
                     0.05,
                 );
                 // Fine cells hold a wave of several cells well enough.
-                if !matches!((waves, level, length), (true, 1, 6.) | (true, 2, 3.)) {
+                if length < carries
+                    && !matches!((waves, level, length), (true, 1, 6.) | (true, 3, 3.))
+                {
                     speed.gap(if waves {
                         "too few cells to a wave for its own speed"
                     } else {
                         "waves run at one speed whatever their length, for dispersion is off"
                     });
                 }
-                bench.curve(&name, ["way m", "height left"], curve);
             }
         }
     }

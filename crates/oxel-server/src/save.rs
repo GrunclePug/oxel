@@ -5,24 +5,42 @@ use oxel_chunks::{Address, Band, Commit, Edit, WorldStore};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
+type Row = Box<dyn Fn() -> Result<Vec<u8>> + Send>;
 type Key = (Address, u16, u32);
 #[derive(Default)]
 struct Dirty {
     bands: BTreeMap<Key, Vec<u8>>,
+    rows: BTreeMap<(u16, usize), (usize, Row)>,
     since: Option<u32>,
     time: u32,
 }
 
 impl Dirty {
     fn bytes(&self) -> usize {
-        self.bands.values().map(Vec::len).sum()
+        self.bands.values().map(Vec::len).sum::<usize>()
+            + self.rows.values().map(|(n, _)| n).sum::<usize>()
     }
 
-    fn save(&self, store: &WorldStore) -> Result<Commit> {
+    fn save(&self, store: &WorldStore) -> Result<(Commit, Written)> {
+        let start = crate::measure::clock();
         let head = store.head()?;
+        let mut pages = BTreeMap::new();
+        for (&(kind, slot), (_, encode)) in &self.rows {
+            crate::restart::store::pages(
+                store,
+                head,
+                kind,
+                slot,
+                &encode()?,
+                |address, band, bytes| {
+                    pages.insert((address, band.quantity, band.step), bytes);
+                },
+            )?;
+        }
         let mut edits = Vec::new();
-        for (&(address, quantity, step), bytes) in &self.bands {
+        for (&(address, quantity, step), bytes) in self.bands.iter().chain(&pages) {
             let band = Band { quantity, step };
             let values = (!bytes.is_empty()).then_some(bytes.as_slice());
             if store.read(head.root, address, band)?.as_deref() != values {
@@ -34,18 +52,46 @@ impl Dirty {
             }
         }
         if edits.is_empty() {
-            return Ok(head);
+            return Ok((head, Written::default()));
         }
-        let prepared = if edits[0].band.quantity == 1 {
+        let prepared = if edits.iter().all(|e| e.band.quantity == 1) {
             crate::strip::Strip::save(store, head, &edits, self.time)?
         } else {
             store.prepare(head, &edits, &[])?
         };
-        Ok(store.publish(prepared)?)
+        let staged = prepared.bytes();
+        let ready = crate::measure::clock();
+        let commit = store.publish(prepared)?;
+        let written = Written {
+            commits: 1,
+            prepare: ready - start,
+            publish: ready.elapsed(),
+            bands: edits.len(),
+            payload: edits.iter().filter_map(|e| e.values).map(<[u8]>::len).sum(),
+            staged,
+            movers: edits
+                .iter()
+                .filter(|e| crate::restart::store::mover(e.band.quantity))
+                .filter_map(|e| e.values)
+                .map(<[u8]>::len)
+                .sum(),
+        };
+        Ok((commit, written))
     }
 }
 
-type Receipt = (Dirty, Result<Commit>);
+#[derive(Default, Debug)]
+pub struct Written {
+    pub bands: usize,
+    pub payload: usize,
+    pub staged: usize,
+    pub movers: usize,
+    pub commits: usize,
+    pub prepare: Duration,
+    pub publish: Duration,
+}
+
+type Receipt = Result<(Commit, Written), (Dirty, anyhow::Error)>;
 
 pub struct Saves {
     pending: Dirty,
@@ -54,11 +100,13 @@ pub struct Saves {
     done: mpsc::Receiver<Receipt>,
     worker: JoinHandle<()>,
     next: u32,
+    urgent: bool,
     failure: Option<anyhow::Error>,
     history: VecDeque<(Commit, usize)>,
     history_bytes: usize,
     budget: usize,
     pub durable: Commit,
+    written: Written,
 }
 
 impl Saves {
@@ -70,8 +118,10 @@ impl Saves {
             .name("world save".into())
             .spawn(move || {
                 for batch in queue {
-                    let result = batch.save(&store);
-                    if ack.send((batch, result)).is_err() {
+                    // Release the frozen sheets here too. Only a failed write
+                    // needs to return its data to the simulation.
+                    let result = batch.save(&store).map_err(|error| (batch, error));
+                    if ack.send(result).is_err() {
                         break;
                     }
                 }
@@ -81,7 +131,9 @@ impl Saves {
             done,
             worker,
             durable,
+            written: Written::default(),
             next: 1000,
+            urgent: false,
             flight: None,
             failure: None,
             pending: Dirty::default(),
@@ -99,6 +151,40 @@ impl Saves {
         self.pending
             .bands
             .insert((address, band.quantity, band.step), bytes);
+    }
+
+    /// Keep only the newest immutable snapshot per row, even if sync stalls.
+    /// The worker owns serialization, page compression and the parent comparison.
+    pub fn row(
+        &mut self,
+        now: u32,
+        key: (u16, usize),
+        bytes: usize,
+        encode: impl Fn() -> Result<Vec<u8>> + Send + 'static,
+    ) {
+        self.pending.since.get_or_insert(now);
+        self.pending.time = now;
+        self.pending.rows.insert(key, (bytes, Box::new(encode)));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn await_publication(&mut self) -> Result<Commit> {
+        ensure!(self.flight.is_some(), "no save submitted");
+        let receipt = self.done.recv_timeout(Duration::from_secs(10))?;
+        self.complete(receipt);
+        ensure!(self.failure.is_none(), "save failed");
+        Ok(self.durable)
+    }
+
+    pub fn writer_ready(&mut self) -> bool {
+        if let Ok(receipt) = self.done.try_recv() {
+            self.complete(receipt);
+        }
+        self.flight.is_none() && self.failure.is_none()
+    }
+
+    pub fn flush_soon(&mut self) {
+        self.urgent = true;
     }
 
     pub fn remember(&mut self, frame: Commit, bytes: usize) {
@@ -121,14 +207,26 @@ impl Saves {
         for (key, value) in old.bands {
             self.pending.bands.entry(key).or_insert(value);
         }
+        for (key, row) in old.rows {
+            self.pending.rows.entry(key).or_insert(row);
+        }
         self.failure = Some(error);
     }
 
-    fn complete(&mut self, (batch, result): Receipt) {
+    fn complete(&mut self, result: Receipt) {
         self.flight = None;
         match result {
-            Ok(head) => self.durable = head,
-            Err(e) => self.failed(batch, e),
+            Ok((head, n)) => {
+                self.durable = head;
+                self.written.bands += n.bands;
+                self.written.payload += n.payload;
+                self.written.staged += n.staged;
+                self.written.movers += n.movers;
+                self.written.commits += n.commits;
+                self.written.prepare += n.prepare;
+                self.written.publish += n.publish;
+            }
+            Err((batch, e)) => self.failed(batch, e),
         }
     }
 
@@ -139,7 +237,10 @@ impl Saves {
             match self.send.try_send(batch) {
                 Ok(()) => {
                     self.flight = Some((oldest, size));
-                    self.next = now.saturating_add(1000);
+                    self.urgent = false;
+                    if now >= self.next {
+                        self.next = (now / 1000 + 1).saturating_mul(1000);
+                    }
                 }
                 Err(mpsc::TrySendError::Full(batch) | mpsc::TrySendError::Disconnected(batch)) => {
                     self.failed(batch, anyhow::anyhow!("save worker unavailable"))
@@ -150,10 +251,7 @@ impl Saves {
 
     /// Return the age of the oldest unacknowledged change for the HUD.
     pub fn tick(&mut self, now: u32) -> u32 {
-        if let Ok(receipt) = self.done.try_recv() {
-            self.complete(receipt);
-        }
-        if now >= self.next && self.flight.is_none() && self.failure.is_none() {
+        if self.writer_ready() && (self.urgent || now >= self.next) {
             self.submit(now);
         }
         let room = self.budget.saturating_sub(self.bytes());
@@ -167,7 +265,11 @@ impl Saves {
     }
 
     /// Called after physics stops. A failed save must never look like success.
-    pub fn drain(mut self) -> Result<Commit> {
+    pub fn drain(self) -> Result<Commit> {
+        Ok(self.finish()?.0)
+    }
+
+    pub fn finish(mut self) -> Result<(Commit, Written)> {
         if self.flight.is_some() {
             let receipt = self.done.recv().context("lost save worker")?;
             self.complete(receipt);
@@ -184,7 +286,7 @@ impl Saves {
         if let Some(error) = self.failure {
             return Err(error);
         }
-        Ok(self.durable)
+        Ok((self.durable, self.written))
     }
 }
 
@@ -197,6 +299,24 @@ mod tests {
         quantity: 2,
         step: 1,
     };
+
+    #[test]
+    fn an_early_leave_does_not_shift_the_next_ground_save() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut saves = Saves::new(Arc::new(open(&dir.path().join("world"))?))?;
+        for now in [1000u32, 1900, 2000] {
+            let n = i64::from(now);
+            let amounts = [n, -n].into_iter().flat_map(i64::to_le_bytes).collect();
+            saves.change(now, address(0), BAND, amounts);
+            if now == 1900 {
+                saves.flush_soon();
+            }
+            saves.tick(now);
+            saves.await_publication()?;
+        }
+        assert_eq!(saves.drain()?.version, 3);
+        Ok(())
+    }
 
     #[test]
     fn one_hour_without_an_ack_has_bounded_dirty_values() -> Result<()> {
@@ -219,6 +339,7 @@ mod tests {
         saves.submit(0);
         wait.recv_timeout(Duration::from_secs(10))?;
         for second in 0..3600 {
+            assert!(!saves.writer_ready());
             for player in 0..8 {
                 let cube = player * 128 + second % 16;
                 let mut data = vec![0; 512];

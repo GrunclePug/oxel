@@ -27,6 +27,8 @@ enum Weft {
     Leaves,
     /// All that a sheet of 16 by 16 cells has inside.
     Whole,
+    /// A complete side shared by two equally fine 16 by 16 sheets.
+    Joint(u8),
 }
 struct Span {
     a: usize,
@@ -188,7 +190,11 @@ impl Network {
                     length: dx.min(dy),
                     distance: 0.5 * (dx + dy),
                     edges,
-                    weft: Weft::Tiles,
+                    weft: if tile.level == 0 && other.level == 0 && walls.is_none() {
+                        Weft::Joint(axis as u8)
+                    } else {
+                        Weft::Tiles
+                    },
                 });
             }
         }
@@ -280,7 +286,11 @@ impl Network {
                                 length: pitch,
                                 distance: pitch,
                                 edges,
-                                weft: Weft::Leaves,
+                                weft: if walls.is_none() {
+                                    Weft::Joint(axis as u8)
+                                } else {
+                                    Weft::Leaves
+                                },
                             });
                         }
                         continue;
@@ -373,6 +383,7 @@ impl Network {
             Weft::Tiles => &self.edges[s.edges.clone()],
             Weft::Leaves => &self.threads[s.edges.clone()],
             Weft::Whole => &self.edges[self.inner[0].clone()],
+            Weft::Joint(axis) => &self.edges[self.joint[axis as usize][0][0].clone()],
         }
     }
     /// The spans of a sheet, in their order.
@@ -405,6 +416,14 @@ impl Network {
                         f(id, s, &edges[at + across]);
                     }
                 }
+                continue;
+            }
+            // A slide usually occupies only the middle of a sheet. Skip
+            // the whole seam before loading either of its neighbours.
+            if let Weft::Joint(axis) = s.weft
+                && !p.any.reaches(axis as usize, true)
+                && !q.any.reaches(axis as usize, false)
+            {
                 continue;
             }
             let (a, b) = (map.sheet(s.a), map.sheet(s.b));
@@ -565,9 +584,46 @@ pub(crate) fn stands_out(t: &Patch, i: usize) -> f64 {
         })
         .fold(0., f64::max)
 }
-/// How many times higher a wave must be to count, so far [m] from everybody.
+/// Once a wake has stopped moving the free surface, the residual
+/// circulation still gives momentum to the bed. Observe both space and
+/// time over a full swing. A static hull interrupts the free surface.
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Trail {
+    elapsed: f64,
+    /// Seconds that are still owed bed friction outside the face solver.
+    pub(crate) drag: f64,
+    pub(crate) free: bool,
+}
+
+impl Trail {
+    fn observe(&mut self, quiet: bool, crest: bool, dt: f64, turn: f64) {
+        if quiet && crest {
+            // A short crest in otherwise quiet water still needs to
+            // pass. Its opposite extremum is at most one turn away.
+            // Keep at most the preceding quiet half of the swing.
+            self.elapsed = self.elapsed.min(turn);
+            self.free = false;
+        } else if quiet {
+            self.elapsed += dt;
+            self.free |= self.elapsed >= 2. * turn;
+        } else {
+            self.elapsed = 0.;
+            self.free = false;
+        }
+    }
+}
+
+/// How many times higher a wave must be to count, so far [m] from everybody. It looks
+/// smaller with the distance, and lower still, because the eye meets the water at an
+/// angle that shrinks as well.
 pub(crate) fn faded(distance: f64) -> f64 {
-    (distance / CLOSE).max(1.)
+    // Even at a grazing angle the crest itself shows against the
+    // horizon once its height subtends a minute of arc.
+    const MINUTES_PER_DEGREE: u8 = 60;
+    let arcminute = 1_f64.to_radians() / f64::from(MINUTES_PER_DEGREE);
+    let distance = distance.max(CLOSE);
+    let visible = distance * arcminute;
+    (distance / CLOSE).powi(2).min(visible / FELT[0])
 }
 /// Whether water this deep and this fast carries a wave that somebody could feel
 /// or, where the surface leans as much as `lean`, see. `far` is what [`faded`]
@@ -604,6 +660,40 @@ pub(crate) fn falls(t: &Patch, i: usize, inside: impl Fn(&Patch, usize) -> bool)
         .fold(0., f64::max)
         / t.spacing()
 }
+/// In an open pool a small gradient need not last a whole turn.
+/// Even if all the local kinetic energy went into lifting the water,
+/// would the crests and their reflections still be below sight?
+fn below_sight(t: &Patch, gravity: f64) -> bool {
+    let Some(pool) = t.pool else { return false };
+    // Keep the whole turn while even a wave too small to feel
+    // could still show in the reflection.
+    if t.far * SEEN[0] < FELT[0]
+        || t.contacted
+        || t.wake.is_some()
+        || t.forcing_site
+        || t.draining
+        || t.film.any()
+    {
+        return false;
+    }
+    let mut low = f64::INFINITY;
+    let mut high = f64::NEG_INFINITY;
+    for (i, c) in t.data.iter().enumerate() {
+        let w = &c.env.water;
+        if w.depth <= FILM || w.cargo[0] > FROTH {
+            return false;
+        }
+        let rise = t.stage(i) - pool;
+        let height = (t.far * FELT[0]).min(w.depth * FELT[1]);
+        if rise * rise + w.depth * (w.vx * w.vx + w.vz * w.vz) / gravity > height * height {
+            return false;
+        }
+        low = low.min(rise);
+        high = high.max(rise);
+    }
+    high - low <= t.spacing() * LEAN * t.far
+}
+
 /// Mean depth and level of the pool in a tile, and how much the plane through its
 /// surface leans.
 fn tilt(t: &Patch, inside: impl Fn(&Patch, usize) -> bool) -> (f64, f64, f64) {
@@ -650,6 +740,37 @@ fn tilt(t: &Patch, inside: impl Fn(&Patch, usize) -> bool) -> (f64, f64, f64) {
 #[cfg(test)]
 mod wave_tests {
     use super::{GRAVITY, carries_wave};
+    #[test]
+    fn an_isolated_crest_needs_its_opposite_turn() {
+        let mut wake = super::Trail::default();
+        let turn = 3.;
+        let tick = 0.25;
+        for _ in 0..24 {
+            wake.observe(true, false, tick, turn);
+        }
+        assert!(wake.free);
+        // A crest at the edge of a quiet tile must wake it immediately.
+        // Repeated peaks less than half a swing apart keep it running.
+        for _ in 0..2 {
+            wake.observe(true, true, tick, turn);
+            assert!(!wake.free);
+            for _ in 0..11 {
+                wake.observe(true, false, tick, turn);
+                assert!(!wake.free);
+            }
+        }
+        wake.observe(true, false, tick, turn);
+        assert!(wake.free);
+        // A disturbance across the tile still needs a full swing.
+        wake.observe(false, true, tick, turn);
+        for _ in 0..23 {
+            wake.observe(true, false, tick, turn);
+            assert!(!wake.free);
+        }
+        wake.observe(true, false, tick, turn);
+        assert!(wake.free);
+    }
+
     #[test]
     fn a_pool_rests_once_its_waves_are_too_low_to_see() {
         for depth in [0.1_f64, 0.5, 3.] {
@@ -707,6 +828,7 @@ mod snow_tests;
 mod thermal_tests;
 #[derive(Default, Copy, Clone)]
 struct Totals {
+    drag: f64,
     thermal: bool,
     /// Its snow melts, or will in the next step.
     thaws: bool,
@@ -782,6 +904,11 @@ impl Alert {
                     cells[k].extend(around.without(t.covered));
                     continue;
                 }
+                if let Weft::Joint(axis) = s.weft
+                    && !open.reaches(axis as usize, s.a == k)
+                {
+                    continue;
+                }
                 let (a, b) = (map.sheet(s.a), map.sheet(s.b));
                 for e in network.edges(s) {
                     if s.a == k && released.contains(e.a) && e.open(a, b) {
@@ -796,8 +923,24 @@ impl Alert {
         place.clear();
         place.resize(cells.len(), None);
         for k in (0..cells.len()).filter(|&k| cells[k].any()) {
+            place[k] = Some(0);
             for (_, s) in network.beside(k) {
-                (place[s.a], place[s.b]) = (Some(0), Some(0));
+                let other = if k == s.a { s.b } else { s.a };
+                if place[other].is_some() {
+                    continue;
+                }
+                // Gather only neighbours that can meet a face of this stencil.
+                // A coarse edge may touch just part of a finer sheet.
+                let reaches = match s.weft {
+                    Weft::Joint(axis) => cells[k].reaches(axis as usize, k == s.a),
+                    _ => network.edges(s).iter().any(|e| {
+                        cells[k].contains(if k == s.a { e.a } else { e.b })
+                            && e.open(map.sheet(s.a), map.sheet(s.b))
+                    }),
+                };
+                if reaches {
+                    place[other] = Some(0);
+                }
             }
         }
         busy.clear();
@@ -933,7 +1076,7 @@ const SIPS: f64 = 1e-4;
 const PRESSES: f64 = 0.05;
 /// Air in the water below which nobody sees its foam fade, m. In bubbles of 2 mm it covers
 /// less than a hundredth of the water.
-const FROTH: f64 = 1e-5;
+pub(crate) const FROTH: f64 = 1e-5;
 /// Whether a cell may not wait for that turn: its water runs through more than half of a
 /// cell meanwhile and may take soil along, it carries foam, or something stirred it. A film
 /// in the hollows of rough ground is too thin for bubbles.
@@ -943,24 +1086,30 @@ fn hurries(c: &crate::ground::GroundCell, speed: f64, dx: f64) -> bool {
         || w.depth > 0. && c.env.stress_pa > PRESSES
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Dynamics {
     #[cfg(test)]
+    #[serde(skip)]
     pub(crate) durations: [std::time::Duration; 5],
+    #[serde(skip)]
     network: Network,
     fluid: Option<Box<fluid::Fluid>>,
     paused: oxel_systems::Time,
+    #[serde(skip)]
     totals: Vec<Totals>,
     soil: soil_flow::Solver,
     bank: bank::Bank,
+    #[serde(skip)]
     snow: snow::Solver,
     seepage: seepage::Seepage,
     /// The weather of the last tick.
     weather: Option<Forcing>,
     #[cfg(test)]
+    #[serde(skip)]
     pub(crate) asks: Asks,
     /// Tiles that the last tick did not have to ask.
     #[cfg(test)]
+    #[serde(skip)]
     pub(crate) spared: std::sync::atomic::AtomicUsize,
 }
 impl Dynamics {
@@ -975,6 +1124,9 @@ impl Dynamics {
     }
     pub(crate) fn set_soil_flow_params(&mut self, params: soil_flow::SoilFlowParams) {
         self.soil.params = params;
+    }
+    pub(crate) fn set_soil_params(&mut self, params: oxel_soil::SoilParams) {
+        self.bank.soil = params;
     }
     /// All three passes of a tick, one after the other.
     #[cfg(test)]
@@ -1030,7 +1182,19 @@ impl Dynamics {
         }
     }
     /// What the air, the snow, the water and the soil of each column exchange.
+    #[cfg(test)]
     pub fn sources(&mut self, map: &mut Atlas, env: Environment, dt: f64, d: &mut Diagnostics) {
+        self.sources_in(map, env, dt, d, GRAVITY);
+    }
+
+    pub fn sources_in(
+        &mut self,
+        map: &mut Atlas,
+        env: Environment,
+        dt: f64,
+        d: &mut Diagnostics,
+        gravity: f64,
+    ) {
         #[cfg(test)]
         let started = std::time::Instant::now();
         self.network.build(map);
@@ -1064,6 +1228,7 @@ impl Dynamics {
         let flows = water.detail != crate::WaterDetail::Off;
         // What lies beyond the wall of a closed box never moves.
         let walls = site.corners();
+        let pool = flows && walls.is_none() && !map.restless && map.sea.is_none();
         let inside = |t: &Patch, i: usize| walls.is_none_or(|walls| within(walls, t, i));
         // What a column exchanges follows from its state and the weather. So
         // where that changed no bit it changes none until one of them does.
@@ -1078,6 +1243,7 @@ impl Dynamics {
         });
         let before = std::mem::replace(&mut self.weather, weather);
         let steady = before == weather;
+        let soil = self.bank.soil;
         crate::workers::zip(&mut map.patches, &mut self.totals, |tile, row| {
             if !tile.active {
                 return;
@@ -1133,7 +1299,7 @@ impl Dynamics {
                 if tile.calm == 0. {
                     tile.mark = None;
                 }
-                tile.calm += dt;
+                row.replan |= tile.rest_for(dt, false);
                 tile.still += dt;
                 tile.coasts += dt;
                 return;
@@ -1175,9 +1341,15 @@ impl Dynamics {
                 }
                 0.
             };
+            if flows && !tile.runs && !settled {
+                tile.pace.trail.drag += dt;
+            }
+            if due {
+                row.drag = std::mem::take(&mut tile.pace.trail.drag);
+            }
             if let Some(Holds { sums, .. }) = known {
                 [row.water, row.snow, row.sediment] = sums;
-                tile.calm = if precipitating { 0. } else { tile.calm + dt };
+                row.replan |= tile.rest_for(dt, precipitating);
                 tile.still += dt;
                 tile.coasts += dt;
                 row.active = !settled && (tile.thermal || tile.conducting);
@@ -1193,11 +1365,31 @@ impl Dynamics {
             let mut hurried = false;
             let mut soon = false;
             let altered = tile.altered;
+            let mut current = false;
+            let mut quiet = pool
+                && tile.wet
+                && !inlet
+                && !precipitating
+                // Mooring already keeps the contact stencil running on
+                // a change of displacement. An incident ripple can change
+                // immersion even while a wheel stays perfectly still.
+                && !tile.forcing_site
+                && tile.wake.is_none()
+                && !tile.draining
+                && !tile.film.any()
+                && tile.pool.is_some();
+            // The free surface carries potential energy proportional
+            // to the integral of squared elevation. A single cell at
+            // a wheel may crest higher than the surrounding open water.
+            let mut crest = false;
+            let mut relief = 0.;
+            let mut open = 0;
             let mut seeps = false;
             for i in 0..tile.data.len() {
                 let stage = sea.filter(|_| i % n == n - 1).map(|sea| sea.level(time));
                 let reservoir = stage.is_some();
                 let e = &tile.data[i].env;
+                quiet &= e.water.depth > FILM || e.displacement > 0.;
                 let mut over = waited + dt;
                 if e.water.depth == 0.
                     && e.snow_swe == 0.
@@ -1264,6 +1456,7 @@ impl Dynamics {
                             crate::CELL * crate::CELL,
                             k,
                             row,
+                            &soil,
                         );
                         seeps |= leaf.env.soak != soak;
                         if applied {
@@ -1278,7 +1471,8 @@ impl Dynamics {
                         f.snowfall_mps *= wx[i % 16] * wz[i / 16];
                     }
                     let soak = tile.data[i].env.soak;
-                    let applied = advance_source(&mut tile.data[i], f, over, stage, area, i, row);
+                    let applied =
+                        advance_source(&mut tile.data[i], f, over, stage, area, i, row, &soil);
                     seeps |= tile.data[i].env.soak != soak;
                     if applied {
                         changed = true;
@@ -1292,19 +1486,44 @@ impl Dynamics {
                     film.mark(i);
                 }
                 let u = w.vx.hypot(w.vz);
+                current |= w.depth > 0. && u > 0.;
+                if quiet {
+                    // A wave can be at its turning point. Bound the head
+                    // available to the water as well as its actual rise.
+                    // A stationary immersed body hides part of the column.
+                    // A few drops squeezed under a tyre can be fast.
+                    // Compare their kinetic energy with that of the
+                    // whole water column they would have to lift.
+                    quiet = w.cargo[0] <= FROTH
+                        && (w.depth <= least
+                            || w.depth * u * u
+                                <= (w.depth + c.env.displacement) * 2. * gravity * FELT[0]);
+                    if c.env.displacement == 0. {
+                        let dh = tile.stage(i) - tile.pool.expect("a level pool");
+                        relief += dh * dh;
+                        open += 1;
+                        // Even a local crest must be below the amplitude
+                        // of a full swing, from trough to peak.
+                        quiet &= w.depth > FILM;
+                        crest |= dh.abs() > 2. * FELT[0];
+                    }
+                }
                 hurried |= hurries(c, u, dx);
                 let lean = || falls(tile, i, inside);
                 // A film that runs off goes on until it is gone.
                 row.runoff |= tile.draining && w.depth < FILM && carries_wave(w.depth, u, 1., lean);
                 if flows && carries_wave(w.depth, u, tile.far, lean) {
-                    signal = signal.max(u + (GRAVITY * w.depth).sqrt());
+                    signal = signal.max(u + (gravity * w.depth).sqrt());
                     pushed = pushed
                         || tile.far == 1.
                         || w.depth < FILM
                         || u > water.drift_mps * tile.far
-                        || carries_wave(w.depth, water.turn_s * GRAVITY * lean(), tile.far, || 0.);
+                        || carries_wave(w.depth, water.turn_s * gravity * lean(), tile.far, || 0.);
                 }
-                creeps |= w.depth < FILM && w.depth * u > WAVE_DISCHARGE * 0.01 && lean() > LEAN;
+                // The meniscus under a tyre is not a draining sheet.
+                creeps |= w.depth + c.env.displacement < FILM
+                    && w.depth * u > WAVE_DISCHARGE * 0.01
+                    && lean() > LEAN;
                 row.water += area * (w.depth + c.env.pore_water + c.env.snow_liquid);
                 row.snow += area * c.env.snow_swe;
                 row.sediment += area * w.cargo[4..].iter().sum::<f64>();
@@ -1327,15 +1546,25 @@ impl Dynamics {
                 }
                 let mark = *tile.mark.get_or_insert(level);
                 let turns = tile.still < 2. * water.turn_s
-                    && carries_wave(deep, water.turn_s * GRAVITY * lean, tile.far, || 0.);
+                    && carries_wave(deep, water.turn_s * gravity * lean, tile.far, || 0.)
+                    && !(pool && !precipitating && !inlet && below_sight(tile, gravity));
                 if turns || deep > 0. && (level - mark).abs() > FELT[0] * tile.far {
                     stirs = if turns {
                         crate::unrest::Stirs::Turn
                     } else {
                         crate::unrest::Stirs::Level
                     };
-                    signal = (GRAVITY * deep).sqrt();
+                    signal = (gravity * deep).sqrt();
                 }
+            }
+            // A pool enters quiet water on RMS amplitude. Leave it on
+            // the peak limit above, so a wave crossing a tile boundary
+            // cannot chatter between the two solvers at the RMS limit.
+            quiet &= open > 0
+                && (tile.pace.trail.free && !crest || relief <= f64::from(open) * FELT[0].powi(2));
+            tile.pace.trail.observe(quiet, crest, dt, water.turn_s);
+            if tile.pace.trail.free {
+                signal = 0.;
             }
             if changed {
                 tile.touch_silt(serial, revised, row.silt);
@@ -1399,11 +1628,7 @@ impl Dynamics {
                 tile.awake = Patch::AWAKE;
                 tile.pace.stirs = stirs;
             }
-            tile.calm = if signal > 0. || creeps || precipitating || inlet {
-                0.
-            } else {
-                tile.calm + dt
-            };
+            row.replan |= tile.rest_for(dt, signal > 0. || creeps || precipitating || inlet);
             if tile.awake > 0. || tile.thermal || tile.conducting || tile.draining {
                 row.active = true;
                 if !tile.near {
@@ -1416,7 +1641,10 @@ impl Dynamics {
                     row.replan = true;
                 }
             }
+            // Drag may have been entirely handled by flow in this
+            // exchange. The next interval can belong to the column.
             let settled = due
+                && !((tile.pace.trail.free || !tile.runs) && current)
                 && !changed
                 && !soon
                 && !precipitating
@@ -1469,6 +1697,10 @@ fn least_film(map: &Atlas) -> f64 {
 }
 
 /// Local sources act on the connected stocks in this column only.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "cell source exchange takes per-cell forcing, boundary, geometry and live soil parameters"
+)]
 fn advance_source(
     c: &mut crate::ground::GroundCell,
     f: Forcing,
@@ -1477,10 +1709,20 @@ fn advance_source(
     area: f64,
     i: usize,
     row: &mut Totals,
+    soil: &oxel_soil::SoilParams,
 ) -> bool {
     let previous = c.env;
     let moisture = c.layer.moisture;
-    let exchange = water::exchange_column(&mut c.env, f, dt);
+    // A tile can have spent part of the exchange interval in the face
+    // solver. Debit only the time for which it hasn't already paid drag.
+    if row.drag > 0. {
+        let rough = c.env.roughness();
+        let w = &mut c.env.water;
+        let keep = oxel_hydro::bed_velocity_factor(w.depth, rough, w.vx, w.vz, row.drag);
+        w.vx *= keep;
+        w.vz *= keep;
+    }
+    let exchange = water::exchange_column_with(&mut c.env, f, dt, soil);
     let grown = c.env.water.depth - previous.water.depth;
     if grown != 0. {
         // Of frost, of what soaks in and of a trace that melts into a pool the water
@@ -1520,11 +1762,9 @@ fn advance_source(
         || c.env.snow_swe > 0.
             && (previous.snow_swe != c.env.snow_swe || previous.snow_liquid != c.env.snow_liquid);
     row.conducting |= c.env.snow_swe > 0. && previous.snow_temp_c != c.env.snow_temp_c;
-    if c.env.water.depth == 0. {
-        c.env.displacement = 0.;
-        c.env.displacement_level_m = None;
-        c.env.previous_displacement = 0.;
-    }
+    // The last drop can soak into the bed under a submerged tyre.
+    // Its occupancy belongs to the contact pass. Erasing it here
+    // opens a whole wheel-deep hole until the next pass.
     c.layer.moisture = c.surface_moisture(&exchange);
     row.weather += exchange.precipitation_m * area;
     if let Some(stage) = stage {
@@ -1583,6 +1823,75 @@ mod tests {
     use crate::{CELL, site::Site};
     use oxel_soil::Layer;
     #[test]
+    fn slides_only_schedule_sheets_within_two_faces() {
+        let mut map = Atlas::new(Site::divide(Scenario::ProvingGround, 42));
+        for z in -1..=1 {
+            for x in -1..=1 {
+                map.ensure([x, z], 0);
+            }
+        }
+        let mut net = Network::default();
+        net.weave(&mut map);
+        let mut alert = Alert::default();
+        let centre = map.ids[&[0, 0]];
+        for i in 0..SIDE * SIDE {
+            map.patches[centre].released.fill(false);
+            map.patches[centre].released[i] = true;
+            alert.rouse(&map, &net, |t| (t.key == [0, 0]).then_some(&t.released));
+            assert!(alert.place[centre].is_some());
+            for &k in &net.tiles {
+                let [x, z] = map.patches[k].key;
+                let gap = |d, u: usize| match d {
+                    -1 => u + 1,
+                    0 => 0,
+                    _ => SIDE - u,
+                };
+                let distance = gap(x, i % SIDE) + gap(z, i / SIDE);
+                assert_eq!(alert.place[k].is_some(), distance <= 2, "{i} to {x},{z}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_slide_meets_the_leaf_instead_of_the_cells_it_covers() {
+        let mut map = Atlas::new(Site::divide(Scenario::ProvingGround, 42));
+        let left = map.ensure([-1, 0], 1);
+        let right = map.ensure([0, 0], 0);
+        map.refine([[0, 0]]);
+        let leaf = map.patches.len() + map.leaf_ids[&[0, 0]];
+        map.patches[left].disturb(0);
+        let mut net = Network::default();
+        net.weave(&mut map);
+        let mut alert = Alert::default();
+        // The leaf covers the first four of the eight coarse rows. At the
+        // join, the cell on the next row also has a face to check.
+        for row in 0..8 {
+            let tile = &mut map.patches[left];
+            tile.released.fill(false);
+            tile.released[8 * row + 7] = true;
+            alert.rouse(&map, &net, |t| (t.key == [-1, 0]).then_some(&t.released));
+            assert!(alert.place[left].is_some());
+            assert_eq!(alert.place[leaf].is_some(), row <= 4, "row {row}");
+            assert_eq!(alert.place[right].is_some(), row >= 3, "row {row}");
+        }
+    }
+
+    #[test]
+    fn slide_seams_match_every_face_of_a_full_sheet() {
+        let mut net = Network::default();
+        net.draw();
+        for axis in [0, 1] {
+            let edges = &net.edges[net.joint[axis][0][0].clone()];
+            for i in 0..SIDE * SIDE {
+                let mut mask = CellMask::default();
+                mask.mark(i);
+                assert_eq!(mask.reaches(axis, true), edges.iter().any(|e| e.a == i));
+                assert_eq!(mask.reaches(axis, false), edges.iter().any(|e| e.b == i));
+            }
+        }
+    }
+
+    #[test]
     fn shedding_soil_does_not_saturate_the_rest() {
         let mut c = crate::ground::GroundCell::default();
         c.layer.soil[3] = 0.703;
@@ -1595,6 +1904,169 @@ mod tests {
         assert_eq!(c.env.damp, oxel_soil::Strata::FULL);
         assert!(!c.is_soaked());
     }
+
+    #[test]
+    fn exchanging_the_last_drop_cannot_remove_the_body_above_it() {
+        let mut c = crate::ground::GroundCell::default();
+        c.env.displacement = 0.2;
+        c.env.displacement_level_m = Some(0.2);
+        advance_source(
+            &mut c,
+            Environment::default().forcing,
+            1. / 60.,
+            None,
+            CELL * CELL,
+            0,
+            &mut Totals::default(),
+            &oxel_soil::SoilParams::default(),
+        );
+        assert_eq!(c.env.water.depth, 0.);
+        assert_eq!(c.env.head(), 0.2);
+        assert_eq!(c.env.displacement_level_m, Some(0.2));
+        c.env.begin_contact();
+        assert_eq!(c.env.head(), 0.);
+        assert_eq!(c.env.previous_displacement, 0.2);
+    }
+
+    #[test]
+    fn a_distant_pool_can_rest_at_an_invisible_turn() {
+        // The clock sees the same small lean at every visit. Multiplying
+        // it by the whole turn time would predict a much larger wave.
+        for (distance, rise, rests) in [
+            (0., 0.0005, false),
+            (30., 0.0005, false),
+            (40., 0.0005, true),
+            (40., 0.01, false),
+        ] {
+            for dt in [1. / 60., 0.037] {
+                let mut map = Atlas::new(Site::new(std::sync::Arc::new(|_: [f64; 2]| {
+                    crate::Column {
+                        height: -4.,
+                        water_level: Some(0.),
+                        ..Default::default()
+                    }
+                })));
+                let k = map.ensure([0, 0], 3);
+                let t = &mut map.patches[k];
+                assert_eq!(t.pool, Some(0.));
+                t.runs = true;
+                t.still = 0.;
+                t.far = faded(distance);
+                t.rouse();
+                for (i, c) in t.data.iter_mut().enumerate() {
+                    let w = &mut c.env.water;
+                    w.depth += if i % 2 == 0 { -rise } else { rise };
+                    w.vz = 0.001;
+                }
+                t.touch(1);
+                let mut dynamics = Dynamics::default();
+                let mut d = Diagnostics::default();
+                while map.now < Patch::AWAKE + 2. * dt {
+                    dynamics.sources(&mut map, Environment::default(), dt, &mut d);
+                    map.now += dt;
+                }
+                let t = &map.patches[k];
+                assert_eq!(t.rests(), rests, "{distance} m, rise {rise}, dt {dt}");
+                assert_eq!(d.dynamic_tiles, usize::from(!rests));
+                for (i, c) in t.data.iter().enumerate() {
+                    let h = 4. + if i % 2 == 0 { -rise } else { rise };
+                    let w = &c.env.water;
+                    assert_eq!([w.depth, w.vx, w.vz], [h, 0., 0.001]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_trickle_under_a_stationary_tyre_is_not_a_draining_beach() {
+        use std::sync::Arc;
+        let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column {
+            height: -0.2,
+            water_level: Some(0.),
+            ..Default::default()
+        }));
+        let mut map = Atlas::new(site);
+        let k = map.ensure([0, 0], 0);
+        let t = &mut map.patches[k];
+        t.pace.trail.free = true;
+        t.calm = Patch::AWAKE;
+        t.runs = true;
+        t.contacted = true;
+        let c = &mut t.data[1].env;
+        c.displacement = 0.201;
+        c.water.depth = 0.001;
+        c.water.vx = 0.3;
+        t.touch(1);
+        Dynamics::default().sources(
+            &mut map,
+            Environment::default(),
+            1. / 60.,
+            &mut Diagnostics::default(),
+        );
+        let t = &map.patches[k];
+        assert!(t.pace.trail.free);
+        assert!(t.rests());
+    }
+
+    #[test]
+    fn a_coasting_tile_pays_drag_only_while_the_flow_solver_is_out() {
+        use std::sync::Arc;
+        let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column {
+            height: -1.,
+            water_level: Some(0.),
+            ..Default::default()
+        }));
+        let mut map = Atlas::new(site);
+        let k = map.ensure([0, 0], 0);
+        let t = &mut map.patches[k];
+        t.pace.trail.free = true;
+        t.calm = Patch::AWAKE;
+        t.awake = 0.;
+        for c in &mut t.data {
+            c.env.water.vx = 0.04;
+        }
+        t.touch(1);
+        let rough = t.data[0].env.roughness();
+        let mut dynamics = Dynamics::default();
+        let dt = 1. / 60.;
+        // The first exchange is due immediately, while the face solver
+        // is still engaged. The next straddles the change of solver.
+        for step in 0..65 {
+            map.patches[k].runs = step < 5;
+            dynamics.sources(
+                &mut map,
+                Environment::default(),
+                dt,
+                &mut Diagnostics::default(),
+            );
+            map.now += dt;
+        }
+        let t = &map.patches[k];
+        let elapsed = 1. - t.pace.trail.drag;
+        assert!(elapsed >= 1. - EXCHANGE);
+        let expected = 0.04 * oxel_hydro::bed_velocity_factor(1., rough, 0.04, 0., elapsed);
+        assert!(
+            (t.data[0].env.water.vx - expected).abs() < 1e-12,
+            "got {} expected {expected} after {elapsed}",
+            t.data[0].env.water.vx
+        );
+        assert_eq!(t.awake, 0.);
+
+        // A second splash puts the same water back under the face solver.
+        let t = &mut map.patches[k];
+        t.data[0].env.water.depth += 0.01;
+        t.touch(2);
+        t.front = crate::atlas::TILE;
+        dynamics.sources(
+            &mut map,
+            Environment::default(),
+            dt,
+            &mut Diagnostics::default(),
+        );
+        assert!(!map.patches[k].pace.trail.free);
+        assert!(map.patches[k].awake > 0.);
+    }
+
     #[test]
     fn a_film_and_a_channel_share_a_patch_but_not_an_activation_front() {
         // A channel runs along the lower edge of a wet bench. Both

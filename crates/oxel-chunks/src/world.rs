@@ -1,7 +1,8 @@
 //! Durable snapshots for the world authority and partial local caches.
 //! Every call here belongs on a worker. All readers use a single read transaction.
 use crate::{
-    Address, Band, Commit, Digest, Edit, Object, Quantity, Record, Supply, Version, base, digest,
+    Address, Band, BandChange, Commit, Digest, Edit, Object, Quantity, Record, Supply, Version,
+    base, digest,
     object::{chart, invalid},
     tree::{self, Objects},
 };
@@ -12,6 +13,9 @@ use std::{
     io,
     path::Path,
 };
+
+mod slot;
+pub use slot::{WORLD_FILE_VERSION, put_aside_store};
 
 const OBJECTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("objects-v1");
 const ROOTS: TableDefinition<u64, &[u8]> = TableDefinition::new("roots-v1");
@@ -67,6 +71,7 @@ fn header(c: Commit) -> Vec<u8> {
 pub struct WorldStore {
     db: Database,
     identity: Object,
+    capacity: Option<std::sync::Arc<slot::Capacity>>,
 }
 /// Staged work contains only the paths and values touched by this step.
 /// Recheck its parent in the write transaction before making any of it visible.
@@ -112,7 +117,7 @@ impl WorldStore {
         generator: u32,
         schema: &[Quantity],
     ) -> io::Result<Self> {
-        Self::connect(world, seed, generator, schema, false, || {
+        Self::connect(world, seed, generator, schema, false, |_| {
             let empty = backend.len()? == 0;
             let db = Database::builder()
                 .create_with_backend(backend)
@@ -130,8 +135,29 @@ impl WorldStore {
         generator: u32,
         schema: &[Quantity],
     ) -> io::Result<Self> {
-        Self::start(path.as_ref(), world, seed, generator, schema, false)
+        Self::start(path.as_ref(), world, seed, generator, schema, false, None)
     }
+
+    /// Use a fixed page-cache budget even when a world grows on every tick.
+    pub fn open_bounded(
+        path: impl AsRef<Path>,
+        world: u64,
+        seed: u64,
+        generator: u32,
+        schema: &[Quantity],
+        cache_bytes: usize,
+    ) -> io::Result<Self> {
+        Self::start(
+            path.as_ref(),
+            world,
+            seed,
+            generator,
+            schema,
+            false,
+            Some(cache_bytes),
+        )
+    }
+
     pub fn open_checked(
         path: impl AsRef<Path>,
         world: u64,
@@ -139,7 +165,7 @@ impl WorldStore {
         generator: u32,
         schema: &[Quantity],
     ) -> io::Result<Self> {
-        Self::start(path.as_ref(), world, seed, generator, schema, true)
+        Self::start(path.as_ref(), world, seed, generator, schema, true, None)
     }
     fn start(
         path: &Path,
@@ -148,17 +174,22 @@ impl WorldStore {
         generator: u32,
         schema: &[Quantity],
         check: bool,
+        cache_bytes: Option<usize>,
     ) -> io::Result<Self> {
-        Self::connect(world, seed, generator, schema, check, || {
+        Self::connect(world, seed, generator, schema, check, |_| {
+            let mut builder = Database::builder();
+            if let Some(bytes) = cache_bytes {
+                builder.set_cache_size(bytes);
+            }
             if check || path.try_exists()? {
-                let db = Database::builder()
+                let db = builder
                     .set_check_integrity_on_open(check)
                     .open(path)
                     .map_err(io::Error::other)?;
                 Ok((db, false))
             } else {
                 let file = File::create_new(path)?;
-                let db = Database::builder()
+                let db = builder
                     .create_with_backend(redb::backends::FileBackend::new(file))
                     .map_err(io::Error::other)?;
                 Ok((db, true))
@@ -171,7 +202,7 @@ impl WorldStore {
         generator: u32,
         schema: &[Quantity],
         check: bool,
-        open: impl FnOnce() -> io::Result<(Database, bool)>,
+        open: impl FnOnce(Digest) -> io::Result<(Database, bool)>,
     ) -> io::Result<Self> {
         let mut schema = schema.to_vec();
         schema.sort_by_key(|q| q.id);
@@ -183,11 +214,19 @@ impl WorldStore {
             trees: BTreeMap::new(),
         };
         let encoded = identity.encode()?;
-        let (db, empty) = open()?;
+        let root = digest(&encoded);
+        let (db, empty) = open(root)?;
         if empty {
             Self::initialise(&db, &encoded)?;
         }
-        let store = Self { db, identity };
+        if !slot::matches(&db, root)? {
+            return Err(invalid("world file version or identity mismatch"));
+        }
+        let store = Self {
+            db,
+            identity,
+            capacity: None,
+        };
         let tx = store.db.begin_read().map_err(io::Error::other)?;
         let roots = tx.open_table(ROOTS).map_err(io::Error::other)?;
         let table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
@@ -211,6 +250,10 @@ impl WorldStore {
         };
         let mut tx = db.begin_write().map_err(io::Error::other)?;
         tx.set_two_phase_commit(true);
+        tx.open_table(slot::FORMAT)
+            .map_err(io::Error::other)?
+            .insert(0, slot::marker(c.root).as_slice())
+            .map_err(io::Error::other)?;
         tx.open_table(OBJECTS)
             .map_err(io::Error::other)?
             .insert(c.root.as_slice(), encoded)
@@ -275,6 +318,53 @@ impl WorldStore {
     pub fn read(&self, root: Digest, address: Address, band: Band) -> io::Result<Option<Vec<u8>>> {
         self.with_band(root, address, band, <[u8]>::to_vec)
     }
+    /// Read the complete set of quantities at one address in a single transaction.
+    /// An untouched address has no bands and is supplied by the generator.
+    pub fn read_cube(&self, root: Digest, address: Address) -> io::Result<BTreeMap<Band, Vec<u8>>> {
+        self.read_prefix(root, address, 1)
+    }
+    /// Read the bands at the requested step and all wider steps. Missing
+    /// finer objects in a partial cache do not prevent this read.
+    pub fn read_prefix(
+        &self,
+        root: Digest,
+        address: Address,
+        step: u32,
+    ) -> io::Result<BTreeMap<Band, Vec<u8>>> {
+        self.prefix(Some(root), address, step)
+    }
+    /// Pin the head and the cube in one transaction across history collection.
+    pub fn read_head_cube(&self, address: Address) -> io::Result<BTreeMap<Band, Vec<u8>>> {
+        self.prefix(None, address, 1)
+    }
+    fn prefix(
+        &self,
+        root: Option<Digest>,
+        address: Address,
+        step: u32,
+    ) -> io::Result<BTreeMap<Band, Vec<u8>>> {
+        if !step.is_power_of_two() {
+            return Err(invalid("invalid prefix step"));
+        }
+        let tx = self.db.begin_read().map_err(io::Error::other)?;
+        let table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
+        let root = match root {
+            Some(r) => r,
+            None => head(&tx.open_table(ROOTS).map_err(io::Error::other)?)?.root,
+        };
+        let bands = tree::bands(|id| load(&table, id), &self.root(&table, root)?, address)?;
+        bands
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(band, _)| band.step >= step)
+            .map(|(band, id)| {
+                let Object::Values(bytes) = load(&table, id)? else {
+                    return Err(invalid("expected band values"));
+                };
+                Ok((band, bytes))
+            })
+            .collect()
+    }
     /// Borrow the verified payload straight from the read transaction.
     /// A renderer may fill its upload allocation here with no staging Vec.
     pub fn with_band<T>(
@@ -304,7 +394,7 @@ impl WorldStore {
         &self,
         old: Digest,
         new: Digest,
-        visit: impl FnMut(Address) -> io::Result<()>,
+        mut visit: impl FnMut(Address) -> io::Result<()>,
     ) -> io::Result<()> {
         let tx = self.db.begin_read().map_err(io::Error::other)?;
         let table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
@@ -312,7 +402,51 @@ impl WorldStore {
             |id| load(&table, id),
             &self.root(&table, old)?,
             &self.root(&table, new)?,
-            visit,
+            None,
+            |address, _, _| visit(address),
+        )
+    }
+
+    /// Visit net band changes in an inclusive box on one chart and level.
+    /// Skips equal subtrees, prunes disjoint octants and never fetches values.
+    /// Order is octree traversal, then quantity and coarsest step first.
+    /// Pin both roots until the recipient has fetched any missing objects.
+    pub fn changes(
+        &self,
+        old: Digest,
+        new: Digest,
+        low: Address,
+        high: Address,
+        mut visit: impl FnMut(BandChange) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let bounds = tree::Bounds::new(low, high)?;
+        let tx = self.db.begin_read().map_err(io::Error::other)?;
+        let table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
+        tree::difference(
+            |id| load(&table, id),
+            &self.root(&table, old)?,
+            &self.root(&table, new)?,
+            Some(bounds),
+            |address, before, after| {
+                for band in before
+                    .keys()
+                    .chain(after.keys())
+                    .copied()
+                    .collect::<BTreeSet<_>>()
+                {
+                    let before = before.get(&band).copied();
+                    let after = after.get(&band).copied();
+                    if before != after {
+                        visit(BandChange {
+                            address,
+                            band,
+                            before,
+                            after,
+                        })?;
+                    }
+                }
+                Ok(())
+            },
         )
     }
     /// Compute the new root without holding a writer lock. The changes list
@@ -617,6 +751,15 @@ impl WorldStore {
         tx.commit().map_err(io::Error::other)
     }
 
+    /// Give pages without content back to the file system. Rewrites much of
+    /// the file, so call it while nobody plays.
+    pub fn compact(&mut self) -> io::Result<()> {
+        self.db
+            .compact(Default::default())
+            .map(|_| ())
+            .map_err(io::Error::other)
+    }
+
     /// Run off the tick, between import batches. Keep the current head and
     /// every explicit pin. A parent reference alone does not pin history.
     pub fn collect(&self, keep: &[Commit]) -> io::Result<usize> {
@@ -702,10 +845,7 @@ impl WorldStore {
             .copied()
             .into_iter()
             .collect::<Vec<_>>();
-        let lo: [i128; 3] =
-            std::array::from_fn(|k| origin.ijh()[k].saturating_sub(radius[k].into()));
-        let hi: [i128; 3] =
-            std::array::from_fn(|k| origin.ijh()[k].saturating_add(radius[k].into()));
+        let bounds = tree::Bounds::around(origin, radius);
         while let Some(id) = todo.pop() {
             match load(&table, id)? {
                 Object::Node {
@@ -714,16 +854,13 @@ impl WorldStore {
                     children,
                 } => {
                     for (octant, child) in children {
-                        if (0..3).all(|k| {
-                            let p = prefix[k] | (i128::from((octant >> k) & 1) << bit);
-                            p <= hi[k] && (p | ((1u128 << bit) - 1) as i128) >= lo[k]
-                        }) {
+                        if bounds.intersects(prefix, bit, octant) {
                             todo.push(child);
                         }
                     }
                 }
                 Object::Cube { address, bands } if chart(address) == chart(origin) => {
-                    if (0..3).all(|k| (lo[k]..=hi[k]).contains(&address.ijh()[k]))
+                    if bounds.contains(address.ijh())
                         && let Some((_, id)) = bands
                             .iter()
                             .find(|(b, _)| b.quantity == quantity && b.step == 32)

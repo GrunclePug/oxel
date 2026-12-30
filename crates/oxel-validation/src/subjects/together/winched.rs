@@ -119,8 +119,7 @@ fn dragged() -> Lines {
             1e-3 * winch.most / size,
             43.7,
             11.,
-        )
-        .gap("the law of the roots was fitted to weaker soil than there is now, so they hold 4 % too much");
+        );
         b.within("roots: soil that they tear out", "m³", soil, 0.1..=1.)
             .must();
         b.within("roots: depth of the hole", "m", hole, 0.2..=0.8)

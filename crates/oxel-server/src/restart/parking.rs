@@ -1,0 +1,477 @@
+//! Ownership survives disconnects. A shared key lends the controls only.
+use crate::rig::{DT, wheel_surface};
+use anyhow::{Result, ensure};
+use oxel_coat::Base;
+use oxel_ground::{
+    Ground, Location, Worn,
+    systems::{Push, ground::Surface, pieces::Pieces, state},
+};
+use oxel_vehicle::{
+    Controls, Detail, Road, Vehicle,
+    rigid::{Lent, Parking},
+    traffic::Candidate,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub enum Keys {
+    #[default]
+    Owner,
+    SharedWhenParked,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Seat {
+    origin: Location,
+    owner: u64,
+    driver: Option<u64>,
+    controls: Controls,
+}
+
+#[derive(Clone)]
+pub struct Rig {
+    seat: Seat,
+    pub body: Vehicle,
+    pub coats: Vec<Worn>,
+    pub park: Parking,
+    // The requested solver for this tick. Vehicle carries the one that
+    // actually ran, including fallback, across both ticks and saves.
+    detail: Detail,
+    // Only the saved copy owns this. Live pushes belong to the graph.
+    pub(super) pending: Push,
+    // Rebuilt once from the saved build. The solver recognises its
+    // geometry by the identity of the shared piece list.
+    solid: Option<Pieces>,
+    #[cfg(test)]
+    pub(super) pushes: Vec<Push>,
+    // Transient edge since the last handoff to the writer.
+    left: bool,
+    sleeping: bool,
+}
+
+#[derive(Default)]
+pub struct Concrete;
+impl Ground for Concrete {
+    fn sample(&self, _: f64, _: f64) -> Surface {
+        Surface::default()
+    }
+}
+impl Road for Concrete {}
+
+impl Rig {
+    pub fn new(id: usize) -> Self {
+        Self {
+            seat: Seat {
+                origin: Location::at_cell(id as i128 * 512, 0),
+                owner: id as u64,
+                driver: None,
+                controls: Controls {
+                    brake: true,
+                    ..Controls::default()
+                },
+            },
+            body: Vehicle {
+                first: 4 * id,
+                ..Vehicle::default()
+            },
+            coats: vec![],
+            park: Parking::default(),
+            detail: Detail::Full,
+            pending: Push::default(),
+            solid: None,
+            #[cfg(test)]
+            pushes: vec![],
+            left: false,
+            sleeping: false,
+        }
+    }
+
+    pub fn take(&mut self, player: u64, keys: Keys) -> Result<()> {
+        ensure!(self.seat.driver.is_none(), "seat occupied");
+        ensure!(
+            self.seat.owner == player
+                || (matches!(keys, Keys::SharedWhenParked) && self.park.asleep()),
+            "no key for this vehicle"
+        );
+        self.seat.driver = Some(player);
+        self.detail = Detail::Full;
+        self.park.wake();
+        Ok(())
+    }
+
+    pub fn drive(&mut self, player: u64, input: Controls) -> Result<()> {
+        ensure!(self.seat.driver == Some(player), "not driving this vehicle");
+        self.seat.controls = input;
+        Ok(())
+    }
+
+    pub fn leave(&mut self, player: u64) {
+        if self.seat.driver == Some(player) {
+            self.seat.driver = None;
+            self.left = true;
+            self.seat.controls = Controls {
+                brake: true,
+                tyre: self.seat.controls.tyre,
+                ..Controls::default()
+            };
+        }
+    }
+
+    pub fn save_now(&mut self) -> bool {
+        let asleep = self.park.asleep();
+        let settled = asleep && !self.sleeping;
+        self.sleeping = asleep;
+        std::mem::take(&mut self.left) || settled
+    }
+
+    pub fn step(&mut self, road: &mut impl Road) {
+        if self.park.rests(&self.body, road) {
+            return;
+        }
+        self.body.step(DT, self.seat.controls, road);
+        if self.seat.driver.is_none() {
+            self.park.settle(&mut self.body, road, DT);
+        }
+    }
+
+    pub fn driving_car(id: usize, car: &crate::rig::Car) -> Result<Vec<u8>> {
+        Self::from_car(id, car)?.encode()
+    }
+    pub fn from_car(id: usize, car: &crate::rig::Car) -> Result<Self> {
+        let mut rig = Self::new(id);
+        rig.take(id as u64, Keys::Owner)?;
+        let crate::rig::Car {
+            body,
+            coats,
+            origin,
+            controls,
+            calls: _,
+        } = car;
+        rig.seat.origin = *origin;
+        rig.drive(id as u64, *controls)?;
+        rig.body = body.clone();
+        rig.coats = coats.clone();
+        Ok(rig)
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        let vehicle = oxel_vehicle::state::encode(&self.body, &self.park)?;
+        let coats: Vec<Vec<u8>> = self
+            .coats
+            .iter()
+            .map(|w| oxel_coat::state::encode(&w.coat))
+            .collect::<std::io::Result<_>>()?;
+        Ok(state::encode(
+            *b"SEAT",
+            4,
+            &(self.seat, vehicle, coats, self.pending),
+        )?)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let (seat, vehicle, raw_coats, pending): (Seat, Vec<u8>, Vec<Vec<u8>>, Push) =
+            if let Ok(row) = state::decode(*b"SEAT", 4, bytes) {
+                row
+            } else {
+                let (seat, vehicle, coats) = state::decode(*b"SEAT", 3, bytes)?;
+                (seat, vehicle, coats, Push::default())
+            };
+        ensure!(
+            pending.six.into_iter().all(f64::is_finite),
+            "bad vehicle push"
+        );
+        let (body, park) = oxel_vehicle::state::decode(&vehicle)?;
+        ensure!(
+            raw_coats.is_empty() || raw_coats.len() == body.wheels.len(),
+            "incompatible wheel coat count"
+        );
+        let coats = raw_coats
+            .iter()
+            .zip(&body.wheels)
+            .map(|(raw, w)| {
+                let (surface, _) = wheel_surface(w.mount.tyre.radius, w.mount.tyre.width);
+                oxel_coat::state::decode(raw, surface, Base::RUBBER).map(Worn::new)
+            })
+            .collect::<std::io::Result<Vec<_>>>()?;
+        ensure!(
+            seat.origin.local.into_iter().all(f64::is_finite)
+                && (seat.driver.is_some() || seat.controls.brake && seat.controls.throttle == 0.)
+                && (seat.driver.is_none() || !park.asleep()),
+            "invalid seat"
+        );
+        Ok(Self {
+            seat,
+            body,
+            coats,
+            pending,
+            detail: Detail::Full,
+            sleeping: park.asleep(),
+            park,
+            solid: None,
+            #[cfg(test)]
+            pushes: vec![],
+            left: false,
+        })
+    }
+
+    pub fn parked(id: usize) -> Result<Self> {
+        let mut rig = Self::new(id);
+        rig.take(id as u64, Keys::Owner)?;
+        rig.leave(id as u64);
+        for _ in 0..360 {
+            rig.step(&mut Concrete);
+            if rig.park.asleep() {
+                return Ok(rig);
+            }
+        }
+        anyhow::bail!("pickup failed to settle")
+    }
+
+    pub fn relocate_parked(&mut self, id: usize) {
+        self.seat.owner = id as u64;
+        self.seat.origin = Location::at_cell(id as i128 * 512, 0);
+        self.body.first = id * 4;
+    }
+}
+
+impl Rig {
+    pub fn trim(&self) -> crate::Trim {
+        let mut trim = crate::Trim {
+            brake: self.seat.controls.brake,
+            gaze: (self.seat.controls.steer * f64::from(i8::MAX)).round() as i8,
+            ..Default::default()
+        };
+        for (i, w) in self.body.wheels.iter().take(4).enumerate() {
+            trim.travel[i] = (w.travel * 1e3).round() as i16;
+            if w.normal_load > 0. {
+                trim.squash[i] = (w.deflection * 1e3).round() as u8;
+            }
+        }
+        trim
+    }
+    pub fn picture(&self) -> crate::Pose {
+        let at = |p| self.seat.origin.translated(p);
+        crate::Pose {
+            at: at(self.body.position),
+            turn: self.body.orientation,
+            velocity: self.body.velocity,
+            hubs: self
+                .body
+                .wheels
+                .iter()
+                .map(|w| (at(w.position), w.orientation))
+                .collect(),
+            asleep: self.park.asleep(),
+        }
+    }
+
+    pub fn brake(&mut self) {
+        self.seat.controls.throttle = 0.;
+        self.seat.controls.brake = true;
+    }
+    pub fn abandon(&mut self) {
+        if let Some(driver) = self.seat.driver {
+            self.leave(driver);
+        }
+    }
+
+    pub fn owner(&self) -> u64 {
+        self.seat.owner
+    }
+    pub fn on_map(
+        id: usize,
+        at: Location,
+        first: usize,
+        build: std::sync::Arc<oxel_vehicle::Build>,
+    ) -> Self {
+        let mut rig = Self::new(id);
+        rig.body = Vehicle::new(build);
+        rig.body.first = first;
+        rig.coats = crate::rig::wheel_coats(&rig.body);
+        rig.seat.origin = at;
+        rig
+    }
+
+    pub fn candidate(&mut self) -> Option<Candidate<'_>> {
+        if self.seat.driver.is_some() {
+            return None;
+        }
+        Some(Candidate {
+            at: self.seat.origin.translated(self.body.position),
+            vehicle: &self.body,
+            asleep: self.park.asleep(),
+            next: &mut self.detail,
+        })
+    }
+
+    pub fn wears(&self) -> bool {
+        !self.park.asleep() && self.body.detail() == Detail::Full
+    }
+
+    pub fn wear(&mut self, world: &mut oxel_ground::Domain) {
+        crate::rig::wear_wheels(&self.body, self.seat.origin, &mut self.coats, world, DT);
+    }
+
+    fn centre(&mut self, origin: Location) {
+        if self.seat.origin != origin {
+            self.body.translate(self.seat.origin.relative_to(origin));
+            self.seat.origin = origin;
+        }
+    }
+}
+
+impl oxel_bodies::bumps::Mover for Rig {
+    fn solid(&mut self) -> Vec<(oxel_ground::systems::Body, Pieces)> {
+        let at = oxel_ground::Guest::at(self);
+        let body = oxel_bodies::bumps::vehicle_body(&self.body, at, DT);
+        let pieces = self.solid.get_or_insert_with(|| {
+            // The shell and fixed hubs stand in for the vehicle in body and
+            // trunk contacts. Letting them intercept thrown soil feeds the
+            // tyres' own spray back into the ruts and pushes the truck again.
+            let full = self.body.build.pieces();
+            Pieces::new(full.iter().cloned().map(|mut p| {
+                p.meets.grains = false;
+                p
+            }))
+            .rubbing(full.friction)
+        });
+        vec![(body, pieces.clone())]
+    }
+
+    fn shove(&mut self, _: usize, push: oxel_ground::systems::Push) {
+        #[cfg(test)]
+        self.pushes.push(push);
+        if oxel_bodies::bumps::shove_vehicle(&mut self.body, &mut self.park, push) {
+            self.detail = Detail::Full;
+        }
+    }
+}
+
+impl oxel_ground::Guest for Rig {
+    fn first_wheel(&self) -> Option<usize> {
+        Some(self.body.first)
+    }
+    fn at(&self) -> Location {
+        self.seat.origin.translated(self.body.position)
+    }
+    fn supports(&self, hold: &mut dyn FnMut(Location)) {
+        if self.detail == Detail::Far {
+            return;
+        }
+        for wheel in &self.body.wheels {
+            hold(self.seat.origin.translated(wheel.position));
+        }
+    }
+    fn meet(&mut self, _: &mut dyn Ground, _: Location, _: f64) {
+        unreachable!("pickup borrows a road")
+    }
+    fn undisturbed(&mut self, road: &dyn Road, origin: Location) -> bool {
+        self.centre(origin);
+        if self.seat.driver.is_some() {
+            return false;
+        }
+        let slept = self.park.asleep();
+        if !self.park.rests(&self.body, road) {
+            if slept {
+                self.detail = Detail::Full;
+            }
+            self.park.settle(&mut self.body, road, DT);
+        }
+        self.park.asleep()
+    }
+    fn vehicle(&mut self, origin: Location) -> Option<(&mut Vehicle, Controls)> {
+        self.centre(origin);
+        // Keep the concrete road and parallel wheel searches for full contact.
+        (self.detail == Detail::Full).then_some((&mut self.body, self.seat.controls))
+    }
+    fn drive(&mut self, road: &mut dyn Road, origin: Location, dt: f64) {
+        self.centre(origin);
+        let was = self.body.detail();
+        self.body
+            .step_at(self.detail, dt, self.seat.controls, &mut Lent(road));
+        if was == Detail::Full && self.body.detail() == Detail::Far {
+            // Keep every gram of tread load. With no fine exchanges on
+            // coarse cells, the next dip must start at the returning axle.
+            for w in &mut self.coats {
+                w.moved();
+            }
+        }
+    }
+}
+#[test]
+fn leave_brakes_until_still_and_only_lends_with_the_switch() -> Result<()> {
+    let mut rig = Rig::new(7);
+    rig.take(7, Keys::Owner)?;
+    rig.drive(
+        7,
+        Controls {
+            throttle: 0.5,
+            ..Controls::default()
+        },
+    )?;
+    for _ in 0..60 {
+        rig.step(&mut Concrete);
+    }
+    assert!(rig.body.speed() > 0.);
+    rig.leave(7);
+    assert!(rig.seat.controls.brake && rig.seat.controls.throttle == 0.);
+    assert!(rig.take(8, Keys::SharedWhenParked).is_err());
+    for _ in 0..480 {
+        rig.step(&mut Concrete);
+    }
+    let mut rig = Rig::decode(&rig.encode()?)?;
+    assert!(rig.park.asleep());
+    let still = rig.encode()?;
+    for _ in 0..120 {
+        rig.step(&mut Concrete);
+    }
+    assert_eq!(still, rig.encode()?);
+    assert!(rig.take(8, Keys::Owner).is_err());
+    rig.take(8, Keys::SharedWhenParked)?;
+    assert!(!rig.park.asleep());
+    assert!(rig.take(7, Keys::Owner).is_err());
+    rig.leave(8);
+    rig.take(7, Keys::Owner)?;
+    assert!(rig.drive(8, Controls::default()).is_err());
+    Ok(())
+}
+
+#[test]
+fn restored_sedan_brakes_like_the_same_rig_that_kept_driving() -> Result<()> {
+    let build = oxel_vehicle::fleet::sedan();
+    assert_ne!(build.aids.slip, oxel_vehicle::fleet::pickup().aids.slip);
+    let mut running = Rig::new(1);
+    running.body = Vehicle::new(build.clone());
+    running.body.first = 4;
+    running.take(1, Keys::Owner)?;
+    running.drive(
+        1,
+        Controls {
+            throttle: 0.75,
+            ..Controls::default()
+        },
+    )?;
+    for _ in 0..120 {
+        running.step(&mut Concrete);
+    }
+    assert!(running.body.speed() > 0.);
+    let saved = running.encode()?;
+    let mut back = Rig::decode(&saved)?;
+    assert_eq!(back.body.build.name, build.name);
+    assert_eq!(back.body.build.aids, build.aids);
+    assert_eq!(back.encode()?, saved);
+    for car in [&mut running, &mut back] {
+        car.drive(
+            1,
+            Controls {
+                brake: true,
+                ..Controls::default()
+            },
+        )?;
+        for _ in 0..120 {
+            car.step(&mut Concrete);
+        }
+    }
+    assert_eq!(back.encode()?, running.encode()?);
+    Ok(())
+}

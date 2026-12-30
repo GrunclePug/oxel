@@ -2,6 +2,7 @@
 use crate::{
     craft::{Card, Eye, Helm, Keys, Shown, person::CARD as PERSON},
     field::Tunings,
+    making::{Land, Place},
     maps::{Map, Site},
     options::{Options, TOOLS, TYRES},
     pad::{Pads, rear_brake},
@@ -49,13 +50,14 @@ oxel_ground::systems::params! {
     pub struct Drawing {
         /// Detail of the ground and its shadows, from low to ultra.
         pub quality: u8 = 2, "detail" [0.0..=3.];
-        /// Shadows by rays on a graphics card that supports ray tracing. Off uses shadow maps.
+        /// Trace direct light and one filtered bounce on supported cards. Off uses shadow maps.
         pub rays: bool = false, "ray traced light";
     }
 }
 
 pub struct Desk {
     pub map: &'static Map,
+    pub seed: u32,
     pub look: usize,
     pub site: &'static Site,
     /// What the player is in, and what they can get into from there.
@@ -97,9 +99,14 @@ pub struct Desk {
     skies: u32,
     /// What weather that passes is like.
     pub outside: Option<Outside>,
+    pub together: bool,
+    pub shared: bool,
+    pub save_error: Option<Arc<str>>,
+    pub resume_error: Option<String>,
+    pub fresh: Option<(&'static Map, &'static Site)>,
     pub reset: Option<(&'static Map, &'static Site)>,
     /// On the way to another place since this time of the player, while its ground is made.
-    pub leaves: Option<(Instant, (&'static Map, &'static Site))>,
+    pub leaves: Option<(Instant, Place, Arc<Land>)>,
     pub rescue: bool,
     pub single_step: bool,
     pub pointer: Option<[f64; 2]>,
@@ -138,6 +145,8 @@ pub struct Desk {
 /// Metres to the camera for someone's own eyes, and up to where it counts.
 pub const NEAREST: f64 = 0.16;
 const EYES: f64 = 0.5;
+/// Nearer than this to a craft, the next step goes into it.
+const CLOSE: f64 = 2.;
 /// Real time and slow motion, as shares of it.
 pub const SPEEDS: [(f64, &str); 3] = [(1., "Real"), (0.25, "1/4"), (0.0625, "1/16")];
 
@@ -161,11 +170,17 @@ pub fn chase(craft: &Shown) -> Orbit {
         };
     }
     let super::craft::Camera { range, behind, .. } = craft.card.camera;
-    Orbit {
+    let mut view = Orbit {
         range,
         align: behind,
         ..Orbit::chase(craft.subject())
+    };
+    if craft.card.bench {
+        // The worker stands to one side. Look past their shoulder.
+        view.yaw = craft.heading() + 0.8;
+        view.pitch = 0.45;
     }
+    view
 }
 
 /// What the player turns that is not of the world.
@@ -379,6 +394,7 @@ impl Desk {
     pub fn new(opts: &Options, site: &'static Site, craft: &Shown) -> Self {
         let mut desk = Self {
             map: opts.map,
+            seed: opts.seed,
             look: opts.look(),
             site,
             craft: craft.card,
@@ -405,7 +421,12 @@ impl Desk {
             hall: Tuned::default(),
             skies: 0,
             outside: None,
+            save_error: None,
+            resume_error: None,
+            fresh: None,
             reset: None,
+            together: false,
+            shared: opts.join.is_some() || opts.together,
             leaves: None,
             rescue: false,
             single_step: false,
@@ -424,7 +445,7 @@ impl Desk {
             visibility: Default::default(),
             ticks: opts.ticks,
             ran: opts.ticks.unwrap_or(1. / STEP),
-            picture: Tuned::default(),
+            picture: Tuned::new(Self::picture_for(opts.map)),
             comfort: Tuned::default(),
             turns: vec![],
             tuning: false,
@@ -510,9 +531,21 @@ impl Desk {
             ..self.map.wind
         }
     }
-    /// Another map has another weather, but for what the player has turned.
+    /// Picture defaults for a map, setting the water body's measured optical class.
+    fn picture_for(map: &Map) -> Picture {
+        // The lab's ray switch includes a bounce. Other renderers can
+        // use ray shadows alone, including styles that shade their own sky.
+        let mut picture = Picture {
+            bounce: 1,
+            ..Picture::default()
+        };
+        picture.water.kind = map.water;
+        picture
+    }
+    /// Another map has another weather and water kind, but for what the player has turned.
     pub fn move_to(&mut self, map: &Map) {
         anew(&mut self.weather, Weather::of(map));
+        anew(&mut self.picture, Self::picture_for(map));
     }
     /// Another experiment may begin slowed down, but for whoever has chosen a speed.
     pub fn settle(&mut self, site: &Site) {
@@ -524,13 +557,16 @@ impl Desk {
         self.ticks.map_or(REAL, Rate::Fixed)
     }
     /// Sets out for another place.
-    pub fn leave(&mut self, place: (&'static Map, &'static Site)) {
-        self.leaves = Some((Instant::now(), place));
+    pub fn leave(&mut self, place: Place) -> Arc<Land> {
+        let land = Arc::<Land>::default();
+        self.leaves = Some((Instant::now(), place, land.clone()));
+        land
     }
     /// Where the player is or already goes to, so that two steps in a row lead two places on.
     pub fn bound(&self) -> (&'static Map, &'static Site) {
         self.leaves
-            .map_or((self.map, self.site), |(_, place)| place)
+            .as_ref()
+            .map_or((self.map, self.site), |(_, place, _)| *place)
     }
     /// The experiment before or after this one in the hall.
     pub fn step_aside(&mut self, step: isize) {
@@ -620,11 +656,17 @@ impl Desk {
     pub fn zoom(&mut self, steps: f64) {
         if self.looks_out().is_some() {
             // There is no way to go, so it works as a pair of binoculars does.
+            if steps < 0. && self.closer >= 1. {
+                // And back out of it, to where the view from outside was left.
+                self.look_from(None);
+                return;
+            }
             let closer = self.closer * Orbit::nearer(steps * self.comfort.camera.zooms);
             self.closer = closer.clamp(0.25, 1.);
             return;
         }
         let inside = self.own_eyes();
+        let nearest = self.camera.range <= CLOSE;
         self.camera.zoom(steps * self.comfort.camera.zooms);
         if self.craft.is_person() && self.camera.following {
             self.camera.range = match (inside, self.camera.range) {
@@ -632,6 +674,12 @@ impl Desk {
                 (false, range) if range < 1.1 => NEAREST,
                 (_, range) => range,
             };
+        } else if self.camera.following && nearest && steps > 0. {
+            // The next step goes in through the window, to the seat.
+            self.camera.range = CLOSE;
+            if let Some(seat) = self.craft.eyes.last() {
+                self.look_from(Some(seat));
+            }
         }
     }
     pub fn cycle_tyre(&mut self) {
@@ -654,13 +702,22 @@ impl Desk {
         };
         let axis = |a, b, c, d| f64::from(down(a) || down(b)) - f64::from(down(c) || down(d));
         let chord = self.pads.handbrake() && rear_brake(self.craft);
+        // Two feet: the gas, and the rear brake against it.
+        let both = rear_brake(self.craft)
+            && (down(Key::W) || down(Key::ArrowUp))
+            && (down(Key::S) || down(Key::ArrowDown));
         Controls {
-            throttle: axis(Key::W, Key::ArrowUp, Key::S, Key::ArrowDown),
+            throttle: if both {
+                1.
+            } else {
+                axis(Key::W, Key::ArrowUp, Key::S, Key::ArrowDown)
+            },
             // +Z is the nose, so +X is driver's left.
             steer: axis(Key::A, Key::ArrowLeft, Key::D, Key::ArrowRight),
             brake: down(Key::Space) && !chord,
-            handbrake: chord || rear_brake(self.craft) && down(Key::B),
+            handbrake: chord || both || rear_brake(self.craft) && down(Key::B),
             help: self.comfort.help.for_driver(self.pads.drives()),
+            keys: !self.pads.drives(),
             ..self.control
         }
     }
@@ -670,12 +727,14 @@ impl Desk {
         Helm {
             controls: Controls {
                 help: self.comfort.help.for_driver(self.pads.drives()),
+                keys: !self.pads.drives(),
                 handbrake: self.control.handbrake
                     || rear_brake(self.craft) && self.held.contains(&Key::B),
                 ..self.control
             },
             look: [self.camera.yaw, self.camera.pitch],
             own_eyes: self.own_eyes(),
+            lean: self.lean(),
             held: held.filter(|key| self.craft.keys.contains(key)).collect(),
             tapped: Keys::default(),
         }
@@ -900,6 +959,32 @@ impl Desk {
             if scroll != 0. {
                 self.zoom(scroll / 35.);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod upscale_tests {
+    use super::*;
+    use clap::Parser;
+    use oxel_ground_render::Upscale;
+
+    #[test]
+    fn picture_upscale_obeys_game_world_and_scene() {
+        let options = Options::parse_from(["lab", "--headless"]);
+        let site = options.site().unwrap();
+        let mut field = crate::field::Field::new(options.map, site, 1, None);
+        let mut desk = crate::game::Game::new(&options, site, &mut field).desk;
+        assert_eq!(desk.picture.upscale, Upscale::Off);
+        for (layer, choice, expected) in [
+            (Layer::Game, "calm", Upscale::Calm),
+            (Layer::World, "quality", Upscale::Quality),
+            (Layer::Scene, "off", Upscale::Off),
+            (Layer::Game, "performance", Upscale::Off),
+        ] {
+            let order = Order::Set("picture/upscale".into(), Value::Choice(choice.into()));
+            assert!(desk.turn_at(layer, order).is_empty());
+            assert_eq!(desk.picture.upscale, expected);
         }
     }
 }

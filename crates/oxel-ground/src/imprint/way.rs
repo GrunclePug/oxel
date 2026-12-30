@@ -21,7 +21,7 @@ const ROUND: f64 = 0.5 * (N - 1) as f64 * TEXEL * std::f64::consts::SQRT_2;
 const ROUNDING: f64 = 1e-9;
 
 /// A rectangle on the ground.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct Rect {
     pub centre: Location,
     /// A unit vector along it, as x and z.

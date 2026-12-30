@@ -29,10 +29,64 @@ const MOST_MOVING: usize = 256;
 const STANDS: f64 = 0.5;
 
 /// How finely a world splits its cells: how often it halves them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Split(pub u32);
 
+/// Freeze the same ring of neighbours as the live slope. The save worker
+/// can then reconstruct the smooth surface after those neighbours have left.
+#[cfg(feature = "store")]
+pub(super) struct Slope {
+    split: Split,
+    data: Shared<Vec<GroundCell>>,
+    // The exact archive already keeps the host alive. Copy only samples
+    // from outside it, in ring order. A retiring leaf can lack a host.
+    host: Option<Shared<Vec<GroundCell>>>,
+    border: Vec<GroundCell>,
+}
+
+#[cfg(feature = "store")]
+impl Slope {
+    fn around(&self, key: Key) -> Vec<GroundCell> {
+        let home = self.split.host(key);
+        let mut edge = self.border.iter();
+        self.split
+            .ring(key)
+            .map(|c| match &self.host {
+                Some(data) if super::tile(c) == home => data[super::local(c)],
+                _ => *edge.next().expect("one saved value per outside cell"),
+            })
+            .collect()
+    }
+
+    pub(super) fn relief(&self, key: Key) -> Option<Relief> {
+        Relief::of(
+            &self.data,
+            &self.split.surface_from_ring(&self.around(key), None),
+        )
+    }
+}
+
 impl Split {
+    fn ring(self, key: Key) -> impl Iterator<Item = Key> {
+        let (first, side) = (self.first(key), self.across() + 2);
+        (0..side * side).map(move |k| add(first, (k % side) as i128 - 1, (k / side) as i128 - 1))
+    }
+
+    fn surface_from_ring(self, around: &[GroundCell], shape: Option<&Relief>) -> Vec<GroundCell> {
+        let side = self.across() + 2;
+        let mut data = vec![GroundCell::default(); N];
+        let mut fold = Fold::default();
+        for k in 0..self.count() {
+            let at = (k % self.across() + 1) + side * (k / self.across() + 1);
+            let beside = [at - 1, at + 1, at - side, at + side].map(|j| &around[j]);
+            self.unfold_in(&mut fold, shape, k, &around[at], beside);
+            for (i, c) in self.below(k).zip(&fold.group) {
+                data[i] = *c;
+            }
+        }
+        data
+    }
+
     /// Cells of 70 mm. A tyre is five of them wide. With cells of 35 mm a tick
     /// takes nearly twice as long at full throttle, and mud that a tyre presses
     /// out stands beside it as a wall 20 cm high for a moment.
@@ -404,7 +458,7 @@ impl Atlas {
     }
     /// The finer cells of a place as the cells around it and the record of
     /// its shape have them.
-    fn make_leaf(&self, key: Key) -> Patch {
+    pub(super) fn make_leaf(&self, key: Key) -> Patch {
         let (first, across) = (self.split.first(key), self.split.across());
         let above = (0..across * across)
             .map(|k| self.full(add(first, (k % across) as i128, (k / across) as i128)))
@@ -425,23 +479,40 @@ impl Atlas {
     }
     /// As [`Self::make_leaf`], for someone who only looks.
     pub fn unfold(&self, key: Key) -> Vec<GroundCell> {
-        let split = self.split;
-        let (first, side) = (split.first(key), split.across() + 2);
-        let around: Vec<_> = (0..side * side)
-            .map(|k| self.full(add(first, (k % side) as i128 - 1, (k / side) as i128 - 1)))
-            .collect();
-        let shape = self.reliefs.get(&key).map(|r| &**r);
-        let mut data = vec![GroundCell::default(); N];
-        let mut fold = Fold::default();
-        for k in 0..split.count() {
-            let at = (k % split.across() + 1) + side * (k / split.across() + 1);
-            let beside = [at - 1, at + 1, at - side, at + side].map(|j| &around[j]);
-            split.unfold_in(&mut fold, shape, k, &around[at], beside);
-            for (i, c) in split.below(k).zip(&fold.group) {
-                data[i] = *c;
+        self.unfold_with(key, self.reliefs.get(&key).map(|r| &**r))
+    }
+    #[cfg(feature = "store")]
+    pub(super) fn snapshot_shape(&self, t: &Patch) -> Slope {
+        let home = self.split.host(t.key);
+        let host = self
+            .ids
+            .get(&home)
+            .map(|&i| &self.patches[i])
+            .filter(|p| p.active && p.level == 0)
+            .map(|p| p.data.clone());
+        let width = self.split.across();
+        let mut border = Vec::with_capacity(if host.is_some() {
+            4 * (width + 1)
+        } else {
+            (width + 2).pow(2)
+        });
+        for c in self.split.ring(t.key) {
+            if host.is_none() || super::tile(c) != home {
+                border.push(self.full(c));
             }
         }
-        data
+        Slope {
+            split: self.split,
+            data: t.data.clone(),
+            host,
+            border,
+        }
+    }
+    fn around_leaf(&self, key: Key) -> Vec<GroundCell> {
+        self.split.ring(key).map(|c| self.full(c)).collect()
+    }
+    fn unfold_with(&self, key: Key, shape: Option<&Relief>) -> Vec<GroundCell> {
+        self.split.surface_from_ring(&self.around_leaf(key), shape)
     }
     /// Give a box finer cells everywhere, with the ground of the project at
     /// each of them.
@@ -531,6 +602,9 @@ impl Atlas {
     /// above: those that move, with their neighbours, and all near a tile
     /// whose own cells move. None if nothing moves.
     pub fn live(&mut self) -> Vec<usize> {
+        if self.leaves.is_empty() {
+            return Vec::new();
+        }
         let around =
             |[x, z]: Key| (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| [x + dx, z + dz]));
         let square = |k: Key| around(k).map(|k| (k, ()));
@@ -546,6 +620,9 @@ impl Atlas {
             .filter(|l| l.moves())
             .flat_map(|l| square(l.key))
             .collect();
+        if near.is_empty() && hot.is_empty() {
+            return Vec::new();
+        }
         let reached =
             |l: &Patch| near.contains_key(&l.key) || hot.contains_key(&self.split.host(l.key));
         let mut live: Vec<_> = (0..self.leaves.len())
@@ -558,6 +635,9 @@ impl Atlas {
         live
     }
     fn hand_these_down(&mut self, wanted: &[bool]) {
+        if !wanted.contains(&true) {
+            return;
+        }
         let Self {
             leaves,
             patches,
@@ -627,6 +707,9 @@ impl Atlas {
     }
     /// Give the cells above every leaf the mean of what changed in it.
     pub fn hand_all_up(&mut self) {
+        if !self.leaves.iter().any(|l| l.dirty.any() || l.moves()) {
+            return;
+        }
         let mut means = vec![None; self.leaves.len()];
         let split = self.split;
         crate::workers::zip(&mut self.leaves, &mut means, |leaf, out| {
@@ -774,8 +857,8 @@ impl Atlas {
     /// Tell each tile whether something moves in its leaves.
     pub fn count_hosts(&mut self) {
         let mut hosts = vec![false; self.patches.len()];
-        for leaf in &self.leaves {
-            hosts[self.ids[&self.split.host(leaf.key)]] |= leaf.moves();
+        for leaf in self.leaves.iter().filter(|leaf| leaf.moves()) {
+            hosts[self.ids[&self.split.host(leaf.key)]] = true;
         }
         for (t, now) in self.patches.iter_mut().zip(hosts) {
             self.replan |= t.hosts != now;
@@ -945,19 +1028,98 @@ fn fill(room: &mut [f64], sorted: &mut Vec<f64>, mean: f64) {
     room[deepest] = (room[deepest] + error).max(0.);
 }
 
+#[cfg(feature = "store")]
+impl Atlas {
+    /// A leaf reads the host cell and its four neighbours. Record the
+    /// provisional slope once, before installing any part of this batch.
+    pub(super) fn before_detail(&self, ready: &[Key]) -> Vec<(Key, Option<Vec<GroundCell>>)> {
+        self.leaves
+            .iter()
+            .filter_map(|leaf| {
+                let key = leaf.key;
+                let affected =
+                    [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]
+                        .into_iter()
+                        .any(|[x, z]| {
+                            ready
+                                .binary_search(&self.split.host(add(key, x, z)))
+                                .is_ok()
+                        });
+                affected.then(|| {
+                    (
+                        key,
+                        (leaf.altered || leaf.moves()).then(|| self.unfold(key)),
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// Follow the new parent stocks, then add only the change of slope and
+    /// relief. An existing local cut keeps its deviation from the preview.
+    pub(super) fn restore_detail(&mut self, key: Key, previous: Option<Vec<GroundCell>>) {
+        let slot = self.leaf_ids[&key];
+        let host = self.ids[&self.split.host(key)];
+        if let Some(mut old) = previous {
+            self.hand_down(slot);
+            let new = self.unfold(key);
+            let leaf = &mut self.leaves[slot];
+            let mut group = Vec::new();
+            for k in 0..self.split.count() {
+                // Compare the two shapes at the same parent mean.
+                let was = self.split.mean(&old, k);
+                self.split.follow(&mut old, k, &leaf.above[k], &was);
+                group.clear();
+                for i in self.split.below(k) {
+                    let mut cell = leaf.data[i];
+                    if cell == old[i] {
+                        cell = new[i];
+                    } else {
+                        let from = Relief::lanes(&old[i]);
+                        let to = Relief::lanes(&new[i]);
+                        Relief::press_by(std::array::from_fn(|j| to[j] - from[j]), &mut cell);
+                    }
+                    group.push(cell);
+                }
+                let before = merge(&group, self.split.pitch());
+                spread(
+                    &mut group,
+                    self.split.pitch(),
+                    &leaf.above[k],
+                    &before,
+                    Gain::Level,
+                );
+                for (i, cell) in self.split.below(k).zip(group.drain(..)) {
+                    leaf.data[i] = cell;
+                }
+            }
+            leaf.wet = leaf.data.iter().any(|c| c.env.water.depth > 0.);
+            leaf.touch(self.serial);
+        } else {
+            self.leaves[slot] = self.make_leaf(key);
+        }
+        self.patches[host].hosts |= self.leaves[slot].moves();
+        self.patches[host].look_again(self.serial, CellMask::ALL);
+        self.weave += 1;
+    }
+}
+
 /// What the finer cells of a leaf at rest show beyond the cells above: rock
 /// that was cut, depth and packing of the soil, depth and density of the snow.
 /// Everything else follows from the cells above.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Relief([Option<Lane>; 5]);
 
 /// Differences in steps of a common size.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Lane {
     step: f32,
     values: Steps,
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 enum Steps {
-    Small(Box<[i8; N]>),
-    Large(Box<[i16; N]>),
+    Small(#[serde(with = "crate::checkpoint::fixed")] Box<[i8; N]>),
+    Large(#[serde(with = "crate::checkpoint::fixed")] Box<[i16; N]>),
 }
 
 impl Lane {
@@ -1022,8 +1184,12 @@ impl Relief {
     }
     /// Give a finer cell its own shape again.
     fn press(&self, i: usize, c: &mut GroundCell) {
-        let [rock, loose, packed, snow, density] =
-            std::array::from_fn(|l| self.0[l].as_ref().map_or(0., |v| v.at(i)));
+        Self::press_by(
+            std::array::from_fn(|l| self.0[l].as_ref().map_or(0., |v| v.at(i))),
+            c,
+        );
+    }
+    fn press_by([rock, loose, packed, snow, density]: [f64; 5], c: &mut GroundCell) {
         c.layer.bed += rock;
         // A trace that has come to lie here since has no shape of its own. Its share
         // of the old one would be endless.
@@ -1185,6 +1351,25 @@ mod tests {
                 &below,
                 "after a trace",
             );
+        }
+    }
+
+    #[cfg(feature = "store")]
+    #[test]
+    fn a_frozen_slope_keeps_the_neighbours_of_each_leaf() {
+        let mut world = Domain::new_empty(rolling(0.5));
+        let map = &mut world.bed.map;
+        for bits in 1..=Split::FINEST {
+            map.split = Split(bits);
+            for key in [[-1, -1], [0, 0], [1, 0], [1, 1]] {
+                let leaf = map.make_leaf(key);
+                let expected = map.around_leaf(key);
+                let slope = map.snapshot_shape(&leaf);
+                assert!(slope.border.len() < expected.len());
+                let tile = map.ids[&map.split.host(key)];
+                map.patches[tile].data[map.split.above(key, 0)].layer.bed += 1.;
+                assert_eq!(slope.around(key), expected);
+            }
         }
     }
 

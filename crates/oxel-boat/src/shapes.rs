@@ -46,7 +46,8 @@ pub fn barge(length: f64, beam: f64, depth: f64, count: usize) -> Hull {
 }
 
 /// A hard-chine boat from twelve numbers, metres and degrees.
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct Workboat {
     pub length: f64,
     /// Across the chines at the widest place, and at the transom over that.

@@ -49,6 +49,9 @@ impl Part<'_> {
     fn read(&mut self, land: &impl Land, late: bool) {
         let mut eye = land.reader();
         for k in 0..self.asks.len() {
+            if land.cancelled() {
+                return;
+            }
             let (row, columns) = (&self.asks[k], self.columns);
             if late {
                 row.late
@@ -94,7 +97,12 @@ impl Part<'_> {
     /// Read a new place.
     fn begin(&mut self, eye: &mut impl Reads, k: usize, tx: usize) {
         let (at, i) = self.place(k, tx);
-        let s = eye.sample(at);
+        let mut s = eye.sample(at);
+        eye.distant(
+            at,
+            self.grid.level.saturating_sub(self.grid.finer),
+            &mut s.height,
+        );
         self.samples[i] = PackedSample::from_sample(&s);
         self.waters[i] = Free::of(&Wet::of(&s));
         self.squares[i] = self.optics(eye, at, i);
@@ -113,7 +121,7 @@ impl Part<'_> {
     /// Read ground again that may have changed, and with `water` that as well.
     fn ground(&mut self, eye: &mut impl Reads, k: usize, tx: usize, water: bool) {
         let (at, i) = self.place(k, tx);
-        let s = if water {
+        let mut s = if water {
             eye.sample(at)
         } else {
             eye.ground(at)
@@ -121,6 +129,11 @@ impl Part<'_> {
         if water {
             self.wet(&Wet::of(&s), k, tx);
         }
+        eye.distant(
+            at,
+            self.grid.level.saturating_sub(self.grid.finer),
+            &mut s.height,
+        );
         let new = PackedSample::from_sample(&s);
         let mut changed = !new.bitwise_eq(&self.samples[i]);
         if changed {
@@ -263,6 +276,9 @@ pub(super) fn read(
             p.iter_mut().for_each(|p| p.read(land, late));
         },
     );
+    if land.cancelled() {
+        return;
+    }
     let count = parts.iter().flatten().map(|p| p.found.len()).sum();
     for Found {
         level,

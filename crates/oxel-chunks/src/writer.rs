@@ -14,6 +14,7 @@ pub struct Writer<R> {
     interval: Duration,
     next: Duration,
     failed: bool,
+    busy: bool,
 }
 
 impl<R: Send + 'static> Writer<R> {
@@ -42,7 +43,13 @@ impl<R: Send + 'static> Writer<R> {
             interval,
             next: Duration::ZERO,
             failed: false,
+            busy: false,
         })
+    }
+
+    /// Whether a save could start now. Ask before copying what it would hold.
+    pub fn idle(&self, now: Duration) -> bool {
+        !self.failed && now >= self.next && !self.busy
     }
 
     /// Supply monotonic host time. Busy, closed or early returns the job intact.
@@ -51,6 +58,7 @@ impl<R: Send + 'static> Writer<R> {
             return Err(request);
         }
         self.queue.try_submit(request)?;
+        self.busy = true;
         self.next = now.saturating_add(self.interval);
         Ok(())
     }
@@ -59,6 +67,7 @@ impl<R: Send + 'static> Writer<R> {
     /// reopen. Reconcile a stale parent before making a fresh writer.
     pub fn poll(&mut self) -> Option<(R, Completion)> {
         let job = self.queue.poll()?;
+        self.busy = false;
         self.failed = job.result.result.is_err();
         Some((job.request, job.result))
     }

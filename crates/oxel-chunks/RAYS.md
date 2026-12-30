@@ -26,10 +26,10 @@ At a horizontal tie the ray takes the cell it enters and steps both axes at a co
 ## From a commit to a picture
 
 1. Register a quantity with `Merge::RayReplace` (wire value 4). Its law supplies one 16³ volume or 16² columns per cube. A volume word holds a u16 material and u16 extinction in units of 1/256 per metre. Zero material transmits. A column word holds an 8-bit material and two 12-bit levels, ground then water, clamped to the cube and rounded in 1/128 cell units. Reserve material 255 for water. Keep conserved amounts in their own additive fields.
-2. Submit `brick.encode().edits(address, quantity)` together. Step 32 holds six byte bounds (low inclusive, high exclusive) and a flags byte. Steps 16, 8, 4, 2 and 1 add disjoint samples in the existing hierarchical order. Each band is raw little-endian u32 or, if shorter, runs of u16 count plus u32 value. A uniform cube needs one word. The writer recomputes bounds and rejects incomplete or stale replacements before publishing. `RayBands::reset` restores generation. An explicit empty replacement keeps a dug void empty. The existing OXO and OXCB envelopes stay unchanged. Older readers reject the new rule. Negotiate it before opening a world that uses it.
+2. Submit `brick.encode().edits(address, quantity)` together. Step 32 holds six byte bounds (low inclusive, high exclusive) and a flags byte. Steps 16, 8, 4, 2 and 1 add disjoint samples in the existing hierarchical order. Each band is raw little-endian u32 or, if shorter, runs of u16 count plus u32 value. Flag 128 marks a brick whose words are all below 256. Its bands hold one byte per cell or, if shorter, runs of count minus one and value. Files without that flag still open. Builds from before it reject files with it. A uniform cube needs one word. The writer recomputes bounds and rejects incomplete or stale replacements before publishing. `RayBands::reset` restores generation. An explicit empty replacement keeps a dug void empty. The existing OXO and OXCB envelopes stay unchanged. Older readers reject the new rule. Negotiate it before opening a world that uses it.
 3. Pin the commit through the last request. On a worker call `store.rays(commit, origin, radius_in_cubes, pitch, quantity)`. This loads tree links and bounds in the window. Use `cache.snapshot_over(&generated)` with a matching window and generator revision, or `snapshot()` for the stored layer alone. A generator can `declare` a candidate before filling it. Undeclared, absent space has no entry. Supply conservative candidates for generated terrain before relying on a miss.
 4. Trace the immutable arrays. The nearest missing or too coarse page produces `Feedback`. A ready coarse page still answers. With no samples the ray continues to the next ready surface. Combine requests at the same version by address and brick, keeping the largest pixel count. On workers call `cache.fill(&store, request)` for stored pages, or generate requested pages and insert them in the generated scene. Only missing prefix bands are read. A failed read leaves the preceding prefix usable. Retry at the next picture within the loading budget. Only simulation observers select awake tiers.
-5. `cache.advance(&store, next)` walks changed hashes, installs bounds and drops stale pages together. Edits to another quantity keep the page. Publish a new snapshot at a picture boundary and retire old arrays after the last reader or GPU fence. The mixed-volume snapshot still repacks the resident window on publication. This costs worker allocations and copies. Compressed `Field::slice` reads also use temporary prefix storage. Neither happens in a ray.
+5. `cache.advance(&store, next)` walks changed hashes, installs bounds and drops stale pages together. Edits to another quantity keep the page. Publish a new snapshot at a picture boundary and retire old arrays after the last reader or GPU fence. The mixed-volume snapshot still repacks the resident window on publication. This costs worker allocations and copies. For a view that changes while somebody plays, keep [`RayPages`](src/ray_pages.rs) on the worker instead. Bricks stay in place on the card, and `publish` returns the new words and the tree. Upload the words over as many pictures as you like, replace the tree, then ask for the next patch. Compressed `Field::slice` reads also use temporary prefix storage. Neither happens in a ray.
 
 The packed tree splits between cubes. Bounds skip gaps and fix near-to-far order. A uniform volume takes one sample. In mixed volumes 584 bits mark uniform aligned blocks of side 2, 4 or 8, padded to 19 words. The walk jumps to the exit of the largest such block and reads its value from the original array. Columns walk in two dimensions and intersect heights analytically. The index contains no averaged samples.
 
@@ -150,7 +150,7 @@ On a shared Xeon E5-2680 virtual machine, eight logical CPUs available, play pro
 | 300 | 8 | 100.000 | 100.000 | 4.14 | 0 | 4.667 |
 | 300 | 30 | 100.000 | 100.000 | 4.14 | 0 | 6.667 |
 
-Over all 5,400 pictures, 233 ticks exceeded 0.5 ms and 86 exceeded 1 ms. Submission took over 0.3 ms on 203 pictures. Waiting through completion took over 0.3 ms on 3,448. That wait ran on the publication worker. At 300 m/s, 47 of 1,800 ticks exceeded 1 ms. The busiest picture sent 217,360 B. Run the same command on a physical card to measure the bus and check the limits there.
+Over all 5,400 pictures, 233 ticks exceeded 0.5 ms and 86 exceeded 1 ms. Submission took over 0.3 ms on 203 pictures. Waiting through completion took over 0.3 ms on 3,448. That wait ran on the publication worker. At 300 m/s, 47 of 1,800 ticks exceeded 1 ms. The busiest picture sent 217,360 B. The physical card run below also measures the bus.
 
 A jump within the corridor uses the pinned prefixes immediately. An unannounced move 1,152 m outside it keeps the previous picture until a worker has built the new tree, generated all prefixes, uploaded them and waited for completion. The experiment checks the old view during loading and the destination at first use. Time to readiness excludes rendering that first picture.
 
@@ -161,6 +161,20 @@ The first picture after each of 45 in-window jumps had zero unknowns. The widest
 | 2 | 106.68 | 235.508 | 0 | 44.049 |
 | 8 | 114.697 | 180.701 | 0 | 44.049 |
 | 30 | 136.156 | 163.801 | 0 | 44.049 |
+
+### Moving Lake on an RTX 5090
+
+The card run of `maps::ray_probe::stream::moving_lake` at `1ce99e1` passed all nine cases. The host was busy. Treat the maxima as observations under load. No picture blocked or refused work. The initial base took 18–50 ms and the destination after a jump took 60–81 ms.
+
+| Speed (m/s), 30 ms delay | Main thread median (ms) | p95 | Max |
+|---:|---:|---:|---:|
+| 0 | 0.063 | 0.088 | 0.293 |
+| 40 | 0.068 | 0.100 | 0.245 |
+| 300 | 0.077 | 0.170 | 0.794 |
+
+At 300 m/s with 30 ms delay the upload took 0.16/0.27/0.82 ms (median/p95/max) for 3.75 kB on average and 4.3 kB at most. Fence waits took 0.33/0.74/1.57 ms. No rays were unknown. A coarse sample lay on 4.5% of paths cold, 9.9% warm and 12.3% after a jump.
+
+Of 2,080 requests, 936 expired and 330 arrived stale. The planner computes both entry and exit from the moving field of view but ranks only by entry and distance. A nearby page about to leave can outrank one visible for the next several frames. Compare the remaining time in view against measured worker latency before choosing which detail to request first.
 
 ### Earlier travel baseline
 

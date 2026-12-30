@@ -1,19 +1,21 @@
 //! What takes longer than a frame is made beside the frames, so that the window always
 //! answers: the first world with the picture of it, and each world after that.
+mod land;
 use crate::{
     craft::{Card, ship::Aloft},
     drive::{Desk, chase},
     field::{Command, Field, stays},
     maps::{Map, Site},
     stage,
-    woods::{Ahead, Nursery},
 };
 use anyhow::{Result, ensure};
+pub use land::{Job, Land};
 use oxel_ground::systems::{
     clock::{Live, Simulation},
     cores,
     params::{Configuration, Order},
 };
+use oxel_plants_render::{Ahead, Nursery};
 use std::{
     sync::{
         Arc,
@@ -56,6 +58,7 @@ impl Step {
 }
 /// Which of them are done, and when they were, in milliseconds from the start.
 pub struct Steps {
+    pub land: Land,
     done: AtomicU8,
     at: [AtomicU32; Step::ALL.len()],
     start: Instant,
@@ -63,6 +66,7 @@ pub struct Steps {
 impl Default for Steps {
     fn default() -> Self {
         Self {
+            land: Land::default(),
             done: AtomicU8::new(0),
             at: Default::default(),
             start: Instant::now(),
@@ -70,10 +74,17 @@ impl Default for Steps {
     }
 }
 impl Steps {
+    const SLOT: u8 = 1 << 6;
     const OVER: u8 = 1 << 7;
-    /// Nobody waits for the rest any more.
-    pub fn give_up(&self) {
-        self.done.fetch_or(Self::OVER, Ordering::Relaxed);
+    /// Opening the save and closing the window can race. Exactly one goes
+    /// first, on the same atomic. No other data crosses here.
+    pub fn claim_slot(&self) -> bool {
+        self.done.fetch_or(Self::SLOT, Ordering::Relaxed) & Self::OVER == 0
+    }
+    /// Nobody waits for the rest any more. If the world got the slot first,
+    /// the window must still join it and its writers.
+    pub fn give_up(&self) -> bool {
+        self.done.fetch_or(Self::OVER, Ordering::Relaxed) & Self::SLOT != 0
     }
     pub fn are_over(&self) -> bool {
         self.done.load(Ordering::Relaxed) & Self::OVER != 0
@@ -101,7 +112,7 @@ impl Steps {
     }
     /// The first one that is still open, and the share of all that is done.
     pub fn now(&self) -> (Step, f32) {
-        let done = self.done.load(Ordering::Relaxed);
+        let done = self.done.load(Ordering::Relaxed) & !(Self::SLOT | Self::OVER);
         let open = Step::ALL
             .into_iter()
             .find(|&step| done & 1 << step as u8 == 0);
@@ -116,6 +127,7 @@ pub type Place = (&'static Map, &'static Site);
 
 /// Where somebody goes, and what they take along.
 struct Errand {
+    land: Arc<Land>,
     place: Place,
     seed: u32,
     /// What they are in, and what they get into there.
@@ -147,8 +159,14 @@ impl Errand {
         if idle() {
             return None;
         }
-        let mut field = Field::tuned(map, site, self.seed, stays(self.craft, site), tuned);
-        (field.patient, field.measured) = (false, self.measured);
+        let mut field = Field::prepare(
+            (map, site),
+            self.seed,
+            stays(self.craft, site),
+            tuned,
+            crate::field::Start::Local(&self.land),
+        );
+        field.measured = self.measured;
         (field.sees, field.report.epoch) = (self.sees, self.number << 32);
         if idle() {
             return None;
@@ -156,7 +174,8 @@ impl Errand {
         if let Some(card) = self.enter {
             field.command(vec![Command::Enter(card)]);
         }
-        field.warm();
+        self.land.begin(Job::Tick);
+        // The first tyre contact must wait for Arrive to open the saved ground.
         if idle() {
             return None;
         }
@@ -171,7 +190,10 @@ impl Errand {
         let begin = |nursery| stage::begin((map, woods), camera.eye(), self.far, nursery);
         // Nobody hears it who wants to go elsewhere by now.
         let _ = self.wood.send(self.nursery.as_ref().and_then(begin));
-        Some(Live::start(field, cores::near_the_cache))
+        self.land.begin(Job::Mesh);
+        let live = Live::start(field, cores::near_the_cache);
+        self.land.begin(Job::Woods);
+        Some(live)
     }
 }
 
@@ -184,6 +206,7 @@ pub struct Arrival {
 }
 type World = Making<Option<Live<Field>>>;
 struct Journey {
+    land: Arc<Land>,
     place: Place,
     enter: Option<&'static Card>,
     /// Not begun while too many others still end.
@@ -230,9 +253,10 @@ impl Travels {
             // Somebody who presses the key again does not have to wait from the start again.
             let same = |j: &Journey| j.place == place && (enter.is_none() || j.enter == enter);
             if !self.journey.as_ref().is_some_and(same) {
-                desk.leave(place);
+                let land = desk.leave(place);
                 self.last.fetch_add(1, Ordering::Relaxed);
                 let journey = Journey {
+                    land,
                     place,
                     enter,
                     world: None,
@@ -257,6 +281,7 @@ impl Travels {
             // It tells all of them.
             j.turns.clear();
             let errand = Errand {
+                land: j.land.clone(),
                 place: j.place,
                 seed: self.seed,
                 craft: desk.craft,
@@ -394,6 +419,80 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_starting_wheel_loads_before_the_first_contact() {
+        use crate::field::Files;
+        use oxel_ground::{Brush, Tool};
+
+        let dir = tempfile::tempdir().unwrap();
+        let files = |previous| Files::at(dir.path(), previous);
+        let (mut game, mut field) = start();
+        let home = (game.desk.map, game.desk.site);
+        field.arrive(files(None));
+        assert!(field.world.store_enabled());
+        let wheel = field.world.pose().wheels[0].position;
+        let before = field.world.sample(wheel).height;
+        let brush = Brush {
+            tool: Tool::Excavate,
+            ..Brush::default()
+        };
+        field.world.brush(wheel, brush, 0.25);
+        let dug = field.world.sample(wheel).height;
+        assert!(dug < before - 0.01);
+
+        // Leave the map and come back through the desktop's real background builder.
+        let away = place("hall", "dam-break-box");
+        field.command(vec![Command::Reset(away.0, away.1)]);
+        game.arrive(away);
+        let (old, heard) = channel();
+        let mut travels = travels();
+        game.desk.reset = Some(home);
+        travels.set_out(&mut game.desk, &old);
+        field.command(heard.recv().unwrap());
+        let mut new = wait(&mut travels, &mut game.desk);
+        assert_eq!(new.live.frame().picture.diagnostics.time, 0.);
+        let farewell = Making::start("test-farewell", move || drop(field));
+        new.news.push(Command::Arrive(files(Some(farewell))));
+        let (sent, ready) = channel();
+        new.news.push(Command::Pack(sent));
+        new.live.send(new.news);
+
+        // Frames release the simulation thread when it gets ahead of the window.
+        let end = Instant::now() + Duration::from_secs(30);
+        let tuned = loop {
+            new.live.frame();
+            match ready.recv_timeout(Duration::from_millis(16)) {
+                Ok(config) => break config,
+                Err(e) => assert!(
+                    e == std::sync::mpsc::RecvTimeoutError::Timeout && Instant::now() < end,
+                    "{e}"
+                ),
+            }
+        };
+        drop(new.live);
+        let mut reopened = Field::pending(home.0, home.1, 42, None, tuned);
+        reopened.command(vec![Command::Arrive(files(None))]);
+        assert!(reopened.world.store_enabled());
+        let saved = reopened.world.sample(wheel).height;
+        assert!(
+            saved < (before + dug) * 0.5,
+            "{before} to {dug}, reopened at {saved}"
+        );
+    }
+
+    #[test]
+    fn closing_either_prevents_the_first_save_or_waits_for_it() {
+        let first = Steps::default();
+        assert!(!first.give_up());
+        assert!(!first.claim_slot());
+        let second = Steps::default();
+        assert!(second.claim_slot());
+        assert!(second.give_up());
+        for start in [first, second] {
+            assert!(start.are_over());
+            assert_eq!(start.now(), (Step::Ground, 0.));
+        }
+    }
     #[test]
     fn steps_count_up_to_the_first_picture_also_when_nobody_waits() {
         let steps = Steps::default();

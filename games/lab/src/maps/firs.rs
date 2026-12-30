@@ -4,8 +4,8 @@ use super::{
     snow::{beyond, column},
     strips::strip,
 };
-use crate::woods::{Plan, between_cells};
-use oxel_ground::{Column, Location};
+use oxel_ground::{Column, GroundKind, Location};
+use oxel_plants::woods::{Plan, between_cells};
 use oxel_plants::{
     Species,
     floor::{Crowns, Season, Site, turf},
@@ -33,6 +33,7 @@ pub fn grown(at: [f64; 2]) -> Column {
     let place = Location::new(at[0], 0., at[1]);
     let crowns = cover(place).map_or(Crowns::default(), |stand| Crowns::of(&stand));
     land.turf = turf(place, &on(at, &land), &crowns, Season::Winter, 0.);
+    land.blend_ground(GroundKind::ForestFloor, crowns.shade);
     land
 }
 fn site(place: Location) -> Site {

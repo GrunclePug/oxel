@@ -235,7 +235,13 @@ impl Level {
 /// that show. One of them turns what the surface mirrors by half a milliradian,
 /// which is less than a pixel. `bed` is its lowest and its highest part where not
 /// all of it is wet. The level then moves by more than the mean depth.
-pub(crate) fn steps(was: &Water, now: &Water, width: f64, bed: Option<[f64; 2]>) -> f64 {
+pub(crate) fn steps(
+    was: &Water,
+    now: &oxel_hydro::flow::Water,
+    cargo: Option<&oxel_hydro::flow::Cargo>,
+    width: f64,
+    bed: Option<[f64; 2]>,
+) -> f64 {
     /// Change of the slope of the surface.
     const LEAN: f64 = 2.5e-4;
     /// Change of its speed [m/s].
@@ -252,10 +258,13 @@ pub(crate) fn steps(was: &Water, now: &Water, width: f64, bed: Option<[f64; 2]>)
     } else {
         (now.depth - was.depth).abs() / least
     };
-    let speed = (now.vx - was.vx).hypot(now.vz - was.vz) / SPEED;
+    let speed = (now.speed[0] - was.vx).hypot(now.speed[1] - was.vz) / SPEED;
+    let Some(cargo) = cargo else {
+        return level.max(speed);
+    };
     let load = was.cargo[..4]
         .iter()
-        .zip(&now.cargo)
+        .zip(cargo)
         .map(|(a, b)| (a - b).abs() / (LOAD[0] * a + LOAD[1]));
     load.fold(level.max(speed), f64::max)
 }
@@ -618,6 +627,7 @@ impl Around {
 /// Reads the ground for a picture.
 #[derive(Clone, Copy)]
 pub(crate) struct Look<'a> {
+    pub originals: Option<&'a crate::site::Originals>,
     pub map: &'a Atlas,
     /// The weather that pictures show, where nobody works on the ground.
     pub weather: Option<&'a Weathering>,
@@ -629,11 +639,13 @@ impl<'a> Look<'a> {
     #[inline]
     fn tile(self, key: Key) -> Option<&'a Patch> {
         let t = self.map.ids.get(&key).map(|&i| &self.map.patches[i])?;
-        (t.active || self.weather.is_none()).then_some(t)
+        // Prefetching for a camera restores the resting columns only.
+        // An archived current still needs the drag applied by full_in.
+        (t.active || self.weather.is_none() && self.map.drifts.get(&key).is_none()).then_some(t)
     }
     /// One cell of all the other land.
     pub fn full(self, c: Key) -> GroundCell {
-        self.map.full_in(self.weather, c)
+        self.map.full_from(self.weather, c, self.originals)
     }
     /// Until when the land of a tile knows the weather, if there is any. `found` is
     /// what [`Self::tile`] has of it.
@@ -641,11 +653,11 @@ impl<'a> Look<'a> {
         let (map, weather) = (self.map, self.weather?);
         let tile = found.or_else(|| map.ids.get(&key).map(|&i| &map.patches[i]));
         let stored = if tile.is_none() {
-            map.dormant.get(&key)
+            map.archived(key)
         } else {
             None
         };
-        Some(weather.known(tile, stored.map(|a| &**a)))
+        Some(weather.known(tile, stored.as_deref()))
     }
 }
 
@@ -909,6 +921,8 @@ thread_local! {
 /// Reads places one after the other. It finds each tile and each cell once for all
 /// places close together that show it. The land stands still meanwhile.
 pub(crate) struct Reader<'a> {
+    #[cfg(feature = "store")]
+    pub(crate) active: Option<&'a crate::atlas::store::Active>,
     look: Look<'a>,
     /// Whether there is any finer cell.
     finer: bool,
@@ -920,11 +934,20 @@ impl Drop for Reader<'_> {
     }
 }
 impl<'a> Reader<'a> {
+    #[cfg(feature = "store")]
+    pub(crate) fn distant_height(&self, at: Location, level: usize, height: &mut f64) {
+        if let Some(active) = self.active {
+            self.look.map.distant_height(active, at.cell, level, height);
+        }
+    }
+
     pub fn new(look: Look<'a>) -> Self {
         let finer = !(look.map.leaves.is_empty() && look.map.reliefs.is_empty());
         Self {
             look,
             finer,
+            #[cfg(feature = "store")]
+            active: None,
             rooms: ROOMS.take().unwrap_or_default(),
         }
     }
@@ -1360,7 +1383,11 @@ mod tests {
                 }
                 let map = &w.bed.map;
                 // It looks at the cells of the tiles alone.
-                let mut reader = Reader::new(Look { map, weather: None });
+                let mut reader = Reader::new(Look {
+                    map,
+                    weather: None,
+                    originals: None,
+                });
                 reader.finer = false;
                 for t in map.patches.iter().filter(|t| t.altered && t.active) {
                     seen[t.level] += 1;
@@ -1469,7 +1496,11 @@ mod tests {
             };
             let w = crate::Domain::new_empty(wall);
             let map = &w.bed.map;
-            let mut look = Reader::new(Look { map, weather: None });
+            let mut look = Reader::new(Look {
+                map,
+                weather: None,
+                originals: None,
+            });
             let along = usize::from(side[0] != 0.);
             // Half cells along the wall, in one of the rows on both sides of it.
             let place = |row: i128, half: i128| {
@@ -1546,7 +1577,11 @@ mod tests {
                 }
                 round.push(w.pose().position);
                 let map = &w.bed.map;
-                let mut look = Reader::new(Look { map, weather: None });
+                let mut look = Reader::new(Look {
+                    map,
+                    weather: None,
+                    originals: None,
+                });
                 let halves = |c: Location| {
                     (-50..50).flat_map(move |x| (-50..50).map(move |z| (c.cell, [x, z])))
                 };

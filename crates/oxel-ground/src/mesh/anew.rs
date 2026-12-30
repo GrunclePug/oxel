@@ -81,6 +81,7 @@ impl Watcher {
                 };
                 if (0..4).any(|q| p.quarters >> q & 1 != 0 && shows(q)) {
                     let [a, b] = [kept, &anew].map(|m| m.post(p, at));
+                    // Still water and level ground may differ in the sign of a zero.
                     if a != b {
                         old.push((at, a, b));
                     }
@@ -229,6 +230,61 @@ fn in_rain_with_an_eye_of_its_own() {
     }
 }
 
+/// A stored current slows under bed drag with no edits to the stored water.
+#[test]
+fn the_mesh_keeps_up_with_an_archived_current() {
+    use crate::atlas::{Patch, TILE};
+    let mut w = Domain::new_empty(|_: [f64; 2]| Column {
+        height: -1.,
+        water_level: Some(0.),
+        ..Default::default()
+    });
+    let mut eye = Watcher::new(40., 2);
+    let map = &mut w.bed.map;
+    let key = [-1, 0];
+    let i = map.ensure(key, 0);
+    let t = &mut map.patches[i];
+    t.pace.trail.free = true;
+    t.calm = Patch::AWAKE;
+    for c in &mut t.data {
+        c.env.water.vx = 0.04;
+    }
+    t.touch(map.serial);
+    map.activate_around(Location::new(40. * TILE, 0., 0.));
+    assert!(map.drifts.contains_key(&key));
+    let at = Location::new(-0.5 * TILE, 0., 0.5 * TILE);
+    let before = w.sample(at).flow[0];
+    eye.look(&w, at);
+    w.bed.map.now += 10.;
+    w.bed.map.serial += 1;
+    assert!(w.sample(at).flow[0] < before);
+    eye.compare(&w, at, "ten seconds of bed drag");
+    assert!(!w.bed.map.ids.contains_key(&key));
+
+    // A camera can prefetch those columns without rejoining the solver.
+    let map = &mut w.bed.map;
+    map.serial += 1;
+    map.set_observers(&[at]);
+    map.activate_around(Location::new(40. * TILE, 0., 0.));
+    assert!(!map.patches[map.ids[&key]].active);
+    let view = crate::view::Look {
+        map,
+        weather: None,
+        originals: None,
+    };
+    let shown = crate::view::Reader::new(view).wet(at);
+    assert_eq!(shown.flow, w.sample(at).flow);
+    assert!(shown.flow[0] > 0.);
+    eye.compare(&w, at, "camera over the current");
+
+    w.set_water(crate::WaterSettings {
+        detail: crate::WaterDetail::Off,
+        ..w.water()
+    });
+    assert_eq!(w.sample(at).flow, [0.; 2]);
+    eye.compare(&w, at, "turn off water without another tick");
+}
+
 /// Snow falls out of a sky and melts again, on ground that somebody drives over and
 /// on all that nobody touches.
 #[test]
@@ -258,4 +314,110 @@ fn under_a_sky() {
             eye.compare(&w, at, &format!("tick {tick}"));
         }
     }
+}
+
+/// The strip which left the grid is unchanged on the way back. It was
+/// already read, with all the neighbours that its slopes and squares need.
+#[test]
+fn a_second_look_needs_no_new_columns() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let world = Domain::new_empty(move |[x, z]: [f64; 2]| {
+        count.fetch_add(1, Relaxed);
+        Column {
+            height: (x * 0.05).sin() + (z * 0.05).cos(),
+            soil: [0., 0.5, 0., 0.],
+            ..Column::default()
+        }
+    });
+    let mut mesh = Mesh::default();
+    let start = Location::new(-94., 0., 212.);
+    let mut look = |at| {
+        calls.store(0, Relaxed);
+        world.mesh(at, 5., 0, &mut mesh);
+        calls.load(Relaxed)
+    };
+    let first = look(start);
+    assert!(first > 0);
+    assert_eq!(look(start), 0);
+    let more = look(start.translated([2., 0., 0.]));
+    let back = look(start);
+    assert_eq!(back, 0, "first look {first}, across {more}, back {back}");
+}
+
+/// Drive, dig, and leave a tile behind. The next picture still sees the
+/// excavation after a visit, after loading the save, and from the next ring.
+#[test]
+fn a_drive_and_its_saved_ground_read_like_new() {
+    use crate::atlas::{TILE, tile};
+    let land = |[x, z]: [f64; 2]| Column {
+        height: 0.08 * (0.7 * x).sin() + 0.04 * (z * 0.5).cos(),
+        soil: [0., 0.3, 0., 0.],
+        ..Column::default()
+    };
+    let mut w = Domain::new_with_pickup(land);
+    let mut eye = Watcher::new(8., 0);
+    let start = w.pose().position;
+    let at = start.translated([-2.9, 0., 3.5]);
+    let key = tile(at.cell);
+    for _ in 0..24 {
+        drive(&mut w, 0.7, -0.1);
+        eye.look(&w, w.pose().position);
+    }
+    let before = w.sample(at).height;
+    w.brush(
+        at,
+        Brush {
+            tool: Tool::Excavate,
+            radius: 0.38,
+            ..Brush::default()
+        },
+        0.1,
+    );
+    let dug = w.sample(at).height;
+    assert!(dug < before);
+    eye.compare(&w, at, "excavated");
+    let save = w.checkpoint().unwrap();
+
+    // The camera stays with the cut as the pickup goes away.
+    w.relocate(start.translated([40. * TILE, 0., 0.]), 0.);
+    for _ in 0..300 {
+        if !w.bed.map.ids.contains_key(&key) {
+            break;
+        }
+        drive(&mut w, 0., 0.);
+    }
+    assert!(!w.bed.map.ids.contains_key(&key));
+    assert!(w.bed.map.archived(key).is_some());
+    eye.compare(&w, at, "asleep");
+    w.relocate(start, 0.);
+    assert!(w.bed.map.patches[w.bed.map.ids[&key]].active);
+    eye.compare(&w, at, "awake");
+    let back = w.sample(at).height;
+    w.brush(
+        at,
+        Brush {
+            tool: Tool::Excavate,
+            radius: 0.38,
+            ..Brush::default()
+        },
+        0.1,
+    );
+    assert!(w.sample(at).height < back);
+    eye.compare(&w, at, "another cut");
+    w.restore(&save).unwrap();
+    assert_eq!(w.sample(at).height, dug);
+    eye.compare(&w, at, "restored");
+    for offset in [-8., -40., 0.] {
+        eye.compare(&w, at.translated([offset, 0., 0.]), "new tiles");
+    }
+
+    // Same grid and serial can belong to completely different geology.
+    let other = Domain::new_empty(|_: [f64; 2]| Column {
+        height: 8.,
+        ..Column::default()
+    });
+    eye.compare(&other, at, "another site");
 }

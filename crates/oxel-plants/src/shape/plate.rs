@@ -382,14 +382,14 @@ pub fn plate(p: &Plate<'_>, detail: Detail) -> Vec<Part> {
     let (sectors, rows) = match detail {
         Detail::Near => (100, 22),
         Detail::Middle => (34, 9),
-        Detail::Far => (10, 2),
+        Detail::Far | Detail::Distant => (10, 2),
     };
     sheet(&mut turf, &body, [sectors, rows.min(9)], true);
     sheet(&mut soil, &body, [sectors, rows], false);
     let lumps = match detail {
         Detail::Near => 340,
         Detail::Middle => 60,
-        Detail::Far => 0,
+        Detail::Far | Detail::Distant => 0,
     };
     for i in 0..lumps {
         let a = 2. * PI * draw.next();
@@ -423,7 +423,7 @@ pub fn plate(p: &Plate<'_>, detail: Detail) -> Vec<Part> {
     let (least, most) = match detail {
         Detail::Near => (0., usize::MAX),
         Detail::Middle => (0.004, 130),
-        Detail::Far => (0.012, 12),
+        Detail::Far | Detail::Distant => (0.012, 12),
     };
     let solid: usize = [&soil, &turf, &stone, &leaves]
         .map(Skin::triangles)
@@ -661,7 +661,7 @@ fn draws(bark: &mut Skin, wood: &mut Skin, root: &Root, detail: Detail) {
     let every = match detail {
         Detail::Near => 1,
         Detail::Middle => 3,
-        Detail::Far => 9,
+        Detail::Far | Detail::Distant => 9,
     };
     let last = root.path.len() - 1;
     let path: Vec<_> = root

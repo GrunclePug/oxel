@@ -16,8 +16,11 @@ use std::sync::Arc;
 pub(crate) const GEARS: f64 = 0.97;
 
 /// Engine, shaft and propeller on a leg that may turn, tilt or stay fixed.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Drive {
+    /// Nobody runs it. Its craft says so before every step.
+    #[serde(skip)]
+    pub off: bool,
     pub make: Arc<Make>,
     /// Turns of the engine per turn of the propeller.
     pub ratio: f64,
@@ -93,7 +96,7 @@ pub struct Drive {
 }
 
 /// A space inside the hull that holds water.
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub struct Well {
     /// Area of the scuppers in its floor, m2.
     pub drains: f64,
@@ -106,25 +109,41 @@ pub struct Well {
     pub volume: f64,
 }
 impl Well {
-    /// Centre of the water in it, level across the tilted hull.
+    /// Centre of a level pool in the tilted rectangular well.
     pub fn centre(&self, body: &Body) -> DVec3 {
         let up = body.turn.inverse() * DVec3::Y;
-        let area = 2. * self.half * (self.front - self.back);
-        let mid = 0.5 * (self.front + self.back);
-        let deep = self.volume / area;
-        // A level surface in a box, as long as it wets the floor and no more.
-        let lean = |half: f64, slope: f64| {
-            let s = slope.clamp(-3. * deep / half, 3. * deep / half);
-            s * half * half / (3. * deep.max(1e-9))
-        };
-        let (sx, sz) = (-up.x / up.y.max(0.1), -up.z / up.y.max(0.1));
-        let long = 0.5 * (self.front - self.back);
-        let x = lean(self.half, sx).clamp(-self.half, self.half);
-        let z = lean(long, sz).clamp(-long, long);
-        let y = self.floor + 0.5 * deep + 0.5 * (x * sx + z * sz);
-        // On its side the water lies against the side, not over it.
-        let y = y.clamp(self.floor, self.rim);
-        DVec3::new(x, y, mid + z)
+        let size = DVec3::new(
+            2. * self.half,
+            self.rim - self.floor,
+            self.front - self.back,
+        );
+        let middle = DVec3::new(
+            0.,
+            0.5 * (self.floor + self.rim),
+            0.5 * (self.front + self.back),
+        );
+        let fill = (self.volume / (size.x * size.y * size.z)).clamp(0., 1.);
+        if fill == 0. {
+            return middle.with_y(self.floor);
+        }
+        if fill == 1. {
+            return middle;
+        }
+
+        // Measure from the lowest corner in fractions of each edge. Sort
+        // by vertical rise so a horizontal edge never becomes a divisor.
+        let rise = up.abs() * size;
+        let mut axes = [0, 1, 2];
+        axes.sort_unstable_by(|&i, &j| rise[j].total_cmp(&rise[i]));
+        let [a, b, c] = axes.map(|i| rise[i]);
+        // Above half full, the missing air is the reflected smaller pool.
+        let part = fill.min(1. - fill);
+        let mut centre = middle;
+        let pool = pool_centre(a, b, c, part);
+        for (i, distance) in axes.into_iter().zip(pool.to_array()) {
+            centre[i] += up[i].signum() * size[i] * (distance - 0.5) * part / fill;
+        }
+        centre
     }
     /// Depth of the water at its back end. It runs there when the stern lies lower.
     fn astern(&self, body: &Body) -> f64 {
@@ -144,8 +163,88 @@ impl Well {
     }
 }
 
-#[derive(Clone)]
+/// Centroid of the part of a unit box below a plane a*x + b*y + c*z = h.
+/// The rises satisfy a >= b >= c >= 0 and the fill is at most half.
+fn pool_centre(a: f64, b: f64, c: f64, fill: f64) -> DVec3 {
+    let rises = DVec3::new(a, b, c);
+    let scale = 6. * a * b * c;
+    // A tetrahedron in one corner.
+    if c > 0. && scale * fill <= c.powi(3) {
+        return DVec3::splat((scale * fill).cbrt() / 4.) / rises;
+    }
+    // Triangular slices along the shallowest edge. Their legs change
+    // linearly with z. Integrate area and first moments over that edge.
+    let square = 2. * a * b * fill - c * c / 12.;
+    if b > 0. && square <= (b - 0.5 * c).powi(2) {
+        let mid = square.sqrt();
+        let lever = mid * (square + c * c / 4.) / (6. * a * b * fill);
+        return DVec3::new(lever / a, lever / b, 0.5 - mid * c / (12. * a * b * fill));
+    }
+    // The plane spans both short edges. Integrate its height over the
+    // square, clipping a tetrahedron from either end if it crosses a face.
+    let mut low = b;
+    let mut high = (b + c).min(0.5 * (a + b + c));
+    let mut h = a * fill + 0.5 * (b + c);
+    if c > 0. && (h < b + c || h > a) {
+        for _ in 0..40 {
+            h = 0.5 * (low + high);
+            let volume = (h - 0.5 * (b + c)) / a
+                + ((b + c - h).max(0.).powi(3) - (h - a).max(0.).powi(3)) / scale;
+            if volume < fill {
+                low = h;
+            } else {
+                high = h;
+            }
+        }
+    }
+    let mean = (h - 0.5 * (b + c)) / a;
+    let mut moment = DVec3::new(
+        0.5 * mean * mean + (b * b + c * c) / (24. * a * a),
+        0.5 * mean - b / (12. * a),
+        0.5 * mean - c / (12. * a),
+    );
+    for (cut, corner) in [(b + c - h, DVec3::new(0., 1., 1.)), (h - a, DVec3::NEG_X)] {
+        if cut > 0. && c > 0. {
+            moment += (corner - DVec3::splat(cut / 4.) / rises) * (cut.powi(3) / scale);
+        }
+    }
+    moment / fill
+}
+
+/// What sticks to a hull, in its axes: kg, first moment in kg m and second moments
+/// `xx, yy, zz, xy, yz, zx` in kg m².
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default)]
+pub(crate) struct Coat {
+    pub kg: f64,
+    pub first: DVec3,
+    pub second: [f64; 6],
+}
+
+impl Coat {
+    /// Mass, centre and diagonal inertia of a hull, given without mud, and this together.
+    pub fn on(&self, bare: (f64, DVec3, DVec3)) -> (f64, DVec3, DVec3) {
+        if self.kg <= 0. {
+            return bare;
+        }
+        let (m0, c0, i0) = bare;
+        let (kg, first) = (self.kg, self.first);
+        let mass = m0 + kg;
+        let centre = (c0 * m0 + first) / mass;
+        let about = |r: DVec3| DVec3::splat(r.length_squared()) - r * r;
+        let [xx, yy, zz, ..] = self.second;
+        let s =
+            (DVec3::new(xx, yy, zz) - 2. * first * centre + kg * centre * centre).max(DVec3::ZERO);
+        let coat = DVec3::new(s.y + s.z, s.z + s.x, s.x + s.y);
+        (mass, centre, i0 + about(c0 - centre) * m0 + coat)
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Vessel {
+    // Stored alongside the solver in the form `WITH_CREW` of the HULL and BOAT rows.
+    #[serde(skip)]
+    pub(crate) skiff: Option<Box<crate::skiff::Skiff>>,
+    pub(crate) coat: Coat,
     pub body: Body,
     pub hull: Hull,
     /// Centre of mass in axes of the hull.
@@ -186,7 +285,7 @@ pub struct Vessel {
 
 /// The other side of what moved the boat: impulses for whoever keeps the water.
 /// The ground has booked its own.
-#[derive(Clone, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub struct Exchange {
     /// Place and impulse on the water, N s. The waves of the hull have theirs
     /// already.
@@ -205,6 +304,19 @@ fn about_origin(at: DVec3, k: &Six) -> Six {
 }
 
 impl Drive {
+    /// Nobody waits for the last turns of an engine that is off.
+    pub fn stop(&mut self) {
+        (self.off, self.crank, self.motor.fires) = (true, 0., false);
+        self.made = Made::default();
+    }
+    /// It runs by itself, or is off and stands.
+    pub(crate) fn settled(&self) -> bool {
+        if self.off {
+            self.crank == 0.
+        } else {
+            self.motor.fires
+        }
+    }
     /// With its engine idling.
     pub fn new(
         make: Arc<Make>,
@@ -216,6 +328,7 @@ impl Drive {
     ) -> Self {
         let (engine, helm) = (Engine::default(), Helm::default());
         Self {
+            off: false,
             crank: make.idle,
             make,
             ratio,
@@ -393,8 +506,8 @@ impl Drive {
             } else {
                 self.throttle
             },
-            on: true,
-            starter: free && !self.motor.carries(&self.make, self.crank),
+            on: !self.off,
+            starter: free && !self.off && !self.motor.carries(&self.make, self.crank),
         };
         let (make, was) = (&self.make, self.crank);
         self.made = self.motor.step(make, pedal, self.motor.air, was, h);
@@ -405,7 +518,11 @@ impl Drive {
             let slow = self.spin - water - h / self.shaft * self.ploughs;
             let oil = h / self.shaft * self.oil;
             self.spin = slow - slow.clamp(-oil, oil);
-            self.crank = self.motor.turn(make, was, |_| 0., h);
+            let crank = self.motor.turn(make, was, |_| 0., h);
+            // Friction stops it, and does not turn it back. One that is off stops at its
+            // next compression.
+            let least = if self.off { 5. } else { 1e-3 };
+            self.crank = if crank < least { 0. } else { crank };
         } else {
             // The crank feels the water, and turns the shaft along, behind the gear.
             // Whichever side drives, the gear takes its part.
@@ -454,6 +571,12 @@ impl Drive {
     }
 }
 
+// Signed roll continues past the rail when a skiff capsizes.
+fn roll(body: &Body) -> f64 {
+    let up = body.turn.inverse() * DVec3::Y;
+    up.x.atan2(up.y)
+}
+
 impl Vessel {
     pub fn momentum(&self) -> Six {
         let b = &self.body;
@@ -462,6 +585,8 @@ impl Vessel {
     }
     pub fn new(body: Body, hull: Hull, centre: DVec3) -> Self {
         Self {
+            skiff: None,
+            coat: Coat::default(),
             body,
             hull,
             centre,
@@ -503,6 +628,9 @@ impl Vessel {
     }
     /// Degrees, port side up.
     pub fn heel(&self) -> f64 {
+        if self.skiff.is_some() {
+            return roll(&self.body).to_degrees();
+        }
         (self.body.turn * DVec3::X).y.asin().to_degrees()
     }
     /// What the ground does to the hull through a leg, about its centre of mass. A
@@ -523,6 +651,18 @@ impl Vessel {
         all
     }
     pub fn step(&mut self, sea: &dyn Water, h: f64) {
+        self.step_with_oars(sea, h, &|p| Some((sea.level(p.x, p.z), sea.velocity(p))));
+    }
+
+    pub(crate) fn step_with_oars(
+        &mut self,
+        sea: &dyn Water,
+        h: f64,
+        sample: &dyn Fn(DVec3) -> Option<(f64, DVec3)>,
+    ) {
+        if let Some(s) = &mut self.skiff {
+            s.move_crew(&mut self.body, &mut self.centre, &self.coat, h);
+        }
         let body = &self.body;
         let gravity = body.gravity;
         if let Some(p) = &mut self.patch
@@ -543,6 +683,28 @@ impl Vessel {
         };
         // Everything but the hull: explicit, in newtons.
         let mut out = [0.; 6];
+        if let Some(s) = &mut self.skiff {
+            let blade = |p: DVec3| {
+                let (surface, flow) = sample(p)?;
+                Some((
+                    surface + self.patch.as_ref().map_or(0., |w| w.surface(p.x, p.z)),
+                    flow,
+                ))
+            };
+            out = s.pull(body, self.centre, blade, &mut self.exchange, h);
+            if s.orders.right {
+                let heel = roll(body);
+                let axis = turn * DVec3::Z;
+                // Pull across the beam with at most the rower's weight.
+                // Ease off and brake the roll on the way upright.
+                let torque = s.righting(body, heel, axis);
+                add(&mut out, 1., &[0., 0., 0., torque.x, torque.y, torque.z]);
+                if s.aboard() && heel.abs() < 0.35 {
+                    let well = &mut self.wells[0];
+                    well.volume = (well.volume - 0.005 * h).max(0.);
+                }
+            }
+        }
         let mut jets: Vec<(DVec3, DVec3, f64, usize)> = vec![];
         let given = &mut self.exchange.race;
         for (i, d) in self.drives.iter_mut().enumerate() {

@@ -4,12 +4,14 @@ use anyhow::{Context, Result};
 use std::{
     sync::{
         Arc, Condvar, Mutex, PoisonError, Weak,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread::available_parallelism,
     time::{Duration, Instant},
 };
 use wgpu::*;
+
+mod cache;
 
 pub const HDR: TextureFormat = TextureFormat::Rgba16Float;
 pub const DEPTH: TextureFormat = TextureFormat::Depth32Float;
@@ -57,13 +59,19 @@ pub struct Gpu {
     pub device: Device,
     pub queue: Queue,
     pub adapter: Adapter,
+    /// A window can keep playing while the distant planet is prepared.
+    pub(crate) window: bool,
     /// Whether the card follows rays through the scene by itself.
     pub rays: bool,
-    /// Each copy has one.
-    users: Arc<()>,
+    /// Shared by the game and the renderer that prepares ray tracing.
+    pub(crate) scans: Arc<Mutex<Option<TextureView>>>,
     pub compiling: Arc<Compiling>,
     /// The same for [`Gpu::beside`].
     aside: Arc<Compiling>,
+    closing: Arc<AtomicBool>,
+    cache: Arc<cache::Binding>,
+    /// Drop last so shutdown waits for the cached texture as well.
+    users: Arc<()>,
 }
 
 /// Shaders that the driver compiles side by side, and how many of them are done. It takes
@@ -140,12 +148,14 @@ impl Gpu {
             info.name, info.backend, info.driver, info.driver_info
         );
         let limits = Limits {
-            max_sampled_textures_per_shader_stage: 26,
+            max_sampled_textures_per_shader_stage: 27,
             ..Default::default()
         };
         let open = |rays: bool| {
-            let mut wanted = Features::TIMESTAMP_QUERY | Features::SHADER_EARLY_DEPTH_TEST;
-            wanted |= Features::INDIRECT_FIRST_INSTANCE;
+            let mut wanted = Features::TIMESTAMP_QUERY
+                | Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+                | Features::SHADER_EARLY_DEPTH_TEST;
+            wanted |= Features::INDIRECT_FIRST_INSTANCE | Features::PIPELINE_CACHE;
             wanted.set(Features::EXPERIMENTAL_RAY_QUERY, rays);
             pollster::block_on(adapter.request_device(&DeviceDescriptor {
                 label: Some("Terrain"),
@@ -176,11 +186,15 @@ impl Gpu {
         let rays = traced.is_some();
         let (device, queue) = traced.map_or_else(|| open(false), Ok)?;
         Ok(Self {
+            cache: cache::Binding::register(&device),
+            window: surface.is_some(),
             device,
             queue,
             adapter,
             rays,
             users: Arc::default(),
+            closing: Arc::default(),
+            scans: Arc::default(),
             // The window and the rest of the machine go on meanwhile.
             compiling: Compiling::on(cores().saturating_sub(2)),
             aside: Compiling::on(cores() / 4),
@@ -191,6 +205,19 @@ impl Gpu {
     /// so whoever waits until none is left has waited for all of them.
     pub fn users(&self) -> Weak<()> {
         Arc::downgrade(&self.users)
+    }
+    /// The last window has closed. Skip further loading on every copy of this
+    /// device, including background styles. Calls already in the driver
+    /// cannot be interrupted. Wait for [`Self::users`] before unloading it.
+    pub fn stop_loading(&self) {
+        self.closing.store(true, Ordering::Relaxed);
+    }
+    pub(crate) fn loading(&self) -> Result<()> {
+        anyhow::ensure!(
+            !self.closing.load(Ordering::Relaxed),
+            "the window has closed"
+        );
+        Ok(())
     }
     /// The same card for those who compile while others play, on a quarter of the cores for
     /// all of them together.
@@ -280,6 +307,7 @@ impl Gpu {
 /// Run GPU calls that depend on someone's shader, returning the first
 /// validation error instead of panicking.
 pub fn checked<T>(gpu: &Gpu, name: &str, make: impl FnOnce() -> T) -> Result<T> {
+    gpu.loading()?;
     let scope = gpu.device.push_error_scope(ErrorFilter::Validation);
     let made = make();
     match pollster::block_on(scope.pop()) {
@@ -422,33 +450,36 @@ impl Pipeline<'_> {
                 Default::default()
             },
         });
-        device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some(self.label),
-            layout: Some(&layout),
-            vertex: VertexState {
-                module: self.shader,
-                entry_point: Some(self.vertex),
-                buffers: self.buffers,
-                compilation_options: Default::default(),
+        Gpu::render_pipeline(
+            device,
+            &RenderPipelineDescriptor {
+                label: Some(self.label),
+                layout: Some(&layout),
+                vertex: VertexState {
+                    module: self.shader,
+                    entry_point: Some(self.vertex),
+                    buffers: self.buffers,
+                    compilation_options: Default::default(),
+                },
+                primitive: PrimitiveState {
+                    cull_mode: self.cull,
+                    ..Default::default()
+                },
+                depth_stencil,
+                multisample: MultisampleState {
+                    count: self.samples,
+                    ..Default::default()
+                },
+                fragment: self.fragment.map(|entry| FragmentState {
+                    module: self.shader,
+                    entry_point: Some(entry),
+                    targets: &targets,
+                    compilation_options: Default::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
             },
-            primitive: PrimitiveState {
-                cull_mode: self.cull,
-                ..Default::default()
-            },
-            depth_stencil,
-            multisample: MultisampleState {
-                count: self.samples,
-                ..Default::default()
-            },
-            fragment: self.fragment.map(|entry| FragmentState {
-                module: self.shader,
-                entry_point: Some(entry),
-                targets: &targets,
-                compilation_options: Default::default(),
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
+        )
     }
 }
 
@@ -464,21 +495,33 @@ pub fn compute(
         bind_group_layouts: layouts,
         immediate_size: 0,
     });
-    device.create_compute_pipeline(&ComputePipelineDescriptor {
-        label: Some(label),
-        layout: Some(&layout),
-        module,
-        entry_point: Some(entry),
-        compilation_options: Default::default(),
-        cache: None,
-    })
+    Gpu::compute_pipeline(
+        device,
+        &ComputePipelineDescriptor {
+            label: Some(label),
+            layout: Some(&layout),
+            module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            cache: None,
+        },
+    )
 }
 
 pub fn shader(device: &Device, label: &str, code: &[&str]) -> ShaderModule {
-    device.create_shader_module(ShaderModuleDescriptor {
+    let joined;
+    let source = if let [source] = code {
+        *source
+    } else {
+        joined = code.join("\n");
+        &joined
+    };
+    let module = device.create_shader_module(ShaderModuleDescriptor {
         label: Some(label),
-        source: ShaderSource::Wgsl(code.join("\n").into()),
-    })
+        source: ShaderSource::Wgsl(source.into()),
+    });
+    cache::Binding::remember(device, &module, source);
+    module
 }
 
 pub struct Stream {

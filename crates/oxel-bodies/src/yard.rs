@@ -68,6 +68,8 @@ pub(crate) struct Entry {
     pub lain: bool,
     /// World time when this body went to sleep, so surface wetness dries while asleep.
     pub slept: Option<oxel_systems::Time>,
+    /// Extra coat mass, first moment and second moments in the solid's axes.
+    pub coat: (f64, Vec3, [f64; 6]),
 }
 impl Entry {
     pub fn new(solid: Solid) -> Self {
@@ -98,6 +100,7 @@ impl Entry {
             frail: None,
             lain: false,
             slept: None,
+            coat: (0., [0.; 3], [0.; 6]),
         }
     }
     /// How it stands in the ground, if it does.
@@ -160,7 +163,7 @@ pub(crate) struct Yard {
     /// Bodies that others move and these run into.
     pub guests: Seen<Guest>,
     grips: Grips,
-    bubbles: BTreeMap<u32, Bubble>,
+    pub(crate) bubbles: BTreeMap<u32, Bubble>,
     named: u32,
     /// Seconds since somebody looked whether a bubble has come apart.
     since: f64,
@@ -308,6 +311,27 @@ impl Yard {
         home.take_in(slot, entry, &state, asleep || holds);
         home.show(entry, 0.)
     }
+    pub(crate) fn restore_group(&mut self, mut home: Bubble, rows: Vec<(Slot, Entry, Body, bool)>) {
+        self.named += 1;
+        for (slot, mut entry, body, asleep) in rows {
+            entry.bubble = self.named;
+            home.register(slot, &entry, &body, asleep);
+            self.stirs += u64::from(entry.frail.is_some());
+            self.entries.put(slot, entry);
+        }
+        self.bubbles.insert(self.named, home);
+    }
+
+    pub(crate) fn resume(&mut self, slot: Slot, mut entry: Entry, body: &Body, asleep: bool) {
+        self.stirs += u64::from(entry.frail.is_some());
+        entry.bubble = self.bubble([body.at]);
+        self.bubbles
+            .get_mut(&entry.bubble)
+            .expect("new home")
+            .take_in(slot, &mut entry, body, asleep);
+        self.entries.put(slot, entry);
+    }
+
     /// The bubble that one of these places is close to, or else a new one.
     fn bubble<const N: usize>(&mut self, places: [Location; N]) -> u32 {
         let radius = self.motion.bubble_near;
@@ -541,6 +565,83 @@ impl Yard {
         tie.ends.into_iter().for_each(|end| self.firm(end));
         true
     }
+    /// Update mass, centre of mass and inertia for a coat on this body, in its solid's axes.
+    /// Returns updated `Pieces` and `Body` when the coat changed.
+    pub fn weigh(
+        &mut self,
+        slot: Slot,
+        kg: f64,
+        first: Vec3,
+        second: [f64; 6],
+    ) -> Option<(oxel_systems::pieces::Pieces, Body)> {
+        let (kg, first, second) = if kg > 0. {
+            (kg, first, second)
+        } else {
+            (0., [0.; 3], [0.; 6])
+        };
+        let entry = self.entries.get_mut(slot)?;
+        let delta_kg = (kg - entry.coat.0).abs();
+        let delta_first = norm(sub(first, entry.coat.1));
+        let delta_second = (0..6)
+            .map(|i| (second[i] - entry.coat.2[i]).abs())
+            .fold(0., f64::max);
+        if delta_kg < 1e-6 && delta_first < 1e-6 && delta_second < 1e-6 {
+            return None;
+        }
+        let bare = entry.solid.bare_weight();
+        let combined = match crate::inertia::Weight::from_load(kg, first, second) {
+            Some(coat) => crate::inertia::Weight::sum(&[bare, coat]).engine(),
+            None => bare.engine(),
+        };
+        let new_com = combined.local_com.to_array();
+        let shift = sub(new_com, entry.com);
+        entry.coat = (kg, first, second);
+        entry.weight = combined;
+        entry.com = new_com;
+        entry.bases = seat::bases(&entry.solid, new_com);
+        if norm(shift) > 0. {
+            // Buoyancy slices, digging pit and seat cache are relative to the previous COM.
+            (entry.foot.seat, entry.dig, entry.cuts) = (None, None, OnceLock::new());
+        }
+        let bubble_id = entry.bubble;
+        let handle = entry.handle;
+        let pieces = entry.solid.pieces_about(new_com);
+        let home = self
+            .bubbles
+            .get_mut(&bubble_id)
+            .expect("every body is in a bubble");
+        let wake = delta_kg > 1e-4 || norm(shift) > 1e-4 || delta_second > 1e-4;
+        let mut weight = combined;
+        weight.local_com = engine::Vector::ZERO;
+        let body = &mut home.world.bodies[handle];
+        if norm(shift) > 0. {
+            let turn = body.rotation().to_array();
+            let by = rotate(turn, shift);
+            let pos = add(body.translation().to_array(), by);
+            body.set_translation(engine::Vector::from_array(pos), wake);
+            // Keep material point velocities unchanged when shifting the COM of a spinning body.
+            let spin = body.angvel().to_array();
+            let vel = add(body.linvel().to_array(), cross(spin, by));
+            body.set_linvel(engine::Vector::from_array(vel), wake);
+        }
+        body.set_additional_mass_properties(weight, wake);
+        let colliders: Vec<_> = body.colliders().to_vec();
+        let shift_v = engine::Vector::from_array(shift);
+        for c in colliders {
+            if let Some(col) = home.world.colliders.get_mut(c) {
+                let mut p = *col.position_wrt_parent().unwrap_or(&engine::Pose::IDENTITY);
+                p.translation -= shift_v;
+                col.set_position_wrt_parent(p);
+            }
+        }
+        home.world.bodies[handle].recompute_mass_properties_from_colliders(&home.world.colliders);
+        if wake {
+            home.world.wake_up(handle, true);
+        }
+        let entry = self.entries.get(slot).expect("just updated");
+        let shown = home.show(entry, 0.);
+        Some((pieces, shown))
+    }
     /// Lead a body, or let it go.
     pub fn lead(&mut self, slot: Slot, twist: Option<Six>) -> bool {
         let Some(entry) = self.entries.get_mut(slot) else {
@@ -585,6 +686,9 @@ impl Yard {
             }
         }
         there
+    }
+    pub(crate) fn held(&self, slot: Slot) -> bool {
+        self.grips.values().any(|h| h.grip.body == slot)
     }
     pub fn gripped(&self, who: Slot) -> Option<Grip> {
         self.grips.get(&who).map(|held| held.grip)
@@ -736,19 +840,17 @@ impl Yard {
                 ))
             })
             .collect();
-        for (i, &(a, size, far)) in all.iter().enumerate() {
-            for &(b, other, reach) in &all[i + 1..] {
-                if norm(a.relative_to(b)) < far + reach + GAP {
-                    let name = self.bubble([a, b]);
-                    let home = self
-                        .bubbles
-                        .get_mut(&name)
-                        .expect("the bubble was just found or made");
-                    home.expect(a, size);
-                    home.expect(b, other);
-                }
-            }
-        }
+        crate::collision::nearby(&all, GAP, |i, j| {
+            let (a, size, _) = all[i];
+            let (b, other, _) = all[j];
+            let name = self.bubble([a, b]);
+            let home = self
+                .bubbles
+                .get_mut(&name)
+                .expect("the bubble was just found or made");
+            home.expect(a, size);
+            home.expect(b, other);
+        });
         let idle: Vec<u32> = self
             .bubbles
             .iter()
@@ -925,6 +1027,15 @@ impl Yard {
                 } = born;
                 let slot = look.enter(vec![home.show(&entry, dt)]);
                 home.world.bodies[entry.handle].user_data = u128::from(slot.index());
+                let groups = crate::guest::body_groups(
+                    entry.frail.as_ref().and_then(|f| f.rod.lane),
+                    entry.root().is_some(),
+                    slot.index(),
+                );
+                let colliders: Vec<_> = home.world.bodies[entry.handle].colliders().to_vec();
+                for ch in colliders {
+                    home.world.colliders[ch].set_collision_groups(groups);
+                }
                 home.before.enter(entry.handle, slot);
                 let at = home.members.partition_point(|m| *m < slot);
                 home.members.insert(at, slot);

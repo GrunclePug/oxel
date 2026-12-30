@@ -121,11 +121,6 @@ impl Mould {
         self.treads[kind as usize][usize::from(right)]
             .get_or_init(|| Tread::from_asset(kind, right, &self.tyre))
     }
-    /// Whether what sticks to a tread can stay when it gets this shape.
-    pub(super) fn fits(&self, tread: Option<&Tread>) -> bool {
-        let same = |t: &Tread| (t.radius, t.width) == (self.tyre.radius, self.tyre.width);
-        tread.is_none_or(same)
-    }
     fn offset(&self, axle: Vec3, n: Vec3) -> Vec3 {
         shape(axle, n, self.rubber)
     }
@@ -219,7 +214,9 @@ impl Mould {
     pub fn distance(&self, axle: Vec3, point: Vec3) -> (f64, Vec3) {
         let a = unit_or(axle, X);
         self.outside(a, point).unwrap_or_else(|| {
-            let n = self.shell_normal(a, point);
+            let n = self
+                .shell_normal(a, point, f64::INFINITY)
+                .expect("unbounded");
             (dot(add(point, self.offset(a, n)), n), n)
         })
     }
@@ -272,7 +269,7 @@ impl Mould {
         None
     }
 
-    fn shell_normal(&self, axle: Vec3, d: Vec3) -> Vec3 {
+    fn shell_normal(&self, axle: Vec3, d: Vec3, limit: f64) -> Option<Vec3> {
         let t = dot(d, axle);
         let rad = sub(d, scale(axle, t));
         let dr = norm(rad);
@@ -283,9 +280,9 @@ impl Mould {
         };
         let v = scale(axle, t.signum());
         if t.abs() < 1e-12 {
-            u
+            Some(u)
         } else {
-            self.meridian_normal(dr, t.abs(), u, v)
+            self.meridian_normal(dr, t.abs(), u, v, limit)
         }
     }
 
@@ -294,8 +291,7 @@ impl Mould {
     /// witness, then continue with concentric copies outside both shells.
     /// A Euclidean nearest-skin normal is ambiguous inside the shoulder.
     /// Here the same shell parameter controls contact search and rim travel.
-    fn shell(&self, a: Vec3, d: Vec3, n: Vec3) -> (f64, Vec3) {
-        let arm = self.offset(a, n);
+    fn shell(&self, a: Vec3, d: Vec3, n: Vec3, arm: Vec3) -> (f64, Vec3) {
         let r = -dot(arm, n);
         let c = dot(d, n);
         if c >= r {
@@ -334,12 +330,17 @@ impl Mould {
     /// bracket, never the returned normal. Each ellipse's support derivative
     /// is (-t,1-t) times r² b² / h³, where h is its unnormalised support.
     /// Differentiating the determinant above gives the exact Newton step.
-    fn meridian_normal(&self, dr: f64, da: f64, u: Vec3, v: Vec3) -> Vec3 {
+    fn meridian_normal(&self, dr: f64, da: f64, u: Vec3, v: Vec3, limit: f64) -> Option<Vec3> {
         if dr <= 0. {
-            return v;
+            return Some(v);
         }
         if da <= 0. {
-            return u;
+            return Some(u);
+        }
+        // The first ray is the circular crown. Reject points beyond
+        // it before even looking for the normal along the shoulder.
+        if limit.is_finite() && u[1] > 0. && v[1] >= 0. && self.rays[0].outside(dr, da, limit) {
+            return None;
         }
         let mut left = 0;
         let mut right = RAYS;
@@ -353,8 +354,22 @@ impl Mould {
         }
         let mut lo = self.rays[left].t;
         let mut hi = self.rays[right].t;
+        // Each end of the bracket supplies a supporting plane of the
+        // best shell so far. Beyond either plane a sample cannot win.
+        // Keep the full solve at a cliff where the unconstrained normal
+        // could point down and the horizontal face has to be tested.
+        let upward = |t: f64| (1. - t) * u[1] + t * v[1] > 1e-10;
+        if limit.is_finite()
+            && upward(lo)
+            && upward(hi)
+            && (self.rays[left].outside(dr, da, limit) || self.rays[right].outside(dr, da, limit))
+        {
+            return None;
+        }
         let mut t = (lo + hi) * 0.5;
         for _ in 0..32 {
+            #[cfg(feature = "work")]
+            crate::work::NORMAL_STEPS.add(1);
             let (section, k) = self.section(t);
             let (value, slope) = section.residual(dr, da, k);
             let step = value / slope;
@@ -373,7 +388,7 @@ impl Mould {
                 0.5 * (hi + lo)
             };
         }
-        unit_or(add(scale(u, 1. - t), scale(v, t)), u)
+        Some(unit_or(add(scale(u, 1. - t), scale(v, t)), u))
     }
 
     /// In a meridian (or the plane perpendicular to an extruded edge)
@@ -382,7 +397,7 @@ impl Mould {
     fn separating_normal(&self, a: Vec3, d: Vec3, u: Vec3, v: Vec3) -> Vec3 {
         let eval = |t: f64| {
             let n = unit_or(add(scale(u, 1. - t), scale(v, t)), u);
-            let res = add(d, self.shell(a, d, n).1);
+            let res = add(d, self.shell(a, d, n, self.offset(a, n)).1);
             let tau = sub(scale(v, 1. - t), scale(u, t));
             (n, dot(res, tau))
         };
@@ -444,6 +459,22 @@ struct Section {
 }
 
 impl Section {
+    /// Projection onto the unnormalised normal (1-t,t). Leave a margin
+    /// for roundoff and the tolerance of the normal solve.
+    fn outside(self, r: f64, a: f64, level: f64) -> bool {
+        let project = |[x, y]: [f64; 2]| (1. - self.t) * x + self.t * y;
+        let skin = project(self.rubber);
+        let rim = project(self.alloy);
+        let reach = if level >= 0. {
+            skin * (1. + level)
+        } else if level >= -1. {
+            skin + level * (skin - rim)
+        } else {
+            rim * (2. + level)
+        };
+        project([r, a]) > reach + 1e-9
+    }
+
     /// On which side of the line from the hub through its rubber a point is.
     fn along(self, [r, a]: [f64; 2]) -> f64 {
         a * self.rubber[0] - r * self.rubber[1]
@@ -475,6 +506,7 @@ impl Section {
 #[derive(Clone, Copy)]
 struct Feature {
     p: Vec3,
+    arm: Vec3,
     n: Vec3,
     gap: f64,
 }
@@ -534,21 +566,31 @@ impl<G: Ground> WheelQuery<'_, G> {
         }
     }
     fn hit(&self, q: Feature, bed: Surface) -> Hit {
-        let arm = self.mould.offset(self.a, q.n);
-        let (point, sidewall) = self.witness(q.n, arm, q.gap);
+        let (point, sidewall) = self.witness(q.n, q.arm, q.gap);
         self.hit_at(q, point, sidewall, bed)
     }
     fn on_plane(&self, p: Vec3, n: Vec3) -> (Feature, f64) {
         let arm = self.mould.offset(self.a, n);
         let gap = dot(add(sub(self.c, p), arm), n);
         let (point, sidewall) = self.witness(n, arm, gap);
-        (Feature { p: point, n, gap }, sidewall)
+        (
+            Feature {
+                p: point,
+                arm,
+                n,
+                gap,
+            },
+            sidewall,
+        )
     }
     // Distance to a sample of the terrain. Circular symmetry reduces
     // the normal solve to the meridian through the sample and axle.
     fn distance(&self, p: Vec3) -> Feature {
+        self.candidate(p, f64::INFINITY).expect("unbounded")
+    }
+    fn candidate(&self, p: Vec3, limit: f64) -> Option<Feature> {
         let d = sub(self.c, p);
-        let mut n = self.mould.shell_normal(self.a, d);
+        let mut n = self.mould.shell_normal(self.a, d, limit)?;
         if n[1] < 0. {
             // A height field occupies the entire half-line below its
             // surface. A point below the crest may only see its side.
@@ -561,11 +603,13 @@ impl<G: Ground> WheelQuery<'_, G> {
                 scale(b, dot(b, d).signum()),
             );
         }
-        Feature {
+        let arm = self.mould.offset(self.a, n);
+        Some(Feature {
             p,
             n,
-            gap: dot(add(d, self.mould.offset(self.a, n)), n),
-        }
+            arm,
+            gap: dot(add(d, arm), n),
+        })
     }
     /// Two height discontinuities on a bounding octagon locate a hard
     /// step in any direction, even when the wheels are steered. Require
@@ -628,7 +672,7 @@ impl<G: Ground> WheelQuery<'_, G> {
     }
 
     fn level(&self, q: Feature) -> f64 {
-        self.mould.shell(self.a, sub(self.c, q.p), q.n).0
+        self.mould.shell(self.a, sub(self.c, q.p), q.n, q.arm).0
     }
 
     fn is_distinct_feature(&self, primary: Feature, p: Vec3, q: Feature, score: f64) -> bool {
@@ -661,8 +705,9 @@ impl<G: Ground> WheelQuery<'_, G> {
         let mut v = b;
         let mut step = 0.064;
         let try_point = |best: &mut Feature, lowest: &mut f64, p: Vec3| {
-            if dot(sub(best.p, p), best.n) < -1e-10 {
-                let q = self.distance(p);
+            if dot(sub(best.p, p), best.n) < -1e-10
+                && let Some(q) = self.candidate(p, *lowest)
+            {
                 let score = self.level(q);
                 if score < *lowest
                     && exclude.is_none_or(|pri| self.is_distinct_feature(pri, p, q, score))
@@ -963,8 +1008,9 @@ impl<G: Ground> WheelQuery<'_, G> {
         let mut best = self.distance(pole);
         let mut lowest = self.level(best);
         for &p in &samples[1..] {
-            if dot(sub(best.p, p), best.n) < -1e-10 {
-                let q = self.distance(p);
+            if dot(sub(best.p, p), best.n) < -1e-10
+                && let Some(q) = self.candidate(p, lowest)
+            {
                 let score = self.level(q);
                 if score < lowest {
                     best = q;
@@ -1007,7 +1053,15 @@ impl<G: Ground> WheelQuery<'_, G> {
                 if !pass_s1 && !pass_s2 && !pass_s3 {
                     continue;
                 }
-                let q = self.distance(p);
+                let mut limit = f64::NEG_INFINITY;
+                for (pass, seed) in [(pass_s1, s1), (pass_s2, s2), (pass_s3, s3)] {
+                    if pass {
+                        limit = limit.max(seed.map_or(f64::INFINITY, |(_, level)| level));
+                    }
+                }
+                let Some(q) = self.candidate(p, limit) else {
+                    continue;
+                };
                 if dot(rel, sub(primary.n, q.n)) <= seed_concavity {
                     continue;
                 }
@@ -1028,15 +1082,11 @@ impl<G: Ground> WheelQuery<'_, G> {
             }
         }
         let mut secondary: Option<(Feature, f64)> = None;
-        let mut w_pri = self
-            .witness(primary.n, self.mould.offset(self.a, primary.n), primary.gap)
-            .0;
+        let mut w_pri = self.witness(primary.n, primary.arm, primary.gap).0;
         let mut consider = |seed: Option<(Feature, f64)>| {
             if let Some((q, l)) = seed {
                 let (cand, cl) = self.refine(q, l, f, b, Some(primary));
-                let w_cand = self
-                    .witness(cand.n, self.mould.offset(self.a, cand.n), cand.gap)
-                    .0;
+                let w_cand = self.witness(cand.n, cand.arm, cand.gap).0;
                 let dw = sub(w_cand, w_pri);
                 let dp = sub(cand.p, primary.p);
                 let dist = norm(dw).min(norm(dp));
@@ -1182,7 +1232,12 @@ mod tests {
                 } else {
                     add(r, scale(sub(r, m), level))
                 };
-                let got = mould.meridian_normal(p[1], p[0], Y, X);
+                let got = mould
+                    .meridian_normal(p[1], p[0], Y, X, f64::INFINITY)
+                    .expect("unbounded");
+                // A tie and a winner must reach the very same solve,
+                // including at the lip and inside the compressed rim.
+                assert_eq!(mould.meridian_normal(p[1], p[0], Y, X, level), Some(got));
                 let err = norm(sub(n, got));
                 assert!(err.is_finite());
                 if err > max.0 {

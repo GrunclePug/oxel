@@ -1,11 +1,13 @@
 //! Two plates, a bolt with a real thread, a nut that is turned on, and
 //! something between the plates. It is built, pushed, pulled, shaken and taken
 //! apart, and each reading names the part that it is about.
+mod drive;
 use crate::{
     pace::cut,
     scene::{Body, Form, Graph, Meadow, Scene, Stand, View},
     skin, tick, ticks,
 };
+use drive::Drive;
 use glam::{DQuat as Q, DVec3 as V};
 use oxel_bolts::{
     Assembly, Flange, Joint, Stuff,
@@ -281,14 +283,14 @@ pub struct Shown {
     pub bolt: Form,
     pub nut: Form,
     pub ring: ([f64; 4], Form),
-    /// Where the plate is once it has come off, and how fast it falls.
-    pub fell: Option<(V, Q, f64)>,
+    drive: Drive,
 }
 impl Shown {
     pub fn new(case: Case, x: f64) -> Self {
-        let it = Bolted {
+        let mut it = Bolted {
             all: case.build(false),
         };
+        let drive = Drive::fit(&mut it.all);
         let joint = it.all.nuts[0].joint;
         let look = if case.metal == Stuff::ALUMINIUM {
             mesh::look([0.72, 0.73, 0.74], 0.4, 1.)
@@ -325,7 +327,7 @@ impl Shown {
             bolt: skin(&bolt, LARGER),
             nut: skin(&nut, LARGER),
             ring,
-            fell: None,
+            drive,
         }
     }
     /// Goes on by `dt` seconds that end at `time`. A push to and fro takes a fifth of a
@@ -339,36 +341,33 @@ impl Shown {
     /// One of these parts, with `time` in the middle of it.
     fn part(&mut self, time: f64, dt: f64) {
         let all = &mut self.it.all;
-        let mut push = V::ZERO;
-        let speed = |v: f64| Some((v * TAU, 50.));
         let [tight, rests, shakes, calm, off] = TIMES;
-        match time {
-            t if t < tight => all.turn(0, Some((-TAU, 5.))),
-            t if t < rests => all.turn(0, Some((-0.25 * TAU, self.case.torque))),
-            t if t < shakes => {
-                all.turn(0, None);
-                all.load([0.; 6]);
-            }
-            t if t < calm => push = V::X * 6e3 * (TAU * 5. * (t - shakes)).sin(),
-            t if t < off => (),
-            _ if !all.nuts[0].gone => all.turn(0, speed(3.)),
-            _ => (),
+        let (speed, torque) = match time {
+            t if t < tight => (-TAU, 5.),
+            t if t < rests => (-0.25 * TAU, self.case.torque),
+            t if t < off => (0., 0.), // freewheel under the shaker
+            _ if all.nut(0).0.y < 0.06 => (3. * TAU, 50.),
+            _ => (0., 0.5), // limit switch brakes the empty spindle
+        };
+        self.drive.command(all, speed, torque);
+        if time >= rests {
+            let force = if (shakes..calm).contains(&time) {
+                6e3 * (TAU * 5. * (time - shakes)).sin()
+            } else {
+                0.
+            };
+            all.load(six(V::X * force, V::ZERO));
         }
-        if time > shakes && !all.is_bare() {
-            all.load(six(push, V::ZERO));
-        }
-        all.step(dt);
-        if all.is_bare() {
-            let plate = all.all.parts[all.plate];
-            let (at, turn, speed) = self.fell.get_or_insert((plate.at, plate.turn, 0.));
-            // It falls as something of the size that one sees.
-            *speed += 9.81 * dt;
-            let floor = HANGS / LARGER - 0.5 * PLATE[2];
-            at.y += *speed / LARGER * dt;
-            if at.y > floor {
-                (at.y, *turn) = (floor, Q::IDENTITY);
-            }
-        }
+        // Keep the full cluster awake throughout. Assembly::step hands loose
+        // parts to a host world, but here the landing surfaces are in the rig.
+        all.all.step(dt);
+    }
+    fn gauges(&self) -> [(f64, &'static str); 2] {
+        let rig = &self.it.all;
+        let (at, turn) = rig.end(0);
+        let axial = (turn * V::Y).dot(rig.nut(0).0 - at);
+        let gap = axial - 0.5 * rig.nuts[0].joint.height;
+        [(self.drive.torque(rig), "N·m"), (gap * 1000., "mm travel")]
     }
     pub fn bodies(&mut self) -> Vec<Body> {
         let all = &self.it.all;
@@ -379,8 +378,8 @@ impl Shown {
             at: self.at.translated((over * (at * LARGER)).to_array()),
             turn: (over * turn).to_array(),
         };
-        let (plate, grip) = (all.all.parts[all.plate], all.nuts[0].joint.grip);
-        let (at, turn) = self.fell.map_or((plate.at, plate.turn), |f| (f.0, f.1));
+        let plate = all.all.parts[all.plate];
+        let (at, turn) = (plate.at, plate.turn);
         let high = (at.y - 0.5 * PLATE[2]).min(self.case.sheet.thick);
         let now = [high, at.x, at.z, 0.];
         if self
@@ -390,24 +389,25 @@ impl Shown {
             .zip(now)
             .any(|(a, b)| (a - b).is_nan() || (a - b).abs() > 2e-5)
         {
-            let aside = if self.fell.is_some() || high >= self.case.sheet.thick {
+            let aside = if high >= self.case.sheet.thick {
                 V::ZERO
             } else {
                 V::new(at.x, 0., at.z)
             };
             self.ring = (now, ring(&self.case, high, aside));
         }
-        let mut out = vec![
+        let (tip, tip_turn) = all.end(0);
+        let (nut, nut_turn) = all.nut(0);
+        let spindle = all.all.parts[self.drive.spindle];
+        vec![
             put(&self.plate, V::Y * -0.5 * PLATE[2], Q::IDENTITY),
             put(&self.plate, at, turn),
             put(&self.ring.1, V::ZERO, Q::IDENTITY),
-            put(&self.bolt, V::Y * (grip - PLATE[2]), Q::IDENTITY),
-        ];
-        if !all.nuts[0].gone {
-            let (at, turn) = all.nut(0);
-            out.push(put(&self.nut, at, turn));
-        }
-        out
+            put(&self.bolt, tip, tip_turn),
+            put(&self.nut, nut, nut_turn),
+            put(&self.drive.socket, spindle.at, spindle.turn),
+            put(&self.drive.tray, V::ZERO, Q::IDENTITY),
+        ]
     }
 }
 /// A line around a joint that hangs `x` metres from the middle.
@@ -469,7 +469,7 @@ pub fn two_joints() -> Scene {
     };
     let mut scene = Scene::new(
         world,
-        "Two joints, ten times their size, get the same torque and are shaken from the side. Bare metal holds, on the rubber seal in the orange ring the nut works loose. Then both come off.",
+        "Blue sockets tighten two M12 nuts to 40 N·m. Shake both plates, then reverse. Watch the clamp force on rubber (ring) and the nuts fall.",
         LASTS,
         view,
         graph,
@@ -480,6 +480,7 @@ pub fn two_joints() -> Scene {
             shown
                 .iter_mut()
                 .for_each(|s| seen.bodies.extend(s.bodies()));
+            seen.gauges = Some(shown[WATCHED].gauges());
             let pull = 1e-3 * shown[WATCHED].it.all.tension(0);
             let over = seen.time >= seen.lasts - 1e-6;
             seen.graph.record([seen.time, pull], 0.05, over);
@@ -499,6 +500,88 @@ pub fn two_joints() -> Scene {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_same_nut_and_plate_fall_under_gravity_and_land() {
+        for case in [METAL, RUBBER] {
+            let mut s = Shown::new(case, 0.);
+            let n = s.it.all.nuts[0].bolt.nut;
+            let plate = s.it.all.plate;
+            let bodies = s.bodies().len();
+            let mut flight = 0.;
+            let mut t = 0.;
+            let mut first = None;
+            let mut spun = 0.;
+            while t < LASTS {
+                let dt = 1. / 240.;
+                let was = s.it.all.all.parts[n];
+                let spindle = s.it.all.all.parts[s.drive.spindle];
+                let clear = was.at.y > spindle.at.y + 0.012;
+                t += dt;
+                s.step(t, dt);
+                let cluster = &s.it.all.all;
+                let part = cluster.parts[n];
+                if (23.5..25.5).contains(&t) {
+                    let gap = s.gauges()[1].0;
+                    let start = first.get_or_insert(gap);
+                    spun += dt * part.spin().y / TAU;
+                    // Axial travel is measured independently of rotation.
+                    assert!((gap - *start - spun * 1.75).abs() < 0.04);
+                }
+                // The sliding spindle still bears on the flats until the
+                // plate is caught. Only then is the nut truly in free fall.
+                if clear && part.at.y < 0.18 {
+                    assert!((part.speed().y - was.speed().y - 9.81 * dt).abs() < 1e-5);
+                    flight += dt;
+                }
+                if t > TIMES[4] {
+                    assert!(!part.off && !cluster.parts[plate].off, "lost a body at {t}");
+                    assert_eq!(s.bodies().len(), bodies, "lost its picture at {t}");
+                }
+            }
+            let parts = &s.it.all.all.parts;
+            assert!(spun > 5.9, "{spun} turns");
+            assert!(flight >= 0.02, "{flight} s in free flight");
+            for part in [parts[n], parts[plate]] {
+                assert!(part.at.y > 0.1 && part.at.y < HANGS / LARGER);
+                assert!(part.speed().length() < 0.002);
+            }
+        }
+    }
+
+    #[test]
+    fn only_socket_contact_transmits_the_limited_torque() {
+        let pull = |limit, friction, coupled: bool| {
+            let mut s = Shown::new(
+                Case {
+                    torque: limit,
+                    ..METAL
+                },
+                0.,
+            );
+            s.it.all.rubs(friction);
+            let all = &mut s.it.all.all;
+            for link in &mut all.links {
+                if matches!(link.law, Law::Hex(_)) {
+                    link.off = !coupled;
+                }
+            }
+            for step in 1..=480 {
+                s.step(f64::from(step) / 60., 1. / 60.);
+                let max = if step <= 150 { 5. } else { limit };
+                assert!(s.gauges()[0].0.abs() <= max);
+            }
+            s.it.all.tension(0)
+        };
+        let nominal = pull(40., 0.12, true);
+        assert!((nominal / 20534. - 1.).abs() < 0.02);
+        assert!(
+            pull(40., 0.12, false) < 10.,
+            "the motor bypassed the socket"
+        );
+        assert!(pull(40., 0.2, true) < nominal * 0.75);
+        assert!((pull(20., 0.12, true) / nominal - 0.5).abs() < 0.02);
+    }
+
     /// Somebody who watches sees the nut on rubber come loose and the other hold.
     #[test]
     fn the_scene_tells_what_the_rig_reads() {
@@ -517,8 +600,8 @@ mod tests {
             "{tight} kN became {loose}"
         );
         assert!(
-            at(&mut play, LASTS - 0.1) == 0. && play.seen.bodies.len() == 3 + 8,
-            "a nut is still on"
+            at(&mut play, LASTS - 0.1).abs() < 0.001 && play.seen.bodies.len() == 3 + 2 * 7,
+            "unloaded bolts must keep both loose nuts in view"
         );
     }
     /// A slow and a fast game loop tighten and loosen the nut alike.
@@ -540,7 +623,7 @@ mod tests {
         };
         let [tight, lost] = reads(60.);
         assert!(tight > 19. && lost > 0., "{tight} kN lost {lost}");
-        for rate in [15., 240.] {
+        for rate in [15., 30., 144., 240.] {
             let [other, gone] = reads(rate);
             assert!(
                 (other - tight).abs() < 0.01 * tight && (gone - lost).abs() < 0.01 * tight,

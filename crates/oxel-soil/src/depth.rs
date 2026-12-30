@@ -56,7 +56,7 @@ pub struct Profile {
 
 oxel_systems::params! {
     /// Depth-profile cohesion and substrate strength parameters.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct DepthParams {
         /// Depth of the soil skin governed by surface moisture, m.
         pub skin_m: f64 = 0.05, "surface moisture skin" [0.01..=0.25, "m", 0.01];
@@ -94,10 +94,14 @@ impl Profile {
     }
     /// Share of the pores that is full of water at a depth.
     pub fn filled(&self, depth: f64) -> f64 {
+        self.filled_with(depth, &DepthParams::default())
+    }
+    /// Share of the pores that is full of water at a depth, using caller-supplied depth parameters.
+    pub fn filled_with(&self, depth: f64, p: &DepthParams) -> f64 {
         if depth >= self.table {
             return 1.;
         }
-        let own = if depth < DepthParams::default().skin_m {
+        let own = if depth < p.skin_m {
             self.layer.moisture
         } else {
             self.damp
@@ -113,11 +117,14 @@ impl Profile {
     pub fn at(&self, depth: f64) -> Soil {
         self.strata().at(depth)
     }
+    /// What the ground is at a depth using caller-supplied soil parameters.
+    pub fn at_with(&self, depth: f64, params: &crate::SoilParams) -> Soil {
+        self.strata_with(params).at(depth)
+    }
     /// Depths at which its zones end, from the top: the skin, what fresh water has
     /// reached, the water table and the rock at `h`.
-    fn edges(&self, h: f64) -> [f64; 4] {
-        let mut edges =
-            [DepthParams::default().skin_m, self.wetted[0], self.table].map(|e| e.clamp(0., h));
+    fn edges(&self, h: f64, skin_m: f64) -> [f64; 4] {
+        let mut edges = [skin_m, self.wetted[0], self.table].map(|e| e.clamp(0., h));
         edges.sort_unstable_by(f64::total_cmp);
         let [a, b, c] = edges;
         [a, b, c, h]
@@ -125,13 +132,18 @@ impl Profile {
     /// Whether it sticks at all, as [`Strata::sticks`]. Most soil that does sticks
     /// by far more than it has to, or has nothing that sticks, and then this is quick.
     pub fn sticks(&self) -> bool {
-        let p = DepthParams::default();
-        let sticks_pa = bank::BankLaws::default().sticks_pa;
+        self.sticks_with(&crate::SoilParams::default())
+    }
+    /// Whether it sticks at all using caller-supplied soil parameters.
+    pub fn sticks_with(&self, params: &crate::SoilParams) -> bool {
+        let p = &params.depth;
+        let sticks_pa = params.bank.sticks_pa;
         let (h, parts, rubs) = (self.layer.depth(), self.layer.fractions(), pores::LOOSEST);
         let (mut top, mut most) = (0., 0_f64);
-        for end in self.edges(h) {
+        for end in self.edges(h, p.skin_m) {
             if end > top && (h <= p.skin_m || end > p.skin_m) {
-                let pulls = pores::pull(parts, self.filled(0.5 * (top + end)));
+                let pulls =
+                    pores::pull_with(parts, self.filled_with(0.5 * (top + end), p), &params.pores);
                 // Packed grains rub harder than loose ones, and all minerals add up.
                 let least = (0..4)
                     .map(|i| parts[i] * pulls[i] * rubs[i])
@@ -144,18 +156,22 @@ impl Profile {
             }
             top = end;
         }
-        most > sticks_pa && self.strata().sticks()
+        most > sticks_pa && self.strata_with(params).sticks()
     }
     /// The same with the part worked out that all depths share, for many of them.
     pub fn strata(&self) -> Strata {
-        let p = DepthParams::default();
+        self.strata_with(&crate::SoilParams::default())
+    }
+    /// Build a reusable [`Strata`] using caller-supplied soil parameters.
+    pub fn strata_with(&self, params: &crate::SoilParams) -> Strata {
+        let p = &params.depth;
         let l = &self.layer;
         let (h, dry, pores, parts) = (l.depth(), l.density(), l.porosity(), l.fractions());
-        let rubs = l.grain_friction();
+        let rubs = l.grain_friction_with(&params.pores);
         let mut top = 0.;
         let mut last = (f64::NAN, [0.; 4]);
-        let zones = self.edges(h).map(|end| {
-            let filled = self.filled(0.5 * (top + end));
+        let zones = self.edges(h, p.skin_m).map(|end| {
+            let filled = self.filled_with(0.5 * (top + end), p);
             let mut zone = Zone {
                 end,
                 filled,
@@ -165,7 +181,7 @@ impl Profile {
             if end > top {
                 // Zones side by side are often as damp as each other.
                 if filled != last.0 {
-                    last = (filled, pores::pull(parts, filled));
+                    last = (filled, pores::pull_with(parts, filled, &params.pores));
                 }
                 let pulls = last.1;
                 let mut sticks: [f64; 4] = std::array::from_fn(|i| pulls[i] * rubs[i]);
@@ -192,7 +208,7 @@ impl Profile {
         Strata {
             zones,
             friction: weighted(parts, rubs),
-            yields: bank::yields(l),
+            yields: bank::yields(l, &params.bank),
             table: self.table.max(0.),
             load: self.load,
             // Ice holds only where there is water.
@@ -200,6 +216,9 @@ impl Profile {
             rock: (p.rock_soft_pa.ln()
                 + (p.rock_sound_pa.ln() - p.rock_soft_pa.ln()) * hard * (1. - joints))
                 .exp(),
+            skin_m: p.skin_m,
+            rock_density: p.rock_density,
+            bank: params.bank,
         }
     }
 }
@@ -227,6 +246,9 @@ pub struct Strata {
     load: f64,
     ice: [f64; 2],
     rock: f64,
+    skin_m: f64,
+    rock_density: f64,
+    pub(super) bank: bank::BankLaws,
 }
 
 impl Strata {
@@ -257,7 +279,7 @@ impl Strata {
     }
     /// Cohesion of the layer that sticks most, below the skin unless that is all.
     pub(super) fn stickiest(&self) -> f64 {
-        let skin = DepthParams::default().skin_m;
+        let skin = self.skin_m;
         let first = usize::from(self.depth() > skin);
         let mut top = 0.;
         let mut most = 0_f64;
@@ -298,7 +320,7 @@ impl Strata {
             mass += (z.end.min(depth) - top).max(0.) * z.density;
             top = z.end;
         }
-        self.load + (mass + (depth - top).max(0.) * DepthParams::default().rock_density) * G
+        self.load + (mass + (depth - top).max(0.) * self.rock_density) * G
     }
     fn zone(&self, depth: f64) -> Option<&Zone> {
         let mut top = 0.;
@@ -317,7 +339,7 @@ impl Strata {
                 cohesion: self.rock,
                 friction: 0.7,
                 stress,
-                density: DepthParams::default().rock_density,
+                density: self.rock_density,
             };
         };
         let ice = if depth < self.ice[0] {

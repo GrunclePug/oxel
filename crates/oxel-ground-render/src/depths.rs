@@ -12,7 +12,7 @@ use super::{
 };
 use crate::camera::{Lens, NEAR};
 use glam::{DVec2, DVec3, Vec3, Vec4};
-use oxel_ground::{CELL, Mesh, swell::Picture};
+use oxel_ground::{CELL, Mesh, sky::wind::Flow, swell::Picture, wind_sea::WindSea};
 use wgpu::*;
 
 /// Metres from the eye to the glass, which makes it 62 mm high. As wide as the
@@ -84,6 +84,7 @@ impl Dip {
         wakes: &[Wake<'_>],
         churns: &[Churn<'_>],
         swell: Option<&Picture>,
+        wind_sea: Option<(&WindSea, &Flow, f64)>,
         lag_s: f64,
     ) -> Self {
         let mut dip = Self {
@@ -94,12 +95,13 @@ impl Dip {
             line: None,
             level: f64::from(lens.focus.y),
         };
+        let flow_at_frame = wind_sea.map(|(_, flow, _)| flow.rewound(lag_s));
         for i in 0..=8 {
             for k in 0..=4 {
                 let ndc = DVec2::new(f64::from(i) / 4. - 1., f64::from(k) / 2. - 1.);
                 let at: DVec3 = lens.inverse.project_point3(ndc.extend(NEAR / GLASS));
                 let at = lens.anchor.translated(at.to_array());
-                let Some(level) = mesh.water_at(at) else {
+                let Some([level, depth]) = mesh.water_depth_at(at) else {
                     dip.above = true;
                     continue;
                 };
@@ -111,7 +113,18 @@ impl Dip {
                     .map(f64::from)
                     .fold((0., 0.), |(sum, most), h| (sum + h, most + h.abs()));
                 let waves = swell.map_or([0.; 2], |s| s.lifts(at, lag_s));
-                let (lift, ride) = (lift + waves[0], ride + waves[1]);
+                let (wind_h, wind_ride) = match (wind_sea, &flow_at_frame) {
+                    (Some((sea, _, t)), Some(flow)) if sea.active > 0 => {
+                        let gust = (1. + 0.35 * flow.gust_along(at)).clamp(0.35, 1.75);
+                        (sea.eval(at, t, depth, gust).height, sea.max_amplitude())
+                    }
+                    _ => (0., 0.),
+                };
+                // Apply the same combined breaking cap (`wake_lift` in surface.wgsl) as the drawn mesh.
+                let raw_lift = lift + waves[0] + wind_h;
+                let crest = 0.39 * depth;
+                let lift = raw_lift.clamp(-crest, crest);
+                let ride = (ride + waves[1] + wind_ride).min(crest);
                 let over = level - at.local[1];
                 dip.above |= over < ride + CLIMB;
                 dip.below |= over > -ride - CLIMB;
@@ -246,41 +259,44 @@ fn net_pipeline(device: &Device, module: &ShaderModule) -> RenderPipeline {
         dst_factor: BlendFactor::One,
         operation: BlendOperation::Add,
     };
-    device.create_render_pipeline(&RenderPipelineDescriptor {
-        label: Some("Net of sunlight"),
-        layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
+    Gpu::render_pipeline(
+        device,
+        &RenderPipelineDescriptor {
             label: Some("Net of sunlight"),
-            bind_group_layouts: &[Some(&net_layout(device))],
-            immediate_size: 0,
-        })),
-        vertex: VertexState {
-            module,
-            entry_point: Some("net_vs"),
-            buffers: &[],
-            compilation_options: Default::default(),
+            layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some("Net of sunlight"),
+                bind_group_layouts: &[Some(&net_layout(device))],
+                immediate_size: 0,
+            })),
+            vertex: VertexState {
+                module,
+                entry_point: Some("net_vs"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(FragmentState {
+                module,
+                entry_point: Some("net_fs"),
+                targets: &[Some(ColorTargetState {
+                    format: TextureFormat::R16Float,
+                    blend: Some(BlendState {
+                        color: add,
+                        alpha: add,
+                    }),
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
         },
-        primitive: PrimitiveState {
-            topology: PrimitiveTopology::TriangleStrip,
-            ..Default::default()
-        },
-        depth_stencil: None,
-        multisample: Default::default(),
-        fragment: Some(FragmentState {
-            module,
-            entry_point: Some("net_fs"),
-            targets: &[Some(ColorTargetState {
-                format: TextureFormat::R16Float,
-                blend: Some(BlendState {
-                    color: add,
-                    alpha: add,
-                }),
-                write_mask: ColorWrites::ALL,
-            })],
-            compilation_options: Default::default(),
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
+    )
 }
 
 fn swash_layout(device: &Device) -> BindGroupLayout {
@@ -409,6 +425,7 @@ pub struct Wet {
     pub sunk: Layer,
     /// Both pictures in the style's final colours, from above and from below.
     prints: [TextureView; 2],
+    pub print_size: [u32; 2],
     group: BindGroup,
 }
 impl Wet {
@@ -417,11 +434,13 @@ impl Wet {
         behind: &BindGroupLayout,
         prints: &BindGroupLayout,
         size: [u32; 2],
+        print_size: [u32; 2],
         clouds: &TextureView,
     ) -> Self {
         let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
-        let views = ["Print from above", "Print from below"]
-            .map(|label| texture(device, label, size, HDR, usage).create_view(&Default::default()));
+        let views = ["Print from above", "Print from below"].map(|label| {
+            texture(device, label, print_size, HDR, usage).create_view(&Default::default())
+        });
         let sampler = device.create_sampler(&SamplerDescriptor {
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
@@ -436,6 +455,7 @@ impl Wet {
                 &[above, below, BindingResource::Sampler(&sampler)],
             ),
             prints: views,
+            print_size,
         }
     }
 }
@@ -891,7 +911,7 @@ mod tests {
             };
             world.mesh(target, 500., 1, &mut mesh);
             let lens = camera.lens(mesh.anchor, [1280, 720], -10.);
-            let Dip { above, below, .. } = Dip::new(&lens, &mesh, &[], &[], None, 0.);
+            let Dip { above, below, .. } = Dip::new(&lens, &mesh, &[], &[], None, None, 0.);
             [above, below]
         };
         assert_eq!(dip(0., 0.05, 0.), [true, false]);

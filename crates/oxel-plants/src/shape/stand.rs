@@ -307,10 +307,6 @@ impl Stand {
     }
     /// Where the stem ends.
     pub fn top(&self) -> f64 {
-        if self.tree.kind.palm > 0. {
-            // The youngest fronds stand upright on its end.
-            return self.tree.height - (0.12 * self.tree.height).min(1.);
-        }
         self.tree.height
     }
     /// How round the foot still is: 1 at the ground, 0 above the roots.

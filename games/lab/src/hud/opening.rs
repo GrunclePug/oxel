@@ -1,7 +1,7 @@
 //! What the window shows until the first world is there: where the player goes, and what is
 //! being made for it.
 use super::*;
-use crate::making::{Place, Step, Steps};
+use crate::making::{Job, Land, Place, Step, Steps};
 use oxel_planet::{places::making, store::Step as Planet};
 use std::time::Duration;
 
@@ -10,12 +10,27 @@ use std::time::Duration;
 const KNOWN: Duration = Duration::from_millis(1500);
 
 /// The line for a player who waits for new ground.
-pub(super) fn ground(map: &Map) -> String {
-    let (step, share) = making();
-    if map.key == "planet" && ![Planet::Idle, Planet::Done].contains(&step) {
-        return format!("{} · {:.0} %", step.words(), 100. * share);
-    }
-    format!("Making the ground of {}", map.label)
+pub(super) fn ground(map: &Map, land: &Land) -> (String, f32) {
+    let (job, part) = land.now();
+    let task = match job {
+        Job::Ground => {
+            let (step, share) = making();
+            if map.key == "planet" && ![Planet::Idle, Planet::Done].contains(&step) {
+                return (
+                    format!("{} · {:.0} %", step.words(), 100. * share),
+                    share * Land::SHARE,
+                );
+            }
+            return (format!("Making the ground of {}", map.label), part);
+        }
+        Job::Trees => "Planting trees",
+        Job::Props => "Placing landmarks",
+        Job::Craft => "Preparing vehicles",
+        Job::Tick => "Starting the simulation",
+        Job::Mesh => "Drawing terrain",
+        Job::Woods => "Finishing the landscape",
+    };
+    (format!("{} · {task}", map.label), part)
 }
 
 /// The share of the start in the two steps that wait for the shaders. It goes on from one to
@@ -41,6 +56,21 @@ pub fn opening(
     text(p, below(30.), A::CENTER_CENTER, site.label, 14., DIM);
     let (step, mut share) = steps.now();
     let compiles = matches!(step, Step::Light | Step::Crafts) && asked > 0;
+    let caption = match step {
+        Step::Ground => {
+            let (line, part) = ground(map, &steps.land);
+            share += Step::SHARE * part;
+            line
+        }
+        _ if compiles && since > KNOWN => {
+            let once = "The driver can reuse these shaders next time";
+            text(p, below(106.), A::CENTER_CENTER, once, 12., DIM);
+            format!("Compiling shaders for your graphics card · {done} of {asked}")
+        }
+        Step::Light => "Preparing the light".into(),
+        Step::Crafts => "Preparing vehicles".into(),
+        Step::Picture => "Drawing the first picture".into(),
+    };
     if compiles {
         share = through(step, share, done as f32 / asked as f32);
     }
@@ -51,18 +81,23 @@ pub fn opening(
     p.rect_filled(line, 1.5, LINE);
     let made = Rect::from_min_size(line.min, vec2(line.width() * share, line.height()));
     p.rect_filled(made, 1.5, map.colour);
-    let caption = match step {
-        _ if compiles && since > KNOWN => {
-            let once = "This happens at the first start of a new version";
-            text(p, below(106.), A::CENTER_CENTER, once, 12., DIM);
-            format!("Compiling shaders for your graphics card · {done} of {asked}")
-        }
-        Step::Ground => ground(map),
-        Step::Light => "Preparing the light".into(),
-        Step::Crafts => "Getting the pickup ready".into(),
-        Step::Picture => "Drawing the first picture".into(),
-    };
     text(p, below(86.), A::CENTER_CENTER, caption, 13., DIM);
+}
+
+/// A single line during play. The last step is the driver's first complete draw.
+pub(super) fn detail(ui: &Ui, y: f32, done: u32, asked: u32) {
+    let line = if asked == 0 {
+        "Preparing shadows and reflections".into()
+    } else if done < asked {
+        format!("Shadows and reflections  ·  {done} of {asked}")
+    } else {
+        "Finishing shadows and reflections".into()
+    };
+    let top = pos2(ui.max_rect().center().x, y + 14.);
+    let strip = Rect::from_center_size(top, vec2(286., 26.));
+    let painter = ui.painter();
+    painter.rect_filled(strip, 6., glass());
+    text(painter, top, A::CENTER_CENTER, line, 13., PAPER);
 }
 
 #[cfg(test)]
@@ -125,6 +160,21 @@ mod tests {
         world.take().unwrap();
         assert_eq!(reads(&ctx, place, &steps)[2], "Preparing the light");
     }
+    #[test]
+    fn the_caption_and_bar_follow_only_the_destination_in_view() {
+        let map = maps::find("lake").unwrap();
+        let previous = Land::default();
+        let land = Land::default();
+        land.begin(Job::Props);
+        previous.begin(Job::Woods);
+        let (what, placed) = ground(map, &land);
+        assert_eq!(what, "Lake · Placing landmarks");
+        land.begin(Job::Mesh);
+        let (what, drawing) = ground(map, &land);
+        assert_eq!(what, "Lake · Drawing terrain");
+        assert!(placed > 0. && drawing > placed && drawing < 1.);
+    }
+
     #[test]
     fn the_bar_does_not_jump_between_the_light_and_the_crafts() {
         let steps = Steps::default();

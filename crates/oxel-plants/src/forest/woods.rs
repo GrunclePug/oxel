@@ -9,18 +9,25 @@ use crate::{
     around::{Around, Guest, Shape},
     grove::{Grove, Lush, Name, SIDE, Stem, Tile, leaning, tile_of},
     math::*,
-    moving::{Cable, Moving},
+    moving::{Cable, Link, Moving},
     soil::Ground,
     species::{Species, Tree},
-    strength::{blows, stands},
+    strength::{blows, stands_with},
 };
-use oxel_ground::{CELL, Land, Location};
+use oxel_ground::{
+    CELL, Land, Location,
+    burn::blast::{Blast, Reach},
+};
 use oxel_systems::{
-    Air, Body, Field, Giving, Keep, Look, Push, Slot, Span, Store, Tape,
+    Air, Body, Field, Giving, Keep, Look, Push, Slot, Span, Store, Tape, params,
+    params::unit,
     pieces::{Pieces, Seen, Solids},
 };
 use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
+};
 
 /// Something that moves looks at what lies around it as often as this, s.
 const TURN: f64 = 1. / 60.;
@@ -74,6 +81,157 @@ const COMES: f64 = 0.1;
 const WOOD: f64 = 0.16;
 /// Planted trees are named from here on in their tile.
 const PLANTED: u32 = 1 << 20;
+/// Share of standoff within which neighbouring nozzles join into one jet (as in `oxel-ground`).
+const BLAST_APART: f64 = 0.25;
+/// Ground roughness seen by a wall jet, m (as in `oxel-ground`).
+const BLAST_ROUGH: f64 = 0.5 * 1e-3;
+/// Least wall shear in Pa for jet reach.
+const LEAST_BLAST: f64 = 0.5;
+
+params! {
+    /// How falling trees meet standing neighbours and fallen logs.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Meet {
+        /// Turn off to skip tree-tree contact completely.
+        pub enabled: bool = true, "trees meet trees";
+        /// Slower than this a falling stem only brushes neighbours, m/s.
+        pub brushes: f64 = 1., "wake speed" [0.1..=10., "m/s", 0.1];
+        /// Share of limb length that gives way before a stem feels them.
+        pub gives: f64 = 0.4, "limb yield" [0.0..=0.9, unit::PERCENT, 0.05];
+        /// Farther than this from its axis no limb of a link reaches, m.
+        pub reach: f64 = 8., "limb reach" [1.0..=20., "m", 0.5];
+        /// Wood crushing modulus across the grain, Pa (Lundström 2009: 10 MPa).
+        pub crushes: f64 = 1e7, "bark crush" [1e6..=5e7, "Pa", 1e6];
+        /// Elastic recovery share of bark-on-bark contact.
+        pub springs: f64 = 0.2, "bark spring" [0.05..=0.8, unit::PERCENT, 0.05];
+        /// Friction of bark on bark.
+        pub grip: f64 = 0.5, "bark grip" [0.1..=1.5, "", 0.05];
+        /// Share of a sleeping tree's weight that changes nothing for it.
+        pub wake_weight: f64 = 0.05, "wake weight" [0.01..=0.5, unit::PERCENT, 0.01];
+        /// Share above what a sleeping tree bore before it wakes.
+        pub wake_extra: f64 = 0.5, "wake extra" [0.1..=2., unit::PERCENT, 0.1];
+    }
+}
+impl Meet {
+    /// Turned off: costs nothing.
+    pub fn off() -> Self {
+        Self {
+            enabled: false,
+            ..Self::default()
+        }
+    }
+}
+
+params! {
+    /// How rocket and lander exhaust bends, breaks and strips trees and floor cover.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Exhaust {
+        /// Turn off to skip rocket exhaust on trees and grass completely.
+        pub enabled: bool = true, "exhaust on plants";
+        /// Peak wall-jet speed at a tree that wakes it to bend, break or uproot, m/s.
+        pub wake_wind: f64 = 12., "wake wind" [2.0..=40., "m/s", 1.];
+        /// Wall-jet speed above which leaves and needles are torn off, m/s.
+        pub strip_wind: f64 = 22., "strip wind" [5.0..=80., "m/s", 1.];
+        /// Share of foliage stripped per second at double `strip_wind`.
+        pub strip_rate: f64 = 0.25, "strip rate" [0.0..=5., "1/s", 0.1];
+        /// Heat flux at which foliage scorches and strips at `strip_rate`, W/m².
+        pub scorches: f64 = 1.5e4, "scorch heat" [5e3..=5e4, "W/m²", 1e3];
+        /// Farthest from where a jet hits the ground that trees feel it, m.
+        pub reach: f64 = 120., "blast reach" [10.0..=300., "m", 5.];
+    }
+}
+impl Exhaust {
+    /// Turned off: costs nothing.
+    pub fn off() -> Self {
+        Self {
+            enabled: false,
+            ..Self::default()
+        }
+    }
+}
+
+params! {
+    /// How strongly wood resists breaking and roots hold in the soil.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Hold {
+        /// Stem and limb breaking strength over published green wood.
+        pub wood: f64 = 1., "wood strength" [0.2..=3., "×", 0.05];
+        /// Root anchorage strength over the fitted pulling law.
+        pub roots: f64 = 1., "root grip" [0.2..=3., "×", 0.05];
+    }
+}
+
+/// Summary of one ground-impinging jet for fast sway, floor and debris wind queries.
+#[derive(Clone, Debug)]
+pub struct BlastWave {
+    /// Where the jet meets the ground.
+    pub at: Location,
+    /// Radial momentum-flux scale (`v * r`, m²/s) of the ground wall jet for floor shaders.
+    pub speed: f64,
+    /// Outer distance from `at` over which trees and floor cover feel the jet, m.
+    pub reach: f64,
+    /// Distance along the jet from nozzle to ground impact, m.
+    away: f64,
+    /// Total jet thrust feeding the radial outflow, N.
+    force: f64,
+    jet: Arc<Reach>,
+}
+impl BlastWave {
+    /// Effective wind velocity at `place`, m/s. Combines the direct ground wall jet with its
+    /// momentum-conserving canopy mixing layer so tall crowns feel hot buoyant outflow without
+    /// exceeding the jet's radial momentum flux.
+    pub fn wind_at(&self, place: Location) -> DVec3 {
+        let [dx, dy, dz] = place.relative_to(self.at);
+        let run = dx.hypot(dz);
+        if self.speed <= 0. || run >= self.reach {
+            return DVec3::ZERO;
+        }
+        let direct = DVec3::from_array(self.jet.wind(place));
+        if run <= 0.1 || dy < -1. {
+            return direct;
+        }
+        let ground = place.translated([0., -dy, 0.]);
+        let delta = self.jet.sheet_thickness(ground);
+        if delta <= 0. {
+            return direct;
+        }
+        let core = DVec3::from_array(self.jet.wind(ground.translated([0., 0.25 * delta, 0.])));
+        let radial = dvec3(core.x, 0., core.z);
+        let depth = (0.25 * run + self.away).max(delta);
+        let h = dy.max(0.) / depth;
+        // ∫_0^∞ 2π r ρ (v_0 exp(-h²/2))² dz = π^(3/2) r ρ v_0² depth <= F.
+        let flux_cap = (self.force / (PI * PI.sqrt() * run * depth * AIR)).sqrt();
+        let peak = radial.length().min(flux_cap);
+        let horizontal = radial.normalize_or_zero() * peak * (-0.5 * h * h).exp();
+        dvec3(horizontal.x, direct.y, horizontal.z)
+    }
+    /// Convective heat flux into ambient-temperature foliage at `place`, W/m².
+    pub fn heat_at(&self, place: Location) -> f64 {
+        let [dx, dy, dz] = place.relative_to(self.at);
+        let run = dx.hypot(dz);
+        if self.speed <= 0. || run >= self.reach || dy < -1. {
+            return 0.;
+        }
+        let ground = place.translated([0., -dy, 0.]);
+        let delta = self.jet.sheet_thickness(ground);
+        if delta <= 0. {
+            return 0.;
+        }
+        let depth = (0.25 * run + self.away).max(delta);
+        let h = dy.max(0.) / depth;
+        self.jet.on(ground).heat(f64::from(300)).max(0.)
+            * (delta / depth).min(1.)
+            * (-0.5 * h * h).exp()
+    }
+    /// Wall-jet velocity at `at`, `above` m off the ground, m/s.
+    pub fn wind(&self, at: Location, above: f64) -> DVec3 {
+        let p = Location {
+            local: [at.local[0], self.at.local[1] + above.max(0.01), at.local[2]],
+            ..at
+        };
+        self.wind_at(p)
+    }
+}
 
 /// What the trees meet in a tick.
 pub struct Outside<'a, 'p> {
@@ -134,6 +292,10 @@ struct Stand {
     used: f64,
     /// All of its stems have been told how strong they are.
     known: bool,
+    /// Last `Land::serial` at which this stand's ground was checked.
+    checked: u64,
+    /// `Land::serial` captured when the current multi-tick scan of this stand began.
+    scan_serial: u64,
 }
 /// What the strength of a stem in the wind depends on, in coarse steps.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -160,6 +322,161 @@ struct Hit {
     /// How much of the turn it had behind it when it was settled last, s.
     since: f64,
 }
+/// Impulses collected while stepping colliding trees during a tick.
+#[derive(Default)]
+struct HitOut {
+    pushed: BTreeMap<Slot, f64>,
+    slept_gives: BTreeMap<Slot, Vec<(f64, [DVec3; 2])>>,
+}
+/// One disjoint contact island stepped on its own thread and at its own substep.
+struct HitIsland {
+    hits: Vec<Hit>,
+    bodies: BTreeMap<Slot, (Moving, Location)>,
+    visitor_indices: Vec<usize>,
+    visitors: Vec<Visitor>,
+    parts: usize,
+    meet_enabled: bool,
+    touched_pairs: Vec<(Slot, Slot)>,
+    pushed: BTreeMap<Slot, f64>,
+    other_gives: BTreeMap<Slot, Vec<(f64, [DVec3; 2])>>,
+    stopped_part: Option<usize>,
+}
+impl HitIsland {
+    fn step(&mut self, dt: f64) {
+        let active_slots: BTreeSet<Slot> = self.bodies.keys().copied().collect();
+        let step_dt = dt / self.parts as f64;
+        let mut guests: Vec<Guest> = vec![];
+        let mut gives: Vec<(Slot, f64, [DVec3; 2])> = vec![];
+        for part in 1..=self.parts {
+            self.touched_pairs.clear();
+            for Hit {
+                slot, around, near, ..
+            } in &self.hits
+            {
+                let (body, origin) = self.bodies.get_mut(slot).expect("island slot");
+                let origin = *origin;
+                guests.clear();
+                for &i in near {
+                    let v = &mut self.visitors[i];
+                    let shift = DVec3::from_array(v.origin.relative_to(origin));
+                    let shapes = std::mem::take(&mut v.guest.shapes);
+                    guests.push(Guest {
+                        at: v.guest.at + shift,
+                        shapes,
+                        name: match v.of {
+                            Some((other, _)) if other < *slot && active_slots.contains(&other) => {
+                                v.guest.name | Guest::LIMBS
+                            }
+                            _ => v.guest.name,
+                        },
+                        ..v.guest.clone()
+                    });
+                }
+                body.once(step_dt, around, &mut guests, &mut []);
+                if self.meet_enabled {
+                    let owner = |i: usize| self.visitors[near[i]].of.map(|of| of.0);
+                    for other in body.touched(&guests).filter_map(owner) {
+                        self.touched_pairs.push((*slot, other));
+                    }
+                }
+                gives.clear();
+                for (&i, guest) in near.iter().zip(guests.drain(..)) {
+                    let v = &mut self.visitors[i];
+                    let shift = DVec3::from_array(v.origin.relative_to(origin));
+                    v.guest = Guest {
+                        at: guest.at - shift,
+                        name: v.guest.name,
+                        ..guest
+                    };
+                    if let Some((other, mid)) = v.of {
+                        let got = std::mem::take(&mut v.guest.got);
+                        gives.push((other, mid, got));
+                    }
+                }
+                for (other, mid, got) in gives.drain(..) {
+                    *self.pushed.entry(other).or_default() += got[0].length();
+                    if let Some((mate, _)) = self.bodies.get_mut(&other) {
+                        mate.give(mid, got);
+                    } else if got[0].length_squared() > 0. || got[1].length_squared() > 0. {
+                        self.other_gives.entry(other).or_default().push((mid, got));
+                    }
+                }
+            }
+            for v in &mut self.visitors {
+                if let Some((slot, mid)) = v.of {
+                    if let Some((body, origin)) = self.bodies.get(&slot)
+                        && let Some(link) = body
+                            .links
+                            .iter()
+                            .find(|l| (l.from..=l.from + l.long).contains(&mid))
+                    {
+                        let [at, speed] = body.point(mid);
+                        let shift = DVec3::from_array(origin.relative_to(v.origin));
+                        v.guest.at = at + shift;
+                        v.guest.turn = link.turn;
+                        v.guest.speed = speed;
+                        v.guest.spin = link.spin;
+                    }
+                    continue;
+                }
+                for (held, got) in v.held.iter_mut().zip(v.guest.got) {
+                    *held += step_dt * got;
+                }
+                v.guest.drift(step_dt);
+            }
+            if self.bodies.values().any(|(b, _)| b.gives()) {
+                self.stopped_part = Some(part);
+                return;
+            }
+        }
+    }
+}
+/// Partition colliding hits into disjoint connected components by shared visitors and tree contacts.
+fn split_hit_islands(hits: Vec<Hit>, visitors: &[Visitor]) -> Vec<Vec<Hit>> {
+    let n = hits.len();
+    if n <= 1 {
+        return if n == 0 { vec![] } else { vec![hits] };
+    }
+    let mut parent: Vec<usize> = (0..n).collect();
+    let find = |parent: &mut [usize], mut x: usize| {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    };
+    let unite = |parent: &mut [usize], a: usize, b: usize| {
+        let (ra, rb) = (find(parent, a), find(parent, b));
+        if ra != rb {
+            parent[rb] = ra;
+        }
+    };
+    let mut slot_to_hit: BTreeMap<Slot, usize> = BTreeMap::new();
+    for (i, h) in hits.iter().enumerate() {
+        slot_to_hit.insert(h.slot, i);
+    }
+    let mut vis_to_hit: BTreeMap<usize, usize> = BTreeMap::new();
+    for (i, h) in hits.iter().enumerate() {
+        for &vi in &h.near {
+            if let Some(&prev) = vis_to_hit.get(&vi) {
+                unite(&mut parent, prev, i);
+            } else {
+                vis_to_hit.insert(vi, i);
+            }
+            if let Some((other_slot, _)) = visitors[vi].of
+                && let Some(&j) = slot_to_hit.get(&other_slot)
+            {
+                unite(&mut parent, i, j);
+            }
+        }
+    }
+    let mut groups: BTreeMap<usize, Vec<Hit>> = BTreeMap::new();
+    for (i, h) in hits.into_iter().enumerate() {
+        let root = find(&mut parent, i);
+        groups.entry(root).or_default().push(h);
+    }
+    groups.into_values().collect()
+}
 /// A body for the time of a tick, in metres from `origin`.
 struct Visitor {
     slot: Slot,
@@ -167,6 +484,8 @@ struct Visitor {
     guest: Guest,
     /// What it had got from trees by each moment, times how long that lasted.
     held: [DVec3; 2],
+    /// It is a link of another tree: of which piece, and the height of its middle on that, m.
+    of: Option<(Slot, f64)>,
 }
 
 #[derive(Default)]
@@ -200,6 +519,10 @@ pub struct Woods {
     through: usize,
     /// All tiles around the bodies, the nearest first.
     around: Vec<Tile>,
+    /// Tiles holding the bodies and watched point when the last idle round finished,
+    /// and the queue of `(tile, chunk_row)` pairs polled while idle.
+    checked_from: Vec<Tile>,
+    idle_probe: Vec<(Tile, usize)>,
     /// Contacts that may still press the ground in this turn.
     presses: usize,
     /// The sleeper that looked last.
@@ -209,6 +532,11 @@ pub struct Woods {
     /// Time that has passed, and the part of it that the round has yet to use, s.
     time: f64,
     owes: f64,
+    pub meet: Meet,
+    pub exhaust: Exhaust,
+    pub hold: Hold,
+    blasts: BTreeMap<usize, Vec<BlastWave>>,
+    next_blast_source: usize,
 }
 impl Keep for Woods {
     fn keep(&mut self, tape: &mut Tape) {
@@ -217,10 +545,38 @@ impl Keep for Woods {
 }
 
 impl Woods {
+    /// Update wood strength and root grip and invalidate cached wind-wake thresholds.
+    pub fn set_hold(&mut self, hold: Hold) {
+        if self.hold == hold {
+            return;
+        }
+        let wood_ratio = hold.wood / self.hold.wood.max(1e-6);
+        let roots_changed = (hold.roots - self.hold.roots).abs() > 1e-9;
+        self.hold = hold;
+        let slots: Vec<Slot> = self.pieces.iter().map(|(slot, _)| slot).collect();
+        for slot in slots {
+            if let Some(piece) = self.pieces.get_mut(slot) {
+                piece.body.tough *= wood_ratio;
+                piece.body.scale_limbs(wood_ratio);
+                if roots_changed {
+                    piece.mark_roots_dirty();
+                }
+            }
+        }
+        self.falls.clear();
+        self.stood.clear();
+        for stand in self.stands.values_mut() {
+            stand.known = false;
+            for kept in &mut stand.kept {
+                kept.falls = f64::NAN;
+            }
+        }
+    }
     pub fn grow(&mut self, grove: Grove) {
         self.grove = Some(grove);
         self.anew = COMES;
         self.stands.clear();
+        self.checked_from.clear();
         self.changes.values_mut().for_each(|c| *c += 1);
     }
     pub fn turn(&mut self, lush: Lush) {
@@ -265,6 +621,7 @@ impl Woods {
             seed: super::alike(draw.0, false),
         });
         self.stands.remove(&tile);
+        self.checked_from.clear();
         *self.changes.entry(tile).or_default() += 1;
         name
     }
@@ -299,12 +656,32 @@ impl Woods {
                 canopy,
                 used: 0.,
                 known: false,
+                checked: 0,
+                scan_serial: 0,
             };
             self.stands.insert(tile, stand);
         }
         self.stands.get_mut(&tile).expect("a stand").used = self.time;
     }
 
+    pub fn next_blast_source(&mut self) -> usize {
+        let id = self.next_blast_source;
+        self.next_blast_source += 1;
+        id
+    }
+    pub fn set_blasts(&mut self, source: usize, waves: Vec<BlastWave>) {
+        if waves.is_empty() {
+            self.blasts.remove(&source);
+        } else {
+            self.blasts.insert(source, waves);
+        }
+    }
+    pub fn blasts(&self) -> Vec<BlastWave> {
+        if !self.exhaust.enabled {
+            return Vec::new();
+        }
+        self.blasts.values().flatten().cloned().collect()
+    }
     pub fn tick(&mut self, out: &mut Outside) {
         let dt = out.over.dt();
         self.time += dt;
@@ -314,21 +691,49 @@ impl Woods {
             self.anew -= dt;
             self.give_way(&visitors);
         }
-        self.obey(out.land);
-        self.bump(&visitors, out);
-        self.pull(&visitors, out.land, dt);
-        self.owes += dt;
-        while self.owes > (1. - 1e-6) / ROUNDS {
-            self.owes -= 1. / ROUNDS;
-            self.fell(out.land);
-            (0..TILES).for_each(|_| self.go_round(&visitors, out));
-            self.learn(out);
-            self.stir(out.land);
+        if !self.orders.is_empty() {
+            self.obey(out.land);
         }
-        let turns = (dt / TURN - 1e-6).ceil().max(1.);
-        for _ in 0..turns as usize {
-            self.presses = PRESSES;
-            self.go(&mut visitors, dt / turns, out);
+        self.bump(&visitors, out);
+        if self.exhaust.enabled && !self.blasts.is_empty() {
+            self.blow_trees(out);
+        }
+        if self.meet.enabled && !self.awake.is_empty() {
+            self.meet_trees(out);
+        }
+        if self.ropes.iter().next().is_some() {
+            self.pull(&visitors, out.land, dt);
+        }
+        self.owes += dt;
+        if self.owes > (1. - 1e-6) / ROUNDS {
+            let windy = self.is_windy(&visitors, out);
+            while self.owes > (1. - 1e-6) / ROUNDS {
+                self.owes -= 1. / ROUNDS;
+                if !self.due.is_empty() {
+                    self.fell(out.land);
+                }
+                if !self.is_idle(&visitors, out.land, windy) {
+                    (0..TILES).for_each(|_| self.go_round(&visitors, out, windy));
+                }
+                if windy {
+                    self.learn(out);
+                }
+                if !self.asleep.is_empty() {
+                    self.stir(out.land);
+                }
+            }
+        }
+        if !self.awake.is_empty() {
+            let turns = (dt / TURN - 1e-6).ceil().max(1.);
+            for _ in 0..turns as usize {
+                self.presses = PRESSES;
+                let bodies = visitors.len();
+                if self.meet.enabled {
+                    self.mingle(&mut visitors, dt / turns);
+                }
+                self.go(&mut visitors, dt / turns, out);
+                visitors.truncate(bodies);
+            }
         }
         for v in visitors.iter().filter(|v| v.guest.got != [DVec3::ZERO; 2]) {
             let push = |[push, moment]: [DVec3; 2]| Push {
@@ -339,8 +744,82 @@ impl Woods {
             out.pushes
                 .blow(v.slot, 0, mean, push(v.guest.got), out.over);
         }
-        let time = self.time;
-        self.stands.retain(|_, s| s.used + FORGETS > time);
+        if !self.stands.is_empty() {
+            let time = self.time;
+            self.stands.retain(|_, s| s.used + FORGETS > time);
+        }
+    }
+    /// Wind threshold below which no gust can fell a tree here, m/s.
+    fn calm(&self) -> f64 {
+        CALM * (STANDARD_GRAVITY / self.gravity).sqrt().min(1.)
+    }
+    /// Whether open wind around the bodies could reach `calm` at canopy top.
+    fn is_windy(&self, visitors: &[Visitor], out: &Outside) -> bool {
+        let calm = self.calm();
+        let high = |at| {
+            2. * Canopy::default()
+                .wind(out.air, at, 10., out.over.from)
+                .length()
+                > calm
+        };
+        if visitors.is_empty() {
+            high(self.watched.unwrap_or(Location::ZERO))
+        } else {
+            visitors.iter().any(|v| high(v.origin)) || self.watched.is_some_and(high)
+        }
+    }
+    /// True when the round finished, wind is calm, nobody sleeps, no body changed tiles,
+    /// and neither the ground around bodies nor the probed chunk row changed since.
+    fn is_idle(&mut self, visitors: &[Visitor], land: &Land, windy: bool) -> bool {
+        if windy
+            || !self.round.is_empty()
+            || !self.asleep.is_empty()
+            || self.checked_from.is_empty()
+            || self.around.is_empty()
+        {
+            return false;
+        }
+        let mut now: Vec<Tile> = visitors
+            .iter()
+            .map(|v| tile_of(v.origin))
+            .chain(self.watched.map(tile_of))
+            .collect();
+        now.sort_unstable();
+        now.dedup();
+        if now != self.checked_from {
+            return false;
+        }
+        for at in visitors.iter().map(|v| v.origin).chain(self.watched) {
+            let since = self.stands.get(&tile_of(at)).map_or(0, |s| s.checked);
+            let [cx, cz] = at.cell.map(|c| c >> 4);
+            if [
+                (cx - 1, cz - 1),
+                (cx + 1, cz - 1),
+                (cx - 1, cz + 1),
+                (cx + 1, cz + 1),
+            ]
+            .into_iter()
+            .any(|(x, z)| land.stamp([x, z]) > since)
+            {
+                return false;
+            }
+        }
+        if self.idle_probe.is_empty() {
+            let rows = ((SIDE >> 4) / 2 + 1) as usize;
+            self.idle_probe.extend(
+                self.around
+                    .iter()
+                    .rev()
+                    .flat_map(|&t| (0..rows).map(move |row| (t, row))),
+            );
+        }
+        if let Some((tile, row)) = self.idle_probe.pop() {
+            let since = self.stands.get(&tile).map_or(0, |s| s.checked);
+            if tile_row_changed(land, tile, row, since) {
+                return false;
+            }
+        }
+        true
     }
     /// Ask the place for its gravity. Where it has changed nothing holds any more of what
     /// was worked out before, and whoever sleeps may lie or stand otherwise now.
@@ -360,6 +839,7 @@ impl Woods {
             return;
         }
         (self.round, self.through) = (vec![], 0);
+        self.checked_from.clear();
         self.falls.clear();
         self.stood.clear();
         self.due.clear();
@@ -374,7 +854,7 @@ impl Woods {
         });
         for &slot in &self.awake {
             let piece = self.pieces.get_mut(slot).expect("it is up");
-            piece.weighs(out.land, now);
+            piece.weighs(out.land, now, self.hold.roots);
         }
     }
     /// Bodies that trunks run into, where they are at the start of the tick.
@@ -382,6 +862,7 @@ impl Woods {
         let look = out.look;
         self.frames
             .look(out.solids, |_, pieces, _| Frame::of(pieces));
+        let active = !self.awake.is_empty() || self.ropes.iter().next().is_some() || self.anew > 0.;
         let one = |(slot, frame): (Slot, &Frame)| {
             let body = look.last(slot)?[0];
             let seen = look.at(slot, 0, out.over.from)?;
@@ -390,6 +871,7 @@ impl Woods {
             let given = |row: &Six| row.iter().zip(due).map(|(m, j)| m * j).sum::<f64>();
             let twist: Six = std::array::from_fn(|i| body.twist[i] + given(&body.mobility[i]));
             let [speed, spin] = halves(&twist);
+            let moves = speed.length() + frame.size * spin.length() >= CREEPS;
             let guest = Guest {
                 name: u64::from(slot.index()),
                 at: DVec3::ZERO,
@@ -397,7 +879,11 @@ impl Woods {
                 speed,
                 spin,
                 mobility: body.mobility,
-                shapes: frame.shapes.clone(),
+                shapes: if active || moves {
+                    frame.shapes.clone()
+                } else {
+                    Vec::new()
+                },
                 size: frame.size,
                 got: [DVec3::ZERO; 2],
             };
@@ -406,6 +892,7 @@ impl Woods {
                 origin: seen.at,
                 guest,
                 held: [DVec3::ZERO; 2],
+                of: None,
             })
         };
         self.frames.iter().filter_map(one).collect()
@@ -425,12 +912,13 @@ impl Woods {
         // A corner of the fine grid, so that no digits are lost.
         let origin = Location::at_cell(at.cell[0] & !63, at.cell[1] & !63);
         let from = DVec3::from_array(at.relative_to(origin));
-        let roots = site::roots(land, &stem.tree, at, self.gravity);
+        let roots = site::roots(land, &stem.tree, at, self.gravity, self.hold.roots);
         let mut body = match hit {
             Some(height) => Moving::struck(&stem.tree, from, roots, height),
             None => Moving::whole(&stem.tree, from, roots),
         };
-        body.tough = Draw(stem.seed ^ 0xA0761D6478BD642F).factor(WOOD);
+        body.tough = Draw(stem.seed ^ 0xA0761D6478BD642F).factor(WOOD) * self.hold.wood;
+        body.scale_limbs(self.hold.wood);
         let mut piece = Piece::new(&stem, body, origin);
         piece.stamp = land.serial();
         piece.canopy = canopy;
@@ -447,6 +935,15 @@ impl Woods {
             self.awake.insert(slot);
             if let Some(there) = self.asleep.get_mut(&tile) {
                 there.remove(&slot);
+                if there.is_empty() {
+                    self.asleep.remove(&tile);
+                }
+            }
+            if self.meet.enabled {
+                // What leans on it may have to follow.
+                let leans = |p: &(Slot, &Piece)| p.1.asleep && p.1.mates.contains(&slot);
+                let on: Vec<Slot> = self.pieces.iter().filter(leans).map(|p| p.0).collect();
+                on.into_iter().for_each(|slot| self.wake(slot));
             }
         }
     }
@@ -516,9 +1013,84 @@ impl Woods {
             )
         });
         let piece = self.pieces.get_mut(slot).expect("it is up");
-        piece
+        let mut around = piece
             .look(out.land, out.air, out.over.from, perch)
-            .under(self.gravity)
+            .under(self.gravity);
+        if self.exhaust.enabled && !self.blasts.is_empty() {
+            let piece = self.pieces.get(slot).expect("it is up");
+            let joints = piece.body.joints();
+            for (i, w) in joints.windows(2).enumerate() {
+                let mut extra = DVec3::ZERO;
+                for s in [0.25, 0.5, 1. - 0.25] {
+                    let at = piece.place(w[0].lerp(w[1], s));
+                    for wave in self.blasts.values().flatten() {
+                        extra += wave.wind_at(at);
+                    }
+                }
+                around.add_wind(i, extra / f64::from(3));
+            }
+        }
+        around
+    }
+
+    /// Wake standing trees and sleepers hit by an active engine exhaust wall jet.
+    fn blow_trees(&mut self, out: &Outside) {
+        let waves: Vec<BlastWave> = self.blasts.values().flatten().cloned().collect();
+        let wake = self.exhaust.wake_wind;
+        let wall_growth = f64::from(9) / 100.;
+        let mut hits: Vec<(f64, Name)> = Vec::new();
+        let mut wake_sleepers: Vec<Slot> = Vec::new();
+        for wave in &waves {
+            for tile in tiles(wave.at, wave.reach) {
+                self.ensure(tile);
+                let stand = self.stands.get_mut(&tile).expect("a stand");
+                for kept in &mut stand.kept {
+                    let name = kept.stem.name;
+                    if self.changed.contains(&name) {
+                        continue;
+                    }
+                    let [dx, _, dz] = kept.stem.at.relative_to(wave.at);
+                    let run = dx.hypot(dz);
+                    if run >= wave.reach {
+                        continue;
+                    }
+                    let foot = kept.foot(out.land);
+                    let h = kept.stem.tree.height;
+                    let peak_y = (0.25 * (wall_growth * run + 1.)).min(h);
+                    let mut fast = 0.0f64;
+                    for above in [peak_y, 0.25 * h, 0.5 * h] {
+                        let p = kept.stem.at.translated([0., foot + above, 0.]);
+                        fast = fast.max(wave.wind_at(p).length());
+                    }
+                    if fast >= wake {
+                        hits.push((fast, name));
+                    }
+                }
+                for &slot in self.asleep.get(&tile).into_iter().flatten() {
+                    let piece = self.pieces.get(slot).expect("a sleeper");
+                    let (mid, _) = piece.middle();
+                    let at = piece.place(mid);
+                    if wave.wind_at(at).length() >= wake {
+                        wake_sleepers.push(slot);
+                    }
+                }
+            }
+        }
+        hits.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (_, name) in hits {
+            if self.awake.len() >= 2 * BLOWN {
+                break;
+            }
+            if !self.changed.contains(&name) {
+                self.rouse(name, out.land, None);
+            }
+        }
+        for slot in wake_sleepers {
+            if self.awake.len() >= 2 * BLOWN {
+                break;
+            }
+            self.wake(slot);
+        }
     }
 
     /// Wake what a body is about to touch.
@@ -532,7 +1104,7 @@ impl Woods {
             }
             // A thick stem may stand in the next tile.
             let ahead = fast * dt + 0.05;
-            const LIMBS: f64 = 5.;
+            const LIMBS: f64 = 6.;
             let far = g.size + ahead + LIMBS;
             let mut hits: Vec<(Name, f64)> = vec![];
             for tile in tiles(v.origin, far) {
@@ -541,7 +1113,8 @@ impl Woods {
                 for kept in &mut stand.kept {
                     let [x, _, z] = kept.stem.at.relative_to(v.origin);
                     let tree = &kept.stem.tree;
-                    let wide = (0.5 * tree.crown_width()).max(0.6 * tree.dbh);
+                    let reach = tree.frond_reach(tree.height);
+                    let wide = (0.5 * tree.crown_width()).max(0.6 * tree.dbh).max(reach);
                     let near = x.hypot(z) < g.size + ahead + wide;
                     if !near || self.changed.contains(&kept.stem.name) {
                         continue;
@@ -561,6 +1134,10 @@ impl Woods {
                     };
                     if let Some(s) = touches(g, foot, top, ahead, |s| thick(s * high)) {
                         hits.push((kept.stem.name, s * high));
+                    } else if reach > 0.
+                        && top.distance_squared(g.at) < (ahead + reach + g.size).powi(2)
+                    {
+                        hits.push((kept.stem.name, high));
                     }
                 }
             }
@@ -578,7 +1155,10 @@ impl Woods {
                     }
                     let ends = piece.body.joints();
                     let hit = ends.windows(2).zip(&piece.body.links).any(|(w, l)| {
-                        let limbs = l.limbs.longest();
+                        let limbs = l
+                            .limbs
+                            .longest()
+                            .max(piece.body.tree.frond_reach(l.from + l.long));
                         let thick =
                             |s: f64| limbs.max(0.5 * piece.body.tree.diameter(l.from + s * l.long));
                         touches(g, w[0] + from, w[1] + from, ahead, thick).is_some()
@@ -590,6 +1170,167 @@ impl Woods {
             }
             hits.into_iter().for_each(|slot| self.wake(slot));
         }
+    }
+    /// Wake the trees that a falling one is about to hit.
+    fn meet_trees(&mut self, out: &Outside) {
+        let dt = out.over.dt();
+        let law = self.meet;
+        let mut hits: BTreeSet<Name> = BTreeSet::new();
+        let falling: Vec<Slot> = self.awake.iter().copied().collect();
+        for slot in falling {
+            let piece = self.pieces.get(slot).expect("it is up");
+            if piece.stands() || piece.body.energy()[0] < 0.5 * piece.body.mass() {
+                continue;
+            }
+            let (middle, half) = piece.middle();
+            let (at, own, origin) = (piece.place(middle), piece.name, piece.origin);
+            let links: Vec<_> = piece
+                .body
+                .links
+                .iter()
+                .zip(piece.body.joints().windows(2))
+                .map(|(l, ends)| {
+                    let mid = l.from + 0.5 * l.long;
+                    let fast = piece.body.point(mid)[1].length();
+                    let limbs = (1. - law.gives) * l.limbs.longest();
+                    (
+                        ends[0],
+                        ends[1],
+                        limbs,
+                        0.5 * piece.body.tree.diameter(mid),
+                        fast,
+                    )
+                })
+                .filter(|l| l.4 > law.brushes)
+                .collect();
+            if links.is_empty() {
+                continue;
+            }
+            for tile in tiles(at, half + law.reach) {
+                self.ensure(tile);
+                let stand = self.stands.get_mut(&tile).expect("a stand");
+                for kept in &mut stand.kept {
+                    let name = kept.stem.name;
+                    let [x, _, z] = kept.stem.at.relative_to(origin);
+                    let tree = kept.stem.tree;
+                    let far = (x - middle.x).hypot(z - middle.z);
+                    let widest = 0.5 * tree.crown_width();
+                    if name == own
+                        || far > half + law.reach + widest
+                        || self.changed.contains(&name)
+                        || hits.contains(&name)
+                    {
+                        continue;
+                    }
+                    let foot = kept.foot(out.land) - origin.local[1];
+                    let hit = links.iter().any(|&(a, b, limbs, thick, fast)| {
+                        let way = (b - a).with_y(0.);
+                        let to = dvec3(x, 0., z) - a.with_y(0.);
+                        let s = (to.dot(way) / way.length_squared().max(1e-9)).clamp(0., 1.);
+                        let up = a.lerp(b, s).y - foot;
+                        if !(0.0..tree.height).contains(&up) {
+                            return false;
+                        }
+                        let crown = (1. - law.gives) * tree.crown_radius(up);
+                        let own = thick + 0.5 * tree.diameter(up);
+                        (to - s * way).length() < own + limbs.max(crown) + 2. * fast * dt
+                    });
+                    if hit {
+                        hits.insert(name);
+                    }
+                }
+            }
+        }
+        for name in hits {
+            if self.awake.len() < 2 * BLOWN {
+                self.rouse(name, out.land, None);
+            }
+        }
+    }
+    /// Trees that are near each other become bodies to each other: a link of the one is a
+    /// round bar to the other.
+    fn mingle(&self, visitors: &mut Vec<Visitor>, dt: f64) {
+        let law = self.meet;
+        let tile_span = SIDE as f64 * CELL;
+        let mut near: BTreeSet<Slot> = BTreeSet::new();
+        for &slot in &self.awake {
+            let piece = self.pieces.get(slot).expect("it is up");
+            let (middle, half) = piece.middle();
+            let here = piece.place(middle);
+            let far = half + law.reach + piece.body.speed.length() * dt;
+            let asleep = tiles(here, far + tile_span).filter_map(|t| self.asleep.get(&t));
+            for &other in asleep.flatten().chain(&self.awake) {
+                let mate = self.pieces.get(other).expect("a piece");
+                if other == slot || mate.name == piece.name {
+                    continue;
+                }
+                let (middle, half) = mate.middle();
+                let from = DVec3::from_array(mate.place(middle).relative_to(here));
+                if from.length() < far + half {
+                    near.extend([slot, other]);
+                }
+            }
+        }
+        for slot in near {
+            let piece = self.pieces.get(slot).expect("a piece");
+            for l in &piece.body.links {
+                let mid = l.from + 0.5 * l.long;
+                let radius = 0.5 * piece.body.tree.diameter(mid);
+                let bar = Piece::bar(0.5 * l.long, radius, law.crushes, law.springs, law.grip);
+                let ease = l.mass.recip();
+                let turns =
+                    f64::from(12) / (l.mass * (l.long * l.long + f64::from(6) * radius * radius));
+                let own = u64::from(slot.index()) << 16 | (100. * mid) as u64 & 0xffff;
+                let mut v = Visitor {
+                    slot,
+                    origin: piece.origin,
+                    guest: Guest {
+                        name: Guest::TREE | own,
+                        at: DVec3::ZERO,
+                        turn: DQuat::IDENTITY,
+                        speed: DVec3::ZERO,
+                        spin: DVec3::ZERO,
+                        mobility: std::array::from_fn(|i| {
+                            let own = if i < 3 { ease } else { turns };
+                            std::array::from_fn(|j| if i == j { own } else { 0. })
+                        }),
+                        shapes: vec![bar],
+                        size: 0.5 * l.long + radius,
+                        got: [DVec3::ZERO; 2],
+                    },
+                    held: [DVec3::ZERO; 2],
+                    of: Some((slot, mid)),
+                };
+                self.follow(&mut v);
+                visitors.push(v);
+            }
+        }
+    }
+    /// Put a link that others see where it is now. If its tree broke meanwhile it may belong to
+    /// the other part.
+    fn follow(&self, v: &mut Visitor) {
+        let Some((slot, mid)) = v.of else { return };
+        let holds = |p: &Piece| (p.body.span()[0]..=p.body.span()[1]).contains(&mid);
+        let whole = self.pieces.get(slot).filter(|p| holds(p));
+        let own = whole.map(|p| (slot, p)).or_else(|| {
+            let name = self.pieces.get(slot)?.name;
+            self.pieces.iter().find(|p| p.1.name == name && holds(p.1))
+        });
+        let Some((slot, piece)) = own else { return };
+        let on = |l: &&Link| (l.from..=l.from + l.long).contains(&mid);
+        let Some(link) = piece.body.links.iter().find(on) else {
+            return;
+        };
+        let [at, speed] = piece.body.point(mid);
+        let shift = DVec3::from_array(piece.origin.relative_to(v.origin));
+        v.of = Some((slot, mid));
+        v.guest.at = at + shift;
+        v.guest.turn = link.turn;
+        (v.guest.speed, v.guest.spin) = if piece.asleep {
+            (DVec3::ZERO, DVec3::ZERO)
+        } else {
+            (speed, link.spin)
+        };
     }
 
     /// Wake a tree that a gust may bring down.
@@ -608,7 +1349,7 @@ impl Woods {
     }
     /// Look at the stems around the bodies, some in each tick: has the ground at
     /// their foot changed, and does a gust come near to what they stand?
-    fn go_round(&mut self, visitors: &[Visitor], out: &mut Outside) {
+    fn go_round(&mut self, visitors: &[Visitor], out: &mut Outside, windy: bool) {
         if self.round.is_empty() {
             // Whoever is still due gets another look at the wind that blows then.
             self.due.clear();
@@ -632,13 +1373,33 @@ impl Woods {
             self.round = all.into_iter().map(|t| t.1).collect();
             self.around.clear();
             self.around.extend(self.round.iter().rev());
+            self.idle_probe.clear();
             self.through = 0;
+            self.checked_from = from.iter().map(|at| tile_of(*at)).collect();
+            self.checked_from.sort_unstable();
+            self.checked_from.dedup();
         }
         let Some(&tile) = self.round.last() else {
             return;
         };
+        let serial = out.land.serial();
+        if self.through == 0 && !windy && self.asleep.get(&tile).is_none_or(BTreeSet::is_empty) {
+            let since = self.stands.get(&tile).map_or(0, |s| s.checked);
+            if since == serial || !tile_changed(out.land, tile, since) {
+                if let Some(stand) = self.stands.get_mut(&tile) {
+                    stand.checked = serial;
+                    stand.used = self.time;
+                }
+                self.through = 0;
+                self.round.pop();
+                return;
+            }
+        }
         self.ensure(tile);
         let mut stand = std::mem::take(self.stands.get_mut(&tile).expect("a stand"));
+        if self.through == 0 {
+            stand.scan_serial = serial;
+        }
         let mut looks = 0;
         let mut up = vec![];
         let mut felt: Vec<(f64, Name)> = vec![];
@@ -648,9 +1409,13 @@ impl Woods {
         let middle = Location::at_cell(tile[0] * SIDE + SIDE / 2, tile[1] * SIDE + SIDE / 2);
         // Gusts are larger than a tile, so only trees that this could move by a
         // good margin ask for the wind in their own place.
-        let most = 1.4 * wind(Canopy::default(), middle, stand.canopy.top().max(10.));
+        let most = if windy {
+            1.4 * wind(Canopy::default(), middle, stand.canopy.top().max(10.))
+        } else {
+            0.
+        };
         // Where trees weigh more, less wind does it.
-        let calm = CALM * (STANDARD_GRAVITY / self.gravity).sqrt().min(1.);
+        let calm = self.calm();
         let start = std::mem::take(&mut self.through);
         for (i, kept) in stand.kept.iter_mut().enumerate().skip(start) {
             let name = kept.stem.name;
@@ -685,6 +1450,7 @@ impl Woods {
             }
         }
         if self.through == 0 || self.through >= stand.kept.len() {
+            stand.checked = stand.scan_serial;
             self.through = 0;
             self.round.pop();
         }
@@ -762,7 +1528,7 @@ impl Woods {
                     *self
                         .falls
                         .entry(class)
-                        .or_insert(class.falls(kind, self.gravity))
+                        .or_insert(class.falls(kind, self.gravity, self.hold))
                 }
                 None => return,
             };
@@ -792,6 +1558,13 @@ impl Woods {
         let mut went: Vec<(Slot, Vec<Slot>)> = vec![];
         let mut lone: Vec<Slot> = vec![];
         let mut begin: Vec<(Slot, Moving, Around, f64)> = vec![];
+        let visitor_meta: Vec<_> = visitors
+            .iter()
+            .map(|v| {
+                let reach = v.guest.size + v.guest.speed.length() * dt + 0.1;
+                (v.of, v.origin, v.guest.at, reach)
+            })
+            .collect();
         for slot in awake {
             let ropes = self
                 .ropes
@@ -804,10 +1577,22 @@ impl Woods {
             });
             let mut near: BTreeSet<usize> = ends.collect();
             let piece = self.pieces.get(slot).expect("it is up");
+            let (piece_mid, piece_half) = piece.middle();
+            let tree = &piece.body.tree;
+            // The two ends bound the wood, not the leaves beside them.
+            let crown = (0.5 * tree.crown_width()).max(tree.frond_reach(tree.height));
+            let other =
+                |of: (Slot, f64)| self.pieces.get(of.0).is_some_and(|p| p.name != piece.name);
             near.extend((0..visitors.len()).filter(|&i| {
-                let v = &visitors[i];
-                let from = DVec3::from_array(v.origin.relative_to(piece.origin)) + v.guest.at;
-                let reach = v.guest.size + v.guest.speed.length() * dt + 0.1;
+                let (of, origin, at, reach) = visitor_meta[i];
+                if !of.is_none_or(other) {
+                    return false;
+                }
+                let from = DVec3::from_array(origin.relative_to(piece.origin)) + at;
+                let bound = piece_half + reach + crown;
+                if (from - piece_mid).length_squared() > bound * bound {
+                    return false;
+                }
                 piece.body.nears(from, reach)
             }));
             // One that nothing holds or hits begins a step as long as it bears, of one
@@ -841,6 +1626,12 @@ impl Woods {
                 if piece.owes > 0. {
                     piece.body.step(piece.owes, &around, &mut [], &mut []);
                 }
+                if piece.body.tree.kind.palm > 0.
+                    && near.iter().any(|&i| !visitors[i].guest.is_tree())
+                {
+                    let turn = leaning(piece.leans) * DQuat::from_rotation_y(piece.yaw);
+                    piece.body.face_fronds(super::looks(piece.seed), turn);
+                }
                 let hard = piece.body.is_touched()
                     || near.iter().any(|&i| strikes(&visitors[i], piece, dt));
                 hit.push(Hit {
@@ -863,6 +1654,9 @@ impl Woods {
         }
         for slot in lone {
             let piece = self.pieces.get_mut(slot).expect("it is up");
+            if self.meet.enabled {
+                piece.mates.clear();
+            }
             let gone = piece.owes + dt;
             match piece.next.take_if(|next| gone > next.1 - 1e-9) {
                 Some((body, long)) => {
@@ -875,25 +1669,201 @@ impl Woods {
                 None => piece.owes = gone,
             }
         }
-        // Bodies and all that they touch go on together.
-        let holds = |h: &Hit| {
-            let body = &self.pieces.get(h.slot).expect("it is up").body;
-            body.holds(h.hard).min(BENDS)
-        };
-        let finest = hit.iter().map(holds).fold(dt, f64::min);
-        let parts = (dt / finest - 1e-6).ceil();
-        for part in 1..=parts as usize {
+        // Split colliding trees into disjoint contact islands so independent groups step in
+        // parallel and at their own finest substep.
+        let mut hit_out = HitOut::default();
+        let mut done_hits: Vec<Hit> = Vec::with_capacity(hit.len());
+        let islands = split_hit_islands(hit, visitors);
+        let mut parallel: Vec<HitIsland> = vec![];
+        let mut serial: Vec<Vec<Hit>> = vec![];
+        for group in islands {
+            let has_ropes = group.iter().any(|h| !h.ropes.is_empty());
+            if has_ropes {
+                serial.push(group);
+                continue;
+            }
+            let mut local_visitors_idx: Vec<usize> = vec![];
+            let mut visitor_map: BTreeMap<usize, usize> = BTreeMap::new();
+            for h in &group {
+                for &idx in &h.near {
+                    visitor_map.entry(idx).or_insert_with(|| {
+                        let k = local_visitors_idx.len();
+                        local_visitors_idx.push(idx);
+                        k
+                    });
+                }
+            }
+            let mut local_visitors: Vec<Visitor> = Vec::with_capacity(local_visitors_idx.len());
+            for &idx in &local_visitors_idx {
+                local_visitors.push(std::mem::replace(
+                    &mut visitors[idx],
+                    Visitor {
+                        slot: Slot::default(),
+                        origin: Location::ZERO,
+                        guest: Guest {
+                            name: 0,
+                            at: DVec3::ZERO,
+                            turn: DQuat::IDENTITY,
+                            speed: DVec3::ZERO,
+                            spin: DVec3::ZERO,
+                            mobility: [[0.; 6]; 6],
+                            shapes: vec![],
+                            size: 0.,
+                            got: [DVec3::ZERO; 2],
+                        },
+                        held: [DVec3::ZERO; 2],
+                        of: None,
+                    },
+                ));
+            }
+            let mut bodies: BTreeMap<Slot, (Moving, Location)> = BTreeMap::new();
+            let mut finest = dt;
+            for h in &group {
+                let piece = self.pieces.get(h.slot).expect("it is up");
+                finest = finest.min(piece.body.holds(h.hard).min(BENDS));
+                bodies.insert(h.slot, (piece.body.clone(), piece.origin));
+            }
+            let local_hits: Vec<Hit> = group
+                .into_iter()
+                .map(|mut h| {
+                    for idx in &mut h.near {
+                        *idx = visitor_map[idx];
+                    }
+                    h
+                })
+                .collect();
+            let parts = (dt / finest - 1e-6).ceil().max(1.) as usize;
+            parallel.push(HitIsland {
+                hits: local_hits,
+                bodies,
+                visitor_indices: local_visitors_idx,
+                visitors: local_visitors,
+                parts,
+                meet_enabled: self.meet.enabled,
+                touched_pairs: vec![],
+                pushed: BTreeMap::new(),
+                other_gives: BTreeMap::new(),
+                stopped_part: None,
+            });
+        }
+        parallel.par_iter_mut().for_each(|island| island.step(dt));
+        for mut island in parallel {
+            for (&orig_idx, v) in island.visitor_indices.iter().zip(island.visitors) {
+                visitors[orig_idx] = v;
+            }
+            for (slot, (body, _)) in island.bodies {
+                if let Some(piece) = self.pieces.get_mut(slot) {
+                    piece.body = body;
+                    if self.meet.enabled {
+                        piece.mates.clear();
+                    }
+                }
+            }
+            if self.meet.enabled {
+                for (a, b) in island.touched_pairs {
+                    for (one, mate) in [(a, b), (b, a)] {
+                        if let Some(piece) = self.pieces.get_mut(one)
+                            && !piece.mates.contains(&mate)
+                        {
+                            piece.mates.push(mate);
+                        }
+                    }
+                }
+            }
+            for (slot, imp) in island.pushed {
+                *hit_out.pushed.entry(slot).or_default() += imp;
+            }
+            for (slot, list) in island.other_gives {
+                if let Some(mate) = self.pieces.get_mut(slot) {
+                    if mate.asleep {
+                        hit_out.slept_gives.entry(slot).or_default().extend(list);
+                    } else {
+                        for (mid, got) in list {
+                            mate.body.give(mid, got);
+                        }
+                    }
+                }
+            }
+            // Remap hit.near back to global visitor indices.
+            for h in &mut island.hits {
+                for idx in &mut h.near {
+                    *idx = island.visitor_indices[*idx];
+                }
+            }
+            if let Some(part) = island.stopped_part {
+                let parts = island.parts;
+                self.tear(&mut island.hits, part as f64 * dt / parts as f64, out);
+                self.step_hits(
+                    &mut island.hits,
+                    visitors,
+                    dt,
+                    (part + 1)..=parts,
+                    &mut hit_out,
+                    out,
+                );
+            }
+            done_hits.extend(island.hits);
+        }
+        for mut group in serial {
+            let holds = |h: &Hit| {
+                let body = &self.pieces.get(h.slot).expect("it is up").body;
+                body.holds(h.hard).min(BENDS)
+            };
+            let finest = group.iter().map(holds).fold(dt, f64::min);
+            let parts = (dt / finest - 1e-6).ceil().max(1.) as usize;
+            self.step_hits(&mut group, visitors, dt, 1..=parts, &mut hit_out, out);
+            done_hits.extend(group);
+        }
+        if self.meet.enabled {
+            self.lean(&hit_out.pushed, &mut hit_out.slept_gives, dt);
+        }
+        for (slot, ropes) in went {
+            self.settle_after(slot, &ropes, dt, out);
+        }
+        // Nothing but a rounding is left where one broke at the very end.
+        for h in done_hits.into_iter().filter(|h| h.since < (1. - 1e-6) * dt) {
+            self.settle_after(h.slot, &h.ropes, dt - h.since, out);
+        }
+    }
+    fn step_hits(
+        &mut self,
+        hit: &mut Vec<Hit>,
+        visitors: &mut [Visitor],
+        dt: f64,
+        range: std::ops::RangeInclusive<usize>,
+        hit_out: &mut HitOut,
+        out: &mut Outside,
+    ) {
+        let parts = *range.end();
+        let mut used_visitors: Vec<usize> = vec![];
+        for h in hit.iter() {
+            for &idx in &h.near {
+                if !used_visitors.contains(&idx) {
+                    used_visitors.push(idx);
+                }
+            }
+        }
+        let step_dt = dt / parts as f64;
+        for part in range {
+            let active_slots: BTreeSet<Slot> = hit.iter().map(|h| h.slot).collect();
+            let mut touched_pairs: Vec<(Slot, Slot)> = vec![];
+            if self.meet.enabled {
+                for h in hit.iter() {
+                    if let Some(piece) = self.pieces.get_mut(h.slot) {
+                        piece.mates.clear();
+                    }
+                }
+            }
             for Hit {
                 slot,
                 around,
                 near,
                 ropes,
                 ..
-            } in &hit
+            } in hit.iter()
             {
                 let mut cables = self.cables(*slot, ropes, near, visitors);
                 let piece = self.pieces.get_mut(*slot).expect("it is up");
-                // Bodies count from their own origin.
                 let shift = |v: &Visitor| DVec3::from_array(v.origin.relative_to(piece.origin));
                 let lend = |&i: &usize| {
                     let v = &mut visitors[i];
@@ -901,36 +1871,109 @@ impl Woods {
                     Guest {
                         at: v.guest.at + shift(v),
                         shapes,
+                        name: match v.of {
+                            Some((other, _)) if other < *slot && active_slots.contains(&other) => {
+                                v.guest.name | Guest::LIMBS
+                            }
+                            _ => v.guest.name,
+                        },
                         ..v.guest.clone()
                     }
                 };
                 let mut guests: Vec<Guest> = near.iter().map(lend).collect();
-                piece
-                    .body
-                    .once(dt / parts, around, &mut guests, &mut cables);
+                piece.body.once(step_dt, around, &mut guests, &mut cables);
+                if self.meet.enabled {
+                    let owner = |i: usize| visitors[near[i]].of.map(|of| of.0);
+                    for other in piece.body.touched(&guests).filter_map(owner) {
+                        touched_pairs.push((*slot, other));
+                    }
+                }
+                let mut gives: Vec<(Slot, f64, [DVec3; 2])> = vec![];
                 for (&i, guest) in near.iter().zip(guests) {
                     let v = &mut visitors[i];
                     v.guest = Guest {
                         at: guest.at - shift(v),
+                        name: v.guest.name,
                         ..guest
                     };
+                    if let Some((other, mid)) = v.of {
+                        let got = std::mem::take(&mut v.guest.got);
+                        gives.push((other, mid, got));
+                    }
+                }
+                for (other, mid, got) in gives {
+                    *hit_out.pushed.entry(other).or_default() += got[0].length();
+                    if let Some(mate) = self.pieces.get_mut(other) {
+                        if mate.asleep {
+                            if got[0].length_squared() > 0. || got[1].length_squared() > 0. {
+                                hit_out
+                                    .slept_gives
+                                    .entry(other)
+                                    .or_default()
+                                    .push((mid, got));
+                            }
+                        } else {
+                            mate.body.give(mid, got);
+                        }
+                    }
                 }
                 self.wound(ropes, cables);
             }
-            for v in visitors.iter_mut() {
-                for (held, got) in v.held.iter_mut().zip(v.guest.got) {
-                    *held += dt / parts * got;
+            if self.meet.enabled {
+                for (a, b) in touched_pairs {
+                    for (one, mate) in [(a, b), (b, a)] {
+                        if let Some(piece) = self.pieces.get_mut(one)
+                            && !piece.mates.contains(&mate)
+                        {
+                            piece.mates.push(mate);
+                        }
+                    }
                 }
-                v.guest.drift(dt / parts);
             }
-            self.tear(&mut hit, part as f64 * dt / parts, out);
+            for &idx in &used_visitors {
+                let v = &mut visitors[idx];
+                if v.of.is_some() {
+                    self.follow(v);
+                    continue;
+                }
+                for (held, got) in v.held.iter_mut().zip(v.guest.got) {
+                    *held += step_dt * got;
+                }
+                v.guest.drift(step_dt);
+            }
+            self.tear(hit, part as f64 * step_dt, out);
         }
-        for (slot, ropes) in went {
-            self.settle_after(slot, &ropes, dt, out);
+    }
+    /// Note how hard trees push each other. One that sleeps wakes under more than it slept
+    /// under, keeping the blow's full impulse and moment.
+    fn lean(
+        &mut self,
+        pushed: &BTreeMap<Slot, f64>,
+        slept_gives: &mut BTreeMap<Slot, Vec<(f64, [DVec3; 2])>>,
+        dt: f64,
+    ) {
+        let law = self.meet;
+        for &slot in &self.awake {
+            let push = pushed.get(&slot).map_or(0., |j| j / dt);
+            self.pieces.get_mut(slot).expect("it is up").bears = push;
         }
-        // Nothing but a rounding is left where one broke at the very end.
-        for h in hit.into_iter().filter(|h| h.since < (1. - 1e-6) * dt) {
-            self.settle_after(h.slot, &h.ropes, dt - h.since, out);
+        let gravity = self.gravity;
+        let wakes = |(slot, j): (&Slot, &f64)| {
+            let piece = self.pieces.get(*slot).filter(|p| p.asleep)?;
+            let bears =
+                law.wake_weight * piece.body.mass() * gravity + (1. + law.wake_extra) * piece.bears;
+            (j / dt > bears).then_some(*slot)
+        };
+        let up: Vec<Slot> = pushed.iter().filter_map(wakes).collect();
+        for slot in up {
+            self.wake(slot);
+            if let Some(impulses) = slept_gives.remove(&slot)
+                && let Some(piece) = self.pieces.get_mut(slot)
+            {
+                for (mid, got) in impulses {
+                    piece.body.give(mid, got);
+                }
+            }
         }
     }
     /// Break what a body has bent too far in the step that has just ended, `now` into
@@ -1011,6 +2054,34 @@ impl Woods {
     /// After a piece moved by `dt`: give loads back, break, dig, and fall asleep.
     /// Returns its upper part if it broke.
     fn settle(&mut self, slot: Slot, taut: bool, dt: f64, out: &mut Outside) -> Option<Slot> {
+        let mut blasted = false;
+        if self.exhaust.enabled && !self.blasts.is_empty() {
+            let law = self.exhaust;
+            let piece = self.pieces.get_mut(slot).expect("it is up");
+            let joints = piece.body.joints();
+            let origin = piece.origin;
+            for (l, w) in piece.body.links.iter_mut().zip(joints.windows(2)) {
+                let mid = origin.translated((0.5 * (w[0] + w[1])).to_array());
+                let mut wind = DVec3::ZERO;
+                let mut heat = 0.0f64;
+                for wave in self.blasts.values().flatten() {
+                    wind += wave.wind_at(mid);
+                    heat += wave.heat_at(mid);
+                }
+                let speed = wind.length();
+                if speed >= law.wake_wind {
+                    blasted = true;
+                }
+                if l.leaves > 0. && l.limbs.widest > 0. {
+                    let wind_strip = ((speed - law.strip_wind) / law.strip_wind.max(1.)).max(0.);
+                    let heat_strip = ((heat - law.scorches) / law.scorches.max(1.)).max(0.);
+                    let drop = (wind_strip + heat_strip) * law.strip_rate * dt;
+                    if drop > 0. {
+                        l.leaves = (l.leaves - drop).max(0.);
+                    }
+                }
+            }
+        }
         let piece = self.pieces.get_mut(slot).expect("it is up");
         piece.due += dt;
         // The ground gets a blow at once, and the load of what lies there in
@@ -1022,7 +2093,7 @@ impl Woods {
             self.borne += piece.hand(out.land, &mut self.presses);
         }
         piece.carry(out.land, dt);
-        let held = taut || piece.body.is_touched();
+        let held = taut || blasted || piece.body.is_held();
         if piece.body.gives() {
             let place = piece.draw.next();
             piece.tears = piece.body.torn().unwrap_or(piece.tears);
@@ -1039,7 +2110,7 @@ impl Woods {
                 .shift(DVec3::from_array(origin.relative_to(piece.origin)));
             piece.origin = origin;
         }
-        piece.regrow(out.land, dt);
+        piece.regrow(out.land, dt, self.hold.roots);
         if !piece.rest(dt, held) {
             return None;
         }
@@ -1047,8 +2118,13 @@ impl Woods {
         piece.fill(out.land);
         let [low, high] = piece.body.span();
         let whole = low == 0. && high == piece.body.tree.height;
+        // As a stem it could not hold what leans on it.
+        let whole =
+            whole && (!self.meet.enabled || !self.pieces.iter().any(|p| p.1.mates.contains(&slot)));
+        let piece = self.pieces.get_mut(slot).expect("it is up");
+        let stripped = piece.body.links.iter().any(|l| l.leaves < 1. - 0.01);
         self.awake.remove(&slot);
-        if whole && piece.body.is_sound() {
+        if whole && piece.body.is_sound() && !stripped {
             let (name, stood) = (piece.name, piece.stood);
             if stood > 0. {
                 let most = self.stood.entry(name).or_default();
@@ -1135,7 +2211,7 @@ impl Kept {
 }
 impl Class {
     /// Wind that fells a tree of this class, of the thinnest that belong to it.
-    fn falls(&self, kind: &'static Species, gravity: f64) -> f64 {
+    fn falls(&self, kind: &'static Species, gravity: f64, hold: Hold) -> f64 {
         let [dbh, slim, deep] = self.size.map(f64::from);
         let dbh = (0.1 * dbh).exp();
         let mut tree = Tree::new(kind, dbh, dbh * (0.1 * slim).exp());
@@ -1155,8 +2231,121 @@ impl Class {
         if table < 4. * DRY {
             ground = ground.wet_below(0.25 * table);
         }
-        blows(&tree, stands(&tree, &ground).force)
+        blows(
+            &tree,
+            stands_with(&tree, &ground, hold.wood, hold.roots).force,
+        )
     }
+}
+/// How far along a jet the ground or water begins, out to `range` m.
+fn blast_meets(land: &Land, blast: &Blast, range: f64) -> Option<f64> {
+    let from = blast.from;
+    let gap = |s: f64| {
+        let p = from.translated(blast.way.map(|v| v * s));
+        let g = land.glance(p);
+        p.local[1] - g.height - g.water.max(0.)
+    };
+    let (mut before, mut s) = (0., 0.);
+    for _ in 0..200 {
+        let g = gap(s);
+        if g < 0.01 {
+            for _ in 0..8 {
+                let half = 0.5 * (before + s);
+                if gap(half) > 0. {
+                    before = half;
+                } else {
+                    s = half;
+                }
+            }
+            return Some(s);
+        }
+        before = s;
+        s += (g / (0.25 - blast.way[1]).max(0.1)).max(0.1);
+        if s > range {
+            return None;
+        }
+    }
+    None
+}
+/// Build wall-jet waves from active blasts of one craft for trees, grass and debris.
+pub(super) fn build_blasts(
+    jets: &[Blast],
+    air: &Air,
+    land: &Land,
+    max_reach: f64,
+) -> Vec<BlastWave> {
+    if max_reach <= 0. {
+        return Vec::new();
+    }
+    let range = |b: &Blast| 2. * b.plume.force.max(0.).sqrt();
+    let first = jets
+        .iter()
+        .filter(|j| j.plume.force > 0.)
+        .filter_map(|b| blast_meets(land, b, range(b)))
+        .fold(f64::INFINITY, f64::min);
+    if !first.is_finite() {
+        return Vec::new();
+    }
+    let apart = BLAST_APART * first;
+    let wall_growth = f64::from(9) / 100.;
+    let calm_edge = f64::from(6);
+    Blast::join(jets, apart)
+        .into_iter()
+        .filter_map(|b| {
+            let away = blast_meets(land, &b, range(&b))?;
+            let hit = b.from.translated(b.way.map(|v| v * away));
+            let raw_up = DVec3::from_array(land.glance(hit).normal).normalize_or(DVec3::Y);
+            let reach =
+                Reach::new(&b, away, air, BLAST_ROUGH, LEAST_BLAST).over(raw_up.to_array(), 0.);
+            if reach.radius() <= 0. {
+                return None;
+            }
+            let side = raw_up.any_orthonormal_vector();
+            let mut speed = 0.0f64;
+            for r in [2., f64::from(5), 10., f64::from(20)] {
+                if r > max_reach {
+                    continue;
+                }
+                let above = 0.25 * (wall_growth * r + 0.01 * away);
+                let sample = hit.translated((r * side + above * raw_up).to_array());
+                let w = DVec3::from_array(reach.wind(sample));
+                let horiz = (w - w.dot(raw_up) * raw_up).length();
+                speed = speed.max(horiz * r);
+            }
+            if speed <= 0. {
+                return None;
+            }
+            let outer = reach.radius().max(speed / calm_edge).min(max_reach);
+            Some(BlastWave {
+                at: hit,
+                speed,
+                reach: outer,
+                away,
+                force: b.plume.force,
+                jet: Arc::new(reach),
+            })
+        })
+        .collect()
+}
+
+/// Whether one 2-chunk-tall row of ground chunks under or bordering a plant tile changed.
+fn tile_row_changed(land: &Land, tile: Tile, row: usize, since: u64) -> bool {
+    let chunks = SIDE >> 4;
+    let [x0, z0] = tile.map(|t| t * chunks);
+    let z = z0 - 1 + 2 * row as i128;
+    let mut x = x0 - 1;
+    while x < x0 + chunks {
+        if land.stamp([x, z]) > since {
+            return true;
+        }
+        x += 2;
+    }
+    false
+}
+/// Whether any ground chunk under or bordering a plant tile changed after `since`.
+fn tile_changed(land: &Land, tile: Tile, since: u64) -> bool {
+    let rows = ((SIDE >> 4) / 2 + 1) as usize;
+    (0..rows).any(|row| tile_row_changed(land, tile, row, since))
 }
 /// Tiles within so many metres.
 fn tiles(at: Location, far: f64) -> impl Iterator<Item = Tile> {
@@ -1180,7 +2369,10 @@ fn strikes(v: &Visitor, piece: &Piece, dt: f64) -> bool {
         let top = foot + way;
         let past = |at: DVec3, v: DVec3| (v - g.speed(at)).length();
         let fast = past(foot, speed).max(past(top, speed + l.spin.cross(way)));
-        let thick = |s: f64| 0.5 * body.tree.diameter(l.from + s * l.long);
+        let thick = |s: f64| {
+            (0.5 * body.tree.diameter(l.from + s * l.long))
+                .max(body.tree.frond_reach(l.from + l.long))
+        };
         let near = touches(g, foot, top, fast * dt + 0.05, thick).is_some();
         (foot, speed) = (top, speed + l.spin.cross(way));
         near

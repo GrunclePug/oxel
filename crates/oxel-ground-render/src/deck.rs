@@ -29,6 +29,7 @@ use turns::{Moment, Studio, Turns};
 use wgpu::*;
 
 pub(super) mod cells;
+pub(super) mod mirror;
 mod quilt;
 pub(crate) mod reproject;
 mod store;
@@ -454,9 +455,31 @@ struct State {
     air: Texture,
     rain: Texture,
 }
+/// Pre-compiled compute pipelines for blending two cloud states and their mip chain.
+#[derive(Clone)]
+pub(crate) struct MixPipelines {
+    pipelines: [ComputePipeline; 3],
+    layout: BindGroupLayout,
+}
+
+impl MixPipelines {
+    pub fn new(device: &Device) -> Self {
+        let module = shader(
+            device,
+            "Clouds of the moment",
+            &[include_str!("../shaders/mix.wgsl")],
+        );
+        let layout = Mixes::layout(device);
+        let pipelines = ["mix_cs", "soften_cs", "halve_cs"]
+            .map(|entry| compute(device, &module, entry, entry, &[Some(&layout)]));
+        Self { pipelines, layout }
+    }
+}
+
 struct Mixes {
     /// For all cells, for the first copy with fewer of them, and for the others.
     pipelines: [ComputePipeline; 3],
+    layout: BindGroupLayout,
     /// Between two states, and each copy from the one before.
     groups: Vec<BindGroup>,
     share: Buffer,
@@ -467,10 +490,10 @@ struct Mixes {
 }
 
 impl Deck {
-    pub fn new(gpu: &Gpu) -> Self {
-        Self::cut(gpu, Shape::default())
+    pub(crate) fn new(gpu: &Gpu, pipelines: MixPipelines) -> Self {
+        Self::cut_with(gpu, Shape::default(), pipelines)
     }
-    fn cut(gpu: &Gpu, shape: Shape) -> Self {
+    fn cut_with(gpu: &Gpu, shape: Shape, pipelines: MixPipelines) -> Self {
         let (maker, wishes) = channel::<Wish>();
         let (out, made) = channel();
         std::thread::spawn(move || {
@@ -489,7 +512,7 @@ impl Deck {
                 rain: one(TextureFormat::R8Unorm),
             }
         });
-        let mixes = Mixes::new(gpu, &states, size);
+        let mixes = Mixes::new(gpu, &states, size, pipelines);
         Self {
             quilt: Quilt::new(&gpu.device),
             store: None,
@@ -659,9 +682,10 @@ impl Deck {
             let [x, high, z] = at.map(|v| v as f32);
             let [cloud, clear] = puff.dries.map(|d| d as f32);
             let linked = f32::from(u8::from(puff.linked));
+            let haze = puff.haze() as f32;
             *into = [
                 Vec4::new(x, high, z, puff.wide as f32),
-                Vec4::new(cloud, clear, linked, 0.),
+                Vec4::new(cloud, clear, linked, haze),
             ];
             if puff.dries[1] < -TRAIL {
                 let wide = 2. * puff.wide;
@@ -744,9 +768,14 @@ impl Deck {
         );
         self.motion.puffs = puffs;
         self.motion.rainy = rainy;
-        let all = [heights[0].min(trail[0]), heights[1].max(trail[1])];
+        // Keep the actual cloud base for illumination and projection.
+        // Dry plumes extend individual rays through their bounding balls.
+        let mut all = [heights[0].min(trail[0]), heights[1].max(trail[1])];
         if all[1] <= 0. {
-            return;
+            if !self.trails.puffs[..puffs].iter().any(|p| p[1].w != 0.) {
+                return;
+            }
+            all = [clouds.base; 2];
         }
         let [cover, depth, higher] = [cover, depth, higher].map(|all| all * self.turns.left);
         // A closed layer has single gaps, and none when higher clouds are over it.
@@ -914,7 +943,14 @@ impl Deck {
     /// The height of the lowest one over the land, m. That of rain is 0.
     pub fn lowest(&self) -> f64 {
         self.now.map_or(f64::INFINITY, |(all, _)| {
-            f64::from(if all[4].w > 0. { 0. } else { all[3].x })
+            let low = if all[4].w > 0. { 0. } else { all[3].x };
+            let puffs = &self.trails.puffs[..all[12].y as usize];
+            f64::from(
+                puffs
+                    .iter()
+                    .filter(|p| p[1].w != 0.)
+                    .fold(low, |y, p| y.min(p[0].y - 2.5 * p[0].w)),
+            )
         })
     }
     /// Drift, blend, and reset signals for temporal cloud reprojection.
@@ -1017,7 +1053,7 @@ fn flat(map: &[f32], n: usize, [x, y]: [f64; 2]) -> f64 {
 }
 
 impl Mixes {
-    fn new(gpu: &Gpu, states: &[State; 2], size: [u32; 3]) -> Self {
+    fn new(gpu: &Gpu, states: &[State; 2], size: [u32; 3], compiled: MixPipelines) -> Self {
         let device = &gpu.device;
         let mixed = |label, format, copies| {
             let usage = TextureUsages::STORAGE_BINDING;
@@ -1025,20 +1061,12 @@ impl Mixes {
         };
         let air = mixed("Clouds", TextureFormat::Rgba16Float, COPIES);
         let rain = mixed("Rain", TextureFormat::Rgba8Unorm, 1);
-        let module = shader(
-            device,
-            "Clouds of the moment",
-            &[include_str!("../shaders/mix.wgsl")],
-        );
         let share = device.create_buffer(&BufferDescriptor {
             label: Some("Way between two states of the clouds"),
             size: 16,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let layout = Self::layout(device);
-        let pipelines = ["mix_cs", "soften_cs", "halve_cs"]
-            .map(|entry| compute(device, &module, entry, entry, &[Some(&layout)]));
         let copy = |k| {
             air.create_view(&TextureViewDescriptor {
                 base_mip_level: k,
@@ -1047,7 +1075,8 @@ impl Mixes {
             })
         };
         let mut mixes = Self {
-            pipelines,
+            pipelines: compiled.pipelines,
+            layout: compiled.layout,
             groups: Vec::new(),
             share,
             copies: (0..COPIES).map(copy).collect(),
@@ -1094,7 +1123,7 @@ impl Mixes {
         })
     }
     fn bind(&mut self, gpu: &Gpu, states: &[State; 2]) {
-        let layout = Self::layout(&gpu.device);
+        let layout = &self.layout;
         let view = |t: &Texture| t.create_view(&Default::default());
         let states = states.each_ref().map(|s| [view(&s.air), view(&s.rain)]);
         let rains = states.each_ref().map(|s| &s[1]);
@@ -1102,7 +1131,7 @@ impl Mixes {
         let group = |[before, after]: [&TextureView; 2], to: &TextureView| {
             crate::gpu::group(
                 &gpu.device,
-                &layout,
+                layout,
                 &[
                     self.share.as_entire_binding(),
                     BindingResource::TextureView(before),

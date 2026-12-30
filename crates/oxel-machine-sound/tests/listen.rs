@@ -29,6 +29,10 @@ fn mix() -> Mix {
 }
 
 fn render(hz: usize, speed: f32, change: impl Fn(f32, &mut Machine)) -> Vec<f32> {
+    render_mix(hz, Mix { speed, ..mix() }, change)
+}
+
+fn render_mix(hz: usize, settings: Mix, change: impl Fn(f32, &mut Machine)) -> Vec<f32> {
     let (mut tx, mut play) = Playback::new(Traffic::<1>::default());
     let mut pcm = vec![0.; 4 * RATE];
     let mut machine = running();
@@ -38,7 +42,7 @@ fn render(hz: usize, speed: f32, change: impl Fn(f32, &mut Machine)) -> Vec<f32>
             machines: [machine],
             ..Default::default()
         };
-        tx.write((tick, Mix { speed, ..mix() }));
+        tx.write((tick, settings));
         play.fill(block);
     }
     pcm.into_iter().step_by(2).collect()
@@ -69,11 +73,12 @@ fn strongest(pcm: &[f32]) -> usize {
 }
 
 #[test]
-fn six_cylinders_at_3000_rpm_and_four_octaves_lower() {
+fn pickup_banks_at_3000_rpm_and_four_octaves_lower() {
     let machine = running();
     assert_eq!(machine.drive.hz, 150.);
-    for (speed, expected) in [(1., 150), (0.0625, 9)] {
-        let pcm = render(60, speed, |_, _| {});
+    // The block rocks at half the firing rate.
+    for (speed, expected) in [(1., 75), (0.0625, 5)] {
+        let pcm = render(60, speed, |_, m| m.drive.recorded = false);
         let tone = strongest(&pcm);
         assert!(tone.abs_diff(expected) <= 1, "{tone} Hz");
     }
@@ -106,6 +111,7 @@ fn tick_rate_and_a_pedal_step_do_not_click_or_change_loudness() {
 fn a_passing_source_drops_in_pitch() {
     for speed in [-34.3, 34.3] {
         let pcm = render(60, 1., |t, m| {
+            m.drive.recorded = false;
             m.path = Path::new(
                 &Listener::default(),
                 -DVec3::Z * (88. + speed * f64::from(t)),
@@ -114,7 +120,7 @@ fn a_passing_source_drops_in_pitch() {
             );
         });
         let tone = strongest(&pcm);
-        let expected = 150. * 343. / (343. + speed);
+        let expected = 75. * 343. / (343. + speed);
         assert!(
             (tone as f64 - expected).abs() < 1.5,
             "{tone} Hz, expected {expected}"
@@ -128,10 +134,11 @@ fn several_engines_in_rain_take_no_memory_and_cannot_overload() {
     let mut tick = Tick {
         machines: [running(); 12],
         weather: Weather {
-            wind: 25.,
+            wind: glam::Vec3::Z * 25.,
             rain: 0.02,
             roof: true,
             water: false,
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -240,9 +247,10 @@ fn knocks_rain_wake_and_rockets_share_the_callback_without_allocating() {
         }; 3],
         weather: Weather {
             rain: 0.01,
-            wind: 20.,
+            wind: glam::Vec3::Z * 20.,
             water: true,
             roof: false,
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -262,11 +270,14 @@ fn knocks_rain_wake_and_rockets_share_the_callback_without_allocating() {
     assert_eq!(stats.count_total, 0);
 }
 
-/// Integrate one-sided power in 25 Hz bins over the settled second.
-fn spectrum(pcm: &[f32]) -> (f64, f64, f64) {
+/// Integrate one-sided power in 25 Hz bins after a second to settle.
+fn spectrum(pcm: &[f32]) -> (f64, f64, f64, f64) {
     const N: usize = RATE / 25;
-    let windowed: Vec<_> = pcm[RATE..]
+    let frames = pcm[RATE..].as_chunks::<N>().0;
+    let windowed: Vec<_> = frames
         .iter()
+        .step_by((frames.len() / 32).max(4))
+        .flatten()
         .enumerate()
         .map(|(i, &sample)| {
             let phase = std::f64::consts::TAU * (i % N) as f64 / N as f64;
@@ -276,17 +287,21 @@ fn spectrum(pcm: &[f32]) -> (f64, f64, f64) {
     let mut total = 0_f64;
     let mut high = 0.;
     let mut presence = 0.;
+    let mut bass = 0.;
     let mut moment = 0.;
     for bin in 1..=N / 2 {
         let hz = (bin * 25) as f64;
         let angle = std::f64::consts::TAU * hz / RATE as f64;
         let (sin, cos) = (libm::sin(angle), libm::cos(angle));
-        for frame in windowed.as_chunks::<N>().0.iter().step_by(4) {
+        for frame in windowed.as_chunks::<N>().0 {
             let (mut a, mut b) = (0., 0.);
             for &sample in frame {
                 (a, b) = (cos * a - sin * b + sample, sin * a + cos * b);
             }
             let power = a * a + b * b;
+            if hz < 200. {
+                bass += power;
+            }
             if hz > 2000. {
                 high += power;
                 if hz <= 4000. {
@@ -301,19 +316,24 @@ fn spectrum(pcm: &[f32]) -> (f64, f64, f64) {
         moment / total,
         10. * libm::log10(high / total),
         10. * libm::log10(presence / total),
+        bass / total,
     )
 }
 
 #[test]
 fn idle_has_overtones_and_load_keeps_detail_without_hiss() {
     let idle = render(60, 1., |_, m| {
+        m.drive.recorded = false;
         m.drive.hz = 30.;
         m.drive.cycle = Default::default();
         m.drive.load = 0.;
     });
-    let pull = render(60, 1., |_, m| m.drive.load = 1.);
-    let (centre, _, _) = spectrum(&idle);
-    let (_, high, _) = spectrum(&pull);
+    let pull = render(60, 1., |_, m| {
+        m.drive.recorded = false;
+        m.drive.load = 1.
+    });
+    let (centre, _, _, _) = spectrum(&idle);
+    let (_, high, _, _) = spectrum(&pull);
     println!("Idle centre {centre:.1} Hz, loaded power above 2 kHz {high:.1} dB");
     assert!(centre > 125.);
     // Stay near the V6 acceleration median in engines/README.md. A
@@ -330,6 +350,7 @@ fn fleet_selects_the_dyno_and_tracks_brake_torque() {
         (fleet::buggy(), Engine::Buggy),
         (fleet::sixwheeler(), Engine::SixWheeler),
         (fleet::rally(), Engine::Rally),
+        (fleet::sedan(), Engine::Sedan),
     ] {
         let mut v = Vehicle::new(build);
         let d = &mut v.power.drive;
@@ -447,14 +468,352 @@ fn starter_overrun_and_limiter_follow_fuel_without_losing_speed() {
 }
 
 #[test]
-fn fast_pull_has_exhaust_energy_between_two_and_four_khz() {
+fn pickup_keeps_the_low_orders_and_the_open_air_detail() {
     let mut v = Vehicle::new(fleet::pickup());
-    v.power.drive.crank = oxel_burn::piston::rpm(4800.);
-    v.power.drive.motor.p = 0.94 * v.power.drive.motor.air.pressure;
-    v.power.drive.motor.pedal.gas = 1.;
-    let drive = Machine::vehicle(Path::default(), &v).drive;
-    let pull = render(60, 1., |_, m| m.drive = drive);
-    let (_, _, band) = spectrum(&pull);
-    println!("Fast pull 2–4 kHz {band:.1} dB");
-    assert!((-16. ..=-8.).contains(&band), "{band}");
+    let offsets = Machine::engine_offsets(&v);
+    let paths =
+        offsets.map(|p| Path::new(&Listener::default(), p + 7. * DVec3::Z, DVec3::ZERO, false));
+    // The pass in engines/README.md has 49–53% below 200 Hz, and
+    // −19 to −15 dB between 2 and 4 kHz. Allow for the moving mic
+    // position relative to the truck and the unknown gear.
+    for rpm in [4300., 4800., 5250.] {
+        v.power.drive.crank = oxel_burn::piston::rpm(rpm);
+        v.power.drive.motor.p = 0.94 * v.power.drive.motor.air.pressure;
+        v.power.drive.motor.pedal.gas = 1.;
+        let drive = Machine::vehicle(Path::default(), &v).drive;
+        let pull = render(60, 1., |_, m| {
+            m.drive = drive;
+            m.drive.recorded = false;
+            m.engine_paths = Some(paths);
+        });
+        let (centre, _, band, bass) = spectrum(&pull);
+        println!("{rpm} rpm, {centre:.0} Hz, 2–4 kHz {band:.1} dB, bass {bass:.2}");
+        assert!((0.25..=0.70).contains(&bass));
+        assert!((200. ..=610.).contains(&centre));
+        assert!((-24. ..=-12.).contains(&band));
+    }
+}
+
+#[test]
+fn cruising_in_the_pickup_cab_keeps_the_firing_note_and_overtones() {
+    let offsets = Machine::engine_offsets(&Vehicle::new(fleet::pickup()));
+    let paths = offsets.map(|p| {
+        Path::new(
+            &Listener::default(),
+            p - DVec3::new(-0.35, 0.68, 0.12),
+            DVec3::ZERO,
+            false,
+        )
+    });
+    let cruise = render_mix(60, Mix { cab: true, ..mix() }, |_, m| {
+        m.engine_paths = Some(paths);
+        m.drive = Drive {
+            hz: 67.5,
+            pipe: 4.11,
+            load: 0.18,
+            ..Default::default()
+        };
+    });
+    let (centre, high, _, bass) = spectrum(&cruise);
+    println!("Cruise {centre:.0} Hz, treble {high:.1} dB, bass {bass:.2}");
+    // Open-window V6 cab recording, with room for the closed cab filter.
+    assert!((145. ..=290.).contains(&centre));
+    assert!((0.25..=0.78).contains(&bass));
+    assert!((-35. ..=-23.).contains(&high));
+}
+
+#[test]
+fn pickup_pulses_vary_between_two_turns_of_the_crank() {
+    let offsets = Machine::engine_offsets(&Vehicle::new(fleet::pickup()));
+    let paths =
+        offsets.map(|p| Path::new(&Listener::default(), p + 7. * DVec3::Z, DVec3::ZERO, false));
+    let pcm = render(60, 1., |_, m| {
+        m.engine_paths = Some(paths);
+    });
+    // At 3000 rpm the whole firing pattern repeats every 40 ms.
+    // Compare pressure at matching crank angles across successive cycles.
+    let period = RATE / 25;
+    let x = &pcm[RATE..];
+    let mut change = 0.;
+    let mut power = 0.;
+    for (&a, &b) in x.iter().zip(&x[period..]) {
+        change += (a - b) * (a - b);
+        power += a * a + b * b;
+    }
+    let variation = change / power;
+    println!("Cycle variation {variation:.4}");
+    assert!((0.10..0.90).contains(&variation));
+}
+
+#[test]
+fn recorded_pickup_follows_the_crank_through_start_and_stop() {
+    let m = running();
+    assert!(m.drive.recorded);
+    let pcm = render(60, 1., |t, m| {
+        m.drive.hz = if t < 0.4 {
+            7.5
+        } else {
+            30. * ((1.7 - t) / 0.5).clamp(0., 1.)
+        };
+        m.drive.cycle.coasting = true;
+        m.drive.cycle.starter = t < 0.4;
+        m.drive.cycle.cut = f32::from(t < 0.4 || t > 1.2);
+        m.drive.load = 0.;
+    });
+    let level = |n: usize| rms(&pcm[n * 4800..(n + 1) * 4800]);
+    assert!(level(2) > 0.0001 && level(8) > level(2));
+    assert!(level(13) > level(8) * 0.3);
+    println!(
+        "Crank, run, coast, last stroke, echo {:?}",
+        [2, 8, 13, 16, 19].map(level)
+    );
+    assert!(level(13) > level(16) && level(16) > 0.);
+    // The last stroke still has to travel, then the outdoor returns decay.
+    assert!(level(19) < 1e-6 && pcm[2 * RATE - RATE / 100..].iter().all(|&x| x == 0.));
+}
+
+#[test]
+fn recorded_pull_keeps_air_at_seven_metres() {
+    let offsets = Machine::engine_offsets(&Vehicle::new(fleet::pickup()));
+    let paths =
+        offsets.map(|p| Path::new(&Listener::default(), p + 7. * DVec3::Z, DVec3::ZERO, false));
+    let pcm = render(60, 1., |_, m| {
+        m.engine_paths = Some(paths);
+        m.drive.load = 1.;
+        m.drive.cycle.jet = 185.;
+    });
+    let (centre, high, _, bass) = spectrum(&pcm);
+    println!("Recorded pull {centre:.0} Hz above 2 kHz {high:.1} dB bass {bass:.2}");
+    // The open-air pass has about 50% low orders and -17 dB of upper
+    // detail. Leave room for a different gear and direction of travel.
+    assert!((0.20..0.8).contains(&bass) && (240. ..650.).contains(&centre));
+    assert!((-21. ..-11.).contains(&high));
+}
+
+#[path = "../examples/support/neutral.rs"]
+mod neutral;
+
+#[test]
+fn lifting_off_keeps_the_recorded_burble_until_idle() {
+    const WINDOW: usize = RATE / 20;
+    // Integrate once so we can try every possible 50 ms window, including
+    // a dip straddling the boundary between two consecutive windows.
+    let mut power = vec![0.];
+    let mut sum = 0.;
+    for pair in neutral::neutral().as_chunks::<2>().0 {
+        let x = 0.5 * f64::from(pair[0] + pair[1]);
+        sum += x * x;
+        power.push(sum);
+    }
+    let db = |i: usize| 10. * libm::log10((power[i + WINDOW] - power[i]) / WINDOW as f64);
+    let mut idle: Vec<_> = (32..45).map(|w| db(w * WINDOW)).collect();
+    idle.sort_by(f64::total_cmp);
+    let idle = idle[idle.len() / 2];
+    // From before the pedal comes up to the return to idle. The bounds
+    // are from the Caprice at 12.8–16.25 s, with idle at 48–52.5 s.
+    for (start, end) in [(54, 92), (140, 164)] {
+        let levels: Vec<_> = (start * WINDOW..=(end - 1) * WINDOW).map(db).collect();
+        for (stride, floor, limit) in [(WINDOW, -0.83, 4.92), (1, -1.46, 5.07)] {
+            let quietest = levels
+                .iter()
+                .step_by(stride)
+                .copied()
+                .fold(f64::INFINITY, f64::min)
+                - idle;
+            let step = levels
+                .iter()
+                .zip(&levels[WINDOW..])
+                .step_by(stride)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0., f64::max);
+            assert!(
+                quietest >= floor && step <= limit,
+                "low {quietest} dB, step {step} dB"
+            );
+        }
+    }
+}
+
+#[test]
+fn gusts_and_water_keep_the_colour_and_rhythm_of_the_field_recordings() {
+    let measure = |weather: Weather| {
+        let mut air = oxel_audio::weather::Air::default();
+        air.tune(weather);
+        let mono: Vec<_> = (0..24 * RATE).map(|_| air.sample()[0]).collect();
+        let (centre, _, _, bass) = spectrum(&mono);
+        let levels: Vec<_> = mono[RATE..]
+            .as_chunks::<{ RATE / 8 }>()
+            .0
+            .iter()
+            .map(|part| 20. * libm::log10f(rms(part)))
+            .collect();
+        let mean = levels.iter().sum::<f32>() / levels.len() as f32;
+        let variance =
+            levels.iter().map(|x| (x - mean) * (x - mean)).sum::<f32>() / levels.len() as f32;
+        println!(
+            "{centre:.0} Hz, {bass:.2} below 200 Hz, {:.2} dB modulation",
+            variance.sqrt()
+        );
+        (centre, bass, variance.sqrt())
+    };
+    // Sources and intervals in oxel-audio/recordings/NOTICES.md. Use the
+    // standard deviation of successive 125 ms levels to distinguish real
+    // changes in intensity from a constant wash with the same spectrum.
+    let (wind, low, gusts) = measure(Weather {
+        wind: glam::Vec3::Z * 16.,
+        ..Default::default()
+    });
+    // Braddons Lookout, after trimming rumble, 159 Hz and 4.22 dB.
+    assert!((55. ..260.).contains(&wind) && low > 0.75 && (2.7..5.6).contains(&gusts));
+    let mut point = oxel_audio::weather::Source::default();
+    point.add(&Listener::default(), -DVec3::Z * 2., 0.15, 3.);
+    let (river, _, rush) = measure(Weather {
+        river: point,
+        ..Default::default()
+    });
+    // River rapids at 1173 Hz and 1.20 dB, small brook at 2000 Hz and 3.71 dB.
+    assert!((900. ..1450.).contains(&river) && (0.75..1.65).contains(&rush));
+    let (brook, _, gurgle) = measure(Weather {
+        brook: point,
+        ..Default::default()
+    });
+    assert!((1550. ..2600.).contains(&brook) && (2.5..5.1).contains(&gurgle));
+    let (rain, _, _) = measure(Weather {
+        rain: 0.01,
+        rain_on_water: point,
+        water: true,
+        ..Default::default()
+    });
+    assert!(rain > river * 1.6);
+}
+
+#[test]
+fn field_recordings_join_without_allocating_in_playback() {
+    let (mut tx, mut playback) = Playback::new(Traffic::<0>::default());
+    let mut point = oxel_audio::weather::Source::default();
+    point.line(
+        &Listener::default(),
+        [-DVec3::X * 6., DVec3::X * 6.],
+        0.02,
+        6.,
+        |_| 0.,
+    );
+    let tick = Tick::<0> {
+        weather: Weather {
+            wind: glam::Vec3::X * 16.,
+            crowns: point,
+            grass: point,
+            wires: point,
+            brook: point,
+            river: point,
+            shore: point,
+            falls: point,
+            rain_on_water: point,
+            rain: 0.008,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut block = [0.; 1600];
+    let stats = allocation_counter::measure(|| {
+        // Pass the first overlap on all three heads of every take.
+        for _ in 0..(10 * RATE / (block.len() / 2)) {
+            tx.write((tick, mix()));
+            playback.fill(&mut block);
+            assert!(block.iter().all(|x| x.abs() < 1.));
+        }
+    });
+    assert!(rms(&block) > 0.001);
+    assert_eq!(stats.count_total, 0);
+}
+
+#[path = "../examples/support/wall.rs"]
+mod wall;
+
+#[test]
+fn a_wall_dulls_the_middle_blip_and_the_last_one_is_clear_again() {
+    let clear = wall::walk(false);
+    let covered = wall::walk(true);
+    let second = 2 * RATE;
+    assert_eq!(covered[..2 * second], clear[..2 * second]);
+    let ratio = |i, j| rms(&covered[i * second..j * second]) / rms(&clear[i * second..j * second]);
+    // With automatic levelling on, the fully screened middle blip
+    // should still lose 9–13 dB, then regain its level in the open.
+    assert!((0.22..0.36).contains(&ratio(4, 6)));
+    assert!((0.99..1.01).contains(&ratio(8, 10)));
+    let treble = |pcm: &[f32]| {
+        // The first second lets the screen settle. Compare the fraction
+        // of power above 2 kHz through the blip and its return to idle.
+        let mono: Vec<_> = pcm[3 * second..6 * second]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[a, b]| (a + b) * 0.5)
+            .collect();
+        spectrum(&mono).1
+    };
+    assert!(treble(&covered) < treble(&clear) - 7.);
+}
+
+#[test]
+fn changing_and_stopping_animal_calls_never_allocates() {
+    use oxel_audio::live::calls::{Calls, Kind};
+    let (mut tx, mut playback) = Playback::new(Traffic::<1>::default());
+    let path = Path::new(&Listener::default(), DVec3::X * 5., DVec3::ZERO, false);
+    let mut tick = Tick::default();
+    let mut block = [0.; 1600];
+    let mut peak = 0_f32;
+    let stats = allocation_counter::measure(|| {
+        for i in 0..100 {
+            tick.calls = Calls::default();
+            for j in 0..16 {
+                tick.calls
+                    .push(i / 20 * 16 + j, path, Kind::Robin.take(j as u8), 0.25, 0.1);
+            }
+            tx.write((tick, mix()));
+            playback.fill(&mut block);
+            peak = block.iter().fold(peak, |a, x| a.max(x.abs()));
+        }
+        tx.write((Tick::default(), mix()));
+        for _ in 0..6 {
+            playback.fill(&mut block);
+        }
+    });
+    assert_eq!(stats.count_total, 0);
+    assert!(peak > 0.01 && block.iter().all(|&x| x == 0.));
+}
+
+#[test]
+fn recorded_water_uses_the_water_control_and_allocates_nothing() {
+    use oxel_audio::live::calls::{Calls, Kind};
+    let (mut tx, mut playback) = Playback::new(Traffic::<1>::default());
+    let path = Path::new(&Listener::default(), DVec3::X * 5., DVec3::ZERO, false);
+    let mut tick = Tick::default();
+    tick.sound.animals = 0.;
+    tick.sound.knocks = 0.;
+    let mut block = [0.; 1600];
+    let mut peak = [0_f32; 2];
+    let stats = allocation_counter::measure(|| {
+        for i in 0..120 {
+            tick.runoff = Calls::default();
+            for (j, kind) in [Kind::Drip, Kind::Trickle].into_iter().enumerate() {
+                tick.runoff.push(
+                    i / 15 * 2 + j as u64,
+                    path,
+                    kind.take((i / 15) as u8),
+                    0.,
+                    0.02,
+                );
+            }
+            tick.sound.water = f64::from(i < 60);
+            tx.write((tick, mix()));
+            playback.fill(&mut block);
+            if !(60..70).contains(&i) {
+                let p = &mut peak[usize::from(i >= 70)];
+                *p = block.iter().fold(*p, |a, x| a.max(x.abs()));
+            }
+        }
+    });
+    assert_eq!(stats.count_total, 0);
+    assert!(peak[0] > 0.001 && peak[1] == 0., "{peak:?}");
 }

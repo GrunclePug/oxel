@@ -1,6 +1,10 @@
 //! One native window. The client owns the game clock and decides what to
 //! draw. This loop owns redraw pacing, input focus and the surface lifetime.
+mod clock;
+mod play;
+pub use play::{Play, play};
 mod screen;
+pub use clock::{Clock, Due, MAX_TICKS_PER_FRAME};
 
 use oxel_input::router::Focus;
 pub use screen::Screen;

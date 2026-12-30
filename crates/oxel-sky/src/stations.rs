@@ -72,7 +72,7 @@ impl<T: Lane, const K: usize> Lane for [T; K] {
     }
 }
 /// Snow that lay there at the start, see [`Reading::snow`].
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Packs(pub [[f64; 6]; PACKS.len()]);
 impl Lane for Packs {
     fn mix(&self, to: &Self, s: f64) -> Self {
@@ -89,7 +89,7 @@ impl Lane for Packs {
 macro_rules! lanes {
     ($(#[$doc:meta])* $name:ident { $($(#[$about:meta])* $lane:ident: $of:ty,)* }) => {
         $(#[$doc])*
-        #[derive(Clone, Copy, Debug, Default, PartialEq)]
+        #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
         pub struct $name { $($(#[$about])* pub $lane: $of,)* }
         impl Lane for $name {
             fn mix(&self, to: &Self, s: f64) -> Self {
@@ -680,7 +680,7 @@ impl Floor {
     }
 }
 /// The four stations of a row that such a slope lies between, and their shares.
-fn corners(rise: [f64; 2]) -> ([usize; 4], [f64; 4]) {
+pub(crate) fn corners(rise: [f64; 2]) -> ([usize; 4], [f64; 4]) {
     let [(i, s), (j, t)] = rise.map(|r| {
         let r = r.clamp(RISES[0], RISES[N - 1]);
         let i = RISES.partition_point(|&k| k <= r).clamp(1, N - 1) - 1;
@@ -691,7 +691,7 @@ fn corners(rise: [f64; 2]) -> ([usize; 4], [f64; 4]) {
 }
 
 /// What all stations say at one moment. Cheap to clone.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Readings {
     floor: i32,
     rows: Arc<[[Reading; N * N]]>,

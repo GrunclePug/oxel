@@ -252,6 +252,164 @@ fn two_benches_end_alike() {
     assert_eq!(run(), run());
 }
 
+#[test]
+fn a_driver_from_the_rack_has_the_selected_hammer() {
+    let mut shop = Shop::new(Exhibit::Flange);
+    let mut board = Board::default();
+    board.read(&mut shop.works);
+    let hammer = board
+        .rows
+        .iter()
+        .find(|row| row.path.ends_with("hammer inertia"))
+        .unwrap();
+    let order = Order::Set(hammer.path.clone(), Value::Number(240e-6));
+    assert!(order.obey(&mut shop.works).is_empty());
+    shop.go(
+        Hands {
+            tool: 2,
+            turn: 1.,
+            ..IDLE
+        },
+        1.5,
+    );
+    let bench = shop.works.bench(&shop.world);
+    let held = bench.on.all.tool().expect("in hand");
+    let oxel_bolts::Tool::Driver(driver) = held.tool else {
+        panic!("selected the impact driver");
+    };
+    assert!((driver.hammer - 240e-6).abs() < 1e-12, "{}", driver.hammer);
+    let oxel_bolts::part::Mass::Own(_, inertia) = bench.on.all.all.parts[held.hammer.unwrap()].mass
+    else {
+        panic!("a moving hammer");
+    };
+    assert_eq!(driver.hammer, inertia.y);
+    drop(bench);
+    // Once engaged, the same controls must still reach the moving parts.
+    for (name, value) in [
+        ("hammer inertia", 180e-6),
+        ("anvil inertia", 37e-6),
+        ("anvil stiffness", 8800.),
+        ("cam jump torque", 4.5),
+    ] {
+        let row = board.rows.iter().find(|r| r.path.ends_with(name)).unwrap();
+        assert!(
+            Order::Set(row.path.clone(), Value::Number(value))
+                .obey(&mut shop.works)
+                .is_empty()
+        );
+    }
+    shop.works
+        .hands(&mut shop.world, Hands { turn: 1., ..IDLE });
+    let bench = shop.works.bench(&shop.world);
+    let held = bench.on.all.tool().expect("still in hand");
+    let set = &bench.on.all.all;
+    for (part, target) in [(held.hammer.unwrap(), 180e-6), (held.part, 37e-6)] {
+        let oxel_bolts::part::Mass::Own(_, inertia) = set.parts[part].mass else {
+            unreachable!()
+        };
+        assert!(
+            (inertia.y - target).abs() < 1e-12,
+            "inertia {} vs {target}",
+            inertia.y
+        );
+    }
+    let dog = set
+        .links
+        .iter()
+        .find_map(|l| match &l.law {
+            oxel_bolts::law::Law::Dogs(dogs) => Some(dogs),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!((dog.stiff, dog.jumps), (8800., 4.5));
+}
+
+/// An untouched bolt can have preload. No driver torque is applied
+/// until the socket actually meets it.
+#[test]
+fn selecting_an_impact_driver_applies_no_torque() {
+    for kind in [Exhibit::Wheel, Exhibit::Flange] {
+        let mut shop = Shop::new(kind);
+        shop.go(
+            Hands {
+                tool: 2,
+                turn: 1.,
+                ..IDLE
+            },
+            3.,
+        );
+        shop.go(Hands { tool: -1, ..IDLE }, 0.5);
+        shop.go(Hands { tool: 1, ..IDLE }, 0.15);
+        let bench = shop.works.bench(&shop.world);
+        let all = &bench.on.all;
+        assert!(all.tension(0) > 1e3);
+        assert_eq!(all.torque(), 0.);
+        let gauges = bench.gauges();
+        assert_eq!(gauges[1].1, "0 N m");
+        if let Some(bed) = all.gasket() {
+            assert_eq!(
+                gauges[2],
+                ("Min stress", format!("{:.1} MPa", bed.weakest() * 1e-6))
+            );
+        }
+    }
+}
+
+/// Clearing the last thread may change which contacts are possible, but
+/// cannot add a sideways velocity or discard spin.
+#[test]
+fn a_nut_leaves_the_tool_with_its_own_velocity() {
+    use oxel_bolts::part::{first, last, speed_at};
+    for kind in [Exhibit::Flange, Exhibit::Wheel] {
+        let mut world = Domain::new_box(|_: [f64; 2]| Column::default(), [[-3.; 2], [3.; 2]]);
+        let bodies = Bodies::join(&mut world);
+        let mut works = Works::new(&mut world, &bodies, kind, Location::ZERO, 0.3);
+        let off = Hands { turn: -1., ..IDLE };
+        works.hands(&mut world, Hands { tool: 2, ..off });
+        let mut released = false;
+        for _ in 0..600 {
+            world.step_empty(TICK, Location::ZERO);
+            let carry = works.body(&world).unwrap();
+            let leaves = {
+                let bench = works.bench(&world);
+                let on = &bench.on;
+                on.all.loose.iter().find(|l| l.nut.is_some()).map(|loose| {
+                    let n = loose.part;
+                    let (place, axes) = (on.place(&carry, n.at, n.turn), on.base(&carry).1);
+                    let arm = V::from_array(place.0.relative_to(carry.at));
+                    let v = speed_at(&carry.twist, arm) + axes * n.speed();
+                    let spin = last(&carry.twist) + axes * n.spin();
+                    (place.0, v, spin)
+                })
+            };
+            works.hands(&mut world, off);
+            if let Some((at, speed, spin)) = leaves {
+                let nut = bodies
+                    .slots(&world)
+                    .into_iter()
+                    .filter_map(|k| bodies.state(&world, k))
+                    .find(|b| V::from_array(b.at.relative_to(at)).length() < 1e-6)
+                    .expect("same centre of mass");
+                assert!(
+                    (first(&nut.twist) - speed).length() < 1e-6,
+                    "{:?} -> {:?}",
+                    speed,
+                    first(&nut.twist)
+                );
+                assert!(
+                    (last(&nut.twist) - spin).length() < 1e-6,
+                    "{:?} -> {:?}",
+                    spin,
+                    last(&nut.twist)
+                );
+                released = true;
+                break;
+            }
+        }
+        assert!(released);
+    }
+}
+
 /// Nothing but the bolts holds the lower flange. With the last nut it slides
 /// down the pipe onto the braces, and hands bring it up again for a new one.
 #[test]

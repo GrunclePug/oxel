@@ -3,7 +3,7 @@
 //! world. It knows no key, no window and no renderer.
 use crate::assembly::{Assembly, Loose};
 use crate::carry::Carried;
-use crate::part::{Mass, last, six, speed_at};
+use crate::part::{Mass, first, last, six, speed_at, times};
 use crate::reach::{Reach, Spot, Stage, wrap};
 use crate::scene::{Exhibit, Thing};
 use crate::tool::{Tool, fingers};
@@ -12,7 +12,7 @@ use glam::{DQuat as Q, DVec3 as V};
 use oxel_bodies::{Bodies, Pose, Solid};
 use oxel_ground::{Domain, Location};
 use oxel_systems::params::{Params, Tuned, Walk};
-use oxel_systems::{Body, Io, Keep, Next, Port, Slot, Span, Step, Tape};
+use oxel_systems::{Body, Io, Keep, Next, Port, Push, Slot, Span, Step, Tape};
 use std::sync::{Arc, Mutex};
 
 /// What the player wants. Hand it over before every tick.
@@ -38,6 +38,47 @@ pub struct Hands {
     pub put: bool,
 }
 
+/// Contact while a hand draws the nut clear of the exposed bolt. It
+/// continues with the same twist in the world, where it can already hit
+/// the flange. The hand can only pull as hard as its grip.
+struct Taking {
+    slot: Slot,
+    way: V,
+    start: V,
+    left: f64,
+}
+impl Taking {
+    fn draw(&mut self, nut: &Body, stand: &Body, dt: f64, speed: f64, grip: f64, arm: f64) -> Push {
+        let h = self.left.min(dt);
+        self.left -= h;
+        let turn = Q::from_array(stand.turn);
+        let away = turn * self.way;
+        let at = V::from_array(nut.at.relative_to(stand.at));
+        // The fingers can follow a nut for about two widths. A nut
+        // flung beyond their reach no longer feels a pull or braking.
+        if at.distance(turn * self.start) > 4. * arm {
+            self.left = 0.;
+            return Push {
+                axes: nut.at.chart,
+                six: [0.; 6],
+            };
+        }
+        let v = first(&nut.twist) - speed_at(&stand.twist, at);
+        let inverse = nut.mobility[0][0].max(1e-9);
+        let pull = ((speed - v.dot(away)) / inverse).clamp(0., grip * h);
+        // Friction on the flats takes spin out through the hand. Bound
+        // the impulse by the available grip and by what would stop it.
+        let spin = last(&nut.twist) - last(&stand.twist);
+        let axis = spin.normalize_or_zero();
+        let inverse = axis.dot(last(&times(&nut.mobility, &six(V::ZERO, axis))));
+        let drag = (spin.length() / inverse.max(1e-9)).min(grip * arm * h);
+        Push {
+            axes: nut.at.chart,
+            six: six(away * pull, -axis * drag),
+        }
+    }
+}
+
 /// The work on one bench. It lives in a port of the world.
 pub struct Bench {
     pub kind: Exhibit,
@@ -45,6 +86,7 @@ pub struct Bench {
     pub nut: usize,
     pub tool: usize,
     hands: Hands,
+    taking: Option<Taking>,
     tuning: Tuning,
     /// Force of the arm now, N. It takes a while to pull hard.
     force: f64,
@@ -94,6 +136,7 @@ impl Bench {
             nut: 0,
             tool: 1,
             hands: Hands::default(),
+            taking: None,
             tuning: kind.tuning(),
             force: 0.,
             reach: [0, 1, 2, 3].map(|k| Reach::new(kind.rack(k))),
@@ -110,27 +153,10 @@ impl Bench {
         all.rubs(to.rub);
         all.fingers = [to.hand.grip, to.hand.spin];
         all.draw = to.hand.draw;
-        if let Some(Tool::Driver(d)) = all.held.as_mut().map(|h| &mut h.tool) {
-            d.rate = to.driver.blows;
-            d.hammer = to.driver.hammer;
-            d.anvil = to.driver.anvil;
-            d.stiff = to.driver.stiff;
-            d.jumps = to.driver.jumps;
-        }
+        all.tune_driver(&to.driver);
         self.on.max_lag = to.driver.max_lag;
         self.on.fall_pace = to.driver.fall_pace;
         self.tuning = to.clone();
-    }
-    fn held(&self) -> Tool {
-        let mut tool = self.kind.tools()[self.tool].1;
-        if let Tool::Driver(d) = &mut tool {
-            d.rate = self.tuning.driver.blows;
-            d.hammer = self.tuning.driver.hammer;
-            d.anvil = self.tuning.driver.anvil;
-            d.stiff = self.tuning.driver.stiff;
-            d.jumps = self.tuning.driver.jumps;
-        }
-        tool
     }
     /// The hands do their part of a tick.
     fn work(&mut self, dt: f64) {
@@ -315,10 +341,10 @@ impl Bench {
             _ if now < wants && near => {
                 if now == Stage::Out {
                     let (at, way) = self.aim(k);
-                    let tool = match self.kind.tools()[k].1 {
-                        Tool::Driver(d) => Tool::Driver(d.at(self.tuning.driver.blows)),
-                        tool => tool,
-                    };
+                    let mut tool = self.kind.tools()[k].1;
+                    if let Tool::Driver(d) = &mut tool {
+                        *d = crate::Driver::configured(d.wide, &self.tuning.driver);
+                    }
                     self.on.all.bring(tool, self.nut, at, way);
                     self.most = 0.;
                 }
@@ -404,6 +430,7 @@ impl Bench {
             reach.stage == wants && reach.spot == self.spot(k) && (!out || reach.nut == self.nut)
         };
         self.hands == none
+            && self.taking.is_none()
             && !self.puts
             && self.on.all.is_asleep()
             && !self.on.is_landing()
@@ -420,18 +447,14 @@ impl Bench {
     pub fn gauges(&self) -> Vec<(&'static str, String)> {
         let all = &self.on.all;
         let pull = all.tension(self.nut);
-        let joint = &all.nuts[self.nut].joint;
-        let torque = match (self.held(), all.tool()) {
-            // What a torque wrench would say, since blows are too short to read.
-            (Tool::Driver(_), _) => pull.max(0.) * joint.arms().iter().sum::<f64>() + 0.,
-            (_, Some(_)) => all.torque().abs(),
-            _ => self.most,
-        };
+        // A loaded bolt can have no wrench on it at all. Peak contact
+        // torque includes the short blows that a driver transmits.
+        let torque = self.most.max(all.torque().abs());
         let whole = if all.is_bare() {
             "off".into()
         } else {
             match (self.kind, all.gasket()) {
-                (Exhibit::Flange, Some(bed)) => format!("{:.0} bar", tight(bed.weakest()) * 1e-5),
+                (Exhibit::Flange, Some(bed)) => format!("{:.1} MPa", bed.weakest() * 1e-6),
                 _ => {
                     let at = all.all.parts[all.plate].at;
                     format!("{:.2} mm", at.x.hypot(at.z) * 1e3)
@@ -440,25 +463,18 @@ impl Bench {
         };
         vec![
             ("Pull", format!("{:.1} kN", pull.max(0.) * 1e-3 + 0.)),
-            ("Torque", format!("{torque:.0} N m")),
+            ("Peak torque", format!("{torque:.0} N m")),
             (
                 if self.kind == Exhibit::Wheel {
                     "Off centre"
                 } else {
-                    "Tight to"
+                    "Min stress"
                 },
                 whole,
             ),
         ]
     }
 }
-/// The pressure up to which a fibre sheet pressed like this stays tight, Pa:
-/// it wants to be seated with 11 MPa, and then twice the pressure inside
-/// (ASME VIII, appendix 2, compressed fibre, from memory).
-fn tight(press: f64) -> f64 {
-    if press < 11e6 { 0. } else { 0.5 * press }
-}
-
 /// Something to draw: a place in [`crate::shapes()`], and where it is.
 #[derive(Clone, Copy, Debug)]
 pub struct Piece {
@@ -488,6 +504,8 @@ pub struct Worker {
     pub heading: f64,
     /// Left and right hands.
     pub hands: [Option<Grip>; 2],
+    /// Horizontal pull/push force the hands exert on the tool in world `[x, z]`, N.
+    pub pull: [f64; 2],
 }
 
 /// A bench in a world.
@@ -562,6 +580,29 @@ impl Works {
                     return Next::Sleep;
                 };
                 let mut bench = io.write(&bench);
+                if let Some(mut take) = bench.taking.take()
+                    && bench.hands.there
+                    && let Some(nut) = io.read(&bodies).last(take.slot).map(|b| b[0])
+                {
+                    let hand = &bench.tuning.hand;
+                    let speed = if bench.kind == Exhibit::Flange {
+                        hand.aside
+                    } else {
+                        hand.carries
+                    };
+                    let push = take.draw(
+                        &nut,
+                        &body,
+                        over.dt(),
+                        speed,
+                        hand.draw,
+                        0.5 * bench.kind.joint().flats,
+                    );
+                    io.give(&pushes).give(take.slot, 0, push, over);
+                    if take.left > 0. {
+                        bench.taking = Some(take);
+                    }
+                }
                 bench.work(over.dt());
                 let down = io.read(&gravity).at(body.at, 0., over.from);
                 let down = V::from_array(down);
@@ -750,12 +791,7 @@ impl Works {
                 let on = &self.bench(world).on;
                 let (place, axes) = (on.place(&body, part.at, part.turn), on.base(&body).1);
                 let arm = V::from_array(place.0.relative_to(body.at));
-                let mut speed = speed_at(&body.twist, arm) + axes * part.speed();
-                if loose.nut.is_some() && self.kind == Exhibit::Flange {
-                    // The hand takes it off the bolt and drops it beside the
-                    // flange. Left alone it would lie on the hole.
-                    speed += axes * part.at.with_y(0.).normalize_or_zero() * self.tuning.hand.aside;
-                }
+                let speed = speed_at(&body.twist, arm) + axes * part.speed();
                 let spin = last(&body.twist) + axes * part.spin();
                 (self.bench(world).thing(&loose), place, [speed, spin])
             };
@@ -765,11 +801,29 @@ impl Works {
                 at,
                 turn: turn.to_array(),
             };
-            // An engine for crates cannot follow what a driver flings away.
-            let spin = spin.clamp_length_max(60.);
             let slot = self
                 .bodies
                 .throw(world, solid, pose, speed.to_array(), spin.to_array());
+            // Only a nut actually taken off by the operator gets a pull.
+            // A failed bolt and a nut shaken loose fall unaided.
+            if loose.held && !loose.stub {
+                let mut bench = world.graph_mut().edit(&self.bench);
+                if bench.hands.there && bench.hands.turn < 0. && loose.nut == Some(bench.nut) {
+                    let out = if self.kind == Exhibit::Flange {
+                        part.at.with_y(0.).normalize_or_zero()
+                    } else {
+                        V::Y
+                    };
+                    let way = bench.on.own.1 * out;
+                    let start = bench.on.own.0 + bench.on.own.1 * part.at;
+                    bench.taking = Some(Taking {
+                        slot,
+                        way,
+                        start,
+                        left: 0.10,
+                    });
+                }
+            }
             self.thrown.push((slot, plate, thing.shape(self.kind)));
         }
         while self.thrown.iter().filter(|t| !t.1).count() > LITTER {
@@ -896,9 +950,11 @@ impl Works {
                 stands,
                 heading,
                 hands,
+                pull: [0.; 2],
             });
         }
 
+        let mut pull = [0.; 2];
         let k = bench.tool;
         let tools = bench.tools_at();
         match self.kind.tools()[k].1 {
@@ -925,6 +981,46 @@ impl Works {
                 if bench.reach[k].stage > Stage::Rack || bench.is_out(k) {
                     let (_, t_at, t_turn) = tools[k - 1];
                     let (w_at, w_turn) = to_world(t_at, t_turn);
+                    let two_hands = k == 2 || bench.hands.hard;
+                    // Torque about the bolt axis produces a tangential hand force along +X of
+                    // the spanner; step around and brace opposite it when pulling hard.
+                    let torque = all.torque();
+                    let lever = (0.85 * s.length).max(0.2);
+                    let force_n = torque / lever;
+                    let effort = (force_n.abs() / 450.).clamp(0., 1.);
+                    let push_world = w_turn * (V::X * force_n);
+                    if bench.is_out(k) && two_hands && effort > 0.02 {
+                        let push_stand = (bench.on.own.1 * (t_turn * V::X) * force_n).with_y(0.);
+                        let horiz_effort = (push_stand.length() / 450.).clamp(0., 1.);
+                        let push_local = push_stand.normalize_or_zero();
+                        match self.kind {
+                            Exhibit::Flange => {
+                                let a = self.kind.angle(active);
+                                let out = V::new(a.sin(), 0., a.cos());
+                                let left = V::new(-out.z, 0., out.x);
+                                let base = out * 0.52 + left * 0.18;
+                                let grip_local =
+                                    (t_at + t_turn * V::new(0., 0., 0.45 * s.length)).with_y(0.);
+                                let follow = grip_local.normalize_or(out);
+                                let brace = follow * 0.56 - push_local * (0.26 * horiz_effort);
+                                let mix = 0.25 + 0.75 * horiz_effort;
+                                let mut spot = base.lerp(brace, mix);
+                                let r = spot.length().clamp(0.52, 0.72);
+                                spot = spot.normalize_or(out) * r;
+                                stands = stand_pos(spot);
+                            }
+                            Exhibit::Wheel => {
+                                let spot = V::new(
+                                    -0.08 - push_local.x * (0.22 * horiz_effort),
+                                    0.,
+                                    0.68 + 0.10 * effort,
+                                );
+                                stands = stand_pos(spot);
+                            }
+                        }
+                        to_bench = face_target.relative_to(stands);
+                        heading = to_bench[0].atan2(to_bench[2]);
+                    }
                     // Handle runs along +Z at y = s.lift from -0.35*length to 0.71*length.
                     // Keep grips on the shaft within horizontal reach of the torso and avoid
                     // crossing the left and right arms as the spanner sweeps around the nut.
@@ -967,7 +1063,6 @@ impl Works {
                     let gap = (0.18 * s.length).min(0.11);
                     let inner_z = clamp_z((outer_z - gap).max(z_lo));
                     let left_axis = Q::from_rotation_y(heading) * V::X;
-                    let two_hands = k == 2 || bench.hands.hard;
                     // Place the leftward hand at whichever station lies further left so arms never cross.
                     let (left_z, right_z) = if two_hands && shaft_dir.dot(left_axis) > 0. {
                         (outer_z, inner_z)
@@ -980,6 +1075,7 @@ impl Works {
                     let r_rel = r_at.relative_to(stands);
                     if r_rel[1] > 0.45 && r_rel[0].hypot(r_rel[2]) < 0.64 {
                         hands[1] = Some(grip_on(r_at, palm_down, handle_dir, 1, 1.));
+                        pull = [push_world.x, push_world.z];
                         if two_hands {
                             let l_at = shaft_origin.translated((shaft_dir * left_z).to_array());
                             let l_rel = l_at.relative_to(stands);
@@ -1030,6 +1126,7 @@ impl Works {
             stands,
             heading,
             hands,
+            pull,
         })
     }
 }

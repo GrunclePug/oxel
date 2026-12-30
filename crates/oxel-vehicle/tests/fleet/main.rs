@@ -11,6 +11,8 @@ use oxel_vehicle::{
     tuning::Tuning,
 };
 use std::sync::Arc;
+mod ford;
+mod steering;
 
 /// A level plain of one material, which sums up what stands on it.
 #[derive(Default)]
@@ -1084,4 +1086,101 @@ fn the_rider_can_feed_in_the_clutch_without_traction_control() {
         assert!(!bike.fallen);
     }
     assert!(ahead(&bike) > 10.);
+}
+
+/// Gas and brake are two pedals. An automatic held by its brakes lets the engine rev up to
+/// where its converter holds it, and the car stays.
+#[test]
+fn an_engine_revs_against_the_brakes() {
+    for build in [fleet::pickup(), fleet::sedan()] {
+        let mut g = Plain::default();
+        let mut v = stands(&build, &g);
+        let idle = v.power.drive.crank;
+        let from = v.position;
+        let both = Controls {
+            throttle: 1.,
+            ..brake()
+        };
+        drive(&mut v, &mut g, TICK, 3., both);
+        let revs = v.power.drive.crank;
+        assert!(revs > 1.8 * idle, "{}: {idle} to {revs}", build.name);
+        let moved = (v.position[0] - from[0]).hypot(v.position[2] - from[2]);
+        assert!(moved < 0.5, "{}: crept {moved} m", build.name);
+    }
+}
+
+/// The pedal for the way back holds the rear axle on the move, and is the reverse gear once
+/// the car nearly stands.
+#[test]
+fn the_pedal_back_brakes_the_rear_axle_and_then_reverses() {
+    let build = fleet::pickup();
+    let mut g = Plain::default();
+    let mut v = stands(&build, &g);
+    let gas = |throttle| Controls {
+        throttle,
+        // The shaft between the axles would share the brake.
+        four_wheel_drive: false,
+        ..Controls::default()
+    };
+    drive(&mut v, &mut g, TICK, 5., gas(1.));
+    let mut all = v.clone();
+    let fast = v.speed();
+    drive(&mut v, &mut g, TICK, 1., gas(-1.));
+    let every = Controls {
+        four_wheel_drive: false,
+        ..brake()
+    };
+    drive(&mut all, &mut g, TICK, 1., every);
+    let [rear, whole] = [&v, &all].map(|v| fast - v.speed());
+    assert!(v.pressed && v.braking < 1e-9, "the front brakes stay off");
+    assert!(
+        rear > 1.5 && rear < 0.75 * whole,
+        "{rear} against {whole} m/s"
+    );
+    drive(&mut v, &mut g, TICK, 12., gas(-1.));
+    assert!(v.power.drive.gear < 0 && v.speed() > 1.);
+}
+
+#[test]
+fn an_engine_without_a_driver_stops_and_starts_again() {
+    for build in fleet::all() {
+        let mut g = Plain::default();
+        let mut v = stands(&build, &g);
+        let off = Controls {
+            engine_off: true,
+            ..brake()
+        };
+        drive(&mut v, &mut g, TICK, 5., off);
+        assert_eq!(v.power.drive.crank, 0., "{} still turns", build.name);
+        drive(&mut v, &mut g, TICK, 3., brake());
+        let d = &v.power.drive;
+        assert!(
+            d.motor.fires && d.crank > 0.6 * v.power.make.idle,
+            "{} is out",
+            build.name
+        );
+    }
+}
+
+/// A foot on the floor asks for every gear to its end. A key that is down asks for less.
+#[test]
+fn only_keys_change_gear_early() {
+    let build = fleet::pickup();
+    let most = |keys| {
+        let mut g = Plain::default();
+        let mut v = stands(&build, &g);
+        let gas = Controls {
+            throttle: 1.,
+            keys,
+            ..Controls::default()
+        };
+        let mut most = 0_f64;
+        for _ in 0..480 {
+            drive(&mut v, &mut g, TICK, TICK, gas);
+            most = most.max(v.power.drive.crank);
+        }
+        most
+    };
+    let [foot, key] = [false, true].map(most);
+    assert!(key < 0.85 * foot, "{key} against {foot} rad/s");
 }
