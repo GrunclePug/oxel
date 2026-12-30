@@ -696,4 +696,5 @@ and independent tyre/rim clearance against the authored concrete profile.
   `Domain::load_ground_at` for exact placement outside the step. The `visits` tests also bound cancelled
   requests by the larger of 256 and twice the wanted count, invalidate stale prefetches on publication
   and clear replaced scuffs with or without a cached copy. `visits::errors` records failures even before
-  reveal, keeps edited previews unresolved and retries on return without losing the first error.
+  reveal and keeps edited previews unresolved. Returning or requesting exact placement retries the
+  failed read without losing the first error, even if the player asks for placement on the same tile.

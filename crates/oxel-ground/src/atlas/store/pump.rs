@@ -189,11 +189,12 @@ impl Read {
     }
 
     // Keep the initial columns, replacement mask and weather history.
-    // Only the failed request is new, once per return to this tile.
-    fn revisit(&mut self, now: f64, writer: &Writer) -> bool {
-        if !std::mem::take(&mut self.away) || !self.report_error(writer) {
+    // A return or an explicit placement can retry just the failed request.
+    fn reset_failed(&mut self, now: f64, writer: &Writer) -> bool {
+        if !self.report_error(writer) {
             return false;
         }
+        self.away = false;
         self.sent = false;
         self.late = false;
         self.error_reported = false;
@@ -506,7 +507,7 @@ impl Atlas {
             // Physics can still need a tile after the player has left.
             if self.ids.get(&k).is_none_or(|&i| !self.patches[i].near) {
                 read.away = true;
-            } else if read.revisit(self.now, &store.writer) {
+            } else if std::mem::take(&mut read.away) && read.reset_failed(self.now, &store.writer) {
                 read.offer_active(k, &store.reads.queue);
                 store.stats.requests += 1;
             }
@@ -593,7 +594,7 @@ impl Atlas {
         let mut ready = Vec::new();
         for (&key, read) in &mut store.reads.active {
             if distance(key, centre) <= PLACE_RING {
-                read.revisit(self.now, &store.writer);
+                read.reset_failed(self.now, &store.writer);
                 ready.push(key);
             }
         }

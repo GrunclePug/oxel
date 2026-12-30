@@ -236,7 +236,7 @@ fn returning_retries_a_detached_print_read_and_keeps_new_presses() -> io::Result
 }
 
 #[test]
-fn a_placement_visit_can_restore_detail_after_a_failed_read() -> io::Result<()> {
+fn explicit_placement_retries_a_failed_read_without_leaving() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("placement");
     drop(seeded(&path, [A])?);
@@ -247,7 +247,8 @@ fn a_placement_visit_can_restore_detail_after_a_failed_read() -> io::Result<()> 
     p.data[35].layer.rut = 0.0625;
     p.touch_cell(map.serial, 35);
     map.now += REVEAL_S;
-    leave(map);
+    map.activate_around(Location::ZERO);
+    assert!(map.patches[map.ids[&A]].near);
     assert!(!store(map).complete(A));
     assert_eq!(
         map.load_exact_at(at(A)).unwrap_err().to_string(),
