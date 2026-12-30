@@ -1088,6 +1088,10 @@ impl Bubble {
         dt: f64,
     ) -> Option<Body> {
         let entry = entries.get_mut(pushed.slot)?;
+        // Its handle belongs to the bubble it is in now.
+        if entry.bubble != pushed.bubble {
+            return None;
+        }
         self.forget(pushed.slot);
         entry.slept = None;
         let body = &mut self.world.bodies[entry.handle];

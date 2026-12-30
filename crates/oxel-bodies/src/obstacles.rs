@@ -133,12 +133,22 @@ fn mul_mat3(m: [Vec3; 3], v: Vec3) -> Vec3 {
     [dot(m[0], v), dot(m[1], v), dot(m[2], v)]
 }
 
+/// The short way round from one attitude to the other, as a rotation vector.
+/// Both signs of a quaternion are the same attitude.
+fn turned(from: engine::Rotation, to: engine::Rotation) -> Vec3 {
+    let q = to * from.inverse();
+    let q = if q.w < 0. { -q } else { q };
+    q.to_scaled_axis().to_array()
+}
+
 /// Orthonormal basis of immovable support normals that oppose a push along `-normal`.
+/// One square to the push counts as well: a tyre that climbs an upright face
+/// presses it down along the face, and the floor bears that.
 fn blocked_basis(supports: &[Vec3], normal: Vec3) -> ([Vec3; 3], usize) {
     let mut basis = [[0.; 3]; 3];
     let mut count = 0;
     for &u in supports {
-        if dot(normal, u) <= 1e-6 {
+        if dot(normal, u) < -1e-6 {
             continue;
         }
         let mut v = u;
@@ -459,12 +469,7 @@ impl Obstacles for Shared {
                 (m.pos1.translation - m.pos0.translation).to_array(),
                 inv_span,
             );
-            let base_w = scale(
-                (m.pos1.rotation * m.pos0.rotation.inverse())
-                    .to_scaled_axis()
-                    .to_array(),
-                inv_span,
-            );
+            let base_w = scale(turned(m.pos0.rotation, m.pos1.rotation), inv_span);
             let com = m.origin.translated(body_pose.translation.to_array());
             let rel_com = com.relative_to(hub);
             let pad = reach + m.reach;
@@ -592,6 +597,34 @@ mod tests {
         };
         let (_, dw) = sphere.response(r_ball, &basis[..count], scale(normal, -10.));
         assert!(norm(dw) < 1e-12, "spurious sphere spin {dw:?}");
+    }
+
+    #[test]
+    fn either_sign_of_an_attitude_is_the_same_turn() {
+        let from = engine::Rotation::from_axis_angle(engine::Vector::new(0.6, 0.8, 0.), 3.1);
+        let to = engine::Rotation::from_axis_angle(engine::Vector::Z, 0.01) * from;
+        for to in [to, -to] {
+            let by = turned(from, to);
+            assert!(norm(sub(by, [0., 0., 0.01])) < 1e-9, "{by:?}");
+        }
+    }
+
+    #[test]
+    fn a_tyre_that_climbs_an_upright_face_does_not_press_the_block_into_the_floor() {
+        let block = Inertia {
+            inv_mass: 0.02,
+            axes: [X, Y, Z],
+            principal: [2.; 3],
+            inv_tensor: [[0.5, 0., 0.], [0., 0.5, 0.], [0., 0., 0.5]],
+            round: false,
+        };
+        let face = [0., 0., -1.];
+        let (basis, count) = blocked_basis(&[Y], face);
+        let (dv, dw) = block.response([0.1, 0.1, -0.3], &basis[..count], [0., -900., 2000.]);
+        assert!(dv[1].abs() < 1e-12 && dv[2] > 39., "{dv:?}");
+        assert!(dw[0].abs() < 1e-12 && dw[2].abs() < 1e-12, "{dw:?}");
+        // What it stands against on the other side does not hold it back.
+        assert_eq!(blocked_basis(&[[0., 0., 1.]], face).1, 0);
     }
 
     #[test]
