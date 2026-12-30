@@ -289,9 +289,25 @@ impl Domain {
         }
         let bed_origin = self.bed.origin;
         let map = &mut self.bed.map;
+        let cell_pitch = map.split.pitch();
         let trace = &mut self.bed.trace;
         let soil = &self.bed.soil;
         let debris = &mut self.bed.debris;
+        let part_xz_box = |p: &Prepared, reach: f64| {
+            let start = p.origin.translated(p.motion.at).relative_to(bed_origin);
+            let end = p
+                .origin
+                .translated(p.motion.after(dt).at)
+                .relative_to(bed_origin);
+            let margin = reach + cell_pitch;
+            (
+                [start[0].min(end[0]) - margin, start[2].min(end[2]) - margin],
+                [start[0].max(end[0]) + margin, start[2].max(end[2]) + margin],
+            )
+        };
+        let boxes_overlap = |a: ([f64; 2], [f64; 2]), b: ([f64; 2], [f64; 2])| {
+            a.0[0] <= b.1[0] && b.0[0] <= a.1[0] && a.0[1] <= b.1[1] && b.0[1] <= a.1[1]
+        };
         crate::workers::inside(|| {
             // Prepare every part's read-only floor grid and look scans in parallel
             // before any mutable bed exchange.
@@ -320,6 +336,7 @@ impl Domain {
                 let (first_prep, rest_prep) = prepared.split_first().expect("nonempty items");
                 let (first_dip, rest_dips) = dips.split_first_mut().expect("nonempty items");
                 let mut opened = Vec::new();
+                let mut touched_boxes: Vec<([f64; 2], [f64; 2])> = Vec::new();
                 if let (Some(p), Some(d)) = (first_prep, first_dip.take()) {
                     let mut bed = Reach::with_opened(
                         map,
@@ -331,7 +348,10 @@ impl Domain {
                         true,
                         std::mem::take(&mut opened),
                     );
-                    finish_dip(&mut first_item.0.coat, &p.motion, &mut bed, dt, d);
+                    let exchanged = finish_dip(&mut first_item.0.coat, &p.motion, &mut bed, dt, d);
+                    if exchanged != oxel_coat::Dipped::default() {
+                        touched_boxes.push(part_xz_box(p, first_item.0.coat.surface().reach));
+                    }
                     opened = bed.into_opened();
                 }
                 // Part 0's airborne hits & dust only touch `debris`, while parts 1..N's
@@ -388,7 +408,11 @@ impl Domain {
                             .zip(rest_prep)
                             .zip(rest_dips.iter_mut())
                         {
-                            if let (Some(p), Some(d)) = (prep, dip_prep.take()) {
+                            if let (Some(p), Some(mut d)) = (prep, dip_prep.take()) {
+                                let this_box = part_xz_box(p, worn.coat.surface().reach);
+                                if touched_boxes.iter().any(|&b| boxes_overlap(this_box, b)) {
+                                    d.rescan();
+                                }
                                 let mut bed = Reach::with_opened(
                                     map,
                                     trace,
@@ -399,7 +423,11 @@ impl Domain {
                                     true,
                                     std::mem::take(&mut opened),
                                 );
-                                finish_dip(&mut worn.coat, &p.motion, &mut bed, dt, d);
+                                let exchanged =
+                                    finish_dip(&mut worn.coat, &p.motion, &mut bed, dt, d);
+                                if exchanged != oxel_coat::Dipped::default() {
+                                    touched_boxes.push(this_box);
+                                }
                                 opened = bed.into_opened();
                             }
                         }
@@ -603,17 +631,16 @@ fn stick_debris(debris: &mut Debris, coat: &mut Coat, motion: &Motion, origin: L
     let surface_reach = coat.surface().reach;
     let reach = surface_reach + PANELS;
     let spin_speed = norm(motion.spin) * surface_reach;
-    let step_parity = coat.next_stick_turn();
     debris.thrown(
         (origin.translated(motion.at), reach),
-        (motion.velocity, spin_speed, dt, step_parity),
+        (motion.velocity, spin_speed, dt),
         |piece| {
             if piece.moisture <= 0.
                 && piece.mineral_kg[2] <= 0.
                 && piece.mineral_kg[3] <= 0.
                 && piece.snow_kg <= 0.
             {
-                return ([1.; 4], 1., false);
+                return ([1.; 4], 1., None, false);
             }
             let mut at = piece.at.relative_to(origin);
             at[1] = piece.at.local[1];
@@ -644,7 +671,12 @@ fn stick_debris(debris: &mut Debris, coat: &mut Coat, motion: &Motion, origin: L
                     0.
                 }
             };
-            (std::array::from_fn(share), share(SNOW), spent)
+            (
+                std::array::from_fn(share),
+                share(SNOW),
+                Some(rest[WATER].max(0.)),
+                spent,
+            )
         },
     );
 }
@@ -1189,6 +1221,9 @@ impl Bed for Reach<'_> {
         };
         let mut came = [0.; STUFFS];
         if under.ground <= 0. {
+            if under.water <= 0. {
+                return came;
+            }
             self.change(at, |cell, area| {
                 let water = &mut cell.env.water;
                 let whole = water.depth * WATER_DENSITY * area;
@@ -1379,5 +1414,262 @@ mod tests {
                 assert_eq!(dry, all_dry);
             }
         }
+    }
+
+    #[test]
+    fn cake_rejection_preserves_upward_momentum_and_stays_spent() {
+        let mut world = Domain::new_empty(|_: [f64; 2]| crate::Column::default());
+        let mesh = oxel_coat::shapes::Mesh::block([0.04, 0.4, 0.4], 0.04);
+        let surface = std::sync::Arc::new(oxel_coat::Surface::new(
+            &mesh.corners,
+            &mesh.triangles,
+            0.02,
+        ));
+        let mut coat = Coat::new(surface, oxel_coat::Base::PAINT);
+        // Pre-coat the vertical panel past CAKE (9.2 mm) so incoming paste is rejected.
+        coat.spread(Stuff::Mud, 15., 0.5, |_| true);
+        coat.spread(Stuff::Water, 5., 1., |_| true);
+        let mut g = Grain::new([0.025, 0.0, 0.0], [-1.0, 5.0, 0.0], [0., 0., 0., 1.6e-5]);
+        g.moisture = 0.6;
+        world.bed.debris.throw(Location::ZERO, g);
+        let motion = Motion::default();
+        stick_debris(
+            &mut world.bed.debris,
+            &mut coat,
+            &motion,
+            Location::ZERO,
+            1. / 60.,
+        );
+        world
+            .bed
+            .debris
+            .thrown((Location::ZERO, 10.), ([0.; 3], 0., 1. / 60.), |_| {
+                panic!("spent grain must not be offered again")
+            });
+        let grains = world.bed.debris.cloud_grains();
+        assert_eq!(grains.len(), 1, "rejected grain must survive in flight");
+        let (grain, spent) = grains[0];
+        assert!(spent, "cake rejection must mark the grain spent");
+        assert!(
+            (grain.velocity[1] - 5.0).abs() < 1e-12,
+            "upward velocity was clamped from 5.0 to {} ({:?})",
+            grain.velocity[1],
+            grain.velocity
+        );
+    }
+
+    #[test]
+    fn cake_capped_splash_conserves_water_through_ground() {
+        let grain_water = |g: &Grain| {
+            let s: f64 = (0..4).map(|n| g.volumes[n] * BULK_DENSITY[n]).sum();
+            let p = (g.volumes.iter().sum::<f64>() - s / GRAIN_KG_M3).max(0.);
+            g.moisture * p * WATER_DENSITY
+        };
+        let mesh = oxel_coat::shapes::Mesh::block([0.2, 0.04, 0.2], 0.04);
+        let surface = std::sync::Arc::new(oxel_coat::Surface::new(
+            &mesh.corners,
+            &mesh.triangles,
+            0.02,
+        ));
+        let unit = surface.unit();
+        let target = surface
+            .spots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.area > 0. && s.out[1] > 0.99)
+            .min_by(|(_, a), (_, b)| {
+                (a.at[0] * a.at[0] + a.at[2] * a.at[2])
+                    .total_cmp(&(b.at[0] * b.at[0] + b.at[2] * b.at[2]))
+            })
+            .expect("centred top spot")
+            .0 as u32;
+        let spot_at = surface.spots[target as usize].at;
+
+        // Case 1: unsaturated paste (100 mud + 20 water steps) partially accepted by CAKE cap.
+        // Case 2: fully saturated paste (moisture = 1.0) where returned water overflows surviving pores into spray.
+        for (saturated, water_kg) in [(false, 20. * unit), (true, 0.)] {
+            let mut world = Domain::new_empty(|_: [f64; 2]| crate::Column::default());
+            let mut coat = Coat::new(surface.clone(), oxel_coat::Base::PAINT);
+            let fill_steps = 1_174_557_u32;
+            let share = (177.0_f32 / 255.0).powi(2);
+            assert_eq!(coat.put(target, Stuff::Mud, fill_steps, share), 0);
+            let mud_kg = 100. * unit;
+            let mud_vol = mud_kg / BULK_DENSITY[3];
+            let pores = (mud_vol - mud_kg / GRAIN_KG_M3).max(0.);
+            let mut g = Grain::new(
+                [
+                    f64::from(spot_at[0]),
+                    f64::from(spot_at[1]) + 0.005,
+                    f64::from(spot_at[2]),
+                ],
+                [0., -2., 0.],
+                [0., 0., 0., mud_vol],
+            );
+            g.moisture = if saturated {
+                1.
+            } else {
+                (water_kg / WATER_DENSITY / pores).clamp(0., 1.)
+            };
+            let coat_water_before = coat.by_stuff()[WATER];
+            let total_water_before =
+                coat_water_before + grain_water(&g) + world.bed.debris.water() * WATER_DENSITY;
+            world.bed.debris.throw(Location::ZERO, g);
+            let motion = Motion::default();
+            stick_debris(
+                &mut world.bed.debris,
+                &mut coat,
+                &motion,
+                Location::ZERO,
+                1. / 60.,
+            );
+            let surviving_water: f64 = world
+                .bed
+                .debris
+                .cloud_grains()
+                .iter()
+                .map(|(g, _)| grain_water(g))
+                .sum();
+            let coat_water_after = coat.by_stuff()[WATER];
+            let spray_water_after = world.bed.debris.water() * WATER_DENSITY;
+            let total_water_after = coat_water_after + surviving_water + spray_water_after;
+            assert!(
+                coat_water_after > coat_water_before && surviving_water > 0.,
+                "expected partial cake acceptance (saturated={saturated}, coat_delta={}, surviving={surviving_water})",
+                coat_water_after - coat_water_before
+            );
+            if saturated {
+                assert!(
+                    spray_water_after > 0.,
+                    "excess returned water above surviving pores must become airborne spray"
+                );
+            }
+            assert!(
+                (total_water_after - total_water_before).abs() < 1e-12,
+                "water not conserved across cake cap (saturated={saturated}): lost {:.3} steps ({:.3e} kg)",
+                (total_water_before - total_water_after) / unit,
+                total_water_before - total_water_after,
+            );
+        }
+    }
+
+    #[test]
+    fn stick_debris_checks_every_step_across_rates_and_cloud_shrink() {
+        let mesh = oxel_coat::shapes::Mesh::block([0.04, 0.4, 0.4], 0.04);
+        let surface = std::sync::Arc::new(oxel_coat::Surface::new(
+            &mesh.corners,
+            &mesh.triangles,
+            0.02,
+        ));
+        let motion = Motion::default();
+        let make_grain = |x: f64, y: f64| {
+            let mut g = Grain::new([x, y, 0.], [-10., 0., 0.], [0., 0., 0., 1e-6]);
+            g.moisture = 0.6;
+            g
+        };
+
+        // 1. Fixed rates 30, 60, 144 Hz must catch all 18 aged crossing grains identically.
+        for hz in [30usize, 60, 144] {
+            let dt = 1. / hz as f64;
+            let mut coat = Coat::new(surface.clone(), oxel_coat::Base::PAINT);
+            let mut world = Domain::new_empty(|_: [f64; 2]| crate::Column::default());
+            for i in 0..18 {
+                let y = -0.14 + (i as f64) * 0.016;
+                let x = 0.58 + (i as f64) * 0.03;
+                world.bed.debris.throw(Location::ZERO, make_grain(x, y));
+            }
+            // Age grains past dt without crossing x = 0.02 yet (now at x = 0.08 + i*0.03).
+            world.bed.debris.advance_clouds_ballistic(0.05);
+            let steps = (0.12 / dt).ceil() as usize;
+            for _ in 0..steps {
+                world.bed.debris.advance_clouds_ballistic(dt);
+                stick_debris(
+                    &mut world.bed.debris,
+                    &mut coat,
+                    &motion,
+                    Location::ZERO,
+                    dt,
+                );
+            }
+            assert_eq!(
+                world.bed.debris.soil_in_flight(),
+                0,
+                "at {hz} Hz, {} of 18 grains passed through the panel unchecked",
+                world.bed.debris.soil_in_flight(),
+            );
+        }
+
+        // 2. Cloud shrinking 17 -> 16 across a 30 Hz -> 144 Hz rate change must not drop grain 2.
+        let mut world = Domain::new_empty(|_: [f64; 2]| crate::Column::default());
+        let mut coat = Coat::new(surface, oxel_coat::Base::PAINT);
+        for i in 0..17 {
+            let x = if i < 2 { 0.65 } else { 5.0 };
+            let y = if i == 0 {
+                -0.05
+            } else if i == 1 {
+                0.05
+            } else {
+                0.0
+            };
+            world.bed.debris.throw(Location::ZERO, make_grain(x, y));
+        }
+        world.bed.debris.advance_clouds_ballistic(0.05);
+        world.bed.debris.advance_clouds_ballistic(1. / 30.);
+        stick_debris(
+            &mut world.bed.debris,
+            &mut coat,
+            &motion,
+            Location::ZERO,
+            1. / 30.,
+        );
+        world.bed.debris.advance_clouds_ballistic(1. / 144.);
+        stick_debris(
+            &mut world.bed.debris,
+            &mut coat,
+            &motion,
+            Location::ZERO,
+            1. / 144.,
+        );
+        assert_eq!(
+            world.bed.debris.soil_in_flight(),
+            15,
+            "both crossing grains must stick across 17->16 shrink and 30->144 Hz change (left={})",
+            world.bed.debris.soil_in_flight(),
+        );
+    }
+
+    #[test]
+    fn overlapping_parts_in_wear_many_see_waterline_drop_from_earlier_part() {
+        let mut world = Domain::new_box(
+            |_: [f64; 2]| crate::Column {
+                water_level: Some(0.10),
+                ..Default::default()
+            },
+            [[-1., -1.], [1., 1.]],
+        );
+        let mesh = oxel_coat::shapes::Mesh::block([0.04, 0.02, 0.04], 0.04);
+        let surface = std::sync::Arc::new(oxel_coat::Surface::new(
+            &mesh.corners,
+            &mesh.triangles,
+            0.02,
+        ));
+        let mut part0 = crate::Worn::new(Coat::new(surface.clone(), oxel_coat::Base::PAINT));
+        let mut part1 = crate::Worn::new(Coat::new(surface, oxel_coat::Base::PAINT));
+        let loc0 = Location::new(0.07, 0.10 + 0.01 - 0.005, 0.07);
+        let loc1 = Location::new(0.07, 0.10 + 0.01 - 2e-6, 0.07);
+        let q = [0., 0., 0., 1.];
+        world.wear_many(
+            &mut [(&mut part0, loc0, q), (&mut part1, loc1, q)],
+            1. / 60.,
+        );
+        assert!(
+            part0.coat.by_stuff()[WATER] > 0.,
+            "first part immersed 5 mm must draw water"
+        );
+        assert_eq!(
+            part1.coat.by_stuff()[WATER],
+            0.,
+            "second part now above the lowered waterline must not draw a film (got {:.3e} kg)",
+            part1.coat.by_stuff()[WATER],
+        );
     }
 }

@@ -61,8 +61,6 @@ params! {
         pub tip_taper: f64 = 0.12, "pinna tip taper width" [0.06..=0.35, "", 0.01];
         /// Pinna card width cap relative to inter-pinna spacing (keeps ~50% open air).
         pub pinna_gap_scale: f64 = 1.72, "pinna spacing width ratio" [0.8..=2.4, "", 0.05];
-        /// Root tuck of each pinna into the central rachis as a share of pinna length.
-        pub root_tuck: f64 = 0.018, "pinna rachis tuck" [0.0..=0.06, "", 0.002];
         /// Downward arch of each individual 3D pinna tip as a share of its length.
         pub pinna_arch_droop: f64 = 0.19, "3D pinna droop" [0.0..=0.40, "", 0.02];
         /// Initial upward lift of each 3D pinna leaving the rachis, rad.
@@ -237,12 +235,14 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
     let colour = rgb_sum.map(|c| c / count_f);
 
     let mut corners = Vec::new();
-    // Collect triangle indices in 4 rank buckets so final `indices` is sorted by ascending rank.
-    let mut tiers: [Vec<u16>; 4] = Default::default();
+    // Keep all 3 scattered fronds intact at rank 0: `crowd_floor.wgsl` shrinks `rank > 0`
+    // vertices toward their 2D ground foot `(foot.x, 0, foot.y)`, so per-pinna ranks detach
+    // leaflets from a rank-0 stem while per-frond ranks collapse a 3-frond clump to 1 frond
+    // at 60 m. Clump-level `floor_keeps` smoothly thins whole bracken clumps from 45 to 205 m.
+    let mut indices = Vec::new();
     let mut radius = 0_f32;
     let mut high = 0_f32;
 
-    let rank_table = [0_f32, 0.25, 0.5, 0.5 + 0.25];
     let burial = cfg.foot_burial as f32;
     let sway_scale = cfg.sway_scale as f32;
     let foot_open = cfg.foot_open as f32;
@@ -258,7 +258,6 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
     let pinna_taper_aspect = cfg.pinna_taper_aspect as f32;
     let tip_taper = cfg.tip_taper as f32;
     let pinna_gap_scale = cfg.pinna_gap_scale as f32;
-    let root_tuck = cfg.root_tuck as f32;
     let pinna_droop = cfg.pinna_arch_droop as f32;
     let pinna_lift = cfg.pinna_base_lift as f32;
     let pinna_roll = cfg.pinna_roll as f32;
@@ -291,13 +290,14 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
 
         let s_knee = (frond.stipe / frond.length.max(0.1)).clamp(0.25, 0.5);
         let blade_m = (frond.length - frond.stipe).max(0.25);
+        let frond_rank = 0_f32;
         let base_tone = match f_idx {
             0 => 112u8,
             1 => 176u8,
             _ => 228u8,
         };
 
-        // 1. Bare upright 3-sided woody stalk from ground up to the blade knee (6 triangles, rank 0).
+        // 1. Bare upright 3-sided woody stalk from ground up to the blade knee (6 triangles).
         let stipe_base = (corners.len() / VERTEX) as u16;
         for ring in 0..2usize {
             let t = ring as f32;
@@ -319,7 +319,7 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
                 push_vertex(
                     &mut corners,
                     wp,
-                    rank_table[0],
+                    frond_rank,
                     foot,
                     quad_uv(3, u_loc, v_loc),
                     norm_world(dir),
@@ -334,7 +334,7 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
             let r0 = stipe_base;
             let r1 = stipe_base + 4;
             let next = side + 1;
-            tiers[0].extend_from_slice(&[
+            indices.extend_from_slice(&[
                 r0 + side,
                 r0 + next,
                 r1 + next,
@@ -344,8 +344,14 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
             ]);
         }
 
-        // 2. Slender tapering central rachis along the horizontal blade (4 triangles, rank 0).
+        // 2. Slender tapering central rachis along the horizontal blade (4 triangles).
+        // Record the exact drawn rachis stations so every pinna and the apex anchor directly
+        // on the drawn chord with matching wind bend.
         let rachis_base = (corners.len() / VERTEX) as u16;
+        let mut rachis_pos = [Vec3::ZERO; 3];
+        let mut rachis_up = [Vec3::Y; 3];
+        let mut rachis_right = [Vec3::X; 3];
+        let mut rachis_bend = [0_f32; 3];
         for seg in 0..3usize {
             let t = seg as f32 * 0.5;
             let s = s_knee + (1. - s_knee) * t;
@@ -353,6 +359,10 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
             let hw = (r_raw * stipe_boost).max(0.001);
             let bend = sway_scale * s * s.sqrt();
             let open = 0.5 + 0.5 * t;
+            rachis_pos[seg] = pos;
+            rachis_up[seg] = up;
+            rachis_right[seg] = right;
+            rachis_bend[seg] = bend;
             for side in [-1_f32, 1_f32] {
                 let wp = to_world(pos + right * (side * hw), extra_y);
                 radius = radius.max(wp.x.hypot(wp.z));
@@ -361,7 +371,7 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
                 push_vertex(
                     &mut corners,
                     wp,
-                    rank_table[0],
+                    frond_rank,
                     foot,
                     quad_uv(3, u_loc, stipe_v0),
                     norm_world(up),
@@ -375,8 +385,24 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
         for seg in 0..2u16 {
             let r0 = rachis_base + seg * 2;
             let r1 = r0 + 2;
-            tiers[0].extend_from_slice(&[r0, r1 + 1, r0 + 1, r0, r1, r1 + 1]);
+            indices.extend_from_slice(&[r0, r1 + 1, r0 + 1, r0, r1, r1 + 1]);
         }
+        let rachis_at = |along: f32| -> (Vec3, Vec3, Vec3, Vec3, f32) {
+            let u_blade = ((along - s_knee) / (1. - s_knee)).clamp(0., 1.);
+            let (a, b, w) = if u_blade <= 0.5 {
+                (0, 1, 2. * u_blade)
+            } else {
+                (1, 2, 2. * (u_blade - 0.5))
+            };
+            let pos = rachis_pos[a].lerp(rachis_pos[b], w);
+            let tan = (rachis_pos[b] - rachis_pos[a]).normalize_or(Vec3::Z);
+            let up = rachis_up[a].lerp(rachis_up[b], w).normalize_or(Vec3::Y);
+            let right = rachis_right[a]
+                .lerp(rachis_right[b], w)
+                .normalize_or(Vec3::X);
+            let bend = rachis_bend[a] + (rachis_bend[b] - rachis_bend[a]) * w;
+            (pos, tan, up, right, bend)
+        };
 
         // 3. Measure actual pinna positions and spans from `frond.pinnules` (10 pairs).
         let max_pinna = frond
@@ -415,13 +441,6 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
         // 4. Individual 3D drooping, turned, tapered pinna strips (10 pairs = 20 strips per frond).
         // Lowest 3 pairs: 2 segments (4 tris) each; upper 7 pairs: 1 tapered segment (2 tris) each.
         for pair in 0..n_pairs {
-            let tier = match pair {
-                0 | 2 | 5 => 0usize,
-                1 | 4 => 1usize,
-                3 | 6 | 8 => 2usize,
-                _ => 3usize,
-            };
-            let rank = rank_table[tier];
             let v_frac = pair as f32 / n_pairs as f32;
             let along = pair_along[pair];
             let next_along = if pair + 1 < n_pairs {
@@ -430,7 +449,7 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
                 1.
             };
             let gap_m = ((next_along - along) * frond.length).max(0.01 * 2.);
-            let (anchor, rachis_tan, rachis_up, rachis_right, _) = stalk_at(&frond.stalk, along);
+            let (anchor, rachis_tan, rachis_up, rachis_right, stem_bend) = rachis_at(along);
 
             // Lowest pair is the largest, broadest tripinnate wing (gives bracken its triangle).
             let len_boost = if pair == 0 { basal_len_boost } else { 1. };
@@ -509,7 +528,7 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
                     // across both trapezoid triangles while cutting ~44% of empty cutout overdraw.
                     let w_scale = 1. - (1. - tip_taper) * u;
                     let droop_y = pinna_droop * j_dr * plen * u * u;
-                    let along_dist = (u - root_tuck * (1. - u)) * plen;
+                    let along_dist = u * plen;
                     let center = anchor + base_dir * along_dist - rachis_up * droop_y;
                     let slope_t =
                         (base_dir - rachis_up * (2. * pinna_droop * j_dr * u)).normalize();
@@ -519,7 +538,7 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
                     } else {
                         row_n
                     };
-                    let bend = sway_scale * (along + 0.25 * u * (1. - along)).clamp(0., 1.);
+                    let bend = (stem_bend + 0.25 * u * (sway_scale - stem_bend)).clamp(0., 1.);
                     let open = (1. - 0.25) + 0.25 * (0.5 * v_frac + 0.5 * u);
                     let v_loc = v_bot - u * (v_bot - pad);
                     for col in [-1_f32, 1_f32] {
@@ -530,7 +549,7 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
                         push_vertex(
                             &mut corners,
                             wp,
-                            rank,
+                            frond_rank,
                             foot,
                             quad_uv(quad, u_loc, v_loc),
                             norm_world(row_n),
@@ -544,15 +563,15 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
                 for row in 0..segs as u16 {
                     let r0 = base_v + row * 2;
                     let r1 = r0 + 2;
-                    tiers[tier].extend_from_slice(&[r0, r1 + 1, r0 + 1, r0, r1, r1 + 1]);
+                    indices.extend_from_slice(&[r0, r1 + 1, r0 + 1, r0, r1, r1 + 1]);
                 }
             }
         }
 
-        // 5. Tapered apical frond tip (2 triangles, rank 0) sampling quadrant 3's upper pinna tip.
+        // 5. Tapered apical frond tip (2 triangles) attached directly to the drawn rachis.
         let apex_len = blade_m * cfg.apex_len_share as f32;
         let apex_hw = 0.5 * apex_len * cfg.apex_aspect as f32;
-        let (apex_anchor, apex_tan, apex_up, apex_right, _) = stalk_at(&frond.stalk, 1. - 0.1);
+        let (apex_anchor, apex_tan, apex_up, apex_right, apex_bend) = rachis_at(1. - 0.1);
         let apex_base = (corners.len() / VERTEX) as u16;
         for row in 0..2usize {
             let u = row as f32;
@@ -562,6 +581,7 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
             let slope_t = (apex_tan - apex_up * (2. * pinna_droop * u)).normalize();
             let row_n = slope_t.cross(apex_right).normalize_or(apex_up);
             let row_n = if row_n.y < 0. { -row_n } else { row_n };
+            let bend = (apex_bend + u * (sway_scale - apex_bend)).clamp(0., 1.);
             let v_loc = apex_bot - u * (apex_bot - pad);
             for col in [-1_f32, 1_f32] {
                 let wp = to_world(center + apex_right * (col * apex_hw * w_scale), extra_y);
@@ -571,18 +591,18 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
                 push_vertex(
                     &mut corners,
                     wp,
-                    rank_table[0],
+                    frond_rank,
                     foot,
                     quad_uv(3, u_loc, v_loc),
                     norm_world(row_n),
                     yaw,
-                    sway_scale,
+                    bend,
                     1.,
                     base_tone.saturating_add(16),
                 );
             }
         }
-        tiers[0].extend_from_slice(&[
+        indices.extend_from_slice(&[
             apex_base,
             apex_base + 3,
             apex_base + 1,
@@ -592,38 +612,31 @@ pub fn clump() -> (Look, Vec<u8>, Vec<u16>) {
         ]);
     }
 
-    // Concatenate rank tiers in ascending order so each LOD cut is a strict prefix.
-    let mut indices = Vec::with_capacity(tiers.iter().map(Vec::len).sum());
-    let mut cut_counts = [0u32; 4];
-    for (i, bucket) in tiers.iter().enumerate() {
-        indices.extend_from_slice(bucket);
-        cut_counts[3 - i] = indices.len() as u32;
-    }
-
+    let count = indices.len() as u32;
     let cuts = vec![
         Cut {
             first: 0,
-            count: cut_counts[0],
+            count,
             base: 0,
             until: 1.,
         },
         Cut {
             first: 0,
-            count: cut_counts[1],
-            base: 0,
-            until: 0.5 + 0.25 - 0.01,
-        },
-        Cut {
-            first: 0,
-            count: cut_counts[2],
+            count,
             base: 0,
             until: 0.5 - 0.01,
         },
         Cut {
             first: 0,
-            count: cut_counts[3],
+            count,
             base: 0,
             until: 0.25 - 0.01,
+        },
+        Cut {
+            first: 0,
+            count,
+            base: 0,
+            until: 0.1,
         },
     ];
 

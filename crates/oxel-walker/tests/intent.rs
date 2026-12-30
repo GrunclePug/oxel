@@ -528,3 +528,34 @@ fn preparing_the_step_does_not_slow_the_controls() {
         }
     }
 }
+
+/// Somebody who runs in a circle turns along with it, however quickly the
+/// direction goes round and at whatever rate it is asked.
+#[test]
+fn a_direction_that_keeps_turning_takes_the_hips_along() {
+    for quick in [2., 4., 6.5] {
+        let turned = RATES.map(|hz| {
+            let mut t = Trial::new(hz);
+            t.run_in();
+            let (mut was, mut turned) = (t.who.yaw(), 0.);
+            for i in 1..=hz {
+                let to = quick * f64::from(i) / f64::from(hz);
+                t.who.intent = Intent {
+                    go: [to.sin(), to.cos()],
+                    ..run()
+                };
+                t.step();
+                turned += delta(t.who.yaw(), was);
+                was = t.who.yaw();
+            }
+            turned
+        });
+        eprintln!("{quick} rad/s: {turned:?} rad after one second");
+        for by in turned {
+            assert!(
+                by > 1.5 && (by - turned[1]).abs() < 0.15,
+                "{quick} rad/s: {turned:?}"
+            );
+        }
+    }
+}

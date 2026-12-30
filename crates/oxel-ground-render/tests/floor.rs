@@ -1549,3 +1549,33 @@ fn loose_stones_sit_in_gravel_and_clear_when_ground_is_torn() {
         "larger boulder vanished on torn rock ({boulder_on_torn:.5})"
     );
 }
+
+/// `floor_count` iterates all 64 kind slots while `floor_kinds` only holds the active kinds
+/// (52 in the wild, 1 in small scenes), so it must only load `floor_kinds[..]` when `many > 0u`.
+#[test]
+fn floor_count_guards_kind_lookup_behind_nonempty_bin() {
+    let wgsl = include_str!("../shaders/crowd_floor.wgsl");
+    let start = wgsl
+        .find("fn floor_count()")
+        .expect("floor_count entry point must exist");
+    let body = &wgsl[start..];
+    let end = body
+        .find("\n@compute")
+        .expect("floor_count must end before the next compute entry point");
+    let fn_body = &body[..end];
+    let branch = fn_body
+        .find("if many>0u")
+        .expect("floor_count must branch on many > 0u");
+    let kind_load = fn_body
+        .find("floor_kinds[")
+        .expect("floor_count must look up floor_kinds");
+    assert!(
+        kind_load > branch,
+        "floor_count loads floor_kinds before `if many>0u`, reading past the 52-kind buffer"
+    );
+    let before_branch = &fn_body[..branch];
+    assert!(
+        !before_branch.contains("floor_kinds"),
+        "floor_count must not touch floor_kinds outside `if many>0u`"
+    );
+}

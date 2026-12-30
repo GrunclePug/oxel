@@ -424,10 +424,10 @@ fn floor_put(p:Picked) {
     var sum=0u;
     for(var i=0u;i<FLOOR_BINS;i++) {
         floor_counts.first[i]=sum;
-        let kind=floor_kinds[(i&(FLOOR_VIEW-1u))/4u];
         let many=atomicLoad(&floor_counts.many[i]);
         var draw:FloorDraw;
         if many>0u {
+            let kind=floor_kinds[(i&(FLOOR_VIEW-1u))/4u];
             let cut=floor_cuts[u32(kind.size.w)+(i&3u)];
             draw=FloorDraw(cut.count,many,cut.first,cut.base,0u);
             // Only the single lane of floor_count writes these totals.

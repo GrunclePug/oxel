@@ -788,6 +788,8 @@ impl Film {
         if self.hits.is_empty() {
             return;
         }
+        let min_r = 0.8 * pitch;
+        let max_r = 3. * pitch;
         if self.hits.len() > 1 {
             let cell = if self.hits.len() > 24 { 6. } else { 4. };
             let inv = 1. / (cell * f64::from(pitch));
@@ -801,26 +803,54 @@ impl Film {
             };
             let patches = &self.patches;
             self.hits.sort_unstable_by_key(|h| key(h, patches));
-            let mut merged = 0usize;
+            let mut kept = 1usize;
+            let mut bin_start = 0usize;
+            let mut bin_key = key(&self.hits[0], patches);
             for i in 1..self.hits.len() {
-                if key(&self.hits[merged], patches) == key(&self.hits[i], patches) {
-                    let b = self.hits[i];
-                    let a = &mut self.hits[merged];
-                    let sum = a.volume + b.volume;
-                    if sum > 0. {
-                        let w = b.volume / sum;
-                        for k in 0..3 {
-                            a.at[k] += (b.at[k] - a.at[k]) * w;
+                let b = self.hits[i];
+                let k = key(&b, patches);
+                if k != bin_key {
+                    bin_key = k;
+                    bin_start = kept;
+                    self.hits[kept] = b;
+                    kept += 1;
+                    continue;
+                }
+                let face = patches[b.patch].face;
+                let [u, v] = face.along();
+                let axis = face.axis();
+                let rb = b.half.map(|r| r.clamp(min_r, max_r));
+                let mut merged = false;
+                for a in &mut self.hits[bin_start..kept] {
+                    let ra = a.half.map(|r| r.clamp(min_r, max_r));
+                    if (a.at[u] - b.at[u]).abs() <= f64::from(ra[0] + rb[0])
+                        && (a.at[v] - b.at[v]).abs() <= f64::from(ra[1] + rb[1])
+                    {
+                        let lo_u = (a.at[u] - f64::from(ra[0])).min(b.at[u] - f64::from(rb[0]));
+                        let hi_u = (a.at[u] + f64::from(ra[0])).max(b.at[u] + f64::from(rb[0]));
+                        let lo_v = (a.at[v] - f64::from(ra[1])).min(b.at[v] - f64::from(rb[1]));
+                        let hi_v = (a.at[v] + f64::from(ra[1])).max(b.at[v] + f64::from(rb[1]));
+                        let half = [0.5 * (hi_u - lo_u), 0.5 * (hi_v - lo_v)];
+                        if half[0] <= f64::from(max_r) && half[1] <= f64::from(max_r) {
+                            a.at[u] = 0.5 * (lo_u + hi_u);
+                            a.at[v] = 0.5 * (lo_v + hi_v);
+                            let sum = a.volume + b.volume;
+                            if sum > 0. {
+                                a.at[axis] += (b.at[axis] - a.at[axis]) * (b.volume / sum);
+                            }
+                            a.volume = sum;
+                            a.half = [half[0] as f32, half[1] as f32];
+                            merged = true;
+                            break;
                         }
                     }
-                    a.volume = sum;
-                    a.half = [a.half[0].max(b.half[0]), a.half[1].max(b.half[1])];
-                } else {
-                    merged += 1;
-                    self.hits.swap(merged, i);
+                }
+                if !merged {
+                    self.hits[kept] = b;
+                    kept += 1;
                 }
             }
-            self.hits.truncate(merged + 1);
+            self.hits.truncate(kept);
         }
         for hit in self.hits.drain(..) {
             let patch = &mut self.patches[hit.patch];
@@ -834,7 +864,7 @@ impl Film {
             // Resolve the shell against the skin within a few texels. Each
             // parcel samples a local footprint of its own fan. Only a surface
             // directly visible from that side can receive it.
-            let radius = hit.half.map(|r| r.clamp(0.8 * pitch, 3. * pitch));
+            let radius = hit.half.map(|r| r.clamp(min_r, max_r));
             let center = hit.at.map(|v| v as f32);
             let reach = radius[0].hypot(radius[1]).hypot(2.5 * pitch);
             for id in surface.within(hit.at, f64::from(reach)) {
@@ -1532,5 +1562,62 @@ mod tests {
         assert!(largest(20.) < 2e-3);
         // A film of half a millimetre lets go in a blink, and one of a tenth in ten seconds.
         assert!((5. ..20.).contains(&hangs(5e-4, G)) && (0.05..0.2).contains(&hangs(1e-4, G)));
+    }
+
+    #[test]
+    fn disjoint_hits_in_same_bin_wet_their_own_spots_not_the_gap() {
+        let pitch = 0.02f32;
+        let mesh = oxel_coat::shapes::Mesh::block([0.20, 0.02, 0.20], 0.04);
+        let surface = std::sync::Arc::new(oxel_coat::Surface::new(
+            &mesh.corners,
+            &mesh.triangles,
+            f64::from(pitch),
+        ));
+        let mut coat = oxel_coat::Coat::new(surface.clone(), oxel_coat::Base::PAINT);
+        let mut film = Film::default();
+        let mut patch = Wet::new(Face {
+            panel: 0,
+            axis: 1,
+            up: true,
+        });
+        patch.wet = [[-0.1, 0.1], [-0.1, 0.1]];
+        patch.volume = 1e-4;
+        film.patches.push(patch);
+        let p = f64::from(pitch);
+        for u in [0.5 * p, 3.5 * p] {
+            film.hits.push(Impact {
+                patch: 0,
+                at: [u, 0.01, 0.5 * p],
+                half: [0.8 * pitch, 0.8 * pitch],
+                volume: 1e-5,
+            });
+        }
+        film.coat(&mut coat);
+        let max_near = |u_target: f32, tol: f32| -> f32 {
+            surface
+                .spots
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| {
+                    s.out[1] > 0.9
+                        && (s.at[2] - 0.5 * pitch).abs() < 0.75 * pitch
+                        && (s.at[0] - u_target).abs() < tol
+                })
+                .map(|(i, _)| coat.water(i as u32))
+                .fold(0., f32::max)
+        };
+        assert!(
+            max_near(0.5 * pitch, 0.75 * pitch) > 0.,
+            "first disjoint drop at 0.5 pitch must wet its footprint"
+        );
+        assert!(
+            max_near(3.5 * pitch, 0.75 * pitch) > 0.,
+            "second disjoint drop at 3.5 pitches must wet its footprint"
+        );
+        assert_eq!(
+            max_near(2.0 * pitch, 0.45 * pitch),
+            0.,
+            "dry gap at 2.0 pitches between disjoint drops must stay dry"
+        );
     }
 }
