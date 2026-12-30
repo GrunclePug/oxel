@@ -1130,3 +1130,66 @@ fn tune_clears_beaded_so_wet_pinned_reaches_higher_film() {
         coat.water(spot),
     );
 }
+
+/// Saving a coat mid-sleep and loading it must not charge fresh water added
+/// to a sibling spot on the same tile for the prior sleep interval.
+#[test]
+fn saved_sleeping_coat_does_not_charge_fresh_water_after_load() {
+    let surf = surface(&Mesh::block([0.2, 0.04, 0.2], 0.04), 0.02);
+    let mut coat = Coat::new(surf.clone(), Base::PAINT);
+    let (s0, s1) = (0..surf.tiles())
+        .find_map(|place| {
+            let mut it = (0..TEXELS)
+                .map(|i| place * TEXELS + i)
+                .filter(|&k| surf.spots[k].area > 0. && surf.spots[k].out[1] > 0.99);
+            Some((it.next()? as u32, it.next()? as u32))
+        })
+        .expect("two spots on one top tile");
+    let dt = 1. / 60.;
+    let calm = Motion::default();
+    let air = Air {
+        celsius: 15.,
+        humidity: 0.5,
+        wind: [10., 0., 0.],
+        ..Air::default()
+    };
+    let units0 = (0.040 * f64::from(surf.spots[s0 as usize].area) / surf.unit()).round() as u32;
+    assert_eq!(coat.put(s0, Stuff::Water, units0, 1.), 0);
+    let mut gone = Vec::new();
+    for _ in 0..300 {
+        coat.step(&calm, &air, dt, &mut gone);
+        if coat.is_calm(&calm, &air, dt) {
+            break;
+        }
+    }
+    assert!(
+        coat.is_calm(&calm, &air, dt),
+        "damp tile should enter calm sleep"
+    );
+    let mut slept_steps = 0usize;
+    for _ in 0..108 {
+        if !coat.is_calm(&calm, &air, dt) {
+            break;
+        }
+        coat.step(&calm, &air, dt, &mut gone);
+        slept_steps += 1;
+    }
+    assert!(
+        slept_steps >= 30,
+        "expected >= 0.5 s calm sleep (got {slept_steps} steps)"
+    );
+    let bytes = oxel_coat::state::encode(&coat).expect("encode sleeping coat");
+    let mut loaded = oxel_coat::state::decode(&bytes, surf.clone(), Base::PAINT).expect("decode");
+    let fresh = (0.001 * f64::from(surf.spots[s1 as usize].area) / surf.unit()).round() as u32;
+    assert_eq!(loaded.put(s1, Stuff::Water, fresh, 1.), 0);
+    let before = loaded.water(s1);
+    loaded.step(&calm, &air, dt, &mut gone);
+    let after = loaded.water(s1);
+    assert!(
+        before - after < 0.05e-3,
+        "fresh water on loaded coat lost {:.3} g/m² in one 1/60 s step (before={:.3}, after={:.3})",
+        (before - after) * 1e3,
+        before * 1e3,
+        after * 1e3,
+    );
+}
