@@ -1007,6 +1007,26 @@ fn bracken_pinnae_stay_attached_to_drawn_stem_at_all_distances() {
         let arm = raw - root;
         root + Vec3::new(arm.x * spread, arm.y, arm.z * spread) * left
     };
+    let in_wind = |raw: Vec3, foot: [f32; 2], bend: f32, wind: [f32; 2], tall: f32| -> Vec3 {
+        let speed = wind[0].hypot(wind[1]);
+        if speed <= 0.05 || bend <= 0. {
+            return raw;
+        }
+        let way = [wind[0] / speed, wind[1] / speed];
+        let gust = 32768_f32 / 65535_f32;
+        let blows = speed * (0.35 + 1.5 * gust);
+        let pushed = blows * blows / (blows * blows + 45.);
+        let phase = (foot[0] * 7.13 + foot[1] * 13.7).rem_euclid(1.);
+        let own_beat = std::f32::consts::TAU * (phase + 10. * 0.37);
+        let shakes = 0.10 * pushed * own_beat.sin() + 0.05 * blows.min(3.) * 0.3 * own_beat.sin();
+        let out = bend * tall * (0.75 * pushed + shakes).min(1.);
+        let side = bend * tall * 0.06 * pushed * (1.7 * own_beat).sin();
+        Vec3::new(
+            raw.x + way[0] * out - way[1] * side,
+            (raw.y - 0.5 * out * out / tall).max(0.01 * tall),
+            raw.z + way[1] * out + way[0] * side,
+        )
+    };
 
     // Group triangles into quads (pairs of triangles sharing 2 vertices) per frond foot.
     let mut fronds: std::collections::BTreeMap<[i16; 2], Vec<[Corner; 3]>> =
@@ -1032,7 +1052,7 @@ fn bracken_pinnae_stay_attached_to_drawn_stem_at_all_distances() {
         let mut rachis_segs: Vec<Seg> = Vec::new();
         let mut stem_rank: Option<f32> = None;
         for pair in tris.as_chunks::<2>().0 {
-            let mut vs = [
+            let vs = [
                 pair[0][0], pair[0][1], pair[0][2], pair[1][0], pair[1][1], pair[1][2],
             ];
             let is_rachis = vs
@@ -1041,7 +1061,6 @@ fn bracken_pinnae_stay_attached_to_drawn_stem_at_all_distances() {
             if !is_rachis {
                 continue;
             }
-            vs.sort_by(|a, b| a.bend.total_cmp(&b.bend));
             let unique: Vec<Corner> = vs.iter().copied().fold(Vec::new(), |mut acc, v| {
                 if acc.iter().all(|u: &Corner| u.pos.distance(v.pos) > 1e-4) {
                     acc.push(v);
@@ -1049,12 +1068,22 @@ fn bracken_pinnae_stay_attached_to_drawn_stem_at_all_distances() {
                 acc
             });
             assert_eq!(unique.len(), 4, "rachis segment should be a quad");
-            let a = 0.5 * (unique[0].pos + unique[1].pos);
-            let ba = 0.5 * (unique[0].bend + unique[1].bend);
+            // Pair each station's two opposite-edge vertices (nearest neighbour ~4 mm apart vs ~350 mm segment).
+            let mate = (1..4)
+                .min_by(|&i, &j| {
+                    unique[0]
+                        .pos
+                        .distance(unique[i].pos)
+                        .total_cmp(&unique[0].pos.distance(unique[j].pos))
+                })
+                .unwrap();
+            let rest: Vec<usize> = (1..4).filter(|&i| i != mate).collect();
+            let a = 0.5 * (unique[0].pos + unique[mate].pos);
+            let ba = 0.5 * (unique[0].bend + unique[mate].bend);
             let ra = unique[0].rank;
-            let b = 0.5 * (unique[2].pos + unique[3].pos);
-            let bb = 0.5 * (unique[2].bend + unique[3].bend);
-            let rb = unique[2].rank;
+            let b = 0.5 * (unique[rest[0]].pos + unique[rest[1]].pos);
+            let bb = 0.5 * (unique[rest[0]].bend + unique[rest[1]].bend);
+            let rb = unique[rest[0]].rank;
             stem_rank = Some(ra);
             rachis_segs.push(Seg {
                 a,
@@ -1155,6 +1184,29 @@ fn bracken_pinnae_stay_attached_to_drawn_stem_at_all_distances() {
                 "at 60 m pinna/apex base drifts {:.1} mm off drawn rachis",
                 far_gap * 1000.
             );
+
+            // Displaced positions under `crowd_floor.wgsl` wind sway (including quadratic vertical
+            // drop `-0.5 * out^2 / tall`) at 0, 5, and 10 m/s along both +Z and +X must keep every
+            // leaflet base welded to the displaced drawn rachis chord.
+            for speed in [0_f32, 5., 10.] {
+                for wind in [[0., speed], [speed, 0.]] {
+                    let wind_segs: Vec<Seg> = rachis_segs
+                        .iter()
+                        .map(|s| Seg {
+                            a: in_wind(s.a, foot, s.ba, wind, look.high),
+                            b: in_wind(s.b, foot, s.bb, wind, look.high),
+                            ..*s
+                        })
+                        .collect();
+                    let wind_mid = in_wind(base_mid, foot, base_bend, wind, look.high);
+                    let (wind_gap, _) = project(wind_mid, &wind_segs);
+                    assert!(
+                        wind_gap <= 0.001,
+                        "in {speed} m/s wind ({wind:?}) pinna/apex base clears drawn rachis by {:.2} mm",
+                        wind_gap * 1000.
+                    );
+                }
+            }
         }
     }
     assert!(
