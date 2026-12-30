@@ -43,6 +43,18 @@ A `Stack` may carry `data`, such as wear. Only stacks with equal data merge.
 
 An interface needs `slots` to draw, and `shift` and `swap` for dragging. What it holds at the pointer can be a container of one slot.
 
+### Filters
+
+A slot's rule is what it can take. A filter is another `Rule` on top of it that keeps the slot for less, and the game or its player can change it at any time. A furnace's ore slot takes any ore until the player locks it to copper:
+
+```rust
+furnace.set_filter(ORE_SLOT, Some(Rule::Only(vec![copper_ore])));
+```
+
+Whatever puts items in goes by the rule and the filter, `make` included. `put` and the like fill stacks that have begun, then empty slots with a filter for the item, then the other empty slots. What was in the slot before stays until something takes it out, and `arrange` leaves slots with a filter alone. `None` removes the filter.
+
+`Slot::takes` tells whether an item goes in from outside. `Slot::only` gives the one item a slot is for, if there is just one, so an interface can show a faint picture of it while the slot is empty. Loose goods have no fixed slots, so they have no filters.
+
 ## Equipment
 
 `Equipment` is a container whose slots have names. `equip` puts an item from a pack in a slot and returns what was there, and `unequip` takes it off. With `visuals`, an item's `Look` names the garments it puts on and the model it hangs from a bone. `Equipment::garments` and `Equipment::held` collect them for the renderer. See the [demo's outfit](../games/demo/src/outfit.rs).
@@ -82,4 +94,4 @@ let picked = log.watch(player, &mut pack, |pack| pack.put_some(&items, found));
 
 ## Saves
 
-Containers, equipment and tanks serialize with their rules. When a game reorders or removes items, call `renumber` on each of them while migrating older saves, with a function from old IDs to new ones.
+Containers, equipment and tanks serialize with their rules, and slots with their filters. When a game reorders or removes items, call `renumber` on each of them while migrating older saves, with a function from old IDs to new ones. A filter whose items are all gone is dropped.
