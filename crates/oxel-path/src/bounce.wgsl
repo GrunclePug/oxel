@@ -120,7 +120,7 @@ fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3
     let lake=across_water(p,way,select(hit.t,view.reach,miss),what);
     if miss {
         // Only upward sky misses also have a direct sky sample.
-        observation=select(lake.rgb*lake.w,view.diffuse*INV_PI,way.y>0.);
+        observation=select(lake.rgb*lake.w,sky_light(way),way.y>0.);
         return observation*select(1.,0.75,FULL && FILTERED && way.y>0.);
     }
     let point = p + way*hit.t;
@@ -129,14 +129,14 @@ fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3
     let start = point + n*(view.bias + 2e-4*distance(point,view.eye));
     var light = sunlight(start,n,mask(dice(key ^ 0x75d9543bu)));
     let up = hemisphere(n,sky);
-    if up.y > 0. && open(start,up,mask(dice(key ^ 0xcc312e91u))) { light += view.diffuse*INV_PI; }
+    if up.y > 0. && open(start,up,mask(dice(key ^ 0xcc312e91u))) { light += sky_light(up); }
     observation=mix(material.colour*light,lake.rgb,lake.w);
     light=cached(point,n,light);
     if FULL { light+=local_sum(start,n,what); }
     return mix(material.colour*light,lake.rgb,lake.w);
 }
 
-fn integrate(pixel:vec2i,p:vec3f,n:vec3f,seed:u32,first:u32,shade:f32)->vec3f {
+fn integrate(pixel:vec2i,p:vec3f,n:vec3f,seed:u32,first:u32,shade:f32,aperture:f32)->vec3f {
     let origin = p + (view.bias + 2e-4*distance(p,view.eye))*geometric(pixel,p,n);
     let index = u32(pixel.y)*textureDimensions(depth).x + u32(pixel.x) + seed;
     let shift = vec2f(dice(index),dice(index ^ 0x8da6b343u));
@@ -152,7 +152,7 @@ fn integrate(pixel:vec2i,p:vec3f,n:vec3f,seed:u32,first:u32,shade:f32)->vec3f {
         if FULL {
             total+=solar(origin,n,shade,sky,what)+local_sum(origin,n,what);
         }
-        total += incoming_light(origin,hemisphere(n,uv),what,key,sky);
+        total += aperture*incoming_light(origin,hemisphere(n,uv),what,key,sky);
     }
     return total/f32(min(view.samples,MOST_SAMPLES));
 }

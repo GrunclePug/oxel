@@ -101,6 +101,8 @@ struct State {
     ledger: balance::Transfer,
     recent: std::collections::VecDeque<(Key, Tile)>,
     error: Option<String>,
+    busy: bool,
+    next_due: Option<Instant>,
 }
 
 impl State {
@@ -332,13 +334,18 @@ impl Writer {
                 };
                 let air = state.air.take().filter(|_| state.error.is_none());
                 let clock = state.clock.take().filter(|_| state.error.is_none());
+                if !dirty.is_empty() || air.is_some() || clock.is_some() {
+                    state.busy = true;
+                    if self.db.capacity().is_some() {
+                        let due = Instant::now() + SLOT_INTERVAL;
+                        after = Some(due);
+                        state.next_due = Some(due);
+                    }
+                }
                 (dirty, std::mem::take(&mut state.ledger), clock, air)
             };
             dirty.sort_unstable_by_key(|(k, _)| *k);
             if !dirty.is_empty() || air.is_some() || clock.is_some() {
-                if self.db.capacity().is_some() {
-                    after = Some(Instant::now() + SLOT_INTERVAL);
-                }
                 let result = self.commit(
                     &dirty,
                     ledger,
@@ -347,8 +354,10 @@ impl Writer {
                     &mut writing,
                 );
                 let mut state = self.state.lock().expect("store lock");
+                state.busy = false;
                 if let Err(error) = result {
                     after = None;
+                    state.next_due = None;
                     state.fail(error);
                 } else {
                     for (key, tile) in &dirty {
@@ -416,6 +425,7 @@ pub(super) struct Store {
     held: KeyMap<Tile>,
     amounts: KeyMap<balance::Amounts>,
     captured: KeyMap<Revision>,
+    deferred_live: bool,
     pub(super) candidates: Vec<usize>,
     reads: pump::Reads,
     stats: Loading,
@@ -458,6 +468,8 @@ impl Store {
                 ledger: Default::default(),
                 recent: Default::default(),
                 error: None,
+                busy: false,
+                next_due: None,
             }),
         });
         let mut far = far::Index::default();
@@ -508,6 +520,7 @@ impl Store {
             held: Default::default(),
             amounts,
             captured: Default::default(),
+            deferred_live: false,
             candidates: Vec::new(),
             reads,
             stats: Loading::default(),
@@ -517,6 +530,16 @@ impl Store {
 
     pub(super) fn complete(&self, key: Key) -> bool {
         !self.reads.active.contains_key(&key)
+    }
+
+    /// Whether the background writer can start a live-only commit now without
+    /// overwriting a still-pending snapshot or waiting out `SLOT_INTERVAL`.
+    fn writer_ready(&self) -> bool {
+        let state = self.writer.state.lock().expect("store lock");
+        state.error.is_some()
+            || (!state.busy
+                && state.pending.is_empty()
+                && state.next_due.is_none_or(|due| Instant::now() >= due))
     }
 
     fn read(&self, key: Key) -> io::Result<Option<Tile>> {
@@ -805,7 +828,7 @@ impl Atlas {
             && self
                 .store
                 .as_ref()
-                .is_none_or(|s| s.staged.is_empty() && !s.air.due())
+                .is_none_or(|s| !s.deferred_live && s.staged.is_empty() && !s.air.due())
         {
             return;
         }
@@ -814,6 +837,13 @@ impl Atlas {
                 self.dormant.insert(key, archive);
             }
             return;
+        }
+        if tiles.is_empty() {
+            let store = self.store.as_mut().expect("attached");
+            if store.staged.is_empty() && !store.air.due() && !store.writer_ready() {
+                store.deferred_live = true;
+                return;
+            }
         }
         let start = std::time::Instant::now();
         let blocked = self
@@ -861,10 +891,14 @@ impl Atlas {
             }
         }
         if let Some((frame, sheets)) = measured {
+            store.deferred_live = false;
             // The neighbour receiving a retiring tile's water can still
             // be live. Publish both sheets in the same root.
             self.publish(&live, batch, frame, sheets);
         } else {
+            if moved {
+                store.deferred_live = true;
+            }
             for (key, tile) in batch {
                 store.far.put(key, tile.page.clone());
                 store.staged.insert(key, tile);
@@ -1036,6 +1070,7 @@ impl Atlas {
         self.arrive(true)?;
         let store = self.store.as_mut().expect("attached");
         store.captured.clear();
+        store.deferred_live = false;
         store.air.force();
         // A long underside can reach past the last resident tile. At
         // the barrier, merge any such mark with its actual sleeping sheet.
@@ -1850,4 +1885,176 @@ fn closing_a_busy_slot_takes_the_last_snapshot_once() {
     drop(sender);
     assert!(matches!(next_work(&rx, None, &closing), Some(Work::Dirty)));
     assert!(next_work(&rx, None, &closing).is_none());
+}
+
+#[test]
+fn busy_writer_defers_live_captures_until_ready_or_retirement() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("paced");
+    let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column {
+        water_level: Some(1.),
+        soil: [0., 0.5, 0., 0.],
+        ..Default::default()
+    }));
+    let mut map = Atlas::new(site.clone());
+    map.store = Some(Store::open(site.clone(), &path, 3, 2, 1)?);
+    let writer = map.store.as_ref().unwrap().writer.clone();
+    let gate = writer.disk.lock().unwrap();
+
+    let left = [-1, 0];
+    let right = [0, 0];
+    let slot = map.ensure(right, 0);
+    let mut donor = Patch::new(left, &site, 0);
+    let mut recipient = site.tile(right)[0];
+
+    // First live cut captures into pending because the writer is idle.
+    map.patches[slot].data[1].layer.bed -= 0.05;
+    map.patches[slot].data[1].sync();
+    map.patches[slot].touch_cell(1, 1);
+    map.sleep_tiles(vec![], true);
+    assert_eq!(map.store.as_ref().unwrap().stats.merged, 0);
+
+    // Twenty further live edits while the writer is stalled must defer rather
+    // than repeatedly cloning and overwriting pending.
+    for step in 2..=21 {
+        map.patches[slot].data[1].layer.bed -= 0.005;
+        map.patches[slot].data[1].sync();
+        map.patches[slot].touch_cell(step, 1);
+        map.sleep_tiles(vec![], true);
+    }
+    assert_eq!(map.store.as_ref().unwrap().stats.merged, 0);
+    assert!(map.store.as_ref().unwrap().deferred_live);
+
+    // Retiring a donor tile that transferred stock to the live recipient must
+    // still capture both sides immediately so they publish in one root.
+    donor.data[15].env.water.depth -= 1. / 32.;
+    donor.data[15].layer.soil[1] -= 1. / 64.;
+    donor.data[15].sync();
+    recipient.env.water.depth += 1. / 32.;
+    recipient.layer.soil[1] += 1. / 64.;
+    recipient.sync();
+    map.patches[slot].data[0] = recipient;
+    map.patches[slot].touch_cell(22, 0);
+    map.sleep_tiles(vec![(left, Archive::exact(&mut donor))], false);
+    assert!(!map.store.as_ref().unwrap().deferred_live);
+    assert_eq!(map.store.as_ref().unwrap().stats.merged, 1);
+
+    let expected_bed = map.patches[slot].data[1].layer.bed;
+    drop(gate);
+    map.store.as_ref().unwrap().flush()?;
+    let head = writer.db.head()?;
+    assert_eq!(head.version, 1);
+    let saved_left = bands::decode(&site, left, writer.db.read_cube(head.root, address(left))?)?;
+    let saved_right = bands::decode(
+        &site,
+        right,
+        writer.db.read_cube(head.root, address(right))?,
+    )?;
+    assert_eq!(
+        saved_left
+            .archive
+            .as_ref()
+            .unwrap()
+            .exact
+            .as_ref()
+            .unwrap()
+            .data[15],
+        donor.data[15]
+    );
+    assert_eq!(
+        saved_right
+            .archive
+            .as_ref()
+            .unwrap()
+            .exact
+            .as_ref()
+            .unwrap()
+            .data[0],
+        recipient
+    );
+    assert_eq!(
+        saved_right
+            .archive
+            .as_ref()
+            .unwrap()
+            .exact
+            .as_ref()
+            .unwrap()
+            .data[1]
+            .layer
+            .bed,
+        expected_bed
+    );
+
+    // A deferred edit made during a cooldown is still captured as soon as the
+    // writer becomes ready even without further movement, and at forced close.
+    {
+        let mut state = writer.state.lock().unwrap();
+        state.next_due = Some(Instant::now() + Duration::from_secs(60));
+    }
+    map.patches[slot].data[2].layer.bed -= 0.25;
+    map.patches[slot].data[2].sync();
+    map.patches[slot].touch_cell(23, 2);
+    map.sleep_tiles(vec![], true);
+    assert!(map.store.as_ref().unwrap().deferred_live);
+    // Once the cooldown expires, a non-moving tick flushes the deferred capture.
+    {
+        let mut state = writer.state.lock().unwrap();
+        state.next_due = Some(Instant::now());
+    }
+    map.sleep_tiles(vec![], false);
+    assert!(!map.store.as_ref().unwrap().deferred_live);
+    map.store.as_ref().unwrap().flush()?;
+    let after_stop = writer.db.head()?;
+    assert_eq!(after_stop.version, 2);
+    let saved_after = bands::decode(
+        &site,
+        right,
+        writer.db.read_cube(after_stop.root, address(right))?,
+    )?;
+    assert_eq!(
+        saved_after
+            .archive
+            .as_ref()
+            .unwrap()
+            .exact
+            .as_ref()
+            .unwrap()
+            .data[2]
+            .layer
+            .bed,
+        map.patches[slot].data[2].layer.bed
+    );
+
+    // Forced close during an active cooldown never loses a deferred edit.
+    {
+        let mut state = writer.state.lock().unwrap();
+        state.next_due = Some(Instant::now() + Duration::from_secs(60));
+    }
+    map.patches[slot].data[3].layer.bed -= 0.375;
+    map.patches[slot].data[3].sync();
+    map.patches[slot].touch_cell(24, 3);
+    let final_bed = map.patches[slot].data[3].layer.bed;
+    map.sleep_tiles(vec![], true);
+    assert!(map.store.as_ref().unwrap().deferred_live);
+    drop(writer);
+    map.finish_store();
+    drop(map);
+
+    let reopened = Store::open(site, &path, 3, 2, 1)?;
+    let restored = reopened.read(right)?.expect("saved before close");
+    assert_eq!(
+        restored
+            .archive
+            .as_ref()
+            .unwrap()
+            .exact
+            .as_ref()
+            .unwrap()
+            .data[3]
+            .layer
+            .bed,
+        final_bed
+    );
+    Ok(())
 }

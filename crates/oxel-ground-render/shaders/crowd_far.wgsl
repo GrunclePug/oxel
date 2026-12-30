@@ -27,6 +27,8 @@ struct FarChunk {
     count: u32,
     // Middle elevation, half-height and extra horizontal reach of crowns.
     bounds: vec4f,
+    // Worst reach from changing size, bending, dropping and limb motion.
+    motion: vec4f,
 }
 
 struct FarTree {
@@ -54,7 +56,7 @@ struct FarShape {
 struct FarCounts {
     all: atomic<u32>,
     per_shape: array<atomic<u32>, 1024>,
-    firsts: array<u32, 1024>,
+    next: atomic<u32>,
     cursor: array<atomic<u32>, 1024>,
 }
 
@@ -93,6 +95,7 @@ struct FarPrevInstance {
 @group(0) @binding(8) var<storage, read_write> far_prev_instances: array<FarPrevInstance>;
 
 var<workgroup> chunk_visible: u32;
+var<workgroup> extra: f32;
 
 @compute @workgroup_size(64)
 fn far_pick(
@@ -114,12 +117,23 @@ fn far_pick(
         let far_lim = far_view.eye_range.w + side;
         var vis = select(0u, 1u, chunk.count > 0u && d <= far_lim);
         if vis != 0u {
-            let center = vec3f(center_xz.x, chunk.bounds.x, center_xz.y);
-            let extent = vec3f(half + chunk.bounds.z,chunk.bounds.y,half + chunk.bounds.z);
-            for (var p = 0u; p < 4u; p++) {
-                let plane = far_view.sides[p];
-                if dot(plane.xyz,center) + plane.w < -dot(abs(plane.xyz),extent) {
-                    vis = 0u;
+            if chunk.motion.x < 0. {
+                extra = -1.;
+            } else {
+                let center = vec3f(center_xz.x, chunk.bounds.x, center_xz.y);
+                let sway2 = dot(far_view.wind.xy, far_view.wind.xy);
+                let wind2 = dot(far_view.wind.zw, far_view.wind.zw);
+                let w2 = wind2 * 0.01;
+                // Bound the moving tips at both stages, including flutter and rounding.
+                let factors = vec4f(1., sqrt(sway2), sway2, w2 / (w2 + 2.));
+                extra = dot(chunk.motion, factors) + 2. * 0.01 * sqrt(wind2) + 0.01;
+                let wide = half + chunk.bounds.z;
+                let extent = vec3f(wide, chunk.bounds.y, wide) + extra;
+                for (var p = 0u; p < 4u; p++) {
+                    let plane = far_view.sides[p];
+                    if dot(plane.xyz,center) + plane.w < -dot(abs(plane.xyz),extent) {
+                        vis = 0u;
+                    }
                 }
             }
         }
@@ -160,19 +174,24 @@ fn far_pick(
         let stretch = unpack2x16float(t.stretch);
         let across = stretch.x;
         let up = stretch.y;
-        let scale = max(across, up);
-        let rad = sh.size.y * scale;
-        let mid = foot + vec3f(0., sh.size.x * up, 0.);
-        var in_view = true;
-        for (var p = 0u; p < 4u; p++) {
-            let plane = far_view.sides[p];
-            if dot(plane.xyz, mid) + plane.w < -rad {
-                in_view = false;
-                break;
-            }
-        }
-        if !in_view {
+        if min(across, up) <= 0. {
             continue;
+        }
+        let scale = max(across, up);
+        let mid = foot + vec3f(0., sh.size.x * up, 0.);
+        if extra >= 0. {
+            let rad = sh.size.y * scale + extra;
+            var in_view = true;
+            for (var p = 0u; p < 4u; p++) {
+                let plane = far_view.sides[p];
+                if dot(plane.xyz, mid) + plane.w < -rad {
+                    in_view = false;
+                    break;
+                }
+            }
+            if !in_view {
+                continue;
+            }
         }
         let dist = max(length(mid - eye), 1.);
         let pixel = px_at_1 * dist / max(scale, 1e-4);
@@ -185,6 +204,9 @@ fn far_pick(
         }
         let ratio = sh.size.w / max(pixel, 1e-4);
         let keep = clamp(ratio * ratio, sh.lod.x, 1.);
+        if keep <= 0. {
+            continue;
+        }
         let grows = 1. / sqrt(keep);
         let kept = keep * fade;
         let slot = atomicAdd(&far_counts.all, 1u);
@@ -196,25 +218,21 @@ fn far_pick(
     }
 }
 
-@compute @workgroup_size(1)
-fn far_offsets() {
-    let num_shapes = min(u32(far_view.flags.z), MAX_FAR_SHAPES);
-    var offset = 0u;
-    for (var s = 0u; s < MAX_FAR_SHAPES; s++) {
-        if s >= num_shapes {
-            far_indirect[2u * s] = DrawArgs(0u, 0u, 0u, 0, 0u);
-            far_indirect[2u * s + 1u] = DrawArgs(0u, 0u, 0u, 0, 0u);
-            continue;
-        }
-        let count = atomicLoad(&far_counts.per_shape[s]);
-        far_counts.firsts[s] = offset;
-        atomicStore(&far_counts.cursor[s], offset);
-        let sh = far_shapes[s];
-        let base_v = bitcast<i32>(sh.mesh.x);
-        far_indirect[2u * s] = DrawArgs(sh.indices.x, count, sh.indices.y, base_v, offset);
-        far_indirect[2u * s + 1u] = DrawArgs(sh.indices.z, count, sh.indices.w, base_v, offset);
-        offset += count;
+// The draw order is fixed by the shape index. Only the storage order of
+// disjoint instance ranges is immaterial. Never clear the unused draws.
+@compute @workgroup_size(64)
+fn far_offsets(@builtin(global_invocation_id) gid: vec3u) {
+    let s = gid.x;
+    if s >= min(u32(far_view.flags.z), MAX_FAR_SHAPES) {
+        return;
     }
+    let count = atomicLoad(&far_counts.per_shape[s]);
+    let offset = atomicAdd(&far_counts.next, count);
+    atomicStore(&far_counts.cursor[s], offset);
+    let sh = far_shapes[s];
+    let base_v = bitcast<i32>(sh.mesh.x);
+    far_indirect[2u * s] = DrawArgs(sh.indices.x, count, sh.indices.y, base_v, offset);
+    far_indirect[2u * s + 1u] = DrawArgs(sh.indices.z, count, sh.indices.w, base_v, offset);
 }
 
 @compute @workgroup_size(64)

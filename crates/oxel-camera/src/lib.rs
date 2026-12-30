@@ -149,8 +149,31 @@ impl Orbit {
         self.following = false;
     }
 
+    /// Follow a subject moving at its current velocity over this interval.
     pub fn follow(&mut self, pose: impl Into<Subject>, dt: f64) {
         let pose = pose.into();
+        let distance = if dt.is_finite() {
+            DVec3::from_array(pose.velocity) * dt
+        } else {
+            DVec3::ZERO
+        };
+        self.track(pose, distance, dt);
+    }
+
+    /// When the two shown poses are available, follow their actual path.
+    /// The camera keeps responding in wall seconds, including in a pause.
+    pub fn follow_between(&mut self, previous: Subject, pose: Subject, dt: f64) {
+        let distance = DVec3::from_array(pose.position.relative_to(previous.position))
+            + self.lead(pose.velocity)
+            - self.lead(previous.velocity);
+        self.track(pose, distance, dt);
+    }
+
+    fn lead(&self, [x, _, z]: [f64; 3]) -> DVec3 {
+        DVec3::new(x, 0., z).clamp_length_max(13.) * self.range.min(9.) * 0.009
+    }
+
+    fn track(&mut self, pose: Subject, distance: DVec3, dt: f64) {
         if !self.following {
             return;
         }
@@ -164,14 +187,27 @@ impl Orbit {
             self.yaw += a.sin().atan2(a.cos()) * (1. - (-dt * 2.6 * pace.min(1.)).exp());
         }
         // Keep a world-up horizon through rolls. Small look-ahead grows with speed.
-        let lead = DVec3::new(v.x, 0., v.z).clamp_length_max(13.) * self.range.min(9.) * 0.009;
-        let d = DVec3::from_array(pose.position.relative_to(self.target)) + lead + DVec3::Y * 0.38;
-        let alpha = if d.length() > 6. {
-            1.
+        let d = DVec3::from_array(pose.position.relative_to(self.target))
+            + self.lead(pose.velocity)
+            + DVec3::Y * 0.38;
+        let travel = if d.length() > 6. || dt == f64::INFINITY {
+            d
+        } else if dt > 0. {
+            // Integrate x' = k (aim - x) with a linearly moving aim. Holding
+            // the final pose for the whole frame puts a long frame ahead
+            // and a short one behind, even at perfectly constant speed.
+            let span = dt * 22.;
+            let alpha = -(-span).exp_m1();
+            let drift = if span > 1e-6 {
+                1. - alpha - alpha / span
+            } else {
+                -0.5 * span
+            };
+            d * alpha + distance * drift
         } else {
-            1. - (-dt * 22.).exp()
+            DVec3::ZERO
         };
-        self.target = self.target.translated((d * alpha).to_array());
+        self.target = self.target.translated(travel.to_array());
     }
 
     pub fn eye(&self) -> Location {
@@ -379,6 +415,36 @@ mod tests {
         let lens = Orbit::default().lens(Location::ZERO, [1920, 1080], f64::MIN);
         assert_eq!(lens.wider(), 1.);
     }
+    #[test]
+    fn following_a_moving_pickup_does_not_surge_on_uneven_frames() {
+        for display in [30., 60., 144.] {
+            for speed in [60., 82., 100.] {
+                let mut subject = Subject {
+                    velocity: [0., 0., speed / 3.6],
+                    ..Default::default()
+                };
+                let mut camera = Orbit {
+                    align: false,
+                    ..Orbit::chase(subject)
+                };
+                for i in 0..(display * 3.) as usize {
+                    let dt = [0.84, 1.04, 1.31, 0.81][i % 4] / display;
+                    let forward = subject.velocity[2] * dt;
+                    subject.position = subject.position.translated([0., 0., forward]);
+                    let previous = camera.eye();
+                    camera.follow(subject, dt);
+                    if i > display as usize {
+                        let error = (camera.eye().relative_to(previous)[2] - forward).abs();
+                        assert!(
+                            error < 0.001,
+                            "{speed} km/h, {display} Hz: {error} m in {dt} s"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn flipping_does_not_invert_camera() {
         let mut pose = Subject {

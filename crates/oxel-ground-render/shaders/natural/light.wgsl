@@ -54,9 +54,10 @@ fn style_light(m:Material, p:vec3f, n:vec3f, visibility:f32, env:vec3f) -> vec3f
     let spec_light=mix(seen,env*0.318309886,r);
     let indirect=env*albedo*(1.-metal)*(1.-reflectance)*0.318309886;
     if path_share > 0. {
-        // Ray visibility replaces ambient occlusion. Local and solar
-        // light must not be dimmed a second time by the sky aperture.
+        // Rays see the large occluders. The opening between the grains
+        // belongs to indirect light alone, after its spatial filter.
         path_weight = path_share*(1.-metal)*(1.-reflectance);
+        path_back = back;
         let sun_diffuse=diffuse*nl*visibility*frame.sun.w*frame.insolation.xyz;
         return direct - path_share*sun_diffuse + indirect*(1.-path_share) + spec_light*reflectance;
     }

@@ -56,6 +56,183 @@ impl Slot {
     }
 }
 
+const CELLS_SIDE: usize = TILE_CELLS as usize;
+const WIDE_SLOTS: usize = (WIDE_SPAN * WIDE_SPAN) as usize;
+/// Mip level at which one texel equals one terrain cell (`EDGE / CELLS_SIDE == 16`).
+const CELL_MIP: u32 = IMPRINT_TEXELS.ilog2();
+
+#[derive(Clone)]
+struct RootSlot {
+    key: Option<Key>,
+    roots: [[f32; 2]; CELLS_SIDE * CELLS_SIDE],
+}
+
+impl Default for RootSlot {
+    fn default() -> Self {
+        Self {
+            key: None,
+            roots: [[0.; 2]; CELLS_SIDE * CELLS_SIDE],
+        }
+    }
+}
+
+struct MipCache {
+    shape: Vec<[f32; 2]>,
+    block: Vec<[u16; 2]>,
+    roots: Vec<RootSlot>,
+}
+
+#[derive(Clone, Copy)]
+struct TileUpdate {
+    key: Key,
+    news: [Option<[usize; 4]>; 2],
+    blank: bool,
+}
+
+impl MipCache {
+    fn new() -> Self {
+        Self {
+            shape: vec![[0.; 2]; EDGE * EDGE],
+            block: Vec::with_capacity(EDGE * EDGE),
+            roots: vec![RootSlot::default(); WIDE_SLOTS],
+        }
+    }
+
+    fn invalidate(&mut self) {
+        for slot in &mut self.roots {
+            slot.key = None;
+        }
+    }
+
+    fn build(
+        &mut self,
+        mips: u32,
+        update: TileUpdate,
+        texels: &[Texel],
+        mut emit: impl FnMut([u32; 2], [u32; 2], [u32; 2], &[[u16; 2]]),
+    ) {
+        let slot = &mut self.roots[index(update.key, WIDE_SPAN)];
+        if update.blank {
+            slot.key = None;
+            for halved in 0..=mips {
+                let side = EDGE >> halved;
+                emit_blocks(
+                    mips,
+                    update,
+                    &self.shape,
+                    &mut self.block,
+                    side,
+                    halved,
+                    &mut emit,
+                );
+            }
+            return;
+        }
+
+        let [a, b, c, d] = if slot.key == Some(update.key) {
+            union_rect(update.news)
+        } else {
+            [0, 0, CELLS_SIDE, CELLS_SIDE]
+        };
+        slot.key = Some(update.key);
+
+        for z in b * IMPRINT_TEXELS..d * IMPRINT_TEXELS {
+            let range = z * EDGE + a * IMPRINT_TEXELS..z * EDGE + c * IMPRINT_TEXELS;
+            for (dst, src) in self.shape[range.clone()].iter_mut().zip(&texels[range]) {
+                *dst = [src.height(), src.mark()];
+            }
+        }
+
+        let mut side = EDGE;
+        for halved in 0..=mips {
+            if halved == CELL_MIP {
+                for z in b..d {
+                    let range = z * CELLS_SIDE + a..z * CELLS_SIDE + c;
+                    slot.roots[range.clone()].copy_from_slice(&self.shape[range]);
+                }
+                self.shape[..CELLS_SIDE * CELLS_SIDE].copy_from_slice(&slot.roots);
+            }
+            emit_blocks(
+                mips,
+                update,
+                &self.shape,
+                &mut self.block,
+                side,
+                halved,
+                &mut emit,
+            );
+            if halved < CELL_MIP {
+                let next = side / 2;
+                let step = next / CELLS_SIDE;
+                for z in b * step..d * step {
+                    for i in z * next + a * step..z * next + c * step {
+                        let four = four(i, side).map(|k| self.shape[k]);
+                        self.shape[i] = [0, 1].map(|ch| {
+                            0.25 * (four[0][ch] + four[1][ch] + four[2][ch] + four[3][ch])
+                        });
+                    }
+                }
+            } else {
+                for i in 0..side * side / 4 {
+                    let four = four(i, side).map(|k| self.shape[k]);
+                    self.shape[i] = [0, 1]
+                        .map(|ch| 0.25 * (four[0][ch] + four[1][ch] + four[2][ch] + four[3][ch]));
+                }
+            }
+            side /= 2;
+        }
+    }
+}
+
+fn union_rect(news: [Option<[usize; 4]>; 2]) -> [usize; 4] {
+    match news {
+        [Some([a, b, c, d]), Some([e, f, g, h])] => [a.min(e), b.min(f), c.max(g), d.max(h)],
+        [Some(r), None] | [None, Some(r)] => r,
+        [None, None] => [0, 0, 0, 0],
+    }
+}
+
+fn emit_blocks(
+    mips: u32,
+    update: TileUpdate,
+    shape: &[[f32; 2]],
+    block: &mut Vec<[u16; 2]>,
+    side: usize,
+    halved: u32,
+    emit: &mut impl FnMut([u32; 2], [u32; 2], [u32; 2], &[[u16; 2]]),
+) {
+    let windows = [(SPAN, Some(halved)), (WIDE_SPAN, halved.checked_sub(1))];
+    for (layer, ((span, level), new)) in (0..).zip(windows.into_iter().zip(update.news)) {
+        let level = level.filter(|&l| l < mips);
+        let (Some([x0, z0, x1, z1]), Some(level)) = (new, level) else {
+            continue;
+        };
+        // From a certain mip on, a texel holds more than one cell.
+        let texel = |cell: usize| cell * side / CELLS_SIDE;
+        let end = |cell: usize| (cell * side).div_ceil(CELLS_SIDE);
+        let ([a, b], [c, d]) = ([texel(x0), texel(z0)], [end(x1), end(z1)]);
+        block.clear();
+        if update.blank {
+            block.resize((c - a) * (d - b), [0; 2]);
+        }
+        for row in (b..d).filter(|_| !update.blank) {
+            block.extend(
+                shape[row * side..][a..c]
+                    .iter()
+                    .map(|t| t.map(|v| f16::from_f32(v).to_bits())),
+            );
+        }
+        let origin = [(0, a), (1, b)]
+            .map(|(k, at)| (update.key[k].rem_euclid(span) as usize * side + at) as u32);
+        emit(
+            [level, layer],
+            origin,
+            [(c - a) as u32, (d - b) as u32],
+            block,
+        );
+    }
+}
+
 pub struct Prints {
     /// World the slots were read from.
     owner: u64,
@@ -67,10 +244,9 @@ pub struct Prints {
     wide: Vec<Slot>,
     /// Middle and revision of the prints that both windows show, once all is uploaded.
     shows: Option<(Key, u64)>,
-    /// Room for a tile as it is read, as numbers, and for a part of it as it is uploaded.
+    /// Room for a tile as it is read, and bounded mip state for partial uploads.
     texels: Vec<Texel>,
-    shape: Vec<[f32; 2]>,
-    block: Vec<[u16; 2]>,
+    mips: MipCache,
     far: Texture,
     far_slots: Vec<Slot>,
     /// Middle and revision of the prints that were last compared with it.
@@ -129,8 +305,7 @@ impl Prints {
             wide: vec![Slot::default(); (WIDE_SPAN * WIDE_SPAN) as usize],
             shows: None,
             texels: vec![Texel::default(); EDGE * EDGE],
-            shape: Vec::with_capacity(EDGE * EDGE),
-            block: Vec::with_capacity(EDGE * EDGE),
+            mips: MipCache::new(),
         }
     }
 
@@ -143,6 +318,7 @@ impl Prints {
             slot.deep = 0.;
         }
         self.shows = None;
+        self.mips.invalidate();
         for slot in self.far_slots.iter_mut().filter(|s| s.stamp.is_some()) {
             slot.stamp = Some(u64::MAX);
         }
@@ -274,58 +450,16 @@ impl Prints {
     /// change in all mips. What a texel of the wide one holds is the mean of four fine ones.
     /// Of a `blank` tile all are zero.
     fn upload(&mut self, gpu: &Gpu, key: Key, news: [Option<[usize; 4]>; 2], blank: bool) {
-        let Self {
-            texture,
-            texels,
-            shape,
-            block,
-            ..
-        } = self;
-        shape.clear();
-        if !blank {
-            shape.extend(texels.iter().map(|t| [t.height(), t.mark()]));
-        }
-        let mut side = EDGE;
-        for halved in 0..=texture.mip_level_count() {
-            let windows = [(SPAN, Some(halved)), (WIDE_SPAN, halved.checked_sub(1))];
-            for (layer, ((span, level), new)) in (0..).zip(windows.into_iter().zip(news)) {
-                let level = level.filter(|&l| l < texture.mip_level_count());
-                let (Some([x0, z0, x1, z1]), Some(level)) = (new, level) else {
-                    continue;
-                };
-                // From a certain mip on, a texel holds more than one cell.
-                let texel = |cell: usize| cell * side / TILE_CELLS as usize;
-                let end = |cell: usize| (cell * side).div_ceil(TILE_CELLS as usize);
-                let ([a, b], [c, d]) = ([texel(x0), texel(z0)], [end(x1), end(z1)]);
-                block.clear();
-                if blank {
-                    block.resize((c - a) * (d - b), [0; 2]);
-                }
-                for row in (b..d).filter(|_| !blank) {
-                    block.extend(
-                        shape[row * side..][a..c]
-                            .iter()
-                            .map(|t| t.map(|v| f16::from_f32(v).to_bits())),
-                    );
-                }
-                let origin = [(0, a), (1, b)]
-                    .map(|(k, at)| (key[k].rem_euclid(span) as usize * side + at) as u32);
-                write(
-                    gpu,
-                    texture,
-                    [level, layer],
-                    origin,
-                    [(c - a) as u32, (d - b) as u32],
-                    bytemuck::cast_slice(block),
-                );
-            }
-            for i in (0..side * side / 4).filter(|_| !blank) {
-                let four = four(i, side).map(|k| shape[k]);
-                shape[i] =
-                    [0, 1].map(|c| 0.25 * (four[0][c] + four[1][c] + four[2][c] + four[3][c]));
-            }
-            side /= 2;
-        }
+        let texture = &self.texture;
+        let levels = texture.mip_level_count();
+        self.mips.build(
+            levels,
+            TileUpdate { key, news, blank },
+            &self.texels,
+            |dst, origin, size, block| {
+                write(gpu, texture, dst, origin, size, bytemuck::cast_slice(block));
+            },
+        );
     }
 
     /// The tiles near the eye with prints so deep that one sees what stands in them.
@@ -492,4 +626,143 @@ fn write(
             depth_or_array_layers: 1,
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn dense_build(
+        mips: u32,
+        update: TileUpdate,
+        texels: &[Texel],
+        shape: &mut Vec<[f32; 2]>,
+        block: &mut Vec<[u16; 2]>,
+        mut emit: impl FnMut([u32; 2], [u32; 2], [u32; 2], &[[u16; 2]]),
+    ) {
+        shape.clear();
+        if !update.blank {
+            shape.extend(texels.iter().map(|t| [t.height(), t.mark()]));
+        }
+        let mut side = EDGE;
+        for halved in 0..=mips {
+            emit_blocks(mips, update, shape, block, side, halved, &mut emit);
+            for i in (0..side * side / 4).filter(|_| !update.blank) {
+                let four = four(i, side).map(|k| shape[k]);
+                shape[i] =
+                    [0, 1].map(|c| 0.25 * (four[0][c] + four[1][c] + four[2][c] + four[3][c]));
+            }
+            side /= 2;
+        }
+    }
+
+    #[test]
+    fn bounded_print_mips_match_dense_across_windows_wraps_and_invalidation() {
+        let mips = EDGE.ilog2();
+        let all = [0, 0, CELLS_SIDE, CELLS_SIDE];
+        let mut bounded = MipCache::new();
+        let mut ref_shape = Vec::with_capacity(EDGE * EDGE);
+        let mut ref_block = Vec::with_capacity(EDGE * EDGE);
+        let mut texels = vec![Texel::default(); EDGE * EDGE];
+
+        let mut records = Vec::new();
+        for i in 0..120usize {
+            let phase = i % 30;
+            // Alternate keys that collide in WIDE_SPAN (32), including negatives.
+            let key = match (i / 30) % 4 {
+                0 => [-1, -32],
+                1 => [31, -32],
+                2 => [-1, 0],
+                _ => [31, 32],
+            };
+            if phase == 14 {
+                // Invalidate right before a partial rect to verify cold fallback.
+                bounded.invalidate();
+            }
+            let blank = phase == 27;
+            let x = i % CELLS_SIDE;
+            let z = (13 * i + 5) % CELLS_SIDE;
+            let news = match phase {
+                0 | 28 => [Some(all), Some(all)],
+                24 => [Some([x, z, x + 1, z + 1]), Some([15, 15, 16, 16])],
+                25 => [Some([0, 0, 2, 2]), Some([x, z, x + 1, z + 1])],
+                26 => [None, Some([x, z, (x + 2).min(16), (z + 2).min(16)])],
+                27 => [Some(all), None],
+                _ => [
+                    Some([x, z, (x + 2).min(16), (z + 2).min(16)]),
+                    Some([x, z, (x + 2).min(16), (z + 2).min(16)]),
+                ],
+            };
+            if blank {
+                texels.fill(Texel::default());
+            } else {
+                let rect = union_rect(news);
+                for py in rect[1] * IMPRINT_TEXELS..rect[3] * IMPRINT_TEXELS {
+                    for px in rect[0] * IMPRINT_TEXELS..rect[2] * IMPRINT_TEXELS {
+                        let h = (((py * 7 + px * 13 + i * 29) % 400) as f32 - 200.) * 0.00025;
+                        let m = ((px + py + i) % 32) as f32 / 31.;
+                        texels[py * EDGE + px] = Texel::new(h, m);
+                    }
+                }
+            }
+
+            let update = TileUpdate { key, news, blank };
+            let mut expected = Vec::new();
+            dense_build(
+                mips,
+                update,
+                &texels,
+                &mut ref_shape,
+                &mut ref_block,
+                |dst, origin, size, data| expected.push((dst, origin, size, data.to_vec())),
+            );
+            let mut got = Vec::new();
+            bounded.build(mips, update, &texels, |dst, origin, size, data| {
+                got.push((dst, origin, size, data.to_vec()));
+            });
+            assert_eq!(
+                got, expected,
+                "mismatch at step {i} key={key:?} news={news:?}"
+            );
+            records.push((update, texels.clone()));
+        }
+
+        // Paired ABBA/BAAB CPU benchmark on the same update stream.
+        let mut times = [Vec::new(), Vec::new()];
+        for kind in [0usize, 1, 1, 0, 1, 0, 0, 1] {
+            bounded.invalidate();
+            let start = Instant::now();
+            for _ in 0..8 {
+                for (update, buf) in &records {
+                    if kind == 0 {
+                        dense_build(
+                            mips,
+                            *update,
+                            buf,
+                            &mut ref_shape,
+                            &mut ref_block,
+                            |dst, origin, size, data| {
+                                std::hint::black_box((dst, origin, size, data));
+                            },
+                        );
+                    } else {
+                        bounded.build(mips, *update, buf, |dst, origin, size, data| {
+                            std::hint::black_box((dst, origin, size, data));
+                        });
+                    }
+                }
+            }
+            times[kind].push(start.elapsed().as_micros());
+        }
+        times[0].sort_unstable();
+        times[1].sort_unstable();
+        let dense_med = (times[0][1] + times[0][2]) / 2;
+        let bounded_med = (times[1][1] + times[1][2]) / 2;
+        eprintln!("print_mip_bench dense_us={dense_med} bounded_us={bounded_med}");
+        assert!(
+            bounded_med < dense_med,
+            "bounded={bounded_med} dense={dense_med}"
+        );
+    }
 }

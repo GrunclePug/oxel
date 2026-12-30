@@ -163,14 +163,25 @@ fn compatible(file: &File, root: Digest, cache: usize, stop: &Arc<AtomicBool>) -
     if file.metadata()?.len() == 0 {
         return Ok(false);
     }
-    // Check unknown files without ever letting redb write to their storage.
+    compatible_with(root, cache, || recovery::Preview::new(file, stop))
+}
+
+fn compatible_with(
+    root: Digest,
+    cache: usize,
+    mut open_preview: impl FnMut() -> io::Result<recovery::Preview>,
+) -> io::Result<bool> {
+    // Check unknown files without letting redb write to their storage.
+    // A cleanly closed slot only needs its header, allocator state and
+    // marker; an interrupted write falls back to recovery::probe_on's full
+    // integrity scan on a private overlay.
     let db = Database::builder()
         .set_cache_size(cache)
-        .set_check_integrity_on_open(true)
-        .open_read_only_with_backend(recovery::Preview::new(file, stop)?);
+        .set_check_integrity_on_open(false)
+        .open_read_only_with_backend(open_preview()?);
     match db {
         Ok(db) => matches(&db, root),
-        Err(DatabaseError::RepairAborted) => recovery::probe(file, root, cache, stop),
+        Err(DatabaseError::RepairAborted) => recovery::probe_on(open_preview()?, root, cache),
         Err(
             DatabaseError::UpgradeRequired(_) | DatabaseError::Storage(StorageError::Corrupted(_)),
         ) => Ok(false),
@@ -305,4 +316,57 @@ impl WorldStore {
         c.ceiling.store(bytes, Relaxed);
         Ok(())
     }
+}
+
+#[test]
+fn a_clean_slot_probe_reads_only_the_header_and_marker() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("slot");
+    let schema = [Quantity {
+        id: 7,
+        merge: crate::Merge::Replace,
+    }];
+    let (db, _) = WorldStore::open_slot(&path, 3, 7, 1, &schema, 1 << 20, 32_000_000)?;
+    let root = db.at(0)?.expect("initial root").root;
+    let payloads: Vec<Vec<u8>> = (0_u32..64)
+        .map(|i| {
+            let mut x = 0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(u64::from(i) + 1);
+            (0..65_536)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    x as u8
+                })
+                .collect()
+        })
+        .collect();
+    let edits: Vec<Edit<'_>> = payloads
+        .iter()
+        .enumerate()
+        .map(|(i, data)| Edit {
+            address: Address::flat(0, [i as i128, 0, 0]),
+            band: Band {
+                quantity: 7,
+                step: 1,
+            },
+            values: Some(data.as_slice()),
+        })
+        .collect();
+    db.commit(db.head()?, &edits, &[])?;
+    drop(db);
+    let len = fs::metadata(&path)?.len();
+    assert!(len >= 4 * 1024 * 1024, "expected >= 4 MiB slot, got {len}");
+    let file = File::options().read(true).write(true).open(&path)?;
+    let stop = Arc::default();
+    let reads: Arc<AtomicU64> = Arc::default();
+    assert!(compatible_with(root, 1 << 20, || {
+        recovery::Preview::counting(&file, &stop, reads.clone())
+    })?);
+    let scanned = reads.load(Relaxed);
+    assert!(
+        scanned > 0 && scanned < 512 * 1024,
+        "clean slot probe scanned {scanned} bytes of {len}-byte file"
+    );
+    Ok(())
 }

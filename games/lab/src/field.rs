@@ -1787,14 +1787,10 @@ impl Simulation for Field {
                 centre: here,
                 radius_m: self.sees.0,
                 // Before the first orders, cover the whole horizon with the
-                // smallest grid. The first orders carry the chosen detail.
-                // Saved ground must be read on the world thread. Read
-                // it just once rather than at both resolutions.
-                detail: if self.patient || world.store_enabled() {
-                    self.sees.1
-                } else {
-                    0
-                },
+                // smallest grid. The first orders carry the chosen detail, and
+                // untouched horizon tiles refine beside the first ticks even
+                // with a store attached.
+                detail: if self.patient { self.sees.1 } else { 0 },
             },
             |o| View {
                 world,

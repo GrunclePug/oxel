@@ -54,7 +54,7 @@ fn changed_near(pixel:vec2i,size:vec2u,z:f32,actor:u32)->bool {
     let base=textureLoad(albedo,pixel,0);
     let rough=base.w;
     // A passive surface cannot return more than all of both sources.
-    let sky_limit=min(vec3f(65000.),(select(1.,1.25,FULL)*view.diffuse+view.direct)*INV_PI);
+    let sky_limit=min(vec3f(65000.),(select(1.,1.25,FULL)*sky_peak()*view.diffuse+view.direct)*INV_PI);
     let limit=select(sky_limit,vec3f(65000.),view.sources.count!=0u);
     let velocity=textureLoad(motion,pixel,0).xy*prev.sampling.zw;
     let at=xy.xy+prev.sampling.xy-velocity;
@@ -85,7 +85,7 @@ fn changed_near(pixel:vec2i,size:vec2u,z:f32,actor:u32)->bool {
     var incoming=incoming_light(origin,hemisphere(n,uv),what,key,sky);
     if FULL {
         let up=hemisphere(n,rotated(pick.seed,key^0x2d34u));
-        if up.y>0. && open(origin,up,what) {incoming+=view.diffuse*(0.25*INV_PI);}
+        if up.y>0. && open(origin,up,what) {incoming+=sky_light(up)*0.25;}
     }
     let fresh=clamp(incoming,vec3f(0.),limit);
     let y=luminance(fresh);

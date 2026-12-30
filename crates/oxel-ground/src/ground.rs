@@ -459,6 +459,24 @@ pub(crate) enum Gain {
     /// Somebody knows how much each of them has now.
     Split([f64; 4]),
 }
+/// Whether any field that can alter the solid bed or snow profile changed.
+fn solids_changed(q: &GroundCell, before: &GroundCell) -> bool {
+    let (e, old, l, b) = (&q.env, &before.env, &q.layer, &before.layer);
+    (*l != Layer {
+        moisture: l.moisture,
+        ..*b
+    }) || e.snow_depth != old.snow_depth
+        || e.snow_swe != old.snow_swe
+        || e.snow_temp_c != old.snow_temp_c
+        || q.snow_drift != before.snow_drift
+        || e.snow_velocity != old.snow_velocity
+        || e.snow_liquid != old.snow_liquid
+        || e.snow_pressed_m != old.snow_pressed_m
+        || e.snow_bond != old.snow_bond
+        || e.snow_rested_s != old.snow_rested_s
+        || e.snow_grain_m != old.snow_grain_m
+}
+
 /// Advance the retained subcell residuals with the actual change on their
 /// parent. Do not re-randomise fine structure, pressure history or deposits.
 fn expand(mut c: [&mut GroundCell; 4], q: &GroundCell, before: &GroundCell, dx: f64, gain: Gain) {
@@ -470,20 +488,7 @@ fn expand(mut c: [&mut GroundCell; 4], q: &GroundCell, before: &GroundCell, dx: 
     let l = &q.layer;
     let b = &before.layer;
     // Infiltration alone changes scalar wetness, not the soil mass centroids.
-    let solids =
-        (*l != Layer {
-            moisture: l.moisture,
-            ..*b
-        }) || e.snow_depth != old.snow_depth
-            || e.snow_swe != old.snow_swe
-            || e.snow_temp_c != old.snow_temp_c
-            || q.snow_drift != before.snow_drift
-            || e.snow_velocity != old.snow_velocity
-            || e.snow_liquid != old.snow_liquid
-            || e.snow_pressed_m != old.snow_pressed_m
-            || e.snow_bond != old.snow_bond
-            || e.snow_rested_s != old.snow_rested_s
-            || e.snow_grain_m != old.snow_grain_m;
+    let solids = solids_changed(q, before);
     for v in &mut c {
         let s = &mut v.env;
         s.stress_pa = distribute(s.stress_pa, old.stress_pa, e.stress_pa);
@@ -827,6 +832,11 @@ pub struct Residual {
     pub pixels: Shared<Vec<GroundCell>>,
     pub mean: Shared<Vec<GroundCell>>,
 }
+#[cfg(all(test, feature = "store"))]
+thread_local! {
+    pub(crate) static GROUP_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Residual {
     /// Integrate nonlinear material exchange on the retained columns. The
     /// coarse solver still owns lateral transport and its step size. Restrict
@@ -872,6 +882,29 @@ impl Residual {
         changed
     }
 
+    /// The bed of each fine column, in row order. A distant square
+    /// needs all the siblings of a cell and can descend together.
+    #[cfg(feature = "store")]
+    pub(crate) fn beds(
+        i: usize,
+        cell: &GroundCell,
+        levels: &[Self],
+        shapes: &[Arc<Relief>],
+        beds: &mut [f64; crate::atlas::SIDE * crate::atlas::SIDE],
+    ) {
+        let Some((r, lower)) = levels.split_last() else {
+            beds[i] = cell.env.water.bed;
+            return;
+        };
+        let n = crate::atlas::SIDE >> levels.len();
+        let group =
+            solids_changed(cell, &r.mean[i]).then(|| r.group(i, n, cell, &shapes[lower.len()]));
+        for (j, k) in children(i, n).into_iter().enumerate() {
+            let child = group.as_ref().map_or_else(|| &r.pixels[k], |four| &four[j]);
+            Self::beds(k, child, lower, shapes, beds);
+        }
+    }
+
     pub fn group(
         &self,
         i: usize,
@@ -879,6 +912,8 @@ impl Residual {
         current: &GroundCell,
         shape: &Relief,
     ) -> [GroundCell; 4] {
+        #[cfg(all(test, feature = "store"))]
+        GROUP_READS.set(GROUP_READS.get() + 1);
         let mut a = children(i, n).map(|k| self.pixels[k]);
         let changed = current.env.water.depth != self.mean[i].env.water.depth;
         let gain = if changed && n < 8 {

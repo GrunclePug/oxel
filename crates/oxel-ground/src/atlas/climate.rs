@@ -353,6 +353,7 @@ impl Patch {
     pub(crate) fn dry_conduction(
         &mut self,
         i: usize,
+        epoch: u64,
         f: Forcing,
         dt: f64,
         seconds: f64,
@@ -390,7 +391,7 @@ impl Patch {
         heat.stage(c, i, n, &self.finer, 0)?;
         if heat.changed {
             heat.commit(c, i, n, &mut self.finer, 0);
-            self.altered = true;
+            self.alter(epoch);
             self.edits += 1;
         }
         Some(Conduction {
@@ -425,7 +426,7 @@ mod clock_tests {
             let old = patch.data.clone();
             for i in 0..patch.data.len() {
                 assert_eq!(
-                    patch.dry_conduction(i, f, 1. / 60., 1. / 60.),
+                    patch.dry_conduction(i, 1, f, 1. / 60., 1. / 60.),
                     Some(Conduction::default()),
                     "level={level} cell={i}"
                 );

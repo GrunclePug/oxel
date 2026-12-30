@@ -19,8 +19,10 @@ fn unpack_normal(g:vec4f)->vec3f { return g.xyz; }
         discard;
     }
     let n = normalize(normal);
-    let light=collect(pixel,p,n,integrate(pixel,p,n,view.seed,0u,shares(guide.w).z));
+    let base=textureLoad(albedo,pixel,0);
+    let tag=shares(guide.w);
+    let light=collect(pixel,p,n,integrate(pixel,p,n,view.seed,0u,tag.z,sky_share(guide.w,base.w)));
     // Every eligible writer contributes to history, even beside a seam.
-    let bounce_light=textureLoad(albedo,pixel,0).rgb * light * share;
+    let bounce_light=base.rgb * light * share;
     return resolved+vec4f((1.-resolved.a)*bounce_light,0.);
 }

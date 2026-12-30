@@ -230,8 +230,19 @@ impl Watch {
     fn read(&self) -> (f64, f64) {
         Self::says(&self.set.lock().expect("nobody panics with it"))
     }
+    fn read_at(&self, at: Instant) -> (f64, f64) {
+        Self::says_at(&self.set.lock().expect("nobody panics with it"), at)
+    }
     fn says(&(then, seconds, speed): &(Instant, f64, f64)) -> (f64, f64) {
         (seconds + speed * then.elapsed().as_secs_f64(), speed)
+    }
+    fn says_at(&(then, seconds, speed): &(Instant, f64, f64), at: Instant) -> (f64, f64) {
+        let dt = if at >= then {
+            (at - then).as_secs_f64()
+        } else {
+            -(then - at).as_secs_f64()
+        };
+        (seconds + speed * dt, speed)
     }
     fn now(&self) -> f64 {
         self.read().0
@@ -439,16 +450,30 @@ impl<S: Simulation> Live<S> {
         self.rate.lock().expect("nobody panics with it").0 = rate;
     }
 
+    /// Reserve interpolation room in real seconds so a single late step does not
+    /// exhaust poses. Both values are scaled by clock speed in slow motion.
+    pub fn set_reserve(&mut self, floor_s: f64, headroom_s: f64) {
+        self.playhead.set_reserve(floor_s, headroom_s);
+    }
+
     /// The moment to draw now. Call it once per frame. It never waits for a
     /// tick.
     ///
     /// # Panics
     /// If the simulation panicked.
     pub fn frame(&mut self) -> Frame<'_, S> {
-        let (now, speed) = self.watch.read();
+        self.frame_at(Instant::now())
+    }
+
+    /// Sample at the window's frame boundary so variable interface, input, or
+    /// patch work does not shift the time represented by this pose.
+    ///
+    /// # Panics
+    /// If the simulation panicked.
+    pub fn frame_at(&mut self, boundary: Instant) -> Frame<'_, S> {
+        let (now, speed) = self.watch.read_at(boundary);
         self.playhead.set_speed(speed, now);
         self.receive();
-        let now = self.watch.now();
         self.show(now)
     }
 
@@ -481,18 +506,24 @@ impl<S: Simulation> Live<S> {
 
     fn show(&mut self, now: f64) -> Frame<'_, S> {
         let newest = self.ahead.back().map_or(&self.latest, |p| &p.0).stamp;
-        let shown = self.playhead.advance(now, newest);
+        let mut shown = self.playhead.advance(now, newest);
         self.rate.lock().expect("nobody panics with it").1 = self.playhead.frame;
         self.passed.clear();
         let run = self.latest.mark.run;
-        let due = self
-            .ahead
-            .iter()
-            .scan(self.latest.stamp, |before, (tick, _)| {
-                (shown > std::mem::replace(before, tick.stamp)).then_some(())
-            });
-        let due = due.count();
-        for (tick, patch) in self.ahead.drain(..due) {
+        while let Some((next, _)) = self.ahead.front()
+            && shown > self.latest.stamp
+        {
+            let before = self.latest.stamp;
+            let start = next.stamp - next.gap;
+            if shown < start {
+                // Skip dead wall time where the simulation paused behind `AHEAD` or `FORGET`,
+                // carrying at most one usual frame (and one tick) into the resumed pose so a
+                // post-stall snap cannot drain the buffered reserve.
+                let carry = (shown - before).min(self.playhead.frame).min(next.gap);
+                shown = (start + carry).min(newest);
+                self.playhead.bridge(shown);
+            }
+            let (tick, patch) = self.ahead.pop_front().expect("checked front");
             self.passed.push(tick.state.clone());
             self.due.push(patch);
             self.earlier = std::mem::replace(&mut self.latest, tick).state;
@@ -503,7 +534,7 @@ impl<S: Simulation> Live<S> {
             tick.moved = false;
             self.earlier = tick.state.clone();
         }
-        if due > 0 {
+        if !self.due.is_empty() {
             self.picture.apply(&mut self.due, jumped);
         }
         for patch in self.due.drain(..) {
@@ -649,5 +680,142 @@ fn finish<S: Simulation>(
         if done.send(draft).is_err() || outbox.send((tick, patch)).is_err() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Dummy;
+    impl Simulation for Dummy {
+        type Command = ();
+        type State = f64;
+        type Picture = ();
+        fn command(&mut self, (): ()) {}
+        fn step(&mut self, _: f64) -> bool {
+            true
+        }
+        fn state(&mut self) -> f64 {
+            0.
+        }
+        fn view(&self) -> Mark {
+            Mark::default()
+        }
+    }
+
+    fn tick(stamp: f64, gap: f64, length: f64, time: f64) -> Tick<f64> {
+        Tick {
+            stamp,
+            gap,
+            ready: stamp + 0.01,
+            length,
+            moved: true,
+            mark: Mark { time, run: [0; 2] },
+            state: time,
+            pace: Pace {
+                rate: 1.,
+                step_ms: 8.,
+                wait_ms: 0.,
+                look_ms: 2.,
+                tick_ms: 10.,
+                late_s: 0.,
+                ticks: 1. / length,
+            },
+        }
+    }
+
+    /// After a window stall past `AHEAD`, `Schedule::resume` advances `due`
+    /// across wall time that was not simulated. `Live::show` must bridge that
+    /// empty hole instead of pinning `blend` at 0.0 for several frames.
+    #[test]
+    fn resuming_after_a_window_stall_never_freezes_at_zero_blend() {
+        let (commands, _) = channel();
+        let (spare, _) = channel();
+        let first = tick(1.0, 0.016, 0.016, 1.0);
+        let mut playhead = Playhead::new(1.03, 1.0, 0.016);
+        playhead.arrived(1.0, 0.016, 1.01, 0.016);
+        playhead.advance(1.03, 1.0);
+        let mut live = Live::<Dummy> {
+            commands,
+            ticks: None,
+            room: None,
+            rate: Arc::new(Mutex::new((Rate::default(), 0.016))),
+            spare,
+            thread: None,
+            watch: Arc::new(Watch::start()),
+            playhead,
+            ahead: VecDeque::from([
+                (tick(1.190, 0.016, 0.016, 1.016), ()),
+                (tick(1.206, 0.016, 0.016, 1.032), ()),
+                (tick(1.222, 0.016, 0.016, 1.048), ()),
+            ]),
+            latest: first,
+            earlier: 0.984,
+            passed: Vec::new(),
+            due: Vec::new(),
+            picture: (),
+            time: 1.0,
+        };
+        let frame = live.show(1.046);
+        assert!(
+            frame.elapsed > 0.01 && frame.blend > 0.,
+            "froze after stall: elapsed={} blend={}",
+            frame.elapsed,
+            frame.blend
+        );
+    }
+
+    #[test]
+    fn bridging_a_post_stall_snap_keeps_the_driving_reserve() {
+        let (commands, _) = channel();
+        let (spare, _) = channel();
+        let first = tick(1.0, 0.016, 0.016, 1.0);
+        let mut playhead = Playhead::new(1.0, 1.0, 0.016);
+        playhead.set_reserve(0.062, 0.030);
+        playhead.arrived(1.0, 0.016, 1.01, 0.016);
+        playhead.advance(1.214, 1.0);
+        let mut live = Live::<Dummy> {
+            commands,
+            ticks: None,
+            room: None,
+            rate: Arc::new(Mutex::new((Rate::default(), 0.016))),
+            spare,
+            thread: None,
+            watch: Arc::new(Watch::start()),
+            playhead,
+            ahead: VecDeque::from([
+                (tick(1.190, 0.016, 0.016, 1.016), ()),
+                (tick(1.206, 0.016, 0.016, 1.032), ()),
+                (tick(1.222, 0.016, 0.016, 1.048), ()),
+            ]),
+            latest: first,
+            earlier: 0.984,
+            passed: Vec::new(),
+            due: Vec::new(),
+            picture: (),
+            time: 1.0,
+        };
+        let frame = live.show(1.230);
+        assert!(
+            frame.elapsed > 0.01 && frame.elapsed <= 0.016 + 1e-9,
+            "bridging a snap jumped too far or froze: elapsed={}",
+            frame.elapsed
+        );
+        assert_eq!(
+            live.ahead.len(),
+            2,
+            "post-stall bridge drained the buffered reserve"
+        );
+    }
+
+    #[test]
+    fn watch_read_at_before_speed_change_never_panics() {
+        let watch = Watch::start();
+        let before = Instant::now();
+        std::thread::sleep(Duration::from_millis(2));
+        watch.set_speed(0.25);
+        let (t, speed) = watch.read_at(before);
+        assert!(t.is_finite() && speed == 0.25);
     }
 }

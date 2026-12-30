@@ -30,10 +30,26 @@ use oxel_ground::{
 };
 use oxel_ground_render::{
     Scene, Settings, Skylight,
-    camera::{Lens, Orbit},
+    camera::{Lens, Orbit, Subject},
 };
 use oxel_plants::woods;
 use std::{f64::consts::TAU, iter::zip, sync::Arc};
+
+oxel_ground::systems::params! {
+    /// Interpolation buffer reserved at driving speeds so a single late step does not
+    /// exhaust poses, while adding no control delay when standing or maneuvering slowly.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Pacing {
+        /// Speed below which no extra interpolation buffer is added.
+        pub start: f64 = 5., "reserve start speed" [0.0..=20., "m/s", 0.5];
+        /// Speed span over which the driving reserve ramps to full strength.
+        pub span: f64 = 10., "reserve speed span" [1.0..=30., "m/s", 0.5];
+        /// Minimum interpolation room at full driving speed.
+        pub floor: f64 = 0.062, "driving reserve floor" [0.0..=0.2, "s", 0.002];
+        /// Extra headroom above the measured tick delay at full driving speed.
+        pub headroom: f64 = 0.030, "driving reserve headroom" [0.0..=0.1, "s", 0.002];
+    }
+}
 
 pub struct Game {
     pub desk: Desk,
@@ -236,8 +252,23 @@ impl Game {
     pub fn here(&self) -> &Shown {
         &self.crafts[self.helm]
     }
+    /// Extra interpolation reserve at driving speeds so a single late step
+    /// does not exhaust poses for body, wheels, guests or camera, while adding
+    /// no control delay when standing, walking or maneuvering slowly.
+    pub fn pacing_reserve(&self) -> (f64, f64) {
+        let pacing = Pacing::default();
+        let speed = self.crafts.get(self.helm).map_or(0., Shown::speed);
+        let t = ((speed - pacing.start) / pacing.span).clamp(0., 1.);
+        let share = t * t * (1. + 2. * (1. - t));
+        (pacing.floor * share, pacing.headroom * share)
+    }
     /// Show the world as it is now, `elapsed` seconds after the last time.
     pub fn watch(&mut self, field: &mut Field, elapsed: f64) {
+        let previous = self
+            .crafts
+            .get(self.helm)
+            .map(|c| c.subject().into())
+            .unwrap_or_default();
         self.pose = field.world.pose();
         self.diagnostics = field.world.diagnostics();
         (self.time, self.lag_s) = (self.diagnostics.time, 0.);
@@ -249,10 +280,10 @@ impl Game {
         self.woods = report.woods.clone();
         self.tree_coats = report.tree_coats.clone();
         self.things = Some(report.things.clone());
-        self.follow(&report, elapsed);
+        self.follow(&report, previous, elapsed);
     }
     /// Let the camera keep up with the craft the player is in.
-    fn follow(&mut self, report: &Report, elapsed: f64) {
+    fn follow(&mut self, report: &Report, previous: Subject, elapsed: f64) {
         self.offline = report.offline;
         self.notice = report.notice;
         self.desk.shared = report.remote.is_some() || report.offline;
@@ -385,8 +416,16 @@ impl Game {
             d.camera.align = false;
             // A ship is too fast for a camera that trails it.
             let ship = here.flight.is_some();
-            d.camera
-                .follow(subject, if ship { f64::INFINITY } else { elapsed });
+            let from = if self.cut || last != now {
+                subject.into()
+            } else {
+                previous
+            };
+            d.camera.follow_between(
+                from,
+                subject.into(),
+                if ship { f64::INFINITY } else { elapsed },
+            );
             d.camera.align = align;
             if here.card.is_person() && d.camera.following {
                 // Heads bob, and a view that does so too makes people sick.
@@ -475,6 +514,11 @@ impl Game {
     /// Show a moment between two ticks, and let the camera keep up with it. That one is in the
     /// hands of the player, so it takes the seconds of the wall, also in slow motion and pause.
     pub fn show(&mut self, frame: &Frame<'_, Field>, seconds: f64) {
+        let previous = self
+            .crafts
+            .get(self.helm)
+            .map(|c| c.subject().into())
+            .unwrap_or_default();
         self.cut = frame.jumped;
         self.pose = frame.picture.pose(frame.blend);
         self.diagnostics = frame.picture.diagnostics;
@@ -499,7 +543,7 @@ impl Game {
         };
         self.things = Some(before.things.towards(&after.things, frame.blend));
         self.helm = after.helm;
-        self.follow(after, seconds.min(0.1));
+        self.follow(after, previous, seconds.min(0.1));
         let d = &mut self.desk;
         d.debt = (frame.pace.late_s * frame.pace.ticks) as u32;
         d.ran = frame.pace.ticks;

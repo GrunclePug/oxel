@@ -55,31 +55,42 @@ impl Cells {
     }
 }
 
+fn towers() -> [Cells; 2] {
+    [Cells::new(8, 0x09ae_1ab9), Cells::new(16, 0x4fd7_c92b)]
+}
+
+fn curled(index: u32) -> (Vec3, f32) {
+    let at = Vec3::new(
+        (index % SIDE) as f32,
+        (index / SIDE % SIDE) as f32,
+        (index / (SIDE * SIDE)) as f32,
+    );
+    let place = (at + 0.5) / SIDE as f32;
+    let gradient = noise::sample(4. * place, 4);
+    // The curl of a vector potential folds the walls between the cells.
+    let curl = gradient.truncate().cross(Vec3::new(0.61, -0.78, 0.15));
+    (place + 0.04 * curl, gradient.w)
+}
+
 fn shapes() -> Vec<Vec<[u8; 4]>> {
     let wide = Cells::new(4, 0xb386_e635);
-    let middle = Cells::new(8, 0x09ae_1ab9);
-    let small = Cells::new(16, 0x4fd7_c92b);
+    let [middle, small] = towers();
     let texel = |index: u32| {
-        let at = Vec3::new(
-            (index % SIDE) as f32,
-            (index / SIDE % SIDE) as f32,
-            (index / (SIDE * SIDE)) as f32,
-        );
-        let place = (at + 0.5) / SIDE as f32;
-        let gradient = noise::sample(4. * place, 4);
-        // The curl of a vector potential folds the walls between the cells.
-        let curl = gradient.truncate().cross(Vec3::new(0.61, -0.78, 0.15));
-        let bent = place + 0.04 * curl;
+        let (bent, body) = curled(index);
         let [a, _] = wide.distances(bent);
         let [b, c] = middle.distances(bent);
         let [d, _] = small.distances(bent);
-        // A soft gradient-noise body with cellular bumps, round turrets, the
-        // walls between features for wisps, and small cuts into their edges.
+        // At the same distance from a rising core, some of its sides
+        // meet dry air and others feed into the next core. Fold each
+        // scale with a continuous field that crosses the cell walls.
+        // Bake both into the same table for the eye and its reflections.
+        let folds = noise::sample(8. * bent, 8).w;
+        let tears = noise::sample(16. * bent + Vec3::splat(0.5), 16).w;
         [
-            0.65 - 0.28 * a + 0.35 * gradient.w,
-            1. - b,
+            0.65 - 0.28 * a + 0.35 * body,
+            0.5 + 0.32 * (0.5 - b) + 0.70 * folds + 0.19 * tears,
             0.67 - 0.9 * (c - b),
-            1. - d,
+            0.5 + 0.28 * (0.5 - d) + 0.72 * tears,
         ]
         .map(|v| (255. * v.clamp(0., 1.)).round() as u8)
     };
@@ -216,6 +227,35 @@ mod tests {
             for (a, b) in on.into_iter().zip(there) {
                 assert!((a - b).abs() < 1e-5);
             }
+        }
+    }
+
+    // On a shell around the nearest cell, the old detail varied by
+    // less than two levels out of 255. Each updraught ended in a ball.
+    #[test]
+    fn small_clouds_have_folds_at_the_same_radius() {
+        let levels = shapes();
+        for (cells, channel) in towers().into_iter().zip([1, 3]) {
+            let mut sum = 0.;
+            let mut squares = 0.;
+            let mut n = 0.;
+            for (i, texel) in levels[0].iter().enumerate().step_by(7) {
+                let (bent, _) = curled(i as u32);
+                let radius = cells.distances(bent)[0];
+                if (radius - 0.5).abs() < 0.01 {
+                    let value = f64::from(texel[channel]);
+                    sum += value;
+                    squares += value * value;
+                    n += 1.;
+                }
+            }
+            assert!(n > 500.);
+            let deviation = (squares / n - (sum / n).powi(2)).sqrt();
+            assert!(
+                deviation > 15.,
+                "{} cells, deviation {deviation}",
+                cells.count
+            );
         }
     }
 

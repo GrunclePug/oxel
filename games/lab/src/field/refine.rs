@@ -75,16 +75,11 @@ impl Draft {
             if !self.mesh.belongs_to(view.world)
                 || view.detail != *detail
                 || view.radius_m != *radius_m
-                || view.world.store_enabled()
             {
                 stop.store(true, Ordering::Relaxed);
             }
             if !job.is_there() {
-                // Once the store opens, keep the requested grid. It has to
-                // be read on the world thread even if the old job is ending.
-                if !view.world.store_enabled() {
-                    view.detail = 0;
-                }
+                view.detail = 0;
                 return;
             }
             let Detail::Drawing { job, stop, .. } = std::mem::take(&mut self.detail) else {
@@ -105,7 +100,7 @@ impl Draft {
         if !matches!(self.detail, Detail::Opening) || view.detail == 0 {
             return;
         }
-        if self.mesh.owner() == 0 || view.world.store_enabled() {
+        if self.mesh.owner() == 0 {
             self.detail = Detail::Ready;
             return;
         }
@@ -271,14 +266,105 @@ mod tests {
             draft.refine(&mut next);
             go.send(()).unwrap();
             assert!(stop.load(Ordering::Relaxed));
-            assert_eq!(
-                next.detail,
-                if next.world.store_enabled() {
-                    view.detail
-                } else {
-                    0
-                }
-            );
+            assert_eq!(next.detail, 0);
         }
+    }
+
+    #[test]
+    fn a_saved_world_refines_its_horizon_beside_the_first_ticks() {
+        use oxel_ground::{Brush, POSTS, QUADS, Tool};
+        let land = |p: [f64; 2]| Column {
+            height: 1. + 0.05 * (p[0] - p[1]),
+            soil: [0., 0.5, 0.5, 0.],
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("terrain.redb");
+        let dug_at = Location::new(4., 0., 4.);
+        let brush = Brush {
+            tool: Tool::Excavate,
+            ..Brush::default()
+        };
+        {
+            let mut saved = Domain::new_empty(land);
+            saved.open_store(&path, 7, 42, 1).unwrap();
+            saved.brush(dug_at, brush, 0.25);
+            saved.flush_store().unwrap();
+            saved.close_store().unwrap();
+        }
+        let mut world = Domain::new_empty(land);
+        world.open_store(&path, 7, 42, 1).unwrap();
+        let mut view = View {
+            world: &world,
+            centre: Location::ZERO,
+            radius_m: 45.,
+            detail: 0,
+        };
+        let mut draft = Draft::default();
+        let mut sent = Default::default();
+        fn take(
+            sent: &mut <Landscape as Picture>::Sent,
+            draft: &mut Draft,
+            view: View<'_>,
+        ) -> <Landscape as Picture>::Patch {
+            let mut patch = Default::default();
+            Landscape::take(sent, draft, view, &mut patch);
+            Landscape::finish(draft, &mut patch);
+            patch
+        }
+        let mut shown = Landscape::new(take(&mut sent, &mut draft, view));
+        let coarse = shown.mesh.vertices.len();
+        assert!(coarse > 0);
+        // Requesting full detail on a stored world must start background
+        // refinement rather than building the full horizon on the tick thread.
+        view.detail = 2;
+        shown.apply(&mut [take(&mut sent, &mut draft, view)], false);
+        assert!(matches!(draft.detail, Detail::Drawing { .. }));
+        assert_eq!(shown.mesh.vertices.len(), coarse);
+        // Wait for the background horizon, then move and dig before handover.
+        let Detail::Drawing { job, .. } = &draft.detail else {
+            panic!()
+        };
+        while !job.is_there() {
+            std::thread::yield_now();
+        }
+        let second_dug = Location::new(-3., 0., 2.);
+        let before_second = world.sample(second_dug).height;
+        let centre = Location::new(1.2, 0., -0.8);
+        let radius_m = view.radius_m;
+        world.brush(second_dug, brush, 0.2);
+        let dug_height = world.sample(dug_at).height;
+        let second_height = world.sample(second_dug).height;
+        assert!(dug_height < land([4., 4.]).height - 1e-4);
+        assert!(second_height < before_second - 1e-4);
+        let view = View {
+            world: &world,
+            centre,
+            radius_m,
+            detail: 2,
+        };
+        shown.apply(&mut [take(&mut sent, &mut draft, view)], false);
+        assert!(matches!(draft.detail, Detail::Ready));
+        assert!(shown.mesh.vertices.len() > coarse);
+        assert_eq!(shown.mesh.pieces, draft.mesh.pieces);
+        assert!(shown.mesh.vertices == draft.mesh.vertices);
+        let mut expected = Mesh::default();
+        world.mesh(Location::ZERO, view.radius_m, view.detail, &mut expected);
+        world.mesh(view.centre, view.radius_m, view.detail, &mut expected);
+        assert_eq!(shown.mesh.pieces, expected.pieces);
+        for p in &shown.mesh.pieces {
+            for at in (0..POSTS).map(|i| [i % (QUADS + 1), i / (QUADS + 1)]) {
+                let shows = |q: usize| {
+                    (0..2).all(|k| {
+                        (q >> k & 1) * QUADS / 2 <= at[k] && at[k] <= ((q >> k & 1) + 1) * QUADS / 2
+                    })
+                };
+                if (0..4).any(|q| p.quarters >> q & 1 != 0 && shows(q)) {
+                    assert_eq!(shown.mesh.post(p, at), expected.post(p, at));
+                }
+            }
+        }
+        assert!((shown.mesh.height_at(dug_at).unwrap() - dug_height).abs() < 0.05);
+        assert!((shown.mesh.height_at(second_dug).unwrap() - second_height).abs() < 0.05);
     }
 }

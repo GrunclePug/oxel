@@ -29,11 +29,24 @@ pub struct Sources {
     /// Near and far height charts, each with XZ corner, reciprocal
     /// width and height datum in scene coordinates. Zero disables water.
     pub pools: [[f32; 4]; 2],
+    /// Directional sky radiance relative to `View::diffuse / PI`:
+    /// `max(1/20, 1 + sky_along * dot(way.xz, sun_h) + sky_up * (way.y - 2/3)) * sky_scale`.
+    /// Zero `sky_scale` leaves the sky uniform.
+    pub sky_scale: [f32; 4],
+    pub sky_along: [f32; 4],
+    pub sky_up: [f32; 4],
 }
 
 impl Sources {
     pub(crate) fn discontinuous(&self, next: &Self) -> bool {
         if self.count != next.count || (self.clear - next.clear).abs() > 0.1 {
+            return true;
+        }
+        if self.sky_scale[..3]
+            .iter()
+            .zip(&next.sky_scale[..3])
+            .any(|(&a, &b)| (a == 0.) != (b == 0.) || (a - b).abs() > 0.25 * a.max(b))
+        {
             return true;
         }
         self.lights

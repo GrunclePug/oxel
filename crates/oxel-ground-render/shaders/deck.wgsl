@@ -449,8 +449,8 @@ fn shroud_on(p:vec3f, up:vec3f)->vec3f {
     let cover=bank_remainder(bank.x,weight,bank_cut(bank.y)*bank_share(ray));
     return vec3f(there*cover,bank.yz);
 }
-/// Cover, reflection and cloud top in metres, before choosing a resolution.
-fn bank_column(p:vec3f, up:vec3f)->vec3f {
+/// Cover, reflection, top in metres and sunlight relative to a level deck.
+fn bank_column(p:vec3f, up:vec3f)->vec4f {
     let far=distance(p,frame.eye.xyz);
     let q=rotate_frame(up,vec4f(-frame.planet.xyz,frame.planet.w));
     let at=shroud_place(q);
@@ -542,11 +542,12 @@ fn bank_column(p:vec3f, up:vec3f)->vec3f {
     }
     let over=front+fine;
     let blur=mix(0.24+0.30*groups,0.60,smoothstep(1e3,3e4,pixel));
-    if over<=-blur { return vec3f(0.); }
+    if over<=-blur { return vec4f(0.); }
     let water=pow(200.,some.g);
     let depth=mix(water,min(water,12.)+2.,groups)*exp(0.65*fine+(0.85+0.38*groups)*clamp(over,-1.5,1.));
     let rise=shroud_rise(vec3f(over,front+here),vec3f(fine,here));
     let high=max(0.,top+groups*relief*(rise.x-0.65));
+    var direct=1.;
     var light=clamp(1.-slope*(0.23+0.27*broken),0.42,1.2);
     if lit {
         // Only cloudy pixels need the neighbouring tops. These
@@ -583,7 +584,11 @@ fn bank_column(p:vec3f, up:vec3f)->vec3f {
         let normal=normalize(q-0.44*relief*tilt);
         // Measure the change from a level deck. Dividing by the
         // grazing angle would clip the folds to black and white.
-        let gain=1.8*(dot(normal,sun)-elevation)-0.32*slope;
+        // A higher neighbour can hide the sun without taking away
+        // the sky. Keep the intercepted beam separate from the shade.
+        let cosine=dot(normal,sun);
+        direct=(1.-shadow)*clamp(cosine/max(elevation,0.08),0.,2.);
+        let gain=1.8*(cosine-elevation)-0.32*slope;
         let face=1.+0.58*gain*inverseSqrt(1.+gain*gain);
         let foot=mix(0.46,1.,smoothstep(-0.38,1.42,over));
         let beam=1.-0.62*shadow;
@@ -592,5 +597,5 @@ fn bank_column(p:vec3f, up:vec3f)->vec3f {
     // Two streams, as in Stephens 1978.
     let thin=mix(1.,smoothstep(-blur,0.45,over),groups);
     let thick=depth*thin;
-    return vec3f(smoothstep(-blur,blur,over),min(light*thick/(thick+13.3),0.98),high);
+    return vec4f(smoothstep(-blur,blur,over),min(light*thick/(thick+13.3),0.98),high,direct);
 }

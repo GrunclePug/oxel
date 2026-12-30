@@ -1589,8 +1589,11 @@ impl Renderer {
         if let Some(globe) = &s.globe {
             gains = exposure::aloft(
                 gains,
-                light.gained,
+                &light,
+                globe.sun,
+                globe.radius,
                 globe.share() as f32,
+                globe.height,
                 &s.settings.picture.finish,
             );
             light = globe.light(light);
@@ -1842,6 +1845,9 @@ impl Renderer {
         self.meter.lap("upload");
         self.meter.begin_frame();
         actors.resolve(cmd, &mut self.meter);
+        if let Some(c) = actors.foliage() {
+            c.resolve_far(cmd, &mut self.meter);
+        }
         if let Some(deck) = &mut self.deck {
             deck.mix(gpu, cmd, &mut self.meter);
         }
@@ -2542,7 +2548,7 @@ impl Renderer {
                 actors.opaque(&mut p);
             }
             let bounce = self.bounce.as_mut().expect("prepared with geometry");
-            bounce.illuminate(frame.sources());
+            bounce.illuminate(frame.sources(light.sky_dipole));
             let mut p = if let Some(filter) = bounce.filter() {
                 filter.begin(cmd, &screen.opaque.view, self.meter.pass("Diffuse bounce"))
             } else {

@@ -1432,7 +1432,7 @@ impl Dynamics {
                     continue;
                 }
                 if let Some(then) = then
-                    && tile.dry_conduction(i, then, dt, waited).is_some()
+                    && tile.dry_conduction(i, serial, then, dt, waited).is_some()
                 {
                     over = dt;
                 }
@@ -1462,7 +1462,7 @@ impl Dynamics {
                         continue;
                     }
                     if let Some(heat) = due
-                        .then(|| tile.dry_conduction(i, forcing, dt, over))
+                        .then(|| tile.dry_conduction(i, serial, forcing, dt, over))
                         .flatten()
                     {
                         row.snow += area * tile.data[i].env.snow_swe;

@@ -308,10 +308,23 @@ impl Store {
     }
 }
 
-fn displacement(base: &[f64; SIDE * SIDE], now: impl Fn(usize) -> GroundCell) -> [f64; 4] {
+fn displacement(base: &[f64; SIDE * SIDE], t: &Patch) -> [f64; 4] {
+    // Reduction order matters. Visit each family once, then add its
+    // heights across the rows in the same order as a full tile.
+    let mut beds = [0.; SIDE * SIDE];
+    if t.level > 0 {
+        for (i, cell) in t.data.iter().enumerate() {
+            Residual::beds(i, cell, t.kept(), &t.shapes, &mut beds);
+        }
+    }
     let mut rise = [0.; 4];
     for (i, &was) in base.iter().enumerate() {
-        rise[quarter(i)] += (now(i).env.water.bed - was) / (WIDTH * WIDTH) as f64;
+        let bed = if t.level == 0 {
+            t.data[i].env.water.bed
+        } else {
+            beds[i]
+        };
+        rise[quarter(i)] += (bed - was) / (WIDTH * WIDTH) as f64;
     }
     rise
 }
@@ -387,13 +400,109 @@ impl Atlas {
                             generated = crate::site::beds::heights(&self.site.tile(t.key));
                             &generated
                         };
-                        displacement(beds, |i| t.fine(i))
+                        displacement(beds, t)
                     }),
                 );
             }
         }
         *height += area / (2 * half).pow(2) as f64 - centre;
     }
+}
+
+#[test]
+fn a_distant_square_reads_each_family_once() -> io::Result<()> {
+    use crate::ground::GROUP_READS;
+    for water_only in [true, false] {
+        let mut world = crate::Domain::new_empty(|[x, z]: [f64; 2]| crate::Column {
+            height: (0.7 * x - z).sin(),
+            soil: [0.1, 0.2, 0.14, 0.03],
+            compaction: 0.4,
+            water_level: Some(0.4),
+            snow_depth: 0.15,
+            ..Default::default()
+        });
+        let dir = tempfile::tempdir()?;
+        world.open_store(dir.path().join("rise"), 7, 42, 1)?;
+        let map = &mut world.bed.map;
+        let key = [-47, 20];
+        let slot = map.ensure(key, 0);
+        let original = crate::site::beds::heights(&map.site.tile(key));
+        let centre = key.map(|x| 16 * x + WIDTH);
+        for level in [0, 1, 2, 3, 1, 3] {
+            map.serial += 1;
+            let patch = &mut map.patches[slot];
+            patch.adapt(level);
+            for (i, cell) in patch.data.iter_mut().enumerate() {
+                if !water_only {
+                    cell.layer.soil[i % 4] += 0.002;
+                    cell.layer.compaction *= 0.93;
+                    cell.env.snow_swe *= 0.9;
+                    cell.env.snow_depth *= 0.87;
+                }
+                cell.env.water.depth += 0.01;
+                cell.env.water.vx += 0.05;
+                cell.sync();
+            }
+            patch.touch(map.serial);
+            // The solver reads one column at a time, from left to right.
+            let mut expected = [0.; 4];
+            for (i, &bed) in original.iter().enumerate() {
+                expected[quarter(i)] += (patch.fine(i).env.water.bed - bed) / 64.;
+            }
+            let mut shown = patch.fine(local(centre)).env.water.bed;
+            let area = expected.into_iter().fold(0., |s, d| s + d * 64.);
+            let wanted = shown + (area / 256. - (shown - original[local(centre)]));
+            GROUP_READS.set(0);
+            map.distant_height(&Active::default(), centre, 4, &mut shown);
+            assert_eq!(
+                shown.to_bits(),
+                wanted.to_bits(),
+                "water_only={water_only} level={level}"
+            );
+            let families: usize = if water_only {
+                0
+            } else {
+                (1..=level).map(|l| (SIDE >> l).pow(2)).sum()
+            };
+            // A separate reading of the centre can descend one more path.
+            let read = GROUP_READS.get();
+            assert!(
+                read <= families + level,
+                "water_only={water_only}: {read} groups for {families} families at level {level}"
+            );
+        }
+        // A water-only coarse edit on top of a lower-level solid edit must
+        // keep exact beds without expanding unchanged solid families.
+        if !water_only {
+            map.serial += 1;
+            let patch = &mut map.patches[slot];
+            patch.adapt(0);
+            patch.adapt(1);
+            patch.data[0].layer.soil[0] += 0.003;
+            patch.data[0].sync();
+            patch.adapt(3);
+            for cell in patch.data.iter_mut() {
+                cell.env.water.depth += 0.02;
+            }
+            patch.touch(map.serial);
+            let mut expected = [0.; 4];
+            for (i, &bed) in original.iter().enumerate() {
+                expected[quarter(i)] += (patch.fine(i).env.water.bed - bed) / 64.;
+            }
+            let mut shown = patch.fine(local(centre)).env.water.bed;
+            let area = expected.into_iter().fold(0., |s, d| s + d * 64.);
+            let wanted = shown + (area / 256. - (shown - original[local(centre)]));
+            GROUP_READS.set(0);
+            map.distant_height(&Active::default(), centre, 4, &mut shown);
+            assert_eq!(shown.to_bits(), wanted.to_bits(), "mixed level 1->3");
+            assert!(
+                (1..=4).contains(&GROUP_READS.get()),
+                "mixed level 1->3 read {} groups",
+                GROUP_READS.get()
+            );
+        }
+    }
+    Ok(())
 }
 
 #[test]

@@ -114,12 +114,78 @@ pub(super) fn moments(ground: DVec3, radiance: impl Fn(DVec3) -> DVec3) -> Vec<M
     let rays = directions(ground, radiance, RINGS);
     (0..AREA).map(|i| integrate(&rays, oct(i))).collect()
 }
+/// Ratio of vertical-face to horizontal-face irradiance for a CIE overcast sky:
+/// `integral_{y>0, x>0} (3/(7*pi)) * (1 + 2*y) * x domega = 3/14 + 4/(7*pi)`.
+pub(super) fn overcast_side() -> f64 {
+    f64::from(3) / f64::from(14) + f64::from(4) / (f64::from(7) * PI)
+}
+
+/// Directional sky radiance relative to `level / PI`, matching level irradiance
+/// and solar-vs-antisolar vertical irradiance without a sharp circumsolar spike.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SkyDipole {
+    pub scale: Vec3,
+    pub along: Vec3,
+    pub up: Vec3,
+}
+
+/// Level irradiance and the vertical irradiances towards and away from `sun_h`.
+pub(super) fn sides(sun_h: [f64; 2], radiance: impl Fn(DVec3) -> DVec3) -> [DVec3; 3] {
+    let rays = directions(DVec3::ZERO, radiance, RINGS);
+    let mut level = DVec3::ZERO;
+    let mut plus = DVec3::ZERO;
+    let mut minus = DVec3::ZERO;
+    for ray in &rays {
+        if ray.direction.y <= 0. {
+            continue;
+        }
+        let flux = ray.flux.as_dvec3();
+        level += flux * f64::from(ray.direction.y);
+        let h = f64::from(ray.direction.x) * sun_h[0] + f64::from(ray.direction.z) * sun_h[1];
+        if h > 0. {
+            plus += flux * h;
+        } else {
+            minus += flux * (-h);
+        }
+    }
+    [level, plus, minus]
+}
+
+/// Invert the hemispherical dipole `(1 + along * dot(w.xz, sun_h) + up * (w.y - 2/3))`
+/// from level, sunward and anti-solar irradiances, then renormalize after clamping.
+pub(super) fn dipole(level: DVec3, plus: DVec3, minus: DVec3) -> SkyDipole {
+    if level.min_element() <= 1e-12 {
+        return SkyDipole::default();
+    }
+    let p = plus / level;
+    let m = minus / level;
+    let three = f64::from(3);
+    let along = (three / 2.) * (p - m);
+    let up = (p + m - DVec3::ONE) / (2. * (2. / (three * PI) - 1. / three));
+    let rings = 8usize;
+    let sectors = 2 * rings;
+    let dw = TAU / (rings * sectors) as f64;
+    let floor = DVec3::splat(1. / f64::from(20));
+    let mut norm = DVec3::ZERO;
+    for j in 0..rings {
+        let y = (j as f64 + 0.5) / rings as f64;
+        let h = (1. - y * y).sqrt();
+        for i in 0..sectors {
+            let cos = ((i as f64 + 0.5) * TAU / sectors as f64).cos();
+            let shape = (DVec3::ONE + along * (h * cos) + up * (y - 2. / three)).max(floor);
+            norm += shape * (y * dw / PI);
+        }
+    }
+    SkyDipole {
+        scale: (DVec3::ONE / norm).as_vec3(),
+        along: along.as_vec3(),
+        up: up.as_vec3(),
+    }
+}
+
 /// The light of such a sky on level ground.
 pub(super) fn level(radiance: impl Fn(DVec3) -> DVec3) -> DVec3 {
-    let rays = directions(DVec3::ZERO, radiance, RINGS);
-    rays.iter()
-        .map(|ray| ray.flux.as_dvec3() * f64::from(ray.direction.y.max(0.)))
-        .sum()
+    sides([0., 1.], radiance)[0]
 }
 
 /// Light of another colour. The moments are weighed by its brightness.
@@ -213,6 +279,45 @@ impl Standing {
                 rows_per_image: Some(SIZE as u32),
             },
             Self::SIZE,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dipole_matches_overcast_zero_and_level_energy() {
+        // Zero level falls back to uniform (scale = 0).
+        let zero = dipole(DVec3::ZERO, DVec3::ZERO, DVec3::ZERO);
+        assert_eq!(zero.scale, Vec3::ZERO);
+
+        // Pure CIE overcast: L(y) = (3/(7*pi)) * (1 + 2y) => along = 0, up = 6/7, scale = 1.
+        let [lvl, plus, minus] =
+            sides([1., 0.], |w| DVec3::splat(3. * (1. + 2. * w.y) / (7. * PI)));
+        assert!((lvl.x - 1.).abs() < 1e-3, "level {lvl:?}");
+        assert!((plus.x - overcast_side()).abs() < 1e-3, "plus {plus:?}");
+        let oc = dipole(lvl, plus, minus);
+        assert!(oc.along.length() < 1e-3, "along {:?}", oc.along);
+        assert!((oc.up.x - 6. / 7.).abs() < 0.01, "up {:?}", oc.up);
+        assert!((oc.scale.x - 1.).abs() < 0.01, "scale {:?}", oc.scale);
+
+        // Strong low-sun clear sky: level integral of clamped dipole must equal 1.
+        let clear = dipole(
+            DVec3::new(0.2, 0.25, 0.33),
+            DVec3::new(0.45, 0.44, 0.41),
+            DVec3::new(0.11, 0.16, 0.24),
+        );
+        let [re_lvl, _, _] = sides([1., 0.], |w| {
+            let s = (Vec3::ONE + clear.along * w.x as f32 + clear.up * (w.y as f32 - 2. / 3.))
+                .max(Vec3::splat(0.05))
+                * clear.scale;
+            s.as_dvec3() / PI
+        });
+        assert!(
+            (re_lvl - DVec3::ONE).abs().max_element() < 0.01,
+            "renormalized level {re_lvl:?}"
         );
     }
 }

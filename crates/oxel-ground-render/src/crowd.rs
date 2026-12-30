@@ -1129,6 +1129,10 @@ impl Crowd {
             &l.edges[step..=step]
         });
     }
+    pub(crate) fn resolve_far(&mut self, cmd: &mut CommandEncoder, meter: &mut crate::Meter) {
+        self.far.issue(cmd, meter);
+    }
+
     fn draw_far(&self, pass: &mut RenderPass<'_>, gbuf: bool) {
         let Some(look) = &self.look else { return };
         let steps: &[_] = if (gbuf && self.filter) || (!gbuf && self.distant_light) {
