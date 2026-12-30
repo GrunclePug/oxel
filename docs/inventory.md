@@ -53,6 +53,14 @@ furnace.set_filter(ORE_SLOT, Some(Rule::Only(vec![copper_ore])));
 
 Whatever puts items in goes by the rule and the filter, `make` included. `put` and the like fill stacks that have begun, then empty slots with a filter for the item, then the other empty slots. What was in the slot before stays until something takes it out, and `arrange` leaves slots with a filter alone. `None` removes the filter.
 
+A player who can pick more than one thing needs a `Filter`: items one by one, and whole groups by their tags. `Rule::Filter` keeps a slot for it, and conveyors and machines of your own can ask it directly. While nothing is picked, it lets everything through.
+
+```rust
+let mut filter = Filter::tag("ore");
+filter.toggle(coal);
+assert!(filter.takes(&items, iron_ore) && !filter.takes(&items, iron_bar));
+```
+
 `Slot::takes` tells whether an item goes in from outside. `Slot::only` gives the one item a slot is for, if there is just one, so an interface can show a faint picture of it while the slot is empty. Loose goods have no fixed slots, so they have no filters.
 
 ## Equipment

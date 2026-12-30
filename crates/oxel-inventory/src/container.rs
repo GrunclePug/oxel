@@ -14,6 +14,7 @@ use std::iter;
 use serde::{Deserialize, Serialize};
 
 use crate::ItemId;
+use crate::filter::Filter;
 
 /// What an item is to the containers that hold it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -91,6 +92,7 @@ impl<K> Catalog<K> {
     pub fn takes(&self, rule: &Rule, id: ItemId) -> bool {
         match rule {
             Rule::Tag(tag) => self.tags(id).contains(tag),
+            Rule::Filter(filter) => filter.takes(self, id),
             _ => rule.takes(id),
         }
     }
@@ -168,16 +170,19 @@ pub enum Rule {
     /// Whatever has this tag: see [`Catalog::tagged`]. A save keeps the tag, so
     /// items that get it later go in as well.
     Tag(String),
+    /// What a player picked, by item and by tag.
+    Filter(Filter),
 }
 
 impl Rule {
     /// Whether an item goes in from outside. Only a catalog knows who has a
-    /// tag, so this is `false` for [`Rule::Tag`]: ask [`Catalog::takes`].
+    /// tag, so this is `false` for [`Rule::Tag`] and [`Rule::Filter`]: ask
+    /// [`Catalog::takes`].
     pub fn takes(&self, item: ItemId) -> bool {
         match self {
             Self::Any => true,
             Self::Only(items) => items.contains(&item),
-            Self::Output | Self::Tag(_) => false,
+            Self::Output | Self::Tag(_) | Self::Filter(_) => false,
         }
     }
 }
@@ -745,12 +750,20 @@ impl<D: Clone + PartialEq> Container<D> {
     pub fn renumber(&mut self, id: impl Fn(ItemId) -> Option<ItemId>) {
         for slot in &mut self.slots {
             for rule in iter::once(&mut slot.rule).chain(&mut slot.filter) {
-                if let Rule::Only(items) = rule {
-                    *items = items.iter().filter_map(|&item| id(item)).collect();
+                match rule {
+                    Rule::Only(items) => {
+                        *items = items.iter().filter_map(|&item| id(item)).collect();
+                    }
+                    Rule::Filter(filter) => filter.renumber(&id),
+                    Rule::Any | Rule::Output | Rule::Tag(_) => {}
                 }
             }
             // A slot that takes nothing would be of no use.
-            let empty = |filter: &mut Rule| *filter == Rule::Only(Vec::new());
+            let empty = |filter: &mut Rule| match filter {
+                Rule::Only(items) => items.is_empty(),
+                Rule::Filter(filter) => filter.is_empty(),
+                _ => false,
+            };
             slot.filter.take_if(empty);
             slot.stack = slot.stack.take().and_then(|stack| {
                 let item = id(stack.item)?;
