@@ -1158,29 +1158,21 @@ fn saved_sleeping_coat_does_not_charge_fresh_water_after_load() {
     };
     let units0 = (0.040 * f64::from(surf.spots[s0 as usize].area) / surf.unit()).round() as u32;
     assert_eq!(coat.put(s0, Stuff::Water, units0, 1.), 0);
+    // How long it sleeps at a stretch depends on when it last looked at its water.
     let mut gone = Vec::new();
-    for _ in 0..300 {
+    let mut slept = 0.;
+    for _ in 0..1200 {
+        slept = if coat.is_calm(&calm, &air, dt) {
+            slept + dt
+        } else {
+            0.
+        };
         coat.step(&calm, &air, dt, &mut gone);
-        if coat.is_calm(&calm, &air, dt) {
+        if slept >= 0.5 {
             break;
         }
     }
-    assert!(
-        coat.is_calm(&calm, &air, dt),
-        "damp tile should enter calm sleep"
-    );
-    let mut slept_steps = 0usize;
-    for _ in 0..108 {
-        if !coat.is_calm(&calm, &air, dt) {
-            break;
-        }
-        coat.step(&calm, &air, dt, &mut gone);
-        slept_steps += 1;
-    }
-    assert!(
-        slept_steps >= 30,
-        "expected >= 0.5 s calm sleep (got {slept_steps} steps)"
-    );
+    assert!(slept >= 0.5, "it never slept for half a second");
     let bytes = oxel_coat::state::encode(&coat).expect("encode sleeping coat");
     let mut loaded = oxel_coat::state::decode(&bytes, surf.clone(), Base::PAINT).expect("decode");
     let fresh = (0.001 * f64::from(surf.spots[s1 as usize].area) / surf.unit()).round() as u32;

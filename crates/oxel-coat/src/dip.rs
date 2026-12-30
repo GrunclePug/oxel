@@ -1624,7 +1624,8 @@ mod tests {
                 let y = f64::from(surf.spots[i].at[1]);
                 if flip { -y } else { y }
             };
-            let mut visited = 0usize;
+            // The quarter before it has to draw first, so it needs a spot further down.
+            let mut lowest = f64::INFINITY;
             for &place in &surf.order {
                 let place = place as usize;
                 let first = place * TEXELS;
@@ -1632,6 +1633,7 @@ mod tests {
                     let mut m = qmask;
                     let mut first_spot = None;
                     let mut low_spot = None;
+                    let mut here = f64::INFINITY;
                     while m != 0 {
                         let i = m.trailing_zeros() as usize;
                         m &= m - 1;
@@ -1639,6 +1641,7 @@ mod tests {
                         if surf.spots[k].area <= 0. {
                             continue;
                         }
+                        here = here.min(y_of(k));
                         if let Some((_, fy)) = first_spot {
                             if fy - y_of(k) >= 0.015 {
                                 low_spot = Some((i, y_of(k)));
@@ -1648,14 +1651,12 @@ mod tests {
                             first_spot = Some((i, y_of(k)));
                         }
                     }
-                    if visited > 0
-                        && let (Some((hi_i, hi_y)), Some((lo_i, _))) = (first_spot, low_spot)
+                    if let (Some((hi_i, hi_y)), Some((lo_i, _))) = (first_spot, low_spot)
+                        && lowest < hi_y - 1e-3
                     {
                         return Some((place, hi_i, lo_i, hi_y));
                     }
-                    if first_spot.is_some() {
-                        visited += 1;
-                    }
+                    lowest = lowest.min(here);
                 }
             }
             None
