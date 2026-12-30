@@ -19,9 +19,9 @@ use oxel_plants::{
 use std::sync::LazyLock;
 
 pub static PLAN: Plan = Plan {
-    cover,
+    cover: Some(cover),
     holds: Some(holds),
-    single: Vec::new,
+    single: None,
     ground,
     far: None,
     site,
@@ -488,5 +488,68 @@ mod tests {
             assert_eq!(fast_cell, ref_cell, "ground mismatch at {cell:?}");
             assert_eq!(fast_steep, ref_steep, "steepest mismatch at {cell:?}");
         }
+    }
+
+    #[test]
+    fn divide_road_spills_gravel_raggedly() {
+        use oxel_plants::floor::{Lay, lay};
+        use oxel_plants::grove::Lush;
+        use std::time::Instant;
+
+        // 0.8 m outside the graded track edge (~2.7 m from centre), gravel share varies
+        // irregularly along the road rather than cutting off along a straight line.
+        let (mut lo, mut hi) = (1.0_f64, 0.0_f64);
+        for k in -40..40 {
+            let z = f64::from(k);
+            if (10.0..23.0).contains(&z) {
+                continue;
+            }
+            let Some([mid, _]) = LAND.track_at(z) else {
+                continue;
+            };
+            let col = LAND.column(cell([mid + 2.75, z]));
+            let sum: f64 = col.soil.iter().sum();
+            if sum > 0.05 {
+                let g = col.soil[0] / sum;
+                lo = lo.min(g);
+                hi = hi.max(g);
+            }
+        }
+        assert!(
+            hi - lo > 0.12,
+            "Divide road edge gravel should vary raggedly (lo={lo:.3}, hi={hi:.3})"
+        );
+
+        // Measure CPU time to lay 48 tiles along the Divide road and adjoining meadows.
+        let grove = PLAN.grove(Lush::default());
+        let mut tiles = Vec::new();
+        for tx in -1..=1 {
+            for tz in -8..8 {
+                tiles.push([tx, tz]);
+            }
+        }
+        let stems: Vec<_> = tiles.iter().map(|&t| grove.stand(t)).collect();
+        let t0 = Instant::now();
+        let mut total_plants = 0usize;
+        for (&tile, near) in tiles.iter().zip(&stems) {
+            let plants = lay(
+                tile,
+                &Lay {
+                    seed: oxel_plants::woods::SEED,
+                    site: &PLAN.site,
+                    stems: near,
+                    season: Season::Summer,
+                    keep: &|_| 1.,
+                },
+            );
+            total_plants += plants.len();
+        }
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.;
+        let per_tile = elapsed_ms / tiles.len() as f64;
+        println!(
+            "Divide floor lay: {elapsed_ms:.1} ms for {} tiles ({per_tile:.2} ms/tile, {total_plants} plants)",
+            tiles.len()
+        );
+        assert!(total_plants > 0);
     }
 }

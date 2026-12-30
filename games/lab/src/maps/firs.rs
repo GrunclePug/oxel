@@ -14,9 +14,9 @@ use oxel_plants::{
 };
 
 pub const PLAN: Plan = Plan {
-    cover,
+    cover: Some(cover),
     holds: None,
-    single: Vec::new,
+    single: None,
     ground,
     far: None,
     site,

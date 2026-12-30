@@ -158,9 +158,9 @@ fn bodies(world: &Domain, winch: &Winch) -> Vec<Body> {
 pub fn winched_tree() -> Scene {
     let (world, mut winch) = Winch::new(0.3);
     static BANK: Plan = Plan {
-        cover: |_| None,
+        cover: None,
         holds: None,
-        single: Vec::new,
+        single: None,
         ground: |_| 0.,
         far: None,
         site: |at| Meadow::around(CORNERS, -2.4).site(at),

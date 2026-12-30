@@ -85,10 +85,11 @@ const TALL: [f64; 2] = [0.55, 1.15];
 const SHORT: [f64; 2] = [0.7, 1.4];
 const WHOLE: [f64; 2] = [0.75, 1.2];
 /// Oversize gravel road / river-bar stone scales on the 0.30 m rock models:
-/// 32 mm to 126 mm (above the 3 cm relief scan, matching Bertin et al. 2017 Field 2).
-const GRAVEL_STONE_MIN: f64 = 0.107;
-const GRAVEL_STONE_MAX: f64 = 0.42;
-const WHEEL_STONE_MAX: f64 = 0.28;
+/// 33 mm to 135 mm (8–12 cm visible cobbles on untrodden shoulders after burial;
+/// smaller pebbles only in wheel tracks).
+const GRAVEL_STONE_MIN: f64 = 0.11;
+const GRAVEL_STONE_MAX: f64 = 0.45;
+const WHEEL_STONE_MAX: f64 = 0.25;
 /// Whether grass is high: it is where water and light are.
 fn high(f: &Floor) -> f64 {
     smooth(0.25, 0.75, f.green + f.dry)
@@ -281,9 +282,8 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
             };
             let at = corner.translated([p[0], 0., p[1]]);
             let floor = if stones_only {
-                let chances = super::Chances::new(at, &site, &crowns, 0.);
                 Floor {
-                    stones: chances.stones(at, &site, 0.),
+                    stones: super::stones(at, &site, &crowns, ask.season, 0.),
                     ..Floor::default()
                 }
             } else {
@@ -383,7 +383,7 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
                     shade: 0.,
                     kinds: [0.; 4],
                 };
-                let local_count = super::Chances::new(at, &site, &open, 0.).stones(at, &site, 0.);
+                let local_count = super::stones(at, &site, &open, ask.season, 0.);
                 if local_count <= 0. || takes * most > local_count * chance {
                     continue;
                 }
@@ -403,8 +403,9 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
                     let road_bed = smooth(super::STONE_GRAVEL_MIN, 0.20, gravel).max(bare);
                     let lo = low + (GRAVEL_STONE_MIN - low) * road_bed;
                     let mut hi = top + (GRAVEL_STONE_MAX - top) * road_bed;
-                    hi += (WHEEL_STONE_MAX.min(hi) - hi) * (0.6 * site.trodden * road_bed);
-                    lo * (hi / lo).powf(size * size)
+                    hi += (WHEEL_STONE_MAX.min(hi) - hi) * (0.65 * site.trodden * road_bed);
+                    let exp = 1.55 + 0.65 * smooth(0.25, 0.85, site.trodden);
+                    lo * (hi / lo).powf(size.powf(exp))
                 }
                 _ => low + (top - low) * size,
             };

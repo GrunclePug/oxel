@@ -1485,9 +1485,9 @@ mod tests {
         };
 
         static MUD_PLAN: Plan = Plan {
-            cover: |_| None,
+            cover: None,
             holds: None,
-            single: || vec![(Tree::new(&PINE, 0.35, 16.), Location::new(0., 0., 0.), 0.)],
+            single: Some(|| vec![(Tree::new(&PINE, 0.35, 16.), Location::new(0., 0., 0.), 0.)]),
             ground: |_| 0.,
             far: None,
             site: |_| Site::of(&mud_column([0., 0.]), 0.5),

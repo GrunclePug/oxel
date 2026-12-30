@@ -87,6 +87,9 @@ const MUD: [f64; 4] = [0.04, 0.06, 0.25, 0.65];
 const DEEP: f64 = 0.8;
 /// Loose stones on the rolled ways between them, m.
 const ROLLED: f64 = 0.02;
+/// How far rolled gravel from the verges spills raggedly onto dry dirt and dry sand, m.
+const SPILL_MIN: f64 = 0.25;
+const SPILL_MAX: f64 = 2.20;
 
 /// What the lab calls a place.
 pub fn name(at: Location) -> &'static str {
@@ -107,11 +110,31 @@ pub fn column(at: [f64; 2]) -> Column {
         // The troughs have banks of 1 in 3.
         let depth = mix(ROLLED, DEEP + kind.top, smooth(0., 2.4, inside));
         let height = mix(0., kind.top, smooth(0., 2.4, inside));
+        let mut soil = kind.soil;
+        let mut compaction = kind.packed;
+        let mut moisture = kind.moisture;
+        // Let the rolled gravel verge spill irregularly 1–2 m onto dry dirt and dry sand
+        // in both physics and drawn soil, staying outside the ±2.8 m strip test core.
+        if kind.water.is_none() && kind.soil[0] < 0.5 && inside < SPILL_MAX {
+            let edge = smooth(-0.35, 0.35, hills(at, 5.2, 61) + 0.45 * hills(at, 1.9, 62));
+            let reach = mix(SPILL_MIN, SPILL_MAX, edge);
+            let spill = 1. - smooth(0., reach, inside);
+            if spill > 0. {
+                soil = [
+                    mix(soil[0], 1., spill),
+                    soil[1] * (1. - spill),
+                    soil[2] * (1. - spill),
+                    soil[3] * (1. - spill),
+                ];
+                compaction = mix(compaction, 0.6, spill);
+                moisture = mix(moisture, 0.1, spill);
+            }
+        }
         return Column {
-            compaction: kind.packed,
-            moisture: kind.moisture,
+            compaction,
+            moisture,
             water_level: kind.water,
-            ..rolled(height, kind.soil.map(|m| m * depth))
+            ..rolled(height, soil.map(|m| m * depth))
         };
     }
     let out = beyond(at);

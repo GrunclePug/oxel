@@ -60,7 +60,7 @@ impl Geology for Yard {
 }
 
 const TREES: Plan = Plan {
-    cover: |_| None,
+    cover: None,
     holds: None,
     far: None,
     site: |at| {
@@ -72,7 +72,7 @@ const TREES: Plan = Plan {
         }
     },
     ground: |at| Yard.column(at.cell).height,
-    single: || {
+    single: Some(|| {
         let mut row = Vec::new();
         for side in [-1., 1.] {
             for k in -3..=3 {
@@ -85,7 +85,7 @@ const TREES: Plan = Plan {
             }
         }
         row
-    },
+    }),
 };
 
 pub fn map() -> Map {

@@ -148,7 +148,7 @@ fn controls(d: &Desk) -> Vec<(&'static str, &'static str)> {
     let out = Card::find(craft.key).is_some() && !d.sealed;
     all.retain(|line| !line.0.is_empty() && (line.1 != "E" || out));
     // Nor is there a cable or a saw for a tree where none grows.
-    if (d.map.woods)(d.site).is_none() || d.map.key == "grounds" {
+    if !(d.map.woods)(d.site).is_some_and(oxel_plants::woods::Plan::grows_trees) {
         all.retain(|line| !line.0.to_lowercase().contains("tree") && !line.0.contains("cable"));
     }
     all
