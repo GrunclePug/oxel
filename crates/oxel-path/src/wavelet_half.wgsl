@@ -123,13 +123,14 @@ struct Finished { @location(0) colour: vec4f, @location(1) normal: vec4f }
                 let align = saturate(dot(n, unpack_oct(gq)));
                 let same_actor = shares(gq.w).x == tag.x;
                 let dr = abs(textureLoad(paint, q, 0).w - base.w);
-                let score = (0.05 + align) / (1. + dz / (spread * z) + 0.1 * dot(d_px, d_px))
-                    * select(0.25, 1., same_actor);
-                if score > best_score {
-                    best_score = score;
-                    best_rgb = sample.rgb;
-                }
                 if same_actor {
+                    if align > 0.5 && dz < 8. * spread * z {
+                        let score = (0.05 + align) / (1. + dz / (spread * z) + 0.1 * dot(d_px, d_px));
+                        if score > best_score {
+                            best_score = score;
+                            best_rgb = sample.rgb;
+                        }
+                    }
                     let w = exp2(-0.5 * dot(d_px, d_px) - dz / (spread * z) - dr * 5.) * pow(align, 16.);
                     sum += sample.rgb * w;
                     w_sum += w;
