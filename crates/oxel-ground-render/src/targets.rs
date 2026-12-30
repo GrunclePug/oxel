@@ -676,6 +676,27 @@ impl Layer {
     ) -> BindGroup {
         Self::bind(device, layout, [colour, &self.z, soft], &self.sampler)
     }
+    pub fn with_water(
+        &self,
+        device: &Device,
+        layout: &BindGroupLayout,
+        colour: &TextureView,
+        soft: &TextureView,
+        half: &Buffer,
+    ) -> BindGroup {
+        let texture = BindingResource::TextureView;
+        group(
+            device,
+            layout,
+            &[
+                texture(colour),
+                texture(&self.z),
+                BindingResource::Sampler(&self.sampler),
+                texture(soft),
+                half.as_entire_binding(),
+            ],
+        )
+    }
     fn bind(
         device: &Device,
         layout: &BindGroupLayout,

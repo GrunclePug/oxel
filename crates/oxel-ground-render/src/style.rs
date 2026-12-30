@@ -218,6 +218,11 @@ impl Style {
             Cow::Borrowed(&*self.grain),
             Cow::Borrowed(&*self.spray),
             Cow::Borrowed(&*self.ground),
+            Cow::Borrowed(if self.ground.contains("fn style_bed(") {
+                ""
+            } else {
+                "fn style_bed(g:Ground)->Material { return style_ground(g); }"
+            }),
             Cow::Borrowed(&*self.water),
             Cow::Borrowed(&*self.depths),
             Cow::Borrowed(&*self.finish),

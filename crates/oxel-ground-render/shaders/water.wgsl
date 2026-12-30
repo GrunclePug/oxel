@@ -322,22 +322,39 @@ fn water_reflect_cone(n:vec3f, toward:vec3f, view:vec3f, cone_var:vec2f) -> Wate
     let open=above+(1.-above)*second;
     return WaterReflectCone(spread,sky_ray,open);
 }
+fn water_surface_raw(w:Water, ripples:Ripples) -> vec3f {
+    let d=max(w.depth,0.);
+    let water_g=-w.n.xz/max(w.n.y,0.05);
+    let bed_g=-w.bed.xz/max(w.bed.y,0.05);
+    let grad=water_g-bed_g;
+    let slope=max(length(grad),1e-6);
+    // Young-Laplace capillary length sqrt(sigma / (rho * g)) of water at 20 °C.
+    // Pixel footprint attenuates the bank curl before it becomes smaller than one sample.
+    // On gentle ramps and beaches the capillary rise is microscopic; keep the curl for steep walls.
+    let lc=0.002724/max(frame.ripples[2].w,0.05);
+    let pixel=w.edge/slope;
+    let rise=exp(-d/(lc*slope))*lc/(lc+pixel)*smoothstep(0.25,1.0,slope);
+    let g=water_g-grad/max(1.,slope)*rise+ripples.slope;
+    var surface=normalize(vec3f(-g.x,1.,-g.y));
+    if w.sheet.thickness>0. { surface=sheet_normal(w.n,ripples.slope); }
+    return surface;
+}
+fn water_surface_normal(w:Water, ripples:Ripples) -> vec3f {
+    let surface=water_surface_raw(w,ripples);
+    return normalize(surface+w.view*max(0.,0.001-dot(w.view,surface)));
+}
 /// Follow a reflected ray to the first *visible* solid above the surface.
 /// Gaps in the depth image fall back to the same sky as off-screen rays.
-/// `mirror_vis` is the unoccluded reflection share (`(1 - foam) * open`,
-/// excluding bare-water Fresnel so low-Fresnel reflections on dark water stay
-/// crisp): when foam or surface roughness hides sharp parallax, fade smoothly
-/// onto the prefiltered shore (`water_bank`) and smeared sky without marching.
-fn water_reflect_vis(
-    p:vec3f,n:vec3f,env:WaterReflectCone,w_pixel:f32,through:vec3f,mirror_vis:f32,
+/// Returns the reflected radiance before mixing with underwater transmission via `env.open`.
+fn water_reflect_light(
+    p:vec3f,n:vec3f,env:WaterReflectCone,w_pixel:f32,mirror_vis:f32,
 ) -> vec3f {
     let spread=env.spread;
     let sky_ray=env.sky_ray;
-    let open=env.open;
     var ray=sky_ray;
     let level=frame.picture.water_mirrors_and_shadows;
     if level<=1u || frame.settings.y<=1.5 {
-        return mix(through,sky_smeared(p,sky_ray,spread.x),open);
+        return sky_smeared(p,sky_ray,spread.x);
     }
     let fast=level==2u;
     let near=frame.phase.w;
@@ -462,7 +479,73 @@ fn water_reflect_vis(
     if reflected.a>0. {
         light+=reflected.a*sky_smeared(p,sky_ray,spread.x);
     }
-    return mix(through,light,open);
+    return light;
+}
+fn water_reflect_vis(
+    p:vec3f,n:vec3f,env:WaterReflectCone,w_pixel:f32,through:vec3f,mirror_vis:f32,
+) -> vec3f {
+    return mix(through,water_reflect_light(p,n,env,w_pixel,mirror_vis),env.open);
+}
+/// Bilaterally upsample the half-resolution reflection target respecting camera range
+/// and surface normal, falling back to full-resolution tracing on sharp high-contrast
+/// calm-mirror silhouettes, ultra-close smooth reflections, and thin strips without
+/// half-res coverage.
+fn water_reflect_sampled(
+    p:vec3f,n:vec3f,env:WaterReflectCone,uv:vec2f,range:f32,step_max:f32,lift:f32,w_pixel:f32,through:vec3f,mirror_vis:f32,
+) -> vec3f {
+    let level=frame.picture.water_mirrors_and_shadows;
+    if level<=1u || frame.settings.y<=1.5 {
+        return mix(through,sky_smeared(p,env.sky_ray,env.spread.x),env.open);
+    }
+    let hdim=(textureDimensions(behind_z)+vec2u(1u))/2u;
+    let stride=(hdim.x+15u)&(~15u);
+    if arrayLength(&water_half)>=stride*hdim.y && lift<=0. && !(range<3. && env.spread.x<0.004) {
+        let hf=uv*vec2f(hdim)-0.5;
+        let h0=vec2i(floor(hf));
+        let f=fract(hf);
+        let hmax=vec2i(hdim)-1;
+        var sum=vec3f(0.);
+        var w_sum=0.;
+        var l_min=1e9;
+        var l_max=0.;
+        var align_min=1.;
+        var n_ok=0u;
+        let rippled=smoothstep(0.003,0.025,env.spread.x);
+        let min_align=mix(0.99,0.70,rippled);
+        let norm_pow=mix(20.,4.,rippled);
+        let r_tol=max(3.5*step_max,max(0.03*range,0.05));
+        for(var i=0u;i<4u;i++) {
+            let off=vec2i(i32(i&1u),i32(i>>1u));
+            let q=clamp(h0+off,vec2i(0),hmax);
+            let packed=water_half[u32(q.y)*stride+u32(q.x)];
+            let bv=unpack2x16float(packed.y);
+            if bv.y>0.5 {
+                let rg=unpack2x16float(packed.x);
+                let rgb=vec3f(rg,bv.x);
+                let nxz=unpack2x16float(packed.z);
+                let rs=unpack2x16float(packed.w);
+                let dr=abs(rs.x-range);
+                let ny=sqrt(max(0.,1.-nxz.x*nxz.x-nxz.y*nxz.y));
+                let align=dot(n,vec3f(nxz.x,ny,nxz.y));
+                if dr<r_tol && align>min_align {
+                    let b=select(1.-f,f,off==vec2i(1));
+                    let bw=max(b.x*b.y,1e-4)*exp2(-dr/(0.6*r_tol))*pow(saturate(align),norm_pow);
+                    sum+=rgb*bw;
+                    w_sum+=bw;
+                    let lum=dot(rgb,vec3f(0.2126,0.7152,0.0722));
+                    l_min=min(l_min,lum);
+                    l_max=max(l_max,lum);
+                    align_min=min(align_min,align);
+                    n_ok+=1u;
+                }
+            }
+        }
+        let sharp_edge=env.spread.x<0.012 && align_min>0.996 && n_ok>=2u && (l_max-l_min)>0.28*(0.15+l_max);
+        if n_ok>0u && w_sum>1e-4 && !sharp_edge {
+            return mix(through,sum/w_sum,env.open);
+        }
+    }
+    return mix(through,water_reflect_light(p,n,env,w_pixel,mirror_vis),env.open);
 }
 
 fn water_reflect_aniso(p:vec3f,n:vec3f,toward:vec3f,view:vec3f,var_uc:vec2f,cone_var_uc:vec2f,w_pixel:f32,through:vec3f) -> vec3f {
@@ -751,13 +834,15 @@ fn water_ripples(w:Water)->Ripples {
                 dot(ripple_way(-2),dir),
                 dot(ripple_way(-3),dir),
             );
+            let step_u=vec2f(dot(dir,w.steps[0]),dot(dir,w.steps[1]));
+            let step_c=vec2f(dot(cross_w,w.steps[0]),dot(cross_w,w.steps[1]));
+            let world_uc=vec2f(dot(dir,world_xz),dot(cross_w,world_xz));
+            var slope_uc=vec2f(0.);
             let wave_limit=select(select(select(24u,18u,84.9*step_min>=1.257),12u,51.0*step_min>=1.257),6u,30.9*step_min>=1.257);
             for(var j=0u;j<24u && j<wave_limit;j++) {
                 let sw=SHORT_WAVES[j];
-                let k_vec=sw.x*dir+sw.y*cross_w;
-                let dpx=dot(k_vec,w.steps[0]);
-                let dpy=dot(k_vec,w.steps[1]);
-                let ps2=dpx*dpx+dpy*dpy;
+                let dp=sw.x*step_u+sw.y*step_c;
+                let ps2=dot(dp,dp);
                 if ps2>=1.58 { continue; }
                 let seen=select(smoothstep(5.0,11.0,6.2831853*inverseSqrt(max(ps2,1e-12))),1.,ps2<=0.326);
                 let s2=seen*seen;
@@ -769,11 +854,12 @@ fn water_ripples(w:Water)->Ripples {
                 drawn_var+=s2*v_uc;
                 let oct_idx=j/6u;
                 let drift=drifts[oct_idx];
-                let phase=dot(k_vec,world_xz)-(k2*inv_k)*drift+sw.w;
+                let phase=dot(sw.xy,world_uc)-(k2*inv_k)*drift+sw.w;
                 let s_amp=sqrt(2.*v_tot);
-                slope+=(-seen*s_amp*sin(phase)*inv_k)*k_vec;
+                slope_uc+=(-seen*s_amp*sin(phase)*inv_k)*sw.xy;
                 cone_var_uc+=(1./12.)*min(ps2,6.25)*s2*v_uc;
             }
+            slope+=slope_uc.x*dir+slope_uc.y*cross_w;
         }
         hidden_uc+=max(total_uc-drawn_var,vec2f(0.));
     }
