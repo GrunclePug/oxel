@@ -916,3 +916,24 @@ fn style_ground(g:Ground)->Material {
     m.kind=SURFACE_GROUND;
     return m;
 }
+/// Lightweight underwater bed material for occluded refracted rays (`bed_at_wide`):
+/// matches `style_ground`'s wet mineral, rock, asphalt and snow albedos without
+/// relief parallax, tyre prints, turf, or snow sparkles.
+fn style_bed(g:Ground)->Material {
+    let bare=mix(mix(vec3f(0.20,0.135,0.09),vec3f(0.36,0.31,0.26),g.hardness),vec3f(0.035),g.paved);
+    let soil=g.mineral.x*MINERAL_STONE+g.mineral.y*MINERAL_SAND
+        +g.mineral.z*MINERAL_DIRT+g.mineral.w*MINERAL_MUD;
+    let d=noise_at(g.p,0,vec3f(0.)).w;
+    var color=mix(bare,soil*(1.+0.08*d),g.soil);
+    let wet=clamp(g.wet,0.,1.);
+    if wet>0. {
+        color*=mix(vec3f(1.),NAT_WET,(1.-exp(-4.*wet))*(1./0.981684));
+    }
+    if g.snow>0.001 {
+        color=mix(color,NAT_OLD_SNOW,g.snow);
+    }
+    var m=material(clamp(color,vec3f(0.),vec3f(0.95)),mix(0.86,0.92,g.soil),0.,g.n);
+    m.outer=g.n;
+    m.kind=SURFACE_GROUND;
+    return m;
+}

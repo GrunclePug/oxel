@@ -126,6 +126,14 @@ fn light_gbuf(m: Material, p: vec3f, vis: f32) -> vec3f {
     return light;
 }
 
+/// Direct and sky light on a submerged bed behind an occlusion, without ray queries,
+/// globe, skin, clearcoat, or raindrop splash branches.
+fn light_bed(m: Material, p: vec3f, vis: f32) -> vec3f {
+    let n = m.n;
+    let env = sky_irradiance(p, n, m.outer, m.owner) * m.open;
+    return style_light(m, p, n, vis * m.sun, env) + local_lights_surface(m, p, n, 1.);
+}
+
 /// The same where `vis` of the sun arrives. Used by non-G-buffer raster passes
 /// (including 4x MSAA actor coverage), which keep a single opaque mirror ray.
 fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {

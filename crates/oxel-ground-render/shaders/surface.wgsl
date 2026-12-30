@@ -903,8 +903,9 @@ fn bed_at_wide(p:vec3f, dx:vec3f, dy:vec3f, min_pixel:f32)->vec3f {
     g.snow_fit=1.;
     // The caller only estimates the point. It may lie a little under the ground, where a ray would
     // meet the other side of that, so the shadow maps say what the sun does.
-    let m=ground_material(g);
-    return light_with(m,p,visibility_at(p,m.outer));
+    var m=style_bed(g);
+    m.kind=SURFACE_GROUND;
+    return light_bed(m,p,visibility_at(p,m.outer));
 }
 fn bed_at(p:vec3f)->vec3f {
     return bed_at_wide(p,wet_steps[0],wet_steps[1],0.);
