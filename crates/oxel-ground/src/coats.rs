@@ -1082,7 +1082,7 @@ impl<'a> Reach<'a> {
         tile.touch_cell(serial, spot.cell);
         self.record_changed(place, spot);
         if !self.batch {
-            map.close(spot.sheet);
+            self.map.close(spot.sheet);
         }
     }
     fn cargo(&self, at: Vec3, velocity: Vec3, kg: [f64; STUFFS]) -> Cargo {
