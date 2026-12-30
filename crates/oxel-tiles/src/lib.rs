@@ -6,6 +6,7 @@
 //! or reads a clock, and the same calls always give the same result.
 
 mod aim;
+mod belts;
 mod body;
 mod dig;
 mod grid;
@@ -15,6 +16,7 @@ mod noise;
 mod ray;
 
 pub use aim::Aim;
+pub use belts::{Belts, Lane, Ride, Way};
 pub use body::{Body, Floor};
 pub use dig::{Cut, Dig, Digs, Tool};
 pub use glam;
