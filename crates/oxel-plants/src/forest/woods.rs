@@ -19,7 +19,7 @@ use oxel_ground::{
     burn::blast::{Blast, Reach},
 };
 use oxel_systems::{
-    Air, Body, Field, Giving, Keep, Look, Push, Slot, Span, Store, Tape, params,
+    Air, Body, Field, Giving, Keep, Look, Push, Slot, Span, Store, Tape, Time, params,
     params::unit,
     pieces::{Pieces, Seen, Solids},
 };
@@ -477,6 +477,51 @@ fn split_hit_islands(hits: Vec<Hit>, visitors: &[Visitor]) -> Vec<Vec<Hit>> {
     }
     groups.into_values().collect()
 }
+/// Upper bound on canopy-top wind speed across all unsampled gust phases of a surface-layer
+/// log profile (`z0` in `[1e-5, 0.5]`, gusts height-invariant for `h >= 2 m`).
+/// Returns `None` when the air field has no vertical shear (such as a uniform test wind),
+/// and `Some(f64::INFINITY)` when shear does not match a bounded log profile.
+fn surface_layer_bound(
+    air: &Field<Air>,
+    at: Location,
+    top: f64,
+    v_top: DVec3,
+    t: Time,
+) -> Option<f64> {
+    let v_low = DVec3::from_array(air.at(at, 2., t).wind);
+    let v_mid = DVec3::from_array(air.at(at, 10., t).wind);
+    let dv1 = v_mid - v_low;
+    let dv2 = v_top - v_mid;
+    let d1 = dv1.length();
+    let d2 = dv2.length();
+    if d1 <= 1e-9 && d2 <= 1e-9 {
+        return None;
+    }
+    if d1 <= 1e-9 || d2 <= 1e-9 || dv1.dot(dv2) < (1. - 1e-4) * d1 * d2 {
+        return Some(f64::INFINITY);
+    }
+    let ratio = |z0: f64| ((top + z0) / (10. + z0)).ln() / ((10. + z0) / (2. + z0)).ln();
+    let r = d2 / d1;
+    let (mut lo, mut hi) = (1e-5, 0.5);
+    if r < ratio(lo) - 1e-4 || r > ratio(hi) + 1e-4 {
+        return Some(f64::INFINITY);
+    }
+    for _ in 0..40 {
+        let mid = 0.5 * (lo + hi);
+        if ratio(mid) < r {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let z0 = 0.5 * (lo + hi);
+    let mean_scale = d2 / ((top + z0) / (10. + z0)).ln();
+    let mean_top = mean_scale * (top / z0).ln_1p();
+    // Exact worst-case 8-wave gust amplitude in the surface-layer flow law:
+    // u* = 0.4 * mean_scale, 8 * 0.4447 * max_a hypot(2.4 sin a, 1.9 sin(a + 1.7)) <= 3.461 * mean_scale.
+    let gust_bound = (f64::from(3u8) + 0.5) * mean_scale;
+    Some(mean_top + gust_bound)
+}
 /// A body for the time of a tick, in metres from `origin`.
 struct Visitor {
     slot: Slot,
@@ -758,11 +803,12 @@ impl Woods {
         // Above every species' crown (<= 31.1 m) and within the surface wind layer (<= 40 m).
         let canopy_top = f64::from(36);
         // 60 m world lattice (half of NEAR): deduplicates overlapping checks across hundreds of
-        // bodies (e.g. strewn stones) while keeping every point in NEAR within 30 m of a sample.
+        // bodies (e.g. strewn stones) while keeping sample cost bounded.
         let step = (0.5 * NEAR / CELL).round() as i128;
         let reach = (NEAR / CELL).ceil() as i128;
         let calm = self.calm();
         let mut seen: BTreeSet<(u32, i128, i128)> = BTreeSet::new();
+        let mut bounded: BTreeSet<u32> = BTreeSet::new();
         let mut high = |at: Location| {
             let [x0, z0] = at.cell.map(|c| (c - reach).div_euclid(step));
             let [x1, z1] = at.cell.map(|c| (c + reach).div_euclid(step));
@@ -776,12 +822,14 @@ impl Woods {
                         cell: [gx * step + step / 2, gz * step + step / 2],
                         local: [0., at.local[1], 0.],
                     };
-                    let speed = Canopy::default()
-                        .wind(out.air, sample, canopy_top, out.over.from)
-                        .length();
-                    // 1.2x covers sub-grid gust crests between 60 m samples even at max roughness (0.5 m)
-                    // while keeping Divide's 4 m/s breeze (~6.45 m/s peak at 36 m) safely below CALM (8 m/s).
-                    if (1. + 2. * 0.1) * speed > calm {
+                    let v_top = Canopy::default().wind(out.air, sample, canopy_top, out.over.from);
+                    if bounded.insert(at.chart)
+                        && surface_layer_bound(out.air, sample, canopy_top, v_top, out.over.from)
+                            .is_some_and(|bound| bound > calm)
+                    {
+                        return true;
+                    }
+                    if v_top.length() > calm {
                         return true;
                     }
                 }
