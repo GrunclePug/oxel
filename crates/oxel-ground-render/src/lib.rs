@@ -3034,8 +3034,8 @@ impl Renderer {
             water
                 .depths
                 .draw(cmd, &mut self.meter, &look.depths, groups, &wet.sunk, |p| {
-                    if let Some(seen) = &wet_seen {
-                        ground.draw_wet(p, seen, &spills);
+                    if !spills.is_empty() {
+                        ground.draw_wet(p, &spills);
                     }
                 });
             if let Some(gathered) = &screen.gathered {
@@ -3110,11 +3110,11 @@ impl Renderer {
             // Haze ends at the solid surface behind it. Water that lies in
             // front of that covers it and brings its own.
             self.haze.draw(&mut p, &look.haze, reconstruct);
-            if let Some(seen) = &wet_seen {
+            if !spills.is_empty() {
                 p.set_bind_group(0, lit, &[]);
                 p.set_pipeline(&look.water);
                 p.set_bind_group(1, water_view, &[]);
-                ground.draw_wet(&mut p, seen, &spills);
+                ground.draw_wet(&mut p, &spills);
             }
             if let Some(planet) = look.globe.get() {
                 self.planet.over(&mut p, planet);
@@ -3212,11 +3212,12 @@ impl Renderer {
             );
             p.set_bind_group(0, lit, &[]);
             if dip.above
-                && let (Some(history), Some(seen)) = (&self.history, &wet_seen)
+                && let Some(history) = &self.history
+                && !spills.is_empty()
             {
                 p.set_pipeline(&look.wet_motion);
                 history.bind(&mut p);
-                ground.draw_wet(&mut p, seen, &spills);
+                ground.draw_wet(&mut p, &spills);
             }
             if dip.above
                 && let Some(clouds) = clouds.filter(|_| cloud_over_land)
