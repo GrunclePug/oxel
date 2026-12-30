@@ -846,6 +846,129 @@ fn an_idle_forest_in_calm_wind_costs_nothing() {
     assert!(fell, "dug tree did not uproot after idle");
 }
 
+/// A gentle breeze that cannot reach `CALM` at canopy top (like Divide's 4 m/s wind)
+/// must not trigger wind-strength solves or generate untouched distant tile stands while moving.
+#[test]
+fn a_gentle_breeze_skips_wind_solves_and_untouched_stands() {
+    let mut world = Domain::new_empty(loam);
+    let forest = Forest::join(&mut world);
+    forest.grow(&mut world, 3, spruces(700.));
+    world.set_wind(Wind {
+        speed: 4.,
+        towards: 0.4,
+        roughness: 0.01,
+    });
+    // Exercise multiple gust phases, including a crest-heavy region around (400, 200).
+    for (x0, z0) in [(0., 0.), (400., 200.), (-320., 510.)] {
+        for i in 0..90 {
+            let here = at(x0 + f64::from(i) * 0.5, z0);
+            forest.watch(&mut world, Some(here));
+            world.step_empty(TICK, here);
+        }
+    }
+    assert_eq!(
+        forest.learned(&world),
+        0,
+        "4 m/s breeze at z0=0.01 should not run wind-strength solves"
+    );
+    assert_eq!(
+        forest.stands(&world),
+        0,
+        "untouched forest tiles should not generate stands in a gentle breeze"
+    );
+
+    // A moving pickup along a clear corridor in the same breeze also runs zero wind solves.
+    let mut road = Domain::new_with_pickup(loam);
+    let roadside = Forest::join(&mut road);
+    roadside.grow(&mut road, 3, |p: Location| {
+        let [x, _, _] = p.relative_to(at(0., 0.));
+        (x.abs() > 12.).then(|| Cover::of([Layer::new(vec![(&SPRUCE, 1.)], 700., 40.)]))
+    });
+    road.relocate(at(0., 0.), 0.);
+    road.set_wind(Wind {
+        speed: 4.,
+        towards: 0.4,
+        roughness: 0.01,
+    });
+    let go = Controls {
+        throttle: 0.6,
+        ..Controls::default()
+    };
+    for _ in 0..120 {
+        road.step(TICK, go);
+    }
+    assert_eq!(
+        roadside.learned(&road),
+        0,
+        "driving a pickup in Divide's 4 m/s breeze should not run wind-strength solves"
+    );
+
+    // Once wind rises enough for canopy-top gusts to exceed CALM, learning starts normally.
+    world.set_wind(Wind {
+        speed: 6.,
+        towards: 0.4,
+        roughness: 0.1,
+    });
+    let here = at(90., 0.);
+    forest.watch(&mut world, Some(here));
+    for _ in 0..30 {
+        world.step_empty(TICK, here);
+    }
+    assert!(
+        forest.learned(&world) > 0,
+        "6 m/s wind at z0=0.1 reaches >8 m/s at canopy top and must learn"
+    );
+}
+
+/// Hundreds of clustered bodies (such as strewn stones on Divide) share wind checks
+/// on the 60 m world lattice instead of repeating `air.at` queries per body.
+#[test]
+fn many_bodies_share_wind_checks_on_the_lattice() {
+    use oxel_systems::{
+        Air, Body,
+        pieces::{Piece, Pieces, Shape},
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let run = |count_bodies: i32| {
+        let mut world = Domain::new_empty(loam);
+        let forest = Forest::join(&mut world);
+        forest.grow(&mut world, 3, spruces(700.));
+        let ports = world.ports();
+        for i in 0..count_bodies {
+            let x = f64::from(i % 12) * 1.5;
+            let z = f64::from(i / 12) * 1.5;
+            let body = Body {
+                at: at(x, z),
+                ..Body::default()
+            };
+            let slot = world.graph_mut().edit(&ports.bodies).enter(vec![body]);
+            world
+                .graph_mut()
+                .edit(&ports.pieces)
+                .set(slot, Pieces::new([Piece::new(Shape::ball(0.2))]));
+        }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        *world.graph_mut().edit(&ports.air) = Field::new(move |_, _, _| {
+            count.fetch_add(1, Ordering::Relaxed);
+            Air {
+                wind: [4., 0., 0.],
+                ..Air::default()
+            }
+        });
+        world.step_empty(TICK, at(0., 0.));
+        assert_eq!(forest.learned(&world), 0);
+        calls.load(Ordering::Relaxed)
+    };
+    let one = run(1);
+    let many = run(120);
+    assert!(
+        one <= 36 && many <= 42 && many.saturating_sub(one) <= 16,
+        "120 clustered bodies should share 60 m lattice wind samples (1 body: {one}, 120 bodies: {many})"
+    );
+}
+
 /// Least distance between the axes of two stems, less both radii, m.
 fn between(a: &Drawn, b: &Drawn) -> f64 {
     let zero = at(0., 0.);

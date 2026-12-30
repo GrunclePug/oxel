@@ -755,12 +755,38 @@ impl Woods {
     }
     /// Whether open wind around the bodies could reach `calm` at canopy top.
     fn is_windy(&self, visitors: &[Visitor], out: &Outside) -> bool {
+        // Above every species' crown (<= 31.1 m) and within the surface wind layer (<= 40 m).
+        let canopy_top = f64::from(36);
+        // 60 m world lattice (half of NEAR): deduplicates overlapping checks across hundreds of
+        // bodies (e.g. strewn stones) while keeping every point in NEAR within 30 m of a sample.
+        let step = (0.5 * NEAR / CELL).round() as i128;
+        let reach = (NEAR / CELL).ceil() as i128;
         let calm = self.calm();
-        let high = |at| {
-            2. * Canopy::default()
-                .wind(out.air, at, 10., out.over.from)
-                .length()
-                > calm
+        let mut seen: BTreeSet<(u32, i128, i128)> = BTreeSet::new();
+        let mut high = |at: Location| {
+            let [x0, z0] = at.cell.map(|c| (c - reach).div_euclid(step));
+            let [x1, z1] = at.cell.map(|c| (c + reach).div_euclid(step));
+            for gz in z0..=z1 {
+                for gx in x0..=x1 {
+                    if !seen.insert((at.chart, gx, gz)) {
+                        continue;
+                    }
+                    let sample = Location {
+                        chart: at.chart,
+                        cell: [gx * step + step / 2, gz * step + step / 2],
+                        local: [0., at.local[1], 0.],
+                    };
+                    let speed = Canopy::default()
+                        .wind(out.air, sample, canopy_top, out.over.from)
+                        .length();
+                    // 1.2x covers sub-grid gust crests between 60 m samples even at max roughness (0.5 m)
+                    // while keeping Divide's 4 m/s breeze (~6.45 m/s peak at 36 m) safely below CALM (8 m/s).
+                    if (1. + 2. * 0.1) * speed > calm {
+                        return true;
+                    }
+                }
+            }
+            false
         };
         if visitors.is_empty() {
             high(self.watched.unwrap_or(Location::ZERO))
@@ -868,8 +894,12 @@ impl Woods {
             let seen = look.at(slot, 0, out.over.from)?;
             // What others gave it and it does not show yet.
             let due = out.pushes.due(slot, 0, out.over.to).six;
-            let given = |row: &Six| row.iter().zip(due).map(|(m, j)| m * j).sum::<f64>();
-            let twist: Six = std::array::from_fn(|i| body.twist[i] + given(&body.mobility[i]));
+            let twist: Six = if due == [0.; 6] {
+                body.twist
+            } else {
+                let given = |row: &Six| row.iter().zip(due).map(|(m, j)| m * j).sum::<f64>();
+                std::array::from_fn(|i| body.twist[i] + given(&body.mobility[i]))
+            };
             let [speed, spin] = halves(&twist);
             let moves = speed.length() + frame.size * spin.length() >= CREEPS;
             let guest = Guest {
@@ -1143,6 +1173,9 @@ impl Woods {
             }
             for (name, height) in hits {
                 self.rouse(name, out.land, Some(height));
+            }
+            if self.asleep.is_empty() {
+                continue;
             }
             let mut hits = vec![];
             for tile in tiles(v.origin, far + 30.) {
@@ -1498,6 +1531,14 @@ impl Woods {
     pub fn knows(&self) -> bool {
         let known = |t: &Tile| self.stands.get(t).is_some_and(|s| s.known);
         !self.around.is_empty() && self.around.iter().all(known)
+    }
+    /// Number of distinct stem classes whose wind-felling strength has been solved.
+    pub fn learned(&self) -> usize {
+        self.falls.len()
+    }
+    /// Number of forest tile stands currently generated and cached in memory.
+    pub fn stands_count(&self) -> usize {
+        self.stands.len()
     }
     /// Work out how much wind some of the stems stand that have not been told yet, the nearest
     /// tiles first.

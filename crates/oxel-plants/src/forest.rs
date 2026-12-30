@@ -315,6 +315,14 @@ impl Forest {
     pub fn knows(&self, world: &Domain) -> bool {
         world.graph().look(&self.woods).knows()
     }
+    /// Number of distinct stem classes whose wind-felling strength has been solved.
+    pub fn learned(&self, world: &Domain) -> usize {
+        world.graph().look(&self.woods).learned()
+    }
+    /// Number of forest tile stands currently generated and cached in memory.
+    pub fn stands(&self, world: &Domain) -> usize {
+        world.graph().look(&self.woods).stands_count()
+    }
     /// Impulse that the ground gave to trees since the world began, N s. The
     /// ground books the same the other way round.
     pub fn borne(&self, world: &Domain) -> [f64; 3] {
