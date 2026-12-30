@@ -122,7 +122,7 @@ impl Person {
         let head = heading(self.yaw);
         let run = self.limbs.mix[2];
         let air = self.limbs.flies();
-        let forward = 0.02 * speed + 0.045 * run * speed.min(4.) / 4.;
+        let forward = (0.02 * speed + 0.045 * run * speed.min(4.) / 4.) * (1. - self.prep.braking);
         let slope = (self.way.grade * speed.min(1.)).clamp(-0.25, 0.6) * 0.35;
         let r = self.reach;
         let weight = (self.mass() * g).max(1.);
@@ -131,7 +131,9 @@ impl Person {
         });
         let brace_dip = self.brace_dip();
         let lean = [0, 1].map(|k| {
-            (0.45 * self.pull[k] / g).clamp(-0.35, 0.35) * (1. - 0.7 * air) + self.sway[k] * 1.2
+            // The effort they are preparing leads the acceleration they feel.
+            let drive = 0.58 * self.prep.push[k] + 0.42 * self.pull[k];
+            (0.5 * drive / g).clamp(-0.35, 0.35) * (1. - 0.7 * air) + self.sway[k] * 1.2
                 - self.tip[k] * 0.9
                 + (forward + slope) * head[k]
                 + brace_lean[k]
@@ -520,7 +522,7 @@ impl Solver {
         );
         self.hang(Spine, Pelvis, spine);
         let [aside, up] = hold.look;
-        let against = rolls + breast + 0.4 * aside * upright + hand_twist;
+        let against = rolls + breast + hand_twist;
         let chest = compose(
             compose(tilt(1.), bow(0.55 * crouch + hold.bow * upright + hand_bow)),
             compose(self.body, compose(turn(Y, against), turn(Z, lean))),

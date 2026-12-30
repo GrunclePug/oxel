@@ -112,6 +112,9 @@ pub(crate) struct Foot {
     /// What it gave the ground in this tick: N s, and N s across the ground.
     pub given: Vec3,
     pub pressed: f64,
+    /// Excess normal impulse at the heel, N s.
+    #[serde(skip)]
+    pub heel: f64,
 }
 
 /// A jump from the dip to the moment the feet leave.
@@ -210,6 +213,8 @@ pub struct Person {
     pub(crate) perched: f64,
     /// Seconds for which something has kept them from going on, at most 0.6.
     pub(crate) held: f64,
+    #[serde(skip)]
+    pub(crate) prep: crate::step::Preparation,
     pub(crate) fall: Option<Fall>,
     /// Metres by which the weight is out of the reach of the feet.
     pub(crate) sway: [f64; 2],
@@ -406,6 +411,7 @@ impl Person {
             wades: false,
             perched: 0.,
             held: 0.,
+            prep: Default::default(),
             fall: None,
             sway: [0.; 2],
             pull: [0.; 2],

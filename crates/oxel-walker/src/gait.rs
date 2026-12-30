@@ -20,6 +20,13 @@ pub struct Gait {
 }
 
 impl Gait {
+    /// Brake over the foot in front for part of what would have been
+    /// a flight. The time between successive steps is unchanged.
+    pub(crate) fn braking(mut self, share: f64) -> Self {
+        self.contact += 0.47 * share * (self.step - self.contact);
+        self
+    }
+
     /// Step length over steps a minute stays the same (Sekiya and Nagasaki
     /// 1998). Share of the stride on the ground, and both against weight:
     /// Donelan and Kram 1997, 0.25 to 1.9 m/s and a quarter to all of the weight.

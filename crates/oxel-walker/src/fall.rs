@@ -195,6 +195,7 @@ impl Person {
         }
         self.books.falls += 1;
         self.mount = None;
+        self.prep = Default::default();
         self.roof = 0.;
         let off = self.sway[0].hypot(self.sway[1]);
         let axis = [way[1], 0., -way[0]];

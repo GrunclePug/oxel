@@ -3,12 +3,13 @@ use crate::Person;
 use oxel_systems::state::{self, invalid};
 use std::io;
 
-const VERSION: u16 = 4;
+const VERSION: u16 = 5;
 
 fn check(p: &Person) -> io::Result<()> {
     if !p.hip.into_iter().chain(p.velocity).all(f64::is_finite)
         || !p.mass().is_finite()
         || p.mass() <= 0.
+        || !p.prep.valid()
         || p.mount.is_some_and(|m| !m.valid(p.decks.len()))
         || p.feet
             .iter()
@@ -26,7 +27,7 @@ pub fn encode(p: &Person) -> io::Result<Vec<u8>> {
     if let Some(fall) = p.fall {
         return state::encode(*b"FALL", 1, &(p, fall.released, p.body_entry.next()));
     }
-    state::encode(*b"WALK", VERSION, &(p, p.mount))
+    state::encode(*b"WALK", VERSION, &(p, p.mount, p.prep))
 }
 
 pub fn decode(bytes: &[u8]) -> io::Result<Person> {
@@ -39,8 +40,17 @@ pub fn decode(bytes: &[u8]) -> io::Result<Person> {
             .released = released;
         p.body_entry = entry;
         p
+    } else if let Ok((mut p, mount, prep)) = state::decode::<(
+        Person,
+        Option<crate::climb::Mount>,
+        crate::step::Preparation,
+    )>(*b"WALK", VERSION, bytes)
+    {
+        p.mount = mount;
+        p.prep = prep;
+        p
     } else if let Ok((mut p, mount)) =
-        state::decode::<(Person, Option<crate::climb::Mount>)>(*b"WALK", VERSION, bytes)
+        state::decode::<(Person, Option<crate::climb::Mount>)>(*b"WALK", 4, bytes)
     {
         p.mount = mount;
         p
@@ -65,6 +75,8 @@ fn a_foot_cannot_point_past_the_last_deck() -> io::Result<()> {
         palm: [0.2, 0.95, 0.3],
         life: 0.25,
     });
+    let v4 = state::encode(*b"WALK", 4, &(&p, p.mount))?;
+    assert_eq!(decode(&v4)?.at(), p.at());
     let mounted = encode(&p)?;
     assert_eq!(encode(&decode(&mounted)?)?, mounted);
     for bad in [
@@ -93,11 +105,33 @@ fn a_foot_cannot_point_past_the_last_deck() -> io::Result<()> {
             life: 1.5,
         },
     ] {
-        assert!(decode(&state::encode(*b"WALK", VERSION, &(&p, Some(bad)))?).is_err());
+        assert!(decode(&state::encode(*b"WALK", VERSION, &(&p, Some(bad), p.prep))?).is_err());
     }
+    let mut bad_prep = p.prep;
+    bad_prep.pivot = 2.;
+    assert!(decode(&state::encode(*b"WALK", VERSION, &(&p, p.mount, bad_prep))?).is_err());
+    let mut bad_foot = p.prep;
+    bad_foot.first = Some(crate::step::Start {
+        foot: 2,
+        phase: 0.5,
+    });
+    assert!(decode(&state::encode(*b"WALK", VERSION, &(&p, p.mount, bad_foot))?).is_err());
+    let mut bad_nan = p.prep;
+    bad_nan.push[0] = f64::NAN;
+    assert!(decode(&state::encode(*b"WALK", VERSION, &(&p, p.mount, bad_nan))?).is_err());
+    let mut bad_launch = p.prep;
+    bad_launch.launch = 1.5;
+    assert!(
+        decode(&state::encode(
+            *b"WALK",
+            VERSION,
+            &(&p, p.mount, bad_launch)
+        )?)
+        .is_err()
+    );
     p.mount = None;
     p.decks.clear();
     p.feet[0].deck = Some((0, [0.; 3]));
-    assert!(decode(&state::encode(*b"WALK", VERSION, &(&p, p.mount))?).is_err());
+    assert!(decode(&state::encode(*b"WALK", VERSION, &(&p, p.mount, p.prep))?).is_err());
     Ok(())
 }

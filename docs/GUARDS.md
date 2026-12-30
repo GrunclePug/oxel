@@ -448,6 +448,10 @@ cargo run --profile play --locked --offline -p oxel-walker --features draw --exa
 | oxel-lab | `space_and_a_step_forward_mount_a_waist_high_ledge` | One jump against a 0.95 m ledge puts both feet on top. |
 | oxel-walker | `a_hand_and_the_ledge_get_opposite_impulses`, `hands_need_a_free_palm_and_a_lip_in_reach` | Account for support before the first boot lands at 30, 60 and 144 Hz. No hand force when both hands are occupied, the surface is slick or the wall too high. |
 | oxel-camera, oxel-lab | `a_thin_overhead_bar_does_not_pull_in_the_camera_while_walls_and_roofs_do`, `the_chase_camera_ignores_the_clearance_bar_and_respects_walls_and_roofs` | Walk on foot and drive under the 2.03 m clearance bar (and a vehicle gantry) without pulling the chase camera in, while keeping the eye on the player's side of a wall and clear under a tunnel roof with elapsed-time easing at 30, 60 and 144 Hz. |
+| oxel-walker | `weight_goes_back_and_towards_the_foot_that_will_swing`, `a_step_aside_or_back_begins_above_the_belt` | Direction of pressure under both boots before the first step, and trunk response within two pictures. |
+| oxel-walker | `a_runner_brakes_over_the_plant_and_turns_only_once`, `the_stride_can_turn_with_full_hands_and_on_a_grade` | Head, shoulders and hips in order, braking contacts, hip drop, balance, hand holds and a single turn even when a stick wavers at 180°. |
+| oxel-walker | `sprint_stop_and_reversal_cover_human_distances`, `preparing_the_step_does_not_slow_the_controls` | [Measured sprint, stop and modified 505](../crates/oxel-walker/README.md#starts-stops-and-turns), plus times to 50% and 90% from the change in input. |
+| oxel-walker | `intending_to_reverse_in_the_air_must_wait_for_the_ground`, `a_sideways_shove_calls_for_the_near_foot` | The head can turn in a jump. The foot needs support. A step, a nudge and a fall are three different recoveries. |
 
 ## Wind and water
 

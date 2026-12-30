@@ -55,3 +55,19 @@ see [Replays](../../games/lab/REPLAY.md).
 cargo run --profile play --locked -p oxel-walker --features draw --example figure -- target/captures/body front,three-quarter,side,back,crouch,walk --base-body
 cargo run --profile play --locked -p oxel-walker --features draw --example film -- swim 8 12 --base-body
 ```
+
+## Starts, stops and turns
+
+[Force-plate trials](tests/intent.rs) sample both halves of each sole and the pose at 30, 60 and 144 Hz. From rest, pressure shifts backwards and towards the foot that will swing. It then crosses to the supporting foot. The boots stay put while the body already accelerates. This follows the [measured order of the pressure shifts](https://doi.org/10.1113/jphysiol.1991.sp018616). The short period on both feet is a choice for direct control. The player supplies the decision to move, so there is no extra reaction time.
+
+A runner looks over one shoulder and turns the chest before the hips. Even a small stick oscillation across 180° must keep that choice. [Walking turns](https://doi.org/10.1007/s00221-013-3466-8) give the order of motion. [Short cuts](https://doi.org/10.3389/fspor.2020.594567) give about three braking contacts including the plant. In a [cued stop](https://doi.org/10.55860/6dzjdy36), feet landed 0.41 m ahead of the centre of mass and it dropped about 0.13 m. The rig uses hip height as a proxy.
+
+| Trial | Measured in people | What the test times |
+| --- | --- | --- |
+| [20 m sprint](https://doi.org/10.7717/peerj.5937) | 3.67 ± 0.18 s | From rest with the group's 6.55 N/kg drive and 8.26 m/s limit |
+| [Stop from 5.31 m/s](https://doi.org/10.5114/jhk/189659) | 1.01 ± 0.09 s over 3.03 ± 0.41 m | From release to under 0.15 m/s |
+| [Modified 505](https://doi.org/10.3389/fspor.2023.1212414) | 0.92 ± 0.11 s over 2.66 ± 0.16 m, then 0.76 ± 0.07 s over 2.14 ± 0.18 m, then 5 m back in 1.34 ± 0.11 s | From 0.2 to 4.49 m/s, then to zero along the approach, then back past the exit |
+
+The 505 participants knew the line and pulled a 3 kg tether. In the game the player can reverse anywhere, without a tether. The test uses a wider range for those phases. Separate checks time the default build from the key press until it reaches 50% and 90% of the requested speed. A stop removes those fractions of the entry velocity. A reversal has to reach them in the new direction.
+
+A protective step is different from choosing to walk. The direction of the shove matters even when there is no input. [Waist pulls](https://doi.org/10.1152/jn.00974.2002) show how speed shortens the distance needed to trigger a step. In [platform trials, table 1](https://www.sciencedirect.com/science/article/pii/S0531556524000664), younger participants recovered laterally with a 0.41 ± 0.07 m step lasting 0.18 ± 0.02 s. The test uses a different stimulus, an impulse at the hips. It checks the choice of foot, the scale of the step and the return to rest. A light nudge leaves both feet down. A severe blow still knocks a person over.
