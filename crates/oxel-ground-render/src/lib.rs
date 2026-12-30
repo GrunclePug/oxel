@@ -167,6 +167,7 @@ struct Layouts {
     cloud_filter: BindGroupLayout,
     cascade: BindGroupLayout,
     behind: BindGroupLayout,
+    water_behind: BindGroupLayout,
     covered: BindGroupLayout,
     debug: BindGroupLayout,
     air: BindGroupLayout,
@@ -203,6 +204,8 @@ struct Pipelines {
     track: RenderPipeline,
     shadow: RenderPipeline,
     water: RenderPipeline,
+    water_half_depth: RenderPipeline,
+    water_half: RenderPipeline,
     wet_motion: RenderPipeline,
     remember: ComputePipeline,
     finish: RenderPipeline,
@@ -316,13 +319,40 @@ impl Pipelines {
                 water: Pipeline {
                     label: "Water",
                     depth: Some(CompareFunction::Greater),
-                    layouts: &[Some(&at.scene), Some(&at.behind), Some(&at.air), posts],
+                    layouts: &[
+                        Some(&at.scene),
+                        Some(&at.water_behind),
+                        Some(&at.air),
+                        posts
+                    ],
                     vertex: "wet_vs",
                     fragment: Some("wet_fs"),
                     samples: 1,
                     ..spec
                 }
                 .create(device),
+                water_half_depth: Pipeline {
+                    label: "Water half depth",
+                    layouts: &[None, Some(&at.behind)],
+                    buffers: &[],
+                    vertex: "full_vs",
+                    fragment: Some("wet_half_depth_fs"),
+                    depth: Some(CompareFunction::Always),
+                    cull: None,
+                    samples: 1,
+                    ..spec
+                }
+                .create_for(device, &[]),
+                water_half: Pipeline {
+                    label: "Water reflections",
+                    depth: Some(CompareFunction::Greater),
+                    layouts: &[Some(&at.scene), Some(&at.behind), None, posts],
+                    vertex: "wet_vs",
+                    fragment: Some("wet_half_fs"),
+                    samples: 1,
+                    ..spec
+                }
+                .create_for(device, &[(TextureFormat::Rgba32Uint, None)]),
                 depths: depths::Pipelines::new(
                     device,
                     module,
@@ -644,6 +674,19 @@ impl Billows {
     }
 }
 
+struct WaterBank {
+    bank: Filtered,
+    group: BindGroup,
+    half_size: [u32; 2],
+    half_depth: TextureView,
+    half_tex: Texture,
+    half_view: TextureView,
+    half_buf: Buffer,
+    half_bytes_per_row: u32,
+    water_half: BindGroup,
+    water_full: BindGroup,
+}
+
 /// Targets that follow the window size.
 struct Screen {
     size: [u32; 2],
@@ -655,12 +698,15 @@ struct Screen {
     /// Whether that picture is empty.
     clear: bool,
     no_clouds: TextureView,
+    no_water_half: Buffer,
+    /// Group 1 for `Water` when no shore bank is bound.
+    water_plain: BindGroup,
     /// The fine spray, and what its pass over the picture reads.
     veils: TextureView,
     veiled: BindGroup,
     billows: Option<Billows>,
-    /// Distant opaque surfaces for reflections wider than a pixel.
-    bank: Option<(Filtered, BindGroup)>,
+    /// Distant opaque surfaces for reflections wider than a pixel, plus half-res mirrors.
+    bank: Option<WaterBank>,
     /// From the first dive on.
     wet: Option<depths::Wet>,
     /// From the first cloud in the water on.
@@ -683,7 +729,55 @@ impl Screen {
             let group = self
                 .opaque
                 .with_colour(device, &at.behind, &self.opaque.view, &bank.view);
-            Some((bank, group))
+            let half_depth = texture(
+                device,
+                "Water half depth",
+                size,
+                DEPTH,
+                TextureUsages::RENDER_ATTACHMENT,
+            )
+            .create_view(&Default::default());
+            let half_tex = texture(
+                device,
+                "Water half reflections",
+                size,
+                TextureFormat::Rgba32Uint,
+                TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            );
+            let half_view = half_tex.create_view(&Default::default());
+            let half_bytes_per_row = (size[0] * 16).div_ceil(256) * 256;
+            let half_buf = device.create_buffer(&BufferDescriptor {
+                label: Some("Water half reflections buffer"),
+                size: u64::from(half_bytes_per_row) * u64::from(size[1]),
+                usage: BufferUsages::COPY_DST | BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+            let water_half = self.opaque.with_water(
+                device,
+                &at.water_behind,
+                &self.opaque.view,
+                &bank.view,
+                &half_buf,
+            );
+            let water_full = self.opaque.with_water(
+                device,
+                &at.water_behind,
+                &self.opaque.view,
+                &bank.view,
+                &self.no_water_half,
+            );
+            Some(WaterBank {
+                bank,
+                group,
+                half_size: size,
+                half_depth,
+                half_tex,
+                half_view,
+                half_buf,
+                half_bytes_per_row,
+                water_half,
+                water_full,
+            })
         } else {
             self.clouds = murk::Murk::picture(device, self.size);
             None
@@ -693,12 +787,25 @@ impl Screen {
         self.opaque.group =
             self.opaque
                 .with_colour(device, &at.behind, &self.opaque.view, &self.clouds);
+        self.water_plain = self.opaque.with_water(
+            device,
+            &at.water_behind,
+            &self.opaque.view,
+            &self.clouds,
+            &self.no_water_half,
+        );
         self.clear = false;
     }
     fn new(device: &Device, at: &Layouts, size: [u32; 2]) -> Self {
         let copy = TextureUsages::COPY_SRC | TextureUsages::COPY_DST;
         let clouds = murk::Murk::picture(device, size);
         let no_clouds = murk::Murk::picture(device, [1, 1]);
+        let no_water_half = device.create_buffer(&BufferDescriptor {
+            label: Some("Empty half water reflections"),
+            size: 16,
+            usage: BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
         let veils = thrown::Thrown::picture(device, size);
         let opaque = Layer::new(device, &at.behind, size, copy, &clouds);
         let resolved = Layer::new(
@@ -707,6 +814,13 @@ impl Screen {
             size,
             copy | TextureUsages::STORAGE_BINDING,
             &no_clouds,
+        );
+        let water_plain = opaque.with_water(
+            device,
+            &at.water_behind,
+            &opaque.view,
+            &clouds,
+            &no_water_half,
         );
         Self {
             billows: None,
@@ -719,6 +833,8 @@ impl Screen {
             clouds,
             clear: false,
             no_clouds,
+            no_water_half,
+            water_plain,
             bank: None,
             wet: None,
             gathered: None,
@@ -1199,6 +1315,37 @@ impl Renderer {
                     visibility: ShaderStages::VERTEX_FRAGMENT,
                     ..entry
                 }),
+            }),
+            water_behind: device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("Image, depth and half reflections behind water"),
+                entries: &[
+                    BindGroupLayoutEntry {
+                        visibility: ShaderStages::VERTEX_FRAGMENT,
+                        ..texture_entry(0, FLOAT, TextureViewDimension::D2)
+                    },
+                    BindGroupLayoutEntry {
+                        visibility: ShaderStages::VERTEX_FRAGMENT,
+                        ..texture_entry(1, TextureSampleType::Depth, TextureViewDimension::D2)
+                    },
+                    BindGroupLayoutEntry {
+                        visibility: ShaderStages::VERTEX_FRAGMENT,
+                        ..sampler_entry(2, SamplerBindingType::Filtering)
+                    },
+                    BindGroupLayoutEntry {
+                        visibility: ShaderStages::VERTEX_FRAGMENT,
+                        ..texture_entry(3, FLOAT, TextureViewDimension::D2)
+                    },
+                    BindGroupLayoutEntry {
+                        binding: 4,
+                        visibility: ShaderStages::FRAGMENT,
+                        ty: BindingType::Buffer {
+                            ty: BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ],
             }),
             covered: Coverage::layout(device),
             debug: Gbuffer::debug_layout(device),
@@ -3003,12 +3150,13 @@ impl Renderer {
             self.totals = None;
         }
         self.meter.lap("opaque");
-        let water_view = if let Some((bank, group)) = screen.bank.as_ref().filter(|_| rough_bank) {
+        let water_bank = screen.bank.as_ref().filter(|_| rough_bank);
+        if let Some(wb) = water_bank {
             let mut p = pass(
                 cmd,
                 &mut self.meter,
                 "Shore in mirrors",
-                Some(bank.level(1)),
+                Some(wb.bank.level(1)),
                 None,
                 true,
             );
@@ -3017,11 +3165,9 @@ impl Renderer {
             p.set_bind_group(1, &screen.opaque.group, &[]);
             p.draw(0..3, 0..1);
             drop(p);
-            bank.filter_from(1, cmd, &mut self.meter, &look.cloud_filter, "Shore filter");
-            group
-        } else {
-            &screen.opaque.group
-        };
+            wb.bank
+                .filter_from(1, cmd, &mut self.meter, &look.cloud_filter, "Shore filter");
+        }
         if let (Some(water), Some(wet)) = (&self.water, wet.filter(|_| dip.below)) {
             // Glass stands in the water, so it is part of what lies behind it.
             screen.opaque.copy_to(cmd, &screen.resolved);
@@ -3103,6 +3249,81 @@ impl Renderer {
                     true,
                 );
             }
+            let use_half = water_bank.is_some()
+                && !spills.is_empty()
+                && s.settings.quality >= 2
+                && s.settings.picture.water.half_mirrors
+                && s.settings.view == 0;
+            if let Some(wb) = water_bank.filter(|_| use_half) {
+                let mut p = cmd.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("Water half depth"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                        view: &wb.half_depth,
+                        depth_ops: Some(Operations {
+                            load: LoadOp::Clear(0.),
+                            store: StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: self.meter.pass("Water half depth"),
+                    ..Default::default()
+                });
+                p.set_pipeline(&look.water_half_depth);
+                p.set_bind_group(1, &screen.opaque.group, &[]);
+                p.draw(0..3, 0..1);
+                drop(p);
+
+                let colors = [Some(RenderPassColorAttachment {
+                    view: &wb.half_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::TRANSPARENT),
+                        store: StoreOp::Store,
+                    },
+                })];
+                let mut p = cmd.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("Water reflections"),
+                    color_attachments: &colors,
+                    depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                        view: &wb.half_depth,
+                        depth_ops: Some(Operations {
+                            load: LoadOp::Load,
+                            store: StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: self.meter.pass("Water reflections"),
+                    ..Default::default()
+                });
+                p.set_bind_group(0, lit, &[]);
+                p.set_pipeline(&look.water_half);
+                p.set_bind_group(1, &wb.group, &[]);
+                ground.draw_wet(&mut p, &spills);
+                drop(p);
+                cmd.copy_texture_to_buffer(
+                    wb.half_tex.as_image_copy(),
+                    TexelCopyBufferInfo {
+                        buffer: &wb.half_buf,
+                        layout: TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(wb.half_bytes_per_row),
+                            rows_per_image: Some(wb.half_size[1]),
+                        },
+                    },
+                    Extent3d {
+                        width: wb.half_size[0],
+                        height: wb.half_size[1],
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+            let water_view = match water_bank {
+                Some(wb) if use_half => &wb.water_half,
+                Some(wb) => &wb.water_full,
+                None => &screen.water_plain,
+            };
             let mut p = pass(
                 cmd,
                 &mut self.meter,

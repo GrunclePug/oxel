@@ -2079,3 +2079,75 @@ fn centre_depth_rejects_silhouette_next_to_sky_and_keeps_tilted_plane() {
         "genuine tilted plane with wide spread must resolve to centre mean 0.0003, got {plane:.6}"
     );
 }
+
+/// Half-resolution water reflections upsample cleanly across a mirrored wall
+/// (both calm and flowing/wind-rippled water) and match full-resolution tracing
+/// closely when toggled via `water.half_mirrors`.
+#[test]
+fn half_res_mirrors_match_full_res() {
+    let mut stage = pool(1.);
+    let mut solids = mark(&stage, 8., [0.2, 1.8], 2.5);
+    let camera = view(0.18, 7.);
+    let mut full_settings = Settings::default();
+    full_settings.picture.water.half_mirrors = false;
+    let mut half_settings = Settings::default();
+    half_settings.picture.water.half_mirrors = true;
+
+    for (label, flow, wind) in [
+        ("calm", [0.0f32, 0.0], [0.0, 0.0]),
+        ("flowing", [1.8, 0.0], [4.0, 0.0]),
+    ] {
+        stage.wind = wind;
+        stage.world.mesh(camera.target, 1800., 2, &mut stage.mesh);
+        for v in &mut stage.mesh.vertices {
+            v.flow = flow;
+        }
+        let (full_img, _) =
+            draw_prepared(&mut stage, &camera, SIZE, full_settings, &mut solids, &[]);
+        let (half_img, _) =
+            draw_prepared(&mut stage, &camera, SIZE, half_settings, &mut solids, &[]);
+
+        let mut diff_sum = 0.0f64;
+        let mut count = 0u64;
+        let mut red_reflected = 0u64;
+        let mut differing = 0u64;
+        // Lower half of the frame looks across the pool into the reflected red wall.
+        for y in (SIZE[1] / 2)..SIZE[1] {
+            for x in 80..(SIZE[0] - 80) {
+                let f = full_img.get_pixel(x, y).0;
+                let h = half_img.get_pixel(x, y).0;
+                let mut px_diff = 0u8;
+                for c in 0..3 {
+                    let d = f[c].abs_diff(h[c]);
+                    px_diff = px_diff.max(d);
+                    diff_sum += f64::from(d);
+                }
+                if px_diff > 0 {
+                    differing += 1;
+                }
+                count += 3;
+                if i32::from(h[0]) > i32::from(h[2]) + 20 {
+                    red_reflected += 1;
+                }
+            }
+        }
+        let mae = diff_sum / count as f64;
+        println!(
+            "{label} half vs full water reflection MAE={mae:.3}/255, red={red_reflected}, diff_px={differing}"
+        );
+        assert!(
+            red_reflected > 500,
+            "{label}: expected reflected red wall in water, got only {red_reflected} red pixels"
+        );
+        if flow[0] > 0. {
+            assert!(
+                differing > 100,
+                "{label}: expected half-res pass to execute rather than falling back identically everywhere (diff_px={differing})"
+            );
+        }
+        assert!(
+            mae < 3.0,
+            "{label}: half-resolution water mirrors diverged from full resolution: MAE={mae:.3}/255"
+        );
+    }
+}

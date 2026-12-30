@@ -93,6 +93,7 @@ struct Water {
 // Clouds of air and silt in the water, and how much they let through of what lies
 // below them. Only the pass that draws the water has them.
 @group(1) @binding(3) var behind_clouds: texture_2d<f32>;
+@group(1) @binding(4) var<storage,read> water_half: array<vec4u>;
 
 /// Width of a simulation cell.
 const CELL=0.140625;
@@ -1166,6 +1167,75 @@ fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32, geo_var:f32, le
         left=cloud.a*mix(0.70,0.97,smoothstep(0.,0.5,w.depth));
     }
     return vec4f(style_air(w.p,style_water(w))*cloud.a+cloud.rgb,left);
+}
+
+/// Farthest reversed depth across each 2x2 full-res quad so half-res water only skips
+/// texels where all four underlying opaque pixels stand in front of the water.
+@fragment fn wet_half_depth_fs(f:Fullscreen) -> @builtin(frag_depth) f32 {
+    let size=vec2i(textureDimensions(behind_z));
+    let base=vec2i(f.clip.xy)*2;
+    let p0=min(base,size-1);
+    let p1=min(base+vec2i(1,0),size-1);
+    let p2=min(base+vec2i(0,1),size-1);
+    let p3=min(base+vec2i(1,1),size-1);
+    let z0=textureLoad(behind_z,p0,0);
+    let z1=textureLoad(behind_z,p1,0);
+    let z2=textureLoad(behind_z,p2,0);
+    let z3=textureLoad(behind_z,p3,0);
+    return min(min(z0,z1),min(z2,z3));
+}
+/// Half-resolution water reflection pass: computes ripples and screen-space reflection
+/// radiance once per 2x2 quad, packed with surface normal and camera range into one
+/// `vec4u` for bilateral upsampling in `wet_fs`.
+@fragment fn wet_half_fs(s:Wet) -> @location(0) vec4u {
+    let dx=dpdx(s.p.xyz)*0.5;
+    let dy=dpdy(s.p.xyz)*0.5;
+    let dn_x=dpdx(s.normal)*0.5;
+    let dn_y=dpdy(s.normal)*0.5;
+    let geo_var=min(0.25*(dot(dn_x,dn_x)+dot(dn_y,dn_y)),0.08);
+    let edge=fwidth(s.p.w)*0.5;
+    let level=vec2f(dpdx(s.level),dpdy(s.level))*0.5;
+    let bed=s.p.y-s.p.w;
+    let bed_dx=dpdx(bed)*0.5;
+    let bed_dy=dpdy(bed)*0.5;
+    if wet_ends(s.p.y,s.p.w,s.rim) { discard; }
+    let jet=dot(s.jet.xy,s.jet.xy)>0.5;
+    if jet { return vec4u(0u); }
+    var w:Water;
+    w.p=s.p.xyz;
+    let wake=wake_at(w.p.xz,true);
+    let normal=wet_normal(s.normal,vec3f(dx.x,level.x,dx.z),vec3f(dy.x,level.y,dy.z));
+    w.n=normal.xyz;
+    let calm=smoothstep(0.02,0.5,s.p.w)*smoothstep(0.3,0.72,w.n.y);
+    w.n=normalize(vec3f(w.n.x,w.n.y,w.n.z)-w.n.y*calm*vec3f(wake.y,0.,wake.z));
+    w.pixel=max(1e-5,sqrt(length(cross(dx,dy))));
+    w.steps=mat2x2f(dx.xz,dy.xz);
+    let away=frame.eye.xyz-w.p;
+    w.range=length(away);
+    w.view=away/max(w.range,1e-6);
+    w.bed=wet_face(vec3f(dx.x,bed_dx,dx.z),vec3f(dy.x,bed_dy,dy.z));
+    w.depth=min(s.p.w,w.p.y-s.rim.x/max(s.rim.y,1e-6));
+    w.edge=edge;
+    let shown=(s.level-s.p.y)+s.p.w;
+    w.cut=w.n.y<0.3 && (s.rim.y<0.99999 || shown<s.bed.w-1e-5);
+    if w.cut || w.n.y<0.3 { return vec4u(0u); }
+    w.flow=s.flow;
+    w.geo_var=geo_var*normal.w*normal.w;
+    w.lift=s.lift;
+    let ripples=water_ripples(w);
+    let n=water_surface_normal(w,ripples);
+    let var_uc=ripples.hidden_uc+vec2f(0.5*w.geo_var);
+    let cone_tot=var_uc+ripples.cone_var_uc;
+    let mirror_p=vec3f(w.p.x,w.p.y-w.lift,w.p.z);
+    let mirror_v=normalize(frame.eye.xyz-mirror_p);
+    let reflect_env=water_reflect_cone(n,reflect(-mirror_v,n),mirror_v,cone_tot);
+    let light=clamp(water_reflect_light(mirror_p,n,reflect_env,w.pixel,reflect_env.open),vec3f(0.),vec3f(65000.));
+    return vec4u(
+        pack2x16float(light.rg),
+        pack2x16float(vec2f(light.b,1.)),
+        pack2x16float(n.xz),
+        pack2x16float(vec2f(min(w.range,65000.),reflect_env.spread.x)),
+    );
 }
 
 // Terrain is a single-valued height field. Rasterize the same triangles used

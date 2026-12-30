@@ -117,21 +117,9 @@ fn style_water(w:Water) -> vec3f {
     let uv=w.uv;
     let v=w.view;
     let d=max(w.depth,0.);
-    let water_g=-w.n.xz/max(w.n.y,0.05);
-    let bed_g=-w.bed.xz/max(w.bed.y,0.05);
-    let grad=water_g-bed_g;
-    let slope=max(length(grad),1e-6);
-    // Young-Laplace capillary length sqrt(sigma / (rho * g)) of water at 20 °C.
-    // Pixel footprint attenuates the bank curl before it becomes smaller than one sample.
-    // On gentle ramps and beaches the capillary rise is microscopic; keep the curl for steep walls.
-    let lc=0.002724/max(frame.ripples[2].w,0.05);
-    let pixel=w.edge/slope;
-    let rise=exp(-d/(lc*slope))*lc/(lc+pixel)*smoothstep(0.25,1.0,slope);
     let jet=w.sheet.thickness>0.;
     let ripples=water_ripples(w);
-    let g=water_g-grad/max(1.,slope)*rise+ripples.slope;
-    var surface=normalize(vec3f(-g.x,1.,-g.y));
-    if jet { surface=sheet_normal(w.n,ripples.slope); }
+    let surface=water_surface_raw(w,ripples);
     let n=normalize(surface+v*max(0.,0.001-dot(v,surface)));
     let geo_var=w.geo_var;
     let nv=clamp(dot(v,n),0.,1.);
@@ -294,7 +282,8 @@ fn style_water(w:Water) -> vec3f {
     // Beyond the chart only the near column is known.
     if w.cut { return through; }
     let mirror_vis=foam_vis*reflect_env.open;
-    let reflected=water_reflect_vis(mirror_p,n,reflect_env,w.pixel,through,mirror_vis);
+    let step_max=max(length(w.steps[0]),length(w.steps[1]));
+    let reflected=water_reflect_sampled(mirror_p,n,reflect_env,w.uv,w.range,step_max,w.lift,w.pixel,through,mirror_vis);
     // water_stands already measures the exposed area between grains.
     // Only filter the crossing of the waterline within this pixel.
     let coverage=smoothstep(1e-5,1e-5+max(1e-5,w.edge*0.75),d)*stand;
