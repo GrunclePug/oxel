@@ -71,7 +71,7 @@ pub use frame::Settings;
 pub use globe::{Globe, Look, MESH_ENDS, Skin};
 pub use gpu::{
     Compiling, DEPTH, GBUFFER, GBUFFER_TARGETS, Gpu, HDR, MIRROR, MOTION, MOTION_UNKNOWN,
-    PipelineBuild, PipelineWatch, SAMPLES, checked, motion_known, texture,
+    PipelineBuild, PipelineWatch, SAMPLES, TRANSLUCENT, checked, motion_known, texture,
 };
 pub use landscape::Landscape;
 pub use lights::{LIGHTS, Light};
@@ -162,6 +162,7 @@ struct PrevCamera {
 #[derive(Clone)]
 struct Layouts {
     scene: BindGroupLayout,
+    frame: BindGroupLayout,
     cloud_cells: BindGroupLayout,
     cloud_filter: BindGroupLayout,
     cascade: BindGroupLayout,
@@ -189,7 +190,9 @@ struct Pipelines {
     cloud_filter: RenderPipeline,
     clouds_full: RenderPipeline,
     clouds_over: RenderPipeline,
+    cloud_brush: RenderPipeline,
     clouds_motion: RenderPipeline,
+    resolve: RenderPipeline,
     sky: RenderPipeline,
     sky_gbuf: RenderPipeline,
     ground: RenderPipeline,
@@ -281,6 +284,21 @@ impl Pipelines {
             blend: None,
             cull: Some(Face::Back),
             samples: SAMPLES,
+        };
+        let over_land = |label, fragment, blend| {
+            Pipeline {
+                label,
+                layouts: &[Some(&at.scene), Some(&at.behind), Some(&at.cloud_land)],
+                buffers: &[],
+                vertex: "full_vs",
+                fragment: Some(fragment),
+                depth: None,
+                blend: Some(blend),
+                cull: None,
+                samples: 1,
+                ..spec
+            }
+            .create(device)
         };
         let past = [Some(&at.scene), Some(&at.past), None, posts];
         let gbuf_formats = [
@@ -422,26 +440,30 @@ impl Pipelines {
                     ..spec
                 }
                 .create(device),
-                clouds_over: Pipeline {
-                    label: "Clouds before the land",
-                    layouts: &[Some(&at.scene), Some(&at.behind), Some(&at.cloud_land)],
-                    buffers: &[],
-                    vertex: "full_vs",
-                    fragment: Some("billows_over_fs"),
-                    depth: None,
-                    blend: Some(BlendState {
+                clouds_over: over_land(
+                    "Clouds before the land",
+                    "billows_over_fs",
+                    veil_blend(BlendFactor::SrcAlpha)
+                ),
+                cloud_brush: over_land(
+                    "Brush over the clouds",
+                    "cloud_brush_fs",
+                    BlendState {
                         color: BlendComponent {
-                            src_factor: BlendFactor::One,
-                            dst_factor: BlendFactor::SrcAlpha,
-                            operation: BlendOperation::Add,
-                        },
-                        // What is there says how much of the light of things spray lets through.
-                        alpha: BlendComponent {
                             src_factor: BlendFactor::Zero,
                             dst_factor: BlendFactor::One,
                             operation: BlendOperation::Add,
                         },
-                    }),
+                        alpha: BlendComponent::REPLACE,
+                    },
+                ),
+                resolve: Pipeline {
+                    label: "Sample resolve",
+                    layouts: &[Some(&at.frame), Some(&at.covered), Some(&at.behind)],
+                    buffers: &[],
+                    vertex: "full_vs",
+                    fragment: Some("resolve_fs"),
+                    depth: Some(CompareFunction::Always),
                     cull: None,
                     samples: 1,
                     ..spec
@@ -575,6 +597,7 @@ struct Billows {
     texture: Texture,
     view: TextureView,
     behind: BindGroup,
+    brush: BindGroup,
     land: BindGroup,
     targets: deck::reproject::Targets,
     history: deck::reproject::Tracker,
@@ -598,6 +621,11 @@ impl Billows {
                 device,
                 &at.behind,
                 [&view, &screen.resolved.z, &targets.cur_meta],
+            ),
+            brush: Layer::seen(
+                device,
+                &at.behind,
+                [&screen.opaque.view, &screen.resolved.z, &targets.cur_meta],
             ),
             land: device.create_bind_group(&BindGroupDescriptor {
                 label: Some("Land depth for clouds"),
@@ -857,11 +885,11 @@ impl Draft {
                 gpu.compiling.expect(5 + u32::from(need_rays));
             }
             let shelter = rays.then(|| {
-                let scene = &layouts.scene;
+                let at = &layouts;
                 s.spawn(move || {
                     gpu.compiling.one(|| {
                         gpu.loading()?;
-                        Ok::<_, anyhow::Error>(shelter::Shelter::new(gpu, scene))
+                        Ok::<_, anyhow::Error>(shelter::Shelter::new(gpu, at))
                     })
                 })
             });
@@ -989,7 +1017,6 @@ pub struct Renderer {
     cloud_mix: deck::MixPipelines,
     shroud: shroud::Shroud,
     pipelines: Pipelines,
-    resolve: RenderPipeline,
     debug: RenderPipeline,
     screen: Screen,
     prev_camera: Option<PrevCamera>,
@@ -1139,6 +1166,7 @@ impl Renderer {
             .write_buffer(&uniform, size_of::<Frame>() as u64, shown.bytes());
         let layouts = Layouts {
             scene: scene_layout(gpu, false),
+            frame: deck::reproject::frame_layout(device),
             cloud_cells: deck::cells::layout(device),
             cloud_filter: deck::mirror::layout(device),
             cascade: cascade_layout(device),
@@ -1208,28 +1236,6 @@ impl Renderer {
                 ]
             },
         )?;
-        let reduce = shader(
-            device,
-            "Sample resolve",
-            &[
-                include_str!("../shaders/centre.wgsl"),
-                include_str!("../shaders/resolve.wgsl"),
-            ],
-        );
-        let resolve = Pipeline {
-            label: "Sample resolve",
-            shader: &reduce,
-            layouts: &[Some(&layouts.covered)],
-            buffers: &[],
-            vertex: "resolve_vs",
-            fragment: Some("resolve_fs"),
-            format: HDR,
-            depth: Some(CompareFunction::Always),
-            blend: None,
-            cull: None,
-            samples: 1,
-        }
-        .create(device);
         let debug_shader = shader(
             device,
             "G-buffer debug",
@@ -1271,7 +1277,7 @@ impl Renderer {
             let clouds = scope.spawn(|| {
                 gpu.compiling.one(|| {
                     (
-                        deck::reproject::Pipelines::new(device, &uniform),
+                        deck::reproject::Pipelines::new(device, &uniform, &layouts.frame),
                         deck::cells::group(gpu, &layouts.cloud_cells),
                         deck::MixPipelines::new(device),
                     )
@@ -1347,7 +1353,6 @@ impl Renderer {
                 mirror: None,
                 cloud_mix,
                 shroud: shroud::Shroud::new(),
-                resolve,
                 debug,
                 ground: ground::Ground::new(gpu, &layouts.ground),
                 history: None,
@@ -1520,7 +1525,7 @@ impl Renderer {
                 self.shadows.trace(&gpu.device, &mut self.tables, false);
             }
             self.rays = if rays { rays::Rays::new(gpu) } else { None };
-            self.shelter = rays.then(|| shelter::Shelter::new(gpu, &self.layouts.scene));
+            self.shelter = rays.then(|| shelter::Shelter::new(gpu, &self.layouts));
             self.carrier = None;
             self.bodies.forget_rays();
         } else if let Some(rays) = &mut self.rays {
@@ -2113,7 +2118,7 @@ impl Renderer {
                 &self.screen.resolved.z,
             ));
         }
-        self.targets_ready = wants_targets;
+        self.targets_ready = s.settings.wants_snapshot();
         let drawn_camera = PrevCamera {
             anchor: lens.anchor,
             view_proj: lens.view_proj_f64,
@@ -2883,11 +2888,13 @@ impl Renderer {
                     Some(&screen.opaque.z),
                     true,
                 );
+                p.set_bind_group(0, &self.cloud_reproj.frame_group, &[]);
+                p.set_bind_group(2, billowed, &[]);
                 if let Some((shelter, kept)) = shelter {
-                    shelter.resolve(&mut p, kept, plain_light);
+                    shelter.resolve(&mut p, kept);
                 } else {
-                    p.set_bind_group(0, &screen.covered.group, &[]);
-                    p.set_pipeline(&self.resolve);
+                    p.set_bind_group(1, &screen.covered.group, &[]);
+                    p.set_pipeline(&look.resolve);
                     p.draw(0..3, 0..1);
                 }
             }
@@ -3103,6 +3110,11 @@ impl Renderer {
                 p.set_bind_group(2, &clouds.land, &[]);
                 p.set_pipeline(&look.clouds_over);
                 p.draw(0..3, 0..1);
+                if s.settings.brush.is_some() {
+                    p.set_bind_group(1, &clouds.brush, &[]);
+                    p.set_pipeline(&look.cloud_brush);
+                    p.draw(0..3, 0..1);
+                }
                 drop(p);
                 p = pass(
                     cmd,
@@ -3186,7 +3198,10 @@ impl Renderer {
                 history.bind(&mut p);
                 ground.draw_wet(&mut p, seen, &spills);
             }
-            if dip.above
+            // The bounce already read opaque motion. Only a snapshot needs
+            // the plume's motion too. Keep the other draws for their depth.
+            if self.targets_ready
+                && dip.above
                 && let Some(clouds) = clouds.filter(|_| cloud_over_land)
             {
                 drop(p);
@@ -3447,6 +3462,10 @@ mod switches {
             assert_eq!(renderer.bounce.is_some(), path);
             assert_eq!(renderer.rays.as_ref().is_some_and(|r| r.grass.active), path);
             assert_eq!(renderer.screen.gbuffer.is_some(), path);
+            assert!(
+                renderer.targets().is_none(),
+                "internal bounce targets escaped"
+            );
             assert_eq!(renderer.screen.shelter.is_some(), rays && !path);
             assert_eq!(renderer.pipelines.laid.is_some(), rays);
             assert_eq!(
@@ -3461,6 +3480,7 @@ mod switches {
                 let times = renderer.meter.read(&gpu).unwrap();
                 let ran = |pass| times.iter().any(|&(label, _)| label == pass);
                 assert_eq!(ran("Clouds"), enabled);
+                assert!(!ran("Cloud motion"));
                 assert_eq!(ran("Cloud depth (MSAA)"), enabled && !path);
                 assert_eq!(ran("Diffuse bounce"), path);
                 assert_eq!(ran("Diffuse finish"), path && samples == 1);
@@ -3502,6 +3522,8 @@ mod switches {
                     gpu.queue.submit([cmd.finish()]);
                     gpu.wait().unwrap();
                     let filtered = view == 0 && samples == 1 && reuse && filter;
+                    let snapshot = view >= 3 || upscale != Upscale::Off;
+                    assert_eq!(renderer.targets().is_some(), snapshot);
                     assert_eq!(renderer.bounce.is_some(), view == 0);
                     assert_eq!(
                         renderer
@@ -3514,6 +3536,10 @@ mod switches {
                     if timed {
                         let times = renderer.meter.read(&gpu).unwrap();
                         let ran = |pass| times.iter().any(|&(label, _)| label == pass);
+                        assert_eq!(
+                            ran("Cloud motion"),
+                            snapshot && ran("Clouds before the land")
+                        );
                         assert_eq!(ran("Diffuse finish"), filtered);
                         assert_eq!(ran("Reconstruct HDR"), upscale != Upscale::Off);
                     }

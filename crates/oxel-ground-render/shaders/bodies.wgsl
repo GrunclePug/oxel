@@ -190,7 +190,11 @@ struct CrumbGbufOut {
 }
 @fragment fn crumb_gbuf_fs(s:CrumbGbufOut)->GbufferOut {
     let base=CrumbOut(s.clip,s.p,s.albedo,s.wet);
-    return gbuffer_out(crumb_material(base),s.p,s.prev_p,s.clip.xy,s.has_prev>0.5,1.);
+    var out=gbuffer_out(crumb_material(base),s.p,s.prev_p,s.clip.xy,s.has_prev>0.5,1.);
+    // Crumbs are absent from the four actor samples. A negative tag
+    // would replace this crumb with the paint of an actor behind it.
+    if frame.lens.w<0. { out.normal.w=abs(out.normal.w); }
+    return out;
 }
 
 // Crumbs too small to show a shape. Each covers what its disc covers of the

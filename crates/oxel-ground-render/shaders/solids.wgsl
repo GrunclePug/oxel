@@ -107,13 +107,14 @@ fn glass_held(colour:vec3f,mirrors:f32)->f32 {
     clear.owner=OCCLUDERS;
     let way=reflect(-view,n);
     let light=pane_light(s.p,n,way)*mirrors+mirrors/once*film_sun(n,s.p,sun_on(clear,s.p),GLASS_WAVES);
-    return vec4f(style_air(s.p,light/held)*held,held);
+    return veiled_pane(s.p,vec4f(style_air(s.p,light/held)*held,held));
 }
 
 @fragment fn solid_motion_fs(s:SolidGbufOut,@builtin(front_facing) front:bool)->@location(0) vec2f {
     let base=SolidOut(s.clip,s.p,s.normal,s.colour,s.finish,s.at);
     let n=solid_normal(base,front);
     let once=fresnel_schlick(max(dot(normalize(frame.eye.xyz-s.p),n),0.),vec3f(0.04)).x;
-    if glass_held(s.colour,glass_mirrors(once))<0.5 { discard; }
+    let held=glass_held(s.colour,glass_mirrors(once));
+    if !pane_moves(s.p,held) { discard; }
     return motion_px(s.clip.xy,s.prev_p,s.has_prev>0.5);
 }

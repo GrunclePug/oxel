@@ -208,7 +208,7 @@ fn pane_reflection(view:vec3f,n:vec3f)->f32 {
     light=mix(light,pane_light(s.p,m.outer,way),f*(1.-m.snow));
     let alpha=pane_alpha(s.color.w,m.snow,f);
     if burst>0. { light=mix(light,drops_light(),burst*drops_burst(s.p,view,length(frame.eye.xyz-s.p))); }
-    return vec4f(style_air(s.p,light),alpha);
+    return veiled_pane(s.p,vec4f(style_air(s.p,light)*alpha,alpha));
 }
 
 @fragment fn model_motion_fs(s:ModelGbufOut,@builtin(front_facing) front:bool)->@location(0) vec2f {
@@ -216,6 +216,7 @@ fn pane_reflection(view:vec3f,n:vec3f)->f32 {
     let base=ModelOut(s.clip,s.p,s.normal,s.uv,s.color,s.finish,s.transfer,s.wheel,s.displacement,s.object);
     let m=model_material(base,front);
     let f=pane_reflection(normalize(frame.eye.xyz-s.p),m.n);
-    if pane_alpha(s.color.w,m.snow,f)<0.5 { discard; }
+    let alpha=pane_alpha(s.color.w,m.snow,f);
+    if !pane_moves(s.p,alpha) { discard; }
     return motion_px(s.clip.xy,s.prev_p,s.has_prev>0.5);
 }

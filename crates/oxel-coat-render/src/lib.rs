@@ -943,12 +943,16 @@ impl Actors for Coats {
                     false,
                     &[colour(HDR, Some(over))],
                 ),
-                main(
+                make(
                     "Coats on glass",
+                    kit.scene,
+                    "coat_vs",
+                    Some("coat_glass_fs"),
                     1,
+                    CompareFunction::GreaterEqual,
                     above,
                     false,
-                    &[colour(HDR, Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING))],
+                    &[colour(HDR, Some(oxel_ground_render::TRANSLUCENT))],
                 ),
                 main(
                     "Coats with motion",

@@ -194,6 +194,7 @@ impl Style {
             Cow::Borrowed(&*self.sky),
             Cow::Borrowed(&*self.clouds),
             Cow::Borrowed(&*self.light),
+            wgsl!("trails.wgsl"),
             wgsl!("lit.wgsl"),
         ]
         .join("\n")
@@ -206,6 +207,8 @@ impl Style {
             wgsl!("surface.wgsl"),
             wgsl!("afar.wgsl"),
             wgsl!("billows.wgsl"),
+            wgsl!("centre.wgsl"),
+            wgsl!("resolve.wgsl"),
             wgsl!("marks.wgsl"),
             // Without rays nobody runs it, but a look that it cannot use is refused at once.
             wgsl!("laid.wgsl"),
