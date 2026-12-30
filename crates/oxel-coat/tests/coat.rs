@@ -1070,7 +1070,7 @@ fn breaking_and_dripping_clod_keeps_its_bound_water_share() {
         ..Air::default()
     };
     let pull = Motion {
-        pull: [0., -200., 0.],
+        pull: [0., -2000., 0.],
         ..Motion::default()
     };
     let run = |water_kg_m2: f32| {
@@ -1078,7 +1078,8 @@ fn breaking_and_dripping_clod_keeps_its_bound_water_share() {
         coat.spread(Stuff::Mud, 2., 0.5, |p| p[1] < 0.);
         coat.spread(Stuff::Water, water_kg_m2, 1., |p| p[1] < 0.);
         let mut gone = Vec::new();
-        coat.step(&pull, &air, 1. / 60., &mut gone);
+        // 30 Hz (every == 1) guarantees the single bottom tile runs on step 1.
+        coat.step(&pull, &air, 1. / 30., &mut gone);
         let mut drip_water = 0u64;
         let mut clod_water = 0u64;
         let mut clod_mud = 0u64;
@@ -1094,7 +1095,9 @@ fn breaking_and_dripping_clod_keeps_its_bound_water_share() {
         }
         (drip_water, clod_water, clod_mud)
     };
-    let (no_drip_w, ref_w, ref_m) = run(1.60);
+    // 1.585 kg/m² sits right at the 2 kg/m² mud bound pore capacity (no free drip);
+    // 2.30 kg/m² adds ~0.71 kg/m² of free water that drips on the same step the clod breaks.
+    let (no_drip_w, ref_w, ref_m) = run(1.585);
     let (drip_w, got_w, got_m) = run(2.30);
     assert_eq!(no_drip_w, 0, "reference run must not drip");
     assert!(drip_w > 0, "wet run must drip free water on the same step");
