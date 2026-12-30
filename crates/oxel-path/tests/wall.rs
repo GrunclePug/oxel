@@ -2418,3 +2418,212 @@ fn half_res_reprojection_interpolates_staggered_rows_and_last_column() {
         "clamped last column reprojection must weight by real 1 px spacing, got {clamped:.4}"
     );
 }
+
+#[test]
+fn pixels_beyond_reach_keep_loaded_colour_in_half_res() {
+    let Some((device, queue)) = card() else {
+        return;
+    };
+    const W: u32 = 16;
+    const H: u32 = 16;
+    const ROW_BYTES: u32 = (W * 8).div_ceil(256) * 256;
+    let extent = Extent3d {
+        width: W,
+        height: H,
+        depth_or_array_layers: 1,
+    };
+    let mut paint = oxel_path::Surfaces::new(&device);
+    let mut cmd = device.create_command_encoder(&Default::default());
+    paint.prepare(&device, &mut cmd);
+    let tlas = device.create_tlas(&CreateTlasDescriptor {
+        label: None,
+        flags: AccelerationStructureFlags::empty(),
+        update_mode: AccelerationStructureUpdateMode::Build,
+        max_instances: 1,
+    });
+    cmd.build_acceleration_structures([], [&tlas]);
+
+    let make_tex = |format, sample_count| {
+        device.create_texture(&TextureDescriptor {
+            label: None,
+            size: extent,
+            mip_level_count: 1,
+            sample_count,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    };
+    let depth = make_tex(TextureFormat::Depth32Float, 1).create_view(&Default::default());
+    let normals = make_tex(TextureFormat::Rgba16Float, 1).create_view(&Default::default());
+    let albedo = make_tex(TextureFormat::Rgba16Float, 1).create_view(&Default::default());
+    let motion = make_tex(TextureFormat::Rg32Float, 1).create_view(&Default::default());
+    let spare = make_tex(TextureFormat::Rgba16Float, 1).create_view(&Default::default());
+    let cov_c = make_tex(TextureFormat::Rgba16Float, 4).create_view(&Default::default());
+    let cov_z = make_tex(TextureFormat::Depth32Float, 4).create_view(&Default::default());
+    let output = make_tex(TextureFormat::Rgba16Float, 1);
+
+    let materials = device.create_buffer_init(&util::BufferInitDescriptor {
+        label: None,
+        usage: BufferUsages::STORAGE,
+        contents: bytemuck::cast_slice(&[0_f32; 4]),
+    });
+    let mut bounce = Bounce::combined_half(
+        &device,
+        Scene {
+            instances: &tlas,
+            materials: &materials,
+            depth: &depth,
+            normals: &normals,
+            albedo: &albedo,
+        },
+        MATERIAL,
+        oxel_path::Guides {
+            motion: Some((&motion, [W, H])),
+            paint: &paint,
+            colour: &cov_c,
+            depth: &cov_z,
+        },
+        &spare,
+        None,
+    );
+    let clear_tex = |cmd: &mut CommandEncoder, view: &TextureView, c: Color| {
+        drop(cmd.begin_render_pass(&RenderPassDescriptor {
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(c),
+                    store: StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        }));
+    };
+    let colour = output.create_view(&Default::default());
+    let tag = half::f16::from_bits(1024 + 2047).to_f64();
+    clear_tex(&mut cmd, &albedo, Color::WHITE);
+    clear_tex(&mut cmd, &motion, Color::TRANSPARENT);
+    clear_tex(
+        &mut cmd,
+        &colour,
+        Color {
+            r: 0.2,
+            g: 0.3,
+            b: 0.4,
+            a: 1.0,
+        },
+    );
+    clear_tex(
+        &mut cmd,
+        bounce.filter().unwrap().geometry(),
+        Color {
+            r: 0.,
+            g: 1.,
+            b: 0.5,
+            a: tag,
+        },
+    );
+    drop(cmd.begin_render_pass(&RenderPassDescriptor {
+        depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+            view: &depth,
+            depth_ops: Some(Operations {
+                load: LoadOp::Clear(0.5),
+                store: StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    }));
+    // Eye at (-1, 0, 0) with reach 1.0: pixels x < 8 (world x < 0) are in range; x >= 8 are beyond reach.
+    let clip = [
+        [1., 0., 0., 0.],
+        [0., 0., 1., 0.],
+        [0., 1., 0., 0.],
+        [0., 0.5, 0., 1.],
+    ];
+    let inverse = [
+        [1., 0., 0., 0.],
+        [0., 0., 1., 0.],
+        [0., 1., 0., 0.],
+        [0., -0.5, 0., 1.],
+    ];
+    bounce.illuminate(oxel_path::Sources {
+        radius: 0.001,
+        clear: 1.,
+        ..Default::default()
+    });
+    let mut pass = bounce.filter().unwrap().begin(&mut cmd, &colour, None);
+    bounce.frame(
+        &queue,
+        &mut pass,
+        View {
+            clip,
+            inverse,
+            eye: [-1., 0., 0.],
+            reach: 1.0,
+            sun: [0., 1., 0.],
+            seed: 0,
+            direct: [0.; 3],
+            samples: 1,
+            diffuse: [4. * std::f32::consts::PI; 3],
+            bias: 0.01,
+        },
+        oxel_path::Motion {
+            previous: None,
+            jitter: [0.; 2],
+            render_per_output: [1.; 2],
+        },
+    );
+    drop(pass);
+    for stage in bounce.filter().unwrap().stages(&colour) {
+        stage.draw(&mut cmd, None);
+    }
+    let buf = device.create_buffer(&BufferDescriptor {
+        label: None,
+        size: u64::from(ROW_BYTES * H),
+        usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    cmd.copy_texture_to_buffer(
+        output.as_image_copy(),
+        TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(ROW_BYTES),
+                rows_per_image: Some(H),
+            },
+        },
+        extent,
+    );
+    queue.submit([cmd.finish()]);
+    buf.slice(..)
+        .map_async(MapMode::Read, |r| r.expect("read reach"));
+    device.poll(PollType::wait_indefinitely()).expect("poll");
+    let mapped = buf.slice(..).get_mapped_range().expect("mapped");
+    let rgb_at = |x: usize, y: usize| {
+        let start = y * ROW_BYTES as usize + x * 8;
+        [
+            half::f16::from_le_bytes([mapped[start], mapped[start + 1]]).to_f32(),
+            half::f16::from_le_bytes([mapped[start + 2], mapped[start + 3]]).to_f32(),
+            half::f16::from_le_bytes([mapped[start + 4], mapped[start + 5]]).to_f32(),
+        ]
+    };
+    let in_range = rgb_at(4, 4);
+    let beyond = rgb_at(8, 4);
+    assert!(
+        in_range[0] > 1.0,
+        "in-range pixel should receive bright indirect light, got {in_range:?}"
+    );
+    assert!(
+        (beyond[0] - 0.2).abs() < 0.01
+            && (beyond[1] - 0.3).abs() < 0.01
+            && (beyond[2] - 0.4).abs() < 0.01,
+        "pixel beyond view.reach must preserve loaded distant colour (0.2, 0.3, 0.4), got {beyond:?}"
+    );
+}

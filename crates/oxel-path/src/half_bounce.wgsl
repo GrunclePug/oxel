@@ -153,7 +153,7 @@ struct DirectOut {
     let p = position(pixel, max(z, 1e-8));
     if z <= 0. || share.y == 0. || seam.a >= 1. || distance(p, view.eye) > view.reach {
         save_pick(pixel, size, Pick());
-        return DirectOut(vec4f(seam.rgb, seam.a), vec4f(0., 0.5, seam.a, 0.));
+        return DirectOut(vec4f(seam.rgb, seam.a), vec4f(0., 0.5, 1., 0.));
     }
     let actor = u32(share.x);
     let base = textureLoad(albedo, pixel, 0);
