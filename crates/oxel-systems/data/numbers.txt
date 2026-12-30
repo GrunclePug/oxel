@@ -399,8 +399,8 @@
    2 crates/oxel-systems/src/skin/form.rs
    4 crates/oxel-systems/src/skin/meet.rs
    5 crates/oxel-vehicle-render/src/model.rs
-  78 crates/oxel-vehicle-render/src/rig.rs
-  16 crates/oxel-vehicle-render/src/seat.rs
+  77 crates/oxel-vehicle-render/src/rig.rs
+  15 crates/oxel-vehicle-render/src/seat.rs
   28 crates/oxel-vehicle-render/src/truck/mod.rs
   34 crates/oxel-vehicle-render/src/truck/pickup.rs
    9 crates/oxel-vehicle-render/src/truck/tyre.rs
@@ -420,7 +420,7 @@
   18 crates/oxel-vehicle/src/rigid/mod.rs
    7 crates/oxel-vehicle/src/rigid/planing.rs
    1 crates/oxel-vehicle/src/rigid/power.rs
-  17 crates/oxel-vehicle/src/rigid/rider.rs
+  16 crates/oxel-vehicle/src/rigid/rider.rs
    2 crates/oxel-vehicle/src/rigid/road.rs
    4 crates/oxel-vehicle/src/rigid/rubber.rs
    4 crates/oxel-vehicle/src/rigid/step.rs
@@ -437,12 +437,12 @@
   27 crates/oxel-walker/src/draw/skin.rs
   26 crates/oxel-walker/src/effort.rs
  104 crates/oxel-walker/src/fall.rs
-  84 crates/oxel-walker/src/footing.rs
+  13 crates/oxel-walker/src/footing.rs
   29 crates/oxel-walker/src/gait.rs
   73 crates/oxel-walker/src/limbs.rs
-  21 crates/oxel-walker/src/person.rs
+  19 crates/oxel-walker/src/person.rs
   88 crates/oxel-walker/src/pose.rs
-  79 crates/oxel-walker/src/skeleton.rs
+  65 crates/oxel-walker/src/skeleton.rs
   27 crates/oxel-walker/src/solid.rs
  286 crates/oxel-walker/src/step.rs
   30 crates/oxel-walker/src/step/prepare.rs
