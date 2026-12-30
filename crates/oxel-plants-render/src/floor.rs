@@ -112,7 +112,7 @@ pub fn looks(winter: bool) -> Vec<Look> {
             LitterBirch | LitterOak | LeavesBirch | LeavesOak => {
                 ([[0.65, 0.62, 0.6], [1.2, 1.15, 1.1]], [0.6, 0.55, 0.52])
             }
-            StoneA | StoneB | StoneC => ([[0.8, 0.8, 0.8], [1.5, 1.5, 1.55]], [0.7, 0.8, 0.6]),
+            StoneA | StoneB | StoneC => ([[0.8, 0.8, 0.8], [1.5, 1.5, 1.55]], [0.48, 0.45, 0.42]),
             _ => ([[0.8, 0.85, 0.85], [1.2, 1.15, 1.05]], [0.85, 0.9, 0.85]),
         };
         Look {

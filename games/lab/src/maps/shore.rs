@@ -109,8 +109,13 @@ fn on(at: [f64; 2], land: &Column) -> Site {
     // The yard, the plots and the sandy landing beach stay clear of turf.
     let [x, z] = at;
     let kept = smooth(26., 18., x.abs()) * smooth(-30., -22., z) * smooth(16., 6., z);
+    let shoulder = if z < 0. {
+        1. - smooth(super::lake::ROAD, super::lake::ROAD + 2.2, beside(at))
+    } else {
+        0.
+    };
     Site {
-        trodden: kept.max(landing(at)),
+        trodden: kept.max(landing(at)).max(0.55 * shoulder),
         ..Site::of(land, WARM)
     }
 }

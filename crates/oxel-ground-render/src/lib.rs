@@ -2353,9 +2353,14 @@ impl Renderer {
         self.meter.lap("ground lists");
         let ground = &self.ground;
         if let Some((under, around)) = self.under.as_mut().zip(around) {
-            under.draw(cmd, &mut self.meter, ground, &around, |p, far| {
-                actors.touch(p, far)
-            });
+            under.draw(
+                cmd,
+                &mut self.meter,
+                ground,
+                &around,
+                actors.floor_pressed(),
+                |p, far| actors.touch(p, far),
+            );
             let grass = self
                 .rays
                 .as_ref()

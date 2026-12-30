@@ -2722,8 +2722,8 @@ pub(crate) mod tests {
         assert!(field.step(DT));
         let seen = woods(&mut field);
         assert!(seen.pieces.is_empty() && seen.line.is_none());
-        let grounds = crate::maps::find("grounds").unwrap();
-        field.command(vec![Command::Reset(grounds, &grounds.sites[0])]);
+        let hall = crate::maps::find("hall").unwrap();
+        field.command(vec![Command::Reset(hall, &hall.sites[0])]);
         assert!(field.step(DT) && field.state().woods.is_none());
     }
 

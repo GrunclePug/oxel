@@ -239,6 +239,19 @@ impl Warmth {
     }
 }
 
+/// Minimum and full gravel share (`soil[0]`) for loose surface stones. Excludes
+/// sand (0.3%) and mud (4%) while picking up stony dry dirt (6%) and gravel beds.
+pub(super) const STONE_GRAVEL_MIN: f64 = 0.045;
+const STONE_GRAVEL_FULL: f64 = 0.09;
+/// Oversize (32–125 mm) surface stones per m² on an untrodden gravel bar or shoulder
+/// (Bertin et al. 2017 Table 1, DOI 10.1002/2016WR020205; Custer County Gravel Surfacing
+/// Guidelines 2017 Table 23).
+const GRAVEL_STONES_M2: f64 = 9.5;
+/// Share of oversize stones left inside heavily trodden wheel tracks.
+const WHEEL_TRACK_KEEP: f64 = 0.20;
+/// Extra clustering where wheels sweep loose stones into a shoulder windrow.
+const SHOULDER_WINDROW: f64 = 0.55;
+
 /// What a place offers to plants, each from 0 to 1.
 struct Chances {
     /// Whether anything stays where it lies, also on bare land.
@@ -291,12 +304,24 @@ impl Chances {
     /// Beyond the turf only stones need to be placed. Their number does not depend on
     /// which plants would have grown beside them.
     fn stones(&self, at: Location, site: &Site, detail: f64) -> f64 {
+        let depth: f64 = site.soil.iter().sum();
+        let clear = (1. - site.paved).clamp(0., 1.)
+            * smooth(0., 0.15, site.above)
+            * smooth(0.005, 0.02, depth);
+        let stony = smooth(STONE_GRAVEL_MIN, STONE_GRAVEL_FULL, self.gravel);
+        let patch = Field::new(at, 4.7, 14, detail).value();
+        let cluster = mix(0.65, 1.45, smooth(-0.6, 0.7, patch));
+        let track = mix(1., WHEEL_TRACK_KEEP, smooth(0.15, 0.9, site.trodden));
+        let windrow = 1. + SHOULDER_WINDROW * (4. * site.trodden * (1. - site.trodden));
+        let gravel_stones =
+            GRAVEL_STONES_M2 * stony * self.gravel.powf(0.65) * cluster * track * windrow * clear;
         if self.holds <= 0. {
-            return 0.8 * self.gravel * (1. - site.paved) * smooth(-0.1, 0.1, site.above);
+            return gravel_stones;
         }
-        self.holds
-            * (0.05 + 1.3 * self.gravel + 0.10 * Field::new(at, 7.3, 14, detail).share(0.25))
-            * (1. - 0.5 * site.trodden)
+        let woodland = self.holds
+            * (0.05 + 0.10 * Field::new(at, 7.3, 14, detail).share(0.25))
+            * (1. - 0.5 * site.trodden);
+        woodland + gravel_stones * (1. - 0.5 * self.holds)
     }
     /// What the sea leaves on its beach, and the first grass above it.
     fn shore(

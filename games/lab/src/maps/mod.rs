@@ -419,7 +419,7 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             paint: [0.093, 0.31, 0.342],
             colour: Color32::from_rgb(255, 151, 83),
             build: |site, seed, _| grounds::world(site, seed),
-            woods: |_| None,
+            woods: |_| Some(&grounds::PLAN),
             name: Some(grounds::name),
             poles: grounds::poles,
             marks: |_| Vec::new(),

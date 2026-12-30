@@ -708,3 +708,98 @@ fn sparser_meadows_keep_the_same_plants_in_the_same_places() {
         assert_eq!(subset, full);
     }
 }
+
+/// Gravel shoulders carry graded 32–126 mm oversize stones (many small, few large),
+/// wheel tracks hold far fewer, dry dirt carries a sparse scatter, and asphalt, sand,
+/// and mud carry none.
+#[test]
+fn gravel_strews_graded_stones_on_shoulders_and_leaves_sand_mud_and_asphalt_bare() {
+    let is_stone = |p: &Plant| {
+        matches!(
+            Kind::ALL[usize::from(p.looks[0])],
+            Kind::StoneA | Kind::StoneB | Kind::StoneC
+        )
+    };
+    let collect = |site: Site| -> Vec<Plant> {
+        let ask = Lay {
+            seed: 41,
+            site: &|_| site,
+            stems: &[],
+            season: Season::Summer,
+            keep: &|_| 1.,
+        };
+        let mut out = Vec::new();
+        for x in 0..4 {
+            for z in 0..4 {
+                out.extend(lay([x, z], &ask).into_iter().filter(is_stone));
+            }
+        }
+        out
+    };
+    let bare = Site {
+        grown: Some([0.; 4]),
+        ..LOAM
+    };
+    let gravel = Site {
+        soil: [0.88, 0.10, 0.02, 0.],
+        moisture: 0.08,
+        trodden: 0.20,
+        ..bare
+    };
+    let track = Site {
+        trodden: 1.0,
+        ..gravel
+    };
+    let dry_dirt = Site {
+        soil: [0.06, 0.10, 0.84, 0.],
+        moisture: 0.08,
+        trodden: 0.20,
+        ..bare
+    };
+    let asphalt = Site {
+        paved: 1.,
+        ..gravel
+    };
+    let sand = Site {
+        soil: [0.003, 0.969, 0.028, 0.],
+        ..bare
+    };
+    let mud = Site {
+        soil: [0.04, 0.06, 0.25, 0.65],
+        moisture: 0.9,
+        ..bare
+    };
+    assert!(collect(asphalt).is_empty(), "asphalt must stay stone-free");
+    assert!(collect(sand).is_empty(), "sand must stay stone-free");
+    assert!(collect(mud).is_empty(), "mud must stay stone-free");
+
+    let shoulder = collect(gravel);
+    let in_track = collect(track);
+    let dirt = collect(dry_dirt);
+    let side = SIDE as f64 * oxel_ground::CELL;
+    let area = 16. * side * side;
+    let shoulder_density = shoulder.len() as f64 / area;
+    let track_density = in_track.len() as f64 / area;
+    let dirt_density = dirt.len() as f64 / area;
+    within("gravel shoulder stones/m²", shoulder_density, 4.0..=14.0);
+    assert!(
+        shoulder_density > 4. * track_density,
+        "shoulder {shoulder_density:.2}/m² must exceed wheel track {track_density:.2}/m²"
+    );
+    assert!(
+        dirt_density > 0.05 && dirt_density < 0.2 * shoulder_density,
+        "dry dirt {dirt_density:.2}/m² should carry sparse stones below gravel {shoulder_density:.2}/m²"
+    );
+    // Every stone sits in the 32–126 mm oversize grading on the 0.30 m rock models,
+    // with far more small pebbles (<= 66 mm) than large cobbles (>= 84 mm).
+    assert!(
+        shoulder.iter().all(|p| (10..=42).contains(&p.looks[2])),
+        "gravel stone scale out of 32–126 mm range"
+    );
+    let small = shoulder.iter().filter(|p| p.looks[2] <= 22).count();
+    let large = shoulder.iter().filter(|p| p.looks[2] >= 28).count();
+    assert!(
+        small > 3 * large && large > 20,
+        "expected graded tail (small {small}, large {large})"
+    );
+}

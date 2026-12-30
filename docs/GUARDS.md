@@ -570,6 +570,8 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-ground-render | `a_mirror_sees_both_needles_and_the_gaps`, `a_mirror_sees_grass_until_its_tile_goes` | Trace into an off-screen green cutout over red sky and a patch of grass behind the eye through the deferred compute mirror pass. Remove each and check the reflection clears on the same draw. |
 | oxel-ground-render | `a_rough_reflection_fades_across_the_bumper` | Aim a rough mirror across the low edge of a bumper. Half the reflection should remain at the edge, without a sudden cut to sky. |
 | oxel-ground-render | `water_and_paint_mirror_the_clouds_overhead`, `the_sky_turns_over_by_time` | Compare cloud cover and edge detail in the direct sky with a mirror, polished paint and rough paint in three directions. Look for horizontal and vertical cuts across wet varnish and sharp corners in a magnified image of a cloud. Move the camera and compare the last frame with a fresh sky. Check refresh at 30, 60 and 144 Hz. |
+| oxel-plants | `gravel_strews_graded_stones_on_shoulders_and_leaves_sand_mud_and_asphalt_bare` | Checks 32–126 mm oversize gravel grading, shoulder vs wheel-track clustering, sparse dry-dirt stones, and zero stones on asphalt, sand and mud. |
+| oxel-ground-render | `loose_stones_sit_in_gravel_and_clear_when_ground_is_torn` | Verifies loose `Stands::Stone` instances render deterministically on gravel and clear when the ground is torn to rock. |
 
 # Driving guards
 

@@ -8,11 +8,51 @@ use super::{
     things::{Strewn, Thing, kinds, strewn},
 };
 use oxel_ground::{Domain, Location};
+use oxel_plants::{
+    floor::Site as FloorSite,
+    woods::{Plan, between_cells},
+};
 use std::f64::consts::FRAC_PI_2;
 
-pub use oxel_server::grounds::{AIR, name};
 #[cfg(test)]
-use oxel_server::grounds::{STRIPS, strips::strip};
+use oxel_server::grounds::STRIPS;
+use oxel_server::grounds::strips::{middle, strip};
+pub use oxel_server::grounds::{AIR, name};
+
+/// Loose surface stones on the gravel lane, dry dirt, shoulders and stony hills;
+/// no trees or grass grow on the proving strips (`grown = Some([0.; 4])`).
+pub static PLAN: Plan = Plan {
+    cover: |_| None,
+    holds: None,
+    single: Vec::new,
+    ground: |at| between_cells(at, |p| oxel_server::grounds::column(p).height),
+    far: None,
+    site: floor_site,
+};
+
+fn floor_site(place: Location) -> FloorSite {
+    let [x, _, z] = place.relative_to(Location::ZERO);
+    let at = [x, z];
+    let col = oxel_server::grounds::column(at);
+    // Twin wheel tracks run along the middle of each 12 m strip, leaving a lightly
+    // windrowed centre crown and dense strewn stone shoulders; the apron stays lightly worn.
+    const TRACK_OFFSET: f64 = 0.95;
+    let trodden = if let Some((i, _)) = strip(at) {
+        let mid = (x - middle(i)).abs();
+        let tracks = 1. - smooth(0.35, 0.95, (mid - TRACK_OFFSET).abs());
+        let crown = 0.45 * (1. - smooth(0.6, 1.3, mid));
+        tracks.max(crown)
+    } else if beyond(at) <= 0. {
+        0.72
+    } else {
+        0.
+    };
+    FloorSite {
+        grown: Some([0.; 4]),
+        trodden,
+        ..FloorSite::of(&col, AIR)
+    }
+}
 
 pub fn poles() -> Vec<Pole> {
     strips::poles(|_| 0.)

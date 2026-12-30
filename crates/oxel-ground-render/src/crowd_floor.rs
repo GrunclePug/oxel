@@ -416,6 +416,7 @@ impl Under {
         meter: &mut Meter,
         ground: &Ground,
         around: &Around,
+        pressed: bool,
         touch: impl Fn(&mut RenderPass<'_>, bool),
     ) {
         for (k, label) in ["Ground under plants", "Farther ground under plants"]
@@ -426,6 +427,11 @@ impl Under {
             p.set_bind_group(0, &self.groups[k], &[]);
             p.set_pipeline(&self.lies);
             ground.draw(&mut p, &around.0[k]);
+        }
+        if !pressed {
+            self.drawing = None;
+            self.last = None;
+            return;
         }
         for (k, label) in ["Undersides", "Farther undersides"].into_iter().enumerate() {
             let mut p = pass(cmd, meter, label, None, Some(&self.sides[k]), true);
@@ -443,7 +449,9 @@ impl Under {
     }
     pub(crate) fn finish_picture(&mut self) {
         self.last = self.drawing.take();
-        self.now = 1 - self.now;
+        if self.last.is_some() {
+            self.now = 1 - self.now;
+        }
     }
 }
 
@@ -560,6 +568,8 @@ struct Shapes {
     cuts: Buffer,
     /// Kinds that are cut out of their pictures, and those that are not.
     solid: Vec<bool>,
+    /// Bitmask of kinds that bend or press under bodies (anything other than solid/stone).
+    pressable_mask: u64,
     shades: Vec<bool>,
     reflected: Vec<bool>,
     count: Vec<usize>,
@@ -650,6 +660,8 @@ pub struct Floor {
     groups: Option<Groups>,
     /// Where the plants of each tile are, and what lies free between them.
     tiles: HashMap<[i128; 2], [u32; 2]>,
+    /// Bitmask of kinds present in each laid tile so `pressed()` stays exact across `shapes()`.
+    tile_kinds: HashMap<[i128; 2], u64>,
     free: Vec<[u32; 2]>,
     /// Groups of plants of all tiles by their distance in tiles from the one that counts as 0.
     lists: Vec<[i32; 4]>,
@@ -750,6 +762,11 @@ impl Floor {
                 .iter()
                 .map(|k| matches!(k.stands, Stands::Solid | Stands::Stone | Stands::Blades))
                 .collect(),
+            pressable_mask: kinds
+                .iter()
+                .enumerate()
+                .filter(|(_, k)| !matches!(k.stands, Stands::Solid | Stands::Stone))
+                .fold(0u64, |mask, (i, _)| mask | (1u64 << i)),
             shades: kinds.iter().map(|k| k.shades).collect(),
             reflected: kinds
                 .iter()
@@ -787,6 +804,15 @@ impl Floor {
             bytemuck::cast_slice(plants),
         );
         self.tiles.insert(tile, [first, count]);
+        let kind_mask = plants.iter().fold(0u64, |mask, p| {
+            let kind = (p[1] & 255) as usize;
+            if kind < KINDS {
+                mask | (1u64 << kind)
+            } else {
+                mask
+            }
+        });
+        self.tile_kinds.insert(tile, kind_mask);
         if let Some(history) = &mut self.history {
             history.replaced.push([first, count]);
         }
@@ -795,6 +821,7 @@ impl Floor {
     }
     /// Take the plants of a tile away.
     pub fn lift(&mut self, tile: [i128; 2]) {
+        self.tile_kinds.remove(&tile);
         let Some([first, count]) = self.tiles.remove(&tile).filter(|t| t[1] > 0) else {
             return;
         };
@@ -817,6 +844,7 @@ impl Floor {
         self.kept = None;
         self.chunks = None;
         self.tiles.clear();
+        self.tile_kinds.clear();
         self.lists.clear();
         (self.changed, self.base, self.last) = (true, None, None);
     }
@@ -824,6 +852,17 @@ impl Floor {
     /// shows plants farther away, on a finer screen or in a longer lens.
     pub fn zoom(&self) -> f32 {
         if self.zoom > 0. { self.zoom } else { 1. }
+    }
+    /// Whether any laid tiles carry bendable or leafy plants needing underside press maps.
+    pub fn pressed(&self) -> bool {
+        if self.hidden || self.tiles.is_empty() {
+            return false;
+        }
+        let Some(shapes) = &self.shapes else {
+            return true;
+        };
+        let mask = shapes.pressable_mask;
+        self.tile_kinds.values().any(|&bits| (bits & mask) != 0)
     }
     /// How many plants are on the card.
     pub fn count(&self) -> usize {
@@ -1273,6 +1312,9 @@ impl Actors for Floor {
     }
     fn floored(&self) -> bool {
         !self.hidden && !self.tiles.is_empty()
+    }
+    fn floor_pressed(&self) -> bool {
+        self.pressed()
     }
     fn grow(
         &mut self,

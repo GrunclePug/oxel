@@ -84,6 +84,11 @@ impl Hides {
 const TALL: [f64; 2] = [0.55, 1.15];
 const SHORT: [f64; 2] = [0.7, 1.4];
 const WHOLE: [f64; 2] = [0.75, 1.2];
+/// Oversize gravel road / river-bar stone scales on the 0.30 m rock models:
+/// 32 mm to 126 mm (above the 3 cm relief scan, matching Bertin et al. 2017 Field 2).
+const GRAVEL_STONE_MIN: f64 = 0.107;
+const GRAVEL_STONE_MAX: f64 = 0.42;
+const WHEEL_STONE_MAX: f64 = 0.28;
 /// Whether grass is high: it is where water and light are.
 fn high(f: &Floor) -> f64 {
     smooth(0.25, 0.75, f.green + f.dry)
@@ -358,7 +363,19 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
             }
             let [low, top] = spread.size;
             let size = match kind {
-                Kind::StoneA | Kind::StoneB | Kind::StoneC => low * (top / low).powf(size * size),
+                Kind::StoneA | Kind::StoneB | Kind::StoneC => {
+                    let site = &sites[post];
+                    let depth: f64 = site.soil.iter().sum();
+                    let gravel = site.soil[0] / depth.max(1e-6);
+                    let bare = site
+                        .grown
+                        .map_or(0., |g| 1. - smooth(0.05, 0.6, g.iter().sum()));
+                    let road_bed = smooth(super::STONE_GRAVEL_MIN, 0.20, gravel).max(bare);
+                    let lo = low + (GRAVEL_STONE_MIN - low) * road_bed;
+                    let mut hi = top + (GRAVEL_STONE_MAX - top) * road_bed;
+                    hi += (WHEEL_STONE_MAX.min(hi) - hi) * (0.6 * site.trodden * road_bed);
+                    lo * (hi / lo).powf(size * size)
+                }
                 _ => low + (top - low) * size,
             };
             let look = Models::get().look(kind);

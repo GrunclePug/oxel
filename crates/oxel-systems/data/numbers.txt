@@ -257,8 +257,8 @@
    5 crates/oxel-plants/src/around.rs
   11 crates/oxel-plants/src/beam.rs
   65 crates/oxel-plants/src/bits.rs
- 144 crates/oxel-plants/src/floor.rs
-  52 crates/oxel-plants/src/floor/lay.rs
+ 159 crates/oxel-plants/src/floor.rs
+  59 crates/oxel-plants/src/floor/lay.rs
   31 crates/oxel-plants/src/floor/meadow.rs
   22 crates/oxel-plants/src/floor/noise.rs
    9 crates/oxel-plants/src/forest/drawn.rs
@@ -504,17 +504,17 @@
    1 games/lab/src/join.rs
   58 games/lab/src/maps/bay.rs
   41 games/lab/src/maps/firs.rs
- 208 games/lab/src/maps/grounds.rs
+ 215 games/lab/src/maps/grounds.rs
   69 games/lab/src/maps/grounds/contact.rs
  380 games/lab/src/maps/lake.rs
  132 games/lab/src/maps/lakeside.rs
  147 games/lab/src/maps/mod.rs
- 229 games/lab/src/maps/playground.rs
+ 232 games/lab/src/maps/playground.rs
  149 games/lab/src/maps/ray_probe/bounds.rs
   47 games/lab/src/maps/ray_probe/sides.rs
   20 games/lab/src/maps/ray_probe/stream.rs
   15 games/lab/src/maps/ray_probe/world.rs
- 147 games/lab/src/maps/shore.rs
+ 149 games/lab/src/maps/shore.rs
  232 games/lab/src/maps/snow.rs
   17 games/lab/src/maps/strips.rs
  120 games/lab/src/maps/valley.rs
