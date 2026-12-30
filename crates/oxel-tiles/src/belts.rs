@@ -64,6 +64,11 @@ impl Way {
         }
     }
 
+    /// The ways clockwise from this one, which comes last.
+    const fn others(self) -> [Self; 4] {
+        [self.turned(), self.back(), self.back().turned(), self]
+    }
+
     /// Whether it is up or down.
     pub const fn upright(self) -> bool {
         matches!(self, Self::Up | Self::Down)
@@ -80,6 +85,74 @@ impl Way {
         let step = (to.x.checked_sub(from.x)?, to.y.checked_sub(from.y)?);
         Self::ALL.into_iter().find(|way| way.step() == step)
     }
+}
+
+/// When a side of a splitter gets its turn.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum Rank {
+    /// Before the others, for as long as things move there.
+    First,
+    /// In turn with the others.
+    #[default]
+    Even,
+    /// Only when nothing moves on any of the others.
+    Last,
+}
+
+impl Rank {
+    /// Every rank, the one that goes first first.
+    pub const ALL: [Self; 3] = [Self::First, Self::Even, Self::Last];
+
+    fn is_even(&self) -> bool {
+        *self == Self::Even
+    }
+}
+
+/// How a splitter treats what is on one side of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Side<T> {
+    /// When this side gets its turn. That goes for what leaves here as well as for
+    /// what comes in from here.
+    #[serde(skip_serializing_if = "Rank::is_even")]
+    pub rank: Rank,
+    /// The only things that leave here, if there are any. They leave nowhere else
+    /// but on sides that also name them, and as a last resort on a side that is
+    /// [`Rank::Last`] and names nothing. Until there is room they wait. It says
+    /// nothing about what comes in.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<T>,
+}
+
+impl<T> Default for Side<T> {
+    fn default() -> Self {
+        Self {
+            rank: Rank::default(),
+            only: Vec::new(),
+        }
+    }
+}
+
+/// What a splitter was told to do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Rules<T> {
+    /// In the order of [`Way::ALL`].
+    sides: [Side<T>; 4],
+    /// The ways out, the one that was taken longest ago first.
+    turns: [Way; 4],
+}
+
+/// How the belt next to a splitter leads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Joint {
+    /// To the splitter.
+    In,
+    /// Away from it.
+    Out,
+    /// Either way, between two splitters.
+    Both,
 }
 
 /// Something on a belt.
@@ -110,7 +183,7 @@ impl<T> Ride<T> {
 }
 
 /// One belt or splitter on one tile.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lane<T> {
     /// The way it runs. On a splitter, the way its ride goes or the last one went.
     pub way: Way,
@@ -129,6 +202,9 @@ pub struct Lane<T> {
     /// Whether the last thing at its end was taken as soon as it got there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     quick: bool,
+    /// What a splitter was told to do, if anything.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rules: Option<Box<Rules<T>>>,
 }
 
 impl<T> Lane<T> {
@@ -140,7 +216,14 @@ impl<T> Lane<T> {
             last: None,
             next: None,
             quick: false,
+            rules: None,
         }
+    }
+
+    /// The sides of a splitter in the order of [`Way::ALL`], if it was told to do
+    /// anything but to share evenly.
+    pub fn sides(&self) -> Option<&[Side<T>; 4]> {
+        self.rules.as_ref().map(|rules| &rules.sides)
     }
 
     /// Whether what is on a splitter, if anything, has picked a way.
@@ -154,7 +237,8 @@ impl<T> Lane<T> {
 /// A tile holds one lane, or two that cross. One lane takes things from behind
 /// and from both sides. Two lanes only take what comes straight along them and
 /// never mix. A splitter is a tile of its own that takes things from every belt
-/// that leads to it and shares them out among the lanes that lead away.
+/// that leads to it and shares them out among the lanes that lead away. Each of
+/// its [sides](Side) can go before or after the others, and take only some things.
 ///
 /// Each lane carries one thing at a time. On a full belt they ride one tile
 /// apart. A loop with something on every lane stands still until one is free.
@@ -238,6 +322,11 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Belts<T> {
             }
         }
         for (pos, lane) in &lanes {
+            if lane.rules.is_some() && !lane.splits {
+                return Err(D::Error::custom(format!(
+                    "the belt at {pos:?} has sides, but is no splitter"
+                )));
+            }
             if lane.ride.as_ref().is_some_and(|ride| ride.at >= LONG) {
                 return Err(D::Error::custom(format!(
                     "something is past the end of the belt at {pos:?}"
@@ -248,7 +337,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Belts<T> {
     }
 }
 
-impl<T: Copy> Belts<T> {
+impl<T: Copy + PartialEq> Belts<T> {
     /// The length of a tile.
     pub const LONG: u16 = LONG;
     /// Where something waits when its lane leads to no other.
@@ -395,6 +484,43 @@ impl<T: Copy> Belts<T> {
         over
     }
 
+    /// What the sides of a splitter are set to, in the order of [`Way::ALL`].
+    pub fn sides(&self, pos: TilePos) -> Option<[Side<T>; 4]> {
+        let lane = &self.lanes[self.only(pos)?].1;
+        lane.splits
+            .then(|| lane.sides().cloned().unwrap_or_default())
+    }
+
+    /// Sets the sides of a splitter, in the order of [`Way::ALL`]. Returns false if
+    /// there is none.
+    pub fn set_sides(&mut self, pos: TilePos, sides: [Side<T>; 4]) -> bool {
+        let Some(i) = self.only(pos).filter(|&i| self.lanes[i].1.splits) else {
+            return false;
+        };
+        let lane = &mut self.lanes[i].1;
+        let turns = match &lane.rules {
+            Some(rules) => rules.turns,
+            None => lane.way.others(),
+        };
+        let plain = sides.iter().all(|side| *side == Side::default());
+        lane.rules = (!plain).then(|| Box::new(Rules { sides, turns }));
+        true
+    }
+
+    /// How the belt on this side of a tile leads, if there is one, for a splitter
+    /// on that tile.
+    pub fn joint(&self, pos: TilePos, side: Way) -> Option<Joint> {
+        let leads = |lane: &Lane<T>| lane.splits || lane.way == side.back();
+        let to = side.after(pos);
+        let comes = to != pos && self.lanes(to).any(leads);
+        match (comes, self.taker(pos, side).is_some()) {
+            (true, true) => Some(Joint::Both),
+            (true, false) => Some(Joint::In),
+            (false, true) => Some(Joint::Out),
+            (false, false) => None,
+        }
+    }
+
     /// Takes up everything on a tile and returns its lanes, with what is on them.
     pub fn take_up(&mut self, pos: TilePos) -> Vec<Lane<T>> {
         let tile = self.tile(pos);
@@ -501,6 +627,23 @@ impl<T: Copy> Belts<T> {
         }
     }
 
+    /// Gives everything that rides on a belt or is named by a splitter the number
+    /// that `now` says. What has none any more goes.
+    pub fn renumber(&mut self, now: impl Fn(T) -> Option<T>) {
+        for (_, lane) in &mut self.lanes {
+            lane.ride = lane.ride.and_then(|ride| {
+                let item = now(ride.item)?;
+                Some(Ride { item, ..ride })
+            });
+            if let Some(rules) = &mut lane.rules {
+                for side in &mut rules.sides {
+                    let only = side.only.iter();
+                    side.only = only.filter_map(|item| now(*item)).collect();
+                }
+            }
+        }
+    }
+
     /// Moves everything by up to `speed`, at most just under half a tile. Call it
     /// once a tick.
     ///
@@ -568,8 +711,8 @@ impl<T: Copy> Belts<T> {
 
     /// Moves what is on a splitter. Returns the lane it went onto, if it did.
     fn share(&mut self, plan: &Plan, i: usize, speed: u16) -> Option<usize> {
-        let Lane { mut way, ride, .. } = self.lanes[i].1;
-        let mut ride = ride?;
+        let lane = &self.lanes[i].1;
+        let (mut way, mut ride) = (lane.way, lane.ride?);
         ride.went = 0;
         let mut left = speed;
         if ride.at <= HALF || !self.opens(plan, i, way, speed) {
@@ -581,15 +724,64 @@ impl<T: Copy> Belts<T> {
             if left == 0 {
                 return None;
             }
-            let ways = [1, 2, 3, 4].map(|turn| Way::ALL[(way as usize + turn) % 4]);
-            way = ways
-                .into_iter()
-                .find(|way| self.opens(plan, i, *way, speed))?;
-            self.lanes[i].1.way = way;
+            way = self.choose(plan, i, speed)?;
+            let lane = &mut self.lanes[i].1;
+            lane.way = way;
+            if let Some(rules) = &mut lane.rules {
+                // A stable sort, so the others stay in their order.
+                rules.turns.sort_by_key(|turn| *turn == way);
+            }
         }
         self.lanes[i].1.ride = Some(ride);
         let k = plan.links[i].outs[way as usize]?;
         self.advance(plan, i, k, true, left)
+    }
+
+    /// The way that what is in the middle of splitter `i` goes now, if it can.
+    fn choose(&self, plan: &Plan, i: usize, speed: u16) -> Option<Way> {
+        let lane = &self.lanes[i].1;
+        let ride = lane.ride.as_ref()?;
+        let turns = lane.rules.as_ref().map(|rules| rules.turns);
+        let turns = turns.unwrap_or_else(|| lane.way.others());
+        // Where something still moves there will be room soon.
+        let moves = |way: &Way| {
+            plan.links[i].outs[*way as usize].is_some_and(|k| {
+                let ahead = &self.lanes[k].1;
+                let back = ahead.splits && ride.from == way.back();
+                !back && ahead.ride.as_ref().is_some_and(|ride| ride.went > 0)
+            })
+        };
+        for rank in Rank::ALL {
+            let mut ways = turns
+                .into_iter()
+                .filter(|way| self.rank(plan, i, ride.item, *way) == Some(rank));
+            let open = ways.clone().find(|way| self.opens(plan, i, *way, speed));
+            if open.is_some() || ways.any(|way| moves(&way)) {
+                return open;
+            }
+        }
+        None
+    }
+
+    /// When something may leave splitter `i` going `way`, if ever.
+    fn rank(&self, plan: &Plan, i: usize, item: T, way: Way) -> Option<Rank> {
+        let Some(rules) = &self.lanes[i].1.rules else {
+            return Some(Rank::Even);
+        };
+        let links = &plan.links[i];
+        // What only comes in from a side doesn't leave there.
+        let names = |way: Way| {
+            let comes = links.feeders[way.back() as usize].is_some();
+            let leaves = links.outs[way as usize].is_some() || !comes;
+            leaves && rules.sides[way as usize].only.contains(&item)
+        };
+        let side = &rules.sides[way as usize];
+        let may = if !side.only.is_empty() {
+            names(way)
+        } else {
+            side.rank == Rank::Last || !Way::ALL.into_iter().any(names)
+        };
+        may.then_some(side.rank)
     }
 
     /// Moves what is on lane `i` towards lane `k`, and onto it if it is `next`
@@ -649,23 +841,38 @@ impl<T: Copy> Belts<T> {
         }
         // Whoever is in the middle of its tile first, or in turn.
         let lane = &self.lanes[k].1;
-        let last = lane.last.unwrap_or(lane.way.back()) as usize;
-        let ways = [1, 2, 3, 4].map(|turn| Way::ALL[(last + turn) % 4]);
+        let mut ways = lane.last.unwrap_or(lane.way.back()).others();
         let ready = |from: &Way| {
             let Some(feeder) = plan.links[k].feeders[*from as usize] else {
                 return false;
             };
             let look = self.look(plan, feeder);
+            let leaves = |item| self.rank(plan, feeder, item, *from).is_some();
             let feeder = &self.lanes[feeder].1;
             feeder.ride.as_ref().is_some_and(|ride| {
                 if !feeder.splits {
                     return ride.at + speed >= HALF;
                 }
                 ride.at == HALF
+                    && leaves(ride.item)
                     && (!lane.splits
-                        || (ride.from != from.back() && self.passes(plan, k, *from, 1, look)))
+                        || (ride.from != from.back()
+                            && self.passes(plan, k, *from, 1, look, ride.item)))
             })
         };
+        if let Some(rules) = &lane.rules {
+            let rank = |from: Way| rules.sides[from.back() as usize].rank;
+            let fed = |from: &Way| plan.links[k].feeders[*from as usize].is_some();
+            let best = ways.into_iter().filter(fed).map(rank).min();
+            // On a full belt the next thing is a tile behind. So one that goes after
+            // it holds back until that has shown itself.
+            if best.is_some_and(|best| best < rank(way))
+                && lane.ride.as_ref().is_some_and(|ride| ride.at < END)
+            {
+                return false;
+            }
+            ways.sort_by_key(|from| rank(*from));
+        }
         ways.into_iter().find(ready) == Some(way)
     }
 
@@ -682,14 +889,16 @@ impl<T: Copy> Belts<T> {
         let Some(k) = plan.links[i].outs[way as usize] else {
             return false;
         };
-        let ride = self.lanes[i].1.ride.as_ref();
-        if self.lanes[k].1.splits && ride.is_some_and(|ride| ride.from == way.back()) {
+        let Some(ride) = &self.lanes[i].1.ride else {
+            return false;
+        };
+        if self.lanes[k].1.splits && ride.from == way.back() {
             return false;
         }
         let look = self.look(plan, i);
         self.is_next(plan, k, way, speed)
             && self.room(k, way, true) > HALF
-            && self.fits(plan, k, way, 1, look)
+            && self.fits(plan, k, way, 1, look, ride.item)
     }
 
     /// How many splitters ahead the one at `i` looks through, so that what it
@@ -699,8 +908,11 @@ impl<T: Copy> Belts<T> {
         let Some(ride) = &self.lanes[i].1.ride else {
             return LOOK;
         };
-        let open =
-            |way: &Way| *way != ride.from.back() && plan.links[i].outs[*way as usize].is_some();
+        let open = |way: &Way| {
+            *way != ride.from.back()
+                && plan.links[i].outs[*way as usize].is_some()
+                && self.rank(plan, i, ride.item, *way).is_some()
+        };
         let ways = Way::ALL.into_iter().filter(open).count();
         if ride.at > HALF || ways < 2 { 0 } else { LOOK }
     }
@@ -708,19 +920,19 @@ impl<T: Copy> Belts<T> {
     /// Whether lane `k` is sure to take `count` more things that a splitter sends
     /// it going `way`. If it is a splitter too, they also have to get away from
     /// there, and not only back.
-    fn fits(&self, plan: &Plan, k: usize, way: Way, count: usize, look: u8) -> bool {
+    fn fits(&self, plan: &Plan, k: usize, way: Way, count: usize, look: u8, item: T) -> bool {
         let lane = &self.lanes[k].1;
         if !lane.splits {
-            return self.free(plan, k, way, count, look);
+            return self.free(plan, k, way, count, look, item);
         }
         (lane.ride.is_none() || lane.way != way.back())
-            && self.free(plan, k, way, 1, look)
-            && self.passes(plan, k, way, count, look)
+            && self.free(plan, k, way, 1, look, item)
+            && self.passes(plan, k, way, count, look, item)
     }
 
     /// Whether `count` things that come onto splitter `k` going `from` can get
-    /// away, after what is on it now.
-    fn passes(&self, plan: &Plan, k: usize, from: Way, count: usize, look: u8) -> bool {
+    /// away, after what is on it now. They are taken to be more of `item`.
+    fn passes(&self, plan: &Plan, k: usize, from: Way, count: usize, look: u8, item: T) -> bool {
         if look == 0 {
             return count == 1;
         }
@@ -729,17 +941,28 @@ impl<T: Copy> Belts<T> {
             let Some(to) = plan.links[k].outs[way as usize] else {
                 return false;
             };
+            if self.rank(plan, k, item, way).is_none() {
+                return false;
+            }
             if way == from.back() || self.held(plan, to).is_some_and(|held| held != way) {
                 return false;
             }
             let first = lane.way == way && lane.ride.is_some();
-            self.fits(plan, to, way, count + usize::from(first), look - 1)
+            self.fits(plan, to, way, count + usize::from(first), look - 1, item)
         })
     }
 
     /// Whether lane `k` is sure to take `count` more things that come in going
     /// `way`, because of free lanes ahead that nothing else can fill.
-    fn free(&self, plan: &Plan, k: usize, mut way: Way, mut count: usize, look: u8) -> bool {
+    fn free(
+        &self,
+        plan: &Plan,
+        k: usize,
+        mut way: Way,
+        mut count: usize,
+        look: u8,
+        item: T,
+    ) -> bool {
         let start = k;
         let mut k = k;
         loop {
@@ -749,7 +972,7 @@ impl<T: Copy> Belts<T> {
                     return false;
                 }
                 if count > 1 {
-                    return self.passes(plan, k, way, count - 1, look);
+                    return self.passes(plan, k, way, count - 1, look, item);
                 }
                 // One that had its move has made sure already.
                 if plan.turns[k] == Turn::Over {
@@ -1226,6 +1449,270 @@ mod tests {
         }
     }
 
+    /// Sets the sides of the only splitter.
+    fn set(belts: &mut Belts<u32>, sides: &[(Way, Rank, &[u32])]) {
+        let at = belts.iter().find(|(_, lane)| lane.splits).unwrap().0;
+        let mut all = belts.sides(at).unwrap();
+        for (way, rank, only) in sides {
+            all[*way as usize] = Side {
+                rank: *rank,
+                only: only.to_vec(),
+            };
+        }
+        assert!(belts.set_sides(at, all));
+    }
+
+    /// As [`feed`], with the things in `turns` one after the other onto one tile.
+    fn mix(
+        belts: &mut Belts<u32>,
+        ticks: u32,
+        (from, turns): (TilePos, &[u32]),
+        shut: &[TilePos],
+    ) -> Vec<(TilePos, u32)> {
+        let mut out = Vec::new();
+        let mut turns = turns.iter().cycle().peekable();
+        for _ in 0..ticks {
+            turns.next_if(|item| belts.put(from, **item));
+            out.extend(run(belts, 1, shut));
+        }
+        out
+    }
+
+    #[test]
+    fn a_side_goes_before_or_after_the_others() {
+        use Rank::{First, Last};
+        use Way::{Down, Right, Up};
+        let short = (&[" ^ ", ">S>", " v "][..], [at(1, -1), at(3, 1), at(1, 3)]);
+        // Longer, with another that joins it, or around corners.
+        let long = (
+            &[" ^ ", ">S>>>>", " v "][..],
+            [at(1, -1), at(6, 1), at(1, 3)],
+        );
+        let joined = (
+            &[" ^  v", ">S>>>>", " v "][..],
+            [at(1, -1), at(6, 1), at(1, 3)],
+        );
+        let bent = (&[" ^>v", ">S^v", " v"][..], [at(1, -1), at(3, 2), at(1, 3)]);
+        for ((rows, ends), sides, shut, want) in [
+            (short, &[(Right, First, &[][..])][..], &[][..], [0, 60, 0]),
+            (long, &[(Right, First, &[])], &[], [0, 60, 0]),
+            (joined, &[(Right, First, &[])], &[], [0, 60, 0]),
+            (bent, &[(Right, First, &[])], &[], [0, 60, 0]),
+            (short, &[(Right, First, &[])], &[1], [30, 0, 30]),
+            (long, &[(Right, First, &[])], &[1], [30, 0, 30]),
+            (short, &[(Right, First, &[])], &[1, 2], [60, 0, 0]),
+            (
+                short,
+                &[(Up, First, &[]), (Down, First, &[])],
+                &[],
+                [30, 0, 30],
+            ),
+            (short, &[(Right, Last, &[])], &[], [30, 0, 30]),
+            (short, &[(Right, Last, &[])], &[2], [60, 0, 0]),
+            (short, &[(Right, Last, &[])], &[0, 2], [0, 60, 0]),
+            (
+                short,
+                &[(Right, First, &[]), (Up, Last, &[])],
+                &[1],
+                [0, 0, 60],
+            ),
+        ] {
+            let mut belts = belts(rows);
+            set(&mut belts, sides);
+            let shut: Vec<_> = shut.iter().map(|&i: &usize| ends[i]).collect();
+            let first = feed(&mut belts, 100, &[at(0, 1)], &shut);
+            if shut.is_empty() {
+                // Not even the first few get lost.
+                let mut lost = ends.iter().zip(want).filter(|(_, want)| *want == 0);
+                assert!(lost.all(|(end, _)| count(&first, *end) == 0), "{rows:?}");
+            }
+            let out = feed(&mut belts, 60 * 8, &[at(0, 1)], &shut);
+            let got = ends.map(|pos| count(&out, pos));
+            for (got, want) in got.iter().zip(want) {
+                assert!(
+                    got.abs_diff(want) <= 1,
+                    "{rows:?} {sides:?} {shut:?}: {got:?}"
+                );
+            }
+        }
+        // A slow end gets all that it takes, and the rest goes on.
+        let mut belts = belts(short.0);
+        set(&mut belts, &[(Right, First, &[])]);
+        let mut got = [0; 2];
+        for tick in 0..8 * 400 {
+            belts.put(at(0, 1), 0);
+            belts.step(SPEED, |pos, _, _| {
+                let slow = pos == at(3, 1);
+                let takes = !slow || tick % 40 == 0;
+                got[usize::from(slow)] += usize::from(takes);
+                takes
+            });
+        }
+        assert!(got[1] >= 78 && got[0] + got[1] > 340, "{got:?}");
+    }
+
+    #[test]
+    fn a_side_takes_only_what_it_names() {
+        use Rank::{Even, First, Last};
+        use Way::{Down, Left, Right, Up};
+        let rows = &[" ^ ", ">S>", " v "][..];
+        let ends = [at(1, -1), at(3, 1), at(1, 3)];
+        // Half of what comes is 0. The rest is 1 and 2, not in step with two ends.
+        let turns = (at(0, 1), &[0, 1, 0, 2, 0, 2, 0, 1][..]);
+        for (sides, shut, want) in [
+            // What is named goes there, and the rest is shared by the others.
+            (
+                &[(Right, Even, &[0][..])][..],
+                &[][..],
+                [[0, 30, 0], [8, 0, 8], [8, 0, 8]],
+            ),
+            // On two sides that name it, it makes up for what else goes there, or
+            // it goes by rank.
+            (
+                &[(Right, Even, &[0]), (Up, Even, &[0, 1])],
+                &[],
+                [[7, 23, 0], [15, 0, 0], [0, 0, 15]],
+            ),
+            (
+                &[(Right, First, &[0]), (Up, Even, &[0, 1])],
+                &[],
+                [[0, 30, 0], [15, 0, 0], [0, 0, 15]],
+            ),
+            // It waits for as long as it can't leave, and holds up the rest.
+            (&[(Right, Even, &[0])], &[1], [[0; 3]; 3]),
+            // Unless there is a last resort, which is one for the rest as well.
+            (
+                &[(Right, Even, &[0]), (Down, Last, &[])],
+                &[1],
+                [[0, 0, 30], [15, 0, 0], [15, 0, 0]],
+            ),
+            (
+                &[(Right, Even, &[0]), (Down, Last, &[])],
+                &[],
+                [[0, 30, 0], [15, 0, 0], [15, 0, 0]],
+            ),
+            // It counts without a belt, but not on a side that leads in.
+            (&[(Left, Even, &[0])], &[], [[10; 3], [5; 3], [5; 3]]),
+        ] {
+            let mut belts = belts(rows);
+            set(&mut belts, sides);
+            let shut: Vec<_> = shut.iter().map(|&i: &usize| ends[i]).collect();
+            mix(&mut belts, 200, turns, &shut);
+            let out = mix(&mut belts, 60 * 8, turns, &shut);
+            for item in 0..3 {
+                let got = ends.map(|pos| out.iter().filter(|out| **out == (pos, item)).count());
+                for (got, want) in got.iter().zip(want[item as usize]) {
+                    assert!(
+                        got.abs_diff(want) <= 2,
+                        "{sides:?} {shut:?} {item}: {got:?}"
+                    );
+                }
+            }
+        }
+        let mut gone = belts(&["   ", ">S>", " v "]);
+        set(&mut gone, &[(Up, Even, &[0])]);
+        let out = mix(&mut gone, 400, turns, &[]);
+        assert!(out.iter().all(|(_, item)| *item != 0) && out.is_empty());
+        // Once there is one, it goes on.
+        gone.lay(at(1, 0), Way::Up);
+        assert!(!mix(&mut gone, 100, turns, &[]).is_empty());
+    }
+
+    #[test]
+    fn what_comes_in_goes_by_rank_too() {
+        use Rank::{First, Last};
+        use Way::{Down, Left, Up};
+        let from = [at(0, 1), at(1, 0), at(1, 2)];
+        for (sides, from, want) in [
+            (&[(Left, First, &[][..])][..], &from[..], [60, 0, 0]),
+            (&[(Left, Last, &[])], &from, [0, 30, 30]),
+            (&[(Left, Last, &[])], &from[..1], [60, 0, 0]),
+            (&[(Up, First, &[]), (Down, Last, &[])], &from, [0, 60, 0]),
+            (
+                &[(Up, First, &[]), (Down, Last, &[])],
+                &from[..1],
+                [60, 0, 0],
+            ),
+        ] {
+            let mut belts = belts(&[" v ", ">S>", " ^ "]);
+            set(&mut belts, sides);
+            feed(&mut belts, 100, from, &[]);
+            let out = feed(&mut belts, 60 * 8, from, &[]);
+            let got = [0, 1, 2].map(|item| out.iter().filter(|(_, i)| *i == item).count());
+            for (got, want) in got.iter().zip(want) {
+                assert!(got.abs_diff(want) <= 1, "{sides:?}: {got:?}");
+            }
+        }
+        // One that comes now and then goes first, and another fills the gaps.
+        let mut belts = belts(&[" v ", ">S>", " ^ "]);
+        set(&mut belts, &[(Up, Last, &[])]);
+        let (mut put, mut got) = (0, [0; 2]);
+        for tick in 0..8 * 200 {
+            if tick % 24 == 0 {
+                put += u32::from(belts.put(at(0, 1), 0));
+            }
+            belts.put(at(1, 0), 1);
+            for (_, item) in run(&mut belts, 1, &[]) {
+                got[item as usize] += 1;
+            }
+        }
+        assert!(put >= 66 && got[0] + 2 >= put, "{put} {got:?}");
+        assert!(got[1] > 80, "{got:?}");
+    }
+
+    #[test]
+    fn sides_are_set_and_kept() {
+        let mut belts = belts(&[" v ", ">S>", " ^S"]);
+        let pos = at(1, 1);
+        assert_eq!(belts.sides(at(0, 1)), None);
+        assert_eq!(belts.sides(pos), Some(Default::default()));
+        assert!(!belts.set_sides(at(0, 1), Default::default()));
+        assert!(!belts.set_sides(at(9, 9), Default::default()));
+        let plain = belts.clone();
+        set(
+            &mut belts,
+            &[
+                (Way::Right, Rank::First, &[5, 6]),
+                (Way::Up, Rank::Last, &[]),
+            ],
+        );
+        assert_eq!(
+            ron::to_string(&belts.lanes(pos).next()).unwrap(),
+            "Some((way:Right,splits:true,rules:Some((\
+             sides:((rank:Last),(rank:First,only:[5,6]),(),()),turns:(Down,Left,Up,Right)))))"
+        );
+        assert_eq!(
+            ron::from_str::<Belts<u32>>(&ron::to_string(&belts).unwrap()).unwrap(),
+            belts
+        );
+        belts.put(pos, 6);
+        belts.renumber(|item| (item != 5).then_some(item + 1));
+        assert_eq!(belts.sides(pos).unwrap()[Way::Right as usize].only, [7]);
+        assert_eq!(belts.pick(pos, |_| true), Some(7));
+        assert!(belts.set_sides(pos, Default::default()));
+        assert_eq!(belts, plain, "it is as if nothing had been set");
+        let text = "[((x:0,y:1),(way:Up,rules:Some((sides:((),(),(),()),turns:(Up,Up,Up,Up)))))]";
+        let error = ron::from_str::<Belts<u32>>(text).unwrap_err();
+        assert!(error.to_string().contains("no splitter"), "{error}");
+
+        for (side, joint) in [
+            (Way::Up, Some(Joint::In)),
+            (Way::Right, Some(Joint::Out)),
+            (Way::Down, Some(Joint::In)),
+            (Way::Left, Some(Joint::In)),
+        ] {
+            assert_eq!(belts.joint(pos, side), joint, "{side:?}");
+        }
+        assert_eq!(
+            belts.joint(at(2, 2), Way::Up),
+            Some(Joint::Out),
+            "from the side"
+        );
+        assert_eq!(belts.joint(at(2, 2), Way::Right), None);
+        belts.split(at(2, 1));
+        assert_eq!(belts.joint(pos, Way::Right), Some(Joint::Both));
+    }
+
     #[test]
     fn a_splitter_waits_in_the_middle_until_a_way_is_free() {
         let shut = [at(1, -1), at(3, 1), at(1, 3)];
@@ -1470,7 +1957,8 @@ mod tests {
             }
             let lanes = |belts: &Belts<u32>| {
                 let on = belts.iter().filter(|(pos, _)| !line.contains(pos));
-                on.map(|(pos, lane)| (pos, *lane)).collect::<Vec<_>>()
+                on.map(|(pos, lane)| (pos, lane.clone()))
+                    .collect::<Vec<_>>()
             };
             assert_eq!(lanes(belts), lanes(&turned));
             assert_eq!(belts.len(), turned.len());
@@ -1495,6 +1983,24 @@ mod tests {
                 }
             }
             turns_around(&belts);
+            // Some of the splitters sort what comes and go by rank.
+            let splitters: Vec<_> = belts.iter().filter(|(_, lane)| lane.splits).collect();
+            let splitters: Vec<_> = splitters.into_iter().map(|(pos, _)| pos).collect();
+            for pos in splitters {
+                let sides = Way::ALL.map(|way| {
+                    let id = 10 + 2 * way as u64;
+                    let kind = dice(id, pos, 6) as u32;
+                    Side {
+                        rank: Rank::ALL[dice(id + 1, pos, 3) as usize],
+                        only: (0..if kind < 3 { 600 } else { 0 })
+                            .filter(|item| item % 3 == kind)
+                            .collect(),
+                    }
+                });
+                if seed % 2 > 0 {
+                    assert!(belts.set_sides(pos, sides));
+                }
+            }
             // Fed where nothing else comes in.
             let plan = belts.plan();
             let open = |(i, (pos, _)): (usize, (TilePos, &Lane<u32>))| {

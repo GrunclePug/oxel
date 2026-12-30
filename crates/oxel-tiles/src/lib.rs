@@ -16,7 +16,7 @@ mod noise;
 mod ray;
 
 pub use aim::Aim;
-pub use belts::{Belts, Lane, Ride, Way};
+pub use belts::{Belts, Joint, Lane, Rank, Ride, Side, Way};
 pub use body::{Body, Floor};
 pub use dig::{Cut, Dig, Digs, Tool};
 pub use glam;
