@@ -27,6 +27,38 @@ const HANDS: usize = 3;
 const FAR: [f64; 6] = [0., 36., 64., 100., 150., 210.];
 /// A tile gets more before anybody sees that it has too little.
 const EARLY: f64 = 12.;
+/// Packed stone scale below which `crowd_floor.wgsl` discards stones past 68 m (`grown < 0.48`).
+const LOOSE_STONE_SCALE: u8 = 48;
+/// Tile distance threshold from which loose stones are omitted; refreshes at `< 112 m` (44 m before 68 m).
+const LOOSE_STONE_DROP_FAR: f64 = 100.;
+
+fn tile_level(away: f64, zoom: f64) -> usize {
+    if away >= FAR[FAR.len() - 1] + EARLY {
+        FAR.len() - 1
+    } else {
+        FAR.iter()
+            .rposition(|f| *f <= (away - EARLY).max(0.) * zoom)
+            .unwrap_or(0)
+    }
+}
+
+/// Lay a tile for distance `FAR[level]`, dropping loose stones (`scale < 48`) from far tile jobs
+/// where the GPU discards them past 68 m while preserving larger rocks and deterministic layout.
+fn tile_plants(tile: Tile, level: usize, ask: &Lay<'_>) -> Vec<[u32; 3]> {
+    let drop_loose = FAR[level] >= LOOSE_STONE_DROP_FAR;
+    lay(tile, ask)
+        .into_iter()
+        .filter(|p| {
+            !(drop_loose
+                && matches!(
+                    Kind::ALL[usize::from(p.looks[0])],
+                    Kind::StoneA | Kind::StoneB | Kind::StoneC
+                )
+                && p.looks[2] < LOOSE_STONE_SCALE)
+        })
+        .map(|p| p.packed())
+        .collect()
+}
 
 /// How a kind shows: whole up to the first distance and gone from the second one on, m, and the
 /// same for the pieces that it is made of. Nothing begins to go nearer than 30 m.
@@ -284,8 +316,9 @@ impl Hands {
                     let out = match job {
                         Ok((tile, level)) => {
                             let stems = trees.around(tile);
-                            let plants = lay(
+                            let plants = tile_plants(
                                 tile,
+                                level,
                                 &Lay {
                                     seed: SEED,
                                     site: &plan.site,
@@ -298,7 +331,7 @@ impl Hands {
                                     keep: &|kind| keeps(kind, FAR[level]),
                                 },
                             );
-                            Done::Tile(tile, level, plants.iter().map(|p| p.packed()).collect())
+                            Done::Tile(tile, level, plants)
                         }
                         Err(gpu) => Done::Pictures(Box::new(
                             pictures(&gpu).expect("the embedded pictures are whole"),
@@ -643,13 +676,7 @@ impl Carpet {
                 if away >= end {
                     continue;
                 }
-                let level = if away >= FAR[FAR.len() - 1] + EARLY {
-                    FAR.len() - 1
-                } else {
-                    FAR.iter()
-                        .rposition(|f| *f <= (away - EARLY).max(0.) * zoom)
-                        .unwrap_or(0)
-                };
+                let level = tile_level(away, zoom);
                 // One that has more than it needs keeps it until it is two steps too much.
                 if self.tiles.get(&tile).is_none_or(|&had| {
                     level < had || level > had + 1 || (level == FAR.len() - 1 && had != level)
@@ -704,6 +731,121 @@ mod tests {
             assert_eq!(kinds[stone as usize].stands, Stands::Stone);
             for far in FAR {
                 assert!(keeps(stone, far) >= 1.);
+            }
+        }
+    }
+
+    fn no_cover(_: Location) -> Option<Cover> {
+        None
+    }
+    fn gravel_site(_: Location) -> Site {
+        let mut s = Site::of(
+            &Column {
+                soil: [0.88, 0.10, 0.02, 0.],
+                moisture: 0.08,
+                ..Column::default()
+            },
+            7.,
+        );
+        s.grown = Some([0.; 4]);
+        s.trodden = 0.2;
+        s
+    }
+    const GRAVEL: Plan = Plan {
+        cover: no_cover,
+        holds: None,
+        single: || vec![],
+        ground: |_| 0.,
+        far: None,
+        site: gravel_site,
+    };
+
+    /// Far tile jobs omit loose stones (`scale < 48`) that the GPU discards past 68 m while
+    /// keeping larger rocks (`>= 48`) and triggering a tile refresh well before 68 m.
+    #[test]
+    fn far_tile_jobs_omit_loose_stones_and_refresh_before_cutoff() {
+        let run_jobs =
+            |plan: &'static Plan, jobs: &[(Tile, usize)]| -> Vec<(Tile, usize, Vec<[u32; 3]>)> {
+                let hands = Hands::new(plan, Lush::default(), false);
+                {
+                    let mut open = hands.open.0.lock().unwrap();
+                    open.waiting += jobs.len();
+                    for &(tile, level) in jobs {
+                        open.tiles.push_back((tile, level, false));
+                    }
+                }
+                hands.open.1.notify_all();
+                let mut out = Vec::new();
+                while out.len() < jobs.len() {
+                    for done in hands.wait_all() {
+                        if let Done::Tile(tile, level, plants) = done {
+                            out.push((tile, level, plants));
+                        }
+                    }
+                }
+                out
+            };
+        let is_stone = |p: &[u32; 3]| {
+            matches!(
+                Kind::ALL[(p[1] & 255) as usize],
+                Kind::StoneA | Kind::StoneB | Kind::StoneC
+            )
+        };
+        let scale = |p: &[u32; 3]| ((p[1] >> 16) & 255) as u8;
+
+        let gravel_out = run_jobs(&GRAVEL, &[([0, 0], 5), ([0, 1], 3), ([0, 2], 2)]);
+        let far5 = &gravel_out.iter().find(|r| r.1 == 5).unwrap().2;
+        let far3 = &gravel_out.iter().find(|r| r.1 == 3).unwrap().2;
+        let near2 = &gravel_out.iter().find(|r| r.1 == 2).unwrap().2;
+        assert!(
+            far5.iter().all(|p| !is_stone(p) || scale(p) >= 48),
+            "level 5 gravel tile should omit loose stones (< 48), got {}",
+            far5.len()
+        );
+        assert!(
+            far3.iter().all(|p| !is_stone(p) || scale(p) >= 48),
+            "level 3 gravel tile should omit loose stones (< 48), got {}",
+            far3.len()
+        );
+        assert!(
+            near2
+                .iter()
+                .filter(|p| is_stone(p) && scale(p) < 48)
+                .count()
+                > 100,
+            "level 2 gravel tile must keep loose stones before 68 m"
+        );
+
+        // Woodland tiles at level 5 still keep larger rocks (scale >= 48) while omitting < 48.
+        let wood_jobs: Vec<_> = (0..12).map(|x| ([x, 0], 5usize)).collect();
+        let wood_out = run_jobs(&MEADOW, &wood_jobs);
+        let mut kept_large = 0usize;
+        for (_, _, plants) in &wood_out {
+            for p in plants {
+                if is_stone(p) {
+                    assert!(
+                        scale(p) >= 48,
+                        "loose stone leaked into level 5 woodland tile"
+                    );
+                    kept_large += 1;
+                }
+            }
+        }
+        assert!(
+            kept_large > 0,
+            "expected larger woodland rocks (>= 48) to remain at level 5"
+        );
+
+        // Any tile approaching 68 m drops below level 3 at away < 112 m (44 m buffer before 68 m),
+        // so `level < had` refreshes it well before the 68 m GPU cutoff without popping.
+        for zoom in [0.25, 0.5, 0.75, 1.0] {
+            for away in [0., 40., 68., 80., 100., 108.] {
+                let level = tile_level(away, zoom);
+                assert!(
+                    FAR[level] < LOOSE_STONE_DROP_FAR,
+                    "tile at away={away} m zoom={zoom} stayed at level {level} (FAR={})",
+                    FAR[level]
+                );
             }
         }
     }
