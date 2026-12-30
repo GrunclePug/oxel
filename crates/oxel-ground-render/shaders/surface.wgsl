@@ -746,13 +746,37 @@ fn wet_normal(top:vec3f, dx:vec3f, dy:vec3f)->vec4f {
     let weight=agree*smoothstep(0.3,0.72,n.y);
     return vec4f(normalize(mix(n,top,weight)),weight);
 }
-/// Displaced water surface position for a weathered terrain post, combining boat wakes,
-/// propagated swell, and fetch-limited wind waves. Shared with motion reprojection.
-fn wet_position(a:Post)->vec3f {
+/// At a grazing angle the exposed part of a shallow pool can fit
+/// between two sample rows. Give it room for the waterline filter
+/// (3/4 pixel) and the outer opaque depth sample (3/8 pixel).
+fn wet_offset(a:Post,p:vec3f,step:f32)->f32 {
+    let depth=p.y-a.point.y;
+    let eye=frame.eye.xyz-p;
+    let above=dot(eye,a.water.xyz);
+    let z=(frame.view_proj*vec4f(p,1.)).w;
+    if min(depth,min(above,z))<=0. {return 0.;}
+    let pixel=z*frame.falls[6].w; // world height of a pixel at this post
+    // Only when a pixel spans several metres of the surface. Fade in
+    // as the projected spacing falls from half a pixel to a quarter.
+    let width=max(12.*CELL,step)*above;
+    let unresolved=smoothstep(2.*width,4.*width,pixel*z);
+    // Leave films between grains alone. Taper off at a bank and when
+    // the column is tall enough to resolve. Stay within a cell of the
+    // surface, and below the eye even at the horizon.
+    let film=smoothstep(CRUMBS_M,3.*CRUMBS_M,depth);
+    let upper=min(min(CELL,above),1.125*pixel);
+    let lift=clamp(min(3.75*pixel-depth,4.*depth),0.,upper);
+    return unresolved*film*lift;
+}
+/// Position after wakes, swell and wind, and the raster offset in w.
+/// The surface history and spill launches use the physical elevation.
+fn wet_position(a:Post)->vec4f {
+    if a.point.w<=0. {return vec4f(a.point.xyz+vec3f(0.,a.point.w,0.),0.);}
     let step=max(CELL,0.012*distance(a.point.xz,frame.focus.xz));
     let wave=wake_at(a.point.xz,false).x+wind_wave_height(a.point.xz,a.point.w,step);
     let depth=a.point.w+wake_lift(wave,a.point.w);
-    return a.point.xyz+vec3f(0.,depth,0.);
+    let p=a.point.xyz+vec3f(0.,depth,0.);
+    return vec4f(p,wet_offset(a,p,step));
 }
 struct DrawnPiece { place:vec4f, away:vec4f, ids:vec4u }
 @group(1) @binding(0) var<storage,read> drawn_pieces:array<DrawnPiece>;
@@ -820,11 +844,14 @@ fn wet_previous(c:PostCorner)->vec3f {
         return WetHistory(frame.view_proj*vec4f(jet.p,1.),past,vec2f(1.,prev.w-prev.y),c.ids.w>>31u,vec3f(jet.p.y,0.,0.));
     }
     let a=weathered(post_of(c));
-    let p=wet_position(a);
+    let wet=wet_position(a);
+    let offset=vec3f(0.,wet.w,0.);
+    let p=wet.xyz+offset;
     let prev=old_post(c);
     let depth=p.y-a.point.y;
-    return WetHistory(frame.view_proj*vec4f(p,1.),wet_previous(c),vec2f(depth,prev.w-prev.y),c.ids.w>>31u,
-        vec3f(p.y,wet_rim(a,depth,0.)));
+    // Follow the same point in the footprint in both frames.
+    return WetHistory(frame.view_proj*vec4f(p,1.),wet_previous(c)+offset,
+        vec2f(depth,prev.w-prev.y),c.ids.w>>31u,vec3f(p.y,wet_rim(a,depth,0.)));
 }
 @fragment fn wet_motion_fs(v:WetHistory)->@location(0) vec2f {
     if wet_ends(v.rim.x,v.depth.x,v.rim.yz) {discard;}
@@ -841,7 +868,11 @@ fn wet_previous(c:PostCorner)->vec3f {
             vec2f(p.y-depth,1.),p.y,jet.axis_time);
     }
     let a=weathered(post_of(c));
-    let p=wet_position(a);
+    let wet=wet_position(a);
+    let offset=vec3f(0.,wet.w,0.);
+    // Move the raster height and the signed depth together. Their
+    // difference is still the bed, even on a triangle crossing the bank.
+    let p=wet.xyz+offset;
     let depth=p.y-a.point.y;
     let liquid=max(0.,a.last.x);
     let land=land_of(a);

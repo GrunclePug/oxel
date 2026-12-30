@@ -1,5 +1,7 @@
 //! Films of a few neighbouring frames, which show what a still picture hides:
 //! whether an effect keeps its shape while the camera moves.
+#[cfg(test)]
+mod grounds;
 mod scenes;
 mod sheet;
 
