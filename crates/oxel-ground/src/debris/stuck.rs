@@ -1,6 +1,7 @@
 //! What flies past a body or was stopped by it, for those that wear a coat.
 use super::{Debris, haze::due};
 use crate::Location;
+use oxel_hydro::{GRAIN_KG_M3, Spray};
 use oxel_soil::{BULK_DENSITY, air_drag_rate, pores::WATER_DENSITY, throw_of_dice};
 use oxel_systems::math::{Vec3, sub};
 
@@ -114,10 +115,11 @@ impl Debris {
         &mut self,
         (place, reach): (Location, f64),
         motion: (Vec3, f64, f64, u32),
-        mut offer: impl FnMut(&Thrown) -> ([f64; 4], f64, bool),
+        mut offer: impl FnMut(&Thrown) -> ([f64; 4], f64, Option<f64>, bool),
     ) {
         let (body_vel, spin_speed, dt, step_parity) = motion;
         let wide_reach = reach + WIDEST;
+        let mut excess_spray = Vec::new();
         for cloud in &mut self.clouds {
             let middle = place.relative_to(cloud.origin);
             let dense = dt > 0. && cloud.grains.len() > 16;
@@ -161,7 +163,8 @@ impl Debris {
                                 (w, c2 <= r * r)
                             };
                             if hits {
-                                let (left, _, spent) = offer(&Thrown {
+                                let drop_diameter = (2. * grain.solid_radius()).clamp(1e-3, 1e-2);
+                                let (left, _, rest_water_kg, spent) = offer(&Thrown {
                                     at: cloud.origin.translated(grain.position),
                                     velocity: grain.velocity,
                                     wide: width,
@@ -175,6 +178,33 @@ impl Debris {
                                     flies,
                                 });
                                 grain.retain_fragments(left);
+                                let mut water_left_m3 = 0.;
+                                if let Some(water_kg) = rest_water_kg {
+                                    let water_m3 = (water_kg / WATER_DENSITY).max(0.);
+                                    if grain.volume() <= 0. {
+                                        water_left_m3 = water_m3;
+                                    } else {
+                                        let solids: f64 = (0..4)
+                                            .map(|n| grain.volumes[n] * BULK_DENSITY[n])
+                                            .sum();
+                                        let pores = (grain.volume() - solids / GRAIN_KG_M3).max(0.);
+                                        let kept = water_m3.min(pores);
+                                        grain.moisture = if pores > 0. { kept / pores } else { 0. };
+                                        water_left_m3 = water_m3 - kept;
+                                    }
+                                }
+                                if water_left_m3 > 0. {
+                                    excess_spray.push((
+                                        cloud.origin,
+                                        Spray {
+                                            position: grain.position,
+                                            velocity: grain.velocity,
+                                            volume: water_left_m3,
+                                            diameter: drop_diameter,
+                                            ..Spray::default()
+                                        },
+                                    ));
+                                }
                                 if grain.volume() <= 0. {
                                     continue;
                                 }
@@ -199,6 +229,9 @@ impl Debris {
             cloud.meta.truncate(kept);
         }
         self.clouds.retain(|c| !c.grains.is_empty());
+        for (origin, drop) in excess_spray {
+            self.splash(origin, drop);
+        }
         self.flakes.retain_mut(|f| {
             if f.off(place) <= wide_reach {
                 f.cargo.snow_kg *= offer(&f.offers(dt)).1;

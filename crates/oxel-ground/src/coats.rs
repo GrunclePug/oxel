@@ -613,7 +613,7 @@ fn stick_debris(debris: &mut Debris, coat: &mut Coat, motion: &Motion, origin: L
                 && piece.mineral_kg[3] <= 0.
                 && piece.snow_kg <= 0.
             {
-                return ([1.; 4], 1., false);
+                return ([1.; 4], 1., None, false);
             }
             let mut at = piece.at.relative_to(origin);
             at[1] = piece.at.local[1];
@@ -644,7 +644,12 @@ fn stick_debris(debris: &mut Debris, coat: &mut Coat, motion: &Motion, origin: L
                     0.
                 }
             };
-            (std::array::from_fn(share), share(SNOW), spent)
+            (
+                std::array::from_fn(share),
+                share(SNOW),
+                Some(rest[WATER].max(0.)),
+                spent,
+            )
         },
     );
 }
@@ -1421,5 +1426,99 @@ mod tests {
             grain.velocity[1],
             grain.velocity
         );
+    }
+
+    #[test]
+    fn cake_capped_splash_conserves_water_through_ground() {
+        let grain_water = |g: &Grain| {
+            let s: f64 = (0..4).map(|n| g.volumes[n] * BULK_DENSITY[n]).sum();
+            let p = (g.volumes.iter().sum::<f64>() - s / GRAIN_KG_M3).max(0.);
+            g.moisture * p * WATER_DENSITY
+        };
+        let mesh = oxel_coat::shapes::Mesh::block([0.2, 0.04, 0.2], 0.04);
+        let surface = std::sync::Arc::new(oxel_coat::Surface::new(
+            &mesh.corners,
+            &mesh.triangles,
+            0.02,
+        ));
+        let unit = surface.unit();
+        let target = surface
+            .spots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.area > 0. && s.out[1] > 0.99)
+            .min_by(|(_, a), (_, b)| {
+                (a.at[0] * a.at[0] + a.at[2] * a.at[2])
+                    .total_cmp(&(b.at[0] * b.at[0] + b.at[2] * b.at[2]))
+            })
+            .expect("centred top spot")
+            .0 as u32;
+        let spot_at = surface.spots[target as usize].at;
+
+        // Case 1: unsaturated paste (100 mud + 20 water steps) partially accepted by CAKE cap.
+        // Case 2: fully saturated paste (moisture = 1.0) where returned water overflows surviving pores into spray.
+        for (saturated, water_kg) in [(false, 20. * unit), (true, 0.)] {
+            let mut world = Domain::new_empty(|_: [f64; 2]| crate::Column::default());
+            let mut coat = Coat::new(surface.clone(), oxel_coat::Base::PAINT);
+            let fill_steps = 1_174_557_u32;
+            let share = (177.0_f32 / 255.0).powi(2);
+            assert_eq!(coat.put(target, Stuff::Mud, fill_steps, share), 0);
+            let mud_kg = 100. * unit;
+            let mud_vol = mud_kg / BULK_DENSITY[3];
+            let pores = (mud_vol - mud_kg / GRAIN_KG_M3).max(0.);
+            let mut g = Grain::new(
+                [
+                    f64::from(spot_at[0]),
+                    f64::from(spot_at[1]) + 0.005,
+                    f64::from(spot_at[2]),
+                ],
+                [0., -2., 0.],
+                [0., 0., 0., mud_vol],
+            );
+            g.moisture = if saturated {
+                1.
+            } else {
+                (water_kg / WATER_DENSITY / pores).clamp(0., 1.)
+            };
+            let coat_water_before = coat.by_stuff()[WATER];
+            let total_water_before =
+                coat_water_before + grain_water(&g) + world.bed.debris.water() * WATER_DENSITY;
+            world.bed.debris.throw(Location::ZERO, g);
+            let motion = Motion::default();
+            stick_debris(
+                &mut world.bed.debris,
+                &mut coat,
+                &motion,
+                Location::ZERO,
+                1. / 60.,
+            );
+            let surviving_water: f64 = world
+                .bed
+                .debris
+                .cloud_grains()
+                .iter()
+                .map(|(g, _)| grain_water(g))
+                .sum();
+            let coat_water_after = coat.by_stuff()[WATER];
+            let spray_water_after = world.bed.debris.water() * WATER_DENSITY;
+            let total_water_after = coat_water_after + surviving_water + spray_water_after;
+            assert!(
+                coat_water_after > coat_water_before && surviving_water > 0.,
+                "expected partial cake acceptance (saturated={saturated}, coat_delta={}, surviving={surviving_water})",
+                coat_water_after - coat_water_before
+            );
+            if saturated {
+                assert!(
+                    spray_water_after > 0.,
+                    "excess returned water above surviving pores must become airborne spray"
+                );
+            }
+            assert!(
+                (total_water_after - total_water_before).abs() < 1e-12,
+                "water not conserved across cake cap (saturated={saturated}): lost {:.3} steps ({:.3e} kg)",
+                (total_water_before - total_water_after) / unit,
+                total_water_before - total_water_after,
+            );
+        }
     }
 }
