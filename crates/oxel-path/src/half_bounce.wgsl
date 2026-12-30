@@ -68,6 +68,8 @@ fn rep_pixel(hp: vec2i, full_size: vec2i) -> vec2i {
         var history = vec4f(0.);
         var age = 0.;
         var weights = 0.;
+        var best_weight = 0.;
+        var best_q = vec2i(0);
         for (var ry = 0; ry < 2; ry++) {
             let qy = qy0 + ry;
             let wy = select(1. - fy, fy, ry == 1);
@@ -99,6 +101,10 @@ fn rep_pixel(hp: vec2i, full_size: vec2i) -> vec2i {
                             history += weight * old_light(old);
                             age += weight * (1. + f32((old.z >> 16u) & 31u));
                             weights += weight;
+                            if weight > best_weight {
+                                best_weight = weight;
+                                best_q = q;
+                            }
                             if replay && all(q == hp) {
                                 changed = abs(i32(code) - i32(old.z >> 26u)) > 4;
                             }
@@ -114,10 +120,7 @@ fn rep_pixel(hp: vec2i, full_size: vec2i) -> vec2i {
             let motion_px = select(1e6, distance(at_full, projected), camera.w > 0.);
             let fast = motion_px > 2.0;
             let gentle = motion_px > 0.5;
-            let prev_qy = clamp(i32(floor(at_full.y * 0.5)), 0, hi.y - 1);
-            let prev_ox = i32(u32(prev_qy) & 1u);
-            let prev_qx = clamp(i32(round((at_full.x - 0.5 - f32(prev_ox)) * 0.5)), 0, hi.x - 1);
-            let caster_changed = changed_near(vec2i(prev_qx, prev_qy), hsize, g.z, actor);
+            let caster_changed = changed_near(best_q, hsize, g.z, actor);
             let reactive = fast || caster_changed;
             let repeat = replay && !reactive && !gentle;
             let cap = select(select(32., 16., gentle), 4., reactive);
