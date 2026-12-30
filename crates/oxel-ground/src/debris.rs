@@ -747,6 +747,17 @@ impl Debris {
             .flat_map(|c| c.grains.iter().copied().zip(c.tags.iter().map(|t| t.spent)))
             .collect()
     }
+    #[cfg(test)]
+    pub(crate) fn advance_clouds_ballistic(&mut self, dt: f64) {
+        for c in &mut self.clouds {
+            for (g, t) in c.grains.iter_mut().zip(&mut c.tags) {
+                for k in 0..3 {
+                    g.position[k] += g.velocity[k] * dt;
+                }
+                t.age += dt;
+            }
+        }
+    }
     /// Queue excess soil to be laid back onto the ground at the start of the next tick.
     fn ground(&mut self, mut anchor: Location, mut g: Grain) {
         if g.volume() <= 0. {

@@ -831,8 +831,6 @@ pub struct Coat {
     departures: Vec<Vec<Piece>>,
     /// Steps so far, by which the tiles take turns.
     turns: u32,
-    /// Per-call counter for unbiased stratified airborne debris checks.
-    stick_turn: u32,
     last_motion: Option<(Vec3, f32)>,
     calm: Option<Calm>,
     /// Seconds skipped while calm, added to tiles on wakeup.
@@ -877,7 +875,6 @@ impl Coat {
             moves: vec![],
             departures: vec![],
             turns: 0,
-            stick_turn: 0,
             last_motion: None,
             calm: None,
             slept: 0.,
@@ -1607,13 +1604,6 @@ impl Coat {
     pub(crate) fn count(&mut self) -> u32 {
         self.tick = self.tick.wrapping_add(1);
         self.tick
-    }
-    /// Strictly alternating per-call counter for callers stratifying external debris checks.
-    #[inline]
-    pub fn next_stick_turn(&mut self) -> u32 {
-        let turn = self.stick_turn;
-        self.stick_turn = turn.wrapping_add(1);
-        turn
     }
     pub(crate) fn next_count(&self) -> u32 {
         self.tick.wrapping_add(1)
