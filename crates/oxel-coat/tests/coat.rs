@@ -1177,15 +1177,24 @@ fn saved_sleeping_coat_does_not_charge_fresh_water_after_load() {
     let mut loaded = oxel_coat::state::decode(&bytes, surf.clone(), Base::PAINT).expect("decode");
     let fresh = (0.001 * f64::from(surf.spots[s1 as usize].area) / surf.unit()).round() as u32;
     assert_eq!(loaded.put(s1, Stuff::Water, fresh, 1.), 0);
-    let before = loaded.water(s1);
-    loaded.step(&calm, &air, dt, &mut gone);
-    let after = loaded.water(s1);
+    // The one that went on without a save got the same water after the same sleep.
+    assert_eq!(coat.put(s1, Stuff::Water, fresh, 1.), 0);
+    // A tile dries for all the time since it last looked. Take that time from the landing.
+    let step = surf.unit() / f64::from(surf.spots[s1 as usize].area);
+    let mut dries = |coat: &mut Coat| {
+        let full = coat.water(s1);
+        let frames = (1..=300).find(|_| {
+            coat.step(&calm, &air, dt, &mut gone);
+            coat.water(s1) < full
+        });
+        let frames = frames.expect("it dries within five seconds");
+        f64::from(full - coat.water(s1)) / step / f64::from(frames)
+    };
+    let [here, there] = [dries(&mut coat), dries(&mut loaded)];
+    println!("steps of water a frame: {here:.3} without a save, {there:.3} with one");
     assert!(
-        before - after < 0.05e-3,
-        "fresh water on loaded coat lost {:.3} g/m² in one 1/60 s step (before={:.3}, after={:.3})",
-        (before - after) * 1e3,
-        before * 1e3,
-        after * 1e3,
+        there < 1.1 * here,
+        "it dries {there:.3} steps a frame after a save, {here:.3} without one"
     );
 }
 
