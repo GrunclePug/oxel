@@ -2165,6 +2165,8 @@ impl Atlas {
                 t.front = TILE;
             }
         }
+        #[cfg(feature = "store")]
+        self.retry_returns();
     }
 }
 
