@@ -1193,3 +1193,129 @@ fn saved_sleeping_coat_does_not_charge_fresh_water_after_load() {
         after * 1e3,
     );
 }
+
+/// tune(), heat(), and wet_pinned() must settle prior sleep under the old
+/// settings before changing drying rate, heater, or computing a top-up.
+#[test]
+fn tune_heat_and_wet_pinned_settle_sleep_before_acting() {
+    let surf = surface(&Mesh::block([0.2, 0.04, 0.2], 0.04), 0.02);
+    let spot = surf
+        .spots
+        .iter()
+        .position(|s| s.area > 0. && s.out[1] > 0.99)
+        .expect("top spot") as u32;
+    let dt = 1. / 60.;
+    let calm = Motion::default();
+    let air = Air {
+        celsius: 15.,
+        humidity: 0.5,
+        wind: [10., 0., 0.],
+        ..Air::default()
+    };
+    let area = f64::from(surf.spots[spot as usize].area);
+    let unit = surf.unit();
+    let per = (unit / area) as f32;
+
+    // A: raising habits.dries from 0 to 100 after sleeping 1 s must not backdate drying.
+    let mut coat_a = Coat::new(surf.clone(), Base::PAINT);
+    let mut no_dry = *coat_a.habits();
+    no_dry.dries = 0.;
+    coat_a.tune(&Base::PAINT, &no_dry);
+    let ten_g = (0.010 * area / unit).round() as u32;
+    assert_eq!(coat_a.put(spot, Stuff::Water, ten_g, 1.), 0);
+    let mut gone = Vec::new();
+    for _ in 0..180 {
+        coat_a.step(&calm, &air, dt, &mut gone);
+        if coat_a.is_calm(&calm, &air, dt) {
+            break;
+        }
+    }
+    assert!(coat_a.is_calm(&calm, &air, dt));
+    for _ in 0..60 {
+        coat_a.step(&calm, &air, dt, &mut gone);
+    }
+    let before_a = coat_a.water(spot);
+    let mut fast_dry = no_dry;
+    fast_dry.dries = 100.;
+    coat_a.tune(&Base::PAINT, &fast_dry);
+    let after_a = coat_a.water(spot);
+    assert!(
+        after_a > 0.95 * before_a,
+        "tune(dries 0->100) backdated drying during sleep: before={:.3}, after={:.3} g/m²",
+        before_a * 1e3,
+        after_a * 1e3,
+    );
+
+    // B: turning on a hot heater after sleeping must not backdate heated evaporation.
+    let mut coat_b = Coat::new(surf.clone(), Base::PAINT);
+    let mut coat_b_ref = Coat::new(surf.clone(), Base::PAINT);
+    let fifty_g = (0.050 * area / unit).round() as u32;
+    assert_eq!(coat_b.put(spot, Stuff::Water, fifty_g, 1.), 0);
+    assert_eq!(coat_b_ref.put(spot, Stuff::Water, fifty_g, 1.), 0);
+    for _ in 0..180 {
+        coat_b.step(&calm, &air, dt, &mut gone);
+        coat_b_ref.step(&calm, &air, dt, &mut gone);
+        if coat_b.is_calm(&calm, &air, dt) {
+            break;
+        }
+    }
+    assert!(coat_b.is_calm(&calm, &air, dt));
+    for _ in 0..60 {
+        if !coat_b.is_calm(&calm, &air, dt) {
+            break;
+        }
+        coat_b.step(&calm, &air, dt, &mut gone);
+        coat_b_ref.step(&calm, &air, dt, &mut gone);
+    }
+    let at = surf.spots[spot as usize].at;
+    let hot = Some(Heater {
+        at,
+        radius: 1.,
+        flux: 5000.,
+    });
+    coat_b.heat(hot);
+    // Wake reference coat BEFORE installing the heater so both share identical post-wake heater.
+    coat_b_ref.put(spot, Stuff::Water, 1, 1.);
+    coat_b_ref.take(spot, Stuff::Water, 1);
+    coat_b_ref.heat(hot);
+    for _ in 0..10 {
+        coat_b.step(&calm, &air, dt, &mut gone);
+        coat_b_ref.step(&calm, &air, dt, &mut gone);
+    }
+    assert_eq!(
+        coat_b.dried(),
+        coat_b_ref.dried(),
+        "heat() backdated heater warmth onto prior unheated sleep (dried {} vs {})",
+        coat_b.dried(),
+        coat_b_ref.dried(),
+    );
+
+    // C: wet_pinned top-up after sleeping must compute shortfall after settling sleep drying.
+    let mut coat_c = Coat::new(surf.clone(), Base::PAINT);
+    let init = (0.010 * area / unit).round() as u32;
+    assert_eq!(coat_c.put(spot, Stuff::Water, init, 1.), 0);
+    for _ in 0..180 {
+        coat_c.step(&calm, &air, dt, &mut gone);
+        if coat_c.is_calm(&calm, &air, dt) {
+            break;
+        }
+    }
+    assert!(coat_c.is_calm(&calm, &air, dt));
+    for _ in 0..60 {
+        if !coat_c.is_calm(&calm, &air, dt) {
+            break;
+        }
+        coat_c.step(&calm, &air, dt, &mut gone);
+    }
+    let holds = Base::PAINT.beads * coat_c.habits().beads * surf.uneven[spot as usize];
+    let added = coat_c.wet_pinned(spot, 100_000);
+    assert!(added > 0 && coat_c.is_spot_beaded(spot));
+    let actual = coat_c.water(spot);
+    assert!(
+        actual >= holds - 1.5 * per,
+        "wet_pinned marked beaded short of holds after sleep: actual={:.4}, holds={:.4} g/m² (short by {:.1} steps)",
+        actual * 1e3,
+        holds * 1e3,
+        (holds - actual) / per,
+    );
+}
