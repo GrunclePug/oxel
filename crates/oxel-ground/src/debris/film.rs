@@ -791,66 +791,60 @@ impl Film {
         let min_r = 0.8 * pitch;
         let max_r = 3. * pitch;
         if self.hits.len() > 1 {
-            let cell = if self.hits.len() > 24 { 6. } else { 4. };
-            let inv = 1. / (cell * f64::from(pitch));
+            // Group equal or nearly equal footprints by key (0.1-pitch grid in centre and clamped
+            // radii) so distinct axial or diagonal drops never merge and merging stays O(N log N).
+            let inv = 1. / (0.1 * f64::from(pitch));
             let key = |h: &Impact, patches: &[Wet]| {
                 let [u, v] = patches[h.patch].face.along();
+                let r = h.half.map(|x| x.clamp(min_r, max_r));
                 (
                     h.patch,
                     (h.at[u] * inv).floor() as i32,
                     (h.at[v] * inv).floor() as i32,
+                    (f64::from(r[0]) * inv).floor() as i32,
+                    (f64::from(r[1]) * inv).floor() as i32,
                 )
             };
             let patches = &self.patches;
             self.hits.sort_unstable_by_key(|h| key(h, patches));
-            let mut kept = 1usize;
-            let mut bin_start = 0usize;
-            let mut bin_key = key(&self.hits[0], patches);
+            let mut merged = 0usize;
+            let mut prev_key = key(&self.hits[0], patches);
             for i in 1..self.hits.len() {
                 let b = self.hits[i];
                 let k = key(&b, patches);
-                if k != bin_key {
-                    bin_key = k;
-                    bin_start = kept;
-                    self.hits[kept] = b;
-                    kept += 1;
-                    continue;
-                }
-                let face = patches[b.patch].face;
-                let [u, v] = face.along();
-                let axis = face.axis();
-                let rb = b.half.map(|r| r.clamp(min_r, max_r));
-                let mut merged = false;
-                for a in &mut self.hits[bin_start..kept] {
-                    let ra = a.half.map(|r| r.clamp(min_r, max_r));
-                    if (a.at[u] - b.at[u]).abs() <= f64::from(ra[0] + rb[0])
-                        && (a.at[v] - b.at[v]).abs() <= f64::from(ra[1] + rb[1])
-                    {
-                        let lo_u = (a.at[u] - f64::from(ra[0])).min(b.at[u] - f64::from(rb[0]));
-                        let hi_u = (a.at[u] + f64::from(ra[0])).max(b.at[u] + f64::from(rb[0]));
-                        let lo_v = (a.at[v] - f64::from(ra[1])).min(b.at[v] - f64::from(rb[1]));
-                        let hi_v = (a.at[v] + f64::from(ra[1])).max(b.at[v] + f64::from(rb[1]));
-                        let half = [0.5 * (hi_u - lo_u), 0.5 * (hi_v - lo_v)];
-                        if half[0] <= f64::from(max_r) && half[1] <= f64::from(max_r) {
-                            a.at[u] = 0.5 * (lo_u + hi_u);
-                            a.at[v] = 0.5 * (lo_v + hi_v);
-                            let sum = a.volume + b.volume;
-                            if sum > 0. {
-                                a.at[axis] += (b.at[axis] - a.at[axis]) * (b.volume / sum);
-                            }
-                            a.volume = sum;
-                            a.half = [half[0] as f32, half[1] as f32];
-                            merged = true;
-                            break;
-                        }
+                let mut did_merge = false;
+                if k == prev_key {
+                    let face = patches[b.patch].face;
+                    let [u, v] = face.along();
+                    let a = &mut self.hits[merged];
+                    let ra = a.half.map(|x| x.clamp(min_r, max_r));
+                    let rb = b.half.map(|x| x.clamp(min_r, max_r));
+                    let sum = a.volume + b.volume;
+                    let w = if sum > 0. { b.volume / sum } else { 0.5 };
+                    let c = std::array::from_fn::<f64, 3, _>(|n| a.at[n] + (b.at[n] - a.at[n]) * w);
+                    // Scale each semi-axis by 1 + normalised centre shift so the merged ellipse
+                    // strictly covers both original ellipses by the triangle inequality.
+                    let ta = ((c[u] - a.at[u]) / f64::from(ra[0]))
+                        .hypot((c[v] - a.at[v]) / f64::from(ra[1]));
+                    let tb = ((c[u] - b.at[u]) / f64::from(rb[0]))
+                        .hypot((c[v] - b.at[v]) / f64::from(rb[1]));
+                    let new_r = [0, 1].map(|n| {
+                        (f64::from(ra[n]) * (1. + ta)).max(f64::from(rb[n]) * (1. + tb)) as f32
+                    });
+                    if new_r[0] <= max_r && new_r[1] <= max_r {
+                        a.at = c;
+                        a.volume = sum;
+                        a.half = new_r;
+                        did_merge = true;
                     }
                 }
-                if !merged {
-                    self.hits[kept] = b;
-                    kept += 1;
+                if !did_merge {
+                    merged += 1;
+                    self.hits[merged] = b;
+                    prev_key = k;
                 }
             }
-            self.hits.truncate(kept);
+            self.hits.truncate(merged + 1);
         }
         for hit in self.hits.drain(..) {
             let patch = &mut self.patches[hit.patch];
@@ -1573,6 +1567,29 @@ mod tests {
             &mesh.triangles,
             f64::from(pitch),
         ));
+        let p = f64::from(pitch);
+        let spot_at = |u_p: f32, v_p: f32| -> u32 {
+            let (id, s) = surface
+                .spots
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.area > 0. && s.out[1] > 0.9)
+                .min_by(|(_, a), (_, b)| {
+                    let da = (a.at[0] - u_p * pitch).hypot(a.at[2] - v_p * pitch);
+                    let db = (b.at[0] - u_p * pitch).hypot(b.at[2] - v_p * pitch);
+                    da.total_cmp(&db)
+                })
+                .expect("top spot");
+            let err = (s.at[0] - u_p * pitch).hypot(s.at[2] - v_p * pitch);
+            assert!(
+                err < 0.25 * pitch,
+                "expected real top spot near ({u_p}, {v_p}) pitches, nearest was ({:.2}, {:.2})",
+                s.at[0] / pitch,
+                s.at[2] / pitch,
+            );
+            id as u32
+        };
+
         let mut coat = oxel_coat::Coat::new(surface.clone(), oxel_coat::Base::PAINT);
         let mut film = Film::default();
         let mut patch = Wet::new(Face {
@@ -1583,7 +1600,6 @@ mod tests {
         patch.wet = [[-0.1, 0.1], [-0.1, 0.1]];
         patch.volume = 1e-4;
         film.patches.push(patch);
-        let p = f64::from(pitch);
         for u in [0.5 * p, 3.5 * p] {
             film.hits.push(Impact {
                 patch: 0,
@@ -1593,31 +1609,49 @@ mod tests {
             });
         }
         film.coat(&mut coat);
-        let max_near = |u_target: f32, tol: f32| -> f32 {
-            surface
-                .spots
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| {
-                    s.out[1] > 0.9
-                        && (s.at[2] - 0.5 * pitch).abs() < 0.75 * pitch
-                        && (s.at[0] - u_target).abs() < tol
-                })
-                .map(|(i, _)| coat.water(i as u32))
-                .fold(0., f32::max)
-        };
         assert!(
-            max_near(0.5 * pitch, 0.75 * pitch) > 0.,
-            "first disjoint drop at 0.5 pitch must wet its footprint"
+            coat.water(spot_at(0.5, 0.5)) > 0.,
+            "first axial drop must wet (0.5, 0.5)"
         );
         assert!(
-            max_near(3.5 * pitch, 0.75 * pitch) > 0.,
-            "second disjoint drop at 3.5 pitches must wet its footprint"
+            coat.water(spot_at(3.5, 0.5)) > 0.,
+            "second axial drop must wet (3.5, 0.5)"
         );
         assert_eq!(
-            max_near(2.0 * pitch, 0.45 * pitch),
+            coat.water(spot_at(1.5, 0.5)),
             0.,
-            "dry gap at 2.0 pitches between disjoint drops must stay dry"
+            "axial gap spot (1.5, 0.5) must stay dry"
+        );
+        assert_eq!(
+            coat.water(spot_at(2.5, 0.5)),
+            0.,
+            "axial gap spot (2.5, 0.5) must stay dry"
+        );
+
+        let mut diag_coat = oxel_coat::Coat::new(surface.clone(), oxel_coat::Base::PAINT);
+        let mut diag_film = Film::default();
+        diag_film.patches.push(patch);
+        for q in [0.9 * p, 2.1 * p] {
+            diag_film.hits.push(Impact {
+                patch: 0,
+                at: [q, 0.01, q],
+                half: [0.8 * pitch, 0.8 * pitch],
+                volume: 1e-5,
+            });
+        }
+        diag_film.coat(&mut diag_coat);
+        assert!(
+            diag_coat.water(spot_at(0.5, 0.5)) > 0.,
+            "diagonal drop at (0.9, 0.9) must wet real spot (0.5, 0.5)"
+        );
+        assert!(
+            diag_coat.water(spot_at(2.5, 2.5)) > 0.,
+            "diagonal drop at (2.1, 2.1) must wet real spot (2.5, 2.5)"
+        );
+        assert_eq!(
+            diag_coat.water(spot_at(1.5, 1.5)),
+            0.,
+            "dry gap spot (1.5, 1.5) between diagonal drops must stay dry"
         );
     }
 }
