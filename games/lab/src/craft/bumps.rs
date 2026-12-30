@@ -138,7 +138,7 @@ impl Bumps {
                 if let Shape::Hull { .. } = piece.shape {
                     self.slopes((slot, i), &body, pieces, &mut all);
                 } else {
-                    all.extend(floor((slot, i), &body, piece));
+                    all.extend(floor((slot, i), &body, piece, pieces.friction));
                 }
             }
         }
@@ -179,6 +179,7 @@ impl Bumps {
                     velocity: (DVec3::new(x, y, z) + spin.cross(arm)).to_array(),
                     spin: spin.to_array(),
                     boxes: side.boxes.clone(),
+                    grip: pieces.friction,
                     sides: false,
                     ..Deck::default()
                 },
@@ -232,7 +233,7 @@ pub fn is_free(world: &Domain, at: Location, wide: f64) -> bool {
 /// Somebody on foot knows of what is this close to them, m.
 const REACH: f64 = 2.;
 /// A box or an upright drum, turned so that Y points through the side that is up now.
-fn floor((slot, i): (Slot, usize), body: &Body, piece: &Piece) -> Option<Floor> {
+fn floor((slot, i): (Slot, usize), body: &Body, piece: &Piece, grip: f64) -> Option<Floor> {
     let ([x, y, z, a, b, c], turn) = (body.twist, DQuat::from_array(body.turn));
     let (half, round) = match piece.shape {
         Shape::Cuboid { half } => (DVec3::from_array(half), false),
@@ -258,6 +259,7 @@ fn floor((slot, i): (Slot, usize), body: &Body, piece: &Piece) -> Option<Floor> 
         velocity: (DVec3::new(x, y, z) + spin.cross(arm)).to_array(),
         spin: spin.to_array(),
         boxes: vec![[(-half).to_array(), half.to_array()]],
+        grip,
         // They run into those as bodies do.
         sides: false,
         ..Deck::default()

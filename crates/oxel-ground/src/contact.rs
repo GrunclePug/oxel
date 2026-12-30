@@ -28,6 +28,19 @@ use oxel_systems::{
 use oxel_vehicle::{self as rig, Road, Rolling, Tread};
 use std::collections::BTreeMap;
 
+/// Remoulded saturated-mud depth after shearing by `ds` (m) over shear
+/// deformation modulus `scale` (m), approaching `target` (m) from `was` (m).
+/// Zero shearing returns `was` unchanged; splitting `ds` across substeps yields
+/// the same depth analytically.
+#[inline]
+fn remould_depth(was: f64, target: f64, ds: f64, scale: f64) -> f64 {
+    if target > was && ds > 0. && scale > 0. {
+        was + (target - was) * -(-ds / scale).exp_m1()
+    } else {
+        was
+    }
+}
+
 /// Slipping lugs lift loose snow. Empty grooves can also tear packed snow.
 /// The cut is in metres and pressure in Pa. Melt water stays in the cell.
 fn take_snow(
@@ -2101,24 +2114,65 @@ impl Coupling {
                     &soil_params,
                 );
                 // Whatever rubble lay there is pressed onto the ground, unless its
-                // pores are full. Then a wheel kneads the soil as deep as it is
-                // wide, and it flows.
-                // A cover so thin that the rubber drags it along moves as a whole, however
-                // narrow the strip that touches it, and has its momentum.
+                // pores are full. Rapidly loaded saturated mud is undrained
+                // (phi_u = 0), whose Prandtl / Terzaghi slip-line failure zone
+                // extends to depth B / sqrt(2) beneath a strip of width B
+                // (Prandtl 1920; Terzaghi 1943, section 46). Shearing from tread
+                // slip, lateral scrub and sinkage remoulds the cell-averaged
+                // failure zone exponentially over the soil's shear deformation
+                // modulus K (`shear_length`, Xue et al. 2022 for paddy mud).
+                // Zero shearing leaves intact mud undisturbed.
                 let kneads = c.wheel.is_some() && s.is_soaked();
-                let deep = if thin > 0. {
-                    f64::INFINITY
-                } else {
-                    tile.rubble.runs(i).max(c.width)
-                };
-                tile.rubble.set(
-                    i,
-                    if kneads {
-                        deep.min(s.layer.depth())
-                    } else {
+                if kneads {
+                    let high = s.layer.height();
+                    let depth = s.layer.depth();
+                    let was = tile.rubble.broken(i, high).max(tile.rubble.runs(i));
+                    let zone = std::f64::consts::FRAC_1_SQRT_2 * c.width;
+                    let target = (fraction * zone * (1. - thin) + depth * thin).min(depth);
+                    let ds = c.slip_speed.hypot(c.lateral_speed) * c.dt * fraction + rut.depth;
+                    let scale = s
+                        .layer
+                        .strength_with(pressure, c.width, &soil_params)
+                        .shear_length
+                        .max(1e-4);
+                    let next = remould_depth(was, target, ds, scale);
+                    if next > was {
+                        tile.rubble.breaks(i, high, next);
+                    }
+                    // Ramp mobilisation smoothly over shear speed (independent of
+                    // step length `c.dt`) so solver jitter on a standing wheel
+                    // cannot wake resting mud while every tick rate agrees.
+                    let rate = if c.dt > 0. { ds / c.dt } else { 0. };
+                    let t = (rate / marks.rests.max(1e-4)).clamp(0., 1.);
+                    let wakes = t * t * (1. + 2. * (1. - t));
+                    let prior = tile.rubble.runs(i);
+                    let active = prior.max(wakes * next.min(target)).min(depth);
+                    let active = if active <= oxel_soil::LODGED_M {
                         0.
-                    },
-                );
+                    } else if thin > 0. {
+                        // A thin cover moves as a whole with its column momentum.
+                        depth
+                    } else {
+                        if prior == 0. && active < depth && s.layer.velocity != [0., 0.] {
+                            // Keep the top slice's physical speed when splitting a
+                            // creeping deep column (`Layer::top` divides velocity by
+                            // `active / depth`), and book the lower part's momentum to
+                            // the bed.
+                            let share = active / depth;
+                            let mass = s.layer.mass_per_area() * area;
+                            for j in 0..2 {
+                                let lost = mass * s.layer.velocity[j] * (1. - share);
+                                s.layer.velocity[j] *= share;
+                                self.trace.mobile_ns[j] -= lost;
+                                self.trace.substrate_ns[j] += lost;
+                            }
+                        }
+                        active
+                    };
+                    tile.rubble.set(i, active);
+                } else {
+                    tile.rubble.set(i, 0.);
+                }
                 for j in 0..2 {
                     self.trace.substrate_ns[j] -= rut.mobile_impulse[j];
                     self.trace.mobile_ns[j] += rut.mobile_impulse[j];
@@ -2724,5 +2778,31 @@ mod tests {
         let expected = fit.strength(100000., 0.34);
         let actual = b.strength(CELL, CELL, 100000., 0.34).unwrap();
         assert_eq!(actual.sinkage, expected.sinkage);
+    }
+
+    #[test]
+    fn shear_remoulding_is_zero_at_rest_rate_invariant_and_continuous() {
+        let scale = 0.0133;
+        let zone = std::f64::consts::FRAC_1_SQRT_2 * 0.34;
+        // Zero shearing leaves intact mud undisturbed.
+        assert_eq!(remould_depth(0., zone, 0., scale), 0.);
+        assert_eq!(remould_depth(0.05, zone, 0., scale), 0.05);
+        // Same total sheared distance across 1, 2, 5 and 24 substeps agrees to rounding.
+        let total = 0.03;
+        let one = remould_depth(0., zone, total, scale);
+        for steps in [2_usize, 5, 24] {
+            let mut depth = 0.;
+            for _ in 0..steps {
+                depth = remould_depth(depth, zone, total / steps as f64, scale);
+            }
+            assert!(
+                (depth - one).abs() < 1e-12,
+                "steps={steps}: {depth} vs {one}"
+            );
+        }
+        // Continuous in contact fraction: small overlap stays proportional and bounded.
+        let a = remould_depth(0., 1e-4 * zone, 1e-4 * 0.1, scale);
+        let b = remould_depth(0., 2e-4 * zone, 2e-4 * 0.1, scale);
+        assert!(a > 0. && a < 1e-4 * zone && b > a && b < 2e-4 * zone);
     }
 }

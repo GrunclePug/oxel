@@ -477,66 +477,25 @@ mod mud_trucks {
         }
     }
 
-    #[test]
-    fn pickup_bogs_on_all_terrain_tyres() {
-        // The mud under it may still slide and take it along (#128), by a
-        // third of the way of the six-wheeler at most.
-        for hz in [30, 60, 144] {
-            let (way, last) = drive(fleet::pickup(), RigTyre::AllTerrain, 0.14, 0., hz, 0.);
-            assert!(
-                (-0.5..5.).contains(&way) && (-0.5..2.5).contains(&last),
-                "{hz} Hz: {way}, {last}"
-            );
-        }
-    }
-    #[test]
-    #[ignore = "GrunclePug/oxel#128: a bogged pickup rides on liquefied mud"]
-    fn a_bogged_pickup_agrees_across_rates() {
-        for z in [0., 1e-12, -0.0469, 0.0469] {
-            let ways = [30, 60, 144]
-                .map(|hz| drive(fleet::pickup(), RigTyre::AllTerrain, 0.14, 0., hz, z).0);
-            assert!(
-                ways.iter().all(|way| (way - ways[1]).abs() < 0.4),
-                "from {z}: {ways:?}"
-            );
-        }
-    }
-    #[test]
-    fn six_driven_wheels_pull_through_on_all_terrain_tyres() {
-        check(
-            aired_down(),
-            RigTyre::AllTerrain,
-            0.14,
-            0.,
-            14.0..20.,
-            5.0..10.,
-        );
-    }
-    #[test]
-    fn pickup_climbs_on_open_lugs() {
-        for hz in [30, 60, 144] {
-            let (way, last) = drive(fleet::pickup(), RigTyre::Mud, 0.14, 0., hz, 0.);
-            assert!(
-                (25.0..35.).contains(&way) && (9.0..16.).contains(&last),
-                "{hz} Hz: {way}, {last}"
-            );
-        }
-    }
-
-    #[test]
-    #[ignore = "GrunclePug/oxel#120: the pickup climbs less far at 30 Hz"]
-    fn pickup_lug_climb_agrees_across_rates() {
-        // The pickup sometimes spends seconds getting out of its first
-        // rut. Sample three evenly spaced positions within one cell.
+    /// Climbs that spend time breaking out of their starting rut depend on where
+    /// the tyres sit within one cell. Require every start to climb and compare
+    /// the three-start cell-phase median to five percent against 60 Hz.
+    fn check_median(
+        build: Arc<Build>,
+        tyre: RigTyre,
+        grade: f64,
+        water: f64,
+        distance: std::ops::Range<f64>,
+        progress: std::ops::Range<f64>,
+    ) {
         let ways = [30, 60, 144].map(|hz| {
             let mut distances = [-1., 0., 1.].map(|phase| {
                 let z = phase * oxel_ground::CELL / 3.;
-                let (way, last) = drive(fleet::pickup(), RigTyre::Mud, 0.14, 0., hz, z);
-                // Require the same minimum climb as the six-wheeler on
-                // all-terrain tyres, even for the slowest start.
+                let (way, last) = drive(build.clone(), tyre, grade, water, hz, z);
                 assert!(
-                    (14.0..35.).contains(&way) && (5.0..16.).contains(&last),
-                    "{hz} Hz z={z}: {way}, {last}"
+                    distance.contains(&way) && progress.contains(&last),
+                    "{} {hz} Hz z={z}: {way}, {last}",
+                    build.name
                 );
                 way
             });
@@ -544,12 +503,71 @@ mod mud_trucks {
             distances[1]
         });
         for way in ways {
-            assert!((way - ways[1]).abs() < 0.05 * ways[1], "{ways:?}");
+            assert!(
+                (way - ways[1]).abs() < 0.05 * ways[1],
+                "{}: {ways:?}",
+                build.name
+            );
+        }
+    }
+
+    #[test]
+    fn pickup_bogs_on_all_terrain_tyres() {
+        check(
+            fleet::pickup(),
+            RigTyre::AllTerrain,
+            0.14,
+            0.,
+            1.2..2.5,
+            -0.5..1.,
+        );
+    }
+    #[test]
+    fn a_bogged_pickup_agrees_across_rates() {
+        // Check sensitivity to 1e-12 m perturbations and cell phase across rates
+        // (GrunclePug/oxel#128): every start stays bogged and agrees within 0.4 m.
+        for z0 in [0., 1e-12, -oxel_ground::CELL / 3., oxel_ground::CELL / 3.] {
+            let runs = [30, 60, 144]
+                .map(|hz| drive(fleet::pickup(), RigTyre::AllTerrain, 0.14, 0., hz, z0));
+            for (way, last) in runs {
+                assert!(
+                    (0.8..3.).contains(&way) && (-0.5..1.).contains(&last),
+                    "z0={z0}: {runs:?}"
+                );
+                assert!((way - runs[1].0).abs() < 0.4, "z0={z0}: {runs:?}");
+            }
         }
     }
     #[test]
+    fn six_driven_wheels_pull_through_on_all_terrain_tyres() {
+        check_median(
+            aired_down(),
+            RigTyre::AllTerrain,
+            0.14,
+            0.,
+            7.5..12.,
+            3.0..5.5,
+        );
+    }
+    #[test]
+    fn pickup_climbs_on_open_lugs() {
+        for hz in [30, 60, 144] {
+            let (way, last) = drive(fleet::pickup(), RigTyre::Mud, 0.14, 0., hz, 0.);
+            assert!(
+                (12.0..19.).contains(&way) && (4.5..10.).contains(&last),
+                "{hz} Hz: {way}, {last}"
+            );
+        }
+    }
+
+    #[test]
+    fn pickup_lug_climb_agrees_across_rates() {
+        // GrunclePug/oxel#120.
+        check_median(fleet::pickup(), RigTyre::Mud, 0.14, 0., 12.0..20., 4.5..10.);
+    }
+    #[test]
     fn six_wheeler_climbs_on_open_lugs() {
-        check(aired_down(), RigTyre::Mud, 0.14, 0., 30.0..40., 11.0..18.);
+        check(aired_down(), RigTyre::Mud, 0.14, 0., 27.0..35., 10.0..16.);
     }
     #[test]
     fn pickup_fords_flooded_mud() {

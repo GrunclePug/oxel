@@ -1,4 +1,5 @@
 //! A person on the ground of `oxel-ground`: a body on two legs that steps.
+mod climb;
 pub mod deck;
 #[cfg(feature = "draw")]
 pub mod draw;

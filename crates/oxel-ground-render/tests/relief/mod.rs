@@ -211,3 +211,238 @@ fn traced_low_sun_keeps_shaded_slopes_cooler_and_porous_ground_backlit() {
         );
     }
 }
+
+/// Recover the height in metres above the plane that the simulator supports.
+fn elevations(stage: &mut Stage, pitch: f64) -> Vec<f64> {
+    let bed = stage.world.sample(Location::ZERO).height;
+    let camera = Orbit {
+        target: Location::new(0., bed, 0.),
+        pitch,
+        ..close()
+    };
+    let (_, lens) = draw_settings(
+        stage,
+        &camera,
+        SIZE,
+        Settings {
+            targets: true,
+            ..Settings::default()
+        },
+        &mut (),
+    );
+    let depth = read_depth(
+        &stage.gpu,
+        stage
+            .renderer
+            .targets()
+            .expect("targets enabled for relief depth")
+            .depth,
+    );
+    let mut heights: Vec<_> = depth
+        .iter()
+        .enumerate()
+        .map(|(i, &z)| {
+            let (x, y) = (i as u32 % SIZE[0], i as u32 / SIZE[0]);
+            unproject_px(lens.inverse, x, y, z, SIZE).y + lens.anchor.local[1] - bed
+        })
+        .collect();
+    heights.sort_by(f64::total_cmp);
+    heights
+}
+
+/// The undisturbed bed is level. Changing only texture coordinates gives no depth span.
+#[test]
+fn grains_write_both_sides_of_the_contact_plane() {
+    let mut stage = gravel();
+    for (k, name) in ["gravel", "sand", "dirt", "mud"].into_iter().enumerate() {
+        let mut soil = [0.; 4];
+        soil[k] = 0.4;
+        stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
+            soil,
+            ..Column::default()
+        });
+        let heights = elevations(&mut stage, 1.5);
+        let n = heights.len();
+        let rms = (heights.iter().map(|h| h * h).sum::<f64>() / n as f64).sqrt();
+        let [low, high] = [heights[n / 20], heights[n * 19 / 20]];
+        eprintln!(
+            "{name} vs bed in m, p05 {low:.5}, p95 {high:.5}, rms {rms:.5}, extrema {:.5}..{:.5}",
+            heights[0],
+            heights[n - 1]
+        );
+        assert!(
+            low < -0.0005 && high > 0.0005,
+            "{name} in metres: {low} to {high}"
+        );
+        assert!(
+            heights[0] > -0.021 && heights[n - 1] < 0.021,
+            "{name} exceeds the scan"
+        );
+    }
+}
+
+/// Laser profiles of smooth snow average 1.8 mm RMS. Rolling it should reduce the
+/// small departures from the support plane, without moving that plane.
+#[test]
+fn settled_snow_has_millimetre_relief_and_packs_flat() {
+    let mut stage = Stage::new();
+    let [loose, packed] = [200., 450.].map(|snow_density| {
+        stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
+            soil: [0., 0.4, 0., 0.],
+            snow_depth: 0.3,
+            snow_density,
+            ..Column::default()
+        });
+        let heights = elevations(&mut stage, 1.5);
+        let n = heights.len() as f64;
+        let mean = heights.iter().sum::<f64>() / n;
+        let rms = (heights.iter().map(|h| h * h).sum::<f64>() / n).sqrt();
+        eprintln!("snow {snow_density} kg/m3, rms {rms:.6} m, mean {mean:.6} m");
+        assert!(mean.abs() < 0.0005, "snow surface moved by {mean} m");
+        rms
+    });
+    assert!(
+        (0.0008..0.0028).contains(&loose),
+        "settled snow RMS {loose} m"
+    );
+    assert!(
+        packed < loose * 0.5,
+        "{packed} m packed vs {loose} m settled"
+    );
+}
+
+/// A flat, thin sole beside loose grains. Some of it shows at contact, it disappears
+/// below all grains and comes wholly into view above them. Check both depth pipelines.
+#[test]
+fn loose_grains_cover_part_of_a_sole_at_contact() {
+    let mut stage = gravel();
+    let mut soles = Solids::default();
+    let corners = [[-0.35, -0.35], [0.35, -0.35], [0.35, 0.35], [-0.35, 0.35]];
+    let vertices = corners.map(|[x, z]| SolidVertex {
+        position: [x, 0., z],
+        normal: [0., 1., 0.],
+        colour: [0., 1., 0.],
+        rough: 1.,
+        glow: 4.,
+        ..Default::default()
+    });
+    let shape = soles.shape(&stage.gpu, &vertices, &[0, 1, 2, 0, 2, 3]);
+    soles.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
+    let camera = close();
+    for targets in [false, true] {
+        stage.targets = targets;
+        let mut shown = |height| {
+            soles.show([Part {
+                key: 1,
+                shape,
+                at: Location::new(0., height, 0.),
+                turn: [0., 0., 0., 1.],
+            }]);
+            greens(&stage.among(&camera, SIZE, &[], &mut soles).unwrap())
+        };
+        let buried = shown(-0.035);
+        let clear = shown(0.035);
+        let contact = shown(0.00075); // Just clear of a perfectly flat bed, within a grain.
+        eprintln!("targets {targets}, buried {buried}, level {contact}, clear {clear}");
+        assert!(clear > 1000 && buried * 20 < clear);
+        assert!(
+            (0.1..0.9).contains(&(contact as f64 / clear as f64)),
+            "{contact} of {clear}"
+        );
+    }
+}
+
+/// A deep gravel hollow drops more than `view.bias` (6 mm) below the coarse ray-scene triangles.
+/// Traced rays starting in that hollow must step out of the ground underside instead of turning black.
+#[test]
+fn hollow_below_coarse_mesh_does_not_self_shadow_with_rays() {
+    let mut stage = gravel();
+    if skip_rays(&stage) {
+        return;
+    }
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            azimuth: 90.,
+            elevation: 20.,
+        },
+    );
+    stage.picture.finish.adapts = 0.;
+    let cam = Orbit {
+        pitch: 0.4,
+        range: 1.4,
+        ..close()
+    };
+    let stats = |image: &image::RgbaImage| {
+        let area = image::imageops::crop_imm(image, 40, 60, SIZE[0] - 80, SIZE[1] - 100).to_image();
+        let mut lumas: Vec<f64> = area
+            .pixels()
+            .map(|p| 0.2126 * linear(p[0]) + 0.7152 * linear(p[1]) + 0.0722 * linear(p[2]))
+            .collect();
+        lumas.sort_by(f64::total_cmp);
+        (lumas[0], lumas[lumas.len() / 100], lumas[lumas.len() / 2])
+    };
+    stage.rays = false;
+    let bare = stage.seen(&cam, SIZE, &[]).expect("bare gravel draw");
+    let (bare_min, bare_p01, bare_med) = stats(&bare);
+    eprintln!("bare gravel hollows: min {bare_min:.5}, p01 {bare_p01:.5}, med {bare_med:.5}");
+    stage.rays = true;
+    stage.picture.bounce = 1;
+    for _ in 0..4 {
+        stage.seen(&cam, SIZE, &[]).expect("ray warmup draw");
+    }
+    let mut open_med = 0.;
+    for samples in [1, 8] {
+        stage.picture.bounce = samples;
+        let image = stage.seen(&cam, SIZE, &[]).expect("traced gravel draw");
+        let (min_l, p01, med) = stats(&image);
+        open_med = med;
+        eprintln!("{samples} samples gravel hollows: min {min_l:.5}, p01 {p01:.5}, med {med:.5}");
+        assert!(
+            min_l > bare_min * 0.25 && p01 > bare_p01 * 0.5,
+            "{samples} samples self-shadowed hollow: min {min_l:.5} (bare {bare_min:.5}), p01 {p01:.5} (bare {bare_p01:.5}), med {med:.5}"
+        );
+    }
+    // Stepping past the ground underside must still honour actors that shadow the hollow.
+    let mut walls = Solids::default();
+    let quad = [
+        [0., -0.03, -2.0],
+        [0., -0.03, 2.0],
+        [0., 1.0, 2.0],
+        [0., 1.0, -2.0],
+    ]
+    .map(|position| SolidVertex {
+        position,
+        normal: [1., 0., 0.],
+        colour: [0.03, 0.03, 0.03],
+        rough: 1.,
+        ..Default::default()
+    });
+    let wall = walls.shape(&stage.gpu, &quad, &[0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2]);
+    walls.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
+    walls.show([-0.8, 0.8].into_iter().enumerate().map(|(i, x)| Part {
+        key: i as u64 + 1,
+        shape: wall,
+        at: Location::new(x, 0., 0.),
+        turn: [0., 0., 0., 1.],
+    }));
+    stage.picture.bounce = 8;
+    for _ in 0..4 {
+        stage.among(&cam, SIZE, &[], &mut walls).unwrap();
+    }
+    let shaded = stage.among(&cam, SIZE, &[], &mut walls).unwrap();
+    let strip =
+        image::imageops::crop_imm(&shaded, SIZE[0] * 3 / 8, 140, SIZE[0] / 4, SIZE[1] - 160)
+            .to_image();
+    let mut shaded_l: Vec<f64> = strip
+        .pixels()
+        .map(|p| 0.2126 * linear(p[0]) + 0.7152 * linear(p[1]) + 0.0722 * linear(p[2]))
+        .collect();
+    shaded_l.sort_by(f64::total_cmp);
+    let shaded_med = shaded_l[shaded_l.len() / 2];
+    eprintln!("walled gravel hollows: med {shaded_med:.5} vs open {open_med:.5}");
+    assert!(
+        shaded_med < open_med * 0.5,
+        "walls failed to shadow gravel hollows: shaded {shaded_med:.5} vs open {open_med:.5}"
+    );
+}

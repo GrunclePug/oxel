@@ -140,6 +140,9 @@ pub struct Options {
     /// Run scripted input and GPU rendering without a window.
     #[arg(long)]
     pub headless: bool,
+    /// Use the reference body in fitted shorts for validation pictures.
+    #[arg(long, requires = "headless")]
+    pub base_body: bool,
     /// Read and save terrain here. Headless runs otherwise use only memory.
     #[arg(long, value_name = "DIR", conflicts_with_all = ["no_store", "join"])]
     pub store: Option<PathBuf>,
@@ -601,6 +604,15 @@ pub fn load_script(path: Option<&Path>) -> Result<Vec<Event>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_reference_body_is_only_for_headless_pictures() {
+        assert!(Options::try_parse_from(["lab", "--base-body"]).is_err());
+        assert!(
+            Options::try_parse_from(["lab", "--headless", "--craft", "person", "--base-body"])
+                .is_ok()
+        );
+    }
+
     #[test]
     fn measured_height_steps_are_not_quantized_to_centimetres() {
         for (h, ok) in [

@@ -86,16 +86,46 @@ fn hemisphere(n: vec3f, uv: vec2f) -> vec3f {
 fn trace_ray(p:vec3f,way:vec3f,what:u32,flags:u32)->RayIntersection {
     return trace_to(p,way,what,flags,view.reach);
 }
+const MAX_UNDERSIDE_EXIT = 1.;
+const UNDERSIDE_STEP = 0.001;
+const MAX_UNDERSIDE_STEPS = 4u;
 fn trace_to(p:vec3f,way:vec3f,what:u32,flags:u32,end:f32)->RayIntersection {
+    var hit:RayIntersection;
+    if !(end>0.) { return hit; }
+    var start=0.;
+    var mode=flags;
+    // Declare outside the loop: naga zero-initializes loop-local vars with
+    // OpConstantNull, which is invalid SPIR-V for opaque ray_query handles.
     var q:ray_query;
-    rayQueryInitialize(&q,scene,RayDesc(flags,what,0.,end,p,way));
-    for (var i=0u; i<MOST_CANDIDATES; i++) {
-        if !rayQueryProceed(&q) { return rayQueryGetCommittedIntersection(&q); }
-        if accept(rayQueryGetCandidateIntersection(&q)) { rayQueryConfirmIntersection(&q); }
+    // A relief hollow or deep print can sit below the coarse ray-scene triangles.
+    // Advance `t_min` past immediate back-facing ground hits in one query site so
+    // `hit.t` stays measured from `p`, closer actors are honoured, and register use stays flat.
+    for (var step=0u; step<MAX_UNDERSIDE_STEPS; step++) {
+        rayQueryInitialize(&q,scene,RayDesc(mode,what,start,end,p,way));
+        var i=0u;
+        for (; i<MOST_CANDIDATES; i++) {
+            if !rayQueryProceed(&q) { break; }
+            if accept(rayQueryGetCandidateIntersection(&q)) { rayQueryConfirmIntersection(&q); }
+        }
+        // A dense stack of transparent leaves may exhaust the traversal budget.
+        if i==MOST_CANDIDATES { rayQueryTerminate(&q); }
+        hit=rayQueryGetCommittedIntersection(&q);
+        if hit.kind!=RAY_QUERY_INTERSECTION_TRIANGLE
+            || !(hit.t>=0. && hit.t<MAX_UNDERSIDE_EXIT) || !ground_underside(hit) {
+            return hit;
+        }
+        if mode!=0u {
+            // Switch to closest-hit from `start` so no closer actor is ever skipped.
+            mode=0u;
+        } else {
+            start=hit.t+UNDERSIDE_STEP;
+            if !(start>0. && start<end) {
+                var miss:RayIntersection;
+                return miss;
+            }
+        }
     }
-    // A dense stack of transparent leaves may exhaust the traversal budget.
-    rayQueryTerminate(&q);
-    return rayQueryGetCommittedIntersection(&q);
+    return hit;
 }
 fn open(p: vec3f, way: vec3f, what: u32) -> bool {
     return trace_ray(p,way,what,4u).kind == RAY_QUERY_INTERSECTION_NONE;

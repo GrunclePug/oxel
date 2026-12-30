@@ -75,6 +75,25 @@ impl Changes {
         );
     }
 
+    /// Feed a ground blast's rolling dust skirt and central plume before
+    /// [`Self::stir`] advances the wind chart clock.
+    pub fn blast_dust(
+        &mut self,
+        clouds: &Clouds,
+        habit: &Habit,
+        seconds: f64,
+        blow: Blow,
+        kg_per_s: f64,
+    ) {
+        let clock = clouds.pattern.age();
+        let passed = clock - self.stamp[2];
+        if passed > 0. {
+            let order = clouds.order();
+            self.wakes
+                .blast_skirt(seconds, blow, kg_per_s, |z| order.around(habit, z));
+        }
+    }
+
     /// All sources for this tick, in one wind chart. Only engine exhaust
     /// can be combined before mixing, since the others carry different loads.
     pub fn stir(

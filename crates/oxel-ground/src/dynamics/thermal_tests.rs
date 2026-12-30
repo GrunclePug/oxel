@@ -243,6 +243,77 @@ fn retained_melt_leaves_the_flow_graph_until_the_first_possible_drop() {
 }
 
 #[test]
+fn a_warming_snowpack_over_damp_soil_is_held_by_sampling() {
+    let f = Forcing {
+        air_temp_c: 5.,
+        heat_transfer_wm2k: 10.,
+        ..Default::default()
+    };
+    let cell = |x: usize, _| {
+        let mut c = GroundCell::default();
+        c.layer.soil = [0., 0.2, 0.2, 0.];
+        c.sync();
+        c.env.pore_water = 0.5 * c.env.pore_capacity();
+        c.layer.moisture = c.surface_moisture(&Default::default());
+        c.env.snow_depth = 0.10;
+        c.env.snow_swe = 0.015;
+        c.env.snow_temp_c = if x.is_multiple_of(2) { -3. } else { 0. };
+        c
+    };
+    let mut m = column_sources(2, f, cell);
+    let far = Location::at_cell(1 << 82, -(1 << 83));
+    let before = m.full([1, 0]);
+    assert!(
+        before.env.snow_liquid > 0. && before.env.pore_water > 0. && before.env.water.depth == 0.
+    );
+    m.activate(far, far);
+    assert!(
+        !m.ids.contains_key(&[0, 0]),
+        "retaining snow over damp soil should retire into heat sampling"
+    );
+    // Advance 1.5 s at 30, 60 and 144 Hz and match an always-active tile.
+    let mut direct = column_sources(2, f, cell);
+    let mut solver = Dynamics {
+        asks: Asks::All,
+        ..Default::default()
+    };
+    solver.network.build(&mut direct);
+    for step in 0..90 {
+        let now = Forcing {
+            time_s: (step + 1) as f64 / 60.,
+            ..f
+        };
+        direct.prepare_climate(now, 1. / 60.);
+        solver.sources(
+            &mut direct,
+            Environment {
+                forcing: now,
+                ..Default::default()
+            },
+            1. / 60.,
+            &mut Diagnostics::default(),
+        );
+    }
+    let want = direct.full([1, 0]);
+    for hz in [30, 60, 144] {
+        let mut sampled = column_sources(2, f, cell);
+        sampled.activate(far, far);
+        assert!(!sampled.ids.contains_key(&[0, 0]));
+        let dt = 1. / hz as f64;
+        for _ in 0..(hz * 3 / 2) {
+            sampled.prepare_climate(f, dt);
+            sampled.end_climate(f, dt);
+        }
+        sampled.ensure([0, 0], 0);
+        let got = sampled.full([1, 0]);
+        assert!((got.env.snow_swe - want.env.snow_swe).abs() < 1e-12);
+        assert!((got.env.snow_liquid - want.env.snow_liquid).abs() < 1e-12);
+        assert_eq!(got.env.pore_water, want.env.pore_water);
+        assert_eq!(got.layer.moisture, want.layer.moisture);
+    }
+}
+
+#[test]
 fn a_dry_cold_pack_keeps_cooling_without_a_remote_flux_graph() {
     let f = Forcing {
         heat_transfer_wm2k: 10.,

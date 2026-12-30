@@ -790,6 +790,7 @@ pub fn at_the_end(gpu: &Gpu, opts: &Options, field: &Field, game: &Game) -> Resu
                 TextureFormat::Rgba8Unorm,
                 &game.desk,
                 style,
+                opts.base_body,
             )
         })
         .collect::<Result<Vec<_>>>()?;

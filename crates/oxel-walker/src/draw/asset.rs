@@ -8,6 +8,7 @@ use image::{RgbaImage, imageops};
 use serde_json::Value;
 use std::ops::Range;
 
+pub const BODY: &[u8] = include_bytes!("../../assets/body.glb");
 pub const PERSON: &[u8] = include_bytes!("../../assets/person.glb");
 /// Tiles of the weaves, in the order of the numbers in `assets/build/bake.py`: slope and height.
 pub const WEAVES: [&[u8]; 5] = [
@@ -87,7 +88,7 @@ pub struct Point {
     pub weights: [[u8; 4]; 2],
     /// Texture coordinates of the weave, parts of the 128 tiles that `figure.wgsl` counts.
     pub weave: [u16; 2],
-    /// Share of the sky that reaches it, of 255, and which weave it has.
+    /// Open sky of 255, weave, fitting piece number and a spare byte.
     pub cover: [u8; 4],
 }
 
@@ -214,6 +215,15 @@ fn word(b: &[u8]) -> usize {
 
 impl Asset {
     pub fn read(file: &[u8]) -> Result<Self> {
+        Self::load(file, true)
+    }
+
+    /// Contact geometry has no use for the three large maps of each layer.
+    pub fn geometry(file: &[u8]) -> Result<Self> {
+        Self::load(file, false)
+    }
+
+    fn load(file: &[u8], textures: bool) -> Result<Self> {
         ensure!(
             file.len() > 28 && &file[..4] == b"glTF" && word(&file[8..]) == file.len(),
             "not a whole binary glTF file"
@@ -280,8 +290,11 @@ impl Asset {
                 normal: picture(&m["normalTexture"])?,
             })
         };
+        let materials = json["materials"].as_array().context("materials")?;
         let coats = std::thread::scope(|s| {
-            let materials = json["materials"].as_array().context("materials")?;
+            if !textures {
+                return Ok(Vec::new());
+            }
             let jobs: Vec<_> = materials.iter().map(|m| s.spawn(|| material(m))).collect();
             jobs.into_iter()
                 .map(|job| {
@@ -301,7 +314,7 @@ impl Asset {
             shovel: Mesh::default(),
             coats,
         };
-        let layers = out.coats.len();
+        let layers = materials.len();
         let layer = |part: &Value| -> Result<i16> {
             let layer = number(&part["material"])?;
             ensure!(layer < layers, "a part wears nothing");
@@ -441,12 +454,41 @@ impl Asset {
 }
 
 #[cfg(test)]
+/// Is the first hit on the outside, how far away, and how far behind it is the next?
+pub(super) fn hit(triangles: &[[Vec3; 3]], from: Vec3, way: Vec3) -> Option<(bool, f32, f32)> {
+    let (mut first, mut outer, mut second) = (f32::INFINITY, true, f32::INFINITY);
+    for [a, b, c] in triangles {
+        let (u, v) = (*b - *a, *c - *a);
+        let across = way.cross(v);
+        let det = u.dot(across);
+        if det.abs() < 1e-12 {
+            continue;
+        }
+        let (to, open) = (from - *a, 1. / det);
+        let s = to.dot(across) * open;
+        let turned = to.cross(u);
+        let t = way.dot(turned) * open;
+        let far = v.dot(turned) * open;
+        if s < 0. || t < 0. || s + t > 1. || far < 1e-4 {
+            continue;
+        }
+        if far < first {
+            (first, outer, second) = (far, det > 0., first);
+        } else {
+            second = second.min(far);
+        }
+    }
+    first.is_finite().then_some((outer, first, second - first))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::skeleton::PERSON as BONES;
 
-    fn everybody() -> [(&'static str, Asset); 2] {
-        [("person", PERSON), ("suit", SUIT)].map(|(name, file)| (name, Asset::read(file).unwrap()))
+    fn everybody() -> [(&'static str, Asset); 3] {
+        [("person", PERSON), ("suit", SUIT), ("body", BODY)]
+            .map(|(name, file)| (name, Asset::read(file).unwrap()))
     }
 
     #[test]
@@ -466,7 +508,7 @@ mod tests {
 
     #[test]
     fn a_person_stands_on_the_ground_and_faces_forward() {
-        for ((who, a), tall) in everybody().iter().zip([1.76..1.82, 1.8..1.88]) {
+        for ((who, a), tall) in everybody().iter().zip([1.76..1.82, 1.8..1.88, 1.76..1.815]) {
             for (mesh, most) in [(&a.near, 95_000), (&a.middle, 26_000), (&a.far, 7_000)] {
                 let points: Vec<_> = a.used(mesh).into_iter().map(|i| a.points[i]).collect();
                 let low = points
@@ -490,9 +532,14 @@ mod tests {
                     .map(|p| p.position[2]);
                 let (back, front) = boots.fold((0f32, 0f32), |(a, b), z| (a.min(z), b.max(z)));
                 let length = front - back;
+                let feet = if *who == "body" {
+                    0.24..0.285
+                } else {
+                    0.285..0.315
+                };
                 assert!(
-                    (0.285..0.315).contains(&length) && front > -back,
-                    "{who} has boots of {length} m"
+                    feet.contains(&length) && front > -back,
+                    "{who} has feet of {length} m"
                 );
             }
         }
@@ -511,32 +558,116 @@ mod tests {
         );
     }
 
-    /// The first thing that a ray meets: whether it is its outer side, and how far
-    /// behind it the next one lies.
-    fn hit(triangles: &[[Vec3; 3]], from: Vec3, way: Vec3) -> Option<(bool, f32)> {
-        let (mut first, mut outer, mut second) = (f32::INFINITY, true, f32::INFINITY);
-        for [a, b, c] in triangles {
-            let (u, v) = (*b - *a, *c - *a);
-            let across = way.cross(v);
-            let det = u.dot(across);
-            if det.abs() < 1e-12 {
-                continue;
-            }
-            let (to, open) = (from - *a, 1. / det);
-            let s = to.dot(across) * open;
-            let turned = to.cross(u);
-            let t = way.dot(turned) * open;
-            let far = v.dot(turned) * open;
-            if s < 0. || t < 0. || s + t > 1. || far < 1e-4 {
-                continue;
-            }
-            if far < first {
-                (first, outer, second) = (far, det > 0., first);
-            } else {
-                second = second.min(far);
+    fn skin(a: &Asset, mesh: &Mesh) -> Vec<[Vec3; 3]> {
+        mesh.parts
+            .iter()
+            .filter(|p| matches!(p.kind, Kind::Body | Kind::Head))
+            .flat_map(|p| {
+                a.indices[p.indices.start as usize..p.indices.end as usize]
+                    .as_chunks::<3>()
+                    .0
+            })
+            .map(|t| t.map(|i| &a.points[i as usize]))
+            .filter(|t| t.iter().all(|p| p.cover[1] == 5))
+            .map(|t| t.map(|p| Vec3::from(p.position)))
+            .collect()
+    }
+
+    #[test]
+    fn skin_around_the_ears_and_jaw_has_no_open_edges() {
+        use std::collections::BTreeMap;
+
+        for (who, bytes) in [("person", PERSON), ("body", BODY)] {
+            let a = Asset::geometry(bytes).unwrap();
+            for mesh in [&a.near, &a.middle, &a.far] {
+                let mut edges = BTreeMap::new();
+                for tri in skin(&a, mesh) {
+                    // A seam in the UVs can have two vertices at one place.
+                    let ids = tri.map(|p| (p * 1e6).round().as_ivec3().to_array());
+                    for [u, v] in [[0, 1], [1, 2], [2, 0]] {
+                        let mut edge = [ids[u], ids[v]];
+                        edge.sort_unstable();
+                        *edges.entry(edge).or_insert(0) += 1;
+                    }
+                }
+                let mut gaps = vec![];
+                for ([u, v], count) in edges {
+                    if count != 1 {
+                        continue;
+                    }
+                    let [x, y, z] = std::array::from_fn(|k| (u[k] + v[k]) as f32 * 0.0005);
+                    // Only the openings inside the mouth and eye sockets and the cuts under
+                    // the hat and inside the collar are intentional. Dimensions in mm.
+                    let mouth = x.abs() < 26. && (1598.0..1612.).contains(&y) && z > 135.;
+                    let eyes =
+                        (12.0..49.).contains(&x.abs()) && (1654.0..1692.).contains(&y) && z > 109.;
+                    if (1522.0..1690.).contains(&y) && !mouth && !eyes {
+                        gaps.push([x, y, z]);
+                    }
+                }
+                assert!(
+                    gaps.is_empty(),
+                    "{who}: {} open edges, first at {:?} mm",
+                    gaps.len(),
+                    gaps[0]
+                );
             }
         }
-        first.is_finite().then_some((outer, second - first))
+    }
+
+    #[test]
+    fn a_broad_jaw_with_a_clear_angle_and_chin() {
+        for (who, bytes) in [("person", PERSON), ("body", BODY)] {
+            let a = Asset::geometry(bytes).unwrap();
+            let tris = skin(&a, &a.near);
+            for side in [-1., 1.] {
+                let jaw = Vec3::new(side * 0.2, 1.586, 0.064);
+                let chin = Vec3::new(side * 0.021, 1.574, 0.25);
+                let width = 2. * (0.2 - hit(&tris, jaw, -side * Vec3::X).unwrap().1);
+                let reach = 0.25 - hit(&tris, chin, -Vec3::Z).unwrap().1;
+                assert!((0.120..0.137).contains(&width), "{who} jaw width {width} m");
+                assert!((0.147..0.156).contains(&reach), "{who} chin at {reach} m");
+            }
+        }
+    }
+
+    #[test]
+    fn short_separate_lashes_on_each_upper_lid() {
+        for (who, bytes) in [("person", PERSON), ("body", BODY)] {
+            let a = Asset::geometry(bytes).unwrap();
+            assert!(
+                a.near.parts.iter().all(|p| p.kind != Kind::Hair),
+                "{who}: a painted strip"
+            );
+            let mut count = [0; 2];
+            for hair in a.near.parts.iter().filter(|p| p.kind == Kind::Strand) {
+                let indices = &a.indices[hair.indices.start as usize..hair.indices.end as usize];
+                for blade in indices.as_chunks::<9>().0 {
+                    let point = |i: usize| Vec3::from(a.points[blade[i] as usize].position);
+                    let root = (point(0) + point(1)) * 0.5;
+                    if (1.671..1.679).contains(&root.y)
+                        && root.z > 0.13
+                        && (0.018..0.045).contains(&root.x.abs())
+                    {
+                        let diameter = point(0).distance(point(1));
+                        let length = root.distance(point(8));
+                        assert!(
+                            (0.00007..0.00016).contains(&diameter),
+                            "{who} lash diameter {diameter} m"
+                        );
+                        assert!(
+                            (0.0015..0.007).contains(&length),
+                            "{who} lash length {length} m"
+                        );
+                        count[usize::from(root.x > 0.)] += 1;
+                    }
+                }
+            }
+            assert!(
+                count.iter().all(|n| (80..=160).contains(n)),
+                "{who} {count:?} lashes"
+            );
+        }
     }
 
     #[test]
@@ -566,7 +697,7 @@ mod tests {
                             -down.sin(),
                             round.cos() * down.cos(),
                         );
-                        if let Some((outer, behind)) = hit(&triangles, eye, way) {
+                        if let Some((outer, _, behind)) = hit(&triangles, eye, way) {
                             met += 1;
                             // A turned edge has its cloth right behind it. A hollow has not.
                             inner += usize::from(!outer && behind > 0.006);

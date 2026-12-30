@@ -136,14 +136,99 @@ pub struct Under {
     last: Option<Location>,
     drawing: Option<Location>,
 }
+/// Pre-compiled pipelines shared by [`Under`] so creating or toggling
+/// undergrowth maps never compiles shaders on the drawing thread.
+#[derive(Clone)]
+pub(crate) struct UnderPipelines {
+    lies: RenderPipeline,
+    press: ComputePipeline,
+    layout: BindGroupLayout,
+}
+
+impl UnderPipelines {
+    pub(crate) fn new(device: &Device, cascade: &BindGroupLayout, posts: &BindGroupLayout) -> Self {
+        let look = Style::natural();
+        let module = shader(
+            device,
+            "Ground under plants",
+            &[
+                &look.prelude(false),
+                include_str!("../shaders/ground.wgsl"),
+                include_str!("../shaders/weathered.wgsl"),
+                include_str!("../shaders/crowd_floor_under.wgsl"),
+            ],
+        );
+        let lies = crate::gpu::Pipeline {
+            label: "Ground under plants",
+            shader: &module,
+            layouts: &[Some(cascade), None, None, Some(posts)],
+            buffers: &[Some(ground::placed_layout())],
+            vertex: "floor_under_vs",
+            fragment: Some("floor_under_fs"),
+            format: TextureFormat::Rgba32Float,
+            depth: None,
+            blend: None,
+            cull: None,
+            samples: 1,
+        }
+        .create(device);
+        let only = ShaderStages::COMPUTE;
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Pressing plants"),
+            entries: &[
+                uniform(0, only, false),
+                picture(1, TextureViewDimension::D2Array),
+                BindGroupLayoutEntry {
+                    visibility: only,
+                    ..texture_entry(2, TextureSampleType::Depth, TextureViewDimension::D2Array)
+                },
+                picture(3, TextureViewDimension::D2Array),
+                BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: only,
+                    ty: BindingType::StorageTexture {
+                        access: StorageTextureAccess::WriteOnly,
+                        format: TextureFormat::Rgba32Float,
+                        view_dimension: TextureViewDimension::D2Array,
+                    },
+                    count: None,
+                },
+                buffer(
+                    5,
+                    only,
+                    BufferBindingType::Storage { read_only: false },
+                    false,
+                ),
+            ],
+        });
+        let press_shader = shader(
+            device,
+            "Pressing plants",
+            &[&blocks(), include_str!("../shaders/crowd_floor_press.wgsl")],
+        );
+        let press = compute(
+            device,
+            &press_shader,
+            "Pressing plants",
+            "floor_press",
+            &[Some(&layout)],
+        );
+        Self {
+            lies,
+            press,
+            layout,
+        }
+    }
+}
+
 /// What the passes of [`Under`] draw of the ground.
 pub(crate) struct Around([Seen; 2]);
 impl Under {
     pub(crate) fn new(
         gpu: &Gpu,
+        pipelines: &UnderPipelines,
         tables: &Tables,
         cascade: &BindGroupLayout,
-        posts: &BindGroupLayout,
     ) -> Self {
         let device = &gpu.device;
         let make = |label, side, layers, format, usage| {
@@ -214,64 +299,10 @@ impl Under {
         // As shaders see it, with the parameters of the picture behind.
         let whole = size_of::<Frame>() + crate::picture::Shown::new().bytes().len();
         let frames = [(); 2].map(|()| make_buffer("Frame below the ground", whole as u64));
-        let look = Style::natural();
-        let module = shader(
-            device,
-            "Ground under plants",
-            &[
-                &look.prelude(false),
-                include_str!("../shaders/ground.wgsl"),
-                include_str!("../shaders/weathered.wgsl"),
-                include_str!("../shaders/crowd_floor_under.wgsl"),
-            ],
-        );
-        let lies = crate::gpu::Pipeline {
-            label: "Ground under plants",
-            shader: &module,
-            layouts: &[Some(cascade), None, None, Some(posts)],
-            buffers: &[Some(ground::placed_layout())],
-            vertex: "floor_under_vs",
-            fragment: Some("floor_under_fs"),
-            format: TextureFormat::Rgba32Float,
-            depth: None,
-            blend: None,
-            cull: None,
-            samples: 1,
-        }
-        .create(device);
-        let only = ShaderStages::COMPUTE;
-        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("Pressing plants"),
-            entries: &[
-                uniform(0, only, false),
-                picture(1, TextureViewDimension::D2Array),
-                BindGroupLayoutEntry {
-                    visibility: only,
-                    ..texture_entry(2, TextureSampleType::Depth, TextureViewDimension::D2Array)
-                },
-                picture(3, TextureViewDimension::D2Array),
-                BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: only,
-                    ty: BindingType::StorageTexture {
-                        access: StorageTextureAccess::WriteOnly,
-                        format: TextureFormat::Rgba32Float,
-                        view_dimension: TextureViewDimension::D2Array,
-                    },
-                    count: None,
-                },
-                buffer(
-                    5,
-                    only,
-                    BufferBindingType::Storage { read_only: false },
-                    false,
-                ),
-            ],
-        });
         let presses = [0, 1].map(|now: usize| {
             group(
                 device,
-                &layout,
+                &pipelines.layout,
                 &[
                     maps.as_entire_binding(),
                     BindingResource::TextureView(&ground_view),
@@ -282,23 +313,12 @@ impl Under {
                 ],
             )
         });
-        let press = shader(
-            device,
-            "Pressing plants",
-            &[&blocks(), include_str!("../shaders/crowd_floor_press.wgsl")],
-        );
         Self {
             groups: frames
                 .each_ref()
                 .map(|frame| tables.below(device, cascade, frame)),
             layers: layers(&ground),
-            press: compute(
-                device,
-                &press,
-                "Pressing plants",
-                "floor_press",
-                &[Some(&layout)],
-            ),
+            press: pipelines.press.clone(),
             ground: ground_view,
             maps,
             placed: Maps::zeroed(),
@@ -308,7 +328,7 @@ impl Under {
             now: 0,
             frames,
             presses,
-            lies,
+            lies: pipelines.lies.clone(),
             last: None,
             drawing: None,
         }
@@ -543,6 +563,7 @@ struct Shapes {
     shades: Vec<bool>,
     count: Vec<usize>,
 }
+#[derive(Clone)]
 struct Pipelines {
     cover: RenderPipeline,
     /// Behind that, and for what is not cut out.
@@ -650,6 +671,11 @@ pub struct Floor {
 }
 
 impl Floor {
+    /// Adopt pipelines already compiled for the same device without recompiling.
+    pub fn follow_style(&mut self, model: &Self) {
+        self.look = model.look.clone();
+        self.groups = None;
+    }
     /// The pages that all shapes are cut out of.
     pub fn wear(&mut self, pictures: Pictures) {
         self.pictures = Some(pictures);

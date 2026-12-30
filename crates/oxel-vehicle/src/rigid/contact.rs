@@ -127,6 +127,7 @@ struct Patch<const W: usize> {
     /// How much deeper the rut is under the wheel than ahead of it, m.
     hole: f64,
     reference_pressure: f64,
+    reference_width: f64,
     /// Share of the load with grip, the rest being afloat.
     dry: f64,
     /// Normal impulse of the same wheel where else it stands, N s. In a rut a tyre
@@ -285,6 +286,7 @@ impl<const W: usize> Patch<W> {
             usual: mount.map_or(1., |m| m.load()),
             initial,
             reference_pressure: -1.,
+            reference_width: -1.,
             beside: 0.,
             dry: 1. - hit.wheel.map_or(0., |i| v.wheels[i].afloat),
             solid: false,
@@ -365,20 +367,22 @@ impl<const W: usize> Patch<W> {
             };
             [self.across, self.width] = strip(&self.tyre, self.lean, deflection + gives);
             if self.halved {
-                // Each side of a rut has its half of the tread.
-                let end = self.across.abs() + 0.5 * self.width;
-                let start = (self.across.abs() - 0.5 * self.width).max(0.);
-                self.across = 0.5 * (start + end) * -self.lean.signum();
-                self.width = end - start;
+                // Split the tread by normal-load share so a grazing second
+                // rut-wall contact cannot halve the dominant patch's width.
+                let share = j / (j + self.beside);
+                [self.across, self.width] =
+                    split_strip([self.across, self.width], self.lean, share);
             }
             let pressure = load / (self.length * self.width).max(f64::MIN_POSITIVE);
             if self.hit.bed.material != 0
                 && self.hit.bed.snow_depth <= 0.001
                 && self.hit.bed.material != 5
                 && self.track.is_none()
-                && (self.reference_pressure - pressure).abs() > 1e-6 * pressure
+                && ((self.reference_pressure - pressure).abs() > 1e-6 * pressure
+                    || (self.reference_width - self.width).abs() > 1e-6 * self.width)
             {
                 self.reference_pressure = pressure;
+                self.reference_width = self.width;
                 self.soil = g.strength(self.hit.point[0], self.hit.point[2], pressure, self.width);
                 if let Some(s) = self.soil {
                     self.grip = (s.shear_pa / pressure.max(1.)).clamp(0., 1.5) * self.tread;
@@ -816,6 +820,21 @@ impl<const W: usize> Contacts<W> {
     }
 }
 
+/// Partition a tyre contact strip across two opposing rut walls by normal-load
+/// `share` in `(0, 1]`. At equal load (`share = 0.5`) each wall keeps its own
+/// side of the centreline; as `share -> 1` the dominant wall smoothly reclaims
+/// the full strip. The lightly loaded wall (`share <= 0.5`) stays on its own
+/// half so its nominal pressure tends to zero with its load rather than
+/// diverging as `load^(-1/2)`.
+fn split_strip([across, width]: [f64; 2], lean: f64, share: f64) -> [f64; 2] {
+    let end = across.abs() + 0.5 * width;
+    let lo = across.abs() - 0.5 * width;
+    let half = lo.max(0.);
+    let reclaim = (2. * share - 1.).clamp(0., 1.);
+    let start = half + reclaim * (lo - half);
+    [0.5 * (start + end) * -lean.signum(), end - start]
+}
+
 /// Speed in m/s below which a wheel is at rest, all but the noise of the solver.
 pub(super) const REST: f64 = 0.01;
 
@@ -902,4 +921,39 @@ fn friction(
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_strip;
+
+    #[test]
+    fn shared_rut_width_is_continuous_in_load_share() {
+        let full = [0., 0.28];
+        assert_eq!(split_strip(full, 0.2, 1.), full);
+        let [mid_a, mid_w] = split_strip(full, 0.2, 0.5);
+        assert!((mid_a + 0.07).abs() < 1e-12);
+        assert!((mid_w - 0.14).abs() < 1e-12);
+        for k in 50..=100 {
+            let share = f64::from(k) / 100.;
+            let [_, w_a] = split_strip(full, 0.2, share);
+            assert!((w_a - share * full[1]).abs() < 1e-12);
+        }
+        for k in 0..50 {
+            let share = f64::from(k) / 100.;
+            let [a_b, w_b] = split_strip(full, -0.2, share);
+            assert!((a_b - 0.07).abs() < 1e-12 && (w_b - 0.14).abs() < 1e-12);
+        }
+        // Shallow shoulder contact crossing centreline stays continuous at 0.5 and 1.0.
+        let partial = [-0.04, 0.16];
+        let one = split_strip(partial, 0.3, 1.);
+        assert!((one[0] - partial[0]).abs() < 1e-12 && (one[1] - partial[1]).abs() < 1e-12);
+        let below = split_strip(partial, 0.3, 0.5 - 1e-7);
+        let at = split_strip(partial, 0.3, 0.5);
+        let above = split_strip(partial, 0.3, 0.5 + 1e-7);
+        assert!((below[1] - at[1]).abs() < 1e-6);
+        assert!((above[1] - at[1]).abs() < 1e-6);
+        assert!((below[0] - at[0]).abs() < 1e-6);
+        assert!((above[0] - at[0]).abs() < 1e-6);
+    }
 }

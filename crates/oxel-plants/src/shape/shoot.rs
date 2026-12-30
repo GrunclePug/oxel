@@ -70,63 +70,65 @@ params! {
         /// Distal twig bark radius below the terminal bud, m (~3.6 mm).
         pub tip_radius: f64 = 0.0018, "twig tip radius" [0.0008..=0.004, "m", 0.0002];
         /// Basal share of the shoot bearing bud-scale scars rather than needles.
-        pub bare_base: f64 = 0.12, "bare base share" [0.0..=0.3, "", 0.02];
+        pub bare_base: f64 = 0.24, "bare base share" [0.0..=0.4, "", 0.02];
         /// Distal margin reserved for the terminal bud.
         pub tip_margin: f64 = 0.02, "tip bud margin" [0.0..=0.1, "", 0.01];
-        /// Fascicle linear density along the needle-bearing span, fascicles/m (~6.5/cm).
-        pub density: f64 = 650., "fascicle density" [300.0..=1100.0, "1/m", 25.0];
-        /// Exponent (< 1) crowding fascicles toward the distal tuft of the shoot.
-        pub tip_power: f64 = 0.85, "tip crowding power" [0.6..=1.2, "", 0.05];
+        /// Fascicle linear density along the needle-bearing span, fascicles/m (~6.4/cm).
+        pub density: f64 = 640., "fascicle density" [300.0..=1100.0, "1/m", 25.0];
+        /// Exponent (< 1) crowding fascicles strongly toward the distal tuft of the shoot.
+        pub tip_power: f64 = 0.62, "tip crowding power" [0.4..=1.2, "", 0.05];
         /// Phyllotactic divergence angle between successive fascicles, rad (golden angle 137.508°).
         pub spiral_rad: f64 = 2.399_963_2, "spiral phyllotaxis" [1.0..=3.1, "rad", 0.01];
-        /// Organic azimuth jitter around the golden spiral, rad.
-        pub azimuth_jitter: f64 = 0.14, "azimuth jitter" [0.0..=0.4, "rad", 0.02];
+        /// Organic azimuth jitter around the golden spiral, rad (tousled, not combed).
+        pub azimuth_jitter: f64 = 0.28, "azimuth jitter" [0.0..=0.6, "rad", 0.02];
         /// Mean needle length, m (Smolander et al. 1994; Flora Europaea: 45–65 mm).
-        pub needle_length: f64 = 0.056, "needle length" [0.030..=0.080, "m", 0.002];
+        pub needle_length: f64 = 0.060, "needle length" [0.030..=0.080, "m", 0.002];
         /// Full needle width at mid-blade, m (Flora Europaea: 1.5–2.0 mm).
         pub needle_width: f64 = 0.00165, "needle width" [0.0010..=0.0025, "m", 0.0001];
         /// Semi-circular needle cross-section thickness, m (Niinemets et al. 2001: 0.6–0.8 mm).
         pub needle_thickness: f64 = 0.0007, "needle thickness" [0.0004..=0.0012, "m", 0.00005];
         /// Relative per-needle length and width variation.
-        pub size_jitter: f64 = 0.11, "needle size jitter" [0.0..=0.3, "", 0.01];
-        /// Insertion angle from `+Y` near the shoot base, rad (~55°; Oker-Blom et al. 1983).
-        pub base_angle: f64 = 0.96, "base needle angle" [0.4..=1.35, "rad", 0.05];
+        pub size_jitter: f64 = 0.16, "needle size jitter" [0.0..=0.35, "", 0.01];
+        /// Insertion angle from `+Y` near the shoot base, rad (~58°; Oker-Blom et al. 1983).
+        pub base_angle: f64 = 1.02, "base needle angle" [0.4..=1.35, "rad", 0.05];
         /// Insertion angle from `+Y` at the distal tuft, rad (~24°).
         pub tip_angle: f64 = 0.42, "tip needle angle" [0.15..=0.9, "rad", 0.05];
-        /// Per-fascicle inclination scatter, rad.
-        pub angle_jitter: f64 = 0.11, "needle angle jitter" [0.0..=0.3, "rad", 0.01];
-        /// Half-angle of divergence between the two needles in one fascicle, rad (~16° full V).
-        pub pair_spread: f64 = 0.14, "pair V half-angle" [0.04..=0.35, "rad", 0.01];
+        /// Per-fascicle inclination scatter, rad (breaks parallel combing).
+        pub angle_jitter: f64 = 0.20, "needle angle jitter" [0.0..=0.4, "rad", 0.01];
+        /// Half-angle of divergence between the two needles in one fascicle, rad (~25° full V).
+        pub pair_spread: f64 = 0.22, "pair V half-angle" [0.04..=0.40, "rad", 0.01];
         /// Half-spacing between the two needle bases inside the basal fascicle sheath, m.
         pub sheath_half: f64 = 0.0005, "sheath half-width" [0.0002..=0.0012, "m", 0.0001];
-        /// Subtle pitch offset between needles in a pair, rad.
-        pub pair_pitch: f64 = 0.04, "pair pitch spread" [0.0..=0.15, "rad", 0.01];
+        /// Pitch offset between the two needles in a pair, rad.
+        pub pair_pitch: f64 = 0.08, "pair pitch spread" [0.0..=0.20, "rad", 0.01];
         /// Outward arch at `middle` as a share of needle length.
-        pub arch: f64 = 0.075, "needle arch" [0.0..=0.2, "", 0.01];
+        pub arch: f64 = 0.085, "needle arch" [0.0..=0.2, "", 0.01];
+        /// Lateral curve and splay at `middle` as a share of needle length (separates pairs).
+        pub lateral_bow: f64 = 0.065, "needle lateral splay" [0.0..=0.2, "", 0.01];
         /// Gravity droop of the tip along `-Z` as a share of needle length.
-        pub droop: f64 = 0.08, "needle droop" [0.0..=0.25, "", 0.01];
+        pub droop: f64 = 0.09, "needle droop" [0.0..=0.25, "", 0.01];
         /// Opposing flat-face roll of the two paired needles around their axes, rad.
-        pub pair_roll: f64 = 0.35, "pair face roll" [0.0..=1.0, "rad", 0.05];
+        pub pair_roll: f64 = 0.42, "pair face roll" [0.0..=1.0, "rad", 0.05];
         /// Helical blade twist amplitude characteristic of Scots pine needles, rad.
-        pub twist: f64 = 0.45, "needle twist" [0.0..=1.2, "rad", 0.05];
+        pub twist: f64 = 0.68, "needle twist" [0.0..=1.4, "rad", 0.05];
         /// Length multiplier at the basal end of the needle-bearing span.
-        pub base_taper: f64 = 0.78, "base length factor" [0.4..=1.0, "", 0.02];
+        pub base_taper: f64 = 0.74, "base length factor" [0.4..=1.0, "", 0.02];
         /// Length multiplier at the distal end beside the terminal bud.
-        pub tip_taper: f64 = 0.74, "tip length factor" [0.4..=1.0, "", 0.02];
-        /// Basal/inner needle linear sRGB red channel (matched to Scots pine crown mean).
-        pub base_r: f64 = 0.056, "base needle red" [0.01..=0.3, "", 0.005];
+        pub tip_taper: f64 = 0.78, "tip length factor" [0.4..=1.0, "", 0.02];
+        /// Basal/inner needle linear sRGB red channel (darker older inner needles).
+        pub base_r: f64 = 0.038, "base needle red" [0.01..=0.3, "", 0.005];
         /// Basal/inner needle linear sRGB green channel.
-        pub base_g: f64 = 0.094, "base needle green" [0.01..=0.4, "", 0.005];
+        pub base_g: f64 = 0.070, "base needle green" [0.01..=0.4, "", 0.005];
         /// Basal/inner needle linear sRGB blue channel.
-        pub base_b: f64 = 0.044, "base needle blue" [0.01..=0.3, "", 0.005];
-        /// Distal/young needle linear sRGB red channel (slight glaucous blue-green bloom).
-        pub tip_r: f64 = 0.090, "tip needle red" [0.01..=0.3, "", 0.005];
+        pub base_b: f64 = 0.030, "base needle blue" [0.01..=0.3, "", 0.005];
+        /// Distal/young needle linear sRGB red channel (lighter glaucous tip tuft; keeps crown mean).
+        pub tip_r: f64 = 0.096, "tip needle red" [0.01..=0.3, "", 0.005];
         /// Distal/young needle linear sRGB green channel.
-        pub tip_g: f64 = 0.132, "tip needle green" [0.01..=0.4, "", 0.005];
+        pub tip_g: f64 = 0.142, "tip needle green" [0.01..=0.4, "", 0.005];
         /// Distal/young needle linear sRGB blue channel.
-        pub tip_b: f64 = 0.064, "tip needle blue" [0.01..=0.3, "", 0.005];
+        pub tip_b: f64 = 0.069, "tip needle blue" [0.01..=0.3, "", 0.005];
         /// Per-fascicle colour brightness jitter.
-        pub colour_jitter: f64 = 0.09, "needle colour jitter" [0.0..=0.25, "", 0.01];
+        pub colour_jitter: f64 = 0.13, "needle colour jitter" [0.0..=0.25, "", 0.01];
         /// Linear sRGB red channel of 1-year tawny-brown Scots pine shoot twigs.
         pub twig_r: f64 = 0.214, "twig bark red" [0.05..=0.6, "", 0.01];
         /// Linear sRGB green channel of 1-year Scots pine shoot twigs.
@@ -225,10 +227,11 @@ fn pine(seed: u32, p: &PineShoot) -> Shoot {
             let chord = tip - base;
             let chord_dir = chord.normalize();
             let arch_axis = (Vec3::Y - chord_dir * chord_dir.y).normalize_or(rad);
-            let bow = p.arch as f32 * n_len * (0.5 + next());
-            let middle = base + 0.5 * chord + arch_axis * bow;
-
             let side_axis = chord_dir.cross(arch_axis).normalize_or(tan);
+            let bow = p.arch as f32 * n_len * (0.5 + next());
+            let lat_bow = p.lateral_bow as f32 * n_len * (side * 0.5 + 0.5 * (2. * next() - 1.));
+            let middle = base + 0.5 * chord + arch_axis * bow + side_axis * lat_bow;
+
             let twist_ang = side * p.pair_roll as f32 + p.twist as f32 * (2. * next() - 1.);
             let normal = (arch_axis * twist_ang.cos() + side_axis * twist_ang.sin()).normalize();
 
@@ -292,8 +295,19 @@ mod tests {
             assert!(s.needles.len().is_multiple_of(2));
             let bundles = s.needles.len() / 2;
             assert!(
-                (60..=180).contains(&bundles),
-                "expected 60..=180 fascicles, got {bundles}"
+                (50..=160).contains(&bundles),
+                "expected 50..=160 fascicles, got {bundles}"
+            );
+            let distal_count = s.needles.iter().filter(|n| n.along > 0.62).count();
+            assert!(
+                distal_count * 2 > s.needles.len(),
+                "needles should crowd distally: {distal_count}/{} past 0.62",
+                s.needles.len()
+            );
+            let min_along = s.needles.iter().map(|n| n.along).fold(1.0_f32, f32::min);
+            assert!(
+                min_along >= 0.20,
+                "expected bare inner stalk, got {min_along}"
             );
             let mut mean_rgb = [0.0_f64; 3];
             for (b, pair) in s.needles.as_chunks::<2>().0.iter().enumerate() {
@@ -303,13 +317,13 @@ mod tests {
                 let dir1 = (pair[1].tip - pair[1].base).normalize();
                 let v_angle = dir0.dot(dir1).clamp(-1., 1.).acos();
                 assert!(
-                    (0.10..=0.45).contains(&v_angle),
+                    (0.20..=0.70).contains(&v_angle),
                     "pair V angle {v_angle:.3} rad out of range"
                 );
                 for n in pair {
                     let chord = n.tip - n.base;
                     let len = chord.length();
-                    assert!((0.025..=0.080).contains(&len), "needle len {len}");
+                    assert!((0.025..=0.090).contains(&len), "needle len {len}");
                     assert!((0.0010..=0.0025).contains(&n.width), "width {}", n.width);
                     assert!(
                         (0.0004..=0.0012).contains(&n.thickness),

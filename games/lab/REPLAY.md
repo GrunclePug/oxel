@@ -10,6 +10,11 @@ cargo run --profile play --locked -p oxel-lab -- --headless --no-hud \
 
 `--map` takes divide, lake, grounds, playground, snow, planet or hall. `--site`, or `--scenario`, picks where on it to begin, and `--help` lists the names. `--craft` picks what the player is in.
 
+`--headless --craft person --base-body` shows the adult reference in fitted
+boxer shorts. Use it for pictures of a pose, including a driver in a seat.
+It loads the reference in place of the usual models for this replay only.
+Deposits belonging to the outdoor clothes stay out of these pictures.
+
 `--map hall --site dam-break-box` shows one scene of `oxel-validation-scenes`, which begins at frame 0. `rescue` begins it again, and `--no-hud` leaves out the board with its curve.
 
 `--map grounds` has a strip each of dry dirt, gravel, dry sand, wet sand, mud and flooded mud: `--site` dirt, gravel, sand, wet-sand, mud or flooded.

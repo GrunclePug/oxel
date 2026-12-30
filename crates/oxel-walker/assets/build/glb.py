@@ -94,7 +94,7 @@ class Glb:
                     "TANGENT": self.field(tiny(p["tangent"]), 5120, "VEC4", True),
                     "TEXCOORD_0": self.field(np.round(np.clip(p["uv"], 0, 1) * 65535).astype("<u2"), 5123, "VEC2", True),
                     "TEXCOORD_1": self.field(np.round(p["detail"] / TILES * 65535).astype("<u2"), 5123, "VEC2", True),
-                    "_COVER": self.field(np.stack([np.round(np.clip(p["shade"], 0, 1) * 255), p["weave"], 0 * p["shade"], 0 * p["shade"]], 1).astype("u1"),
+                    "_COVER": self.field(np.stack([np.round(np.clip(p["shade"], 0, 1) * 255), p["weave"], p["piece"], 0 * p["shade"]], 1).astype("u1"),
                                          5121, "VEC4"),
                     "JOINTS_0": self.field(p["joints"].astype("u1"), 5121, "VEC4"),
                     "WEIGHTS_0": self.field(weights, 5121, "VEC4", True),

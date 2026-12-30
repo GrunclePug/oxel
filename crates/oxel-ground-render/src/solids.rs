@@ -118,6 +118,7 @@ struct PrevInstance {
     load: WheelPress,
 }
 
+#[derive(Clone)]
 struct Pipelines {
     opaque: RenderPipeline,
     opaque_gbuf: RenderPipeline,
@@ -174,6 +175,16 @@ fn keep(list: &mut Vec<Draw>, shape: usize, i: u32) {
 }
 
 impl Solids {
+    /// Adopt pipelines already compiled for the same device without recompiling.
+    pub fn follow_style(&mut self, model: &Self, rays: bool) {
+        self.look = model.look.clone();
+        if !rays {
+            self.path = false;
+            for shape in &mut self.shapes {
+                shape.caster = None;
+            }
+        }
+    }
     /// Upload coloured primitives as one rigid shape. Each mesh has a local
     /// translation in metres and a colour in linear RGB. For other materials
     /// or different normals use [Self::shape] directly.

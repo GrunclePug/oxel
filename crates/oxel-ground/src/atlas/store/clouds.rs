@@ -304,7 +304,17 @@ impl crate::Domain {
         if store.air.latest.is_some() {
             self.flush_store()?;
         } else {
-            store.flush()?;
+            let needs_flush = {
+                let state = store.writer.state.lock().expect("store lock");
+                state.busy
+                    || !state.pending.is_empty()
+                    || state.air.is_some()
+                    || state.clock.is_some()
+                    || state.error.is_some()
+            };
+            if needs_flush {
+                store.flush()?;
+            }
         }
         let store = self.bed.map.store.as_mut().expect("attached");
         let result = store.writer.read_clouds(sky);
@@ -528,6 +538,55 @@ mod tests {
             w.load_clouds(&sky).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+        Ok(())
+    }
+
+    #[test]
+    fn opening_a_slot_loads_clouds_without_waiting_for_background_collection() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("air-slot");
+        let mut w = world();
+        w.open_slot(&path, 1, 2, 3, 64 << 20)?;
+        let sky = w.clouds();
+        let a = air(&sky, -5000.);
+        w.save_clouds(Some(&a));
+        w.flush_store()?;
+        drop(w);
+
+        let mut w = world();
+        w.open_slot(&path, 1, 2, 3, 64 << 20)?;
+        let writer = w.bed.map.store.as_ref().unwrap().writer.clone();
+        let gate = writer.disk.lock().unwrap();
+        // Queue a background attachment check behind the locked disk gate,
+        // mirroring a large slot collecting old roots right after open.
+        w.bed
+            .map
+            .store
+            .as_ref()
+            .unwrap()
+            .send(super::super::Work::Attached)?;
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let read_sky = sky.clone();
+        let reader = std::thread::spawn(move || {
+            let loaded = w.load_clouds(&read_sky);
+            let _ = done_tx.send(());
+            (w, loaded)
+        });
+        let finished = done_rx.recv_timeout(Duration::from_secs(1)).is_ok();
+        drop(gate);
+        let (mut w, loaded) = reader.join().unwrap();
+        assert!(
+            finished,
+            "load_clouds waited for background slot collection"
+        );
+        assert_eq!(cubes(&loaded?.unwrap()), cubes(&a));
+
+        // Saving new clouds or clearing them still flushes before reading back.
+        let b = air(&sky, 40_000.);
+        w.save_clouds(Some(&b));
+        assert_eq!(cubes(&w.load_clouds(&sky)?.unwrap()), cubes(&b));
+        w.save_clouds(None);
+        assert!(w.load_clouds(&sky)?.is_none());
         Ok(())
     }
 }

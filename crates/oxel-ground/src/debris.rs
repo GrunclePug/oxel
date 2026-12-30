@@ -1916,6 +1916,10 @@ mod solid_tests {
         assert_eq!(bed.trace.solid_hits, 1);
         assert_eq!(bed.trace.wheel_hits, u64::from(wheel));
         let j = bed.trace.solid_impulse_ns;
+        assert_eq!(
+            bed.trace.body_solid_impulse_ns,
+            if wheel { [0.; 3] } else { j }
+        );
         assert!(norm(j) > 0.1);
         assert!(norm(sub(sub(w.truck.momenta().0, p0), j)) < 1e-8);
         let k = if wheel { 0 } else { 2 };
@@ -1932,6 +1936,69 @@ mod solid_tests {
     #[test]
     fn steered_hub_receives_solid_momentum() {
         strike(true)
+    }
+
+    #[test]
+    fn simultaneous_wheel_strikes_leave_body_solid_impulse_unchanged() {
+        let stone = |at, v| Grain::new(at, v, [0., 0.00002, 0., 0.]);
+        let run = |with_body: bool, wheel_shot: Option<(usize, Vec3, Vec3)>| {
+            let mut w = crate::divide::open(Scenario::Rollover, 42);
+            if with_body {
+                w.bed.debris.throw(
+                    w.bed.origin,
+                    stone(add(w.truck.position, [0., 0.73, 0.90]), [0., 0., -32.]),
+                );
+            }
+            if let Some((idx, offset, vel)) = wheel_shot {
+                w.bed.debris.throw(
+                    w.bed.origin,
+                    stone(add(w.truck.wheels[idx].position, offset), vel),
+                );
+            }
+            let p0 = w.truck.momenta().0;
+            let b = &mut w.bed;
+            b.debris.step(
+                &mut b.map,
+                1. / 60.,
+                b.origin,
+                &mut w.truck,
+                &mut b.trace,
+                None,
+            );
+            (b.trace, sub(w.truck.momenta().0, p0))
+        };
+        let (base, base_dp) = run(true, None);
+        assert_eq!((base.solid_hits, base.wheel_hits), (1, 0));
+        assert_eq!(base.body_solid_impulse_ns, base.solid_impulse_ns);
+        assert!(
+            norm(base.body_solid_impulse_ns) > 0.1
+                && norm(sub(base_dp, base.solid_impulse_ns)) < 1e-8
+        );
+        // Simultaneous wheel stones from opposite lateral and fore-aft directions,
+        // aimed below the front bumper and rear arch sill so they strike the tyre cleanly.
+        for shot in [
+            (1, [0.42, 0.22, 0.], [-28., 0., 0.]),
+            (0, [-0.42, 0.22, 0.], [28., 0., 0.]),
+            (1, [0., -0.20, 0.50], [0., 0., -28.]),
+            (3, [0., -0.20, -0.50], [0., 0., 28.]),
+        ] {
+            let (wo, wdp) = run(false, Some(shot));
+            assert_eq!(
+                (wo.solid_hits, wo.wheel_hits, wo.body_solid_impulse_ns),
+                (1, 1, [0.; 3])
+            );
+            assert!(norm(wo.solid_impulse_ns) > 0.1 && norm(sub(wdp, wo.solid_impulse_ns)) < 1e-8);
+            let (both, bdp) = run(true, Some(shot));
+            assert_eq!((both.solid_hits, both.wheel_hits), (2, 1));
+            assert_eq!(both.body_solid_impulse_ns, base.body_solid_impulse_ns);
+            assert!(
+                norm(sub(
+                    both.solid_impulse_ns,
+                    add(base.solid_impulse_ns, wo.solid_impulse_ns)
+                )) < 1e-12
+            );
+            assert!(norm(sub(bdp, both.solid_impulse_ns)) < 1e-8);
+        }
     }
 
     #[test]

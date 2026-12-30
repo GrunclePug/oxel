@@ -3,6 +3,7 @@ use super::*;
 
 const LABEL: &str = "Raised coats for rays";
 
+#[derive(Clone)]
 pub(super) struct Lift {
     layout: BindGroupLayout,
     pipeline: ComputePipeline,
@@ -34,10 +35,11 @@ impl Lift {
         let module = Gpu::shader(
             device,
             LABEL,
-            &[concat!(
+            &[
+                oxel_ground_render::skin::WGSL,
                 include_str!("lift.wgsl"),
-                include_str!("rays.wgsl")
-            )],
+                include_str!("rays.wgsl"),
+            ],
         );
         let pipeline = Gpu::compute_pipeline(
             device,
@@ -69,7 +71,7 @@ impl Lift {
         if count == 0 {
             return None;
         }
-        if thing.lift == 0. {
+        if thing.lift == 0. && (thing.over || shape.anchors.is_none()) {
             // The body below a clean overlay casts its own shadow.
             if thing.over {
                 return None;

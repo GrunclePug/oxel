@@ -67,7 +67,9 @@ fn ground(scene: &str, [x, z]: [f64; 2]) -> Column {
 }
 
 fn main() -> Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let base_body = args.iter().any(|arg| arg == "--base-body");
+    args.retain(|arg| arg != "--base-body");
     let scene = args.first().context("which scene?")?.clone();
     let number = |i: usize, usual: f64| args.get(i).map_or(Ok(usual), |a| a.parse::<f64>());
     let (frames, every) = (number(1, 6.)? as usize, number(2, 8.)? as usize);
@@ -81,7 +83,11 @@ fn main() -> Result<()> {
     }
     let gpu = Gpu::new(&wgpu::Instance::default(), None)?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
-    let mut figure = Figure::new(&gpu)?;
+    let mut figure = if base_body {
+        Figure::base_body(&gpu)?
+    } else {
+        Figure::new(&gpu)?
+    };
     let mut renderer = Renderer::new(&gpu, SIZE, format, Style::natural(), Sun::default(), None)?;
     figure.restyle(&renderer.kit(&gpu))?;
     let water = ["swim", "hurry", "tread", "dive"].contains(&scene.as_str());
@@ -106,7 +112,7 @@ fn main() -> Result<()> {
         if tick < warm || (tick - warm) % every != 0 {
             continue;
         }
-        let outfit = if scene == "moon" {
+        let outfit = if scene == "moon" && !base_body {
             Outfit::SUIT
         } else {
             Outfit::OUTDOORS

@@ -389,13 +389,21 @@ pub(super) fn encode(base: &Original, saved: &Tile) -> io::Result<Bands> {
     Ok(bands)
 }
 
-pub(super) fn decode(site: &Site, key: Key, mut bands: Bands) -> io::Result<Tile> {
+pub(super) fn decode(site: &Site, key: Key, bands: Bands) -> io::Result<Tile> {
+    decode_with_base(site, key, bands).map(|(tile, _)| tile)
+}
+
+pub(super) fn decode_with_base(
+    site: &Site,
+    key: Key,
+    mut bands: Bands,
+) -> io::Result<(Tile, Option<Vec<GroundCell>>)> {
     let prints = bands
         .remove(&PRINTS)
         .map(|v| crate::imprint::Saved::decode(&v))
         .transpose()?;
     if prints.is_some() && is_scuff(&bands) {
-        return Ok(Tile::scuff(prints));
+        return Ok((Tile::scuff(prints), None));
     }
     let header = far::Header::take(&mut bands)?;
     let meta = bands
@@ -410,8 +418,8 @@ pub(super) fn decode(site: &Site, key: Key, mut bands: Bands) -> io::Result<Tile
     if !input.is_empty() {
         return Err(invalid("trailing ground tile header"));
     }
-    let mut t = Patch::new(key, site, 0);
-    let base = t.data.clone();
+    let base = site.tile(key);
+    let mut t = Patch::of(key, site, base.clone(), 0);
     if let Some(f) = &fine {
         t.baseline = f.baseline;
     }
@@ -421,16 +429,19 @@ pub(super) fn decode(site: &Site, key: Key, mut bands: Bands) -> io::Result<Tile
     header.check(&base, &archive)?;
     let overview = header.sample(&archive);
     Arc::get_mut(&mut archive).expect("new archive").sky = header.sky;
-    Ok(Tile {
-        page: Arc::new(OnceLock::from(overview)),
-        archive: Some(archive),
-        reliefs: Shapes {
-            stored: reliefs,
-            ..Default::default()
+    Ok((
+        Tile {
+            page: Arc::new(OnceLock::from(overview)),
+            archive: Some(archive),
+            reliefs: Shapes {
+                stored: reliefs,
+                ..Default::default()
+            },
+            fine,
+            prints,
         },
-        fine,
-        prints,
-    })
+        Some(base),
+    ))
 }
 
 /// Transfer edits made while the reader worked. Non-stock lanes take the

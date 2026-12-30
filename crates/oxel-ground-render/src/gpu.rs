@@ -12,6 +12,7 @@ use std::{
 use wgpu::*;
 
 mod cache;
+pub use cache::{PipelineBuild, PipelineWatch};
 
 pub const HDR: TextureFormat = TextureFormat::Rgba16Float;
 pub const DEPTH: TextureFormat = TextureFormat::Depth32Float;

@@ -247,8 +247,15 @@ Run these with the simulation profile of nextest.
 | oxel-ground-render | `the_eye_still_adapts_over_a_dim_coast`, `a_climb_at_night_has_no_flash` | Check the neutral gain at 10° sun and every kilometre through the fade to space, with controls for manual exposure, night, high sun and spacecraft sun overrides. |
 | oxel-ground-render | `small_clouds_have_folds_at_the_same_radius`, `fading_the_detail_does_not_change_the_mean` | At the same distance from each size of curled cloud core, density must vary by more than 15 levels out of 255. Round bumps varied by less than two. Check the mean as detail fades. |
 | oxel-lab | `python3 tools/lab/clouds.py LAB OUTPUT` | Fly over the bay at 10° sun. Check daylight on land and sea, warm and cool cloud faces and the red excess from showers in two clear gaps over open water. |
+| oxel-ground-render | `cloud_rims_stay_bright_and_band_limited` | Outer cloud rims (`full <= 0.44`) receive zero crease darkening while dense interior creases stay shaded, and bank noise octaves fade out before the half-res Nyquist limit (`2 * pixel`). |
+| oxel-sky | `smoke_column_rises_continuously_without_lumping_into_one_top_ball`, `blast_dust_forms_a_rolling_ground_skirt_and_conserves_mass`, `repeated_blasts_and_nearby_dust_do_not_hijack_skirt_rings` | A stationary fire rises as a linked column matching across 15, 60 and 240 Hz without snowballing into a single top ball; a ground blast raises a rate-invariant central plume and closed four-quadrant low dust skirt while conserving mass; repeated blasts and nearby dust never hijack skirt rings. |
+| oxel-ground-render | `smoke_and_dust_edges_break_up_into_turbulent_billows` | Dense smoke and dust rims break into carved clefts and protruding sunlit/shaded billows instead of a smooth capsule or ball, with zero leak past 2.5× radius. |
+| oxel-lab | `blast_on_dry_ground_raises_a_rolling_dust_skirt` | Firing the Blast tool on dry ground raises a linked multi-quadrant rolling dust skirt wider than 8 m in saved air. |
 | oxel-ground-render | `traced_skylight_reaches_only_the_open_part_of_a_hollow` | Give one half of a level bed a 40% opening to the sky and the other a clear view. Check the ratio of indirect light with one filtered and eight unfiltered rays. The same sun must add the same light to both. |
 | oxel-ground-render | `traced_low_sun_keeps_shaded_slopes_cooler_and_porous_ground_backlit` | Under a low sun with ray tracing, a shaded slope tilted away from the sun must receive dimmer, bluer skylight than one tilted towards it, and porous ground viewed back-lit at a grazing angle must keep Oren-Nayar backscatter over Lambertian. |
+| oxel-ground-render | `grains_write_both_sides_of_the_contact_plane`, `loose_grains_cover_part_of_a_sole_at_contact` | Recover heights from the depth image of level gravel, sand, dirt and mud. Peaks and hollows must straddle the support plane. A thin sole just clear of the plane must show between the stones and disappear below them in both drawing paths. |
+| oxel-ground-render | `settled_snow_has_millimetre_relief_and_packs_flat` | Read the height of settled and pressed snow above the simulated surface. The first has about 1.8 mm RMS relief, the second less than half as much. Neither moves the mean bed by 0.5 mm. |
+| oxel-ground-render | `hollow_below_coarse_mesh_does_not_self_shadow_with_rays` | Render near gravel with signed relief depth and ray tracing on (1 and 8 samples). Deep hollows below the coarse ray-scene triangles must keep sky and sunlight instead of turning pitch black. |
 | oxel-ground-render | `distant_mountain_pines_do_not_flash_on_a_slow_pan`, `resident_mountain_pines_do_not_flash_on_a_slow_pan`, `a_wood_above_the_eye_stays_on_the_side_of_the_picture`, `distant_wood_keeps_windblown_tips_at_the_edge` | Pan by eighths of a pixel at 560 m. Compare the change in shade to a 64-sample reference in native and temporal modes on both sides of the forest streaming distance. Look up from a valley and count crowns at the edge of the frame. At 1.2 km, bend a tip across the side plane and turn away and back in both lighting paths. |
 | oxel-lab | `every_rock_and_prop_keeps_its_profile`, `every_floor_shape_keeps_its_profile` | Five orthographic views of every embedded shape and detail compare both spans and edges at the first visible distance (1.25 px), covered area (15%) and mean linear colour (0.06). Cutout leaves which fold away first are compared at the handover. The last cut of a cone or pebble must fit in 24 triangles. A log used to lose 46 pixels in width and signs lost their footing. |
 | oxel-lab | `every_species_keeps_its_crown_in_the_distance` | The same views, edges, covered area and colour for living crowns. Include young and full-grown trees in the open and in a wood. |
@@ -284,6 +291,7 @@ Run these with the simulation profile of nextest.
 | oxel-lab | `closing_either_prevents_the_first_save_or_waits_for_it`, `the_starting_wheel_loads_before_the_first_contact` | Closing during startup either prevents the slot from opening or waits for it. Also quit just after travelling and reopen each visited slot. Even with a cold shader cache the Linux process must return success within two seconds. |
 | oxel-chunks (disk), oxel-lab | `closing_during_verification_stops_between_pages`, `closing_during_open_never_replaces_the_existing_slot`, `closing_after_verification_still_publishes_the_last_write`, `closing_before_the_opening_slot_skips_first_contact` | Close during a cold read of a large existing Planet slot. Stop the opening scan within two seconds. Reopen the slot and verify the previous edits. A stop flag after opening cannot cancel any write. |
 | oxel-chunks (disk) | `a_clean_slot_probe_reads_only_the_header_and_marker` | Commit over 4 MiB to a local save slot, close it cleanly, and check that reopening's compatibility probe reads under 512 KiB instead of scanning every page. |
+| oxel-ground (store) | `parallel_store_open_matches_saved_ground_and_stops_on_close`, `opening_a_slot_loads_clouds_without_waiting_for_background_collection` | Reopen 49 inner, outer and distant saved tiles through batched reads, parallel decoding and deferred background reads for coarse outer tiles without generating each resident tile twice, checking bit-equal cells, rubble and overviews, clean interruption mid-open, and loading saved clouds without waiting for background history collection. |
 | oxel-ground | `a_live_print_sends_only_its_changed_cells` | One new tyre mark changes just its cell. A veil keeps the existing allocation and changes no shape. Removing a mark still clears the old shape. |
 | oxel-ground | `a_fresh_domain_restores_the_same_system_clocks` | Restore a fresh world before its first step. Saving again must keep the same bytes, including which systems have seen their inputs. |
 | oxel-ground (store) | `moving_contacts_repeat_in_time_then_yield_to_exact_texels`, `a_late_tile_keeps_only_newer_paint_until_the_next_revision` | Replay 60 km/h contacts sampled from 30, 60 and 144 Hz hosts on two viewers. Miss two samples on one. Require over 99% coverage, less than 0.25 mm mean relief error and exact agreement after repair. Keep newer paint while a preceding sample finishes. |
@@ -325,10 +333,57 @@ Run these with the simulation profile of nextest.
 | oxel-ground | `the_wind_sees_cooling_snow_even_without_a_saved_edit` | A whole sheet and its individual cells must give the wind the same cooled snow after twenty seconds out of view, even when no edits were saved. |
 | oxel-hydro | `retained_melt_stops_at_the_shrinking_capacity` | Compare ice, depth, retained water and heat with the full column just before and after the first drop. Cover both pore space and capillary retention. |
 | oxel-ground | `retained_melt_leaves_the_flow_graph_until_the_first_possible_drop`, `the_first_overflow_preempts_the_draw_order` | Warm and cold cells in one tile need no faces while every drop stays in the snow. Restore the tile before 4.25 s when the first cell spills. |
+| oxel-ground | `a_warming_snowpack_over_damp_soil_is_held_by_sampling`, `a_dry_tile_with_no_wet_neighbours_sleeps_after_slides_rest` | Retaining snow over damp equilibrium soil retires into heat sampling across 30, 60 and 144 Hz; dry tiles with no wet neighbours, pending bank checks or wake halos sleep once slides rest. |
 | oxel-ground | `retained_ice_and_liquid_follow_the_column_until_a_wheel_returns`, `a_distant_wheel_compresses_todays_snow` | At 30, 60 and 144 Hz check a mixed pack every second for 57 s. Allow 0.2 nm of water equivalent per cell and 2 nm of depth. Catch up before a returning contact or remote wheel changes it. |
 | oxel-ground | `a_new_sky_or_a_large_step_closes_the_old_heat_interval`, `a_checkpoint_preserves_the_draw_order_and_the_unbooked_tail` | End a warm interval under its original forcing. Restoring mid-round must keep the same stocks, contact surface and checkpoint bytes. |
 | oxel-ground (store) | `durable_snow_includes_the_tail_without_advancing_the_live_clock` | Write all heat through the barrier, leave the live simulation unchanged and recover all phases when reopening the slot. |
 | oxel-ground | `the_budget_is_flat_and_every_tile_gets_a_turn_at_every_tick_rate`, `service_resumes_in_order_after_removals_and_reload`, `heat_rows_cost_one_budget_and_book_both_sides_of_the_exchange` | Draw 1,024 times a second at 200 and 2,000 tiles. Each address occurs once per round, within four seconds. Compare elapsed heat, latent transfer and grouping into serial and parallel batches. |
+
+# The person and the clothes
+
+The [walker checks](../crates/oxel-walker/src/draw/asset.rs) read the shipped
+meshes. Enable the `draw` feature of `oxel-walker`.
+
+Scale references for this model include [upper lid hair counts](https://www.ncbi.nlm.nih.gov/books/NBK537278/),
+[lash diameter](https://pmc.ncbi.nlm.nih.gov/articles/PMC6833320/) and
+[NIOSH table 11](https://nap.nationalacademies.org/resource/11815/Anthrotech_report.pdf#page=29)
+for the distance between the angles of the jaw. The [pack fitting guide](https://www.osprey.com/my/en/fitting-learning/size-fit)
+shows where the padded straps meet the shoulder. The tolerances below are
+for this mesh, including the thickness of its padding and buckles.
+
+- `short_separate_lashes_on_each_upper_lid` checks both counts, widths and lengths
+  and rejects a strip across either eye.
+- `a_broad_jaw_with_a_clear_angle_and_chin` measures both sides at the angle of
+  the jaw and across the front of the chin. `skin_around_the_ears_and_jaw_has_no_open_edges`
+  welds texture seams and looks for missing faces at all three distances.
+- `the_mesh_was_made_around_the_skeleton` and
+  `a_person_stands_on_the_ground_and_faces_forward` check joint positions,
+  sole heights, stature, foot length, weights and triangle counts.
+- The [fitting checks](../crates/oxel-walker/src/draw/fitting.rs) bend the final
+  meshes. `the_harness_and_fasteners_follow_the_jacket` measures the distance
+  from each piece to jacket triangles while standing, running, crouching and
+  swimming. The first two commands below also check the driver seats. The
+  last draws those poses without the vehicle obscuring the harness. Add
+  `--base-body` to inspect the shoulders, elbows, hips and knees instead.
+  `OXEL_FITTING_MESH` can name another build of the outdoor model.
+- `the_reference_is_complete_and_wears_fitted_shorts` checks coverage at the
+  waist, thigh hems and exposed skin. `the_shoulders_elbows_hips_and_knees_keep_their_skin`
+  checks the distribution of local stretches on each side during those poses.
+  `the_reference_body_is_only_for_headless_pictures` checks that `--base-body`
+  is rejected outside `--headless`.
+- `dirt_follows_the_bending_cloth_at_picture_rates` compares deformed coat
+  anchors with the underlying vertices during a run and crouch.
+  [`mud_reprojects_with_the_cloth_at_picture_rates`](../crates/oxel-coat-render/tests/motion.rs)
+  measures the motion vectors of a muddy patch between two moving joints
+  on the GPU, including a camera cut, a second layer picking up mud and a
+  pose held for a second picture. Both tests cover 30, 60 and 144 Hz.
+
+```sh
+export OXEL_FITTING="$PWD/target/seats.json"
+cargo nextest run --profile sim --cargo-profile play --locked --offline -p oxel-lab --bin oxel-lab --run-ignored only clothes_fitting_poses
+cargo nextest run --profile sim --cargo-profile play --locked --offline -p oxel-walker --lib --features draw --success-output immediate draw::skin::fitting
+cargo run --profile play --locked --offline -p oxel-walker --features draw --example figure -- target/captures/seats --seats "$OXEL_FITTING"
+```
 
 # Driving guards
 
@@ -382,8 +437,12 @@ Run these with the simulation profile of nextest.
 | --- | --- | --- |
 | oxel-lab | `the_playground_opens_on_foot_at_every_station` | Every start is on foot, outside all the solids. All the models and their hulls load. Twelve boards can move. |
 | oxel-lab | `the_solids_agree_with_the_signs`, `the_stones_are_measured_from_centre_to_centre` | Clear width and headroom, even beside the signs. Six ramp angles and the 1.33 m spacing between staggered stones. |
-| oxel-lab | `the_run_ups_are_level_and_use_the_ground_on_the_sign` | Real soils before the ramps. |
-| oxel-lab | `a_walker_goes_up_over_a_landing_and_down_the_other_flight` | Climb and descend the garden stairs without falling. |
+| oxel-lab | `the_run_ups_are_level_and_use_the_ground_on_the_sign`, `the_slippery_patch_has_its_own_friction_under_a_boot` | Real soils before the ramps and the surface friction passed on to the walker. |
+| oxel-props | `a_box_keeps_the_height_of_its_underside` | The surface known to boots also has the right underside for a head to pass below. |
+| oxel-lab | `a_walker_goes_up_over_a_landing_and_down_the_other_flight`, `somebody_walking_towards_a_low_beam_stoops_in_time`, `under_a_ceiling_the_head_stays_low_until_it_is_clear` | Climb and descend the garden stairs, stoop without a key at 1.65 m, release Q inside a 1.38 m tunnel and stand up outside. |
+| oxel-lab | `space_and_a_step_forward_mount_a_waist_high_ledge` | One jump against a 0.95 m ledge puts both feet on top. |
+| oxel-walker | `a_hand_and_the_ledge_get_opposite_impulses`, `hands_need_a_free_palm_and_a_lip_in_reach` | Account for support before the first boot lands at 30, 60 and 144 Hz. No hand force when both hands are occupied, the surface is slick or the wall too high. |
+| oxel-camera, oxel-lab | `a_thin_overhead_bar_does_not_pull_in_the_camera_while_walls_and_roofs_do`, `the_chase_camera_ignores_the_clearance_bar_and_respects_walls_and_roofs` | Walk on foot and drive under the 2.03 m clearance bar (and a vehicle gantry) without pulling the chase camera in, while keeping the eye on the player's side of a wall and clear under a tunnel roof with elapsed-time easing at 30, 60 and 144 Hz. |
 
 ## Wind and water
 
@@ -482,6 +541,8 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-ground | `a_distant_pool_can_rest_at_an_invisible_turn` | A half-millimetre lean still runs nearby and rests at 40 m after the same elapsed time at two step sizes. A centimetre rise keeps running. Depth and horizontal momentum stay in each column. |
 | oxel-ground | `landing_on_dry_sand_does_not_pump_the_aquifer`, `a_cut_into_the_water_table_seeps_at_the_rate_of_sand` | Drop a pickup nose first at 14 m/s onto a beach 985 mm above the water table. A rut should stay dry. Cut 20 mm below the table and check the first inflow against the conductivity of clean sand. Both conserve water at 30, 60 and 144 Hz. |
 | oxel-ground | `a_boot_with_no_measured_sinkage_still_presses_sand` | Apply the pressure of a rider’s boot with no prescribed penetration. It must still leave a print. |
+| oxel-ground | `follow_films_matches_edge_scan_across_seams_and_walls` | Compares bit-mask film propagation across open seams and walled boxes against a direct edge scan. |
+| oxel-ground | `trace_rolling_waits_for_a_tenth_millimetre_before_asking_the_bank` | Sub-0.1 mm bed-load scour accumulates across steps and LOD changes, queues fine-indexed `Bank::judge` checks at the same elapsed time at 30, 60 and 144 Hz (scaling with `far` away from players and vehicles) without waking standing cohesive banks or sub-repose sand, and disturbs loose lips above repose directly. |
 | oxel-ground-render | `saturated_sand_keeps_one_sheen_across_its_grains` | Look across clean sand with full pores and a water table 12 cm below. At two distances check the spread of roughness and the absence of a free surface. |
 | oxel-ground-render | `dry_triangles_do_not_make_a_second_wet_edge` | Check an oblique sand bank for glossy dry triangles and a second layer of gloss under water. `beach_wet_band_stays_dark_and_dries_over_time` checks the film left by a receding wave. |
 | oxel-ground-render | `rain_fills_the_road_texture_before_it_mirrors` | Compare a 55 µm film, half a millimetre and a full millimetre of rain on asphalt. Water in the gaps between grains must leave the wet road visible. |
@@ -523,6 +584,7 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 - `oxel-lab` → `telemetry_keeps_the_tail_across_graph_wraps_and_discards_late_answers_after_reset` and `telemetry_uses_strict_budgets_and_matches_only_the_same_picture` check uneven step counts, percentiles, 1% low, strict time limits and late GPU results. `oxel-ground-render` → `live_gpu_time_spans_overlapping_passes_and_ignores_the_tail` checks the card's span when passes overlap and the readback has space left.
 - `oxel-systems` → `road_speed_matches_each_uneven_frame_at_any_step_rate`, `a_single_late_step_at_road_speed_never_exhausts_poses_at_60_or_240_hz`, `resuming_after_a_window_stall_never_freezes_at_zero_blend`, `bridging_a_post_stall_snap_keeps_the_driving_reserve` and `watch_read_at_before_speed_change_never_panics` check uneven display intervals at 60–100 km/h, single 42.43 ms late steps at 60 and 240 Hz, overloaded slow motion, zero idle reserve and post-stall resumption.
 - `oxel-camera` → `following_a_moving_pickup_does_not_surge_on_uneven_frames` checks linear-aim integration on uneven frames at 60–100 km/h.
+- `oxel-ground-render` → `prepared_ray_style_matches_synchronous_switch`, `no_pipeline_is_made_on_the_draw_thread_after_load`, and `oxel-lab` → `every_look_builds_without_a_graphics_card`, `live_stage_builds_no_pipelines_on_draw_thread_after_load` check that background-compiled ray, shelter, actor and `oxel-path` diffuse-bounce pipelines match the synchronous switch and that zero render or compute pipelines are created on the drawing thread after loading finishes (across first draws, resizes, resets, temporal upscaling, undergrowth, distant wood streaming, feature toggles, look switches and all bounce modes).
 
 ## Animal calls
 
@@ -544,13 +606,20 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 
 - `distant_soft_tyres_carry_the_axle_load_past_the_crown` in `oxel-vehicle --test traffic` checks the rolling radius at 30, 60 and 144 Hz. The tyre used to stop compressing at the 30 mm tread crown even when the axle load called for 46 mm.
 
+### Shared rut-wall contact width
+
+- `shared_rut_width_is_continuous_in_load_share` in `oxel-vehicle --lib` and `rut::grazing_second_rut_wall_does_not_halve_contact_width` in `oxel-vehicle --test pickup` check that opposing rut-wall contacts partition tread width continuously by normal-load share instead of halving the dominant patch's width when a grazing second contact appears.
+
+### Shear-driven remoulding of saturated mud
+
+- `contact::tests::shear_remoulding_is_zero_at_rest_rate_invariant_and_continuous`, `contact::rut_tests::standing_wheel_on_saturated_mud_liquefies_nothing_while_shearing_remoulds`, `contact::rut_tests::thin_saturated_mud_keeps_whole_column_momentum_across_rates` and `contact::rut_tests::deep_creeping_saturated_mud_keeps_speed_and_books_momentum` in `oxel-ground --lib` check that saturated mud remoulds only under active shear (slip, lateral scrub and sinkage) towards the cell-averaged Prandtl undrained failure-zone depth (`c.width / sqrt(2)`, Prandtl 1920; Terzaghi 1943, section 46) over the soil's shear deformation modulus `K` (`shear_length`, Xue et al. 2022), leaves intact mud undisturbed at rest, keeps whole-column momentum on thin covers without amplifying speed on creeping deep columns, is invariant to substepping, and conserves mineral volume.
+- `driving::mud_trucks::a_bogged_pickup_agrees_across_rates` (GrunclePug/oxel#128) verifies the bogged pickup across starts `0`, `1e-12`, `-CELL/3` and `+CELL/3` within 0.4 m at 30, 60 and 144 Hz. `driving::mud_trucks::pickup_lug_climb_agrees_across_rates` (GrunclePug/oxel#120) verifies the 3-start median open-lug pickup climb within 5% across all three rates, and `six_driven_wheels_pull_through_on_all_terrain_tyres` verifies the 3-start median aired-down six-wheeler climb within 5% (with every start climbing).
+
 ### Low range in saturated mud
 
 - `cargo test -p oxel-vehicle --test traffic low_range_` compares the fuel used with the loose-ground throttle cut fitted and removed. Off, Some and Full must all let the tread clear with the reduction engaged. Full must still intervene in high range. `low_range_keeps_the_selected_countersteer` catches the throttle override accidentally switching off steering correction during a slide. Run both solvers at 30, 60 and 144 Hz.
-- `cargo test -p oxel-ground --test world mud_trucks -- --nocapture` puts both trucks on 0.8 m of saturated mud with all axles driven and locked. They wait one second on the brakes in low range with full help. On a 14% grade they get eight seconds at full throttle. With all-terrain tyres only the six-wheeler should climb. Fit open mud treads and both should climb. On the flat they get three seconds at 35% throttle on mud tyres under 0.55 m of standing water. Each drive starts on a fresh bed. Compare distances at 30 and 144 Hz with 60 Hz to 5% while moving, with the two pickup exceptions below. Measure the last two seconds separately to catch a truck that starts well and then stalls.
+- `cargo test -p oxel-ground --test world mud_trucks -- --nocapture` puts both trucks on 0.8 m of saturated mud with all axles driven and locked. They wait one second on the brakes in low range with full help. On a 14% grade they get eight seconds at full throttle. With all-terrain tyres only the six-wheeler should climb. Fit open mud treads and both should climb. On the flat they get three seconds at 35% throttle on mud tyres under 0.55 m of standing water. Each drive starts on a fresh bed. Compare distances at 30 and 144 Hz with 60 Hz to 5% while moving (3-start cell-phase median for climbs sensitive to starting-rut breakout) and 0.4 m when bogged across `0`, `1e-12` and `±CELL/3` starts. Measure the last two seconds separately to catch a truck that starts well and then stalls.
 - Turn on **air down for mud** in the six-wheeler’s tuning menu. Switch it off for the road. `airing_down_preserves_the_road_setup` checks all six tyres and restores a custom front pressure. The [6×6 technical sheet](https://www.scribd.com/document/428708740/Mercedes-G63-6x6) gives 0.5 bar on sand, 1.8 bar on road and a 1 m ford. [Ford](https://media.ford.com/content/dam/fordmedia/img/Ranger-e-Brochure-Ford%20Middle%20East%20Q1%202020.pdf#page=7) quotes 0.8 m at 7 km/h for the high-riding pickup. Its [off-road guide](https://www.me.ford.com/en/bhr/ownersite/discover-your-ford/everest/get-up-and-go-off-roading/) describes airing down and allowing slip to clear mud. The pressure in mud, spring rate and grade are simulation estimates. The ford ratings describe water over firm footing.
-- [Known gap #128](https://github.com/GrunclePug/oxel/issues/128). The bogged pickup rides 1.2 to 3.2 m on mud that its wheels liquefy, and how far depends on rounding. The ordinary check only asks that it makes no real headway. Run `cargo test -p oxel-ground --test world a_bogged_pickup_agrees_across_rates -- --ignored --nocapture` for the outstanding comparison within 0.4 m.
-- [Known gap #120](https://github.com/GrunclePug/oxel/issues/120). The pickup climbs on mud tyres at every rate. Its median distance from three starts spaced one third of a cell apart was 22.90, 26.76 and 26.77 m at 30, 60 and 144 Hz. Swept-area pass counting gave 22.68, 26.61 and 26.42 m. The ordinary check requires sustained progress at each rate. Run `cargo test -p oxel-ground --test world pickup_lug_climb_agrees_across_rates -- --ignored --nocapture` for the outstanding 5% comparison.
 
 # Wheels on hard edges and wheel stops
 
@@ -582,3 +651,7 @@ and independent tyre/rim clearance against the authored concrete profile.
 - Ignored sweep `maps::grounds::contact::table` (`--run-ignored only`) tests
   pickup, buggy and motorcycle × all six Grounds wheel stops, step, loose/pinched
   solids, flooded strip and Lake slip/bank × 5–100 km/h × 30/60/144 Hz.
+
+# Panel knocks isolated from tyre impulses
+
+- `solid::tests::body_solid_impulse_excludes_wheel_hits_while_total_keeps_both` and `debris::solid_tests::simultaneous_wheel_strikes_leave_body_solid_impulse_unchanged` in `oxel-ground --lib`, plus `sound::contacts::tests::wheel_impulses_do_not_change_panel_knocks_or_stone_mass` in `oxel-lab`, guard GrunclePug/oxel#100: `Diagnostics::body_solid_impulse_ns` records sprung-body debris recoil separately from total `solid_impulse_ns`, so simultaneous wheel hits in any direction leave panel knock sound and inferred stone mass unchanged while total recoil and vehicle momentum keep both contributions.

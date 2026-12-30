@@ -186,32 +186,50 @@ impl Store {
     }
 
     pub(super) fn wake(&mut self, key: Key) -> Option<Tile> {
+        match self.wake_plan(key) {
+            Wake::None => None,
+            Wake::Ready(tile) => Some(tile),
+            Wake::Preview(page) => {
+                let archive = self.overview(key, &page).preview(&self.writer.site, key);
+                self.set_preview_initial(key, archive.clone());
+                Some(Tile {
+                    archive: Some(archive),
+                    page,
+                    reliefs: Default::default(),
+                    fine: None,
+                    prints: None,
+                })
+            }
+        }
+    }
+
+    pub(super) fn wake_plan(&mut self, key: Key) -> Wake {
         let ahead = self.reads.preview.remove(&key);
 
         if let Some(tile) = self.held.remove(&key) {
-            return Some(tile);
+            return Wake::Ready(tile);
         }
         if let Some(t) = self.staged.get(&key) {
-            return Some(t.clone());
+            return Wake::Ready(t.clone());
         }
         let page = self.far.get(key);
         if page.is_none() && !self.scuffs.contains(&key) {
-            return None;
+            return Wake::None;
         }
         {
             let state = self.writer.state.lock().expect("store lock");
             if let Some(t) = state.pending.get(&key) {
-                return Some(t.clone());
+                return Wake::Ready(t.clone());
             }
             if let Some((_, t)) = state.recent.iter().find(|(k, _)| *k == key) {
-                return Some(t.clone());
+                return Wake::Ready(t.clone());
             }
         }
-        let mut request = if let Some(request) = ahead {
+        let request = if let Some(request) = ahead {
             if let Some(Ok(tile)) = request.reply.get() {
                 self.stats.prefetched += 1;
                 self.stats.completed += 1;
-                return Some(tile.clone());
+                return Wake::Ready(tile.clone());
             }
             request
         } else {
@@ -220,22 +238,46 @@ impl Store {
             self.stats.requests += 1;
             request
         };
-        let Some(page) = page else {
+        let Some(page) = page.cloned() else {
             // The generated terrain is already exact. Only the mark is in flight.
             self.reads.active.insert(key, request);
-            return None;
+            return Wake::None;
         };
-        let archive = self.overview(key, page).preview(&self.writer.site, key);
-        request.initial = Some(archive.clone());
+        // Ensure the overview is resolved before handing the page to parallel preview workers.
+        let _ = self.overview(key, &page);
         self.reads.active.insert(key, request);
-        Some(Tile {
-            archive: Some(archive),
-            page: page.clone(),
-            reliefs: Default::default(),
-            fine: None,
-            prints: None,
-        })
+        Wake::Preview(page)
     }
+
+    pub(super) fn set_preview_initial(&mut self, key: Key, initial: Arc<Archive>) {
+        if let Some(request) = self.reads.active.get_mut(&key) {
+            request.initial = Some(initial);
+        }
+    }
+
+    pub(super) fn defer_attach(
+        &mut self,
+        key: Key,
+        initial: Option<Arc<Archive>>,
+        weather_joined: bool,
+    ) {
+        let mut request = Read {
+            sent: false,
+            weather_joined,
+            replaced: CellMask::default(),
+            initial,
+            reply: Arc::default(),
+        };
+        request.offer(key, self.reads.tx.as_ref().expect("reader running"));
+        self.reads.active.insert(key, request);
+        self.stats.requests += 1;
+    }
+}
+
+pub(super) enum Wake {
+    None,
+    Ready(Tile),
+    Preview(far::Page),
 }
 
 impl Atlas {

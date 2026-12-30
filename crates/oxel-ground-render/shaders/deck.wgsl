@@ -445,21 +445,27 @@ fn shroud_on(p:vec3f, up:vec3f)->vec3f {
             axis=normalize(mix(up,bank_up(ray,t),along));
         }
     }
-    let bank=bank_column(point,axis);
+    let bank=bank_column(point,axis,1.);
     let cover=bank_remainder(bank.x,weight,bank_cut(bank.y)*bank_share(ray));
     return vec3f(there*cover,bank.yz);
 }
+/// Anti-aliasing weight for a bank noise octave of lattice size `size`
+/// at sample footprint `pixel`. Fades out above Nyquist so fine octaves
+/// do not alias into stippled dots at half resolution.
+fn bank_octave_weight(size:f32, pixel:f32)->f32 {
+    return smoothstep(2.2*pixel,5.0*pixel,size);
+}
 /// Cover, reflection, top in metres and sunlight relative to a level deck.
-fn bank_column(p:vec3f, up:vec3f)->vec4f {
+fn bank_column(p:vec3f, up:vec3f, sample_scale:f32)->vec4f {
     let far=distance(p,frame.eye.xyz);
     let q=rotate_frame(up,vec4f(-frame.planet.xyz,frame.planet.w));
     let at=shroud_place(q);
     let some=mix(textureSampleLevel(cloud_shroud,pack_sampler,at,0,0.),
         textureSampleLevel(cloud_shroud,pack_sampler,at,1,0.),frame.deck[12].w);
-    // Project a pixel onto the layer. At the limb the same pixel sees
+    // Project a sample onto the layer. At the limb the same sample sees
     // many more clouds. Unresolved cells contribute their mean cover.
     let down=max(abs(dot(normalize(frame.eye.xyz-p),up)),0.08);
-    let pixel=0.89*frame.focus.w*frame.viewport.w*far/sqrt(down);
+    let pixel=0.89*sample_scale*frame.focus.w*frame.viewport.w*far/sqrt(down);
     let flow=mix(textureSampleLevel(cloud_shroud,pack_sampler,at,2,0.).ba,
         textureSampleLevel(cloud_shroud,pack_sampler,at,3,0.).ba,frame.deck[12].w)*80.-40.;
     let east=vec3f(-q.y,q.x,0.)/max(length(q.xy),1e-4);
@@ -492,13 +498,13 @@ fn bank_column(p:vec3f, up:vec3f)->vec4f {
     var slope=0.;
     let first=3.4e4;
     let amount=mix(mix(0.10,0.38,broken),0.55,groups);
-    let fall=mix(mix(0.56,0.85,broken),0.79,groups);
+    let fall=mix(mix(0.54,0.72,broken),0.66,groups);
     var size=first;
     var weight=amount;
     var bend=vec3f(0.);
     var fine=0.;
     for(var i=0;i<7;i++) {
-        let shows=smoothstep(1.1*pixel,2.8*pixel,size);
+        let shows=bank_octave_weight(size,pixel);
         if shows<=0. { break; }
         let place=q*(frame.globe.x/(32.*size))+vec3f(0.37,0.11,0.73)*f32(i)+bend;
         // A short average along the actual flow stretches the wet
@@ -555,7 +561,7 @@ fn bank_column(p:vec3f, up:vec3f)->vec4f {
         size=first*0.43*0.43;
         weight=amount*fall*fall;
         for(var k=2;k<5;k++) {
-            let shows=smoothstep(1.1*pixel,2.8*pixel,size);
+            let shows=bank_octave_weight(size,pixel);
             if shows<=0. { break; }
             let place=q*(frame.globe.x/(32.*size))+vec3f(0.37,0.11,0.73)*f32(k)+bend;
             let step=across/(32.*size);
@@ -590,9 +596,8 @@ fn bank_column(p:vec3f, up:vec3f)->vec4f {
         direct=(1.-shadow)*clamp(cosine/max(elevation,0.08),0.,2.);
         let gain=1.8*(cosine-elevation)-0.32*slope;
         let face=1.+0.58*gain*inverseSqrt(1.+gain*gain);
-        let foot=mix(0.46,1.,smoothstep(-0.38,1.42,over));
         let beam=1.-0.62*shadow;
-        light=mix(light,face*foot*beam,groups*smoothstep(0.,0.04,elevation));
+        light=mix(light,face*beam,groups*smoothstep(0.,0.04,elevation));
     }
     // Two streams, as in Stephens 1978.
     let thin=mix(1.,smoothstep(-blur,0.45,over),groups);

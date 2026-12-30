@@ -153,6 +153,30 @@ pub fn sides(points: &[[f64; 3]]) -> Vec<Side> {
             ]
         };
         let [low, high] = span(0);
+        // A box has a useful underside as well as a top. Keep the full
+        // thickness of a step or a lintel, and make it a single piece.
+        if corners.len() == 4 && hull.points().len() == 8 {
+            let [left, right] = span(1);
+            let depth = hull
+                .points()
+                .iter()
+                .map(|p| (at - DVec3::from_array(p.to_array())).dot(out))
+                .fold(0., f64::max);
+            let corner = |v: f64, a: f64, b: f64| (v - a).abs().min((v - b).abs()) < 1e-7;
+            if hull.points().iter().all(|p| {
+                let p = DVec3::from_array(p.to_array());
+                let [x, z] = flat(p);
+                corner(x, low, high)
+                    && corner(z, left, right)
+                    && corner((at - p).dot(out), 0., depth)
+            }) {
+                return Some(Side {
+                    at,
+                    turn,
+                    boxes: vec![[[low, -depth, left], [high, 0., right]]],
+                });
+            }
+        }
         let step = (high - low) / f64::from(STRIPS);
         let strip = |i: u32| {
             let from = low + step * f64::from(i);
@@ -176,4 +200,28 @@ pub fn sides(points: &[[f64; 3]]) -> Vec<Side> {
         })
     };
     (0..hull.faces().len()).filter_map(side).collect()
+}
+
+#[test]
+fn a_box_keeps_the_height_of_its_underside() {
+    let points = [
+        [-1., 1.38, -0.06],
+        [-1., 1.38, 0.06],
+        [-1., 1.5, -0.06],
+        [-1., 1.5, 0.06],
+        [1., 1.38, -0.06],
+        [1., 1.38, 0.06],
+        [1., 1.5, -0.06],
+        [1., 1.5, 0.06],
+    ];
+    let top = sides(&points)
+        .into_iter()
+        .find(|s| (s.turn * DVec3::Y).y > 0.99)
+        .unwrap();
+    let low = top
+        .boxes
+        .iter()
+        .map(|[lo, _]| top.at.y + lo[1])
+        .fold(f64::INFINITY, f64::min);
+    assert!((low - 1.38).abs() < 1e-6, "underside at {low} m");
 }

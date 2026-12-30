@@ -38,7 +38,6 @@ WEAR = {
     "gloves": "gloves01_cc0/clothes/toigo_gloves_short/toigo_gloves_short.mhclo",
     "eyes": "makehuman_system_assets_cc0/eyes/low-poly/low-poly.mhclo",
     "brows": "makehuman_system_assets_cc0/eyebrows/eyebrow010/eyebrow010.mhclo",
-    "lashes": "makehuman_system_assets_cc0/eyelashes/eyelashes02/eyelashes02.mhclo",
 }
 SKIN = "skins02_cc0/skins/jartur69_middleage_slavic_male_with_genitals_and_beard/jartur69_middleage_slavic_male_with_genitals_and_beard.mhmat"
 EYES = "makehuman_system_assets_cc0/eyes/materials/brownlight_eye.png"
@@ -110,7 +109,7 @@ rig = HumanService.add_builtin_rig(body, "game_engine")
 HumanService.set_character_skin(f"{PACKS}/{SKIN}", body, skin_type="MAKESKIN")
 worn = {}
 for name, path in WEAR.items():
-    kind = {"eyes": "Eyes", "brows": "Eyebrows", "lashes": "Eyelashes"}.get(name, "Clothes")
+    kind = {"eyes": "Eyes", "brows": "Eyebrows"}.get(name, "Clothes")
     worn[name] = HumanService.add_mhclo_asset(f"{PACKS}/{path}", body, asset_type=kind, subdiv_levels=0)
     worn[name].name = name
 worn["body"] = body

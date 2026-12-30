@@ -43,3 +43,8 @@ retries = 3
 [[profile.sim.overrides]]
 filter = "package(oxel-ground-render)"
 threads-required = 2
+
+# These hold 3.5 GB each while they compare moving pictures.
+[[profile.sim.overrides]]
+filter = "package(oxel-coat-render) & binary(motion)"
+threads-required = 4

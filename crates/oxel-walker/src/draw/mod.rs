@@ -19,15 +19,16 @@ use asset::{Asset, Kind, Mesh, Point};
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, DVec3, Mat4, Vec3};
 use oxel_ground::Location;
+use oxel_ground_render::skin::{Anchor, Screw};
 use oxel_ground_render::{
     Actors, Ball, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, SAMPLES, Scene,
     View, Visibility, camera::FAR, checked,
 };
-use skin::{HELD, PALETTE, Screw};
+use skin::{HELD, PALETTE};
 use std::collections::HashMap;
 use wgpu::{util::DeviceExt, *};
 
-/// Who made the parts of the two models, and under which licences. A game that
+/// Who made the parts of the models, and under which licences. A game that
 /// shows a person has to say so.
 pub const CREDIT: &str = include_str!("../../assets/ATTRIBUTION.md");
 
@@ -62,6 +63,8 @@ pub struct Segment {
     pub corners: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub triangles: Vec<[u32; 3]>,
+    /// For drawing on the moving surface, one per corner.
+    pub anchors: Vec<Anchor>,
 }
 
 fn bucket(joint: usize) -> usize {
@@ -97,7 +100,22 @@ fn bucket(joint: usize) -> usize {
 
 /// Extract the 15 bone-local anatomical segments of the default person mesh for surface coats.
 pub fn segments() -> Result<Vec<Segment>> {
-    let asset = Asset::read(asset::PERSON)?;
+    split_segments(false)
+}
+
+/// The coat has its own texture coordinates. Use the same surface and weights
+/// as the close picture, including the helpers that twist a sleeve.
+pub fn coat_segments() -> Result<Vec<Segment>> {
+    split_segments(true)
+}
+
+/// The palette of the displayed pose, in coordinates relative to its place.
+pub fn coat_joints(pose: &Pose) -> [Screw; PALETTE] {
+    skin::palette(pose, None, &PERSON.heads.map(|p| p.map(|v| v as f32)))
+}
+
+fn split_segments(fine: bool) -> Result<Vec<Segment>> {
+    let asset = Asset::geometry(asset::PERSON)?;
     let mut out: Vec<Segment> = SEGMENTS
         .iter()
         .enumerate()
@@ -108,11 +126,13 @@ pub fn segments() -> Result<Vec<Segment>> {
             corners: vec![],
             normals: vec![],
             triangles: vec![],
+            anchors: vec![],
         })
         .collect();
     let mut maps: Vec<HashMap<u32, u32>> = (0..SEGMENTS.len()).map(|_| HashMap::new()).collect();
     let scale = 1. / f32::from(i16::MAX);
-    for part in &asset.middle.parts {
+    let mesh = if fine { &asset.near } else { &asset.middle };
+    for part in &mesh.parts {
         if !matches!(part.kind, Kind::Body | Kind::Head) {
             continue;
         }
@@ -156,6 +176,9 @@ pub fn segments() -> Result<Vec<Segment>> {
                     )
                     .normalize_or(Vec3::Y);
                     let idx = seg.corners.len() as u32;
+                    if fine {
+                        seg.anchors.push(skin::anchor(*pt, &asset.heads));
+                    }
                     seg.corners.push(pos);
                     seg.normals.push(n.to_array());
                     idx
@@ -266,6 +289,7 @@ impl Shown {
     }
 }
 
+#[derive(Clone)]
 struct Pipelines {
     solid: RenderPipeline,
     solid_gbuf: RenderPipeline,
@@ -300,6 +324,7 @@ struct Wardrobe {
 }
 
 /// What all outfits share: the weaves, and how they and the coats are read.
+#[derive(Clone)]
 struct Cloth {
     weaves: TextureView,
     sampler: Sampler,
@@ -413,6 +438,39 @@ impl Figure {
             crate::footing::sole(true, true);
         });
         Self::from_glb(gpu, &[asset::PERSON, asset::SUIT])
+    }
+
+    /// The reference body in fitted shorts, for validation pictures only.
+    /// Loading it separately keeps it out of the regular wardrobe on the GPU.
+    pub fn base_body(gpu: &Gpu) -> Result<Self> {
+        Self::from_glb(gpu, &[asset::BODY])
+    }
+
+    /// Empty copy sharing this figure's bind-group layout so a background thread
+    /// can compile pipelines that [`Self::follow_style`] can adopt directly.
+    pub fn bare_like(&self, gpu: &Gpu) -> Self {
+        let d = &gpu.device;
+        Self {
+            outfits: Vec::new(),
+            layout: self.layout.clone(),
+            cloth: self.cloth.clone(),
+            people: buffer(d, 1),
+            prev_people: buffer(d, 1),
+            before: [HashMap::new(), HashMap::new()],
+            room: 1,
+            look: None,
+            looks: Vec::new(),
+            shown: Vec::new(),
+            sent: [Vec::new(), Vec::new()],
+        }
+    }
+
+    /// Adopt pipelines compiled on [`Self::bare_like`] without recompiling.
+    pub fn follow_style(&mut self, model: &Self) {
+        self.look = model.look.clone();
+        for wear in &mut self.outfits {
+            wear.skin = None;
+        }
     }
 
     /// Other people on the same bones, in the layout that
@@ -577,7 +635,13 @@ impl Actors for Figure {
             }
         }
         let d = &kit.gpu.device;
-        let code = [kit.prelude, include_str!("figure.wgsl"), &skin::shape()].join("\n");
+        let code = [
+            kit.prelude,
+            oxel_ground_render::skin::WGSL,
+            include_str!("figure.wgsl"),
+            &skin::shape(),
+        ]
+        .join("\n");
         let module = checked(kit.gpu, "People", || Gpu::shader(d, "People", &[&code]))?;
         let points = [Some(VertexBufferLayout {
             array_stride: size_of::<Point>() as u64,

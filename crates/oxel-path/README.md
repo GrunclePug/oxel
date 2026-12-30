@@ -90,6 +90,10 @@ in the five solar bits as `sqrt(sun / 3)`. This keeps roughness within 1/128
 for the filter. Both paths apply the opening to diffuse indirect light alone,
 after spatial filtering if used. Optional `Sources::sky_scale`, `sky_along`
 and `sky_up` give the hemispherical dipole of the sky relative to `View::diffuse / pi`.
+A material shader may also define `fn ground_underside(hit: RayIntersection) -> bool`
+(checking `!hit.front_face` on coarse ground triangles) so rays starting in a relief
+hollow or deep print below the coarse mesh step past its underside without
+self-shadowing or skipping closer actors.
 Raw draws carry world normals in xyz. For `Bounce::filtered` without
 direct light, w keeps the simpler signed `actor + share / 2` convention,
 where share is a fraction.

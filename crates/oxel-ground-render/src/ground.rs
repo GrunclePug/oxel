@@ -5,7 +5,7 @@ mod spill;
 use super::gpu::*;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2, Vec3, Vec4};
-use oxel_ground::{Mesh, Piece, QUADS, Vertex};
+use oxel_ground::{Mesh, POSTS, Piece, QUADS, Vertex};
 use std::ops::Range;
 use wgpu::*;
 
@@ -165,6 +165,15 @@ impl View {
         })
     }
 }
+/// A fragment can move either way within the relief. Include pieces that reach
+/// the eye's sphere even if their centre lies outside it.
+pub(crate) fn in_reach(p: &Piece, eye: Vec3, reach: f32) -> bool {
+    let side = QUADS as f32 * p.step;
+    let [x, z] = p.corner;
+    let low = Vec3::new(x, p.reach[0] - MORE, z);
+    let high = Vec3::new(x + side, p.reach[1] + MORE, z + side);
+    eye.distance_squared(eye.clamp(low, high)) < reach * reach
+}
 /// Since the mesh was made snow may have fallen, and waves ride on its water [m].
 const MORE: f32 = 3.;
 /// How far from its place light finds a point under water that lies as deep as that, at
@@ -222,7 +231,19 @@ pub(crate) struct Ground {
     picked: Vec<u32>,
     /// Per-slot wetness bit for conservative LOD-morph parent checks.
     wet_slots: Vec<bool>,
+    /// Per-slot loose soil or snow bit so bare rock keeps hardware per-sample MSAA depth.
+    relief_slots: Vec<bool>,
     spills: spill::Spills,
+}
+
+fn slot_has_relief(vertices: &[Vertex], slot: usize) -> bool {
+    let first = slot * POSTS;
+    let Some(chunk) = vertices.get(first..first + POSTS) else {
+        return false;
+    };
+    chunk
+        .iter()
+        .any(|v| v.soil.iter().any(|&s| s > 0.) || v.snow > 0. || v.coverage[1] > 0)
 }
 
 impl Ground {
@@ -258,6 +279,7 @@ impl Ground {
             room: Vec::new(),
             picked: Vec::new(),
             wet_slots: Vec::new(),
+            relief_slots: Vec::new(),
             spills: spill::Spills::default(),
         }
     }
@@ -285,15 +307,30 @@ impl Ground {
                 );
             }
             self.posts.write(gpu, vertex_bytes(&mesh.vertices));
+            let slots = mesh.vertices.len() / POSTS;
+            self.relief_slots.clear();
+            self.relief_slots
+                .extend((0..slots).map(|slot| slot_has_relief(&mesh.vertices, slot)));
             return MeshUpload {
                 vertices: mesh.vertices.len(),
                 writes: 1,
             };
         }
+        let slots = mesh.vertices.len() / POSTS;
+        if self.relief_slots.len() != slots {
+            self.relief_slots.resize(slots, false);
+        }
         let mut ranges = mesh.changed.iter().cloned().peekable();
         while let Some(mut span) = ranges.next() {
             while let Some(next) = ranges.next_if(|r| r.start <= span.end + GAP) {
                 span.end = next.end;
+            }
+            if !span.is_empty() && slots > 0 {
+                let first = span.start / POSTS;
+                let last = ((span.end - 1) / POSTS).min(slots - 1);
+                for (offset, has) in self.relief_slots[first..=last].iter_mut().enumerate() {
+                    *has = slot_has_relief(&mesh.vertices, first + offset);
+                }
             }
             stats.vertices += span.len();
             stats.writes += 1;
@@ -317,6 +354,30 @@ impl Ground {
     /// the list. They keep their order, the finest first.
     pub fn see(&mut self, pieces: &[Piece], view: View, which: impl Fn(usize) -> bool) -> Seen {
         self.pick(pieces, |i, p| which(i) && view.shows(p, 0.), |p| p.quarters)
+    }
+    /// Partition visible pieces into those that write relief depth and those that keep
+    /// hardware per-sample triangle depth.
+    pub fn see_relief(
+        &mut self,
+        pieces: &[Piece],
+        view: View,
+        need: impl Fn(&Piece, bool) -> bool,
+    ) -> [Seen; 2] {
+        let relief = std::mem::take(&mut self.relief_slots);
+        let has = |p: &Piece| {
+            relief.get(p.slot as usize).copied().unwrap_or(false)
+                || p.parent
+                    .is_some_and(|(slot, _)| relief.get(slot as usize).copied().unwrap_or(false))
+        };
+        let pair = [true, false].map(|with| {
+            self.pick(
+                pieces,
+                |_, p| need(p, has(p)) == with && view.shows(p, 0.),
+                |p| p.quarters,
+            )
+        });
+        self.relief_slots = relief;
+        pair
     }
     /// Only the visible quarters of pieces that carry water or morph into a wet parent.
     pub fn see_wet(&mut self, pieces: &[Piece], view: View) -> Seen {

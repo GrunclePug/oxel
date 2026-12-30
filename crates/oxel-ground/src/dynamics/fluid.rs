@@ -167,6 +167,8 @@ struct Block {
     /// Whether it takes part in this tick, and whether that is new.
     runs: bool,
     joins: bool,
+    /// A pending `Bank::judge` entry still refers to this tile.
+    pending: bool,
     cells: Vec<(usize, Option<Water>)>,
     loads: Vec<(usize, Cargo)>,
     relief: Option<Arc<Relief>>,
@@ -178,6 +180,9 @@ struct Block {
     /// Allocated only where grains travel along the bed.
     sand: Vec<MovingSand>,
     moved: CellMask,
+    disturbed: CellMask,
+    checked: CellMask,
+    asked: CellMask,
     rolls: bool,
 }
 
@@ -311,6 +316,10 @@ fn press(presses: &[Press], dt: f64, map: &mut Atlas, truck: Location, d: &mut D
 
 impl Fluid {
     /// One tick of `dt` seconds.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "flow advance needs live bank parameters and pending ask list"
+    )]
     pub(super) fn advance(
         &mut self,
         map: &mut Atlas,
@@ -318,6 +327,9 @@ impl Fluid {
         truck: Location,
         dt: f64,
         d: &mut Diagnostics,
+        bank: &super::bank::BankParams,
+        soil: &oxel_soil::SoilParams,
+        asked: &mut Vec<(crate::atlas::Key, usize)>,
     ) {
         let now = self.flow.now();
         let ladder = Ladder::new(dt, now);
@@ -327,7 +339,7 @@ impl Fluid {
         }
         self.flow.together = map.restless;
         self.flow.waves = map.water.detail == crate::WaterDetail::Surf && map.sea.is_some();
-        self.settle(map, network);
+        self.settle(map, network, asked);
         self.enter(map);
         self.give(map, dt);
         let was = self.flow.done;
@@ -342,7 +354,7 @@ impl Fluid {
         let mut pushes = std::mem::take(&mut self.pushes);
         let mut bed = || {
             self.take(map, dt);
-            self.roll(map, network, dt);
+            self.roll(map, network, dt, bank, soil, asked);
         };
         if pushes.len() < 2 {
             bed();
@@ -413,13 +425,21 @@ impl Fluid {
     /// Find the tiles whose water runs in this tick, and stop the others. A wave
     /// must cross a resting tile before it wakes the next one, so the neighbours
     /// of what moves run too. Between two tiles at rest nothing passes.
-    fn settle(&mut self, map: &mut Atlas, network: &Network) {
+    fn settle(&mut self, map: &mut Atlas, network: &Network, asked: &[(crate::atlas::Key, usize)]) {
         self.runs.clear();
         // The sea comes in only where the water runs.
         let all = map.restless || map.sea.is_some();
         self.runs.resize(map.patches.len(), all);
         self.blocks.resize_with(map.patches.len(), Block::default);
-        self.blocks.iter_mut().for_each(|b| b.runs = false);
+        for b in &mut self.blocks {
+            b.runs = false;
+            b.pending = false;
+        }
+        for &(key, _) in asked {
+            if let Some(&k) = map.ids.get(&key) {
+                self.blocks[k].pending = true;
+            }
+        }
         map.patches.iter_mut().for_each(Patch::moor);
         for s in &network.spans {
             let (a, b) = (&map.patches[s.a], &map.patches[s.b]);
@@ -434,6 +454,24 @@ impl Fluid {
             }
         }
         for ((t, block), &runs) in map.patches.iter_mut().zip(&mut self.blocks).zip(&self.runs) {
+            let dry_idle = !all
+                && !block.runs
+                && !block.pending
+                && !t.wet
+                && !t.contacted
+                && !t.soil_active
+                && !t.snow_active
+                && !t.hosts
+                && !t.draining
+                && !t.jostled
+                && !t.forcing_site
+                && !t.film.any()
+                && t.wake.is_none();
+            if dry_idle && t.awake > 0. {
+                t.awake = 0.;
+                map.replan = true;
+            }
+            let runs = runs && (all || block.runs);
             if std::mem::replace(&mut t.runs, runs) && !runs {
                 // The ordinary wave test can retire a neighbour before
                 // it has observed a full swing. Its residual circulation
@@ -585,17 +623,73 @@ impl Fluid {
             if !a.film.any() && !b.film.any() || a.level != 0 || b.level != 0 {
                 continue;
             }
+            if s.weft == super::Weft::Whole {
+                let spot = blocks[s.a].spot;
+                let Some(chunk) = flow.chunk(spot.place) else {
+                    continue;
+                };
+                let film = a.film;
+                let candidates = film
+                    .west()
+                    .or(film.east())
+                    .or(film.north())
+                    .or(film.south());
+                for j in candidates.iter() {
+                    let k = spot.cell(j, SIDE);
+                    if !chunk.holds(k) {
+                        continue;
+                    }
+                    let h = a.data[j].env.water.depth;
+                    let now = chunk.water(k).depth;
+                    if !(now > h && now > least) {
+                        continue;
+                    }
+                    let reaches = |i: usize| film.contains(i) && h <= a.data[i].env.water.depth;
+                    if super::below_wave_scale(h)
+                        || !j.is_multiple_of(SIDE) && reaches(j - 1)
+                        || j % SIDE + 1 < SIDE && reaches(j + 1)
+                        || j >= SIDE && reaches(j - SIDE)
+                        || j + SIDE < SIDE * SIDE && reaches(j + SIDE)
+                    {
+                        blocks[s.a].incoming.mark(j);
+                    }
+                }
+                continue;
+            }
+            let (ab, ba) = match s.weft {
+                super::Weft::Joint(axis) => (
+                    a.film.reaches(axis as usize, true),
+                    b.film.reaches(axis as usize, false),
+                ),
+                _ => (a.film.any(), b.film.any()),
+            };
+            if !ab && !ba {
+                continue;
+            }
+            let [ca, cb] = [
+                ba.then(|| flow.chunk(blocks[s.a].spot.place)).flatten(),
+                ab.then(|| flow.chunk(blocks[s.b].spot.place)).flatten(),
+            ];
+            if ca.is_none() && cb.is_none() {
+                continue;
+            }
             for e in &network.edges[s.edges.clone()] {
-                for ([from, i], [to, j]) in [([s.a, e.a], [s.b, e.b]), ([s.b, e.b], [s.a, e.a])] {
+                for ([from, i], [to, j], chunk) in
+                    [([s.a, e.a], [s.b, e.b], cb), ([s.b, e.b], [s.a, e.a], ca)]
+                {
+                    let Some(chunk) = chunk else {
+                        continue;
+                    };
                     let (donor, taker) = (&map.patches[from], &map.patches[to]);
                     if !donor.film.contains(i) {
                         continue;
                     }
+                    let k = blocks[to].spot.cell(j, SIDE);
+                    if !chunk.holds(k) {
+                        continue;
+                    }
                     let (above, h) = (donor.data[i].env.water.depth, taker.data[j].env.water.depth);
-                    let spot = blocks[to].spot;
-                    let now = flow
-                        .get(spot.place, spot.cell(j, SIDE))
-                        .map_or(h, |w| w.depth);
+                    let now = chunk.water(k).depth;
                     if now > h && now > least && (h <= above || super::below_wave_scale(h)) {
                         blocks[to].incoming.mark(j);
                     }
@@ -606,7 +700,15 @@ impl Fluid {
     /// Move sand along submerged faces. Both sides see the same volume,
     /// even where several narrow faces share a wide cell. Work in the old
     /// bed until every transfer has been counted.
-    fn roll(&mut self, map: &mut Atlas, network: &Network, dt: f64) {
+    fn roll(
+        &mut self,
+        map: &mut Atlas,
+        network: &Network,
+        dt: f64,
+        bank: &super::bank::BankParams,
+        soil: &oxel_soil::SoilParams,
+        asked: &mut Vec<(crate::atlas::Key, usize)>,
+    ) {
         if !self.blocks.iter().any(|b| b.rolls) {
             return;
         }
@@ -618,7 +720,7 @@ impl Fluid {
         while left > 0. {
             left -= self.roll_part(map, network, left, shortest.min(left), left == dt);
         }
-        self.finish_rolling(map, network);
+        self.finish_rolling(map, network, bank, soil, asked);
     }
 
     fn roll_part(
@@ -766,6 +868,7 @@ impl Fluid {
                 } else {
                     continue;
                 }
+                t.slid[i] += (c.layer.height() - before).abs();
                 if c.env.soak > 0. {
                     c.env.front = (c.env.front + c.layer.height() - before).max(0.);
                 }
@@ -776,7 +879,15 @@ impl Fluid {
         dt
     }
 
-    fn finish_rolling(&mut self, map: &mut Atlas, network: &Network) {
+    fn finish_rolling(
+        &mut self,
+        map: &mut Atlas,
+        network: &Network,
+        bank: &super::bank::BankParams,
+        soil: &oxel_soil::SoilParams,
+        asked: &mut Vec<(crate::atlas::Key, usize)>,
+    ) {
+        use super::bank::{Kind, Mover};
         let blocks = &mut self.blocks;
         // The picture and the bank solver need only the final terrain.
         for (block, t) in blocks.iter().zip(&mut map.patches) {
@@ -790,10 +901,12 @@ impl Fluid {
             }
         }
         // A few grains rolling on a level bed do not start a landslide
-        // and pin nine tiles at the finest resolution. Ask the soil solver
-        // where either end of an altered face could give way, including
-        // faces transverse to the current and the lip of a dry bank.
-        let gentle = super::bank::BankParams::default().gentle;
+        // and pin nine tiles at the finest resolution. Disturb directly
+        // where loose sand exceeds repose or rubble already runs; queue
+        // firm cohesive columns for `Bank::judge` and `Bank::crumble` once
+        // scour reaches scale so standing banks do not wake the full slide
+        // solver or replan.
+        let gentle = bank.gentle;
         for s in &network.spans {
             let [a, b] = [s.a, s.b].map(|k| blocks[k].moved);
             if !a.any() && !b.any() {
@@ -804,17 +917,71 @@ impl Fluid {
                     continue;
                 }
                 let ends = [(s.a, edge.a), (s.b, edge.b)];
+                if ends
+                    .iter()
+                    .any(|&(k, i)| map.patches[k].soil_active && map.patches[k].released[i])
+                {
+                    continue;
+                }
                 let [left, right] = ends.map(|(k, i)| map.patches[k].data[i].env.water.bed);
-                if (left - right).abs() > gentle * s.distance {
+                let slope = (left - right).abs() / s.distance;
+                if slope <= gentle
+                    || !ends
+                        .iter()
+                        .any(|&(k, i)| map.patches[k].slid[i] > 1e-4 * map.patches[k].far.min(50.))
+                {
+                    continue;
+                }
+                let movers = ends.map(|(k, i)| {
+                    let t = &map.patches[k];
+                    Mover::of(&t.data[i], t.rubble.runs(i), bank.runs_away, soil)
+                });
+                let high = usize::from(right > left);
+                let direct =
+                    ends.iter()
+                        .zip(&movers)
+                        .enumerate()
+                        .any(|(side, (_, m))| match m.kind {
+                            Kind::Loose => {
+                                side == high && m.layer.loose_depth() > 0. && slope > m.grip.rest
+                            }
+                            Kind::Firm => false,
+                            Kind::Rubble | Kind::Dragged => true,
+                        });
+                if direct {
                     for (k, i) in ends {
-                        let tile = &mut map.patches[k];
-                        map.replan |= !tile.soil_active;
-                        tile.disturb(i);
+                        blocks[k].disturbed.mark(i);
+                    }
+                } else {
+                    for (&(k, i), m) in ends.iter().zip(&movers) {
+                        blocks[k].checked.mark(i);
+                        if m.kind == Kind::Firm {
+                            blocks[k].asked.mark_block(i, map.patches[k].level);
+                        }
                     }
                 }
             }
         }
-        for block in blocks {
+        for (block, t) in blocks.iter_mut().zip(&mut map.patches) {
+            if block.disturbed.any() {
+                for i in block.disturbed.iter() {
+                    map.replan |= !t.soil_active;
+                    t.disturb(i);
+                }
+            }
+            if block.checked.any() {
+                for i in block.checked.without(block.disturbed).iter() {
+                    t.slid[i] = 0.;
+                }
+            }
+            if block.asked.any() {
+                for fine in block.asked.iter() {
+                    asked.push((t.key, fine));
+                }
+            }
+            block.disturbed = CellMask::default();
+            block.checked = CellMask::default();
+            block.asked = CellMask::default();
             block.moved = CellMask::default();
         }
     }
@@ -937,6 +1104,9 @@ mod tests {
             let mut water = Fluid::new(Time(0));
             let dt = 0.125 / parts as f64;
             let mut sum = [[0.; 2]; 4];
+            let mut asked = Vec::new();
+            let bank = super::super::bank::BankParams::default();
+            let soil = oxel_soil::SoilParams::default();
             for _ in 0..parts {
                 water.advance(
                     &mut map,
@@ -944,6 +1114,9 @@ mod tests {
                     Location::ZERO,
                     dt,
                     &mut Diagnostics::default(),
+                    &bank,
+                    &soil,
+                    &mut asked,
                 );
                 let faces = pressure_faces(&water.pushes);
                 assert!(water.pushes.len() > 4, "several hydraulic substeps");
@@ -995,10 +1168,13 @@ mod tests {
             flow.blocks[k].runs = true;
             flow.blocks[k].rolls = true;
             let mut left = 1. / 30.;
+            let bank = super::super::bank::BankParams::default();
+            let soil = oxel_soil::SoilParams::default();
+            let mut asked = Vec::new();
             while left > 1e-12 {
                 let dt = f64::min(left, 1. / hz);
                 flow.blocks[k].sand.clear();
-                flow.roll(&mut map, &network, dt);
+                flow.roll(&mut map, &network, dt, &bank, &soil, &mut asked);
                 left -= dt;
             }
             let sand = |j: usize| map.patches[k].data[j].env.soil[1];
@@ -1037,7 +1213,14 @@ mod tests {
         flow.blocks.resize_with(map.patches.len(), Block::default);
         flow.blocks[k].runs = true;
         flow.blocks[k].rolls = true;
-        flow.roll(&mut map, &network, 1. / 60.);
+        flow.roll(
+            &mut map,
+            &network,
+            1. / 60.,
+            &super::super::bank::BankParams::default(),
+            &oxel_soil::SoilParams::default(),
+            &mut Vec::new(),
+        );
         let sand = |j: usize| map.patches[k].data[j].env.soil[1];
         assert!(sand(i + SIDE) > 0.);
         assert_eq!(sand(i + 1), 0.);
@@ -1085,7 +1268,14 @@ mod tests {
             b.runs = true;
         }
         flow.blocks[left].rolls = true;
-        flow.roll(&mut map, &network, dt);
+        flow.roll(
+            &mut map,
+            &network,
+            dt,
+            &super::super::bank::BankParams::default(),
+            &oxel_soil::SoilParams::default(),
+            &mut Vec::new(),
+        );
         let tile = &map.patches[right];
         let received = |j: usize| tile.data[j].env.soil[1];
         assert!(received(0) > 0.);
@@ -1112,7 +1302,7 @@ mod tests {
         let mut network = Network::default();
         network.build(&mut map);
         let mut water = Fluid::new(Time(0));
-        water.settle(&mut map, &network);
+        water.settle(&mut map, &network, &[]);
         water.enter(&map);
         water.give(&mut map, 1. / 60.);
         assert!(water.flow.awake() > 0);
@@ -1129,7 +1319,7 @@ mod tests {
             postcard::from_bytes(&postcard::to_allocvec(&water).unwrap()).unwrap();
         for f in [&mut water, &mut restored] {
             map.patches[0].pace.stirred = CellMask::ALL;
-            f.settle(&mut map, &network);
+            f.settle(&mut map, &network, &[]);
             f.enter(&map);
             assert!(f.blocks[0].runs && !f.blocks[0].joins);
             assert!(!map.patches[0].shapes.is_empty());
@@ -1151,7 +1341,7 @@ mod tests {
         let mut network = Network::default();
         network.build(&mut map);
         let mut flow = Fluid::new(Time(0));
-        flow.settle(&mut map, &network);
+        flow.settle(&mut map, &network, &[]);
         flow.enter(&map);
         map.patches[0].contacted = true;
         flow.give(&mut map, 1. / 60.);
@@ -1161,7 +1351,7 @@ mod tests {
         assert_eq!(flow.short, other.short);
         map.patches[0].contacted = false;
         for f in [&mut flow, &mut other] {
-            f.settle(&mut map, &network);
+            f.settle(&mut map, &network, &[]);
             f.enter(&map);
             f.give(&mut map, 1. / 60.);
             assert!(f.short.is_empty());
@@ -1204,8 +1394,20 @@ mod tests {
         for t in &mut map.patches {
             t.pace = Default::default();
         }
+        let bank = super::super::bank::BankParams::default();
+        let soil = oxel_soil::SoilParams::default();
+        let mut asked = Vec::new();
         for _ in 0..steps {
-            flow.advance(map, &graph, Location::ZERO, 1. / 60., &mut trace);
+            flow.advance(
+                map,
+                &graph,
+                Location::ZERO,
+                1. / 60.,
+                &mut trace,
+                &bank,
+                &soil,
+                &mut asked,
+            );
         }
         trace
     }
@@ -1386,5 +1588,340 @@ mod tests {
                 "levels {a},{b}: blocked aperture"
             );
         }
+    }
+
+    #[test]
+    fn follow_films_matches_edge_scan_across_seams_and_walls() {
+        let check = |site: Site| {
+            let mut map = Atlas::new(site);
+            map.under_sky = true;
+            for z in 0..2 {
+                for x in 0..2 {
+                    let k = map.ensure([x, z], 0);
+                    let t = &mut map.patches[k];
+                    t.wet = true;
+                    t.draining = true;
+                    for (i, c) in t.data.iter_mut().enumerate() {
+                        *c = Default::default();
+                        let (cx, cz) = (i % SIDE, i / SIDE);
+                        let is_donor = (cx == 5 && cz == 5)
+                            || (x == 0 && cx == SIDE - 1 && cz.is_multiple_of(3))
+                            || (x == 1 && cx == 0 && cz % 4 == 1)
+                            || (z == 0 && cz == SIDE - 1 && cx % 3 == 2)
+                            || (z == 1 && cz == 0 && cx.is_multiple_of(5));
+                        if is_donor {
+                            t.film.mark(i);
+                            c.env.water.depth = if (cx + cz).is_multiple_of(2) {
+                                4e-3
+                            } else {
+                                2e-5
+                            };
+                        } else if (cx + 2 * cz).is_multiple_of(7) {
+                            c.env.water.depth = 0.2;
+                        } else if (cx + cz).is_multiple_of(5) {
+                            c.env.water.depth = 5e-4;
+                        }
+                    }
+                }
+            }
+            let mut network = Network::default();
+            network.build(&mut map);
+            let mut fluid = Fluid::new(Time(0));
+            fluid.settle(&mut map, &network, &[]);
+            fluid.enter(&map);
+            fluid.give(&mut map, 1. / 60.);
+            fluid
+                .flow
+                .advance(fluid.ladder.after(fluid.flow.now(), 1), &Pool);
+            fluid.follow_films(&map, &network);
+
+            let least = super::super::least_film(&map);
+            let mut expected = vec![Film::default(); map.patches.len()];
+            for s in &network.spans {
+                let (a, b) = (&map.patches[s.a], &map.patches[s.b]);
+                if !a.film.any() && !b.film.any() || a.level != 0 || b.level != 0 {
+                    continue;
+                }
+                for e in &network.edges[s.edges.clone()] {
+                    for ([from, i], [to, j]) in [([s.a, e.a], [s.b, e.b]), ([s.b, e.b], [s.a, e.a])]
+                    {
+                        let (donor, taker) = (&map.patches[from], &map.patches[to]);
+                        if !donor.film.contains(i) {
+                            continue;
+                        }
+                        let (above, h) =
+                            (donor.data[i].env.water.depth, taker.data[j].env.water.depth);
+                        let spot = fluid.blocks[to].spot;
+                        let now = fluid
+                            .flow
+                            .get(spot.place, spot.cell(j, SIDE))
+                            .map_or(h, |w| w.depth);
+                        if now > h
+                            && now > least
+                            && (h <= above || super::super::below_wave_scale(h))
+                        {
+                            expected[to].mark(j);
+                        }
+                    }
+                }
+            }
+            assert!(expected.iter().any(|f| f.any()), "film must advance");
+            for (k, (got, want)) in fluid
+                .blocks
+                .iter()
+                .map(|b| b.incoming)
+                .zip(expected)
+                .enumerate()
+            {
+                assert!(got == want, "patch {k}: incoming film mismatch");
+            }
+        };
+        let open = Site::new(Arc::new(|_: [f64; 2]| crate::Column::default()));
+        check(open);
+        let walled = Site::new(Arc::new(|_: [f64; 2]| crate::Column::default())).within(
+            [
+                Location::at_cell(2, 2),
+                Location::at_cell(2 * SIDE as i128 - 2, 2 * SIDE as i128 - 2),
+            ],
+            false,
+        );
+        check(walled);
+    }
+
+    #[test]
+    fn trace_rolling_waits_for_a_tenth_millimetre_before_asking_the_bank() {
+        let bank = super::super::bank::BankParams::default();
+        let soil_params = oxel_soil::SoilParams::default();
+        let setup = |slope: f64, firm: bool| {
+            let mut map = Atlas::new(Site::divide(Scenario::Rollover, 42));
+            let k = map.ensure([0, 0], 0);
+            for c in &mut map.patches[k].data {
+                *c = Default::default();
+                c.env.water.depth = 0.1;
+            }
+            let i = SIDE + 1;
+            let soil = if firm {
+                [0., 0.05, 0.15, 0.15]
+            } else {
+                [0., 0.05, 0., 0.]
+            };
+            let donor = &mut map.patches[k].data[i];
+            donor.layer.bed = slope * CELL - soil.iter().sum::<f64>();
+            donor.layer.soil = soil;
+            if firm {
+                donor.layer.moisture = 0.3;
+                donor.sync();
+                donor.env.pore_water = donor.env.pore_capacity() * 0.5;
+            } else {
+                donor.sync();
+            }
+            donor.env.water.vx = if firm { 0.210 } else { 0.203 };
+            let mut network = Network::default();
+            network.build(&mut map);
+            let mut flow = Fluid::new(Time(0));
+            flow.blocks.resize_with(map.patches.len(), Block::default);
+            flow.blocks[k].runs = true;
+            flow.blocks[k].rolls = true;
+            (map, k, i, network, flow)
+        };
+
+        // Cohesive bank on a stable 0.25 slope accumulates scour across steps
+        // and queues Bank::judge at the same elapsed time across tick rates
+        // without waking soil_active or replanning.
+        let ask_time = |hz: f64| {
+            let (mut map, k, i, network, mut flow) = setup(0.25, true);
+            let dt = 1. / hz;
+            let mut asked = Vec::new();
+            map.replan = false;
+            flow.roll(&mut map, &network, dt, &bank, &soil_params, &mut asked);
+            assert!(
+                map.patches[k].data[i + 1].env.soil[1] > 0.,
+                "sand must roll at {hz} Hz"
+            );
+            assert!(
+                asked.is_empty() && !map.patches[k].soil_active && !map.replan,
+                "trace scour {:.2e} m asked bank early at {hz} Hz",
+                map.patches[k].slid[i]
+            );
+            let mut elapsed = dt;
+            while asked.is_empty() && elapsed < 2. {
+                flow.blocks[k].sand.clear();
+                flow.roll(&mut map, &network, dt, &bank, &soil_params, &mut asked);
+                elapsed += dt;
+            }
+            assert!(
+                !asked.is_empty() && !map.patches[k].soil_active && !map.replan,
+                "standing cohesive bank should queue bank.asked without replan at {hz} Hz"
+            );
+            assert_eq!(map.patches[k].slid[i], 0.);
+            elapsed
+        };
+        let times = [30., 60., 144.].map(ask_time);
+        for t in times {
+            assert!(
+                (t - times[2]).abs() <= 1. / 30. + 1e-9,
+                "ask times diverged across tick rates: {times:?}"
+            );
+        }
+
+        // Standing cohesive bank with settled broken rubble on a gentle slope
+        // still routes through Bank::judge rather than waking soil_active.
+        let (mut map, k, i, network, mut flow) = setup(0.25, true);
+        let top = map.patches[k].data[i].layer.height();
+        map.patches[k].rubble.breaks(i, top, 0.02);
+        let mut dyn_ = super::super::Dynamics::default();
+        let mut diag = Diagnostics::default();
+        let dt = 1. / 60.;
+        let mut asked = Vec::new();
+        while asked.is_empty() {
+            flow.blocks[k].sand.clear();
+            flow.roll(&mut map, &network, dt, &bank, &soil_params, &mut asked);
+        }
+        assert!(
+            !map.patches[k].soil_active,
+            "settled rubble on a gentle slope must not wake soil directly"
+        );
+        map.patches[k].adapt(1);
+        dyn_.network.build(&mut map);
+        dyn_.bank.asked.append(&mut asked);
+        map.replan = false;
+        dyn_.slide_soil(&mut map, dt, &mut diag);
+        dyn_.bank.crumble(&mut map, &dyn_.network);
+        assert!(
+            !map.patches[k].soil_active && !map.replan && diag.soil_steps == 0,
+            "standing cohesive bank should skip soil_flow and replan"
+        );
+
+        // Broken firm column scoured along a gentle x-face still reaches
+        // Bank::crumble when a perpendicular z-face is too steep.
+        let (mut map, k, i, network, mut flow) = setup(0.25, true);
+        let z_drop = 0.20;
+        map.patches[k].data[i + SIDE].layer.bed = -z_drop;
+        map.patches[k].data[i + SIDE].sync();
+        let top = map.patches[k].data[i].layer.height();
+        map.patches[k].rubble.breaks(i, top, 0.20);
+        let mut dyn_ = super::super::Dynamics::default();
+        dyn_.network.build(&mut map);
+        let mut diag = Diagnostics::default();
+        let mut asked = Vec::new();
+        while asked.is_empty() {
+            flow.blocks[k].sand.clear();
+            flow.roll(&mut map, &network, dt, &bank, &soil_params, &mut asked);
+        }
+        dyn_.bank.asked.append(&mut asked);
+        map.replan = false;
+        dyn_.slide_soil(&mut map, dt, &mut diag);
+        dyn_.bank.crumble(&mut map, &dyn_.network);
+        assert!(
+            map.patches[k].soil_active && map.patches[k].rubble.runs(i) > 0. && map.replan,
+            "broken firm column with steep perpendicular face must crumble via bank.asked"
+        );
+
+        // Accumulated scour in Patch::slid survives Patch::adapt while !soil_active.
+        let (mut map, k, i2, network, mut flow) = setup(0.25, true);
+        assert_eq!(i, i2);
+        flow.roll(&mut map, &network, dt, &bank, &soil_params, &mut asked);
+        let before = map.patches[k].slid[i];
+        assert!(before > 0. && before < 1e-4);
+        map.patches[k].adapt(1);
+        map.patches[k].adapt(0);
+        assert_eq!(map.patches[k].slid[i], before);
+
+        // Loose sand below repose does not wake soil_active or bank.asked;
+        // loose sand above repose disturbs directly and slides on a bank lip.
+        let (mut map, k, _, network, mut flow) = setup(0.25, false);
+        for _ in 0..20 {
+            flow.blocks[k].sand.clear();
+            flow.roll(&mut map, &network, dt, &bank, &soil_params, &mut asked);
+        }
+        assert!(
+            asked.is_empty() && !map.patches[k].soil_active,
+            "loose sand below repose must not wake soil or bank"
+        );
+
+        let (mut map, k, i, network, mut flow) = setup(0.90, false);
+        let donor = &mut map.patches[k].data[i];
+        donor.layer.bed = 0.;
+        donor.layer.soil = [0., 0.90 * CELL, 0., 0.];
+        donor.sync();
+        donor.env.water.vx = 0.25;
+        let mut dyn_ = super::super::Dynamics::default();
+        dyn_.network.build(&mut map);
+        let mut diag = Diagnostics::default();
+        map.replan = false;
+        flow.roll(&mut map, &network, dt, &bank, &soil_params, &mut asked);
+        assert!(
+            map.patches[k].soil_active && map.replan,
+            "scoured loose sand lip above repose must disturb directly"
+        );
+        dyn_.slide_soil(&mut map, dt, &mut diag);
+        assert!(
+            diag.moved_soil_m3 > 0.,
+            "unstable scoured loose sand lip must slide"
+        );
+
+        // Far from every player and vehicle the check scale grows with `far`.
+        let (mut map, k, i, network, mut flow) = setup(0.25, true);
+        map.patches[k].far = 10.;
+        while map.patches[k].slid[i] <= 2e-4 {
+            flow.blocks[k].sand.clear();
+            flow.roll(&mut map, &network, dt, &bank, &soil_params, &mut asked);
+        }
+        assert!(
+            asked.is_empty(),
+            "distant bank asked at {:.2e} m before 1 mm",
+            map.patches[k].slid[i]
+        );
+        let mut steps = 0;
+        while asked.is_empty() && steps < 400 {
+            flow.blocks[k].sand.clear();
+            flow.roll(&mut map, &network, dt, &bank, &soil_params, &mut asked);
+            steps += 1;
+        }
+        assert!(
+            !asked.is_empty(),
+            "distant bank must still ask once 1 mm scours"
+        );
+    }
+
+    #[test]
+    fn a_dry_tile_with_no_wet_neighbours_sleeps_after_slides_rest() {
+        let mut map = Atlas::new(Site::new(Arc::new(|_: [f64; 2]| crate::Column::default())));
+        let a = map.ensure([0, 0], 0);
+        let b = map.ensure([1, 0], 0);
+        map.patches[a].awake = 2.;
+        map.replan = false;
+        let mut network = Network::default();
+        network.build(&mut map);
+        let mut fluid = Fluid::new(Time(0));
+        fluid.settle(&mut map, &network, &[]);
+        assert!(
+            map.patches[a].awake == 0. && !map.patches[a].runs && map.replan,
+            "dry idle tile with dry neighbours must sleep"
+        );
+
+        // A pending Bank::judge check must keep the tile resident until judged.
+        map.patches[a].awake = 1.;
+        map.replan = false;
+        fluid.settle(&mut map, &network, &[([0, 0], 0)]);
+        assert_eq!(map.patches[a].awake, 1.);
+
+        // A dry tile carrying a rim wake halo stays awake until the wake ends.
+        map.patches[a].awake = 1.;
+        map.patches[a].wake = Some(0.);
+        fluid.settle(&mut map, &network, &[]);
+        assert_eq!(map.patches[a].awake, 1.);
+        map.patches[a].wake = None;
+
+        // Next to wet ground the dry tile must stay awake so water can reach it.
+        map.patches[b].wet = true;
+        map.patches[b].data[0].env.water.depth = 0.2;
+        map.patches[a].awake = 2.;
+        map.replan = false;
+        fluid.settle(&mut map, &network, &[]);
+        assert!(
+            map.patches[a].awake == 2. && fluid.blocks[a].runs,
+            "dry tile beside wet ground must remain awake for water"
+        );
     }
 }

@@ -10,6 +10,7 @@ const VERSION: u16 = 5;
 // Only the portable domain envelope gains a ledger. The column bands of
 // an existing WorldStore are unchanged.
 const WITH_HEAT: u16 = 6;
+const WITH_BODY_IMPULSE: u16 = 7;
 const SEPARATE: &[&str] = &["ground", "pickup", "faces", "orders"];
 
 // The session owns every slot in these ports and restores complete contact
@@ -61,7 +62,9 @@ impl Domain {
     }
 
     fn checkpoint_version(&self) -> u16 {
-        if self.bed.map.samples_heat() {
+        if self.bed.trace.body_solid_impulse_ns != [0.; 3] {
+            WITH_BODY_IMPULSE
+        } else if self.bed.map.samples_heat() {
             WITH_HEAT
         } else {
             VERSION
@@ -104,7 +107,13 @@ impl Domain {
         let out = postcard::to_extend(&**self.tick.graph.look(&self.tick.dynamics), out)
             .map_err(invalid)?;
         let out = postcard::to_extend(&self.bed.map.resolution, out).map_err(invalid)?;
-        self.bed.map.write_heat(out)
+        if self.bed.trace.body_solid_impulse_ns != [0.; 3] {
+            let out = postcard::to_extend(&self.bed.map.samples_heat(), out).map_err(invalid)?;
+            let out = self.bed.map.write_heat(out)?;
+            postcard::to_extend(&self.bed.trace.body_solid_impulse_ns, out).map_err(invalid)
+        } else {
+            self.bed.map.write_heat(out)
+        }
     }
 
     fn can_snapshot(&self) -> io::Result<()> {
@@ -135,13 +144,11 @@ impl Domain {
                 "close the ground store before replacing the world",
             ));
         }
-        let (mut input, version) = match state::payload(KIND, WITH_HEAT, bytes) {
-            Ok(data) => (data, WITH_HEAT),
-            Err(_) => match state::payload(KIND, VERSION, bytes) {
-                Ok(data) => (data, VERSION),
-                Err(_) => (state::payload(KIND, 3, bytes)?, 3),
-            },
-        };
+        let (mut input, version) = state::payload(KIND, WITH_BODY_IMPULSE, bytes)
+            .map(|d| (d, WITH_BODY_IMPULSE))
+            .or_else(|_| state::payload(KIND, WITH_HEAT, bytes).map(|d| (d, WITH_HEAT)))
+            .or_else(|_| state::payload(KIND, VERSION, bytes).map(|d| (d, VERSION)))
+            .or_else(|_| state::payload(KIND, 3, bytes).map(|d| (d, 3)))?;
         let site = &self.bed.map.site;
         let (walls, fine, pickup): (Option<[Location; 2]>, bool, bool) = take(&mut input)?;
         let (
@@ -186,6 +193,12 @@ impl Domain {
         }
         if version == WITH_HEAT {
             bed.map.read_heat(&mut input)?;
+        } else if version == WITH_BODY_IMPULSE {
+            let has_heat: bool = take(&mut input)?;
+            if has_heat {
+                bed.map.read_heat(&mut input)?;
+            }
+            bed.trace.body_solid_impulse_ns = take(&mut input)?;
         }
         if !input.is_empty() {
             return Err(invalid("trailing ground checkpoint bytes"));
@@ -271,5 +284,22 @@ mod tests {
         assert!(world.resolution_zones().is_empty());
         assert_eq!(world.bed.map.resolution.heights, [0.]);
         assert!(world.checkpoint().unwrap() == current);
+    }
+
+    #[test]
+    fn body_solid_impulse_round_trips_and_legacy_v5_still_restores() -> io::Result<()> {
+        let make = || Domain::new_empty(|_: [f64; 2]| crate::Column::default());
+        let (mut a, mut b) = (make(), make());
+        let legacy = a.checkpoint()?;
+        assert!(state::payload(KIND, VERSION, &legacy).is_ok());
+        a.bed.trace.body_solid_impulse_ns = [0.01, -0.02, 0.03];
+        let v7 = a.checkpoint()?;
+        assert!(state::payload(KIND, WITH_BODY_IMPULSE, &v7).is_ok());
+        b.restore(&v7)?;
+        assert_eq!(b.diagnostics().body_solid_impulse_ns, [0.01, -0.02, 0.03]);
+        assert!(b.checkpoint()? == v7);
+        b.restore(&legacy)?;
+        assert_eq!(b.diagnostics().body_solid_impulse_ns, [0.; 3]);
+        Ok(())
     }
 }

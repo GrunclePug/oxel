@@ -46,7 +46,7 @@ fn cuts(craft: usize) -> Cuts {
 /// Bone-local anatomical coat cuts for the default person mesh: rubber boots, cloth
 /// knees/shins, hands, torso, arms and head.
 fn person_cuts() -> Cuts {
-    let Ok(segments) = oxel_walker::draw::segments() else {
+    let Ok(segments) = oxel_walker::draw::coat_segments() else {
         return Arc::new([]);
     };
     segments
@@ -69,6 +69,7 @@ fn person_cuts() -> Cuts {
             Some(Arc::new(Cut {
                 bends: false,
                 mesh,
+                anchors: seg.anchors,
                 surface,
                 glass,
                 base,
@@ -127,6 +128,7 @@ fn trunk_cut(drawn: &Drawn, link: &Held) -> Option<Arc<Cut>> {
     Some(Arc::new(Cut {
         bends: false,
         mesh,
+        anchors: vec![],
         surface,
         glass,
         base: Base::BARK,
@@ -1303,6 +1305,11 @@ mod tests {
                 who.wears(&mut world, coats);
                 last_boots = coat_kg(coats, &[0, 1]);
                 if tick == 140 {
+                    for layer in coats.iter().flatten() {
+                        let cut = &layer.cut;
+                        assert!(!cut.anchors.is_empty(), "rigid layer on a bending person");
+                        assert_eq!(cut.anchors.len(), cut.mesh.corners.len());
+                    }
                     mud_boots = last_boots;
                 }
             }

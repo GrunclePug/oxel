@@ -603,8 +603,8 @@ fn brush_at(p:vec3f)->f32 {
     let edge=1.-smoothstep(0.5*w,1.8*w,abs(r-frame.brush.w));
     return 1.+select(0.,max(edge,0.072*step(r,frame.brush.w)),frame.brush.w>0.);
 }
-/// How far beyond the drawn triangles the ground shows that `style_ground` has
-/// coloured, along the line of sight, in metres: down to the floor of a print.
+/// Signed distance in metres along the view ray from the mesh to what the
+/// style found. Positive in a hollow or print and negative at the top of a grain.
 var<private> ground_beyond:f32;
 fn land_colour(s:Land)->vec4f {
     let g=ground_at(s);
@@ -617,11 +617,12 @@ fn land_colour(s:Land)->vec4f {
 fn old_post(c:PostCorner)->vec4f {
     return last_surface[289u*c.ids.x+c.at];
 }
-@vertex fn land_history_vs(c:PostCorner)->Land {
+fn with_history(c:PostCorner)->Land {
     var s=land_corner(c);
     s.previous=vec4f(old_post(c).xyz+frame.previous_origin.xyz,f32(c.ids.w>>31u));
     return s;
 }
+@vertex fn land_history_vs(c:PostCorner)->Land { return with_history(c); }
 @fragment fn land_gbuf_fs(s:Land) -> GbufferOut {
     let g=ground_at(s);
     let brush=brush_at(g.p);
@@ -638,33 +639,54 @@ struct PrintedGbuf {
     @location(3) albedo:vec4f,
     @builtin(frag_depth) depth:f32,
 }
-/// The same where prints go deep. The ground has the depth of what it shows, so a
-/// boot stands in its print and the near rim hides it, not the triangles over it.
-/// All samples of a pixel share that depth, which is why the rest goes without.
+/// Reserve space in front of the bed for stones and raised print rims. Changing only
+/// clip Z keeps the same projected triangles, interpolated points and material derivatives.
+/// A 34 mm scan reaches at most 16 mm above the mean; at the 5x slant limit, 10 cm covers
+/// grains plus 15 cm for raised print rims independent of `ground_height_of_lumps`.
+fn relief_front(s:Land)->Land {
+    var v=s;
+    let w=s.clip.w;
+    if w<=0. { return v; }
+    let span=0.1*frame.picture.ground_height_of_lumps+0.15;
+    let z=s.clip.z;
+    v.clip.z=max(z,min(w,z*w/max(max(z,1e-4),w-span)));
+    return v;
+}
+@vertex fn land_printed_vs(c:PostCorner)->Land { return relief_front(land_corner(c)); }
+@vertex fn land_printed_history_vs(c:PostCorner)->Land { return relief_front(with_history(c)); }
+
+/// The displaced point relative to the mesh and its reverse depth. The early
+/// depth test may only reject what is behind something even at the front.
+fn relief_hit(s:Land)->vec4f {
+    let ray=s.p.xyz-frame.eye.xyz;
+    let dist=sqrt(max(1e-12,dot(ray,ray)));
+    let finite=select(0.,ground_beyond,ground_beyond==ground_beyond && abs(ground_beyond)<1e4);
+    var shift=clamp(finite,-0.5*dist,10.);
+    let clip=frame.view_proj*vec4f(s.p.xyz+ray*(shift/dist),1.);
+    var depth=select(0.,saturate(clip.z/max(clip.w,1e-6)),clip.w>1e-6);
+    if depth>s.clip.z {
+        // Solve reverse-Z `base_depth / (1 + shift / dist) = s.clip.z` so G-buffer
+        // motion stays on the clamped depth surface when a near vertex capped clip.z.
+        let base_clip=frame.view_proj*vec4f(s.p.xyz,1.);
+        let base_depth=select(0.,saturate(base_clip.z/max(base_clip.w,1e-6)),base_clip.w>1e-6);
+        if shift<0. {
+            shift=clamp(dist*(base_depth/max(s.clip.z,1e-6)-1.),shift,0.);
+        }
+        depth=s.clip.z;
+    }
+    return vec4f(ray*(shift/dist),depth);
+}
 @fragment fn land_printed_fs(s:Land) -> Printed {
     let colour=land_colour(s);
-    var depth=s.clip.z;
-    if ground_beyond>0. {
-        let way=normalize(s.p.xyz-frame.eye.xyz);
-        let shown=frame.view_proj*vec4f(s.p.xyz+way*ground_beyond,1.);
-        depth=min(depth,shown.z/shown.w);
-    }
-    return Printed(colour,depth);
+    return Printed(colour,relief_hit(s).w);
 }
 @fragment fn land_printed_gbuf_fs(s:Land) -> PrintedGbuf {
     let g=ground_at(s);
     let brush=brush_at(g.p);
     let m=ground_material(g);
-    var depth=s.clip.z;
-    var shown_p=g.p;
-    if ground_beyond>0. {
-        let way=normalize(g.p-frame.eye.xyz);
-        shown_p=g.p+way*ground_beyond;
-        let shown=frame.view_proj*vec4f(shown_p,1.);
-        depth=min(depth,shown.z/shown.w);
-    }
-    let out=gbuffer_out(m,g.p,s.previous.xyz+(shown_p-s.p.xyz),s.clip.xy,s.previous.w>0.5,brush);
-    return PrintedGbuf(out.colour,out.motion,out.normal,out.albedo,depth);
+    let hit=relief_hit(s);
+    let out=gbuffer_out(m,g.p,s.previous.xyz+hit.xyz,s.clip.xy,s.previous.w>0.5,brush);
+    return PrintedGbuf(out.colour,out.motion,out.normal,out.albedo,hit.w);
 }
 @vertex fn ground_shadow(c:PostCorner) -> @builtin(position) vec4f {
     return shadow_clip(sward(weathered(post_of(c))).point.xyz);

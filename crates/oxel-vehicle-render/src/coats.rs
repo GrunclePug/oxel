@@ -5,7 +5,7 @@ use glam::Vec3;
 use oxel_coat::{Base, Coat, Finish, Load, Spot, Surface, shapes::Mesh};
 use oxel_coat_render::{Bend, Coats, Sample, Snapshot};
 use oxel_ground::Location;
-use oxel_ground_render::{Gpu, WheelPress};
+use oxel_ground_render::{Gpu, WheelPress, skin::Anchor};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     sync::{Arc, Weak},
@@ -17,6 +17,8 @@ pub struct Cut {
     /// The ground presses it out of shape where it is drawn.
     pub bends: bool,
     pub mesh: Mesh,
+    /// The moving surface beneath the coat. Empty for rigid parts.
+    pub anchors: Vec<Anchor>,
     pub surface: Arc<Surface>,
     /// Its triangles from here on are glass.
     pub glass: usize,
@@ -112,6 +114,7 @@ impl Cut {
             surface,
             glass: if shape.glass { 0 } else { mesh.triangles.len() },
             mesh,
+            anchors: vec![],
             mark: mark(shape),
             bends: false,
             base: if shape.glass {
@@ -312,7 +315,7 @@ impl Layers {
         sample: Sample,
         at: Location,
         turn: [f64; 4],
-    ) {
+    ) -> usize {
         let coats = &mut self.coats;
         let known = self
             .layers
@@ -325,7 +328,7 @@ impl Layers {
             let known = self.cuts.iter().find(|(cut, _)| cut.ptr_eq(&own));
             let shape = known.map(|(_, shape)| *shape).unwrap_or_else(|| {
                 let cut = &coated.cut;
-                let shape = coats.shape(gpu, &cut.mesh, &cut.surface);
+                let shape = coats.attached(gpu, &cut.mesh, &cut.surface, &cut.anchors);
                 coats.glaze(shape, cut.glass);
                 if cut.bends {
                     coats.soften(gpu, shape);
@@ -340,6 +343,7 @@ impl Layers {
             layer
         };
         coats.show_sample(gpu, layer, sample, at, turn);
+        layer
     }
     /// How the ground presses the part that wears this coat, as that is drawn now.
     pub fn bend(&mut self, coated: &Coated, bend: Option<Bend>) {

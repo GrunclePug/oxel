@@ -1,9 +1,10 @@
 use super::*;
 use crate::craft::{Card, Helm, bumps::Bumps};
+use egui::Key;
 use oxel_bodies::Bodies;
 use oxel_ground::{Controls, Guest};
 use oxel_props::Things;
-use oxel_walker::Person;
+use oxel_walker::{Person, skeleton::Joint};
 
 fn station(name: &str) -> Thing {
     things()
@@ -195,4 +196,80 @@ fn a_walker_goes_up_over_a_landing_and_down_the_other_flight() {
         who.at()
     );
     assert_eq!(who.books().falls, 0);
+}
+
+#[test]
+fn under_a_ceiling_the_head_stays_low_until_it_is_clear() {
+    let mut top: f64 = 0.;
+    let who = walk("duck_tube", 60, -2.5, 7., |p, _| {
+        let z = forward(p);
+        if z.abs() < 1. {
+            top = top.max(crown(p));
+        }
+        Helm {
+            held: [Key::Q].into_iter().filter(|_| z < -0.5).collect(),
+            ..ahead()
+        }
+    });
+    assert!(forward(&who) > 1.8, "stuck at {}", forward(&who));
+    assert!((0.95..=1.38).contains(&top), "top of the head at {top} m");
+    assert!(who.hips().local[1] > 0.8);
+    assert_eq!(who.books().falls, 0);
+}
+
+#[test]
+fn space_and_a_step_forward_mount_a_waist_high_ledge() {
+    let mut jumped = false;
+    let who = walk("ledges", 60, -2.8, 4., |p, t| {
+        let mut helm = if forward(p) < -0.45 {
+            ahead()
+        } else {
+            Helm::default()
+        };
+        if t > 1.65 && !jumped {
+            helm.controls.brake = true;
+            jumped = true;
+        }
+        helm
+    });
+    let at = who.at().relative_to(Location::ZERO);
+    assert!(
+        at[2] > -0.9 && at[2] < 0.95 && (at[1] - 0.95).abs() < 0.1,
+        "standing at {at:?}"
+    );
+    assert_eq!(who.books().falls, 0);
+}
+
+#[test]
+fn the_slippery_patch_has_its_own_friction_under_a_boot() {
+    let who = walk("slide", 60, -4.8, 2., |_, _| ahead());
+    assert!(forward(&who) > -3.8);
+    assert!(
+        who.decks
+            .iter()
+            .any(|d| !d.boxes.is_empty() && d.grip < 0.2)
+    );
+}
+
+#[test]
+fn somebody_walking_towards_a_low_beam_stoops_in_time() {
+    let mut height = 0_f64;
+    let who = walk("stoop_bar", 60, -2., 4., |p, _| {
+        if forward(p).abs() < 0.22 {
+            height = height.max(crown(p));
+        }
+        ahead()
+    });
+    assert!(
+        forward(&who) > 1. && (1.25..=1.65).contains(&height),
+        "at {} crown at {height}",
+        forward(&who)
+    );
+    assert!(crown(&who) > 1.67);
+    assert_eq!(who.books().falls, 0);
+}
+
+fn crown(p: &Person) -> f64 {
+    let pose = p.shown().pose();
+    pose.place.relative_to(Location::ZERO)[1] + pose.joints[Joint::Head as usize].at[1] + 0.14
 }

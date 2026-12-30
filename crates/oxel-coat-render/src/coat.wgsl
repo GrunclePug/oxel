@@ -3,6 +3,7 @@
 // ground in their own colours. Wet ones are dark and shine, and water that lies on top
 // stands in drops until they meet.
 struct CoatIn {
+    @builtin(vertex_index) vertex: u32,
     @location(0) position: vec3f,
     @location(1) normal: vec3f,
     @location(2) lift: vec3f,    // the way out that all corners at one place share
@@ -45,6 +46,11 @@ fn coat_arm(a: CoatIn, layer: i32, turn: vec4f, offset: vec3f) -> vec3f {
     return bent + rotate_frame(own - a.position, turn);
 }
 @vertex fn coat_shadow(a: CoatIn) -> @builtin(position) vec4f {
+    if thing.skinned > 0. {
+        let bend = coat_bend(a.vertex, false);
+        let pos = coat_place(bend.p, rotate_frame(a.lift, bend.turn), a.home, 0);
+        return shadow_clip(pos + a.offset);
+    }
     if a.pressed.z < 0. {
         let own = coat_place(a.position, a.lift, a.home, 0);
         let arm = pressed_arm(a.position, rotate_frame(a.position, a.turn), a.plane);
@@ -54,9 +60,24 @@ fn coat_arm(a: CoatIn, layer: i32, turn: vec4f, offset: vec3f) -> vec3f {
 }
 fn coat_vertex(a: CoatIn) -> CoatOut {
     var o: CoatOut;
-    o.p = coat_arm(a, 0, a.turn, a.offset) + a.offset;
+    var turn = a.turn;
+    var position = rotate_frame(a.position, turn);
+    var before = rotate_frame(a.position, a.last_turn);
+    if thing.skinned > 0. {
+        let bent = coat_bend(a.vertex, false);
+        turn = bent.turn;
+        position = bent.p;
+        o.p = coat_place(position, rotate_frame(a.lift, turn), a.home, 0) + a.offset;
+        if a.last.w > 0. {
+            let old = coat_bend(a.vertex, true);
+            before = old.p;
+            o.prev_p = coat_place(before, rotate_frame(a.lift, old.turn), a.home, 3) + a.last.xyz;
+        }
+    } else {
+        o.p = coat_arm(a, 0, turn, a.offset) + a.offset;
+    }
     o.clip = frame.view_proj * vec4f(o.p, 1.);
-    o.normal = rotate_frame(a.normal, a.turn);
+    o.normal = rotate_frame(a.normal, turn);
     o.uv = a.uv;
     o.own = a.position;
     o.contact = a.contact;
@@ -64,11 +85,10 @@ fn coat_vertex(a: CoatIn) -> CoatOut {
     var air = vec3f(frame.falls[7].w, 0., frame.falls[8].w);
     let dt = frame.previous_origin.w;
     if a.last.w > 0. && dt > 0.0001 {
-        let before = rotate_frame(a.position, a.last_turn) + a.last.xyz;
-        air -= (rotate_frame(a.position, a.turn) + a.offset - before) / dt;
+        air -= (position + a.offset - (before + a.last.xyz)) / dt;
     }
     let drive = vec3f(0., -9.80665, 0.) + 0.0048 * length(air) * air;
-    o.drive = rotate_frame(drive, vec4f(-a.turn.xyz, a.turn.w));
+    o.drive = rotate_frame(drive, vec4f(-turn.xyz, turn.w));
     return o;
 }
 
@@ -77,7 +97,9 @@ fn coat_vertex(a: CoatIn) -> CoatOut {
 }
 @vertex fn coat_motion_vs(a: CoatIn) -> CoatOut {
     var o = coat_vertex(a);
-    o.prev_p = coat_arm(a, 3, a.last_turn, a.last.xyz) + a.last.xyz;
+    if thing.skinned == 0. {
+        o.prev_p = coat_arm(a, 3, a.last_turn, a.last.xyz) + a.last.xyz;
+    }
     o.known = a.last.w;
     return o;
 }

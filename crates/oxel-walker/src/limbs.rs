@@ -237,7 +237,8 @@ impl Person {
         for (now, goal) in l.postures.iter_mut().zip(goal) {
             follow(now, goal, manner.quick, h);
         }
-        let low = f64::from(u8::from(self.intent.crouch && !self.floating || squats));
+        let low = f64::from(u8::from(self.intent.crouch && !self.floating || squats))
+            .max(if self.floating { 0. } else { self.roof });
         follow(&mut l.stoop, low, manner.stoop, h);
 
         // What the chest goes through, along itself.

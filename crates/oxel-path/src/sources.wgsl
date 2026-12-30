@@ -54,7 +54,7 @@ fn shine(p:vec3f,b:Beam,what:u32)->vec3f {
 }
 fn local_sum(p:vec3f,n:vec3f,what:u32)->vec3f {
     var sum=vec3f(0.);
-    for(var i=0u;i<min(view.sources.count,8u);i++){
+    for(var i=0u;i<8u && i<view.sources.count;i++){
         sum+=shine(p,lamp(p,n,i),what);
     }
     return sum;

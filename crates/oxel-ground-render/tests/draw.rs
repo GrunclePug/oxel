@@ -837,6 +837,137 @@ fn clouds_are_a_number_from_orbit() {
     }
 }
 
+/// Outer cloud rims must not be darkened as recessed creases, and sub-pixel bank
+/// octaves must fade out before aliasing into stippled dots at half resolution.
+#[test]
+fn cloud_rims_stay_bright_and_band_limited() {
+    let mut stage = Stage::new();
+    let style = Style {
+        name: "Cloud rims".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f {
+            let rim=billows_recess(0.44*uv.x,uv.y,2000.);
+            if rim>1e-5 { return vec3f(1.,0.,0.); }
+            let crease=billows_recess(0.9,0.1,2000.);
+            if crease<0.7 { return vec3f(1.,0.5,0.); }
+            let far=billows_recess(0.9,0.1,BILLOWS_WIDE);
+            if far>1e-5 { return vec3f(1.,0.,1.); }
+            let pixel=20.+200.*uv.y;
+            let aliased=bank_octave_weight(2.0*pixel*uv.x,pixel);
+            if aliased>1e-5 { return vec3f(0.,0.,1.); }
+            let resolved=bank_octave_weight(5.0*pixel+100.*uv.x,pixel);
+            if resolved<0.999 { return vec3f(0.,1.,1.); }
+            return vec3f(0.,1.,0.);
+        }"
+        .into(),
+        ..Style::natural()
+    };
+    let gpu = stage.gpu.clone();
+    stage.renderer.set_style(&gpu, style, &mut ()).unwrap();
+    let sky = Skylight {
+        day: None,
+        clouds: stage.world.clouds(),
+        pace: 1.,
+        blows: vec![],
+        changes: None,
+        habit: Default::default(),
+        look: Default::default(),
+        snow: 0.,
+        shroud: None,
+        eye: Location::ZERO,
+        time: 0.,
+    };
+    stage.renderer.follow(&gpu, Some(&sky), true);
+    let image = stage.image();
+    let good = image
+        .pixels()
+        .filter(|p| p.0[0] < 2 && p.0[1] > 253 && p.0[2] < 2)
+        .count();
+    assert_eq!(good, image.pixels().len(), "rim or band-limit check failed");
+}
+
+/// Dense smoke and dust plumes must break up into turbulent clefts and lobes
+/// along their outer rim instead of presenting a smooth capsule or ball, while
+/// staying strictly inside their 2.5*wide bounding sphere.
+#[test]
+fn smoke_and_dust_edges_break_up_into_turbulent_billows() {
+    use oxel_ground::sky::billows::{Cargo, bricks::Changes};
+    let mut stage = Stage::new();
+    let style = Style {
+        name: "Smoke and dust billows".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f {
+            let a=frame.trail_puffs[0];
+            let has=frame.trail_puffs[1];
+            if a.w<=0. || abs(has.w)<=1e-6 { return vec3f(0.,0.,1.); }
+            let ang=6.2831853*uv.x;
+            let dy=(uv.y-0.5)*1.4*a.w;
+            let rad=sqrt(max(0.,1.55*1.55*a.w*a.w-dy*dy));
+            let p=a.xyz+vec3f(cos(ang)*rad,dy,sin(ang)*rad);
+            let hit=trail_at(1u,p,1.);
+            let miss=trail_at(1u,a.xyz+vec3f(2.6*a.w,0.,0.),1.);
+            let leak=select(0.,1.,miss.haze.x>1e-6 || miss.haze.y>1e-6);
+            let dens=select(hit.haze.x,hit.haze.y,has.w<0.);
+            return vec3f(
+                saturate(3.0*dens/max(abs(has.w),1e-4)),
+                saturate(hit.shade*0.15),
+                leak
+            );
+        }"
+        .into(),
+        ..Style::natural()
+    };
+    let gpu = stage.gpu.clone();
+    stage.renderer.set_style(&gpu, style, &mut ()).unwrap();
+    for (name, cargo, force, heat) in [
+        ("smoke", Cargo::Smoke(0.5), [0.; 3], 2e6),
+        ("dust", Cargo::Dust(40.), [0., 2e4, 0.], 0.),
+    ] {
+        let clouds = stage.world.clouds();
+        let mut local = Changes::new(clouds.pattern.age() - 1.);
+        let source = clouds.blow(Location::new(0., 60., 0.), force, 5., [heat, 0.]);
+        local.stir(
+            &clouds,
+            &Default::default(),
+            1.,
+            std::iter::once((source, cargo)),
+        );
+        let sky = Skylight {
+            day: None,
+            clouds,
+            pace: 1.,
+            blows: vec![],
+            changes: Some(std::sync::Arc::new(local)),
+            habit: Default::default(),
+            look: Default::default(),
+            snow: 0.,
+            shroud: None,
+            eye: Location::ZERO,
+            time: 0.,
+        };
+        stage.renderer.follow(&gpu, Some(&sky), true);
+        let image = stage.image();
+        let total = image.pixels().len();
+        let leaks = image.pixels().filter(|p| p.0[2] > 0).count();
+        let clefts = image.pixels().filter(|p| p.0[0] == 0).count();
+        let lobes = image.pixels().filter(|p| p.0[0] > 80).count();
+        let (mut g_min, mut g_max) = (255u8, 0u8);
+        for p in image.pixels() {
+            if p.0[0] > 0 {
+                g_min = g_min.min(p.0[1]);
+                g_max = g_max.max(p.0[1]);
+            }
+        }
+        assert_eq!(leaks, 0, "{name} leaked outside 2.5*wide bounding ball");
+        assert!(
+            clefts * 20 >= total && lobes * 20 >= total,
+            "{name} rim did not break into clefts ({clefts}/{total}) and lobes ({lobes}/{total})"
+        );
+        assert!(
+            g_max.saturating_sub(g_min) > 20,
+            "{name} billow self-shadowing relief too flat: {g_min}..{g_max}"
+        );
+    }
+}
+
 #[test]
 fn a_cloud_shows_before_water_and_not_behind_it() {
     // Haze ended at the bed and shone through whatever water lay before it.
@@ -3259,6 +3390,248 @@ fn a_card_without_rays_draws_the_same() {
         image == without,
         "{:.3} levels between them",
         differ(&image, &without)
+    );
+}
+
+/// Preparing a ray-traced look off-thread and applying it via `apply_prepared`
+/// and `follow_style` must draw the same picture as synchronous `follow_rays`,
+/// using the pre-compiled diffuse-bounce pipelines without recompiling on draw.
+#[test]
+fn prepared_ray_style_matches_synchronous_switch() {
+    let mut sync = Stage::new();
+    let mut async_stage = Stage::new();
+    let camera = Orbit::chase(sync.world.pose());
+    let settings = Settings {
+        rays: true,
+        picture: Picture {
+            bounce: 1,
+            reuse: true,
+            filter: true,
+            ..Default::default()
+        },
+        ..Settings::default()
+    };
+
+    let box_on = |gpu: &Gpu| {
+        let corner = |x, y| SolidVertex {
+            position: [x, y, 4.],
+            normal: [0., 0., -1.],
+            colour: [0.6, 0.25, 0.15],
+            rough: 0.7,
+            ..Default::default()
+        };
+        let verts = [
+            corner(-0.6, 0.2),
+            corner(0.6, 0.2),
+            corner(0.6, 1.4),
+            corner(-0.6, 1.4),
+        ];
+        let mut s = Solids::default();
+        let shape = s.shape(gpu, &verts, &[0, 1, 2, 0, 2, 3]);
+        s.show([Part {
+            key: 1,
+            shape,
+            at: Location::ZERO,
+            turn: [0., 0., 0., 1.],
+        }]);
+        s
+    };
+    let mut sync_solids = box_on(&sync.gpu);
+    sync.renderer
+        .follow_rays(&sync.gpu, &mut sync_solids)
+        .expect("sync ray pipelines");
+    let prepared = async_stage
+        .renderer
+        .draft()
+        .prepare(&async_stage.gpu, Style::natural(), true)
+        .expect("prepared ray pipelines");
+    let mut solids = box_on(&async_stage.gpu);
+    let mut donor = Solids::default();
+    donor
+        .restyle(&prepared.kit(&async_stage.gpu))
+        .expect("donor solids restyle");
+    let rays = prepared.rays();
+    async_stage
+        .renderer
+        .apply_prepared(&async_stage.gpu, prepared);
+    solids.follow_style(&donor, rays);
+
+    let (mut img_sync, mut img_async) = (None, None);
+    for _ in 0..4 {
+        img_sync = Some(draw_settings(&mut sync, &camera, SIZE, settings, &mut sync_solids).0);
+        img_async = Some(draw_settings(&mut async_stage, &camera, SIZE, settings, &mut solids).0);
+    }
+    let a = img_sync.expect("sync image");
+    let b = img_async.expect("async image");
+    let diff = differ(&a, &b);
+    assert!(
+        diff < 0.5,
+        "prepared ray switch diverged by {diff:.3} levels"
+    );
+}
+
+/// Once startup loading finishes, driving frames, resizes, resets, temporal
+/// upscaling, undergrowth, distant wood streaming and off-thread ray switches
+/// must build zero render or compute pipelines on the drawing thread.
+#[test]
+fn no_pipeline_is_made_on_the_draw_thread_after_load() {
+    use oxel_ground_render::{
+        Crowd, Floor, Upscale,
+        crowd::{Coat, Corner, FarTree, Level},
+    };
+
+    let mut stage = Stage::new();
+    let camera = Orbit::chase(stage.world.pose());
+    let corner = |x, y| SolidVertex {
+        position: [x, y, 4.],
+        normal: [0., 0., -1.],
+        colour: [0.6, 0.25, 0.15],
+        rough: 0.7,
+        ..Default::default()
+    };
+    let mut solids = Solids::default();
+    let solid_shape = solids.shape(
+        &stage.gpu,
+        &[
+            corner(-0.6, 0.2),
+            corner(0.6, 0.2),
+            corner(0.6, 1.4),
+            corner(-0.6, 1.4),
+        ],
+        &[0, 1, 2, 0, 2, 3],
+    );
+    solids.show([Part {
+        key: 1,
+        shape: solid_shape,
+        at: Location::ZERO,
+        turn: [0., 0., 0., 1.],
+    }]);
+    let mut crowd = Crowd::default();
+    let coat = crowd.coat(&Coat {
+        colours: [[0.2, 0.4, 0.15]; 2],
+        turns: None,
+        rough: 0.8,
+        sheet: None,
+        skin: None,
+    });
+    let tri = |p: [f32; 3]| Corner {
+        position: p,
+        arm: [0.; 3],
+        rank: 0.,
+        grows: false,
+        normal: [0., 1., 0.],
+        uv: [0.; 2],
+        tone: 0.5,
+        open: 1.,
+        cut: false,
+        hangs: 0.,
+        flutter: 0.,
+        limb: 0.,
+        coat,
+        core: true,
+        second: false,
+        firm: true,
+        lies: false,
+    };
+    let tree_shape = crowd.shape(
+        &stage.gpu,
+        &[Level {
+            corners: vec![tri([0., 0., 0.]), tri([1., 0., 0.]), tri([0., 2., 0.])],
+            indices: vec![0, 1, 2],
+            until: f32::INFINITY,
+            whole: f32::INFINITY,
+            least: 1.,
+        }],
+    );
+    let mut floor = Floor::default();
+    let kit = stage.renderer.kit(&stage.gpu);
+    solids.restyle(&kit).expect("solids load");
+    crowd.restyle(&kit).expect("crowd load");
+    floor.restyle(&kit).expect("floor load");
+    assert!(floor.lay(&stage.gpu, [0; 2], &[[0; 3]]));
+
+    // Loading is over: watch the drawing thread from here on.
+    let watch = Gpu::watch_pipelines_on_thread();
+
+    // Streaming distant wood tiles must reuse precompiled compute pipelines.
+    crowd.set_far_tile_side(256.);
+    let far_tree = FarTree::pack([32768, 32768], 0., [1., 1.], tree_shape, [0, 128, 255])
+        .expect("far tree fits");
+    crowd.set_far_tile(&stage.gpu, [0, 0], Location::new(0., 0., 300.), &[far_tree]);
+
+    let mut base = Settings::default();
+    base.culling.occlusion = true;
+    // First draw with undergrowth + occlusion (4x MSAA).
+    let _ = draw_settings(&mut stage, &camera, SIZE, base, &mut floor);
+    // Toggle temporal upscaling (1-sample occlusion + Temporal compute) with distant wood.
+    let mut upscaled = base;
+    upscaled.picture.upscale = Upscale::Quality;
+    let _ = draw_settings(&mut stage, &camera, SIZE, upscaled, &mut crowd);
+    // Window resize and renderer reset must keep compiled occlusion & temporal pipelines.
+    let smaller = [SIZE[0] - 32, SIZE[1] - 16];
+    let _ = draw_settings(&mut stage, &camera, smaller, upscaled, &mut solids);
+    stage.renderer.reset();
+    let _ = draw_settings(&mut stage, &camera, SIZE, upscaled, &mut solids);
+
+    // Off-thread ray switch: compile on a helper thread, swap and draw all bounce modes.
+    let draft = stage.renderer.draft();
+    let aside = stage.gpu.beside();
+    let (prepared, donor) = std::thread::spawn(move || {
+        let prepared = draft
+            .prepare(&aside, Style::natural(), true)
+            .expect("off-thread ray pipelines");
+        let mut donor = Solids::default();
+        donor
+            .restyle(&prepared.kit(&aside))
+            .expect("off-thread solids");
+        (prepared, donor)
+    })
+    .join()
+    .expect("helper thread finished");
+    let active = prepared.rays();
+    stage.renderer.apply_prepared(&stage.gpu, prepared);
+    solids.follow_style(&donor, active);
+
+    for (reuse, filter) in [(true, true), (true, false), (false, false)] {
+        let mut ray_settings = base;
+        ray_settings.rays = true;
+        ray_settings.picture.bounce = 1;
+        ray_settings.picture.reuse = reuse;
+        ray_settings.picture.filter = filter;
+        for _ in 0..2 {
+            let _ = draw_settings(&mut stage, &camera, SIZE, ray_settings, &mut solids);
+        }
+    }
+    // Resize while ray-tracing is active must reuse precompiled bounce pipelines.
+    let mut ray_filtered = base;
+    ray_filtered.rays = true;
+    ray_filtered.picture.bounce = 1;
+    let _ = draw_settings(&mut stage, &camera, smaller, ray_filtered, &mut solids);
+
+    // Off-thread switch back to non-ray style.
+    let draft = stage.renderer.draft();
+    let aside = stage.gpu.beside();
+    let (prepared, donor) = std::thread::spawn(move || {
+        let prepared = draft
+            .prepare(&aside, Style::natural(), false)
+            .expect("off-thread non-ray pipelines");
+        let mut donor = Solids::default();
+        donor
+            .restyle(&prepared.kit(&aside))
+            .expect("off-thread solids");
+        (prepared, donor)
+    })
+    .join()
+    .expect("helper thread finished");
+    let active = prepared.rays();
+    stage.renderer.apply_prepared(&stage.gpu, prepared);
+    solids.follow_style(&donor, active);
+    let _ = draw_settings(&mut stage, &camera, SIZE, base, &mut solids);
+
+    let built = watch.into_builds();
+    assert!(
+        built.is_empty(),
+        "pipelines were built on the draw thread after load: {built:#?}"
     );
 }
 

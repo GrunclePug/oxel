@@ -5,10 +5,10 @@ Start on foot with `--map playground` or click the map name in the upper left an
 | Site | Where to try it |
 | --- | --- |
 | `sprint` | Two 40 m lanes, metre ticks and 5 m splits. Hold Shift and W, reverse with S or cut 5 m left at the centre line. |
-| `clearance` | Bars and tunnels. Walk through the 2.03 m opening, and crouch with Q under the 1.65 m and 1.38 m openings. The last pair needs a crawl. |
+| `clearance` | Bars and tunnels. Walk through the 2.03 m opening, stoop under the 1.65 m beam and hold Q for the 1.38 m tunnel. The last pair needs a crawl. |
 | `stairs` | Closed garden steps, a return flight, open works stairs and a ship's stair. Read rise × going in mm and clear width in metres. |
 | `ramps` | Up and over at 5°, 10°, 20°, 30°, 40° and 50°. Three-metre approaches on asphalt, gravel, sand, dirt, wet sand and mud lead onto surfaces with different grip. |
-| `mount` | Kerbs, crates, ledges, fences and walls from 0.10 m to 2.50 m. Steps up to 0.50 m work on foot; higher lips and walls test mounting and climbing. |
+| `mount` | Kerbs, crates, ledges, fences and walls. Walk up to a waist-high lip and press Space while moving towards it. |
 | `balance` | Gaps, two beams, stepping stones, uneven paving and loose boards. |
 | `grip` | Run onto the blue strip and brake. Try the same stop beside it. |
 

@@ -113,16 +113,40 @@ pub struct Temporal {
 
 impl Temporal {
     pub fn new(device: &Device) -> Self {
-        let module = device.create_shader_module(include_wgsl!("resolve.wgsl"));
+        Self::with_builder(
+            device,
+            |device, label, source| {
+                device.create_shader_module(ShaderModuleDescriptor {
+                    label: Some(label),
+                    source: ShaderSource::Wgsl(source.into()),
+                })
+            },
+            |device, desc| device.create_compute_pipeline(desc),
+        )
+    }
+
+    pub fn with_builder(
+        device: &Device,
+        shader: impl FnOnce(&Device, &str, &str) -> ShaderModule,
+        pipeline: impl FnOnce(&Device, &ComputePipelineDescriptor<'_>) -> ComputePipeline,
+    ) -> Self {
+        let module = shader(
+            device,
+            "Temporal reconstruction",
+            include_str!("resolve.wgsl"),
+        );
         Self {
-            pipeline: device.create_compute_pipeline(&ComputePipelineDescriptor {
-                label: Some("Temporal reconstruction"),
-                layout: None,
-                module: &module,
-                entry_point: Some("resolve"),
-                compilation_options: Default::default(),
-                cache: None,
-            }),
+            pipeline: pipeline(
+                device,
+                &ComputePipelineDescriptor {
+                    label: Some("Temporal reconstruction"),
+                    layout: None,
+                    module: &module,
+                    entry_point: Some("resolve"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                },
+            ),
             params: device.create_buffer(&BufferDescriptor {
                 label: Some("Temporal parameters"),
                 size: 16,
@@ -131,6 +155,12 @@ impl Temporal {
             }),
             history: None,
         }
+    }
+
+    /// Drop temporal history textures while keeping the compiled pipeline.
+    /// Returns true if history was active.
+    pub fn reset(&mut self) -> bool {
+        self.history.take().is_some()
     }
 }
 

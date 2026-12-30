@@ -222,14 +222,14 @@ pub fn run(opts: &Options) -> Result<()> {
             &gpu,
             size,
             target.format(),
-            (game.desk.look, game.desk.map),
+            (game.desk.look, game.desk.map, opts.base_body),
             (nursery, &recv),
             &crate::making::Steps::default(),
         )?;
         stage.stand(&gpu, Instant::now() + crate::making::PATIENCE);
         stage
     } else {
-        Stage::new(&gpu, size, target.format(), &game.desk)?
+        Stage::new(&gpu, size, target.format(), &game.desk, opts.base_body)?
     };
     stage.patient = !opts.impatient;
     let capture = opts

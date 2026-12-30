@@ -83,6 +83,7 @@ impl Reactions {
             v.apply_wrench(self.body.linear, self.body.couple);
             d.solid_hits += self.body.hits;
             d.solid_impulse_ns = add(d.solid_impulse_ns, self.body.linear);
+            d.body_solid_impulse_ns = add(d.body_solid_impulse_ns, self.body.linear);
         }
         for (i, w) in self.tyres.iter().enumerate() {
             if w.hits > 0 {
@@ -916,5 +917,41 @@ mod tests {
             }
         }
         assert!(moved > 50_000, "only {moved} of them were in something");
+    }
+
+    #[test]
+    fn body_solid_impulse_excludes_wheel_hits_while_total_keeps_both() {
+        let body = [0., 0., 0.02];
+        let wrench = |linear| Wrench {
+            linear,
+            couple: [0.; 3],
+            hits: u64::from(norm(linear) > 0.),
+        };
+        for (b, w) in [
+            (body, [0.; 3]),
+            (body, [0.1, 0., 0.]),
+            (body, [-0.1, 0., 0.]),
+            (body, [0., 0.1, 0.]),
+            (body, [0., -0.1, 0.]),
+            (body, [0., 0., 0.1]),
+            (body, [0., 0., -0.1]),
+            (body, [0., 0., -0.02]),
+            ([0.; 3], [0., 0., 0.1]),
+        ] {
+            let (mut v, mut d) = (Vehicle::default(), Diagnostics::default());
+            let (p0, bw, ww) = (v.momenta().0, wrench(b), wrench(w));
+            let reactions = Reactions {
+                body: bw,
+                tyres: [ww, Wrench::default(), Wrench::default(), Wrench::default()],
+                ..Reactions::default()
+            };
+            reactions.apply(&mut v, &mut d);
+            assert!(d.is_finite());
+            assert_eq!((d.solid_hits, d.wheel_hits), (bw.hits + ww.hits, ww.hits));
+            assert_eq!(d.body_solid_impulse_ns, b);
+            let total = add(b, w);
+            assert!(norm(sub(d.solid_impulse_ns, total)) < 1e-12);
+            assert!(norm(sub(sub(v.momenta().0, p0), total)) < 1e-12);
+        }
     }
 }

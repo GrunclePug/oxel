@@ -110,6 +110,61 @@ struct TileSlot {
     motion: Vec4,
 }
 
+#[derive(Clone)]
+pub(super) struct FarPipelines {
+    pick: ComputePipeline,
+    offsets: ComputePipeline,
+    sort: ComputePipeline,
+    layout: BindGroupLayout,
+}
+
+impl FarPipelines {
+    pub(super) fn new(device: &Device) -> Self {
+        let module = crate::gpu::shader(device, "Distant wood compute", &[FAR_WGSL]);
+        let storage = |binding, read_only| BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Distant wood"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                storage(1, true),
+                storage(2, true),
+                storage(3, true),
+                storage(4, false),
+                storage(5, false),
+                storage(6, false),
+                storage(7, false),
+                storage(8, false),
+            ],
+        });
+        let pipe =
+            |label, entry| crate::gpu::compute(device, &module, label, entry, &[Some(&layout)]);
+        Self {
+            pick: pipe("Pick distant trees", "far_pick"),
+            offsets: pipe("Offset distant trees", "far_offsets"),
+            sort: pipe("Sort distant trees", "far_sort"),
+            layout,
+        }
+    }
+}
+
 struct FarGpu {
     pick: ComputePipeline,
     offsets: ComputePipeline,
@@ -173,10 +228,20 @@ pub(super) struct FarBand {
     num_shapes: usize,
     ready: bool,
     pending: bool,
+    pipelines: Option<FarPipelines>,
     gpu: Option<FarGpu>,
 }
 
 impl FarBand {
+    pub(super) fn set_pipelines(&mut self, pipelines: Option<FarPipelines>) {
+        self.pipelines = pipelines;
+    }
+    pub(super) fn has_pipelines(&self) -> bool {
+        self.pipelines.is_some()
+    }
+    pub(super) fn pipelines(&self) -> Option<FarPipelines> {
+        self.pipelines.clone()
+    }
     pub(super) fn is_empty(&self) -> bool {
         self.tiles.is_empty()
     }
@@ -236,7 +301,10 @@ impl FarBand {
         {
             return;
         }
-        let state = self.gpu.get_or_insert_with(|| FarGpu::new(gpu));
+        let pipelines = self
+            .pipelines
+            .get_or_insert_with(|| FarPipelines::new(&gpu.device));
+        let state = self.gpu.get_or_insert_with(|| FarGpu::new(gpu, pipelines));
         let count = trees.len() as u32;
         let (first, cap) = alloc_span(&mut self.free, &mut self.used, count);
         let needed = (first + count) as usize;
@@ -524,47 +592,8 @@ impl FarBand {
 }
 
 impl FarGpu {
-    fn new(gpu: &Gpu) -> Self {
+    fn new(gpu: &Gpu, pipelines: &FarPipelines) -> Self {
         let device = &gpu.device;
-        let module = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("Distant wood compute"),
-            source: ShaderSource::Wgsl(FAR_WGSL.into()),
-        });
-        let storage = |binding, read_only| BindGroupLayoutEntry {
-            binding,
-            visibility: ShaderStages::COMPUTE,
-            ty: BindingType::Buffer {
-                ty: BufferBindingType::Storage { read_only },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("Distant wood"),
-            entries: &[
-                BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: ShaderStages::COMPUTE,
-                    ty: BindingType::Buffer {
-                        ty: BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                storage(1, true),
-                storage(2, true),
-                storage(3, true),
-                storage(4, false),
-                storage(5, false),
-                storage(6, false),
-                storage(7, false),
-                storage(8, false),
-            ],
-        });
-        let pipe =
-            |label, entry| crate::gpu::compute(device, &module, label, entry, &[Some(&layout)]);
         let buf = |label, size: u64, usage| {
             device.create_buffer(&BufferDescriptor {
                 label: Some(label),
@@ -575,10 +604,10 @@ impl FarGpu {
         };
         let counts_size = (2 + 2 * MAX_SHAPES) * size_of::<u32>();
         Self {
-            pick: pipe("Pick distant trees", "far_pick"),
-            offsets: pipe("Offset distant trees", "far_offsets"),
-            sort: pipe("Sort distant trees", "far_sort"),
-            layout,
+            pick: pipelines.pick.clone(),
+            offsets: pipelines.offsets.clone(),
+            sort: pipelines.sort.clone(),
+            layout: pipelines.layout.clone(),
             view: buf(
                 "Distant wood view",
                 size_of::<FarView>() as u64,

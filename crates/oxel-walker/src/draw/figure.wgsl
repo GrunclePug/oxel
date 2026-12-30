@@ -1,5 +1,4 @@
 // A person bent by screws, in the light of the renderer. Goes after its prelude.
-struct Screw { turn:vec4f, dual:vec4f }
 struct Person {
     // From the origin of the frame, metres.
     place:vec4f,
@@ -48,45 +47,15 @@ struct FigureOut {
     @location(5) @interpolate(perspective,centroid) weave:vec3f,
 }
 
-fn figure_joint(who:u32, j:u32, prev:bool)->Screw {
+fn skin_joint(who:u32, j:u32, prev:bool)->Screw {
     if prev { return prev_people[who].joints[j]; }
     return people[who].joints[j];
 }
-fn figure_bend_at(a:FigureIn, who:u32, prev:bool)->Screw {
-    let first=figure_joint(who,a.joints_a.x,prev);
-    var sum=Screw(first.turn*a.weights_a.x,first.dual*a.weights_a.x);
-    // Two quaternions stand for each turn. Take the one on the first's side.
-    for (var i=1u; i<8u; i++) {
-        let w=select(a.weights_a[i&3u],a.weights_b[i&3u],i>3u);
-        if w==0. { break; }
-        let s=figure_joint(who,select(a.joints_a[i&3u],a.joints_b[i&3u],i>3u),prev);
-        let side=select(-w,w,dot(s.turn,first.turn)>=0.);
-        sum.turn+=side*s.turn;
-        sum.dual+=side*s.dual;
-    }
-    let size=inverseSqrt(max(1.e-12,dot(sum.turn,sum.turn)));
-    return Screw(sum.turn*size,sum.dual*size);
+fn figure_skin(a:FigureIn)->SkinPoint {
+    return SkinPoint(a.position,2.*abs(a.tangent.w)-1.,a.joints_a,a.joints_b,a.weights_a,a.weights_b);
 }
-fn figure_bend(a:FigureIn, who:u32)->Screw { return figure_bend_at(a,who,false); }
-fn figure_point(p:vec3f, s:Screw)->vec3f {
-    let shift=2.*(s.turn.w*s.dual.xyz-s.dual.w*s.turn.xyz+cross(s.turn.xyz,s.dual.xyz));
-    return rotate_frame(p,s.turn)+shift;
-}
-// A screw keeps a point as far from the joint as it was. That is right for a
-// knee and swells an armpit, where the mean of the places is closer.
-fn figure_place_at(a:FigureIn, who:u32, s:Screw, prev:bool)->vec3f {
-    let whole=figure_point(a.position,s);
-    let share=2.*abs(a.tangent.w)-1.;
-    if share<0.01 { return whole; }
-    var mean=vec3f(0.);
-    for (var i=0u; i<8u; i++) {
-        let w=select(a.weights_a[i&3u],a.weights_b[i&3u],i>3u);
-        if w==0. { break; }
-        mean+=w*figure_point(a.position,figure_joint(who,select(a.joints_a[i&3u],a.joints_b[i&3u],i>3u),prev));
-    }
-    return mix(whole,mean,share);
-}
-fn figure_place(a:FigureIn, who:u32, s:Screw)->vec3f { return figure_place_at(a,who,s,false); }
+fn figure_bend(a:FigureIn, who:u32)->Screw { return skin_bend(figure_skin(a),who,false); }
+fn figure_place(a:FigureIn, who:u32, s:Screw)->vec3f { return skin_place(figure_skin(a),who,s,false); }
 
 fn figure_to_sun(a:FigureIn, who:u32)->vec4f {
     return shadow_clip(figure_place(a,who,figure_bend(a,who))+people[who].place.xyz);
@@ -151,8 +120,8 @@ struct FigureGbufOut {
     let has_prev=prev_people[who].place.w;
     var prev_p=o.p;
     if has_prev>0.5 {
-        let ps=figure_bend_at(a,who,true);
-        prev_p=figure_place_at(a,who,ps,true)+prev_people[who].place.xyz;
+        let ps=skin_bend(figure_skin(a),who,true);
+        prev_p=skin_place(figure_skin(a),who,ps,true)+prev_people[who].place.xyz;
     }
     return FigureGbufOut(o.clip,o.p,o.normal,o.tangent,o.uv,o.kind,o.weave,prev_p,has_prev);
 }
@@ -267,8 +236,8 @@ fn figure_stops(p:vec3f, n:vec3f, a:vec3f, b:vec3f, r:f32)->f32 {
         // Boots, shins, thighs, the trunk and the arms, in the bind shape.
         let c=FIGURE_SHAPE[i];
         let bone=people[s.who].joints[u32(c[1].w)];
-        let a=place+figure_point(c[0].xyz,bone);
-        let b=place+figure_point(c[1].xyz,bone);
+        let a=place+skin_point(c[0].xyz,bone);
+        let b=place+skin_point(c[1].xyz,bone);
         open*=1.-figure_stops(s.p,n,a,b,c[0].w);
     }
     // Ask the style what less sky means, so that a flat look stays flat.

@@ -46,6 +46,7 @@ mod sheets;
 mod shelter;
 mod shroud;
 pub mod sides;
+pub mod skin;
 mod skylight;
 mod solids;
 mod style;
@@ -68,8 +69,8 @@ pub use flames::Flame;
 pub use frame::Settings;
 pub use globe::{Globe, Look, MESH_ENDS, Skin};
 pub use gpu::{
-    Compiling, DEPTH, GBUFFER, GBUFFER_TARGETS, Gpu, HDR, MOTION, MOTION_UNKNOWN, SAMPLES, checked,
-    motion_known, texture,
+    Compiling, DEPTH, GBUFFER, GBUFFER_TARGETS, Gpu, HDR, MOTION, MOTION_UNKNOWN, PipelineBuild,
+    PipelineWatch, SAMPLES, checked, motion_known, texture,
 };
 pub use landscape::Landscape;
 pub use lights::{LIGHTS, Light};
@@ -321,15 +322,16 @@ impl Pipelines {
                 }
                 .create_for(device, &gbuf_formats),
                 printed: Pipeline {
-                    label: "Ground with deep prints",
+                    label: "Ground with relief",
+                    vertex: "land_printed_vs",
                     fragment: Some("land_printed_fs"),
                     ..spec
                 }
                 .create(device),
                 printed_gbuf: Pipeline {
-                    label: "Ground with deep prints (G-buffer)",
+                    label: "Ground with relief (G-buffer)",
                     layouts: &past,
-                    vertex: "land_history_vs",
+                    vertex: "land_printed_history_vs",
                     fragment: Some("land_printed_gbuf_fs"),
                     samples: 1,
                     ..spec
@@ -776,6 +778,169 @@ fn dry_water_views(device: &Device) -> [TextureView; 6] {
     ]
 }
 
+/// Material shader handed to [`oxel_path::Bounce::combined`] for ground and actor hits.
+const BOUNCE_SHADER: &str = concat!(
+    include_str!("../shaders/bounce.wgsl"),
+    include_str!("../shaders/ray_ground.wgsl"),
+);
+
+/// Pre-compiled diffuse-bounce pipelines for filtered, unfiltered reuse and direct modes.
+struct BouncePipelines {
+    filtered: oxel_path::Compiled,
+    plain: oxel_path::Compiled,
+    direct: oxel_path::Compiled,
+}
+
+fn compile_bounce(gpu: &Gpu, reused: bool, filtered: bool) -> oxel_path::Compiled {
+    oxel_path::Bounce::compile_combined_with(
+        &gpu.device,
+        BOUNCE_SHADER,
+        reused,
+        filtered,
+        true,
+        |device, label, source| gpu::shader(device, label, &[source]),
+        Gpu::render_pipeline,
+    )
+}
+
+const OCCLUSION_BINS: &str = include_str!("../shaders/occlusion_floor.wgsl");
+
+/// Immutable renderer layouts captured on the render thread so a background
+/// thread can compile a look and its ray pipelines without holding [`Renderer`].
+pub struct Draft {
+    layouts: Layouts,
+    format: TextureFormat,
+    support: TextureView,
+    had_rays: bool,
+}
+
+/// Pre-compiled style, shelter, ray scene and diffuse-bounce pipelines ready to
+/// swap into [`Renderer::apply_prepared`] without stalling a frame.
+pub struct Prepared {
+    style: Style,
+    rays: bool,
+    layouts: Layouts,
+    pipelines: Pipelines,
+    packs: TextureView,
+    prelude: String,
+    support: TextureView,
+    shelter: Option<shelter::Shelter>,
+    ray_scene: Option<rays::Rays>,
+    bounce: Option<BouncePipelines>,
+}
+
+impl Draft {
+    /// Compile the renderer's style pipelines (and, when `rays` is true, shelter,
+    /// ray-scene expansion and diffuse bounce) on the calling thread.
+    pub fn prepare(self, gpu: &Gpu, style: Style, rays: bool) -> Result<Prepared> {
+        let rays = rays && gpu.rays;
+        let packs = pack::texture(gpu, &style.maps)?;
+        let mut layouts = self.layouts;
+        layouts.scene = scene_layout(gpu, rays);
+        let prelude = style.prelude(rays);
+        let (pipelines, shelter, ray_scene, bounce) = std::thread::scope(|s| {
+            fn join<T>(h: std::thread::ScopedJoinHandle<'_, T>) -> T {
+                h.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            }
+            let need_rays = rays && !self.had_rays;
+            if rays {
+                gpu.compiling.expect(4 + u32::from(need_rays));
+            }
+            let shelter = rays.then(|| {
+                let scene = &layouts.scene;
+                s.spawn(move || {
+                    gpu.compiling.one(|| {
+                        gpu.loading()?;
+                        Ok::<_, anyhow::Error>(shelter::Shelter::new(gpu, scene))
+                    })
+                })
+            });
+            let ray_scene = need_rays.then(|| {
+                s.spawn(|| {
+                    gpu.compiling.one(|| {
+                        gpu.loading()?;
+                        Ok::<_, anyhow::Error>(rays::Rays::new(gpu))
+                    })
+                })
+            });
+            let bounce_filtered = rays.then(|| {
+                s.spawn(|| {
+                    gpu.compiling.one(|| {
+                        gpu.loading()?;
+                        Ok::<_, anyhow::Error>(compile_bounce(gpu, true, true))
+                    })
+                })
+            });
+            let bounce_plain = rays.then(|| {
+                s.spawn(|| {
+                    gpu.compiling.one(|| {
+                        gpu.loading()?;
+                        Ok::<_, anyhow::Error>(compile_bounce(gpu, true, false))
+                    })
+                })
+            });
+            let bounce_direct = rays.then(|| {
+                s.spawn(|| {
+                    gpu.compiling.one(|| {
+                        gpu.loading()?;
+                        Ok::<_, anyhow::Error>(compile_bounce(gpu, false, false))
+                    })
+                })
+            });
+            let pipelines = compile(gpu, &style, rays, &layouts, self.format);
+            let shelter = shelter.map(join).transpose();
+            let ray_scene = ray_scene.map(join).transpose();
+            let bounce = match (
+                bounce_filtered.map(join),
+                bounce_plain.map(join),
+                bounce_direct.map(join),
+            ) {
+                (Some(f), Some(p), Some(d)) => match (f, p, d) {
+                    (Ok(filtered), Ok(plain), Ok(direct)) => Ok(Some(BouncePipelines {
+                        filtered,
+                        plain,
+                        direct,
+                    })),
+                    (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => Err(e),
+                },
+                _ => Ok(None),
+            };
+            (pipelines, shelter, ray_scene, bounce)
+        });
+        Ok(Prepared {
+            style,
+            rays,
+            layouts,
+            pipelines: pipelines?,
+            packs,
+            prelude,
+            support: self.support,
+            shelter: shelter?,
+            ray_scene: ray_scene?.flatten(),
+            bounce: bounce?,
+        })
+    }
+}
+
+impl Prepared {
+    /// Kit matching this prepared style so actors can compile alongside it off-thread.
+    pub fn kit<'a>(&'a self, gpu: &'a Gpu) -> Kit<'a> {
+        Kit {
+            gpu,
+            prelude: &self.prelude,
+            scene: &self.layouts.scene,
+            cascade: &self.layouts.cascade,
+            support: &self.support,
+            rays: self.rays,
+        }
+    }
+
+    pub fn rays(&self) -> bool {
+        self.rays
+    }
+}
+
 pub struct Renderer {
     format: TextureFormat,
     /// The frame, and behind it the [`Picture`].
@@ -807,7 +972,7 @@ pub struct Renderer {
     debug: RenderPipeline,
     screen: Screen,
     prev_camera: Option<PrevCamera>,
-    temporal: Option<oxel_upscale::Temporal>,
+    temporal: oxel_upscale::Temporal,
     phase: u32,
     targets_ready: bool,
     track_view: TextureView,
@@ -815,6 +980,7 @@ pub struct Renderer {
     history: Option<ground::History>,
     rays: Option<rays::Rays>,
     bounce: Option<oxel_path::Bounce>,
+    bounce_pipelines: Option<BouncePipelines>,
     /// Since its shaders follow rays.
     shelter: Option<shelter::Shelter>,
     /// Where the first occluder was in the last frame.
@@ -833,11 +999,13 @@ pub struct Renderer {
     lights: Vec<Light>,
     planet: globe::Planet,
     port: depths::Port,
+    under_pipelines: crowd_floor::UnderPipelines,
     under: Option<crowd_floor::Under>,
     /// Replace it with [`Meter::start`] to measure each pass.
     pub meter: Meter,
     visibility: Visibility,
     totals: Option<occlusion::Counters>,
+    occlusion: Option<[occlusion::Pipelines; 2]>,
     pyramid: Option<occlusion::Pyramid>,
     /// Cloud and snow cover for the current light, even when only snow is present.
     over: deck::Over,
@@ -1072,8 +1240,8 @@ impl Renderer {
         )
         .create_view(&Default::default());
         let prelude = style.prelude(false);
-        gpu.compiling.expect(1);
-        let (pipelines, clouds, actors) = std::thread::scope(|scope| {
+        gpu.compiling.expect(2);
+        let (pipelines, clouds, support, actors) = std::thread::scope(|scope| {
             let terrain = scope.spawn(|| compile(gpu, &style, false, &layouts, format));
             // Style- and size-independent cloud pipelines and 3D cellular noise compile
             // alongside the terrain batch so the first cloudy frame or resize never hitches.
@@ -1084,6 +1252,29 @@ impl Renderer {
                         deck::cells::group(gpu, &layouts.cloud_cells),
                         deck::MixPipelines::new(device),
                     )
+                })
+            });
+            // Precompile occlusion, undergrowth floor and temporal pipelines alongside
+            // terrain so first draws, resizes, resets and mode toggles never compile.
+            let support = scope.spawn(|| {
+                gpu.compiling.one(|| {
+                    let occlusion = device
+                        .features()
+                        .contains(Features::INDIRECT_FIRST_INSTANCE)
+                        .then(|| {
+                            [
+                                occlusion::Pipelines::new(device, 1, OCCLUSION_BINS),
+                                occlusion::Pipelines::new(device, SAMPLES, OCCLUSION_BINS),
+                            ]
+                        });
+                    let under =
+                        crowd_floor::UnderPipelines::new(device, &layouts.cascade, &layouts.ground);
+                    let temporal = oxel_upscale::Temporal::with_builder(
+                        device,
+                        |d, label, source| shader(d, label, &[source]),
+                        Gpu::compute_pipeline,
+                    );
+                    (occlusion, under, temporal)
                 })
             });
             let cast = actors(&Kit {
@@ -1101,10 +1292,14 @@ impl Renderer {
                 clouds
                     .join()
                     .unwrap_or_else(|p| std::panic::resume_unwind(p)),
+                support
+                    .join()
+                    .unwrap_or_else(|p| std::panic::resume_unwind(p)),
                 cast,
             )
         });
         let (cloud_reproj, cloud_cells, cloud_mix) = clouds;
+        let (occlusion, under_pipelines, temporal) = support;
         Ok((
             Self {
                 format,
@@ -1135,11 +1330,12 @@ impl Renderer {
                 history: None,
                 rays: None,
                 bounce: None,
+                bounce_pipelines: None,
                 shelter: None,
                 carrier: None,
                 layouts,
                 prev_camera: None,
-                temporal: None,
+                temporal,
                 phase: 0,
                 targets_ready: false,
                 track_view,
@@ -1155,10 +1351,12 @@ impl Renderer {
                 lights: vec![],
                 planet: globe::Planet::new(device),
                 port: Default::default(),
+                under_pipelines,
                 under: None,
                 meter: Meter::default(),
                 visibility: Visibility::default(),
                 totals: None,
+                occlusion,
                 pyramid: None,
                 over: Default::default(),
             },
@@ -1191,6 +1389,55 @@ impl Renderer {
     pub fn follows_rays(&self) -> bool {
         self.rays.is_some()
     }
+    /// Capture the immutable layouts needed to compile a look on a background thread.
+    pub fn draft(&self) -> Draft {
+        Draft {
+            layouts: self.layouts.clone(),
+            format: self.format,
+            support: self.track_view.clone(),
+            had_rays: self.follows_rays(),
+        }
+    }
+    /// Swap in pipelines compiled off-thread by [`Draft::prepare`] without
+    /// recompiling shaders on the render thread. Callers must also update actors
+    /// (for example via `follow_style`) to match the prepared kit.
+    pub fn apply_prepared(&mut self, gpu: &Gpu, prepared: Prepared) {
+        let change = prepared.rays != self.follows_rays();
+        self.layouts = prepared.layouts;
+        self.pipelines = prepared.pipelines;
+        self.temporal.reset();
+        self.phase = 0;
+        self.screen.shelter = None;
+        self.bounce = None;
+        self.bounce_pipelines = prepared.bounce;
+        if let Some(clouds) = &mut self.screen.billows {
+            clouds.history.invalidate();
+        }
+        if change {
+            if !prepared.rays && !self.shadows.crowns.is_empty() {
+                self.shadows.trace(&gpu.device, &mut self.tables, false);
+            }
+            self.rays = if prepared.rays {
+                prepared.ray_scene.or_else(|| rays::Rays::new(gpu))
+            } else {
+                None
+            };
+            self.shelter = prepared.shelter;
+            self.carrier = None;
+            self.bodies.forget_rays();
+        } else {
+            if let Some(rays) = &mut self.rays {
+                rays.forget();
+            }
+            if prepared.rays {
+                self.shelter = prepared.shelter;
+            }
+        }
+        self.tables.packs = prepared.packs;
+        self.bind(gpu);
+        self.prelude = prepared.prelude;
+        self.style = prepared.style;
+    }
     fn restyle(
         &mut self,
         gpu: &Gpu,
@@ -1214,10 +1461,28 @@ impl Renderer {
         })?;
         self.layouts = layouts;
         self.pipelines = pipelines;
-        self.temporal = None;
+        self.temporal.reset();
         self.phase = 0;
         self.screen.shelter = None;
         self.bounce = None;
+        if rays && self.bounce_pipelines.is_none() {
+            self.bounce_pipelines = Some(std::thread::scope(|s| {
+                let filtered = s.spawn(|| compile_bounce(gpu, true, true));
+                let plain = s.spawn(|| compile_bounce(gpu, true, false));
+                let direct = compile_bounce(gpu, false, false);
+                BouncePipelines {
+                    filtered: filtered
+                        .join()
+                        .unwrap_or_else(|p| std::panic::resume_unwind(p)),
+                    plain: plain
+                        .join()
+                        .unwrap_or_else(|p| std::panic::resume_unwind(p)),
+                    direct,
+                }
+            }));
+        } else if !rays {
+            self.bounce_pipelines = None;
+        }
         if let Some(clouds) = &mut self.screen.billows {
             clouds.history.invalidate();
         }
@@ -1240,7 +1505,7 @@ impl Renderer {
     }
     /// Move the sun. Takes tens of milliseconds, so not every frame.
     pub fn set_sun(&mut self, gpu: &Gpu, sun: Sun) {
-        self.temporal = None;
+        self.temporal.reset();
         if let Some(bounce) = &mut self.bounce {
             bounce.forget();
         }
@@ -1405,7 +1670,7 @@ impl Renderer {
         self.totals = None;
         self.ground.reset();
         self.history = None;
-        self.temporal = None;
+        self.temporal.reset();
         self.phase = 0;
         self.prev_camera = None;
         if let Some(clouds) = &mut self.screen.billows {
@@ -1472,7 +1737,7 @@ impl Renderer {
         }
         let mode = s.settings.picture.upscale;
         if mode == Upscale::Off || s.settings.view != 0 {
-            if self.temporal.take().is_some() && !s.settings.wants_targets() {
+            if self.temporal.reset() && !s.settings.wants_targets() {
                 self.screen.gbuffer = None;
             }
             self.phase = 0;
@@ -1952,14 +2217,31 @@ impl Renderer {
                 .write_buffer(&self.uniform, size_of::<Frame>() as u64, bytes);
         }
         self.meter.lap("rays and clouds");
+        // Pieces within near relief reach that carry soil or snow, or hold deep prints,
+        // write relief depth; bare rock and relief-free styles keep hardware per-sample depth.
+        const RELIEF_DEPTH_REACH: f32 = 16.;
         let deep = self.prints.deep_tiles(eye);
+        let reach = (s
+            .settings
+            .picture
+            .ground
+            .flat
+            .max(s.settings.picture.ground.deep + 1.) as f32)
+            .min(RELIEF_DEPTH_REACH);
+        let style_relief = self.style.ground.contains("ground_beyond");
+        let lumps_on = s.settings.picture.ground.rough > 0.;
+        let snow_weather = frame.weather[0].w > 1.;
         let ground = &mut self.ground;
         ground.begin();
         let pieces = &s.mesh.pieces[..];
-        // What the eye sees with deep prints in it, and without.
         let eyes = ground::View::of(&lens.view_proj);
-        let [printed, plain] = [true, false]
-            .map(|with| ground.see(pieces, eyes, |i| s.mesh.lies_on(&pieces[i], &deep) == with));
+        let [printed, plain] = ground.see_relief(pieces, eyes, |piece, has_relief| {
+            style_relief
+                && (s.mesh.lies_on(piece, &deep)
+                    || (lumps_on
+                        && ground::in_reach(piece, lens.eye, reach)
+                        && (snow_weather || has_relief)))
+        });
         let wet_seen = water_on.then(|| ground.see_wet(pieces, eyes));
         if s.settings.culling.near_first {
             for group in [&printed, &plain] {
@@ -1988,9 +2270,9 @@ impl Renderer {
             self.under.get_or_insert_with(|| {
                 crowd_floor::Under::new(
                     gpu,
+                    &self.under_pipelines,
                     &self.tables,
                     &self.layouts.cascade,
-                    &self.layouts.ground,
                 )
             });
         } else {
@@ -2241,20 +2523,15 @@ impl Renderer {
         if !enabled || self.pyramid.as_ref().is_some_and(|p| p.samples != samples) {
             self.pyramid = None;
         }
-        if enabled {
+        if let Some(occlusion) = enabled.then_some(self.occlusion.as_ref()).flatten() {
             let depth = if wants_targets {
                 &screen.opaque.z
             } else {
                 &screen.covered.depth
             };
+            let pipes = &occlusion[usize::from(samples != 1)];
             let pyramid = self.pyramid.get_or_insert_with(|| {
-                occlusion::Pyramid::new(
-                    &gpu.device,
-                    lens.size,
-                    samples,
-                    depth,
-                    include_str!("../shaders/occlusion_floor.wgsl"),
-                )
+                occlusion::Pyramid::new(&gpu.device, pipes, lens.size, samples, depth)
             });
             pyramid.list.clear();
             actors.candidates(&mut pyramid.list);
@@ -2317,18 +2594,35 @@ impl Renderer {
                         colour: &screen.covered.color,
                         depth: &screen.covered.depth,
                     };
-                    let shader = concat!(
-                        include_str!("../shaders/bounce.wgsl"),
-                        include_str!("../shaders/ray_ground.wgsl"),
-                    );
-                    oxel_path::Bounce::combined(
-                        &gpu.device,
-                        scene,
-                        shader,
-                        guides,
-                        filter.then_some(&screen.resolved.view),
-                        Some(&self.tables.chart),
-                    )
+                    let spare = filter.then_some(&screen.resolved.view);
+                    let chart = Some(&self.tables.chart);
+                    if let Some(compiled) = self.bounce_pipelines.as_ref() {
+                        let ready = if !reuse {
+                            &compiled.direct
+                        } else if filter {
+                            &compiled.filtered
+                        } else {
+                            &compiled.plain
+                        };
+                        oxel_path::Bounce::combined_with(
+                            &gpu.device,
+                            ready,
+                            scene,
+                            guides,
+                            spare,
+                            chart,
+                        )
+                    } else {
+                        let compiled = compile_bounce(gpu, reuse, filter);
+                        oxel_path::Bounce::combined_with(
+                            &gpu.device,
+                            &compiled,
+                            scene,
+                            guides,
+                            spare,
+                            chart,
+                        )
+                    }
                 });
                 if let Some(filter) = bounce.filter() {
                     normal = filter.geometry();
@@ -2876,12 +3170,9 @@ impl Renderer {
             &wet.expect("a submerged lens has a print").sunk
         };
         let whole = if reconstruct {
-            use oxel_upscale::{Guides, Input, Mask, Resolve, Temporal};
+            use oxel_upscale::{Guides, Input, Mask, Resolve};
             let gbuf = screen.gbuffer.as_ref().expect("temporal motion targets");
-            let temporal = self
-                .temporal
-                .get_or_insert_with(|| Temporal::new(&gpu.device));
-            let colour = temporal.resolve(
+            let colour = self.temporal.resolve(
                 &gpu.device,
                 &gpu.queue,
                 cmd,

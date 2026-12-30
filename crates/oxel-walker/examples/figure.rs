@@ -5,9 +5,11 @@
 //! Writes one picture for each shot and `sheet.png` with all of them. With
 //! `--cost` it measures what one person adds to a frame of 2560 by 1440, and
 //! `--mesh <file.glb>` shows another person than the bundled ones. `--suit`
-//! puts the pressure suit on. `--style <folder>` draws with the hooks of a style
+//! puts the pressure suit on. Use `--base-body` for the reference in shorts. `--style <folder>` draws with the hooks of a style
 //! (`light.wgsl`, `sky.wgsl` and so on), and `--glide` writes ten frames of each
 //! shot from a camera that creeps sideways, to look for flicker.
+//! `--seats <file>` takes the actual seat poses from clothes_fitting_poses
+//! and leaves the vehicles out of the picture so the shoulders are visible.
 use anyhow::{Context, Result};
 use glam::{DQuat, DVec3, EulerRot};
 use oxel_ground::{Column, Domain, Location, Mesh};
@@ -437,6 +439,7 @@ fn main() -> Result<()> {
             let file = std::fs::read(path)?;
             Figure::from_glb(&gpu, &[&file, &file])?
         }
+        None if args.iter().any(|a| a == "--base-body") => Figure::base_body(&gpu)?,
         None => Figure::new(&gpu)?,
     };
     oxel_ground_render::Actors::restyle(&mut figure, &renderer.kit(&gpu))?;
@@ -447,7 +450,7 @@ fn main() -> Result<()> {
         mesh: Mesh::default(),
     };
 
-    let outfit = if args.iter().any(|a| a == "--suit") {
+    let outfit = if args.iter().any(|a| a == "--suit") && !args.iter().any(|a| a == "--base-body") {
         Outfit::SUIT
     } else {
         Outfit::OUTDOORS
@@ -457,8 +460,38 @@ fn main() -> Result<()> {
     }
     let output = offscreen(&studio.gpu.device, SIZE);
     let mut made = vec![];
+    if let Some(path) = after("--seats") {
+        let seats: Vec<(String, Vec<Placed>)> = serde_json::from_slice(&std::fs::read(path)?)?;
+        for (i, (seat, bones)) in seats.into_iter().enumerate() {
+            let mut joints: [Placed; JOINTS] = bones.try_into().ok().context("a full skeleton")?;
+            let adjust = DVec3::Y * 0.8 - DVec3::from(joints[Joint::Pelvis as usize].at);
+            for joint in &mut joints {
+                joint.at = (DVec3::from(joint.at) + adjust).to_array();
+            }
+            let chest = joints[Joint::Chest as usize];
+            let front = DQuat::from_array(chest.turn) * DVec3::Z;
+            let camera = Orbit {
+                target: place.translated(chest.at),
+                range: 1.38,
+                yaw: PI + front.x.atan2(front.z) + 0.72,
+                pitch: 0.14,
+                ..Orbit::default()
+            };
+            figure.show(&[Look {
+                outfit,
+                ..Look::new(Pose { place, joints })
+            }]);
+            studio.draw(&mut figure, &camera, SIZE, &output);
+            let image = studio.gpu.screenshot(&output)?;
+            let path = Path::new(folder).join(format!("seat-{i}.png"));
+            println!("{seat} in {}", path.display());
+            image.save(path)?;
+            made.push(image);
+        }
+    }
     for s in shots()
         .iter()
+        .filter(|_| after("--seats").is_none())
         .filter(|s| only.is_none_or(|o| o.split(',').any(|o| s.name == o)))
     {
         for frame in 0..frames {

@@ -41,12 +41,14 @@ def beard(p):
 
 
 def hair(p):
-    """The same for the short hair at the temples and the nape."""
+    """Close-cropped hair with a little recession at the temples."""
     x, y, z = np.abs(p[:, 0]), p[:, 1], p[:, 2]
     nape = ease_in((y + 0.034) / 0.012) * ease_in((z - 1.592 - 0.06 * np.clip(x - 0.03, 0, 1)) / 0.016)
     side = ease_in((y + 0.092) / 0.012) * ease_in((z - 1.672) / 0.014) * (x > 0.055)
     burns = ease_in((0.012 - np.abs(y + 0.076)) / 0.006) * ease_in((z - 1.645) / 0.016) * (x > 0.055)
-    return np.clip(np.maximum(np.maximum(nape, side), burns), 0, 1)
+    line = np.interp(x, [0., 0.020, 0.047, 0.068], [1.737, 1.735, 1.747, 1.715])
+    crown = ease_in((z - line) / 0.008)
+    return np.maximum.reduce([nape, side, burns, crown])
 
 
 def ears(o, p):
@@ -54,17 +56,17 @@ def ears(o, p):
     return (np.abs(p[:, 0]) > 0.0755) & (np.abs(p[:, 1] + 0.045) < 0.022) & (p[:, 2] > 1.625) & (p[:, 2] < 1.70)
 
 
-def unseen(o):
-    """Faces that no light reaches: the mouth inside, the holes behind the eyes."""
-    t = tree(o)
-    ways = SEED.normal(size=(40, 3))
-    ways /= np.linalg.norm(ways, axis=1, keepdims=True)
-    out = np.zeros(len(o.data.polygons), bool)
-    for f in o.data.polygons:
-        n = np.array(f.normal)
-        q = np.array(f.center) + n * 5e-4
-        out[f.index] = all(t.ray_cast(Vector(q), Vector(d if d @ n > 0 else -d), 0.25)[0] is not None for d in ways)
-    return out
+def jaw(p):
+    """Widen the angle under each ear and carry the ridge forward to a squarer chin."""
+    x, ahead, z = np.abs(p[:, 0]), -p[:, 1], p[:, 2]
+    # The ridge climbs towards the ear. Leave the throat, ears and lips in place.
+    height = np.interp(ahead, [0.044, 0.070, 0.128], [1.594, 1.583, 1.571])
+    angle = bell(z - height, 0.024) * ease_in((x - 0.025) / 0.020) * ease_in((ahead - 0.022) / 0.034)
+    angle *= 1 - ease_in((ahead - 0.080) / 0.048)
+    chin = bell(z - 1.571, 0.018) * ease_in((ahead - 0.083) / 0.039) * (1 - ease_in((z - 1.582) / 0.012))
+    p[:, 0] += np.sign(p[:, 0]) * (0.0105 * angle + 0.006 * chin * ease_in(x / 0.024))
+    p[:, 1] -= 0.0048 * chin
+    p[:, 2] -= 0.004 * angle + 0.002 * chin
 
 
 def press(p, cloth, centre, gap, own):
@@ -78,31 +80,27 @@ def press(p, cloth, centre, gap, own):
             p[i] = np.array(hit) - d / far * gap
 
 
-def face(bone, hat, sweater):
-    WORN_HAT[:] = [hat]
+def face(hat=None, sweater=None):
+    WORN_HAT[:] = [hat] if hat else []
     o = O["body"]
     skin = o.vertex_groups["body"].index
     own = np.array([any(g.group == skin for g in v.groups) for v in o.data.vertices])
-    p, w = X.positions(o), X.weights(o)
-    low = 1.462 + 0.35 * np.clip(p[:, 1] + 0.02, 0, 0.06)
-    library(o, own & (p[:, 2] > low) & (np.abs(p[:, 0]) < 0.115) & (w[:, J["ClavicleL"]] + w[:, J["ClavicleR"]] < 0.75),
-            {"photo": "Jartur_mid_old_Slavic_Male_with_Genitals_and_Beard_lsdif_lighter"})
+    p = X.positions(o)
+    if hat:
+        low = 1.462 + 0.35 * np.clip(p[:, 1] + 0.02, 0, 0.06)
+        own &= (p[:, 2] > low) & (np.abs(p[:, 0]) < 0.185)
+        own &= p[:, 2] < 1.747 - 0.37 * (p[:, 1] + 0.08)
+    library(o, own, {"photo": "Jartur_mid_old_Slavic_Male_with_Genitals_and_Beard_lsdif_lighter"})
     o.name = "head"
-    b = bmesh.new()
-    b.from_mesh(o.data)
-    b.faces.ensure_lookup_table()
-    bmesh.ops.delete(b, geom=[b.faces[i] for i in np.flatnonzero(unseen(o))], context="FACES")
-    b.to_mesh(o.data)
-    b.free()
-    # Nobody sees the skull deep under the hat.
+    # Keep the entire skin. A shaded face under an ear can be exposed when the neck turns.
     p = X.positions(o)
-    trim(o, p[:, 2] < 1.747 - 0.37 * (p[:, 1] + 0.08))
-    p = X.positions(o)
-    free = p.copy()
-    press(p, tree(hat), lambda q: (0, -0.02, 1.69), 0.004, p[:, 2] > 1.625)
-    press(p, tree(sweater), lambda q: (0, 0.35 * (1.56 - q[2]) - 0.035, q[2]), 0.0035, p[:, 2] < 1.585)
-    # Without a step where the pressing begins.
-    move(o, free + smooth(p - free, edges_of(o), len(p), 3))
+    jaw(p)
+    if hat:
+        free = p.copy()
+        press(p, tree(hat), lambda q: (0, -0.02, 1.69), 0.004, p[:, 2] > 1.625)
+        press(p, tree(sweater), lambda q: (0, 0.35 * (1.56 - q[2]) - 0.035, q[2]), 0.0035, p[:, 2] < 1.585)
+        p = free + smooth(p - free, edges_of(o), len(p), 3)
+    move(o, p)
     X.apply(o, ("SUBSURF", {"levels": 1, "render_levels": 1}))
     p = X.positions(o)
     x, y, z = np.abs(p[:, 0]), p[:, 1], p[:, 2]
@@ -127,13 +125,17 @@ def face(bone, hat, sweater):
     paint(o, tint, 0.56 - oily + 0.10 * grows)
     # Where the photo has a seam or hair of its own, plain skin goes over it.
     plain = np.maximum(ease_in((1.560 + 0.20 * np.clip(y + 0.09, 0, 0.2) - z) / 0.02), 0.92 * ease_in((y + 0.03) / 0.03) * (1 - ear))
+    if not hat:
+        plain *= ease_in((z - 1.466) / 0.056)
     plain = np.maximum(plain, 0.75 * ease_in((z - 1.70) / 0.02))
     a = o.data.attributes.new("plain", "FLOAT", "POINT")
     a.data.foreach_set("value", np.clip(smooth(plain, e, count, 3), 0, 1).astype("f4"))
     for name, v in (("grows", grows), ("short", short)):
         o.data.attributes.new(name, "FLOAT", "POINT").data.foreach_set("value", v.astype("f4"))
     # Over this slope the head begins, which its owner does not see.
-    part(o, kind="head", split=True, layer=1, budget=10500, size=1.0, detail="skin", pores=0.00020, relief=0.0005)
+    part(o, kind="head", split=True, layer=1, budget=11300 if hat else 51500,
+         size=1.0, detail="skin", pores=0.00020, relief=0.0005)
+    return o
 
 
 def eyes():
@@ -205,11 +207,6 @@ def eyes():
     o["photo"] = "eye"
     rigid(o, {"Head": 1.0})
     part(o, kind="head", layer=1, budget=2400, size=1.5, reuse=True)
-    o = O["lashes"]
-    # The lower ones look like paint on a man.
-    library(o, X.positions(o)[:, 2] > 1.6718, {"photo": "eyelashes02", "coverage": "eyelashes02"})
-    paint(o, np.ones(3) * 0.35, 0.7)
-    part(o, kind="hair", layer=1, budget=600, size=1.5)
 
 
 def strands():
@@ -219,8 +216,10 @@ def strands():
     p, n = X.positions(o), normals_of(o)
     w = X.weights(o)
     # Under the hat no hair is needed.
-    cloth = tree(WORN_HAT[0])
-    bare = np.array([cloth.ray_cast(Vector(q + m * 0.001), Vector(m), 0.016)[0] is None for q, m in zip(p, n)], float)
+    bare = np.ones(len(p))
+    if WORN_HAT:
+        cloth = tree(WORN_HAT[0])
+        bare = np.array([cloth.ray_cast(Vector(q + m * 0.001), Vector(m), 0.016)[0] is None for q, m in zip(p, n)], float)
     read = lambda name: np.array([d.value for d in o.data.attributes[name].data])
     o.data.calc_loop_triangles()
     tri = np.array([t.vertices[:] for t in o.data.loop_triangles])
@@ -275,7 +274,7 @@ def strands():
     lip = (z > 1.611) & (y < -0.14) & (np.abs(x) < 0.036)
     way[lip] = np.stack([0.75 * np.sign(x[lip]), 0 * x[lip], np.full(lip.sum(), -1.0)], 1)
     grow(root, up, weight, way, np.where(lip, 0.0075, 0.0100) * (0.55 + 0.45 * share), 34, 0.00027, 0.45)
-    root, up, weight, share = sow(2200, read("short") * bare)
+    root, up, weight, share = sow(2200 if WORN_HAT else 4800, read("short") * bare)
     way = np.stack([0 * root[:, 0], np.where(root[:, 1] > -0.01, 0.35, 0.5), np.full(len(root), -1.0)], 1)
     grow(root, up, weight, way, 0.013 * (0.5 + 0.5 * share), 24, 0.00030, 0.30)
     # Brows along the line of the library's.
@@ -288,10 +287,36 @@ def strands():
     along = np.clip((x - at[0]) / (at[-1] - at[0]), 0, 1)
     thick = 0.0046 * (1 - 0.62 * along ** 1.6)
     share = np.clip(1.3 - np.abs(z - np.interp(x, at, middle)) / thick, 0, 1) * ease_in((x - at[0] + 0.004) / 0.005) * ease_in((at[-1] + 0.002 - x) / 0.006)
-    root, up, weight, share = sow(1300, share * (y < -0.09))
+    root, up, weight, share = sow(1300, share * (y < -0.09) * (z > 1.6825))
     x = np.abs(root[:, 0])
     rise = np.interp(x, [at[0], at[4], at[-1]], [1.1, 0.30, -0.30])
     grow(root, up, weight, np.stack([np.sign(root[:, 0]), 0.35 + 0 * x, rise], 1), np.interp(x, [at[0], at[5], at[-1]], [0.0085, 0.0095, 0.006]), 14, 0.00024, 0.22, 0.14)
+
+    # Find the rim of each upper lid from inside the eye opening, before the
+    # eyeball goes in. Separate tapered hairs grow forward, then curl up.
+    skin = tree(o)
+    ahead = Vector((0, 1, 0))
+    for side in (-1, 1):
+        count = 96
+        t = (np.arange(count) + SEED.uniform(0.08, 0.92, count)) / count
+        root = []
+        for x in side * (0.0215 + 0.0215 * t):
+            low, high = 1.6725, 1.685
+            for _ in range(8):
+                z = 0.5 * (low + high)
+                if skin.ray_cast(Vector((x, -0.19, z)), ahead, 0.057)[0] is None:
+                    low = z
+                else:
+                    high = z
+            at = (x, -0.19, high + SEED.uniform(0.00008, 0.00055))
+            root.append(skin.ray_cast(Vector(at), ahead, 0.070)[0][:])
+        weight = np.zeros((count, len(J)))
+        weight[:, J["Head"]] = 1
+        up = np.stack([side * (0.52 * t - 0.17), -np.ones(count), np.zeros(count)], 1)
+        up /= np.linalg.norm(up, axis=1, keepdims=True)
+        way = np.stack([side * (0.8 * t - 0.21), np.zeros(count), np.ones(count)], 1)
+        length = 0.0027 + 0.0026 * np.sin(math.pi * t ** 1.25)
+        grow(np.array(root), up, weight, way, length, 98, 0.000105, 0.28, 0.15)
 
     q = {k: np.concatenate(v) for k, v in out.items()}
     five = np.arange(len(q["position"])).reshape(-1, 5)

@@ -485,7 +485,18 @@ impl Patch {
         key: Key,
         site: &Site,
         level: usize,
-        mut cold: Option<Arc<Archive>>,
+        cold: Option<Arc<Archive>>,
+        age: climate::Interval,
+        weather: Option<&Weathering>,
+        active: bool,
+    ) -> Self {
+        Self::load_with_base(key, site, level, (cold, None), age, weather, active)
+    }
+    fn load_with_base(
+        key: Key,
+        site: &Site,
+        level: usize,
+        (mut cold, base): (Option<Arc<Archive>>, Option<Vec<GroundCell>>),
         age: climate::Interval,
         weather: Option<&Weathering>,
         active: bool,
@@ -515,7 +526,10 @@ impl Patch {
             return t;
         }
         if let Some(a) = cold {
-            let mut t = Self::new(key, site, 0);
+            let mut t = match base {
+                Some(cells) => Self::of(key, site, cells, 0),
+                None => Self::new(key, site, 0),
+            };
             a.restore(&mut t);
             t.seeping = t.data.iter().any(|c| c.env.pore_water > 0.);
             age.apply(&mut t);
@@ -593,27 +607,21 @@ impl Patch {
         let (n, m) = (SIDE >> level, self.n());
         let old = std::mem::replace(&mut self.slid, vec![0.; n * n]);
         let from = self.level;
-        let pairs = (0..SIDE * SIDE).filter(|_| self.soil_active).map(|k| {
+        let all_pairs = (0..SIDE * SIDE).map(|k| {
             let (i, j) = (k % SIDE, k / SIDE);
             [
                 (j >> from) * m + (i >> from),
                 (j >> level) * n + (i >> level),
             ]
         });
-        for [a, b] in pairs.clone() {
-            self.slid[b] = self.slid[b].max(old[a]);
+        if old.iter().any(|&v| v > 0.) {
+            for [a, b] in all_pairs.clone() {
+                self.slid[b] = self.slid[b].max(old[a]);
+            }
         }
+        let pairs = all_pairs.clone().filter(|_| self.soil_active);
         let mut rubble = self.rubble.at_level(n * n, pairs);
-        rubble.grows_from(
-            &self.rubble,
-            (0..SIDE * SIDE).map(|k| {
-                let (i, j) = (k % SIDE, k / SIDE);
-                [
-                    (j >> from) * m + (i >> from),
-                    (j >> level) * n + (i >> level),
-                ]
-            }),
-        );
+        rubble.grows_from(&self.rubble, all_pairs);
         self.rubble = rubble;
         self.snow_released = snow;
         while self.level < level {
@@ -1982,7 +1990,6 @@ impl Atlas {
         }
         #[cfg(not(feature = "store"))]
         self.sleep_tiles(sleeping, moved);
-        let mut fresh = Vec::new();
         let Plan { known, new } = plan;
         let known: Vec<_> = known
             .into_iter()
@@ -2013,14 +2020,37 @@ impl Atlas {
                 self.refreshed += (SIDE >> l).pow(2);
             }
         }
+        struct FreshTile {
+            key: Key,
+            level: usize,
+            active: bool,
+            cold: Option<Arc<Archive>>,
+            preview: Option<store::PreviewPage>,
+            initial: Option<Arc<Archive>>,
+            age: climate::Interval,
+            patch: Option<Patch>,
+        }
+        let mut items = Vec::new();
         for (key, want) in new {
-            let Some((l, active)) = want else { continue };
+            let Some((level, active)) = want else {
+                continue;
+            };
             let age = if active {
                 self.climate.resume(key)
             } else {
                 climate::Interval::default()
             };
-            fresh.push((key, l, active, self.wake_tile(key), age, None));
+            let (cold, preview) = self.wake_tile_plan(key);
+            items.push(FreshTile {
+                key,
+                level,
+                active,
+                cold,
+                preview,
+                initial: None,
+                age,
+                patch: None,
+            });
         }
         let serial = self.serial;
         crate::workers::each(&mut self.patches, 16, |i, t| {
@@ -2033,19 +2063,30 @@ impl Atlas {
         });
         let site = &self.site;
         let weather = self.weather.as_ref();
-        crate::workers::each(&mut fresh, 2, |_, (key, l, active, cold, age, t)| {
-            *t = Some(Patch::load(
-                *key,
+        crate::workers::each(&mut items, 2, |_, item| {
+            let (cold, base) = if let Some(page) = item.preview.as_ref() {
+                let (archive, base) = store::preview_page(page, site, item.key);
+                item.initial = Some(archive.clone());
+                (Some(archive), Some(base))
+            } else {
+                (item.cold.take(), None)
+            };
+            item.patch = Some(Patch::load_with_base(
+                item.key,
                 site,
-                *l,
-                cold.take(),
-                *age,
+                item.level,
+                (cold, base),
+                item.age,
                 weather,
-                *active,
+                item.active,
             ));
         });
-        for (key, _, active, _, _, t) in fresh {
-            let mut t = t.expect("every fresh tile was loaded");
+        for item in items {
+            if let Some(initial) = item.initial {
+                self.finish_preview_wake(item.key, initial);
+            }
+            let (key, active) = (item.key, item.active);
+            let mut t = item.patch.expect("every fresh tile was loaded");
             if let Some(reach) = self.water_reach
                 && active
                 && t.wet

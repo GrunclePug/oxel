@@ -148,6 +148,7 @@ pub fn row(game: &Game, w: &Domain, mesh: &Mesh, tick: u32) -> Value {
     for (name, vector) in [
         ("spray_impulse_ns", d.spray_impulse_ns),
         ("solid_impulse_ns", d.solid_impulse_ns),
+        ("body_solid_impulse_ns", d.body_solid_impulse_ns),
         ("solid_air_ns", d.solid_air_ns),
         ("pressure_impulse_ns", d.pressure_impulse_ns),
         ("pressure_couple_nms", d.pressure_couple_nms),

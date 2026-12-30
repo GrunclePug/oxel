@@ -123,14 +123,18 @@ impl Contacts {
 
     /// Return the force of entry and drag while water hits the pickup.
     pub fn pickup(&mut self, world: &Domain, path: Path) -> f64 {
-        let d = world.diagnostics();
+        self.record_pickup(world.diagnostics(), path)
+    }
+
+    fn record_pickup(&mut self, d: Diagnostics, path: Path) -> f64 {
         let Some(old) = self.debris.replace(d) else {
             return 0.;
         };
         let panels = |d: Diagnostics| d.solid_hits.saturating_sub(d.wheel_hits);
         let count = panels(d).saturating_sub(panels(old));
         if count > 0 {
-            let impulse = DVec3::from(d.solid_impulse_ns) - DVec3::from(old.solid_impulse_ns);
+            let impulse =
+                DVec3::from(d.body_solid_impulse_ns) - DVec3::from(old.body_solid_impulse_ns);
             self.events.record(
                 path,
                 Event::Debris {
@@ -260,5 +264,127 @@ impl Contacts {
             );
             self.stroke = Some((brush.tool, until));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxel_audio::{
+        Listener,
+        live::{Mix, Playback, impacts::Cursor},
+    };
+    use oxel_machine_sound::{Sound, Traffic};
+
+    fn render_panel_knock(d: Diagnostics) -> (Option<(u64, f64)>, Vec<f32>) {
+        let path = Path::new(&Listener::default(), DVec3::Z * 2., DVec3::ZERO, false);
+        let mut contacts = Contacts::default();
+        contacts.record_pickup(Diagnostics::default(), path);
+        contacts.record_pickup(d, path);
+
+        let mut cursor = Cursor::default();
+        let (_, mut arrivals) = contacts.events.read(&mut cursor);
+        let debris = arrivals.find_map(|(_, _, event)| match event {
+            Event::Debris {
+                water: false,
+                count,
+                impulse,
+            } => Some((count, impulse)),
+            _ => None,
+        });
+
+        let (mut tx, mut play) = Playback::new(Traffic::<1>::default());
+        let tick = Tick::<1> {
+            events: contacts.events,
+            sound: Sound {
+                engine: 0.,
+                tyres: 0.,
+                water: 0.,
+                fire: 0.,
+                weather: 0.,
+                animals: 0.,
+                knocks: 1.,
+                ..Sound::default()
+            },
+            ..Tick::default()
+        };
+        tx.write((
+            tick,
+            Mix {
+                volume: 1.,
+                speed: 1.,
+                ..Mix::default()
+            },
+        ));
+        let mut pcm = vec![0_f32; 4800];
+        play.fill(&mut pcm);
+        (debris, pcm)
+    }
+
+    #[test]
+    fn wheel_impulses_do_not_change_panel_knocks_or_stone_mass() {
+        let body = [0., 0., 0.02];
+        let base_diag = Diagnostics {
+            solid_hits: 1,
+            wheel_hits: 0,
+            solid_impulse_ns: body,
+            body_solid_impulse_ns: body,
+            ..Diagnostics::default()
+        };
+        let (base_debris, base_pcm) = render_panel_knock(base_diag);
+        let (base_count, base_impulse) = base_debris.expect("body hit must trigger a panel knock");
+        assert_eq!(base_count, 1);
+        assert!((base_impulse - 0.02).abs() < 1e-12);
+        assert!(
+            base_pcm.iter().any(|s| s.abs() > 1e-4),
+            "body hit produced silent panel knock"
+        );
+
+        let directions = [
+            [0.10, 0., 0.],
+            [-0.10, 0., 0.],
+            [0., 0.10, 0.],
+            [0., -0.10, 0.],
+            [0., 0., 0.10],
+            [0., 0., -0.10],
+            [0., 0., -0.02],
+        ];
+        for wheel in directions {
+            let total = [body[0] + wheel[0], body[1] + wheel[1], body[2] + wheel[2]];
+            let diag = Diagnostics {
+                solid_hits: 2,
+                wheel_hits: 1,
+                solid_impulse_ns: total,
+                body_solid_impulse_ns: body,
+                ..Diagnostics::default()
+            };
+            let (debris, pcm) = render_panel_knock(diag);
+            let (count, impulse) = debris.expect("body + wheel hit must still trigger panel knock");
+            assert_eq!(count, base_count, "wheel={wheel:?}");
+            // Inferred stone mass is impulse / (count * 12.0).
+            assert!(
+                (impulse - base_impulse).abs() < 1e-12,
+                "wheel={wheel:?} distorted panel impulse: {impulse} vs {base_impulse}"
+            );
+            assert_eq!(
+                pcm, base_pcm,
+                "wheel={wheel:?} changed rendered panel knock waveform"
+            );
+        }
+
+        // Wheel hits alone trigger no panel knock and stay silent.
+        let wheel_only = Diagnostics {
+            solid_hits: 2,
+            wheel_hits: 2,
+            solid_impulse_ns: [0., 0., 0.10],
+            body_solid_impulse_ns: [0.; 3],
+            ..Diagnostics::default()
+        };
+        let (debris, pcm) = render_panel_knock(wheel_only);
+        assert!(debris.is_none(), "wheel hits alone triggered panel debris");
+        assert!(
+            pcm.iter().all(|&s| s == 0.),
+            "wheel hits alone rendered nonzero panel sound"
+        );
     }
 }

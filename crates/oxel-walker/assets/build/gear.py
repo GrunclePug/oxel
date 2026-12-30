@@ -5,6 +5,7 @@ import bpy
 import numpy as np
 from mathutils import Vector, noise
 from mathutils.bvhtree import BVHTree
+from mathutils.interpolate import poly_3d_calc
 
 import export as X
 from parts import *
@@ -12,6 +13,53 @@ from parts import *
 AT_SHOVEL = np.array([2.0, 0, 0])
 CANVAS, EDGE, LEATHER = colour("#a68a5f"), colour("#5b4330"), colour("#4a2f20")
 STEEL, WOOD = colour("#8b8c8c"), colour("#b98a55")
+
+
+def mount(o, centres, normals):
+    """Store the intended cross section while the ribbon still has regular rows.
+    The jacket and the webbing are reduced independently in bake.py."""
+    p = X.positions(o).reshape(len(centres), -1, 3)
+    facing = np.repeat(normals[:, None, :], p.shape[1], axis=1)
+    high = ((p - centres[:, None, :]) * facing).sum(2)
+    o.data.attributes.new("outward", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", facing.astype("f4").reshape(-1))
+    o.data.attributes.new("height", "FLOAT", "POINT").data.foreach_set("value", high.astype("f4").reshape(-1))
+
+
+def panels(parts):
+    """The jacket, lapels and pockets, excluding the sleeves."""
+    points, weights, triangles = [], [], []
+    arms = [J[k + s] for k in ("UpperArm", "Forearm", "Hand") for s in "LR"]
+    for o in parts:
+        o.data.calc_loop_triangles()
+        w = X.weights(o)
+        sleeves = w[:, arms].sum(1)
+        faces = np.array([t.vertices[:] for t in o.data.loop_triangles])
+        triangles.extend(len(points) + faces[sleeves[faces].mean(1) < 0.5])
+        points.extend(Vector(q) for q in X.positions(o))
+        weights.extend(w)
+    cloth = BVHTree.FromPolygons(points, triangles, all_triangles=True)
+    weights = np.array(weights)
+
+    def fit(o):
+        """Seat both edges as well as the middle on the finished jacket. Follow
+        its three corners in the same proportions as the point of contact."""
+        p = X.positions(o)
+        w = np.empty((len(p), len(X.NAMES)))
+        outward, height = o.data.attributes["outward"].data, o.data.attributes["height"].data
+        for i, q in enumerate(p):
+            axis = outward[i].vector.normalized()
+            h = height[i].value
+            origin = Vector(q) - h * axis
+            at, _, face, _ = cloth.ray_cast(origin + 0.024 * axis, -axis, 0.062)
+            if at is None:
+                at, _, face, _ = cloth.find_nearest(origin)
+            tri = triangles[face]
+            share = poly_3d_calc([points[j] for j in tri], at)
+            p[i] = at + h * axis
+            w[i] = np.array(share) @ weights[tri]
+        move(o, p)
+        X.set_weights(o, w)
+    return fit
 
 
 def rucksack(file, jacket, under):
@@ -35,7 +83,6 @@ def rucksack(file, jacket, under):
     sleeves = X.weights(under)[:, [J[k + s] for k in ("UpperArm", "Forearm", "Hand") for s in "LR"]].sum(1)
     on_all = BVHTree.FromPolygons([Vector(q) for q in X.positions(under)],
                                   [f.vertices[:] for f in under.data.polygons if sleeves[list(f.vertices)].mean() < 0.5])
-    straps = []
     for x in (1, -1):
         path = [(0.070 * x, 1.40, "back"), (0.098 * x, 1.455, "back"), (0.122 * x, 0.045, "top"), (0.132 * x, 0.01, "top"),
                 (0.136 * x, -0.03, "top"), (0.140 * x, 1.42, "front"), (0.142 * x, 1.36, "front"), (0.144 * x, 1.29, "front"),
@@ -70,15 +117,19 @@ def rucksack(file, jacket, under):
         lift = np.array(lift)
         for _ in range(8):
             lift[1:-1] = np.maximum(lift[1:-1], (lift[:-2] + lift[2:]) / 2)
-        pts = pts + nrm * (lift + 0.0015)[:, None]
+        pts = pts + nrm * lift[:, None]
         s = np.linspace(0, 1, len(pts))
+        k = int(0.60 * len(pts))
         padded = s < 0.60
         wide = 0.034 + 0.020 * np.sin(np.clip((s[padded] + 0.12) / 0.72, 0, 1) * math.pi) ** 0.5
-        pad = ribbon(f"pad{x}", pts[padded], nrm[padded], wide, 0.0085, cols=13, sink=0.006)
-        web = ribbon(f"web{x}", pts[~padded], nrm[~padded], 0.020, 0.0025, sink=0.005)
-        k = int(0.60 * len(pts)) - 2
+        pad = ribbon(f"pad{x}", pts[padded], nrm[padded], wide, 0.0085, cols=13, sink=0.001)
+        mount(pad, pts[padded], nrm[padded])
+        web = ribbon(f"web{x}", pts[k - 1:], nrm[k - 1:], 0.020, 0.0028, sink=0.0006)
+        mount(web, pts[k - 1:], nrm[k - 1:])
         # A tongue of leather and a square ring of steel join the two.
-        tongue = ribbon(f"tongue{x}", pts[k - 7:k + 3] + nrm[k - 7:k + 3] * 0.0075, nrm[k - 7:k + 3], 0.026, 0.003, cols=7)
+        span = slice(k - 9, k + 1)
+        tongue = ribbon(f"tongue{x}", pts[span] + nrm[span] * 0.0075, nrm[span], 0.026, 0.003, cols=7)
+        mount(tongue, pts[span], nrm[span])
         ring = []
         d = np.gradient(pts, axis=0)[k]
         d /= np.linalg.norm(d)
@@ -86,39 +137,38 @@ def rucksack(file, jacket, under):
         for a in np.linspace(0, 2 * math.pi, 25):
             c, q = math.cos(a), math.sin(a)
             r = 1 / max(abs(c), abs(q)) ** 0.8
-            ring.append(pts[k + 2] + nrm[k] * 0.008 + across * 0.015 * r * c + d * 0.010 * r * q)
+            ring.append(pts[k] + nrm[k] * 0.008 + across * 0.015 * r * c + d * 0.010 * r * q)
         ring = tube(f"ring{x}", ring, 0.0019)
+        mount(ring, pts[k:k + 1], nrm[k:k + 1])
         paint(web, EDGE, 0.8)
         paint(tongue, LEATHER, 0.55)
         paint(ring, STEEL * 0.8, 0.38, 1.0)
-        # What is left of the webbing hangs from the ring.
-        hang = [pts[k + 2] + nrm[k] * 0.013]
-        for step in range(11):
-            q = hang[-1] - np.array([0, 0, 0.009])
-            at, m, _, _ = cloth.find_nearest(Vector(q))
-            hang.append(np.array(at) + np.array(m) * 0.009)
-        end = ribbon(f"end{x}", np.array(hang), np.repeat(nrm[k][None], len(hang), 0), 0.018, 0.0016, cols=5, sink=0.0006)
+        # Thread the end back through the buckle and trap it against the web
+        # under a keeper. All three follow the same path under the arm.
+        span = slice(k, k + 12)
+        back = np.interp(np.arange(12), [0, 1, 3], [0.006, 0.009, 0.0025])
+        end = ribbon(f"end{x}", pts[span] + nrm[span] * back[:, None], nrm[span], 0.018, 0.002, cols=5, sink=0.0006)
+        mount(end, pts[span], nrm[span])
+        span = slice(k + 7, k + 10)
+        keeper = ribbon(f"keeper{x}", pts[span], nrm[span], 0.024, 0.0063, cols=5, sink=0.0004)
+        mount(keeper, pts[span], nrm[span])
         paint(end, EDGE, 0.8)
-        unfold(end)
-        rigid(end, {"Chest": 1.0})
-        part(end, kind="body", layer=2, budget=200, size=0.8, detail="canvas", loose="strap " + ("left" if x > 0 else "right"))
+        paint(keeper, LEATHER, 0.65)
         rows = len(pad.data.vertices) // 15
         col = np.abs(np.tile(np.arange(15), rows) - 7)
         q = X.positions(pad)
         tone = np.where((col > 4)[:, None], EDGE, CANVAS) * (1 + 0.12 * rough_noise(q, 30))[:, None]
         # A row of stitches inside the binding.
         paint(pad, tone * np.where((col == 5)[:, None], 0.75, 1.0), 0.85)
-        straps += [pad, web, tongue, ring]
-    for o in straps:
-        unfold(o)
-    straps = X.join(straps, "straps")
-    follow(straps, jacket)
-    w = X.weights(straps)
-    arms = [J[k + s] for k in ("UpperArm", "Forearm", "Hand") for s in "LR"]
-    w[:, J["Chest"]] += 0.9 * w[:, arms].sum(1)
-    w[:, arms] *= 0.1
-    X.set_weights(straps, smooth(w, edges_of(straps), len(w), 6))
-    part(straps, kind="body", layer=2, budget=2600, size=0.9, detail="canvas", bump=0.0003, bump_scale=900.0)
+        for piece, o, budget in [(4, pad, 840), (5, web, 430), (6, tongue, 100), (7, ring, 170),
+                                 (8, end, 120), (9, keeper, 40)]:
+            unfold(o)
+            part(o, kind="body", layer=2, budget=budget, size=0.9, piece=piece, detail="canvas" if o != ring else "",
+                 bump=0.0003, bump_scale=900.0)
+    attach = panels([under])
+    for o in parts:
+        if "outward" in o.data.attributes:
+            attach(o)
 
 
 def tube(name, points, r, around=8):

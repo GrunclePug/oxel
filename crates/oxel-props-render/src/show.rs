@@ -199,6 +199,7 @@ fn image(gpu: &Gpu, levels: &[RgbaImage], format: TextureFormat) -> TextureView 
     texture.create_view(&Default::default())
 }
 
+#[derive(Clone)]
 struct Pipelines {
     /// Two-sided sheets, then closed models drawn from the outside.
     opaque: [RenderPipeline; 2],
@@ -207,6 +208,7 @@ struct Pipelines {
     gbuffer: [RenderPipeline; 2],
     shadow: RenderPipeline,
 }
+#[derive(Clone)]
 struct Shared {
     layout: BindGroupLayout,
     common: Buffer,
@@ -303,6 +305,33 @@ fn arm(from: Location, to: Location) -> Vec3 {
     DVec3::from_array(to.relative_to(from)).as_vec3()
 }
 impl Props {
+    /// Empty copy sharing this prop renderer's settings and bind-group layout so a
+    /// background thread can compile pipelines for [`Self::follow_style`].
+    pub fn bare_like(&self) -> Self {
+        Self {
+            settings: self.settings,
+            shared: self.shared.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// Adopt pipelines compiled on [`Self::bare_like`] without recompiling.
+    pub fn follow_style(&mut self, model: &Self, rays: bool) {
+        if !rays {
+            for m in &mut self.models {
+                m.casters = vec![];
+            }
+        }
+        if self.shared.is_none() {
+            self.shared = model.shared.clone();
+        } else if let (Some(dst), Some(src)) = (&mut self.shared, &model.shared) {
+            dst.layout = src.layout.clone();
+        }
+        for m in &mut self.models {
+            m.group = None;
+        }
+        self.look = model.look.clone();
+    }
     /// Create a props renderer with explicit [`Settings`]. With [`Settings::OFF`] no GPU
     /// shaders, pipelines, buffers or passes are created or run.
     pub fn new(settings: Settings) -> Self {

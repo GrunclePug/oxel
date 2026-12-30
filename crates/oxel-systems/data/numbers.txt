@@ -114,8 +114,8 @@
   12 crates/oxel-ground-render/src/haze.rs
   10 crates/oxel-ground-render/src/haze/light.rs
   22 crates/oxel-ground-render/src/haze/steady.rs
-   6 crates/oxel-ground-render/src/irradiance.rs
-   8 crates/oxel-ground-render/src/lib.rs
+  13 crates/oxel-ground-render/src/irradiance.rs
+   9 crates/oxel-ground-render/src/lib.rs
    5 crates/oxel-ground-render/src/marks.rs
   13 crates/oxel-ground-render/src/murk.rs
    5 crates/oxel-ground-render/src/noise.rs
@@ -163,7 +163,7 @@
    4 crates/oxel-ground/src/domain.rs
   19 crates/oxel-ground/src/dynamics.rs
    4 crates/oxel-ground/src/dynamics/bank.rs
-   6 crates/oxel-ground/src/dynamics/fluid.rs
+   7 crates/oxel-ground/src/dynamics/fluid.rs
    2 crates/oxel-ground/src/dynamics/seepage.rs
    2 crates/oxel-ground/src/dynamics/snow.rs
    1 crates/oxel-ground/src/dynamics/soil_flow.rs
@@ -319,7 +319,7 @@
   29 crates/oxel-sky/src/billows/order.rs
    2 crates/oxel-sky/src/billows/shape.rs
    3 crates/oxel-sky/src/billows/shine.rs
-  27 crates/oxel-sky/src/billows/wakes.rs
+  45 crates/oxel-sky/src/billows/wakes.rs
   56 crates/oxel-sky/src/body.rs
   14 crates/oxel-sky/src/climate.rs
   17 crates/oxel-sky/src/cover.rs
@@ -426,11 +426,13 @@
   17 crates/oxel-vehicle/src/rigid/tread/cuts.rs
    3 crates/oxel-vehicle/src/rigid/water.rs
   17 crates/oxel-vehicle/src/tuning.rs
-   1 crates/oxel-walker/src/deck.rs
+  30 crates/oxel-walker/src/climb.rs
+   3 crates/oxel-walker/src/deck.rs
   11 crates/oxel-walker/src/draw/asset.rs
   23 crates/oxel-walker/src/draw/coat.rs
+  16 crates/oxel-walker/src/draw/fitting.rs
   10 crates/oxel-walker/src/draw/mod.rs
-  26 crates/oxel-walker/src/draw/skin.rs
+  27 crates/oxel-walker/src/draw/skin.rs
   26 crates/oxel-walker/src/effort.rs
  104 crates/oxel-walker/src/fall.rs
   84 crates/oxel-walker/src/footing.rs
@@ -439,8 +441,8 @@
   21 crates/oxel-walker/src/person.rs
   88 crates/oxel-walker/src/pose.rs
   79 crates/oxel-walker/src/skeleton.rs
-  22 crates/oxel-walker/src/solid.rs
- 262 crates/oxel-walker/src/step.rs
+  27 crates/oxel-walker/src/solid.rs
+ 268 crates/oxel-walker/src/step.rs
    3 crates/oxel-walker/src/stride/mod.rs
  434 crates/oxel-walker/src/stride/table.rs
  253 crates/oxel-walker/src/swim.rs
@@ -527,7 +529,7 @@
   75 games/lab/src/sound/animals/song.rs
   19 games/lab/src/sound/banks.rs
    8 games/lab/src/sound/runoff.rs
-   4 games/lab/src/stage.rs
+   5 games/lab/src/stage.rs
    9 games/lab/src/stage/hall.rs
    1 games/lab/src/trace.rs
    2 games/lab/src/tuning.rs

@@ -6,7 +6,7 @@ use super::bank::{self, Kind, Mover};
 use super::{
     Alert, Atlas, Carried, Diagnostics, Dynamics, Edge, Network, Patch, Pick, Span, blocked,
 };
-use crate::atlas::{CellMask, Key};
+use crate::atlas::{CellMask, Key, SIDE};
 use oxel_soil::{self as soil, Change, Flux, Layer};
 use oxel_systems::GRAVITY;
 
@@ -657,8 +657,12 @@ impl Dynamics {
             for &k in &net.tiles {
                 d.moved_soil_m3 += alert.place[k].map_or(0., |n| work[n as usize].moved_m3);
                 map.replan |= ends[k].replan;
-                bank.asked
-                    .extend(ends[k].lies.iter().map(|i| (map.patches[k].key, i)));
+                let t = &map.patches[k];
+                let (key, level, n) = (t.key, t.level, t.n());
+                bank.asked.extend(ends[k].lies.iter().map(|i| {
+                    let fine = ((i / n) << level) * SIDE + ((i % n) << level);
+                    (key, fine)
+                }));
             }
             for (l, end) in ends[count..].iter().enumerate() {
                 d.moved_soil_m3 += alert.place[count + l].map_or(0., |n| work[n as usize].moved_m3);

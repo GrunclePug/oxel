@@ -97,19 +97,7 @@ impl Sight {
         let least = skin.map_or(0., |skin| skin + like.room);
         let skin = skin.unwrap_or(0.);
         let reach = range.max(least);
-        let line = Line {
-            from: camera.target,
-            way,
-            range: reach,
-        };
-        let free = all
-            .iter()
-            .filter(|o| !o.own)
-            .fold(reach, |free, o| free.min(line.march(o, like, free, true)));
-        let raw_hit = all
-            .iter()
-            .filter(|o| !o.own)
-            .fold(reach, |free, o| free.min(line.march(o, like, free, false)));
+        let (free, raw_hit) = occluded(camera.target, way, reach, all, like);
 
         let margin = 1e-2;
         let min_sep = 1e-3;
@@ -201,6 +189,94 @@ impl Sight {
         }
         (self.was, self.least) = (range, least);
     }
+}
+
+/// Half-width and half-height of the ray bundle across the subject, m.
+/// A narrow bar or post crosses at most one row or column, while a wall,
+/// roof or vehicle body blocks at least half of the rays.
+const BUNDLE_W: f64 = 0.28;
+const BUNDLE_H: f64 = 0.36;
+
+/// Measure how far the view along `way` is clear before at least half of a
+/// 3x3 ray bundle across the subject is blocked by solid obstacles.
+/// Returns `(free, raw_hit)` along the centre ray, ignoring narrow foreground
+/// obstacles that block fewer than half of the bundle.
+fn occluded(from: Location, way: DVec3, reach: f64, all: &[Obstacle], like: &Clear) -> (f64, f64) {
+    let right = DVec3::Y.cross(way).normalize_or(DVec3::X);
+    let up = way.cross(right).normalize_or(DVec3::Y);
+    let w = BUNDLE_W.min(0.25 * reach);
+    let h = BUNDLE_H.min(0.30 * reach);
+    let mut starts = [from; 9];
+    let mut i = 0;
+    for iy in [-1., 0., 1.] {
+        for ix in [-1., 0., 1.] {
+            let offset = right * (ix * w) + up * (iy * h);
+            if offset.length_squared() > 0. {
+                let len = offset.length();
+                let probe = Line {
+                    from,
+                    way: offset / len,
+                    range: len,
+                };
+                let s = all
+                    .iter()
+                    .filter(|o| !o.own)
+                    .fold(len, |best, o| best.min(probe.march(o, like, best, false)));
+                let step = if s < len { (s - 1e-2).max(0.) } else { len };
+                starts[i] = from.translated((offset * (step / len)).to_array());
+            }
+            i += 1;
+        }
+    }
+    let probe_reach = reach + like.room;
+    let mut combined = [probe_reach; 9];
+    let mut per_obstacle = Vec::new();
+    for (idx, o) in all.iter().enumerate() {
+        if o.own || obstacle_slim(o) < like.slim {
+            continue;
+        }
+        let mut count = 0usize;
+        let mut furthest = 0_f64;
+        for (k, &start) in starts.iter().enumerate() {
+            let ray = Line {
+                from: start,
+                way,
+                range: probe_reach,
+            };
+            let hit = ray.march(o, like, probe_reach, false);
+            if hit < probe_reach {
+                count += 1;
+                furthest = furthest.max(hit);
+                combined[k] = combined[k].min(hit);
+            }
+        }
+        if count > 0 {
+            per_obstacle.push((idx, count, furthest));
+        }
+    }
+    combined.sort_by(f64::total_cmp);
+    let med = combined[4];
+    if med >= probe_reach {
+        return (reach, reach);
+    }
+    let line = Line {
+        from,
+        way,
+        range: reach,
+    };
+    let mut free = reach;
+    let mut raw_hit = reach;
+    for (idx, count, furthest) in per_obstacle {
+        // Ignore a narrow foreground bar or post when a wall or roof behind it
+        // is what blocks half of the view.
+        if count < 5 && furthest + 0.1 < med {
+            continue;
+        }
+        let o = &all[idx];
+        free = free.min(line.march(o, like, free, true));
+        raw_hit = raw_hit.min(line.march(o, like, raw_hit, false));
+    }
+    (free, raw_hit)
 }
 
 /// Signed distance from `p` to the union of all pieces of `o`, negative inside.
@@ -899,5 +975,229 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn frame_fixture(z: f64, height: f64, width: f64, depth: f64, thick: f64) -> Obstacle {
+        let mut left = Piece::new(Shape::cuboid([0.5 * thick, 0.5 * height, 0.5 * depth]));
+        left.at = [-(0.5 * width + 0.5 * thick), 0.5 * height, 0.];
+        let mut right = Piece::new(Shape::cuboid([0.5 * thick, 0.5 * height, 0.5 * depth]));
+        right.at = [0.5 * width + 0.5 * thick, 0.5 * height, 0.];
+        let mut top = Piece::new(Shape::cuboid([
+            0.5 * width + thick,
+            0.5 * thick,
+            0.5 * depth,
+        ]));
+        top.at = [0., height + 0.5 * thick, 0.];
+        Obstacle {
+            at: Location::new(0., 0., z),
+            turn: [0., 0., 0., 1.],
+            pieces: Pieces::new([left, right, top]),
+            own: false,
+        }
+    }
+
+    /// A narrow overhead bar crosses only part of the view and leaves chase distance
+    /// steady for both a walker and a vehicle, while a wall or tunnel roof still pulls
+    /// the camera in and eases by elapsed time at 30, 60 and 144 Hz.
+    #[test]
+    fn a_thin_overhead_bar_does_not_pull_in_the_camera_while_walls_and_roofs_do() {
+        let like = Clear::default();
+        let bar = frame_fixture(4., 2.03, 1.8, 0.12, 0.12);
+        let roof = frame_fixture(4., 2.03, 1.8, 2.4, 0.12);
+        let gate = frame_fixture(8., 3.2, 4.0, 0.16, 0.16);
+        let mut wall_out_half = Vec::new();
+        let mut roof_mins = Vec::new();
+        for rate in [30., 60., 144.] {
+            let dt = 1. / rate;
+            // 1. Person walking under the 2.03 m bar: range stays steady.
+            let mut sight = Sight::default();
+            let mut min_bar = f64::INFINITY;
+            for step in 0..(5. * rate) as usize {
+                let z = 1.8 * step as f64 * dt;
+                let person = Obstacle {
+                    at: Location::new(0., 0.95, z),
+                    turn: [0., 0., 0., 1.],
+                    pieces: Pieces::new([Piece::new(Shape::Capsule {
+                        radius: 0.22,
+                        half: 0.55,
+                    })]),
+                    own: true,
+                };
+                let mut camera = Orbit {
+                    target: Location::new(0., 1.25, z),
+                    yaw: 0.,
+                    pitch: 0.32,
+                    range: 3.6,
+                    ..view()
+                };
+                sight.keep(
+                    &mut camera,
+                    &[bar.clone(), person],
+                    &STILL,
+                    &like,
+                    dt,
+                    false,
+                );
+                min_bar = min_bar.min(sight.seen(&camera).range);
+            }
+            assert!(
+                min_bar >= 3.55,
+                "thin bar pulled camera to {min_bar:.2} m at {rate} Hz"
+            );
+
+            // 2. Wall behind the player: stays on player's side and eases out by elapsed time.
+            let mut sight = Sight::default();
+            let behind_wall = wall(0.);
+            let mut camera = Orbit {
+                target: Location::new(0., 1.25, 4.5),
+                yaw: 0.,
+                pitch: 0.2,
+                range: 3.6,
+                ..view()
+            };
+            // Back towards the wall (wall front face at z = 0.1), then walk away.
+            for step in 0..(1.5 * rate) as usize {
+                let z = 4.5 - 2.0 * step as f64 * dt;
+                camera.target = Location::new(0., 1.25, z);
+                sight.keep(
+                    &mut camera,
+                    std::slice::from_ref(&behind_wall),
+                    &STILL,
+                    &like,
+                    dt,
+                    false,
+                );
+                let eye_z = sight.seen(&camera).eye().relative_to(Location::ZERO)[2];
+                assert!(
+                    eye_z > 0.15,
+                    "eye crossed wall at z={eye_z:.3} (target z={z:.2}) at {rate} Hz"
+                );
+            }
+            let pressed = sight.seen(&camera).range;
+            assert!(pressed < 1.6, "wall did not pull camera in: {pressed:.2} m");
+            let mut at_half = 0.;
+            for step in 0..(2. * rate) as usize {
+                sight.keep(&mut camera, &[], &STILL, &like, dt, false);
+                let r = sight.seen(&camera).range;
+                if step + 1 == (0.5 * rate).round() as usize {
+                    at_half = r;
+                }
+            }
+            assert!(
+                at_half > pressed + 0.5 && at_half < 3.4,
+                "wall release did not ease by time: {pressed:.2} -> {at_half:.2} at {rate} Hz"
+            );
+            assert!(sight.seen(&camera).range > 3.55);
+            wall_out_half.push(at_half);
+
+            // 3. Walking under a tunnel roof: camera pulls in under the roof and returns once clear.
+            let mut sight = Sight::default();
+            let mut min_roof = f64::INFINITY;
+            for step in 0..(6. * rate) as usize {
+                let z = 1.8 * step as f64 * dt;
+                let person = Obstacle {
+                    at: Location::new(0., 0.95, z),
+                    turn: [0., 0., 0., 1.],
+                    pieces: Pieces::new([Piece::new(Shape::Capsule {
+                        radius: 0.22,
+                        half: 0.55,
+                    })]),
+                    own: true,
+                };
+                let mut camera = Orbit {
+                    target: Location::new(0., 1.25, z),
+                    yaw: 0.,
+                    pitch: 0.32,
+                    range: 3.6,
+                    ..view()
+                };
+                sight.keep(
+                    &mut camera,
+                    &[roof.clone(), person],
+                    &STILL,
+                    &like,
+                    dt,
+                    false,
+                );
+                let seen = sight.seen(&camera);
+                assert!(
+                    signed_distance(seen.eye(), &roof) >= 0.05,
+                    "eye entered roof at z={z:.2} at {rate} Hz"
+                );
+                min_roof = min_roof.min(seen.range);
+            }
+            assert!(
+                min_roof < 2.5,
+                "roof did not pull camera in: min {min_roof:.2} m at {rate} Hz"
+            );
+            roof_mins.push(min_roof);
+
+            // 4. Vehicle driving under a thin overhead gate: camera distance stays steady.
+            let mut sight = Sight::default();
+            let mut min_gate = f64::INFINITY;
+            for step in 0..(3. * rate) as usize {
+                let z = 8. * step as f64 * dt;
+                let pickup = Obstacle {
+                    at: Location::new(0., 0.8, z),
+                    turn: [0., 0., 0., 1.],
+                    pieces: oxel_vehicle::rigid::pieces(),
+                    own: true,
+                };
+                let mut camera = Orbit {
+                    target: Location::new(0., 1.18, z),
+                    yaw: 0.,
+                    pitch: 0.32,
+                    range: 8.4,
+                    ..view()
+                };
+                sight.keep(
+                    &mut camera,
+                    &[gate.clone(), pickup],
+                    &STILL,
+                    &like,
+                    dt,
+                    false,
+                );
+                min_gate = min_gate.min(sight.seen(&camera).range);
+            }
+            assert!(
+                min_gate >= 8.35,
+                "thin vehicle gate pulled camera to {min_gate:.2} m at {rate} Hz"
+            );
+        }
+        assert!(
+            (wall_out_half[0] - wall_out_half[2]).abs() < 0.12
+                && (wall_out_half[1] - wall_out_half[2]).abs() < 0.08,
+            "wall release varied across rates: {wall_out_half:?}"
+        );
+        assert!(
+            (roof_mins[0] - roof_mins[2]).abs() < 0.15
+                && (roof_mins[1] - roof_mins[2]).abs() < 0.10,
+            "roof pull-in varied across rates: {roof_mins:?}"
+        );
+
+        // 5. Thin roof slab with tight room stays strictly underneath, never on top of the slab.
+        let tight = Clear { room: 0.20, ..like };
+        let mut sight = Sight::default();
+        let mut camera = Orbit {
+            target: Location::new(0., 1.85, 5.5),
+            yaw: 0.,
+            pitch: 0.35,
+            range: 3.6,
+            ..view()
+        };
+        sight.keep(
+            &mut camera,
+            std::slice::from_ref(&roof),
+            &STILL,
+            &tight,
+            1. / 60.,
+            false,
+        );
+        let eye_y = sight.seen(&camera).eye().relative_to(Location::ZERO)[1];
+        assert!(
+            eye_y < 2.03,
+            "eye ended above the thin roof slab at y={eye_y:.3} m"
+        );
     }
 }

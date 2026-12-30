@@ -59,6 +59,9 @@ impl Deck {
     }
     /// The highest top at or below `y` over a place, and its normal.
     pub fn top(&self, [x, y, z]: Vec3, origin: Location, ahead: f64) -> Option<(f64, Vec3)> {
+        if self.boxes.is_empty() {
+            return None;
+        }
         let up = inverse(self.turn, Y);
         if up[1] < 0.5 {
             return None;
@@ -75,6 +78,27 @@ impl Deck {
         }
         best.map(|rise| (y + rise, rotate(self.turn, Y)))
     }
+    /// Height of the nearest underside above the feet, within shoulder width.
+    pub(crate) fn ceiling(&self, at: Vec3, origin: Location) -> Option<f64> {
+        let up = inverse(self.turn, Y);
+        if up[1] < 0.5 {
+            return None;
+        }
+        let from = self.local(at, origin, 0.);
+        self.boxes
+            .iter()
+            .filter_map(|[low, high]| {
+                let gap = (low[1] - from[1]) / up[1];
+                let hit = add(from, scale(up, gap));
+                (gap > 0.
+                    && [0, 2]
+                        .iter()
+                        .all(|&k| (low[k] - 0.21..=high[k] + 0.21).contains(&hit[k])))
+                .then_some(gap)
+            })
+            .min_by(f64::total_cmp)
+    }
+
     /// Way out of the boxes for somebody of this radius who stands between two
     /// heights, metres in the horizontal plane.
     pub(crate) fn aside(

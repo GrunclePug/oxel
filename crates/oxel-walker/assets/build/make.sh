@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds ../person.glb, ../suit.glb and ../detail again: make.sh <scratch folder>
+# Builds ../person.glb, ../body.glb, ../suit.glb and ../detail again: make.sh <scratch folder>
 # Needs Blender 5.3, curl, unzip and uv, and 12 GB of memory. Downloads MPFB and the
 # asset packs once into the folder. Your own Blender stays as it is: this one gets a
 # configuration of its own there. Takes a quarter of an hour.
@@ -40,6 +40,8 @@ step --factory-startup --python-exit-code 1 --python "$here/pack.py" -- "$work/b
 step --python-exit-code 1 --python "$here/body.py" -- "$work/packs" "$work/body.blend"
 step body.blend --python-exit-code 1 --python "$here/tailor.py" -- "$work/cut.blend" "$work/pack.blend" "$work/fine.blend"
 step fine.blend --python-exit-code 1 --python "$here/bake.py" -- "$here/../person.glb" 2048
+step body.blend --python-exit-code 1 --python "$here/shorts.py" -- "$work/shorts.blend"
+step shorts.blend --python-exit-code 1 --python "$here/bake.py" -- "$here/../body.glb" 2048
 step body.blend --python-exit-code 1 --python "$here/suit.py" -- "$work/suited.blend"
 step suited.blend --python-exit-code 1 --python "$here/bake.py" -- "$here/../suit.glb" 1024
 uv run --no-project --with pillow --with numpy python "$here/weaves.py" "$work/einar/textures" "$here/../detail"

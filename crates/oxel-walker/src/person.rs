@@ -195,6 +195,12 @@ pub struct Person {
     /// Where the feet are in their cycle, one turn for two steps. Drives arms and hips.
     pub(crate) phase: f64,
     pub(crate) spring: Option<Spring>,
+    /// A hand on the lip of a high step.
+    #[serde(skip)]
+    pub(crate) mount: Option<crate::climb::Mount>,
+    /// How far the roof above makes them stoop.
+    #[serde(skip)]
+    pub(crate) roof: f64,
     pub(crate) jumped: bool,
     /// Seconds since they last wanted to jump and could not yet.
     pub(crate) asked: f64,
@@ -324,7 +330,7 @@ pub struct Swimming {
 /// Sums since the start, for whoever checks.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Books {
-    /// Impulse from the feet, water, wind and weight on this person, N s.
+    /// Impulse from the feet and supporting hands, water, wind and weight, N s.
     pub feet: Vec3,
     pub water: Vec3,
     pub wind: Vec3,
@@ -393,6 +399,8 @@ impl Person {
             run: false,
             phase: 0.,
             spring: None,
+            mount: None,
+            roof: 0.,
             jumped: false,
             asked: f64::INFINITY,
             wades: false,
@@ -519,8 +527,12 @@ impl Person {
         self.body_entry = Breaks::dry();
     }
     /// The hands go to what they hold, and back.
-    pub(crate) fn grasp(&mut self, dt: f64) {
-        for (hold, (share, touch)) in self.hands.iter().zip(&mut self.grasps) {
+    pub(crate) fn grasp(&mut self, dt: f64, ahead: f64) {
+        let mut hands = self.hands;
+        if let Some((i, touch)) = self.helping_hand(ahead) {
+            hands[i] = Some(touch);
+        }
+        for (hold, (share, touch)) in hands.iter().zip(&mut self.grasps) {
             let to = f64::from(u8::from(hold.is_some()));
             *share += (to - *share).clamp(-dt / GRASP, dt / GRASP);
             *touch = hold.unwrap_or(*touch);

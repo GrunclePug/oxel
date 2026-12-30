@@ -307,6 +307,7 @@ impl Bank {
             leans,
             above,
             turn,
+            woken,
             ..
         } = self;
         let (fails, soil) = (params.fails, *soil);
@@ -353,13 +354,18 @@ impl Bank {
                 round.push((k, i, own));
             }
         };
-        for (key, i) in asked.drain(..) {
+        if !asked.is_empty() && woken.len() < map.patches.len() {
+            woken.resize(map.patches.len(), CellMask::default());
+        }
+        for (key, fine) in asked.drain(..) {
             let Some(&k) = map.ids.get(&key) else {
                 continue;
             };
             let t = &map.patches[k];
-            if t.active && i < t.data.len() {
+            if t.active && fine < SIDE * SIDE {
+                let i = ((fine / SIDE) >> t.level) * t.n() + ((fine % SIDE) >> t.level);
                 ask(map, round, (k, i), true);
+                woken[k].mark(i);
             }
         }
         for &k in &network.tiles {
@@ -406,6 +412,7 @@ impl Bank {
         failed.dedup_by_key(|f| (f.0, f.1));
         let any = !failed.is_empty();
         for (k, i, depth) in failed.drain(..) {
+            map.replan |= !map.patches[k].soil_active;
             map.loosen(k, i, depth);
         }
         any

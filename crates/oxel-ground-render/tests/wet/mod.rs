@@ -180,6 +180,48 @@ fn a_smooth_curve_has_no_steps_at_triangle_edges() {
     assert!(seen > 80000 && jumps < 10, "{jumps} steps on {seen} pixels");
 }
 
+#[test]
+fn a_style_without_relief_keeps_exact_triangle_depth_on_soil() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|[x, z]: [f64; 2]| Column {
+        height: 0.021 * (x + 1.25 * z).cos(),
+        soil: [0.5, 0.5, 0., 0.],
+        ..Default::default()
+    });
+    let chart = Style {
+        ground: "fn style_ground(g:Ground)->Material { return material(vec3f(0.4),1.,0.,g.n); }"
+            .into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f {
+            let dx=vec2f(frame.viewport.z,0.);
+            let dy=vec2f(0.,frame.viewport.w);
+            let centre=behind_depth(uv);
+            let lo=vec2f(behind_depth(uv-dx),behind_depth(uv-dy));
+            let hi=vec2f(behind_depth(uv+dx),behind_depth(uv+dy));
+            let jump=length(hi+lo-2.*centre);
+            return vec3f(select(0.,1.,jump>0.08*length(hi-lo)),0.,select(0.,1.,centre>0.));
+        }"
+        .into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart, &mut ())
+        .expect("relief-free style compiles");
+    let image = stage
+        .seen(&view(0.54, 2.5), SIZE, &[])
+        .expect("relief-free curve renders");
+    let mut jumps = 0;
+    let mut seen = 0;
+    for (_, _, p) in image
+        .enumerate_pixels()
+        .filter(|&(x, y, _)| x > 5 && x < SIZE[0] - 6 && y > 5 && y < SIZE[1] - 6)
+    {
+        jumps += usize::from(p[0] > 200);
+        seen += usize::from(p[2] > 200);
+    }
+    assert!(seen > 80000 && jumps < 10, "{jumps} steps on {seen} pixels");
+}
+
 fn pool(depth: f64) -> Stage {
     let mut stage = Stage::new();
     stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
