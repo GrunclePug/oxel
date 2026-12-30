@@ -1012,3 +1012,50 @@ fn low_looks_still_lets_settled_coat_sleep() {
         assert_eq!(coat.stats().rounds, 0);
     }
 }
+
+/// Fresh water added after a dry seared coat slept for 60 s must only pay
+/// evaporation for the single step since it landed, not the prior sleep.
+#[test]
+fn fresh_water_does_not_pay_for_prior_sleep() {
+    let mesh = surface(&Mesh::block([0.4, 0.04, 0.4], 0.1), 0.02);
+    let mut coat = Coat::new(mesh.clone(), Base::PAINT);
+    // Sear only one face so the coat has a phase-free tile and sleeps whole,
+    // while another tile on the opposite side stays bare.
+    coat.sear(|p, _| if p[0] < -0.15 { 1400. } else { 300. }, 2.);
+    let calm = Motion::default();
+    let air = Air {
+        celsius: 15.,
+        humidity: 0.5,
+        wind: [10., 0., 0.],
+        ..Air::default()
+    };
+    let mut gone = vec![];
+    for _ in 0..120 {
+        coat.step(&calm, &air, 1. / 60., &mut gone);
+    }
+    assert!(coat.is_calm(&calm, &air, 1. / 60.));
+    for _ in 0..3600 {
+        coat.step(&calm, &air, 1. / 60., &mut gone);
+    }
+    let bare_spot = mesh
+        .spots
+        .iter()
+        .enumerate()
+        .find(|&(i, s)| s.area > 0. && s.at[0] > 0.15 && !coat.has_tile((i / TEXELS) as u32))
+        .expect("a bare tile on the opposite side")
+        .0 as u32;
+    let target_units =
+        (0.010 * f64::from(mesh.spots[bare_spot as usize].area) / mesh.unit()).round() as u64;
+    let added = coat.wet_pinned(bare_spot, target_units);
+    assert!(added > 0);
+    let before = coat.water(bare_spot);
+    coat.step(&calm, &air, 1. / 60., &mut gone);
+    let after = coat.water(bare_spot);
+    assert!(
+        after > 0.95 * before,
+        "fresh 10 g/m² film lost {:.2} g/m² in one 1/60 s step (before={:.4}, after={:.4})",
+        (before - after) * 1e3,
+        before * 1e3,
+        after * 1e3,
+    );
+}

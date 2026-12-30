@@ -722,6 +722,7 @@ impl Felt {
 struct Calm {
     pull: Vec3,
     turn: Quat,
+    spin: V3,
     swirl: f32,
     breeze: V3,
     slack: f32,
@@ -729,6 +730,19 @@ struct Calm {
     celsius: f32,
     humidity: f32,
     sun: f32,
+}
+
+impl Calm {
+    fn weather_shift(self, motion: &Motion, air: &Air) -> Option<(V3, f32)> {
+        let wind =
+            inverse(motion.turn, add(air.wind, scale(motion.velocity, -1.))).map(|x| x as f32);
+        let changed = size(along(wind, self.breeze, -1.));
+        ((air.celsius - self.celsius).abs() <= 0.1
+            && (air.humidity - self.humidity).abs() <= 0.01
+            && (air.sun - self.sun).abs() <= 1.
+            && changed <= 1.)
+            .then_some((wind, changed))
+    }
 }
 
 /// What neighbours need to know about a tile. Keep these together
@@ -975,17 +989,12 @@ impl Coat {
         if self.rolling && motion.velocity != [0.; 3] && self.tiles.iter().any(|t| t.clods != 0) {
             return false;
         }
-        let wind =
-            inverse(motion.turn, add(air.wind, scale(motion.velocity, -1.))).map(|x| x as f32);
-        let changed = size(along(wind, calm.breeze, -1.));
-        if dt as f32 >= calm.waits
-            || (air.celsius - calm.celsius).abs() > 0.1
-            || (air.humidity - calm.humidity).abs() > 0.01
-            || (air.sun - calm.sun).abs() > 1.
-            || changed > 1.
-        {
+        if dt as f32 >= calm.waits {
             return false;
         }
+        let Some((wind, changed)) = calm.weather_shift(motion, air) else {
+            return false;
+        };
         let speed = norm(motion.spin);
         let swirl = (speed * speed) as f32;
         // Change in gravity direction from rotation plus change in pull and centrifugal acceleration.
@@ -1001,8 +1010,75 @@ impl Coat {
             + norm(motion.twist) * self.surface.reach;
         (shift as f32) + shear(changed, size(wind).max(size(calm.breeze))) < calm.slack
     }
+    /// Settle accumulated calm sleep onto the existing stock under the weather that held while
+    /// sleeping, before fresh material lands or new weather takes over.
+    fn settle_sleep(&mut self, force_weather: bool, fallback: Option<(&Felt, &Air)>) {
+        let slept = std::mem::take(&mut self.slept);
+        let calm = self.calm.take();
+        if slept <= 0. {
+            return;
+        }
+        let mut any_due = false;
+        for tile in &mut self.tiles {
+            if tile.still.is_some_and(|s| s.rests.is_finite()) {
+                tile.idle += slept;
+            }
+            if tile.waits.is_finite() {
+                tile.since += slept;
+                any_due |= force_weather || tile.since >= tile.waits;
+            } else {
+                tile.since = 0.;
+            }
+        }
+        if !any_due {
+            return;
+        }
+        let calm_state = calm.map(|c| {
+            (
+                Felt {
+                    turn: c.turn,
+                    pull: [0.; 3],
+                    spin: c.spin,
+                    swirl: c.swirl,
+                    twist: [0.; 3],
+                    velocity: [0.; 3],
+                    wind: c.breeze,
+                    gentle: 0.,
+                    cruising: 0.,
+                    spun: 0.,
+                    knocks: 0.,
+                },
+                Air {
+                    celsius: c.celsius,
+                    humidity: c.humidity,
+                    sun: c.sun,
+                    ..Air::default()
+                },
+            )
+        });
+        let Some((felt, air)) = calm_state.as_ref().map(|(f, a)| (f, a)).or(fallback) else {
+            return;
+        };
+        let surface = self.surface.clone();
+        let mut tiles = std::mem::take(&mut self.tiles);
+        let work = |tile: &mut Tile| {
+            if tile.waits.is_finite() && (force_weather || tile.since >= tile.waits) {
+                self.weather(&surface, felt, air, tile)
+            } else {
+                0
+            }
+        };
+        let dried: u64 = if tiles.len() >= BATCH {
+            tiles.par_iter_mut().with_min_len(BATCH).map(work).sum()
+        } else {
+            tiles.iter_mut().map(work).sum()
+        };
+        self.tiles = tiles;
+        self.dried += dried;
+        self.refresh();
+    }
     pub(crate) fn wake_calm(&mut self) {
-        self.calm = None;
+        self.settle_sleep(true, None);
         self.submerged = None;
     }
     /// All that lies on it, kg.
@@ -1440,12 +1516,13 @@ impl Coat {
         if self.of[place] == NONE {
             return;
         }
+        if !firm {
+            self.wake_calm();
+        }
         let tile = &mut self.tiles[self.of[place] as usize];
         if firm {
             tile.loose &= !bit;
         } else {
-            self.calm = None;
-            self.submerged = None;
             tile.loose |= bit;
             tile.still = None;
         }
@@ -1592,7 +1669,6 @@ impl Coat {
             };
             return;
         }
-        let slept = std::mem::take(&mut self.slept);
         let surface = self.surface.clone();
         // A tile is looked at so often at most while something moves on it. The tiles of
         // an object take turns, so that no step has more to do than the next.
@@ -1611,10 +1687,17 @@ impl Coat {
             (0.999 * LIFT - force).min(shear(0.999 * CRUISE - airspeed, 0.5 * (CRUISE + airspeed)));
         felt.spun =
             (0.999 * SPIN - force).min(shear(0.999 * GALE - airspeed, 0.5 * (GALE + airspeed)));
+        let weather_changed = self
+            .calm
+            .is_some_and(|calm| calm.weather_shift(motion, air).is_none());
+        self.settle_sleep(
+            !air.clouds.is_empty() || self.has_doses() || weather_changed,
+            Some((&felt, air)),
+        );
         let temp_changed = (air.celsius - self.celsius).abs() > 0.1;
         self.celsius = air.celsius;
         self.tick = self.tick.wrapping_add(1);
-        let elapsed = dt as f32 + slept;
+        let elapsed = dt as f32;
         for tile in &mut self.tiles {
             tile.prev_since_revision = tile.since_revision;
             tile.prev_changed = tile.changed;
@@ -1733,6 +1816,7 @@ impl Coat {
         (slack > 0. && waits > 0.).then_some(Calm {
             pull: motion.pull,
             turn: motion.turn,
+            spin: felt.spin,
             swirl: felt.swirl,
             slack,
             waits,
