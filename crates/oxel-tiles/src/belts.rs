@@ -287,6 +287,82 @@ impl<T: Copy> Belts<T> {
         }
     }
 
+    /// The tiles of the line that a tile's only belt is part of, from its start.
+    ///
+    /// A line goes around corners and straight on over crossings. It ends at
+    /// splitters and where it joins another line from the side. There is none for
+    /// a tile with no belt, or two, or a splitter.
+    pub fn line(&self, pos: TilePos) -> Vec<TilePos> {
+        let line = self.line_of(pos);
+        line.into_iter().map(|i| self.lanes[i].0).collect()
+    }
+
+    /// Turns the whole [line](Self::line) around, so that it runs from its end to
+    /// its start. What is on it stays where it is and goes back. Returns false if
+    /// there is none.
+    pub fn reverse(&mut self, pos: TilePos) -> bool {
+        let line = self.line_of(pos);
+        // Every belt leads back to where things came onto it from.
+        let ways: Vec<Way> = line
+            .iter()
+            .map(|&i| {
+                let (pos, lane) = &self.lanes[i];
+                self.bend(*pos).unwrap_or(lane.way).back()
+            })
+            .collect();
+        for (&i, way) in line.iter().zip(ways) {
+            let lane = &mut self.lanes[i].1;
+            let from = lane.way.back();
+            let ride = lane.ride.map(|ride| Ride {
+                from,
+                at: (LONG - ride.at).min(LONG - 1),
+                went: 0,
+                ..ride
+            });
+            *lane = Lane {
+                ride,
+                ..Lane::new(way, false)
+            };
+        }
+        self.plan = None;
+        !line.is_empty()
+    }
+
+    fn line_of(&self, pos: TilePos) -> Vec<usize> {
+        let Some(first) = self.only(pos).filter(|&i| !self.lanes[i].1.splits) else {
+            return Vec::new();
+        };
+        let plan = self.plan();
+        // The belt that goes on as this one: from behind, or around a corner.
+        let before = |i: usize| {
+            let feeders = &plan.links[i].feeders;
+            let behind = feeders[self.lanes[i].1.way as usize];
+            let from = behind.or_else(|| {
+                let mut sides = feeders.iter().flatten();
+                sides.next().filter(|_| sides.next().is_none()).copied()
+            })?;
+            (!self.lanes[from].1.splits).then_some(from)
+        };
+        let after = |i: usize| {
+            let to = plan.links[i].outs[self.lanes[i].1.way as usize]?;
+            (!self.lanes[to].1.splits && before(to) == Some(i)).then_some(to)
+        };
+        let mut start = first;
+        while let Some(i) = before(start) {
+            start = i;
+            if i == first {
+                break;
+            }
+        }
+        let mut line = vec![start];
+        let mut last = start;
+        while let Some(i) = after(last).filter(|&i| i != start) {
+            line.push(i);
+            last = i;
+        }
+        line
+    }
+
     fn set_way(&mut self, i: usize, way: Way) {
         let lane = &mut self.lanes[i].1;
         if lane.way != way {
@@ -795,7 +871,7 @@ mod tests {
     }
 
     /// Belts drawn in text: `^>v<` run that way, `S` splits, and `+` is a belt
-    /// to the right that crosses one down.
+    /// to the right that crosses one down. On an `x` it runs to the left.
     fn belts(rows: &[&str]) -> Belts<u32> {
         let mut belts = Belts::default();
         for (y, row) in (0..).zip(rows) {
@@ -806,6 +882,7 @@ mod tests {
                     'v' => &[Way::Down],
                     '<' => &[Way::Left],
                     '+' => &[Way::Right, Way::Down],
+                    'x' => &[Way::Left, Way::Down],
                     _ => &[],
                 };
                 for way in ways {
@@ -1036,6 +1113,78 @@ mod tests {
         );
         // A single belt takes it whichever way it runs.
         assert!(belts.put_along(at(0, 0), Way::Up, 5));
+    }
+
+    #[test]
+    fn a_line_turns_around_as_one() {
+        for (rows, on, line, turned) in [
+            // Around corners, from anywhere on it.
+            (
+                &[">>v", "  v", " <<"][..],
+                at(2, 1),
+                &[(0, 0), (1, 0), (2, 0), (2, 1), (2, 2), (1, 2)][..],
+                &["<<<", "  ^", " >^"][..],
+            ),
+            // Straight over another, which stays.
+            (
+                &[" v ", ">+>", " v "],
+                at(0, 1),
+                &[(0, 1), (1, 1), (2, 1)],
+                &[" v ", "<x<", " v "],
+            ),
+            // Not into a line that it joins, and that isn't its own.
+            (
+                &["v  ", ">>>"],
+                at(0, 0),
+                &[(0, 0), (0, 1), (1, 1), (2, 1)],
+                &["^  ", "^<<"],
+            ),
+            (&[" v ", ">>>"], at(1, 0), &[(1, 0)], &[" ^ ", ">>>"]),
+            (
+                &[" v ", ">>>"],
+                at(1, 1),
+                &[(0, 1), (1, 1), (2, 1)],
+                &[" v ", "<<<"],
+            ),
+            // From one splitter to the next.
+            (&["S>>S>"], at(1, 0), &[(1, 0), (2, 0)], &["S<<S>"]),
+            // A loop has no start, so it is the tile that was asked for.
+            (
+                &[">v", "^<"],
+                at(1, 1),
+                &[(1, 1), (0, 1), (0, 0), (1, 0)],
+                &["v<", ">^"],
+            ),
+        ] {
+            let mut lines = belts(rows);
+            let line: Vec<_> = line.iter().map(|&(x, y)| at(x, y)).collect();
+            assert_eq!(lines.line(on), line, "{rows:?}");
+            assert!(lines.reverse(on));
+            assert_eq!(lines, belts(turned), "{rows:?}");
+        }
+        // There is no telling which of two that cross, and splitters have no way.
+        for on in [at(1, 1), at(3, 1), at(9, 9)] {
+            let mut lines = belts(&[" v ", ">+>S", " v "]);
+            assert!(lines.line(on).is_empty() && !lines.reverse(on));
+        }
+    }
+
+    #[test]
+    fn things_on_a_line_go_back_from_where_they_are() {
+        let mut belts = belts(&[">>v", "  v", "  v"]);
+        for item in 0..2 {
+            belts.put(at(0, 0), item);
+            run(&mut belts, 12, &[]);
+        }
+        let before = spots(&belts, 1.0);
+        assert!(belts.reverse(at(1, 0)));
+        for (item, (tile, off)) in spots(&belts, 1.0) {
+            let (was, there) = before[&item];
+            assert_eq!(tile, was);
+            assert!(off.distance(there) < 0.02, "{off} {there}");
+        }
+        let out = run(&mut belts, 100, &[]);
+        assert_eq!(out, [(at(-1, 0), 1), (at(-1, 0), 0)]);
     }
 
     #[test]
@@ -1300,6 +1449,35 @@ mod tests {
     /// Feeds belts and splitters laid at random. Nothing gets lost, jumps or goes
     /// back to the splitter it came from, and a copy loaded from a save goes on
     /// the same.
+    /// Any line of it turns around without a change to the rest.
+    fn turns_around(belts: &Belts<u32>) {
+        for (pos, _) in belts.iter() {
+            let line = belts.line(pos);
+            let mut turned = belts.clone();
+            for (item, pos) in (0..).zip(&line) {
+                turned.put(*pos, item);
+            }
+            let before = spots(&turned, 1.0);
+            assert_eq!(turned.reverse(pos), !line.is_empty());
+            for pair in line.windows(2) {
+                let back = Way::between(pair[1], pair[0]).unwrap();
+                let runs = |belts: &Belts<u32>, pos, way| belts.lanes(pos).any(|l| l.way == way);
+                assert!(runs(belts, pair[0], back.back()) && runs(&turned, pair[1], back));
+            }
+            for (item, (pos, spot)) in spots(&turned, 1.0) {
+                assert_eq!(before[&item].0, pos);
+                assert!(before[&item].1.distance(spot) < 0.02);
+            }
+            let lanes = |belts: &Belts<u32>| {
+                let on = belts.iter().filter(|(pos, _)| !line.contains(pos));
+                on.map(|(pos, lane)| (pos, *lane)).collect::<Vec<_>>()
+            };
+            assert_eq!(lanes(belts), lanes(&turned));
+            assert_eq!(belts.len(), turned.len());
+            run(&mut turned, 50, &[]);
+        }
+    }
+
     #[test]
     fn any_network_holds_together() {
         for seed in 0..40 {
@@ -1316,6 +1494,7 @@ mod tests {
                     _ => assert!(belts.lay(pos, way(1))),
                 }
             }
+            turns_around(&belts);
             // Fed where nothing else comes in.
             let plan = belts.plan();
             let open = |(i, (pos, _)): (usize, (TilePos, &Lane<u32>))| {
