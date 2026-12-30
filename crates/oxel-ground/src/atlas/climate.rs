@@ -176,6 +176,9 @@ impl Clock {
             held_j_m2: self.packs.heat(k, self.now, self.air),
         }
     }
+    pub(super) fn sleeping(&self, k: Key) -> bool {
+        self.start.get(&k).is_some() || self.held(k)
+    }
     pub(super) fn resume(&mut self, k: Key) -> Interval {
         let Some((then, due)) = self.start.remove(&k) else {
             return Interval::default();

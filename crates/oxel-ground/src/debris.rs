@@ -212,6 +212,9 @@ struct Laid {
     seen: Particle,
     left: f64,
     bed: f64,
+    /// Last revision state read for `bed`; skips re-probing ground whose corner state is unchanged.
+    #[serde(skip)]
+    bed_state: Option<crate::atlas::HeightState>,
 }
 oxel_systems::params! {
     /// Budget for soil parcels kept in flight and resting on the ground.
@@ -463,7 +466,7 @@ pub struct Debris {
     #[serde(skip)]
     flown: Vec<Flown>,
     #[serde(skip)]
-    sums: Vec<(Reactions, [f64; 3])>,
+    sums: Vec<CloudBatch>,
     /// Last known focus point (vehicle position) for retiring distant tail parcels.
     focus: Location,
     /// Water on the truck.
@@ -493,6 +496,9 @@ pub struct Debris {
     pub(crate) aloft: crate::Aloft,
     /// Lumps thrown so far, which numbers them.
     serial: u32,
+    #[cfg(test)]
+    #[serde(skip)]
+    low_flights: usize,
 }
 
 pub(crate) fn receiver(map: &mut Atlas, p: Location) -> (usize, usize) {
@@ -577,6 +583,7 @@ impl Laid {
             seen,
             left: Self::SINKS_S + Self::LIES_S * (0.5 + part),
             bed: f64::NAN,
+            bed_state: None,
         }
     }
     fn lie(&mut self, map: &Atlas, dt: f64) {
@@ -585,9 +592,17 @@ impl Laid {
         self.left -= dt;
         let p = &mut self.seen.position;
         let height = p.local[1];
-        // Tyres and tools lower the ground under it now and then.
-        if self.bed.is_nan() || (before * 8.).floor() != (self.left * 8.).floor() {
+        // Tyres, tools, weather and tracks may lower or shift the ground under it.
+        // Skip re-probing when every bilinear corner's live/retired revision state is unchanged.
+        if self.bed.is_nan() {
             self.bed = map.height(*p);
+            self.bed_state = map.height_state(*p);
+        } else if (before * 8.).floor() != (self.left * 8.).floor() {
+            let state = map.height_state(*p);
+            if state.is_none() || self.bed_state != state {
+                self.bed = map.height(*p);
+                self.bed_state = state;
+            }
         }
         let over = (p.local[1] - self.bed - r).max(0.);
         p.local[1] -= over.min(Self::DROPS_MPS * dt);
@@ -1159,6 +1174,8 @@ impl Debris {
                     &mut laid,
                     &mut flown,
                     &mut sums,
+                    #[cfg(test)]
+                    &mut self.low_flights,
                 );
             }
             self.flown = flown;
@@ -1268,7 +1285,8 @@ impl Cloud {
         tails: &mut Vec<Tail>,
         laid: &mut Vec<Laid>,
         flown: &mut Vec<Flown>,
-        sums: &mut Vec<(Reactions, [f64; 3])>,
+        sums: &mut Vec<CloudBatch>,
+        #[cfg(test)] low_flights: &mut usize,
     ) {
         let origin = self.origin;
         // Old grains coexist at t=0. Newly emitted sectors are still
@@ -1286,6 +1304,7 @@ impl Cloud {
                     at,
                     from: g.position,
                     dt: (dt - t.birth).max(0.),
+                    wind: [0.; 3],
                     flight: None,
                 }),
         );
@@ -1295,11 +1314,11 @@ impl Cloud {
         const BATCH: usize = 64;
         let batches = flown.len().div_ceil(BATCH);
         sums.clear();
-        sums.resize_with(batches, || (Reactions::default(), [0.; 3]));
+        sums.resize_with(batches, CloudBatch::default);
         let breakup = map.soil.breakup;
         let (grains, ground) = (&self.grains, &*map);
         crate::workers::ranges(flown, BATCH, sums, |part| {
-            let mut out = (Reactions::default(), [0.; 3]);
+            let mut out = CloudBatch::default();
             for f in part {
                 let mut way = Way {
                     origin,
@@ -1309,19 +1328,27 @@ impl Cloud {
                     sweep,
                     budget,
                     breakup: &breakup,
-                    reactions: &mut out.0,
-                    drag: &mut out.1,
+                    reactions: &mut out.reactions,
+                    drag: &mut out.drag,
                     struck: false,
                     aside: [0.; 3],
                 };
-                f.flight = Some(way.flight(&grains[f.at], ground));
+                let (flight, wind, low_hit) = way.flight(&grains[f.at], ground);
+                if let Some(hit) = low_hit {
+                    out.low_hits.push((f.at, hit));
+                }
+                f.wind = wind;
+                f.flight = Some(flight);
             }
             out
         });
-        for (r, drag) in sums.drain(..) {
-            reactions.merge(r);
-            trace.solid_air_ns = add(trace.solid_air_ns, drag);
+        let mut low_hits = Vec::new();
+        for mut b in sums.drain(..) {
+            reactions.merge(b.reactions);
+            trace.solid_air_ns = add(trace.solid_air_ns, b.drag);
+            low_hits.append(&mut b.low_hits);
         }
+        let mut low_hit_iter = low_hits.into_iter().peekable();
         let mut kept = 0;
         let start = particles.len();
         for f in flown.drain(..) {
@@ -1329,14 +1356,49 @@ impl Cloud {
             let (tick, dt) = (dt, f.dt);
             tag.birth = 0.;
             tag.age += dt.max(f64::MIN_POSITIVE);
-            tag.free.fall(dt, air.at(origin, f.from));
+            let previous = grain.position;
+            let wind = if f.from == previous {
+                f.wind
+            } else {
+                air.at(origin, f.from)
+            };
+            tag.free.fall(dt, wind);
             let crumbs = grain.solid_count() > 1.;
             let (mut landed, struck, aside) = match f.flight.expect("every batch flew") {
                 Flight::Clear(next, struck, aside) => {
                     grain = next;
                     (false, struck, aside)
                 }
+                Flight::CrumbsLow {
+                    next,
+                    struck,
+                    aside,
+                    drag,
+                    check_land,
+                } => {
+                    grain = next;
+                    trace.solid_air_ns = add(trace.solid_air_ns, drag);
+                    if let Some((_, hit)) = low_hit_iter.next_if(|(at, _)| *at == f.at) {
+                        reactions.merge(hit);
+                    }
+                    let landed = if check_land {
+                        let foot = grain.position[1] - grain.solid_radius();
+                        if landing(map, origin.translated(grain.position), foot, true).is_some() {
+                            blown::strew(&mut grain, previous, origin, map);
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    (landed, struck, aside)
+                }
                 Flight::Low(next, drag) => {
+                    #[cfg(test)]
+                    {
+                        *low_flights += 1;
+                    }
                     let mut way = Way {
                         origin,
                         dt,
@@ -1411,11 +1473,28 @@ impl Cloud {
     }
 }
 
+#[derive(Default)]
+struct CloudBatch {
+    reactions: Reactions,
+    drag: [f64; 3],
+    /// Panel reactions of parallelized low crumbs, merged in exact grain order during the serial pass.
+    low_hits: Vec<(usize, Reactions)>,
+}
+
 /// High flights have already contributed their impulses in batch order.
 /// Low flights keep the free trajectory and its drag until the serial pass
 /// knows whether the previous landings have put water or ground in the way.
 enum Flight {
     Clear(Grain, bool, [f64; 3]),
+    /// Low crumbs already struck and confined in parallel; drag, panel reaction and ground landing
+    /// are applied in exact serial grain order.
+    CrumbsLow {
+        next: Grain,
+        struck: bool,
+        aside: [f64; 3],
+        drag: [f64; 3],
+        check_land: bool,
+    },
     Low(Grain, [f64; 3]),
 }
 
@@ -1423,6 +1502,7 @@ struct Flown {
     at: usize,
     from: [f64; 3],
     dt: f64,
+    wind: [f64; 3],
     flight: Option<Flight>,
 }
 
@@ -1446,8 +1526,8 @@ struct Way<'a> {
 
 impl Way<'_> {
     /// Fly past everything through air that moves. Drag knows only the speed
-    /// against the air. Returns the impulse on it.
-    fn glide(&self, grain: &mut Grain) -> [f64; 3] {
+    /// against the air. Returns the impulse on it and the local wind vector.
+    fn glide(&self, grain: &mut Grain) -> ([f64; 3], [f64; 3]) {
         let wind = self.air.at(self.origin, grain.position);
         let way = scale(wind, self.dt);
         grain.velocity = sub(grain.velocity, wind);
@@ -1455,11 +1535,11 @@ impl Way<'_> {
         grain.velocity = add(grain.velocity, wind);
         grain.position = add(grain.position, way);
         grain.travel = add(grain.travel, way);
-        drag
+        (drag, wind)
     }
-    fn flight(&mut self, grain: &Grain, map: &Atlas) -> Flight {
+    fn flight(&mut self, grain: &Grain, map: &Atlas) -> (Flight, [f64; 3], Option<Reactions>) {
         let mut next = *grain;
-        let air = self.glide(&mut next);
+        let (air, wind) = self.glide(&mut next);
         let origin = self.origin;
         let clear = |g: &Grain| {
             let (height, water) = map.bed_and_water(origin.translated(g.position));
@@ -1467,8 +1547,68 @@ impl Way<'_> {
             // One that comes up through water has more than air in its way.
             g.position[1] > foot + CLEAR_M && (water <= 0. || grain.position[1] > foot)
         };
+        if grain.solid_count() > 1. {
+            // Crumbs ascending through water must roll serially; all other low crumbs run panel
+            // strike and confinement in parallel while preserving serial per-grain drag, reaction
+            // and landing order (multi-surface strikes on one grain merge via Reactions::merge,
+            // matching Flight::Clear).
+            let was_clear = clear(&next);
+            if was_clear {
+                let before = self.reactions.clone();
+                let hit = self.strike(&mut next, grain.position);
+                if !hit || clear(&next) {
+                    *self.drag = add(*self.drag, air);
+                    self.confine(&mut next);
+                    return (Flight::Clear(next, self.struck, self.aside), wind, None);
+                }
+                // Panel knocked the crumb below CLEAR_M: roll back batch reaction and run the low
+                // crumb path with serial reaction/drag ordering.
+                *self.reactions = before;
+                self.struck = false;
+                next = *grain;
+                self.glide(&mut next);
+            }
+            let ascending_in_water = grain.velocity[1] > 0. && {
+                let (height, water) = map.bed_and_water(origin.translated(grain.position));
+                water > 0. && grain.position[1] - grain.solid_radius() < height + water + CLEAR_M
+            };
+            if ascending_in_water {
+                return (Flight::Low(next, air), wind, None);
+            }
+            let mut local_reactions = Reactions::default();
+            let mut local_drag = [0.; 3];
+            let mut low = Way {
+                origin: self.origin,
+                dt: self.dt,
+                air: self.air,
+                shell: self.shell,
+                sweep: self.sweep,
+                budget: self.budget,
+                breakup: self.breakup,
+                reactions: &mut local_reactions,
+                drag: &mut local_drag,
+                struck: false,
+                aside: [0.; 3],
+            };
+            let hit = low.strike(&mut next, grain.position);
+            low.confine(&mut next);
+            let (struck, aside) = (low.struck, low.aside);
+            let low_hit = hit.then_some(local_reactions);
+            return (
+                Flight::CrumbsLow {
+                    next,
+                    struck,
+                    aside,
+                    drag: air,
+                    check_land: next.velocity[1].partial_cmp(&0.)
+                        != Some(std::cmp::Ordering::Greater),
+                },
+                wind,
+                low_hit,
+            );
+        }
         if !clear(&next) {
-            return Flight::Low(next, air);
+            return (Flight::Low(next, air), wind, None);
         }
         let before = self.reactions.clone();
         if self.strike(&mut next, grain.position) && !clear(&next) {
@@ -1477,11 +1617,11 @@ impl Way<'_> {
             // Recreate the unstruck flight before testing the bed in order.
             next = *grain;
             self.glide(&mut next);
-            return Flight::Low(next, air);
+            return (Flight::Low(next, air), wind, None);
         }
         *self.drag = add(*self.drag, air);
         self.confine(&mut next);
-        Flight::Clear(next, self.struck, self.aside)
+        (Flight::Clear(next, self.struck, self.aside), wind, None)
     }
     /// Keep a population on its side of the truck's panels.
     fn confine(&mut self, grain: &mut Grain) {
@@ -2543,6 +2683,171 @@ mod solid_tests {
             (after.water_equivalent_m3() - start.water_equivalent_m3()).abs() < 1e-9,
             "water drifted by {}",
             after.water_equivalent_m3() - start.water_equivalent_m3()
+        );
+    }
+
+    #[test]
+    fn laid_clod_skips_ground_probes_when_retired_or_unchanged() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering::Relaxed},
+        };
+
+        struct Counted(Arc<AtomicUsize>);
+        impl crate::Geology for Counted {
+            fn column(&self, _cell: [i128; 2]) -> crate::Column {
+                crate::Column {
+                    soil: [0., 0.5, 0., 0.],
+                    ..Default::default()
+                }
+            }
+            fn ground(&self, cell: [i128; 2], air_c: f64) -> (crate::GroundCell, f64) {
+                self.0.fetch_add(1, Relaxed);
+                (self.column(cell).cell(air_c), 0.05)
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut w = crate::Domain::new_empty(Counted(calls.clone()));
+        let here = Location::new(0.5, 0., 0.5);
+        w.step_empty(1. / 60., here);
+        let mut clod = Laid::new(Particle {
+            position: Location::new(0.5, 0.2, 0.5),
+            solid_radius: 0.02,
+            ..Default::default()
+        });
+        clod.lie(&w.bed.map, 1. / 60.);
+        assert!(clod.bed_state.is_some());
+        w.bed.debris.laid.push(clod);
+
+        // Unchanged active fine tile: multiple 1/8 s probe windows must not call Geology::ground.
+        let before_steady = calls.load(Relaxed);
+        for _ in 0..20 {
+            w.step_empty(1. / 60., here);
+        }
+        assert_eq!(
+            calls.load(Relaxed),
+            before_steady,
+            "unchanged live tile re-probed geology"
+        );
+        let steady_y = w.bed.debris.laid[0].seen.position.local[1];
+
+        // Excavate under the clod: edits/stamp advance, so Laid::lie detects the lower bed and drops.
+        let lower_at = Location::new(0.5, 0., 0.5);
+        let (t, _) = w.bed.map.index(lower_at.cell).expect("live fine tile");
+        w.bed.map.serial += 1;
+        let serial = w.bed.map.serial;
+        for cell in &mut *w.bed.map.patches[t].data {
+            cell.layer.soil[1] = (cell.layer.soil[1] - 0.15).max(0.);
+            cell.sync();
+        }
+        w.bed.map.patches[t].touch(serial);
+        for _ in 0..16 {
+            w.step_empty(1. / 60., here);
+        }
+        let dropped_y = w.bed.debris.laid[0].seen.position.local[1];
+        assert!(
+            dropped_y < steady_y - 0.04,
+            "clod failed to follow excavated bed: {dropped_y} vs {steady_y}"
+        );
+
+        // Move far away so the tile retires; first probe after retirement caches the retired state,
+        // and all subsequent 1/8 s windows while retired must not re-probe geology.
+        let far = Location::new(400., 0., 0.);
+        for _ in 0..12 {
+            w.step_empty(1. / 60., far);
+        }
+        assert!(
+            w.bed.map.index(lower_at.cell).is_none(),
+            "expected tile at clod to have retired"
+        );
+        let before_retired = calls.load(Relaxed);
+        for _ in 0..30 {
+            w.step_empty(1. / 60., far);
+        }
+        assert_eq!(
+            calls.load(Relaxed),
+            before_retired,
+            "retired clod probed geology {} times",
+            calls.load(Relaxed) - before_retired
+        );
+
+        // Return to the tile and apply a dormant track before re-waking: state changes on
+        // retirement -> re-wake, so Laid::lie detects the updated bed height.
+        w.bed.map.serial += 1;
+        w.bed.map.track(
+            lower_at.cell,
+            crate::archive::Track {
+                rut: 0.08,
+                ..Default::default()
+            },
+        );
+        for _ in 0..16 {
+            w.step_empty(1. / 60., here);
+        }
+        assert!(w.bed.map.index(lower_at.cell).is_some());
+        assert_eq!(
+            w.bed.debris.laid[0].bed_state,
+            w.bed.map.height_state(lower_at)
+        );
+    }
+
+    #[test]
+    fn ascending_dry_crumbs_stay_clear_of_serial_low_path() {
+        let mut w = crate::Domain::new_box(
+            |_: [f64; 2]| crate::Column {
+                soil: [0., 0.4, 0.4, 0.],
+                moisture: 0.1,
+                ..Default::default()
+            },
+            [[-4., -4.], [4., 4.]],
+        );
+        let at = Location::new(0., 0., 0.);
+        let volumes = [0., 2e-5, 4e-5, 0.];
+        for k in 0..16 {
+            let mut g = Grain::new(
+                [0.05 * f64::from(k % 4), 0.04, 0.05 * f64::from(k / 4)],
+                [0.4, 2.5, 0.2],
+                volumes,
+            );
+            g.moisture = 0.1;
+            let bulk = g.mass() / g.volume();
+            g.crumble(0.004, bulk);
+            assert!(g.solid_count() > 1., "expected crumb population");
+            w.bed.debris.throw(at, g);
+        }
+        let start = w.inventory();
+
+        // First 3 ticks: crumbs are ascending below CLEAR_M over dry soil, so serial low path
+        // must never be entered.
+        w.bed.debris.low_flights = 0;
+        for _ in 0..3 {
+            w.step_empty(1. / 60., at);
+        }
+        assert_eq!(
+            w.bed.debris.low_flights, 0,
+            "ascending dry crumbs fell back to serial low path"
+        );
+
+        // Let every crumb land and check exact mass conservation.
+        for _ in 0..90 {
+            w.step_empty(1. / 60., at);
+        }
+        assert_eq!(w.bed.debris.soil_in_flight(), 0);
+        assert_eq!(
+            w.bed.debris.low_flights, 0,
+            "dry crumbs used serial low path on landing"
+        );
+        let after = w.inventory();
+        for j in 0..4 {
+            assert!(
+                (after.minerals_m3[j] - start.minerals_m3[j]).abs() < 1e-10,
+                "mineral {j} drifted"
+            );
+        }
+        assert!(
+            (after.water_equivalent_m3() - start.water_equivalent_m3()).abs() < 1e-10,
+            "water drifted"
         );
     }
 }

@@ -668,6 +668,8 @@ pub(crate) struct Archive {
     /// ice in a redistributed or partly excavated natural snowfield.
     pub has_snow: bool,
     pub stamp: u64,
+    #[serde(skip)]
+    pub(crate) track_edits: u64,
     /// Which cells it stores. All others are as generated.
     cells: CellMask,
     snow: Snowpack,
@@ -741,6 +743,7 @@ impl Archive {
             books: 0,
             has_snow,
             stamp,
+            track_edits: 0,
             cells: CellMask::ALL,
             snow: Snowpack::default(),
             sky,
@@ -764,6 +767,7 @@ impl Archive {
         old.time = change.time;
         self.has_snow |= change.snow > 0.;
         self.stamp = serial;
+        self.track_edits = self.track_edits.wrapping_add(1);
     }
     /// Puts a tile away at the time `now` in s and leaves in it what will come
     /// back. `next` is the revision of ground that had to be rounded for it.
@@ -883,6 +887,7 @@ impl Archive {
             books: 0,
             has_snow: false,
             stamp: 0,
+            track_edits: 0,
             cells,
             snow,
             sky: None,

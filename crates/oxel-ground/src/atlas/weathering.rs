@@ -637,6 +637,10 @@ impl Weathering {
     pub fn since(&self, cells: &[(GroundCell, [f32; 2])]) -> Since {
         Since::new(cells.iter().map(|(c, rise)| Lie::new(c, *rise)).collect())
     }
+    /// Bit representation of the current weather clock, used to detect weather updates.
+    pub(crate) fn clock_bits(&self) -> u64 {
+        self.now.clock().to_bits()
+    }
     /// Catch an observer's cached tile up once before the first load on it.
     pub(super) fn join_if_due(&self, t: &mut Patch) {
         if !matches!(t.sky.as_ref().map(|s| &s.until), Some(Until::At(then, _)) if then.is(&self.now))

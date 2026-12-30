@@ -186,6 +186,9 @@ pub struct Patch {
     /// (`Archive::encode_with`) does not regenerate `site.tile(key)`.
     #[serde(skip)]
     pub(crate) untouched: Option<Shared<Vec<GroundCell>>>,
+    /// Monotonic in-memory identity assigned whenever a patch is created or loaded.
+    #[serde(skip)]
+    pub(crate) born: u64,
     pub stamp: u64,
     pub active: bool,
     pub awake: f64,
@@ -383,6 +386,8 @@ impl Patch {
         t
     }
     fn blank(key: Key, data: Vec<GroundCell>) -> Self {
+        static NEXT_PATCH_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let born = NEXT_PATCH_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let data = Shared::from(data);
         let wet = data.iter().any(|s| s.env.water.depth > 0.);
         Self {
@@ -394,6 +399,7 @@ impl Patch {
             level: 0,
             data,
             untouched: None,
+            born,
             stamp: 0,
             shows: Default::default(),
             active: true,
@@ -2235,6 +2241,35 @@ fn lower(mut p: Location) -> Location {
     p
 }
 
+/// Tile keys of the four bilinear cells surrounding `p`.
+pub(crate) fn sample_tiles(p: Location) -> [Key; 4] {
+    let a = lower(p);
+    std::array::from_fn(|i| tile(add(a.cell, (i & 1) as i128, (i >> 1) as i128)))
+}
+
+/// Complete revision key for [`Atlas::height`] at one world point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HeightState {
+    weather_clock: Option<u64>,
+    corners: [CornerState; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CornerState {
+    Live {
+        born: u64,
+        active: bool,
+        level: u8,
+        stamp: u64,
+        edits: u64,
+    },
+    Retired {
+        dormant_ptr: usize,
+        dormant_stamp: u64,
+        dormant_tracks: u64,
+    },
+}
+
 /// Bilinear reconstruction at the same body-anchored cell centres used by
 /// contacts, particles and probes. No render camera enters the interpolation.
 impl Atlas {
@@ -2242,6 +2277,50 @@ impl Atlas {
     /// order as sample(). An interior fine stencil needs only one patch lookup.
     pub fn height(&self, p: Location) -> f64 {
         self.bilinear(p, |c| c.env.water.bed)
+    }
+    /// Cache token for [`Self::height`] at `p`, or `None` when time-varying drift or sleeping
+    /// snow/climate intervals prevent reusing a cached bed height across ticks.
+    pub(crate) fn height_state(&self, p: Location) -> Option<HeightState> {
+        let a = lower(p);
+        let weather_clock = self.weather.as_ref().map(Weathering::clock_bits);
+        let mut corners = [CornerState::Retired {
+            dormant_ptr: 0,
+            dormant_stamp: 0,
+            dormant_tracks: 0,
+        }; 4];
+        for (i, slot) in corners.iter_mut().enumerate() {
+            let c = add(a.cell, (i & 1) as i128, (i >> 1) as i128);
+            let key = tile(c);
+            if self.drifts.get(&key).is_some() || self.climate.sleeping(key) {
+                return None;
+            }
+            *slot = if let Some(&t) = self.ids.get(&key) {
+                let patch = &self.patches[t];
+                CornerState::Live {
+                    born: patch.born,
+                    active: patch.active,
+                    level: patch.level as u8,
+                    stamp: patch.stamp,
+                    edits: patch.edits,
+                }
+            } else if let Some(archive) = self.dormant.get(&key) {
+                CornerState::Retired {
+                    dormant_ptr: Arc::as_ptr(archive) as usize,
+                    dormant_stamp: archive.stamp,
+                    dormant_tracks: archive.track_edits,
+                }
+            } else {
+                CornerState::Retired {
+                    dormant_ptr: 0,
+                    dormant_stamp: 0,
+                    dormant_tracks: 0,
+                }
+            };
+        }
+        Some(HeightState {
+            weather_clock,
+            corners,
+        })
     }
     pub fn rut(&self, p: Location) -> f64 {
         self.bilinear(p, |c| c.layer.rut)
