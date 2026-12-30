@@ -12,6 +12,10 @@ use std::{
 /// a 60–100 km/h vehicle crosses from the outer ring (20.25 m) into the
 /// fine ring (6.75 m, 0.49–0.81 s), while giving disk reads and prefetches
 /// a 250 ms window to finish before `due`.
+///
+/// Replies within this interval give identical physics in any delivery order.
+/// A missing reply increments [`Loading::late_reads`] once and the solver
+/// continues on the preview without waiting, so the trajectory can differ.
 pub const REVEAL_S: f64 = 0.25;
 
 /// Deterministic stagger between coarser deferred rings at `open_store` (s),
@@ -704,3 +708,6 @@ fn cancelled_reads_do_not_pile_up_behind_a_stopped_reader() {
     assert!((0..wanted.len()).all(|n| left.next() == Some(40 * n as i128)));
     assert!(left.next().is_none());
 }
+
+#[cfg(test)]
+mod visits;
