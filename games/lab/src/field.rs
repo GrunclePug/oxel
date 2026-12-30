@@ -1195,17 +1195,14 @@ impl Field {
         }
         obstacles
     }
-    /// What each system of the last tick took, in milliseconds. One that slept took nothing.
+    /// Milliseconds per system in the last ground tick, including the turn
+    /// before sleep. A long replay step can span several ground ticks.
     pub fn took(&self) -> BTreeMap<String, f64> {
         let mut all = BTreeMap::new();
-        for s in self
-            .world
-            .graph()
-            .systems()
-            .into_iter()
-            .filter(|s| !s.asleep)
-        {
-            *all.entry(s.name).or_default() += s.last_us / 1000.;
+        for s in self.world.graph().systems() {
+            if let Some(us) = s.advance_us {
+                all.insert(s.name, us / 1000.);
+            }
         }
         all.insert("coats".into(), self.coats_ms);
         all
@@ -1938,6 +1935,21 @@ pub(crate) mod tests {
     fn grounds() -> Field {
         let map = crate::maps::find("grounds").unwrap();
         Field::new(map, &map.sites[0], 42, None)
+    }
+
+    #[test]
+    fn a_pass_that_finishes_asleep_counts_once() {
+        use systems::{Io, Next, Span, Step};
+        let mut field = grounds();
+        field
+            .world
+            .graph_mut()
+            .add("once", Step::new(0), |_| |_: &Io, _: Span| Next::Sleep);
+        field.command(vec![driving(field.report.map)]);
+        assert!(field.step(DT));
+        assert!(field.took().contains_key("once"));
+        assert!(field.step(DT));
+        assert!(!field.took().contains_key("once"));
     }
 
     #[test]

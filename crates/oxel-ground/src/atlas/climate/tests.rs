@@ -27,6 +27,36 @@ fn world() -> Domain {
     w
 }
 
+#[test]
+fn the_wind_sees_cooling_snow_even_without_a_saved_edit() {
+    let mut w = Domain::new_empty(|_: [f64; 2]| Column {
+        snow_depth: 0.1,
+        snow_density: 200.,
+        ..Default::default()
+    });
+    let cooling = Forcing {
+        air_temp_c: -15.,
+        ..weather()
+    };
+    let map = &mut w.bed.map;
+    map.begin_climate(cooling);
+    let t = Patch::new(KEY, &map.site, 0);
+    map.climate.retire(&t);
+    let mut land = crate::Land(w.bed);
+    let before = land.cover(CELL);
+    land.0.map.end_climate(cooling, 20.);
+    assert!(land.0.map.archived(KEY).is_none());
+    assert!(!land.0.map.ids.contains_key(&KEY));
+    let cooled = land.cover(CELL);
+    assert_ne!(cooled, before);
+    let mut covers = [crate::Cover::default(); SIDE * SIDE];
+    land.covers(KEY, &mut covers);
+    for (i, cover) in covers.iter().enumerate() {
+        let cell = [CELL[0] + (i % SIDE) as i128, CELL[1] + (i / SIDE) as i128];
+        assert_eq!(*cover, land.cover(cell), "{cell:?}");
+    }
+}
+
 fn visit(w: &mut Domain) {
     w.set_sampling_seed(73);
     let map = &mut w.bed.map;

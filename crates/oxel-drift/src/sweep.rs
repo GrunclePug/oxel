@@ -106,6 +106,10 @@ pub trait Ground {
     }
     /// The cells of a tile, a row along +X for each step along +Z.
     fn read(&mut self, tile: Key, spots: &mut [Spot; CELLS]);
+    /// The following distinct tiles will be read in this order. Only their
+    /// own ground can be prepared together. Incoming grains and shelter
+    /// still have to come from the preceding tile after its turn.
+    fn prepare(&mut self, _tiles: &[Key]) {}
     /// One cell of a tile that the wind has not changed.
     fn open(&mut self, tile: Key) -> Spot;
     /// What came to rest on each cell, or left it, in kg/m²: snow, then sand.
@@ -526,9 +530,13 @@ impl Drift {
                 along(0) + along(1)
             };
             keys.sort_by(|&a, &b| far(a).total_cmp(&far(b)).then(a.cmp(&b)));
-            for key in keys {
-                self.plan(key, None);
-                self.step(ground, &gale, key, now);
+            // Bound scratch space on time jumps and unlimited sweeps.
+            for batch in keys.chunks(32) {
+                ground.prepare(batch);
+                for &key in batch {
+                    self.plan(key, None);
+                    self.step(ground, &gale, key, now);
+                }
             }
         }
     }

@@ -455,7 +455,7 @@ impl Surface {
                 .map(|s| surface.faces[kept[s.face as usize]])
                 .collect();
         }
-        surface.open = Things::new(&faces).open(&surface.spots, pitch);
+        surface.open = Things::new(&faces).open(&surface.spots, pitch, corners);
         for (spot, open) in surface.spots.iter_mut().zip(&surface.open) {
             if *open == 0 {
                 spot.area = 0.;
@@ -1172,6 +1172,8 @@ struct Things<'a> {
     count: [usize; 3],
     first: Vec<u32>,
     all: Vec<u32>,
+    #[cfg(test)]
+    rays: std::sync::atomic::AtomicUsize,
 }
 impl<'a> Things<'a> {
     fn new(faces: &'a [Face]) -> Self {
@@ -1190,6 +1192,8 @@ impl<'a> Things<'a> {
             count: [0, 1, 2].map(|k| ((high[k] - low[k]).max(0.) / size) as usize + 1),
             first: vec![],
             all: vec![],
+            #[cfg(test)]
+            rays: Default::default(),
         };
         // Every box that the box around a triangle meets.
         let mut pairs = vec![];
@@ -1223,6 +1227,8 @@ impl<'a> Things<'a> {
     /// Whether a triangle is in the way from a place to far away (Amanatides and Woo
     /// 1987, Möller and Trumbore 1997).
     fn hides(&self, from: Vec3, way: Vec3) -> bool {
+        #[cfg(test)]
+        self.rays.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut cell = self.cell(from);
         let mut next: Vec3 = std::array::from_fn(|k| {
             let edge = self.low[k] + (cell[k] + usize::from(way[k] > 0.)) as f64 * self.size;
@@ -1251,7 +1257,12 @@ impl<'a> Things<'a> {
         }
     }
     /// The open ways of all texels.
-    fn open(&self, spots: &[Spot], pitch: f64) -> Vec<u32> {
+    fn open(&self, spots: &[Spot], pitch: f64, corners: &[[f32; 3]]) -> Vec<u32> {
+        let ways: [_; WAYS] = std::array::from_fn(toward);
+        // For small meshes such as trunk links it costs less to test all
+        // the vertices once than to follow a ray through each open way.
+        let hull = (corners.len() <= 256)
+            .then(|| corners.iter().map(|p| p.map(f64::from)).collect::<Vec<_>>());
         let look = |spot: &Spot| {
             if spot.area <= 0. {
                 return 0;
@@ -1259,16 +1270,26 @@ impl<'a> Things<'a> {
             let out = spot.out.map(f64::from);
             // From a little above it, since a texel can lie below the edge of a triangle.
             let from = add(spot.at.map(f64::from), scale(out, 0.25 * pitch));
+            // Every triangle lies behind this plane if its corners do.
+            // Every ray leaves it in the other direction, even at LOW.
+            let outside = hull.as_ref().is_some_and(|points| {
+                let limit = dot(from, out);
+                points.iter().all(|p| dot(*p, out) < limit)
+            });
             (0..WAYS).fold(0, |all, n| {
                 // One that comes in low can be nearest to a way from just below.
-                let clear = toward(n).is_some_and(|way| {
+                let clear = ways[n].is_some_and(|way| {
                     let up = dot(way, out);
                     let low = (LOW - up).max(0.);
-                    up > -0.5 && !self.hides(from, add(way, scale(out, low)))
+                    let ray = add(way, scale(out, low));
+                    up > -0.5 && ((outside && dot(ray, out) >= 0.) || !self.hides(from, ray))
                 });
                 all | u32::from(clear) << n
             })
         };
+        if spots.len() <= 4096 {
+            return spots.iter().map(look).collect();
+        }
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
         let each = spots.len().div_ceil(threads).max(4096);
         std::thread::scope(|s| {
@@ -1284,6 +1305,72 @@ impl<'a> Things<'a> {
         })
     }
 }
+
+#[test]
+fn an_outside_face_needs_no_shadow_rays() {
+    let floor = Face {
+        corners: [[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]],
+        out: [0., 0., 1.],
+        side: 2,
+    };
+    let place = Spot {
+        at: [0.; 3],
+        out: [0., 0., 1.],
+        area: 1.,
+    };
+    let mut faces = vec![floor];
+    let floor = Things::new(&faces);
+    let corners = |faces: &[Face]| {
+        faces
+            .iter()
+            .flat_map(|f| f.corners.map(|p| p.map(|v| v as f32)))
+            .collect::<Vec<_>>()
+    };
+    let clear = floor.open(&[place], 0.05, &corners(&faces))[0];
+    assert_eq!(floor.rays.into_inner(), 0);
+    assert_ne!(clear & way([0., 0., 1.]), 0);
+    faces.push(Face {
+        corners: faces[0].corners.map(|p| add(p, [0., 0., 0.2])),
+        out: [0., 0., -1.],
+        side: 5,
+    });
+    let roof = Things::new(&faces);
+    let covered = roof.open(&[place], 0.05, &corners(&faces))[0];
+    assert!(roof.rays.into_inner() > 0);
+    assert_eq!(covered & way([0., 0., 1.]), 0);
+}
+
+#[test]
+fn a_curved_skin_keeps_every_open_direction() {
+    let mesh = crate::shapes::Mesh::drum(0.2, 1.2, 0.2);
+    let surface = Surface::new(&mesh.corners, &mesh.triangles, 0.05);
+    let faces: Vec<_> = mesh
+        .triangles
+        .iter()
+        .map(|t| Face {
+            corners: t.map(|i| mesh.corners[i as usize].map(f64::from)),
+            out: [0.; 3],
+            side: 0,
+        })
+        .collect();
+    let things = Things::new(&faces);
+    let expected = surface.spots.iter().map(|spot| {
+        if spot.area <= 0. {
+            return 0;
+        }
+        let out = spot.out.map(f64::from);
+        let from = add(spot.at.map(f64::from), scale(out, 0.25 * surface.pitch));
+        (0..WAYS).fold(0, |mask, i| {
+            let clear = toward(i).is_some_and(|v| {
+                let up = dot(v, out);
+                up > -0.5 && !things.hides(from, add(v, scale(out, (LOW - up).max(0.))))
+            });
+            mask | u32::from(clear) << i
+        })
+    });
+    assert!(expected.eq(surface.open.iter().copied()));
+}
+
 fn meets(face: &Face, from: Vec3, way: Vec3) -> bool {
     let [a, b, c] = face.corners;
     let (ab, ac) = (sub(b, a), sub(c, a));

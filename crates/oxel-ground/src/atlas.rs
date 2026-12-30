@@ -174,6 +174,9 @@ const COLUMN: u64 = 0x0001_0001_0001_0001;
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Patch {
     pub baseline: crate::Inventory,
+    #[cfg(feature = "store")]
+    #[serde(skip)]
+    original: crate::site::beds::Bed,
     /// Undisturbed level of a fully flooded, initially horizontal pool.
     pub pool: Option<f64>,
     pub key: Key,
@@ -352,6 +355,8 @@ impl Patch {
     }
     fn of(key: Key, site: &Site, cells: Vec<GroundCell>, level: usize) -> Self {
         let mut t = Self::blank(key, cells);
+        #[cfg(feature = "store")]
+        t.original.keep(site, &t.data);
         t.baseline = crate::Inventory::from_cells(&t.data, CELL * CELL);
         t.seeping = !site.standing_water(key);
         if !t.seeping && t.wet {
@@ -376,6 +381,8 @@ impl Patch {
         Self {
             key,
             baseline: Default::default(),
+            #[cfg(feature = "store")]
+            original: Default::default(),
             pool: None,
             level: 0,
             data,
@@ -1213,23 +1220,37 @@ impl Atlas {
         originals: Option<&crate::site::Originals>,
     ) -> GroundCell {
         let key = tile(c);
-        let mut s = match self.ids.get(&key) {
+        let s = match self.ids.get(&key) {
             Some(&k) if self.patches[k].active => return self.patches[k].fine(local(c)),
             _ if let Some(w) = weather => w.read(self, c, originals),
             Some(&k) => self.patches[k].fine(local(c)),
             None => {
                 let virgin = self.site.initial_with(c, originals);
-                self.archived(key).map_or(virgin, |a| {
-                    let mut cell = self.stored_column(&a, c, virgin);
-                    a.apply_track(&mut cell, local(c));
-                    cell
-                })
+                return self.archived_cell(c, virgin, self.archived(key).as_deref());
             }
         };
+        self.at_rest(key, s, weather.is_none())
+    }
+    /// Read a column outside the active window without a weather sheet.
+    /// Whole-tile readers share the same archive and generated slopes.
+    pub(crate) fn archived_cell(
+        &self,
+        c: Key,
+        virgin: GroundCell,
+        saved: Option<&Archive>,
+    ) -> GroundCell {
+        let mut cell = virgin;
+        if let Some(a) = saved {
+            cell = self.stored_column(a, c, cell);
+            a.apply_track(&mut cell, local(c));
+        }
+        self.at_rest(tile(c), cell, true)
+    }
+    fn at_rest(&self, key: Key, mut s: GroundCell, use_clock: bool) -> GroundCell {
         if let Some(drift) = self.drifts.get(&key) {
             drift.apply(&mut s, self.now);
         }
-        if weather.is_none() && s.env.snow_swe > 0. {
+        if use_clock && s.env.snow_swe > 0. {
             self.climate.interval(key).advance(&mut s);
         }
         s
@@ -2585,6 +2606,8 @@ impl Atlas {
 pub(crate) struct StampIndex {
     pub(crate) reset_before: u64,
     pub(crate) stored: bool,
+    /// Tiles left by the last trim. A single large revision stays together.
+    kept: usize,
     last: u64,
     all: Pyramid,
     /// Without what only moved water.
@@ -2611,15 +2634,29 @@ impl StampIndex {
         self.last
     }
     pub fn refresh(&mut self, map: &Atlas) {
-        if map.store.is_some()
-            && (self.all.levels[0].len() >= MAX_CHANGES || self.last < map.reset_before)
-        {
+        if self.last < map.reset_before {
+            // Retirements were lost before any picture collected them.
             *self = Self {
-                reset_before: map.serial,
+                reset_before: map.reset_before,
+                last: map.reset_before,
                 ..Self::default()
             };
         }
         self.stored = map.store.is_some();
+        let tiles = &self.all.levels[0];
+        if self.stored && tiles.len() >= MAX_CHANGES.max(self.kept + MAX_CHANGES / 2) {
+            // Keep the latest half-window, including every tile of the
+            // boundary revision. Each observer can still ask for the exact
+            // changes since its own last look at each level.
+            let mut stamps: Vec<_> = tiles.values().copied().collect();
+            let at = stamps.len() - MAX_CHANGES / 2;
+            let first = *stamps.select_nth_unstable(at).1;
+            self.reset_before = self.reset_before.max(first.saturating_sub(1));
+            for side in [&mut self.all, &mut self.solid] {
+                side.keep_after(self.reset_before);
+            }
+            self.kept = self.all.levels[0].len();
+        }
         if let Some(w) = &map.weather {
             self.land = w.paint;
         }
@@ -2695,6 +2732,16 @@ pub(crate) struct Changed {
     pub solid: u64,
 }
 impl Pyramid {
+    fn keep_after(&mut self, since: u64) {
+        let old = std::mem::take(self);
+        for (key, &stamp) in old.levels[0].iter().filter(|(_, s)| **s > since) {
+            self.record(key, stamp);
+            if let Some(cells) = old.cells.get(&key) {
+                self.cells.insert(key, cells.clone());
+            }
+        }
+    }
+
     fn note(&mut self, t: &Patch, change: Revision, last: u64) {
         // Most changes name their exact fine support. A skipped frame
         // or a change without it falls back to the whole-patch revision.

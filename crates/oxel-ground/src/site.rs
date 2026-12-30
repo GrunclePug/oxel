@@ -4,10 +4,14 @@ use crate::{CELL, Geology, Location, atlas::Key, geology::Inlet};
 use std::sync::{Arc, OnceLock};
 mod originals;
 pub(crate) use originals::Originals;
+#[cfg(feature = "store")]
+pub(crate) mod beds;
 
 #[derive(Clone)]
 pub struct Site {
     geology: Arc<dyn Geology>,
+    #[cfg(feature = "store")]
+    pub(crate) beds: Option<beds::Budget>,
     repeated: Option<Arc<OnceLock<GroundCell>>>,
     /// Asked once, see [`Geology::awake`] and [`Geology::inlet`].
     awake: Arc<[(Key, usize)]>,
@@ -41,6 +45,8 @@ impl Site {
         let fetch_m = geology.fetch().max(0.);
         Self {
             awake: awake.into(),
+            #[cfg(feature = "store")]
+            beds: None,
             repeated: geology.repeats().then(Default::default),
             inlet: geology.inlet(),
             geology,

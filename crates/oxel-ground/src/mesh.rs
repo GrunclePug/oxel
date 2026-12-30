@@ -77,6 +77,10 @@ pub(crate) trait Land {
     fn reader(&self) -> impl Reads;
     /// The latest revision of all.
     fn serial(&self) -> u64;
+    /// The oldest revision from which all changes are still known.
+    fn history_start(&self) -> u64 {
+        0
+    }
     /// All that has changed after the first revision, by the first and the last cell
     /// along both axes in between which somebody asks for it. Most will ask for what
     /// has changed after the second one.
@@ -542,6 +546,8 @@ pub(crate) fn look_at(
 
     // 2. Lay the grids around the observer.
     let mut looks = [false; MAX_LEVELS];
+    let oldest = land.history_start();
+    let mut restoring = false;
     for (l, lvl) in cache.levels.iter_mut().enumerate() {
         lvl.at = observer.map(|(cell, part)| {
             let whole = cell >> l;
@@ -556,12 +562,23 @@ pub(crate) fn look_at(
         if before != Some(middle) {
             lvl.lay(middle);
         }
-        // A level always looks as a whole, and also when it takes in new places, so that
-        // all it shows is of one moment.
-        looks[l] = reset || before != Some(middle) || cache.watch.due(l);
+        // After a long absence, refresh one expired level at a time, nearest
+        // first. Keep the old surface on the others and fill any new strips.
+        let moved = before != Some(middle);
+        looks[l] = if !reset && lvl.looked < oldest {
+            if restoring {
+                false
+            } else {
+                lvl.rows.fill(Row::default());
+                restoring = true;
+                true
+            }
+        } else {
+            reset || moved || cache.watch.due(l)
+        };
         let pieces = [0, 1].map(|axis| lvl.reach(axis));
         // Also one that does not look may see a piece for the first time.
-        lvl.asks = std::mem::replace(&mut lvl.pieces, pieces) != pieces || looks[l];
+        lvl.asks = std::mem::replace(&mut lvl.pieces, pieces) != pieces || moved || looks[l];
     }
 
     // 3. All that has changed since the level looked that has not done so for longest.
@@ -575,13 +592,19 @@ pub(crate) fn look_at(
             .for_each(|row| *row = Row::default());
     }
     let around = cache.levels[levels - 1].grid();
-    let since = cache.levels.iter().map(|l| l.looked).min().unwrap_or(0);
+    let since = cache
+        .levels
+        .iter()
+        .map(|l| l.looked)
+        .filter(|&s| s >= oldest)
+        .min()
+        .unwrap_or(serial);
     let news = land.news(
         around.cells(),
         if reset {
             [serial; 2]
         } else {
-            [since, cache.levels[0].looked]
+            [since, cache.levels[0].looked.max(oldest)]
         },
     );
 
@@ -590,7 +613,7 @@ pub(crate) fn look_at(
         let grid = lvl.grid();
         if looks {
             let since = std::mem::replace(&mut lvl.looked, serial);
-            if !reset {
+            if !reset && since >= oldest {
                 land.ask(
                     &news,
                     since,

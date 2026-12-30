@@ -1089,6 +1089,8 @@ impl crate::Domain {
         }
         // From here on the restored patches belong to this world.
         check_open(stop)?;
+        // A slot may reopen with its original patches still in memory.
+        map.site.beds.get_or_insert_with(Default::default);
         map.imprints.attach(store.clock, self.bed.trace.time);
         found.retain_mut(|(i, t)| {
             map.imprints

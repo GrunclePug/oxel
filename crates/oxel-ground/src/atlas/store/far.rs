@@ -308,10 +308,10 @@ impl Store {
     }
 }
 
-fn displacement(base: &[GroundCell], now: impl Fn(usize) -> GroundCell) -> [f64; 4] {
+fn displacement(base: &[f64; SIDE * SIDE], now: impl Fn(usize) -> GroundCell) -> [f64; 4] {
     let mut rise = [0.; 4];
-    for (i, was) in base.iter().enumerate() {
-        rise[quarter(i)] += (now(i).env.water.bed - was.env.water.bed) / (WIDTH * WIDTH) as f64;
+    for (i, &was) in base.iter().enumerate() {
+        rise[quarter(i)] += (now(i).env.water.bed - was) / (WIDTH * WIDTH) as f64;
     }
     rise
 }
@@ -351,7 +351,12 @@ impl Atlas {
         let mut centre = 0.;
         let mut include = |[x, z]: Key, rise: &[f64; 4]| {
             if [x, z] == tile(c) {
-                centre = self.full(c).env.water.bed - self.site.initial(c).env.water.bed;
+                let original = self
+                    .ids
+                    .get(&[x, z])
+                    .and_then(|&i| self.patches[i].original.get(&self.site, [x, z]))
+                    .map_or_else(|| self.site.initial(c).env.water.bed, |beds| beds[local(c)]);
+                centre = self.full(c).env.water.bed - original;
             }
             let overlap = |a: i128, b: i128, p: i128| (b.min(p + WIDTH) - a.max(p)).max(0);
             for q in 0..4 {
@@ -375,13 +380,99 @@ impl Atlas {
                     [x, z],
                     rise.get_or_init(|| {
                         let t = &self.patches[self.ids[&[x, z]]];
-                        displacement(&self.site.tile(t.key), |i| t.fine(i))
+                        let generated;
+                        let beds = if let Some(kept) = t.original.get(&self.site, t.key) {
+                            kept
+                        } else {
+                            generated = crate::site::beds::heights(&self.site.tile(t.key));
+                            &generated
+                        };
+                        displacement(beds, |i| t.fine(i))
                     }),
                 );
             }
         }
         *height += area / (2 * half).pow(2) as f64 - centre;
     }
+}
+
+#[test]
+fn a_late_open_over_the_bed_budget_matches_uncached_ground() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut w = crate::Domain::new_empty(|[x, z]: [f64; 2]| crate::Column {
+        height: 0.03 * x - 0.05 * z,
+        ..Default::default()
+    });
+    let map = &mut w.bed.map;
+    for x in -32..32 {
+        for z in -17..17 {
+            let slot = map.ensure([x, z], 0);
+            let t = &mut map.patches[slot];
+            t.data[136].layer.bed += (2 * x + z) as f64 * 0.001;
+            t.data[136].sync();
+            t.touch(map.serial);
+        }
+    }
+    w.open_store(dir.path().join("wide"), 7, 42, 1)?;
+    let map = &mut w.bed.map;
+    let read = |map: &Atlas| {
+        let active = Active::default();
+        // One square across all 2,176 tiles, then centres at opposite ends.
+        [([0, 0], 11), ([-504, -264], 4), ([504, 264], 4)].map(|(c, level)| {
+            let mut height = map.full(c).env.water.bed;
+            map.distant_height(&active, c, level, &mut height);
+            height
+        })
+    };
+    let mixed = read(map);
+    let kept = map
+        .patches
+        .iter()
+        .filter(|t| t.altered && t.original.get(&map.site, t.key).is_some())
+        .count();
+    assert_eq!(kept, 2048);
+    map.site.beds = None;
+    for t in &mut map.patches {
+        t.original = Default::default();
+    }
+    assert_eq!(read(map), mixed);
+    Ok(())
+}
+
+#[test]
+fn distant_cuts_keep_the_settled_bed_across_restriction_and_a_late_open() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut w = crate::Domain::new_empty(|[x, z]: [f64; 2]| crate::Column {
+        height: (x * 2.).sin() + (z * 1.1).cos(),
+        soil: [0., 0.3, 0., 0.],
+        snow_depth: 0.12,
+        water_level: Some(0.3),
+        ..Default::default()
+    });
+    let key = [-23, 32];
+    let slot = w.bed.map.ensure(key, 0);
+    let expected = crate::site::beds::heights(&w.bed.map.site.tile(key));
+    w.open_store(dir.path().join("late"), 7, 42, 1)?;
+    let map = &mut w.bed.map;
+    let t = &mut map.patches[slot];
+    assert_eq!(t.key, key);
+    t.data[136].layer.bed -= 0.25;
+    t.data[136].sync();
+    t.touch(map.serial);
+    let c = t.point(136).cell;
+    t.adapt(2);
+    assert_eq!(t.original.get(&map.site, key).unwrap(), &expected);
+    let read = |map: &Atlas| {
+        let mut height = map.full(c).env.water.bed;
+        map.distant_height(&Active::default(), c, 4, &mut height);
+        height
+    };
+    let kept = read(map);
+    // The uncached path is also the reference when the budget is full.
+    map.patches[slot].original = Default::default();
+    map.site.beds = None;
+    assert_eq!(read(map), kept);
+    Ok(())
 }
 
 #[test]
