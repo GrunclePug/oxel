@@ -781,6 +781,8 @@ impl Coupling {
             tile.touch_cell(serial, i);
             tile.disturb(i);
         }
+        #[cfg(feature = "store")]
+        self.map.note_grade(&reach.sheets);
     }
 }
 

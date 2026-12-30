@@ -12,6 +12,10 @@ use std::{
 /// a 60–100 km/h vehicle crosses from the outer ring (20.25 m) into the
 /// fine ring (6.75 m, 0.49–0.81 s), while giving disk reads and prefetches
 /// a 250 ms window to finish before `due`.
+///
+/// Replies within this interval give identical physics in any delivery order.
+/// A missing reply increments [`Loading::late_reads`] once and the solver
+/// continues on the preview without waiting, so the trajectory can differ.
 pub const REVEAL_S: f64 = 0.25;
 
 /// Deterministic stagger between coarser deferred rings at `open_store` (s),
@@ -134,7 +138,10 @@ impl ReaderQueue {
 pub(in crate::atlas) struct Read {
     sent: bool,
     weather_joined: bool,
+    away: bool,
     late: bool,
+    error_reported: bool,
+    pub(super) blocked_save: bool,
     due: f64,
     replaced: CellMask,
     initial: Option<Arc<Archive>>,
@@ -171,6 +178,29 @@ impl Read {
             || t.covered.any()
             || t.hosts
             || self.replaced.any()
+    }
+
+    pub(super) fn report_error(&self, writer: &Writer) -> bool {
+        let Some(Err(error)) = self.reply.get() else {
+            return false;
+        };
+        writer.state.lock().expect("store lock").fail(error);
+        true
+    }
+
+    // Keep the initial columns, replacement mask and weather history.
+    // A return or an explicit placement can retry just the failed request.
+    fn reset_failed(&mut self, now: f64, writer: &Writer) -> bool {
+        if !self.report_error(writer) {
+            return false;
+        }
+        self.away = false;
+        self.sent = false;
+        self.late = false;
+        self.error_reported = false;
+        self.due = now + REVEAL_S;
+        self.reply = Arc::default();
+        true
     }
 
     fn offer_active(&mut self, key: Key, queue: &ReaderQueue) {
@@ -428,6 +458,7 @@ impl Store {
             self.stats.requests += 1;
             request
         };
+        request.report_error(&self.writer);
         let Some(page) = page else {
             // The generated terrain is already exact. Only the mark is in flight.
             self.reads.active.insert(key, request);
@@ -453,13 +484,9 @@ impl Store {
         due: f64,
     ) {
         let mut request = Read {
-            sent: false,
             weather_joined,
-            late: false,
-            due,
-            replaced: CellMask::default(),
             initial,
-            reply: Arc::default(),
+            ..Read::pending(due)
         };
         request.offer_active(key, &self.reads.queue);
         self.reads.active.insert(key, request);
@@ -474,11 +501,25 @@ pub(super) enum Wake {
 }
 
 impl Atlas {
-    pub(crate) fn note_replacement(&mut self, cell: Key) {
-        if let Some(store) = &mut self.store
-            && let Some(request) = store.reads.active.get_mut(&tile(cell))
-        {
+    pub(in crate::atlas) fn retry_returns(&mut self) {
+        let Some(store) = &mut self.store else { return };
+        for (&k, read) in &mut store.reads.active {
+            // Physics can still need a tile after the player has left.
+            if self.ids.get(&k).is_none_or(|&i| !self.patches[i].near) {
+                read.away = true;
+            } else if std::mem::take(&mut read.away) && read.reset_failed(self.now, &store.writer) {
+                read.offer_active(k, &store.reads.queue);
+                store.stats.requests += 1;
+            }
+        }
+    }
+
+    pub(crate) fn note_replacement(&mut self, cell: Key, first: Key) {
+        let Some(store) = &mut self.store else { return };
+        store.link_transfer(tile(first), tile(cell));
+        if let Some(request) = store.reads.active.get_mut(&tile(cell)) {
             request.replaced.mark(local(cell));
+            self.imprints.replace_preview_cell(cell);
         }
     }
 
@@ -496,7 +537,15 @@ impl Atlas {
         let now = self.now;
         if !flush {
             for (&key, request) in &mut store.reads.active {
+                if request.error_reported {
+                    continue;
+                }
                 request.offer_active(key, &store.reads.queue);
+                // Only successful detail waits for the reveal time.
+                if request.report_error(&store.writer) {
+                    request.error_reported = true;
+                    continue;
+                }
                 if now + DUE_EPS_S >= request.due && request.reply.get().is_none() && !request.late
                 {
                     request.late = true;
@@ -509,7 +558,8 @@ impl Atlas {
             .active
             .iter()
             .filter_map(|(&key, r)| {
-                (flush || (now + DUE_EPS_S >= r.due && r.reply.get().is_some())).then_some(key)
+                (flush || (now + DUE_EPS_S >= r.due && r.reply.get().is_some_and(Result::is_ok)))
+                    .then_some(key)
             })
             .collect();
         if ready.is_empty() {
@@ -540,25 +590,40 @@ impl Atlas {
                 }
             }
         }
-        let ready: Vec<_> = self
-            .store
-            .as_ref()
-            .expect("attached")
-            .reads
-            .active
-            .keys()
-            .copied()
-            .filter(|&k| distance(k, centre) <= PLACE_RING)
-            .collect();
+        let store = self.store.as_mut().expect("attached");
+        let mut ready = Vec::new();
+        for (&key, read) in &mut store.reads.active {
+            if distance(key, centre) <= PLACE_RING {
+                read.reset_failed(self.now, &store.writer);
+                ready.push(key);
+            }
+        }
         if ready.is_empty() {
             return Ok(());
         }
         self.arrive_keys(ready, std::time::Instant::now())
     }
 
-    fn arrive_keys(&mut self, mut ready: Vec<Key>, start: std::time::Instant) -> io::Result<()> {
+    pub(super) fn arrive_keys(
+        &mut self,
+        mut ready: Vec<Key>,
+        start: std::time::Instant,
+    ) -> io::Result<()> {
         ready.sort_unstable();
         let store = self.store.as_ref().expect("attached");
+        // Only an explicit barrier or the hard memory limit can get here
+        // without a reply. Never let a failed preview retire as an exact sheet.
+        ready.retain(|key| {
+            let read = &store.reads.active[key];
+            let _ = read.reply.get_or_init(|| {
+                store.waits.fetch_add(1, Ordering::Relaxed);
+                let began = Instant::now();
+                let result = store.writer.load(*key);
+                store.record_wait(began);
+                result
+            });
+            !read.report_error(&store.writer)
+        });
         // Activation also happens between ticks when observers move.
         let physical = |key: &Key| store.reads.active[key].initial.is_some();
         self.serial += u64::from(ready.iter().any(physical));
@@ -570,27 +635,19 @@ impl Atlas {
         };
         let store = self.store.as_mut().expect("attached");
         for key in ready {
-            let reply = &store.reads.active[&key].reply;
-            let tile = match reply.get() {
-                Some(Ok(t)) => t.clone(),
-                Some(Err(e)) => {
-                    let error = io::Error::new(e.kind(), e.to_string());
-                    store.reads.active.remove(&key);
-                    store.writer.state.lock().expect("store lock").fail(error);
-                    continue;
-                }
-                None => {
-                    store
-                        .waits
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    store.writer.load(key)?
-                }
-            };
             let request = &store.reads.active[&key];
+            store.deferred_live |= request.blocked_save;
+            let tile = request
+                .reply
+                .get()
+                .expect("ready")
+                .as_ref()
+                .expect("successful read");
+            let prints = tile.prints.clone();
             let Some(archive) = &tile.archive else {
                 let replaced = request.replaced;
                 store.reads.active.remove(&key);
-                self.imprints.load(key, tile.prints, replaced);
+                self.imprints.load(key, prints, replaced);
                 store.stats.completed += 1;
                 continue;
             };
@@ -613,7 +670,7 @@ impl Atlas {
                 .extend(tile.reliefs.resolve().iter().map(|(&k, v)| (k, v.clone())));
             let replaced = request.replaced;
             store.reads.active.remove(&key);
-            self.imprints.load(key, tile.prints, replaced);
+            self.imprints.load(key, prints, replaced);
             store.stats.completed += 1;
             self.geometry += 1;
             self.replan = true;
@@ -704,3 +761,6 @@ fn cancelled_reads_do_not_pile_up_behind_a_stopped_reader() {
     assert!((0..wanted.len()).all(|n| left.next() == Some(40 * n as i128)));
     assert!(left.next().is_none());
 }
+
+#[cfg(test)]
+mod tests;

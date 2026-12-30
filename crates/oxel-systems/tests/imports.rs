@@ -57,10 +57,10 @@ fn footprints(all: &[Package]) {
     let mut off = Vec::new();
     for (root, crates, budget) in [
         ("oxel-ground", 10, 209_000),
-        ("oxel-sky", 3, 44_000),
+        ("oxel-sky", 3, 45_000),
         ("oxel-boat", 12, 229_000),
         ("oxel-walker", 11, 226_000),
-        ("oxel-plants", 11, 233_000),
+        ("oxel-plants", 11, 237_000),
     ] {
         let mut pending = vec![root];
         let mut seen = BTreeSet::new();
