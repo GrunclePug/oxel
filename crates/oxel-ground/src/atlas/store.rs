@@ -848,7 +848,6 @@ impl Store {
         {
             return;
         }
-        let mut ledger = balance::Transfer::default();
         let mut batch = std::mem::take(&mut self.staged);
         self.staged_bytes = 0;
         batch.extend(tiles);
@@ -888,6 +887,8 @@ impl Store {
             }
             return;
         }
+        // A bad count leaves the entire frame staged against the old root.
+        let mut counts = Vec::with_capacity(frame.len());
         for (key, stocks) in frame {
             let now = match balance::count(&stocks) {
                 Ok(n) => n,
@@ -899,6 +900,10 @@ impl Store {
                     return;
                 }
             };
+            counts.push((key, now));
+        }
+        let mut ledger = balance::Transfer::default();
+        for (key, now) in counts {
             let was = self.amounts.insert(key, now).unwrap_or_default();
             ledger.change(was, now);
         }

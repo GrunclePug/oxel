@@ -268,3 +268,25 @@ fn cancelling_a_preview_removes_its_transfer_links() -> io::Result<()> {
     drop(reply);
     Ok(())
 }
+
+#[test]
+fn a_rejected_frame_leaves_all_published_amounts_unchanged() -> io::Result<()> {
+    // Exercise both choices of invalid stock without assuming a map order.
+    for bad in [A, B] {
+        let dir = tempfile::tempdir()?;
+        let mut map = seeded(&dir.path().join("bad-stock"), [A, B])?;
+        let before = store(&map).amounts.clone();
+        let tiles = [A, B].map(|key| {
+            let mut p = Patch::new(key, &map.site, 0);
+            p.data[0].env.water.depth = if key == bad { 1e9 } else { 0.125 };
+            p.data[0].sync();
+            (key, Archive::exact(&mut p))
+        });
+        map.sleep_tiles(tiles.into(), false);
+        let s = store(&map);
+        assert!(s.flush().unwrap_err().to_string().contains("out of range"));
+        assert_eq!(s.staged.len(), 2);
+        assert_eq!(s.amounts, before);
+    }
+    Ok(())
+}
