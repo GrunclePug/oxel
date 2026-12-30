@@ -77,9 +77,14 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// A consumer needs the motion of the final picture, including the air.
+    pub(super) fn wants_snapshot(&self) -> bool {
+        self.targets || self.view >= 3
+    }
+
     /// Whether this frame needs the G-buffer and motion targets.
     pub fn wants_targets(&self) -> bool {
-        self.targets || self.view >= 3 || (self.rays && self.view == 0 && self.picture.bounce != 0)
+        self.wants_snapshot() || (self.rays && self.view == 0 && self.picture.bounce != 0)
     }
 }
 #[repr(C)]

@@ -405,10 +405,6 @@ fn shelter_soft(cell:vec2i, step:i32)->vec4f {
     return vec4f(sum/weight,own.a);
 }
 
-struct Single {
-    @location(0) colour:vec4f,
-    @builtin(frag_depth) depth:f32,
-}
 /// The factor for a place of this pixel, from the four texels around it.
 fn shelter_for(p:vec3f, far:f32, cells:array<vec2i,4>, part:vec2f)->vec3f {
     var sum=vec3f(0.);
@@ -469,13 +465,6 @@ fn shelter_for(p:vec3f, far:f32, cells:array<vec2i,4>, part:vec2f)->vec3f {
             c[i]=vec4f(c[i].rgb*max(1.-shares[i]*(1.-own),vec3f(0.)),shows);
         }
     }
-    var sum=vec4f(0.);
-    var brush=0.;
-    for(var i=0;i<4;i++) {
-        let w=1./(1.+max(c[i].r,max(c[i].g,c[i].b)));
-        sum+=vec4f(c[i].rgb*w,w);
-        brush+=0.25*c[i].a;
-    }
-    return Single(vec4f(sum.rgb/sum.w,brush),centre_depth(z));
+    return resolve_samples(s.clip.xy,c,z);
 }
 var<private> shares:array<f32,4>;

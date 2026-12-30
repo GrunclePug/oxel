@@ -282,14 +282,13 @@ pub(crate) fn march_layout(device: &Device) -> BindGroupLayout {
 
 /// Style-independent pipelines for half-res depth reduction and temporal cloud resolve.
 pub(crate) struct Pipelines {
-    frame_layout: BindGroupLayout,
     depth_msaa_layout: BindGroupLayout,
     depth_single_layout: BindGroupLayout,
     resolve_layout: BindGroupLayout,
     depth_msaa: RenderPipeline,
     depth_single: RenderPipeline,
     resolve: RenderPipeline,
-    frame_group: BindGroup,
+    pub(crate) frame_group: BindGroup,
     uniform: Buffer,
 }
 
@@ -306,15 +305,19 @@ pub(crate) struct Draw<'a> {
     pub use_history: bool,
 }
 
+/// The screen passes that only need the frame, without all the scene textures.
+pub(crate) fn frame_layout(device: &Device) -> BindGroupLayout {
+    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: Some("Frame for clouds and sample resolve"),
+        entries: &[BindGroupLayoutEntry {
+            visibility: ShaderStages::FRAGMENT,
+            ..uniform_entry(0)
+        }],
+    })
+}
+
 impl Pipelines {
-    pub fn new(device: &Device, frame_uniform: &Buffer) -> Self {
-        let frame_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("Cloud reproject frame"),
-            entries: &[BindGroupLayoutEntry {
-                visibility: ShaderStages::FRAGMENT,
-                ..uniform_entry(0)
-            }],
-        });
+    pub fn new(device: &Device, frame_uniform: &Buffer, frame_layout: &BindGroupLayout) -> Self {
         let depth_msaa_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("Cloud MSAA depth"),
             entries: &[BindGroupLayoutEntry {
@@ -364,7 +367,7 @@ impl Pipelines {
         let depth_msaa = Pipeline {
             label: "Cloud depth (MSAA)",
             shader: &module,
-            layouts: &[Some(&frame_layout), Some(&depth_msaa_layout)],
+            layouts: &[Some(frame_layout), Some(&depth_msaa_layout)],
             buffers: &[],
             vertex: "reproj_vs",
             fragment: Some("depth_msaa_fs"),
@@ -378,7 +381,7 @@ impl Pipelines {
         let depth_single = Pipeline {
             label: "Cloud depth",
             shader: &module,
-            layouts: &[Some(&frame_layout), Some(&depth_single_layout)],
+            layouts: &[Some(frame_layout), Some(&depth_single_layout)],
             buffers: &[],
             vertex: "reproj_vs",
             fragment: Some("depth_single_fs"),
@@ -392,7 +395,7 @@ impl Pipelines {
         let resolve = Pipeline {
             label: "Clouds reproject",
             shader: &module,
-            layouts: &[Some(&frame_layout), Some(&resolve_layout)],
+            layouts: &[Some(frame_layout), Some(&resolve_layout)],
             buffers: &[],
             vertex: "reproj_vs",
             fragment: Some("resolve_fs"),
@@ -403,7 +406,7 @@ impl Pipelines {
             samples: 1,
         }
         .create_for(device, &[(HDR, None), (HDR, None)]);
-        let frame_group = group(device, &frame_layout, &[frame_uniform.as_entire_binding()]);
+        let frame_group = group(device, frame_layout, &[frame_uniform.as_entire_binding()]);
         let uniform = device.create_buffer(&BufferDescriptor {
             label: Some("Cloud reprojection parameters"),
             size: size_of::<CloudReproj>() as u64,
@@ -411,7 +414,6 @@ impl Pipelines {
             mapped_at_creation: false,
         });
         Self {
-            frame_layout,
             depth_msaa_layout,
             depth_single_layout,
             resolve_layout,
@@ -499,7 +501,6 @@ impl Pipelines {
                 BindingResource::TextureView(&prev_meta),
             ],
         );
-        let _ = &self.frame_layout;
         Targets {
             half_depth,
             march_color,

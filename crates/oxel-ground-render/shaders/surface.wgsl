@@ -1240,8 +1240,8 @@ fn behind_at(uv:vec2f)->vec3f { return textureSampleLevel(behind,behind_sampler,
 fn behind_depth(uv:vec2f)->f32 {
     return textureLoad(behind_z,vec2i(clamp(uv*frame.viewport.xy,vec2f(0.),frame.viewport.xy-1.)),0);
 }
-/// Share of the light of things that thrown water before them lets through, or none where
-/// `shelter.wgsl` has found their shade.
+/// Light from the solid still showing through spray, clouds and glass,
+/// or none where `shelter.wgsl` has already found its shade.
 fn behind_shows(uv:vec2f)->f32 { return saturate(textureSampleLevel(behind,behind_sampler,uv,0.).a); }
 /// The style's display colour with the edit brush drawn over it.
 fn developed(uv:vec2f)->vec3f {

@@ -117,14 +117,12 @@ fn reproj_encode_km(z: f32, dist: f32) -> f32 {
     return clamp(dist * 0.001, 1e-4, 60000.);
 }
 
-/// Depth compatibility in kilometres: sky (-1) only matches sky; solids must agree within
-/// 25 m or 10% of distance so foreground objects and distant hills never bleed across edges.
-fn reproj_depth_ok(km_a: f32, km_b: f32) -> bool {
+/// Sky (-1) only matches sky. Compare solid distances in kilometres.
+fn reproj_depth_ok(km_a: f32, km_b: f32, layer: vec2f) -> bool {
     if km_a < 0. || km_b < 0. {
         return km_a < 0. && km_b < 0.;
     }
-    let tol = max(0.025, 0.10 * max(km_a, km_b));
-    return abs(km_a - km_b) <= tol;
+    return abs(km_a - km_b) <= cloud_depth_tolerance(km_a, km_b, layer);
 }
 
 fn project_prev_uv(ray: vec3f, far_km: f32, drift: vec3f) -> vec3f {
@@ -144,7 +142,7 @@ fn project_prev_uv(ray: vec3f, far_km: f32, drift: vec3f) -> vec3f {
 
 struct HistSample {
     color: vec4f,
-    far_km: f32,
+    layer: vec2f, // mean distance and spread in km
     age: f32,
     valid: bool,
 }
@@ -154,7 +152,7 @@ fn sample_prev_history(puv: vec2f, end_km: f32, half_size: vec2i) -> HistSample 
     let base = vec2i(floor(fcoord));
     let frac = fcoord - floor(fcoord);
     var col_sum = vec4f(0.);
-    var far_sum = 0.;
+    var far_sum = vec2f(0.);
     var far_w = 0.;
     var age_sum = 0.;
     var w_sum = 0.;
@@ -163,7 +161,7 @@ fn sample_prev_history(puv: vec2f, end_km: f32, half_size: vec2i) -> HistSample 
         let tap = base + off;
         if all(tap >= vec2i(0)) && all(tap < half_size) {
             let pm = textureLoad(prev_meta, tap, 0);
-            if pm.z > 0. && reproj_depth_ok(end_km, pm.x) {
+            if pm.z > 0. && reproj_depth_ok(end_km, pm.x, pm.yw) {
                 let b = mix(1. - frac, frac, vec2f(off));
                 let w = b.x * b.y;
                 let pc = textureLoad(prev_color, tap, 0);
@@ -171,22 +169,22 @@ fn sample_prev_history(puv: vec2f, end_km: f32, half_size: vec2i) -> HistSample 
                 age_sum += w * pm.z;
                 w_sum += w;
                 if pm.y > 0. {
-                    far_sum += w * pm.y;
+                    far_sum += w * pm.yw;
                     far_w += w;
                 }
             }
         }
     }
     if w_sum < 0.25 {
-        return HistSample(vec4f(0., 0., 0., 1.), -1., 0., false);
+        return HistSample(vec4f(0., 0., 0., 1.), vec2f(-1.,0.), 0., false);
     }
-    let far_km = select(-1., far_sum / max(far_w, 1e-6), far_w > 0.05 * w_sum);
-    return HistSample(col_sum / w_sum, far_km, age_sum / w_sum, true);
+    let layer = select(vec2f(-1.,0.), far_sum / max(far_w, 1e-6), far_w > 0.05 * w_sum);
+    return HistSample(col_sum / w_sum, layer, age_sum / w_sum, true);
 }
 
 struct ReprojOut {
     @location(0) color: vec4f,
-    @location(1) info: vec4f, // (end_km, cloud_far_km, age, edge_flag)
+    @location(1) info: vec4f, // (end_km, cloud_far_km, age, plume_spread_km)
 }
 
 /// Half-resolution temporal resolve combining quarter-res freshly marched samples with
@@ -197,28 +195,26 @@ struct ReprojOut {
     let uv = (vec2f(h) + 0.5) * reproj.half_size.zw;
     let d = textureLoad(cloud_depth, h, 0);
     let end_z = d.x;
-    let near_z = d.y;
     let over_land = reproj.drift_and_over.w > 0.5;
     let ray = normalize(unproject(uv, 0.001) - frame.eye.xyz);
     let end_dist = reproj_end_dist(uv, end_z);
     let end_km = reproj_encode_km(end_z, end_dist);
-    let edge = select(0., 1., (end_z <= 0. && near_z > 0.) || (end_z > 0. && near_z > end_z * 1.15));
 
     if !reproj_can_hit(ray, end_z, end_dist, over_land) {
-        return ReprojOut(vec4f(0., 0., 0., 1.), vec4f(end_km, -1., 0., edge));
+        return ReprojOut(vec4f(0., 0., 0., 1.), vec4f(end_km, -1., 0., 0.));
     }
 
     let q = h / 2;
     let q_max = vec2i(textureDimensions(march_color)) - 1;
     var is_fresh = false;
     var fresh_col = vec4f(0., 0., 0., 1.);
-    var fresh_far_km = -1.;
+    var fresh_layer = vec2f(-1.,0.);
 
     var box_min = vec4f(1e9);
     var box_max = vec4f(-1e9);
     var spatial_col = vec4f(0.);
     var spatial_w = 0.;
-    var spatial_far_num = 0.;
+    var spatial_far_num = vec2f(0.);
     var spatial_far_w = 0.;
     var has_spatial = false;
 
@@ -227,14 +223,15 @@ struct ReprojOut {
             let nq = q + vec2i(dx, dy);
             if all(nq >= vec2i(0)) && all(nq <= q_max) {
                 let m = textureLoad(march_meta, nq, 0);
-                if m.z >= 0.5 && reproj_depth_ok(end_km, m.x) {
+                let layer = vec2f(m.y, (m.z-1.)*0.001);
+                if m.z >= 0.5 && reproj_depth_ok(end_km, m.x, layer) {
                     let c = textureLoad(march_color, nq, 0);
                     let pick_idx = u32(clamp(round(m.w), 0., 3.));
                     let sample_h = min(2 * nq + REPROJ_SUB[pick_idx], half_size - 1);
                     if all(sample_h == h) {
                         is_fresh = true;
                         fresh_col = c;
-                        fresh_far_km = m.y;
+                        fresh_layer = layer;
                     }
                     box_min = min(box_min, c);
                     box_max = max(box_max, c);
@@ -244,7 +241,7 @@ struct ReprojOut {
                     spatial_w += w;
                     if m.y > 0. {
                         let opac = max(1. - c.a, 0.05);
-                        spatial_far_num += w * opac * m.y;
+                        spatial_far_num += w * opac * layer;
                         spatial_far_w += w * opac;
                     }
                     has_spatial = true;
@@ -255,23 +252,23 @@ struct ReprojOut {
     if spatial_w > 0. {
         spatial_col /= spatial_w;
     }
-    let est_far_km = select(
-        select(-1., spatial_far_num / max(spatial_far_w, 1e-6), spatial_far_w > 0.),
-        fresh_far_km,
+    let estimate = select(
+        select(vec2f(-1.,0.), spatial_far_num / max(spatial_far_w, 1e-6), spatial_far_w > 0.),
+        fresh_layer,
         is_fresh
     );
 
     let drift = reproj.drift_and_over.xyz;
-    var hist = HistSample(vec4f(0., 0., 0., 1.), -1., 0., false);
+    var hist = HistSample(vec4f(0., 0., 0., 1.), vec2f(-1.,0.), 0., false);
     var prev_uv = uv;
     if reproj.state.y > 0.5 {
-        let r1 = project_prev_uv(ray, est_far_km, drift);
+        let r1 = project_prev_uv(ray, estimate.x, drift);
         if r1.z > 0.5 {
             prev_uv = r1.xy;
             hist = sample_prev_history(r1.xy, end_km, half_size);
             // Refine parallax once if previous cloud distance differs substantially from spatial estimate.
-            if !is_fresh && hist.valid && hist.far_km > 0. && (est_far_km <= 0. || abs(hist.far_km - est_far_km) > 0.25 * max(hist.far_km, est_far_km)) {
-                let r2 = project_prev_uv(ray, hist.far_km, drift);
+            if !is_fresh && hist.valid && hist.layer.x > 0. && (estimate.x <= 0. || abs(hist.layer.x - estimate.x) > 0.25 * max(hist.layer.x, estimate.x)) {
+                let r2 = project_prev_uv(ray, hist.layer.x, drift);
                 if r2.z > 0.5 {
                     let h2 = sample_prev_history(r2.xy, end_km, half_size);
                     if h2.valid {
@@ -310,10 +307,10 @@ struct ReprojOut {
             let alpha = max(1. / (eff_age + 1.), min_alpha);
             let out_col = mix(clamped_hist, fresh_col, alpha);
             let out_age = min(eff_age + 1., max_age);
-            let out_far = select(fresh_far_km, mix(hist.far_km, fresh_far_km, alpha), hist.far_km > 0. && fresh_far_km > 0.);
-            return ReprojOut(out_col, vec4f(end_km, out_far, out_age, edge));
+            let layer = select(fresh_layer, mix(hist.layer, fresh_layer, alpha), hist.layer.x > 0. && fresh_layer.x > 0.);
+            return ReprojOut(out_col, vec4f(end_km, layer.x, out_age, layer.y));
         }
-        return ReprojOut(fresh_col, vec4f(end_km, fresh_far_km, 1., edge));
+        return ReprojOut(fresh_col, vec4f(end_km, fresh_layer.x, 1., fresh_layer.y));
     }
 
     if hist.valid {
@@ -324,14 +321,14 @@ struct ReprojOut {
                 out_col = mix(clamped_hist, spatial_col, nudge);
             }
             let out_age = select(hist.age, max(hist.age * exp(-2. * clamp_err), 0.5), clamp_err > 0.1);
-            let out_far = select(hist.far_km, est_far_km, hist.far_km <= 0. && est_far_km > 0.);
-            return ReprojOut(out_col, vec4f(end_km, out_far, out_age, edge));
+            let layer = select(hist.layer, estimate, hist.layer.x <= 0. && estimate.x > 0.);
+            return ReprojOut(out_col, vec4f(end_km, layer.x, out_age, layer.y));
         }
-        return ReprojOut(hist.color, vec4f(end_km, hist.far_km, hist.age, edge));
+        return ReprojOut(hist.color, vec4f(end_km, hist.layer.x, hist.age, hist.layer.y));
     }
 
     if has_spatial {
-        return ReprojOut(spatial_col, vec4f(end_km, est_far_km, 0.25, edge));
+        return ReprojOut(spatial_col, vec4f(end_km, estimate.x, 0.25, estimate.y));
     }
-    return ReprojOut(vec4f(0., 0., 0., 1.), vec4f(end_km, -1., 0., edge));
+    return ReprojOut(vec4f(0., 0., 0., 1.), vec4f(end_km, -1., 0., 0.));
 }

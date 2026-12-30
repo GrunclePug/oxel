@@ -6971,6 +6971,295 @@ fn a_card_behind_the_camera_shows_in_paint_and_glass() {
     );
 }
 
+/// A bit of gravel in the air hides the paint behind it, even on a ray
+/// whose four actor samples all belong to the box.
+#[test]
+fn flying_gravel_keeps_its_colour_in_front_of_a_box() {
+    let mut stage = Stage::new();
+    if !bounce::available(&stage.gpu) {
+        return;
+    }
+    stage.rays = true;
+    stage.picture.bounce = 1;
+    let style = Style {
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {
+            return m.albedo;
+        }"
+        .into(),
+        ..black_dust_on_white()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, style, &mut ())
+        .unwrap();
+    let at = Location::new(0., 8., 0.);
+    let camera = Orbit {
+        target: at,
+        yaw: 0.,
+        pitch: 0.,
+        range: 12.,
+        ..Default::default()
+    };
+    let mut block = blocks(&stage, [4., 1.8, 1.], [0., 1., 0.], [at]);
+    let stone = Particle {
+        position: at.translated([0., 0., -6.]),
+        solid_radius: 0.5,
+        solid_count: 1.,
+        radius: 0.5,
+        mineral_area: [1., 0., 0., 0.],
+        orientation: [0., 0., 0., 1.],
+        ..Default::default()
+    };
+    let image = stage.among(&camera, SIZE, &[stone], &mut block).unwrap();
+    let [x, y] = SIZE.map(|n| n / 2);
+    let [gravel, paint] = [x, x + 50].map(|x| image.get_pixel(x, y)[1]);
+    assert!(
+        gravel < 180 && paint > 230,
+        "green reflected by gravel {gravel}, paint {paint}"
+    );
+}
+
+/// White box halfway into a dust cloud. Compare the picture with the extinction
+/// integrated along the same ray at small, evenly spaced intervals up to the box.
+#[test]
+fn dust_hides_a_box_only_as_far_as_its_face() {
+    use oxel_ground::sky::billows::{Cargo, bricks::Changes};
+    let mut stage = Stage::new();
+    let style = Style {
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f {
+            if frame.tuning[0].x<1.5 { return vec3f(1.); }
+            let d=distance(p,frame.eye.xyz);
+            if d<4. { return vec3f(1.,0.,0.); }
+            if d<8. { return vec3f(0.,0.,1.); }
+            return vec3f(0.,1.,0.);
+        }"
+        .into(),
+        clouds: "fn style_clouds(ray:vec3f,clear:vec3f,cloud:vec4f)->vec3f {
+            return clear*cloud.a;
+        }"
+        .into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f {
+            let z=behind_depth(uv);
+            if frame.tuning[0].x>1.5 { return behind_at(uv); }
+            if frame.tuning[0].x>0. {
+                let dist=distance(unproject(uv,max(z,1e-8)),frame.eye.xyz);
+                return vec3f(behind_at(uv).r,select(0.,1.,abs(dist-16.)<1.),behind_at(uv).b);
+            }
+            if z<=0. { return vec3f(0.); }
+            let to=unproject(uv,z)-frame.eye.xyz;
+            if length(to)>14. { return vec3f(0.); }
+            let eye=vec3f(0.,frame.deck[0].w,0.);
+            var sum=0.;
+            for(var i=0;i<96;i++) {
+                let at=eye+to*((f32(i)+0.5)/96.);
+                sum+=trail_at(1u,at,1.).haze.y;
+            }
+            let shadow=behind_shows(uv);
+            return vec3f(behind_at(uv).r,exp(-sum*length(to)/96.),0.5+0.5*shadow);
+        }"
+        .into(),
+        ..black_dust_on_white()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, style, &mut ())
+        .unwrap();
+    let at = Location::new(0., 8., 0.);
+    let mut block = blocks(&stage, [4., 1.8, 1.], [1.; 3], [at]);
+    // The pane over one half of the box is as white as the paint.
+    let face = |a, b, z| {
+        [(a, -1.6), (b, -1.6), (b, 1.6), (a, 1.6)].map(|(x, y)| SolidVertex {
+            position: [x, y, z],
+            normal: [0., 0., -1.],
+            colour: [0.5; 3],
+            ..Default::default()
+        })
+    };
+    let two = [0, 1, 2, 0, 2, 3];
+    let pane = block.glass(&stage.gpu, &face(-3.8, -0.2, -1.01), &two);
+    let part = |shape, at| Part {
+        at,
+        shape,
+        key: shape as u64 + 1,
+        turn: [0., 0., 0., 1.],
+    };
+    block.show([part(0, at), part(pane, at)]);
+    let mut clouds = stage.world.clouds();
+    clouds.cover = 0.;
+    let mut local = Changes::new(clouds.pattern.age() - 0.01);
+    let puff = clouds.blow(at.translated([-1.75, 0., 3.]), [0., 640., 0.], 3., [0.; 2]);
+    local.stir(
+        &clouds,
+        &Default::default(),
+        1.,
+        std::iter::once((puff, Cargo::Dust(80.))),
+    );
+    let mut sky = Skylight {
+        day: None,
+        clouds,
+        pace: 1.,
+        blows: vec![],
+        changes: Some(std::sync::Arc::new(local)),
+        habit: Default::default(),
+        look: Default::default(),
+        snow: 0.,
+        shroud: None,
+        eye: Location::ZERO,
+        time: 0.,
+    };
+    // One depth per ray, as in the G-buffer. A partly covered MSAA
+    // pixel measures a mixture of faces. Exercise that case below.
+    stage.targets = true;
+    let mut worst = 0_f64;
+    let mut camera = Orbit {
+        pitch: 0.,
+        yaw: 0.,
+        range: 12.,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    for step in 0..5 {
+        camera.target = at.translated([0.04 * f64::from(step), 0., 0.]);
+        sky.eye = camera.eye();
+        sky.time = f64::from(step) / 60.;
+        stage.time = sky.time;
+        stage.renderer.follow(&stage.gpu, Some(&sky), true);
+        let image = stage.among(&camera, SIZE, &[], &mut block).unwrap();
+        let (mut clear, mut hidden, mut partial) = (0, 0, 0);
+        let mut errors = Vec::new();
+        // Red carries transmitted light, green the reference. Blue marks
+        // the box and how much of its screen-space shade survives the dust.
+        for p in image.pixels().filter(|p| p[2] > 128) {
+            let seen = linear(p[0]);
+            let expected = linear(p[1]);
+            let shadow = 2. * linear(p[2]) - 1.;
+            clear += usize::from(expected > 0.95);
+            hidden += usize::from(expected < 0.05);
+            partial += usize::from((0.1..0.9).contains(&expected));
+            errors.push((seen - expected).abs().max(shadow - expected));
+        }
+        assert!(
+            clear > 200 && hidden > 1000 && partial > 1000,
+            "clear {clear}, hidden {hidden}, partly covered {partial}"
+        );
+        errors.sort_unstable_by(f64::total_cmp);
+        if let Some(dir) = std::env::var_os("CLOUD_SOURCE") {
+            image
+                .save(std::path::Path::new(&dir).join(format!("box-{step}.png")))
+                .unwrap();
+        }
+        worst = worst.max(errors[errors.len() * 99 / 100]);
+    }
+    // Look through the pane alone. It must disappear in the dust even
+    // without an opaque backing, and show again in front of the plume.
+    stage.renderer.tuning()[0][0] = 1.;
+    let [buried, near] = [at, at.translated([1.5, 0., -9.])].map(|place| {
+        block.show([part(pane, place)]);
+        let image = stage.among(&camera, SIZE, &[], &mut block).unwrap();
+        linear(image.get_pixel(SIZE[0] / 2 + 40, SIZE[1] / 2)[0])
+    });
+    let lens = camera.lens(at, SIZE, 0.);
+    let (_, ray) = lens.ray([280.5, 135.5]);
+    let along = |z: f64| camera.eye().translated((ray * (z / ray.z)).to_array());
+    let wall = |z| part(0, at.translated([-3., 0., z - camera.range + 1.]));
+    // A one-pixel rail moves from clear air into the plume. Its depth
+    // never reaches the cloud map. Compare to the same integral as above.
+    stage.renderer.tuning()[0][0] = 0.;
+    let half = 0.4 * lens.pixel_at(7.5);
+    let thin = block.shape(&stage.gpu, &face(-half, half, 0.), &two);
+    let mut rim = 0_f64;
+    // With the backing just behind the rail, even the usual 10% and
+    // 20% depth windows would pick up most of the dust behind it.
+    let crossing = [7.5, 8., 8.5, 9., 9.5, 10., 10.5, 11., 11.5, 12.];
+    for (z, back) in crossing
+        .map(|z| (z, 27.))
+        .into_iter()
+        .chain([(8., 8.5), (8., 9.5)])
+    {
+        block.show([wall(back), part(thin, along(z))]);
+        let image = stage.among(&camera, SIZE, &[], &mut block).unwrap();
+        let p = image.get_pixel(280, 135);
+        assert!(p[2] > 128, "missed the narrow face at {z}");
+        println!(
+            "rail at {z} m, wall at {back} m, through {:.3}, integral {:.3}",
+            linear(p[0]),
+            linear(p[1])
+        );
+        rim = rim.max((linear(p[0]) - linear(p[1])).abs());
+    }
+
+    // The brush away from the box must not bring its shade back.
+    block.show([part(0, at)]);
+    let (image, _) = draw_settings(
+        &mut stage,
+        &camera,
+        SIZE,
+        Settings {
+            brush: Some((at.translated([6., -8., 0.]), 0.25)),
+            ..Default::default()
+        },
+        &mut block,
+    );
+    let shade = 2. * linear(image.get_pixel(280, 135)[2]) - 1.;
+
+    stage.renderer.tuning()[0][0] = 1.;
+    stage.targets = false;
+    // The narrow rail is in the dust at 16 m. Only the wall behind it
+    // reaches the reduced depth buffer. Green marks the rail's pixels.
+    let rail = block.shape(&stage.gpu, &face(-2.02, -1.98, 4.), &two);
+    block.show([wall(27.), part(rail, at)]);
+    let image = stage.among(&camera, SIZE, &[], &mut block).unwrap();
+    let brightest = image
+        .pixels()
+        .filter(|p| p[1] > 128)
+        .map(|p| p[0])
+        .max()
+        .expect("rail");
+
+    // Cross two edges at the centre of one pixel. Its four samples see
+    // red at 3 m, blue at 6 m and green at 27 m. Only green is buried.
+    stage.renderer.tuning()[0][0] = 2.;
+    let first = block.shape(&stage.gpu, &face(0., 0.2, 0.), &two);
+    let second = block.shape(&stage.gpu, &face(0., 0.3, 0.), &two);
+    let mut middle = part(second, along(6.));
+    middle.turn = glam::DQuat::from_rotation_z(PI / 2.).to_array();
+    block.show([wall(27.), part(first, along(3.)), middle]);
+    let image = stage.among(&camera, SIZE, &[], &mut block).unwrap();
+    let [red, green, blue, _] = image.get_pixel(280, 135).0;
+    println!("near rail red {red}, green {green}, blue {blue}, rim {rim}, shade {shade}");
+
+    // The edit brush is drawn over the picture, including the dust.
+    stage.renderer.tuning()[0][0] = 1.;
+    camera.target = at.translated([-1.75, -8., 3.]);
+    camera.pitch = 1.5;
+    camera.range = 16.;
+    sky.eye = camera.eye();
+    stage.renderer.follow(&stage.gpu, Some(&sky), true);
+    let (image, _) = draw_settings(
+        &mut stage,
+        &camera,
+        SIZE,
+        Settings {
+            brush: Some((camera.target, 2.)),
+            ..Default::default()
+        },
+        &mut (),
+    );
+    let brush = image.get_pixel(SIZE[0] / 2, SIZE[1] / 2);
+    println!("error {worst}, buried {buried}, near {near}, rail {brightest}, brush {brush:?}");
+    assert!(worst < 0.10, "99th percentile transmission error {worst}");
+    assert!(buried < 0.1 && near > 0.45, "buried {buried}, near {near}");
+    assert!(linear(brightest) < 0.1, "rail shines through: {brightest}");
+    assert!(
+        red > 100 && blue > 80 && linear(green) < 0.1,
+        "mixed pixel {red} {green} {blue}"
+    );
+    assert!(rim < 0.1, "foreground transmission error {rim}");
+    assert!(shade.abs() < 0.1, "shade during editing {shade}");
+    assert!(brush[0] > brush[2].saturating_add(30), "brush {brush:?}");
+}
+
 /// Ground smoke has no business moving the cloud base on the other side of the sky.
 #[test]
 fn cloud_store_keeps_smoke_local_to_its_column() {

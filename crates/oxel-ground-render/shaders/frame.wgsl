@@ -232,6 +232,38 @@ fn cloud_limit()->f32 {
     return select(frame.deck[9].y,1e9,frame.deck[6].w>0. && frame.globe.x>0.);
 }
 
+/// Depth tolerance in km for both reprojection and the final blend.
+/// Even the usual 10% match can put a thin rail behind a whole plume.
+/// Once both faces lie four deviations beyond the visible dust, they
+/// see the same cloud. Keep the wider filter there so the sparse grid
+/// of freshly marched rays does not show on a smooth bank of dust.
+fn cloud_depth_tolerance(a:f32,b:f32,layer:vec2f)->f32 {
+    let far=max(a,b);
+    if layer.y>0. && min(a,b)<=layer.x+4.*layer.y {
+        return max(0.00005,0.005*far);
+    }
+    let least=select(0.025,0.0005,frame.deck[12].y>0.);
+    return max(least,0.10*far);
+}
+
+/// A surface missing from the reduced depth map cuts a neighbouring
+/// ray short. Fit a uniform slab to the march's transmission and the
+/// mean and variance of the visible dust. In optical depth x, the
+/// contribution is exp(-x) up to the far side of the slab.
+fn plume_fraction(km:f32,info:vec4f,through:f32)->f32 {
+    if info.x>0. && km>=info.x { return 1.; }
+    let z=(km-info.y)/max(info.w,0.0001);
+    // As the optical thickness tends to zero the distribution becomes
+    // uniform, with standard deviation 1/sqrt(12) of the slab width.
+    if through>0.96 { return saturate(0.5+0.288675*z); }
+    let left=max(through,1e-5);
+    let out=1.-left;
+    let length_per_share=-log(left)/out;
+    let mean=1.-left*length_per_share;
+    let deviation=sqrt(max(0.,1.-left*length_per_share*length_per_share));
+    return saturate((1.-exp(-max(0.,mean+deviation*z)))/out);
+}
+
 // The same bounds decide which rays to march and which to reproject.
 struct TrailBounds {
     groups:u32,

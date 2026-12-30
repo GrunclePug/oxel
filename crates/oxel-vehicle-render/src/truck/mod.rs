@@ -883,7 +883,7 @@ impl Actors for Truck {
                             const {
                                 &[Some(ColorTargetState {
                                     format: HDR,
-                                    blend: Some(BlendState::ALPHA_BLENDING),
+                                    blend: Some(oxel_ground_render::TRANSLUCENT),
                                     write_mask: ColorWrites::ALL,
                                 })]
                             }

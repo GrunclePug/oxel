@@ -14,6 +14,25 @@ use wgpu::*;
 mod cache;
 pub use cache::{PipelineBuild, PipelineWatch};
 
+/// Premultiplied light over a surface. Only the light still visible from
+/// that surface can take its screen-space shading (see `behind_shows`).
+pub const TRANSLUCENT: BlendState = veil_blend(BlendFactor::OneMinusSrcAlpha);
+
+pub(crate) const fn veil_blend(through: BlendFactor) -> BlendState {
+    BlendState {
+        color: BlendComponent {
+            src_factor: BlendFactor::One,
+            dst_factor: through,
+            operation: BlendOperation::Add,
+        },
+        alpha: BlendComponent {
+            src_factor: BlendFactor::Zero,
+            dst_factor: through,
+            operation: BlendOperation::Add,
+        },
+    }
+}
+
 pub const HDR: TextureFormat = TextureFormat::Rgba16Float;
 pub const DEPTH: TextureFormat = TextureFormat::Depth32Float;
 /// Screen motion in pixels per frame, or [`MOTION_UNKNOWN`].

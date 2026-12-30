@@ -524,6 +524,10 @@ fn coat_light(face: CoatSurface, p: vec3f) -> vec4f {
     return coat_light(coat_surface(s, front), s.p);
 }
 
+@fragment fn coat_glass_fs(s: CoatOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    return veiled_pane(s.p, coat_light(coat_surface(s, front), s.p));
+}
+
 @fragment fn coat_gbuffer_fs(s: CoatOut, @builtin(front_facing) front: bool) -> GbufferOut {
     let face = coat_surface(s, front);
     if face.alpha < 0.5 { discard; }
@@ -542,6 +546,7 @@ fn coat_light(face: CoatSurface, p: vec3f) -> vec4f {
 
 @fragment fn coat_motion_fs(s: CoatOut, @builtin(front_facing) front: bool) -> @location(0) vec2f {
     // Keep exactly the same holes in the coat as the pass that drew it.
-    if coat_surface(s, front).alpha < 0.5 { discard; }
+    let alpha = coat_surface(s, front).alpha;
+    if !pane_moves(s.p, alpha) { discard; }
     return motion_px(s.clip.xy, s.prev_p, coat_known(s));
 }

@@ -806,6 +806,8 @@ fn floor_material(s:FloorOut)->Material {
     let open=mix(s.open,1.,lying);
     m.open=mix(mix(0.45,1.,sky)*mix(0.35,1.,open),1.,cap);
     m.wet=rain_on(n.y);
+    // Solid litter is weathered wood. A film of rain fills its pores.
+    if kind.size.z==2. { m.porous=(1.-m.wet)*(1.-cap); }
     let through=kind.look.y;
     if through>0. {
         m.kind=SURFACE_CROWN;
