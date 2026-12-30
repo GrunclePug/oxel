@@ -240,3 +240,31 @@ fn a_live_receiver_and_retiring_donor_balance_when_the_writer_merges() -> io::Re
     assert_eq!(total.snow_swe_m3, 0.25 * CELL * CELL);
     Ok(())
 }
+
+#[test]
+fn publishing_a_peer_removes_empty_transfer_links() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut map = seeded(&dir.path().join("publish-link"), [A])?;
+    map.store.as_mut().unwrap().link_transfer(A, B);
+    assert_eq!(store(&map).transfer_links.len(), 2);
+    map.sleep_tiles(vec![row(&map.site, B, 0.03125)], false);
+    store(&map).flush()?;
+    assert!(store(&map).transfer_links.is_empty());
+    Ok(())
+}
+
+#[test]
+fn cancelling_a_preview_removes_its_transfer_links() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut map = seeded(&dir.path().join("cancel-link"), [A])?;
+    let rx = intercept(&map);
+    visit(&mut map, A);
+    let reply = rx.recv_timeout(TIMEOUT).unwrap();
+    map.store.as_mut().unwrap().link_transfer(A, B);
+    assert_eq!(store(&map).transfer_links.len(), 2);
+    leave(&mut map);
+    assert!(store(&map).complete(A));
+    assert!(store(&map).transfer_links.is_empty());
+    drop(reply);
+    Ok(())
+}

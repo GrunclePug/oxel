@@ -715,6 +715,20 @@ impl Store {
         }
     }
 
+    fn unlink_transfer(links: &mut KeyMap<BTreeSet<Key>>, key: Key) {
+        let Some(others) = links.remove(&key) else {
+            return;
+        };
+        for other in others {
+            if let Some(peers) = links.get_mut(&other) {
+                peers.remove(&key);
+                if peers.is_empty() {
+                    links.remove(&other);
+                }
+            }
+        }
+    }
+
     // The low byte marks stocks gained and the high byte marks stocks lost.
     // Swapping bytes matches a gain to a loss of the same mineral or of
     // water in any phase. Count a transfer out of a staged sheet even when
@@ -914,13 +928,7 @@ impl Store {
                 } else {
                     self.scuffs.remove(&key);
                 }
-                if let Some(others) = self.transfer_links.remove(&key) {
-                    for other in others {
-                        if let Some(peers) = self.transfer_links.get_mut(&other) {
-                            peers.remove(&key);
-                        }
-                    }
-                }
+                Self::unlink_transfer(&mut self.transfer_links, key);
                 // A prefetch may still be reading the previous root.
                 self.reads.preview.remove(&key);
                 state.recent.retain(|(k, _)| *k != key);
@@ -1008,6 +1016,11 @@ impl Store {
                 return true;
             }
             self.deferred_live |= read.blocked_save;
+            // A clean return may be reading a still-unpublished sheet.
+            // Its transfer survives the visit until that sheet publishes.
+            if !self.staged.contains_key(key) {
+                Self::unlink_transfer(&mut self.transfer_links, *key);
+            }
             // A reply may have arrived since the start of activation.
             read.report_error(&self.writer);
             false

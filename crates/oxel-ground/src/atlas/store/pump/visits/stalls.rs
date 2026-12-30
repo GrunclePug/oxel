@@ -740,3 +740,42 @@ fn an_empty_handoff_does_not_wake_the_writer() -> io::Result<()> {
     accept(reply);
     map.flush()
 }
+
+#[test]
+fn cancelling_a_return_keeps_the_staged_transfer_in_one_root() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut map = seeded(&dir.path().join("return-link"), [A])?;
+    let reply = dirty_preview(&mut map, A);
+    let mut receiver = Patch::new(B, &map.site, 0);
+    receiver.data[0].layer.soil[1] += 0.125;
+    receiver.data[0].sync();
+    map.store.as_mut().unwrap().link_transfer(A, B);
+    map.sleep_tiles(vec![(B, Archive::exact(&mut receiver))], false);
+    store(&map).flush()?;
+    assert!(store(&map).staged.contains_key(&B));
+    visit(&mut map, B);
+    assert!(!store(&map).complete(B));
+    leave(&mut map);
+    assert!(store(&map).complete(B));
+
+    let other = [0, 30];
+    map.sleep_tiles(vec![row(&map.site, other, 0.03125)], false);
+    let s = store(&map);
+    s.flush()?;
+    let writer = s.writer.clone();
+    let before = writer.db.head()?;
+    assert_eq!(cells(&writer.load(other)?)[19].layer.rut, 0.03125);
+    assert!(writer.db.read_cube(before.root, address(B))?.is_empty());
+    assert_eq!(cells(&writer.load(A)?)[1].layer.soil[1], 0.5);
+
+    accept(reply);
+    map.now += REVEAL_S;
+    map.activate_around(Location::ZERO);
+    let s = store(&map);
+    s.flush()?;
+    assert_eq!(writer.db.head()?.parent, before.root);
+    assert_eq!(cells(&writer.load(A)?)[1].layer.soil[1], 0.375);
+    assert_eq!(cells(&writer.load(B)?)[0].layer.soil[1], 0.625);
+    assert!(s.transfer_links.is_empty());
+    Ok(())
+}
