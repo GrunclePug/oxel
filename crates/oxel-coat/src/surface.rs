@@ -60,6 +60,8 @@ pub struct Front {
     pub out: [f32; 3],
     pub spread: f32,
     pub area: f32,
+    /// Precomputed sum of `spot.area * finish.base().warms` for mixed-finish meshes.
+    pub(crate) skin_warms: f32,
     /// The ways that are open for any texel of it, see [`Surface::open`].
     pub open: u32,
     /// Texels accessible from at least one direction.
@@ -714,13 +716,26 @@ impl Surface {
             .0
             .iter()
             .zip(self.open.as_chunks::<TEXELS>().0)
-            .map(|(tile, open)| Front {
-                open: open.iter().fold(0, |all, one| all | one),
-                exposed: open
-                    .iter()
-                    .enumerate()
-                    .fold(0, |all, (i, bits)| all | (u64::from(*bits != 0) << i)),
-                ..front(tile)
+            .enumerate()
+            .map(|(t, (tile, open))| {
+                let skin_warms = if self.finishes.is_empty() {
+                    0.
+                } else {
+                    let first = t * TEXELS;
+                    tile.iter()
+                        .enumerate()
+                        .map(|(i, s)| s.area * self.finishes[first + i].base().warms)
+                        .sum()
+                };
+                Front {
+                    skin_warms,
+                    open: open.iter().fold(0, |all, one| all | one),
+                    exposed: open
+                        .iter()
+                        .enumerate()
+                        .fold(0, |all, (i, bits)| all | (u64::from(*bits != 0) << i)),
+                    ..front(tile)
+                }
             })
             .collect();
         self.uneven = self
@@ -811,12 +826,38 @@ impl Surface {
     pub fn area(&self) -> f64 {
         self.spots.iter().map(|s| f64::from(s.area)).sum()
     }
+    /// Whether this surface carries per-spot finishes instead of one uniform base.
+    #[inline]
+    pub(crate) fn has_finishes(&self) -> bool {
+        !self.finishes.is_empty()
+    }
     /// Whether a texel can lie within four times [`Self::pitch`] of a place. Costs next to
     /// nothing.
     #[inline]
     pub fn crowds(&self, at: Vec3) -> bool {
         let bit = self.cells.bit(self.cells.of(at));
         bit.is_some_and(|bit| self.cells.beside[bit / 64] >> (bit % 64) & 1 == 1)
+    }
+    /// Nearest texel within `reach <= self.cells.side` when `crowds(at)` was already verified.
+    #[inline]
+    pub(crate) fn near_crowded(&self, at: Vec3, reach: f64) -> Option<u32> {
+        let [lo, hi] = [-reach, reach].map(|r| self.cells.of(at.map(|v| v + r)));
+        let low: [i32; 3] = std::array::from_fn(|k| lo[k].max(self.cells.corner[k]));
+        let high: [i32; 3] =
+            std::array::from_fn(|k| hi[k].min(self.cells.corner[k] + self.cells.count[k] - 1));
+        if low[0] > high[0] || low[1] > high[1] || low[2] > high[2] {
+            return None;
+        }
+        let mut best = None;
+        let mut best_d2 = reach * reach;
+        for x in low[0]..=high[0] {
+            for y in low[1]..=high[1] {
+                for p in self.cells.row([x, y, low[2]], high[2]) {
+                    p.consider(at, &mut best, &mut best_d2);
+                }
+            }
+        }
+        best
     }
     /// Exact slab intersection of segment `origin + t * dir` (`t` in `[t_min, t_max]`)
     /// against this surface's bounding box padded by `pad`, m.
@@ -871,16 +912,8 @@ impl Surface {
         };
         (low[0]..=high[0])
             .flat_map(move |x| (low[1]..=high[1]).map(move |y| [x, y]))
-            .flat_map(move |[x, y]| (low[2]..=high[2]).map(move |z| [x, y, z]))
-            .flat_map(|cell| self.cells.at(cell))
-            .copied()
-            .filter(move |i| {
-                let p = self.spots[*i as usize].at;
-                let dx = f64::from(p[0]) - at[0];
-                let dy = f64::from(p[1]) - at[1];
-                let dz = f64::from(p[2]) - at[2];
-                dx * dx + dy * dy + dz * dz <= r2
-            })
+            .flat_map(move |[x, y]| self.cells.row([x, y, low[2]], high[2]))
+            .filter_map(move |p| (p.distance2(at) <= r2).then_some(p.spot))
     }
     /// The nearest of those.
     pub fn near(&self, at: Vec3, reach: f64) -> Option<u32> {
@@ -906,34 +939,17 @@ impl Surface {
             m.max((center[k] - low[k]).abs())
                 .max((high[k] - center[k]).abs())
         });
-        let mut best: Option<(u32, f64)> = None;
+        let mut best = None;
         let mut best_d2 = reach * reach;
         if max_shell <= 1 {
-            let [ax, ay, az] = at;
             for x in low[0]..=high[0] {
                 for y in low[1]..=high[1] {
-                    for z in low[2]..=high[2] {
-                        for &i in self.cells.at([x, y, z]) {
-                            let p = self.spots[i as usize].at;
-                            let dx = f64::from(p[0]) - ax;
-                            let dy = f64::from(p[1]) - ay;
-                            let dz = f64::from(p[2]) - az;
-                            let d2 = dx * dx + dy * dy + dz * dz;
-                            if d2 <= best_d2 {
-                                let better = match best {
-                                    None => true,
-                                    Some((bi, bd2)) => d2 < bd2 || (d2 == bd2 && i < bi),
-                                };
-                                if better {
-                                    best = Some((i, d2));
-                                    best_d2 = d2;
-                                }
-                            }
-                        }
+                    for p in self.cells.row([x, y, low[2]], high[2]) {
+                        p.consider(at, &mut best, &mut best_d2);
                     }
                 }
             }
-            return best.map(|(i, _)| i);
+            return best;
         }
         let cell_d2 = |cell: [i32; 3]| -> f64 {
             let mut sum = 0.;
@@ -982,28 +998,40 @@ impl Surface {
                         if cell_d2(cell) > best_d2 {
                             continue;
                         }
-                        for &i in self.cells.at(cell) {
-                            let p = self.spots[i as usize].at;
-                            let dx = f64::from(p[0]) - at[0];
-                            let dy = f64::from(p[1]) - at[1];
-                            let dz = f64::from(p[2]) - at[2];
-                            let d2 = dx * dx + dy * dy + dz * dz;
-                            if d2 <= best_d2 {
-                                let better = match best {
-                                    None => true,
-                                    Some((bi, bd2)) => d2 < bd2 || (d2 == bd2 && i < bi),
-                                };
-                                if better {
-                                    best = Some((i, d2));
-                                    best_d2 = d2;
-                                }
-                            }
+                        for p in self.cells.row(cell, z) {
+                            p.consider(at, &mut best, &mut best_d2);
                         }
                     }
                 }
             }
         }
-        best.map(|(i, _)| i)
+        best
+    }
+}
+
+/// Keep the coordinates with the index so that a miss need not fetch
+/// a texel, its normal and its area from another part of the texture.
+#[derive(Clone, Copy, Debug)]
+struct Point {
+    at: [f32; 3],
+    spot: u32,
+}
+
+impl Point {
+    #[inline]
+    fn distance2(&self, at: Vec3) -> f64 {
+        let dx = f64::from(self.at[0]) - at[0];
+        let dy = f64::from(self.at[1]) - at[1];
+        let dz = f64::from(self.at[2]) - at[2];
+        dx * dx + dy * dy + dz * dz
+    }
+    #[inline]
+    fn consider(&self, at: Vec3, best: &mut Option<u32>, limit: &mut f64) {
+        let d2 = self.distance2(at);
+        if d2 < *limit || (d2 == *limit && best.is_none_or(|old| self.spot < old)) {
+            *limit = d2;
+            *best = Some(self.spot);
+        }
     }
 }
 
@@ -1021,7 +1049,7 @@ struct Cells {
     before: Vec<u32>,
     /// For each that does, where its texels begin.
     first: Vec<u32>,
-    texels: Vec<u32>,
+    texels: Vec<Point>,
 }
 impl Cells {
     fn new(spots: &[Spot], side: f64) -> Self {
@@ -1053,7 +1081,10 @@ impl Cells {
         for run in all.chunk_by(|a, b| a.0 == b.0) {
             let [x, y, z] = run[0].0;
             cells.first.push(cells.texels.len() as u32);
-            cells.texels.extend(run.iter().map(|(_, i)| i));
+            cells.texels.extend(run.iter().map(|&(_, spot)| Point {
+                at: spots[spot as usize].at,
+                spot,
+            }));
             for n in 0..27 {
                 let near = [x + n % 3 - 1, y + n / 3 % 3 - 1, z + n / 9 - 1];
                 if let Some(bit) = cells.bit(near) {
@@ -1082,22 +1113,27 @@ impl Cells {
         let at: [i32; 3] = std::array::from_fn(|k| cell[k] - self.corner[k]);
         let inside = (0..3).all(|k| (0..self.count[k]).contains(&at[k]));
         let [x, y, z] = at.map(|v| v as usize);
-        let [wide, high, _] = self.count.map(|n| n as usize);
-        inside.then(|| x + wide * (y + high * z))
+        let [_, high, deep] = self.count.map(|n| n as usize);
+        inside.then(|| z + deep * (y + high * x))
     }
-    /// The texels in one of them.
+    /// A whole run along z in the historical x, y, z, spot order.
+    /// Rank the two ends only, regardless of the number of empty cells.
     #[inline]
-    fn at(&self, cell: [i32; 3]) -> &[u32] {
-        let Some(bit) = self.bit(cell) else {
+    fn row(&self, cell: [i32; 3], last: i32) -> &[Point] {
+        let Some(start) = self.bit(cell) else {
             return &[];
         };
-        let (word, mask) = (self.held[bit / 64], 1u64 << (bit % 64));
-        if word & mask == 0 {
+        let last = last.min(self.corner[2] + self.count[2] - 1);
+        if last < cell[2] {
             return &[];
         }
-        let n = self.before[bit / 64] + (word & (mask - 1)).count_ones();
-        let [from, to] = [n, n + 1].map(|n| self.first[n as usize] as usize);
-        &self.texels[from..to]
+        let end = start + (last - cell[2]) as usize;
+        let rank = |bit: usize, mask: u64| {
+            self.before[bit / 64] + (self.held[bit / 64] & mask).count_ones()
+        };
+        let a = rank(start, (1 << (start % 64)) - 1);
+        let b = rank(end, u64::MAX >> (63 - end % 64));
+        &self.texels[self.first[a as usize] as usize..self.first[b as usize] as usize]
     }
 }
 
@@ -1600,6 +1636,7 @@ fn front(tile: &[Spot; TEXELS]) -> Front {
             1.
         },
         area,
+        skin_warms: 0.,
         open: 0,
         exposed: 0,
     }

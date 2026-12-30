@@ -68,6 +68,9 @@ struct Tag {
     birth: f64,
     rides: Ride,
     free: Vacuum,
+    /// Already shed from a coated body or turned away by a full wet cake; falls to ground.
+    #[serde(default)]
+    spent: bool,
 }
 /// Launch scatter speed (m/s) and size band (0 lone, 1 coarse, 2 fine) for a cloud parcel.
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
@@ -733,10 +736,18 @@ impl Debris {
     }
     /// Put one piece or one ready population in flight.
     pub fn throw(&mut self, anchor: Location, g: Grain) {
-        self.throw_at(anchor, g, self.emission_offset);
+        self.throw_spent(anchor, g, false);
+    }
+    /// Put one piece in flight, marking whether it was already shed from a coated body.
+    pub(crate) fn throw_spent(&mut self, anchor: Location, g: Grain, spent: bool) {
+        self.throw_at_spent(anchor, g, self.emission_offset, spent);
     }
     /// The same `birth` seconds into the tick.
+    #[cfg(test)]
     fn throw_at(&mut self, anchor: Location, g: Grain, birth: f64) {
+        self.throw_at_spent(anchor, g, birth, false);
+    }
+    fn throw_at_spent(&mut self, anchor: Location, g: Grain, birth: f64, spent: bool) {
         let band = if g.solid_count() <= 1. {
             0
         } else if 2. * g.solid_radius() >= self.budget.coarse_m {
@@ -744,7 +755,7 @@ impl Debris {
         } else {
             2
         };
-        self.throw_with(
+        self.throw_with_spent(
             anchor,
             g,
             birth,
@@ -753,16 +764,28 @@ impl Debris {
                 band,
             },
             self.budget.burst.max(self.budget.steady),
+            spent,
         );
     }
     /// Put one piece in flight with explicit scatter metadata and ceiling.
     fn throw_with(
+        &mut self,
+        anchor: Location,
+        g: Grain,
+        birth: f64,
+        meta: ParcelMeta,
+        limit: usize,
+    ) {
+        self.throw_with_spent(anchor, g, birth, meta, limit, false);
+    }
+    fn throw_with_spent(
         &mut self,
         mut anchor: Location,
         mut g: Grain,
         birth: f64,
         meta: ParcelMeta,
         limit: usize,
+        spent: bool,
     ) {
         if self.soil_in_flight() >= limit && !self.retire_aged() {
             self.ground(anchor, g);
@@ -776,6 +799,7 @@ impl Debris {
             birth,
             rides: Ride::default(),
             free: Vacuum::new(g.position, g.velocity),
+            spent,
         };
         if let Some(c) = self.clouds.iter_mut().find(|c| {
             c.origin
@@ -834,7 +858,7 @@ impl Debris {
                 probe.position = add(probe.position, offset);
                 let start = c.grains.len().saturating_sub(32);
                 for k in (start..c.grains.len()).rev() {
-                    if c.tags[k].age > 0. || c.meta[k].band != meta.band {
+                    if c.tags[k].age > 0. || c.tags[k].spent || c.meta[k].band != meta.band {
                         continue;
                     }
                     if norm(sub(c.grains[k].position, probe.position)) <= merge_r {

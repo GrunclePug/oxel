@@ -437,3 +437,34 @@ fn mist_reaches_only_the_exposed_side_within_the_cloud() {
     }
     assert!((seen - kept).abs() < 1e-10, "{seen} of {kept} kg");
 }
+
+/// Overlapping impacts on the same small patch push loose paste aside.
+/// Both the material left in flight and that on the door are counted.
+#[test]
+fn repeated_impacts_leave_a_finite_cake_of_mud() {
+    let mut coat = door();
+    let drop = Lump {
+        at: [0.02, 0., 0.],
+        velocity: [-8., 0., 0.],
+        wide: 0.035,
+        ..lump(Stuff::Mud, 0.45)
+    };
+    let mut missed = [0.; STUFFS];
+    for _ in 0..80 {
+        let rest = splash(&mut coat, &Motion::default(), &drop, 0.1);
+        for (sum, kg) in missed.iter_mut().zip(rest) {
+            *sum += kg;
+        }
+    }
+    let has = coat.by_stuff();
+    for k in 0..STUFFS {
+        assert!((has[k] + missed[k] - 80. * drop.kg[k]).abs() < 1e-10);
+    }
+    let thickest = (0..coat.surface().spots.len())
+        .map(|i| coat.stock(i as u32).soil)
+        .fold(0., f32::max);
+    println!("deepest mud on the door {:.2} mm", thickest * 1e3);
+    assert!((0.001..0.010).contains(&thickest));
+    let water_per_kg = has[Stuff::Water as usize] / has[Stuff::Mud as usize];
+    assert!((water_per_kg - 0.45).abs() < 0.01);
+}

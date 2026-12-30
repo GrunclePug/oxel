@@ -618,3 +618,104 @@ fn one_wet_row_survives_a_wide_sweep() {
     // Even when the fine grid exceeds the scratch budget.
     assert!(picked_up(Some(0.01)) == exact);
 }
+
+/// A muddy tyre rolling clear of the bottom in a deep stream. A fully
+/// submerged clean film does not evaporate, exchange, or need a texel pass.
+/// A falling water level must wake the same wheel on its very next turn.
+#[test]
+fn a_submerged_wheel_washes_clean_and_sleeps_until_it_surfaces() {
+    struct Pool {
+        bed: Flat,
+        bank: bool,
+        reads: std::cell::Cell<usize>,
+    }
+    impl Bed for Pool {
+        fn grid(&self) -> Option<(f64, [f64; 2])> {
+            Some((0.14, [0.; 2]))
+        }
+        fn under(&self, at: Vec3) -> Option<Under> {
+            self.reads.set(self.reads.get() + 1);
+            let mut under = self.bed.under(at)?;
+            if self.bank && at[0] > 0.05 {
+                under.water = f64::NEG_INFINITY;
+            }
+            Some(under)
+        }
+        fn top(&self, at: Vec3, deep: f32) -> (Stock, f32) {
+            self.bed.top(at, deep)
+        }
+        fn take(&mut self, at: Vec3, kg: [f64; STUFFS]) -> [f64; STUFFS] {
+            self.bed.take(at, kg)
+        }
+        fn give(&mut self, at: Vec3, velocity: Vec3, kg: [f64; STUFFS]) {
+            self.bed.give(at, velocity, kg);
+        }
+    }
+    let surface = surface(&Mesh::drum(0.44, 0.28, 0.04), 0.04);
+    for hz in [30, 60, 144] {
+        let mut coat = Coat::new(surface.clone(), Base::RUBBER);
+        coat.spread(Stuff::Mud, 2., 0.5, |_| true);
+        coat.spread(Stuff::Water, 0.7, 1., |_| true);
+        let mut pool = Pool {
+            bed: Flat {
+                water: 2.,
+                ..Flat::soil(Stuff::Mud, 0.)
+            },
+            bank: false,
+            reads: 0.into(),
+        };
+        let start = coat.kg();
+        let dt = 1. / f64::from(hz);
+        let spin = 4. * std::f64::consts::PI;
+        let speed = spin * 0.44;
+        let mut gone = Vec::new();
+        let mut motion = Motion {
+            at: [0., 1., 0.],
+            velocity: [0., 0., speed],
+            spin: [spin, 0., 0.],
+            ..Motion::default()
+        };
+        for _ in 0..2 * hz {
+            dip(&mut coat, &motion, &mut pool, dt);
+            coat.step(&motion, &DAMP, dt, &mut gone);
+            motion = motion.after(dt);
+        }
+        let left = coat.by_stuff()[Stuff::Mud as usize];
+        println!("{hz} Hz, {left:.6} kg of mud after four revolutions");
+        assert!(left < 1e-6, "{left} kg of mud after four revolutions");
+        let wet = coat.steps();
+        let revision = coat.revision();
+        for _ in 0..hz {
+            pool.reads.set(0);
+            let exchange = dip(&mut coat, &motion, &mut pool, dt);
+            coat.step(&motion, &DAMP, dt, &mut gone);
+            assert_eq!(exchange, Dipped::default());
+            assert_eq!(coat.stats().dipped_tiles, 0);
+            assert!((1..=120).contains(&pool.reads.get()));
+            assert_eq!(coat.stats().dipped_texels, 0);
+            assert_eq!(coat.stats().rounds, 0);
+            assert_eq!(coat.revision(), revision);
+            motion = motion.after(dt);
+        }
+        assert!(gone.is_empty());
+        assert_eq!(coat.steps(), wet);
+        assert!((coat.kg() + pool.bed.sum() - start).abs() < 1e-6);
+        // A stray crumb gets washed off too, even in the same pool.
+        let spot = surface.open.iter().position(|&v| v != 0).unwrap();
+        assert_eq!(coat.put(spot as u32, Stuff::Mud, 20, 0.5), 0);
+        for _ in 0..hz {
+            dip(&mut coat, &motion, &mut pool, dt);
+            coat.step(&motion, &DAMP, dt, &mut gone);
+            motion = motion.after(dt);
+        }
+        assert_eq!(coat.steps()[Stuff::Mud as usize], 0);
+        assert_eq!(coat.stats().dipped_tiles, 0);
+        assert!((coat.kg() + pool.bed.sum() - start - 20. * surface.unit()).abs() < 1e-6);
+        // One side of the tyre emerges. The centre is still under water.
+        pool.bank = true;
+        dip(&mut coat, &motion, &mut pool, dt);
+        assert!(coat.stats().dipped_texels > 0);
+        coat.step(&motion, &DAMP, dt, &mut gone);
+        assert!(coat.stats().awake > 0);
+    }
+}

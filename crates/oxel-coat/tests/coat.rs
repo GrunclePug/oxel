@@ -945,3 +945,43 @@ fn the_load_follows_only_the_mass_that_changed() {
         assert!((x - y).abs() < 1e-10);
     }
 }
+
+/// A thick, wet underbody deposit leaves clods along the first stretch
+/// of a road. A parked plate and the thin adhering stain do not do so.
+#[test]
+fn wet_clods_come_off_by_distance_and_leave_a_smear() {
+    let mut clean = Coat::new(plate(), Base::PAINT);
+    clean.rolling(true);
+    muddy(&mut clean, 4., 0.3, |p| p[1] < -0.004);
+    let start = clean.steps();
+    let mud = Stuff::Mud as usize;
+    let mut gone = vec![];
+    for _ in 0..300 {
+        clean.step(&Motion::default(), &DAMP, 1. / 30., &mut gone);
+    }
+    assert!(gone.is_empty());
+    assert_eq!(clean.steps(), start);
+    let mut ratios = vec![];
+    for (hz, speed) in [(30, 10.), (60, 10.), (144, 10.), (60, 5.)] {
+        let mut coat = clean.clone();
+        let m = Motion {
+            velocity: [0., 0., speed],
+            ..Motion::default()
+        };
+        let mut gone = vec![];
+        let n = (150. * f64::from(hz) / speed) as usize;
+        for _ in 0..n {
+            coat.step(&m, &DAMP, 1. / f64::from(hz), &mut gone);
+        }
+        let left = coat.steps();
+        let released = total(&gone);
+        assert_eq!(start, std::array::from_fn(|k| left[k] + released[k]));
+        let share = left[mud] as f64 / start[mud] as f64;
+        println!("{hz} Hz, {speed} m/s, {share:.3} left after 150 m");
+        assert!((0.05..0.45).contains(&share));
+        ratios.push(share);
+    }
+    let min = ratios.iter().copied().fold(1., f64::min);
+    let max = ratios.iter().copied().fold(0., f64::max);
+    assert!(max - min < 0.1, "{ratios:?}");
+}

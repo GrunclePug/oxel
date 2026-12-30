@@ -134,7 +134,7 @@ params! {
         pub dries: f32 = 1., "things dry" [0.0..=100., unit::PERCENT, 0.5];
         /// How often what moves on a thing is worked out. More costs more, and what runs
         /// fast runs more evenly.
-        pub looks: f32 = 30., "looks each second" [5.0..=240., "", 1.];
+        pub looks: f32 = 5., "looks each second" [5.0..=240., "", 1.];
     }
 }
 /// Residual water after draining on vertical panels, distinct from the

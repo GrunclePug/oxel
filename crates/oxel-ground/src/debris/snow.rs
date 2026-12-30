@@ -284,6 +284,7 @@ impl Flakes {
                     birth: birth + late,
                     rides: Ride::default(),
                     free: Vacuum::new(add(r.point, at), add(r.velocity, turn(at))),
+                    spent: false,
                 },
                 radius: 0.5 * s.diameter,
                 count: s.count,
@@ -328,6 +329,7 @@ impl Flakes {
                 birth,
                 rides: Ride::default(),
                 free: Vacuum::new(r.point, r.velocity),
+                spent: false,
             },
             radius: 0.5 * size,
             count: volume / (std::f64::consts::PI / 6. * size.powi(3)),
@@ -390,7 +392,7 @@ impl Flakes {
         norm(sub(place.relative_to(self.origin), self.cargo.point))
     }
     /// What a coat could take of it.
-    pub(super) fn offers(&self) -> stuck::Thrown {
+    pub(super) fn offers(&self, dt: f64) -> stuck::Thrown {
         stuck::Thrown {
             at: self.origin.translated(self.cargo.point),
             velocity: self.cargo.velocity,
@@ -399,6 +401,7 @@ impl Flakes {
             mineral_kg: [0.; 4],
             moisture: 0.,
             snow_kg: self.cargo.snow_kg,
+            dt,
             flies: self.tag.rides.0 <= 0.,
         }
     }

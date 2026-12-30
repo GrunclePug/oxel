@@ -46,6 +46,16 @@ Temperature is stored per tile. Air movement speeds vapour exchange. Sun heats e
 
 A current erodes the deposited mass over the entire immersion time, including the time between checks on a resting object. Each spot sees its local relative speed, including spin. The model uses the [single-grain pickup law, equation 1](https://www.leovanrijn-sediment.com/papers/Pickup2019.pdf#page=1) for loose sand, with a critical Shields number of 0.05 and the same high-stress reduction as the stream bed. Applying the bed law to a thin coat and extending it to gravel are estimates. Dirt and mud have cohesive erosion thresholds. Each component gets a share of the exposed area proportional to its dry mass.
 
+A fully immersed group also returns dust that had not yet made a visible deposit. A washed surface can then rest while turning. Each moving step checks all the ground and water columns covered by a sphere swept between its two positions. A missing column, a shallow edge, a new deposit or a change of finish calls for the regular checks again.
+
+## Mud carried out of a bog
+
+The [light truck trial, tables 1 and 2](https://library.dbca.wa.gov.au/Journals/080044/080044-08.02.pdf#page=18) gives 26 lb of air-dry soil leaving the mud, 19 lb lost within 7½ chains (151 m) and 7 lb retained at 10 chains (201 m). Of what fell, 67% fell within 1½ chains (30 m). The report estimates that moisture adds a fifth to a third of the dry weight. In a different trial, [ERDC/CERL TN-08-1, p. 1](https://weedeco.msu.montana.edu/rangewildland/Reducing_seed_dispersal/documents/ERDC-CERL_TN-08-1.pdf#page=1) gives 50 lb as common on moderately dirty vehicles and 100 lb dry as plausible. These are whole-vehicle observations. The rig uses 15–50 kg wet as an estimated range for a muddy pickup.
+
+Incoming wet splashes can form a cake a few millimetres deep. Further impacts return the excess to the moving parcel with its water. This local thickness is an estimate calibrated on the rig. It does not limit what the tread can press into soft ground.
+
+Use `Coat::rolling` on panels supported by wheels in contact with the road. The loose portion fractures in patches. An exponential survival curve with 33% left at 30 m has a length scale of about 27 m. Only thick, wet, fine-grained deposits can break this way. The bonded smear is an estimate. The split is sampled over the actual distance travelled during the step. Pieces take their share of the bound water when they leave. Pressed and immersed spots keep their ordinary exchange with the ground or stream. The pickup rig checks the remaining dry mass separately from water so evaporation alone cannot pass it.
+
 ## Why whole numbers
 
 What one side loses the other gains, to the last step, in any order. A graphics card can only add to a texture in parallel in 32-bit whole numbers, and it gets the same sums as the processor. Moves smaller than a step happen by chance with the right mean, by dice that depend on nothing but the texel and the tick.
@@ -64,7 +74,7 @@ The fourth byte holds how tightly the material is packed, and so its thickness.
 
 ## What it costs
 
-Milliseconds a step at 60 steps a second, with `examples/cost.rs`, eight workers and little else on the PC. Tiles take turns at 30 looks a second.
+Milliseconds a step at 60 steps a second, with `examples/cost.rs`, eight workers and little else on the PC. Tiles take turns at 5 looks a second.
 
 | The body of a pickup, 45 m² with texels of 2 cm | ms |
 | --- | --- |

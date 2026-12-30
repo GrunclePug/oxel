@@ -101,6 +101,7 @@ struct Pour {
 
 /// A collision during this step. Its water is in the hull patch until the
 /// finer, optional surface has claimed what stays at the point of impact.
+#[derive(Clone, Copy)]
 struct Impact {
     patch: usize,
     at: Vec3,
@@ -118,6 +119,8 @@ pub(super) struct Film {
     /// start of a step. Most incoming spray hits a side already wet.
     #[serde(skip)]
     sides: Vec<[u32; PIECES]>,
+    #[serde(skip)]
+    wet_turn: u32,
     /// How fast the body went and turned at the end of the last tick.
     rode: Option<[Vec3; 2]>,
     /// Water that came, left for drops or the surface mesh, and dried, and its mud, m³.
@@ -772,14 +775,69 @@ impl Film {
     /// bounding rectangle used to route runoff does not mark the surface.
     /// Anything missed or rounded down stays on the hull, as does the silt.
     pub(super) fn coat(&mut self, coat: &mut oxel_coat::Coat) {
-        use oxel_coat::Stuff;
         if self.hits.is_empty() {
             return;
         }
         let surface = coat.surface().clone();
         let unit = surface.unit() / WATER_DENSITY;
         let pitch = surface.pitch as f32;
-        for hit in self.hits.drain(..) {
+        // Drop hits whose patch has no loose water left before sorting, then coalesce
+        // overlapping drop impacts landing within the same 3-texel cell of a hull patch.
+        self.hits.retain(|h| {
+            let patch = &self.patches[h.patch];
+            h.volume.min(patch.loose() - 2. * mud(&patch.cargo)) >= unit
+        });
+        if self.hits.is_empty() {
+            return;
+        }
+        if self.hits.len() > 1 {
+            let cell = if self.hits.len() > 24 { 6. } else { 4. };
+            let inv = 1. / (cell * f64::from(pitch));
+            let key = |h: &Impact, patches: &[Wet]| {
+                let [u, v] = patches[h.patch].face.along();
+                (
+                    h.patch,
+                    (h.at[u] * inv).floor() as i32,
+                    (h.at[v] * inv).floor() as i32,
+                )
+            };
+            let patches = &self.patches;
+            self.hits.sort_unstable_by_key(|h| key(h, patches));
+            let mut merged = 0usize;
+            for i in 1..self.hits.len() {
+                if key(&self.hits[merged], patches) == key(&self.hits[i], patches) {
+                    let b = self.hits[i];
+                    let a = &mut self.hits[merged];
+                    let sum = a.volume + b.volume;
+                    if sum > 0. {
+                        let w = b.volume / sum;
+                        for k in 0..3 {
+                            a.at[k] += (b.at[k] - a.at[k]) * w;
+                        }
+                    }
+                    a.volume = sum;
+                    a.half = [a.half[0].max(b.half[0]), a.half[1].max(b.half[1])];
+                } else {
+                    merged += 1;
+                    self.hits.swap(merged, i);
+                }
+            }
+            self.hits.truncate(merged + 1);
+        }
+        // Under heavy continuous spray, process a rotating stratified subset of 8 coalesced
+        // impacts per exchange step; untouched water remains conserved in `self.patches`.
+        const MAX_HITS: usize = 8;
+        let total = self.hits.len();
+        let turn = self.wet_turn as usize;
+        self.wet_turn = self.wet_turn.wrapping_add(1);
+        let take = total.min(MAX_HITS);
+        for slot in 0..take {
+            let idx = if total <= MAX_HITS {
+                slot
+            } else {
+                (turn + slot * total / MAX_HITS) % total
+            };
+            let hit = self.hits[idx];
             let patch = &mut self.patches[hit.patch];
             let available = hit.volume.min(patch.loose() - 2. * mud(&patch.cargo));
             let mut units = (available / unit) as u64;
@@ -795,6 +853,9 @@ impl Film {
             let center = hit.at.map(|v| v as f32);
             let reach = radius[0].hypot(radius[1]).hypot(2.5 * pitch);
             for id in surface.within(hit.at, f64::from(reach)) {
+                if coat.is_spot_beaded(id) {
+                    continue;
+                }
                 let k = id as usize;
                 let spot = surface.spots[k];
                 if surface.open[k] & way == 0 || spot.out[face.axis()] * (face.sign() as f32) < 0.2
@@ -809,16 +870,10 @@ impl Film {
                 {
                     continue;
                 }
-                let holds = surface.base_at(k, *coat.base()).beads
-                    * coat.habits().beads
-                    * surface.uneven[k];
-                let water = coat.stock(id).kg[Stuff::Water as usize];
-                let due = f64::from((holds - water).max(0.) * spot.area) / surface.unit();
-                let get = units.min(due.round() as u64).min(u64::from(u32::MAX)) as u32;
-                if get == 0 {
+                let taken = coat.wet_pinned(id, units);
+                if taken == 0 {
                     continue;
                 }
-                let taken = get - coat.put(id, Stuff::Water, get, 1.);
                 let volume = f64::from(taken) * unit;
                 patch.volume -= volume;
                 self.left[0] += volume;
@@ -828,6 +883,7 @@ impl Film {
                 }
             }
         }
+        self.hits.clear();
     }
     pub fn is_empty(&self) -> bool {
         self.patches.is_empty()

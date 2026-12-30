@@ -27,7 +27,7 @@ pub use snapshot::{Sample, Snapshot};
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Mat4, Quat, Vec3};
-use oxel_coat::{Coat, Finish, Stuff, Surface, TEXELS, TILE, shapes::Mesh};
+use oxel_coat::{Coat, Finish, SpotVisual, Stuff, Surface, TEXELS, TILE, shapes::Mesh};
 use oxel_ground::Location;
 use oxel_ground_render::{
     Actors, Ball, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, MOTION, Meter,
@@ -688,26 +688,27 @@ fn refined(corners: &[Corner], indices: &[u32]) -> (Vec<Corner>, Vec<u32>) {
     }
 }
 
-/// What one texel of a coat looks like.
-fn texel(coat: &Coat, spot: u32) -> [Texel; LAYERS as usize] {
-    if let Some(water) = coat.clear_water(spot) {
-        let mut pixel = [[half::f16::ZERO; 4]; LAYERS as usize];
-        pixel[0][1] = half::f16::from_f32(water);
-        return pixel;
-    }
-    let stock = coat.stock(spot);
-    let sear = coat.sear_at(spot);
-    let mass = stock.mass();
-    if mass <= 0. && sear <= 0. {
-        return [[half::f16::ZERO; 4]; LAYERS as usize];
-    }
-    let (deep, free) = coat.state_surface(spot).unwrap_or_else(|| {
-        let s = stock.state(coat.base(), coat.habits(), 0.);
-        (s.deep, s.free)
-    });
+/// Pack one [`SpotVisual`] into the three f16x4 texture layers.
+pub(crate) fn visual_pixel(vis: SpotVisual) -> [Texel; LAYERS as usize] {
+    let (stock, sear, deep, free) = match vis {
+        SpotVisual::Empty => return [[half::f16::ZERO; 4]; LAYERS as usize],
+        SpotVisual::ClearWater(water) => {
+            let mut pixel = [[half::f16::ZERO; 4]; LAYERS as usize];
+            pixel[0][1] = half::f16::from_f32(water);
+            return pixel;
+        }
+        SpotVisual::Coated {
+            stock,
+            sear,
+            deep,
+            free,
+        } => (stock, sear, deep, free),
+    };
     let [minerals @ .., snow] = stock.hides();
     let soil: f32 = minerals.iter().sum();
-    let cover = |depth: f32| -(-depth).exp_m1();
+    let cover = |depth: f32| {
+        if depth <= 0. { 0. } else { -(-depth).exp_m1() }
+    };
     let solid: f32 = stock.kg[..4].iter().sum();
     let water = stock.kg[Stuff::Water as usize] - free;
     let wet = (water / (0.3 * solid + 0.07 * stock.kg[Stuff::Snow as usize]).max(1e-6)).min(1.);

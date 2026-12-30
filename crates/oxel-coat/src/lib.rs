@@ -46,10 +46,12 @@ pub mod shapes;
 mod splash;
 mod surface;
 mod touch;
-pub use coat::{Air, Cloud, Coat, Heater, Load, Motion, Piece, Settings, Shelter, Stats, state};
-pub use dip::{Bed, Dipped, Under, dip};
+pub use coat::{
+    Air, Cloud, Coat, Heater, Load, Motion, Piece, Settings, Shelter, SpotVisual, Stats, state,
+};
+pub use dip::{Bed, Dipped, PreparedDip, Under, dip, finish_dip, prepare_dip};
 pub use dust::{Puff, settle};
 pub use oxel_matter::coating::{Base, Habits, STUFFS, Stock, Stuff};
-pub use splash::{Lump, pass, splash};
+pub use splash::{Lump, pass, pass_hit, splash, splash_hit};
 pub use surface::{Finish, Group, Link, STEP, Spot, Surface, TEXELS, TILE, pitch_near, way};
 pub use touch::{Patch, touch};
