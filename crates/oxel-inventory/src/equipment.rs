@@ -174,6 +174,25 @@ mod tests {
     }
 
     #[test]
+    fn a_filter_counts_there_too() {
+        let all = catalog();
+        let belt = Slot {
+            filter: Some(Rule::Only(vec![SWORD])),
+            ..Slot::new(Rule::Any, None)
+        };
+        let mut worn: Equipment<u8> = Equipment::new([("belt", belt)]);
+        let mut pack: Container<u8> = Container::open(2);
+        for (from, item, equips) in [(0, HELM, Err(SwapError::Refused(HELM))), (1, SWORD, Ok(()))] {
+            pack.put_in(&all, from, Stack::new(item, 1));
+            assert_eq!(worn.equip(&all, "belt", &mut pack, from), equips);
+        }
+        worn.unequip(&all, "belt", &mut pack).unwrap();
+        for (item, count) in [(ARROW, 0), (SWORD, 1)] {
+            assert_eq!(worn.put(&all, "belt", Stack::new(item, 1)), count);
+        }
+    }
+
+    #[test]
     fn another_sword_changes_places_with_the_first() {
         let all = catalog();
         let mut worn = worn();

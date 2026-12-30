@@ -2,11 +2,14 @@
 //!
 //! A game lists its items in a [`Catalog`]. A [`Container`] is a row of
 //! [`Slot`]s, each with a [`Rule`] for what goes in and a limit of its own.
-//! All of them may share a limit on weight. A bag of loose goods is one that
-//! grows a slot for every kind of item, and a machine is one with a slot for
-//! each thing it takes and makes.
+//! A filter on top of the rule keeps a slot for less than it could take, as
+//! when a player locks it to one item. All of them may share a limit on weight.
+//! A bag of loose goods is one that grows a slot for every kind of item, and a
+//! machine is one with a slot for each thing it takes and makes.
 //!
 //! Whatever can fail changes nothing when it does.
+
+use std::iter;
 
 use serde::{Deserialize, Serialize};
 
@@ -185,6 +188,10 @@ pub struct Slot<D = ()> {
     /// What goes in.
     #[serde(default)]
     pub rule: Rule,
+    /// What it is kept for, if that is less than the rule lets in: see
+    /// [`Container::set_filter`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<Rule>,
     /// The most it holds, on top of the item's own limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub most: Option<u64>,
@@ -194,13 +201,37 @@ pub struct Slot<D = ()> {
 }
 
 impl<D> Slot<D> {
-    /// An empty slot.
+    /// An empty slot without a filter.
     pub fn new(rule: Rule, most: Option<u64>) -> Self {
         Self {
             rule,
+            filter: None,
             most,
             stack: None,
         }
+    }
+
+    /// Whether an item goes in from outside: the rule and the filter both take
+    /// it. It says nothing of room: see [`Container::room`].
+    pub fn takes<K>(&self, catalog: &Catalog<K>, item: ItemId) -> bool {
+        self.lets(catalog, item, false)
+    }
+
+    /// The one item that goes in, if there is exactly one, whether or not
+    /// something is in the slot. For a [`Rule::Output`] that is the one a
+    /// machine can put there. An interface can show a faint picture of it
+    /// while the slot is empty.
+    pub fn only<K>(&self, catalog: &Catalog<K>) -> Option<ItemId> {
+        let items = catalog.iter().map(|(id, _)| id);
+        let mut items = items.filter(|&id| self.lets(catalog, id, true));
+        items.next().filter(|_| items.next().is_none())
+    }
+
+    /// Whether the rule and the filter let an item in, from outside or `made`
+    /// by a machine.
+    fn lets<K>(&self, catalog: &Catalog<K>, item: ItemId, made: bool) -> bool {
+        let goes = |rule: &Rule| catalog.takes(rule, item) || made && *rule == Rule::Output;
+        goes(&self.rule) && self.filter.as_ref().is_none_or(goes)
     }
 }
 
@@ -294,6 +325,19 @@ impl<D: Clone + PartialEq> Container<D> {
         self.limit
     }
 
+    /// Keeps a slot for what `filter` takes, on top of its own rule, or for
+    /// nothing in particular with `None`. What is in the slot stays and can be
+    /// taken out. Returns `false` if there is no such slot. Loose goods have no
+    /// places of their own, so there it always does.
+    pub fn set_filter(&mut self, slot: usize, filter: Option<Rule>) -> bool {
+        let place = self.slots.get_mut(slot).filter(|_| !self.loose);
+        let Some(place) = place else {
+            return false;
+        };
+        place.filter = filter;
+        true
+    }
+
     /// Its slots. Those of loose goods are never empty.
     pub fn slots(&self) -> &[Slot<D>] {
         &self.slots
@@ -364,7 +408,8 @@ impl<D: Clone + PartialEq> Container<D> {
         Ok(())
     }
 
-    /// Puts in what a machine made, which may go to its [`Rule::Output`].
+    /// Puts in what a machine made, which may go to its [`Rule::Output`]. A
+    /// filter there still counts.
     ///
     /// # Errors
     ///
@@ -435,10 +480,16 @@ impl<D: Clone + PartialEq> Container<D> {
             self.slots.insert(at, slot);
             return;
         }
-        // Stacks that have begun come before empty slots.
-        for begun in [true, false] {
+        // Stacks that have begun come first, then empty slots that are kept for
+        // the item, then the other empty ones.
+        let turn = |slot: &Slot<D>| match (&slot.stack, &slot.filter) {
+            (Some(_), _) => 0,
+            (None, Some(_)) => 1,
+            (None, None) => 2,
+        };
+        for now in 0..3 {
             for slot in &mut self.slots {
-                if slot.stack.is_some() != begun {
+                if turn(slot) != now {
                     continue;
                 }
                 let part = slot.free(catalog, &stack, made).min(stack.count);
@@ -629,7 +680,7 @@ impl<D: Clone + PartialEq> Container<D> {
         let place = self.slots.get(slot).filter(|_| !self.loose);
         let place = place.ok_or(SwapError::NoSlot)?;
         let new = other.get(from).ok_or(SwapError::Empty)?.clone();
-        if !catalog.takes(&place.rule, new.item) {
+        if !place.takes(catalog, new.item) {
             return Err(SwapError::Refused(new.item));
         }
         let tops_up = place.free(catalog, &new, false) > 0;
@@ -654,7 +705,8 @@ impl<D: Clone + PartialEq> Container<D> {
     }
 
     /// Merges stacks and puts them in order of `key`. Slots that only take
-    /// some items keep theirs, and loose goods are always in order.
+    /// some items, by their rule or a filter, keep theirs, and loose goods are
+    /// always in order.
     ///
     /// # Errors
     ///
@@ -668,18 +720,19 @@ impl<D: Clone + PartialEq> Container<D> {
         if self.loose {
             return Ok(());
         }
-        let any = |slot: &&mut Slot<D>| slot.rule == Rule::Any;
+        let any = |slot: &Slot<D>| slot.rule == Rule::Any && slot.filter.is_none();
         let mut after = self.clone();
-        let mut stacks: Vec<Stack<D>> = (after.slots.iter_mut().filter(any))
+        let mut stacks: Vec<Stack<D>> = (after.slots.iter_mut().filter(|slot| any(slot)))
             .filter_map(|slot| slot.stack.take())
             .collect();
         stacks.sort_by_key(key);
-        let open = after.slots.iter().filter(|slot| slot.rule == Rule::Any);
+        let open = after.slots.iter().filter(|slot| any(slot));
         let mut open = Self::fixed(open.cloned().collect());
         for stack in stacks {
             open.put(catalog, stack)?;
         }
-        for (slot, tidy) in after.slots.iter_mut().filter(any).zip(open.slots) {
+        let places = after.slots.iter_mut().filter(|slot| any(slot));
+        for (slot, tidy) in places.zip(open.slots) {
             *slot = tidy;
         }
         *self = after;
@@ -687,12 +740,18 @@ impl<D: Clone + PartialEq> Container<D> {
     }
 
     /// Gives every item a new ID, for a save from before the catalog changed.
-    /// Items that `id` knows nothing of are lost.
+    /// Items that `id` knows nothing of are lost, and so is a filter that has
+    /// none left.
     pub fn renumber(&mut self, id: impl Fn(ItemId) -> Option<ItemId>) {
         for slot in &mut self.slots {
-            if let Rule::Only(items) = &mut slot.rule {
-                *items = items.iter().filter_map(|&item| id(item)).collect();
+            for rule in iter::once(&mut slot.rule).chain(&mut slot.filter) {
+                if let Rule::Only(items) = rule {
+                    *items = items.iter().filter_map(|&item| id(item)).collect();
+                }
             }
+            // A slot that takes nothing would be of no use.
+            let empty = |filter: &mut Rule| *filter == Rule::Only(Vec::new());
+            slot.filter.take_if(empty);
             slot.stack = slot.stack.take().and_then(|stack| {
                 let item = id(stack.item)?;
                 Some(Stack { item, ..stack })
@@ -712,7 +771,7 @@ impl<D: PartialEq> Slot<D> {
         let Some(limit) = catalog.get(item).map(|item| item.stack) else {
             return 0;
         };
-        if !(catalog.takes(&self.rule, item) || made && self.rule == Rule::Output) {
+        if !self.lets(catalog, item, made) {
             return 0;
         }
         self.most.unwrap_or(u64::MAX).min(limit.unwrap_or(u64::MAX))
@@ -948,5 +1007,307 @@ mod tests {
             Err(SwapError::Refused(ORE))
         );
         assert_eq!(pack.take_out(COAL, 2), Ok(vec![Stack::new(COAL, 2)]));
+    }
+
+    const COPPER: ItemId = ItemId(0);
+    const IRON: ItemId = ItemId(1);
+    const SLAB: ItemId = ItemId(2);
+    const PLATE: ItemId = ItemId(3);
+
+    /// Two ores, and what a smelter makes of them.
+    fn metals() -> Catalog<&'static str> {
+        let item = |name: &str, kind| Item {
+            name: name.to_owned(),
+            weight: 1,
+            stack: Some(10),
+            kind,
+        };
+        let all = Catalog::new(vec![
+            item("copper ore", "ore"),
+            item("iron ore", "ore"),
+            item("copper slab", "slab"),
+            item("iron plate", "plate"),
+        ]);
+        all.unwrap().tagged(|item| vec![item.kind.to_owned()])
+    }
+
+    fn tag(tag: &str) -> Rule {
+        Rule::Tag(tag.to_owned())
+    }
+
+    fn only(item: ItemId) -> Option<Rule> {
+        Some(Rule::Only(vec![item]))
+    }
+
+    /// An ore slot locked to copper and an output locked to slabs.
+    fn smelter() -> Container<u8> {
+        let mut smelter = Container::fixed(vec![
+            Slot::new(tag("ore"), None),
+            Slot::new(Rule::Output, None),
+        ]);
+        assert!(smelter.set_filter(0, only(COPPER)));
+        assert!(smelter.set_filter(1, only(SLAB)));
+        smelter
+    }
+
+    #[test]
+    fn a_slot_takes_what_its_rule_and_filter_both_take() {
+        let all = metals();
+        let both = Rule::Only(vec![COPPER, IRON]);
+        for (rule, filter, takes, one) in [
+            (Rule::Any, None, vec![COPPER, IRON, SLAB, PLATE], None),
+            (Rule::Any, only(IRON), vec![IRON], Some(IRON)),
+            (Rule::Any, Some(tag("slab")), vec![SLAB], Some(SLAB)),
+            (Rule::Any, Some(Rule::Output), vec![], None),
+            (tag("ore"), None, vec![COPPER, IRON], None),
+            (tag("ore"), only(COPPER), vec![COPPER], Some(COPPER)),
+            (tag("ore"), only(SLAB), vec![], None),
+            (tag("ore"), Some(tag("ore")), vec![COPPER, IRON], None),
+            (both, Some(tag("ore")), vec![COPPER, IRON], None),
+            (Rule::Only(vec![SLAB]), None, vec![SLAB], Some(SLAB)),
+            // Nothing goes in from outside, but only slabs are made there.
+            (Rule::Output, None, vec![], None),
+            (Rule::Output, only(SLAB), vec![], Some(SLAB)),
+        ] {
+            let case = format!("{rule:?} with {filter:?}");
+            let mut slot: Slot = Slot::new(rule, None);
+            assert_eq!(slot.filter, None);
+            slot.filter = filter;
+            let items = all.iter().map(|(id, _)| id);
+            let taken: Vec<_> = items.filter(|&id| slot.takes(&all, id)).collect();
+            assert_eq!((taken, slot.only(&all)), (takes, one), "{case}");
+            // What is in it makes no difference.
+            slot.stack = Some(Stack::new(PLATE, 10));
+            assert_eq!(slot.only(&all), one, "{case}");
+        }
+    }
+
+    #[test]
+    fn whatever_puts_items_in_goes_by_the_filter() {
+        let all = metals();
+        // How many of 4 go into the smelter each way.
+        type Put = fn(&Catalog<&'static str>, &mut Container<u8>, Stack<u8>) -> u64;
+        let ways: [(&str, Put); 7] = [
+            ("room", |all, to, stack| to.room(all, &stack).min(4)),
+            ("put", |all, to, stack| {
+                to.put(all, stack).map_or(0, |()| to.count(stack.item))
+            }),
+            ("put_some", |all, to, stack| to.put_some(all, stack)),
+            ("put_in", |all, to, stack| to.put_in(all, 0, stack)),
+            ("move_to", |all, to, stack| {
+                let mut from = Container::open(1);
+                from.put(all, stack).unwrap();
+                from.move_to(all, to, stack.item, 4)
+            }),
+            ("move_all", |all, to, stack| {
+                let mut from = Container::open(1);
+                from.put(all, stack).unwrap();
+                from.move_all(all, to)
+            }),
+            ("trade", |all, to, stack| {
+                let traded = to.trade(all, &[], &[stack]);
+                traded.map_or(0, |()| to.count(stack.item))
+            }),
+        ];
+        for (way, put) in ways {
+            for (item, count) in [(COPPER, 4), (IRON, 0), (SLAB, 0), (PLATE, 0)] {
+                let mut smelter = smelter();
+                let went = put(&all, &mut smelter, Stack::new(item, 4));
+                assert_eq!(went, count, "{way} {item:?}");
+                assert!(count > 0 || smelter.is_empty(), "{way} {item:?}");
+            }
+        }
+        // Without the filter, iron goes in as well.
+        let mut open = smelter();
+        assert!(open.set_filter(0, None));
+        assert_eq!(open.put_some(&all, Stack::new(IRON, 4)), 4);
+    }
+
+    #[test]
+    fn a_machine_makes_what_the_filter_of_its_output_takes() {
+        let all = metals();
+        for (item, fits) in [(COPPER, true), (IRON, false), (SLAB, true), (PLATE, false)] {
+            let mut smelter = smelter();
+            let made = Stack::new(item, 2);
+            assert_eq!(smelter.can_make(&all, &[made]), fits, "{item:?}");
+            assert_eq!(smelter.make(&all, made).is_ok(), fits, "{item:?}");
+            assert_eq!(smelter.count(item), if fits { 2 } else { 0 }, "{item:?}");
+        }
+    }
+
+    #[test]
+    fn a_shift_or_a_swap_keeps_to_the_filters_of_both_slots() {
+        let all = metals();
+        let mut chest: Container<u8> = Container::open(3);
+        for (slot, item) in [(0, COPPER), (1, IRON)] {
+            chest.put_in(&all, slot, Stack::new(item, 3));
+        }
+        // Each case has filters for the three slots, a move and what it moves.
+        for (filters, from, to, moved) in [
+            ([None, None, only(COPPER)], 0, 2, 3),
+            ([None, None, only(COPPER)], 1, 2, 0),
+            ([None, only(COPPER), None], 0, 1, 3),
+            ([None, only(IRON), None], 0, 1, 0),
+            ([only(COPPER), None, None], 0, 1, 0),
+            ([only(COPPER), None, None], 0, 2, 3),
+        ] {
+            let mut chest = chest.clone();
+            for (slot, filter) in filters.iter().enumerate() {
+                assert!(chest.set_filter(slot, filter.clone()));
+            }
+            let went = chest.shift(&all, from, to, u64::MAX);
+            assert_eq!(went, moved, "{from} to {to} with {filters:?}");
+        }
+
+        let mut smelter = smelter();
+        let before = (smelter.clone(), chest.clone());
+        let refused = Err(SwapError::Refused(IRON));
+        assert_eq!(smelter.swap(&all, 0, &mut chest, 1), refused);
+        assert_eq!((&smelter, &chest), (&before.0, &before.1));
+        smelter.swap(&all, 0, &mut chest, 0).unwrap();
+        assert_eq!(held(&smelter), [Some((0, 3)), None]);
+        // What comes back goes where it may.
+        assert!(smelter.set_filter(0, None));
+        assert!(chest.set_filter(1, only(IRON)));
+        smelter.swap(&all, 0, &mut chest, 1).unwrap();
+        assert_eq!(held(&smelter), [Some((1, 3)), None]);
+        assert_eq!(held(&chest), [Some((0, 3)), None, None]);
+    }
+
+    #[test]
+    fn a_new_filter_leaves_what_is_there() {
+        let all = metals();
+        let mut chest: Container<u8> = Container::open(2);
+        chest.put_in(&all, 0, Stack::new(IRON, 4));
+        assert!(chest.set_filter(0, only(COPPER)));
+        assert_eq!(chest.slots()[0].filter, only(COPPER));
+        assert_eq!(held(&chest), [Some((1, 4)), None]);
+        // No more of it goes in there, and it can still come out.
+        assert_eq!(chest.put_in(&all, 0, Stack::new(IRON, 1)), 0);
+        assert_eq!(chest.take_from(0, 4), Some(Stack::new(IRON, 4)));
+        assert_eq!(chest.put_in(&all, 0, Stack::new(IRON, 1)), 0);
+        assert_eq!(chest.put_in(&all, 0, Stack::new(COPPER, 1)), 1);
+
+        assert!(!chest.set_filter(2, only(COPPER)));
+        let mut hold: Container<u8> = Container::loose(None);
+        hold.put(&all, Stack::new(IRON, 1)).unwrap();
+        let before = hold.clone();
+        assert!(!hold.set_filter(0, only(COPPER)));
+        assert_eq!(hold, before);
+    }
+
+    #[test]
+    fn items_go_where_a_place_is_kept_for_them() {
+        let all = metals();
+        // Each case has filters for the four slots, what is in them before, how
+        // much copper goes in and what is there after.
+        for (filters, before, count, after) in [
+            // The kept place comes before the empty slots ahead of it.
+            (
+                [None, None, only(COPPER), None],
+                [0, 0, 0, 0],
+                4,
+                [0, 0, 4, 0],
+            ),
+            // Stacks that have begun come first, filter or not, in order.
+            (
+                [None, only(COPPER), None, None],
+                [0, 0, 0, 7],
+                5,
+                [0, 2, 0, 10],
+            ),
+            (
+                [only(COPPER), None, None, None],
+                [0, 9, 0, 0],
+                1,
+                [0, 10, 0, 0],
+            ),
+            (
+                [None, None, only(COPPER), None],
+                [0, 8, 8, 0],
+                3,
+                [0, 10, 9, 0],
+            ),
+            // What is left goes in the others, but not where iron belongs.
+            (
+                [only(IRON), None, Some(tag("ore")), None],
+                [0, 0, 0, 0],
+                25,
+                [0, 10, 10, 5],
+            ),
+        ] {
+            let mut chest: Container<u8> = Container::open(4);
+            for (slot, &count) in before.iter().enumerate() {
+                chest.put_in(&all, slot, Stack::new(COPPER, count));
+            }
+            for (slot, filter) in filters.iter().enumerate() {
+                assert!(chest.set_filter(slot, filter.clone()));
+            }
+            chest.put(&all, Stack::new(COPPER, count)).unwrap();
+            let slots = chest.slots().iter();
+            let counts: Vec<_> = slots.map(|s| s.stack.map_or(0, |s| s.count)).collect();
+            assert_eq!(counts, after, "{count} on {before:?} with {filters:?}");
+        }
+    }
+
+    #[test]
+    fn arranging_leaves_slots_with_a_filter_alone() {
+        let all = metals();
+        let mut chest: Container<u8> = Container::open(5);
+        for (slot, item) in [(0, PLATE), (1, IRON), (3, COPPER), (4, IRON)] {
+            chest.put_in(&all, slot, Stack::new(item, 2));
+        }
+        // One holds what its filter takes, one something else and one nothing.
+        for (slot, filter) in [(1, only(IRON)), (2, only(COPPER)), (3, only(SLAB))] {
+            assert!(chest.set_filter(slot, filter));
+        }
+        chest.arrange(&all, |stack| stack.item).unwrap();
+        let after = [Some((1, 2)), Some((1, 2)), None, Some((0, 2)), Some((3, 2))];
+        assert_eq!(held(&chest), after);
+        let filters: Vec<_> = chest.slots().iter().map(|s| s.filter.clone()).collect();
+        let kept = [None, only(IRON), only(COPPER), only(SLAB), None];
+        assert_eq!(filters, kept);
+    }
+
+    #[test]
+    fn a_filter_follows_a_new_catalog() {
+        // Iron ore is gone and the others moved.
+        let new = |id| match id {
+            COPPER => Some(ItemId(5)),
+            SLAB => Some(ItemId(0)),
+            _ => None,
+        };
+        let these = |items: &[u32]| Some(Rule::Only(items.iter().copied().map(ItemId).collect()));
+        for (before, after) in [
+            (None, None),
+            (these(&[0]), these(&[5])),
+            (these(&[2, 1, 0]), these(&[0, 5])),
+            (these(&[1]), None),
+            (Some(tag("ore")), Some(tag("ore"))),
+            (Some(Rule::Output), Some(Rule::Output)),
+        ] {
+            let mut chest: Container<u8> = Container::open(1);
+            assert!(chest.set_filter(0, before.clone()));
+            chest.renumber(new);
+            assert_eq!(chest.slots()[0].filter, after, "{before:?}");
+            assert_eq!(chest.slots()[0].rule, Rule::Any);
+        }
+    }
+
+    #[test]
+    fn a_filter_is_saved_and_slots_without_one_read_as_before() {
+        let all = metals();
+        let mut smelter = smelter();
+        smelter.put(&all, Stack::new(COPPER, 3)).unwrap();
+        let text = ron::to_string(&smelter).unwrap();
+        assert_eq!(ron::from_str::<Container<u8>>(&text).unwrap(), smelter);
+        for (text, filter) in [
+            ("(rule:Tag(\"ore\"),most:Some(5))", None),
+            ("(rule:Tag(\"ore\"),filter:Some(Only([(0)])))", only(COPPER)),
+        ] {
+            let slot: Slot = ron::from_str(text).unwrap();
+            assert_eq!(slot.filter, filter);
+            assert_eq!(ron::to_string(&slot).unwrap(), text);
+        }
     }
 }
