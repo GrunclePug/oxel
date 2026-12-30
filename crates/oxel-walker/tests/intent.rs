@@ -244,14 +244,23 @@ fn sprint_stop_and_reversal_cover_human_distances() {
         sprint.who.build.fades = 8.26;
         sprint.who.intent = run();
         let race = sprint.reach(|t| t.z() >= 20.);
-        let mut stop = Trial::new(hz);
-        stop.who.build.run = 8.26;
-        stop.who.intent = run();
-        stop.reach(|t| t.who.velocity()[2] >= 5.31);
-        let from = stop.z();
-        stop.who.intent = Intent::default();
-        let time = stop.reach(|t| t.who.velocity()[0].hypot(t.who.velocity()[2]) < 0.15);
-        let distance = stop.z() - from;
+        // Which foot is down makes a difference of 0.3 s, so take the mean
+        // over the two steps of a stride.
+        const STARTS: i32 = 12;
+        let [mut time, mut distance] = [0.; 2];
+        for k in 0..STARTS {
+            let mut stop = Trial::new(hz);
+            stop.who.build.run = 5.3;
+            stop.run_in();
+            for _ in 0..(0.72 * f64::from(hz * k) / f64::from(STARTS)).round() as i32 {
+                stop.step();
+            }
+            let from = stop.z();
+            stop.who.intent = Intent::default();
+            time += stop.reach(|t| t.who.velocity()[0].hypot(t.who.velocity()[2]) < 0.15)
+                / f64::from(STARTS);
+            distance += (stop.z() - from) / f64::from(STARTS);
+        }
 
         // First acceleration and turnaround of a modified 505. Give the
         // runner the reverse command on reaching the measured entry speed.

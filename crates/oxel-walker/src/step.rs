@@ -1674,11 +1674,15 @@ impl Person {
         if speed > 0.1 {
             let dir = [rel[0] / speed, rel[1] / speed];
             let along = a[0] * dir[0] + a[1] * dir[1];
-            let room = if launching || self.prep.first.is_some() {
-                most
+            // The first steps lean into the run and lose less of the push.
+            let loses = if launching {
+                0.7
+            } else if self.prep.first.is_some() {
+                0.
             } else {
-                most * (1. - speed / top).max(0.)
+                1.
             };
+            let room = most * (1. - loses * speed / top).max(0.);
             if along > room {
                 a = [0, 1].map(|k| a[k] + (room - along) * dir[k]);
             }
@@ -1692,7 +1696,10 @@ impl Person {
 
     /// Hardest stop at a speed, m/s².
     fn stops(&self, speed: f64) -> f64 {
-        (self.habit.brake + 0.18 * self.prep.braking - self.habit.fades * speed).max(2.)
+        // Whoever turns keeps the feet under them for the way back.
+        let stays = self.wish[0].hypot(self.wish[1]) < 0.02;
+        let digs = if stays { 0.95 } else { 0.18 };
+        (self.habit.brake + digs * self.prep.braking - self.habit.fades * speed).max(2.)
     }
     /// Velocity with which somebody who stands brings the body over the feet, or to
     /// where it will be between them when the stride is closed.

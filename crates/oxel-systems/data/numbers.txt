@@ -444,7 +444,7 @@
   88 crates/oxel-walker/src/pose.rs
   65 crates/oxel-walker/src/skeleton.rs
   27 crates/oxel-walker/src/solid.rs
- 286 crates/oxel-walker/src/step.rs
+ 289 crates/oxel-walker/src/step.rs
   30 crates/oxel-walker/src/step/prepare.rs
    3 crates/oxel-walker/src/stride/mod.rs
  434 crates/oxel-walker/src/stride/table.rs

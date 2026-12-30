@@ -386,38 +386,37 @@ fn sprint(bench: &mut Bench) {
         ..who.build
     };
     let way = film(&mut who, 6., on(Floor::default()));
+    // Between two frames, and the first of them is one step in.
     let time = way
-        .iter()
-        .position(|m| m.hips[2] > 20.)
-        .map_or(f64::NAN, |k| k as f64 * tick());
+        .windows(2)
+        .position(|m| m[1].hips[2] > 20.)
+        .map_or(f64::NAN, |k| {
+            let [from, to] = [k, k + 1].map(|k| way[k].hips[2]);
+            (k as f64 + 1. + (20. - from) / (to - from)) * tick()
+        });
     bench.near("time for 20 m", "s", time, 3.67, 0.18);
 
-    let mut who = somebody(8.26, true);
-    let mut floor = on(Floor::default());
-    while who.velocity()[2] < 5.31 {
-        film(&mut who, tick(), &mut floor);
-    }
-    who.intent = Intent::default();
-    let from = Moment::of(&who).hips[2];
-    let way = film(&mut who, 3., &mut floor);
-    let stop = way
-        .iter()
-        .position(|m| m.speed() < 0.15)
-        .unwrap_or(way.len() - 1);
-    bench.near(
-        "way to stop from 5.3 m/s",
-        "m",
-        way[stop].hips[2] - from,
-        3.03,
-        0.41,
-    );
-    bench.near(
-        "time to stop from 5.3 m/s",
-        "s",
-        stop as f64 * tick(),
-        1.01,
-        0.09,
-    );
+    // The foot that is down when somebody wants to stop makes a difference of
+    // 0.3 s. Take the mean over the two steps of a stride.
+    const STARTS: usize = 12;
+    let stops = |k: usize| {
+        let mut who = somebody(5.3, true);
+        let mut floor = on(Floor::default());
+        film(&mut who, 3., &mut floor);
+        film(&mut who, 0.72 * k as f64 / STARTS as f64, &mut floor);
+        who.intent = Intent::default();
+        let from = Moment::of(&who).hips[2];
+        let way = film(&mut who, 3., &mut floor);
+        let stop = way
+            .iter()
+            .position(|m| m.speed() < 0.15)
+            .unwrap_or(way.len() - 1);
+        [way[stop].hips[2] - from, (stop + 1) as f64 * tick()]
+    };
+    let all: Vec<_> = (0..STARTS).map(stops).collect();
+    let [far, long] = [0, 1].map(|i| mean(all.iter().map(|s| s[i])));
+    bench.near("way to stop from 5.3 m/s", "m", far, 3.03, 0.41);
+    bench.near("time to stop from 5.3 m/s", "s", long, 1.01, 0.09);
 }
 
 fn slope(bench: &mut Bench) {
