@@ -1,5 +1,5 @@
 //! Side-view tile worlds: a grid of tiles, digging through it, bodies that
-//! walk on it, reach and light.
+//! walk on it, belts that carry things, reach and light.
 //!
 //! Positions are in tiles, with x to the right and y down, so a larger y is
 //! deeper. Tile `(x, y)` covers `x..x + 1` by `y..y + 1`. Nothing here draws

@@ -1,6 +1,6 @@
 [package]
 name = "oxel-tiles"
-description = "Side-view tile worlds for Oxel: digging, movement, reach and light, without a window or GPU"
+description = "Side-view tile worlds for Oxel: digging, movement, belts, reach and light, without a window or GPU"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -15,7 +15,7 @@ Start with a [minimal game](examples/game.rs), try [inventory](examples/inventor
 ## Features
 
 * **Pixel art in 3D**: An anchored canvas keeps pixels attached to surfaces as the camera turns, with full-colour lighting, soft shadows and fog.
-* **2D games**: Build tile worlds to dig through, with sprites drawn as text, spreading light and a window of their own.
+* **2D games**: Build tile worlds to dig through and lay belts in, with sprites drawn as text, spreading light and a window of their own.
 * **Game systems**: Combine movement, combat, inventories, dialogue and quests independently of the renderer.
 * **Worlds**: Generate and stream terrain, navigate buildings and simulate water and weather.
 * **Simulation**: Drive on soil, snow and water that give way, checked against published measurements.

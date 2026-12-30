@@ -17,7 +17,7 @@ oxel-world = "Doors, interiors and lighting transitions"
 oxel-planet = "Full-size planets from a seed"
 oxel-space = "Solar system and a ship to cross it"
 oxel-divide = "A surveyed mountain valley"
-oxel-tiles = "2D worlds to dig, walk and light"
+oxel-tiles = "2D digging, walking, belts and light"
 
 ["Characters"]
 oxel-character = "Walking, jumping, ledges and swimming"
