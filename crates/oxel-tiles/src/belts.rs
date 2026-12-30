@@ -372,12 +372,23 @@ impl<T: Copy> Belts<T> {
     /// Sets something down in the middle of a tile. Returns false unless it has
     /// a single lane with nothing on it.
     pub fn put(&mut self, pos: TilePos, item: T) -> bool {
-        let Some(i) = self.only(pos) else {
-            return false;
-        };
+        self.only(pos).is_some_and(|i| self.set_down(i, item))
+    }
+
+    /// As [`Belts::put`], for something that comes onto the tile going `way`. Where
+    /// two belts cross, it gets on the one that runs that way.
+    pub fn put_along(&mut self, pos: TilePos, way: Way, item: T) -> bool {
+        let runs = |&i: &usize| self.lanes[i].1.way == way;
+        let lane = self.only(pos).or_else(|| self.tile(pos).find(runs));
+        lane.is_some_and(|i| self.set_down(i, item))
+    }
+
+    fn set_down(&mut self, i: usize, item: T) -> bool {
+        let (pos, lane) = &self.lanes[i];
+        let pos = *pos;
         let Lane {
             way, splits, ride, ..
-        } = self.lanes[i].1;
+        } = *lane;
         if ride.is_some() {
             return false;
         }
@@ -1007,6 +1018,24 @@ mod tests {
             );
         }
         assert_eq!(places(&belts).len(), 7);
+    }
+
+    #[test]
+    fn what_comes_onto_a_crossing_gets_on_the_belt_that_runs_its_way() {
+        let mut belts = belts(&[">+>", " v "]);
+        let cross = at(1, 0);
+        assert!(!belts.put(cross, 1), "it doesn't say which");
+        assert!(!belts.put_along(cross, Way::Up, 1), "none runs up");
+        assert!(belts.put_along(cross, Way::Down, 2));
+        assert!(!belts.put_along(cross, Way::Down, 3), "it is taken");
+        assert!(belts.put_along(cross, Way::Right, 4));
+        let out = run(&mut belts, 60, &[]);
+        assert_eq!(
+            BTreeMap::from_iter(out),
+            [(at(1, 2), 2), (at(3, 0), 4)].into()
+        );
+        // A single belt takes it whichever way it runs.
+        assert!(belts.put_along(at(0, 0), Way::Up, 5));
     }
 
     #[test]
