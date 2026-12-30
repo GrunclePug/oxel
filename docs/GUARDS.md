@@ -674,6 +674,8 @@ and independent tyre/rim clearance against the authored concrete profile.
   hold the disk for 120 ms and check the wait counter, elapsed `wait_ns` and the saved tiles on quit.
   The lab reports this time per step as `store_wait_ms` beside `systems_ms`.
   The `atlas::store::pump::visits::stalls` tests hold back a read while independent edits reach the writer.
+  A blocked transfer waits for its preview without repeating live measurements on idle steps, even after
+  a read failure. A handoff with no tiles, air or clock to write must leave the writer asleep.
   Soil, water and snow crossing between live and retiring neighbours must reach the same root.
   Replacing a staged or pending key charges only the new sheet. The 512 MiB limit includes live captures.
   Only at that limit may a step wait for the writer or a read blocking retirement, with one warning per store.

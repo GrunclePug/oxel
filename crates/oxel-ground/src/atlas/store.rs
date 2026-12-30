@@ -507,12 +507,16 @@ pub(super) struct Store {
     amounts: KeyMap<balance::Amounts>,
     transfer_links: KeyMap<BTreeSet<Key>>,
     captured: KeyMap<Revision>,
+    // A busy writer can become ready between steps. Work waiting for
+    // saved detail is rearmed by the corresponding read instead.
     deferred_live: bool,
     pub(super) candidates: Vec<usize>,
     reads: pump::Reads,
     stats: Loading,
     waits: Arc<std::sync::atomic::AtomicU64>,
     wait_ns: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    measurements: std::sync::atomic::AtomicUsize,
 }
 
 fn check_open(stop: &AtomicBool) -> io::Result<()> {
@@ -667,6 +671,8 @@ impl Store {
             stats: Loading::default(),
             waits: Default::default(),
             wait_ns: Default::default(),
+            #[cfg(test)]
+            measurements: Default::default(),
         })
     }
 
@@ -883,6 +889,7 @@ impl Store {
             ledger.change(was, now);
         }
         let mut dropped = Vec::new();
+        let mut queued = !batch.is_empty() || clock.is_some();
         let full;
         {
             let began = Instant::now();
@@ -896,6 +903,7 @@ impl Store {
             // A notification covers the ground and wind from the same frame.
             if let Some(air) = self.air.take().filter(|_| state.error.is_none()) {
                 state.air = Some(air);
+                queued = true;
             }
             for (key, tile) in batch {
                 if tile.archive.is_some() {
@@ -937,6 +945,9 @@ impl Store {
         drop(dropped);
         if full {
             self.wait_at_limit();
+            return;
+        }
+        if !queued {
             return;
         }
         match self
@@ -996,6 +1007,7 @@ impl Store {
             if keep(key, read) {
                 return true;
             }
+            self.deferred_live |= read.blocked_save;
             // A reply may have arrived since the start of activation.
             read.report_error(&self.writer);
             false
@@ -1161,7 +1173,7 @@ impl Atlas {
         if self
             .store
             .as_ref()
-            .is_some_and(|s| (s.deferred_live || !s.staged.is_empty()) && s.writer_ready())
+            .is_some_and(|s| s.deferred_live && s.writer_ready())
         {
             self.sleep_tiles(Vec::new(), false);
         }
@@ -1287,7 +1299,7 @@ impl Atlas {
             && self
                 .store
                 .as_ref()
-                .is_none_or(|s| !s.deferred_live && s.staged.is_empty() && !s.air.due())
+                .is_none_or(|s| !s.deferred_live && !s.air.due())
         {
             return;
         }
@@ -1313,14 +1325,16 @@ impl Atlas {
         let start = std::time::Instant::now();
         let mut previews: Vec<_> = self
             .store
-            .as_ref()
+            .as_mut()
             .expect("attached")
             .reads
             .active
-            .iter()
+            .iter_mut()
             .filter_map(|(&k, read)| {
                 let t = &self.patches[*self.ids.get(&k)?];
-                (read.dirty(t) || (!read.is_physical() && t.altered)).then_some(k)
+                let dirty = read.dirty(t) || (!read.is_physical() && t.altered);
+                read.blocked_save |= dirty;
+                dirty.then_some(k)
             })
             .collect();
         previews.sort_unstable();
@@ -1395,7 +1409,7 @@ impl Atlas {
             let store = self.store.as_ref().expect("attached");
             previews.retain(|&k| !store.complete(k));
         };
-        self.store.as_mut().expect("attached").deferred_live = !previews.is_empty();
+        self.store.as_mut().expect("attached").deferred_live = false;
         // The neighbour receiving a retiring tile's water can still
         // be live. Publish both sheets in the same root.
         self.publish(&live, batch.into_iter().collect(), frame, sheets, shapes);

@@ -140,6 +140,8 @@ pub(in crate::atlas) struct Read {
     weather_joined: bool,
     away: bool,
     late: bool,
+    error_reported: bool,
+    pub(super) blocked_save: bool,
     due: f64,
     replaced: CellMask,
     initial: Option<Arc<Archive>>,
@@ -194,6 +196,7 @@ impl Read {
         }
         self.sent = false;
         self.late = false;
+        self.error_reported = false;
         self.due = now + REVEAL_S;
         self.reply = Arc::default();
         true
@@ -533,9 +536,15 @@ impl Atlas {
         let now = self.now;
         if !flush {
             for (&key, request) in &mut store.reads.active {
+                if request.error_reported {
+                    continue;
+                }
                 request.offer_active(key, &store.reads.queue);
                 // Only successful detail waits for the reveal time.
-                request.report_error(&store.writer);
+                if request.report_error(&store.writer) {
+                    request.error_reported = true;
+                    continue;
+                }
                 if now + DUE_EPS_S >= request.due && request.reply.get().is_none() && !request.late
                 {
                     request.late = true;
@@ -626,6 +635,7 @@ impl Atlas {
         let store = self.store.as_mut().expect("attached");
         for key in ready {
             let request = &store.reads.active[&key];
+            store.deferred_live |= request.blocked_save;
             let tile = request
                 .reply
                 .get()

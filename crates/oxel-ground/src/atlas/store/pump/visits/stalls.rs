@@ -646,3 +646,97 @@ fn an_oversized_merge_waits_before_admitting_more_pending_sheets() -> io::Result
     }
     Ok(())
 }
+
+fn measurements_during_preview(stage: bool, fail: bool) -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("deferred");
+    drop(seeded(&path, [A])?);
+    let mut w = world(&path)?;
+    let map = &mut w.bed.map;
+    let reply = dirty_preview(map, A);
+    let receiver = add(A, 1, 0);
+    map.set_centres(&[at(A), at(receiver)]);
+    map.activate_around(Location::ZERO);
+    let live = &mut map.patches[map.ids[&receiver]];
+    live.data[0].layer.soil[1] += if stage { 0.0625 } else { 0.125 };
+    live.data[0].sync();
+    live.touch_cell(map.serial, 0);
+    let mut retiring = Vec::new();
+    if stage {
+        let key = add(A, -1, 0);
+        let mut p = Patch::new(key, &map.site, 0);
+        p.data[0].layer.soil[1] += 0.0625;
+        p.data[0].sync();
+        retiring.push((key, Archive::exact(&mut p)));
+    }
+    let before = store(map).measurements.load(Ordering::Relaxed);
+    map.sleep_tiles(retiring, true);
+    let s = store(map);
+    s.flush()?;
+    assert!(s.writer_ready());
+    assert_eq!(s.staged.len(), usize::from(stage));
+    if fail {
+        assert!(reply.2.set(Err(io::Error::other("read failed"))).is_ok());
+    }
+    let until = map.now + REVEAL_S;
+    let dt = 1. / 120.;
+    while w.bed.map.now + DUE_EPS_S < until {
+        w.step_empty(dt, Location::ZERO);
+    }
+    let s = store(&w.bed.map);
+    assert!(!s.complete(A));
+    assert_eq!(s.measurements.load(Ordering::Relaxed) - before, 1);
+    if fail {
+        assert_eq!(w.store_error().as_deref(), Some("read failed"));
+        return Ok(());
+    }
+    accept(reply);
+    w.step_empty(dt, Location::ZERO);
+    let s = store(&w.bed.map);
+    s.flush()?;
+    assert!(s.complete(A));
+    assert!(s.staged.is_empty());
+    assert_eq!(cells(&s.writer.load(A)?)[1].layer.soil[1], 0.375);
+    let gain = if stage { 0.0625 } else { 0.125 };
+    assert_eq!(
+        cells(&s.writer.load(receiver)?)[0].layer.soil[1],
+        0.5 + gain
+    );
+    Ok(())
+}
+
+#[test]
+fn an_open_preview_needs_only_one_measurement_of_live_ground() -> io::Result<()> {
+    measurements_during_preview(false, false)
+}
+
+#[test]
+fn a_staged_transfer_waits_for_reveal_without_repeating_measurements() -> io::Result<()> {
+    measurements_during_preview(true, false)
+}
+
+#[test]
+fn a_failed_read_does_not_repeat_measurements_each_step() -> io::Result<()> {
+    measurements_during_preview(true, true)
+}
+
+#[test]
+fn an_empty_handoff_does_not_wake_the_writer() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut map = seeded(&dir.path().join("nothing-ready"), [A])?;
+    let reply = dirty_preview(&mut map, A);
+    let key = add(A, 1, 0);
+    let mut p = Patch::new(key, &map.site, 0);
+    p.data[0].layer.soil[1] += 0.125;
+    p.data[0].sync();
+    // Observe the notification directly, before a worker could consume it.
+    let (tx, rx) = mpsc::sync_channel(1);
+    let writer = map.store.as_mut().unwrap().tx.replace(tx);
+    map.sleep_tiles(vec![(key, Archive::exact(&mut p))], false);
+    let message = rx.try_recv();
+    map.store.as_mut().unwrap().tx = writer;
+    assert!(store(&map).staged.contains_key(&key));
+    assert!(matches!(message, Err(mpsc::TryRecvError::Empty)));
+    accept(reply);
+    map.flush()
+}

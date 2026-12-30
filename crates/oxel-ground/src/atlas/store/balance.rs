@@ -105,6 +105,8 @@ impl Atlas {
         retiring: impl Iterator<Item = (Key, crate::Inventory)>,
     ) -> (Frame, Vec<Arc<Archive>>, Vec<Shapes>) {
         let store = self.store.as_ref().expect("attached");
+        #[cfg(test)]
+        store.measurements.fetch_add(1, Ordering::Relaxed);
         let mut frame: Frame = store
             .staged
             .iter()
