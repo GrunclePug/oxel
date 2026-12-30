@@ -247,12 +247,28 @@ impl<'a> Frame<'a> {
                     && !hidden
                     && let Some(region) = self.art.tile_region(cell.back, pos, |_, _| false)
                 {
-                    self.tile(pos, region, WALL);
+                    self.tile(pos, region, [WALL, WALL, WALL, 1.0], 1.0);
                 }
                 if let Some(region) = self.art.tile_region(cell.front, pos, open) {
-                    self.tile(pos, region, 1.0);
+                    self.tile(pos, region, [1.0; 4], 1.0);
                 }
             }
+        }
+    }
+
+    /// What a tile of `kind` would look like at `pos`, unlit and multiplied by the
+    /// linear colour `tint`, to show where a block in hand goes.
+    pub fn preview(
+        &mut self,
+        grid: &Grid,
+        set: &TileSet,
+        pos: TilePos,
+        kind: Kind,
+        tint: [f32; 4],
+    ) {
+        let open = |dx, dy| !grid.solid(set, pos.offset(dx, dy));
+        if let Some(region) = self.art.tile_region(kind, pos, open) {
+            self.tile(pos, region, tint, 0.0);
         }
     }
 
@@ -270,11 +286,10 @@ impl<'a> Frame<'a> {
     }
 
     /// One tile's picture. Sprites taller or shorter than a tile hang from its top.
-    fn tile(&mut self, pos: TilePos, region: Region, bright: f32) {
+    fn tile(&mut self, pos: TilePos, region: Region, tint: [f32; 4], lit: f32) {
         let corner = DVec2::new(f64::from(pos.x), f64::from(pos.y));
         let pixel = (self.view.scale / f64::from(self.art.tile())) as f32;
         let size = Vec2::new(region.size[0] as f32, region.size[1] as f32) * pixel;
-        let tint = [bright, bright, bright, 1.0];
         self.quads.push(Quad {
             mid: (self.view.to_screen(corner) + size / 2.0).to_array(),
             size: size.to_array(),
@@ -282,7 +297,7 @@ impl<'a> Frame<'a> {
             top: tint,
             bottom: tint,
             turn: [1.0, 0.0],
-            lit: 1.0,
+            lit,
             pad: 0.0,
         });
     }
@@ -320,5 +335,26 @@ mod tests {
         // 80 tiles, the hole's wall, the walls behind its four neighbours and
         // those behind the top row, which is open to the sky.
         assert_eq!(frame.quads.len(), 80 + 1 + 4 + 9);
+    }
+
+    #[test]
+    fn a_preview_looks_like_the_tile_that_comes() {
+        let (set, art) = (set(), Art::from_ron(SHEET, &set()).unwrap());
+        let mut grid = Grid::generate(9, 9, |p| Cell {
+            front: Kind(u16::from(p.y > 4)),
+            back: Kind::AIR,
+        });
+        let view = View::new((72, 72), DVec2::splat(4.5), 8);
+        let pos = TilePos::new(4, 4);
+        let mut frame = Frame::new(&art, view, Vec::new(), LightMap::default());
+        frame.preview(&grid, &set, pos, Kind(1), [1.0, 1.0, 1.0, 0.5]);
+        frame.preview(&grid, &set, pos, Kind::AIR, [1.0; 4]);
+        assert_eq!(frame.quads.len(), 1, "air has no picture");
+        let shown = frame.quads[0];
+        assert_eq!((shown.top[3], shown.lit), (0.5, 0.0));
+        grid.set_front(pos, Kind(1));
+        frame.tiles(&grid, &set);
+        let there = |quad: &&Quad| (quad.mid, quad.uv) == (shown.mid, shown.uv);
+        assert_eq!(frame.quads[1..].iter().filter(there).count(), 1);
     }
 }
