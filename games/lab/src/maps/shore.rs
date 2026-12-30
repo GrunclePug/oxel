@@ -422,8 +422,10 @@ mod tests {
             }
         }
         let mut brackens = Vec::new();
-        for dx in -2..=2 {
-            for dz in -2..=2 {
+        // The whole ring has to be searched, and the wood only begins 34 m out.
+        let far = (46. / wide).ceil() as i128;
+        for dx in -far..=far {
+            for dz in -far..=far {
                 let tile = [ctile[0] + dx, ctile[1] + dz];
                 let corner = floor_corner(tile);
                 let plants = lay(
