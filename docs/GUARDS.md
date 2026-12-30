@@ -669,8 +669,29 @@ and independent tyre/rim clearance against the authored concrete profile.
 
 # Staged store stall guards
 
-- `atlas::store::staged_retirements_merge_without_waiting_while_disk_stalls`, `atlas::store::staged_retirements_wait_only_at_hard_pending_limit`, and `atlas::store::stalled_pending_and_staged_tiles_all_save_on_quit` in `oxel-ground --features store --lib` prove that simulation steps never wait on the disk below the 512 MiB hard pending cap: retiring tiles merge into `pending` alongside their live border neighbours in the same root with 0 waits while the disk gate is held for a fixed 120 ms, waiting and logging once only at `hard_limit` while recording `wait_ns` (reported per step as `store_wait_ms` beside `systems_ms` in `games/lab` traces), and saving every pending, staged, and live border tile cleanly on quit after a stall.
+- In `oxel-ground --features store --lib`, `atlas::store::staged_retirements_merge_without_waiting_while_disk_stalls`,
+  `staged_retirements_wait_only_at_hard_pending_limit` and `stalled_pending_and_staged_tiles_all_save_on_quit`
+  hold the disk for 120 ms and check the wait counter, elapsed `wait_ns` and the saved tiles on quit.
+  The lab reports this time per step as `store_wait_ms` beside `systems_ms`.
+  The `atlas::store::pump::visits::stalls` tests hold back a read while independent edits reach the writer.
+  Soil, water and snow crossing between live and retiring neighbours must reach the same root.
+  Replacing a staged or pending key charges only the new sheet. The 512 MiB limit includes live captures.
+  Only at that limit may a step wait for the writer or a read blocking retirement, with one warning per store.
+  `visits::edits` checks merged and staged edits through return, quit and reopen. `visits::errors` checks
+  that a full slot keeps later edits in memory and reports the failure once on drop.
 
-# Disk-timing-independent saved terrain physics
+# Saved terrain physics and read timing
 
-- `atlas::store::saved_drive_matches_across_reply_timing`, `atlas::store::periodic_and_cloud_saves_do_not_install_before_due`, `atlas::store::preview_edits_survive_and_balance_on_reveal`, and `atlas::store::open_and_rescue_load_exact_ground_without_dropping_vehicle` in `oxel-ground --features store --lib`, `ground_store::ruts_and_excavations_survive_return_and_restart` in `oxel-ground`, and `field::store::tests::person_and_rescue_on_stored_ground_stay_level_across_reveal` in `oxel-lab` guard GrunclePug/oxel#116: every non-`held` stored tile wakes on its step-8 preview and reveals exact detail at `due = now + REVEAL_S` (`0.25 s` elapsed simulated time, never a tick count) using a priority active/prefetch `ReaderQueue`, keeping per-step activation, water and snow transfers, poses and saved ground bit-identical across immediate, delayed, reordered and staged/flushed replies (including return visits and a second observer), never waiting for I/O on a simulation tick, counting replies arriving past `due` in `Loading::late_reads`, preserving preview tyre ruts / dug soil / moving water with balanced books, keeping periodic and cloud saves from installing early, and loading exact placement rings synchronously outside simulation steps via `Domain::load_ground_at` on open/rescue/spawn.
+- `atlas::store::saved_drive_matches_across_reply_timing`, `periodic_and_cloud_saves_do_not_install_before_due`,
+  `preview_edits_survive_and_balance_on_reveal` and `open_and_rescue_load_exact_ground_without_dropping_vehicle`
+  in `oxel-ground --features store --lib`, `ground_store::ruts_and_excavations_survive_return_and_restart`
+  in `oxel-ground` and `field::store::tests::person_and_rescue_on_stored_ground_stay_level_across_reveal`
+  in `oxel-lab` guard #116. Stored terrain outside the climate hold wakes on a step-8 preview.
+  The priority reader reveals detail at `due = now + REVEAL_S` after 0.25 s of simulated time.
+  `atlas::store::pump::visits::timing` compares poses, wheel loads and flow for on-time replies in different
+  orders. Late replies may change motion, must balance stocks and count once in `Loading::late_reads`.
+  Periodic and cloud saves cannot bring the reveal forward. Open, rescue and spawn use
+  `Domain::load_ground_at` for exact placement outside the step. The `visits` tests also bound cancelled
+  requests by the larger of 256 and twice the wanted count, invalidate stale prefetches on publication
+  and clear replaced scuffs with or without a cached copy. `visits::errors` records failures even before
+  reveal, keeps edited previews unresolved and retries on return without losing the first error.

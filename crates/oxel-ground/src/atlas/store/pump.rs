@@ -510,10 +510,10 @@ impl Atlas {
         }
     }
 
-    pub(crate) fn note_replacement(&mut self, cell: Key) {
-        if let Some(store) = &mut self.store
-            && let Some(request) = store.reads.active.get_mut(&tile(cell))
-        {
+    pub(crate) fn note_replacement(&mut self, cell: Key, first: Key) {
+        let Some(store) = &mut self.store else { return };
+        store.link_transfer(tile(first), tile(cell));
+        if let Some(request) = store.reads.active.get_mut(&tile(cell)) {
             request.replaced.mark(local(cell));
             self.imprints.replace_preview_cell(cell);
         }
@@ -594,11 +594,15 @@ impl Atlas {
         self.arrive_keys(ready, std::time::Instant::now())
     }
 
-    fn arrive_keys(&mut self, mut ready: Vec<Key>, start: std::time::Instant) -> io::Result<()> {
+    pub(super) fn arrive_keys(
+        &mut self,
+        mut ready: Vec<Key>,
+        start: std::time::Instant,
+    ) -> io::Result<()> {
         ready.sort_unstable();
         let store = self.store.as_ref().expect("attached");
-        // Explicit barriers can get here without a reply. Never let a
-        // failed preview retire as an exact sheet.
+        // Only an explicit barrier or the hard memory limit can get here
+        // without a reply. Never let a failed preview retire as an exact sheet.
         ready.retain(|key| {
             let read = &store.reads.active[key];
             let _ = read.reply.get_or_init(|| {

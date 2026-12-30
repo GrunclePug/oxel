@@ -2,6 +2,7 @@
 use super::*;
 use crate::{Column, Domain, Imprints, Texel};
 
+mod edits;
 mod errors;
 mod stalls;
 mod timing;

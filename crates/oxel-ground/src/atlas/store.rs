@@ -4,6 +4,7 @@ use super::*;
 use crate::checkpoint::invalid;
 use oxel_chunks::{Address, Edit, WorldStore};
 use std::{
+    collections::BTreeSet,
     io,
     path::Path,
     sync::{
@@ -489,7 +490,7 @@ pub(super) struct Store {
     tx: Option<mpsc::SyncSender<Work>>,
     task: Option<thread::JoinHandle<()>>,
     far: far::Index,
-    scuffs: std::collections::BTreeSet<Key>,
+    scuffs: BTreeSet<Key>,
     air: clouds::Air,
     clock: Option<[f64; 2]>,
     // Sheets that left while a dirty neighbour was waiting for its detail
@@ -504,6 +505,7 @@ pub(super) struct Store {
     // Keep a reference to the exact sheet for the duration of its heat row.
     held: KeyMap<Tile>,
     amounts: KeyMap<balance::Amounts>,
+    transfer_links: KeyMap<BTreeSet<Key>>,
     captured: KeyMap<Revision>,
     deferred_live: bool,
     pub(super) candidates: Vec<usize>,
@@ -657,6 +659,7 @@ impl Store {
             warned_limit: false,
             held: Default::default(),
             amounts,
+            transfer_links: Default::default(),
             captured: Default::default(),
             deferred_live: false,
             candidates: Vec::new(),
@@ -695,6 +698,39 @@ impl Store {
             || (!state.busy
                 && state.pending.is_empty()
                 && state.next_due.is_none_or(|due| Instant::now() >= due))
+    }
+
+    // Grading and an atomic replacement can move material beyond one face.
+    // Keep those edges until the participating sheets have been published.
+    fn link_transfer(&mut self, a: Key, b: Key) {
+        if distance(a, b) > 1 {
+            self.transfer_links.entry(a).or_default().insert(b);
+            self.transfer_links.entry(b).or_default().insert(a);
+        }
+    }
+
+    // The low byte marks stocks gained and the high byte marks stocks lost.
+    // Swapping bytes matches a gain to a loss of the same mineral or of
+    // water in any phase. Count a transfer out of a staged sheet even when
+    // it still holds more than it did at the last publication.
+    fn movements(&self, key: Key, stocks: &crate::Inventory) -> u16 {
+        let mut was = self.amounts.get(&key).copied().unwrap_or_default();
+        let staged = self.staged.get(&key).map(Tile::difference);
+        let mut moves = 0;
+        for sheet in staged.iter().chain([stocks]) {
+            let Ok(now) = balance::count(sheet) else {
+                return u16::MAX;
+            };
+            for (i, (a, b)) in was.into_iter().zip(now).enumerate() {
+                if b > a {
+                    moves |= 1 << i;
+                } else if b < a {
+                    moves |= 1 << (i + 8);
+                }
+            }
+            was = now;
+        }
+        moves
     }
 
     fn warn_limit(&mut self) {
@@ -784,10 +820,11 @@ impl Store {
     // stock. Coalescing A -> B and B -> C also combines both transfers.
     fn batch(&mut self, tiles: Vec<(Key, Tile)>, frame: balance::Frame, clock: Option<[f64; 2]>) {
         if tiles.is_empty()
-            && self.staged.is_empty()
             && frame.is_empty()
             && !self.air.due()
             && clock.is_none()
+            && (self.staged.is_empty()
+                || self.staged_bytes + self.lock_state().pending_bytes < self.hard_limit)
         {
             return;
         }
@@ -796,17 +833,25 @@ impl Store {
         self.staged_bytes = 0;
         batch.extend(tiles);
         // Make room before admitting a batch that would exceed the cap.
+        // Only a sheet in this frame can replace an older pending version.
         let drain = {
             let state = self.lock_state();
             !state.pending.is_empty()
                 && state.error.is_none()
                 && batch.iter().fold(state.pending_bytes, |bytes, (k, t)| {
-                    let replaced = state.pending.get(k);
+                    let replaced = state.pending.get(k).filter(|_| frame.contains_key(k));
                     bytes - replaced.map_or(0, Tile::memory_bytes) + t.memory_bytes()
                 }) > self.hard_limit
         };
         if drain {
             self.wait_at_limit();
+        }
+        // A frame excludes unpublished transfers to or from a preview.
+        // Leave those retirements available to the next visit.
+        if !self.reads.active.is_empty() {
+            for (key, tile) in batch.extract_if(|k, _| !frame.contains_key(k)) {
+                self.stage(key, tile);
+            }
         }
         if batch.len() != frame.len()
             || frame
@@ -818,8 +863,9 @@ impl Store {
                 .lock()
                 .expect("store lock")
                 .fail(invalid("incomplete ground frame"));
-            self.staged_bytes = batch.values().map(Tile::memory_bytes).sum();
-            self.staged = batch;
+            for (key, tile) in batch {
+                self.stage(key, tile);
+            }
             return;
         }
         for (key, stocks) in frame {
@@ -827,8 +873,9 @@ impl Store {
                 Ok(n) => n,
                 Err(e) => {
                     self.writer.state.lock().expect("store lock").fail(e);
-                    self.staged_bytes = batch.values().map(Tile::memory_bytes).sum();
-                    self.staged = batch;
+                    for (key, tile) in batch {
+                        self.stage(key, tile);
+                    }
                     return;
                 }
             };
@@ -858,6 +905,13 @@ impl Store {
                     self.scuffs.insert(key);
                 } else {
                     self.scuffs.remove(&key);
+                }
+                if let Some(others) = self.transfer_links.remove(&key) {
+                    for other in others {
+                        if let Some(peers) = self.transfer_links.get_mut(&other) {
+                            peers.remove(&key);
+                        }
+                    }
                 }
                 // A prefetch may still be reading the previous root.
                 self.reads.preview.remove(&key);
@@ -1113,6 +1167,113 @@ impl Atlas {
         }
     }
 
+    // A wide grade pools soil across its footprint. A cut and its fill can
+    // be separated by unchanged ground, with no intervening edit to follow.
+    pub(crate) fn note_grade(&mut self, sheets: &BTreeSet<usize>) {
+        let Some(store) = &mut self.store else { return };
+        let mut touched = sheets.iter().filter_map(|&i| {
+            let (t, key) = if let Some(t) = self.patches.get(i) {
+                (t, t.key)
+            } else {
+                let leaf = &self.leaves[i - self.patches.len()];
+                (leaf, self.split.host(leaf.key))
+            };
+            (t.altered && t.stamp == self.serial).then_some(key)
+        });
+        if let Some(first) = touched.next() {
+            for k in touched {
+                store.link_transfer(first, k);
+            }
+        }
+    }
+
+    // A transfer can cross several sheets before the next save. Find the
+    // connected edits first, including corners and still-live recipients.
+    // Then follow the stocks exchanged within each set. An independent rut
+    // or a puddle beside a cut can go to the writer immediately.
+    fn defer_transfers(
+        &mut self,
+        frame: &mut balance::Frame,
+        previews: &[Key],
+        retiring: &KeyMap<Tile>,
+    ) -> Vec<Key> {
+        let store = self.store.as_mut().expect("attached");
+        let mut changed: KeyMap<_> = frame
+            .iter()
+            .map(|(&key, stocks)| (key, (store.movements(key, stocks), false)))
+            .collect();
+        for &key in previews {
+            let t = &self.patches[self.ids[&key]];
+            let mut stocks = crate::Inventory::from_cells(&t.data, t.area());
+            stocks.offset_bed(&t.baseline, -1.);
+            changed.insert(key, (store.movements(key, &stocks), true));
+        }
+        let mut blocking_reads = Vec::new();
+        let mut held_bytes = 0;
+        let mut group = Vec::new();
+        let mut stack = Vec::new();
+        for &key in previews {
+            stack.push(key);
+            group.clear();
+            while let Some(k) = stack.pop() {
+                let Some((moves, preview)) = changed.remove(&k) else {
+                    continue;
+                };
+                group.push((k, moves, preview));
+                if let Some(links) = store.transfer_links.get(&k) {
+                    stack.extend(links.iter().copied().filter(|p| changed.contains_key(p)));
+                }
+                for z in -1..=1 {
+                    for x in -1..=1 {
+                        let next = add(k, x, z);
+                        if changed.contains_key(&next) {
+                            stack.push(next);
+                        }
+                    }
+                }
+            }
+            while let Some(i) = group.iter().position(|&(_, _, preview)| preview) {
+                let (root, mut moves, _) = group.swap_remove(i);
+                let start = blocking_reads.len();
+                let before = held_bytes;
+                let mut hold = |k, preview| {
+                    // A stock-neutral intermediate tile may publish now.
+                    // Keep the two ends connected across further saves.
+                    store.link_transfer(root, k);
+                    if preview {
+                        blocking_reads.push(k);
+                    }
+                    frame.remove(&k);
+                    if let Some(tile) = retiring.get(&k).or_else(|| store.staged.get(&k)) {
+                        held_bytes += tile.memory_bytes();
+                    }
+                };
+                hold(root, true);
+                loop {
+                    let prior = moves;
+                    group.retain(|&(k, other, preview)| {
+                        if moves.swap_bytes() & other == 0 {
+                            return true;
+                        }
+                        moves |= other;
+                        hold(k, preview);
+                        false
+                    });
+                    if prior == moves {
+                        break;
+                    }
+                }
+                if before == held_bytes {
+                    blocking_reads.truncate(start);
+                }
+            }
+        }
+        if held_bytes < store.hard_limit {
+            blocking_reads.clear();
+        }
+        blocking_reads
+    }
+
     pub(super) fn save_tiles(
         &mut self,
         tiles: Vec<(Key, Arc<Archive>)>,
@@ -1150,19 +1311,19 @@ impl Atlas {
             return;
         }
         let start = std::time::Instant::now();
-        let blocked = self
+        let mut previews: Vec<_> = self
             .store
             .as_ref()
             .expect("attached")
             .reads
             .active
             .iter()
-            .any(|(k, read)| {
-                self.ids
-                    .get(k)
-                    .is_some_and(|&i| read.dirty(&self.patches[i]))
-                    || self.imprints.dirty(*k)
-            });
+            .filter_map(|(&k, read)| {
+                let t = &self.patches[*self.ids.get(&k)?];
+                (read.dirty(t) || (!read.is_physical() && t.altered)).then_some(k)
+            })
+            .collect();
+        previews.sort_unstable();
         let batch: KeyMap<_> = tiles
             .into_iter()
             .map(|(key, archive)| {
@@ -1189,15 +1350,14 @@ impl Atlas {
                 store.held.insert(*key, tile.clone());
             }
         }
-        if blocked || (!ready && !air_due) {
+        if !ready && !air_due {
             // Charge only the new sheet for each retiring key. If the two
             // tables together are full, merge before deciding whether to wait.
             let staged = batch.iter().fold(store.staged_bytes, |bytes, (k, t)| {
                 bytes - store.staged.get(k).map_or(0, Tile::memory_bytes) + t.memory_bytes()
             });
-            if blocked
-                || (staged < store.staged_limit
-                    && staged + store.lock_state().pending_bytes < store.hard_limit)
+            if staged < store.staged_limit
+                && staged + store.lock_state().pending_bytes < store.hard_limit
             {
                 store.deferred_live |= moved || !batch.is_empty();
                 for (key, tile) in batch {
@@ -1207,10 +1367,35 @@ impl Atlas {
                 return;
             }
         }
-        let live = self.changed_slots(candidates);
-        let (frame, sheets, shapes) =
-            self.measure(&live, batch.iter().map(|(k, t)| (*k, t.difference())));
-        self.store.as_mut().expect("attached").deferred_live = false;
+        let mut live = self.changed_slots(candidates);
+        let (frame, sheets, shapes) = loop {
+            let (mut frame, sheets, shapes) =
+                self.measure(&live, batch.iter().map(|(k, t)| (*k, t.difference())));
+            if previews.is_empty() || frame.is_empty() {
+                break (frame, sheets, shapes);
+            }
+            let reads = self.defer_transfers(&mut frame, &previews, &batch);
+            let store = self.store.as_mut().expect("attached");
+            if reads.is_empty() || store.lock_state().error.is_some() {
+                break (frame, sheets, shapes);
+            }
+            // A writer barrier alone cannot drain these sheets. Resolve
+            // just the reads tying up staged bytes, then capture both sides.
+            store.warn_limit();
+            drop((frame, sheets, shapes));
+            if let Err(error) = self.arrive_keys(reads, Instant::now()) {
+                // The failed session still owns every incoming retirement.
+                self.store
+                    .as_ref()
+                    .expect("attached")
+                    .lock_state()
+                    .fail(error);
+            }
+            live = self.changed_live();
+            let store = self.store.as_ref().expect("attached");
+            previews.retain(|&k| !store.complete(k));
+        };
+        self.store.as_mut().expect("attached").deferred_live = !previews.is_empty();
         // The neighbour receiving a retiring tile's water can still
         // be live. Publish both sheets in the same root.
         self.publish(&live, batch.into_iter().collect(), frame, sheets, shapes);
@@ -1307,6 +1492,9 @@ impl Atlas {
         batch.reserve(live.len());
         for ((&i, archive), reliefs) in live.iter().zip(sheets).zip(shapes) {
             let t = &self.patches[i];
+            if !frame.contains_key(&t.key) {
+                continue;
+            }
             let fine = self.site.is_fine().then(|| {
                 Arc::new(FineBox {
                     baseline: t.baseline,
@@ -1342,15 +1530,24 @@ impl Atlas {
                     prints: self.imprints.capture(t.key),
                 },
             ));
+            self.store
+                .as_mut()
+                .expect("attached")
+                .captured
+                .insert(t.key, Revision::from(t));
         }
-        // Changes to physical tiles were captured above, including
-        // deletion of a last print. A boot can also leave a mark on bare
-        // rock. Store just those prints on their generated tile.
+        // A boot can leave a mark on generated ground. A new physical
+        // tile waiting for its donor also has no saved page yet. Keep its
+        // prints with the transfer instead of publishing them as bare scuffs.
         let store = self.store.as_mut().expect("attached");
         let scuffs: Vec<_> = self
             .imprints
             .dirty_tiles()
-            .filter(|&k| store.far.get(k).is_none() && store.complete(k))
+            .filter(|&k| {
+                store.far.get(k).is_none()
+                    && store.complete(k)
+                    && self.ids.get(&k).is_none_or(|&i| !self.patches[i].altered)
+            })
             .collect();
         for key in scuffs {
             frame.insert(key, Default::default());
@@ -1360,13 +1557,12 @@ impl Atlas {
         let clock = (store.clock != Some(now)
             && (store.clock.is_some()
                 || batch.iter().any(|(_, t)| t.prints.is_some())
-                || store.staged.values().any(|t| t.prints.is_some())))
+                || store
+                    .staged
+                    .iter()
+                    .any(|(k, t)| t.prints.is_some() && frame.contains_key(k))))
         .then_some(now);
         store.batch(batch, frame, clock);
-        for &i in live {
-            let t = &self.patches[i];
-            store.captured.insert(t.key, Revision::from(t));
-        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
