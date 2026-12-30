@@ -438,13 +438,14 @@
   26 crates/oxel-walker/src/effort.rs
  104 crates/oxel-walker/src/fall.rs
   84 crates/oxel-walker/src/footing.rs
-  28 crates/oxel-walker/src/gait.rs
-  65 crates/oxel-walker/src/limbs.rs
+  29 crates/oxel-walker/src/gait.rs
+  73 crates/oxel-walker/src/limbs.rs
   21 crates/oxel-walker/src/person.rs
   88 crates/oxel-walker/src/pose.rs
   79 crates/oxel-walker/src/skeleton.rs
   27 crates/oxel-walker/src/solid.rs
- 268 crates/oxel-walker/src/step.rs
+ 286 crates/oxel-walker/src/step.rs
+  30 crates/oxel-walker/src/step/prepare.rs
    3 crates/oxel-walker/src/stride/mod.rs
  434 crates/oxel-walker/src/stride/table.rs
  253 crates/oxel-walker/src/swim.rs
