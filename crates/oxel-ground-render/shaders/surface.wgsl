@@ -1119,8 +1119,12 @@ fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32, geo_var:f32, le
     w.soil=clamp(dot(areas,vec4f(1.))/max(1.-clamp(s.cover.z,0.,1.),1e-4),0.,1.);
     w.paved=clamp(s.cover.y,0.,1.);
     let open_sky=1.-cloud_shade(w.p);
-    w.sky_open=select(0.,open_sky*exp(-0.55*haze_towards_sun(w.p).x),open_sky>0.);
-    w.sun=select(0.,w.sky_open*unblocked_at(w.p,w.n,0.),w.sky_open>0.);
+    w.sky_open=0.;
+    w.sun=0.;
+    if open_sky>0. {
+        w.sky_open=open_sky*exp(-0.55*haze_towards_sun(w.p).x);
+        w.sun=w.sky_open*unblocked_at(w.p,w.n,0.);
+    }
     // Only the smooth part inherits the variation of the vertex normals.
     w.geo_var=geo_var*normal.w*normal.w;
     w.uv=s.clip.xy*frame.viewport.zw;
