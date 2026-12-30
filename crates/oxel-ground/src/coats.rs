@@ -317,7 +317,7 @@ impl Domain {
             ]));
             (lo, hi)
         };
-        let cols_overlap = |a: ([i128; 2], [i128; 2]), b: ([i128; 2], [i128; 2])| {
+        let cols_overlap = |a: Columns, b: Columns| {
             a.0[0] <= b.1[0] && b.0[0] <= a.1[0] && a.0[1] <= b.1[1] && b.0[1] <= a.1[1]
         };
         crate::workers::inside(|| {
@@ -348,7 +348,7 @@ impl Domain {
                 let (first_prep, rest_prep) = prepared.split_first().expect("nonempty items");
                 let (first_dip, rest_dips) = dips.split_first_mut().expect("nonempty items");
                 let mut opened = Vec::new();
-                let mut changed_cols: Vec<([i128; 2], [i128; 2])> = Vec::new();
+                let mut changed_cols: Vec<Columns> = Vec::new();
                 if let (Some(p), Some(d)) = (first_prep, first_dip.take()) {
                     let mut bed = Reach::with_opened(
                         map,
@@ -907,6 +907,9 @@ impl Crowd {
     }
 }
 
+/// Columns from the first corner to the second, both among them.
+type Columns = ([i128; 2], [i128; 2]);
+
 struct Reach<'a> {
     map: &'a mut Atlas,
     trace: &'a mut Diagnostics,
@@ -916,7 +919,7 @@ struct Reach<'a> {
     celsius: f32,
     batch: bool,
     opened: Vec<usize>,
-    changed_cols: Vec<([i128; 2], [i128; 2])>,
+    changed_cols: Vec<Columns>,
     leaf_cache: Cell<Option<(Key, Option<usize>)>>,
     coarse_cache: Cell<Option<(Key, Option<usize>)>>,
 }
@@ -953,7 +956,7 @@ impl<'a> Reach<'a> {
         origin: Location,
         celsius: f32,
         batch: bool,
-        (opened, changed_cols): (Vec<usize>, Vec<([i128; 2], [i128; 2])>),
+        (opened, changed_cols): (Vec<usize>, Vec<Columns>),
     ) -> Self {
         Self {
             map,
@@ -969,7 +972,7 @@ impl<'a> Reach<'a> {
             coarse_cache: Cell::new(None),
         }
     }
-    fn into_opened(self) -> (Vec<usize>, Vec<([i128; 2], [i128; 2])>) {
+    fn into_opened(self) -> (Vec<usize>, Vec<Columns>) {
         (self.opened, self.changed_cols)
     }
     fn record_changed(&mut self, place: Location, spot: crate::atlas::leaf::Spot) {

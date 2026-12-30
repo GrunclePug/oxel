@@ -1158,42 +1158,43 @@ fn saved_sleeping_coat_does_not_charge_fresh_water_after_load() {
     };
     let units0 = (0.040 * f64::from(surf.spots[s0 as usize].area) / surf.unit()).round() as u32;
     assert_eq!(coat.put(s0, Stuff::Water, units0, 1.), 0);
+    // How long it sleeps at a stretch depends on when it last looked at its water.
     let mut gone = Vec::new();
-    for _ in 0..300 {
+    let mut slept = 0.;
+    for _ in 0..1200 {
+        slept = if coat.is_calm(&calm, &air, dt) {
+            slept + dt
+        } else {
+            0.
+        };
         coat.step(&calm, &air, dt, &mut gone);
-        if coat.is_calm(&calm, &air, dt) {
+        if slept >= 0.5 {
             break;
         }
     }
-    assert!(
-        coat.is_calm(&calm, &air, dt),
-        "damp tile should enter calm sleep"
-    );
-    let mut slept_steps = 0usize;
-    for _ in 0..108 {
-        if !coat.is_calm(&calm, &air, dt) {
-            break;
-        }
-        coat.step(&calm, &air, dt, &mut gone);
-        slept_steps += 1;
-    }
-    assert!(
-        slept_steps >= 30,
-        "expected >= 0.5 s calm sleep (got {slept_steps} steps)"
-    );
+    assert!(slept >= 0.5, "it never slept for half a second");
     let bytes = oxel_coat::state::encode(&coat).expect("encode sleeping coat");
     let mut loaded = oxel_coat::state::decode(&bytes, surf.clone(), Base::PAINT).expect("decode");
     let fresh = (0.001 * f64::from(surf.spots[s1 as usize].area) / surf.unit()).round() as u32;
     assert_eq!(loaded.put(s1, Stuff::Water, fresh, 1.), 0);
-    let before = loaded.water(s1);
-    loaded.step(&calm, &air, dt, &mut gone);
-    let after = loaded.water(s1);
+    // The one that went on without a save got the same water after the same sleep.
+    assert_eq!(coat.put(s1, Stuff::Water, fresh, 1.), 0);
+    // A tile dries for all the time since it last looked. Take that time from the landing.
+    let step = surf.unit() / f64::from(surf.spots[s1 as usize].area);
+    let mut dries = |coat: &mut Coat| {
+        let full = coat.water(s1);
+        let frames = (1..=300).find(|_| {
+            coat.step(&calm, &air, dt, &mut gone);
+            coat.water(s1) < full
+        });
+        let frames = frames.expect("it dries within five seconds");
+        f64::from(full - coat.water(s1)) / step / f64::from(frames)
+    };
+    let [here, there] = [dries(&mut coat), dries(&mut loaded)];
+    println!("steps of water a frame: {here:.3} without a save, {there:.3} with one");
     assert!(
-        before - after < 0.05e-3,
-        "fresh water on loaded coat lost {:.3} g/m² in one 1/60 s step (before={:.3}, after={:.3})",
-        (before - after) * 1e3,
-        before * 1e3,
-        after * 1e3,
+        there < 1.1 * here,
+        "it dries {there:.3} steps a frame after a save, {here:.3} without one"
     );
 }
 

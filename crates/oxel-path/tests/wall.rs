@@ -2420,6 +2420,346 @@ fn half_res_reprojection_interpolates_staggered_rows_and_last_column() {
 }
 
 #[test]
+fn half_res_caster_change_uses_strongest_accepted_tap() {
+    let Some((device, queue)) = card() else {
+        return;
+    };
+    // Exact boundary from PR #140 round 2 P3: 64x32 (hsize 32x16), frame 11, pixel (8, 8)
+    // (half texel (4, 4)) moving by (0, 0.75) reprojects to (8.5, 7.75). Half row 3 (y < 8)
+    // belongs to another owner, so only (4, 4) contributes (weight 0.625). On frame 10,
+    // probe((4, 4), 10) = (6, 7) sees a dark caster while probe((4, 3), 10) = (7, 2) does not.
+    const W: u32 = 64;
+    const H: u32 = 32;
+    const ROW_BYTES: u32 = (W * 8).div_ceil(256) * 256;
+    let extent = Extent3d {
+        width: W,
+        height: H,
+        depth_or_array_layers: 1,
+    };
+    let mut paint = oxel_path::Surfaces::new(&device);
+    let mut cmd = device.create_command_encoder(&Default::default());
+    paint.prepare(&device, &mut cmd);
+
+    let make_blas = |z_max: f32| {
+        let verts: [[f32; 3]; 6] = [
+            [-2., 0.003, -2.],
+            [2., 0.003, -2.],
+            [2., 0.003, z_max],
+            [-2., 0.003, -2.],
+            [2., 0.003, z_max],
+            [-2., 0.003, z_max],
+        ];
+        let vb = device.create_buffer_init(&util::BufferInitDescriptor {
+            label: None,
+            usage: BufferUsages::BLAS_INPUT,
+            contents: bytemuck::cast_slice(&verts),
+        });
+        let desc = BlasTriangleGeometrySizeDescriptor {
+            vertex_format: VertexFormat::Float32x3,
+            vertex_count: verts.len() as u32,
+            index_format: None,
+            index_count: None,
+            flags: AccelerationStructureGeometryFlags::OPAQUE,
+        };
+        let blas = device.create_blas(
+            &CreateBlasDescriptor {
+                label: None,
+                flags: AccelerationStructureFlags::empty(),
+                update_mode: AccelerationStructureUpdateMode::Build,
+            },
+            BlasGeometrySizeDescriptors::Triangles {
+                descriptors: vec![desc.clone()],
+            },
+        );
+        (vb, desc, blas)
+    };
+    // Partial ceiling covers probe (6, 7) -> rep_pixel (13, 14) (z = +0.09375) while leaving
+    // (4, 4) -> rep_pixel (8, 8) (z = +0.46875) open to the sky.
+    let (vb_partial, desc_partial, blas_partial) = make_blas(0.20);
+    let (vb_full, desc_full, blas_full) = make_blas(2.0);
+    let mut tlas = device.create_tlas(&CreateTlasDescriptor {
+        label: None,
+        flags: AccelerationStructureFlags::empty(),
+        update_mode: AccelerationStructureUpdateMode::Build,
+        max_instances: 1,
+    });
+    let identity = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+    let entry_partial = BlasBuildEntry {
+        blas: &blas_partial,
+        geometry: BlasGeometries::TriangleGeometries(vec![BlasTriangleGeometry {
+            size: &desc_partial,
+            vertex_buffer: &vb_partial,
+            first_vertex: 0,
+            vertex_stride: 12,
+            index_buffer: None,
+            first_index: None,
+            transform_buffer: None,
+            transform_buffer_offset: None,
+        }]),
+    };
+    let entry_full = BlasBuildEntry {
+        blas: &blas_full,
+        geometry: BlasGeometries::TriangleGeometries(vec![BlasTriangleGeometry {
+            size: &desc_full,
+            vertex_buffer: &vb_full,
+            first_vertex: 0,
+            vertex_stride: 12,
+            index_buffer: None,
+            first_index: None,
+            transform_buffer: None,
+            transform_buffer_offset: None,
+        }]),
+    };
+    cmd.build_acceleration_structures([&entry_partial, &entry_full], [&tlas]);
+
+    let make_tex = |format, sample_count| {
+        device.create_texture(&TextureDescriptor {
+            label: None,
+            size: extent,
+            mip_level_count: 1,
+            sample_count,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    };
+    let depth = make_tex(TextureFormat::Depth32Float, 1).create_view(&Default::default());
+    let normals = make_tex(TextureFormat::Rgba16Float, 1).create_view(&Default::default());
+    let albedo = make_tex(TextureFormat::Rgba16Float, 1).create_view(&Default::default());
+    let motion = make_tex(TextureFormat::Rg32Float, 1).create_view(&Default::default());
+    let spare = make_tex(TextureFormat::Rgba16Float, 1).create_view(&Default::default());
+    let cov_c = make_tex(TextureFormat::Rgba16Float, 4).create_view(&Default::default());
+    let cov_z = make_tex(TextureFormat::Depth32Float, 4).create_view(&Default::default());
+    let output = make_tex(TextureFormat::Rgba16Float, 1);
+
+    let clear_tex = |cmd: &mut CommandEncoder, view: &TextureView, c: Color| {
+        drop(cmd.begin_render_pass(&RenderPassDescriptor {
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(c),
+                    store: StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        }));
+    };
+    clear_tex(&mut cmd, &albedo, Color::WHITE);
+    drop(cmd.begin_render_pass(&RenderPassDescriptor {
+        depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+            view: &depth,
+            depth_ops: Some(Operations {
+                load: LoadOp::Clear(0.5),
+                store: StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    }));
+    queue.submit([cmd.finish()]);
+
+    let materials = device.create_buffer_init(&util::BufferInitDescriptor {
+        label: None,
+        usage: BufferUsages::STORAGE,
+        contents: bytemuck::cast_slice(&[0_f32; 4]),
+    });
+    let mut bounce = Bounce::combined_half(
+        &device,
+        Scene {
+            instances: &tlas,
+            materials: &materials,
+            depth: &depth,
+            normals: &normals,
+            albedo: &albedo,
+        },
+        MATERIAL,
+        oxel_path::Guides {
+            motion: Some((&motion, [W, H])),
+            paint: &paint,
+            colour: &cov_c,
+            depth: &cov_z,
+        },
+        &spare,
+        None,
+    );
+    let tag1 = half::f16::from_bits(1024 + 2047).to_f32();
+    let tag2 = half::f16::from_bits(2048 + 2047).to_f32();
+    let make_owner_pipe = |cond: &str| {
+        let src = format!(
+            "
+            @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {{
+                return vec4f(vec2f(f32(i & 1u), f32(i >> 1u)) * 4. - 1., 0., 1.);
+            }}
+            @fragment fn fs(@builtin(position) xy: vec4f) -> @location(0) vec4f {{
+                let p = vec2i(xy.xy);
+                let tag = select({tag2:?}, {tag1:?}, {cond});
+                return vec4f(0., 1., 0.5, tag);
+            }}
+            "
+        );
+        let module = device.create_shader_module(ShaderModuleDescriptor {
+            label: None,
+            source: ShaderSource::Wgsl(src.into()),
+        });
+        device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: None,
+            layout: None,
+            vertex: VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                targets: &[Some(TextureFormat::Rgba16Float.into())],
+                compilation_options: Default::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let split_pipe = make_owner_pipe("p.y >= 8");
+    let iso_pipe = make_owner_pipe("p.x == 8 && p.y == 8");
+    let clip = [
+        [1., 0., 0., 0.],
+        [0., 0., 1., 0.],
+        [0., 1., 0., 0.],
+        [0., 0., 0.5, 1.],
+    ];
+    let inverse = [
+        [1., 0., 0., 0.],
+        [0., 0., 1., 0.],
+        [0., 1., 0., 0.],
+        [0., -0.5, 0., 1.],
+    ];
+    let colour = output.create_view(&Default::default());
+    for frame_i in 0..=11 {
+        let mut cmd = device.create_command_encoder(&Default::default());
+        if frame_i == 10 {
+            tlas[0] = Some(TlasInstance::new(&blas_partial, identity, 0, 255));
+            cmd.build_acceleration_structures([], [&tlas]);
+        } else if frame_i == 11 {
+            tlas[0] = Some(TlasInstance::new(&blas_full, identity, 0, 255));
+            cmd.build_acceleration_structures([], [&tlas]);
+        }
+        clear_tex(&mut cmd, &colour, Color::BLACK);
+        clear_tex(
+            &mut cmd,
+            &motion,
+            if frame_i == 11 {
+                Color {
+                    r: 0.,
+                    g: 0.75,
+                    b: 0.,
+                    a: 0.,
+                }
+            } else {
+                Color::TRANSPARENT
+            },
+        );
+        let guide = bounce.filter().unwrap().geometry();
+        {
+            let mut p = cmd.begin_render_pass(&RenderPassDescriptor {
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: guide,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::TRANSPARENT),
+                        store: StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            p.set_pipeline(if frame_i == 11 {
+                &iso_pipe
+            } else {
+                &split_pipe
+            });
+            p.draw(0..3, 0..1);
+        }
+        bounce.illuminate(oxel_path::Sources {
+            radius: 0.001,
+            clear: 1.,
+            ..Default::default()
+        });
+        let mut pass = bounce.filter().unwrap().begin(&mut cmd, &colour, None);
+        bounce.frame(
+            &queue,
+            &mut pass,
+            View {
+                clip,
+                inverse,
+                eye: [0., 2., 0.],
+                reach: 16.,
+                sun: [0., 1., 0.],
+                seed: 0,
+                direct: [0.; 3],
+                samples: 1,
+                diffuse: [std::f32::consts::PI; 3],
+                bias: 0.001,
+            },
+            oxel_path::Motion {
+                previous: Some(clip),
+                jitter: [0.; 2],
+                render_per_output: [1.; 2],
+            },
+        );
+        drop(pass);
+        for stage in bounce.filter().unwrap().stages(&colour) {
+            stage.draw(&mut cmd, None);
+        }
+        if frame_i == 11 {
+            let buf = device.create_buffer(&BufferDescriptor {
+                label: None,
+                size: u64::from(ROW_BYTES * H),
+                usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            cmd.copy_texture_to_buffer(
+                output.as_image_copy(),
+                TexelCopyBufferInfo {
+                    buffer: &buf,
+                    layout: TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(ROW_BYTES),
+                        rows_per_image: Some(H),
+                    },
+                },
+                extent,
+            );
+            queue.submit([cmd.finish()]);
+            buf.slice(..)
+                .map_async(MapMode::Read, |r| r.expect("read caster change"));
+            device.poll(PollType::wait_indefinitely()).expect("poll");
+            let mapped = buf.slice(..).get_mapped_range().expect("mapped");
+            let start = 8usize * ROW_BYTES as usize + 8usize * 8;
+            let got = half::f16::from_le_bytes([mapped[start], mapped[start + 1]]).to_f32();
+            // With changed_near queried at the strongest accepted tap (4, 4), reactive cap=4
+            // drops the accumulated white history to ~0.75 (3/4). Querying the rejected (4, 3)
+            // misses probe (6, 7), keeping cap=16 and leaving ~0.91 (10/11) stale light.
+            assert!(
+                (0.68..0.82).contains(&got),
+                "changed_near must query strongest accepted tap (4, 4) (~0.75), got {got:.4}"
+            );
+            return;
+        }
+        queue.submit([cmd.finish()]);
+    }
+    unreachable!()
+}
+
+#[test]
 fn pixels_beyond_reach_keep_loaded_colour_in_half_res() {
     let Some((device, queue)) = card() else {
         return;
