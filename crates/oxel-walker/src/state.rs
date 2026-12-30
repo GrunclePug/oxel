@@ -165,10 +165,14 @@ fn a_foot_cannot_point_past_the_last_deck() -> io::Result<()> {
         decode(&state::encode(
             *b"WALK",
             VERSION,
-            &(&p, p.mount, bad_launch)
+            &(&p, p.mount, bad_launch, 0.)
         )?)
         .is_err()
     );
+    // The same layout with what is allowed has to open, or none of these says anything.
+    let row = |swing: f64| state::encode(*b"WALK", VERSION, &(&p, p.mount, p.prep, swing));
+    assert!(decode(&row(0.)?).is_ok());
+    assert!(decode(&row(f64::NAN)?).is_err());
     p.mount = None;
     p.decks.clear();
     p.feet[0].deck = Some((0, [0.; 3]));
