@@ -38,6 +38,10 @@ impl Bits {
         self.0[i >> 6] |= 1 << (i & 63);
     }
     #[inline]
+    pub fn remove(&mut self, i: usize) {
+        self.0[i >> 6] &= !(1 << (i & 63));
+    }
+    #[inline]
     pub fn has(&self, i: usize) -> bool {
         self.0[i >> 6] >> (i & 63) & 1 != 0
     }
@@ -237,13 +241,17 @@ impl Grid {
         let whole = count.min(self.stride - at);
         Bits::run(at, whole).or(Bits::run(0, count - whole))
     }
-    /// The row of a place, if there is one.
+    /// The column or row of a place on the lattice, if there is one.
     #[inline]
-    pub fn row(&self, z: i128) -> Option<usize> {
-        let k = z - self.origin[1];
+    pub fn at_axis(&self, axis: usize, place: i128) -> Option<usize> {
+        let k = place - self.origin[axis];
         (0..self.stride as i128)
             .contains(&k)
-            .then(|| self.column(1, k as usize))
+            .then(|| self.column(axis, k as usize))
+    }
+    #[inline]
+    pub fn row(&self, z: i128) -> Option<usize> {
+        self.at_axis(1, z)
     }
     /// Where a place lies, by its column and its row.
     #[inline]
@@ -258,7 +266,9 @@ impl Grid {
     /// The cells that a change of one cell can reach from here, as the first and the
     /// last along both axes.
     pub fn cells(&self) -> [[i128; 2]; 2] {
-        let wide = 2 + ((support(self.finer, self.level + 1) / crate::CELL).ceil() as i128);
+        // A water normal at the edge of the grid reads the first
+        // column beyond its pool, up to eight fine cells away.
+        let wide = 8.max(2 + (support(self.finer, self.level + 1) / crate::CELL).ceil() as i128);
         let end = self.stride as i128 - 1;
         self.origin.map(|g| {
             [

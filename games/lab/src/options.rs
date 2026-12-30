@@ -95,7 +95,7 @@ pub struct Options {
     /// Local parking space. Omit to take the first available space.
     #[arg(long,value_parser=clap::value_parser!(u8).range(0..=7))]
     pub seat: Option<u8>,
-    /// divide, lake, grounds, snow, planet, hall
+    /// divide, lake, grounds, playground, snow, planet, hall
     #[arg(long,default_value=maps::MAPS[0].key,value_parser=parse_map)]
     pub map: &'static Map,
     /// Visual style. Every one can also be picked while driving.
@@ -105,7 +105,8 @@ pub struct Options {
     /// Where to begin. The lake has slip, beach, trees, bar, island, ford, meadow
     /// and pad, snow a place for each kind of it, and the hall one for each
     /// experiment. Divide has route, bog, coast, quarry, rollover and dam, and grounds
-    /// dirt, gravel, sand, wet-sand, mud and flooded. A wrong name lists them
+    /// dirt, gravel, sand, wet-sand, mud and flooded. Playground has sprint,
+    /// clearance, stairs, ramps, mount, balance and grip. A wrong name lists them
     #[arg(long, visible_alias = "site")]
     scenario: Option<String>,
     /// What to start in: pickup, person, crate, boat, skiff, wheel or flange, and on the

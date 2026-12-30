@@ -1267,7 +1267,18 @@ impl Dynamics {
             let inlet = sea.is_some();
             let mut wx = [0.; 16];
             let mut wz = [0.; 16];
-            if falling.rain_mps > 0. || falling.snowfall_mps > 0. {
+            // A named catchment takes the world rain once, even when
+            // the driver's storm overlaps it. A spring joins as liquid,
+            // with the same zero horizontal impulse as incident rain.
+            let supply = site.supply(tile.key);
+            let mut local = falling;
+            if let Some(spring) = supply {
+                local.rain_mps += spring;
+                if local.rain_mps > 0. || local.snowfall_mps > 0. {
+                    wx.fill(1.);
+                    wz.fill(1.);
+                }
+            } else if falling.rain_mps > 0. || falling.snowfall_mps > 0. {
                 let p = tile.point(0).relative_to(truck);
                 // Weather integrates over the actual fine area even when a
                 // coarse cut cell contains both a beach and a channel.
@@ -1275,13 +1286,21 @@ impl Dynamics {
                 storm_weights(p[0] - offset, crate::CELL, &mut wx);
                 storm_weights(p[2] - offset, crate::CELL, &mut wz);
             }
+            // An open, fully wetted cell takes the area mean, even in
+            // the tapered part of the storm. Cut banks and snow keep
+            // the finer footprint for infiltration and phase changes.
+            let mean = |weights: &[f64; SIDE], j: usize| {
+                let width = SIDE / n;
+                weights[j * width..(j + 1) * width].iter().sum::<f64>() / width as f64
+            };
             // Beyond the storm it is a day like any other.
             let precipitating = wx.iter().any(|&w| w > 0.) && wz.iter().any(|&w| w > 0.);
-            let forcing = if precipitating { falling } else { dry };
+            let forcing = if precipitating { local } else { dry };
             // At equilibrium the submerged fine pores are already full.
             // Unsaturated dry subcells in a restricted column cannot draw
             // down an adjacent pool. Warming, rain and changes still act.
             if (site.rests(tile.key) || weathered && !tile.wet)
+                && supply.is_none()
                 && !tile.altered
                 && !precipitating
                 && !inlet
@@ -1307,6 +1326,15 @@ impl Dynamics {
             let runs = |t: &Patch| {
                 t.awake > 0. || t.draining || t.jostled || t.received_drain || t.film.any()
             };
+            // Soil-free, snow-free tiles (level-invariant) can take liquid rain
+            // between exchange turns without decoupling infiltration or snow
+            // phase changes. Permeable ground and snow keep rain coupled with
+            // pores and heat on their quarter-second turn.
+            let liquid_only = precipitating
+                && forcing.snowfall_mps == 0.
+                && tile.data.iter().all(|c| {
+                    c.env.soil == [0.; 4] && c.env.snow_swe == 0. && c.env.snow_liquid == 0.
+                });
             let settled = steady
                 && !precipitating
                 && !runs(tile)
@@ -1318,6 +1346,8 @@ impl Dynamics {
                 tile.conducting && tile.conducts_at(forcing.time_s, dt)
             } else {
                 !steady
+                    || forcing.snowfall_mps > 0.
+                    || supply.is_some_and(|s| s > 0.) && !liquid_only
                     || inlet
                     || tile.jostled
                     || tile.pace.hurries
@@ -1327,10 +1357,9 @@ impl Dynamics {
             let due =
                 due || asks == Asks::All || asks == Asks::Still && settled && !tile.conducting;
             // Beside water that moves a wave may come in. That moves some of its own water.
-            let known = tile
-                .pace
-                .holds
-                .filter(|h| !due && !runs(tile) && (settled || !tile.runs || h.quiet));
+            let known = tile.pace.holds.filter(|h| {
+                !due && !liquid_only && !runs(tile) && (settled || !tile.runs || h.quiet)
+            });
             #[cfg(test)]
             let known = known.filter(|_| asks == Asks::Few);
             let waited = if due {
@@ -1349,7 +1378,8 @@ impl Dynamics {
             }
             if let Some(Holds { sums, .. }) = known {
                 [row.water, row.snow, row.sediment] = sums;
-                row.replan |= tile.rest_for(dt, precipitating);
+                let local_input = precipitating && (supply.is_some() || tile.pool.is_none());
+                row.replan |= tile.rest_for(dt, local_input);
                 tile.still += dt;
                 tile.coasts += dt;
                 row.active = !settled && (tile.thermal || tile.conducting);
@@ -1412,6 +1442,9 @@ impl Dynamics {
                 // and refreezing. Flat open water still advances in bulk.
                 let on_fine = tile.level > 0
                     && (precipitating
+                        && (forcing.snowfall_mps > 0.
+                            || e.water.depth <= FILM
+                            || e.pore_water < e.pore_capacity())
                         || e.snow_liquid > 0.
                         || e.snow_swe > 0.
                             && (e.water.depth > 0.
@@ -1440,41 +1473,53 @@ impl Dynamics {
                         continue;
                     }
                 }
-                if due && on_fine {
-                    changed |= tile.transform(i, |leaf, k| {
-                        let soak = leaf.env.soak;
-                        let mut f = forcing;
-                        let multiplier = wx[k % 16] * wz[k / 16];
-                        f.rain_mps *= multiplier;
-                        f.snowfall_mps *= multiplier;
-                        let boundary = stage.filter(|_| k % 16 == 15);
-                        let applied = advance_source(
-                            leaf,
-                            f,
-                            over,
-                            boundary,
-                            crate::CELL * crate::CELL,
-                            k,
-                            row,
-                            &soil,
-                        );
-                        seeps |= leaf.env.soak != soak;
-                        if applied {
-                            revised.mark(k);
-                        }
-                        applied
-                    });
-                } else if due {
-                    let mut f = forcing;
-                    if precipitating {
-                        f.rain_mps *= wx[i % 16] * wz[i / 16];
-                        f.snowfall_mps *= wx[i % 16] * wz[i / 16];
+                // Soil-free, snow-free tiles, snowfall and springs charge just
+                // this step; permeable or snowy ground couples accumulated rain
+                // with infiltration and heat across its quarter-second turn.
+                let at = |k: usize| {
+                    let share = if on_fine || n == SIDE {
+                        wx[k % SIDE] * wz[k / SIDE]
+                    } else {
+                        mean(&wx, k % n) * mean(&wz, k / n)
+                    };
+                    let per_tick =
+                        liquid_only || forcing.snowfall_mps > 0. || supply.is_some_and(|s| s > 0.);
+                    let weight = if per_tick { share * (dt / over) } else { share };
+                    Forcing {
+                        rain_mps: forcing.rain_mps * weight,
+                        snowfall_mps: forcing.snowfall_mps * weight,
+                        ..forcing
                     }
-                    let soak = tile.data[i].env.soak;
-                    let applied =
-                        advance_source(&mut tile.data[i], f, over, stage, area, i, row, &soil);
-                    seeps |= tile.data[i].env.soak != soak;
-                    if applied {
+                };
+                // Soil-free, snow-free tiles take liquid rain between exchange
+                // turns without disturbing infiltration or snow phase changes.
+                // Permeable ground and snow wait for `due` so rain stays
+                // coupled with pores and heat.
+                let mut apply = |c: &mut crate::ground::GroundCell, k, area, boundary| {
+                    let f = if precipitating { at(k) } else { forcing };
+                    if !due {
+                        let depth = f.rain_mps * dt;
+                        c.env.water_input(depth);
+                        row.weather += depth * area;
+                        row.shift = row.shift.max(depth);
+                        return depth > 0.;
+                    }
+                    let soak = c.env.soak;
+                    let applied = advance_source(c, f, over, boundary, area, k, row, &soil);
+                    seeps |= c.env.soak != soak;
+                    applied
+                };
+                if due || liquid_only {
+                    if on_fine {
+                        changed |= tile.transform(i, |leaf, k| {
+                            let boundary = stage.filter(|_| k % SIDE == SIDE - 1);
+                            let applied = apply(leaf, k, crate::CELL * crate::CELL, boundary);
+                            if applied {
+                                revised.mark(k);
+                            }
+                            applied
+                        });
+                    } else if apply(&mut tile.data[i], i, area, stage) {
                         changed = true;
                         revised.mark_block(i, tile.level);
                     }
@@ -1617,7 +1662,10 @@ impl Dynamics {
             // Where the water rests, frost and soil have changed its level by so much.
             if flows && tile.awake <= 0. {
                 tile.fell += row.shift;
-                if tile.fell > STRIKES * tile.far {
+                // A spring can flow over a bank long before its rise
+                // subtends a visible angle at a distant observer.
+                let scale = if supply.is_some() { 1. } else { tile.far };
+                if tile.fell > STRIKES * scale {
                     row.replan |= tile.rouse();
                 }
             }
@@ -1628,7 +1676,11 @@ impl Dynamics {
                 tile.awake = Patch::AWAKE;
                 tile.pace.stirs = stirs;
             }
-            row.replan |= tile.rest_for(dt, signal > 0. || creeps || precipitating || inlet);
+            // Rain on a level pool adds no current. Its accumulated
+            // rise wakes the faces above, just like a melt pulse. Keep
+            // moving fronts and local discharges on their normal clock.
+            let local_input = precipitating && (supply.is_some() || tile.pool.is_none());
+            row.replan |= tile.rest_for(dt, signal > 0. || creeps || local_input || inlet);
             if tile.awake > 0. || tile.thermal || tile.conducting || tile.draining {
                 row.active = true;
                 if !tile.near {

@@ -109,6 +109,34 @@ pub struct Well {
     pub volume: f64,
 }
 impl Well {
+    /// Amount below the lowest rim of an open well. At distances x, z
+    /// uphill from the low corner the depth is (height - ax - bz)+.
+    fn held(&self, up: DVec3) -> f64 {
+        if up.y <= 0. {
+            return 0.;
+        }
+        let h = self.rim - self.floor;
+        let area = 2. * self.half * (self.front - self.back);
+        let across = 2. * self.half * up.x.abs() / up.y;
+        let along = (self.front - self.back) * up.z.abs() / up.y;
+        let a = across.max(along);
+        let b = across.min(along);
+        let depth = if a + b <= h {
+            h - 0.5 * (a + b)
+        } else if b >= h {
+            h.powi(3) / (6. * a * b)
+        } else {
+            // Integrate triangular strips, clipping the few which span the floor.
+            (h * (h - b) + b * b / 3.) / (2. * a)
+                - if a < h {
+                    (h - a).powi(3) / (6. * a * b)
+                } else {
+                    0.
+                }
+        };
+        area * depth
+    }
+
     /// Centre of a level pool in the tilted rectangular well.
     pub fn centre(&self, body: &Body) -> DVec3 {
         let up = body.turn.inverse() * DVec3::Y;
@@ -830,7 +858,8 @@ impl Vessel {
                     self.exchange.taken.push((p, more));
                 }
             }
-            let deep = w.astern(body);
+            let mut pool = self.skiff.as_ref().map_or(*w, |s| s.pool(*w));
+            let deep = pool.astern(body);
             let foot = body.at + about(DVec3::new(0., w.floor, w.back));
             let head = foot.y + deep - level(foot);
             if deep > 0. && head > 0. {
@@ -841,10 +870,17 @@ impl Vessel {
             if w.volume > 1e-6 {
                 // A hull that leans holds less, and upside down nothing.
                 let holds = (turn * DVec3::Y).y.max(0.);
+                if self.skiff.is_some() {
+                    // Allow a gravity crossing time for excess water to spill.
+                    let excess = (w.volume - pool.held(turn.inverse() * DVec3::Y)).max(0.);
+                    let time = (2. * w.half / gravity).sqrt();
+                    w.volume -= excess * (h / time).min(1.);
+                }
                 w.volume = w
                     .volume
-                    .min(2. * w.half * (w.front - w.back) * (w.rim - w.floor) * holds);
-                let arm = about(w.centre(body));
+                    .min(2. * pool.half * (w.front - w.back) * (w.rim - w.floor) * holds);
+                pool.volume = w.volume;
+                let arm = about(pool.centre(body));
                 add(
                     &mut weight,
                     1.,

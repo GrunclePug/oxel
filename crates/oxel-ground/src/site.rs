@@ -16,6 +16,8 @@ pub struct Site {
     /// Asked once, see [`Geology::awake`] and [`Geology::inlet`].
     awake: Arc<[(Key, usize)]>,
     inlet: Option<Inlet>,
+    /// Authored supply in m/s. Some(0) receives precipitation alone.
+    supplies: Arc<crate::atlas::KeyMap<f64>>,
     /// The lowest and the highest corner of a closed box.
     walls: Option<[Location; 2]>,
     /// Whether all of the box has finer cells.
@@ -37,7 +39,17 @@ impl Site {
     pub fn new(geology: Arc<dyn Geology>) -> Self {
         let air_c = geology.temperature();
         assert!(air_c.is_finite(), "the air temperature is not finite");
-        let awake = geology.awake();
+        let mut awake = geology.awake();
+        let mut supplies = crate::atlas::KeyMap::default();
+        for c in geology.catchments() {
+            assert!(c.spring_m3_s.is_finite() && c.spring_m3_s >= 0.);
+            let rate = c.spring_m3_s / crate::atlas::TILE.powi(2);
+            assert!(
+                supplies.insert(c.tile, rate).is_none(),
+                "duplicate catchment tile"
+            );
+            awake.push((c.tile, 3));
+        }
         assert!(
             awake.iter().all(|(_, level)| *level < 4),
             "a tile starts with cells of more than 8 times 14 cm"
@@ -47,6 +59,7 @@ impl Site {
             awake: awake.into(),
             #[cfg(feature = "store")]
             beds: None,
+            supplies: Arc::new(supplies),
             repeated: geology.repeats().then(Default::default),
             inlet: geology.inlet(),
             geology,
@@ -118,6 +131,9 @@ impl Site {
     }
     pub fn awake(&self) -> &[(Key, usize)] {
         &self.awake
+    }
+    pub(crate) fn supply(&self, key: Key) -> Option<f64> {
+        self.supplies.get(&key).copied()
     }
     pub fn inlet(&self) -> Option<Inlet> {
         self.inlet

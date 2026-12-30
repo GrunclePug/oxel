@@ -530,6 +530,12 @@ pub(crate) struct Breaks {
     pub up: f64,
 }
 impl Breaks {
+    /// Start above the surface, ready to detect water entry.
+    pub fn dry() -> Self {
+        let mut b = Self::default();
+        b.entry.go([0.; 3], [0.; 2], 0., 0., 0., 0.);
+        b
+    }
     /// Go on into a new tick.
     pub fn next(self) -> Self {
         Self {

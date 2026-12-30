@@ -67,12 +67,17 @@ pub struct Workboat {
     pub flare: f64,
 }
 impl Workboat {
-    pub fn section(&self, z: f64) -> Section {
+    pub(crate) fn chine_half_width(&self, z: f64) -> f64 {
         let t = (z / self.length).clamp(0., 1.);
         let aft = 1. - (1. - self.stern) * (1. - t / 0.4).max(0.).powi(2);
         let x = ((t - self.shoulder) / (1. - self.shoulder)).clamp(0., 1.);
         let narrow = self.full + (1. - self.full) * (1. - x * x).max(0.).sqrt();
-        let half = (0.5 * self.beam * aft * narrow).max(1e-3);
+        (0.5 * self.beam * aft * narrow).max(1e-3)
+    }
+
+    pub fn section(&self, z: f64) -> Section {
+        let half = self.chine_half_width(z);
+        let t = (z / self.length).clamp(0., 1.);
         let [a, m, f] = self.deadrise;
         let angle = if t < 0.5 {
             a + (m - a) * t / 0.5

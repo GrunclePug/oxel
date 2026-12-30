@@ -691,6 +691,43 @@ fn whoever_looks_out_of_a_head_goes_on_doing_so_in_the_next_craft() {
     assert_eq!(d.game.desk.camera.range, 8.4);
 }
 #[test]
+fn the_wheel_zooms_both_ways_while_running() {
+    let wheel = |delta, modifiers| Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers,
+    };
+    for (shift, amount) in [(Key::ShiftLeft, 1.), (Key::ShiftRight, -1.)] {
+        let mut d = Driver::with(&["--map", "grounds", "--craft", "person"]);
+        let range = d.game.desk.camera.range;
+        // A sideways swipe is still being smoothed when the wheel turns.
+        d.input(vec![wheel(vec2(-2. * amount, 0.), Modifiers::NONE)]);
+        assert_eq!(range, d.game.desk.camera.range);
+        let delta = match shift {
+            Key::ShiftLeft => vec2(0., amount),
+            _ => vec2(amount, 0.),
+        };
+        d.input(vec![
+            Event::ModifiersChanged(Modifiers::SHIFT),
+            key(shift, shift, true, Modifiers::SHIFT),
+            key(Key::W, Key::W, true, Modifiers::SHIFT),
+            wheel(delta, Modifiers::SHIFT),
+        ]);
+        assert_eq!(d.advance().unwrap().throttle, 1.);
+        assert!(d.field.report.applied.unwrap().held.has(Key::ShiftLeft));
+        let now = d.game.desk.camera.range;
+        assert!((range - now) * f64::from(amount) > 0., "{range} to {now} m");
+        // Releasing the key must not swallow the rest of a smoothed notch.
+        d.input(vec![
+            key(shift, shift, false, Modifiers::NONE),
+            Event::ModifiersChanged(Modifiers::NONE),
+        ]);
+        assert!((now - d.game.desk.camera.range) * f64::from(amount) > 0.);
+    }
+}
+#[test]
 fn the_wheel_zooms_out_of_a_craft_and_back() {
     let mut d = Driver::new();
     let usual = d.game.desk.camera.fov;
@@ -1290,4 +1327,67 @@ fn both_pedals_work_at_once() {
     d.advance();
     let c = d.advance().unwrap();
     assert!(c.throttle == 1. && !c.handbrake && c.brake, "{c:?}");
+}
+
+#[test]
+fn telemetry_shows_frame_times_and_a_reset_on_small_screens() {
+    let mut d = Driver::on("grounds");
+    d.input(tap(Key::Tab));
+    for size in [SIZE, [1280, 720], [640, 400]] {
+        let labels = d.reads(vec![], size);
+        for name in [
+            "Reset", "Mean", "Median", "p95", "p99", "Worst", "Frame", "Step CPU", "Draw CPU",
+            "GPU",
+        ] {
+            assert!(
+                labels.iter().any(|s| s == name),
+                "missing {name} at {size:?}: {labels:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn telemetry_button_and_key_start_a_fresh_clock_without_resetting_the_world() {
+    use std::time::{Duration, Instant};
+    let mut d = Driver::on("grounds");
+    d.input(tap(Key::Tab));
+    let epoch = d.field.report.epoch;
+    for keyboard in [true, false] {
+        let t = &mut d.game.desk.timings;
+        let now = Instant::now();
+        for dt in [0, 33] {
+            t.present(
+                now + Duration::from_millis(dt),
+                Default::default(),
+                3.,
+                ("Draw", 3.),
+            );
+        }
+        assert_eq!(t.stats().frame_ms.samples, 1);
+        if keyboard {
+            d.input(tap(Key::F3));
+        } else {
+            let pos = texts(&mut d, SIZE)
+                .into_iter()
+                .find(|(s, _)| s == "Reset")
+                .unwrap()
+                .1
+                .center();
+            for pressed in [true, false] {
+                d.input(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: PointerButton::Primary,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+            }
+        }
+        assert_eq!(d.game.desk.timings.stats().frame_ms.samples, 0);
+        assert_eq!(d.field.report.epoch, epoch);
+        assert_eq!(d.hud.panel, Some(Panel::Telemetry));
+    }
 }

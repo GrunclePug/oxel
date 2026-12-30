@@ -77,3 +77,4 @@
    1 games/lab/src/craft/wheels/mod.rs
    2 games/lab/src/film/scenes.rs
    1 games/lab/src/hud/flight.rs
+   1 games/lab/src/maps/grounds/contact.rs

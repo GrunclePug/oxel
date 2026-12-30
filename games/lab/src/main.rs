@@ -23,6 +23,7 @@ use oxel_camera::sight;
 mod sound;
 mod stage;
 mod stamp;
+mod stats;
 mod trace;
 use oxel_vehicle_render::truck;
 mod tuning;

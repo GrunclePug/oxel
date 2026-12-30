@@ -56,6 +56,13 @@ impl Drawing {
         }))
     }
 
+    pub fn meter(&mut self) -> &mut oxel_ground_render::Meter {
+        match self {
+            Self::Near(near) => &mut near.first.meter,
+            Self::Full(stage) => &mut stage.renderer.meter,
+        }
+    }
+
     pub fn rest(&mut self) {
         match self {
             Self::Full(stage) => stage.rest(),
@@ -93,6 +100,7 @@ impl Drawing {
             if let Some(wood) = near.wood.take() {
                 stage.sow(gpu, wood);
             }
+            stage.renderer.meter = std::mem::take(&mut near.first.meter);
             *self = Self::Full(stage);
         }
         Ok(())
@@ -163,9 +171,6 @@ impl Drawing {
                 .draw(gpu, encoder, target, picture.scene.lens.size, picture);
         }
         if let Self::Full(stage) = self {
-            if options.session_log.is_some() {
-                stage.renderer.meter.record_cpu();
-            }
             stage.draw(gpu, encoder, target, desk, picture)?;
             stage.renderer.meter.end_cpu("finish");
         }

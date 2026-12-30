@@ -238,7 +238,7 @@ impl Menu {
     }
     /// Whether a key that went down is for the menu and not for the craft.
     pub(super) fn takes(&self, key: Key, writes: bool) -> bool {
-        let function = matches!(key, Key::F1 | Key::F2 | Key::Escape);
+        let function = matches!(key, Key::F1 | Key::F2 | Key::F3 | Key::Escape);
         let moves = matches!(
             key,
             Key::ArrowUp

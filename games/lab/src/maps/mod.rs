@@ -7,6 +7,7 @@ mod grounds;
 pub mod lake;
 pub(crate) mod lakeside;
 use oxel_server::grounds::noise;
+mod playground;
 mod shore;
 mod snow;
 mod strips;
@@ -424,6 +425,7 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             marks: |_| Vec::new(),
             things: |_| grounds::things(),
         },
+        playground::map(),
         Map {
             key: "snow",
             label: "Snowfield",

@@ -13,7 +13,7 @@
 //! car.rebuild(tuned.build());
 //! assert_eq!(car.power.make.size, 2. * fleet::rally().engine.size);
 //! ```
-use crate::build::{Axes, Axle, Bar, Build, Drives, Mount, Throttle, possible};
+use crate::build::{Axes, Axle, Bar, Build, Drives, Mount, Throttle, TreadDesign, possible};
 use oxel_burn::{
     gears::{Coupling, Gears},
     piston::{Make, rpm},
@@ -173,6 +173,7 @@ pub struct Tuning {
     gearbox: Gearbox,
     /// Of its body as it was made, kg.
     mass: f64,
+    air_down: bool,
 }
 impl Tuning {
     pub fn of(build: &Build) -> Self {
@@ -180,12 +181,16 @@ impl Tuning {
             engine: Engine::of(&build.engine, build.governed),
             gearbox: Gearbox::of(&build.gears),
             mass: build.body.mass,
+            air_down: false,
             build: build.clone(),
         }
     }
     /// The build as it is tuned now.
     pub fn build(&self) -> Arc<Build> {
         let mut build = self.build.clone();
+        if self.air_down {
+            crate::fleet::air_down(&mut build.mounts);
+        }
         build.engine = Arc::new(self.engine.make(&build.engine));
         build.gears = Arc::new(self.gearbox.make(&build.gears, self.engine.power));
         build.governed = self.engine.governed;
@@ -198,6 +203,18 @@ impl Part for Tuning {
     fn walk(&mut self, made: &Self, spec: &'static Spec, to: &mut Walk<'_>) {
         to.group("engine", |to| self.engine.walk(&made.engine, spec, to));
         to.group("gearbox", |to| self.gearbox.walk(&made.gearbox, spec, to));
+        if made
+            .build
+            .mounts
+            .iter()
+            .all(|m| m.tyre.design == TreadDesign::Cargo)
+        {
+            static AIR: Spec = Spec::new(
+                "air down for mud",
+                "Fit 0.5 bar tyres on all axles for slow travel on soft ground. Switch off to restore the pressure, stiffness and damping sliders.",
+            );
+            to.group(AIR.name, |to| self.air_down.walk(&made.air_down, &AIR, to));
+        }
         let (now, made) = (&mut self.build, &made.build);
         to.group("body", |to| now.body.walk(&made.body, spec, to));
         for (i, axle) in now.axles.iter_mut().enumerate() {

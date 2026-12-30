@@ -200,6 +200,11 @@ pub fn tyre_distance(axle: Vec3, point: Vec3) -> (f64, Vec3) {
 }
 
 impl Mould {
+    /// Radius of a sphere about the hub enclosing the whole tyre.
+    pub fn reach(&self) -> f64 {
+        self.tyre.radius.hypot(0.5 * self.tyre.width)
+    }
+
     /// Offset in metres from hub to unloaded rubber for an outward
     /// normal. The axle, normal and result are in the same orthogonal frame.
     pub fn support(&self, axle: Vec3, outward: Vec3) -> Vec3 {
@@ -1193,6 +1198,69 @@ impl<G: Ground> Ground for Pressed<'_, G> {
             ..bed
         }
     }
+}
+
+/// A rescue can precede the first gathering of bodies at the new place.
+/// Complete that placement on the first road step. An edge already under
+/// a wheel must not start out as spring energy available for rebound.
+pub(super) fn set_down(v: &mut Vehicle, g: &impl Road) {
+    if g.obstacles().is_none()
+        || v.velocity != [0.; 3]
+        || v.angular_velocity != [0.; 3]
+        || v.chassis_grounded
+        || !v.wheels.iter().all(|w| {
+            !w.grounded && w.omega == 0. && w.travel_rate == 0. && w.travel == w.mount.spring.stands
+        })
+    {
+        return;
+    }
+    let mut lift = 0_f64;
+    for (i, w) in v.wheels.iter().enumerate() {
+        solid_hits(v, i, 0., g, |hit| {
+            let depth = -hit.gap - w.mount.squeezed();
+            // Only faces under the hub can be ridden up. The tangent
+            // plane bounds the convex obstacle from above.
+            if depth > 0. && depth <= hit.n[1] * w.mount.tyre.radius {
+                lift = lift.max(depth / hit.n[1]);
+            }
+        });
+    }
+    v.position[1] += lift;
+}
+
+/// Convex pieces supply the supporting plane directly. Use the same two
+/// meridians as on the road, so the rubber gives and the metal cannot.
+pub(super) fn solid_hits(
+    v: &Vehicle,
+    i: usize,
+    travel: f64,
+    g: &impl Road,
+    mut send: impl FnMut(Hit),
+) {
+    let Some((origin, obstacles)) = g.obstacles() else {
+        return;
+    };
+    let w = &v.wheels[i];
+    let mould = &v.moulds[i];
+    let axle = rotate(v.orientation, w.local_axle());
+    obstacles.contacts(
+        origin.translated(w.position),
+        mould,
+        axle,
+        travel,
+        &mut |arm, n| {
+            let gap = |profile| dot(sub(shape(axle, n, profile), arm), n);
+            send(Hit {
+                wheel: Some(i),
+                bed: Surface::default(),
+                point: add(w.position, arm),
+                n,
+                f: unit_or(cross(axle, n), flat_forward(n)),
+                gap: gap(mould.rubber),
+                rim_gap: gap(mould.metal),
+            });
+        },
+    );
 }
 
 pub(super) fn wheel_hits(v: &Vehicle, i: usize, g: &impl Road) -> [Option<Hit>; 2] {

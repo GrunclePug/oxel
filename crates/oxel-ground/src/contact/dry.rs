@@ -165,6 +165,57 @@ mod tests {
     use oxel_vehicle::Road;
 
     #[test]
+    fn a_groove_and_a_lug_sweep_the_same_distance() {
+        for hz in [30, 60, 144] {
+            let mut world = crate::Domain::new_empty(crate::TestBed {
+                material: crate::Material::Sand,
+                depth: 0.6,
+                ..Default::default()
+            });
+            let bed = &mut world.bed;
+            bed.map.ensure([0, 0], 0);
+            let c = Contact {
+                wheel: Some(0),
+                point: [0.7, 0., 0.7],
+                normal: [0., 1., 0.],
+                forward: [0., 0., 1.],
+                width: 0.3,
+                length: 0.2,
+                hub_speed: 0.2,
+                normal_load: 100.,
+                target_sinkage: Some(0.),
+                dt: 1. / hz as f64,
+                ..Default::default()
+            };
+            let centre = bed.origin.translated(c.point);
+            let grid = bed.pitch_for(&c, centre, Coupling::direction(&c));
+            let keys = [grid.at(centre), add(grid.at(centre), 1, 0)];
+            let mut print = Print {
+                grid,
+                cells: Vec::new(),
+                reached: Vec::new(),
+            };
+            for step in 0..hz {
+                print.cells.clear();
+                for (i, key) in keys.into_iter().enumerate() {
+                    print.cells.push(Bearing {
+                        key,
+                        share: if i == step % 2 { 1. } else { 0. },
+                        area: grid.pitch().powi(2),
+                        ..Default::default()
+                    });
+                }
+                bed.press_print(c, Rolling::default(), None, Some(&mut print));
+            }
+            for key in keys {
+                let spot = bed.spot(key).unwrap();
+                let passes = bed.map.sheet(spot.sheet).data[spot.cell].layer.passes;
+                assert!((passes - 1.).abs() < 1e-12, "{hz} Hz: {passes}");
+            }
+        }
+    }
+
+    #[test]
     fn dry_guest_hull_and_tyre_share_a_patch_in_order() {
         let run = |batch: bool| {
             let mut world = crate::Domain::new_empty(crate::TestBed {

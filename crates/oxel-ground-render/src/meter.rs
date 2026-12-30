@@ -1,11 +1,12 @@
 //! Wall time on the processor and pass times on the graphics card, for measurements only.
+mod stream;
 use super::gpu::Gpu;
 use anyhow::{Context, Result};
 use std::time::Instant;
 use wgpu::*;
 
 /// Passes in one frame, at most.
-const SLOTS: u32 = 80;
+const SLOTS: u32 = 82;
 
 struct Queries {
     set: QuerySet,
@@ -17,6 +18,7 @@ struct Queries {
 #[derive(Default)]
 pub struct Meter {
     queries: Option<Queries>,
+    stream: Option<Box<stream::Stream>>,
     labels: Vec<&'static str>,
     mark: Option<Instant>,
     cpu: Vec<(&'static str, f64)>,
@@ -24,12 +26,15 @@ pub struct Meter {
 
 impl Meter {
     pub fn start(gpu: &Gpu) -> Result<Self> {
+        Self::with_capacity(gpu, 1)
+    }
+    fn with_capacity(gpu: &Gpu, frames: u32) -> Result<Self> {
         let device = &gpu.device;
         anyhow::ensure!(
             device.features().contains(Features::TIMESTAMP_QUERY),
             "this graphics card has no timestamp queries"
         );
-        let size = u64::from(2 * SLOTS) * 8;
+        let size = u64::from(2 * SLOTS * frames) * 8;
         let buffer = |label, usage| {
             device.create_buffer(&BufferDescriptor {
                 label: Some(label),
@@ -43,7 +48,7 @@ impl Meter {
                 set: device.create_query_set(&QuerySetDescriptor {
                     label: Some("Pass times"),
                     ty: QueryType::Timestamp,
-                    count: 2 * SLOTS,
+                    count: 2 * SLOTS * frames,
                 }),
                 resolved: buffer(
                     "Pass times",
@@ -85,10 +90,19 @@ impl Meter {
         &self.cpu
     }
     pub(crate) fn begin_frame(&mut self) {
-        self.labels.clear();
+        if self.stream.is_none() {
+            self.labels.clear();
+        }
     }
     /// The clock and the two slots for the times of the next pass.
     fn slots(&mut self, label: &'static str) -> Option<(&QuerySet, [Option<u32>; 2])> {
+        if self
+            .stream
+            .as_ref()
+            .is_some_and(|s| !s.active || !s.passes && (s.encoders || !self.labels.is_empty()))
+        {
+            return None;
+        }
         let queries = self.queries.as_ref()?;
         let at = 2 * self.labels.len() as u32;
         // One that is left out would make the frame look cheaper than it is.
@@ -97,9 +111,11 @@ impl Meter {
             "the meter has no room for {label}, raise SLOTS"
         );
         self.labels.push(label);
+        let at = at + self.stream.as_ref().map_or(0, |s| s.first);
         Some((&queries.set, [Some(at), Some(at + 1)]))
     }
-    pub(crate) fn pass(&mut self, label: &'static str) -> Option<RenderPassTimestampWrites<'_>> {
+    /// Timestamp an application render pass in the same frame as the terrain.
+    pub fn pass(&mut self, label: &'static str) -> Option<RenderPassTimestampWrites<'_>> {
         let (query_set, [begin, end]) = self.slots(label)?;
         Some(RenderPassTimestampWrites {
             query_set,
@@ -137,7 +153,8 @@ impl Meter {
     }
 
     pub(crate) fn end_frame(&self, cmd: &mut CommandEncoder) {
-        if let Some(q) = &self.queries
+        if self.stream.is_none()
+            && let Some(q) = &self.queries
             && !self.labels.is_empty()
         {
             let used = 2 * self.labels.len() as u32;

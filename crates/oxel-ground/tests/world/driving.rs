@@ -328,3 +328,235 @@ fn a_boot_with_no_measured_sinkage_still_presses_sand() {
     let rut = world.physics_cell([0, 0]).layer.rut;
     assert!(rut > 0., "no footprint under {load} N");
 }
+
+mod mud_trucks {
+    use super::*;
+    use oxel_ground::{Guest, VehicleControls};
+    use oxel_systems::ground::{Ground, Surface};
+    use oxel_vehicle::{Build, DrivingHelp, Road, TyreKind as RigTyre, Vehicle, fleet};
+    use std::sync::Arc;
+
+    fn aired_down() -> Arc<Build> {
+        use oxel_systems::params::{Order, Tuned, Value};
+        use oxel_vehicle::tuning::Tuning;
+
+        let mut tuned = Tuned::new(Tuning::of(&fleet::sixwheeler()));
+        let order = Order::Set("air down for mud".into(), Value::Switch(true));
+        assert!(order.obey(&mut tuned).is_empty());
+        tuned.build()
+    }
+
+    struct SampleRoad<'a>(&'a Domain);
+    impl Ground for SampleRoad<'_> {
+        fn sample(&self, x: f64, z: f64) -> Surface {
+            let s = self.0.sample(Location::new(x, 0., z));
+            Surface {
+                height: s.height,
+                normal: s.normal,
+                ..Default::default()
+            }
+        }
+    }
+    impl Road for SampleRoad<'_> {}
+
+    struct Rig {
+        origin: Location,
+        vehicle: Vehicle,
+        controls: VehicleControls,
+    }
+    impl Guest for Rig {
+        fn at(&self) -> Location {
+            self.origin.translated(self.vehicle.position)
+        }
+        fn first_wheel(&self) -> Option<usize> {
+            Some(self.vehicle.first)
+        }
+        fn supports(&self, hold: &mut dyn FnMut(Location)) {
+            for w in &self.vehicle.wheels {
+                hold(self.origin.translated(w.position));
+            }
+        }
+        fn meet(&mut self, _: &mut dyn Ground, _: Location, _: f64) {
+            unreachable!()
+        }
+        fn vehicle(&mut self, origin: Location) -> Option<(&mut Vehicle, VehicleControls)> {
+            self.vehicle.translate(self.origin.relative_to(origin));
+            self.origin = origin;
+            Some((&mut self.vehicle, self.controls))
+        }
+    }
+
+    fn drive(
+        build: Arc<Build>,
+        tyre: RigTyre,
+        grade: f64,
+        water: f64,
+        hz: u32,
+        z: f64,
+    ) -> (f64, f64) {
+        let dt = 1. / f64::from(hz);
+        let name = build.name;
+        let mut d = Domain::new_empty(TestBed {
+            grade,
+            water,
+            ..bed(Material::Mud, 0.8, 1.0)
+        });
+        let mut v = Vehicle {
+            first: 4,
+            ..Vehicle::new(build)
+        };
+        v = v.put(0., z, 0., &SampleRoad(&d));
+        let mut rig = Rig {
+            origin: Location::ZERO,
+            vehicle: v,
+            controls: VehicleControls {
+                brake: true,
+                four_wheel_drive: true,
+                low_gear: true,
+                diff_lock: true,
+                tyre,
+                help: DrivingHelp::Full,
+                ..Default::default()
+            },
+        };
+        for _ in 0..hz {
+            d.step_among(dt, Controls::default(), Some(rig.at()), &mut [&mut rig]);
+        }
+        let start = rig.at().relative_to(Location::ZERO)[2];
+        rig.controls.brake = false;
+        rig.controls.throttle = if water > 0. { 0.35 } else { 1. };
+        let seconds = if water > 0. { 3 } else { 8 };
+        let mut last = start;
+        for second in 0..seconds {
+            if second == seconds - 2 {
+                last = rig.at().relative_to(Location::ZERO)[2];
+            }
+            for _ in 0..hz {
+                d.step_among(dt, Controls::default(), Some(rig.at()), &mut [&mut rig]);
+            }
+        }
+        let end = rig.at().relative_to(Location::ZERO)[2];
+        let (distance, progress) = (end - start, end - last);
+        println!(
+            "{name} {tyre:?} z={z:.4} grade={grade} water={water} {hz} Hz: {distance:.3} m, last two seconds {progress:.3} m"
+        );
+        assert!(rig.vehicle.power.is_low());
+        assert!(!rig.vehicle.power.drowned());
+        (distance, progress)
+    }
+
+    // Judge bogging by progress over two seconds. A single sample of
+    // velocity catches the truck rocking against the lip of the rut.
+    fn check(
+        build: Arc<Build>,
+        tyre: RigTyre,
+        grade: f64,
+        water: f64,
+        distance: std::ops::Range<f64>,
+        progress: std::ops::Range<f64>,
+    ) {
+        let runs = [30, 60, 144].map(|hz| drive(build.clone(), tyre, grade, water, hz, 0.));
+        for (way, last) in runs {
+            assert!(
+                distance.contains(&way) && progress.contains(&last),
+                "{}: {runs:?}",
+                build.name
+            );
+            // When bogged, compare within one footprint. In motion,
+            // compare with the 60 Hz drive to five percent.
+            let tolerance = if last.abs() < 1. {
+                0.4
+            } else {
+                0.05 * runs[1].0
+            };
+            assert!(
+                (way - runs[1].0).abs() < tolerance,
+                "{}: {runs:?}",
+                build.name
+            );
+        }
+    }
+
+    #[test]
+    fn pickup_bogs_on_all_terrain_tyres() {
+        // The mud under it may still slide and take it along (#128), by a
+        // third of the way of the six-wheeler at most.
+        for hz in [30, 60, 144] {
+            let (way, last) = drive(fleet::pickup(), RigTyre::AllTerrain, 0.14, 0., hz, 0.);
+            assert!(
+                (-0.5..5.).contains(&way) && (-0.5..2.5).contains(&last),
+                "{hz} Hz: {way}, {last}"
+            );
+        }
+    }
+    #[test]
+    #[ignore = "GrunclePug/oxel#128: a bogged pickup rides on liquefied mud"]
+    fn a_bogged_pickup_agrees_across_rates() {
+        for z in [0., 1e-12, -0.0469, 0.0469] {
+            let ways = [30, 60, 144]
+                .map(|hz| drive(fleet::pickup(), RigTyre::AllTerrain, 0.14, 0., hz, z).0);
+            assert!(
+                ways.iter().all(|way| (way - ways[1]).abs() < 0.4),
+                "from {z}: {ways:?}"
+            );
+        }
+    }
+    #[test]
+    fn six_driven_wheels_pull_through_on_all_terrain_tyres() {
+        check(
+            aired_down(),
+            RigTyre::AllTerrain,
+            0.14,
+            0.,
+            14.0..20.,
+            5.0..10.,
+        );
+    }
+    #[test]
+    fn pickup_climbs_on_open_lugs() {
+        for hz in [30, 60, 144] {
+            let (way, last) = drive(fleet::pickup(), RigTyre::Mud, 0.14, 0., hz, 0.);
+            assert!(
+                (25.0..35.).contains(&way) && (9.0..16.).contains(&last),
+                "{hz} Hz: {way}, {last}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "GrunclePug/oxel#120: the pickup climbs less far at 30 Hz"]
+    fn pickup_lug_climb_agrees_across_rates() {
+        // The pickup sometimes spends seconds getting out of its first
+        // rut. Sample three evenly spaced positions within one cell.
+        let ways = [30, 60, 144].map(|hz| {
+            let mut distances = [-1., 0., 1.].map(|phase| {
+                let z = phase * oxel_ground::CELL / 3.;
+                let (way, last) = drive(fleet::pickup(), RigTyre::Mud, 0.14, 0., hz, z);
+                // Require the same minimum climb as the six-wheeler on
+                // all-terrain tyres, even for the slowest start.
+                assert!(
+                    (14.0..35.).contains(&way) && (5.0..16.).contains(&last),
+                    "{hz} Hz z={z}: {way}, {last}"
+                );
+                way
+            });
+            distances.sort_by(f64::total_cmp);
+            distances[1]
+        });
+        for way in ways {
+            assert!((way - ways[1]).abs() < 0.05 * ways[1], "{ways:?}");
+        }
+    }
+    #[test]
+    fn six_wheeler_climbs_on_open_lugs() {
+        check(aired_down(), RigTyre::Mud, 0.14, 0., 30.0..40., 11.0..18.);
+    }
+    #[test]
+    fn pickup_fords_flooded_mud() {
+        check(fleet::pickup(), RigTyre::Mud, 0., 0.55, 2.0..2.6, 1.5..2.5);
+    }
+    #[test]
+    fn six_wheeler_fords_flooded_mud() {
+        check(aired_down(), RigTyre::Mud, 0., 0.55, 4.1..5.1, 3.5..5.);
+    }
+}

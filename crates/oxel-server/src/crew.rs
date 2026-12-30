@@ -27,18 +27,36 @@ pub fn hip(s: &Skiff, i: usize) -> DVec3 {
     }
 }
 
+/// Where the hips clear the low rail, relative to the hull's centre.
+/// Follow the downward arc of the seat until the hands let go.
+pub fn overboard(hull: &oxel_boat::Pose, skiff: &Skiff, seat: DVec3) -> DVec3 {
+    let out = (hull.turn * DVec3::Y).with_y(0.).normalize_or(DVec3::X);
+    let local = seat - hull.centre;
+    let arm = hull.turn * local;
+    // Clear the local gunwale by half a hip width, still within reach of it.
+    let clearance = skiff.rail_at(1., seat.z).x + 0.12;
+    arm + out * (clearance - arm.dot(out)).max(0.)
+}
+
 /// Leave the boat on its low side with the speed of the seat.
 pub fn fall(who: &mut Person, boat: &Boat, seat: DVec3) {
     let hull = boat.pose();
     let out = (hull.turn * DVec3::Y).with_y(0.).normalize_or(DVec3::X);
     let arm = hull.turn * (seat - hull.centre);
-    // Leave with the speed of the seat, including the roll, clear of the side.
     let way = hull.velocity + hull.spin.cross(arm);
     let at = hull
         .at
-        .translated((arm + out * (1.1 - arm.dot(out)).max(0.)).to_array());
-    who.relocate(at, libm::atan2(-out.x, -out.z));
-    who.shove((who.mass() * way).to_array(), 0.);
+        .translated(overboard(&hull, boat.skiff().expect("skiff"), seat).to_array());
+    let yaw = libm::atan2(-out.x, -out.z);
+    let facing =
+        glam::DQuat::from_rotation_y(libm::atan2(out.x, out.z)) * glam::DQuat::from_rotation_x(1.4);
+    who.release(
+        at,
+        yaw,
+        way.to_array(),
+        facing.to_array(),
+        hull.spin.to_array(),
+    );
 }
 
 /// A swimmer can reach one rail and pull on it until they climb in.

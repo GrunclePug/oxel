@@ -373,13 +373,14 @@ mod tests {
         let t = &mut map.patches[k];
         for (i, c) in t.data.iter_mut().enumerate() {
             c.env.snow_swe = if i % SIDE < SIDE / 2 { 0.01 } else { 0. };
+            c.env.snow_temp_c = -2. - (i % 3) as f64;
             let w = &mut c.env.water;
             w.cargo[5] = 0.001;
             w.vx = 0.3;
             w.vz = -0.1;
         }
         let totals = |t: &Patch| {
-            let mut total = [0.; 5];
+            let mut total = [0.; 6];
             for c in &t.data {
                 let w = &c.env.water;
                 for (s, v) in total.iter_mut().zip([
@@ -388,6 +389,7 @@ mod tests {
                     w.depth * w.vz,
                     w.cargo[5],
                     c.env.snow_swe,
+                    c.env.snow_swe * c.env.snow_temp_c,
                 ]) {
                     *s += t.area() * v;
                 }
@@ -400,7 +402,7 @@ mod tests {
         map.activate_around(Location::ZERO);
         let t = &mut map.patches[k];
         assert_eq!(t.level, 3);
-        let close = |a: [f64; 5], b: [f64; 5]| {
+        let close = |a: [f64; 6], b: [f64; 6]| {
             for (x, y) in a.into_iter().zip(b) {
                 assert!((x - y).abs() < 1e-12, "{x} became {y}");
             }
@@ -412,6 +414,9 @@ mod tests {
             w.vx += 0.1;
             w.vz -= 0.2;
             w.cargo[5] += 0.002;
+            if c.env.snow_swe > 0. {
+                c.env.snow_temp_c -= 1.;
+            }
         }
         t.touch(2);
         let after = totals(t);

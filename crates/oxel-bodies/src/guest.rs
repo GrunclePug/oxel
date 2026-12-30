@@ -251,6 +251,8 @@ impl Guest {
                 let collider = if self.wheeled && piece.gives == oxel_systems::pieces::Gives::SHEET
                 {
                     collider.active_hooks(engine::ActiveHooks::MODIFY_SOLVER_CONTACTS)
+                } else if piece.gives == oxel_systems::pieces::Gives::TYRE {
+                    collider.active_hooks(engine::ActiveHooks::FILTER_CONTACT_PAIRS)
                 } else {
                     collider
                 };

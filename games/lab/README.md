@@ -57,7 +57,10 @@ Common controls:
 - `R` / `Shift+R`: recover craft / restart site; `P` / `.` / `M`: pause / step one tick / slow motion (Real, 1/4, 1/16)
 - `F2`, or `Ctrl+F` for its search: parameters, see below
 - `V` / `Tab` / `H` / `F1` / `Esc`: view mode / telemetry / toggle HUD / controls help / close panel and return to Drive
+- `F3` or **Reset** in Telemetry starts a fresh timing sample. The key also works with the panel closed.
 - `F11` / `Ctrl+Q`: borderless fullscreen / quit
+
+**Telemetry** (`Tab`) shows the last 120 frame intervals with a green mark for how much simulated time each one showed. If the marks fall behind the bars at normal speed, motion can stutter even at high frame rates. Scroll for world, visibility and wheel readings. [How the clocks and percentiles work](REPLAY.md#desktop-timings).
 
 Gamepad, beside keyboard and mouse. The names are those of an Xbox pad. `F1` shows what fits the craft you are in, and `src/pad.rs` holds the table:
 

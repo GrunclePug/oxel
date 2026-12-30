@@ -45,6 +45,20 @@ impl<V> Places<V> {
     pub fn contains_key(&self, key: &Key) -> bool {
         self.get(key).is_some()
     }
+    /// Small squares usually fit a single region. For a large one
+    /// walk only occupied regions, as for the list of visible tiles.
+    #[cfg(feature = "store")]
+    pub fn intersects(&self, lo: Key, hi: Key) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        if (0..2).all(|i| hi[i] - lo[i] < 4) {
+            return (lo[0]..=hi[0]).any(|x| (lo[1]..=hi[1]).any(|z| self.get(&[x, z]).is_some()));
+        }
+        let mut hit = false;
+        self.within(lo, hi, |_| hit = true);
+        hit
+    }
     /// Visit occupied tiles in a picture without sorting the whole archive.
     /// The caller sets bits, so the order of regions does not matter.
     pub fn within(&self, lo: Key, hi: Key, mut visit: impl FnMut(Key)) {

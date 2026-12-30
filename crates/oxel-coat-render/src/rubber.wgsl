@@ -39,28 +39,16 @@ fn rubber_point(a:Rubber,position:vec3f,arm:vec3f)->vec3f {
     let side=sign(position.x)*smoothstep(0.06,0.15,abs(position.x));
     let axle=rotate_frame(vec3f(1,0,0),a.orientation);
     let r=arm+axle*(side*0.25*min(stroke,max(swelling.x,swelling.y)));
-    // Preserve clearance for the second projection. Opposing walls can
-    // otherwise push back even when the vertex never reaches both.
-    let raw=-vec2f(dot(r,n),dot(r,m))-vec2f(a.contact.w,a.secondary.w);
-    let cut=max(vec2f(0.),raw);
     let p=r+a.offset.xyz;
     let ground=track_plane(p.xz);
-    // Project onto both contact planes in each order. Averaging prevents
-    // a sudden change of direction when the load ranking swaps in a rut.
-    let first=n*cut.x;
-    let other=m*cut.y;
-    let response=0.5*(first+m*max(0.,raw.y-dot(first,m))+
-                      other+n*max(0.,raw.x-dot(other,n)));
+    let response=tread_shift(r,a.contact,a.secondary);
     var shift=response;
     if ground.y>0. {
-        // The local face can tilt opposite to a support across a ridge.
-        // Bound lateral motion by both measured compression and the local
-        // penetration, then follow the receiving triangle in height.
-        let depth=max(0.,ground.w-p.y);
-        let lateral=response.xz*min(1.,min(depth,stroke)/max(length(response),1.e-8));
-        let end=track_plane(p.xz+lateral);
+        // A rigid edge can carry the tread above this triangle. The
+        // terrain can push it farther up, never back through the edge.
+        let end=track_plane(p.xz+response.xz);
         let height=select(ground.w,end.w,end.y>0.);
-        shift=vec3f(lateral.x,max(0.,height-p.y),lateral.y);
+        shift.y=max(response.y,height-p.y);
     }
     return r+shift*min(1.,stroke/max(length(shift),1e-8));
 }

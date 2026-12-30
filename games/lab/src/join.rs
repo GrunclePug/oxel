@@ -44,7 +44,7 @@ impl GroundView {
             };
             pending.insert(k, cell);
         }
-        self.cursor = world.visit_edits(self.cursor, |key, local| {
+        let mut cursor = world.visit_edits(self.cursor, |key, local| {
             let authoritative = self
                 .known
                 .get(&key)
@@ -54,7 +54,17 @@ impl GroundView {
                 pending.insert(key, authoritative);
             }
         });
-        world.replace_cells(&pending.into_iter().collect::<Vec<_>>())
+        let rows: Vec<_> = pending.into_iter().collect();
+        if !world.replace_cells(&rows) {
+            return false;
+        }
+        if !rows.is_empty() {
+            // Advance past our own authoritative writes so the next exchange does
+            // not rescan quiet tiles as if they were local predictions.
+            cursor = world.visit_edits(u64::MAX, |_, _| {});
+        }
+        self.cursor = cursor;
+        true
     }
 }
 
@@ -253,7 +263,7 @@ impl Game {
         } else {
             let rows: Vec<_> = self.ground.known.iter().map(|(&k, &v)| (k, v)).collect();
             ensure!(world.replace_cells(&rows), "bad ground on transfer");
-            self.ground.cursor = 0;
+            self.ground.cursor = world.visit_edits(u64::MAX, |_, _| {});
         }
         craft.place(world, self.target.pose.at, 0.);
         self.correct(world, craft, 0., 1.);
@@ -794,6 +804,160 @@ mod tests {
         assert!(remote.install(&mut world, vec![], area));
         assert_eq!(world.physics_cell(keys[0]), authoritative);
         assert_eq!(world.physics_cell(keys[1]), original);
+    }
+
+    #[test]
+    fn host_install_leaves_no_pending_prediction_scan() {
+        let mut world = Domain::new_empty(oxel_server::grounds::Grounds);
+        let mut remote = GroundView::default();
+        let keys = [[-162, 180], [-161, 180]];
+        let area = oxel_server::Window::new(Location::at_cell(-162, 180), [0; 32]);
+        let mut host = world.generated_cell(keys[0]);
+        host.layer.bed += 0.25;
+        host.sync();
+        let surface = oxel_server::Surface::between(&world.generated_cell(keys[0]), &host);
+        let expected = surface.unwrap().apply(world.generated_cell(keys[0]));
+        let original = world.generated_cell(keys[1]);
+
+        assert!(remote.install(&mut world, vec![(keys[0], surface)], area));
+        let mut visited = 0usize;
+        world.visit_edits(remote.cursor, |_, _| visited += 1);
+        assert_eq!(visited, 0, "host install must not arm a 256-cell rescan");
+
+        // An empty delta leaves the authoritative cell intact and scans nothing.
+        assert!(remote.install(&mut world, vec![], area));
+        assert_eq!(world.physics_cell(keys[0]), expected);
+        world.visit_edits(remote.cursor, |_, _| visited += 1);
+        assert_eq!(visited, 0);
+
+        // A real local prediction after the install still gets reverted on an empty delta,
+        // and reverting it does not arm another scan on the following exchange.
+        let mut local = original;
+        local.asphalt = 1.;
+        assert!(world.replace_cells(&keys.map(|k| (k, local))));
+        assert!(remote.install(&mut world, vec![], area));
+        assert_eq!(world.physics_cell(keys[0]), expected);
+        assert_eq!(world.physics_cell(keys[1]), original);
+        world.visit_edits(remote.cursor, |_, _| visited += 1);
+        assert_eq!(visited, 0);
+
+        // Window exit reverts evicted cells and leaves no pending scan; re-entry restores them.
+        let far = oxel_server::Window::new(Location::at_cell(-162 + 1024, 180), [0; 32]);
+        assert!(remote.install(&mut world, vec![], far));
+        assert_eq!(world.physics_cell(keys[0]), world.generated_cell(keys[0]));
+        world.visit_edits(remote.cursor, |_, _| visited += 1);
+        assert_eq!(visited, 0);
+
+        assert!(remote.install(&mut world, vec![(keys[0], surface)], area));
+        assert_eq!(world.physics_cell(keys[0]), expected);
+        world.visit_edits(remote.cursor, |_, _| visited += 1);
+        assert_eq!(visited, 0);
+    }
+
+    #[test]
+    fn moving_host_install_matches_unadvanced_cursor_and_avoids_rescans() {
+        fn old_install(
+            view: &mut GroundView,
+            world: &mut Domain,
+            changes: Vec<oxel_server::Cell>,
+            area: oxel_server::Window,
+        ) -> (bool, usize) {
+            let mut pending = std::collections::BTreeMap::new();
+            view.known.retain(|&k, _| {
+                if area.contains(oxel_server::tile(k)) {
+                    return true;
+                }
+                pending.insert(k, world.generated_cell(k));
+                false
+            });
+            for (k, p) in changes {
+                let base = world.generated_cell(k);
+                let cell = if let Some(p) = p {
+                    let c = p.apply(base);
+                    view.known.insert(k, c);
+                    c
+                } else {
+                    view.known.remove(&k);
+                    base
+                };
+                pending.insert(k, cell);
+            }
+            let mut visited = 0usize;
+            view.cursor = world.visit_edits(view.cursor, |key, local| {
+                visited += 1;
+                let authoritative = view
+                    .known
+                    .get(&key)
+                    .copied()
+                    .unwrap_or_else(|| world.generated_cell(key));
+                if authoritative != local {
+                    pending.insert(key, authoritative);
+                }
+            });
+            let ok = world.replace_cells(&pending.into_iter().collect::<Vec<_>>());
+            (ok, visited)
+        }
+
+        let mut old_world = Domain::new_empty(oxel_server::grounds::Grounds);
+        let mut new_world = Domain::new_empty(oxel_server::grounds::Grounds);
+        let mut old_view = GroundView::default();
+        let mut new_view = GroundView::default();
+        let (mut old_visits, mut new_visits) = (0usize, 0usize);
+        let (mut old_us, mut new_us) = (0u128, 0u128);
+
+        for step in 0..40_i128 {
+            let centre = Location::at_cell(step * 16, 0);
+            let area = oxel_server::Window::new(centre, [0; 32]);
+            let mut changes = Vec::new();
+            if step % 2 == 0 {
+                for dz in -2..=2 {
+                    let key = [step * 16 + 3, dz * 16 + 5];
+                    let mut c = old_world.generated_cell(key);
+                    c.layer.bed += 0.05;
+                    c.sync();
+                    let p = oxel_server::Surface::between(&old_world.generated_cell(key), &c);
+                    changes.push((key, p));
+                }
+            }
+            if step % 5 == 3 {
+                let pred_key = [step * 16 - 1, 2];
+                let mut pred = old_world.physics_cell(pred_key);
+                pred.asphalt = 1.;
+                assert!(old_world.replace_cells(&[(pred_key, pred)]));
+                assert!(new_world.replace_cells(&[(pred_key, pred)]));
+            }
+
+            let t0 = Instant::now();
+            let (ok_old, v_old) = old_install(&mut old_view, &mut old_world, changes.clone(), area);
+            old_us += t0.elapsed().as_micros();
+            old_visits += v_old;
+            assert!(ok_old);
+
+            new_world.visit_edits(new_view.cursor, |_, _| new_visits += 1);
+            let t1 = Instant::now();
+            let ok_new = new_view.install(&mut new_world, changes, area);
+            new_us += t1.elapsed().as_micros();
+            assert!(ok_new);
+
+            assert_eq!(old_view.known, new_view.known);
+            for &k in new_view.known.keys() {
+                assert_eq!(old_world.physics_cell(k), new_world.physics_cell(k));
+            }
+            if step % 5 == 3 {
+                let pred_key = [step * 16 - 1, 2];
+                assert_eq!(
+                    old_world.physics_cell(pred_key),
+                    new_world.physics_cell(pred_key)
+                );
+            }
+        }
+        eprintln!(
+            "join_cursor_bench old_visits={old_visits} new_visits={new_visits} old_us={old_us} new_us={new_us}"
+        );
+        assert!(
+            new_visits * 4 < old_visits,
+            "old={old_visits} new={new_visits}"
+        );
     }
 
     #[test]

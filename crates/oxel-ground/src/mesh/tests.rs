@@ -121,6 +121,35 @@ fn still(
     }
 }
 
+/// A cell centre that lies in both inner rings has the same ground,
+/// water and material. Neither ring needs a separate sample.
+#[test]
+fn a_centre_on_two_levels_is_read_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    let calls = AtomicUsize::default();
+    let land = still(1, |at| {
+        if at.cell == [24, -3] && at.local == [HALF_CELL, 0., HALF_CELL] {
+            calls.fetch_add(1, Relaxed);
+        }
+        TerrainSample {
+            height: at.cell[0] as f64,
+            ..TerrainSample::default()
+        }
+    });
+    let mut mesh = Mesh::default();
+    bring(Location::ZERO, 5., 2, &mut mesh, &land);
+    assert_eq!(mesh.cache.levels.len(), 2);
+    for level in &mesh.cache.levels {
+        let grid = level.grid();
+        let [x, z] = [24, -3].map(|c| c << (grid.finer - grid.level));
+        let tx = grid.column(0, (x - grid.origin[0]) as usize);
+        let tz = grid.row(z).unwrap();
+        assert!(level.rows[tz].known.has(tx));
+        assert_eq!(level.samples[tz * grid.stride + tx].height, 24.);
+    }
+    assert_eq!(calls.load(Relaxed), 1, "the same sample on both grids");
+}
+
 /// Another number for each place.
 fn noise(cell: [i128; 2], salt: i128) -> f64 {
     let mut x = (cell[0].wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -1329,4 +1358,108 @@ mod banks {
         }
         assert!((before.0 + 0.3).abs() < 1e-5 && before.1.abs() < 1e-5);
     }
+}
+
+/// The grid wraps beyond the pieces that can be drawn. A standing
+/// camera needs only their two neighbours for the thin-film front.
+/// In motion extra rows must fit the distance the camera advanced.
+#[test]
+fn a_new_strip_waits_until_the_view_approaches() {
+    let land = still(0, rough);
+    let mut mesh = Mesh::default();
+    let mut at = Location::at_cell(-4, 7);
+    for delta in [0, 2, 2, 4, 6, 2, 2, -4, -4, -8, 19, -82, 0] {
+        let previous: Vec<_> = mesh
+            .cache
+            .levels
+            .iter()
+            .map(|l| l.middle.unwrap())
+            .collect();
+        at = at.translated([CELL * delta as f64, 0., 0.]);
+        bring(at, 18., 1, &mut mesh, &land);
+        for (i, l) in mesh.cache.levels.iter().enumerate() {
+            let g = l.grid();
+            let [[x0, x1], [z0, z1]] = l
+                .pieces
+                .map(|[a, b]| [a * QUADS as i128 - 2, (b + 1) * QUADS as i128 + 2]);
+            let seen = g.span(x0, x1);
+            let mut extra = 0;
+            for (k, r) in l.rows.iter().enumerate() {
+                let z = g.origin[1] + g.along(1, k) as i128;
+                let now = if (z0..=z1).contains(&z) {
+                    seen
+                } else {
+                    Bits::default()
+                };
+                extra += r.fresh.without(now).count();
+            }
+            let advance = previous.get(i).map_or(0, |k| {
+                k[0].abs_diff(l.middle.unwrap()[0]).min(QUADS as u128) as usize
+            });
+            assert!(
+                extra <= advance * g.stride,
+                "level {i}, advance {advance} after {delta}, {extra} outside"
+            );
+        }
+        let mut cold = Mesh::default();
+        cold.cache.stands = Some((
+            mesh.anchor,
+            mesh.cache
+                .levels
+                .iter()
+                .map(|l| l.middle.unwrap())
+                .collect(),
+        ));
+        bring(at, 18., 1, &mut cold, &land);
+        assert!(mesh.shown() == cold.shown(), "the view after {delta}");
+    }
+}
+
+/// Moving the horizon changes the last grid. Near the observer the
+/// pitch is unchanged, so the land is read there only on an edit.
+#[test]
+fn a_larger_radius_keeps_its_inner_grids() {
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+    let serial = AtomicU64::new(1);
+    let calls = AtomicUsize::default();
+    let here = place(0, 3, -5);
+    let land = Made {
+        finer: 0,
+        now: None,
+        sample: |p| {
+            let mut s = rough(p);
+            if p == here {
+                calls.fetch_add(1, Relaxed);
+                s.height += serial.load(Relaxed) as f64;
+            }
+            s
+        },
+        stamp: |p: Location, r: f64| {
+            let [x, _, z] = here.relative_to(p);
+            if x.abs().max(z.abs()) <= r + 1e-9 {
+                serial.load(Relaxed)
+            } else {
+                1
+            }
+        },
+        project: plain,
+    };
+    let mut mesh = Mesh::default();
+    for radius in [20., 130., 50.] {
+        bring(Location::ZERO, radius, 1, &mut mesh, &land);
+        assert_eq!(calls.load(Relaxed), 1, "inner grid at {radius} m");
+    }
+    serial.store(2, Relaxed);
+    bring(Location::ZERO, 180., 1, &mut mesh, &land);
+    assert_eq!(calls.load(Relaxed), 2);
+    let mut fresh = Mesh::default();
+    bring(Location::ZERO, 180., 1, &mut fresh, &land);
+    assert!(mesh.pieces == fresh.pieces);
+    let same = |a: &Mesh, b: &Mesh| {
+        bytemuck::cast_slice::<_, u8>(&a.shown()) == bytemuck::cast_slice::<_, u8>(&b.shown())
+    };
+    assert!(
+        same(&mesh, &fresh),
+        "the changed row must follow the level switch"
+    );
 }

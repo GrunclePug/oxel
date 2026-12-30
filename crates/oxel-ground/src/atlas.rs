@@ -849,6 +849,15 @@ impl Patch {
         self.runs_on(epoch, edited);
     }
     fn runs_on(&mut self, epoch: u64, edited: CellMask) {
+        // The first alteration changes the pitch of every pool, even
+        // where the water itself stood still (see Patch::pool).
+        if !self.altered && self.level > 0 {
+            if self.shows.stamp == epoch {
+                self.shows.mark(epoch, CellMask::ALL);
+            } else {
+                self.unseen_water.1 = CellMask::ALL;
+            }
+        }
         self.stamp = epoch;
         self.unsent.extend(edited);
         self.news.extend(edited);
@@ -1225,8 +1234,13 @@ impl Atlas {
             _ if let Some(w) = weather => w.read(self, c, originals),
             Some(&k) => self.patches[k].fine(local(c)),
             None => {
-                let virgin = self.site.initial_with(c, originals);
-                return self.archived_cell(c, virgin, self.archived(key).as_deref());
+                let saved = self.archived(key);
+                if let Some(cell) = saved.as_ref().and_then(|a| a.exact_point(local(c))) {
+                    cell
+                } else {
+                    let virgin = self.site.initial_with(c, originals);
+                    return self.archived_cell(c, virgin, saved.as_deref());
+                }
             }
         };
         self.at_rest(key, s, weather.is_none())
@@ -2745,9 +2759,8 @@ impl Pyramid {
     fn note(&mut self, t: &Patch, change: Revision, last: u64) {
         // Most changes name their exact fine support. A skipped frame
         // or a change without it falls back to the whole-patch revision.
-        // Large cells are too coarse to tell apart in a mesh, and all of
-        // them change in most steps of a wave.
-        if let Some((prev, mask)) = change.source.filter(|(_, mask)| t.level < 2 && !mask.all()) {
+        // A solver cell at any pitch names every fine cell under it.
+        if let Some((prev, mask)) = change.source.filter(|(_, mask)| !mask.all()) {
             // A tile restored to its initial state needs no archive,
             // but its last revision is still part of the mesh history.
             let levels = &self.levels;
@@ -2764,13 +2777,9 @@ impl Pyramid {
                     bits &= bits - 1;
                 }
             }
-        } else if t.level < 2 {
+        } else if self.cells.get(&t.key).is_some() {
             // The memory stays, because the next change may be a small one.
-            if self.cells.get(&t.key).is_some() {
-                self.cells.at(t.key, || unreachable!()).fill(change.stamp);
-            }
-        } else {
-            self.cells.remove(&t.key);
+            self.cells.at(t.key, || unreachable!()).fill(change.stamp);
         }
         self.record(t.key, change.stamp);
     }

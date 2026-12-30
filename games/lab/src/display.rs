@@ -39,11 +39,22 @@ impl Display {
     pub fn paint(
         &mut self,
         gpu: &Gpu,
-        mut encoder: wgpu::CommandEncoder,
+        encoder: wgpu::CommandEncoder,
         view: &wgpu::TextureView,
         size: [u32; 2],
         out: FullOutput,
     ) {
+        self.paint_timed(gpu, encoder, view, size, out, None);
+    }
+    pub fn paint_timed(
+        &mut self,
+        gpu: &Gpu,
+        mut encoder: wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        size: [u32; 2],
+        out: FullOutput,
+        mut meter: Option<&mut oxel_ground_render::Meter>,
+    ) -> Duration {
         let FullOutput {
             shapes,
             pixels_per_point,
@@ -67,6 +78,9 @@ impl Display {
         {
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Instruments"),
+                timestamp_writes: meter
+                    .as_deref_mut()
+                    .and_then(|m| m.last_pass("Instruments")),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     resolve_target: None,
@@ -81,10 +95,16 @@ impl Display {
             self.renderer
                 .render(&mut pass.forget_lifetime(), &scene, &screen);
         }
-        gpu.queue
-            .submit(extra.into_iter().chain([encoder.finish()]));
+        if let Some(meter) = meter {
+            meter.end_live(&mut encoder);
+        }
+        let commands = extra.into_iter().chain([encoder.finish()]);
+        let before = std::time::Instant::now();
+        gpu.queue.submit(commands);
+        let submission = before.elapsed();
         for id in textures_delta.free.drain() {
             self.renderer.free_texture(&id);
         }
+        submission
     }
 }

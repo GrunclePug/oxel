@@ -50,7 +50,7 @@ pub fn desktop(game: &Game, frame: &Frame<'_, Field>, elapsed: f64) -> Value {
         "dynamic_tiles":diag.dynamic_tiles,"offscreen_tiles":diag.offscreen_tiles,
         "refreshed_cells":diag.refreshed_cells,"substeps":diag.substeps
     });
-    json!({
+    let mut row = json!({
         "map":frame.states[1].map.key,"site":d.site.key,
         "craft":d.craft.key,"driver":driver(game),"epoch":frame.states[1].epoch,"dt":elapsed,"steps":applied.len(),"behind":d.debt,
         "time":frame.time,"rate":frame.pace.rate,"step_ms":frame.pace.step_ms,
@@ -72,7 +72,17 @@ pub fn desktop(game: &Game, frame: &Frame<'_, Field>, elapsed: f64) -> Value {
         "tool":entry(TOOLS,d.brush.tool).key,
         "pressing":d.pressing&&game.cursor.is_some(),
         "tip":game.cursor.and_then(|p|frame.picture.mesh.height_at(p)).unwrap_or(0.)
-    })
+    });
+    row["simulated_ms"] = (frame.elapsed * 1000.).into();
+    row["blend"] = frame.blend.into();
+    row["jumped"] = frame.jumped.into();
+    row["step_cpu_ms"] = frame
+        .passed
+        .iter()
+        .filter(|r| r.applied.is_some())
+        .map(|r| r.step_cpu_ms)
+        .collect();
+    row
 }
 
 /// Where something looks from above, from Z towards X [rad].

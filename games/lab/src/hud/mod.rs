@@ -8,6 +8,7 @@ mod icons;
 mod opening;
 mod panels;
 mod parameters;
+mod timing;
 use crate::{
     craft::{Card, FLEET, Shown},
     drive::{DETAIL, Desk, MODES},
@@ -240,6 +241,7 @@ impl Hud {
         }
         ctx.set_fonts(fonts);
         ctx.set_visuals(egui::Visuals::dark());
+        Desk::bind_wheel(ctx);
         Self {
             panel: None,
             shown: None,

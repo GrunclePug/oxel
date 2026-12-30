@@ -127,6 +127,7 @@ impl State {
 }
 
 enum Work {
+    Attached,
     Dirty,
     Flush(mpsc::Sender<()>),
 }
@@ -217,18 +218,7 @@ impl Writer {
         let parent = self.db.head()?;
         let sources = ledger.supplies();
         let mut saved = Vec::with_capacity(dirty.len());
-        let room = ORIGINAL_BYTES - writing.bytes;
-        if dirty.len() > room / size_of::<[GroundCell; SIDE * SIDE]>() {
-            // Drop cold entries before admitting a new stretch of trail.
-            originals.retain(|k, base| {
-                if dirty.binary_search_by_key(k, |(key, _)| *key).is_ok() {
-                    true
-                } else {
-                    writing.bytes -= base.bytes();
-                    false
-                }
-            });
-        }
+        let mut pruned = false;
         for (key, tile) in dirty {
             if tile.archive.is_none() {
                 saved.push((address(*key), bands::scuff(tile)?));
@@ -240,6 +230,19 @@ impl Writer {
             }
             let base = bands::Original::new(&self.site.tile(*key));
             saved.push((address(*key), bands::encode(&base, tile)?));
+            // Compare actual compressed sizes. A long active batch can
+            // still leave plenty of room for the sleeping part of a trail.
+            if !pruned && writing.bytes + base.bytes() > ORIGINAL_BYTES {
+                pruned = true;
+                originals.retain(|k, cold| {
+                    if dirty.binary_search_by_key(k, |(key, _)| *key).is_ok() {
+                        true
+                    } else {
+                        writing.bytes -= cold.bytes();
+                        false
+                    }
+                });
+            }
             if writing.bytes + base.bytes() <= ORIGINAL_BYTES {
                 writing.bytes += base.bytes();
                 originals.insert(*key, Box::new(base));
@@ -313,6 +316,11 @@ impl Writer {
         while let Some(job) = next_work(&rx, after, &self.closing) {
             #[cfg(test)]
             let _gate = self.disk.lock().expect("disk gate");
+            if matches!(job, Work::Attached)
+                && let Err(error) = writing.space.idle(&self.db)
+            {
+                self.state.lock().expect("store lock").fail(error);
+            }
             // A signal covers all current dirty keys. Another change while
             // this snapshot is being written leaves its own signal behind.
             let (mut dirty, ledger, clock, air) = {
@@ -340,6 +348,7 @@ impl Writer {
                 );
                 let mut state = self.state.lock().expect("store lock");
                 if let Err(error) = result {
+                    after = None;
                     state.fail(error);
                 } else {
                     for (key, tile) in &dirty {
@@ -356,6 +365,11 @@ impl Writer {
             }
             if let Work::Flush(done) = job {
                 let _ = done.send(());
+            } else if after.is_some_and(|due| Instant::now() < due)
+                && !self.closing.load(Ordering::Relaxed)
+                && let Err(error) = writing.space.idle(&self.db)
+            {
+                self.state.lock().expect("store lock").fail(error);
             }
         }
     }
@@ -683,6 +697,41 @@ impl Atlas {
         self.store
             .as_ref()
             .is_some_and(|s| s.far.get(key).is_some())
+    }
+
+    /// Whether a mesh can get this square from the site and the
+    /// captured weather alone. The revision window can lose the last
+    /// edit of a sleeping tile. Look in the actual slot index instead.
+    pub(crate) fn generated(&self, at: Location, half_m: f64) -> bool {
+        let Some(store) = &self.store else {
+            return false;
+        };
+        if self.ids.contains_key(&tile(at.cell)) {
+            return false;
+        }
+        // Include neighbours for normals and for interpolation on
+        // centre lines, as well as the entire distant height integral.
+        let span = 1 + (half_m / CELL).ceil() as i128;
+        let [lo, hi] = [-span, span].map(|by| tile(at.cell.map(|v| v + by)));
+        let inside = |key: Key| (0..2).all(|i| (lo[i]..=hi[i]).contains(&key[i]));
+        let area = (hi[0] - lo[0] + 1) * (hi[1] - lo[1] + 1);
+        let occupied = if area <= (self.patches.len() + store.held.len()) as i128 {
+            (lo[0]..=hi[0]).any(|x| {
+                (lo[1]..=hi[1])
+                    .any(|z| self.ids.contains_key(&[x, z]) || store.held.contains_key(&[x, z]))
+            })
+        } else {
+            self.ids
+                .keys()
+                .chain(store.held.keys())
+                .copied()
+                .any(inside)
+        };
+        !occupied
+            && store.far.within(lo, hi).next().is_none()
+            && !self.dormant.intersects(lo, hi)
+            && !self.drifts.intersects(lo, hi)
+            && (self.weather.is_some() || !self.climate.intersects(lo, hi))
     }
 
     pub(crate) fn archived(&self, key: Key) -> Option<Arc<Archive>> {
@@ -1089,6 +1138,11 @@ impl crate::Domain {
         }
         // From here on the restored patches belong to this world.
         check_open(stop)?;
+        if store.writer.db.capacity().is_some() {
+            // The queue is still empty. The writer may now collect old
+            // roots, and its wake also covers any first edits that race it.
+            store.send(Work::Attached)?;
+        }
         // A slot may reopen with its original patches still in memory.
         map.site.beds.get_or_insert_with(Default::default);
         map.imprints.attach(store.clock, self.bed.trace.time);
@@ -1352,11 +1406,16 @@ fn a_long_trail_reuses_the_unchanged_start_of_each_tile() -> io::Result<()> {
             ([x, 0], tile)
         })
         .collect();
-    for round in 0..2 {
+    // The middle save omits sleeping tiles. At exit the last interval
+    // of heat brings them back into the batch.
+    for (round, group) in [&dirty[..], &dirty[256..], &dirty[..]]
+        .into_iter()
+        .enumerate()
+    {
         calls.store(0, Ordering::Relaxed);
         store
             .writer
-            .commit(&dirty, Default::default(), None, None, &mut writing)?;
+            .commit(group, Default::default(), None, None, &mut writing)?;
         let visits = calls.load(Ordering::Relaxed);
         if round == 0 {
             assert!(visits > 0);

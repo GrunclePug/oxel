@@ -30,13 +30,21 @@ impl Vehicle {
     /// Refuse the step *before* advancing any state if the plane cannot
     /// support the vehicle. The full solver then owns the entire interval.
     pub(super) fn far(&mut self, h: f64, input: Controls, road: &impl Road) -> Option<Reaction> {
+        if road.obstacles().is_some_and(|(origin, solids)| {
+            solids.near(
+                origin.translated(self.position),
+                self.build.reach() + h * self.speed(),
+            )
+        }) {
+            return None;
+        }
         let build = &self.build;
         let gravity = road.gravity();
         let forward = self.forward();
         let speed = dot(self.velocity, forward);
         // Locking one axle is an intentional skid. Keep the independent
         // rotors until the tread can actually roll again.
-        let mut hands = self.drives(input);
+        let hands = self.drives(input);
         let input = hands.controls;
         if input.handbrake && speed.abs() > contact::REST {
             return None;
@@ -50,12 +58,7 @@ impl Vehicle {
                 .filter(|a| a.pulls(input.four_wheel_drive))
                 .flat_map(|a| a.all())
         };
-        let limits_spin = input.help.traction(&build.aids)
-            && build.aids.limits_spin
-            && hands.controls.throttle != 0.;
-        if limits_spin {
-            hands = self.limit_spin(hands, driven());
-        }
+        let (hands, limits_spin) = self.loose_help(hands, driven());
         let rate = build.steering.rate * h;
         let bites = (h / build.aids.bites.max(h)).min(1.);
         let braking =
@@ -314,7 +317,8 @@ impl Vehicle {
                 rolling = plate.rolling + tyre.loss;
                 sink = plate.sinkage;
             }
-            let radius = (tyre.radius - load / tyre.stiffness).max(tyre.core);
+            // The tread crown fixes the shape, not the travel of the carcass.
+            let radius = tyre.radius - (load / tyre.stiffness).min(tyre.deepest());
             let pulls = a.pulls(input.four_wheel_drive);
             let rear = input.handbrake && a.first == rear_axle.first;
             let brake = if rear { 1. } else { braking };

@@ -6,7 +6,7 @@
   16 crates/oxel-boat/src/hull.rs
   45 crates/oxel-boat/src/limbs.rs
  420 crates/oxel-boat/src/look.rs
-  93 crates/oxel-boat/src/look/skiff.rs
+ 108 crates/oxel-boat/src/look/skiff.rs
   23 crates/oxel-boat/src/prop.rs
    4 crates/oxel-boat/src/race.rs
   12 crates/oxel-boat/src/shapes.rs
@@ -14,7 +14,7 @@
   20 crates/oxel-boat/src/solid.rs
    1 crates/oxel-boat/src/tow.rs
    3 crates/oxel-boat/src/tuning.rs
-  22 crates/oxel-boat/src/vessel.rs
+  25 crates/oxel-boat/src/vessel.rs
    5 crates/oxel-boat/src/waves.rs
   10 crates/oxel-bodies/src/bubble.rs
    5 crates/oxel-bodies/src/dig.rs
@@ -126,7 +126,7 @@
    1 crates/oxel-ground-render/src/shroud.rs
    4 crates/oxel-ground-render/src/sides.rs
   25 crates/oxel-ground-render/src/skylight.rs
-   1 crates/oxel-ground-render/src/solids.rs
+   2 crates/oxel-ground-render/src/solids.rs
   12 crates/oxel-ground-render/src/style.rs
   34 crates/oxel-ground-render/src/thrown.rs
   11 crates/oxel-ground-render/src/wakes.rs
@@ -407,7 +407,7 @@
  115 crates/oxel-vehicle/src/fleet/pickup.rs
  150 crates/oxel-vehicle/src/fleet/rally.rs
  146 crates/oxel-vehicle/src/fleet/sedan.rs
- 146 crates/oxel-vehicle/src/fleet/sixwheeler.rs
+ 147 crates/oxel-vehicle/src/fleet/sixwheeler.rs
   39 crates/oxel-vehicle/src/rigid/bed.rs
   10 crates/oxel-vehicle/src/rigid/contact.rs
    1 crates/oxel-vehicle/src/rigid/dynamics.rs
@@ -431,7 +431,7 @@
   10 crates/oxel-walker/src/draw/mod.rs
   26 crates/oxel-walker/src/draw/skin.rs
   26 crates/oxel-walker/src/effort.rs
- 103 crates/oxel-walker/src/fall.rs
+ 104 crates/oxel-walker/src/fall.rs
   84 crates/oxel-walker/src/footing.rs
   28 crates/oxel-walker/src/gait.rs
   65 crates/oxel-walker/src/limbs.rs
@@ -439,11 +439,11 @@
   88 crates/oxel-walker/src/pose.rs
   79 crates/oxel-walker/src/skeleton.rs
   22 crates/oxel-walker/src/solid.rs
- 260 crates/oxel-walker/src/step.rs
+ 262 crates/oxel-walker/src/step.rs
    3 crates/oxel-walker/src/stride/mod.rs
  434 crates/oxel-walker/src/stride/table.rs
  253 crates/oxel-walker/src/swim.rs
-  14 crates/oxel-walker/src/water.rs
+  17 crates/oxel-walker/src/water.rs
   21 crates/oxel-whitewater/src/air.rs
   11 crates/oxel-whitewater/src/block.rs
    1 crates/oxel-whitewater/src/carry.rs
@@ -458,9 +458,9 @@
    6 crates/oxel-whitewater/src/world.rs
   23 games/lab/src/craft/boat.rs
   46 games/lab/src/craft/boat/bail.rs
-   3 games/lab/src/craft/boat/crew.rs
+   4 games/lab/src/craft/boat/crew.rs
   21 games/lab/src/craft/boat/fleet.rs
-  54 games/lab/src/craft/boat/poses.rs
+  81 games/lab/src/craft/boat/poses.rs
    4 games/lab/src/craft/boat/trials.rs
    5 games/lab/src/craft/bolts.rs
    6 games/lab/src/craft/bumps.rs
@@ -496,15 +496,17 @@
  323 games/lab/src/hud/icons.rs
  159 games/lab/src/hud/mod.rs
   21 games/lab/src/hud/opening.rs
- 141 games/lab/src/hud/panels.rs
+ 138 games/lab/src/hud/panels.rs
  114 games/lab/src/hud/parameters.rs
    1 games/lab/src/join.rs
   58 games/lab/src/maps/bay.rs
   41 games/lab/src/maps/firs.rs
  208 games/lab/src/maps/grounds.rs
+  69 games/lab/src/maps/grounds/contact.rs
  380 games/lab/src/maps/lake.rs
  132 games/lab/src/maps/lakeside.rs
  147 games/lab/src/maps/mod.rs
+ 229 games/lab/src/maps/playground.rs
  149 games/lab/src/maps/ray_probe/bounds.rs
   47 games/lab/src/maps/ray_probe/sides.rs
   20 games/lab/src/maps/ray_probe/stream.rs

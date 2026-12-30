@@ -1099,6 +1099,14 @@ impl Archive {
     pub fn cells(&self) -> CellMask {
         self.cells
     }
+    /// A complete sheet supplies its own bed. A four-column preview
+    /// still needs the local height of the generated terrain.
+    pub(crate) fn exact_point(&self, i: usize) -> Option<GroundCell> {
+        let exact = self.exact.as_ref().filter(|e| e.data.len() == CELLS)?;
+        let mut cell = exact.data[i];
+        self.apply_track(&mut cell, i);
+        Some(cell)
+    }
     /// The cell `i` of this tile, from the generated one.
     pub fn point(&self, mut c: GroundCell, i: usize) -> GroundCell {
         self.lay(&mut c, i);

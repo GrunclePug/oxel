@@ -506,3 +506,279 @@ fn a_drive_and_its_saved_ground_read_like_new() {
     });
     eye.compare(&other, at, "another site");
 }
+
+/// A change in a 4 by 4 pool reaches four adjacent pools through
+/// the water normals. Ground normals only read one fine cell farther.
+#[test]
+fn a_changed_pool_reads_its_neighbours_only() {
+    let mut w = Domain::new_empty(|_: [f64; 2]| Column {
+        height: -1.,
+        water_level: Some(0.),
+        ..Column::default()
+    });
+    let mut eye = Watcher::new(2., 0);
+    let key = [-3, 1];
+    let at = Location::at_cell(key[0] * 16 + 6, key[1] * 16 + 6);
+    let i = w.bed.map.ensure(key, 2);
+    w.bed.map.patches[i].touch(w.bed.map.serial);
+    eye.look(&w, at);
+    let map = &mut w.bed.map;
+    map.serial += 1;
+    let t = &mut map.patches[i];
+    t.data[5].env.water.depth += 0.2;
+    t.touch_cell(map.serial, 5);
+    eye.look(&w, at);
+    let reads = eye.mesh.places_read();
+    assert_eq!(reads, 5 * 16 + 16 + 4 * 4, "one pool changed");
+    eye.compare(&w, at, "one pool");
+}
+
+/// At half a cell the slopes use four surrounding samples. On the
+/// centre lines the ground averages both slopes and the water looks ahead.
+#[test]
+fn the_half_cell_grid_reads_just_its_stencil() {
+    let mut w = Domain::new_empty(|_: [f64; 2]| Column {
+        height: -1.,
+        water_level: Some(0.),
+        ..Column::default()
+    });
+    let mut eye = Watcher::new(2., 2);
+    let at = Location::at_cell(-8, 24);
+    let i = w.bed.map.ensure([-1, 1], 0);
+    eye.look(&w, at);
+    let map = &mut w.bed.map;
+    map.serial += 1;
+    let t = &mut map.patches[i];
+    let local = crate::atlas::local(at.cell);
+    t.data[local].layer.bed += 0.12;
+    t.data[local].sync();
+    t.touch_cell(map.serial, local);
+    eye.look(&w, at);
+    assert_eq!(eye.mesh.places_read(), 21 + 17);
+    eye.compare(&w, at, "one fine cell");
+}
+
+/// A fine cell can set the normal at the centre of a wide pool on
+/// the next tile. Check both directions, including the half-cell grid.
+#[test]
+fn a_pool_reaches_across_a_change_of_pitch() {
+    let mut w = Domain::new_empty(|[x, z]: [f64; 2]| Column {
+        height: -1. + 0.02 * (x + z).sin(),
+        water_level: Some(0.),
+        ..Column::default()
+    });
+    let centre = Location::at_cell(8, 8);
+    let mut eye = Watcher::new(3., 2);
+    let seam = [[-1, 0], [0, 1], [1, 0], [0, -1]];
+    let map = &mut w.bed.map;
+    map.serial += 1;
+    for (key, level) in std::iter::once(([0, 0], 2)).chain(seam.into_iter().zip([0, 1, 2, 3])) {
+        let t = map.ensure(key, level);
+        map.patches[t].touch(map.serial);
+    }
+    eye.look(&w, centre);
+    for neighbour in seam {
+        for (key, direction) in [([0, 0], neighbour), (neighbour, neighbour.map(|x| -x))] {
+            let map = &mut w.bed.map;
+            map.serial += 1;
+            let t = &mut map.patches[map.ids[&key]];
+            let n = 16 >> t.level;
+            let [x, z] = direction.map(|d| match d {
+                -1 => 0,
+                1 => n - 1,
+                _ => n / 2,
+            });
+            let i = x + n * z;
+            t.data[i].env.water.depth += 0.07;
+            t.stir_cell(map.serial, i);
+            eye.compare(&w, centre, &format!("pool {key:?} at {x}, {z}"));
+        }
+    }
+}
+
+/// A full sheet from the store supplies its own ground. A preview with
+/// only four columns still needs the missing detail from the site.
+#[test]
+fn a_full_sheet_reads_without_new_ground() {
+    use crate::archive::Archive;
+    use crate::atlas::{Patch, local, tile};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let mut w = Domain::new_empty(move |[x, z]: [f64; 2]| {
+        count.fetch_add(1, Relaxed);
+        Column {
+            height: 0.1 * x + 0.01 * z,
+            ..Column::default()
+        }
+    });
+    let c = [-325, 488];
+    let map = &mut w.bed.map;
+    assert!(!map.ids.contains_key(&tile(c)));
+    let mut patch = Patch::new(tile(c), &map.site, 0);
+    patch.data[local(c)].layer.bed += 3.;
+    patch.data[local(c)].sync();
+    let own = patch.data[local(c)];
+    map.dormant.insert(tile(c), Archive::exact(&mut patch));
+    calls.store(0, Relaxed);
+    assert_eq!(map.full(c), own);
+    let look = crate::view::Look {
+        map,
+        weather: None,
+        originals: None,
+    };
+    assert_eq!(look.cover(c).bed, own.env.water.bed);
+    assert_eq!(
+        calls.load(Relaxed),
+        0,
+        "the full sheet already has this column"
+    );
+}
+
+/// The view is over bare ground, a long way from every loaded tile.
+/// Opening a world slot must not move its generation onto the step.
+#[cfg(feature = "store")]
+#[test]
+fn a_virgin_strip_can_wait_for_draw_in_a_saved_world() -> std::io::Result<()> {
+    use std::sync::{Arc, atomic::AtomicUsize};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let mut world = Domain::new_empty(move |[x, z]: [f64; 2]| {
+        count.fetch_add(1, Ordering::Relaxed);
+        Column {
+            height: 0.1 * (x + z).cos(),
+            ..Column::default()
+        }
+    });
+    let dir = tempfile::tempdir()?;
+    world.open_store(dir.path().join("drive"), 7, 42, 1)?;
+    let at = Location::at_cell(10_000, -20_000);
+    let mut mesh = Mesh::default();
+    calls.store(0, Ordering::Relaxed);
+    world.look(at, 8., 2, &mut mesh);
+    assert_eq!(calls.load(Ordering::Relaxed), 0, "no live rows here");
+    mesh.draw();
+    assert!(calls.load(Ordering::Relaxed) > 0);
+    let mut expected = Mesh::default();
+    world.mesh(at, 8., 2, &mut expected);
+    let moved = at.translated([5., 0., 0.]);
+    world.mesh(moved, 8., 2, &mut expected);
+    calls.store(0, Ordering::Relaxed);
+    world.look(moved, 8., 2, &mut mesh);
+    assert_eq!(calls.load(Ordering::Relaxed), 0, "a new strip on the right");
+
+    // The next step writes inside that strip before this view finishes.
+    let map = &mut world.bed.map;
+    map.serial += 1;
+    let c = [moved.cell[0] + 32, moved.cell[1]];
+    let i = map.ensure(crate::atlas::tile(c), 0);
+    let t = &mut map.patches[i];
+    let j = crate::atlas::local(c);
+    t.data[j].layer.bed += 0.4;
+    t.data[j].sync();
+    t.touch_cell(map.serial, j);
+    mesh.draw();
+    fn bytes(m: &Mesh) -> &[u8] {
+        bytemuck::cast_slice(&m.vertices)
+    }
+    assert!(bytes(&mesh) == bytes(&expected));
+    world.mesh(moved, 8., 2, &mut mesh);
+    assert!(
+        bytes(&mesh) != bytes(&expected),
+        "the following step shows the edit"
+    );
+    Ok(())
+}
+
+/// A reopened slot has no live revision for the excavation. The nearest
+/// ring sees its preview. Farther out the cut is between the sample
+/// points but still contributes to the integrated height.
+#[cfg(feature = "store")]
+#[test]
+fn a_saved_cut_survives_the_end_of_its_mesh_history() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("drive");
+    let new = || Domain::new_empty(|_: [f64; 2]| Column::default());
+    let key = [-53, 114];
+    let [x, z] = key.map(|v| v * 16);
+    {
+        let mut world = new();
+        world.open_store(&path, 7, 42, 1)?;
+        let map = &mut world.bed.map;
+        let i = map.ensure(key, 0);
+        let t = &mut map.patches[i];
+        let k = 16 * 5 + 7;
+        t.data[k].layer.bed -= 4.;
+        t.data[k].sync();
+        t.touch_cell(map.serial, k);
+        world.flush_store()?;
+        world.close_store()?;
+    }
+    let mut world = new();
+    world.open_store(&path, 7, 42, 1)?;
+    assert!(!world.bed.map.ids.contains_key(&key));
+    assert!(world.bed.map.stored(key));
+    let mut eye = Watcher::new(144., 0);
+    for away in [0, 16, 64, 256, 512, -256, 0] {
+        let at = Location::at_cell(x + away, z);
+        eye.compare(&world, at, &format!("reopened at {away}"));
+    }
+    Ok(())
+}
+
+/// The first movement in a coarse tile switches the water normals
+/// from fine cells to pools. Subsequent movements can use their masks.
+#[test]
+fn unreported_pool_neighbours_keep_the_right_slope() {
+    let mut w = Domain::new_empty(|[x, z]: [f64; 2]| Column {
+        height: -1.2 + 0.11 * (x + z).sin(),
+        water_level: Some(0.05 * (3. * x - 2. * z).sin()),
+        ..Column::default()
+    });
+    let mut eye = Watcher::new(5., 2);
+    let at = Location::at_cell(-8, 8);
+    for level in [2, 0, 3, 1] {
+        let map = &mut w.bed.map;
+        map.serial += 1;
+        let i = map.ensure([-1, 0], level);
+        eye.compare(&w, at, "before the wave");
+        for n in [0, 1, 5, 7, 2] {
+            let map = &mut w.bed.map;
+            map.serial += 1;
+            let t = &mut map.patches[i];
+            let j = n % t.data.len();
+            t.data[j].env.water.depth += 0.03;
+            t.stir_cell(map.serial, j);
+            eye.compare(&w, at, &format!("level {level} wave {j}"));
+        }
+    }
+}
+
+/// A pool at the outer edge of the mesh can look across the tile
+/// boundary, even when that boundary is outside the level's grid.
+#[test]
+fn a_wave_reaches_the_last_visible_pool() {
+    let mut w = Domain::new_empty(|_: [f64; 2]| Column {
+        height: -1.,
+        water_level: Some(0.),
+        ..Column::default()
+    });
+    let mut eye = Watcher::new(2., 0);
+    let at = Location::at_cell(-34, 8);
+    let map = &mut w.bed.map;
+    map.serial += 1;
+    let edge = map.ensure([-1, 0], 3);
+    map.patches[edge].touch(map.serial);
+    let next = map.ensure([0, 0], 0);
+    eye.compare(&w, at, "standing at the edge");
+    let map = &mut w.bed.map;
+    map.serial += 1;
+    let t = &mut map.patches[next];
+    let i = 8 * 16;
+    t.data[i].env.water.depth += 0.125;
+    t.stir_cell(map.serial, i);
+    eye.compare(&w, at, "a wave outside the rim");
+}

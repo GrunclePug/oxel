@@ -151,10 +151,15 @@ terrain. A host decides which roots its readers still need.
   written the latest pending version wins. An old acknowledgement can
   release only the revision it covered. A local slot groups automatic
   writes that start less than a second apart. An explicit flush or
-  orderly exit bypasses the wait. When closing, the writer combines
-  pending edits with the last live sheets. With room for twice the
-  projected file size it leaves history collection for the next visit.
-  A server keeps its own cadence.
+  orderly exit bypasses the wait. After a slot is accepted, the writer
+  checks for an uncollected root 64 revisions behind the head. In a file
+  of 128 MiB or more it looks back just two revisions on arrival. That
+  catches repeated visits that each write only at close. After a save,
+  with time left before the next, it can reclaim history again after
+  32 MiB of new objects. If the next change could fill a quarter of the
+  slot, it makes room sooner. On exit the writer combines pending edits with
+  the last live sheets and skips collection when twice the projected
+  size still fits. A server keeps its own cadence.
 - Open reads the step-8 prefix for each changed tile. The full sheets
   on the active rings and eight recent sheets are separate.
   `open_slot_until` can interrupt a startup scan or the reads for that

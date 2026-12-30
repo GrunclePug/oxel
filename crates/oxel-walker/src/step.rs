@@ -102,6 +102,8 @@ impl Person {
         let from = self.hip;
         self.washed = Default::default();
         self.breaks = self.breaks.map(Breaks::next);
+        self.body_entry = self.body_entry.next();
+        self.plunge = [0.; 3];
         self.ticks = self.ticks.wrapping_add(1);
         for k in 0..steps {
             let ahead = k as f64 * h;
@@ -194,22 +196,7 @@ impl Person {
     fn notice(&mut self, ground: &dyn Ground, dt: f64) {
         let [x, _, z] = self.hip;
         let s = ground.sample(x, z);
-        self.wet = if s.water_depth > 0. {
-            // Waves that come through lift and carry whoever is in the water.
-            let wave = ground.wave(x, z);
-            let depth = (s.water_depth + wave.height).max(0.);
-            Wet {
-                top: s.height + depth,
-                depth,
-                flow: [0, 1].map(|k| s.water_velocity[k] + wave.velocity[2 * k]),
-            }
-        } else {
-            Wet {
-                top: s.height,
-                depth: 0.,
-                flow: [0.; 2],
-            }
-        };
+        self.wet = water::surface(ground, &s, x, z);
         self.way.rough = if s.snow_depth > 0.004 { 0.3 } else { 0. };
         let deck = self
             .feet
@@ -1804,6 +1791,92 @@ impl Person {
                     &mut self.stirred
                 };
                 *gave = sub(*gave, [gone[0], 0., gone[2]]);
+            }
+        }
+        self.splash_down(ground, flow, dt);
+    }
+
+    fn splash_down(&mut self, ground: &mut dyn Ground, flow: Vec3, dt: f64) {
+        let body = self.body_entry;
+        if body.air > 0. {
+            let [at, velocity] = body.left.map(|v| scale(v, 1. / body.air));
+            ground.breathe(at, add(flow, scale(velocity, 0.5)), body.air, 0.);
+        }
+        if body.thrown > 0. {
+            let [mut at, _] = body.from.map(|v| scale(v, 1. / body.thrown));
+            at[1] = self.wet.top;
+            let (wide, up) = (body.wide / body.thrown, body.up / body.thrown);
+            let edge_len = 0.5 * PI * wide;
+            let each = 0.25 * body.thrown;
+            // A separate range from the two lips of each hand and foot.
+            for (k, out) in [X, Z, scale(X, -1.), scale(Z, -1.)].into_iter().enumerate() {
+                let along = cross(Y, out);
+                let lip = (2 * LIPS) | ((self.prints as u32) << 2) | k as u32;
+                let gone = ground.peel(&Jet {
+                    at: add(at, scale(out, wide)),
+                    edge: scale(along, edge_len),
+                    edge_velocity: flow,
+                    velocity: add(flow, scale(add(out, Y), up * FRAC_1_SQRT_2)),
+                    volume: each,
+                    thick: each / (edge_len * up * dt).max(1e-9),
+                    from: add(at, scale(out, 0.5 * wide)),
+                    across: scale(out, wide),
+                    dt,
+                    seed: self.ticks.wrapping_mul(0x9e37_79b9) ^ lip,
+                    lip,
+                    step: self.ticks,
+                    ..Jet::default()
+                });
+                self.stirred = sub(self.stirred, [gone[0], 0., gone[2]]);
+            }
+        }
+        let [impulse, energy, area] = self.plunge;
+        if impulse > 0. && self.wet.depth > 0.05 {
+            let radius = (area / PI).sqrt().clamp(0.25, 0.75);
+            if energy > 0. {
+                let at = [self.hip[0], self.wet.top, self.hip[2]];
+                ground.froth(
+                    at,
+                    at,
+                    radius,
+                    oxel_ground::foam::broken_under(
+                        energy,
+                        radius.min(self.wet.depth.max(0.1)),
+                        self.gravity,
+                    ),
+                );
+            }
+            if let Some(waves) = ground.waves() {
+                let cell = oxel_ground::swell::CELLS[0];
+                let loc = self.origin.translated([self.hip[0], 0., self.hip[2]]);
+                let [(cx, fx), (cz, fz)] = oxel_ground::swell::cell(loc);
+                let sigma = (0.5 * radius).max(cell);
+                const HALF: i128 = 3;
+                const SIDE: usize = (2 * HALF + 1) as usize;
+                let mut weights = [0.0_f64; SIDE * SIDE];
+                let mut sum = 0.0_f64;
+                for dz in -HALF..=HALF {
+                    for dx in -HALF..=HALF {
+                        let rx = (dx as f64 + 0.5 - fx) * cell;
+                        let rz = (dz as f64 + 0.5 - fz) * cell;
+                        let w = (-(rx * rx + rz * rz) / (2. * sigma * sigma)).exp();
+                        let idx = ((dz + HALF) as usize) * SIDE + ((dx + HALF) as usize);
+                        weights[idx] = w;
+                        sum += w;
+                    }
+                }
+                if sum > 0. {
+                    // Downward water-entry impulse J_y (N s) shifts surface velocity
+                    // potential by -J_y / (rho * cell^2) (Cauchy-Poisson / Kranzer & Keller 1959).
+                    let factor = -impulse / (water::WATER * cell * cell * sum);
+                    let cells: [[f32; 2]; SIDE * SIDE] = weights.map(|w| [0., (w * factor) as f32]);
+                    waves.give(&oxel_ground::swell::Gift {
+                        chart: loc.chart,
+                        corner: [cx - HALF, cz - HALF],
+                        size: [SIDE; 2],
+                        cells: &cells,
+                    });
+                }
             }
         }
     }

@@ -37,6 +37,7 @@ const STEP: f64 = 1. / 240.;
 
 /// What a bubble needs from the world for a step.
 pub(crate) struct Outside<'a, 'p> {
+    pub blocks: &'a mut crate::obstacles::Blocks,
     pub land: &'a mut Land,
     pub impacts: Option<&'a mut crate::impact::Impacts>,
     /// What the water did to the bodies since their last step, see [`Land::waves`].
@@ -375,6 +376,7 @@ impl Bubble {
     ) {
         let dt = out.over.dt();
         let mut visits = Vec::new();
+        let mut wheels = Vec::new();
         let mut pairs = crate::collision::Pairs::default();
         for (slot, guest) in guests.iter_mut() {
             let far = out
@@ -386,6 +388,15 @@ impl Bubble {
                 .last(slot)
                 .map(|b| &b[0])
                 .filter(|b| self.is_near(b.at, far));
+            if guest.wheeled
+                && let Some(body) = state
+            {
+                let [x, y, z, ..] = body.twist;
+                // Allow suspension travel beyond the stand-in and sweep the
+                // broad phase over the whole tick, including sleeping guests.
+                let reach = guest.size + out.motion.guest_margin + dt * norm([x, y, z]);
+                wheels.push((body.at.relative_to(self.origin), reach));
+            }
             // A wide guest may also reach a bubble without what it holds.
             let grips_here = grips
                 .get(&slot)
@@ -404,6 +415,17 @@ impl Bubble {
                 && let Some(body) = state
             {
                 pairs.enter(handle, slot, body.at);
+            }
+        }
+        if !wheels.is_empty() {
+            for &member in &self.members {
+                let body = self.body(entries, member);
+                if crate::obstacles::fixed(body) {
+                    for &handle in body.colliders() {
+                        out.blocks
+                            .take(self.origin, &self.world.colliders[handle], &wheels);
+                    }
+                }
             }
         }
         for (holder, held) in grips.iter_mut() {

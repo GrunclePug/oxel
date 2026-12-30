@@ -90,6 +90,24 @@ The new mesh goes straight to the generator.
 - `a_drive_and_its_saved_ground_read_like_new` follows a pickup,
   digs a hole, lets that tile sleep, wakes it, digs again, loads the first
   cut and takes the same mesh across new tiles and into another world.
+- `a_changed_pool_reads_its_neighbours_only` counts 80 water and 32
+  ground requests for a changed four-by-four pool.
+  `the_half_cell_grid_reads_just_its_stencil` counts 17 water and 21
+  ground requests for a fine cell. `a_pool_reaches_across_a_change_of_pitch`
+  and `unreported_pool_neighbours_keep_the_right_slope` check water
+  normals across seams and when a tile begins to move.
+  `a_wave_reaches_the_last_visible_pool` puts the changed water
+  outside the grid, within reach of its last pool.
+- `a_new_strip_waits_until_the_view_approaches` bounds the work outside
+  the visible pieces. `a_larger_radius_keeps_its_inner_grids` counts
+  samples when the horizon moves out.
+- `a_centre_on_two_levels_is_read_once` checks both copies of a shared
+  point and counts its samples. `a_full_sheet_reads_without_new_ground`
+  counts generator calls for an exact saved column and its surface.
+- With the store enabled, `a_virgin_strip_can_wait_for_draw_in_a_saved_world`
+  edits the new strip after the world has handed off the grid. Its vertices
+  must change only in the next view. `a_saved_cut_survives_the_end_of_its_mesh_history`
+  checks a cut at several distances after reopening its slot.
 
 # Hall guards
 
@@ -258,6 +276,7 @@ Run these with the simulation profile of nextest.
 | oxel-ground (store) | `a_display_revision_can_switch_layer_change_veil_or_leave`, `a_tile_recreated_between_views_has_no_old_rows`, `a_bad_update_leaves_the_last_good_picture_intact`, `a_remote_picture_never_reaches_ground_or_either_save` | Change one cover without the shape, switch layers, leave the tile, reject malformed changes and keep remote display out of the solver and both save formats. |
 | oxel-ground (store) | `fitted_sizes_have_distinct_bounded_castings` | Reuse a tread only at its fitted width and radius. Cycle more than twice the mounted tread limit, then request the first size again. |
 | oxel-server | `own_tracks_reach_the_predicted_rear_tyre`, `provisional_contacts_never_enter_the_world`, `a_numbered_sole_does_not_predict_a_rolling_strip` | At 60 km/h with 0, 50 and 100 ms round trips, a rear tyre must leave less than half a metre of daylight at 30, 60 and 144 Hz. Every received picture replaces provisional marks, checkpoint bytes stay identical and a shaped contact never rolls as a wheel. |
+| oxel-server | `both_drivers_find_their_tracks_on_return_and_restart` | Sample two real loopback players at 30, 60 and 144 Hz while dropping and delaying QUIC packets. Park one pickup and dig while its driver is away. After a live return and a fresh host with reversed arrival order, both players must recover the pit, both pickup identities and positions within 5 cm, and identical height and mark words on a trail tile per pickup. |
 | oxel-server | `two_views_recover_a_lost_page_ignore_a_late_page_and_return`, `a_stalled_connection_keeps_one_bounded_tile_and_serves_the_nearest_first`, `moving_views_converge_at_every_texel` (last one ignored) | Miss a whole page, reject delayed fragments, move the subscription away and back, then compare every print word and cover. The loopback proof follows eight seats in rain and dry weather through braking and a stationary target. |
 | oxel-systems | `signed_steps_round_trip_and_require_a_complete_stream` | Encode every signed residual from −8191 to 8191. Decode the extremes after a long run of zeros. Reject truncated packets, trailing bytes and a wrong endpoint. |
 | oxel-ground | `first_layer_keeps_every_mark_and_is_within_one_millimetre`, `fine_changes_apply_to_host_centres_after_a_cover_and_a_new_contact`, `a_noisy_tile_falls_back_to_bounded_dense_words` | Round and restore every packed height and mark. Apply detail after provisional paint and a change of cover. Reject short streams and bound even a tile of random words. |
@@ -271,12 +290,16 @@ Run these with the simulation profile of nextest.
 | oxel-ground (store) | `exact_words_and_bounded_masks`, `reject_unknown_truncated_or_ambiguous_print_rows` | Round-trip every 16-bit height and mark combination. Reject invalid masks, incomplete layers, duplicates, invalid times and unknown versions. |
 | oxel-ground (store) | `storage_of_a_metre_of_track`, `two_kilometres_of_tread_in_a_world_slot` (ignored, timed profile) | Compare sparse raw cells with packed bands over 36 m of fitted buggy and pickup tyres, boot soles and a pair of synthetic 600 mm tracks. Write a separate 2 km buggy trail with and without its print bands and compare file lengths. |
 | oxel-ground (store) | `successive_saves_compare_against_the_same_generated_ground` | Fill, drain and empty a cell. Read the published depth after each save. The writer must visit the generator only on the first edit. |
-| oxel-ground (store) | `a_long_trail_reuses_the_unchanged_start_of_each_tile`, `a_generated_comparison_keeps_every_bit_of_the_ground` | Saving 1,024 terrain tiles twice needs no second visit to the generator. Check each scalar, including signed zero, and the space for 1,600 Divide tiles. |
+| oxel-ground (store) | `a_long_trail_reuses_the_unchanged_start_of_each_tile`, `a_generated_comparison_keeps_every_bit_of_the_ground` | Save 1,024 terrain tiles, a subset, then the whole trail. Sleeping tiles still within the byte budget need no second visit to the generator. Check each scalar, including signed zero, and the space for 1,600 Divide tiles. |
 | oxel-ground (store) | `closing_and_explicit_saves_do_not_wait_for_the_slot_timer` | A flush covers all queued changes at once. Closing the channel with a pending edit still delivers that edit. Repeat the live quit check after driving for a minute on wet ground and reopening the slot. |
 | oxel-ground (store) | `a_wet_trail_releases_old_roots_before_the_next_large_allocation`, `pressure_releases_intermediate_ticks_before_the_first_64` | Bound old history by the bytes written as well as by file growth. Keep both the generated and the latest published ground. |
 | oxel-ground (store) | `closing_a_busy_slot_takes_the_last_snapshot_once`, `closing_a_busy_slot_leaves_optional_collection_for_next_time` | Close while an automatic save falls behind. Write the remaining edits together. Defer history collection only if doubling the estimated use fits. |
+| oxel-ground (store) | `a_recently_collected_slot_does_not_sweep_on_the_first_edit`, `short_visits_cannot_keep_every_old_root_alive` | Reopen a large slot with room to spare. Across 67 short visits, keep a cancellable preview intact, attach and queue the next change while the writer is stopped, then recover the last clock and reclaim old roots. |
+| oxel-ground (store) | `a_wet_drive_reclaims_history_in_the_pause_between_saves` | A 272 MiB slot doubled after 49 MiB of changes. Check retained roots on arrival and reclaim space after three 11 MiB saves. |
+| oxel-chunks (disk) | `a_crash_mid_collection_keeps_the_committed_world` | End a process after the first sync of history collection. Reopen the same slot, check its generated and latest roots and every changed byte, then collect again. |
 | oxel-lab | [Final blind trace](../games/lab/REPLAY.md) | On two copies of a long Divide drive, take a grid of probes across saved tracks at the edge of the active terrain. Run `--blind --frames 1 --store DIR` three times on each. The last record must agree on soil, height, ruts, water and pitch, even with reads still pending at frame zero. |
 | oxel-lab | `every_surface_has_motion_and_a_picture_test` | The solid floor writes motion, and its shadow fragment only writes depth. |
+| oxel-lab | `host_install_leaves_no_pending_prediction_scan`, `moving_host_install_matches_unadvanced_cursor_and_avoids_rescans` | Advancing the client edit cursor past its own host installation inspects zero cells on a following empty delta while still reverting subsequent local predictions and matching unadvanced installs across moving windows, exits, and re-entry. |
 
 # Quiet ground
 
@@ -302,6 +325,9 @@ Run these with the simulation profile of nextest.
 | oxel-burn | `a_sudden_load_releases_the_converter_before_the_engine_stalls` | When spinning tyres take hold under a limited pedal, the converter releases and the box finds first. |
 | oxel-vehicle | `braking_digs_with_the_square_of_skid_between_the_samples` | Through 74% skid, doubling skid on loose sand displaces four times as much soil under a road tyre. |
 | oxel-validation | `tyre/braked-to-a-stop-on-dry-sand` | Match drag and sinkage from light braking through the wedge a nearly locked tyre pushes at 94% skid (Smith and Turnage, table II). |
+| oxel-ground | `a_groove_and_a_lug_sweep_the_same_distance` | Alternating the load between tread blocks leaves one pass per patch length in both cells at 30, 60 and 144 Hz. |
+| oxel-ground | `a_trace_of_a_pass_does_not_remould_the_whole_bed` | A trace of rolled distance in a rut leaves friction near its fresh value. A full pass gives the same plate response as later passes. |
+| oxel-validation | `rates/drive-on-sand`, `tyre/passes-on-dry-sand` | Keep airborne sand and density within the step-rate bands while matching the loss of pull and towing resistance on return passes. |
 | oxel-ground | `a_nearly_locked_wheel_digs_itself_into_sand` | At 30, 60 and 144 Hz, match absolute depth at 94% skid in the same sand and under the same load as the braking rig. |
 | oxel-ground | `a_brake_digs_little_until_the_wheel_nearly_locks` | At 30, 60 and 144 Hz check actual skid within one point at 0 and 20%. Compare the highway tyre at 20, 45 and 71% skid with the measured extra sinkage at 94%. |
 | oxel-vehicle | `road_automatics_shift_earlier_for_keys_but_honour_a_full_trigger` | First upshift of the pickup, sedan and six-wheeler with both inputs. |
@@ -332,7 +358,17 @@ Run these with the simulation profile of nextest.
 | oxel-vehicle | `the_pedal_back_brakes_the_rear_axle_and_then_reverses` | On the move it holds the rear axle alone, and near a stand it is the reverse gear. |
 | oxel-vehicle | `an_engine_without_a_driver_stops_and_starts_again` | Every engine of the fleet runs down once nobody runs it, and starts within three seconds. |
 | oxel-lab | `the_wheel_zooms_out_of_a_craft_and_back` | One step beyond the whole field of view leaves the cab, and one nearer than the window goes in. |
+| oxel-lab | `the_wheel_zooms_both_ways_while_running`, `the_pad_zooms_both_ways_while_running` | With either Shift and W held, or with the running button and stick, zoom both ways. A sideways swipe alone leaves the camera where it is. |
 | oxel-lab | `both_pedals_work_at_once` | W with S is gas against the rear brake, and W with Space gas against all of them. |
+
+## On foot
+
+| Crate | Test | What it checks |
+| --- | --- | --- |
+| oxel-lab | `the_playground_opens_on_foot_at_every_station` | Every start is on foot, outside all the solids. All the models and their hulls load. Twelve boards can move. |
+| oxel-lab | `the_solids_agree_with_the_signs`, `the_stones_are_measured_from_centre_to_centre` | Clear width and headroom, even beside the signs. Six ramp angles and the 1.33 m spacing between staggered stones. |
+| oxel-lab | `the_run_ups_are_level_and_use_the_ground_on_the_sign` | Real soils before the ramps. |
+| oxel-lab | `a_walker_goes_up_over_a_landing_and_down_the_other_flight` | Climb and descend the garden stairs without falling. |
 
 ## Wind and water
 
@@ -346,6 +382,42 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 - `a_single_patch_at_the_side_reaches_both_ears` checks a single lateral source such as a brook or reeds. The far ear hears it and total power is preserved.
 - `the_first_gust_has_no_sharp_click` checks for a two-millisecond snap in the windward ear as the wind rises.
 - `a_wall_shelters_the_ear_but_its_own_body_does_not` checks a crossing, a miss and an endpoint inside a solid.
+
+### Water beyond the driver
+
+- In [catchment](../crates/oxel-ground/tests/catchment.rs),
+  `rain_reaches_an_unvisited_lake_before_the_player` compares the rise 2 km
+  away with two successive station readings. Reading twice and loading the
+  lake must each leave that total unchanged. `station_rain_spills_over_a_distant_sill`
+  checks that the rising lake wakes a dry receiver without a visit.
+  `a_live_spring_takes_each_station_reading_once` advances the sky twice
+  by half an hour between the normal staggered turns of the ground.
+  `a_light_shower_ends_before_the_next_weather_turn` checks station
+  rain below the usual 0.01 mm weather update threshold.
+- `a_one_tick_storm_delivers_its_whole_footprint` ends the storm before the
+  next quarter-second exchange on rock. Its volume is the rate times 729 m²
+  times the elapsed step. `rain_lies_evenly_on_a_slope_around_the_wheels` and
+  `a_tile_that_waits_for_its_turn_loses_nothing` guard that permeable soil and
+  snow keep rain coupled with infiltration and heat on their quarter-second
+  turn. `the_same_storm_has_one_volume_with_a_separate_camera` checks the moving
+  footprint across cameras through both rain and snow.
+  `a_level_pool_collects_a_tapered_shower_without_starting_a_wave` checks
+  the area integral over mixed pitches and the work of the face solver.
+- `a_lake_two_km_away_receives_rain_once_even_on_arrival` and
+  `a_spring_feeds_its_neighbour_before_a_player_arrives` count the external
+  supply at 30, 60 and 144 Hz. `a_spring_resumes_on_the_same_rows_after_a_save`
+  splits the interval across a checkpoint.
+- `pass_a_filled_lake_in_both_directions_at_300_metres_per_second` checks
+  every column for a level jump or an invented current through all four
+  pitches. `a_tile_gives_back_flow_load_and_ice_after_a_flood` also checks both
+  components of momentum, suspended sediment, ice and its cold content.
+- In [reach](../crates/oxel-ground/tests/reach.rs),
+  `a_steady_river_carries_silt_across_three_changes_of_pitch` checks
+  discharge along a periodic channel and follows a pulse of silt for one
+  circuit. `a_breach_one_km_from_the_gauge` (ignored, long) compares the
+  first 5 cm rise with an all-fine reference. The arrival tolerance is 10%
+  and the volume tolerance is 0.1%. Run with
+  `RAYON_NUM_THREADS=8 cargo test --profile play -p oxel-ground --test reach a_breach_one_km_from_the_gauge -- --ignored --nocapture`.
 
 ### Water leaving a vehicle
 
@@ -430,6 +502,10 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-lab | `the_wheel_zooms_out_of_a_craft_and_back` | One step beyond the whole field of view leaves the cab, and one nearer than the window goes in. |
 | oxel-lab | `both_pedals_work_at_once` | W with S is gas against the rear brake, and W with Space gas against all of them. |
 
+## Desktop frame times
+
+- `oxel-lab` → `telemetry_shows_frame_times_and_a_reset_on_small_screens` and `telemetry_button_and_key_start_a_fresh_clock_without_resetting_the_world` open the panel, click Reset and press F3.
+- `oxel-lab` → `telemetry_keeps_the_tail_across_graph_wraps_and_discards_late_answers_after_reset` and `telemetry_uses_strict_budgets_and_matches_only_the_same_picture` check uneven step counts, percentiles, 1% low, strict time limits and late GPU results. `oxel-ground-render` → `live_gpu_time_spans_overlapping_passes_and_ignores_the_tail` checks the card's span when passes overlap and the readback has space left.
 
 ## Animal calls
 
@@ -446,3 +522,46 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 - `felling_the_trees_removes_their_callers_but_leaves_the_grass` checks stable locations, grass cover and empty stands after felling.
 - `a_walker_hears_calls_above_the_weather_at_both_starting_points` measures half a minute on foot on the Lake and the Divide.
 - Set `OXEL_ANIMALS` to an existing directory and run the ignored `outdoor_scenes` test to save the stereo mixes, separate calls and event logs.
+
+### Loaded tyres at a distance
+
+- `distant_soft_tyres_carry_the_axle_load_past_the_crown` in `oxel-vehicle --test traffic` checks the rolling radius at 30, 60 and 144 Hz. The tyre used to stop compressing at the 30 mm tread crown even when the axle load called for 46 mm.
+
+### Low range in saturated mud
+
+- `cargo test -p oxel-vehicle --test traffic low_range_` compares the fuel used with the loose-ground throttle cut fitted and removed. Off, Some and Full must all let the tread clear with the reduction engaged. Full must still intervene in high range. `low_range_keeps_the_selected_countersteer` catches the throttle override accidentally switching off steering correction during a slide. Run both solvers at 30, 60 and 144 Hz.
+- `cargo test -p oxel-ground --test world mud_trucks -- --nocapture` puts both trucks on 0.8 m of saturated mud with all axles driven and locked. They wait one second on the brakes in low range with full help. On a 14% grade they get eight seconds at full throttle. With all-terrain tyres only the six-wheeler should climb. Fit open mud treads and both should climb. On the flat they get three seconds at 35% throttle on mud tyres under 0.55 m of standing water. Each drive starts on a fresh bed. Compare distances at 30 and 144 Hz with 60 Hz to 5% while moving, with the two pickup exceptions below. Measure the last two seconds separately to catch a truck that starts well and then stalls.
+- Turn on **air down for mud** in the six-wheeler’s tuning menu. Switch it off for the road. `airing_down_preserves_the_road_setup` checks all six tyres and restores a custom front pressure. The [6×6 technical sheet](https://www.scribd.com/document/428708740/Mercedes-G63-6x6) gives 0.5 bar on sand, 1.8 bar on road and a 1 m ford. [Ford](https://media.ford.com/content/dam/fordmedia/img/Ranger-e-Brochure-Ford%20Middle%20East%20Q1%202020.pdf#page=7) quotes 0.8 m at 7 km/h for the high-riding pickup. Its [off-road guide](https://www.me.ford.com/en/bhr/ownersite/discover-your-ford/everest/get-up-and-go-off-roading/) describes airing down and allowing slip to clear mud. The pressure in mud, spring rate and grade are simulation estimates. The ford ratings describe water over firm footing.
+- [Known gap #128](https://github.com/GrunclePug/oxel/issues/128). The bogged pickup rides 1.2 to 3.2 m on mud that its wheels liquefy, and how far depends on rounding. The ordinary check only asks that it makes no real headway. Run `cargo test -p oxel-ground --test world a_bogged_pickup_agrees_across_rates -- --ignored --nocapture` for the outstanding comparison within 0.4 m.
+- [Known gap #120](https://github.com/GrunclePug/oxel/issues/120). The pickup climbs on mud tyres at every rate. Its median distance from three starts spaced one third of a cell apart was 22.90, 26.76 and 26.77 m at 30, 60 and 144 Hz. Swept-area pass counting gave 22.68, 26.61 and 26.42 m. The ordinary check requires sustained progress at each rate. Run `cargo test -p oxel-ground --test world pickup_lug_climb_agrees_across_rates -- --ignored --nocapture` for the outstanding 5% comparison.
+
+# Wheels on hard edges and wheel stops
+
+[Grounds contact runs](../games/lab/src/maps/grounds/contact.rs) use the game's
+moving bodies and terrain together, with the engine stopped. The tests measure
+height and vertical speed at the centre of mass, pitch and roll about the body
+axes, energy balance across suspension, deformed rubber and spinning wheels,
+and independent tyre/rim clearance against the authored concrete profile.
+
+- `the_rear_tyres_rest_on_the_concrete` checks crown height, supporting plane,
+  tyre deflection at the measured load and stillness after brake release for
+  the pickup, buggy and motorcycle at 30, 60 and 144 Hz.
+  `a_rescue_on_a_kerb_does_not_preload_the_tyre` places the vehicle before the
+  concrete is gathered. `the_braked_boat_trailer_stays_on_its_tyres` sets down
+  the fixed-axle prop using its real hulls.
+- `the_approach_to_the_flood_does_not_launch_the_pickup` and
+  `an_unpowered_pickup_cannot_vault_off_a_wheel_stop` cross the 130 mm wheel
+  stop on one or both sides at 18 and 48 km/h at 30, 60 and 144 Hz, bounded by
+  [NCHRP 537, Tables 20–23](https://www.trb.org/publications/nchrp/nchrp_rpt_537.pdf#page=70)
+  and energy conservation.
+- `the_pickup_climbs_the_backfilled_kerb` checks the 18 km/h perpendicular
+  100 mm step against the 2.5 g / 131 mm C2500 limits and the 5°, 15° and 25°
+  oblique crossings at 70 and 100 km/h.
+- `oxel-coat-render` → `the_track_below_a_kerb_cannot_pull_the_tread_through_it`
+  executes the tread and coat shader on a raised plane over a valid track map,
+  on a two-plane road/edge intersection and at the metal rim.
+  `oxel-vehicle-render` → `rubber_clears_a_kerb_while_the_tyre_unloads` checks
+  that an unloading tyre keeps its support plane for the renderer.
+- Ignored sweep `maps::grounds::contact::table` (`--run-ignored only`) tests
+  pickup, buggy and motorcycle × all six Grounds wheel stops, step, loose/pinched
+  solids, flooded strip and Lake slip/bank × 5–100 km/h × 30/60/144 Hz.

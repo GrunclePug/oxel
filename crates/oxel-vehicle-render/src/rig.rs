@@ -398,7 +398,7 @@ impl Rig {
             }
         })
     }
-    /// Strongest support at each hub, in the order of [Self::parts]. The
+    /// The supports at each hub, in the order of [Self::parts]. Each
     /// plane goes through the witness on the rubber, also in a banked turn.
     pub fn contacts<'a>(
         &'a self,
@@ -406,20 +406,24 @@ impl Rig {
     ) -> impl Iterator<Item = (usize, WheelPress)> + 'a {
         self.rolling().map(|(part, i)| {
             let w = &v.wheels[i];
-            if !w.grounded {
-                return (part, WheelPress::default());
-            }
-            let p = &w.patches[0];
-            let (out, point) = if p.load > 0. {
-                (p.normal, p.point)
-            } else {
-                (w.normal, w.point)
-            };
-            let normal = vec(out).normalize_or(DVec3::Y);
-            let distance = normal.dot(vec(w.position) - vec(point));
             let rim = w.mount.tyre.rim;
-            let axis = normal * (rim[0][0] + rim[1][0]);
-            (part, WheelPress(axis.extend(distance).as_vec4().to_array()))
+            let plane = |out, point| {
+                let normal = vec(out).normalize_or(DVec3::Y);
+                let distance = normal.dot(vec(w.position) - vec(point));
+                let axis = normal * (rim[0][0] + rim[1][0]);
+                axis.extend(distance).as_vec4().to_array()
+            };
+            let pair = [0, 1].map(|i| {
+                let p = &w.patches[i];
+                if p.load > 0. || p.compression > 0. {
+                    plane(p.normal, p.point)
+                } else if i == 0 && w.grounded {
+                    plane(w.normal, w.point)
+                } else {
+                    [0.; 4]
+                }
+            });
+            (part, WheelPress::new(pair))
         })
     }
     /// Walk every drawn part in order and fold its coat load into body or wheel axes.
@@ -721,6 +725,36 @@ mod tests {
         }
     }
     #[test]
+    fn rubber_clears_a_kerb_while_the_tyre_unloads() {
+        for kind in crate::kinds() {
+            let rig = kind.rig();
+            let mut v = Vehicle::new(kind.build());
+            for w in &mut v.wheels {
+                w.grounded = false;
+                w.patches[0] = oxel_vehicle::PatchPlane {
+                    normal: [0., 0.8, -0.6],
+                    point: (vec(w.position)
+                        - DVec3::new(0., 0.8, -0.6) * (w.mount.tyre.radius - 0.012))
+                        .to_array(),
+                    compression: 0.012,
+                    ..Default::default()
+                };
+            }
+            for ((_, i), (_, press)) in rig.rolling().zip(rig.contacts(&v)) {
+                let wheel = &v.wheels[i];
+                let [x, y, z, d] = press.planes()[0].map(f64::from);
+                let n = DVec3::new(x, y, z).normalize_or_zero();
+                assert!(
+                    n.distance(DVec3::new(0., 0.8, -0.6)) < 1e-3
+                        && (d - wheel.mount.tyre.radius + 0.012).abs() < 0.001,
+                    "{} wheel {i}: {press:?}",
+                    kind.key
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_loaded_tread_meets_the_ground_without_moving_the_rim() {
         use oxel_ground::systems::ground::{Ground, Surface};
         use oxel_vehicle::{Controls, Road, TyreKind};
@@ -759,7 +793,7 @@ mod tests {
                 for vertex in &shape.corners {
                     let local = vec(vertex.position.map(f64::from));
                     let arm = turn * local;
-                    let [x, y, z, d] = press.0.map(f64::from);
+                    let [x, y, z, d] = press.planes()[0].map(f64::from);
                     let plane = DVec3::new(x, y, z);
                     let n = plane.normalize();
                     let stroke = (local.y.hypot(local.z) - plane.length()).max(0.);

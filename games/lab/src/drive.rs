@@ -128,6 +128,7 @@ pub struct Desk {
     /// Simulated seconds per real second.
     pub rate: f32,
     pub sim_ms: f32,
+    pub timings: crate::stats::Timings,
     pub visibility: oxel_ground_render::Visibility,
     /// Ticks a second that the player wants, None for what the machine can do, and
     /// how many there are.
@@ -442,6 +443,7 @@ impl Desk {
             debt: 0,
             rate: 1.,
             sim_ms: 0.,
+            timings: Default::default(),
             visibility: Default::default(),
             ticks: opts.ticks,
             ran: opts.ticks.unwrap_or(1. / STEP),
@@ -651,6 +653,14 @@ impl Desk {
     pub fn fine(&self) -> f64 {
         self.looks_out().map_or(1., |_| self.closer)
     }
+    /// Shift means run. Keep the wheel vertical before egui smooths each axis,
+    /// even on systems that have already turned Shift + wheel sideways.
+    pub fn bind_wheel(ctx: &egui::Context) {
+        ctx.options_mut(|options| {
+            options.input_options.horizontal_scroll_modifier = egui::Modifiers::NONE;
+            options.input_options.vertical_scroll_modifier |= egui::Modifiers::SHIFT;
+        });
+    }
     /// Come nearer by some steps of the wheel. The last one before a person's
     /// back goes into their head.
     pub fn zoom(&mut self, steps: f64) {
@@ -808,6 +818,7 @@ impl Desk {
             Key::T => self.cycle_tyre(),
             Key::V => self.view = (self.view + 1) % MODES.len() as u8,
             Key::H => self.hud = !self.hud,
+            Key::F3 => self.timings.reset(),
             Key::C => self.next_view(),
             Key::R => {
                 if shift {

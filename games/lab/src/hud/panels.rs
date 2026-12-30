@@ -170,8 +170,8 @@ pub(super) fn guides(d: &Desk, room: f32) -> Vec<(&'static str, Vec<(String, Str
     }
     all
 }
-/// Where the rows of the panel of places begin, as many as this map needs. A low
-/// screen has two columns of sites.
+/// Where the rows of the panel of places begin, as many as this map needs. Switches
+/// to two columns of sites on a low screen or whenever one column would scroll and two fit.
 struct Places {
     columns: usize,
     pitch: f32,
@@ -185,8 +185,11 @@ impl Places {
     const CHIP: f32 = 33.;
     /// The title above them and the line below.
     const FRAME: f32 = 44. + 32.;
-    fn new(screen: f32, d: &Desk, map: &'static Map) -> Self {
-        let (columns, pitch) = if screen < 500. { (2, 29.) } else { (1, 32.) };
+    fn room(screen: f32, margin: f32) -> f32 {
+        let above = if screen < 485. { 0. } else { 65. };
+        screen - 2. * margin - above
+    }
+    fn new(screen: f32, room: f32, d: &Desk, map: &'static Map) -> Self {
         let rows = |n: usize, columns: usize| n.div_ceil(columns) as f32;
         // Nobody drives through an experiment, and a craft is for the map one is on.
         let fleet: Vec<_> = FLEET
@@ -201,6 +204,19 @@ impl Places {
         let together =
             map == d.map && matches!(map.key, "grounds" | "lake") && d.site.show.is_none();
         let sites = rows(MAPS.len(), 3) * Self::CHIP + 7. + if together { Self::CHIP } else { 0. };
+        let crafts_h = if fleet.is_empty() {
+            0.
+        } else {
+            7. + rows(fleet.len(), 3) * Self::CHIP
+        };
+        let fits = |columns: usize, pitch: f32| {
+            sites + rows(map.sites.len(), columns) * pitch + crafts_h <= room - Self::FRAME
+        };
+        let (columns, pitch) = if screen < 500. || (!fits(1, 32.) && fits(2, 29.)) {
+            (2, 29.)
+        } else {
+            (1, 32.)
+        };
         let mut end = sites + rows(map.sites.len(), columns) * pitch;
         let crafts = end + 7.;
         if !fleet.is_empty() {
@@ -233,9 +249,9 @@ impl Hud {
     }
     /// The maps, the places on this one and what to get into there, `wide` points
     /// across. The bar beside them shows when there is more than fits.
-    fn places(&mut self, ui: &mut Ui, d: &mut Desk, view: Rect, wide: f32) {
+    fn places(&mut self, ui: &mut Ui, d: &mut Desk, view: Rect, wide: f32, room: f32) {
         let map = self.browsed(d);
-        let rows = Places::new(ui.max_rect().height(), d, map);
+        let rows = Places::new(ui.max_rect().height(), room, d, map);
         let opened = self.shown != Some(Panel::Sites);
         let mut ui = list(ui, view, "places");
         ScrollArea::vertical()
@@ -391,40 +407,35 @@ impl Hud {
         let lines = guides.iter().map(|g| g.1.len()).max().unwrap_or(1) as f32;
         let pitch = ((screen.height() - 2. * margin - 66.) / lines).clamp(17., 23.);
         let rows = ((screen.height() - 2. * margin - 48.) / 9.).clamp(27., 32.);
+        let world = if d.craft.is_pickup() { 478. } else { 356. };
+        // Scroll long panels between the view controls and the heading.
+        let upper = if d.paused { 93. } else { 54. };
+        let above = if screen.height() < 485. { 0. } else { upper };
+        let below = if screen.height() < 510. || screen.width() < 955. {
+            0.
+        } else {
+            81.
+        };
+        let room = screen.height() - 2. * margin - above - below;
         let (title, h) = match tab {
             // Below the name of the place, and over it on a low screen. What does not
             // fit there scrolls.
             Panel::Sites => {
-                let above = if screen.height() < 485. { 0. } else { 65. };
-                let room = screen.height() - 2. * margin - above;
+                let room = Places::room(screen.height(), margin);
                 (
                     "Map, place and craft",
-                    (Places::FRAME + Places::new(screen.height(), d, self.browsed(d)).end)
+                    (Places::FRAME + Places::new(screen.height(), room, d, self.browsed(d)).end)
                         .min(room),
                 )
             }
             Panel::Help => (guides[0].0, 66. + pitch * lines),
             Panel::Setup => ("Conditions and look", 48. + 10. * rows),
-            Panel::Telemetry if d.craft.is_pickup() => ("Telemetry", 478.),
-            Panel::Telemetry => ("Telemetry", 356.),
+            Panel::Telemetry => ("Telemetry", (world + f32::from(timing::HEIGHT)).min(room)),
             Panel::Tyres => ("Tyre selection", 221.),
-            Panel::Parameters => {
-                // Down to the view, which stays in sight.
-                let below = if screen.height() < 510. || screen.width() < 955. {
-                    0.
-                } else {
-                    81.
-                };
-                let above = if d.paused { 93. } else { 54. };
-                let above = if screen.height() < 485. { 0. } else { above };
-                (
-                    "Parameters",
-                    (screen.height() - 2. * margin - above - below).min(980.),
-                )
-            }
+            Panel::Parameters => ("Parameters", room.min(980.)),
         };
         let width = match tab {
-            Panel::Telemetry => 373.,
+            Panel::Telemetry => 412_f32.min(screen.width() - 2. * side),
             Panel::Parameters => 500_f32.min(screen.width() - 2. * side),
             Panel::Help => COLUMN * guides.len() as f32,
             _ => COLUMN,
@@ -439,7 +450,7 @@ impl Hud {
         } else if tab == Panel::Sites {
             margin + 65.
         } else {
-            margin + if d.paused { 93. } else { 54. }
+            margin + upper
         };
         let r = bounds(
             left,
@@ -454,13 +465,8 @@ impl Hud {
         let top = r.top() + 23.;
         let w = r.width() - 30.;
         bold(p, pos2(x, top), A::LEFT_CENTER, title, 16., PAPER);
-        if glyph(
-            ui,
-            bounds(r.right() - 39., r.top() + 6., 32., 32.),
-            Icon::Close,
-            "Close  Esc",
-            false,
-        ) {
+        let close = bounds(r.right() - 39., r.top() + 6., 32., 32.);
+        if glyph(ui, close, Icon::Close, "Close  Esc", false) {
             self.panel = None;
         }
         let line = |y: f32| bounds(x, top + 21. + y, w, 24.);
@@ -469,7 +475,7 @@ impl Hud {
             Panel::Sites => {
                 let list =
                     Rect::from_min_max(pos2(x, top + 21.), pos2(r.right() - 4., r.bottom() - 32.));
-                self.places(ui, d, list, w);
+                self.places(ui, d, list, w, Places::room(screen.height(), margin));
                 let here = (d.map, d.site);
                 let footer = bounds(x, list.bottom() + 2., w, line(0.).height());
                 let caption =
@@ -657,123 +663,138 @@ impl Hud {
                 }
             }
             Panel::Telemetry => {
-                let line = |index: usize| line(23. * index as f32);
-                row(
-                    ui,
-                    line(0),
-                    "Simulated",
-                    format!(
-                        "{:.2} s    /    {} steps, now {:.1} ms",
-                        diag.time,
-                        diag.tick,
-                        1000. / d.ran
-                    ),
-                );
-                let rate = if d.fps > 0. {
-                    format!(
-                        "{:.0} fps    {:.1} ms sim    {:.0} % speed",
-                        d.fps,
-                        d.sim_ms,
-                        100. * f64::from(d.rate) * d.speed()
-                    )
-                } else {
-                    "Fixed steps".to_owned()
-                };
-                row(ui, line(1), "Timing", rate);
-                row(
-                    ui,
-                    line(2),
-                    "Active / moving / offscreen",
-                    format!(
-                        "{}  /  {}  /  {}",
-                        diag.active_tiles, diag.dynamic_tiles, diag.offscreen_tiles
-                    ),
-                );
-                row(
-                    ui,
-                    line(3),
-                    "Water / sediment",
-                    format!("{:.2}  /  {:.3} m³", diag.water_m3, diag.sediment_m3),
-                );
-                row(
-                    ui,
-                    line(4),
-                    "Dry / wet contact",
-                    format!("{:.1}  /  {:.1} N·s", diag.dry_ns, diag.wet_ns),
-                );
-                row(
-                    ui,
-                    line(5),
-                    "Snow water / particles",
-                    format!("{:.2} m³  /  {}", diag.snow_swe_m3, diag.particles),
-                );
-                let v = d.visibility;
-                for (i, (name, n)) in [
-                    ("View pieces / triangles", v.eye.drawn),
-                    ("Outside view", v.eye.outside),
-                    ("Behind surfaces", v.eye.hidden),
-                    ("Shadow pieces / triangles", v.shadow.drawn),
-                    ("Outside shadow maps", v.shadow.outside),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    row(
-                        ui,
-                        line(6 + i),
-                        name,
-                        format!("{}  /  {}", n.pieces, n.triangles),
-                    );
-                }
-                row(
-                    ui,
-                    line(11),
-                    "Enclosed triangles",
-                    v.eye.enclosed.to_string(),
-                );
-                let target = d.camera.target;
-                text(
-                    &p.with_clip_rect(r.shrink(6.)),
-                    r.left_bottom() + vec2(15., -18.),
-                    A::LEFT_CENTER,
-                    format!("Observer cell    {}    {}", target.cell[0], target.cell[1]),
-                    11.,
-                    DIM,
-                );
-                // Only the pickup has these wheels.
-                if !d.craft.is_pickup() {
-                    return;
-                }
-                let head = top + 319.;
-                for (dx, title) in [
-                    (0., "Wheel"),
-                    (59., "Load"),
-                    (128., "Slip"),
-                    (192., "Sink"),
-                    (266., "Coat"),
-                ] {
-                    bold(p, pos2(x + dx, head), A::LEFT_CENTER, title, 11., AMBER);
-                }
-                for (i, wheel) in pose.wheels.iter().enumerate() {
-                    let y = head + 24. + i as f32 * 23.;
-                    let label = ["FR", "FL", "RR", "RL"][i];
-                    for (dx, item) in [
-                        (0., label.to_owned()),
-                        (59., format!("{:.0} N", wheel.load)),
-                        (128., format!("{:.1}%", whole(wheel.slip * 100.))),
-                        (192., format!("{:.0} mm", wheel.sinkage * 1000.)),
-                        (266., format!("{:.1}%", wheel.coating * 100.)),
-                    ] {
+                timing::reset(ui, close, &mut d.timings);
+                let view = Rect::from_min_max(pos2(x, top + 21.), r.right_bottom() - vec2(4., 6.));
+                let mut ui = list(ui, view, "telemetry");
+                ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .animated(false)
+                    .show(&mut ui, |ui| {
+                        let offset = f32::from(timing::HEIGHT);
+                        let (all, _) =
+                            ui.allocate_exact_size(vec2(w, world - 50. + offset), Sense::hover());
+                        timing::draw(ui, all, &d.timings);
+                        let p = ui.painter();
+                        let top = all.top() + offset;
+                        let x = all.left();
+                        p.hline(all.x_range(), top, Stroke::new(1., LINE));
+                        let pitch = 23.;
+                        let line = |index: usize| bounds(x, top + pitch * index as f32, w, 24.);
+                        row(
+                            ui,
+                            line(0),
+                            "Simulated",
+                            format!(
+                                "{:.2} s    /    {} steps, now {:.1} ms",
+                                diag.time,
+                                diag.tick,
+                                1000. / d.ran
+                            ),
+                        );
+                        let rate = if d.fps > 0. {
+                            format!(
+                                "{:.0} fps    {:.1} ms sim    {:.0} % speed",
+                                d.fps,
+                                d.sim_ms,
+                                100. * f64::from(d.rate) * d.speed()
+                            )
+                        } else {
+                            "Fixed steps".to_owned()
+                        };
+                        row(ui, line(1), "Timing", rate);
+                        row(
+                            ui,
+                            line(2),
+                            "Active / moving / offscreen",
+                            format!(
+                                "{}  /  {}  /  {}",
+                                diag.active_tiles, diag.dynamic_tiles, diag.offscreen_tiles
+                            ),
+                        );
+                        row(
+                            ui,
+                            line(3),
+                            "Water / sediment",
+                            format!("{:.2}  /  {:.3} m³", diag.water_m3, diag.sediment_m3),
+                        );
+                        row(
+                            ui,
+                            line(4),
+                            "Dry / wet contact",
+                            format!("{:.1}  /  {:.1} N·s", diag.dry_ns, diag.wet_ns),
+                        );
+                        row(
+                            ui,
+                            line(5),
+                            "Snow water / particles",
+                            format!("{:.2} m³  /  {}", diag.snow_swe_m3, diag.particles),
+                        );
+                        let v = d.visibility;
+                        for (i, (name, n)) in [
+                            ("View pieces / triangles", v.eye.drawn),
+                            ("Outside view", v.eye.outside),
+                            ("Behind surfaces", v.eye.hidden),
+                            ("Shadow pieces / triangles", v.shadow.drawn),
+                            ("Outside shadow maps", v.shadow.outside),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            row(
+                                ui,
+                                line(6 + i),
+                                name,
+                                format!("{}  /  {}", n.pieces, n.triangles),
+                            );
+                        }
+                        row(
+                            ui,
+                            line(11),
+                            "Enclosed triangles",
+                            v.eye.enclosed.to_string(),
+                        );
+                        let target = d.camera.target;
                         text(
                             p,
-                            pos2(x + dx, y),
+                            all.left_bottom() - vec2(0., pitch * 0.5),
                             A::LEFT_CENTER,
-                            item,
-                            12.,
-                            if wheel.grounded { PAPER } else { DIM },
+                            format!("Observer cell    {}    {}", target.cell[0], target.cell[1]),
+                            11.,
+                            DIM,
                         );
-                    }
-                }
+                        // Only the pickup has these wheels.
+                        if !d.craft.is_pickup() {
+                            return;
+                        }
+                        let head = top + 13. * pitch;
+                        let columns = [0., 59., 128., 192., 266.];
+                        for (dx, title) in columns
+                            .into_iter()
+                            .zip(["Wheel", "Load", "Slip", "Sink", "Coat"])
+                        {
+                            bold(p, pos2(x + dx, head), A::LEFT_CENTER, title, 11., AMBER);
+                        }
+                        for (i, wheel) in pose.wheels.iter().enumerate() {
+                            let y = head + (i + 1) as f32 * pitch;
+                            let label = ["FR", "FL", "RR", "RL"][i];
+                            for (dx, item) in columns.into_iter().zip([
+                                label.to_owned(),
+                                format!("{:.0} N", wheel.load),
+                                format!("{:.1}%", whole(wheel.slip * 100.)),
+                                format!("{:.0} mm", wheel.sinkage * 1000.),
+                                format!("{:.1}%", wheel.coating * 100.),
+                            ]) {
+                                text(
+                                    p,
+                                    pos2(x + dx, y),
+                                    A::LEFT_CENTER,
+                                    item,
+                                    12.,
+                                    if wheel.grounded { PAPER } else { DIM },
+                                );
+                            }
+                        }
+                    });
             }
         }
     }

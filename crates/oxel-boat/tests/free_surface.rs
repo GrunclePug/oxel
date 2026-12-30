@@ -112,3 +112,57 @@ fn simultaneous_pitch_and_roll_cut_all_three_edges() {
         );
     }
 }
+
+/// Calm fresh water. Use the end heights and heel limits of 33 CFR
+/// 183.235 (empty) and 183.230 (asymmetric load) as regression bounds.
+/// A swimmer puts 100 N on one gunwale here, not the certification weights.
+#[test]
+fn swamped_skiff_floats_with_either_rail_loaded() {
+    for rate in [30, 60, 144] {
+        for side in [0., -1., 1.] {
+            let mut boat = Design::example().launch(Location::ZERO, 0.);
+            boat.load_crew(Some(Loads::default())).unwrap();
+            let skiff = boat.skiff().unwrap();
+            let rail = skiff.rail_at(side, skiff.hip().z);
+            let length = skiff.lines().length;
+            let v = &mut boat.vessel;
+            let w = v.wells[0];
+            v.wells[0].volume = 2. * w.half * (w.front - w.back) * (w.rim - w.floor);
+            v.body.at.y = v.centre.y - w.rim;
+            let sea = oxel_boat::body::Sea::default();
+            let dt = 1. / f64::from(rate);
+            let steps = (120. * dt).round() as usize;
+            let h = dt / steps as f64;
+            let (limit, depth) = if side == 0. {
+                (10., 0.1524)
+            } else {
+                (30., 0.3048)
+            };
+            let mut worst = [0_f64; 2];
+            for i in 0..12 * rate {
+                for _ in 0..steps {
+                    let arm = v.body.turn * (rail - v.centre);
+                    v.body.push(&oxel_boat::body::wrench(
+                        arm,
+                        DVec3::NEG_Y * (side.abs() * 100. * h),
+                    ));
+                    v.step(&sea, h);
+                }
+                if i >= 8 * rate {
+                    let [stern, bow] = [0., length].map(|z| {
+                        (v.body.at + v.body.turn * (DVec3::new(0., w.rim, z) - v.centre)).y
+                    });
+                    assert!(
+                        stern.max(bow) > 0. && stern.min(bow) >= -depth,
+                        "{rate} Hz, {side}: {stern} {bow}"
+                    );
+                    assert!(v.wells[0].volume > 0.5, "must still be swamped");
+                    worst[0] = worst[0].max(v.heel().abs());
+                    worst[1] = worst[1].max(v.trim().abs());
+                }
+            }
+            eprintln!("{rate} Hz side {side} max heel and trim {worst:.2?}");
+            assert!(worst[0] <= limit && worst[1] < 6.);
+        }
+    }
+}

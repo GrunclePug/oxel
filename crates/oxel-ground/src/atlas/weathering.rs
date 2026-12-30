@@ -124,9 +124,21 @@ impl Lie {
     /// Lives through the weather from one reading to that of today.
     fn weather(&self, c: &mut GroundCell, [a, b]: [&Reading; 2], today: Today) -> Change {
         let stock = c.env.water_equivalent();
-        // A lake has its own level.
-        if b.clock <= a.clock || self.still && c.env.water.depth > 0. {
+        if b.clock <= a.clock {
             return Change::default();
+        }
+        // A lake has no soil runoff to estimate. The station integrates
+        // incident rain in kg/m². A sleeping row can read the same total
+        // directly from its origin without materialising the intervening ticks.
+        if self.still && c.env.water.depth > 0. {
+            c.env
+                .water_input((b.rain - a.rain) / oxel_hydro::WATER_DENSITY);
+            return Change {
+                gave: c.env.water_equivalent() - stock,
+                // As long as no face transports any of it, the reading
+                // alone reproduces this water when the tile comes back.
+                wet: false,
+            };
         }
         let mut now = self.cover(c);
         let began = f64::from(self.began.moisture);
@@ -758,10 +770,16 @@ impl Atlas {
             w.tell();
         }
         let every = EVERY[usize::from(w.pace > FLIES)];
+        let advanced = w.now.clock() != now;
         // The first step that reaches its turn.
         let due = |t: &Patch| {
             let turn = phase(t.key) as f64 / 65_536.;
-            t.active && (all || (to / every + turn).floor() > (from / every + turn).floor())
+            // A live source must see a new station reading before
+            // its next exchange, even between staggered weather turns.
+            t.active
+                && (all
+                    || advanced && self.site.supply(t.key).is_some()
+                    || (to / every + turn).floor() > (from / every + turn).floor())
         };
         let (now, serial, clock) = (&w.now, self.serial, w.clock);
         let near = |t: &Patch, at: Location| {
@@ -777,7 +795,14 @@ impl Atlas {
         let work = |t: &mut Patch| {
             if due(t) {
                 let over = over.as_ref().filter(|(at, _)| near(t, *at));
-                t.feel(now, serial, clock, over.map(|(_, falling)| falling), soil);
+                t.feel(
+                    now,
+                    serial,
+                    clock,
+                    over.map(|(_, falling)| falling),
+                    soil,
+                    self.site.supply(t.key).is_some(),
+                );
             }
         };
         if all {
@@ -805,6 +830,7 @@ impl Patch {
         clock: f64,
         over: Option<&Falling>,
         soil: &oxel_soil::SoilParams,
+        catchment: bool,
     ) {
         let Some(mut since) = self.sky.take() else {
             return;
@@ -823,7 +849,7 @@ impl Patch {
             _ => (*START, clock),
         };
         let today = since.mean.at(now);
-        if !matters(&then, &today) {
+        if !(catchment && today.rain > then.rain || matters(&then, &today)) {
             since.roofed = roofed;
             self.sky = Some(since);
             if covers {
@@ -839,6 +865,7 @@ impl Patch {
             0.
         };
         let (mut cells, mut wet, mut gave) = (CellMask::default(), false, 0.);
+        let mut rise = 0_f64;
         let mut turn = since.until(Today {
             says: now,
             clock,
@@ -849,6 +876,7 @@ impl Patch {
             self.transform(i, |leaf, k| {
                 let was = *leaf;
                 let change = turn.catch_up(k, leaf);
+                rise = rise.max(leaf.env.water.depth - was.env.water.depth);
                 wet |= change.wet;
                 gave += change.gave;
                 let changed = *leaf != was;
@@ -857,6 +885,12 @@ impl Patch {
                 }
                 changed
             });
+        }
+        // Count the largest rise once per station interval, just as
+        // sources do for a spring. A catchment can now overtop its bank
+        // before anyone arrives to activate the receiving tile.
+        if self.awake <= 0. {
+            self.fell += rise;
         }
         since.gave += gave * CELL * CELL;
         since.until = Until::At(now.clone(), clock);

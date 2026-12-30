@@ -12,6 +12,9 @@ pub(crate) struct Fall {
     /// From upright and facing +Z, and rad/s about the axes of the world.
     pub turn: Quat,
     pub spin: Vec3,
+    /// A released body already lost its footing before the free fall began.
+    #[serde(skip)]
+    pub released: bool,
     pub time: f64,
     /// Seconds for which something has held it up.
     pub calm: f64,
@@ -101,9 +104,17 @@ impl Rise {
     }
 }
 impl Fall {
+    fn begun(&self) -> f64 {
+        if self.released {
+            1.
+        } else {
+            smooth(self.time / 0.3)
+        }
+    }
+
     /// How much of a fall there is to see: 0 upright, 1 lying or on the way there.
     pub fn shows(&self) -> f64 {
-        smooth(self.time / 0.3) * self.rise.map_or(1., |r| 1. - r.part(0.4, 1.))
+        self.begun() * self.rise.map_or(1., |r| 1. - r.part(0.4, 1.))
     }
     /// The turn of the whole body: over onto hands and knees, then up.
     pub fn lies(&self) -> Quat {
@@ -121,7 +132,7 @@ impl Fall {
     }
     /// The first foot comes down while the other leg still kneels (VanSant 1988).
     pub fn limp(&self, hip: Vec3) -> Limp {
-        let begun = smooth(self.time / 0.3);
+        let begun = self.begun();
         // Hands go to the ground before the body does. On the back they find little to do.
         let back = smooth(2. * rotate(self.turn, Z)[1]);
         let catches = begun * (0.95 - 0.95 * back);
@@ -188,6 +199,7 @@ impl Person {
         self.fall = Some(Fall {
             turn: compose(turn(axis, (1.1 * off).clamp(0.12, 0.6)), turn(Y, self.yaw)),
             spin: scale(axis, 1.2),
+            released: false,
             time: 0.,
             calm: 0.,
             floor: self.level,
@@ -288,6 +300,31 @@ impl Person {
         // The water holds a body that sinks or rises lying by its whole length.
         let v = sub(self.velocity, self.carried);
         let broad = scale(water::drag(LYING, [0., -v[1], 0.]), sunk);
+        if self.wet.depth > 0. {
+            let up = rotate(lies, Y);
+            let area = 0.16 + (LYING - 0.16) * (1. - up[1].abs());
+            let v_rel = sub(self.velocity, [self.wet.flow[0], 0., self.wet.flow[1]]);
+            let drag = norm(add(wade, broad));
+            self.body_entry.go(
+                &crate::swim::Edge {
+                    at: [0.; 3],
+                    velocity: v_rel,
+                    long: up,
+                    shadow: area,
+                    opens: area,
+                    wet: sunk,
+                    drag,
+                },
+                self.hip,
+                g,
+                h,
+            );
+            if sunk > 0. && sunk < 1. && v_rel[1] < 0. && broad[1] > 0. {
+                self.plunge[0] += broad[1] * h;
+                self.plunge[1] += broad[1] * (-v_rel[1]) * h;
+                self.plunge[2] = self.plunge[2].max(area);
+            }
+        }
         let mut total = add(
             add(force, [0., lifted - m * g, 0.]),
             add(blow, add(wade, broad)),

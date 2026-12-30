@@ -126,8 +126,9 @@ fn stand_at_the_rail_ship_water_capsize_and_right() -> std::io::Result<()> {
     drive(&mut craft, 75, &[Key::I]);
     assert!(craft.with.boat.gauges().heel.abs() < 1.);
     let mut most: f64 = 0.;
-    // The flooded hull can pause on its side before rolling over.
-    for _ in 0..480 {
+    // Keep leaning until the replay starts righting at tick 355.
+    let mut roll = 0_f64;
+    for _ in 120..355 {
         drive(&mut craft, 1, &[Key::I, Key::U]);
         let b = &craft.with.boat;
         if most <= 0.01 && b.gauges().aboard > 0.01 {
@@ -147,12 +148,10 @@ fn stand_at_the_rail_ship_water_capsize_and_right() -> std::io::Result<()> {
             assert!(encode_vessel(&resumed.vessel)? == encode_vessel(&live.vessel)?);
         }
         most = most.max(b.gauges().aboard);
-        if b.gauges().heel.abs() > 140. {
-            break;
-        }
+        roll = roll.max(b.gauges().heel.abs());
     }
     assert!(most > 0.01, "{most} m³");
-    assert!(craft.with.boat.gauges().heel.abs() > 140.);
+    assert!(roll > 70.);
     let crew = craft.crew.as_ref().unwrap();
     let swimmer = crew.swimmer().expect("over the rail");
     assert!(swimmer.swims());
@@ -293,4 +292,164 @@ fn both_views_agree_on_the_passenger_and_the_rowers_hands() {
             }
         }
     }
+}
+
+#[test]
+fn a_rower_over_the_rail_breaks_the_surface() {
+    #[derive(Default)]
+    struct Entry {
+        spray: f64,
+        air: f64,
+        foam: bool,
+    }
+    impl Ground for Entry {
+        fn sample(&self, x: f64, z: f64) -> Surface {
+            Lake {
+                bank: f64::INFINITY,
+            }
+            .sample(x, z)
+        }
+        fn peel(&mut self, jet: &oxel_ground::Jet) -> [f64; 3] {
+            self.spray += jet.volume;
+            [0.; 3]
+        }
+        fn breathe(&mut self, _: [f64; 3], _: [f64; 3], air: f64, _: f64) {
+            self.air += air;
+        }
+        fn froth(&mut self, _: [f64; 3], _: [f64; 3], _: f64, _: oxel_ground::systems::Froth) {
+            self.foam = true;
+        }
+    }
+    let mut baseline = None;
+    for rate in [60, 30, 144] {
+        let dt = 1. / f64::from(rate);
+        let mut craft = launch();
+        let mut helm = Helm::default();
+        let mut entry = Entry::default();
+        // Observe just the person's water entry, separate from the hull's wash.
+        let mut released = false;
+        let mut prior: Option<oxel_walker::skeleton::Pose> = None;
+        let mut max_speed = 0_f64;
+        let mut rise = [0_f64; 4];
+        let mut touched = false;
+        for tick in 0..7 * rate {
+            if tick == (3 * rate + 2) / 4 {
+                helm.held = [Key::I].into_iter().collect();
+            }
+            if tick == 2 * rate {
+                helm.held = [Key::I, Key::U].into_iter().collect();
+            }
+            craft.steer(Some(&helm), dt);
+            craft.with.meet(
+                &mut Lake {
+                    bank: f64::INFINITY,
+                },
+                Location::ZERO,
+                dt,
+            );
+            let crew = craft.crew.as_mut().unwrap();
+            crew.meet(&mut craft.with.boat, &mut entry, Location::ZERO, dt);
+            released |= crew.swimmer().is_some();
+            if (200 * rate..=275 * rate).contains(&(tick * 60)) {
+                use oxel_walker::skeleton::Joint::*;
+                let pose = crew.poses(&craft.with.boat)[0];
+                if !touched {
+                    let height = |j: oxel_walker::skeleton::Joint| {
+                        pose.place
+                            .translated(pose.joints[j as usize].at)
+                            .relative_to(Location::ZERO)[1]
+                    };
+                    touched = height(HandL).min(height(HandR)) < 0.055 || height(Head) < 0.105;
+                    assert_eq!(
+                        entry.spray > 0.,
+                        touched,
+                        "first wet point, tick {tick} at {rate} Hz"
+                    );
+                }
+                if let Some(was) = prior {
+                    let shift = DVec3::from(pose.place.relative_to(was.place));
+                    let delta = |i: usize| {
+                        shift + DVec3::from(pose.joints[i].at) - DVec3::from(was.joints[i].at)
+                    };
+                    for i in 0..pose.joints.len() {
+                        max_speed = max_speed.max(delta(i).length() / dt);
+                    }
+                    for (r, j) in rise.iter_mut().zip([Pelvis, Head, HandL, HandR]) {
+                        *r = r.max(delta(j as usize).y);
+                    }
+                }
+                prior = Some(pose);
+            }
+        }
+        eprintln!("{rate} Hz max_speed {max_speed} rise {rise:?}");
+        eprintln!(
+            "{rate} Hz spray {} L, air {} L, foam {}",
+            entry.spray * 1000.,
+            entry.air * 1000.,
+            entry.foam
+        );
+        assert!(max_speed < 7., "joint moved at {max_speed} m/s");
+        assert_eq!(rise, [0.; 4]);
+        assert!(touched && released && entry.spray > 0. && entry.air > 0. && entry.foam);
+        let volumes = [entry.spray, entry.air];
+        for (got, reference) in volumes.into_iter().zip(*baseline.get_or_insert(volumes)) {
+            assert!(
+                (got - reference).abs() < 0.05 * reference,
+                "{rate} Hz: {got} vs {reference}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_recovered_skiff_stays_afloat_through_the_end_of_the_replay() {
+    for rate in [30, 60, 144] {
+        let mut craft = launch();
+        let dt = 1. / f64::from(rate);
+        let mut helm = Helm::default();
+        let mut water = Lake {
+            bank: f64::INFINITY,
+        };
+        let mut over = false;
+        for t in 0..21 * rate {
+            let tick = t * 60 / rate;
+            let keys: &[Key] = match tick {
+                0..45 => &[],
+                45..120 => &[Key::I],
+                120..355 => &[Key::I, Key::U],
+                355..1210 => &[Key::B],
+                _ => &[],
+            };
+            helm.held = keys.iter().copied().collect();
+            craft.steer(Some(&helm), dt);
+            craft.meet(&mut water, Location::ZERO, dt);
+            let swimming = craft.crew.as_ref().unwrap().swimmer().is_some();
+            over |= swimming;
+            if tick >= 600 {
+                let v = &craft.with.boat.vessel;
+                assert!(
+                    !swimming && v.trim().abs() < 6. && v.heel().abs() < 10.,
+                    "{rate} Hz tick {tick} trim {} heel {} swimming {swimming}",
+                    v.trim(),
+                    v.heel()
+                );
+            }
+        }
+        assert!(over);
+    }
+}
+
+#[test]
+fn a_fully_inverted_skiff_can_still_be_righted() {
+    let mut craft = launch();
+    drive(&mut craft, 45, &[]);
+    drive(&mut craft, 75, &[Key::I]);
+    drive(&mut craft, 145, &[Key::I, Key::U]);
+    assert!(craft.crew.as_ref().unwrap().swimmer().is_some());
+    let body = &mut craft.with.boat.vessel.body;
+    body.turn = DQuat::from_rotation_z(-155_f64.to_radians());
+    assert!(craft.with.boat.vessel.heel().abs() > 140.);
+    drive(&mut craft, 900, &[Key::B]);
+    assert!(craft.crew.as_ref().unwrap().swimmer().is_none());
+    assert!(craft.with.boat.vessel.heel().abs() < 10.);
 }

@@ -123,10 +123,13 @@ impl Source<'_> {
         if a.weather.is_some() || matches!(self, Self::Stored) {
             return Cover::of(&a.full(c));
         }
-        let mut raw = a.map.site.initial_with(c, a.originals);
-        if let Self::Dormant(r) = self {
-            raw = r.point(raw, local(c));
-        }
+        let initial = || a.map.site.initial_with(c, a.originals);
+        let raw = match self {
+            Self::Dormant(r) => r
+                .exact_point(local(c))
+                .unwrap_or_else(|| r.point(initial(), local(c))),
+            _ => initial(),
+        };
         Cover::of(&raw)
     }
 }

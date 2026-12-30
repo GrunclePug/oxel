@@ -204,6 +204,9 @@ pub fn world(_: &super::Site, _: u32) -> Domain {
     Domain::new_with_pickup(oxel_server::grounds::Grounds)
 }
 #[cfg(test)]
+mod contact;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::field::Field;

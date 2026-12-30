@@ -20,11 +20,27 @@ fn check(p: &Person) -> io::Result<()> {
 
 pub fn encode(p: &Person) -> io::Result<Vec<u8>> {
     check(p)?;
+    // Keep the ordinary WALK row unchanged. A fall also needs the previous
+    // water opening so a restart neither repeats nor cuts off the splash.
+    if let Some(fall) = p.fall {
+        return state::encode(*b"FALL", 1, &(p, fall.released, p.body_entry.next()));
+    }
     state::encode(*b"WALK", VERSION, p)
 }
 
 pub fn decode(bytes: &[u8]) -> io::Result<Person> {
-    let p = state::decode(*b"WALK", VERSION, bytes)?;
+    let p = if bytes.starts_with(b"FALL") {
+        let (mut p, released, entry): (Person, bool, crate::swim::Breaks) =
+            state::decode(*b"FALL", 1, bytes)?;
+        p.fall
+            .as_mut()
+            .ok_or_else(|| invalid("missing fall"))?
+            .released = released;
+        p.body_entry = entry;
+        p
+    } else {
+        state::decode(*b"WALK", VERSION, bytes)?
+    };
     check(&p)?;
     Ok(p)
 }
