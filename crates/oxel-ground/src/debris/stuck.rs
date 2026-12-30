@@ -179,10 +179,9 @@ impl Debris {
                                     continue;
                                 }
                                 if spent {
-                                    // Excess paste stopped by a full cake falls out rather than
-                                    // passing through the solid panel to coat surfaces above it.
+                                    // Excess paste turned away by a full cake stops being offered
+                                    // to coats without altering its flight momentum.
                                     cloud.tags[i].spent = true;
-                                    grain.velocity[1] = grain.velocity[1].min(0.);
                                 }
                             }
                         }

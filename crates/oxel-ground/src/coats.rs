@@ -1380,4 +1380,46 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn cake_rejection_preserves_upward_momentum_and_stays_spent() {
+        let mut world = Domain::new_empty(|_: [f64; 2]| crate::Column::default());
+        let mesh = oxel_coat::shapes::Mesh::block([0.04, 0.4, 0.4], 0.04);
+        let surface = std::sync::Arc::new(oxel_coat::Surface::new(
+            &mesh.corners,
+            &mesh.triangles,
+            0.02,
+        ));
+        let mut coat = Coat::new(surface, oxel_coat::Base::PAINT);
+        // Pre-coat the vertical panel past CAKE (9.2 mm) so incoming paste is rejected.
+        coat.spread(Stuff::Mud, 15., 0.5, |_| true);
+        coat.spread(Stuff::Water, 5., 1., |_| true);
+        let mut g = Grain::new([0.025, 0.0, 0.0], [-1.0, 5.0, 0.0], [0., 0., 0., 1.6e-5]);
+        g.moisture = 0.6;
+        world.bed.debris.throw(Location::ZERO, g);
+        let motion = Motion::default();
+        stick_debris(
+            &mut world.bed.debris,
+            &mut coat,
+            &motion,
+            Location::ZERO,
+            1. / 60.,
+        );
+        world
+            .bed
+            .debris
+            .thrown((Location::ZERO, 10.), ([0.; 3], 0., 1. / 60., 0), |_| {
+                panic!("spent grain must not be offered again")
+            });
+        let grains = world.bed.debris.cloud_grains();
+        assert_eq!(grains.len(), 1, "rejected grain must survive in flight");
+        let (grain, spent) = grains[0];
+        assert!(spent, "cake rejection must mark the grain spent");
+        assert!(
+            (grain.velocity[1] - 5.0).abs() < 1e-12,
+            "upward velocity was clamped from 5.0 to {} ({:?})",
+            grain.velocity[1],
+            grain.velocity
+        );
+    }
 }
