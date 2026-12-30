@@ -172,7 +172,9 @@ impl Debris {
                                 dt,
                                 flies,
                             });
-                            grain.retain_fragments(left);
+                            if left != [1.; 4] {
+                                grain.retain_fragments(left);
+                            }
                             let mut water_left_m3 = 0.;
                             if let Some(water_kg) = rest_water_kg {
                                 let water_m3 = (water_kg / WATER_DENSITY).max(0.);

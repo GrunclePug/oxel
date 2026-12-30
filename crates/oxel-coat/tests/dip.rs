@@ -724,14 +724,20 @@ fn a_submerged_wheel_washes_clean_and_sleeps_until_it_surfaces() {
 fn spinning_no_slip_grid_contact_matches_spot_velocity_across_rates() {
     struct PinBed {
         grid: bool,
+        anchor_xz: [f64; 2],
         flat: Flat,
     }
     impl Bed for PinBed {
         fn grid(&self) -> Option<(f64, [f64; 2])> {
-            self.grid.then_some((0.016, [0.008; 2]))
+            self.grid.then_some((
+                0.016,
+                [0.008 - self.anchor_xz[0], 0.008 - self.anchor_xz[1]],
+            ))
         }
         fn under(&self, at: Vec3) -> Option<Under> {
-            let ground = if at[0].abs() < 0.008 && at[2].abs() < 0.008 {
+            let ground = if (at[0] - self.anchor_xz[0]).abs() < 0.008
+                && (at[2] - self.anchor_xz[1]).abs() < 0.008
+            {
                 -at[1]
             } else {
                 -1. - at[1]
@@ -754,9 +760,9 @@ fn spinning_no_slip_grid_contact_matches_spot_velocity_across_rates() {
         }
     }
 
-    let mut mesh = Mesh::block([0.16, 0.02, 0.04], 0.04);
-    let probe = Surface::new(&mesh.corners, &mesh.triangles, 0.02);
-    let anchor = probe
+    let mesh = Mesh::block([0.16, 0.02, 0.04], 0.04);
+    let surf = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, 0.02));
+    let anchor = surf
         .spots
         .iter()
         .filter(|s| s.area > 0. && s.out[1] < -0.99)
@@ -767,33 +773,35 @@ fn spinning_no_slip_grid_contact_matches_spot_velocity_across_rates() {
         })
         .expect("bottom corner spot")
         .at;
-    for c in &mut mesh.corners {
-        c[0] -= anchor[0];
-        c[2] -= anchor[2];
-    }
-    let surf = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, 0.02));
+    let anchor_xz = [f64::from(anchor[0]), f64::from(anchor[2])];
     assert!(
-        surf.spots.iter().any(|s| s.area > 0.
-            && s.out[1] < -0.99
-            && s.at[0].abs() < 1e-4
-            && s.at[2].abs() < 1e-4),
-        "anchor spot must lie on the Y rotation axis"
+        anchor_xz[0].abs() > 0.05,
+        "anchor spot must sit off tile centre so spin differentiates spot vs tile velocity"
     );
+    let omega = 15.;
+    let velocity = [-omega * anchor_xz[1], 0., omega * anchor_xz[0]];
     for hz in [30u32, 60, 144] {
         let dt = 1. / f64::from(hz);
+        let half = 0.5 * dt;
         let mut grid_coat = Coat::new(surf.clone(), Base::RUBBER);
         let mut plain_coat = Coat::new(surf.clone(), Base::RUBBER);
         let mut grid_bed = PinBed {
             grid: true,
+            anchor_xz,
             flat: Flat::soil(Stuff::Mud, 0.35),
         };
         let mut plain_bed = PinBed {
             grid: false,
+            anchor_xz,
             flat: Flat::soil(Stuff::Mud, 0.35),
         };
+        // Start half a step behind identity so mid-step (s = 0.5 * dt, looks == 1)
+        // has turn == identity and exact zero instantaneous velocity at `anchor`.
         let motion = Motion {
-            at: [0., 0.005, 0.],
-            spin: [0., 15., 0.],
+            at: [-velocity[0] * half, 0.005, -velocity[2] * half],
+            turn: turn([0., 1., 0.], -omega * half),
+            velocity,
+            spin: [0., omega, 0.],
             ..Motion::default()
         };
         let mut grid_took = 0.;
@@ -803,6 +811,10 @@ fn spinning_no_slip_grid_contact_matches_spot_velocity_across_rates() {
             plain_took +=
                 dip(&mut plain_coat, &motion, &mut plain_bed, dt).took[Stuff::Mud as usize];
         }
+        assert!(
+            grid_coat.stats().dipped_texels > 0 && plain_coat.stats().dipped_texels > 0,
+            "anchor spot must stay in ground contact at {hz} Hz"
+        );
         assert_eq!(
             plain_took, 0.,
             "no-slip non-grid contact must not transfer soil at {hz} Hz"
@@ -811,6 +823,14 @@ fn spinning_no_slip_grid_contact_matches_spot_velocity_across_rates() {
             grid_took, 0.,
             "no-slip grid contact must match spot velocity (0 m/s) at {hz} Hz, took {grid_took:.6} kg"
         );
+        let lift = Motion {
+            at: [0., 0.05, 0.],
+            ..Motion::default()
+        };
+        assert!(
+            dip(&mut grid_coat, &lift, &mut grid_bed, dt).took[Stuff::Mud as usize] > 0.,
+            "lifting anchor spot out of mud must confirm prior ground contact at {hz} Hz"
+        );
     }
 }
 
@@ -818,7 +838,7 @@ fn spinning_no_slip_grid_contact_matches_spot_velocity_across_rates() {
 fn submerged_coat_wakes_at_bank_on_slow_translation_across_rates() {
     struct BankPool {
         bed: Flat,
-        bank_x: Option<f64>,
+        bank: bool,
         reads: std::cell::Cell<usize>,
     }
     impl Bed for BankPool {
@@ -828,7 +848,7 @@ fn submerged_coat_wakes_at_bank_on_slow_translation_across_rates() {
         fn under(&self, at: Vec3) -> Option<Under> {
             self.reads.set(self.reads.get() + 1);
             let mut under = self.bed.under(at)?;
-            if self.bank_x.is_some_and(|bx| at[0] > bx) {
+            if self.bank && at[0] > 0.05 {
                 under.water = f64::NEG_INFINITY;
             }
             Some(under)
@@ -853,12 +873,12 @@ fn submerged_coat_wakes_at_bank_on_slow_translation_across_rates() {
                 water: 2.,
                 ..Flat::soil(Stuff::Mud, 0.)
             },
-            bank_x: None,
+            bank: false,
             reads: 0.into(),
         };
         let mut motion = Motion {
             at: [0., 1., 0.],
-            velocity: [0.5, 0., 0.],
+            velocity: [0., 0., 0.5],
             ..Motion::default()
         };
         let mut gone = Vec::new();
@@ -868,7 +888,10 @@ fn submerged_coat_wakes_at_bank_on_slow_translation_across_rates() {
             dip(&mut coat, &motion, &mut pool, dt);
             coat.step(&motion, &DAMP, dt, &mut gone);
             motion = motion.after(dt);
-            if coat.is_calm(&motion, &DAMP, dt) && pool.reads.get() > 1 {
+            if coat.is_calm(&motion, &DAMP, dt)
+                && coat.stats().dipped_tiles == 0
+                && pool.reads.get() > 1
+            {
                 refreshed = true;
                 break;
             }
@@ -877,7 +900,7 @@ fn submerged_coat_wakes_at_bank_on_slow_translation_across_rates() {
             refreshed,
             "submerged wheel should sleep and refresh at {hz} Hz before bank"
         );
-        pool.bank_x = Some(motion.at[0] + 0.05);
+        pool.bank = true;
         dip(&mut coat, &motion, &mut pool, dt);
         assert!(
             coat.stats().dipped_texels > 0,
@@ -885,7 +908,7 @@ fn submerged_coat_wakes_at_bank_on_slow_translation_across_rates() {
         );
         coat.step(&motion, &DAMP, dt, &mut gone);
         assert!(
-            !coat.is_calm(&motion, &DAMP, dt),
+            coat.stats().awake > 0,
             "coat must wake once bank exposes edge at {hz} Hz"
         );
     }

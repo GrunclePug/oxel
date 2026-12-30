@@ -909,8 +909,8 @@ impl Coat {
     /// in the thermal mass of the skin.
     pub fn heat(&mut self, heater: Option<Heater>) {
         if self.heater != heater {
-            self.heater = heater;
             self.wake_calm();
+            self.heater = heater;
         }
     }
     /// Change what the surface is like and how what lies on it behaves. That costs
@@ -919,8 +919,8 @@ impl Coat {
         if (&self.base, &self.habits) == (base, habits) {
             return;
         }
-        (self.base, self.habits) = (*base, *habits);
         self.wake_calm();
+        (self.base, self.habits) = (*base, *habits);
         for tile in &mut self.tiles {
             tile.warmer = true;
             tile.still = None;
@@ -1180,13 +1180,16 @@ impl Coat {
         let k = spot as usize;
         let place = k / TEXELS;
         let i = k % TEXELS;
+        let area = self.surface.spots[k].area;
+        if area <= 0. || max_units == 0 {
+            return 0;
+        }
+        if self.slept > 0. {
+            self.wake_calm();
+        }
         if let Some(tile) = self.tiles.get(self.of[place] as usize)
             && tile.beaded >> i & 1 != 0
         {
-            return 0;
-        }
-        let area = self.surface.spots[k].area;
-        if area <= 0. {
             return 0;
         }
         let base = self.surface.base_at(k, self.base);

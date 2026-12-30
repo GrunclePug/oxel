@@ -175,6 +175,11 @@ impl Discharge {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static WEAR_MANY_RESCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Domain {
     /// Give the pickup's body coat its share of this step's spray hits.
     /// Its surface and the collision hull share the pickup's body axes.
@@ -287,25 +292,32 @@ impl Domain {
                 cloud_range,
             }));
         }
+        #[cfg(test)]
+        WEAR_MANY_RESCANS.with(|c| c.set(0));
         let bed_origin = self.bed.origin;
         let map = &mut self.bed.map;
-        let cell_pitch = map.split.pitch();
         let trace = &mut self.bed.trace;
         let soil = &self.bed.soil;
         let debris = &mut self.bed.debris;
-        let part_xz_box = |p: &Prepared, reach: f64| {
+        let part_col_box = |map: &Atlas, p: &Prepared, reach: f64| {
             let start = p.origin.translated(p.motion.at).relative_to(bed_origin);
             let end = p
                 .origin
                 .translated(p.motion.after(dt).at)
                 .relative_to(bed_origin);
-            let margin = reach + cell_pitch;
-            (
-                [start[0].min(end[0]) - margin, start[2].min(end[2]) - margin],
-                [start[0].max(end[0]) + margin, start[2].max(end[2]) + margin],
-            )
+            let lo = map.split.at(bed_origin.translated([
+                start[0].min(end[0]) - reach,
+                0.,
+                start[2].min(end[2]) - reach,
+            ]));
+            let hi = map.split.at(bed_origin.translated([
+                start[0].max(end[0]) + reach,
+                0.,
+                start[2].max(end[2]) + reach,
+            ]));
+            (lo, hi)
         };
-        let boxes_overlap = |a: ([f64; 2], [f64; 2]), b: ([f64; 2], [f64; 2])| {
+        let cols_overlap = |a: ([i128; 2], [i128; 2]), b: ([i128; 2], [i128; 2])| {
             a.0[0] <= b.1[0] && b.0[0] <= a.1[0] && a.0[1] <= b.1[1] && b.0[1] <= a.1[1]
         };
         crate::workers::inside(|| {
@@ -336,7 +348,7 @@ impl Domain {
                 let (first_prep, rest_prep) = prepared.split_first().expect("nonempty items");
                 let (first_dip, rest_dips) = dips.split_first_mut().expect("nonempty items");
                 let mut opened = Vec::new();
-                let mut touched_boxes: Vec<([f64; 2], [f64; 2])> = Vec::new();
+                let mut changed_cols: Vec<([i128; 2], [i128; 2])> = Vec::new();
                 if let (Some(p), Some(d)) = (first_prep, first_dip.take()) {
                     let mut bed = Reach::with_opened(
                         map,
@@ -346,13 +358,13 @@ impl Domain {
                         p.origin,
                         celsius,
                         true,
-                        std::mem::take(&mut opened),
+                        (
+                            std::mem::take(&mut opened),
+                            std::mem::take(&mut changed_cols),
+                        ),
                     );
-                    let exchanged = finish_dip(&mut first_item.0.coat, &p.motion, &mut bed, dt, d);
-                    if exchanged != oxel_coat::Dipped::default() {
-                        touched_boxes.push(part_xz_box(p, first_item.0.coat.surface().reach));
-                    }
-                    opened = bed.into_opened();
+                    finish_dip(&mut first_item.0.coat, &p.motion, &mut bed, dt, d);
+                    (opened, changed_cols) = bed.into_opened();
                 }
                 // Part 0's airborne hits & dust only touch `debris`, while parts 1..N's
                 // ground/water dips only touch `map`/`trace`/`soil`. Keep exact part order
@@ -409,9 +421,13 @@ impl Domain {
                             .zip(rest_dips.iter_mut())
                         {
                             if let (Some(p), Some(mut d)) = (prep, dip_prep.take()) {
-                                let this_box = part_xz_box(p, worn.coat.surface().reach);
-                                if touched_boxes.iter().any(|&b| boxes_overlap(this_box, b)) {
-                                    d.rescan();
+                                if !changed_cols.is_empty() {
+                                    let this_cols = part_col_box(map, p, worn.coat.surface().reach);
+                                    if changed_cols.iter().any(|&c| cols_overlap(this_cols, c)) {
+                                        #[cfg(test)]
+                                        WEAR_MANY_RESCANS.with(|c| c.set(c.get() + 1));
+                                        d.rescan();
+                                    }
                                 }
                                 let mut bed = Reach::with_opened(
                                     map,
@@ -421,14 +437,13 @@ impl Domain {
                                     p.origin,
                                     celsius,
                                     true,
-                                    std::mem::take(&mut opened),
+                                    (
+                                        std::mem::take(&mut opened),
+                                        std::mem::take(&mut changed_cols),
+                                    ),
                                 );
-                                let exchanged =
-                                    finish_dip(&mut worn.coat, &p.motion, &mut bed, dt, d);
-                                if exchanged != oxel_coat::Dipped::default() {
-                                    touched_boxes.push(this_box);
-                                }
-                                opened = bed.into_opened();
+                                finish_dip(&mut worn.coat, &p.motion, &mut bed, dt, d);
+                                (opened, changed_cols) = bed.into_opened();
                             }
                         }
                         for i in opened {
@@ -662,6 +677,9 @@ fn stick_debris(debris: &mut Debris, coat: &mut Coat, motion: &Motion, origin: L
             } else {
                 splash_hit(coat, motion, &lump, PANELS)
             };
+            if rest == kg {
+                return ([1.; 4], 1., None, spent);
+            }
             // A deposit is rounded to whole coating steps. A last step
             // rounded up must not send negative cargo back into flight.
             let share = |k: usize| {
@@ -898,6 +916,7 @@ struct Reach<'a> {
     celsius: f32,
     batch: bool,
     opened: Vec<usize>,
+    changed_cols: Vec<([i128; 2], [i128; 2])>,
     leaf_cache: Cell<Option<(Key, Option<usize>)>>,
     coarse_cache: Cell<Option<(Key, Option<usize>)>>,
 }
@@ -919,12 +938,12 @@ impl<'a> Reach<'a> {
             origin,
             celsius,
             batch,
-            Vec::new(),
+            (Vec::new(), Vec::new()),
         )
     }
     #[expect(
         clippy::too_many_arguments,
-        reason = "internal helper borrowing atlas, diagnostics, soil, origins and shared opened-leaf list"
+        reason = "internal helper borrowing atlas, diagnostics, soil, origins and shared batch state"
     )]
     fn with_opened(
         map: &'a mut Atlas,
@@ -934,7 +953,7 @@ impl<'a> Reach<'a> {
         origin: Location,
         celsius: f32,
         batch: bool,
-        opened: Vec<usize>,
+        (opened, changed_cols): (Vec<usize>, Vec<([i128; 2], [i128; 2])>),
     ) -> Self {
         Self {
             map,
@@ -945,12 +964,31 @@ impl<'a> Reach<'a> {
             celsius,
             batch,
             opened,
+            changed_cols,
             leaf_cache: Cell::new(None),
             coarse_cache: Cell::new(None),
         }
     }
-    fn into_opened(self) -> Vec<usize> {
-        self.opened
+    fn into_opened(self) -> (Vec<usize>, Vec<([i128; 2], [i128; 2])>) {
+        (self.opened, self.changed_cols)
+    }
+    fn record_changed(&mut self, place: Location, spot: crate::atlas::leaf::Spot) {
+        if !self.batch {
+            return;
+        }
+        let key = self.map.split.at(place);
+        let span = if spot.sheet < self.map.patches.len() {
+            1i128 << (self.map.split.0 as usize + self.map.sheet(spot.sheet).level)
+        } else {
+            1i128
+        };
+        let mask = !(span - 1);
+        let lo = [key[0] & mask, key[1] & mask];
+        let hi = [lo[0] + span - 1, lo[1] + span - 1];
+        let range = (lo, hi);
+        if !self.changed_cols.contains(&range) {
+            self.changed_cols.push(range);
+        }
     }
     #[inline]
     fn spot_cached(&self, place: Location) -> Option<crate::atlas::leaf::Spot> {
@@ -1017,6 +1055,7 @@ impl<'a> Reach<'a> {
             return Cargo::default();
         };
         let out = cargo_contact(self.map, self.trace, self.soil, cargo, place, spot);
+        self.record_changed(place, spot);
         if !self.batch {
             self.map.close(spot.sheet);
         }
@@ -1041,6 +1080,7 @@ impl<'a> Reach<'a> {
         let area = tile.area();
         work(&mut tile.data[spot.cell], area);
         tile.touch_cell(serial, spot.cell);
+        self.record_changed(place, spot);
         if !self.batch {
             map.close(spot.sheet);
         }
@@ -1670,6 +1710,90 @@ mod tests {
             0.,
             "second part now above the lowered waterline must not draw a film (got {:.3e} kg)",
             part1.coat.by_stuff()[WATER],
+        );
+    }
+
+    #[test]
+    fn missed_saturated_grain_emits_no_mist_and_burns_no_serial() {
+        let mut world = Domain::new_empty(|_: [f64; 2]| crate::Column::default());
+        let mesh = oxel_coat::shapes::Mesh::block([0.04, 0.4, 0.4], 0.04);
+        let surface = std::sync::Arc::new(oxel_coat::Surface::new(
+            &mesh.corners,
+            &mesh.triangles,
+            0.02,
+        ));
+        let mut coat = Coat::new(surface, oxel_coat::Base::PAINT);
+        let mut g = Grain::new([0.05, 0., 0.], [1., 0., 0.], [0., 0., 0., 5.7e-8]);
+        g.moisture = 1.;
+        world.bed.debris.throw(Location::ZERO, g);
+        let serial_before = world.bed.debris.serial_count();
+        let motion = Motion::default();
+        stick_debris(
+            &mut world.bed.debris,
+            &mut coat,
+            &motion,
+            Location::ZERO,
+            1. / 60.,
+        );
+        assert_eq!(
+            world.bed.debris.water(),
+            0.,
+            "missed saturated grain must not emit spurious mist ({:.3e} m³)",
+            world.bed.debris.water(),
+        );
+        assert_eq!(
+            world.bed.debris.serial_count(),
+            serial_before,
+            "missed saturated grain must not advance debris serial IDs"
+        );
+    }
+
+    #[test]
+    fn wear_many_skips_rescan_when_changed_column_misses_later_part() {
+        let mut world = Domain::new_box(
+            |p: [f64; 2]| crate::Column {
+                water_level: (p[1] > 1.4 || p[1] < -1.0).then_some(0.10),
+                ..Default::default()
+            },
+            [[-3., -3.], [3., 3.]],
+        );
+        let body_mesh = oxel_coat::shapes::Mesh::block([1.2, 0.04, 4.0], 0.2);
+        let body_surf = std::sync::Arc::new(oxel_coat::Surface::new(
+            &body_mesh.corners,
+            &body_mesh.triangles,
+            0.04,
+        ));
+        let wheel_mesh = oxel_coat::shapes::Mesh::block([0.2, 0.04, 0.2], 0.04);
+        let wheel_surf = std::sync::Arc::new(oxel_coat::Surface::new(
+            &wheel_mesh.corners,
+            &wheel_mesh.triangles,
+            0.04,
+        ));
+        let mut body = crate::Worn::new(Coat::new(body_surf, oxel_coat::Base::PAINT));
+        let mut wheel = crate::Worn::new(Coat::new(wheel_surf, oxel_coat::Base::RUBBER));
+        let half = 0.025f64;
+        let q_tilt = [half.sin(), 0., 0., half.cos()];
+        let body_loc = Location::new(0., 0.16, 0.);
+        let wheel_loc = Location::new(0., 0.08, -1.5);
+        world.wear_many(
+            &mut [
+                (&mut body, body_loc, q_tilt),
+                (&mut wheel, wheel_loc, [0., 0., 0., 1.]),
+            ],
+            1. / 60.,
+        );
+        assert!(
+            body.coat.by_stuff()[WATER] > 0.,
+            "front bumper must dip into water"
+        );
+        assert!(
+            wheel.coat.by_stuff()[WATER] > 0.,
+            "rear wheel must dip into rear pool"
+        );
+        let rescans = WEAR_MANY_RESCANS.with(std::cell::Cell::get);
+        assert_eq!(
+            rescans, 0,
+            "rear wheel clear of changed front bumper column must not discard its pre-scan (rescans={rescans})"
         );
     }
 }
