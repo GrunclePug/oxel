@@ -1463,3 +1463,39 @@ fn a_larger_radius_keeps_its_inner_grids() {
         "the changed row must follow the level switch"
     );
 }
+
+/// Measure a narrow edit missed between the parent lattice samples.
+#[test]
+fn high_keeps_a_narrow_edit_at_ten_metres() {
+    let ends = [2., 5., 10., 20., 40.].map(|m: f64| {
+        let z = (m / CELL).round() as i128 | 1;
+        Location::at_cell(1, z).translated([HALF_CELL, 0., HALF_CELL])
+    });
+    let land = still(0, |at| {
+        let height = ends
+            .iter()
+            .map(|&p| {
+                let [x, _, z] = at.relative_to(p);
+                let width = x.abs().max(z.abs());
+                0.13 * (1. - width / CELL).max(0.)
+            })
+            .sum();
+        TerrainSample {
+            height,
+            ..Default::default()
+        }
+    });
+    let mut mesh = Mesh::default();
+    bring(Location::ZERO, 128., 2, &mut mesh, &land);
+    let errors = ends.map(|at| {
+        let drawn = mesh.height_at(at).expect("the ridge is in the mesh");
+        let [x, _, z] = at.relative_to(Location::ZERO);
+        let distance = x.hypot(z);
+        let error = (0.13 - drawn).abs();
+        let pixels = [1117., 1440.]
+            .map(|height| height * error / (2. * 24_f64.to_radians().tan() * distance));
+        eprintln!("{distance:.2} m: {error:.6} m, {pixels:.3?} px at 1117p and 1440p");
+        pixels[1]
+    });
+    assert!(errors[2] <= 1., "ten metre ridge error is {} px", errors[2]);
+}
