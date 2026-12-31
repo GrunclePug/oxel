@@ -57,6 +57,7 @@ mod hull;
 mod murk;
 mod others;
 mod solid;
+pub mod stone;
 pub use edit::Clod;
 mod bench;
 #[doc(hidden)]

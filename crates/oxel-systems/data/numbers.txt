@@ -89,7 +89,7 @@
   15 crates/oxel-drift/src/sweep.rs
   20 crates/oxel-drift/src/system.rs
    3 crates/oxel-drift/src/things.rs
-  21 crates/oxel-ground-render/src/bodies.rs
+  20 crates/oxel-ground-render/src/bodies.rs
   38 crates/oxel-ground-render/src/column.rs
   20 crates/oxel-ground-render/src/crowd.rs
   22 crates/oxel-ground-render/src/crowd/pictures.rs
@@ -196,6 +196,7 @@
    2 crates/oxel-ground/src/site/originals.rs
   15 crates/oxel-ground/src/skin.rs
    2 crates/oxel-ground/src/solid.rs
+   1 crates/oxel-ground/src/stone.rs
    9 crates/oxel-ground/src/surface.rs
    5 crates/oxel-ground/src/view.rs
   35 crates/oxel-hydro/src/bubble.rs
