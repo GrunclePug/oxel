@@ -264,13 +264,17 @@ impl Bodies {
         graph.edit(&self.ports.pieces).leave(body);
         true
     }
-    /// The same for one that nobody is near enough to see. The water that made room for it
-    /// comes back, so that it leaves no wave.
+    /// The same for one that nobody is near enough to see. The water that was taken out of the
+    /// world to make room for it comes back, so that it leaves no wave.
     pub fn put_away(&self, world: &mut Domain, body: Slot) -> bool {
         let yard = world.graph().look(&self.yard);
-        let holds = yard.displaced(body).map(<[_]>::to_vec);
+        let room = yard
+            .displaced(body)
+            .map(|(holds, took)| (holds.to_vec(), took));
         drop(yard);
-        world.put_away(&holds.unwrap_or_default());
+        if let Some((holds, took)) = room {
+            world.put_away(&holds, took);
+        }
         self.remove(world, body)
     }
     /// Let the shape of a body decide what the ground does with it. It cuts in with

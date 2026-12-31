@@ -107,7 +107,7 @@ pub(crate) struct Bubble {
     strangers: Vec<Slot>,
     /// Those that stand for good and have no place in the water yet, see [`moor`](Self::moor),
     /// with the tiles that they wait for in full detail.
-    unmoored: Vec<Slot>,
+    unmoored: Vec<Berth>,
     awaited: Vec<Key>,
     /// What broke off in this tick.
     pub born: Vec<Born>,
@@ -278,8 +278,11 @@ impl Bubble {
         if asleep {
             self.strangers.push(slot);
         }
-        if entry.fixed && entry.swim.holds.is_empty() {
-            self.unmoored.push(slot);
+        if entry.fixed
+            && entry.swim.holds.is_empty()
+            && let Some(all) = self.body_aabb(&self.world.bodies[entry.handle])
+        {
+            self.unmoored.push(Berth::new(slot, self.origin, all));
         }
     }
     /// The body itself, in the engine alone.
@@ -344,7 +347,7 @@ impl Bubble {
         self.basin.give(&entry.swim.holds);
         self.members.retain(|m| *m != slot);
         self.strangers.retain(|m| *m != slot);
-        self.unmoored.retain(|m| *m != slot);
+        self.unmoored.retain(|m| m.slot != slot);
         self.forget(slot);
     }
     pub fn wake(&mut self) {
@@ -1662,49 +1665,45 @@ impl Bubble {
         self.awaited.clear();
         let mut left = std::mem::take(&mut self.unmoored);
         let mut begun = false;
-        left.retain(|&slot| {
-            let entry = entries.get_mut(slot).expect("every member has an entry");
+        left.retain_mut(|berth| {
+            let entry = entries.get_mut(berth.slot);
+            let entry = entry.expect("every member has an entry");
             if !entry.fixed {
                 return false;
             }
+            if entry.swim.known() {
+                if !berth.floods(out.land, out.motion.water_film) {
+                    return true;
+                }
+            } else {
+                // Wider cells and previews do not know which of their water is in its place.
+                let tiles = || berth.tiles.iter().map(|(tile, _)| *tile);
+                if tiles().any(|t| out.land.wet_afar(t) || out.land.previews(t)) {
+                    self.awaited.extend(tiles());
+                    return true;
+                }
+                if !tiles().any(|t| out.land.wet(t)) {
+                    // It stands dry. From here on water has to come to it, and it waits for no
+                    // tile any more. Else a film there that dries in full detail alone would
+                    // refine and widen its tile for ever.
+                    if tiles().all(|t| out.land.pool(t.map(|k| k << 4)).is_some()) {
+                        entry.swim.met();
+                    }
+                    return true;
+                }
+            }
             let body = &self.world.bodies[entry.handle];
             let Some(all) = self.body_aabb(body) else {
-                return true;
+                return false;
             };
-            let edge = 0.2;
-            let ends = [
-                [all.mins.x - edge, all.mins.z - edge],
-                [all.maxs.x + edge, all.maxs.z + edge],
-            ];
-            let tiles = floor::tiles(self.origin, ends[0], ends[1]);
-            let (mut wet, mut waits) = (false, false);
-            let first = self.awaited.len();
-            for tile in tiles {
-                wet |= out.land.wet(tile);
-                // Wider cells and previews do not know which of their water is in its place.
-                waits |= out.land.wet_afar(tile) || out.land.previews(tile);
-                self.awaited.push(tile);
-            }
-            if waits {
-                return true;
-            }
-            self.awaited.truncate(first);
-            // Once it is known to stand dry, the water has to rise to one of its corners.
-            let low = all.mins.y + self.origin.local[1];
-            let rises = |[x, z]: [f64; 2]| {
-                let cell = place([x, all.mins.y, z], self.origin).cell;
-                flood(out.land, cell, out.motion.water_film).is_some_and(|level| level > low)
-            };
-            if !wet || entry.swim.known() && !spots(all.mins, all.maxs).into_iter().any(rises) {
-                return true;
-            }
             if !std::mem::replace(&mut begun, true) {
                 self.basin.motion = *out.motion;
                 let all = self.members.iter();
                 let all = all.map(|m| &entries.get(*m).expect("every member has an entry").swim);
                 self.basin.begin(all, out.waves);
             }
-            let entry = entries.get_mut(slot).expect("every member has an entry");
+            let entry = entries.get_mut(berth.slot);
+            let entry = entry.expect("every member has an entry");
             let now = Motion::of(body);
             let raft = self.basin.enter(
                 out.land,
@@ -2277,6 +2276,53 @@ fn bed_at(land: &Land, at: Location) -> Option<f64> {
     let h0 = h00 + (h10 - h00) * tx;
     let h1 = h01 + (h11 - h01) * tx;
     Some(h0 + (h1 - h0) * tz)
+}
+/// The place of something that stands for good and that no water has reached yet.
+struct Berth {
+    slot: Slot,
+    /// The cells under it, the last ones included.
+    cells: [Cell; 2],
+    /// The tiles of those, and whether it has seen the water of each since that came to rest.
+    tiles: Vec<(Key, bool)>,
+    /// Elevation of its lowest point, m.
+    low: f64,
+    /// The one it looked at last.
+    next: usize,
+}
+impl Berth {
+    fn new(slot: Slot, origin: Location, all: engine::Aabb) -> Self {
+        let cells = [all.mins, all.maxs].map(|p| place(p.to_array(), origin).cell);
+        let along = |k: usize| cells[0][k] >> 4..=cells[1][k] >> 4;
+        let tiles = along(0).flat_map(|x| along(1).map(move |z| ([x, z], false)));
+        Self {
+            slot,
+            cells,
+            tiles: tiles.collect(),
+            low: all.mins.y + origin.local[1],
+            next: 0,
+        }
+    }
+    /// Whether water has come to it, over its lowest point. In each step it looks at one of the
+    /// tiles where water moves.
+    fn floods(&mut self, land: &Land, water_film: f64) -> bool {
+        let count = self.tiles.len();
+        for _ in 0..count {
+            self.next = (self.next + 1) % count;
+            let (tile, seen) = &mut self.tiles[self.next];
+            if !land.wet(*tile) {
+                *seen = false;
+                continue;
+            }
+            if std::mem::replace(seen, !land.flows(*tile)) && *seen {
+                continue;
+            }
+            let ([low, high], tile) = (self.cells, *tile);
+            let along = |k: usize| low[k].max(tile[k] << 4)..=high[k].min((tile[k] << 4) + 15);
+            let over = |cell| flood(land, cell, water_film).is_some_and(|level| level > self.low);
+            return along(0).any(|x| along(1).any(|z| over([x, z])));
+        }
+        false
+    }
 }
 /// The middle and the corners of a box along X and Z.
 fn spots(low: engine::Vector, high: engine::Vector) -> [[f64; 2]; 5] {

@@ -41,6 +41,10 @@ pub(crate) struct Swim {
     /// Whether it has been near water. One that lies in it from the start was put
     /// there, and its water goes.
     known: bool,
+    /// So much of it went, m³. The world gets that back when it puts the body away. Of one that
+    /// was saved nobody knows it any more, and the water that it pushed aside is all there is.
+    #[serde(skip)]
+    pub took: f64,
 }
 impl Swim {
     /// Whether the water around it knows that it is there.
@@ -55,6 +59,7 @@ impl Swim {
     pub fn anew(&self) -> Self {
         Self {
             known: self.known,
+            took: self.took,
             ..Self::default()
         }
     }
@@ -174,6 +179,9 @@ struct Spot {
     passes: Wave,
     /// What all bodies of the bubble displace in it, m. It outlives a step.
     held: f64,
+    /// So much of what a saved world says is displaced there has found its body again, m. The
+    /// ground hears of them all only after the step.
+    claimed: f64,
     /// What they gave to it, N s.
     stir: [f64; 2],
     /// What the water did to them on its faces towards +X and +Z, N s.
@@ -283,6 +291,7 @@ impl Basin {
                         pool: Pool::default(),
                         passes: Wave::default(),
                         held: 0.,
+                        claimed: 0.,
                         stir: [0.; 2],
                         wave: [0.; 2],
                         steps: [0.; 2],
@@ -344,6 +353,7 @@ impl Basin {
             pool.depth = (pool.depth + passes.height).max(0.);
             pool.flow = [0, 1].map(|k| pool.flow[k] + passes.velocity[2 * k]);
             (spot.read, spot.pool, spot.passes, spot.stir) = (self.step, pool, passes, [0.; 2]);
+            spot.claimed = 0.;
             self.known.push((i, cell));
         }
         i
@@ -390,6 +400,7 @@ impl Basin {
             self.give(&swim.holds);
             *swim = Swim {
                 known: true,
+                took: swim.took,
                 ..Swim::default()
             };
             return None;
@@ -477,7 +488,13 @@ impl Basin {
         if put {
             raft.displace(self, now);
             for (i, own) in raft.own.iter().enumerate().filter(|(_, own)| **own > 0.) {
-                self.spots[raft.spots[i] as usize].pool.depth -= land.drain(raft.cell(i), *own);
+                let (cell, spot) = (raft.cell(i), &mut self.spots[raft.spots[i] as usize]);
+                // Before the world was saved it stood there too, and that water is gone.
+                let had = own.min(land.leftover(cell) - spot.claimed).max(0.);
+                spot.claimed += had;
+                let went = land.drain(cell, own - had);
+                spot.pool.depth -= went;
+                swim.took += (had + went) * AREA;
             }
         }
         Some(raft)

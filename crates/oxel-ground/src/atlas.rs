@@ -1202,6 +1202,8 @@ pub struct Atlas {
     pub(crate) holders: Vec<crate::pressure::Holder>,
     /// Water that bodies of other crates hold back.
     pub floats: crate::pressure::Floats,
+    /// What was displaced before the world opened, and nobody has claimed since.
+    pub kept: crate::pressure::Kept,
     /// What stands in the water for good, by cell. See [`crate::Land::build`].
     pub built: KeyMap<crate::around::Built>,
     /// Display-only fine prints. Never read by the simulation.
@@ -1281,6 +1283,7 @@ impl Atlas {
             dug: Vec::new(),
             holders: vec![],
             floats: Default::default(),
+            kept: Default::default(),
             built: Default::default(),
             tide: false,
             imprints: Default::default(),
