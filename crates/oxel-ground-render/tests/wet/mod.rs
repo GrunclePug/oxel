@@ -2248,20 +2248,25 @@ fn half_res_mirrors_match_full_res() {
     let mut stage = pool(1.);
     let mut solids = mark(&stage, 8., [0.2, 1.8], 2.5);
     let camera = view(0.18, 7.);
-    let mut full_settings = Settings::default();
-    full_settings.picture.water.half_mirrors = false;
-    let mut half_settings = Settings::default();
-    half_settings.picture.water.half_mirrors = true;
-
+    stage.world.mesh(camera.target, 1800., 2, &mut stage.mesh);
+    let mut previous: Option<[image::RgbaImage; 2]> = None;
     for (label, flow, wind) in [
         ("calm", [0.0f32, 0.0], [0.0, 0.0]),
-        ("flowing", [1.8, 0.0], [4.0, 0.0]),
+        ("flowing", [1.8, 0.0], [0.0, 0.0]),
+        ("flowing with wind", [1.8, 0.0], [4.0, 0.0]),
     ] {
-        stage.wind = wind;
-        stage.world.mesh(camera.target, 1800., 2, &mut stage.mesh);
+        let mut full_settings = Settings::default();
+        full_settings.falling.wind = wind;
+        full_settings.picture.water.half_mirrors = false;
+        let mut half_settings = full_settings;
+        half_settings.picture.water.half_mirrors = true;
         for v in &mut stage.mesh.vertices {
             v.flow = flow;
         }
+        // These test edits bypass the world, which normally tells the GPU what changed.
+        stage.mesh.changed.clear();
+        stage.mesh.changed.push(0..stage.mesh.vertices.len());
+        stage.mesh.revision += 1;
         let (full_img, _) =
             draw_prepared(&mut stage, &camera, SIZE, full_settings, &mut solids, &[]);
         let (half_img, _) =
@@ -2309,5 +2314,18 @@ fn half_res_mirrors_match_full_res() {
             mae < 3.0,
             "{label}: half-resolution water mirrors diverged from full resolution: MAE={mae:.3}/255"
         );
+        // Change only the current, then only the wind. Both resolutions must
+        // respond to each change even if they happen to agree with each other.
+        if let Some([full, half]) = &previous {
+            for (quality, a, b) in [("full", full, &full_img), ("half", half, &half_img)] {
+                let (change, _) = region_diff(a, b, 80..SIZE[0] - 80, SIZE[1] / 2..SIZE[1]);
+                println!("{label}, {quality}: water changed by {change:.3}/255");
+                assert!(
+                    change > 1.,
+                    "{label}, {quality}: water changed by {change:.3}/255"
+                );
+            }
+        }
+        previous = Some([full_img, half_img]);
     }
 }
