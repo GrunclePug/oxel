@@ -980,3 +980,5 @@ Counts, never times. Each stands for work that a fast drive did more than once.
 | --- | --- | --- |
 | oxel-ground | `a_footprint_asks_once_for_each_cell_that_a_hull_fills` | A hull fills a tile beside four others. The pressure on a vehicle looks up what bodies hold back 320 times, once for each cell and for each neighbour at the rim, not for each face. |
 | oxel-bodies | `mobile_bodies_ask_once_in_a_step_for_the_box_of_a_wall` | Five fixed blocks and four crates lie near a wheel. A step works out five boxes of fixed bodies, not twenty. |
+| oxel-vehicle | `a_vehicle_at_rest_in_water_meets_it_once_in_a_step` | Each build of the fleet stands in water at 30, 60 and 144 Hz. At rest it meets the water once in a step and presses the ground no more. A change of 60 N does not wake it, 120 N and a hole under a wheel do. |
+| oxel-lab | `a_parked_one_rests_in_a_puddle_and_holds_its_water_back` | Each craft with wheels stands in 12 cm of real water at 30, 60 and 144 Hz. It falls asleep, stays where it is, keeps the water out of its place and wakes on a push. With the player 100 m away no solver steps it. |
