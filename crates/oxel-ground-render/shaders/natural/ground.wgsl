@@ -916,24 +916,81 @@ fn style_ground(g:Ground)->Material {
     m.kind=SURFACE_GROUND;
     return m;
 }
-/// Lightweight underwater bed material for occluded refracted rays (`bed_at_wide`):
-/// matches `style_ground`'s wet mineral, rock, asphalt and snow albedos without
-/// relief parallax, tyre prints, turf, or snow sparkles.
+/// Single-patch scanned soil for submerged beds: keeps real mineral scan colour,
+/// broad blotches, normals and cavity shading without `nat_trace` parallax, tyre prints,
+/// tile-seam double-sampling, or second-mineral scans.
+fn nat_bed_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
+    let mix_w=1.-smoothstep(0.,1.,g.pixel*6.);
+    var share=g.mineral;
+    if mix_w>0. && max(max(g.mineral.x,g.mineral.y),max(g.mineral.z,g.mineral.w))<0.999 {
+        let a=noise_at(label,-1,vec3f(3.,7.,1.)).w;
+        let b=noise_at(label,0,vec3f(13.,2.,21.)).w;
+        share=g.mineral*exp(vec4f(0.8*a+0.6*b,0.7*d.n-0.5*b,-0.7*a+0.5*d.n,-0.9*b-0.5*d.n)*mix_w);
+    }
+    share/=max(1e-6,dot(share,vec4f(1.)));
+    var more=0;
+    for(var i=1;i<4;i++) { if share[i]>share[more] { more=i; } }
+    let one=nat_scan(more);
+    let axes=nat_axes(g.n);
+    let flat=(1.-0.6*g.packed)*(1.-0.35*g.wet)*frame.picture.ground_height_of_lumps;
+    let top=nat_scan_on(more,axes,fine(label),g.dx,g.dy,NatPatch(vec2f(0.),vec2f(0.),0.));
+    let mean=share.x*MINERAL_STONE+share.y*MINERAL_SAND+share.z*MINERAL_DIRT+share.w*MINERAL_MUD;
+    let broad=nat_broad(more,axes,label,g.dx,g.dy);
+    let patchy=noise_at(label,5,vec3f(9.)).w;
+    let stone=select(0.,1.,more==NAT_GRAVEL);
+    let polish=clamp(0.35*g.packed,0.,1.);
+    let color=top.ratio*mean*broad*(1.+0.05*patchy+0.05*d.n)*(1.-0.2*polish);
+    let calm=1.-0.65*g.packed;
+    let kept=(1.-0.45*g.packed)*frame.picture.ground_height_of_lumps;
+    let out_slope=top.slope*kept+d.slope*nat_grain_relief(share)*calm;
+    let out_open=(1.-0.12*one.rough)*clamp(1.+0.09*min(0.,d.n),0.7,1.);
+    let out_sun=nat_shade(one.rough*flat);
+    return NatLayer(color,mix(0.94-0.14*polish,0.78,stone),out_slope,out_open,out_sun,0.);
+}
+/// Underwater bed material for refracted rays (`bed_at_wide`): preserves real scanned
+/// rock, asphalt and soil colour, normals and cavity shading without parallax relief
+/// marching (`nat_trace`), tyre prints, turf, snow ruts or ray queries.
 fn style_bed(g:Ground)->Material {
-    let bare=mix(mix(vec3f(0.20,0.135,0.09),vec3f(0.36,0.31,0.26),g.hardness),vec3f(0.035),g.paved);
-    let soil=g.mineral.x*MINERAL_STONE+g.mineral.y*MINERAL_SAND
-        +g.mineral.z*MINERAL_DIRT+g.mineral.w*MINERAL_MUD;
-    let d=noise_at(g.p,0,vec3f(0.)).w;
-    var color=mix(bare,soil*(1.+0.08*d),g.soil);
-    let wet=clamp(g.wet,0.,1.);
-    if wet>0. {
-        color*=mix(vec3f(1.),NAT_WET,(1.-exp(-4.*wet))*(1./0.981684));
+    let d=nat_detail(g.p,g.spacing,nat_long(g),vec3f(0.),-0.12);
+    let low=NatDetail(-d.n,d.known,-d.slope,-d.rises,d.pixel);
+    let soil=nat_cover(g.soil,low);
+    var layer:NatLayer;
+    if soil<0.999 {
+        layer=nat_rock(g,d);
+        if g.paved>0. {
+            let old=frame.picture.road_age;
+            let axes=nat_axes(g.n);
+            let scan=nat_scan_on(NAT_ASPHALT,axes,fine(g.p),g.dx,g.dy,NatPatch(vec2f(0.),vec2f(0.),0.));
+            let own=nat_scan(NAT_ASPHALT);
+            let tone=dot(scan.ratio,vec3f(0.2126,0.7152,0.0722));
+            let col=mix(vec3f(0.030,0.031,0.034),vec3f(0.092,0.0925,0.093),old)*mix(1.,tone,0.4+0.6*old);
+            let sl=2.*scan.slope*(frame.picture.road_stone_height/own.rise)*mix(0.6,1.,old);
+            layer=nat_mix(layer,NatLayer(col,0.92,sl,clamp(0.55+0.75*scan.height,0.6,1.),1.,0.),nat_asphalt_ends(g));
+        }
     }
+    if soil>0.001 {
+        let loose=nat_bed_soil(g,d,mix(g.p,g.label,step(0.5,g.label_fit)));
+        if soil<0.999 { layer=nat_mix(layer,loose,soil); } else { layer=loose; }
+    }
+    let swash_soil=g.soil*(1.-g.paved);
+    let shore_wick=swash_soil*smoothstep(-0.05,0.,g.water)*saturate(0.85-0.25*d.n);
+    let wet_pore=clamp(max(g.wet,shore_wick),0.,1.);
+    if wet_pore>0. {
+        let cap_wet=nat_dust(wet_pore,low,0.35*swash_soil*smoothstep(0.1,0.9,wet_pore));
+        layer.color*=mix(vec3f(1.),NAT_WET,(1.-exp(-4.*cap_wet))*(1./0.981684));
+    }
+    layer.slope*=1.-0.35*wet_pore;
+    layer.slope+=nat_scarp(g,d,soil);
     if g.snow>0.001 {
-        color=mix(color,NAT_OLD_SNOW,g.snow);
+        layer.color=mix(layer.color,NAT_OLD_SNOW,g.snow);
     }
-    var m=material(clamp(color,vec3f(0.),vec3f(0.95)),mix(0.86,0.92,g.soil),0.,g.n);
+    let bend=layer.slope-g.n*dot(g.n,layer.slope);
+    let n=normalize(g.n-bend*min(1.,1.6/max(1e-4,length(bend))));
+    var m=material(clamp(layer.color,vec3f(0.),vec3f(0.95)),layer.rough,0.,n);
+    m.porous=smoothstep(0.5,0.85,layer.rough);
     m.outer=g.n;
+    m.open=layer.open;
+    m.sun=layer.sun;
     m.kind=SURFACE_GROUND;
     return m;
 }

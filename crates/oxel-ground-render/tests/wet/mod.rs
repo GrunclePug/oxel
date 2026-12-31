@@ -1551,6 +1551,77 @@ fn a_close_coloured_wall_stays_vivid_over_rippled_water() {
     );
 }
 
+/// Refracted rays that leave the bottom of the screen fall back to `bed_at_wide`
+/// (`style_bed`). Through clear water both bare rock (`soil = 0`) and gravel/sand
+/// beds must retain scanned texture contrast and continuous colour matching the
+/// directly visible `style_ground` bed immediately above them.
+#[test]
+fn a_submerged_bed_keeps_rock_and_soil_texture_through_clear_water() {
+    let region_stats = |img: &image::RgbaImage, y0: u32, y1: u32| -> (f64, [f64; 3]) {
+        let mut grad = 0.0f64;
+        let mut rgb = [0.0f64; 3];
+        let mut n = 0u64;
+        let lum = |x: u32, y: u32| -> f64 {
+            let p = img.get_pixel(x, y).0;
+            0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2])
+        };
+        for y in y0..(y1 - 1) {
+            for x in 80..(SIZE[0] - 80 - 1) {
+                let c = lum(x, y);
+                grad += (lum(x + 1, y) - c).abs() + (lum(x, y + 1) - c).abs();
+                let p = img.get_pixel(x, y).0;
+                for ch in 0..3 {
+                    rgb[ch] += f64::from(p[ch]);
+                }
+                n += 1;
+            }
+        }
+        let inv = 1. / n.max(1) as f64;
+        (grad * inv, rgb.map(|s| s * inv))
+    };
+
+    let camera = view(0.45, 4.0);
+    let mut settings = Settings::default();
+    settings.picture.water.half_mirrors = false;
+    settings.picture.water.dissolved = 0.;
+    settings.picture.water.dust = 0.;
+
+    for (label, soil, hardness, joints) in [
+        ("bare_rock", [0.0f64; 4], 0.6f64, 0.35f64),
+        ("gravel_sand", [0.6, 0.4, 0.0, 0.0], 0.5, 0.0),
+    ] {
+        let mut stage = Stage::new();
+        stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
+            height: -1.5,
+            water_level: Some(0.),
+            soil,
+            hardness,
+            joints,
+            ..Default::default()
+        });
+        let mut solids = Solids::default();
+        let (img, _) = draw_settings(&mut stage, &camera, SIZE, settings, &mut solids);
+        // Upper band: refracted lookup stays inside the viewport (`visible = 1`, `style_ground`).
+        // Bottom band: Snell refraction bends below `uv.y = 1` (`visible = 0`, `style_bed`).
+        let (vis_detail, vis_rgb) = region_stats(&img, 140, 185);
+        let (bed_detail, bed_rgb) = region_stats(&img, SIZE[1] - 42, SIZE[1] - 4);
+        let max_shift = (0..3)
+            .map(|c| (bed_rgb[c] - vis_rgb[c]).abs())
+            .fold(0.0f64, f64::max);
+        println!(
+            "{label}: visible(style_ground) detail={vis_detail:.2} rgb={vis_rgb:.1?} | refracted(style_bed) detail={bed_detail:.2} rgb={bed_rgb:.1?} shift={max_shift:.2}"
+        );
+        assert!(
+            vis_detail > 2.0 && bed_detail >= 0.60 * vis_detail,
+            "{label}: submerged style_bed lost texture contrast vs style_ground: vis={vis_detail:.2}, bed={bed_detail:.2}"
+        );
+        assert!(
+            max_shift < 18.0,
+            "{label}: submerged style_bed shifted colour away from style_ground: vis={vis_rgb:.1?}, bed={bed_rgb:.1?}, shift={max_shift:.2}"
+        );
+    }
+}
+
 /// A depth gather can round to the adjacent block before the
 /// projected coordinate crosses a texel centre. Even very close to the
 /// centre the interpolated depths must stay on the plane of the bed.
