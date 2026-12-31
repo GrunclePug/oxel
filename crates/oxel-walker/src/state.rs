@@ -57,6 +57,7 @@ fn check(p: &Person) -> io::Result<()> {
     if !p.hip.into_iter().chain(p.velocity).all(f64::is_finite)
         || !p.mass().is_finite()
         || p.mass() <= 0.
+        || p.fall.as_ref().is_some_and(|f| !f.valid())
         || !p.prep.valid()
         || !p.exertion.valid(p.idle)
         || !(1.5..=2.05).contains(&p.stature.height)
@@ -74,12 +75,8 @@ pub fn encode(p: &Person) -> io::Result<Vec<u8>> {
     check(p)?;
     // Keep the ordinary WALK row readable on its own. A fall also needs the previous
     // water opening so a restart neither repeats nor cuts off the splash.
-    if let Some(fall) = p.fall {
-        return state::encode(
-            *b"FALL",
-            3,
-            &(p, fall.released, p.body_entry.next(), Pace::of(p)),
-        );
+    if let Some(fall) = &p.fall {
+        return state::encode(*b"FALL", 4, &(p, fall, p.body_entry.next(), Pace::of(p)));
     }
     state::encode(
         *b"WALK",
@@ -106,19 +103,26 @@ fn previous(mut p: Person) -> Person {
 
 pub fn decode(bytes: &[u8]) -> io::Result<Person> {
     let p = if bytes.starts_with(b"FALL") {
-        let (mut p, released, entry) = if let Ok(((mut p, released, entry, pace), scaled)) =
+        let (mut p, entry) = if let Ok((mut p, fall, entry, pace)) =
+            state::decode::<(Person, Box<crate::fall::Fall>, crate::swim::Breaks, Pace)>(
+                *b"FALL", 4, bytes,
+            ) {
+            pace.restore(&mut p, false);
+            p.fall = Some(fall);
+            (p, entry)
+        } else if let Ok(((mut p, _, entry, pace), scaled)) =
             paced::<(Person, bool, crate::swim::Breaks, Pace)>(*b"FALL", 3, bytes)
         {
             pace.restore(&mut p, scaled);
-            (p, released, entry)
+            (p, entry)
         } else {
-            let (p, released, entry) = state::decode(*b"FALL", 1, bytes)?;
-            (previous(p), released, entry)
+            let (p, _, entry): (Person, bool, crate::swim::Breaks) =
+                state::decode(*b"FALL", 1, bytes)?;
+            (previous(p), entry)
         };
-        p.fall
-            .as_mut()
-            .ok_or_else(|| invalid("missing fall"))?
-            .released = released;
+        if p.fall.is_none() {
+            return Err(invalid("missing fall"));
+        }
         p.body_entry = entry;
         p
     } else if let Ok(((mut p, mount, prep, swing, pace), scaled)) = paced::<(
@@ -324,7 +328,7 @@ fn a_saved_distance_run_needs_only_one_speed_limit() -> io::Result<()> {
     let loaded = decode(&encode(&resumed)?)?;
     assert_eq!(loaded.intent.go, q.intent.go);
     assert_eq!(loaded.body_entry, resumed.body_entry);
-    assert!(loaded.fall.is_some_and(|f| f.released));
+    assert!(loaded.lies());
     // The old host received a speed fraction and no gesture. A short
     // sprint stick and a distance run could be identical. Preserve
     // the fraction as a direct movement request until new input.

@@ -49,6 +49,23 @@ impl Frame {
     pub(super) fn wheels(&mut self) -> std::io::Result<()> {
         let eye = self.observer();
         for row in &mut self.guests {
+            if row.kind == Kind::Person {
+                let p = &row.pose;
+                let count = p.hubs.len();
+                let unit = |q| (DQuat::from_array(q).length_squared() - 1.).abs() <= 1e-5;
+                // Only two hands on a bike, a complete fall or no extra pivots.
+                if !matches!(count, 0 | 2 | oxel_walker::skeleton::MAJOR_JOINTS)
+                    || !unit(p.turn)
+                    || !p.velocity.into_iter().all(f64::is_finite)
+                    || !p.at.local.into_iter().all(f64::is_finite)
+                    || p.hubs
+                        .iter()
+                        .any(|&(at, q)| !unit(q) || !at.local.into_iter().all(f64::is_finite))
+                {
+                    return Err(state::invalid("invalid walker picture"));
+                }
+                continue;
+            }
             let Some(build) = row.kind.build() else {
                 continue;
             };

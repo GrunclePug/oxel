@@ -157,6 +157,8 @@ struct Walk {
 }
 impl Craft for Walk {
     fn follow(&mut self, pose: &oxel_server::Pose, age: f64, amount: f64) -> f64 {
+        let transition = self.who.follow_fall(&pose.hubs, amount);
+        let amount = if transition { 1. } else { amount };
         let velocity = glam::DVec3::from(pose.velocity);
         let turn = glam::DQuat::from_array(pose.turn);
         let shift = |from| (glam::DVec3::from(pose.at.relative_to(from)) + velocity * age) * amount;

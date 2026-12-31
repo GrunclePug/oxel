@@ -64,6 +64,7 @@ impl Person {
     /// back to the ground and to the decks before it returns.
     pub fn meet(&mut self, ground: &mut dyn Ground, origin: Location, dt: f64) {
         self.rebase(origin);
+        self.remember_stride();
         self.ease(dt);
         if !std::mem::replace(&mut self.placed, true) {
             let [x, y, z] = self.hip;
@@ -117,6 +118,9 @@ impl Person {
         self.ticks = self.ticks.wrapping_add(1);
         for k in 0..steps {
             let ahead = k as f64 * h;
+            if let Some(last) = &mut self.last {
+                last.elapsed = ahead + h;
+            }
             if self.fall.is_some() {
                 self.tumble(ground, ahead, h);
             } else if self.floating {
@@ -158,12 +162,6 @@ impl Person {
                 f.from = add(f.from, by);
                 f.bed.top += by[1];
                 f.seen += by[1];
-            }
-            if let Some(fall) = &mut self.fall {
-                fall.floor += by[1];
-                if let Some(rise) = &mut fall.rise {
-                    (rise.from, rise.to) = (add(rise.from, by), add(rise.to, by));
-                }
             }
             self.origin = origin;
         }
@@ -386,7 +384,7 @@ impl Person {
             && self.feet.iter().all(|f| f.deck.is_none())
     }
 
-    fn legs(&mut self, ground: &mut dyn Ground, ahead: f64, h: f64) {
+    pub(crate) fn legs(&mut self, ground: &mut dyn Ground, ahead: f64, h: f64) {
         let (g, m) = (self.gravity, self.mass());
         let weight = g / GRAVITY;
         self.stand_on_decks(ahead);
@@ -643,20 +641,33 @@ impl Person {
         }
         let off = self.sway[0].hypot(self.sway[1]);
         // The legs gave way. Snow and mud that they sink into are no floor yet.
-        let floor = if grounded {
-            self.level
+        let (floor, deck) = if grounded {
+            (self.level, None)
         } else {
             let [x, y, z] = self.hip;
-            self.under(ground, x, y, z, ahead).1.floor()
+            let (deck, bed) = self.under(ground, x, y, z, ahead);
+            (bed.floor(), deck)
         };
         let deep = self.hip[1] < floor + 0.28 && self.velocity[1] < 0.;
-        if off > self.habit.lost || deep {
-            let way = if off > 0.05 {
-                self.sway.map(|s| s / off)
-            } else {
-                crate::person::heading(self.yaw)
-            };
-            self.topple(way);
+        // A short drop can be arrested by the same leg force as a
+        // landing after a jump. Start trying to break a worse fall in
+        // the air, before the soles have used up the whole compression.
+        let over = if !grounded && self.wet.depth < 0.35 {
+            let descent = deck.map_or(0., |i| {
+                let d = &self.decks[i];
+                let arm = sub(self.hip, d.world([0.; 3], self.origin, ahead));
+                d.velocity_at(arm)[1]
+            }) - self.velocity[1];
+            let left = (STAND - self.habit.squat).max(0.);
+            let drop = (self.hip[1] - floor - STAND).max(0.);
+            let needed = m * (0.5 * descent * descent + g * (drop + left));
+            descent > 0.6 && needed > self.build.legs * left
+        } else {
+            false
+        };
+        if off > self.habit.lost || deep || over {
+            self.topple();
+            return;
         }
         self.collide(ground, ahead, h);
 
@@ -1813,6 +1824,7 @@ impl Person {
 
     /// Hand the loads of the tick to the ground.
     fn press(&mut self, ground: &mut dyn Ground, dt: f64) {
+        crate::fall::press(&mut self.printed, ground, dt);
         for i in 0..2 {
             let f = &mut self.feet[i];
             let (given, pressed, heel) = (
@@ -2083,8 +2095,9 @@ impl Person {
         let extra = (wind - 0.5 * self.air * 0.60 * speed_over_ground.powi(2)).max(0.);
         let along = extra - (wade[0] * v[0] + wade[2] * v[2]) / speed_over_ground.max(0.1);
         self.wading += (along.max(0.) - self.wading) * -(-dt / 0.5).exp_m1();
-        let power = if self.lies() {
-            self.effort.standing
+        let work = std::mem::take(&mut self.muscle_work);
+        let power = if self.lies() || work > 0. {
+            self.effort.standing + work / (self.build.mass * dt * effort::MUSCLE)
         } else if self.floating {
             let [x, z] = [0, 1].map(|k| self.velocity[2 * k] - self.wet.flow[k]);
             effort::swimming_with(x.hypot(z), self.swim.flat, &self.effort)

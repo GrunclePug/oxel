@@ -1,7 +1,7 @@
 //! From what the body does to where each bone is. Feet stay where they stand,
 //! bones keep their length.
 use crate::{
-    fall::{Limp, slerp},
+    fall::{Bones, slerp},
     limbs::Hold,
     person::*,
     skeleton::{FINGERS, JOINTS, Joint, PERSON, Placed, Pose},
@@ -93,10 +93,8 @@ pub struct Shown {
     /// Horizontal lean of the trunk, radians towards world x and z.
     pub(crate) lean: [f64; 2],
     pub(crate) crouch: f64,
-    /// How much of a fall there is to see, and how the body lies.
-    pub(crate) fall: f64,
-    pub(crate) lies: Quat,
-    pub(crate) limp: Limp,
+    /// Physical segment rotations when the boots cannot carry the body.
+    bones: Option<Bones>,
     /// 1 for somebody who swims.
     pub(crate) water: f64,
     pub(crate) swim: Swim,
@@ -140,7 +138,11 @@ impl Person {
                 + (forward + slope) * head[k]
                 + brace_lean[k]
         });
-        let hip = add(self.hip, self.shifts());
+        let hip = if let Some(fall) = &self.fall {
+            add(self.hip, fall.offset())
+        } else {
+            add(self.hip, self.shifts())
+        };
         let soles = self.feet.map(|f| Boot {
             at: sub(f.at, hip),
             yaw: f.yaw,
@@ -160,9 +162,7 @@ impl Person {
             soles,
             lean,
             crouch: (self.limbs.crouches() + brace_dip).clamp(0., 1.),
-            fall: self.fall.map_or(0., |f| f.shows()),
-            lies: self.fall.map_or(turn(Y, self.yaw), |f| f.lies()),
-            limp: self.fall.map_or(Limp::default(), |f| f.limp(self.hip)),
+            bones: self.fall.as_ref().map(|f| f.bones()),
             water: self.afloat,
             swim: self.swim,
             grasps: self.grasps,
@@ -203,6 +203,14 @@ fn turned(a: f64, b: f64, s: f64) -> f64 {
 }
 
 impl Shown {
+    /// Show a nearby fall on another machine, without a second simulation.
+    pub fn remote_fall(&mut self, pivots: &[(Location, Quat)]) {
+        if let Some((at, scale, bones)) = Bones::remote(pivots) {
+            self.place = at;
+            self.scale = scale;
+            self.bones = Some(bones);
+        }
+    }
     /// The moment `s` of the way from this one to `to`, 0 to 1.
     pub fn blend(&self, to: &Self, s: f64) -> Self {
         let two = |a: [f64; 2], b: [f64; 2]| [mix(a[0], b[0], s), mix(a[1], b[1], s)];
@@ -220,17 +228,38 @@ impl Shown {
                 toes: mix(a.toes, b.toes, s),
             }
         });
+        // A walker locates the middle of the hips. A body in flight
+        // locates its actual pelvis pivot, which can be 2 cm higher
+        // and moves when the limbs reach for a hold.
+        let (place, bones) = if self.bones.is_some() || to.bones.is_some() {
+            let frame = |shown: &Self| {
+                if let Some(turns) = shown.bones {
+                    return (shown.place, turns);
+                }
+                let pose = shown.pose();
+                (
+                    pose.place.translated(pose.joints[0].at),
+                    Bones::capture(&pose),
+                )
+            };
+            let (a, from) = frame(self);
+            let (b, end) = frame(to);
+            (
+                a.translated(scale(b.relative_to(a), s)),
+                Some(from.blend(&end, s)),
+            )
+        } else {
+            (self.place.translated(scale(way, s)), None)
+        };
         Self {
             scale: mix(self.scale, to.scale, s),
-            place: self.place.translated(scale(way, s)),
+            place,
             yaw: turned(self.yaw, to.yaw, s),
             hold: self.hold.blend(&to.hold, s),
             soles,
             lean: two(self.lean, to.lean),
             crouch: mix(self.crouch, to.crouch, s),
-            fall: mix(self.fall, to.fall, s),
-            lies: slerp(self.lies, to.lies, s),
-            limp: self.limp.blend(&to.limp, s),
+            bones,
             water: mix(self.water, to.water, s),
             swim: Swim {
                 arms: loop_(self.swim.arms, to.swim.arms),
@@ -283,6 +312,9 @@ impl Shown {
     }
     /// Every bone.
     pub fn pose(&self) -> Pose {
+        if let Some(bones) = &self.bones {
+            return bones.pose(self.place, self.scale);
+        }
         Solver::new(self).solve(self)
     }
 }
@@ -292,7 +324,7 @@ pub(crate) fn midway(a: Vec3, b: Vec3, s: f64) -> Vec3 {
 }
 /// Turn that takes the bone from `rest` to `now` and keeps `pole` in the plane of
 /// the bone and its front.
-fn aim(rest: Vec3, front: Vec3, now: Vec3, pole: Vec3) -> Quat {
+pub(crate) fn aim(rest: Vec3, front: Vec3, now: Vec3, pole: Vec3) -> Quat {
     let frame = |d: Vec3, p: Vec3| {
         let d = unit_or(d, DOWN);
         let side = unit_or(cross(d, p), X);
@@ -339,20 +371,6 @@ fn aim(rest: Vec3, front: Vec3, now: Vec3, pole: Vec3) -> Quat {
     normalized(q)
 }
 
-/// From one turn to another by way of where a bone and its front point, and past `over`:
-/// the short way jumps to the other side when both are half a turn apart.
-fn swing(from: Quat, to: Quat, share: f64, [bone, front]: [Vec3; 2], over: Vec3) -> Quat {
-    let [now, pole] = [bone, front].map(|v| midway(rotate(from, v), rotate(to, v), share));
-    let bulge = 2. * share * (1. - share) * norm(bone);
-    aim(bone, front, add(now, scale(over, bulge)), pole)
-}
-
-/// The short way from one direction to another.
-fn arc(from: Vec3, to: Vec3) -> Quat {
-    let [x, y, z] = cross(from, to);
-    normalized([x, y, z, (1. + dot(from, to)).max(1e-6)])
-}
-
 /// Joint between two bones of these lengths that reach from `a` to `b` and bend
 /// towards `pole`. Also the end that they really reach.
 pub(crate) fn bend(a: Vec3, b: Vec3, [upper, lower]: [f64; 2], pole: Vec3) -> (Vec3, Vec3) {
@@ -368,42 +386,6 @@ pub(crate) fn bend(a: Vec3, b: Vec3, [upper, lower]: [f64; 2], pole: Vec3) -> (V
     )
 }
 
-/// The same for a knee that has a floor below it, no lower than `low`. The leg stretches
-/// out on the ground, and what it still bends turns to the side.
-fn above(a: Vec3, b: Vec3, long: [f64; 2], pole: Vec3, low: f64) -> (Vec3, Vec3) {
-    let (joint, end) = bend(a, b, long, pole);
-    let under = low - joint[1];
-    if under <= 0. {
-        return (joint, end);
-    }
-    let way = sub(b, a);
-    let far = norm(way).max(1e-9);
-    let whole = far.max((long[0] + long[1]) * 0.9995);
-    let flat = (under / 0.08).min(1.);
-    let b = add(
-        a,
-        scale(way, mix(far, whole, flat * flat * (3. - 2. * flat)) / far),
-    );
-    let b = [b[0], b[1].max(end[1]), b[2]];
-    let (joint, end) = bend(a, b, long, pole);
-    if joint[1] >= low {
-        return (joint, end);
-    }
-    let axis = unit_or(sub(end, a), DOWN);
-    let foot = add(a, scale(axis, dot(sub(joint, a), axis)));
-    let arm = sub(joint, foot);
-    let aside = cross(axis, arm);
-    // Its height over the line is `most` times the cosine of the angle from `top`.
-    let (most, top) = (arm[1].hypot(aside[1]), aside[1].atan2(arm[1]));
-    let off = ((low - foot[1]) / most.max(1e-9)).clamp(-1., 1.).acos();
-    let at = |angle: f64| {
-        let (sin, cos) = angle.sin_cos();
-        add(foot, add(scale(arm, cos), scale(aside, sin)))
-    };
-    let [a, b] = [top - off, top + off].map(|angle| between(0., angle));
-    (at(if a.abs() < b.abs() { a } else { b }), end)
-}
-
 struct Solver {
     scale: f64,
     joints: [Placed; JOINTS],
@@ -411,13 +393,11 @@ struct Solver {
 }
 impl Solver {
     fn new(s: &Shown) -> Self {
-        // The whole body tips when it falls or swims.
-        let mut body = Swim {
+        let body = Swim {
             tilt: s.water * s.swim.tilt,
             ..s.swim
         }
         .body(s.yaw);
-        body = slerp(body, s.lies, s.fall);
         Self {
             scale: s.scale,
             joints: [Placed {
@@ -445,7 +425,7 @@ impl Solver {
     }
     fn solve(mut self, s: &Shown) -> Pose {
         use Joint::*;
-        let upright = (1. - s.fall) * (1. - s.water);
+        let upright = 1. - s.water;
         let hold = &s.hold;
         // Lean as a turn about a level axis.
         let size = s.lean[0].hypot(s.lean[1]);
@@ -539,7 +519,7 @@ impl Solver {
         // A swimmer looks ahead, as far as the neck lets them bend back.
         let back = (s.swim.tilt - 0.25 * s.swim.flat).clamp(-0.3, 1.15) * s.water;
         let free = compose(self.body, turn(X, -back));
-        let to = |share: f64| slerp(chest, slerp(gaze, free, s.fall.max(s.water)), share);
+        let to = |share: f64| slerp(chest, slerp(gaze, free, s.water), share);
         self.hang(Neck, Chest, to(0.5));
         self.hang(Head, Neck, to(1.));
 
@@ -603,34 +583,6 @@ impl Solver {
             pitch = (pitch + toward * lacks / 0.15).clamp(least, highest);
             (ankle, turned) = place(pitch);
         }
-        let (trails, kneels) = (s.limp.trails[i], s.limp.kneels[i]);
-        if kneels > 0. {
-            // The shin lies behind the knee, the toes hold on to the ground.
-            let [x, z] = heading(s.yaw);
-            let knee = sole.at[1] + 0.06;
-            let behind = long[1] * 0.98;
-            let to = [hip[0] - behind * x, knee + 0.05, hip[2] - behind * z];
-            ankle = midway(ankle, to, kneels);
-            turned = slerp(turned, compose(level, turn(X, 1.25)), kneels);
-        }
-        if trails > 0. {
-            // The legs of somebody who falls trail behind the body. On the back the knees
-            // are a little up, on the front they are straight.
-            let bent = rotate(self.body, Z)[1].max(0.);
-            let way = rotate(
-                turn(X, -0.35 * bent),
-                scale(sub(a, t), 0.9995 - 0.0395 * bent),
-            );
-            ankle = midway(ankle, add(hip, rotate(self.body, way)), trails);
-            turned = slerp(turned, compose(self.body, turn(X, 0.3)), trails);
-        }
-        if s.fall > 0. {
-            // Not into the ground.
-            let toe = rotate(turned, sub(b, a))[1].min(0.);
-            let low = s.limp.floor + (0.02 - toe).max(0.07);
-            // Who only begins to fall may stand on a step over the ground there.
-            ankle[1] = ankle[1].max(low - 1. + (4. * s.fall).min(1.));
-        }
         let swim = s.swim.leg(i);
         if s.water > 0. {
             ankle = midway(ankle, rotate(self.body, swim.at[2]), s.water);
@@ -638,7 +590,6 @@ impl Solver {
             turned = slerp(turned, aim(Y, Z, up, along), s.water);
         }
         // A knee is a hinge across the way that body and toes point, wherever the leg is.
-        // Out is where that side of the body is. Who lies on it has none.
         let out = scale(rotate(self.body, X), if i == 0 { 1. } else { -1. });
         let out = [out[0], out[2]];
         let front = add(
@@ -648,20 +599,8 @@ impl Solver {
         let across = rotate(self.body, X);
         let hinge = unit_or(cross(rotate(self.body, Y), front), across);
         let pole = unit_or(cross(sub(ankle, hip), hinge), front);
-        // Whoever lies bends them to the front, whatever way the legs point.
-        let pole = midway(pole, unit_or(front, Z), (2. * s.fall).min(1.));
-        // Their knees are a little apart, so that the ground pushes them no other way.
-        let pole = add(pole, scale([out[0], 0., out[1]], 0.35 * s.fall));
-        let mut pole = midway(pole, rotate(self.body, swim.pole), s.water);
-        // There is no room below the hips of who lies: the knee goes out to the side.
-        let low = ((0.45 - (hip[1] - s.limp.floor)) / 0.2).clamp(0., 1.);
-        let aside = s.fall * low * (-pole[1]).max(0.);
-        pole = add(pole, scale([out[0], 0.95, out[1]], aside));
-        let (knee, end) = if s.fall > 0. {
-            above(hip, ankle, long, pole, s.limp.floor + 0.06 * s.fall)
-        } else {
-            bend(hip, ankle, long, pole)
-        };
+        let pole = midway(pole, rotate(self.body, swim.pole), s.water);
+        let (knee, end) = bend(hip, ankle, long, pole);
         let pole = add(pole, scale(sub(knee, scale(add(hip, end), 0.5)), 4.));
         self.joints[thigh as usize].turn = aim(sub(k, t), Z, sub(knee, hip), pole);
         self.joints[shin as usize] = Placed {
@@ -709,56 +648,6 @@ impl Solver {
         );
         let mut turns = [shoulder, elbow, elbow];
         let mut curl = s.hold.grips[i];
-        if s.fall > 0. {
-            // Flat hands beside the shoulders, on the way that the body falls or faces.
-            let at = self.hang(upper, collar, shoulder);
-            let (up, left) = (rotate(self.body, Y), rotate(self.body, X));
-            let head = [up[0], 0., up[2]];
-            let [x, _, z] = unit_or(head, [s.yaw.sin(), 0., s.yaw.cos()]);
-            let [ox, _, oz] = scale([z, 0., -x], sign * dot(left, [z, 0., -x]));
-            let palm = [
-                at[0] + 0.10 * x + 0.10 * ox,
-                s.limp.floor + 0.08,
-                at[2] + 0.10 * z + 0.10 * oz,
-            ];
-            // Elbows go outward and up. On its side the body has no out.
-            let pole = [0.8 * ox, 0.6, 0.8 * oz];
-            // From where the arm hangs by itself, and never into the ground.
-            let props = s.limp.props;
-            let joint = add(at, rotate(turns[0], sub(f, u)));
-            let end = add(joint, rotate(turns[1], sub(h, f)));
-            let mut wrist = midway(end, palm, props);
-            // A hand that holds nobody up comes off the ground, or else its fingers whip
-            // around where they swing through.
-            wrist[1] = wrist[1].max(s.limp.floor + 0.09 + 0.12 * (1. - props));
-            let long = [norm(sub(f, u)), norm(sub(h, f))];
-            let (joint, end) = bend(at, wrist, long, pole);
-            let pole = add(pole, scale(sub(joint, scale(add(at, end), 0.5)), 4.));
-            let back = [0., 0., -1.];
-            turns[0] = slerp(turns[0], aim(sub(f, u), back, sub(joint, at), pole), s.fall);
-            turns[1] = slerp(
-                turns[1],
-                aim(sub(h, f), back, sub(end, joint), pole),
-                s.fall,
-            );
-            // The fingers reach 0.19 m from the wrist.
-            let flat = aim(sub(k, h), scale(X, -sign), [x, 0., z], DOWN);
-            let bone = [sub(k, h), scale(X, -sign)];
-            // The hand goes on where the forearm points, and down onto its palm.
-            let hangs = slerp(turns[2], turns[1], s.fall);
-            let hand = swing(hangs, flat, props, bone, [ox, 0., oz]);
-            // Its fingers do not go into the ground.
-            let points = unit_or(rotate(hand, bone[0]), DOWN);
-            let room = ((end[1] - s.limp.floor - 0.03) / 0.19).clamp(0., 1.);
-            turns[2] = if -points[1] > room {
-                let level = unit_or([points[0], 0., points[2]], [x, 0., z]);
-                let level = scale(level, (1. - room * room).sqrt());
-                compose(arc(points, [level[0], -room, level[2]]), hand)
-            } else {
-                hand
-            };
-            curl = curl.map(|c| mix(c, 0.1, s.fall));
-        }
         if s.water > 0. {
             // The hands go where they push the water. Elbows point back at rest.
             let swim = s.swim.arm(i);
@@ -790,7 +679,7 @@ impl Solver {
             curl = curl.map(|c| mix(c, 0.05, s.water));
         }
         let (holds, touch) = s.grasps[i];
-        let holds = holds * holds * (3. - 2. * holds) * (1. - s.fall) * (1. - s.water);
+        let holds = holds * holds * (3. - 2. * holds) * (1. - s.water);
         if holds > 0. {
             let r = s.reach;
             // Protract the clavicle slightly when the hand stretches far ahead.

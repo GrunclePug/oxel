@@ -57,21 +57,25 @@ impl Actor {
         }
     }
     fn pose(&self, bodies: &Bodies, world: &Domain) -> Pose {
+        let mut hubs = Vec::new();
         let (at, turn, velocity, asleep) = match self {
             Self::Rig(v) => return v.picture(),
             Self::Boat(b) => {
                 let p = b.pose();
                 (p.at, p.turn, p.velocity.to_array(), b.rests())
             }
-            Self::Feet(p) => (p.at(), DQuat::from_rotation_y(p.yaw()), p.velocity(), false),
+            Self::Feet(p) => {
+                hubs = p.falling_joints();
+                (p.at(), DQuat::from_rotation_y(p.yaw()), p.velocity(), false)
+            }
             Self::Wood(w) => return w.pose(bodies, world),
         };
         Pose {
             at,
             turn: turn.to_array(),
             velocity,
-            hubs: vec![],
             stand: 0,
+            hubs,
             asleep,
         }
     }
@@ -911,6 +915,30 @@ fn the_rest_of_a_blow_survives_one_restart_and_arrives_once() -> Result<()> {
     assert!(back.guests.view(&back.domain)[0].pose.velocity[0] > 0.1);
     back.saves.finish()?;
     Ok(())
+}
+
+#[test]
+fn a_nearby_rider_keeps_the_pose_that_left_the_seat() {
+    use oxel_walker::skeleton::Joint::*;
+    let mut world = Domain::new_empty(crate::grounds::Grounds);
+    let bodies = Bodies::join(&mut world);
+    let mut p = Person::new(Location::new(4., 0., 5.), 0.45);
+    let mut seat = p.shown().pose();
+    seat.place = seat.place.translated([0., 0.45, 0.]);
+    let arm = DQuat::from_rotation_x(-1.1);
+    for j in [UpperArmL, UpperArmR] {
+        let pivot = &mut seat.joints[j as usize];
+        pivot.turn = (DQuat::from_array(pivot.turn) * arm).to_array();
+    }
+    p.release_pose(&seat, [0.2, 0., 5.], [1., 0., 0.]);
+    let released = p.shown().pose();
+    let actor = Actor::Feet(Box::new(p));
+    let view = actor.pose(&bodies, &world);
+    assert_eq!(view.hubs.len(), ToesL as usize);
+    for ((at, turn), j) in view.hubs.iter().zip(released.joints) {
+        assert_eq!(*at, released.place.translated(j.at));
+        assert_eq!(*turn, j.turn);
+    }
 }
 
 #[test]

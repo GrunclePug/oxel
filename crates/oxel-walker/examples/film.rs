@@ -1,5 +1,6 @@
-//! `film <scene> [frames] [ticks between them] [yaw] [range] [pitch]`: somebody on the
-//! engine's own ground, drawn without a window to `target/captures/walker/<scene>-<n>.png`.
+//! `film <scene> [frames] [ticks between them] [yaw] [range] [pitch] [Hz]`:
+//! `shove` knocks them forward, `throw` starts in free flight and `sprint` runs on firm ground.
+//! Draws without a window to `target/captures/walker/<scene>-<n>.png`.
 use anyhow::{Context, Result};
 use oxel_ground::{Column, Domain, Location, Mesh};
 use oxel_ground_render::{
@@ -11,7 +12,6 @@ use oxel_walker::{
 };
 
 const SIZE: [u32; 2] = [960, 720];
-const TICK: f64 = 1. / 60.;
 
 fn ground(scene: &str, [x, z]: [f64; 2]) -> Column {
     let wave = 0.10 * (0.5 * x + 0.3 * z).sin() + 0.06 * (0.9 * z - 0.4 * x).sin();
@@ -22,6 +22,7 @@ fn ground(scene: &str, [x, z]: [f64; 2]) -> Column {
         ..Column::default()
     };
     match scene {
+        "throw" | "shove" | "sprint" => Column { height: 0., ..firm },
         "snow" | "run" => Column {
             snow_depth: 0.35,
             snow_density: 180.,
@@ -92,14 +93,40 @@ fn main() -> Result<()> {
     figure.restyle(&renderer.kit(&gpu))?;
     let water = ["swim", "hurry", "tread", "dive"].contains(&scene.as_str());
     let pitch = number(5, if water { 0.12 } else { 0.22 })?;
-    let warm = if water { 900 } else { 200 };
+    let hz = number(6, 60.)?;
+    anyhow::ensure!(
+        (15. ..=240.).contains(&hz) && every > 0,
+        "15–240 Hz and a positive picture interval"
+    );
+    let ticks = |n: i32| (f64::from(n) * hz / 60.).round() as usize;
+    let fall = matches!(scene.as_str(), "throw" | "shove");
+    let warm = ticks(if water {
+        900
+    } else if fall {
+        60
+    } else {
+        200
+    });
     std::fs::create_dir_all("target/captures/walker")?;
     for tick in 0..warm + frames * every {
-        let run = ["run", "moon", "hurry"].contains(&scene.as_str());
-        let jump = scene == "jump" && tick + 20 > warm;
+        if tick == warm + ticks(15) {
+            match scene.as_str() {
+                "shove" => who.shove([0., 0., 330.], 0.4),
+                "throw" => who.release(
+                    Location::new(0., 1.45, 0.),
+                    0.,
+                    [0.5, 1., 7.],
+                    oxel_systems::math::turn([1., 0., 0.], 0.46),
+                    [1.6, -0.5, 0.3],
+                ),
+                _ => (),
+            }
+        }
+        let run = ["run", "moon", "hurry", "sprint"].contains(&scene.as_str());
+        let jump = scene == "jump" && tick + ticks(20) > warm;
         // They begin on the bed and need a while to the surface.
-        let go = tick > if water { 600 } else { 20 } && scene != "tread";
-        let crouch = scene == "dive" && (warm..warm + 150).contains(&tick);
+        let go = !fall && tick > ticks(if water { 600 } else { 20 }) && scene != "tread";
+        let crouch = scene == "dive" && (warm..warm + ticks(150)).contains(&tick);
         who.intent = Intent {
             go: [0., f64::from(u8::from(go))],
             run,
@@ -108,7 +135,7 @@ fn main() -> Result<()> {
             ..Intent::default()
         };
         let at = who.at();
-        world.step_among(TICK, Default::default(), Some(at), &mut [&mut who]);
+        world.step_among(1. / hz, Default::default(), Some(at), &mut [&mut who]);
         if tick < warm || (tick - warm) % every != 0 {
             continue;
         }
@@ -123,6 +150,11 @@ fn main() -> Result<()> {
         }]);
         let target = match who.swimming() {
             Some(_) => who.hips(),
+            None if fall => {
+                let mut focus = who.hips();
+                focus.local[1] = 0.88;
+                focus
+            }
             None => who
                 .at()
                 .translated([0., if range < 2. { 0.1 } else { 0.8 }, 0.]),

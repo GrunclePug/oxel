@@ -95,17 +95,14 @@ impl Hold {
     }
 }
 
-/// Postures of the arms that no stride has, in the order in which a jump goes through
-/// them: the dip, the push, the flight, the landing. Then falling.
+/// The last two slots in old snapshots held the landing and fall.
 const POSTURES: usize = 5;
-const POSED: [Arm; POSTURES] = [
+const POSED: [Arm; 3] = [
     // A jump from the stand swings both arms back and then up in front (Lees, Vanrenterghem
     // and De Clercq 2004). Those who do not jump for a record stop at the chest.
     [-0.95, 0.16, 0.4, 0.1],
     [0.95, 0.2, 1.05, 0.25],
     [0.12, 0.3, 0.6, 0.15],
-    [0.15, 0.27, 0.6, 0.15],
-    [0.1, 0.65, 0.5, 0.2],
 ];
 /// The arms of somebody who crouches.
 const CROUCHED: Arm = [0.45, 0.14, 0.75, 0.3];
@@ -123,9 +120,9 @@ pub(crate) struct Limbs {
     /// out, elbow.
     off: [[[f64; 2]; 3]; 2],
     /// Velocity of the chest in the last tick.
-    was: Vec3,
+    pub(crate) was: Vec3,
     look: [[f64; 2]; 2],
-    /// Seconds since a landing.
+    /// Reserved for compatibility with earlier WALK files.
     landed: f64,
 }
 impl Default for Limbs {
@@ -188,11 +185,6 @@ impl Person {
         ]
     }
 
-    /// Whether they come up from their knees.
-    fn squats(&self) -> bool {
-        self.fall.is_some_and(|f| f.limp(self.hip).kneels[1] < 1.) && self.rises()
-    }
-
     /// How far the hips are over the foot that stands, m to the left (Orendurff et al. 2004).
     pub(crate) fn rocks(&self) -> f64 {
         let l = &self.limbs;
@@ -212,7 +204,7 @@ impl Person {
     pub(crate) fn loosen(&mut self, h: f64) {
         let manner = self.manner;
         let goes = self.goes();
-        let (grounded, squats) = (self.grounded(), self.squats());
+        let grounded = self.grounded();
         let l = &mut self.limbs;
         let share = -(-h / manner.change).exp_m1();
         for (now, goal) in l.mix.iter_mut().zip(goes) {
@@ -222,8 +214,6 @@ impl Person {
         let late = between(l.phase * TAU, self.phase * TAU) / TAU;
         l.phase = (l.phase + late * -(-h / 0.05).exp_m1()).rem_euclid(1.);
 
-        let lands = grounded && self.airborne;
-        l.landed = if lands { 0. } else { l.landed + h };
         self.airborne = !grounded && !self.floating && self.fall.is_none();
         let jump = self.spring.map(|s| usize::from(s.speed > 0.));
         let flies = self.airborne && !self.run;
@@ -231,14 +221,17 @@ impl Person {
             f64::from(u8::from(jump == Some(0) && !self.run)),
             f64::from(u8::from(jump == Some(1) && !self.run)),
             f64::from(u8::from(flies)),
-            0.8 * smooth(1. - l.landed / 0.35) * (1. - l.mix[2]),
-            f64::from(u8::from(self.fall.is_some_and(|f| f.rise.is_none()))),
+            0.,
+            0.,
         ];
         for (now, goal) in l.postures.iter_mut().zip(goal) {
             follow(now, goal, manner.quick, h);
         }
-        let low = f64::from(u8::from(self.intent.crouch && !self.floating || squats))
-            .max(if self.floating { 0. } else { self.roof });
+        let low = f64::from(u8::from(self.intent.crouch && !self.floating)).max(if self.floating {
+            0.
+        } else {
+            self.roof
+        });
         follow(&mut l.stoop, low, manner.stoop, h);
 
         // What the chest goes through, along itself.
@@ -359,10 +352,7 @@ impl Person {
             arm[2] = arm[2].clamp(0.08, 2.45);
         }
         let (idle, fist) = (manner.grip, manner.fist);
-        let open = l.postures[2][0]
-            .max(l.postures[3][0])
-            .max(l.postures[4][0])
-            .clamp(0., 1.);
+        let open = l.postures[2][0].clamp(0., 1.);
         let mut look = l.look.map(|[x, _]| x);
         let nod = (2. * TAU * l.phase).sin();
         look[1] += (0.009 * runs + 0.024 * sprint + 0.022 * tired * runs) * nod

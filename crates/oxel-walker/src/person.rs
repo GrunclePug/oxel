@@ -218,7 +218,16 @@ pub struct Person {
     pub(crate) held: f64,
     #[serde(skip)]
     pub(crate) prep: crate::step::Preparation,
-    pub(crate) fall: Option<Fall>,
+    #[serde(with = "crate::fall::old")]
+    pub(crate) fall: Option<Box<Fall>>,
+    #[serde(skip)]
+    pub(crate) printed: Vec<crate::fall::Print>,
+    #[serde(skip)]
+    pub(crate) following_fall: bool,
+    #[serde(skip)]
+    pub(crate) muscle_work: f64,
+    #[serde(skip)]
+    pub(crate) last: Option<Box<crate::fall::Stride>>,
     /// Metres by which the weight is out of the reach of the feet.
     pub(crate) sway: [f64; 2],
     /// Acceleration of late, for the lean of the trunk.
@@ -427,6 +436,10 @@ impl Person {
             held: 0.,
             prep: Default::default(),
             fall: None,
+            printed: Vec::new(),
+            following_fall: false,
+            muscle_work: 0.,
+            last: None,
             sway: [0.; 2],
             pull: [0.; 2],
             wind_left: Wind::default(),
@@ -535,15 +548,7 @@ impl Person {
         self.hip = [0.; 3];
         self.plant();
         self.velocity = velocity;
-        self.fall = Some(Fall {
-            turn,
-            spin,
-            released: true,
-            time: 0.,
-            calm: 0.,
-            floor: -10.,
-            rise: None,
-        });
+        self.fall = Some(Box::new(Fall::free(turn, spin, yaw)));
         self.books.falls += 1;
         for f in &mut self.feet {
             f.down = false;
@@ -551,14 +556,19 @@ impl Person {
         self.body_entry = Breaks::dry();
     }
 
-    /// Release a rider at the displayed pelvis and boots. Use world axes,
+    /// Release a rider in the complete displayed pose. Use world axes,
     /// with linear velocity at the pelvis in m/s and angular velocity in rad/s.
     pub fn release_pose(&mut self, pose: &crate::skeleton::Pose, velocity: Vec3, spin: Vec3) {
         use crate::skeleton::Joint;
         let root = pose.joints[Joint::Pelvis as usize];
-        let [x, _, z] = rotate(root.turn, Z);
-        let yaw = if x.hypot(z) > 1e-6 {
-            x.atan2(z)
+        // Fit a horizontal yaw to both axes. Looking at the nose
+        // alone would reverse the heading as it dips through vertical
+        // over a handlebar or a gunwale.
+        let [fx, _, fz] = rotate(root.turn, Z);
+        let [lx, _, lz] = rotate(root.turn, X);
+        let (sin, cos) = (fx - lz, fz + lx);
+        let yaw = if sin.hypot(cos) > 1e-6 {
+            sin.atan2(cos)
         } else {
             self.yaw
         };
@@ -569,6 +579,7 @@ impl Person {
             root.turn,
             spin,
         );
+        self.fall = Some(Box::new(Fall::from_pose(pose, spin, yaw)));
         for (foot, joint) in self.feet.iter_mut().zip([Joint::FootL, Joint::FootR]) {
             let boot = pose.joints[joint as usize];
             let sole = rotate(boot.turn, [0., -ANKLE, BEHIND]);
@@ -658,10 +669,10 @@ impl Person {
     }
     /// Whether somebody who fell is on the way up again.
     pub fn rises(&self) -> bool {
-        self.fall.is_some_and(|f| f.rise.is_some())
+        self.fall.as_ref().is_some_and(|f| f.rises())
     }
     pub fn swims(&self) -> bool {
-        self.floating && self.fall.is_none()
+        self.floating && self.fall.as_ref().is_none_or(|f| f.supported())
     }
     /// How they lie in the water and what it does to them, while they swim.
     pub fn swimming(&self) -> Option<Swimming> {
@@ -757,7 +768,16 @@ impl Person {
     /// stops their own way does not, nor what pushes back when they walk against it: they
     /// see it and brace.
     pub fn shove(&mut self, impulse: Vec3, height: f64) {
+        self.knock(impulse, cross([0., height, 0.], impulse), height);
+    }
+
+    pub(crate) fn knock(&mut self, impulse: Vec3, moment: Vec3, height: f64) {
         self.still = 0.;
+        if self.lies() {
+            self.hit_at_hips(impulse, moment);
+            return;
+        }
+        let before = self.velocity;
         let more = scale(impulse, 1. / self.mass());
         let own = sub(self.velocity, self.carried);
         self.velocity = add(self.velocity, more);
@@ -772,8 +792,16 @@ impl Person {
         let added = (fast - braced - leant).max(0.);
         let turn = (self.gravity.max(0.5) / STAND).sqrt();
         let tips = self.habit.caught * added * (1. + height / STAND) / turn;
-        self.sway[0] += tips * way[0];
-        self.sway[1] += tips * way[1];
+        let sway = [self.sway[0] + tips * way[0], self.sway[1] + tips * way[1]];
+        if self.placed && !self.floating && sway[0].hypot(sway[1]) > self.habit.lost {
+            self.velocity = before;
+            let from = self.hips();
+            self.topple();
+            let shift = self.hips().relative_to(from);
+            self.hit_at_hips(impulse, sub(moment, cross(shift, impulse)));
+        } else {
+            self.sway = sway;
+        }
     }
 }
 
@@ -907,10 +935,11 @@ mod tests {
         let saved = crate::state::encode(&person).unwrap();
         let person = crate::state::decode(&saved).unwrap();
         assert_eq!(person.body_entry, Breaks::dry());
-        let fall = person.fall.unwrap();
-        assert_eq!(fall.turn, tilt);
-        assert_eq!(fall.shows(), 1.);
-        assert_eq!(fall.limp(person.hip).trails, [1.; 2]);
+        assert_eq!(person.tumbles(), Some((tilt, [0.; 3])));
+        let pose = person.shown().pose();
+        for ankle in [crate::skeleton::Joint::FootL, crate::skeleton::Joint::FootR] {
+            assert!(inverse(tilt, pose.joints[ankle as usize].at)[1] < -0.8);
+        }
         assert!(
             person
                 .feet

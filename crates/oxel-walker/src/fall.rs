@@ -1,157 +1,147 @@
-//! Somebody who fell. The body tips as one piece over what it touches, with its real
-//! length and inertia, and slides or rolls off whatever does not hold it. Then it gets
-//! up at the nearest place that has the room.
-use crate::{footing::Bed, person::*, swim::Swim, water};
+//! Losing one's footing. The body is a free tree of rigid segments.
+//! A reflex asks for joint angles, the muscles supply bounded torques,
+//! and only contact, gravity, air and water can change its momentum.
+mod contact;
+mod control;
+mod dynamics;
+mod motor;
+mod segment;
+mod transfer;
+
+use crate::{
+    footing::Bed,
+    person::*,
+    skeleton::{
+        Joint::{self, *},
+        PARENTS, Pose,
+    },
+    swim::Swim,
+    water,
+};
+use contact::Contacts;
+use control::{Control, Effort};
+use dynamics::{Factor, Motion, Tree};
+use glam::{DQuat as Rot, DVec3 as V};
+use motor::Motor;
 use oxel_ground::Ground;
-use oxel_systems::{GRAVITY, math::*};
+use oxel_systems::{
+    Body,
+    math::*,
+    pieces::{Pieces, Shape},
+};
+use segment::Skeleton;
 use std::f64::consts::{PI, TAU};
 
-/// The body of somebody who fell.
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Fall {
-    /// From upright and facing +Z, and rad/s about the axes of the world.
-    pub turn: Quat,
-    pub spin: Vec3,
-    /// A released body already lost its footing before the free fall began.
-    #[serde(skip)]
-    pub released: bool,
-    pub time: f64,
-    /// Seconds for which something has held it up.
-    pub calm: f64,
-    /// Elevation of what is under the chest.
-    pub floor: f64,
-    pub rise: Option<Rise>,
-}
+pub(crate) use contact::{Print, press};
+pub(crate) use segment::Bones;
 
-/// Getting up: from where, to which place for the soles, and which way to face.
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Rise {
-    pub time: f64,
-    /// Seconds that all of it takes.
-    pub whole: f64,
-    pub from: Vec3,
-    pub lay: Quat,
-    pub to: Vec3,
-    pub yaw: f64,
-}
-
-/// Where a body touches the ground: metres from the middle between the hips while it is
-/// upright, to the left, up and ahead, and how thick it is there. The first is the chest,
-/// the second the pack. Arms are left out, they give way.
-const TOUCHES: [(Vec3, f64); 11] = [
-    ([0., 0.42, 0.], 0.12),
-    ([0., 0.36, -0.16], 0.10),
-    ([0., 0.70, 0.05], 0.10),
-    ([0.17, 0.46, 0.], 0.09),
-    ([-0.17, 0.46, 0.], 0.09),
-    ([0.12, 0., -0.01], 0.12),
-    ([-0.12, 0., -0.01], 0.12),
-    ([0.11, -0.42, 0.02], 0.06),
-    ([-0.11, -0.42, 0.02], 0.06),
-    ([0.11, -0.88, 0.03], 0.05),
-    ([-0.11, -0.88, 0.03], 0.05),
+const N: usize = crate::skeleton::MAJOR_JOINTS;
+const JOINT: [Joint; N] = [
+    Pelvis, Spine, Chest, Neck, Head, ClavicleL, ClavicleR, UpperArmL, UpperArmR, ForearmL,
+    ForearmR, HandL, HandR, ThighL, ThighR, ShinL, ShinR, FootL, FootR,
 ];
+
+fn parent(i: usize) -> usize {
+    PARENTS[i].unwrap_or(Pelvis) as usize
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+pub(crate) struct Fall {
+    body: Skeleton,
+    control: Control,
+    support: Option<Box<transfer::Support>>,
+}
+
+impl Fall {
+    pub fn free(turn: Quat, spin: Vec3, yaw: f64) -> Self {
+        Self {
+            body: Skeleton::upright(Rot::from_array(turn), V::from(spin)),
+            control: Control::new(yaw),
+            support: None,
+        }
+    }
+    pub fn from_pose(pose: &Pose, spin: Vec3, yaw: f64) -> Self {
+        Self {
+            body: Skeleton::from_pose(pose, V::from(spin)),
+            control: Control::new(yaw),
+            support: None,
+        }
+    }
+    pub fn bones(&self) -> Bones {
+        self.body.bones()
+    }
+    pub fn rises(&self) -> bool {
+        self.control.rises()
+    }
+    pub fn offset(&self) -> [f64; 3] {
+        self.support.as_ref().map_or([0.; 3], |s| s.offset)
+    }
+    pub fn supported(&self) -> bool {
+        self.support.is_some()
+    }
+    pub fn valid(&self) -> bool {
+        self.body.valid()
+            && self.support.as_ref().is_none_or(|s| s.valid())
+            && self.control.yaw.is_finite()
+            && self.control.side.abs() == 1.
+            && (0. ..=1.).contains(&self.control.shock)
+            && self
+                .control
+                .support
+                .iter()
+                .all(|f| f.is_finite() && *f >= 0.)
+    }
+}
+
+/// Preserve the original optional field in WALK rows. FALL version 4
+/// carries the actual body alongside it. Older files only recorded a
+/// single turn and spin, and possibly a planned destination.
+pub(crate) mod old {
+    use super::*;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    #[derive(Deserialize, Serialize)]
+    struct Previous {
+        turn: Quat,
+        spin: Vec3,
+        time: f64,
+        calm: f64,
+        floor: f64,
+        rise: Option<(f64, f64, Vec3, Quat, Vec3, f64)>,
+    }
+    pub fn serialize<S: Serializer>(v: &Option<Box<Fall>>, s: S) -> Result<S::Ok, S::Error> {
+        v.as_ref()
+            .map(|f| Previous {
+                turn: f.body.turn[0],
+                spin: f.body.spin[0],
+                time: 0.,
+                calm: 0.,
+                floor: 0.,
+                rise: None,
+            })
+            .serialize(s)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Box<Fall>>, D::Error> {
+        Ok(Option::<Previous>::deserialize(d)?.map(|old| {
+            let [x, _, z] = rotate(old.turn, Z);
+            Box::new(Fall::free(old.turn, old.spin, x.atan2(z)))
+        }))
+    }
+}
 /// Radii of gyration about the axes to the left, up and ahead, m. An adult upright has
 /// 13, 1.3 and 14 kg m² with 80 kg (Santschi, DuBois and Omoto 1963, on 66 men).
 const GYRATION: [f64; 3] = [0.40, 0.13, 0.42];
-/// Half the thickness of somebody who lies, m, and their area seen from above, m²:
-/// 1.78 m by the breadth of a body with its arms, 0.4 m.
-const FLAT: f64 = 0.14;
+/// Projected area, 1.78 m by the breadth of a body with its arms, m².
 const LYING: f64 = 0.7;
-/// Speed at which the ground pushes out what is in it, m/s.
-const OUT: f64 = 0.8;
-/// Height of the hips over the soles at which getting up ends and the legs take over.
-const SQUAT: f64 = 0.62;
-/// The same on hands and knees, m, and how far the trunk is bent forward then, rad.
-const KNEE: f64 = 0.51;
-const KNEELS: f64 = 1.3;
 /// Room that somebody needs to stand: how far to each side, and from the knee to the hat.
 const ROOM: f64 = 0.24;
 const TALL: [f64; 2] = [0.5, 1.75];
 
-fn smooth(t: f64) -> f64 {
-    let t = t.clamp(0., 1.);
-    t * t * (3. - 2. * t)
-}
-
-/// How the limbs of somebody are placed who falls or gets up.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Limp {
-    /// How far each leg trails behind the body, and how far it kneels. What lacks to 1
-    /// stands on its sole.
-    pub trails: [f64; 2],
-    pub kneels: [f64; 2],
-    /// How far the hands hold the body off the ground, and where that is over the hips.
-    pub props: f64,
-    pub floor: f64,
-}
-impl Limp {
-    pub fn blend(&self, to: &Self, s: f64) -> Self {
-        let mix = |a: f64, b: f64| a + (b - a) * s;
-        Self {
-            trails: std::array::from_fn(|i| mix(self.trails[i], to.trails[i])),
-            kneels: std::array::from_fn(|i| mix(self.kneels[i], to.kneels[i])),
-            props: mix(self.props, to.props),
-            floor: mix(self.floor, to.floor),
-        }
-    }
-}
-
-impl Rise {
-    /// How far a part of getting up is that goes from one share of the time to another.
-    fn part(&self, from: f64, to: f64) -> f64 {
-        smooth((self.time / self.whole - from) / (to - from))
-    }
-}
-impl Fall {
-    fn begun(&self) -> f64 {
-        if self.released {
-            1.
-        } else {
-            smooth(self.time / 0.3)
-        }
-    }
-
-    /// How much of a fall there is to see: 0 upright, 1 lying or on the way there.
-    pub fn shows(&self) -> f64 {
-        self.begun() * self.rise.map_or(1., |r| 1. - r.part(0.4, 1.))
-    }
-    /// The turn of the whole body: over onto hands and knees, then up.
-    pub fn lies(&self) -> Quat {
-        self.rise.map_or(self.turn, |r| {
-            let up = turn(Y, r.yaw);
-            // Flat on the front first, then the trunk comes up over the arms.
-            let bent = 0.5 * PI + (KNEELS - 0.5 * PI) * r.part(0.28, 0.5);
-            let kneels = compose(up, turn(X, bent));
-            slerp(
-                slerp(r.lay, kneels, r.part(0., 0.3)),
-                up,
-                r.part(0.45, 0.95),
-            )
-        })
-    }
-    /// The first foot comes down while the other leg still kneels (VanSant 1988).
-    pub fn limp(&self, hip: Vec3) -> Limp {
-        let begun = self.begun();
-        // Hands go to the ground before the body does. On the back they find little to do.
-        let back = smooth(2. * rotate(self.turn, Z)[1]);
-        let catches = begun * (0.95 - 0.95 * back);
-        let floor = self.floor - hip[1];
-        self.rise.map_or(
-            Limp {
-                trails: [begun; 2],
-                kneels: [0.; 2],
-                props: catches,
-                floor,
-            },
-            |r| Limp {
-                trails: [1. - r.part(0.44, 0.64), 1. - r.part(0.3, 0.5)],
-                kneels: [0., 1. - r.part(0.6, 0.85)],
-                props: (catches + (1. - catches) * r.part(0.18, 0.38)) * (1. - r.part(0.47, 0.67)),
-                floor,
-            },
-        )
-    }
+/// One sample of the walking IK. A runner who loses their footing
+/// keeps the swings of the arms and legs at the change of support.
+#[derive(Clone)]
+pub(crate) struct Stride {
+    turn: [Quat; N],
+    pub elapsed: f64,
 }
 
 impl Person {
@@ -169,55 +159,235 @@ impl Person {
     pub fn floats(&self) -> Option<Quat> {
         self.swims().then(|| self.swim.body(self.yaw))
     }
-    /// The turn and the spin of somebody who lies or falls.
-    pub fn tumbles(&self) -> Option<(Quat, Vec3)> {
-        self.fall
-            .map(|f| (f.lies(), if f.rise.is_some() { [0.; 3] } else { f.spin }))
+    /// A second body sees the same segments that can press the soil.
+    /// The world's 6-by-6 mobility is for the whole person about the
+    /// current centre of mass. An arriving impulse acts there too.
+    pub(crate) fn falling_solid(&self) -> Option<(Body, Pieces)> {
+        let fall = self.fall.as_ref()?;
+        let tree = fall.body.tree(self);
+        let motion = tree.motion(self.velocity.into(), &fall.body.spin);
+        let moment = tree.momentum(&motion);
+        let center = tree.center + V::from(fall.offset());
+        let linear = if fall.supported() {
+            V::from(self.velocity)
+        } else {
+            moment.v / tree.mass
+        };
+        let inverse = tree.inertia.inverse();
+        let spin = inverse * moment.w;
+        let parts = contact::parts(&tree, &fall.body, self.stature.scale());
+        let mut mobility = [[0.; 6]; 6];
+        for i in 0..3 {
+            mobility[i][i] = 1. / self.mass();
+            mobility[i + 3][3..].copy_from_slice(&inverse.row(i).to_array());
+        }
+        let body = Body {
+            at: self.hips().translated(center.to_array()),
+            turn: [0., 0., 0., 1.],
+            twist: [linear.x, linear.y, linear.z, spin.x, spin.y, spin.z],
+            mobility,
+            free: [0.; 6],
+        };
+        let pieces = Pieces::new(parts.map(|(at, r)| {
+            crate::solid::part(Shape::ball(r), 0., 0.).at((at - tree.center).to_array())
+        }));
+        Some((body, pieces))
     }
-    /// A blow about the centre of mass, N s and N m s, on somebody who lies or falls.
+
+    /// The moving pivots of a falling person for a nearby spectator.
+    /// World locations and orientations, in skeleton order. An ordinary
+    /// walk and the ends of the hands and boots need no extra samples.
+    pub fn falling_joints(&self) -> Vec<(oxel_ground::Location, Quat)> {
+        let Some(fall) = &self.fall else {
+            return Vec::new();
+        };
+        let pose = fall
+            .bones()
+            .pose(self.hips().translated(fall.offset()), self.stature.scale());
+        pose.joints[..N]
+            .iter()
+            .map(|j| (pose.place.translated(j.at), j.turn))
+            .collect()
+    }
+
+    /// Let a prediction complete its own recovery when pictures stop coming.
+    pub fn predict_alone(&mut self) {
+        self.following_fall = false;
+    }
+
+    /// The player predicts a person between pictures. A new fall is a
+    /// change of support, so take it at once. Later pictures can correct
+    /// the rotations while leaving the predicted spin alone. Hand back
+    /// to walking or swimming once the host has found support.
+    pub fn follow_fall(&mut self, pivots: &[(oxel_ground::Location, Quat)], amount: f64) -> bool {
+        let Some((_, scale, bones)) = Bones::remote(pivots) else {
+            if !std::mem::take(&mut self.following_fall) {
+                return false;
+            }
+            self.fall = None;
+            if !self.floating {
+                self.plant();
+            }
+            self.airborne = false;
+            self.still = 0.;
+            return true;
+        };
+        let first = !std::mem::replace(&mut self.following_fall, true);
+        if let Some(fall) = &mut self.fall {
+            let from = fall.bones();
+            let blend = if first {
+                bones
+            } else {
+                from.blend(&bones, amount)
+            };
+            fall.body.align(&blend);
+        } else {
+            let pose = bones.pose(self.hips(), scale);
+            let fall = Fall::from_pose(&pose, [0.; 3], self.yaw);
+            self.placed = true;
+            self.lose_support(fall, first);
+        }
+        first
+    }
+
+    /// World turn and angular velocity at the pelvis.
+    pub fn tumbles(&self) -> Option<(Quat, Vec3)> {
+        self.fall.as_ref().map(|f| (f.body.turn[0], f.body.spin[0]))
+    }
+
+    pub(crate) fn world_hit(&mut self, impulse: Vec3, moment: Vec3) {
+        if let Some(mut fall) = self.fall.take() {
+            let tree = fall.body.tree(self);
+            let load = contact::sense(
+                &fall.body,
+                &tree,
+                self.stature.scale(),
+                impulse.into(),
+                moment.into(),
+            );
+            fall.control
+                .collision(load, norm(impulse) / tree.mass, self.span);
+            self.fall = Some(fall);
+        }
+        self.strike(impulse, moment);
+    }
+
+    /// A blow about the centre of mass. Its common change of linear
+    /// velocity and spin respects all the joint constraints.
     pub fn strike(&mut self, impulse: Vec3, moment: Vec3) {
         self.still = 0.;
-        self.velocity = add(self.velocity, scale(impulse, 1. / self.mass()));
-        let inertia = self.inertia();
-        if let Some(fall) = &mut self.fall {
-            let own = inverse(fall.turn, moment);
-            fall.spin = add(
-                fall.spin,
-                rotate(fall.turn, std::array::from_fn(|k| own[k] / inertia[k])),
-            );
+        let Some(mut fall) = self.fall.take() else {
+            self.velocity = add(self.velocity, scale(impulse, 1. / self.mass()));
+            return;
+        };
+        let tree = fall.body.tree(self);
+        if fall.supported() && (impulse != [0.; 3] || moment != [0.; 3]) {
+            // Walking and swimming advance the centre of mass. A second
+            // impact frees the pelvis, whose velocity can differ because
+            // of the motion of the other links. Keep both momenta.
+            self.free_pelvis(&mut fall, &tree);
+        }
+        let spin = tree.inertia.inverse() * V::from(moment);
+        self.velocity = (V::from(self.velocity) + V::from(impulse) / tree.mass
+            - spin.cross(tree.center))
+        .to_array();
+        for w in &mut fall.body.spin {
+            *w = (V::from(*w) + spin).to_array();
+        }
+        self.fall = Some(fall);
+    }
+
+    fn free_pelvis(&mut self, fall: &mut Fall, tree: &Tree) {
+        self.hip = add(self.hip, fall.offset());
+        let swing = tree.motion(V::ZERO, &fall.body.spin);
+        self.velocity = (V::from(self.velocity) - tree.momentum(&swing).v / tree.mass).to_array();
+        fall.control.effort = Effort::Catch;
+        fall.control.yaw = self.yaw;
+        fall.support = None;
+        for foot in &mut self.feet {
+            foot.down = false;
         }
     }
 
-    /// Start to fall over to one side.
-    pub(crate) fn topple(&mut self, way: [f64; 2]) {
+    pub(crate) fn hit_at_hips(&mut self, impulse: Vec3, moment: Vec3) {
+        let Some(f) = &self.fall else {
+            return;
+        };
+        let arm = f.body.tree(self).center;
+        self.strike(
+            impulse,
+            (V::from(moment) - arm.cross(V::from(impulse))).to_array(),
+        );
+    }
+
+    pub(crate) fn remember_stride(&mut self) {
+        if self.lies()
+            || self.swims()
+            || self.grounded()
+                && norm(sub(self.velocity, self.carried)) < 0.06
+                && self.intent.go == [0.; 2]
+        {
+            self.last = None;
+            return;
+        }
+        let pose = self.shown().pose();
+        let sample = Stride {
+            turn: std::array::from_fn(|i| pose.joints[i].turn),
+            elapsed: 0.,
+        };
+        if let Some(last) = &mut self.last {
+            **last = sample;
+        } else {
+            self.last = Some(Box::new(sample));
+        }
+    }
+
+    /// Carry the current pose and the linear momentum of the walker
+    /// into a fall before applying the angular impulse of the blow.
+    pub(crate) fn topple(&mut self) {
         if self.fall.is_some() {
             return;
         }
-        self.books.falls += 1;
+        let pose = self.shown().pose();
+        let mut fall = Fall::from_pose(&pose, [0.; 3], self.yaw);
+        if let Some(was) = self.last.take()
+            && was.elapsed > 1e-6
+        {
+            for (i, before) in was.turn.into_iter().enumerate() {
+                let delta = fall.body.rotation(i) * Rot::from_array(before).inverse();
+                fall.body.spin[i] = (delta.to_scaled_axis() / was.elapsed).to_array();
+            }
+            // Walking advances one point mass. Account for the motion
+            // relative to the pelvis without adding any net impulse.
+            let tree = fall.body.tree(self);
+            let swing = tree.motion(V::ZERO, &fall.body.spin);
+            self.velocity =
+                (V::from(self.velocity) - tree.momentum(&swing).v / tree.mass).to_array();
+        }
+        self.hip = pose
+            .place
+            .translated(pose.joints[0].at)
+            .relative_to(self.origin);
+        self.lose_support(fall, true);
+    }
+    fn lose_support(&mut self, fall: Fall, first: bool) {
+        self.books.falls += u64::from(first);
         self.mount = None;
         self.prep = Default::default();
         self.roof = 0.;
-        let off = self.sway[0].hypot(self.sway[1]);
-        let axis = [way[1], 0., -way[0]];
-        self.fall = Some(Fall {
-            turn: compose(turn(axis, (1.1 * off).clamp(0.12, 0.6)), turn(Y, self.yaw)),
-            spin: scale(axis, 1.2),
-            released: false,
-            time: 0.,
-            calm: 0.,
-            floor: self.level,
-            rise: None,
-        });
         self.sway = [0.; 2];
+        self.tip = [0.; 2];
+        self.run = false;
         self.spring = None;
         self.hard = false;
         for i in 0..2 {
             self.leave(i);
         }
+        self.fall = Some(Box::new(fall));
     }
 
-    /// The ground or a deck under a place, but not what the engine lets bodies run into:
-    /// that pushes by itself.
+    /// All decks can be reached for, including those whose contacts
+    /// the world solves separately.
     fn below(
         &self,
         ground: &dyn Ground,
@@ -226,7 +396,7 @@ impl Person {
     ) -> (Option<usize>, f64, Vec3) {
         let s = ground.sample(x, z);
         let mut best = (None, s.height, s.normal);
-        for (i, d) in self.decks.iter().enumerate().filter(|(_, d)| d.sides) {
+        for (i, d) in self.decks.iter().enumerate() {
             if let Some((top, normal)) = d.top([x, y, z], self.origin, ahead)
                 && top > best.1
             {
@@ -236,253 +406,218 @@ impl Person {
         best
     }
 
-    /// Falling, lying and getting up.
+    /// Advance all segments by this interval. Projection of the same
+    /// impulses into the next configuration is the gyroscopic term.
     pub(crate) fn tumble(&mut self, ground: &mut dyn Ground, ahead: f64, h: f64) {
-        let Some(mut fall) = self.fall else { return };
-        let (g, m) = (self.gravity, self.mass());
-        fall.time += h;
-        let inertia = self.inertia();
-        let mut force = [0.; 3];
-        let mut moment = [0.; 3];
-        let mut touches = 0;
-        let lies = fall.lies();
-        for (k, (own, thick)) in TOUCHES.into_iter().enumerate() {
-            let arm = rotate(lies, own);
-            let at = add(self.hip, arm);
-            let (deck, top, normal) = self.below(ground, [at[0], at[1] + 0.3, at[2]], ahead);
-            if k == 0 {
-                fall.floor = top;
-            }
-            let deep = (top - at[1]) * normal[1] + thick;
-            if deep <= 0. {
-                continue;
-            }
-            touches += 1;
-            let carried = deck.map_or([0.; 3], |d| {
-                let deck = &self.decks[d];
-                deck.velocity_at(sub(at, deck.world([0.; 3], self.origin, ahead)))
-            });
-            // From now on they go with what they lie on.
-            self.carried = carried;
-            let v = sub(add(self.velocity, cross(fall.spin, arm)), carried);
-            // The mass that answers there. Flesh gives way and does not bounce.
-            let own = inverse(lies, cross(arm, normal));
-            let turns: f64 = (0..3).map(|k| own[k] * own[k] / inertia[k]).sum();
-            let heavy = 1. / (1. / m + turns);
-            let into = dot(v, normal);
-            // Half of it in one substep, so that several of them never push too much. Nor
-            // does it throw out whoever starts to fall with their knees bent.
-            let most = 0.5 * heavy * (OUT - into).max(0.) / h;
-            let n = (heavy * (450. * deep - 26. * into)).clamp(0., most);
-            let grip = match deck {
-                Some(d) => self.decks[d].grip,
-                None if ground.sample(at[0], at[2]).snow_depth > 0.01 => 0.25,
-                None => 0.55,
-            };
-            let slide = sub(v, scale(normal, into));
-            let fast = norm(slide);
-            let stop = (grip * n).min(0.3 * heavy * fast / h);
-            let push = add(scale(normal, n), scale(slide, -stop / fast.max(1e-9)));
-            force = add(force, push);
-            moment = add(moment, cross(arm, push));
-            let back = scale(push, -h);
-            match deck {
-                Some(d) => self.decks[d].push(at, back, self.origin, ahead),
-                None => self.lay([at[0], top, at[2]], normal, back),
-            }
-        }
-        self.books.feet = add(self.books.feet, scale(force, h));
-
-        let (blow, wade, _) = self.around();
-        let sunk = if self.wet.depth > 0. {
-            ((self.wet.top - self.hip[1] + FLAT) / (2. * FLAT)).clamp(0., 1.)
-        } else {
-            0.
+        let Some(mut fall) = self.fall.take() else {
+            return;
         };
-        let lifted = water::lift(self.build.mass, sunk, g);
-        // The water holds a body that sinks or rises lying by its whole length.
-        let v = sub(self.velocity, self.carried);
-        let broad = scale(water::drag(LYING, [0., -v[1], 0.]), sunk);
-        if self.wet.depth > 0. {
-            let up = rotate(lies, Y);
-            let area = 0.16 + (LYING - 0.16) * (1. - up[1].abs());
-            let v_rel = sub(self.velocity, [self.wet.flow[0], 0., self.wet.flow[1]]);
-            let drag = norm(add(wade, broad));
-            self.body_entry.go(
-                &crate::swim::Edge {
-                    at: [0.; 3],
-                    velocity: v_rel,
-                    long: up,
-                    shadow: area,
-                    opens: area,
-                    wet: sunk,
-                    drag,
-                },
-                self.hip,
-                g,
-                h,
-            );
-            if sunk > 0. && sunk < 1. && v_rel[1] < 0. && broad[1] > 0. {
-                self.plunge[0] += broad[1] * h;
-                self.plunge[1] += broad[1] * (-v_rel[1]) * h;
-                self.plunge[2] = self.plunge[2].max(area);
+        if let Some(s) = &fall.support {
+            if s.water == self.floating {
+                self.follow_support(fall, ground, ahead, h);
+                return;
             }
+            // The surface moved before the arms had settled.
+            let tree = fall.body.tree(self);
+            self.free_pelvis(&mut fall, &tree);
         }
-        let mut total = add(
-            add(force, [0., lifted - m * g, 0.]),
-            add(blow, add(wade, broad)),
-        );
-        let mut lost = false;
-        if let Some(rise) = &mut fall.rise {
-            rise.time += h;
-            // The place goes with what they lie on.
-            let moved = scale(self.carried, h);
-            (rise.from, rise.to) = (add(rise.from, moved), add(rise.to, moved));
-            for f in &mut self.feet {
-                f.at = add(f.at, moved);
+        let body = &mut fall.body;
+        let tree = body.tree(self);
+        let solve = Factor::new(&tree);
+        let mut motion = tree.motion(V::from(self.velocity), &body.spin);
+        // Half of the weight impulse on either side of the drift
+        // integrates the ballistic centre of mass exactly.
+        self.environment(body, &tree, &solve, &mut motion, h);
+        let goal = fall
+            .control
+            .choose(self, body, &tree, &motion, ground, ahead);
+        let mut motors: [Motor; N - 1] =
+            std::array::from_fn(|i| Motor::new(&solve, body, i + 1, &goal, h));
+        let mut contacts = Contacts::gather(self, ground, body, &tree, &solve, &motion, ahead, h);
+        for _ in 0..8 {
+            for motor in &mut motors {
+                motor.solve(&mut motion);
             }
-            // Over onto the front first, with straight legs. Then hands and knees take the hips
-            // over the place for the feet, and up.
-            let on = rise.part(0., 0.6);
-            let height = rise.from[1] + (rise.to[1] + KNEE - rise.from[1]) * rise.part(0.28, 0.5);
-            let goal = [
-                rise.from[0] + (rise.to[0] - rise.from[0]) * on,
-                height + (SQUAT - KNEE) * rise.part(0.5, 0.95),
-                rise.from[2] + (rise.to[2] - rise.from[2]) * on,
-            ];
-            let pull = sub(scale(sub(goal, self.hip), 90.), scale(v, 17.));
-            let most = 2.2 * GRAVITY;
-            let pull = add(pull, [0., g, 0.]);
-            let pull = scale(pull, (most / norm(pull).max(1e-9)).min(1.));
-            // All they do goes into the ground below them.
-            let push = sub(scale(pull, m), add(force, [0., lifted, 0.]));
-            total = add(total, push);
-            self.books.feet = add(self.books.feet, scale(push, h));
-            let [x, y, z] = rise.to;
-            let (deck, bed) = self.under(ground, x, y + 0.54, z, ahead);
-            // What they were getting up on is no longer there, or they are not.
-            let off = (self.hip[0] - x).hypot(self.hip[2] - z);
-            lost = y - bed.top > 0.54 || off > 2.5;
-            match deck {
-                Some(d) => {
-                    let at = [x, bed.top, z];
-                    self.decks[d].push(at, scale(push, -h), self.origin, ahead);
-                }
-                None => self.lay([x, bed.top, z], bed.normal, scale(push, -h)),
-            }
-            fall.spin = [0.; 3];
-        } else {
-            let own = inverse(fall.turn, moment);
-            let more = rotate(fall.turn, std::array::from_fn(|k| own[k] / inertia[k]));
-            fall.spin = add(fall.spin, scale(more, h));
-            // Limbs that lie about brake a roll, water brakes all of it.
-            let brake = if touches > 0 { 2.5 } else { 0.2 } + 6. * sunk;
-            fall.spin = scale(fall.spin, 1. / (1. + brake * h));
-            let fast = norm(fall.spin);
-            fall.spin = scale(fall.spin, (14. / fast.max(1e-9)).min(1.));
-            fall.turn = normalized(compose(increment(fall.spin, h), fall.turn));
+            contacts.solve(&mut motion);
         }
-        self.velocity = add(self.velocity, scale(total, h / m));
-        self.hip = add(self.hip, scale(self.velocity, h));
-        self.books.wind = add(self.books.wind, scale(blow, h));
-        self.books.water = add(
-            self.books.water,
-            scale(add(wade, add(broad, [0., lifted, 0.])), h),
-        );
-        self.books.weight = add(self.books.weight, [0., -m * g * h, 0.]);
-        self.stirred = sub(self.stirred, scale(wade, h));
+        Motor::advance(&motors, body, &mut motion, h);
+        self.muscle_work += motors.iter().map(|m| m.work(&motion)).sum::<f64>();
+        let impulses = contacts.apply(self, body, &motion, ahead);
+        fall.control.touch(impulses, h, tree.mass);
+        body.open(h);
+        let next = body.tree(self);
+        let (m, v) = tree.transport(&motion, &next, &Factor::new(&next));
+        body.spin = m.map(|s| s.w.to_array());
+        self.hip = (V::from(self.hip) + tree.center - next.center + v * h).to_array();
+        let v = v - 0.5 * h * self.gravity * V::Y;
+        self.velocity = (m[0].v - 0.5 * h * self.gravity * V::Y).to_array();
         self.pull = [0.; 2];
-        if lost {
-            (fall.turn, fall.rise) = (fall.lies(), None);
-        }
-
-        // Water breaks the fall, and somebody it carries swims on from there.
-        let up = rotate(fall.turn, Y);
-        if self.floating && fall.time > 0.45 {
-            let ahead = up[0] * self.yaw.sin() + up[2] * self.yaw.cos();
+        self.place_boots(&next, body);
+        let up = body.rotation(2) * V::Y;
+        let held = fall.control.support[FootL as usize] + fall.control.support[FootR as usize];
+        if !self.following_fall
+            && self.floating
+            && self.wet.top - self.hip[1] - next.center.y > 0.055
+            && v.y > -0.85
+        {
+            let side = V::new(self.yaw.cos(), 0., -self.yaw.sin());
             self.swim = Swim {
-                tilt: ahead.clamp(-1., 1.).asin(),
+                tilt: (up.x * self.yaw.sin() + up.z * self.yaw.cos()).atan2(up.y),
+                spin: side.dot(next.momentum(&m).w) / side.dot(next.inertia * side),
                 ..Swim::default()
             };
-            self.fall = None;
+            self.accept_weight(fall, self.velocity.into(), v);
             return;
         }
-        // Whatever holds them up, ground, water or the top of some thing: once they come to
-        // rest on it, they get up. Who wants to go somewhere does so at once.
-        let slow = norm(sub(self.velocity, self.carried)) < 0.8 && norm(fall.spin) < 1.5;
-        fall.calm = if slow { fall.calm + h } else { 0. };
-        let eager = self.wish != [0.; 2] || self.intent.jump;
-        if fall.rise.is_none() && fall.calm > if eager { 0.35 } else { 1. } {
-            let to = self.room(ground, self.hip[1] - FLAT, ahead);
-            // Face the way that the head lies.
-            let yaw = if up[0].hypot(up[2]) > 0.3 {
-                up[0].atan2(up[2])
-            } else {
-                self.yaw
-            };
-            // The left foot will stand in front of the right one.
-            let [hx, hz] = heading(yaw);
-            for (i, f) in self.feet.iter_mut().enumerate() {
-                let (out, on) = (side(yaw, i), [0.16, -0.12][i]);
-                *f = Foot {
-                    at: [
-                        to[0] + 0.5 * self.habit.beside * out[0] + on * hx,
-                        to[1],
-                        to[2] + 0.5 * self.habit.beside * out[1] + on * hz,
-                    ],
-                    yaw: yaw + [self.habit.toe_out, -self.habit.toe_out][i],
-                    normal: Y,
-                    given: f.given,
-                    pressed: f.pressed,
-                    ..Foot::default()
-                };
+        if !self.following_fall
+            && fall.control.effort == Effort::Stand
+            && up.y > 0.91
+            && held
+                > 0.42
+                    * (self.mass() * self.gravity
+                        - water::lift_with(
+                            self.build.mass,
+                            water::sunk(self.wet.depth),
+                            self.gravity,
+                            &self.water_body,
+                        ))
+                    .max(0.12 * self.mass() * self.gravity)
+            && self
+                .feet
+                .iter()
+                .all(|f| self.hip[1] - f.at[1] > 0.82 * self.stature.scale())
+            && (v - V::from(self.carried)).length() < 0.9
+            && m[0].w.length() < 1.25
+        {
+            self.yaw = fall.control.yaw;
+            let root_speed = self.velocity.into();
+            self.velocity = v.to_array();
+            self.limbs.was = self.velocity;
+            for foot in &mut self.feet {
+                foot.down = true;
+                foot.time = 1.;
+                foot.pitch = 0.;
+                foot.yaw = self.yaw;
             }
-            self.yaw = between(0., yaw);
-            fall.rise = Some(Rise {
-                time: 0.,
-                whole: if eager {
-                    self.habit.hurry
-                } else {
-                    self.habit.rise
-                },
-                from: self.hip,
-                lay: fall.turn,
-                to,
-                yaw,
-            });
+            self.settle(ground, ahead + h);
+            self.level = 0.5 * (self.feet[0].at[1] + self.feet[1].at[1]);
+            self.prep = Default::default();
+            self.rest = 0.;
+            self.accept_weight(fall, root_speed, v);
+            return;
         }
         self.fall = Some(fall);
-        if let Some(rise) = fall.rise.filter(|r| r.time > r.whole) {
-            // Something in between may be in the way. Then they look for a place nearer by.
-            // If there is none, they are past it.
-            let far = (self.hip[0] - rise.to[0]).hypot(self.hip[2] - rise.to[2]);
-            let blocked = far >= 0.12;
-            let late = rise.time > 1.1 * rise.whole;
-            let to = if blocked && late {
-                self.room(ground, rise.to[1], ahead)
-            } else {
-                rise.to
-            };
-            let by = sub(to, rise.to);
-            if norm(by) > 0.1 && fall.time < 5. {
-                for f in &mut self.feet {
-                    f.at = add(f.at, by);
-                }
-                let time = 0.7 * rise.whole;
-                fall.rise = Some(Rise { to, time, ..rise });
-                self.fall = Some(fall);
-            } else if !blocked || late {
-                self.fall = None;
-                self.yaw = between(0., rise.yaw);
-                self.hip = [rise.to[0], self.hip[1].max(rise.to[1] + 0.5), rise.to[2]];
-                self.level = rise.to[1];
-                for f in &mut self.feet {
-                    (f.down, f.time) = (true, 1.);
-                }
-                self.settle(ground, ahead);
-            }
+    }
+
+    fn place_boots(&mut self, tree: &Tree, body: &Skeleton) {
+        for (foot, j) in self.feet.iter_mut().zip([FootL as usize, FootR as usize]) {
+            let at = tree.link[j].joint + body.rotation(j) * V::new(0., -ANKLE, BEHIND);
+            foot.at = (V::from(self.hip) + at).to_array();
         }
-        self.collide(ground, ahead, h);
+    }
+
+    /// A leg that sweeps through the water can turn the rest of the
+    /// body. Apply drag and buoyancy at each immersed segment's centre
+    /// instead of treating a vertical swimmer as a horizontal board.
+    fn environment(
+        &mut self,
+        body: &Skeleton,
+        tree: &Tree,
+        solve: &Factor,
+        motion: &mut [Motion; N],
+        h: f64,
+    ) {
+        let (g, m) = (self.gravity, tree.mass);
+        let blow = V::from(self.around().0);
+        let half = 0.5 * h * g * V::Y;
+        for s in &mut *motion {
+            s.v += blow * (h / m) - half;
+        }
+        self.books.wind = (V::from(self.books.wind) + blow * h).to_array();
+        self.books.weight[1] -= m * g * h;
+        if self.wet.depth <= 0. {
+            return;
+        }
+        let current = V::new(self.wet.flow[0], 0., self.wet.flow[1]);
+        let mut displaced = 0.;
+        let mut area = 0.;
+        let mut drag = V::ZERO;
+        let mut fluid = V::ZERO;
+        let mut push = [Motion::ZERO; N];
+        for (i, link) in tree.link.iter().enumerate() {
+            // Cloth and a pack add inertia but little displacement once
+            // waterlogged. The rib cage carries most of the extra air.
+            let load = match JOINT[i] {
+                Pelvis => self.coat_kg,
+                Chest => self.build.load,
+                _ => 0.,
+            };
+            let tissue = link.mass - load;
+            let (radius, half, volume) = match JOINT[i] {
+                Spine | Chest => (0.145, 0.14, 1.16),
+                Pelvis | Head => (0.125, 0.06, 1.),
+                ThighL | ThighR => (0.095, 0.20, 0.85),
+                ShinL | ShinR => (0.065, 0.21, 0.85),
+                FootL | FootR => (0.06, 0.04, 0.85),
+                _ => (0.06, 0.11, 1.),
+            };
+            let up = body.rotation(i) * V::Y;
+            let extent = (radius + half * up.y.abs()) * self.stature.scale();
+            let wet =
+                ((self.wet.top - self.hip[1] - link.center.y) / extent * 0.5 + 0.5).clamp(0., 1.);
+            if wet == 0. {
+                continue;
+            }
+            let share = tissue / self.build.mass * wet;
+            displaced += share * volume;
+            let lift = water::lift_with(tissue, wet * volume, g, &self.water_body) * h;
+            let relative = current - link.velocity(motion[i]);
+            let speed = relative.length();
+            let axial = up.dot(relative) / speed.max(1e-6);
+            let patch = LYING * share * (1. - 0.76 * axial * axial);
+            area += patch;
+            // Implicit quadratic drag on each link cannot drive it
+            // through the current velocity during a fast entry.
+            let k = 0.5 * water::WATER * self.water_body.drag * patch * speed * h;
+            let resistance = relative * (link.mass * k / (link.mass + k));
+            drag += resistance;
+            let impulse = resistance + V::Y * lift;
+            push[i] = Motion {
+                v: impulse,
+                w: (link.center - link.joint).cross(impulse),
+            };
+            fluid += impulse;
+        }
+        solve.apply(&mut push);
+        for (s, step) in motion.iter_mut().zip(&push) {
+            s.v += step.v;
+            s.w += step.w;
+        }
+        self.books.water = (V::from(self.books.water) + fluid).to_array();
+        self.stirred[0] -= drag.x;
+        self.stirred[2] -= drag.z;
+        let relative = V::from(self.velocity) - current;
+        let up = body.rotation(Chest as usize) * V::Y;
+        let shadow = 0.16 + (LYING - 0.16) * (1. - up.y.abs());
+        self.body_entry.go(
+            &crate::swim::Edge {
+                at: [0.; 3],
+                velocity: relative.to_array(),
+                long: up.to_array(),
+                shadow,
+                opens: shadow,
+                wet: displaced.clamp(0., 1.),
+                drag: drag.length() / h,
+            },
+            self.hip,
+            g,
+            h,
+        );
+        if displaced > 0. && displaced < 0.99 && relative.y < 0. && drag.y > 0. {
+            self.plunge[0] += drag.y;
+            self.plunge[1] += drag.y * (-relative.y);
+            self.plunge[2] = self.plunge[2].max(area.max(shadow));
+        }
     }
 
     /// The nearest place where somebody has room to stand, for the soles. They are at the
@@ -565,21 +700,13 @@ mod tests {
     #[test]
     fn who_gets_up_does_so_where_they_are_wherever_places_are_counted_from() {
         let mut who = Person::new(Location::ZERO, 0.3);
-        who.topple([0., 1.]);
+        who.topple();
         let fall = who.fall.as_mut().expect("they fall");
-        fall.rise = Some(Rise {
-            time: 0.2,
-            whole: 2.,
-            from: [0.1, 0.2, 0.3],
-            lay: fall.turn,
-            to: [0.4, 0., 0.1],
-            yaw: 0.3,
-        });
+        fall.control.effort = Effort::Plant;
         let places = |who: &Person| {
-            let fall = who.fall.expect("they fall");
-            let rise = fall.rise.expect("they get up");
-            [rise.from, rise.to, [0., fall.floor, 0.], who.hip]
-                .map(|at| who.origin.translated(at).relative_to(Location::ZERO))
+            let pose = who.shown().pose();
+            pose.joints
+                .map(|j| pose.place.translated(j.at).relative_to(Location::ZERO))
         };
         let before = places(&who);
         let above = |who: &Person| who.feet.map(|f| [f.at[1] - f.bed.top, f.at[1] - f.seen]);
@@ -592,11 +719,946 @@ mod tests {
             );
         }
         for (a, b) in before.into_iter().zip(places(&who)) {
-            assert!((a[1] - b[1]).abs() < 1e-9, "{a:?} became {b:?}");
-        }
-        let flat = |v: [Vec3; 4]| [v[0], v[1], v[3]];
-        for (a, b) in flat(before).into_iter().zip(flat(places(&who))) {
             assert!(norm(sub(a, b)) < 1e-9, "{a:?} became {b:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod impulse_tests {
+    use super::*;
+    use oxel_ground::{Contact, Location};
+    use oxel_systems::ground::Surface;
+    struct Flat;
+    impl Ground for Flat {
+        fn sample(&self, _: f64, _: f64) -> Surface {
+            Surface::default()
+        }
+        fn apply(&mut self, _: Contact) {}
+    }
+
+    #[test]
+    fn a_prediction_waits_for_the_host_to_finish_the_fall() {
+        let mut p = Person::new(Location::ZERO, 0.);
+        p.release(
+            Location::new(0., 2., 0.),
+            0.,
+            [0.; 3],
+            Rot::IDENTITY.to_array(),
+            [0.; 3],
+        );
+        p.rebase(Location::ZERO);
+        let joints = p.falling_joints();
+        let count = p.books().falls;
+        assert!(p.follow_fall(&joints, 1.));
+        p.floating = true;
+        p.wet.top = p.hip[1] + 0.05;
+        p.tumble(&mut Flat, 0., 0.004);
+        assert!(p.lies(), "prediction left support before the host did");
+        assert!(!p.follow_fall(&joints, 0.5));
+        assert_eq!(p.books().falls, count);
+        assert!(p.follow_fall(&[], 0.25));
+        assert!(!p.lies() && p.swims());
+        assert!(!p.follow_fall(&[], 0.25));
+        p.follow_fall(&joints, 1.);
+        p.predict_alone();
+        p.tumble(&mut Flat, 0., 0.004);
+        assert!(!p.lies() && p.swims());
+    }
+    #[test]
+    fn joint_impulses_move_the_limb_and_leave_the_total_moment_alone() {
+        use dynamics::{Axis, kick};
+        let p = Person::new(Location::ZERO, 0.);
+        let mut body = Skeleton::upright(Rot::from_rotation_y(0.8), V::ZERO);
+        body.turn[ThighL as usize] = Rot::from_rotation_x(-1.).to_array();
+        let tree = body.tree(&p);
+        assert!((tree.mass - p.mass()).abs() < 1e-10);
+        let solve = Factor::new(&tree);
+        let expected = V::new(1.2, -2.1, 0.45);
+        let push = |axis, arm: Option<V>| {
+            let mut motion = [Motion::ZERO; N];
+            kick(&mut motion, &solve.response(axis), expected);
+            let measured = tree.momentum(&motion);
+            let total = arm.map_or(V::ZERO, |_| expected);
+            let moment = arm.map_or(V::ZERO, |r| (r - tree.center).cross(expected));
+            assert!(measured.v.distance(total) < 1e-9 && measured.w.distance(moment) < 1e-9);
+            for i in 1..N {
+                let j = parent(i);
+                let want = motion[j].v + motion[j].w.cross(tree.link[i].joint - tree.link[j].joint);
+                assert!(motion[i].v.distance(want) < 1e-9);
+            }
+            let w = axis.relative(&motion);
+            assert!(w.dot(expected) > 1e-5);
+        };
+        for i in 1..N {
+            let at = tree.link[i].center;
+            push(Axis::motor(i), None);
+            push(Axis::point(&tree, i, None, at), Some(at));
+        }
+    }
+    fn total(p: &Person) -> (Motion, V) {
+        let body = &p.fall.as_ref().expect("free in the air").body;
+        let tree = body.tree(p);
+        let motion = tree.motion(p.velocity.into(), &body.spin);
+        (
+            tree.momentum(&motion),
+            V::from(p.hips().relative_to(Location::ZERO)) + tree.center,
+        )
+    }
+
+    #[test]
+    fn airborne_muscles_cannot_brake_whole_body_momentum() {
+        for hz in [30, 60, 144] {
+            let mut p = Person::new(Location::ZERO, 0.);
+            p.air = 0.;
+            p.release(
+                Location::new(0., 12., 0.),
+                0.,
+                [1.4, 1., 2.],
+                IDENTITY,
+                [0., 0., 4.],
+            );
+            let (before, from) = total(&p);
+            let arm = |p: &Person| {
+                let pose = p.shown().pose();
+                let chest = pose.joints[Chest as usize];
+                let wrist = pose.joints[HandL as usize].at;
+                V::from(inverse(chest.turn, sub(wrist, chest.at)))
+            };
+            let held = arm(&p);
+            for _ in 0..hz / 2 {
+                p.meet(&mut Flat, Location::ZERO, 1. / f64::from(hz));
+            }
+            let (after, at) = total(&p);
+            let linear = after
+                .v
+                .distance(before.v - 0.5 * p.gravity * p.mass() * V::Y);
+            let angular = after.w.distance(before.w);
+            let flight = at.distance(from + 0.5 * before.v / p.mass() - 0.125 * p.gravity * V::Y);
+            let hand = held.distance(arm(&p));
+            eprintln!(
+                "{hz} Hz P error {linear:.3e}, H error {angular:.3e}, centre {flight:.5} m, wrist travel {hand:.3} m"
+            );
+            assert!(linear < 1e-7 && angular < 1e-7 && flight < 1e-7 && hand > 0.06);
+        }
+    }
+
+    #[test]
+    fn recover_over_the_actual_support() {
+        for (id, impulse) in [
+            [0., 0., 330.],
+            [0., 0., -330.],
+            [330., 0., 0.],
+            [-330., 0., 0.],
+            [0.; 3],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut p = Person::new(Location::ZERO, 0.);
+            for _ in 0..60 {
+                p.meet(&mut Flat, Location::ZERO, 1. / 60.);
+            }
+            if id == 4 {
+                p.release(
+                    Location::new(0., 1.45, 0.),
+                    0.,
+                    [0.5, 1., 7.],
+                    turn(X, 0.46),
+                    [1.6, -0.5, 0.3],
+                );
+            } else {
+                p.shove(impulse, 0.4);
+            }
+            let mut last = Effort::Catch;
+            let mut lowest = 1_f64;
+            let mut peak = 0_f64;
+            for k in 1..=540 {
+                let prev = p.shown().pose();
+                p.meet(&mut Flat, Location::ZERO, 1. / 60.);
+                let pose = p.shown().pose();
+                let x = V::from(pose.place.relative_to(Location::ZERO));
+                let dx = V::from(pose.place.relative_to(prev.place));
+                let mut fast = 0_f64;
+                for (joint, was) in pose.joints.iter().zip(&prev.joints) {
+                    let speed = (dx + V::from(joint.at) - V::from(was.at)).length() * 60.;
+                    fast = fast.max(speed);
+                    lowest = lowest.min(x.y + joint.at[1]);
+                }
+                if p.rises() {
+                    peak = peak.max(fast);
+                }
+                let Some(f) = &p.fall else {
+                    eprintln!(
+                        "trial {id} up k={k} low={lowest:.3} fast={peak:.2} transfer={fast:.1}"
+                    );
+                    break;
+                };
+                if k % 15 == 0 || f.control.effort != last {
+                    let tree = f.body.tree(&p);
+                    let yaw = Rot::from_rotation_y(f.control.yaw);
+                    let rel = |j: Joint| (yaw.inverse() * tree.link[j as usize].joint).z;
+                    let roll = [Pelvis, Chest].map(|j| {
+                        let r = f.body.rotation(j as usize);
+                        ((r * V::X).y).atan2(-(r * V::Z).y).to_degrees()
+                    });
+                    if matches!(k, 120 | 270 | 540) {
+                        let support = f.control.support.map(|v| v as i32);
+                        let pos = tree
+                            .link
+                            .map(|l| (yaw.inverse() * l.joint + V::Y * x.y).to_array());
+                        eprintln!("d{id} {k} support={support:?} pos={pos:.3?}");
+                    }
+                    let angles = [Pelvis, Chest, ThighL, ShinL, FootL].map(|j| {
+                        let u = yaw.inverse() * f.body.rotation(j as usize) * V::Y;
+                        u.z.atan2(u.y).to_degrees()
+                    });
+                    let loads = [0, 2, 4, 9, 10, 11, 12, 15, 16, 17, 18]
+                        .map(|i| f.control.support[i] as i32);
+                    let strongest = f
+                        .body
+                        .spin
+                        .iter()
+                        .map(|&w| V::from(w).length())
+                        .fold(0., f64::max);
+                    eprintln!(
+                        "t{id} {k:3} {:?} hip={:.3} c={:.2} roll={roll:.0?} pitch={angles:.0?} feet={:.2},{:.2} load={loads:?} v={:.1} w={strongest:.1} low={lowest:.3} peak={peak:.1} shock={:.2}",
+                        f.control.effort,
+                        x.y,
+                        (yaw.inverse() * tree.center).z,
+                        rel(FootL),
+                        rel(FootR),
+                        V::from(p.velocity).length(),
+                        f.control.shock
+                    );
+                }
+                last = f.control.effort;
+            }
+        }
+    }
+
+    #[test]
+    fn a_falling_runner_keeps_the_swing_of_their_limbs() {
+        for hz in [30, 60, 144] {
+            let mut p = Person::new(Location::ZERO, 0.);
+            p.intent = crate::Intent {
+                go: [0., 1.],
+                run: true,
+                ..Default::default()
+            };
+            let h = 1. / f64::from(hz);
+            for _ in 0..hz * 2 {
+                p.meet(&mut Flat, Location::ZERO, h);
+            }
+            let before = p.shown().pose();
+            p.meet(&mut Flat, Location::ZERO, h);
+            let after = p.shown().pose();
+            let momentum = p.mass() * V::from(p.velocity());
+            p.topple();
+            let body = &p.fall.as_ref().unwrap().body;
+            let mut fastest = 0_f64;
+            for i in 1..N {
+                let a = Rot::from_array(before.joints[i].turn);
+                let b = Rot::from_array(after.joints[i].turn);
+                let w = (b * a.inverse()).to_scaled_axis() / h;
+                fastest = fastest.max(w.length());
+                assert!(
+                    w.distance(body.spin[i].into()) < 0.001,
+                    "{hz} Hz {:?} at {w}",
+                    JOINT[i]
+                );
+            }
+            assert!(fastest > 3.);
+            assert!(total(&p).0.v.distance(momentum) < 1e-8);
+        }
+    }
+
+    #[test]
+    fn the_worlds_contact_solver_can_support_a_falling_person() {
+        use crate::Deck;
+        use oxel_systems::Push;
+        let mut p = Person::new(Location::ZERO, 0.);
+        p.decks.push(Deck {
+            at: Location::new(0., 1., 0.),
+            boxes: vec![[[-1., -0.2, -1.], [1., 0., 1.]]],
+            sides: false,
+            ..Deck::default()
+        });
+        p.release(Location::new(0., 1.984, 0.), 0., [0.; 3], IDENTITY, [0.; 3]);
+        p.rebase(Location::ZERO);
+        let (_, height, _) = p.below(&Flat, [0., 1.4, 0.], 0.);
+        assert!(
+            (height - 1.).abs() < 1e-9,
+            "reached through the deck to {height}"
+        );
+        let tree = p.fall.as_ref().unwrap().body.tree(&p);
+        let arm = tree.link[FootL as usize].joint + V::new(0., -0.099, 0.07) - tree.center;
+        let impulse = V::Y * (p.mass() * p.gravity / 60.);
+        p.hit(Push::at(0, arm.to_array(), impulse.to_array()));
+        let (measured, _) = total(&p);
+        assert!(measured.v.distance(impulse) < 1e-9);
+        assert!(measured.w.distance(arm.cross(impulse)) < 1e-9);
+        let support = p.fall.as_ref().unwrap().control.support;
+        assert!(support[FootL as usize] > 0.16 * tree.mass * p.gravity);
+        assert!(support[FootL as usize] > support[FootR as usize]);
+        assert_eq!(p.decks[0].take(), [[0.; 3]; 2]);
+    }
+
+    #[test]
+    fn a_blow_and_the_resulting_slide_balance_the_ground_impulse() {
+        #[derive(Default)]
+        struct Plate {
+            impulse: V,
+            moment: V,
+        }
+        impl Ground for Plate {
+            fn sample(&self, _: f64, _: f64) -> Surface {
+                Surface::default()
+            }
+            fn apply(&mut self, c: Contact) {
+                let push = V::from(c.impulse);
+                self.impulse += push;
+                self.moment += V::from(c.point).cross(push) + V::from(c.moment);
+            }
+        }
+        for hz in [30, 60, 144] {
+            let mut p = Person::new(Location::ZERO, -0.6);
+            for _ in 0..hz {
+                p.meet(&mut Flat, Location::ZERO, 1. / f64::from(hz));
+            }
+            let old = p.shown().pose();
+            let root = V::from(p.hips().relative_to(Location::ZERO));
+            let rate = V::from(p.velocity());
+            let push = V::new(-190., 0., 300.);
+            p.shove(push.to_array(), 0.43);
+            let (after, at) = total(&p);
+            let angular = (root + V::Y * 0.43 - at).cross(push);
+            assert!(after.v.distance(p.mass() * rate + push) < 1e-8);
+            assert!(after.w.distance(angular) < 1e-8);
+            let new = p.shown().pose();
+            for (a, b) in old.joints.iter().zip(new.joints) {
+                let delta = V::from(
+                    old.place
+                        .translated(a.at)
+                        .relative_to(new.place.translated(b.at)),
+                );
+                assert!(delta.length() < 1e-6);
+            }
+            // Without air, the sum of ground impulse and body momentum
+            // changes only by gravity. About a fixed origin we integrate
+            // its torque at the centre from the start of each substep.
+            p.air = 0.;
+            let mut plate = Plate::default();
+            let mut want = after.w + at.cross(after.v);
+            let n = (240. / f64::from(hz)).ceil() as i32;
+            let steps = n * hz;
+            let h = 1. / f64::from(steps);
+            let gravity = -V::Y * p.mass() * p.gravity * h;
+            for _ in 0..steps {
+                let from = total(&p).1;
+                p.meet(&mut plate, Location::ZERO, h);
+                want += 0.5 * (from + total(&p).1).cross(gravity);
+            }
+            let (end, to) = total(&p);
+            let momentum = (end.v + plate.impulse).distance(after.v + gravity * f64::from(steps));
+            let moment = (end.w + to.cross(end.v) + plate.moment).distance(want);
+            eprintln!(
+                "{hz} Hz, momentum balance {momentum:.3e} N s, moment balance {moment:.3e} N m s"
+            );
+            assert!(momentum < 1e-7 && moment < 1e-7);
+        }
+    }
+
+    #[test]
+    fn a_resumed_fall_keeps_every_moving_joint_and_their_support() -> std::io::Result<()> {
+        use crate::state;
+        for hz in [30, 60, 144] {
+            let mut p = Person::new(Location::ZERO, 0.);
+            let h = 1. / f64::from(hz);
+            for _ in 0..hz {
+                p.meet(&mut Flat, Location::ZERO, h);
+            }
+            p.shove([58., 0., 300.], 0.43);
+            for _ in 0..hz / 3 {
+                p.meet(&mut Flat, Location::ZERO, h);
+            }
+            let bytes = state::encode(&p)?;
+            let mut q = state::decode(&bytes)?;
+            assert!(p.lies() && q.lies());
+            assert_eq!(p.fall, q.fall);
+            for _ in 0..hz / 4 {
+                p.meet(&mut Flat, Location::ZERO, h);
+                q.meet(&mut Flat, Location::ZERO, h);
+                assert_eq!(p.shown().pose(), q.shown().pose());
+                assert_eq!(p.fall, q.fall);
+            }
+            let old = &p.fall.as_ref().expect("still moving").body;
+            // A released rider's original FALL row had a single body
+            // orientation and spin. No limb state is available to restore.
+            let row = oxel_systems::state::encode(*b"FALL", 1, &(&p, true, p.body_entry.next()))?;
+            let q = state::decode(&row)?;
+            assert_eq!(q.tumbles(), Some((old.turn[0], old.spin[0])));
+            assert_eq!(q.hips(), p.hips());
+            assert_eq!(q.velocity(), p.velocity());
+        }
+        Ok(())
+    }
+    fn position(p: &Person, id: usize, hz: usize, k: usize, label: &str) {
+        let Some(f) = &p.fall else {
+            return;
+        };
+        let tree = f.body.tree(p);
+        let frame = Rot::from_rotation_y(f.control.yaw).inverse();
+        let height = p.hips().relative_to(Location::ZERO)[1];
+        let joints = [0, 2, 4, 7, 9, 11, 8, 10, 12, 13, 15, 17, 14, 16, 18]
+            .map(|i| (frame * tree.link[i].joint + V::Y * height).to_array());
+        let support = f.control.support.map(|f| f.round() as i32);
+        let side = if f.control.side > 0. { 1 } else { -1 };
+        let angles = [0, 2, 4, 7, 9, 11, 8, 10, 12, 13, 15, 17, 14, 16, 18].map(|i| {
+            let q = frame * f.body.rotation(i);
+            let d = q * V::Y;
+            [
+                d.z.atan2(d.y).to_degrees(),
+                (q * V::X).y.atan2(-(q * V::Z).y).to_degrees(),
+            ]
+        });
+        let velocity = tree
+            .momentum(&tree.motion(p.velocity.into(), &f.body.spin))
+            .v
+            / tree.mass;
+        eprintln!(
+            "{label} {id} {hz} {k} {:?} ({side}) c={:.2?} v={:.2?} angles={angles:.0?} support={support:?} joints={joints:.2?}",
+            f.control.effort,
+            (frame * tree.center).to_array(),
+            (frame * velocity).to_array()
+        );
+    }
+
+    fn trial(id: usize, hz: usize) -> Person {
+        let mut p = Person::new(Location::ZERO, 0.);
+        for _ in 0..hz {
+            p.meet(&mut Flat, Location::ZERO, 1. / hz as f64);
+        }
+        let dropped = |p: &mut Person, angle: f64, roll: f64, z: f64| {
+            let turn = Rot::from_rotation_x(angle) * Rot::from_rotation_y(roll);
+            p.release(
+                Location::new(0., z, 0.),
+                0.,
+                [0.; 3],
+                turn.to_array(),
+                [0.; 3],
+            );
+        };
+        match id {
+            0..=3 => p.shove(
+                [
+                    [0., 0., 330.],
+                    [0., 0., -330.],
+                    [330., 0., 0.],
+                    [-330., 0., 0.],
+                ][id],
+                0.4,
+            ),
+            4 => p.release(
+                Location::new(0., 1.45, 0.),
+                0.,
+                [0.5, 1., 7.],
+                turn(X, 0.46),
+                [1.6, -0.5, 0.3],
+            ),
+            5 => dropped(&mut p, 1.57, 0., 0.3),
+            6 => dropped(&mut p, -1.57, 0., 0.3),
+            7 => dropped(&mut p, -1.43, 1.1, 0.3),
+            8 => dropped(&mut p, 1.57, 0.98, 0.3),
+            9 => dropped(&mut p, -1.57, 0.44, 0.3),
+            10 => dropped(&mut p, 0.07, 0.0, 0.97),
+            11 => dropped(&mut p, -0.04, -0.02, 0.97),
+            _ => {
+                let phi = (id as f64 - 12.) * 0.35;
+                p.shove([phi.sin() * 315., 0., phi.cos() * 315.], 0.42);
+            }
+        }
+        p
+    }
+
+    #[test]
+    fn diagnose_posture() {
+        let hz = 60;
+        let h = 1. / hz as f64;
+        for id in 0..12 {
+            let mut p = trial(id, hz);
+            let mut stages = String::new();
+            let mut last = Effort::Catch;
+            let mut peak = 0_f64;
+            let mut low = 0_f64;
+            let mut next = hz;
+            let mut high = 0_f64;
+            let mut head = 99_f64;
+            let mut transfer = 0.;
+            let mut max_height = 0_f64;
+            let mut support = [0.; N];
+            for k in 1..=hz * 6 {
+                let before = p.shown().pose();
+                let was = p.rises();
+                p.meet(&mut Flat, Location::ZERO, h);
+                let pose = p.shown().pose();
+                let dx = V::from(pose.place.relative_to(before.place));
+                let spd = pose
+                    .joints
+                    .iter()
+                    .zip(before.joints)
+                    .map(|(a, b)| (dx + V::from(a.at) - V::from(b.at)).length() / h)
+                    .fold(0., f64::max);
+                let y = pose.place.relative_to(Location::ZERO)[1];
+                low = low.min(pose.joints.iter().map(|j| j.at[1] + y).fold(0., f64::min));
+                head = head.min(y + pose.joints[Head as usize].at[1]);
+                if p.rises() || was {
+                    peak = peak.max(spd);
+                }
+                let Some(f) = &p.fall else {
+                    stages.push_str(&format!(" Done@{k}"));
+                    transfer = spd;
+                    break;
+                };
+                if p.rises() {
+                    high = high.max(y);
+                }
+                if f.control.effort == Effort::Stand {
+                    max_height = max_height.max(y);
+                }
+                if last != f.control.effort {
+                    stages.push_str(&format!(" {:?}@{k}", f.control.effort));
+                    if k < 150 && id < 10 {
+                        position(&p, id, hz, k, "change");
+                    }
+                    last = f.control.effort;
+                    next = k + 10;
+                }
+                if k == next && id < 8 {
+                    position(&p, id, hz, k, "motion");
+                    next += if k < hz * 2 { 15 } else { 60 };
+                }
+                if k == hz * 6 {
+                    position(&p, id, hz, k, "resting");
+                }
+                for (a, b) in support.iter_mut().zip(f.control.support) {
+                    *a += b * h;
+                }
+            }
+            let hand = support[11] + support[12];
+            let knee = support[15] + support[16];
+            let foot = support[17] + support[18];
+            eprintln!(
+                "case {id:2} {hz} floor={low:.3} head={head:.3} peak={peak:.2} transfer={transfer:.2} hip={high:.2} stand={max_height:.2} hand={hand:.0} knee={knee:.0} foot={foot:.0} {stages}"
+            );
+        }
+    }
+    #[test]
+    fn diagnose_fluid_and_deck() {
+        struct Pool {
+            depth: f64,
+        }
+        impl Ground for Pool {
+            fn sample(&self, _: f64, _: f64) -> Surface {
+                Surface {
+                    height: -self.depth,
+                    water_depth: self.depth,
+                    ..Surface::default()
+                }
+            }
+            fn apply(&mut self, _: Contact) {}
+            fn stir(&mut self, _: [f64; 3], impulse: [f64; 3]) -> [f64; 3] {
+                impulse
+            }
+        }
+        for depth in [0.6, 1.2, 2.5] {
+            let mut pool = Pool { depth };
+            let mut p = Person::new(Location::new(0., -depth, 0.), 0.);
+            for _ in 0..30 {
+                p.meet(&mut pool, Location::ZERO, 1. / 60.);
+            }
+            p.shove([0., 0., -400.], 0.6);
+            for k in 1..=420 {
+                p.meet(&mut pool, Location::ZERO, 1. / 60.);
+                if k % 30 == 0 {
+                    let Some(f) = &p.fall else {
+                        eprintln!(
+                            "pool {depth} k{k} up swims={} eye={:.3}",
+                            p.swims(),
+                            p.eye().relative_to(Location::ZERO)[1]
+                        );
+                        break;
+                    };
+                    let u = f.body.rotation(Chest as usize) * V::Y;
+                    let load = f.control.support.iter().sum::<f64>();
+                    let feet = f.control.support[17] + f.control.support[18];
+                    let t = f.body.tree(&p);
+                    let speed = (t.momentum(&t.motion(p.velocity.into(), &f.body.spin)).v / t.mass
+                        - V::from(p.carried))
+                    .length();
+                    let angular = V::from(f.body.spin[2]).length();
+                    let shock = f.control.shock;
+                    let water = (p.floating, p.wet.depth, p.wet.top);
+                    eprintln!(
+                        "pool {depth} k{k} {:?} hip={:.2} head={:.2} up={:.2} load={load:.0}/{feet:.0} fluid={water:.2?} v={speed:.2} w={angular:.2} shock={shock:.3}",
+                        f.control.effort,
+                        p.hip[1],
+                        p.eye().relative_to(Location::ZERO)[1],
+                        u.y
+                    );
+                }
+            }
+        }
+        let h = 1. / 60.;
+        let mut p = Person::new(Location::new(0., 1.2, 0.), 0.);
+        p.decks.push(crate::Deck {
+            boxes: vec![[[-3., 1., -3.], [3., 1.2, 3.]]],
+            ..Default::default()
+        });
+        for k in 0..150 {
+            let v = 0.05 * k as f64;
+            p.decks[0].at = p.decks[0].at.translated([0., 0., v * h]);
+            p.decks[0].velocity = [0., 0., v];
+            if k == 10 {
+                p.shove([250., 0., 0.], 0.5);
+            }
+            p.meet(&mut Flat, Location::ZERO, h);
+            let deck = p.decks[0].at;
+            if k % 10 == 9 {
+                let loc = p.hips().relative_to(deck);
+                let mut c = loc;
+                let mut rate = p.velocity();
+                let mut load = 0.;
+                let effort = p.fall.as_ref().map(|f| f.control.effort);
+                if let Some(f) = &p.fall {
+                    let t = f.body.tree(&p);
+                    c = (V::from(c) + t.center).to_array();
+                    rate = (t.momentum(&t.motion(p.velocity.into(), &f.body.spin)).v / t.mass)
+                        .to_array();
+                    load = f.control.support.iter().sum();
+                }
+                eprintln!(
+                    "deck {k} {effort:?} hip={loc:.2?} com={c:.2?} vz={:.2}/{v:.2} load={load:.0}",
+                    rate[2]
+                );
+            }
+        }
+    }
+    /// Check the change of support itself. At the instant of transfer
+    /// the static solver starts from the same pivots, without a cut.
+    fn rig_trial(p: &mut Person, hz: usize, id: usize) {
+        let mut fastest = 0.;
+        let mut peak = 0.;
+        let mut where_was = (0, 0);
+        let mut low = 0_f64;
+        let mut when = 0;
+        let mut phase = None;
+        let h = 1. / hz as f64;
+        for k in 0..9 * hz {
+            let last = p.shown().pose();
+            let was = p.rises();
+            let phase_was = p.fall.as_ref().map(|f| f.control.effort);
+            p.meet(&mut Flat, Location::ZERO, h);
+            let pose = p.shown().pose();
+            let root = V::from(pose.place.relative_to(last.place));
+            let offset = pose.place.relative_to(Location::ZERO)[1];
+            let mut nearest = 0;
+            let mut tip = 0_f64;
+            for (j, (a, b)) in pose.joints.iter().zip(last.joints).enumerate() {
+                let movement = root + V::from(a.at) - V::from(b.at);
+                low = low.min(offset + a.at[1]);
+                let v = movement.length() / h;
+                if v > tip {
+                    nearest = j;
+                    tip = v;
+                }
+            }
+            if was || p.rises() {
+                if tip > fastest {
+                    fastest = tip;
+                    where_was = (nearest, k);
+                    phase = phase_was;
+                }
+            }
+            if !p.lies() {
+                peak = tip;
+                when = k;
+                break;
+            }
+        }
+        let place = p.hips().relative_to(Location::ZERO);
+        eprintln!(
+            "land hz={hz} id={id} speed={fastest:.3} at {where_was:?} phase={phase:?} done={when} handoff={peak:.3} low={low:.3} hip={place:.2?}"
+        );
+    }
+
+    #[test]
+    fn diagnose_recoveries() {
+        for hz in [30, 60, 144, 240] {
+            for id in 0..12 {
+                let mut p = trial(id, hz);
+                rig_trial(&mut p, hz, id);
+            }
+        }
+    }
+    #[test]
+    fn inspect_passive_limits_during_an_impact() {
+        for hz in [30, 60, 144] {
+            let dt = 1. / hz as f64;
+            let mut over = [0_f64; N];
+            let mut peak = [0_f64; N];
+            let mut held = [0_f64; N];
+            let mut first = [0_f64; N];
+            for id in 0..12 {
+                let mut p = trial(id, hz);
+                let body = &p.fall.as_ref().unwrap().body;
+                let start = motor::limit_excess(body);
+                for i in 1..N {
+                    first[i] = first[i].max(start[i]);
+                }
+                for k in 1..=5 * hz {
+                    p.meet(&mut Flat, Location::ZERO, dt);
+                    let Some(f) = &p.fall else {
+                        break;
+                    };
+                    let outside = motor::limit_excess(&f.body);
+                    for i in 1..N {
+                        let gap = outside[i];
+                        if k * 10 > hz {
+                            over[i] = over[i].max(gap);
+                        }
+                        peak[i] = peak[i].max(gap);
+                        if k * 10 > hz * 9 {
+                            held[i] = held[i].max(gap);
+                        }
+                    }
+                }
+            }
+            eprintln!(
+                "ranges {hz} initial={first:.2?} peak={peak:.2?} first100ms={over:.2?} late={held:.2?}"
+            );
+        }
+    }
+    #[test]
+    fn diagnose_fluid_domain() {
+        use oxel_ground::{Column, Domain};
+        for depth in [0.6, 1.2, 2.5] {
+            let mut world = Domain::new_box(
+                move |_| Column {
+                    hardness: 1.,
+                    joints: 0.,
+                    height: -depth,
+                    water_level: Some(0.),
+                    ..Column::default()
+                },
+                [[-1.5, -2.], [1.5, 20.]],
+            );
+            let mut p = Person::new(Location::new(0., -depth, 0.), 0.);
+            for _ in 0..30 {
+                let at = p.at();
+                world.step_among(1. / 60., Default::default(), Some(at), &mut [&mut p]);
+            }
+            p.shove([0., 0., -400.], 0.6);
+            for k in 1..=420 {
+                let at = p.at();
+                world.step_among(1. / 60., Default::default(), Some(at), &mut [&mut p]);
+                if k % 30 == 0 {
+                    let Some(f) = &p.fall else {
+                        eprintln!(
+                            "lake {depth} k{k} up swims={} eye={:.3}",
+                            p.swims(),
+                            p.eye().relative_to(Location::ZERO)[1]
+                        );
+                        break;
+                    };
+                    let u = f.body.rotation(Chest as usize) * V::Y;
+                    let load = f.control.support.iter().sum::<f64>();
+                    let feet = f.control.support[17] + f.control.support[18];
+                    let t = f.body.tree(&p);
+                    let v = (t.momentum(&t.motion(p.velocity.into(), &f.body.spin)).v / t.mass
+                        - V::from(p.carried))
+                    .to_array();
+                    let angular = V::from(f.body.spin[2]).length();
+                    let shock = f.control.shock;
+                    let water = (p.floating, p.wet.depth, p.wet.top);
+                    if k == 120 || k == 360 {
+                        position(&p, if depth < 0.9 { 21 } else { 22 }, 60, k, "lake_state");
+                    }
+                    eprintln!(
+                        "lake {depth} k{k} {:?} hip={:.2} head={:.2} up={:.2} load={load:.0}/{feet:.0} fluid={water:.2?} v={v:.2?} w={angular:.2} shock={shock:.3}",
+                        f.control.effort,
+                        p.hip[1],
+                        p.eye().relative_to(Location::ZERO)[1],
+                        u.y
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn the_first_swimming_stroke_and_the_return_to_both_boots_keep_every_pivot() {
+        struct Bed(bool);
+        impl Ground for Bed {
+            fn sample(&self, _: f64, _: f64) -> Surface {
+                if self.0 {
+                    Surface {
+                        height: -3.,
+                        water_depth: 3.,
+                        ..Surface::default()
+                    }
+                } else {
+                    Surface::default()
+                }
+            }
+            fn stir(&mut self, _: [f64; 3], impulse: [f64; 3]) -> [f64; 3] {
+                impulse
+            }
+        }
+        let mut faults = Vec::new();
+        for wet in [false, true] {
+            for hz in [30, 60, 144, 240] {
+                let h = 1. / f64::from(hz);
+                let mut p = Person::new(Location::ZERO, 0.);
+                let mut floor = Bed(wet);
+                p.release(
+                    Location::new(0., if wet { -0.18 } else { 0.97 }, 0.),
+                    0.,
+                    [0., -0.11, 0.],
+                    turn(X, if wet { 1.35 } else { 0.07 }),
+                    [0.3, 0.04, 0.3],
+                );
+                let mut peak = (0., 0, 0);
+                for k in 0..hz * 6 {
+                    let was = p.shown().pose();
+                    p.meet(&mut floor, Location::ZERO, h);
+                    let now = p.shown().pose();
+                    let shift = V::from(now.place.relative_to(was.place));
+                    for (j, (a, b)) in now.joints.iter().zip(was.joints).enumerate() {
+                        let rate = (shift + V::from(a.at) - V::from(b.at)).length() / h;
+                        if rate > peak.0 {
+                            peak = (rate, k, j);
+                        }
+                    }
+                    if !p.lies() {
+                        break;
+                    }
+                }
+                eprintln!(
+                    "transfer water={wet} hz={hz} fast={peak:.3?} settled={} swims={}",
+                    !p.lies(),
+                    p.swims()
+                );
+                if p.lies() || p.swims() != wet || peak.0 > 11. {
+                    faults.push((wet, hz, peak));
+                }
+            }
+        }
+        assert!(faults.is_empty(), "{faults:?}");
+    }
+    #[test]
+    fn a_blow_during_weight_transfer_keeps_angular_and_linear_momentum() {
+        for water in [false, true] {
+            let mut p = Person::new(Location::ZERO, 0.);
+            p.release(
+                Location::new(1., 0.81, -2.),
+                0.,
+                [0.17, 0.1, -0.20],
+                turn(X, 0.17),
+                [0.24, -0.39, 0.33],
+            );
+            p.floating = water;
+            let fall = p.fall.take().expect("released");
+            let mut tree = fall.body.tree(&p);
+            let speed = tree.motion(p.velocity.into(), &fall.body.spin);
+            let momentum = tree.momentum(&speed);
+            p.accept_weight(fall, speed[0].v, momentum.v / tree.mass);
+            let (seen, _) = p.solid();
+            let (shown, _) = p.falling_solid().expect("supporting");
+            assert_eq!(seen.at, shown.at);
+            let expected = V::from_array([seen.twist[0], seen.twist[1], seen.twist[2]]);
+            assert!(expected.distance(momentum.v / tree.mass) < 1e-12);
+            let push = V::new(114., -21., 34.);
+            let twist = V::new(17., -12., -55.);
+            p.strike(push.to_array(), twist.to_array());
+            let (body, _) = p.solid();
+            let after = p.fall.as_ref().expect("second blow");
+            tree = after.body.tree(&p);
+            let linear = tree.mass * V::from_array([body.twist[0], body.twist[1], body.twist[2]]);
+            let angular =
+                tree.inertia * V::from_array([body.twist[3], body.twist[4], body.twist[5]]);
+            let miss = (linear - momentum.v - push).length();
+            eprintln!("water {water} error {miss:.9} Ns");
+            assert!(miss < 1e-9);
+            assert!((angular - momentum.w - twist).length() < 1e-9);
+            assert_eq!(body.at, seen.at);
+            assert!(!after.supported());
+            assert_eq!(p.books().falls, 1);
+        }
+    }
+    #[test]
+    fn a_head_first_release_keeps_its_heading_past_vertical() {
+        let line = Rot::from_rotation_y(0.83);
+        for tilt in [1.43, 1.57, 1.61, 1.77, 1.92] {
+            for tipped in [Rot::from_rotation_x(tilt), Rot::from_rotation_z(tilt)] {
+                let mut p = Person::new(Location::ZERO, 0.);
+                let pose = Skeleton::upright(line * tipped, V::ZERO)
+                    .bones()
+                    .pose(Location::new(0., 1., 0.), 1.);
+                p.release_pose(&pose, [0., -3., 1.], [1.7, 0.1, 0.3]);
+                let delta = (p.yaw() - 0.83).abs();
+                eprintln!("tilt {tilt} heading error {delta:.3} rad");
+                assert!(delta < 1e-6);
+            }
+        }
+    }
+    #[test]
+    fn a_new_heading_during_the_first_stroke_cannot_snap_the_wrists() {
+        struct Pool;
+        impl Ground for Pool {
+            fn sample(&self, _: f64, _: f64) -> Surface {
+                Surface {
+                    height: -3.,
+                    water_depth: 3.,
+                    ..Surface::default()
+                }
+            }
+            fn stir(&mut self, _: [f64; 3], j: [f64; 3]) -> [f64; 3] {
+                j
+            }
+        }
+        for hz in [30, 60, 144] {
+            let dt = 1. / f64::from(hz);
+            let mut p = Person::new(Location::ZERO, 0.);
+            p.release(
+                Location::new(0., -0.3, 0.),
+                0.,
+                [0.; 3],
+                turn(X, 0.76),
+                [0.; 3],
+            );
+            p.floating = true;
+            let fall = p.fall.take().expect("released");
+            p.accept_weight(fall, V::ZERO, V::ZERO);
+            let before = p.shown().pose();
+            // A player turning the view can request a different stroke
+            // while there is still spin in the rest of the body.
+            p.aim = 1.25;
+            p.yaw = 1.25;
+            p.meet(&mut Pool, Location::ZERO, dt);
+            let after = p.shown().pose();
+            let shift = V::from(after.place.relative_to(before.place));
+            let peak = after
+                .joints
+                .iter()
+                .zip(before.joints)
+                .map(|(a, b)| (shift + V::from(a.at) - V::from(b.at)).length() / dt)
+                .fold(0., f64::max);
+            eprintln!("{hz} Hz turn {peak:.2} m/s");
+            assert!(peak < 8.);
+            for _ in 0..hz * 4 {
+                p.meet(&mut Pool, Location::ZERO, dt);
+            }
+            assert!(p.swims() && !p.lies());
         }
     }
 }

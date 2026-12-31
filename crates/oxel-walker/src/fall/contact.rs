@@ -1,0 +1,501 @@
+//! Collision, support and imprints share the same places on the body.
+//! Distances in the solver are relative to the pelvis, in world axes.
+use super::{
+    N,
+    dynamics::{Axis, Factor, Motion, Response, Tree, kick},
+    segment::Skeleton,
+};
+use crate::{
+    Person, footing,
+    skeleton::Joint::{self, *},
+};
+use glam::{DMat3 as Mat, DVec3 as V};
+use oxel_ground::{Contact, Ground, Underside};
+use oxel_systems::person::boot::{BEHIND, HALVES, SOLE, sole};
+use std::sync::LazyLock;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cover {
+    Body,
+    Leg,
+    Arm,
+    Hand,
+    Heel,
+    Ball,
+}
+
+impl Cover {
+    fn size(self) -> [f64; 2] {
+        match self {
+            Self::Body => [0.30, 0.24],
+            Self::Leg => [0.19, 0.13],
+            Self::Arm => [0.14, 0.09],
+            Self::Hand => [0.13, 0.089],
+            Self::Heel | Self::Ball => [SOLE[0] * 0.5, SOLE[1]],
+        }
+    }
+    fn underside(self, left: bool) -> &'static Underside {
+        static SKIN: LazyLock<[Underside; 4]> = LazyLock::new(|| {
+            [Cover::Body, Cover::Leg, Cover::Arm, Cover::Hand].map(|cover| {
+                let size = cover.size();
+                Underside::new(size.map(|s| [-0.5 * s, 0.5 * s]), |x, z| {
+                    let r = (2. * x / size[0]).powi(2) + (2. * z / size[1]).powi(2);
+                    (r <= 1.).then_some([0.12 * size[1] * r, 0.])
+                })
+            })
+        });
+        match self {
+            Self::Heel | Self::Ball => sole(left, self == Self::Ball),
+            _ => &SKIN[self as usize],
+        }
+    }
+}
+
+/// A rounded part of the actual segment, motion included.
+#[derive(Clone, Copy)]
+struct Pad {
+    joint: usize,
+    center: V,
+    radius: f64,
+    cover: Cover,
+}
+
+const PLACES: usize = 37;
+
+fn pads(tree: &Tree, body: &Skeleton, scale: f64) -> [Pad; PLACES] {
+    use Cover::{Arm, Ball, Body, Hand, Heel, Leg};
+    let at = |joint: Joint, own: [f64; 3], radius: f64, cover: Cover| {
+        let j = joint as usize;
+        let size = if j >= FootL as usize { 1. } else { scale };
+        Pad {
+            joint: j,
+            center: tree.link[j].joint + body.rotation(j) * V::from(own) * size,
+            radius: radius * size,
+            cover,
+        }
+    };
+    let mut all = [at(Pelvis, [0.; 3], 0.12, Body); PLACES];
+    all[0] = at(Spine, [0., 0.07, 0.013], 0.136, Body);
+    all[1] = at(Chest, [0., 0.12, 0.014], 0.147, Body);
+    all[2] = at(Chest, [0., 0.25, 0.018], 0.135, Body);
+    all[3] = at(Chest, [0., 0.17, -0.13], 0.101, Body);
+    all[4] = at(Head, [0., 0.035, 0.018], 0.126, Body);
+    for side in 0..2 {
+        let [arm, elbow, hand, thigh, shin, foot] = if side == 0 {
+            [UpperArmL, ForearmL, HandL, ThighL, ShinL, FootL]
+        } else {
+            [UpperArmR, ForearmR, HandR, ThighR, ShinR, FootR]
+        };
+        let s = if side == 0 { 1. } else { -1. };
+        let start = 5 + side * 16;
+        all[start..start + 16].copy_from_slice(&[
+            at(Pelvis, [s * 0.094, 0.006, -0.018], 0.124, Body),
+            at(Chest, [s * 0.158, 0.235, 0.019], 0.098, Body),
+            at(arm, [s * 0.037, -0.117, 0.], 0.069, Arm),
+            at(elbow, [0.; 3], 0.060, Arm),
+            at(elbow, [s * 0.021, -0.126, 0.018], 0.047, Arm),
+            at(hand, [s * 0.013, -0.049, 0.014], 0.047, Hand),
+            at(hand, [s * 0.018, -0.155, 0.030], 0.044, Hand),
+            // In a sideways catch the thumb or little finger can meet
+            // the floor before the palm.
+            at(hand, [s * 0.010, -0.089, 0.072], 0.024, Hand),
+            at(hand, [s * 0.004, -0.140, -0.026], 0.023, Hand),
+            at(thigh, [0., -0.132, 0.], 0.099, Leg),
+            at(thigh, [0., -0.286, 0.004], 0.089, Leg),
+            at(shin, [0.; 3], 0.078, Leg),
+            at(shin, [0., -0.141, -0.017], 0.073, Leg),
+            at(shin, [0., -0.311, -0.021], 0.054, Leg),
+            at(foot, [0., -0.039, BEHIND - HALVES], 0.060, Heel),
+            at(foot, [s * 0.007, -0.051, BEHIND + HALVES], 0.048, Ball),
+        ]);
+    }
+    all
+}
+
+#[derive(Clone, Copy)]
+enum Other {
+    Ground,
+    Deck(usize),
+    Limb(usize),
+}
+
+#[derive(Clone, Copy)]
+struct Surface {
+    normal: V,
+    gap: f64,
+    moves: V,
+    grip: f64,
+    other: Other,
+}
+
+/// Contact point, load and slip are combined by body patch over a tick,
+/// as for a planted boot. A spreading arm and the back leave two marks.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Print {
+    id: usize,
+    cover: Cover,
+    left: bool,
+    c: Contact,
+}
+
+pub(crate) fn press(prints: &mut Vec<Print>, ground: &mut dyn Ground, dt: f64) {
+    for Print {
+        mut c, cover, left, ..
+    } in prints.drain(..)
+    {
+        let weight = c.normal_load;
+        c.dt = dt;
+        c.normal_load = weight / dt;
+        c.pressure = c.normal_load / (c.width * c.length);
+        c.slip_speed /= weight;
+        c.lateral_speed /= weight;
+        c.hub_speed = c.slip_speed;
+        ground.apply_shape(c, cover.underside(left));
+    }
+}
+
+struct Touch {
+    id: usize,
+    pad: Pad,
+    other: Surface,
+    axis: Axis,
+    answer: [Response; N],
+    at: V,
+    normal_mass: f64,
+    slip_mass: Mat,
+    speed: f64,
+    before: V,
+    impulse: V,
+    effective: Mat,
+}
+
+impl Touch {
+    fn solve(&mut self, motion: &mut [Motion; N]) {
+        let n = self.other.normal;
+        let relative = self.axis.relative(motion) - self.other.moves;
+        let old = self.impulse.dot(n);
+        let load = (old + (self.speed - relative.dot(n)) * self.normal_mass).max(0.);
+        let normal = n * (load - old);
+        let moving = relative + self.effective * normal;
+        let slip = moving - n * moving.dot(n);
+        let friction = (self.impulse - n * old - self.slip_mass * slip)
+            .clamp_length_max(load * self.other.grip);
+        let next = n * load + friction - n * friction.dot(n);
+        let delta = next - self.impulse;
+        self.impulse = next;
+        kick(motion, &self.answer, delta);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Contacts {
+    touches: Vec<Touch>,
+}
+
+impl Contacts {
+    pub fn solve(&mut self, motion: &mut [Motion; N]) {
+        for c in &mut self.touches {
+            c.solve(motion);
+        }
+    }
+    pub fn gather(
+        p: &Person,
+        ground: &dyn Ground,
+        body: &Skeleton,
+        tree: &Tree,
+        solve: &Factor,
+        motion: &[Motion; N],
+        ahead: f64,
+        h: f64,
+    ) -> Self {
+        let mut touches = Vec::with_capacity(10);
+        let skin = pads(tree, body, p.stature.scale());
+        let base = V::from(p.hip);
+        for (id, &pad) in skin.iter().enumerate() {
+            let at = base + pad.center;
+            let mut touch = |other: Surface| {
+                let n = other.normal;
+                let at = pad.center - n * pad.radius;
+                let j = match other.other {
+                    Other::Limb(i) => Some(i),
+                    _ => None,
+                };
+                let axis = Axis::point(tree, pad.joint, j, at);
+                let before = axis.relative(motion) - other.moves;
+                // Anticipate the crossing, rather than waiting for a fast
+                // hand to pass through the floor at the next sample.
+                if other.gap > 0.002 + (-before.dot(n) * h).max(0.) {
+                    return;
+                }
+                let answer = solve.response(axis);
+                let effective = axis.relative(&answer);
+                let along = n.dot(effective * n);
+                if along <= 1e-9 {
+                    return;
+                }
+                let plane = Mat::IDENTITY - Mat::from_cols(n * n.x, n * n.y, n * n.z);
+                let slip_mass =
+                    (plane * effective * plane + Mat::IDENTITY * 1e-6).inverse() * plane;
+                let speed = if other.gap < 0. {
+                    (-0.22 * other.gap / h).min(1.2)
+                } else {
+                    -other.gap / h
+                };
+                touches.push(Touch {
+                    id,
+                    pad,
+                    other,
+                    axis,
+                    answer,
+                    at,
+                    normal_mass: 1. / along,
+                    slip_mass,
+                    speed,
+                    before,
+                    impulse: V::ZERO,
+                    effective,
+                });
+            };
+            let s = ground.sample(at.x, at.z);
+            let n = V::from(s.normal).normalize_or(V::Y);
+            let gap = (at.y - s.height) * n.y - pad.radius;
+            if gap < 0.18 {
+                let hand = matches!(pad.cover, Cover::Hand | Cover::Heel | Cover::Ball);
+                let grip = footing::grip(ground, at.x, at.z, 300., 0.) / 300.;
+                let grip = grip.min(1.2) * if hand { 1. } else { 0.70 };
+                touch(Surface {
+                    normal: n,
+                    gap,
+                    moves: V::ZERO,
+                    grip,
+                    other: Other::Ground,
+                });
+            }
+            // A hand can also meet the side or underside of a moving
+            // deck. World bodies already in the contact solver stay out.
+            for (k, d) in p.decks.iter().enumerate().filter(|(_, d)| d.sides) {
+                let local = V::from(d.local(at.to_array(), p.origin, ahead));
+                for [lo, hi] in &d.boxes {
+                    let (lo, hi) = (V::from(*lo), V::from(*hi));
+                    let arm = local - local.clamp(lo, hi);
+                    let len = arm.length();
+                    if len > 0.18 + pad.radius {
+                        continue;
+                    }
+                    let (normal, gap) = if len > 1e-8 {
+                        (arm / len, len - pad.radius)
+                    } else {
+                        let mut nearest = (f64::MAX, V::Y);
+                        for (i, axis) in [V::X, V::Y, V::Z].into_iter().enumerate() {
+                            for (gap, n) in [(local[i] - lo[i], -axis), (hi[i] - local[i], axis)] {
+                                if gap < nearest.0 {
+                                    nearest = (gap, n);
+                                }
+                            }
+                        }
+                        (nearest.1, -nearest.0 - pad.radius)
+                    };
+                    let center = V::from(d.world([0.; 3], p.origin, ahead));
+                    let n = (V::from(d.world(normal.to_array(), p.origin, ahead)) - center)
+                        .normalize_or(V::Y);
+                    let moves = V::from(d.velocity_at((at - n * pad.radius - center).to_array()));
+                    touch(Surface {
+                        normal: n,
+                        gap,
+                        moves,
+                        grip: d.grip,
+                        other: Other::Deck(k),
+                    });
+                }
+            }
+            // Hands cannot pass through the face or trunk, or a bent
+            // leg through the other one. Adjacent links share a joint.
+            for b in &skin[..id] {
+                let i = pad.joint;
+                let j = b.joint;
+                if i == j || super::parent(i) == j || super::parent(j) == i {
+                    continue;
+                }
+                let limb = |i: usize| i >= ForearmL as usize;
+                if !limb(i) && !limb(j) {
+                    continue;
+                }
+                if (i == ThighL as usize || i == ThighR as usize) && j == Spine as usize {
+                    continue;
+                }
+                let delta = pad.center - b.center;
+                let reach = pad.radius + b.radius;
+                if delta.length_squared() > (reach + 0.05).powi(2) {
+                    continue;
+                }
+                touch(Surface {
+                    normal: delta.normalize_or(V::X),
+                    gap: delta.length() - reach,
+                    moves: V::ZERO,
+                    grip: 0.22,
+                    other: Other::Limb(j),
+                });
+            }
+        }
+        Self { touches }
+    }
+
+    /// Total impulse of the outside world on each anatomical link.
+    pub fn apply(
+        &self,
+        p: &mut Person,
+        body: &Skeleton,
+        motion: &[Motion; N],
+        ahead: f64,
+    ) -> [V; N] {
+        let mut loads = [V::ZERO; N];
+        let mut carried = V::ZERO;
+        let mut total = 0.;
+        for c in &self.touches {
+            let n = c.other.normal;
+            let load = c.impulse.dot(n);
+            if load <= 1e-8 || matches!(c.other.other, Other::Limb(_)) {
+                continue;
+            }
+            let i = c.pad.joint;
+            let at = V::from(p.hip) + c.at;
+            loads[i] += c.impulse;
+            p.books.feet = (V::from(p.books.feet) + c.impulse).to_array();
+            carried += load * c.other.moves;
+            total += load;
+            let other = -c.impulse;
+            if let Other::Deck(k) = c.other.other {
+                p.decks[k].push(at.to_array(), other.to_array(), p.origin, ahead);
+                continue;
+            }
+            let cover = c.pad.cover;
+            let [length, width] = cover.size();
+            let heading = body.rotation(i)
+                * if matches!(cover, Cover::Heel | Cover::Ball) {
+                    V::Z
+                } else {
+                    V::Y
+                };
+            let direction = (heading - n * n.dot(heading))
+                .try_normalize()
+                .unwrap_or_else(|| n.any_orthonormal_vector());
+            let speed = (c.before + c.axis.relative(motion)) * 0.5;
+            let slip = speed - n * speed.dot(n);
+            let work = other.dot(slip).max(0.);
+            let mark = match p.printed.iter_mut().find(|m| m.id == c.id) {
+                Some(m) => m,
+                None => {
+                    let contact = Contact {
+                        point: at.to_array(),
+                        normal: n.to_array(),
+                        forward: direction.to_array(),
+                        length,
+                        width,
+                        ..Contact::default()
+                    };
+                    p.printed.push(Print {
+                        id: c.id,
+                        cover,
+                        left: i == FootL as usize,
+                        c: contact,
+                    });
+                    p.printed.last_mut().expect("a new contact")
+                }
+            };
+            let out = &mut mark.c;
+            let f = V::from(out.forward);
+            out.impulse = (V::from(out.impulse) + other).to_array();
+            out.moment = (V::from(out.moment) + (at - V::from(out.point)).cross(other)).to_array();
+            out.normal_load += load;
+            out.work += work;
+            out.slip_speed += load * slip.dot(f);
+            out.lateral_speed += load * slip.dot(n.cross(f));
+        }
+        if total > 0. {
+            p.carried = (carried / total).to_array();
+        }
+        loads
+    }
+}
+
+pub(super) fn parts(
+    tree: &Tree,
+    body: &Skeleton,
+    scale: f64,
+) -> impl Iterator<Item = (V, f64)> + use<> {
+    pads(tree, body, scale)
+        .into_iter()
+        .map(|p| (p.center, p.radius))
+}
+
+/// The world's collision solver returns one wrench about the centre of
+/// mass. Locate the supports along its line of action. Nearby pads share
+/// the sensor reading. The actual impulse was applied once by strike().
+pub(super) fn sense(body: &Skeleton, tree: &Tree, scale: f64, impulse: V, moment: V) -> [f64; N] {
+    let mut pressure = [0.; N];
+    if impulse.y <= 0. {
+        return pressure;
+    }
+    let n = impulse.normalize();
+    let line = tree.center + impulse.cross(moment) / impulse.length_squared();
+    let places = pads(tree, body, scale);
+    let bottom = places
+        .iter()
+        .map(|p| p.center.dot(n) - p.radius)
+        .fold(f64::INFINITY, f64::min);
+    let mut sum = 0.;
+    for p in places {
+        let r = p.center - line;
+        let miss = (r - r.dot(n) * n).length_squared();
+        let height = p.center.dot(n) - p.radius - bottom;
+        let distance = miss + height * height;
+        let share = 1. / (0.016 * scale * scale + distance).powi(2);
+        pressure[p.joint] += share;
+        sum += share;
+    }
+    pressure.map(|w| w / sum * impulse.y)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::DQuat as Rot;
+    use oxel_ground::Location;
+    #[test]
+    fn a_flat_hand_can_rest_on_either_edge_without_burying_a_finger() {
+        let p = Person::new(Location::ZERO, 0.);
+        let body = Skeleton::upright(Rot::IDENTITY, V::ZERO);
+        let tree = body.tree(&p);
+        let pads = pads(&tree, &body, p.stature.scale());
+        let pose = body.bones().pose(Location::ZERO, p.stature.scale());
+        let mut worst = (0., 0, V::ZERO);
+        for x in -2..=2 {
+            for y in -2..=2 {
+                for z in -2..=2 {
+                    let n = V::new(f64::from(x), f64::from(y), f64::from(z)).normalize_or_zero();
+                    for (i, hand) in [HandL, HandR].into_iter().enumerate() {
+                        let reach = pads
+                            .iter()
+                            .filter(|a| a.joint == hand as usize)
+                            .map(|a| a.center.dot(n) + a.radius)
+                            .fold(f64::NEG_INFINITY, f64::max);
+                        for j in 0..5 {
+                            let tip = Joint::finger(j, 2, i == 1) as usize;
+                            let at = V::from(pose.joints[tip].at);
+                            let outside = at.dot(n) - reach;
+                            if outside > worst.0 {
+                                worst = (outside, tip, n);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "edge beyond palm {:.2} mm, joint {}, normal {:.3?}",
+            worst.0 * 1000.,
+            worst.1,
+            worst.2
+        );
+        assert!(worst.0 < 0.005, "{worst:?}");
+    }
+}

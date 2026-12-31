@@ -43,14 +43,40 @@ pub fn between(a: &Pickup, b: &Pickup, t: f64) -> Pickup {
         at: at(a.at, b.at),
         turn: turn(a.turn, b.turn, t),
         stand: ((1. - t) * f64::from(a.stand) + t * f64::from(b.stand)).round() as u8,
-        hubs: (0..b.hubs.len())
-            .map(|i| {
-                (
-                    at(a.hubs[i].0, b.hubs[i].0),
-                    turn(a.hubs[i].1, b.hubs[i].1, t),
-                )
-            })
-            .collect(),
+        // A fall can begin or end between pictures. The lab fits the
+        // two skeletons first on that boundary. Never zip a partial set.
+        hubs: if a.hubs.len() == oxel_walker::skeleton::MAJOR_JOINTS && a.hubs.len() == b.hubs.len()
+        {
+            // The chord between two wrist positions shortens the forearm
+            // on rapid turns. Interpolate the socket in its parent's axes.
+            let mut joints: Vec<(Location, [f64; 4])> = Vec::with_capacity(a.hubs.len());
+            for (i, (&(p, q), &(r, s))) in a.hubs.iter().zip(&b.hubs).enumerate() {
+                let at = if let Some(parent) = oxel_walker::skeleton::PARENTS[i] {
+                    let j = parent as usize;
+                    let local = |point: Location, row: &Pickup| {
+                        let (root, rot) = row.hubs[j];
+                        DQuat::from_array(rot).inverse() * DVec3::from(point.relative_to(root))
+                    };
+                    let (root, rot) = joints[j];
+                    root.translated(
+                        (DQuat::from_array(rot) * local(p, a).lerp(local(r, b), t)).to_array(),
+                    )
+                } else {
+                    at(p, r)
+                };
+                joints.push((at, turn(q, s, t)));
+            }
+            joints
+        } else if a.hubs.len() == b.hubs.len() {
+            a.hubs
+                .iter()
+                .zip(&b.hubs)
+                .map(|(&(p, q), &(r, s))| (at(p, r), turn(q, s, t)))
+                .collect()
+        } else {
+            let side = if t < 0.5 { a } else { b };
+            side.hubs.clone()
+        },
         ..b.clone()
     }
 }
