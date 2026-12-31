@@ -154,6 +154,10 @@ params! {
         pub inertia: f64 = 5., "wheel inertia" [0.05..=1000., "kg m²", 0.05];
         /// The most that the brake of a wheel holds.
         pub brake: f64 = 3000., "brake" [0.0..=5e4, "N m", 50.];
+        /// What the bearings, the seals, the pads and the gears that turn with a wheel take with
+        /// the brake released. The loss of its tyre was measured together with it, so this shows
+        /// only on a wheel that carries next to nothing.
+        pub drags: f64 = 8., "turns against" [0.0..=200., "N m", 0.1];
         /// How much of the water that the wheel throws an arch over it carries along.
         pub arch: f64 = 1., "wheel arch" [0.0..=1., unit::PERCENT, 0.05];
     }
