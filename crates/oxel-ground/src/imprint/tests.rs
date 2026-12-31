@@ -1970,3 +1970,33 @@ fn moving_contacts_repeat_in_time_then_yield_to_exact_texels() -> std::io::Resul
     }
     Ok(())
 }
+/// A rigid shape may overlap the ground solver's contact margin after an impact.
+/// Its visible indentation has only the loose material above the bed to press aside.
+#[test]
+fn a_shape_cannot_press_through_the_bed() {
+    for depth in [0.02, 0.35] {
+        let mut world = Domain::new_empty(move |_: [f64; 2]| crate::Column {
+            soil: [depth, 0., 0., 0.],
+            hardness: 0.95,
+            ..Default::default()
+        });
+        let at = Location::new(0.03, 0., 0.04);
+        let mut block = Weight {
+            at: at.translated([0., -0.27, 0.]),
+            shape: Underside::block(0.35, 0.25),
+            area: 0.35 * 0.25,
+        };
+        for _ in 0..2 {
+            world.step_among(1. / 60., Controls::default(), None, &mut [&mut block]);
+        }
+        let key = texel_of(at);
+        let depth_drawn = -f64::from(texel(world.imprints(), key[0], key[1]).height());
+        let cell = world.physics_cell(at.cell);
+        assert!(
+            (0.8 * depth.min(0.27)..=cell.layer.depth() + f64::from(Texel::STEP))
+                .contains(&depth_drawn),
+            "print {depth_drawn} m in {depth} m of cover (bed {:?})",
+            cell.layer.bed
+        );
+    }
+}

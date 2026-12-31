@@ -193,7 +193,7 @@ impl Saved {
                 span: [0; 2],
                 texels: unpack(&mut bytes)?,
             };
-            cell.measure();
+            cell.recover_shape();
             cells.push(cell);
         }
         if !bytes.is_empty() {
@@ -416,7 +416,14 @@ mod tests {
     #[test]
     fn reject_unknown_truncated_or_ambiguous_print_rows() -> io::Result<()> {
         let mut im = Imprints::default();
-        im.press_sample([3, 5], &GroundCell::default(), 255, Texel(0xffff));
+        let ground = GroundCell {
+            layer: oxel_soil::Layer {
+                soil: [0.4, 0., 0., 0.],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        im.press_sample([3, 5], &ground, 255, Texel(0xffff));
         let mut saved = im.capture([0, 0]).unwrap();
         let mut bytes = saved.encode()?;
         assert_eq!(Saved::decode(&bytes)?.encode()?, bytes);
@@ -434,6 +441,31 @@ mod tests {
         saved.cells.pop();
         saved.cells[0].pressed = f64::NAN;
         assert!(Saved::decode(&saved.encode()?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_saved_shape_loses_only_the_recess_below_its_old_bed() -> io::Result<()> {
+        let mut im = Imprints::default();
+        let ground = GroundCell {
+            layer: oxel_soil::Layer {
+                soil: [0.02, 0., 0., 0.],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let key = [0, 0];
+        for (at, height) in [(0, -0.19), (10, -0.009), (17, 0.006)] {
+            im.press_sample(key, &ground, at, Texel::new(height, 0.5));
+        }
+        let saved = im.capture(key).unwrap().encode()?;
+        let clean = Saved::decode(&saved)?;
+        assert_eq!(clean.cells[0].texels[0], Texel::new(-0.02, 0.5));
+        assert_eq!(clean.cells[0].texels[10], Texel::new(-0.009, 0.5));
+        assert_eq!(clean.cells[0].texels[17], Texel::new(0.006, 0.5));
+        assert_eq!(clean.cells[0].span[0], 10);
+        let healed = clean.encode()?;
+        assert_eq!(Saved::decode(&healed)?.encode()?, healed);
         Ok(())
     }
 
