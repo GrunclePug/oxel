@@ -297,12 +297,18 @@ impl Blocks {
         pos0: engine::Pose,
         supports: Vec<Vec3>,
     ) {
-        let pos1 = *body.position();
+        let local_com = entry.solver_weight().local_com;
+        let to_com = |pose: engine::Pose| {
+            engine::Pose::from_parts(pose.translation + pose.rotation * local_com, pose.rotation)
+        };
+        let pos0 = to_com(pos0);
+        let pos1 = to_com(*body.position());
         let mut shapes = Vec::with_capacity(body.colliders().len());
         let mut reach = 0_f64;
         for &handle in body.colliders() {
             let c = &colliders[handle];
-            let local = *c.position_wrt_parent().unwrap_or(&engine::Pose::IDENTITY);
+            let mut local = *c.position_wrt_parent().unwrap_or(&engine::Pose::IDENTITY);
+            local.translation -= local_com;
             let aabb = c.shape().compute_aabb(&local);
             let corner = aabb.mins.abs().max(aabb.maxs.abs());
             reach = reach.max(corner.length());
@@ -694,5 +700,122 @@ mod tests {
         assert!((drained[0].delta_v[2] - 3.).abs() < 1e-12);
         assert!((drained[0].delta_p[0] - 2. * 0.5 * span).abs() < 1e-12);
         assert!((drained[0].delta_p[2] - 3. * 0.75 * span).abs() < 1e-12);
+    }
+
+    #[test]
+    fn coated_body_wheel_contacts_and_pushes_use_center_of_mass() {
+        use crate::{Bodies, Pose, Shape, Solid};
+        use oxel_ground::{Column, Domain};
+        use oxel_vehicle::build::Tyre;
+
+        let mut world = Domain::new_empty(|_: [f64; 2]| Column {
+            height: -5.,
+            ..Column::default()
+        });
+        let bodies = Bodies::join(&mut world);
+        let slot = bodies.add(
+            &mut world,
+            Solid::new(Shape::cuboid([0.5; 3]), 100.),
+            Pose::at(Location::new(0., 2., 0.)),
+        );
+        // Add a 100 kg coat centered at local [+0.4, 0, 0], shifting CoM by +0.2 m along X
+        // while keeping the solver frame origin fixed at [0, 0, 0].
+        let coat_kg = 100.;
+        bodies.weigh(
+            &mut world,
+            slot,
+            coat_kg,
+            [0.4 * coat_kg, 0., 0.],
+            [4., 16., 16., 0., 0., 0.],
+        );
+        let span = 0.04;
+        let (bubble_id, origin, true_com, solver_origin, blocks) = {
+            let mut yard = world.graph_mut().edit(&bodies.yard);
+            let (bubble_id, handle) = {
+                let entry = yard.entries.get(slot).expect("body exists");
+                (entry.bubble, entry.handle)
+            };
+            {
+                let body = &mut yard.bubbles.get_mut(&bubble_id).unwrap().world.bodies[handle];
+                body.set_linvel(engine::Vector::ZERO, true);
+                body.set_angvel(engine::Vector::new(0., 0., 2.), true);
+            }
+            let bubble = &yard.bubbles[&bubble_id];
+            let entry = yard.entries.get(slot).expect("body exists");
+            let body = &bubble.world.bodies[handle];
+            let true_com = bubble.origin.translated(body.center_of_mass().to_array());
+            let solver_origin = bubble.origin.translated(body.translation().to_array());
+            assert!(
+                (true_com.relative_to(solver_origin)[0] - 0.2).abs() < 1e-9,
+                "coat should shift CoM by +0.2 m along X"
+            );
+            let mut blocks = Blocks::new(span);
+            blocks.take_mobile(
+                bubble_id,
+                bubble.origin,
+                slot,
+                entry,
+                body,
+                &bubble.world.colliders,
+                *body.position(),
+                vec![],
+            );
+            (
+                bubble_id,
+                bubble.origin,
+                true_com,
+                solver_origin,
+                blocks.finish().expect("mobile block"),
+            )
+        };
+        let shared = Shared(blocks.clone());
+        shared.advance(0.5);
+
+        // 1. Contact kinematics: a tyre touching the +Z face near true_com.x should report
+        // velocity v_com + w x (arm - true_com), NOT w x (arm - solver_origin).
+        let mould = Mould::of(&Tyre::default());
+        let hub = solver_origin.translated([0.2, 0., 0.5 + mould.tyre().radius - 0.01]);
+        let mut hits = Vec::new();
+        shared.contacts(hub, &mould, X, 0.05, &mut |hit| hits.push(hit));
+        assert!(!hits.is_empty(), "tyre should contact the +Z face");
+        for hit in &hits {
+            let contact_world = hub.translated(hit.arm);
+            let r_true = contact_world.relative_to(true_com);
+            let expected_v = cross([0., 0., 2.], r_true);
+            assert!(
+                norm(sub(hit.velocity, expected_v)) < 1e-6,
+                "contact velocity {:?} should match w x r_com {:?} (r_com={r_true:?})",
+                hit.velocity,
+                expected_v
+            );
+        }
+
+        // 2. Push through the true CoM must add zero angular velocity.
+        let dw_com = shared.push(0, true_com, [0., 0., 1.], [0., 0., 50.]);
+        assert!(
+            norm(dw_com) < 1e-12,
+            "push through true CoM must not spin the body: dw={dw_com:?}"
+        );
+
+        // 3. Off-CoM push integrated back via apply_wheel_push must translate the true CoM
+        // by delta_p rather than pivoting about the solver origin.
+        let off_com = true_com.translated([0., 0., 0.5]);
+        let dw_off = shared.push(0, off_com, [1., 0., 0.], [200., 0., 0.]);
+        assert!(norm(dw_off) > 0.1, "off-CoM push should induce spin");
+        let mut drained = blocks.drain_pushed();
+        assert_eq!(drained.len(), 1);
+        let pushed = drained.remove(0);
+        let expected_com = true_com.translated(pushed.delta_p);
+        let mut yard = world.graph_mut().edit(&bodies.yard);
+        let yard = &mut *yard;
+        let bubble = yard.bubbles.get_mut(&bubble_id).expect("bubble");
+        bubble.apply_wheel_push(&mut yard.entries, pushed, span);
+        let handle = yard.entries.get(slot).unwrap().handle;
+        let after_com = origin.translated(bubble.world.bodies[handle].center_of_mass().to_array());
+        let err = norm(after_com.relative_to(expected_com));
+        assert!(
+            err < 1e-9,
+            "apply_wheel_push shifted CoM by {err} m away from expected delta_p"
+        );
     }
 }

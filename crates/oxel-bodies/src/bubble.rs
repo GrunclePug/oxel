@@ -50,10 +50,11 @@ pub(crate) struct Outside<'a, 'p> {
     pub over: Span,
 }
 /// Water level and wake margins for a sleeper sitting in or on water.
-#[derive(Clone, Copy)]
 struct WaterWatch {
-    cell: Cell,
-    was: f64,
+    /// Displaced cells and their surface level when the body fell asleep.
+    cells: Vec<(Cell, f64)>,
+    /// Unique tiles holding `cells`.
+    tiles: Vec<Key>,
     rise: f64,
     drift: f64,
 }
@@ -399,11 +400,11 @@ impl Bubble {
         // Wider cells know nothing of what a sleeper displaces, and the water would
         // fall into the hole.
         if self.wet_sleepers > 0 {
-            tiles.extend(
-                self.beds
-                    .values()
-                    .filter_map(|b| Some(b.water?.cell.map(|c| c >> 4))),
-            );
+            for under in self.beds.values() {
+                if let Some(w) = &under.water {
+                    tiles.extend_from_slice(&w.tiles);
+                }
+            }
         }
     }
     /// Those that were awake in the last tick.
@@ -1084,7 +1085,7 @@ impl Bubble {
                 }
             }
             if low_y.is_finite() {
-                let at = place(body.translation().to_array(), self.origin);
+                let at = place(body.center_of_mass().to_array(), self.origin);
                 let bed = out.land.sample(at);
                 if low_y + self.origin.local[1] <= bed.height + MARGIN {
                     push_normal(&mut supports, bed.normal);
@@ -1118,11 +1119,11 @@ impl Bubble {
         entry.slept = None;
         let body = &mut self.world.bodies[entry.handle];
         body.wake_up(true);
+        let local_com = entry.solver_weight().local_com;
         let cur = *body.position();
-        let next = engine::Pose::from_parts(
-            cur.translation + engine::Vector::from_array(pushed.delta_p),
-            (pushed.delta_rot * cur.rotation).normalize(),
-        );
+        let next_rot = (pushed.delta_rot * cur.rotation).normalize();
+        let next_com = body.center_of_mass() + engine::Vector::from_array(pushed.delta_p);
+        let next = engine::Pose::from_parts(next_com - next_rot * local_com, next_rot);
         body.set_position(next, true);
         body.set_linvel(
             body.linvel() + engine::Vector::from_array(pushed.delta_v),
@@ -1486,7 +1487,20 @@ impl Bubble {
         let cell = place(at, self.origin).cell;
         let swims = !entry.swim.holds.is_empty();
         let water = if swims {
-            surface(land, cell).map(|was| {
+            let cells: Vec<(Cell, f64)> = entry
+                .swim
+                .holds
+                .iter()
+                .filter_map(|&(c, _)| Some((c, surface(land, c)?)))
+                .collect();
+            (!cells.is_empty()).then(|| {
+                let mut tiles: Vec<Key> = cells.iter().map(|&(c, _)| c.map(|k| k >> 4)).collect();
+                tiles.sort_unstable();
+                tiles.dedup();
+                let max_was = cells
+                    .iter()
+                    .map(|&(_, was)| was)
+                    .fold(f64::NEG_INFINITY, f64::max);
                 let bears = entry.foot.bears;
                 let (rise, drift) = if bears > 0. && entry.foot.seat.is_some() {
                     let g = norm(entry.fall);
@@ -1513,7 +1527,7 @@ impl Bubble {
                     let top_water = entry
                         .swim
                         .level
-                        .map_or(was, |l| was.max(l + self.origin.local[1]));
+                        .map_or(max_was, |l| max_was.max(l + self.origin.local[1]));
                     let depth =
                         (top_water + rise - (low.y + self.origin.local[1])).max(m.bed_close);
                     let grip = entry
@@ -1533,8 +1547,8 @@ impl Bubble {
                     (m.wake_swell, m.wake_drift)
                 };
                 WaterWatch {
-                    cell,
-                    was,
+                    cells,
+                    tiles,
                     rise,
                     drift,
                 }
@@ -1556,6 +1570,23 @@ impl Bubble {
             let at = low_at(spot);
             (at, bed_at(land, at))
         });
+        let water_tiles: Vec<(Key, Cell)> = water
+            .as_ref()
+            .map(|w| {
+                w.tiles
+                    .iter()
+                    .map(|&tile| {
+                        let sample = w
+                            .cells
+                            .iter()
+                            .map(|&(c, _)| c)
+                            .find(|c| c.map(|k| k >> 4) == tile)
+                            .expect("each water tile comes from a displaced cell");
+                        (tile, sample)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         self.forget(slot);
         if water.is_some() {
             self.wet_sleepers += 1;
@@ -1583,11 +1614,10 @@ impl Bubble {
             });
             watch.sleepers.push(slot);
         }
-        if let Some(w) = water {
-            let tile = w.cell.map(|c| c >> 4);
+        for (tile, sample) in water_tiles {
             let watch = self.watch.entry(tile).or_insert_with(|| Watch {
-                stamp: land.pool(w.cell).map(|_| land.stamp(tile)),
-                sample: w.cell,
+                stamp: land.pool(sample).map(|_| land.stamp(tile)),
+                sample,
                 sleepers: Vec::new(),
             });
             if !watch.sleepers.contains(&slot) {
@@ -1625,11 +1655,12 @@ impl Bubble {
                     wet_check.extend(&watch.sleepers);
                 }
             } else if check_dryout {
-                // A tile that dried completely stops flowing; wake sleepers still holding water.
+                // A tile that dried completely stops flowing; wake sleepers holding water in it.
                 swept.extend(watch.sleepers.iter().filter(|s| {
                     self.beds[s]
                         .water
-                        .is_some_and(|w| !land.wet(w.cell.map(|c| c >> 4)))
+                        .as_ref()
+                        .is_some_and(|w| w.tiles.contains(tile))
                 }));
             }
             !watch.sleepers.is_empty()
@@ -1647,12 +1678,14 @@ impl Bubble {
                     spots.into_iter().any(rises)
                 });
                 let wakes = floods
-                    || under.water.is_some_and(|w| {
-                        !land.wet(w.cell.map(|c| c >> 4))
-                            || land.pool(w.cell).is_none_or(|p| {
-                                p.flow[0].hypot(p.flow[1]) > w.drift
-                                    || (p.bed + p.depth + land.wave(w.cell).height - w.was).abs()
-                                        > w.rise
+                    || under.water.as_ref().is_some_and(|w| {
+                        w.tiles.iter().any(|&t| !land.wet(t))
+                            || w.cells.iter().any(|&(c, was)| {
+                                land.pool(c).is_none_or(|p| {
+                                    p.flow[0].hypot(p.flow[1]) > w.drift
+                                        || (p.bed + p.depth + land.wave(c).height - was).abs()
+                                            > w.rise
+                                })
                             })
                     });
                 if wakes {
