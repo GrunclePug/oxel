@@ -99,11 +99,13 @@ pub enum Rank {
     Even,
     /// Only when nothing moves on any of the others.
     Last,
+    /// Not at all. Nothing leaves there or comes in, whatever is beside it.
+    Never,
 }
 
 impl Rank {
     /// Every rank, the one that goes first first.
-    pub const ALL: [Self; 3] = [Self::First, Self::Even, Self::Last];
+    pub const ALL: [Self; 4] = [Self::First, Self::Even, Self::Last, Self::Never];
 
     fn is_even(&self) -> bool {
         *self == Self::Even
@@ -121,7 +123,8 @@ pub struct Side<T> {
     /// The only things that leave here, if there are any. They leave nowhere else
     /// but on sides that also name them, and as a last resort on a side that is
     /// [`Rank::Last`] and names nothing. Until there is room they wait. It says
-    /// nothing about what comes in.
+    /// nothing about what comes in, and nothing at all on a side that is
+    /// [`Rank::Never`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub only: Vec<T>,
 }
@@ -224,6 +227,22 @@ impl<T> Lane<T> {
     /// anything but to share evenly.
     pub fn sides(&self) -> Option<&[Side<T>; 4]> {
         self.rules.as_ref().map(|rules| &rules.sides)
+    }
+
+    /// Whether what is on it may leave it going `way`: the way a belt runs, or any
+    /// that a splitter doesn't rank as [`Rank::Never`].
+    pub fn leads(&self, way: Way) -> bool {
+        if self.splits {
+            !self.shuts(way)
+        } else {
+            self.way == way
+        }
+    }
+
+    /// Whether nothing goes through this side of a splitter.
+    fn shuts(&self, side: Way) -> bool {
+        let sides = self.sides();
+        sides.is_some_and(|sides| sides[side as usize].rank == Rank::Never)
     }
 
     /// Whether what is on a splitter, if anything, has picked a way.
@@ -520,11 +539,12 @@ impl<T: Copy + PartialEq> Belts<T> {
         };
         let plain = sides.iter().all(|side| *side == Side::default());
         lane.rules = (!plain).then(|| Box::new(Rules { sides, turns }));
+        self.plan = None;
         true
     }
 
     /// How the belt on this side of a tile leads, if there is one, for a splitter
-    /// on that tile.
+    /// on that tile. That is the same if the side is [`Rank::Never`].
     pub fn joint(&self, pos: TilePos, side: Way) -> Option<Joint> {
         let leads = |lane: &Lane<T>| lane.splits || lane.way == side.back();
         let to = side.after(pos);
@@ -585,7 +605,7 @@ impl<T: Copy + PartialEq> Belts<T> {
         let lane = &self.lanes[self.only(pos)?].1;
         let fed = |way: &Way| {
             self.lanes(way.back().after(pos))
-                .any(|from| from.splits || from.way == *way)
+                .any(|from| from.leads(*way))
         };
         if lane.splits || fed(&lane.way) {
             return None;
@@ -797,10 +817,13 @@ impl<T: Copy + PartialEq> Belts<T> {
         let names = |way: Way| {
             let comes = links.feeders[way.back() as usize].is_some();
             let leaves = links.outs[way as usize].is_some() || !comes;
-            leaves && rules.sides[way as usize].only.contains(&item)
+            let side = &rules.sides[way as usize];
+            leaves && side.rank != Rank::Never && side.only.contains(&item)
         };
         let side = &rules.sides[way as usize];
-        let may = if !side.only.is_empty() {
+        let may = if side.rank == Rank::Never {
+            false
+        } else if !side.only.is_empty() {
             names(way)
         } else {
             side.rank == Rank::Last || !Way::ALL.into_iter().any(names)
@@ -1026,8 +1049,9 @@ impl<T: Copy + PartialEq> Belts<T> {
         let mut pairs = Vec::new();
         for (i, (pos, lane)) in self.lanes.iter().enumerate() {
             for way in Way::ALL {
-                if (lane.splits || lane.way == way)
+                if lane.leads(way)
                     && let Some(k) = self.taker(*pos, way)
+                    && !self.lanes[k].1.shuts(way.back())
                 {
                     if lane.splits && self.lanes[k].1.splits {
                         pairs.push((i, way, k));
@@ -1677,6 +1701,81 @@ mod tests {
     }
 
     #[test]
+    fn nothing_goes_through_a_side_that_is_shut() {
+        use Rank::{Even, First, Last, Never};
+        use Way::{Down, Left, Right, Up};
+        // A belt that runs past gets nothing, and runs on.
+        let mut past = belts(&[" ^^", " S^", " ^^"]);
+        set(&mut past, &[(Right, Never, &[])]);
+        let out = feed(&mut past, 60 * 8, &[at(1, 2), at(2, 2)], &[]);
+        assert!(count(&out, at(1, -1)) > 50 && count(&out, at(2, -1)) > 50);
+        assert!(out.iter().all(|(pos, item)| pos.x == 1 + *item as i32));
+
+        let rows = &[" ^ ", ">S>", " v "][..];
+        let ends = [at(1, -1), at(3, 1), at(1, 3)];
+        for (sides, shut, want) in [
+            (&[(Up, Never, &[][..])][..], &[][..], [0, 30, 30]),
+            // It is no way around what is full either.
+            (&[(Up, Never, &[])], &[1, 2], [0; 3]),
+            (&[(Up, Never, &[]), (Right, Last, &[])], &[], [0, 0, 60]),
+            // What it names doesn't count.
+            (&[(Up, Never, &[0]), (Right, First, &[])], &[], [0, 60, 0]),
+            (&[(Up, Never, &[0]), (Right, Even, &[0])], &[], [0, 60, 0]),
+            (&[(Left, Never, &[])], &[], [0; 3]),
+        ] {
+            let mut belts = belts(rows);
+            set(&mut belts, sides);
+            let shut: Vec<_> = shut.iter().map(|&i: &usize| ends[i]).collect();
+            feed(&mut belts, 100, &[at(0, 1)], &shut);
+            let out = feed(&mut belts, 60 * 8, &[at(0, 1)], &shut);
+            let got = ends.map(|pos| count(&out, pos));
+            for (got, want) in got.iter().zip(want) {
+                assert!(got.abs_diff(want) <= 1, "{sides:?} {shut:?}: {got:?}");
+            }
+        }
+
+        // Shut while things are on their way, it lets go of none of them. Open
+        // again, all goes on.
+        for ticks in 0..24 {
+            let mut belts = belts(rows);
+            let mut put = 0;
+            for _ in 0..100 + ticks {
+                put += usize::from(belts.put(at(0, 1), 0));
+                put -= run(&mut belts, 1, &[]).len();
+            }
+            set(
+                &mut belts,
+                &[Up, Right, Down].map(|way| (way, Never, &[][..])),
+            );
+            put -= run(&mut belts, 100, &[]).len();
+            assert_eq!(places(&belts).len(), put, "{ticks}");
+            assert!(put > 0 && run(&mut belts, 50, &[]).is_empty());
+            set(&mut belts, &[(Right, Even, &[])]);
+            let out = run(&mut belts, 100, &[]);
+            assert_eq!(out.len(), put, "{ticks}");
+            assert!(out.iter().all(|(pos, _)| *pos == ends[1]));
+        }
+
+        // Of two side by side either can shut what is between them.
+        for (at_one, side) in [(at(1, 0), Right), (at(2, 0), Left)] {
+            let mut pair = belts(&[">SS>", " vv "]);
+            let mut sides = <[Side<u32>; 4]>::default();
+            sides[side as usize].rank = Never;
+            assert!(pair.set_sides(at_one, sides));
+            let out = feed(&mut pair, 200, &[at(0, 0)], &[]);
+            assert!(out.len() > 15 && out.iter().all(|(pos, _)| pos.x == 1));
+        }
+
+        // A belt that begins there is no corner then.
+        let mut corner = belts(&["S", "v"]);
+        corner.lay(at(1, 0), Down);
+        assert_eq!(corner.bend(at(1, 0)), Some(Right));
+        set(&mut corner, &[(Right, Never, &[])]);
+        assert_eq!(corner.bend(at(1, 0)), None);
+        assert_eq!(corner.joint(at(0, 0), Right), Some(Joint::Out));
+    }
+
+    #[test]
     fn what_comes_in_goes_by_rank_too() {
         use Rank::{First, Last};
         use Way::{Down, Left, Up};
@@ -2049,7 +2148,7 @@ mod tests {
                     let id = 10 + 2 * way as u64;
                     let kind = dice(id, pos, 6) as u32;
                     Side {
-                        rank: Rank::ALL[dice(id + 1, pos, 3) as usize],
+                        rank: Rank::ALL[dice(id + 1, pos, 4) as usize],
                         only: (0..if kind < 3 { 600 } else { 0 })
                             .filter(|item| item % 3 == kind)
                             .collect(),
