@@ -11,6 +11,7 @@ mod habit;
 mod limbs;
 mod person;
 mod pose;
+pub mod seat;
 pub mod skeleton;
 mod solid;
 pub mod state;

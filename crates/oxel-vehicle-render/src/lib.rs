@@ -3,7 +3,7 @@
 pub mod coats;
 mod model;
 pub mod rig;
-pub mod seat;
+pub use oxel_walker::seat;
 pub mod truck;
 
 use glam::DVec3;

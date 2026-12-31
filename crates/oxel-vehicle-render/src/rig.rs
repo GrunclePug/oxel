@@ -469,7 +469,7 @@ impl Rig {
     /// Whoever drives it.
     pub fn driver(&self, v: &Vehicle, at: Location, sits: Sits) -> Pose {
         let body = DQuat::from_array(v.orientation);
-        seat::fit(at, body, &self.seat(v, sits), v.stance.as_deref())
+        seat::fit(at, body, &self.seat(v, sits), Some(v))
     }
     fn seat(&self, v: &Vehicle, sits: Sits) -> seat::Seat {
         let steer = steering(v);
@@ -937,7 +937,7 @@ mod tests {
                 let side = usize::from(steer < 0.);
                 let target = vec(v.feels.soles[side].expect("foot on the road"));
                 let seat = kind.rig().seat(&v, kind.sits);
-                let pose = seat::fit(Location::ZERO, DQuat::IDENTITY, &seat, v.stance.as_deref());
+                let pose = seat::fit(Location::ZERO, DQuat::IDENTITY, &seat, Some(&v));
                 let toe = pose.joints[Joint::ToesL as usize + side];
                 let sole = vec(toe.at) - DQuat::from_array(toe.turn) * DVec3::Y * 0.045;
                 let hands = seat.gaps_in(&pose);
