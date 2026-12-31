@@ -327,6 +327,7 @@ fn whoever_a_current_sweeps_away_does_not_bob_up_and_down() {
                 p.intent.go = [go, 0.];
                 let (mut under, mut worst) = (0., 0.);
                 let mut changes = vec![];
+                let mut from = None;
                 for k in 0..hz * 8 {
                     p.meet(&mut river, Location::ZERO, 1. / f64::from(hz));
                     under = if head(&p) < 0. {
@@ -335,13 +336,16 @@ fn whoever_a_current_sweeps_away_does_not_bob_up_and_down() {
                         0.
                     };
                     worst = f64::max(worst, under);
+                    if p.lies() && from.is_none() {
+                        from = Some(p.hips().relative_to(Location::ZERO)[0]);
+                    }
                     let now = p.fall.as_ref().map(|f| f.control.effort);
                     if changes.last().is_none_or(|&(_, was)| was != now) {
                         changes.push((f64::from(k) / f64::from(hz), now));
                     }
                 }
                 let falls = p.books().falls;
-                let aside = p.hips().relative_to(Location::ZERO)[0].abs();
+                let aside = p.hips().relative_to(Location::ZERO)[0] - from.unwrap_or(0.);
                 let ends = how != own;
                 if !(1..=4).contains(&falls)
                     || worst > 2.
@@ -367,12 +371,15 @@ fn whoever_steers_out_of_a_current_gets_up_on_the_bank() {
         for (depth, flow) in [(0.26, 3.1), (0.35, 3.5)] {
             let mut river = River(depth, flow, 0.8);
             let mut p = Person::new(Location::new(0., -depth, 0.), 0.);
-            while !p.lies() {
-                p.meet(&mut river, Location::ZERO, 1. / f64::from(hz));
+            for _ in 0..hz * 4 {
+                if !p.lies() {
+                    p.meet(&mut river, Location::ZERO, 1. / f64::from(hz));
+                }
             }
+            assert!(p.lies(), "{hz} Hz, {depth} m at {flow} m/s: still stands");
             p.intent.go = [1., 0.];
             let mut left = 15 * hz;
-            while p.lies() || p.hips().relative_to(Location::ZERO)[0].abs() < 0.8 {
+            while p.lies() || p.hips().relative_to(Location::ZERO)[0] < 0.8 {
                 p.meet(&mut river, Location::ZERO, 1. / f64::from(hz));
                 left -= 1;
                 let at = p.hips().relative_to(Location::ZERO);
@@ -382,30 +389,44 @@ fn whoever_steers_out_of_a_current_gets_up_on_the_bank() {
     }
 }
 
-/// A pier over a fast river is dry. Whoever falls on it gets up, and does not swim on the planks.
+/// A pier over a fast river is dry, and one that the river just covers holds with the grip of its
+/// planks. Whoever falls on it gets up, and does not swim there. On a raft that goes along with
+/// the river the water stands still.
 #[test]
 fn who_falls_on_a_pier_over_a_river_gets_up() {
     for hz in RATES {
-        for (depth, over) in [(1., 0.1), (2., 0.1), (2., 1.)] {
+        for (over, flow, goes) in [
+            (0.1, 2.5, 0.),
+            (1., 2.5, 0.),
+            (-0.2, 1.5, 0.),
+            (-0.2, 3., -3.),
+        ] {
+            let h = 1. / f64::from(hz);
             let mut p = Person::new(Location::new(0., over, 0.), 0.);
             p.decks.push(crate::Deck {
                 boxes: vec![[[-3., over - 0.2, -9.], [3., over, 9.]]],
+                velocity: [0., 0., goes],
                 ..crate::Deck::default()
             });
-            let mut river = River(depth, 2.5, f64::MAX);
+            // The bed is of no use to them.
+            let mut river = River(2., flow, f64::MAX);
             let mut lay = false;
             for k in 0..hz * 9 {
                 if k == hz / 3 {
                     p.shove([250., 0., 0.], 0.5);
                 }
-                p.meet(&mut river, Location::ZERO, 1. / f64::from(hz));
+                p.decks[0].at = p.decks[0].at.translated([0., 0., goes * h]);
+                p.meet(&mut river, Location::ZERO, h);
                 lay |= p.lies();
-                assert!(!p.swims(), "{hz} Hz: swims {over} m over {depth} m");
+                assert!(
+                    !p.swims(),
+                    "{hz} Hz: swims on planks {over} m over the water"
+                );
             }
             let hips = p.hips().relative_to(Location::ZERO)[1] - over;
             assert!(
                 lay && !p.lies() && hips > 0.85,
-                "{hz} Hz, {over} m over {depth} m: {hips} m"
+                "{hz} Hz, planks {over} m over {flow} m/s that go {goes} m/s: hips at {hips} m"
             );
         }
     }
