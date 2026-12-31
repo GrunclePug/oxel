@@ -16,13 +16,30 @@ use dlss_wgpu::{
     },
 };
 use glam::DMat4;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use uuid::Uuid;
 use wgpu::*;
 
 // A stable project GUID for Oxel. All three NGX entry points need the same one.
 const PROJECT: Uuid = uuid::uuid!("d26b80d0-754a-4632-9ab8-bbb731dbba07");
-pub(crate) type Sdk = Arc<Mutex<DlssSdk>>;
+
+/// What a device has of DLSS for all its cameras.
+pub(crate) struct Runtime {
+    sdk: Arc<Mutex<DlssSdk>>,
+    guides: OnceLock<RenderPipeline>,
+}
+
+impl Runtime {
+    /// The pipeline of the guides, from the thread that prepares the others, or else when
+    /// the first camera asks.
+    pub fn guides(&self, gpu: &Gpu) -> Result<&RenderPipeline> {
+        if let Some(ready) = self.guides.get() {
+            return Ok(ready);
+        }
+        let made = crate::checked(gpu, "DLSS guides", || guides::pipeline(&gpu.device))?;
+        Ok(self.guides.get_or_init(|| made))
+    }
+}
 
 pub(crate) fn instance() -> Option<Instance> {
     let mut support = FeatureSupport::default();
@@ -40,7 +57,7 @@ pub(crate) fn instance() -> Option<Instance> {
 pub(crate) fn device(
     adapter: &Adapter,
     desc: &DeviceDescriptor<'_>,
-) -> (Option<(Device, Queue)>, Option<Sdk>) {
+) -> (Option<(Device, Queue)>, Option<Runtime>) {
     let info = adapter.get_info();
     if info.backend != Backend::Vulkan || info.vendor != 0x10de {
         return (None, None);
@@ -56,7 +73,10 @@ pub(crate) fn device(
     };
     let sdk = if support.ray_reconstruction_supported {
         match DlssSdk::new(PROJECT, pair.0.clone()) {
-            Ok(sdk) => Some(sdk),
+            Ok(sdk) => Some(Runtime {
+                sdk,
+                guides: OnceLock::new(),
+            }),
             Err(e) => {
                 eprintln!("DLSS initialization failed ({e})");
                 None
@@ -95,6 +115,9 @@ impl Mode {
 pub(crate) struct Reconstruction {
     mode: Option<Mode>,
     camera: Option<Camera>,
+    /// The lens is under water. What it sees there has neither the depth nor the motion of
+    /// the opaque scene, so the temporal resolve takes the picture until it is up again.
+    rests: bool,
 }
 
 impl Reconstruction {
@@ -103,8 +126,8 @@ impl Reconstruction {
         if requested != self.mode {
             self.camera = None;
             self.mode = requested;
-            if let (Some(mode), Some(sdk)) = (requested, &gpu.dlss) {
-                match Camera::new(gpu, sdk, mode) {
+            if let (Some(mode), Some(runtime)) = (requested, &gpu.dlss) {
+                match Camera::new(gpu, runtime, mode) {
                     Ok(camera) => self.camera = Some(camera),
                     Err(e) => eprintln!(
                         "DLSS Ray Reconstruction unavailable ({e}), using temporal upscaling"
@@ -115,8 +138,12 @@ impl Reconstruction {
         self.camera.as_ref()
     }
 
+    /// The one that this picture is drawn for.
     pub fn camera(&self) -> Option<&Camera> {
-        self.camera.as_ref()
+        self.camera.as_ref().filter(|_| !self.rests)
+    }
+    pub fn rests(&self) -> bool {
+        self.rests
     }
 
     pub fn render(
@@ -127,6 +154,11 @@ impl Reconstruction {
         frame: Frame<'_>,
     ) -> Option<TextureView> {
         let camera = self.camera.as_mut()?;
+        let above = frame.above;
+        if std::mem::replace(&mut self.rests, !above) || !above {
+            camera.stale = true;
+            return None;
+        }
         match camera.render(gpu, cmd, meter, frame) {
             Ok(()) => Some(camera.reconstructed.clone()),
             Err(e) => {
@@ -144,7 +176,12 @@ pub(crate) struct Camera {
     opaque: TextureView,
     reconstructed: TextureView,
     first: bool,
+    /// Pictures went by that it has not seen.
+    stale: bool,
 }
+
+/// Where the lens was in the last picture, seen from the one of this one.
+pub(crate) type Before = Option<DMat4>;
 
 pub(crate) struct Frame<'a> {
     pub lens: &'a Lens,
@@ -152,10 +189,12 @@ pub(crate) struct Frame<'a> {
     pub depth: &'a TextureView,
     pub jitter: [f32; 2],
     pub reset: bool,
+    /// Whether any of the lens is over the water.
+    pub above: bool,
 }
 
 impl Camera {
-    fn new(gpu: &Gpu, sdk: &Sdk, mode: Mode) -> Result<Self> {
+    fn new(gpu: &Gpu, runtime: &Runtime, mode: Mode) -> Result<Self> {
         let device = &gpu.device;
         let rr = RayReconstruction::new(
             mode.output,
@@ -166,7 +205,7 @@ impl Camera {
                 | Flags::AlphaUpscaling,
             Roughness::Packed,
             Depth::Hardware,
-            sdk.clone(),
+            runtime.sdk.clone(),
             device,
             &gpu.queue,
         )?;
@@ -177,7 +216,8 @@ impl Camera {
                 .all(|(n, m)| n > 0 && n <= m),
             "invalid input resolution {size:?}"
         );
-        let guides = crate::checked(gpu, "DLSS guides", || guides::Guides::new(device, size))?;
+        let pipeline = runtime.guides(gpu)?.clone();
+        let guides = guides::Guides::new(device, pipeline, size);
         let image = |name, size, usage| {
             texture(
                 device,
@@ -200,6 +240,7 @@ impl Camera {
             opaque,
             reconstructed,
             first: true,
+            stale: false,
         })
     }
 
@@ -216,15 +257,22 @@ impl Camera {
         gpu: &Gpu,
         cmd: &mut CommandEncoder,
         meter: &mut Meter,
-        (lens, jitter): (&Lens, [f32; 2]),
+        (lens, jitter, before): (&Lens, [f32; 2], Before),
         [combined, traced]: [bool; 2],
         (screen, gbuf, reflectance): (&Screen, &Gbuffer, &TextureView),
     ) {
         let view = guides::View {
             inverse: lens.inverse.as_mat4().to_cols_array(),
+            before: before
+                .map_or(DMat4::IDENTITY, |last| last * lens.inverse)
+                .as_mat4()
+                .to_cols_array(),
             jitter,
+            output: self.rr.upscaled_resolution().map(|n| n as f32),
             traced: u32::from(traced),
             combined: u32::from(combined),
+            known: u32::from(before.is_some()),
+            unused: 0,
         };
         let surfaces = [
             &screen.opaque.z,
@@ -278,7 +326,7 @@ impl Camera {
             alpha: None,
             dlss_output_alpha: None,
             dlss_output: &self.reconstructed,
-            reset: f.reset || self.first,
+            reset: f.reset || self.first || self.stale,
             // Oxel shifts geometry right and down in input pixels. NGX wants
             // the position sampled and previous minus current in input pixels.
             jitter_offset: f.jitter.map(|offset| -offset),
@@ -324,7 +372,7 @@ impl Camera {
                 output[0], output[1]
             );
         }
-        self.first = false;
+        (self.first, self.stale) = (false, false);
         Ok(())
     }
 }

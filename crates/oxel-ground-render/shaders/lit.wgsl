@@ -240,16 +240,10 @@ struct GbufferOut {
     @location(4) mirror: vec4f,
 }
 
-/// Roughness beside the base colour. For the combined pass it stays within 1/128,
-/// and four low bits hold more. On ground (positive slot 11) they are the sky between
-/// its grains, applied after the light is filtered. On other surfaces the first says
-/// whether there is a clear coat, and three how much is metal.
-/// Binary16 represents every k/2048 up to one.
+/// Roughness alone, or while the scene for rays is there what `pack_finish` puts below it.
 fn packed_finish(m: Material) -> f32 {
     if frame.lens.w >= 0. { return m.roughness; }
-    let solid = select(0., 8., m.coat > 0.) + round(7. * saturate(m.metal));
-    let fine = select(solid, round(15. * saturate(m.open)), m.kind == SURFACE_GROUND);
-    return (16. * min(127., floor(128. * saturate(m.roughness))) + fine) / 2048.;
+    return pack_finish(m.roughness, m.coat, m.metal, m.open, m.kind == SURFACE_GROUND);
 }
 
 /// Screen motion in pixels per frame (`current_px - prev_px`), or `MOTION_UNKNOWN`.

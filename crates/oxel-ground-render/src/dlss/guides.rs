@@ -7,6 +7,7 @@ use crate::{
 use bytemuck::{Pod, Zeroable};
 use wgpu::*;
 
+const LABEL: &str = "DLSS guides";
 const FORMATS: [TextureFormat; 5] = [
     HDR,
     HDR,
@@ -19,10 +20,59 @@ const FORMATS: [TextureFormat; 5] = [
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct View {
     pub inverse: [f32; 16],
+    /// From where a point is on the screen to where it was, if it stands still.
+    pub before: [f32; 16],
     pub jitter: [f32; 2],
+    /// What the motion is measured in, px.
+    pub output: [f32; 2],
     pub traced: u32,
     /// Whether the surfaces were drawn for the combined pass, with packed finishes.
     pub combined: u32,
+    /// Whether there is a last frame for `before`.
+    pub known: u32,
+    pub unused: u32,
+}
+
+/// Compiled once for a device, whatever the size and the quality.
+pub(super) fn pipeline(device: &Device) -> RenderPipeline {
+    let input = |slot| {
+        texture_entry(
+            slot,
+            TextureSampleType::Float { filterable: false },
+            TextureViewDimension::D2,
+        )
+    };
+    let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: Some(LABEL),
+        entries: &[
+            uniform_entry(0),
+            texture_entry(1, TextureSampleType::Depth, TextureViewDimension::D2),
+            input(2),
+            input(3),
+            input(4),
+            input(5),
+            input(6),
+            input(7),
+        ],
+    });
+    let parts = [
+        include_str!("../../shaders/finish.wgsl"),
+        include_str!("../../shaders/dlss.wgsl"),
+    ];
+    Pipeline {
+        label: LABEL,
+        shader: &Gpu::shader(device, LABEL, &parts),
+        layouts: &[Some(&layout)],
+        buffers: &[],
+        vertex: "full",
+        fragment: Some("guides"),
+        format: HDR,
+        depth: None,
+        blend: None,
+        cull: None,
+        samples: 1,
+    }
+    .create_for(device, &FORMATS.map(|f| (f, None)))
 }
 
 pub(super) struct Guides {
@@ -32,49 +82,13 @@ pub(super) struct Guides {
 }
 
 impl Guides {
-    pub fn new(device: &Device, size: [u32; 2]) -> Self {
-        let label = "DLSS guides";
+    pub fn new(device: &Device, pipeline: RenderPipeline, size: [u32; 2]) -> Self {
         let uniform = device.create_buffer(&BufferDescriptor {
-            label: Some(label),
+            label: Some(LABEL),
             size: size_of::<View>() as u64,
             usage: BufferUsages::COPY_DST | BufferUsages::UNIFORM,
             mapped_at_creation: false,
         });
-        let input = |slot| {
-            texture_entry(
-                slot,
-                TextureSampleType::Float { filterable: false },
-                TextureViewDimension::D2,
-            )
-        };
-        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some(label),
-            entries: &[
-                uniform_entry(0),
-                texture_entry(1, TextureSampleType::Depth, TextureViewDimension::D2),
-                input(2),
-                input(3),
-                input(4),
-                input(5),
-                input(6),
-                input(7),
-            ],
-        });
-        let shader = Gpu::shader(device, label, &[include_str!("../../shaders/dlss.wgsl")]);
-        let pipeline = Pipeline {
-            label,
-            shader: &shader,
-            layouts: &[Some(&layout)],
-            buffers: &[],
-            vertex: "full",
-            fragment: Some("guides"),
-            format: HDR,
-            depth: None,
-            blend: None,
-            cull: None,
-            samples: 1,
-        }
-        .create_for(device, &FORMATS.map(|f| (f, None)));
         // Only tests read them back.
         let read = if cfg!(test) {
             TextureUsages::COPY_SRC
@@ -84,7 +98,7 @@ impl Guides {
         let targets = FORMATS.map(|format| {
             texture(
                 device,
-                label,
+                LABEL,
                 size,
                 format,
                 TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING | read,
@@ -96,6 +110,11 @@ impl Guides {
             uniform,
             targets,
         }
+    }
+
+    #[cfg(test)]
+    pub fn pipeline(&self) -> &RenderPipeline {
+        &self.pipeline
     }
 
     /// `surfaces` in the order of the bindings in the shader, from the depth on.
@@ -127,9 +146,9 @@ impl Guides {
             })
         });
         let mut pass = cmd.begin_render_pass(&RenderPassDescriptor {
-            label: Some("DLSS guides"),
+            label: Some(LABEL),
             color_attachments: &colors,
-            timestamp_writes: meter.pass("DLSS guides"),
+            timestamp_writes: meter.pass(LABEL),
             ..Default::default()
         });
         pass.set_pipeline(&self.pipeline);

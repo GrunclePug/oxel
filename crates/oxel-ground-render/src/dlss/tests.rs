@@ -1,8 +1,9 @@
 use super::{Camera, Mode, Quality, guides, matrices};
 use crate::{
-    DEPTH, Driver, HDR, Mesh, Meter, Picture, Renderer, Scene, Settings, Style, Sun, Upscale,
-    camera, gpu::texture, offscreen,
+    DEPTH, Driver, HDR, MOTION, Mesh, Meter, Picture, Renderer, Scene, Settings, Style, Sun,
+    Upscale, camera, gpu::texture, offscreen,
 };
+use bytemuck::Zeroable;
 use glam::Mat4;
 use half::f16;
 use oxel_ground::{Column, Domain, Location};
@@ -13,18 +14,27 @@ use std::{
 use wgpu::{Features, TextureUsages};
 
 /// Vulkan forbids a wait for the whole device while another thread uses a queue of it, and
-/// wgpu also submits on its own, as before a mapping.
+/// wgpu also submits on its own, as before a mapping. NGX takes one thread at a time, also
+/// to release a context.
 #[test]
 fn other_threads_submit_and_map_while_contexts_go() {
     let gpu = Driver::default().open(None).unwrap();
-    let Some(sdk) = &gpu.dlss else {
+    let Some(runtime) = &gpu.dlss else {
         eprintln!("No supported NVIDIA device with the DLSS runtime");
         return;
     };
+    /// Ends the other threads, also when this one panics.
+    struct Ends<'a>(&'a AtomicBool);
+    impl Drop for Ends<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
     let ends = AtomicBool::new(false);
     let rounds = AtomicU32::new(0);
+    let output = [640, 360];
     thread::scope(|s| {
-        s.spawn(|| {
+        let busy = s.spawn(|| {
             let image = offscreen(&gpu.device, [64, 64]);
             while !ends.load(Ordering::Relaxed) {
                 gpu.queue.submit([]);
@@ -32,25 +42,35 @@ fn other_threads_submit_and_map_while_contexts_go() {
                 rounds.fetch_add(1, Ordering::Relaxed);
             }
         });
-        for quality in [Quality::Quality, Quality::Balanced, Quality::Performance].repeat(3) {
-            let output = [640, 360];
-            let camera = Camera::new(&gpu, sdk, Mode { output, quality });
-            let before = rounds.load(Ordering::Relaxed);
-            while rounds.load(Ordering::Relaxed) == before {
-                thread::yield_now();
+        let _ends = Ends(&ends);
+        let qualities = [Quality::Quality, Quality::Balanced, Quality::Performance];
+        let turns = |quality| {
+            for _ in 0..3 {
+                let camera = Camera::new(&gpu, runtime, Mode { output, quality }).unwrap();
+                let before = rounds.load(Ordering::Relaxed);
+                while rounds.load(Ordering::Relaxed) == before {
+                    assert!(!busy.is_finished(), "the other thread is gone");
+                    thread::yield_now();
+                }
+                drop(camera);
             }
-            drop(camera.unwrap());
-        }
-        ends.store(true, Ordering::Relaxed);
+        };
+        // Contexts come and go beside each other too.
+        thread::scope(|s| {
+            for quality in qualities {
+                s.spawn(move || turns(quality));
+            }
+        });
     });
     gpu.wait().unwrap();
 }
 
-/// Bare metal near and far, metal and paint below a clear coat, dull stone and open ground.
+/// Bare metal near and far, metal and paint below a clear coat, dull stone, open ground, and
+/// paint that has lost two thirds of its coat.
 #[test]
 fn the_guides_follow_the_material_and_not_the_weight_of_its_mirror() {
     let gpu = Driver::native().open(None).unwrap();
-    let size = [6, 1];
+    let size = [7, 1];
     let base = [0.8, 0.4, 0.2];
     let picture = |format, texels: &[u8]| {
         let image = texture(
@@ -71,14 +91,13 @@ fn the_guides_follow_the_material_and_not_the_weight_of_its_mirror() {
         );
         image.create_view(&Default::default())
     };
-    let hdr = |texels: [[f32; 4]; 6]| {
+    let hdr = |texels: [[f32; 4]; 7]| {
         let halves = texels.as_flattened().iter().map(|&v| f16::from_f32(v));
         picture(HDR, bytemuck::cast_slice(&halves.collect::<Vec<_>>()))
     };
     // As by surface_guide: the first actor slot is negative, and the ground has the 11th.
     let tag = |slot: u16| f16::from_bits(1024 + ((slot - 1) << 11)).to_f32();
     let normal = |tag| [0., 1., 0., tag];
-    let finish = |fine: f32| [base[0], base[1], base[2], (16. * 32. + fine) / 2048.];
     let depth = {
         let image = texture(
             &gpu.device,
@@ -104,10 +123,9 @@ fn the_guides_follow_the_material_and_not_the_weight_of_its_mirror() {
     let plain = -tag(1);
     let surfaces = [
         depth,
-        hdr([plain, plain, plain, plain, plain, tag(11)].map(normal)),
-        // As by packed_finish: 8 for a coat and up to 7 for metal, or the sky over ground.
-        hdr([7., 7., 15., 8., 0., 15.].map(finish)),
-        hdr([[0.; 4]; 6]),
+        hdr([plain, plain, plain, plain, plain, tag(11), plain].map(normal)),
+        finishes(&gpu, size, base),
+        hdr([[0.; 4]; 7]),
         // The mirror pass blends little of the first, and nothing from the second on.
         hdr([
             [0.7, 0.3, 0.1, 0.6],
@@ -116,19 +134,20 @@ fn the_guides_follow_the_material_and_not_the_weight_of_its_mirror() {
             [0.; 4],
             [0.; 4],
             [0.; 4],
+            [0.; 4],
         ]),
-        hdr([[0., 0., 0., 7.]; 6]),
+        hdr([[0., 0., 0., 7.]; 7]),
         // All of the first term and nothing of the second.
-        picture(wgpu::TextureFormat::Rgba8Unorm, &[255, 255, 0, 0].repeat(6)),
+        picture(wgpu::TextureFormat::Rgba8Unorm, &[255, 255, 0, 0].repeat(7)),
     ];
-    let guides = guides::Guides::new(&gpu.device, size);
+    let guides = guides::Guides::new(&gpu.device, guides::pipeline(&gpu.device), size);
     let mut meter = Meter::default();
     let mut read = |mut cmd: wgpu::CommandEncoder, combined| {
         let view = guides::View {
             inverse: Mat4::IDENTITY.to_cols_array(),
-            jitter: [0.; 2],
             traced: 1,
             combined,
+            ..Zeroable::zeroed()
         };
         guides.draw(&gpu, &mut cmd, &mut meter, view, surfaces.each_ref());
         gpu.queue.submit([cmd.finish()]);
@@ -159,7 +178,11 @@ fn the_guides_follow_the_material_and_not_the_weight_of_its_mirror() {
     near(specular[2], base.map(|c| 0.04 + 0.96 * c));
     near(diffuse[3], base.map(|c| 0.96 * 0.96 * c));
     near(specular[3], [0.04 + 0.96 * 0.04; 3]);
-    for (at, rough) in [(1, 0.25), (2, 0.06), (3, 0.06), (4, 0.25)] {
+    let third = 0.04 / 3.;
+    near(diffuse[6], base.map(|c| (1. - third) * 0.96 * c));
+    near(specular[6], [third + (1. - third) * 0.04; 3]);
+    let worn = 0.25 + (0.06 - 0.25) / 3.;
+    for (at, rough) in [(1, 0.25), (2, 0.06), (3, 0.06), (4, 0.25), (6, worn)] {
         assert!(
             (normals[at][3] - rough).abs() < 0.01,
             "{at}: {:?}",
@@ -168,9 +191,249 @@ fn the_guides_follow_the_material_and_not_the_weight_of_its_mirror() {
     }
     // Before the scene for rays is there, the same bits are only a roughness.
     let [diffuse, specular, _] = read(gpu.device.create_command_encoder(&Default::default()), 0);
-    for at in 0..6 {
+    for at in 0..7 {
         near(diffuse[at], base.map(|c| 0.96 * c));
         near(specular[at], [0.04; 3]);
+    }
+}
+
+/// The base colour and what the renderer itself packs beside it, by column.
+fn finishes(gpu: &crate::Gpu, size: [u32; 2], base: [f32; 3]) -> wgpu::TextureView {
+    let rows = "
+        @vertex fn full(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+            return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2. - 1., 0., 1.);
+        }
+        @fragment fn packed(@builtin(position) at: vec4f) -> @location(0) vec4f {
+            // Coat, metal, open sky and whether it is ground.
+            let rows = array(vec4f(0., 1., 0., 0.), vec4f(0., 0.95, 0., 0.), vec4f(1., 1., 0., 0.),
+                vec4f(1., 0., 0., 0.), vec4f(-1., 0., 1., 0.), vec4f(0., 0., 1., 1.), vec4f(0.3, 0., 0., 0.));
+            let m = rows[u32(at.x)];
+            return vec4f(BASE, pack_finish(0.25, m.x, m.y, m.z, m.w > 0.));
+        }"
+        .replace("BASE", &format!("{:?}, {:?}, {:?}", base[0], base[1], base[2]));
+    let code = [include_str!("../../shaders/finish.wgsl"), &rows];
+    let pipeline = crate::gpu::Pipeline {
+        label: "Finishes",
+        shader: &crate::Gpu::shader(&gpu.device, "Finishes", &code),
+        layouts: &[],
+        buffers: &[],
+        vertex: "full",
+        fragment: Some("packed"),
+        format: HDR,
+        depth: None,
+        blend: None,
+        cull: None,
+        samples: 1,
+    }
+    .create(&gpu.device);
+    let usage = TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT;
+    let image = texture(&gpu.device, "Finishes", size, HDR, usage).create_view(&Default::default());
+    let mut cmd = gpu.device.create_command_encoder(&Default::default());
+    let mut meter = Meter::default();
+    let mut pass = crate::targets::pass(&mut cmd, &mut meter, "Finishes", Some(&image), None, true);
+    pass.set_pipeline(&pipeline);
+    pass.draw(0..3, 0..1);
+    drop(pass);
+    gpu.queue.submit([cmd.finish()]);
+    image
+}
+
+/// Without a known motion a point stood still in the world. Zero would mean that it went
+/// along with the camera, and the last picture was dragged with it.
+#[test]
+fn a_point_of_unknown_motion_stands_still_in_the_world() {
+    let gpu = Driver::native().open(None).unwrap();
+    let (size, output) = ([16, 9], [32, 18]);
+    let clear = |format, colour: [f64; 2]| {
+        let usage = TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT;
+        let image = texture(&gpu.device, "Surface", size, format, usage);
+        let view = image.create_view(&Default::default());
+        let mut cmd = gpu.device.create_command_encoder(&Default::default());
+        let depth = format == DEPTH;
+        drop(cmd.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[(!depth).then(|| wgpu::RenderPassColorAttachment {
+                view: &view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: colour[0],
+                        g: colour[1],
+                        b: 0.,
+                        a: 0.,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: depth.then(|| wgpu::RenderPassDepthStencilAttachment {
+                view: &view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(colour[0] as f32),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        }));
+        gpu.queue.submit([cmd.finish()]);
+        view
+    };
+    let guides = guides::Guides::new(&gpu.device, guides::pipeline(&gpu.device), size);
+    let jitter = [0.3, -0.2];
+    let motion = |z: f64, moved: [f64; 2], now: &crate::Lens, last: Option<&crate::Lens>| {
+        let surfaces = [
+            clear(DEPTH, [z, 0.]),
+            clear(HDR, [0., 1.]),
+            clear(HDR, [0.; 2]),
+            clear(MOTION, moved),
+            clear(HDR, [0.; 2]),
+            clear(HDR, [0.; 2]),
+            clear(HDR, [1., 0.]),
+        ];
+        let before = last.map(|last| last.view_proj_f64 * now.inverse);
+        let view = guides::View {
+            inverse: now.inverse.as_mat4().to_cols_array(),
+            before: before.unwrap_or_default().as_mat4().to_cols_array(),
+            jitter,
+            output: output.map(|n: u32| n as f32),
+            known: u32::from(before.is_some()),
+            ..Zeroable::zeroed()
+        };
+        let mut cmd = gpu.device.create_command_encoder(&Default::default());
+        guides.draw(
+            &gpu,
+            &mut cmd,
+            &mut Meter::default(),
+            view,
+            surfaces.each_ref(),
+        );
+        gpu.queue.submit([cmd.finish()]);
+        let bytes = gpu.read_pixels(guides.targets[4].texture()).unwrap();
+        let halves: &[[f16; 2]] = bytemuck::cast_slice(&bytes);
+        halves
+            .iter()
+            .map(|p| p.map(f16::to_f32))
+            .collect::<Vec<_>>()
+    };
+    let orbit = |x: f64, yaw| camera::Orbit {
+        target: Location::ZERO.translated([x, 1., 0.]),
+        yaw,
+        ..Default::default()
+    };
+    let now = orbit(0.4, 0.31).lens(Location::ZERO, output, 0.);
+    let last = orbit(0., 0.3).lens(Location::ZERO, output, 0.);
+    let unknown = [1e30; 2];
+    // Ground some metres away, and the sky.
+    for z in [camera::NEAR / 6., 0.] {
+        let seen = motion(z, unknown, &now, Some(&last));
+        let mut most = 0_f64;
+        for (i, seen) in seen.iter().enumerate() {
+            let px = [i % size[0] as usize, i / size[0] as usize].map(|k| k as f64 + 0.5);
+            let uv: [f64; 2] = [0, 1].map(|k| (px[k] - f64::from(jitter[k])) / f64::from(size[k]));
+            let there = glam::DVec4::new(2. * uv[0] - 1., 1. - 2. * uv[1], z, 1.);
+            let was = last.view_proj_f64 * (now.inverse * there);
+            let was = [0.5 + 0.5 * was.x / was.w, 0.5 - 0.5 * was.y / was.w];
+            for k in 0..2 {
+                let moved = (uv[k] - was[k]) * f64::from(output[k]);
+                most = most.max(moved.abs());
+                assert!(
+                    (f64::from(seen[k]) - moved).abs() < 0.01,
+                    "{seen:?} px at {px:?}, {moved} along {k}"
+                );
+            }
+        }
+        assert!(most > 0.1, "nothing moved");
+    }
+    // What is known goes through, and without a last picture there is nothing to go by.
+    let known = motion(0.01, [3., -2.], &now, Some(&last));
+    assert!(known.iter().all(|&m| m == [3., -2.]), "{known:?}");
+    let first = motion(0.01, unknown, &now, None);
+    assert!(first.iter().all(|&m| m == [0.; 2]), "{first:?}");
+    // The last lens looked the other way.
+    let behind = orbit(0., 0.3 + std::f64::consts::PI).lens(Location::ZERO, output, 0.);
+    let off = motion(0., unknown, &now, Some(&behind));
+    let [w, h] = output.map(|n| n as f32);
+    assert!(
+        off.iter().all(|m| m[0].abs() >= w || m[1].abs() >= h),
+        "{off:?}"
+    );
+}
+
+/// Under water the picture has another depth and motion than the opaque scene.
+#[test]
+fn a_lens_under_water_leaves_the_picture_to_the_temporal_resolve() {
+    let gpu = Driver::default().open(None).unwrap();
+    if !gpu.supports_ray_reconstruction() {
+        eprintln!("No supported NVIDIA device with the DLSS runtime");
+        return;
+    }
+    let mut world = Domain::new_empty(|_: [f64; 2]| Column {
+        water_level: Some(8.),
+        ..Column::default()
+    });
+    world.set_weather(0., 15., false);
+    let mut mesh = Mesh::default();
+    world.mesh(Location::ZERO, 600., 2, &mut mesh);
+    let size = [640, 360];
+    let target = offscreen(&gpu.device, size);
+    let format = target.format();
+    let (style, sun) = (Style::natural(), Sun::default());
+    let mut renderer = Renderer::new(&gpu, size, format, style, sun, None).unwrap();
+    renderer.meter = Meter::start(&gpu).unwrap();
+    let mut seen = Vec::new();
+    // Height of what the lens looks at, m.
+    for (time, height) in [20., 20., 3., 3., 3., 20., 20.].into_iter().enumerate() {
+        let orbit = camera::Orbit {
+            target: Location::ZERO.translated([0., height, 0.]),
+            pitch: 0.1,
+            range: 4.,
+            ..Default::default()
+        };
+        let lens = orbit.lens(mesh.anchor, size, 0.);
+        let settings = Settings {
+            rays: true,
+            time: time as f64 / 60.,
+            picture: Picture {
+                bounce: 1,
+                upscale: Upscale::DlssBalanced,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut cmd = gpu.device.create_command_encoder(&Default::default());
+        let view = target.create_view(&Default::default());
+        renderer.draw(
+            &gpu,
+            &mut cmd,
+            &view,
+            plain(&mesh, &lens, settings),
+            &mut (),
+        );
+        gpu.queue.submit([cmd.finish()]);
+        gpu.wait().unwrap();
+        let times = renderer.meter.read(&gpu).unwrap();
+        let ran = |pass| times.iter().any(|&(label, _)| label == pass);
+        seen.push([ran("DLSS Ray Reconstruction"), ran("Reconstruct HDR")]);
+        assert_ne!(renderer.screen.size, size, "it keeps its input resolution");
+    }
+    let [rr, temporal] = [[true, false], [false, true]];
+    // It learns that it is up again from the first picture there.
+    assert_eq!(seen, [rr, rr, temporal, temporal, temporal, temporal, rr]);
+}
+
+fn plain<'a>(mesh: &'a Mesh, lens: &'a crate::Lens, settings: Settings) -> Scene<'a> {
+    Scene {
+        mesh,
+        particles: &[],
+        imprints: None,
+        foam: &[],
+        swell: None,
+        wakes: &[],
+        churns: &[],
+        flames: &[],
+        globe: None,
+        lens,
+        settings,
     }
 }
 
@@ -262,29 +525,18 @@ fn reconstructs_the_output_after_cuts_resizes_and_switching_denoisers() {
         let target = offscreen(&gpu.device, size);
         let lens = camera::Orbit::default().lens(mesh.anchor, size, 0.);
         let mut cmd = gpu.device.create_command_encoder(&Default::default());
-        let scene = Scene {
-            mesh: &mesh,
-            particles: &[],
-            imprints: None,
-            foam: &[],
-            swell: None,
-            wakes: &[],
-            churns: &[],
-            flames: &[],
-            globe: None,
-            lens: &lens,
-            settings: Settings {
-                rays,
-                cut,
-                picture: Picture {
-                    bounce: 1,
-                    upscale,
-                    half_bounce,
-                    ..Default::default()
-                },
+        let settings = Settings {
+            rays,
+            cut,
+            picture: Picture {
+                bounce: 1,
+                upscale,
+                half_bounce,
                 ..Default::default()
             },
+            ..Default::default()
         };
+        let scene = plain(&mesh, &lens, settings);
         renderer.draw(
             &gpu,
             &mut cmd,
@@ -325,4 +577,8 @@ fn reconstructs_the_output_after_cuts_resizes_and_switching_denoisers() {
     let prepared = renderer.draft().prepare(&gpu, Style::natural(), true);
     let bounce = prepared.unwrap().bounce.unwrap();
     assert!(bounce.fresh_half.is_some(), "compiled later, in a frame");
+    let runtime = gpu.dlss.as_ref().unwrap();
+    let compiled = runtime.guides(&gpu).unwrap().clone();
+    let camera = renderer.reconstruction.camera();
+    assert!(camera.is_none_or(|c| *c.guides.pipeline() == compiled));
 }

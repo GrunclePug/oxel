@@ -2,9 +2,16 @@
 // Only an opaque reflection has matching depth, motion and world normal here.
 struct View {
     inverse: mat4x4f,
+    // From where a point is on the screen now to where it was, if it stands still.
+    before: mat4x4f,
     jitter: vec2f,
+    // The size of the picture that motion is measured in, px.
+    output: vec2f,
     traced: u32,
     combined: u32,
+    // Whether there is a last frame.
+    known: u32,
+    unused: u32,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var depth: texture_depth_2d;
@@ -27,16 +34,23 @@ struct Guides {
     @location(4) motion: vec2f,
 }
 
-struct Finish { rough: f32, metal: f32, coated: bool }
-// See packed_finish. Until the scene for rays is complete, the surfaces are drawn
-// without it, and their normals carry a depth instead of the slot.
+// Until the scene for rays is complete, the surfaces are drawn without packing, and their
+// normals carry a depth instead of the slot.
 fn finish(tag: f32, packed: f32) -> Finish {
-    let rough = clamp(packed, 0.06, 1.);
-    if view.combined == 0u { return Finish(rough, 0., false); }
     let slot = 1u + ((pack2x16float(vec2f(abs(tag), 0.)) - 1024u) >> 11u);
-    if tag > 0. && slot == 11u { return Finish(rough, 0., false); }
-    let bits = u32(packed * 2048.) & 15u;
-    return Finish(rough, f32(bits & 7u) / 7., (bits & 8u) != 0u);
+    var made = unpack_finish(packed, view.combined == 0u || (tag > 0. && slot == 11u));
+    made.rough = clamp(made.rough, 0.06, 1.);
+    return made;
+}
+// Where nobody knows how a point moved, it stands still in the world, not on the screen.
+// Zero would drag the last picture along with the camera.
+fn standing(at: vec2f, z: f32) -> vec2f {
+    if view.known == 0u { return vec2f(0.); }
+    let was = view.before * vec4f(at * vec2f(2.,-2.) + vec2f(-1.,1.), z, 1.);
+    // Behind the last lens, so nothing of it is in the last picture.
+    if was.w <= 1e-5 { return 2. * view.output; }
+    let there = was.xy / was.w * vec2f(0.5,-0.5) + 0.5;
+    return clamp((at - there) * view.output, vec2f(-6e4), vec2f(6e4));
 }
 // The renderer's GGX integral, a factor for the reflectance at normal incidence and a term.
 fn integral(nv: f32, rough: f32) -> vec2f {
@@ -49,18 +63,18 @@ fn integral(nv: f32, rough: f32) -> vec2f {
 @fragment fn guides(@builtin(position) pos: vec4f) -> Guides {
     let p = vec2i(pos.xy);
     let v = textureLoad(movement, p, 0).xy;
-    // Unknown motion is 1e30, outside the range of binary16.
-    let motion = select(vec2f(0.), v, all(abs(v) <= vec2f(65504.)));
     let g = textureLoad(normals, p, 0);
     let n = g.xyz;
     let z = textureLoad(depth, p, 0);
+    let uv = (pos.xy - view.jitter) / vec2f(textureDimensions(depth));
+    // Unknown motion is 1e30, outside the range of binary16.
+    let motion = select(standing(uv, z), v, all(abs(v) <= vec2f(65504.)));
     if z <= 0. || !(dot(n,n) > 1e-8) {
         return Guides(vec4f(0.5, 0.5, 0.5, 1.), vec4f(0.), vec4f(0.), 65504., motion);
     }
     let normal = normalize(n);
     let base = textureLoad(albedo, p, 0);
     let made = finish(g.w, base.a);
-    let uv = (pos.xy - view.jitter) / vec2f(textureDimensions(depth));
     let at = view.inverse * vec4f(uv * vec2f(2.,-2.) + vec2f(-1.,1.), 0., 1.);
     let nv = saturate(dot(normal, -normalize(at.xyz)));
     // From the material alone. The weights of the mirror pass fade with air and distance.
@@ -68,13 +82,13 @@ fn integral(nv: f32, rough: f32) -> vec2f {
     var spec = saturate(mix(vec3f(0.04), base.rgb, made.metal) * w.x + w.y);
     var diffuse = base.rgb * (1. - made.metal) * (1. - spec);
     var r = made.rough;
-    if made.coated {
+    if made.coat > 0. {
         // The coat mirrors first, and what is below it gets the rest.
-        r = 0.06;
-        let c = integral(nv, r);
-        let coat = saturate(0.04 * c.x + c.y);
+        let c = integral(nv, 0.06);
+        let coat = made.coat * saturate(0.04 * c.x + c.y);
         spec = mix(spec, vec3f(1.), coat);
         diffuse *= 1. - coat;
+        r = mix(r, 0.06, made.coat);
     }
     var distance_m = 0.;
     // Inactive tiles have no reflection write and may hold an older frame.

@@ -139,7 +139,7 @@ pub struct Gpu {
     closing: Arc<AtomicBool>,
     cache: Arc<cache::Binding>,
     #[cfg(feature = "dlss")]
-    pub(crate) dlss: Option<crate::dlss::Sdk>,
+    pub(crate) dlss: Option<Arc<crate::dlss::Runtime>>,
     /// Drop last so shutdown waits for the cached texture as well.
     users: Arc<()>,
 }
@@ -280,7 +280,7 @@ impl Gpu {
         Ok(Self {
             cache: cache::Binding::register(&device),
             #[cfg(feature = "dlss")]
-            dlss,
+            dlss: dlss.map(Arc::new),
             window: surface.is_some(),
             device,
             queue,
@@ -350,6 +350,7 @@ impl Gpu {
             TextureFormat::Rgba32Float => 16,
             HDR | MOTION => 8,
             DEPTH
+            | TextureFormat::Rg16Float
             | TextureFormat::Rgba8Unorm
             | TextureFormat::Rgba8UnormSrgb
             | TextureFormat::Bgra8Unorm

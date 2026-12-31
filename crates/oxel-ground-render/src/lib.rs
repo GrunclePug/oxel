@@ -1045,7 +1045,7 @@ impl Draft {
             }
             let need_rays = rays && !self.had_rays;
             if rays {
-                let fresh = u32::from(gpu.supports_ray_reconstruction());
+                let fresh = 2 * u32::from(gpu.supports_ray_reconstruction());
                 gpu.compiling.expect(6 + u32::from(need_rays) + fresh);
             }
             let shelter = rays.then(|| {
@@ -1115,6 +1115,17 @@ impl Draft {
                     })
                 })
             });
+            #[cfg(feature = "dlss")]
+            if let Some(runtime) = gpu.dlss.as_deref().filter(|_| rays) {
+                s.spawn(move || {
+                    // The first camera tries again and tells why it fails.
+                    gpu.compiling.one(|| {
+                        gpu.loading()
+                            .and_then(|()| runtime.guides(gpu).map(drop))
+                            .ok()
+                    })
+                });
+            }
             let pipelines = compile(gpu, &style, rays, &layouts, self.format);
             let shelter = shelter.map(join).transpose();
             let mirrors = mirrors.map(join).transpose();
@@ -2025,6 +2036,8 @@ impl Renderer {
         }
         let mode = s.settings.picture.upscale;
         #[cfg(feature = "dlss")]
+        let rests = self.reconstruction.rests();
+        #[cfg(feature = "dlss")]
         let camera = self.reconstruction.prepare(gpu, &s.settings, s.lens.size);
         if mode == Upscale::Off || s.settings.view != 0 {
             if self.temporal.reset() && !s.settings.wants_targets() {
@@ -2040,8 +2053,12 @@ impl Renderer {
         lens.size = mode.size(lens.size);
         settings.targets = true;
         #[cfg(feature = "dlss")]
-        if let Some(camera) = camera {
+        let camera = camera.filter(|camera| {
             lens.size = camera.size();
+            !rests
+        });
+        #[cfg(feature = "dlss")]
+        if camera.is_some() {
             // Feed unfiltered samples to RR. The native temporal filter and
             // bounce history would denoise the same light a second time.
             settings.picture.reuse = false;
@@ -2178,7 +2195,7 @@ impl Renderer {
         let aloft = [light.aloft, light.above, light.above + level, below];
         let sun = light.sun;
         let mut frame = Frame::new(lens, light, gains, s.settings, self.style.tuning);
-        let mut back = None;
+        let (mut back, mut before) = (None, None);
         let mut prev_camera_valid = false;
         let eye_world = lens.anchor.translated(lens.eye.as_dvec3().to_array());
         let forward = (lens.focus - lens.eye).as_dvec3().normalize_or_zero();
@@ -2200,6 +2217,7 @@ impl Renderer {
                 let shift = glam::DVec3::from_array(lens.anchor.relative_to(prev.anchor));
                 let seen = prev.view_proj * glam::DMat4::from_translation(shift);
                 back = Some(seen.inverse().as_mat4());
+                before = Some(seen);
                 frame.prev_view_proj = seen.as_mat4();
                 frame.prev_info =
                     glam::Vec4::new(1., prev.time, f32::from(u8::from(prev.has_globe)), 0.);
@@ -3107,7 +3125,7 @@ impl Renderer {
                     gpu,
                     cmd,
                     &mut self.meter,
-                    (lens, s.settings.jitter),
+                    (lens, s.settings.jitter, before),
                     [frame.lens.w < 0., reflected],
                     (screen, gbuf, &self.tables.reflectance),
                 );
@@ -3710,6 +3728,7 @@ impl Renderer {
                     depth: &screen.opaque.z,
                     jitter: s.settings.jitter,
                     reset: reset_history || self.phase == 1,
+                    above: dip.above,
                 },
             );
             #[cfg(not(feature = "dlss"))]

@@ -3,7 +3,7 @@ use std::{
     iter,
     ops::RangeInclusive,
     ptr,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
 };
 use wgpu::{
     Adapter, CommandBuffer, CommandEncoder, CommandEncoderDescriptor, Device, PollType, Queue,
@@ -251,6 +251,9 @@ impl Drop for DlssSuperResolution {
         // may submit, present or map through wgpu. Its own wait is synchronized with them.
         // It only fails on a lost device, which runs nothing any more.
         let _ = self.device.poll(PollType::wait_indefinitely());
+        // Like every other call into NGX, one thread at a time. A panic elsewhere leaves
+        // nothing half done in the SDK.
+        let _sdk = self.sdk.lock().unwrap_or_else(PoisonError::into_inner);
         unsafe {
             check_ngx_result(NVSDK_NGX_VULKAN_ReleaseFeature(self.feature))
                 .expect("Failed to destroy DlssSuperResolution feature");

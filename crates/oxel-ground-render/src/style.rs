@@ -239,6 +239,7 @@ impl Style {
             Cow::Borrowed(&*self.clouds),
             Cow::Borrowed(&*self.light),
             wgsl!("trails.wgsl"),
+            wgsl!("finish.wgsl"),
             wgsl!("lit.wgsl"),
         ]
         .join("\n")
