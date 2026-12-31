@@ -224,9 +224,9 @@ pub(super) struct Fluid {
     blocks: Vec<Block>,
     /// Chunks that may not wait for longer than a tick.
     short: Vec<Place>,
-    /// Scratch of `settle`.
+    /// Own and one-face-neighbour activity, one byte per tile.
     #[serde(skip)]
-    runs: Vec<bool>,
+    activity: Vec<u8>,
     /// Nonzero sand transfers in face order, one list per span.
     #[serde(skip)]
     transfers: Vec<Rolling>,
@@ -248,7 +248,7 @@ impl Fluid {
             members: Default::default(),
             blocks: vec![],
             short: vec![],
-            runs: vec![],
+            activity: vec![],
             transfers: vec![],
             pushes: vec![],
         }
@@ -426,13 +426,15 @@ impl Fluid {
     /// must cross a resting tile before it wakes the next one, so the neighbours
     /// of what moves run too. Between two tiles at rest nothing passes.
     fn settle(&mut self, map: &mut Atlas, network: &Network, asked: &[(crate::atlas::Key, usize)]) {
-        self.runs.clear();
+        const WET: u8 = 1;
+        const STIRS: u8 = 2;
+        const OWN: u8 = WET | STIRS;
+        const BESIDE: u32 = 2;
+
         // The sea comes in only where the water runs.
         let all = map.restless || map.sea.is_some();
-        self.runs.resize(map.patches.len(), all);
         self.blocks.resize_with(map.patches.len(), Block::default);
         for b in &mut self.blocks {
-            b.runs = false;
             b.pending = false;
         }
         for &(key, _) in asked {
@@ -440,22 +442,27 @@ impl Fluid {
                 self.blocks[k].pending = true;
             }
         }
-        map.patches.iter_mut().for_each(Patch::moor);
+        self.activity.clear();
+        self.activity.extend(map.patches.iter_mut().map(|t| {
+            t.moor();
+            (u8::from(t.wet || t.contacted) * WET) | (u8::from(!t.water_rests()) * STIRS)
+        }));
         for s in &network.spans {
-            let (a, b) = (&map.patches[s.a], &map.patches[s.b]);
-            if !a.water_rests() || !b.water_rests() {
-                self.runs[s.a] = true;
-                self.runs[s.b] = true;
-            }
-            // Dry ground takes part where water can reach it.
-            if a.wet || b.wet || a.contacted || b.contacted {
-                self.blocks[s.a].runs = true;
-                self.blocks[s.b].runs = true;
-            }
+            // A guard receives the neighbour's own state. It cannot in
+            // turn wake the next tile until the wave crosses it.
+            let touched = ((self.activity[s.a] | self.activity[s.b]) & OWN) << BESIDE;
+            self.activity[s.a] |= touched;
+            self.activity[s.b] |= touched;
         }
-        for ((t, block), &runs) in map.patches.iter_mut().zip(&mut self.blocks).zip(&self.runs) {
+        for ((t, block), &activity) in map
+            .patches
+            .iter_mut()
+            .zip(&mut self.blocks)
+            .zip(&self.activity)
+        {
+            let reaches = activity & (WET << BESIDE) != 0;
             let dry_idle = !all
-                && !block.runs
+                && !reaches
                 && !block.pending
                 && !t.wet
                 && !t.contacted
@@ -471,7 +478,7 @@ impl Fluid {
                 t.awake = 0.;
                 map.replan = true;
             }
-            let runs = runs && (all || block.runs);
+            let runs = all || reaches && activity & (STIRS << BESIDE) != 0;
             if std::mem::replace(&mut t.runs, runs) && !runs {
                 // The ordinary wave test can retire a neighbour before
                 // it has observed a full swing. Its residual circulation
@@ -483,7 +490,7 @@ impl Fluid {
                     t.touch_water(map.serial, CellMask::ALL);
                 }
             }
-            block.runs &= runs && t.active;
+            block.runs = reaches && runs && t.active;
         }
     }
     /// Let go of the tiles that no longer take part, and find those that are new.
@@ -1900,6 +1907,7 @@ mod tests {
         let mut map = Atlas::new(Site::new(Arc::new(|_: [f64; 2]| crate::Column::default())));
         let a = map.ensure([0, 0], 0);
         let b = map.ensure([1, 0], 0);
+        let c = map.ensure([2, 0], 0);
         map.patches[a].awake = 2.;
         map.replan = false;
         let mut network = Network::default();
@@ -1934,5 +1942,14 @@ mod tests {
             map.patches[a].awake == 2. && fluid.blocks[a].runs,
             "dry tile beside wet ground must remain awake for water"
         );
+
+        // A resting tile can receive a disturbance without relaying its
+        // own wake to the next one in the same planning pass.
+        for i in [b, c] {
+            map.patches[i].calm = Patch::AWAKE;
+            map.patches[i].awake = 0.;
+        }
+        fluid.settle(&mut map, &network, &[]);
+        assert!(fluid.blocks[b].runs && !fluid.blocks[c].runs);
     }
 }

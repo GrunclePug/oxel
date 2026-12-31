@@ -36,6 +36,33 @@ fn column_sources(
 }
 
 #[test]
+fn an_open_tile_retires_submicron_runoff_without_losing_water() {
+    for hz in [30., 60., 144.] {
+        let mut map = Atlas::new(Site::new(std::sync::Arc::new(|_: [f64; 2]| {
+            crate::Column::default()
+        })));
+        let k = map.ensure([0; 2], 0);
+        let tile = &mut map.patches[k];
+        let depth = 0.4e-6;
+        tile.data[0].env.water.depth = depth;
+        tile.touch(2);
+        tile.wet = true;
+        tile.draining = true;
+        tile.received_drain = true;
+        tile.film.mark(0);
+        let mut diagnostic = Diagnostics::default();
+        Dynamics::default().sources(&mut map, Environment::default(), 1. / hz, &mut diagnostic);
+        let tile = &map.patches[k];
+        assert_eq!(tile.data[0].env.water.depth, depth);
+        assert!(
+            !tile.draining && !tile.film.any(),
+            "submicron runoff stayed awake at {hz} Hz"
+        );
+        assert_eq!(diagnostic.dynamic_tiles, 0);
+    }
+}
+
+#[test]
 fn an_emergent_bank_cannot_drain_adjacent_saturated_water() {
     for level in 1..=3 {
         let m = column_sources(level, Forcing::default(), |x, _| {
