@@ -220,17 +220,25 @@ fn who_leans_on_a_wall_while_getting_up_stays_up() {
 /// The ends of the parameters that decide when somebody is up, or tries the other shoulder.
 #[test]
 fn who_stands_up_low_or_rolls_in_haste_gets_up_too() {
-    let (high, rolls) = (GetsUp::default().high, GetsUp::default().rolls);
+    let own = GetsUp::default();
+    let ends = [
+        GetsUp { high: 0.8, ..own },
+        GetsUp { high: 1., ..own },
+        GetsUp { low: 0.4, ..own },
+        GetsUp { low: 0.8, ..own },
+        GetsUp { rolls: 0.6, ..own },
+        GetsUp { rolls: 5., ..own },
+    ];
     for hz in RATES {
-        for (high, rolls) in [(0.8, rolls), (1., rolls), (high, 0.6), (high, 5.)] {
+        for how in ends {
             for id in 0..16 {
                 let mut p = falls(id, hz);
-                (p.gets_up.high, p.gets_up.rolls) = (high, rolls);
+                p.gets_up = how;
                 let mut left = 9 * hz;
                 while p.lies() {
                     p.meet(&mut Pool(0.), Location::ZERO, 1. / f64::from(hz));
                     left -= 1;
-                    assert!(left > 0, "{hz} Hz, fall {id}, {high} m, {rolls} s");
+                    assert!(left > 0, "{hz} Hz, fall {id}, {how:?}");
                 }
             }
         }
@@ -261,4 +269,57 @@ fn a_save_with_nonsense_about_getting_up_is_refused() -> std::io::Result<()> {
         assert!(state::encode(&q).is_err(), "{k}");
     }
     Ok(())
+}
+
+/// Water that takes somebody off their feet goes on doing so. They do not bob up and down in it
+/// several times a second, they keep the head over it, and they get out at the side.
+#[test]
+fn whoever_a_current_sweeps_away_does_not_bob_up_and_down() {
+    struct Stream(f64, f64);
+    impl Ground for Stream {
+        fn sample(&self, _: f64, _: f64) -> Surface {
+            Surface {
+                height: -self.0,
+                water_depth: self.0,
+                water_velocity: [0., -self.1],
+                ..Surface::default()
+            }
+        }
+        fn apply(&mut self, _: Contact) {}
+        fn stir(&mut self, _: Vec3, impulse: Vec3) -> Vec3 {
+            impulse
+        }
+    }
+    let mut faults = vec![];
+    for hz in RATES {
+        // They stand still, and then they try to get out at the side.
+        for (k, go) in (0..8).map(|k| (k / 2, f64::from(k % 2))) {
+            let (depth, flow) = [(0.35, 2.6), (0.35, 3.5), (0.5, 2.5), (0.8, 2.)][k as usize];
+            let mut stream = Stream(depth, flow);
+            let mut p = Person::new(Location::new(0., -depth, 0.), 0.);
+            p.intent.go = [go, 0.];
+            let mut changes = vec![];
+            let mut was = (0, false, false);
+            let (mut under, mut worst) = (0., 0.);
+            for k in 0..hz * 8 {
+                p.meet(&mut stream, Location::ZERO, 1. / f64::from(hz));
+                under = if head(&p) < 0. {
+                    under + 1. / f64::from(hz)
+                } else {
+                    0.
+                };
+                worst = f64::max(worst, under);
+                let now = (p.books().falls, p.lies(), p.swims());
+                if now != was {
+                    changes.push((f64::from(k) / f64::from(hz), now));
+                    was = now;
+                }
+            }
+            let aside = p.hips().relative_to(Location::ZERO)[0].abs();
+            if p.books().falls > 4 || worst > 2. || go > 0. && aside < 0.7 {
+                faults.push((hz, depth, flow, go, changes, worst, aside));
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{faults:?}");
 }

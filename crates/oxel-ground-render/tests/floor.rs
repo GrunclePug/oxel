@@ -1249,7 +1249,9 @@ fn walks_add_up_to_a_path() {
     let [one, ten] = [1, 9].map(&mut after);
     let told = format!("{one:.3} after one and {ten:.3} after ten");
     assert!((0.01..0.08).contains(&one), "{told}");
-    assert!(ten > 0.12 && ten > 2.5 * one, "{told}");
+    // 0.121 to 0.049. It was 0.125 before the ground between the grass got its colour from the
+    // texture at any distance.
+    assert!(ten > 0.12 && ten > 2.4 * one, "{told}");
 }
 /// The path is still there for whoever goes some steps on and looks back.
 #[test]

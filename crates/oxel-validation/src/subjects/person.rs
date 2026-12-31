@@ -4,7 +4,7 @@
 use crate::{Bench, Rig, tick, ticks};
 use oxel_ground::{Column, Contact, Domain, Ground, Location};
 use oxel_systems::ground::{Strength, Surface};
-use oxel_walker::{Build, Intent, Person, Sole};
+use oxel_walker::{Build, Intent, Person, Sole, effort::Run};
 
 pub const RIGS: &[Rig] = &[
     Rig::new(
@@ -700,7 +700,14 @@ fn wind(bench: &mut Bench) {
         who.intent.go = [0.; 2];
         film(&mut who, 1., &mut floor);
         who.intent.go = [0., 1.];
-        film(&mut who, 5., &mut floor);
+        // Left alone they would slow down in such a wind. The belt does not let them: they put
+        // in what keeps them on it.
+        who.request_run(Run::Sprint);
+        for _ in 0..40 {
+            let way = film(&mut who, 0.5, &mut floor);
+            let pace = mean(way.iter().map(Moment::speed));
+            who.build.run *= (1.25 / pace.max(0.1)).clamp(0.8, 1.25);
+        }
         let before = who.books().burned;
         let way = film(&mut who, 4., &mut floor);
         let pace = mean(way.iter().map(Moment::speed));
@@ -899,16 +906,16 @@ fn swim(bench: &mut Bench) {
 }
 
 fn get_up(bench: &mut Bench) {
+    // On the back and at rest, as in the studies. A sideways push used to do for that, but whoever
+    // is pushed over catches the fall on hands and knees now, and never lies down.
     let mut who = Person::new(Location::ZERO, 0.);
-    let mut floor = on(Floor::default());
-    film(&mut who, 0.5, &mut floor);
-    who.intent.go = [0., 1.];
-    who.shove([200., 0., 0.], 0.3);
-    let way = film(&mut who, 8., &mut floor);
-    let low = way.iter().position(|m| m.hips[1] < 0.2).unwrap_or(0);
+    let half = std::f64::consts::FRAC_PI_4;
+    let on_the_back = [-half.sin(), 0., 0., half.cos()];
+    let at = Location::new(0., 0.13, 0.);
+    who.release(at, 0., [0.; 3], on_the_back, [0.; 3]);
+    let way = film(&mut who, 8., &mut on(Floor::default()));
     let up = way
         .iter()
-        .skip(low)
         .position(|m| m.hips[1] > 0.85)
         .unwrap_or(way.len());
     // Two reviews of young adults: 2.6 and 3.7 s.

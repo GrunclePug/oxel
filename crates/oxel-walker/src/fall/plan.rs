@@ -35,6 +35,14 @@ params! {
         pub plants: f64 = 0.7, "sets a boot for at most" [0.3..=5., "s", 0.1];
         /// How long arms and legs take to get hold of the ground.
         pub grasps: f64 = 0.25, "takes hold in" [0.05..=1., "s", 0.05];
+        /// They get up in a current that pushes with less than this share of what would take them
+        /// off their feet. In a stronger one they stay low, with the head over the water, and
+        /// slide along with it.
+        pub dares: f64 = 0.65, "stands up in a current below" [0.2..=1., unit::PERCENT, 0.05];
+        /// How high the hips are then. Lower down the water rolls them over.
+        pub crouches: f64 = 0.5, "crouches in a current at" [0.4..=0.7, unit::CENTIMETRE, 0.01];
+        /// How fast they get on like that, to where it is weaker.
+        pub creeps: f64 = 0.3, "creeps in a current at" [0.1..=1., "m/s", 0.05];
         /// The most that somebody afloat gets out of the water with their arms, in weights.
         /// Treading water lifts the head and half of the neck.
         pub paddles: f64 = 0.12, "paddles with of the weight" [0.0..=0.4, unit::PERCENT, 0.01];

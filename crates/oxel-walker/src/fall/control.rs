@@ -109,6 +109,8 @@ struct Field<'a> {
     /// How high the hips of somebody who stands up are to be. They go up with the back, not
     /// before it: with straight knees they would hang there head down.
     hips: f64,
+    /// Whether the water would let them stand here.
+    firm: bool,
 }
 
 impl Field<'_> {
@@ -224,15 +226,26 @@ impl Control {
         let up = chest * V::Y;
         let scale = p.stature.scale();
         let how = &p.gets_up;
+        let velocity = tree.momentum(motion).v / tree.mass - V::from(p.carried);
+        let firm = p.finds_footing(ground, how.dares);
+        // Water bears them too. There is nothing to roll over on, they get their feet down.
+        let awash = !p.floating
+            && p.wet.depth > 0.30
+            && p.wet.top > p.hip[1] - 0.38 * scale
+            && (velocity.length() < 2.1 || !firm);
+        let mut hips = (how.low + (how.high - how.low) * smooth(up.y / 0.85)) * scale;
+        if awash && !firm {
+            hips = hips.min(how.crouches * scale);
+        }
         let field = Field {
             p,
             ground,
             ahead,
             scale,
             root: V::from(p.hip),
-            hips: (how.low + (how.high - how.low) * smooth(up.y / 0.85)) * scale,
+            hips,
+            firm,
         };
-        let velocity = tree.momentum(motion).v / tree.mass - V::from(p.carried);
         let pelvis = body.rotation(Pelvis as usize);
         let front = chest * V::Z;
         let back = (pelvis * V::Z).y;
@@ -253,7 +266,7 @@ impl Control {
         if self.effort == Effort::Catch && slow && load > 0.22 && self.shock < 0.62 {
             self.side = if side.y < -0.05 { -1. } else { 1. };
             let boots = feet > 0.3_f64.min(0.5 * load);
-            self.effort = if up.y > 0.56 && height > 0.54 * scale && boots {
+            self.effort = if up.y > 0.56 && height > 0.54 * scale && boots && firm {
                 Effort::Stand
             } else if front.y > -0.44 || back > -0.10 {
                 Effort::Roll
@@ -284,13 +297,19 @@ impl Control {
             };
             self.yaw = f.x.atan2(f.z);
         }
+        if awash && !firm {
+            // Whoever fords a strong current faces it and goes sideways. It rolls over those
+            // who stand across it.
+            let [x, z] = p.wet.flow;
+            self.yaw = (-x).atan2(-z);
+        }
         let facing = yaw(self.yaw);
         let f = facing * V::Z;
         let advanced = foot.map(|v| v.dot(f));
         let settled = began == self.effort && self.since > SETTLES;
         if settled && self.effort == Effort::Kneel {
             let four = height > 0.42 * scale && up.y > -0.55 && front.y < -0.52;
-            if four || self.since > how.kneels && height > 0.3 * scale {
+            if firm && (four || self.since > how.kneels && height > 0.3 * scale) {
                 self.effort = Effort::Plant;
             }
         } else if settled && self.effort == Effort::Plant {
@@ -302,7 +321,7 @@ impl Control {
         if settled && self.rises() && (front.y > 0.16 && up.y < 0.45 || low && front.y > -0.30) {
             self.effort = Effort::Roll;
         }
-        if settled && self.effort == Effort::Stand && height < 0.33 * scale {
+        if settled && self.effort == Effort::Stand && (height < 0.33 * scale || !firm) {
             self.effort = Effort::Kneel;
         }
         if self.air > 0.25 {
@@ -313,11 +332,6 @@ impl Control {
         {
             self.effort = Effort::Catch;
         }
-        // Water bears them too. There is nothing to roll over on, they get their feet down.
-        let awash = !p.floating
-            && p.wet.depth > 0.30
-            && p.wet.top > field.root.y - 0.38 * scale
-            && velocity.length() < 2.1;
         let wades = awash && self.shock < 0.72;
         if wades {
             self.effort = Effort::Stand;
@@ -398,7 +412,12 @@ impl Control {
             let (floor, n) = field.floor(point);
             let below = floor + n * 0.096 - hip;
             let reach = flat(below).clamp_length_max(0.35 * scale)
-                + V::Y * below.y.min(-(0.68 + 0.18 * rising) * scale);
+                + V::Y
+                    * if field.firm {
+                        below.y.min(-(0.68 + 0.18 * rising) * scale)
+                    } else {
+                        below.y
+                    };
             field.leg(
                 q,
                 i,
@@ -643,7 +662,7 @@ impl Control {
         q[3] = q[2] * pitch(-0.29 * (1. - high));
         q[4] = q[3] * pitch(-0.26 * (1. - high));
         let lift = if stand {
-            (height + 0.11 * scale).clamp(0.52 * scale, field.hips)
+            (height + 0.11 * scale).max(0.52 * scale).min(field.hips)
         } else if plant {
             0.44 * scale
         } else {
@@ -770,7 +789,7 @@ impl Control {
                 Effort::Kneel => 0.50 * scale,
                 Effort::Plant => 0.56 * scale,
                 // Water that holds them up is no reason to go under.
-                _ if lift.is_some() => field.hips.max(height.min(how.high * scale)),
+                _ if lift.is_some() && field.firm => field.hips.max(height.min(how.high * scale)),
                 _ => field.hips,
             };
             let fast = if self.effort == Effort::Stand {
@@ -784,7 +803,21 @@ impl Control {
             } else {
                 over
             };
-            let away = (flat(middle - tree.center) * 2.4).clamp_length_max(0.6);
+            let mut away = (flat(middle - tree.center) * 2.4).clamp_length_max(0.6);
+            if lift.is_some() && !field.firm {
+                // Out of a current that does not let them stand, the way that the player wants.
+                // They go along with it on the way, as they cannot do both. Not before the neck
+                // is at the surface, or it rolls them over.
+                let way = V::new(p.wish[0], 0., p.wish[1]);
+                let neck = p.hip[1] + tree.link[Head as usize].joint.y - p.wet.top;
+                let share = smooth(neck / (0.1 * scale) + 1.5) * (way.length() / 0.2).min(1.);
+                let along = V::new(p.wet.flow[0], 0., p.wet.flow[1]).normalize_or_zero();
+                let to = way.normalize_or_zero();
+                // The boots come after, so what pulls back over them would hold them here.
+                away -= share * to * away.dot(to).min(0.);
+                away += share * along * velocity.dot(along).max(0.);
+                away += share * way.clamp_length_max(how.creeps);
+            }
             let force = V::new(
                 (away.x - velocity.x) * 6. * tree.mass,
                 how.eases * left + (rise - velocity.y) * 12. * tree.mass,

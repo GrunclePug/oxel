@@ -750,10 +750,11 @@ mod tests {
     #[test]
     fn the_picture_of_the_ground_has_the_same_colours() {
         let shader = include_str!("../../oxel-ground-render/shaders/natural/ground.wgsl");
+        let scans = include_str!("../../oxel-ground-render/shaders/natural/scans.wgsl");
         let frame = include_str!("../../oxel-ground-render/shaders/frame.wgsl");
         let named = |name: &str| -> [f32; 3] {
             let start = format!("const {name}=vec3f(");
-            let (_, rest) = [shader, frame]
+            let (_, rest) = [shader, scans, frame]
                 .iter()
                 .find_map(|text| text.split_once(&start))
                 .expect(name);

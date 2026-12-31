@@ -407,17 +407,21 @@ impl Basin {
                 )
             })
             .collect();
-        // The level of the open water around it. Deep water counts for more: a film on a
-        // yard is no part of the lake that the wall before it stands in.
+        // The level of the open water around it. A layer that is thin beside the deepest of it
+        // counts for less: a film on a yard is no part of the lake that the wall before it
+        // stands in. What runs down a dam under a raft is all there is.
         let film = self.motion.water_film;
         let open = |s: &&Spot| s.held == 0. && s.pool.others == 0. && s.pool.depth > film;
-        let around = spots.iter().map(|&i| &self.spots[i as usize]).filter(open);
-        let (sum, waves, all) = around.fold((0., 0., 0.), |(sum, waves, all), s| {
+        let around = || spots.iter().map(|&i| &self.spots[i as usize]).filter(open);
+        let deepest = around().fold(0., |deep: f64, s| deep.max(s.pool.depth));
+        let thin = self.motion.thin_water * deepest;
+        let (sum, waves, all) = around().fold((0., 0., 0.), |(sum, waves, all), s| {
             let depth = s.pool.depth;
+            let counts = (depth / thin).min(1.);
             (
-                sum + depth * (s.pool.bed + depth - s.passes.height),
-                waves + depth * s.passes.height,
-                all + depth,
+                sum + counts * (s.pool.bed + depth - s.passes.height),
+                waves + counts * s.passes.height,
+                all + counts,
             )
         });
         let [mean, passes] = if all > 0. {

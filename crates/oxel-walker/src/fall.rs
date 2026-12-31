@@ -501,6 +501,7 @@ impl Person {
             && self.feet.iter().all(|f| self.hip[1] - f.at[1] > tall)
             && (v - V::from(self.carried)).length() < 0.9
             && m[0].w.length() < 1.25
+            && self.finds_footing(ground, self.gets_up.dares)
         {
             self.yaw = fall.control.yaw;
             let root_speed = self.velocity.into();

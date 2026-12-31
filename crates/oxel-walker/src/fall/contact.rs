@@ -577,6 +577,83 @@ mod tests {
     use super::*;
     use glam::DQuat as Rot;
 
+    /// What holds the hips goes onto the ground and onto a deck by the load on each, with the
+    /// whole moment. It changes nothing about how fast a limb slips.
+    #[test]
+    fn a_deck_and_the_ground_share_what_holds_the_hips() {
+        #[derive(Default)]
+        struct Flat(Vec<Contact>);
+        impl Ground for Flat {
+            fn sample(&self, _: f64, _: f64) -> oxel_systems::ground::Surface {
+                Default::default()
+            }
+            fn apply(&mut self, c: Contact) {
+                self.0.push(c);
+            }
+        }
+        let mut p = Person::new(Location::ZERO, 0.);
+        let prone = Rot::from_rotation_x(std::f64::consts::FRAC_PI_2).to_array();
+        p.release(
+            Location::new(0., 0.12, 0.),
+            0.,
+            [0.8, 0., 0.],
+            prone,
+            [0.; 3],
+        );
+        p.rebase(Location::ZERO);
+        p.decks.push(crate::Deck {
+            boxes: vec![[[-2., -0.2, 0.3], [2., 0.01, 2.]]],
+            ..crate::Deck::default()
+        });
+        let body = p.fall.as_ref().expect("released").body.clone();
+        let tree = body.tree(&p);
+        let motion = tree.motion(V::from(p.velocity), &body.spin);
+        let (solve, h) = (Factor::new(&tree), 1. / 240.);
+        let mut all = Contacts::gather(&p, &Flat::default(), &body, &tree, &solve, &motion, 0., h);
+        let first = |deck: bool| {
+            all.touches
+                .iter()
+                .position(|c| match c.other.other {
+                    Other::Ground => !deck && c.at.z < 0.2,
+                    Other::Deck(_) => deck && c.other.normal.y > 0.9,
+                    Other::Limb(_) => false,
+                })
+                .expect("they lie on both")
+        };
+        let bears = [(first(false), 3.), (first(true), 1.)];
+        for (i, load) in bears {
+            all.touches[i].impulse = all.touches[i].other.normal * load;
+        }
+        all.apply(&mut p, &body, &motion, 0.);
+        let [mark] = &p.printed[..] else {
+            panic!("one limb bears on the ground")
+        };
+        let (before, slips) = (
+            mark.c,
+            mark.c.slip_speed.hypot(mark.c.lateral_speed) / mark.slid,
+        );
+        assert!((slips - 0.8).abs() < 1e-9, "{slips} m/s");
+        p.decks[0].take();
+
+        let (impulse, twist) = (V::new(2., 40., -3.), V::new(1., -2., 3.));
+        assert!(all.share(&mut p, impulse, twist, 0.));
+        let after = p.printed[0].c;
+        let ground = V::from(after.impulse) - V::from(before.impulse);
+        let turn = V::from(after.moment) - V::from(before.moment);
+        let [deck, deck_turn] = p.decks[0].take().map(V::from);
+        assert!(ground.distance(-0.75 * impulse) < 1e-9, "{ground}");
+        assert!(deck.distance(-0.25 * impulse) < 1e-9, "{deck}");
+        // The deck stands at the origin.
+        let moment = V::from(after.point).cross(ground) + turn + deck_turn;
+        let want = -V::from(p.hip).cross(impulse) - twist;
+        assert!(moment.distance(want) < 1e-9, "{moment} instead of {want}");
+
+        let mut floor = Flat::default();
+        press(&mut p.printed, &mut floor, h);
+        let got = floor.0[0].slip_speed.hypot(floor.0[0].lateral_speed);
+        assert!((got - slips).abs() < 1e-9, "{got} m/s after sharing");
+    }
+
     /// Thin snow over deep mud bears like snow, and at its bottom a limb stops as a boot does.
     /// It used to go on through the mud with the strength of the snow.
     #[test]

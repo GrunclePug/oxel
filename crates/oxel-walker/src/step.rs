@@ -1786,16 +1786,36 @@ impl Person {
     pub(crate) fn around(&self) -> (Vec3, Vec3, f64) {
         self.forces(self.velocity)
     }
+    /// Whether whoever gets onto their feet here stays on them: the water neither pushes the
+    /// boots along nor tips them, as in [`Self::legs`]. `share` is how much of that is enough.
+    pub(crate) fn finds_footing(&self, ground: &dyn Ground, share: f64) -> bool {
+        if self.wet.depth <= 0. {
+            return true;
+        }
+        let (_, wade, wet) = self.forces_at(self.carried, self.wet.depth.min(1.78));
+        let g = self.gravity;
+        let all = self.mass() * g;
+        let lifted = water::lift_with(self.build.mass, water::sunk(wet), g, &self.water_body);
+        let weight = (all - lifted).max(0.15 * all);
+        let [x, _, z] = self.hip;
+        let push = norm(wade);
+        push <= share * footing::grip(ground, x, z, weight, 0.)
+            && 0.5 * wet * push <= share * self.habit.catch * weight
+    }
     /// The same for somebody who moves with `velocity`.
     fn forces(&self, velocity: Vec3) -> (Vec3, Vec3, f64) {
-        let w = sub(self.wind, velocity);
-        let w = [w[0], 0., w[2]];
-        let blow = scale(w, 0.5 * self.air * 0.60 * norm(w));
         let level = if self.wet.depth > 0. {
             (self.wet.top - self.hip[1] + STAND).clamp(0., 1.78)
         } else {
             0.
         };
+        self.forces_at(velocity, level)
+    }
+    /// The same for somebody upright in water up to this level.
+    fn forces_at(&self, velocity: Vec3, level: f64) -> (Vec3, Vec3, f64) {
+        let w = sub(self.wind, velocity);
+        let w = [w[0], 0., w[2]];
+        let blow = scale(w, 0.5 * self.air * 0.60 * norm(w));
         if level <= 0. {
             return (blow, [0.; 3], 0.);
         }
