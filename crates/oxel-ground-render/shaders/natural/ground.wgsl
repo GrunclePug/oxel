@@ -917,8 +917,9 @@ fn style_ground(g:Ground)->Material {
     return m;
 }
 /// Single-patch scanned soil for submerged beds: keeps real mineral scan colour,
-/// broad blotches, normals and cavity shading without `nat_trace` parallax, tyre prints,
-/// tile-seam double-sampling, or second-mineral scans.
+/// broad blotches, normals and cavity shading without `nat_trace` parallax or tyre
+/// prints. Takes a single scan where one mineral clearly dominates and blends
+/// symmetrically across 2-, 3-, and 4-way mineral ties.
 fn nat_bed_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     let mix_w=1.-smoothstep(0.,1.,g.pixel*6.);
     var share=g.mineral;
@@ -928,24 +929,34 @@ fn nat_bed_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
         share=g.mineral*exp(vec4f(0.8*a+0.6*b,0.7*d.n-0.5*b,-0.7*a+0.5*d.n,-0.9*b-0.5*d.n)*mix_w);
     }
     share/=max(1e-6,dot(share,vec4f(1.)));
-    var more=0;
-    for(var i=1;i<4;i++) { if share[i]>share[more] { more=i; } }
-    let one=nat_scan(more);
+    let lead=max(max(share.x,share.y),max(share.z,share.w));
+    let near=smoothstep(vec4f(lead-0.2),vec4f(lead),share);
+    let w=near/max(1e-6,dot(near,vec4f(1.)));
     let axes=nat_axes(g.n);
+    let q=fine(label);
     let flat=(1.-0.6*g.packed)*(1.-0.35*g.wet)*frame.picture.ground_height_of_lumps;
-    let top=nat_scan_on(more,axes,fine(label),g.dx,g.dy,NatPatch(vec2f(0.),vec2f(0.),0.));
+    var ratio=vec3f(0.);
+    var slope=vec3f(0.);
+    var scan_rough=0.;
+    for(var i=0;i<4;i++) {
+        let wi=w[i];
+        if wi>0. {
+            let top=nat_scan_on(i,axes,q,g.dx,g.dy,NatPatch(vec2f(0.),vec2f(0.),0.));
+            ratio+=wi*top.ratio*nat_broad(i,axes,label,g.dx,g.dy);
+            slope+=wi*top.slope;
+            scan_rough+=wi*nat_scan(i).rough;
+        }
+    }
     let mean=share.x*MINERAL_STONE+share.y*MINERAL_SAND+share.z*MINERAL_DIRT+share.w*MINERAL_MUD;
-    let broad=nat_broad(more,axes,label,g.dx,g.dy);
     let patchy=noise_at(label,5,vec3f(9.)).w;
-    let stone=select(0.,1.,more==NAT_GRAVEL);
     let polish=clamp(0.35*g.packed,0.,1.);
-    let color=top.ratio*mean*broad*(1.+0.05*patchy+0.05*d.n)*(1.-0.2*polish);
+    let color=ratio*mean*(1.+0.05*patchy+0.05*d.n)*(1.-0.2*polish);
     let calm=1.-0.65*g.packed;
     let kept=(1.-0.45*g.packed)*frame.picture.ground_height_of_lumps;
-    let out_slope=top.slope*kept+d.slope*nat_grain_relief(share)*calm;
-    let out_open=(1.-0.12*one.rough)*clamp(1.+0.09*min(0.,d.n),0.7,1.);
-    let out_sun=nat_shade(one.rough*flat);
-    return NatLayer(color,mix(0.94-0.14*polish,0.78,stone),out_slope,out_open,out_sun,0.);
+    let out_slope=slope*kept+d.slope*nat_grain_relief(share)*calm;
+    let out_open=(1.-0.12*scan_rough)*clamp(1.+0.09*min(0.,d.n),0.7,1.);
+    let out_sun=nat_shade(scan_rough*flat);
+    return NatLayer(color,mix(0.94-0.14*polish,0.78,w.x),out_slope,out_open,out_sun,0.);
 }
 /// Underwater bed material for refracted rays (`bed_at_wide`): preserves real scanned
 /// rock, asphalt and soil colour, normals and cavity shading without parallax relief

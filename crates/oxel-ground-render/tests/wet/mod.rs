@@ -1622,6 +1622,111 @@ fn a_submerged_bed_keeps_rock_and_soil_texture_through_clear_water() {
     }
 }
 
+/// Across 2-way, 3-way, 3-way runner-up, and 4-way mineral share ties, `style_bed`
+/// must vary continuously in colour, roughness, surface normal, and cavity/sun
+/// shading rather than hard-switching scans at equal adjusted shares.
+#[test]
+fn style_bed_blends_minerals_smoothly_across_ties() {
+    let mut stage = pool(1.);
+    let camera = view(1.2, 4.0);
+    let style = Style {
+        water: "fn style_water(w:Water)->vec3f {
+            let t=w.uv.x;
+            let row=clamp(i32(floor(w.uv.y*12.)),0,11);
+            let band=row/3;
+            let out=row%3;
+            var mineral=vec4f(0.);
+            var pixel=0.2;
+            if band==0 {
+                // 2-way gravel-to-sand sweep crossing the noise-adjusted tie at label (0.1, 0, 0.1).
+                mineral=vec4f(0.01+0.98*t,0.99-0.98*t,0.,0.);
+                pixel=0.002;
+            } else if band==1 {
+                // 3-way tie sweep across gravel, sand and dirt (exact adjusted tie at t=0.5).
+                let d=0.40*(t-0.5);
+                mineral=vec4f(1./3.+d,1./3.-0.5*d,1./3.-0.5*d,0.);
+            } else if band==2 {
+                // 3-way runner-up swap: sand and dirt cross while gravel leads within the blend window.
+                let d=0.36*(t-0.5);
+                mineral=vec4f(0.38,0.31+d,0.31-d,0.);
+            } else {
+                // 4-way tie sweep across gravel, sand, dirt and mud (exact adjusted tie at t=0.5).
+                let d=0.36*(t-0.5);
+                mineral=vec4f(0.25+d,0.25-d/3.,0.25-d/3.,0.25-d/3.);
+            }
+            var g:Ground;
+            g.p=vec3f(0.1,0.,0.1);
+            g.n=vec3f(0.,1.,0.);
+            g.range=4.;
+            g.view=vec3f(0.,1.,0.);
+            g.spacing=CELL;
+            g.label=g.p;
+            g.snow_label=g.p;
+            g.mineral=mineral;
+            g.soil=1.;
+            g.dx=vec3f(0.002,0.,0.);
+            g.dy=vec3f(0.,0.,0.002);
+            g.pixel=pixel;
+            g.label_fit=1.;
+            g.snow_fit=1.;
+            let m=style_bed(g);
+            if out==0 { return m.albedo; }
+            if out==1 { return vec3f(m.roughness,0.5+0.5*m.n.x,m.open*m.sun); }
+            return vec3f(0.5+0.5*m.n.z,m.open,m.sun);
+        }"
+        .into(),
+        ..chart_style()
+    };
+    let mut solids = Solids::default();
+    stage
+        .renderer
+        .set_style(&stage.gpu, style, &mut solids)
+        .unwrap();
+    let (img, _) = draw_settings(&mut stage, &camera, SIZE, Settings::default(), &mut solids);
+
+    let bands = ["2way_gravel_sand", "3way_tie", "3way_runner_up", "4way_tie"];
+    let passes = [
+        ("albedo", 0.01),
+        ("rough_normal_cavity", 0.12),
+        ("normal_z_cavity_sun", 0.005),
+    ];
+    let mut failures = Vec::new();
+    for (b_idx, band) in bands.iter().enumerate() {
+        for (p_idx, (pass, min_span_2way)) in passes.iter().enumerate() {
+            let row = (b_idx * 3 + p_idx) as u32;
+            let y = (row * 2 + 1) * SIZE[1] / 24;
+            let mut max_jump = [0.0f64; 3];
+            let mut lo = [1.0f64; 3];
+            let mut hi = [0.0f64; 3];
+            for x in 20..(SIZE[0] - 21) {
+                let a = img.get_pixel(x, y).0.map(linear);
+                let b = img.get_pixel(x + 1, y).0.map(linear);
+                for c in 0..3 {
+                    max_jump[c] = max_jump[c].max((b[c] - a[c]).abs());
+                    lo[c] = lo[c].min(a[c]);
+                    hi[c] = hi[c].max(a[c]);
+                }
+            }
+            let worst = max_jump[0].max(max_jump[1]).max(max_jump[2]);
+            let span = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]);
+            println!(
+                "style_bed {pass:20} {band:18}: max_step={max_jump:.4?} worst={worst:.4} span={span:.4}"
+            );
+            if *band == "2way_gravel_sand" && span < *min_span_2way {
+                failures.push(format!(
+                    "style_bed {pass} {band}: expected material transition span >= {min_span_2way}, got {span:.4}"
+                ));
+            }
+            if worst >= 0.025 {
+                failures.push(format!(
+                    "style_bed {pass} {band}: discontinuous step across mineral tie: max_step={max_jump:.4?} (worst={worst:.4})"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// A depth gather can round to the adjacent block before the
 /// projected coordinate crosses a texel centre. Even very close to the
 /// centre the interpolated depths must stay on the plane of the bed.
