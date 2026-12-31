@@ -3900,6 +3900,78 @@ mod switches {
         assert_eq!(HalfMirrors::layout([17, 2], &limits), None);
     }
 
+    /// Another look lays all of the ground again, and so did a skipped picture of a mesh. That
+    /// is more than one picture has time for. Maps took over from the rays meanwhile, and the
+    /// whole picture flashed.
+    #[test]
+    fn the_light_does_not_jump_while_all_of_the_ground_is_laid_again() {
+        let gpu = Gpu::new(&Instance::default(), None).expect("a graphics driver");
+        let info = gpu.adapter.get_info();
+        if !gpu.rays || info.driver == "llvmpipe" {
+            return;
+        }
+        let size = [96, 54];
+        let target = offscreen(&gpu.device, size);
+        let format = target.format();
+        let (style, sun) = (Style::natural(), Sun::default());
+        let mut renderer = Renderer::new(&gpu, size, format, style, sun, None).unwrap();
+        let mut world = Domain::new_empty(|_: [f64; 2]| Column::default());
+        world.set_weather(0., 15., false);
+        let mut mesh = Mesh::default();
+        world.mesh(Location::ZERO, 8000., 3, &mut mesh);
+        // High enough to see most of it.
+        let orbit = camera::Orbit {
+            range: 9000.,
+            pitch: 1.2,
+            ..Default::default()
+        };
+        let lens = orbit.lens(mesh.anchor, size, 0.);
+        let most = oxel_path::Settings::default().patches;
+        let mut first = None;
+        for picture in 0..30 {
+            if picture > 0 && picture % 10 == 0 {
+                renderer.rays.as_mut().expect("rays").forget();
+            }
+            let settings = Settings {
+                rays: true,
+                picture: Picture {
+                    bounce: 1,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let scene = Scene {
+                mesh: &mesh,
+                particles: &[],
+                imprints: None,
+                foam: &[],
+                swell: None,
+                wakes: &[],
+                churns: &[],
+                flames: &[],
+                globe: None,
+                lens: &lens,
+                settings,
+            };
+            let mut cmd = gpu.device.create_command_encoder(&Default::default());
+            let view = target.create_view(&Default::default());
+            renderer.draw(&gpu, &mut cmd, &view, scene, &mut ());
+            gpu.queue.submit([cmd.finish()]);
+            gpu.wait().unwrap();
+            let rays = renderer.rays.as_ref().expect("rays");
+            if rays.complete {
+                first.get_or_insert(picture);
+            }
+            assert_eq!(rays.complete, first.is_some(), "picture {picture}");
+            // No piece keeps an old shape for long.
+            let late = rays.late();
+            assert!(late <= mesh.pieces.len().div_ceil(most) as u32, "{late}");
+        }
+        assert!(mesh.pieces.len() > most, "{} pieces", mesh.pieces.len());
+        let first = first.expect("complete at some time");
+        assert!((1..10).contains(&first), "complete in picture {first}");
+    }
+
     #[test]
     fn disabled_effects_release_their_maps_and_passes() {
         let gpu = Gpu::new(&Instance::default(), None).expect("a graphics driver");
