@@ -189,6 +189,9 @@ pub trait Craft: Send {
     /// Put it at rest above, on or in whatever is there. `heading` runs from +Z
     /// towards +X, in radians.
     fn place(&mut self, world: &mut Domain, at: Location, heading: f64);
+    /// Tilt one that has just been placed: over to its left, then nose down, rad. It hangs
+    /// so many metres higher and falls from there. `bars` is how far a handlebar is turned.
+    fn lay(&mut self, _tilt: [f64; 2], _above: f64, _bars: f64) {}
     /// Set it upright where it is.
     fn recover(&mut self, world: &mut Domain, at: Location, heading: f64) {
         self.place(world, at, heading);

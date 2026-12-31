@@ -360,6 +360,17 @@ impl Craft for Rolls {
         self.placed += 1;
         self.parking.wake();
     }
+    fn lay(&mut self, [lean, nose]: [f64; 2], above: f64, bars: f64) {
+        use glam::DQuat;
+        let tilt = DQuat::from_rotation_z(-lean) * DQuat::from_rotation_x(nose);
+        self.with.position[1] += above;
+        self.with.wheels[0].steer = bars;
+        self.with.orientation = (DQuat::from_array(self.with.orientation) * tilt).to_array();
+        self.with.sync_wheels();
+        // It was dropped, nobody parked it.
+        self.settled = true;
+        self.with.power.stop();
+    }
     fn recover(&mut self, world: &mut Domain, _: Location, heading: f64) {
         if self.with.needs_lift() {
             return;

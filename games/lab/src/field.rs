@@ -204,6 +204,15 @@ pub enum Command {
     /// Get into this craft. One that is not in the world yet is put beside the
     /// one the player leaves.
     Enter(&'static Card),
+    /// Put a craft down in any attitude, for a replay. See [`Craft::lay`].
+    Lay {
+        card: &'static Card,
+        at: Location,
+        heading: f64,
+        tilt: [f64; 2],
+        above: f64,
+        bars: f64,
+    },
     Reset(&'static Map, &'static Site),
     /// The player confirmed this particular place, even if travel is in flight.
     Fresh(&'static Map, &'static Site),
@@ -1387,6 +1396,18 @@ impl Field {
                 if self.report.site.show.is_none() {
                     self.enter(card);
                 }
+            }
+            Command::Lay { .. } if self.link.is_some() => {}
+            Command::Lay {
+                card,
+                at,
+                heading,
+                tilt,
+                above,
+                bars,
+            } => {
+                let i = self.put(card, at, heading);
+                self.crafts[i].1.lay(tilt, above, bars);
             }
             Command::Reset(map, site) => self.reset(map, site),
             Command::Fresh(map, site) => {

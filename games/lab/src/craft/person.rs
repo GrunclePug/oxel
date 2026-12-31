@@ -202,6 +202,18 @@ impl Craft for Walk {
         self.rigging = None;
         self.placed += 1;
     }
+    fn lay(&mut self, [lean, nose]: [f64; 2], above: f64, _: f64) {
+        if [lean, nose] == [0.; 2] {
+            return;
+        }
+        let yaw = self.who.yaw();
+        let turn = DQuat::from_rotation_y(yaw)
+            * DQuat::from_rotation_z(-lean)
+            * DQuat::from_rotation_x(nose);
+        let at = self.who.at().translated([0., above, 0.]);
+        self.who
+            .release(at, yaw, [0.; 3], turn.to_array(), [0.; 3]);
+    }
     fn steer(&mut self, helm: Option<&Helm>, dt: f64) {
         self.who.run_button(
             helm.is_some_and(|h| h.held.has(Key::ShiftLeft)),

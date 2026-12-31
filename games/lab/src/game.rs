@@ -851,6 +851,17 @@ impl Game {
             }
         }
         let d = &mut self.desk;
+        for lay in e.lay.iter().flatten() {
+            let [x, z] = lay.at;
+            field.command(vec![Command::Lay {
+                card: options::craft(&lay.craft)?,
+                at: at([x, 0., z]),
+                heading: lay.heading,
+                tilt: lay.tilt,
+                above: lay.above,
+                bars: lay.bars,
+            }]);
+        }
         if let Some(key) = &e.craft {
             field.command(vec![Command::Enter(options::craft(key)?)]);
         }
