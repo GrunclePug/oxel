@@ -319,6 +319,8 @@ struct Plan {
     speeds: Vec<u16>,
     /// Whether those differ.
     mixed: bool,
+    /// Whether splitters end at what stands beside them in this step.
+    beside: bool,
     /// How far each lane is in this step.
     turns: Vec<Turn>,
     /// The lanes that wait, each for the one after it.
@@ -797,9 +799,22 @@ impl<T: Copy + PartialEq> Belts<T> {
     ///
     /// Where a belt leads to no other lane, `into` is asked every tick about what
     /// waits at its end, with the tile it leads to and the way it goes. If it
-    /// says yes, the thing leaves the belt. It is never asked about a splitter.
-    pub fn step(&mut self, speeds: &[u16], mut into: impl FnMut(TilePos, Way, &T) -> bool) {
+    /// says yes, the thing leaves the belt. It is never asked about a splitter: see
+    /// [`step_beside`](Self::step_beside).
+    pub fn step(&mut self, speeds: &[u16], into: impl FnMut(TilePos, Way, &T) -> bool) {
+        self.go(speeds, false, into);
+    }
+
+    /// The same as [`step`](Self::step), but splitters end at what stands beside them,
+    /// too. For each side without a belt, `into` is asked when that gets its turn, as the
+    /// [`Side`] says, but never for the one that the thing came from.
+    pub fn step_beside(&mut self, speeds: &[u16], into: impl FnMut(TilePos, Way, &T) -> bool) {
+        self.go(speeds, true, into);
+    }
+
+    fn go(&mut self, speeds: &[u16], beside: bool, mut into: impl FnMut(TilePos, Way, &T) -> bool) {
         let mut plan = self.plan.take().unwrap_or_else(|| self.plan());
+        plan.beside = beside;
         let of = |grade: &u8| speeds.get(usize::from(*grade)).or(speeds.last());
         for (speed, grades) in plan.speeds.iter_mut().zip(&plan.paces) {
             let fastest = grades.iter().filter_map(of).max();
@@ -823,7 +838,7 @@ impl<T: Copy + PartialEq> Belts<T> {
                 }
                 plan.stack.pop();
                 let onto = if self.lanes[i].1.splits {
-                    self.share(&plan, i)
+                    self.share(&plan, i, &mut into)
                 } else {
                     self.carry(&plan, i, &mut into)
                 };
@@ -863,7 +878,12 @@ impl<T: Copy + PartialEq> Belts<T> {
     }
 
     /// Moves what is on a splitter. Returns the lane it went onto, if it did.
-    fn share(&mut self, plan: &Plan, i: usize) -> Option<usize> {
+    fn share(
+        &mut self,
+        plan: &Plan,
+        i: usize,
+        into: &mut impl FnMut(TilePos, Way, &T) -> bool,
+    ) -> Option<usize> {
         let speed = plan.speed(i);
         let lane = &self.lanes[i].1;
         let (mut way, mut ride) = (lane.way, lane.ride?);
@@ -878,7 +898,7 @@ impl<T: Copy + PartialEq> Belts<T> {
             if left == 0 {
                 return None;
             }
-            way = self.choose(plan, i)?;
+            way = self.choose(plan, i, into)?;
             let rank = |way: Way| self.rank(plan, i, ride.item, way);
             let alike = Way::ALL.map(|other| rank(other) == rank(way));
             let lane = &mut self.lanes[i].1;
@@ -891,13 +911,20 @@ impl<T: Copy + PartialEq> Belts<T> {
                 lane.turns.remove(0);
             }
         }
-        self.lanes[i].1.ride = Some(ride);
-        let k = plan.links[i].outs[way as usize]?;
-        self.advance(plan, i, k, true, left)
+        // What no belt takes is gone already.
+        let k = plan.links[i].outs[way as usize];
+        self.lanes[i].1.ride = k.map(|_| ride);
+        self.advance(plan, i, k?, true, left)
     }
 
-    /// The way that what is in the middle of splitter `i` goes now, if it can.
-    fn choose(&self, plan: &Plan, i: usize) -> Option<Way> {
+    /// The way that what is in the middle of splitter `i` goes now, if it can. If there
+    /// is no belt that way, `into` has taken it.
+    fn choose(
+        &self,
+        plan: &Plan,
+        i: usize,
+        into: &mut impl FnMut(TilePos, Way, &T) -> bool,
+    ) -> Option<Way> {
         let lane = &self.lanes[i].1;
         let ride = lane.ride.as_ref()?;
         let ranks = Way::ALL.map(|way| self.rank(plan, i, ride.item, way));
@@ -911,6 +938,10 @@ impl<T: Copy + PartialEq> Belts<T> {
                 !back && !slow && ahead.ride.as_ref().is_some_and(|ride| ride.went > 0)
             })
         };
+        let mut leaves = |way: Way| {
+            let to = way.after(self.lanes[i].0);
+            plan.beside && way != ride.from.back() && !self.has(to) && into(to, way, &ride.item)
+        };
         for rank in Rank::ALL {
             let of = |way: &Way| ranks[*way as usize] == Some(rank);
             // After the side of this rank that had the last of them, or else after the
@@ -921,7 +952,7 @@ impl<T: Copy + PartialEq> Belts<T> {
             let last = turns.find(|(_, way)| of(way)).or(latest);
             let after = last.map_or(lane.way, |(_, way)| *way).others();
             let mut ways = after.into_iter().filter(of);
-            let open = ways.clone().find(|way| self.opens(plan, i, *way));
+            let open = (ways.clone()).find(|way| self.opens(plan, i, *way) || leaves(*way));
             if open.is_some() || ways.any(|way| moves(&way)) {
                 return open;
             }
@@ -1241,6 +1272,7 @@ impl<T: Copy + PartialEq> Belts<T> {
             speeds: vec![0; paces.len()],
             paces,
             mixed: false,
+            beside: false,
             turns: vec![Turn::ToCome; links.len()],
             stack: Vec::new(),
             links,
@@ -2853,6 +2885,59 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_splitter_ends_at_what_stands_beside_it() {
+        // Something stands above the splitter and takes so many even items.
+        let feed = |sides: Option<[Side<u32>; 4]>, room: usize, on: bool| {
+            let mut belts = Belts::default();
+            for x in 0..if on { 6 } else { 3 } {
+                belts.lay(at(x, 1), Way::Right);
+            }
+            belts.split(at(2, 1));
+            if let Some(sides) = sides {
+                belts.set_sides(at(2, 1), sides);
+            }
+            let (mut put, mut above, mut along) = (0, Vec::new(), Vec::new());
+            for _ in 0..600 {
+                put += u32::from(belts.put(at(0, 1), put));
+                belts.step_beside(&[SPEED], |pos, way, &item| {
+                    assert_ne!(way, Way::Left, "never back");
+                    if pos == at(2, 0) && item % 2 == 0 && above.len() < room {
+                        above.push(item);
+                    } else if pos == at(6, 1) {
+                        along.push(item);
+                    } else {
+                        return false;
+                    }
+                    true
+                });
+            }
+            (above, along)
+        };
+        let evens = |to: u32| (0..to).step_by(2).collect::<Vec<_>>();
+        // Until that is full, both ways get their share, and then all of it goes on.
+        let (above, along) = feed(None, 5, true);
+        assert_eq!(above.len(), 5);
+        assert!(along.len() > 50 && above.iter().all(|item| !along.contains(item)));
+        // Nothing goes there if that side is shut, or for other things.
+        let side = |rank, only: &[u32]| {
+            let mut sides: [Side<u32>; 4] = Default::default();
+            sides[Way::Up as usize] = Side {
+                rank,
+                only: only.to_vec(),
+                keeps: false,
+            };
+            Some(sides)
+        };
+        assert_eq!(feed(side(Rank::Never, &[]), 5, true).0, []);
+        assert_eq!(feed(side(Rank::Even, &[4, 7]), 5, true).0, [4]);
+        // It can go before all others, or only take what they don't.
+        assert_eq!(feed(side(Rank::First, &[]), 5, true).0, evens(10));
+        assert_eq!(feed(side(Rank::Last, &[]), 5, true).0, []);
+        // With no other way out, the first thing that isn't taken holds up the rest.
+        assert_eq!(feed(None, 5, false), (vec![0], vec![]));
+    }
+
     /// Feeds belts and splitters laid at random. Nothing gets lost, jumps or goes
     /// back to the splitter it came from, and a copy loaded from a save goes on
     /// the same.
@@ -2905,12 +2990,20 @@ mod tests {
                     copy = ron::from_str(&ron::to_string(&belts).unwrap()).unwrap();
                 }
                 let before = spots(&belts, 1.0);
-                belts.step(&speeds, |pos, _, _| {
+                // In some of them the splitters end at what stands beside them.
+                let mut into = |pos, _, _: &u32| {
                     let takes = dice(4, pos, 3) > 0;
                     gone += usize::from(takes);
                     takes
-                });
-                copy.step(&speeds, |pos, _, _| dice(4, pos, 3) > 0);
+                };
+                let same = |pos, _, _: &u32| dice(4, pos, 3) > 0;
+                if seed % 4 < 2 {
+                    belts.step(&speeds, &mut into);
+                    copy.step(&speeds, same);
+                } else {
+                    belts.step_beside(&speeds, &mut into);
+                    copy.step_beside(&speeds, same);
+                }
                 assert_eq!(copy, belts, "{seed} {tick}");
                 if mixed {
                     in_a_row(&belts, &from);
