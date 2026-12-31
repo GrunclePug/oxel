@@ -204,3 +204,123 @@ fn fine_contrast_of_the_ground_has_no_gap_at_a_middle_distance() {
     }
     assert!(faults.is_empty(), "{faults:#?}");
 }
+
+/// Level mud for the ratio below: as it was laid, packed, and under a flat sole as wide as
+/// the picture.
+fn trodden(stage: &mut Stage, how: &str) {
+    use oxel_ground::{Contact, Ground, Underside};
+    let mud = Column {
+        soil: [0.04, 0.06, 0.25, 0.65].map(|s| 0.8 * s),
+        moisture: 0.85,
+        compaction: if how == "packed" { 1. } else { 0. },
+        ..Column::default()
+    };
+    stage.world = Domain::new_empty(move |_: [f64; 2]| mud);
+    if how != "under soles" {
+        return;
+    }
+    let [length, width] = [0.9, 0.9];
+    let sole = Underside::block(length, width);
+    for at in
+        (-3..=3).flat_map(|x| (-3..=3).map(move |z| [0.88 * f64::from(x), 0.88 * f64::from(z)]))
+    {
+        let middle = Location::new(at[0], 0., at[1]);
+        stage
+            .world
+            .step_with(1. / 60., middle, |ground: &mut dyn Ground, origin, dt| {
+                let [x, _, z] = middle.relative_to(origin);
+                ground.apply_shape(
+                    Contact {
+                        wheel: Some(1),
+                        point: [x, ground.height(x, z) - 0.02, z],
+                        normal: [0., 1., 0.],
+                        forward: [0., 0., 1.],
+                        impulse: [0., -100. * dt, 0.],
+                        normal_load: 100.,
+                        pressure: 100. / (length * width),
+                        length,
+                        width,
+                        dt,
+                        ..Default::default()
+                    },
+                    &sole,
+                );
+            });
+    }
+    stage.world.step_empty(1. / 60., Location::ZERO);
+}
+
+/// The median over small squares of what is one to three pixels wide, around the middle of
+/// the picture. The rims between two soles do not count that way.
+fn middling(image: &image::RgbaImage) -> f64 {
+    let [w, h] = [image.width() as usize, image.height() as usize];
+    let light: Vec<f32> = image.pixels().map(|p| linear(p[1]) as f32).collect();
+    let mean = blurred(&light, w, 12.);
+    let fine = blurred(&light, w, 0.6);
+    let wide = blurred(&light, w, 1.8);
+    const SIDE: usize = 12;
+    let mut squares = vec![];
+    for y in (h / 2 - 120..h / 2 + 120).step_by(SIDE) {
+        for x in (w / 2 - 120..w / 2 + 120).step_by(SIDE) {
+            let sum: f32 = (0..SIDE * SIDE)
+                .map(|k| {
+                    let i = (y + k / SIDE) * w + x + k % SIDE;
+                    ((fine[i] - wide[i]) / mean[i].max(1e-4)).powi(2)
+                })
+                .sum();
+            squares.push(f64::from(sum / (SIDE * SIDE) as f32).sqrt());
+        }
+    }
+    squares.sort_by(f64::total_cmp);
+    squares[squares.len() / 2]
+}
+
+/// Mud under a sole had 0.73 of the grain of the mud beside it at 4 m, and packed mud 0.79.
+#[test]
+fn pressed_ground_keeps_its_grain() {
+    let mut stage = Stage::new();
+    let style = Style {
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish: QUARTER.into(),
+        ..Style::natural()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, style, &mut ())
+        .unwrap();
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            azimuth: 120.,
+            elevation: 24.,
+        },
+    );
+    let ranges = [2., 4., 6., 8., 12.];
+    let mut seen = |how: &str| {
+        trodden(&mut stage, how);
+        ranges.map(|range| {
+            let camera = Orbit {
+                pitch: 0.61,
+                range,
+                ..close()
+            };
+            let settings = Settings::default();
+            middling(&draw_settings(&mut stage, &camera, [960, 1080], settings, &mut ()).0)
+        })
+    };
+    let plain = seen("untouched");
+    let mut faults = vec![];
+    for how in ["packed", "under soles"] {
+        let pressed = seen(how);
+        for ((range, a), b) in ranges.into_iter().zip(plain).zip(pressed) {
+            println!(
+                "{how:12} at {range:4} m: {b:.4} of {a:.4}, ratio {:.3}",
+                b / a
+            );
+            if b < 0.9 * a {
+                faults.push(format!("{how} at {range} m: {:.2}", b / a));
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
+}
