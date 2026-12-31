@@ -14,6 +14,15 @@ use oxel_walker::skeleton::Pose;
 use serde_json::{Value, json};
 use std::f64::consts::TAU;
 
+/// A wheel's contact planes and measured turn about its axle. Unwrapped
+/// radians distinguish a fast forward turn from a slow backward one.
+#[derive(Clone, Copy, Debug)]
+pub struct Tread {
+    pub part: usize,
+    pub press: WheelPress,
+    pub spin: f64,
+}
+
 /// How somebody sits in it.
 #[derive(Clone, Copy)]
 pub enum Sits {
@@ -404,6 +413,10 @@ impl Rig {
         &'a self,
         v: &'a Vehicle,
     ) -> impl Iterator<Item = (usize, WheelPress)> + 'a {
+        self.treads(v).map(|t| (t.part, t.press))
+    }
+    /// Supports and wheel rotation, in the same order as [`Self::parts`].
+    pub fn treads<'a>(&'a self, v: &'a Vehicle) -> impl Iterator<Item = Tread> + 'a {
         self.rolling().map(|(part, i)| {
             let w = &v.wheels[i];
             let rim = w.mount.tyre.rim;
@@ -423,7 +436,11 @@ impl Rig {
                     [0.; 4]
                 }
             });
-            (part, WheelPress::new(pair))
+            Tread {
+                part,
+                press: WheelPress::new(pair),
+                spin: w.spin,
+            }
         })
     }
     /// Walk every drawn part in order and fold its coat load into body or wheel axes.
@@ -482,50 +499,7 @@ impl Rig {
             [find(left, else_at), find(&right, [2. * middle - x, y, z])]
         };
         match sits {
-            Sits::Astride => {
-                let [lean, _] = v.lean();
-                let held = |p: DVec3| self.now(v, Shows { manned: true }, On::Steers(0), p).0;
-                let turn = DQuat::from_axis_angle(vec(v.wheels[0].mount.kingpin), steer);
-                let mut feet = pair("peg_left", [0.24, -0.49, -0.09], 0.);
-                let out = v.feet();
-                for (i, goal) in v.feels.soles.into_iter().enumerate() {
-                    if let Some(sole) = goal {
-                        feet[i] = feet[i].lerp(vec(sole), out[i]);
-                    }
-                }
-                let shift = v.stance.as_deref().map_or(0., |s| s.shift);
-                let size = v.stance.as_deref().map_or(1., |s| s.person.scale());
-                let [across, rise, ahead] =
-                    v.stance.as_deref().map_or([0.; 3], |s| s.rider_offset());
-                let speed = v.speed();
-                // The hands follow the real bar, even for the brief press
-                // away from the bend. The eyes and shoulders lead into it.
-                let lead = v.feels.aims;
-                let free = (1. - steer.abs() / v.build.steering.lock).max(0.);
-                seat::Seat {
-                    hips: find("seat", oxel_vehicle::fleet::MOTORCYCLE_SEAT)
-                        + DVec3::new(shift, rise, ahead),
-                    // They duck from the wind, keep their head up in a bend, and follow
-                    // bars that they turn far, or one of them would be out of reach.
-                    // When sliding a hip off the saddle at a stop, counter-lean the
-                    // shoulders back over the bars so both hands stay on the grips.
-                    leans: [
-                        0.22 + 0.012 * speed.min(40.)
-                            + 0.55 * steer.abs()
-                            + (1. - size).max(0.) * 1.6,
-                        // The measured weight shift includes the hips. Keep the
-                        // remaining upper-body reach within the span of the bars.
-                        0.04 * free * lead - 0.2 * steer + (across - shift) / (0.22 * size),
-                    ],
-                    hands: pair("grip_left", [0.4, 0.27, 0.3], 0.).map(held),
-                    palms: [turn * -DVec3::Y; 2],
-                    feet,
-                    toes: [0.; 2],
-                    gaze: DQuat::from_rotation_z(0.6 * lean)
-                        * DQuat::from_rotation_y(0.4 * lead + 0.3 * lean)
-                        * DVec3::Z,
-                }
-            }
+            Sits::Astride => oxel_walker::motorcycle::astride(v),
             Sits::Inside => {
                 let hub = find("steering_wheel", [0.35, 0.35, 0.45]);
                 let axis = self.links.iter().find_map(|l| l.helm);
@@ -902,6 +876,35 @@ mod tests {
                     }
                     previous = now;
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn the_host_and_the_drawn_motorcycle_share_seat_bars_and_pegs() {
+        let kind = &crate::MOTORCYCLE;
+        let rig = kind.rig();
+        let mut v = Vehicle::new(kind.build());
+        let walking = oxel_walker::Person::new(oxel_ground::Location::ZERO, 0.);
+        assert!((v.mass() - 204. - walking.mass()).abs() < 1e-6);
+        for steer in [-0.65, -0.2, 0., 0.2, 0.65] {
+            v.wheels[0].steer = steer;
+            for (n, (name, at)) in ["seat", "grip_left", "grip_right", "peg_left", "peg_right"]
+                .into_iter()
+                .zip(v.saddle())
+                .enumerate()
+            {
+                let marker = rig.find(name).expect("motorcycle attachment").joint;
+                let expected = if (1..=2).contains(&n) {
+                    rig.now(&v, Shows { manned: true }, On::Steers(0), marker).0
+                } else {
+                    marker
+                };
+                let error = expected.distance(vec(at));
+                assert!(
+                    error < 0.0001,
+                    "{name} at steer {steer} misses by {error} m"
+                );
             }
         }
     }

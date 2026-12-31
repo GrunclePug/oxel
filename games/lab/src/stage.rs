@@ -188,43 +188,53 @@ fn coat(
         .iter()
         .map(|c| (c, within))
         .chain(visitors.iter().map(|c| (c, None)))
-        .filter(|(craft, _)| !base_body || !craft.card.is_person());
-    let worn = all
-        .clone()
         .flat_map(|(craft, inside)| {
-            let hide_head = craft.card.is_person() && inside == Some(craft.card);
-            craft
+            let first = inside == Some(craft.card);
+            let main = craft
                 .coats
                 .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .enumerate()
-                .filter_map(move |(part, coated)| {
-                    (!(hide_head && part == crate::craft::coats::PERSON_HEAD))
-                        .then_some(coated.as_ref())
+                .filter(|_| !base_body || !craft.card.is_person())
+                .map(|parts| {
+                    (
+                        craft,
+                        parts,
+                        craft.coat_from.as_ref(),
+                        None,
+                        first && craft.card.is_person(),
+                    )
+                });
+            let rider = craft
+                .rider_coats
+                .as_deref()
+                .zip(craft.seated.first())
+                .filter(|_| !base_body)
+                .map(|(parts, pose)| (craft, parts, craft.rider_from.as_ref(), Some(pose), first));
+            main.into_iter().chain(rider)
+        });
+    let visible = |part, hidden| !(hidden && part == crate::craft::coats::PERSON_HEAD);
+    let worn =
+        all.clone()
+            .flat_map(|(_, parts, _, _, hide)| {
+                parts.iter().enumerate().filter_map(move |(part, coated)| {
+                    coated.as_ref().filter(|_| visible(part, hide))
                 })
-        })
-        .flatten()
-        .chain(tree_coats.iter().map(|t| &t.coated));
+            })
+            .chain(tree_coats.iter().map(|t| &t.coated));
     layers.retain(worn);
-    for (craft, within) in all {
-        let hide_head = craft.card.is_person() && within == Some(craft.card);
-        // Simulation contacts stay local to the segment. The picture follows the
-        // interpolated pose of the whole surface, including at a joint.
-        let body = craft
-            .person
-            .as_ref()
-            .filter(|_| craft.coats.is_some())
-            .map(|p| p.pose());
+    for (craft, coats, previous, seated, hide_head) in all {
+        // A rider and a pedestrian share a garment palette. A seat already
+        // has a complete pose. Solve a walking pose once for all segments.
+        let walking = craft.person.as_ref().map(|p| p.pose());
+        let body = seated.or(walking.as_ref());
         let mut worn = [0; oxel_walker::draw::SEGMENTS.len()];
         let mut count = 0;
-        for (part, coated) in craft.coats.iter().flat_map(|c| c.iter()).enumerate() {
-            if hide_head && part == crate::craft::coats::PERSON_HEAD {
+        for (part, coated) in coats.iter().enumerate() {
+            if !visible(part, hide_head) {
                 continue;
             }
             let Some(coated) = coated else { continue };
-            let sample = coated.sample(craft.coat_from.as_ref(), part);
-            if let Some(pose) = &body {
+            let sample = coated.sample(previous, part);
+            if let Some(pose) = body {
                 worn[count] =
                     layers.show(gpu, coated, sample, pose.place, DQuat::IDENTITY.to_array());
                 count += 1;
@@ -243,12 +253,13 @@ fn coat(
                 &worn[..count],
                 &oxel_coat_render::Pose {
                     bounds,
-                    joints: std::sync::Arc::new(oxel_walker::draw::coat_joints(&pose)),
+                    joints: std::sync::Arc::new(oxel_walker::draw::coat_joints(pose)),
                 },
             );
         }
-        if let Some(coats) = &craft.coats {
-            for &(part, load) in &craft.contacts {
+        if seated.is_none() {
+            for wheel in &craft.contacts {
+                let (part, load) = (wheel.part, wheel.press);
                 if let Some(Some(coated)) = coats.get(part) {
                     layers.press(coated, load);
                 }
@@ -299,7 +310,8 @@ impl Cast {
         self.solids.show(parts);
         self.lights.clear();
         for (ci, craft) in crafts.iter().chain(visitors).enumerate() {
-            for &(part, load) in &craft.contacts {
+            for wheel in &craft.contacts {
+                let (part, load) = (wheel.part, wheel.press);
                 self.solids.press(key(craft, ci, part), load);
             }
             self.lights.extend_from_slice(&craft.lights);

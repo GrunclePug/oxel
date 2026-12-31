@@ -48,6 +48,22 @@ pub struct Broken {
     pub speed: f64,
 }
 
+/// Whether water opens around something with this Froude number, from 0 to 1.
+fn open(froude: f64) -> f64 {
+    ((froude - FROUDE[0]) / (FROUDE[1] - FROUDE[0])).clamp(0., 1.)
+}
+
+/// How fast water flies up, m/s, beside something that comes through the surface at `speed`
+/// with an area of `shadow` m² across its way. Nothing where the water closes over it.
+pub fn spray(speed: f64, shadow: f64, gravity: f64) -> f64 {
+    let wide = (shadow / PI).sqrt();
+    if wide > 0. && open(speed * speed / (gravity * wide)) > 0. {
+        RISES * speed
+    } else {
+        0.
+    }
+}
+
 impl Entry {
     /// It moves with `velocity` through the water for `dt` seconds. `shadow` is its area
     /// across that way and `opens` that of the disc which opens the water as wide, m²,
@@ -81,7 +97,6 @@ impl Entry {
         // The part of this step before it has gone so far.
         let within = |end: f64| gone.min(end) - from.min(end);
         let froude = |radius: f64| speed * speed / (gravity * radius);
-        let open = |froude: f64| ((froude - FROUDE[0]) / (FROUDE[1] - FROUDE[0])).clamp(0., 1.);
         let wide = (shadow / PI).sqrt();
         let up = RISES * speed;
         let thrown =

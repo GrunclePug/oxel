@@ -935,6 +935,13 @@ impl Field {
         if !self.report.map.takes(card) || here.sealed() || jumps {
             return;
         }
+        if self
+            .crafts
+            .iter()
+            .any(|(c, craft)| *c == card && !craft.can_mount())
+        {
+            return;
+        }
         if self.crafts[self.helm].0 != card && !self.crafts[self.helm].1.leave_for(card) {
             return;
         }
@@ -966,6 +973,27 @@ impl Field {
             };
             // And into no gap between two things, or they lie across both.
             let clear = |at: &Location| dry(at) && bumps::is_free(&self.world, *at, 0.35);
+            // Step off beside the bar first, within reach to lead
+            // the bike. Keep the usual dry, clear fallback positions.
+            if from.key == "motorcycle" && card.is_person() {
+                let left = DQuat::from_array(here.turn) * DVec3::X;
+                let side = if left.y > 0.5 { -1. } else { 1. };
+                let (s, c) = here.heading().sin_cos();
+                for gap in [0.94, 1.17, 1.42] {
+                    let by = gap * side;
+                    let at = here.at.translated([by * c, 0., -by * s]);
+                    let space = self.report.crafts.iter().all(|c| {
+                        if c.card == *from {
+                            return true;
+                        }
+                        let [x, _, z] = c.at.relative_to(at);
+                        x.hypot(z) > 0.6 * (c.card.reach + card.reach)
+                    });
+                    if space && clear(&at) {
+                        return self.put(card, at, here.heading() - side * 0.5 * PI);
+                    }
+                }
+            }
             let sides = [0., PI, 0.5 * PI, -0.5 * PI, 0.25 * PI, 0.75 * PI].map(beside);
             let find = |good: &dyn Fn(&Location) -> bool| sides.into_iter().find(good);
             if card.is_person()
@@ -1116,9 +1144,7 @@ impl Field {
             wardrobe.dress(&mut self.world, &mut crafts, &settings, due, self.patient);
             for ((_, craft), shown) in self.crafts.iter_mut().zip(&mut crafts) {
                 wardrobe.mark(shown, |coats| craft.mark(coats));
-                if let Some(coats) = &shown.coats {
-                    craft.wears(&mut self.world, coats);
-                }
+                craft.dressed(&mut self.world, shown);
             }
             if let Some(link) = &mut self.link
                 && let Some(remote) = &mut self.report.remote
@@ -1759,6 +1785,13 @@ impl Simulation for Field {
                 self.sound.saw(Some((cut_at, dbh)));
             }
         }
+        if self.link.is_none()
+            && let Some(i) = self.crafts.iter().position(|(c, _)| c.key == "motorcycle")
+            && let Ok([(_, walker), (_, bike)]) = self.crafts.get_disjoint_mut([self.helm, i])
+        {
+            let who = if on_foot { walker.walker() } else { None };
+            bike.guide(who, &helm, dt);
+        }
         self.bumps.meet(&mut self.world, &mut self.crafts);
         if let Some(woods) = &mut self.woods {
             woods.grow(&mut self.world);
@@ -1794,7 +1827,18 @@ impl Simulation for Field {
             .step_among_at(pickup, dt, drive, focus, &mut guests);
         drop(guests);
         drop(met);
-        if let Some(next) = self.crafts[self.helm].1.dismount() {
+        if self.link.is_none()
+            && let Some(release) = self.crafts[self.helm].1.spill()
+        {
+            let card = Card::find("person").expect("the rider can get off");
+            self.helm = self.put(card, release.pose.place, 0.);
+            let rider = self.crafts[self.helm]
+                .1
+                .walker()
+                .expect("the walker just placed");
+            release.land(rider);
+            self.taps.0.clear();
+        } else if let Some(next) = self.crafts[self.helm].1.dismount() {
             self.enter(next);
         }
         self.session(Some(helm), dt);
@@ -2645,6 +2689,218 @@ pub(crate) mod tests {
         for _ in 0..60 {
             assert!(field.step(DT));
             assert_eq!(field.world.guest_steps(), 0);
+        }
+    }
+
+    /// Take the bar in the same field as loose props and other craft.
+    /// The regular grab key must reach the bike after a normal dismount.
+    #[test]
+    fn the_walker_takes_hold_after_stepping_off_the_motorcycle() {
+        for hz in [30, 60, 144] {
+            let dt = 1. / f64::from(hz);
+            let mut field = grounds();
+            let machine = Card::find("motorcycle").unwrap();
+            let walker = Card::find("person").unwrap();
+            let start = Location::new(2., 0., -23.);
+            field.put(machine, start, 0.);
+            field.command(vec![Command::Enter(machine), drives(0.)]);
+            for _ in 0..hz {
+                assert!(field.step(dt));
+            }
+            let bike = field.helm;
+            field.command(vec![Command::Enter(walker)]);
+            for _ in 0..hz {
+                assert!(field.step(dt));
+            }
+            assert_ne!(field.helm, bike);
+            let Command::Orders(o) = drives(0.) else {
+                unreachable!()
+            };
+            field.command(vec![Command::Tap(Helm {
+                tapped: [egui::Key::F].into_iter().collect(),
+                ..o.helm
+            })]);
+            let from = field.crafts[bike].1.show(&field.world).at;
+            for k in 0..hz * 4 {
+                if k == hz * 3 / 2 {
+                    field.command(vec![drives(1.)]);
+                }
+                assert!(field.step(dt));
+                if k >= hz * 3 / 2 && k % (hz / 5) == 0 {
+                    let who = field.crafts[field.helm].1.walker().unwrap();
+                    assert!(
+                        who.hands.iter().all(Option::is_some),
+                        "{hz} Hz at {k}, feet {:?}, hips {:?}, lying {}, swimming {}, tools {}",
+                        who.footing(),
+                        who.hips().relative_to(from),
+                        who.lies(),
+                        who.swims(),
+                        who.shovel.is_some()
+                    );
+                    assert!(who.grounded());
+                }
+            }
+            let after = field.crafts[bike].1.show(&field.world);
+            let travel = after.at.relative_to(from);
+            assert!(
+                travel[2] > 0.9 && travel[0].abs() < 0.8,
+                "{hz} Hz moved {travel:?}"
+            );
+            assert!(after.seated.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_walker_can_pick_up_the_bike_after_letting_go_in_motion() {
+        let machine = Card::find("motorcycle").unwrap();
+        let person = Card::find("person").unwrap();
+        for hz in [30, 60, 144] {
+            let mut field = grounds();
+            let dt = 1. / f64::from(hz);
+            let start = Location::new(43.5, 0., 8.);
+            field.put(machine, start, 0.);
+            field.command(vec![Command::Enter(machine), drives(0.)]);
+            let bike = field.helm;
+            let advance = |f: &mut Field, secs: f64| {
+                for _ in 0..(secs / dt).round() as u32 {
+                    assert!(f.step(dt));
+                }
+            };
+            let grab = |f: &mut Field| {
+                let Command::Orders(o) = drives(0.) else {
+                    unreachable!()
+                };
+                f.command(vec![
+                    Command::Tap(Helm {
+                        tapped: [egui::Key::F].into_iter().collect(),
+                        ..o.helm
+                    }),
+                    drives(0.),
+                ]);
+            };
+            advance(&mut field, 1.);
+            field.command(vec![Command::Enter(person)]);
+            advance(&mut field, 1.);
+            assert_ne!(field.helm, bike);
+            grab(&mut field);
+            advance(&mut field, 1.2);
+            field.command(vec![drives(1.)]);
+            advance(&mut field, 1.3);
+            let rolls = field.crafts[bike].1.show(&field.world);
+            assert!(
+                glam::DVec3::from(rolls.velocity).length() > 0.8,
+                "{hz} Hz {:?}",
+                rolls.velocity
+            );
+            grab(&mut field);
+            advance(&mut field, 2.4);
+            let fallen = field.crafts[bike].1.show(&field.world);
+            assert!(!field.crafts[bike].1.can_mount(), "{hz} Hz stayed up");
+            grab(&mut field);
+            advance(&mut field, 3.8);
+            let raised = field.crafts[bike].1.show(&field.world);
+            let up = glam::DQuat::from_array(raised.turn) * glam::DVec3::Y;
+            let [dx, _, dz] = raised.at.relative_to(fallen.at);
+            let dragged = dx.hypot(dz);
+            assert!(
+                field.crafts[bike].1.can_mount() && up.y > 0.97 && dragged < 0.9,
+                "{hz} Hz, up {up:?}, dragged {dragged} m"
+            );
+            let who = field.crafts[field.helm].1.walker().unwrap();
+            assert!(who.grounded() && who.hands.iter().all(Option::is_some));
+        }
+    }
+
+    #[test]
+    fn the_rider_leaves_the_motorcycle_once_in_the_playing_field() {
+        use oxel_bodies::{Pose, Shape as BodyShape, Solid};
+        use oxel_walker::skeleton::Joint;
+        for hz in [30, 60, 144] {
+            let dt = 1. / f64::from(hz);
+            for crash in [false, true] {
+                let mut field = grounds();
+                let machine = Card::find("motorcycle").unwrap();
+                let walker = Card::find("person").unwrap();
+                // A clear run on the rolled apron. Its first marker posts
+                // and wheel stops are beyond the wall.
+                let start = Location::new(2., 0., -23.);
+                field.put(machine, start, 0.);
+                if crash {
+                    let wall = Solid::new(BodyShape::cuboid([4., 1., 0.35]), 2400.);
+                    field.bodies.as_ref().unwrap().lay(
+                        &mut field.world,
+                        wall,
+                        Pose::at(start.translated([0., 1., 14.])),
+                        true,
+                    );
+                }
+                field.command(vec![
+                    Command::Enter(machine),
+                    drives(if crash { 1. } else { 0. }),
+                ]);
+                for _ in 0..hz {
+                    assert!(field.step(dt));
+                }
+                assert_eq!(field.crafts[field.helm].0.key, machine.key);
+                if !crash {
+                    field.command(vec![Command::Enter(walker)]);
+                }
+                let bike = field.helm;
+                for _ in 0..6 * hz {
+                    let before = field.crafts[bike].1.show(&field.world);
+                    let seat = before.seated.first().expect("rider still in the saddle");
+                    let hip = seat
+                        .place
+                        .translated(seat.joints[Joint::Pelvis as usize].at);
+                    assert!(field.step(dt));
+                    if field.helm == bike {
+                        continue;
+                    }
+                    assert_eq!(field.crafts[field.helm].0.key, walker.key);
+                    let who = field.crafts[field.helm]
+                        .1
+                        .walker()
+                        .expect("released walker");
+                    let gap = DVec3::from(who.hips().relative_to(hip)).length();
+                    let speed = DVec3::from(who.velocity()).length();
+                    let falls = who.books().falls;
+                    eprintln!(
+                        "{hz} Hz, crash={crash}, gap {gap} m, velocity {speed} m/s, incoming {:?}, falls {falls}",
+                        before.velocity
+                    );
+                    assert_eq!(who.lies(), crash);
+                    if crash {
+                        let incoming = DVec3::from(before.velocity);
+                        // A changing frame can carry the pelvis through
+                        // one time step between the two displayed poses.
+                        assert!(speed > 3. && who.velocity()[2] > 2.);
+                        assert!(gap < dt * (incoming.length() + 2.) + 0.15);
+                        assert_eq!(falls, 1);
+                    } else {
+                        assert!(speed < 0.1 && gap > 0.65);
+                        assert_eq!(falls, 0);
+                    }
+                    let after = field.crafts[bike].1.show(&field.world);
+                    assert!(after.seated.is_empty());
+                    field.command(vec![drives(0.)]);
+                    for _ in 0..hz / 4 {
+                        assert!(field.step(dt));
+                    }
+                    assert_eq!(
+                        field.crafts.iter().filter(|(c, _)| c.is_person()).count(),
+                        1
+                    );
+                    assert_eq!(
+                        field.crafts[field.helm].1.walker().unwrap().books().falls,
+                        falls
+                    );
+                    break;
+                }
+                assert_ne!(
+                    field.helm, bike,
+                    "{hz} Hz, crash={crash}, rider stayed on board"
+                );
+            }
         }
     }
 
