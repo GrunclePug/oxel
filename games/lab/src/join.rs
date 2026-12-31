@@ -695,12 +695,41 @@ mod tests {
             turn: DQuat::IDENTITY.to_array(),
             velocity: [0.; 3],
             hubs: vec![],
+            stand: 0,
             asleep: false,
         };
         let driving = guest(sedan.as_mut(), &world, &pose, true, 0.);
         assert!(!driving.seated.is_empty() && !driving.lights.is_empty());
         let parked = guest(sedan.as_mut(), &world, &pose, false, 0.);
         assert!(parked.seated.is_empty() && parked.lights.is_empty());
+    }
+
+    #[test]
+    fn a_remote_bike_shows_the_stand_moving_before_the_seat_empties() {
+        let world = Domain::new_empty(|_: [f64; 2]| oxel_ground::Column::default());
+        let mut bike = (Card::find("motorcycle").unwrap().build)();
+        let mut pose = Pickup {
+            at: Location::new(0., oxel_vehicle::fleet::MOTORCYCLE_MIDDLE[1], 0.),
+            turn: DQuat::IDENTITY.to_array(),
+            velocity: [0.; 3],
+            hubs: vec![],
+            stand: 0,
+            asleep: false,
+        };
+        let folded = guest(bike.as_mut(), &world, &pose, true, 0.);
+        for travel in [128, 255, 0] {
+            pose.stand = travel;
+            let seated = travel != 255;
+            let now = guest(bike.as_mut(), &world, &pose, seated, 1. / 60.);
+            assert_eq!(!now.seated.is_empty(), seated);
+            let angle = folded
+                .parts
+                .iter()
+                .zip(&now.parts)
+                .map(|(a, b)| DQuat::from_array(a.turn).angle_between(DQuat::from_array(b.turn)))
+                .fold(0_f64, f64::max);
+            assert!((angle - 0.94 * f64::from(travel) / 255.).abs() < 1e-5);
+        }
     }
 
     #[test]
@@ -715,6 +744,7 @@ mod tests {
                     turn: DQuat::from_rotation_z(-side * 0.06).to_array(),
                     velocity: [0.; 3],
                     hubs: vec![],
+                    stand: 0,
                     asleep: false,
                 };
                 for _ in 0..hz / 2 {
@@ -746,6 +776,7 @@ mod tests {
             turn: pose.orientation,
             velocity: pose.velocity,
             hubs: wheels.iter().map(|w| (w.position, w.orientation)).collect(),
+            stand: 0,
             asleep: false,
         };
         let trim = oxel_server::Trim {
@@ -1014,6 +1045,7 @@ mod tests {
                 turn,
                 hubs: vec![(at, turn); 4],
                 velocity: [0.; 3],
+                stand: 0,
                 asleep: false,
             }
         };
@@ -1042,7 +1074,7 @@ mod tests {
             turn: start.orientation,
             velocity: start.velocity,
             hubs: start.wheels.map(|w| (w.position, w.orientation)).to_vec(),
-
+            stand: 0,
             asleep: false,
         };
         let mut error = 1.;

@@ -42,8 +42,16 @@ fn a_short_press_takes_the_motorcycle_towards_the_requested_side() {
                     };
                     let mut v = rolling(speed, &road);
                     let dt = 1. / f64::from(hz);
+                    // The front contact first goes outside the bend. Measure
+                    // the direction of travel of the whole machine at 0.5 s,
+                    // then let the headstock catch up with it. On this matrix
+                    // from 5 m/s up, the largest outward heading was 4.24°,
+                    // back through 0° by 0.77 s. The slowest peak roll per
+                    // unit input was 36.9°/s (lane change data in DRIVING.md).
                     let mut worst = 0.0_f64;
-                    for _ in 0..hz / 2 {
+                    let mut outward = 0.;
+                    let mut peak = 0.0_f64;
+                    for tick in 1..=hz {
                         v.step(
                             dt,
                             Controls {
@@ -53,13 +61,32 @@ fn a_short_press_takes_the_motorcycle_towards_the_requested_side() {
                             },
                             &mut road,
                         );
-                        worst = worst.min(sign * v.yaw().to_degrees());
+                        let heading = sign * v.yaw().to_degrees();
+                        worst = worst.min(heading);
+                        if heading < -0.01 {
+                            outward = f64::from(tick) * dt;
+                        }
+                        let [bank, roll] = v.lean().map(f64::to_degrees);
+                        peak = peak.max(sign * roll);
+                        if tick == hz / 2 {
+                            let lateral = v.momenta().0[0] / v.mass();
+                            assert!(
+                                sign * bank > 0.
+                                    && sign * lateral > 0.
+                                    && sign * v.position[0] > 0.,
+                                "material {material}, {speed} m/s, gas {throttle}, {steer}, {hz} Hz: bank {bank}°, sideways {lateral} m/s at {} m",
+                                v.position[0]
+                            );
+                        }
                     }
-                    let lean = sign * v.lean()[0].to_degrees();
                     let turn = sign * v.yaw().to_degrees();
                     assert!(
-                        worst > -2. && lean > 0. && turn > 0. && sign * v.position[0] > 0.,
-                        "material {material}, {speed} m/s, gas {throttle}, {steer}, {hz} Hz: {worst}° then {turn}°, lean {lean}°"
+                        !v.fallen
+                            && turn > 0.
+                            && worst > -5.
+                            && outward <= 0.9
+                            && (speed < 5. || peak >= 30. * steer.abs()),
+                        "material {material}, {speed} m/s, gas {throttle}, {steer}, {hz} Hz: {worst}° outward for {outward}s then {turn}°, peak {peak}°/s"
                     );
                 }
             }

@@ -245,7 +245,10 @@ fn build() -> Build {
         governed: 52.,
         rider: Some(Rider {
             // From upright to 30 degrees in 0.5 to 1 s (Cossalter 2006).
-            quick: 4.5,
+            quick: 6.5,
+            stops: 0.48,
+            trail: 0.82,
+            pulls: 0.96,
             calm: 0.9,
             lifts: 0.25,
             // Judge launch slip at walking pace. Using twice that speed let
@@ -257,13 +260,15 @@ fn build() -> Build {
             minds: 1.,
             throws: 15.,
             stands: 2.5,
-            // Riders on loose ground put a foot out at up to about 30 km/h.
-            dabs: 9.,
+            // A leg can catch a slow tip. Keep it clear of a moving slide.
+            dabs: 2.8,
             foot: place([0.38, 0., -0.1]),
             // Peak force in a catch, about twice the rider's weight.
             leg: 1600.,
             weighs: 75.,
-            paddles: 300.,
+            // One boot at a time. The sole's pressure and the ground
+            // still limit this to what that supporting leg can transmit.
+            paddles: 560.,
             falls: 1.1,
             backs: 1.,
             ..Rider::default()

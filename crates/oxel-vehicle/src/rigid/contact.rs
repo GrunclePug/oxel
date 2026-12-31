@@ -7,6 +7,7 @@ use super::sizes::*;
 use super::step::{BodyNormal, Guide};
 use super::*;
 use crate::build::{Grips, Tyre};
+use oxel_systems::ground::Underside;
 
 fn constraint<const W: usize>(v: &Vehicle, h: &Hit, dir: Vec3, at_hub: bool) -> Row<W> {
     let force = inverse(v.orientation, dir);
@@ -164,6 +165,10 @@ struct Patch<const W: usize> {
     halved: bool,
 }
 
+// Footprint of the steel shoe on the side stand, metres.
+const SHOE_LENGTH: f64 = 0.065;
+const SHOE_WIDTH: f64 = 0.045;
+
 impl<const W: usize> Patch<W> {
     fn new(
         v: &Vehicle,
@@ -224,10 +229,47 @@ impl<const W: usize> Patch<W> {
             };
             -hit.rim_gap.max(0.) / h - 0.5 * h * a.min(0.)
         });
+        let shoe = !wheel && spot.is_none();
+        let width = if wheel {
+            wide
+        } else if shoe {
+            SHOE_WIDTH
+        } else {
+            0.16
+        };
+        let length = if wheel {
+            0.
+        } else if shoe {
+            SHOE_LENGTH
+        } else {
+            0.16
+        };
         // Backward Euler spring and damper. Positive advance is speculative
         // and cannot push the body before it reaches the surface.
         let depth = (-hit.gap).max(0.);
         let (target, compliance) = match mount {
+            None if shoe && !is_snow(&hit.bed) && hit.bed.soil_depth > depth => {
+                // A small steel shoe can go through soft cover. Linearize the
+                // pressure law near the expected reaction on the parked bike.
+                let support = 0.4 * v.mass() * g.gravity();
+                let [x, _, z] = hit.point;
+                let sink = oxel_systems::person::boot::sink(
+                    g,
+                    hit.bed,
+                    x,
+                    z,
+                    support / (width * length),
+                    width,
+                );
+                if sink > 0. {
+                    let k = support / sink;
+                    let damping = 1.4 * (k / normal.k).sqrt();
+                    let d = damping + h * k;
+                    (k * depth / d - hit.gap.max(0.) / h, 1. / (h * d))
+                } else {
+                    (-hit.gap.max(0.) / h, 0.)
+                }
+            }
             None => (-hit.gap.max(0.) / h, 0.),
             Some(mount) => {
                 let k = tyre.stiffness;
@@ -239,11 +281,9 @@ impl<const W: usize> Patch<W> {
                 (k * depth / d - hit.gap.max(0.) / h, 1. / (h * d))
             }
         };
-        let width = if wheel { wide } else { 0.16 };
         let lean = hit.wheel.map_or(0., |i| {
             dot(hit.n, rotate(v.orientation, v.wheels[i].local_axle()))
         });
-        let length = if wheel { 0. } else { 0.16 };
         let on_snow = is_snow(&hit.bed);
         // A chassis support receives the impulse of a rigid stop. Its peak
         // pressure is no measure of how deep it went into loose ground.
@@ -573,7 +613,7 @@ impl<const W: usize> Patch<W> {
         self.spared = (self.paid * self.level - drag).max(0.);
     }
     fn send(
-        &self,
+        &mut self,
         m: &Motion<W>,
         v: &mut Vehicle,
         g: &mut impl Road,
@@ -692,6 +732,18 @@ impl<const W: usize> Patch<W> {
                 report.first_solid = self.solid;
                 report.load = load;
                 report.forward = hit.f;
+                // A rider feels the bed build up side force as a lug
+                // moves through it. Read the same slip curve we just solved,
+                // at the loads on the two tyres, before discarding the patch.
+                if let Some(s) = v.stance.as_deref_mut()
+                    && let Some(soil) = s.soil.get_mut(i)
+                {
+                    *soil = self.track.as_mut().map(|track| {
+                        let held = (load + self.beside / h) * self.dry;
+                        [0.07, 0.15, 0.3]
+                            .map(|slip| track.footing(held, slip).grip * self.tread * self.dry)
+                    });
+                }
                 w.deflection = plane.compression;
                 w.normal = hit.n;
                 w.point = hit.point;
@@ -722,8 +774,10 @@ impl<const W: usize> Patch<W> {
             // pair has zero resultant and this residual bed moment.
             moment = cross(arm, scale(hit.f, hub_ns));
             w.torque += dot(axle, add(cross(arm, impulse), moment)) / h;
-        } else {
+        } else if self.spot.is_some() {
             v.chassis_grounded = true;
+        } else if let Some(s) = v.stance.as_deref_mut() {
+            s.stand.load = load;
         }
         if self.solid {
             return;
@@ -767,6 +821,16 @@ impl<const W: usize> Patch<W> {
             hub_speed: hub,
         };
         let Some(i) = hit.wheel else {
+            if self.spot.is_none() {
+                let contact = Contact {
+                    wheel: v.first.checked_add(v.wheels.len() + 4),
+                    point: sub(point, scale(hit.n, sinkage)),
+                    sinkage: sinkage + (hit.bed.height - point[1]).max(0.),
+                    slip_speed: hub,
+                    ..contact
+                };
+                return g.apply_shape(contact, &Underside::block(length, self.width));
+            }
             return g.apply(contact);
         };
         let w = &v.wheels[i];
@@ -859,11 +923,30 @@ impl<const W: usize> Contacts<W> {
         if bench {
             return Self(patches);
         }
-        for (k, &at) in v.build.body.points.iter().enumerate() {
-            let p = add(v.position, rotate(v.orientation, at));
-            let bed = g.chassis(p[0], p[2]);
+        let chassis = v
+            .build
+            .body
+            .points
+            .iter()
+            .enumerate()
+            .map(|(k, &at)| (Some(k), add(v.position, rotate(v.orientation, at))));
+        let shoe = v.stand_shoe().map(|p| (None, p));
+        for (spot, p) in chassis.chain(shoe) {
+            let bed = if spot.is_some() {
+                g.chassis(p[0], p[2])
+            } else {
+                g.sample(p[0], p[2])
+            };
             let n = normal(bed);
-            let gap = (p[1] - bed.height) * n[1];
+            // Fresh snow gives way *before* providing support. A spring
+            // measured from its untouched top would hold a shoe in mid-air.
+            let floor = if spot.is_none() && is_snow(&bed) {
+                let pressure = 0.4 * v.mass() * g.gravity() / (SHOE_WIDTH * SHOE_LENGTH);
+                g.loaded(p[0], p[2], pressure, SHOE_WIDTH)
+            } else {
+                bed.height
+            };
+            let gap = (p[1] - floor) * n[1];
             let hit = Hit {
                 wheel: None,
                 rim_gap: f64::INFINITY,
@@ -879,7 +962,7 @@ impl<const W: usize> Contacts<W> {
                 body_mob: [[0.; 3]; 3],
                 friction: None,
             };
-            patches.extend(Patch::new(v, hit, Some(k), h, m, incoming, g));
+            patches.extend(Patch::new(v, hit, spot, h, m, incoming, g));
         }
         Self(patches)
     }
@@ -931,8 +1014,12 @@ impl<const W: usize> Contacts<W> {
             self.0[k].solve(m, guides, g, h);
         }
     }
-    pub fn send(&self, m: &Motion<W>, v: &mut Vehicle, g: &mut impl Road, h: f64) {
+    pub fn send(&mut self, m: &Motion<W>, v: &mut Vehicle, g: &mut impl Road, h: f64) {
         v.chassis_grounded = false;
+        if let Some(s) = v.stance.as_deref_mut() {
+            s.stand.load = 0.;
+            s.soil = [None; 2];
+        }
         for w in &mut v.wheels {
             w.patches = [PatchPlane::default(); 2];
             w.grounded = false;
@@ -951,7 +1038,7 @@ impl<const W: usize> Contacts<W> {
         let mut reports = [WheelReport::default(); W];
         v.leans.fill([0.; 3]);
         g.contacts(v, |v, g| {
-            for p in &self.0 {
+            for p in &mut self.0 {
                 if let Some(spot) = p.spot {
                     v.leans[spot] = [&p.normal, &p.long, &p.side].map(|c| c.impulse / h);
                 }

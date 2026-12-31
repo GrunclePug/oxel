@@ -42,6 +42,7 @@ pub fn between(a: &Pickup, b: &Pickup, t: f64) -> Pickup {
     Pickup {
         at: at(a.at, b.at),
         turn: turn(a.turn, b.turn, t),
+        stand: ((1. - t) * f64::from(a.stand) + t * f64::from(b.stand)).round() as u8,
         hubs: (0..b.hubs.len())
             .map(|i| {
                 (

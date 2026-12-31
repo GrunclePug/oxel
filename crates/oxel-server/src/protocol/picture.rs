@@ -9,6 +9,7 @@ struct Picture {
     turn: [f64; 4],
     velocity: [f64; 3],
     hubs: Vec<([i32; 3], [i16; 4])>,
+    stand: u8,
     asleep: bool,
 }
 
@@ -27,6 +28,7 @@ pub(super) fn serialize<S: Serializer>(p: &Pose, s: S) -> Result<S::Ok, S::Error
                 )
             })
             .collect(),
+        stand: p.stand,
         asleep: p.asleep,
     }
     .serialize(s)
@@ -50,6 +52,7 @@ pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Pose, D::Er
         turn: p.turn,
         velocity: p.velocity,
         hubs,
+        stand: p.stand,
         asleep: p.asleep,
     })
 }

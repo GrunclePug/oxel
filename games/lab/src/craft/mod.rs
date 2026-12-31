@@ -165,6 +165,13 @@ pub trait Craft: Send {
     fn rider(&mut self) -> Option<&mut oxel_walker::skeleton::Stature> {
         None
     }
+    /// A two-wheeler needs a moment to deploy the side stand before leaving.
+    fn leave_for(&mut self, _next: &'static Card) -> bool {
+        true
+    }
+    fn dismount(&self) -> Option<&'static Card> {
+        None
+    }
     /// Set the feet of a remote rider without stepping the bike again.
     fn seat_rider(&mut self, _world: &Domain, _dt: f64) {}
     fn exchange(&mut self, _who: &mut oxel_walker::Person, _entering: bool) {}

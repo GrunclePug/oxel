@@ -633,6 +633,9 @@ impl Vehicle {
     }
     pub fn translate(&mut self, offset: Vec3) {
         self.position = add(self.position, offset);
+        if let Some(s) = &mut self.stance {
+            s.steps.translate(offset);
+        }
         for w in &mut self.wheels {
             w.position = add(w.position, offset);
             w.point = add(w.point, offset);

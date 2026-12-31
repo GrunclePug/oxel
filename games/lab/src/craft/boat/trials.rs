@@ -266,6 +266,7 @@ fn both_views_agree_on_the_passenger_and_the_rowers_hands() {
         turn: hull.turn.to_array(),
         velocity: hull.velocity.to_array(),
         hubs: vec![],
+        stand: 0,
         asleep: false,
     };
     for view in &mut views {

@@ -19,6 +19,7 @@ struct Driver {
     parts: Pieces,
     dt: f64,
     brake: bool,
+    rider: Option<f64>,
 }
 impl Guest for Driver {
     fn at(&self) -> Location {
@@ -38,7 +39,8 @@ impl Guest for Driver {
         Some((
             &mut self.v,
             VehicleControls {
-                engine_off: true,
+                engine_off: self.rider.is_none(),
+                throttle: self.rider.unwrap_or(0.),
                 brake: self.brake,
                 ..Default::default()
             },
@@ -251,6 +253,9 @@ impl Course {
             parts: build.pieces(),
             dt: 1. / f64::from(hz),
             brake: parked,
+            // The engine stays stopped. A stationary bike needs a real
+            // foot, as does one coasting at walking pace into the water.
+            rider: (build.rider.is_some() && (parked || wet)).then_some(0.),
         };
         let mut course = Self {
             world,
@@ -617,6 +622,60 @@ fn hit(build: Arc<Build>, obstacle: Obstacle, hz: u32, angle: f64, one: bool, km
         peak.vertical_g
     );
     peak
+}
+
+#[test]
+fn a_motorcycle_rider_rises_to_cross_rocks_and_kerbs() {
+    for hz in [30, 60, 144] {
+        for obstacle in [Obstacle::Step, Obstacle::Rock, Obstacle::Stop(STOPS[0])] {
+            let mut rig = Course::new(fleet::motorcycle(), obstacle, hz, 0., false, 18.);
+            rig.driver.rider = Some(0.4);
+            let bike = &mut rig.driver.v;
+            bike.power = oxel_vehicle::rigid::Power::new(&bike.build, bike.air);
+            // Give the rider time to see the obstacle and shift their weight.
+            bike.translate([0., 0., -2.2]);
+            let mut rise = 0_f64;
+            let mut lowest = 5_f64;
+            let mut travel = 0_f64;
+            for _ in 0..2 * hz {
+                rig.advance();
+                let v = &rig.driver.v;
+                let front = &v.wheels[0];
+                let z = rig
+                    .driver
+                    .origin
+                    .translated(front.position)
+                    .relative_to(Location::ZERO)[2];
+                if z < 0. {
+                    rise = rise.max(v.stance.as_ref().unwrap().rider_offset()[1]);
+                }
+                lowest = lowest.min(v.velocity[2]);
+                travel = travel.max(front.mount.spring.stands - front.travel);
+                assert!(!v.fallen && v.up()[1] > 0.85);
+                assert_eq!(v.feet(), [0.; 2]);
+            }
+            let run = rig.driver.at().relative_to(Location::ZERO)[2];
+            println!(
+                "{hz} Hz {obstacle:?}, rose {rise:.3} m, compression {travel:.3} m, slowest {lowest:.3} m/s, passed by {run:.3} m"
+            );
+            assert!(rise > 0.07 && lowest > 1.5 && run > 2.);
+            // Prove the wheel met the obstacle. The loose 12 cm stone can
+            // roll away before the fork takes any substantial compression.
+            if let Some((slot, ..)) = rig.loose {
+                let ports = rig.world.ports();
+                let rock = rig
+                    .world
+                    .graph()
+                    .look(&ports.bodies)
+                    .last(slot)
+                    .expect("loose stone")[0];
+                let [x, _, z] = rock.at.relative_to(Location::ZERO);
+                assert!(x.hypot(z) > 0.06, "stone stayed at ({x}, {z})");
+            } else {
+                assert!(travel > 0.015);
+            }
+        }
+    }
 }
 
 #[test]

@@ -99,7 +99,8 @@ road_fleet! {
     MOTORCYCLE, 8,
     "Motorcycle", 5.2, 0.35, &[[0., -0.3, 0.6], [0., 0., -0.9]], {
         eyes: &[seat("Rider", [0., 0.8, -0.03])],
-        stick: ["Throttle, back", "Lean", "Brake"],
+        stick: ["Throttle, paddle back", "Lean", "Brake"],
+        help: &[("Rear brake", "B")],
     };
     BUGGY, 16,
     "Buggy", 7.5, 0.4, &[[0., 0.05, 2.35], [0., 0.1, -1.8]], {
@@ -163,6 +164,7 @@ struct Rolls {
     manned: bool,
     /// Its engine has run, or has been stopped before the first look at it.
     settled: bool,
+    leaving: Option<&'static Card>,
     placed: u64,
     solid: Pieces,
     /// Seconds of the last step.
@@ -186,6 +188,7 @@ impl Rolls {
             controls: Controls::default(),
             manned: false,
             settled: false,
+            leaving: None,
             placed: 0,
             solid,
             dt: 1. / 60.,
@@ -221,6 +224,21 @@ impl Craft for Rolls {
     fn rider(&mut self) -> Option<&mut oxel_walker::skeleton::Stature> {
         self.with.stance.as_mut().map(|s| &mut s.person)
     }
+    fn leave_for(&mut self, next: &'static Card) -> bool {
+        if self.with.can_dismount() {
+            self.leaving = None;
+            if self.with.stance.is_some() {
+                self.with.release_rider();
+                self.manned = false;
+            }
+            return true;
+        }
+        self.leaving = Some(next);
+        false
+    }
+    fn dismount(&self) -> Option<&'static Card> {
+        self.leaving.filter(|_| self.with.can_dismount())
+    }
     fn seat_rider(&mut self, world: &Domain, dt: f64) {
         self.with.follow_rider(&Lies(world, self.origin), dt);
     }
@@ -238,6 +256,7 @@ impl Craft for Rolls {
             .slerp(turn, amount)
             .to_array();
         self.with.sync_wheels();
+        self.with.follow_stand(f64::from(pose.stand) / 255.);
         if amount == 1. {
             for (wheel, (at, q)) in self.with.wheels.iter_mut().zip(&pose.hubs) {
                 wheel.position = at.relative_to(self.origin);
@@ -252,6 +271,8 @@ impl Craft for Rolls {
         self.origin = at;
         self.with.position = [0.; 3];
         self.with.relocate(0., 0., heading, &Lies(world, at));
+        self.settled = false;
+        self.leaving = None;
         world.let_go(self.with.first);
         self.placed += 1;
         self.parking.wake();
@@ -265,17 +286,25 @@ impl Craft for Rolls {
         self.manned = helm.is_some();
         if self.manned {
             self.parking.wake();
+            self.with.side_stand(self.leaving.is_some());
         }
         if !std::mem::replace(&mut self.settled, true) && !self.manned {
             self.with.power.stop();
+            self.with.side_stand(true);
         }
         // Whoever gets out pulls the brake.
         self.controls = match helm {
+            Some(helm) if self.leaving.is_some() => Controls {
+                throttle: 0.,
+                steer: 0.,
+                brake: true,
+                ..helm.controls
+            },
             Some(helm) => helm.controls,
             None => Controls {
                 throttle: 0.,
                 steer: 0.,
-                brake: true,
+                brake: self.with.stance.is_none() || self.with.stand_shoe().is_some(),
                 handbrake: false,
                 engine_off: true,
                 ..self.controls
@@ -382,6 +411,9 @@ impl Guest for Rolls {
         for wheel in &self.with.wheels {
             hold(self.origin.translated(wheel.position));
         }
+        if let Some(shoe) = self.with.stand_shoe() {
+            hold(self.origin.translated(shoe));
+        }
     }
     fn undisturbed(&mut self, road: &dyn Road, origin: Location) -> bool {
         self.stand(origin);
@@ -423,6 +455,52 @@ impl Mover for Rolls {
 mod tests {
     use super::*;
     use oxel_ground::Column;
+    #[test]
+    fn the_rider_lowers_the_stand_before_leaving() {
+        for hz in [30, 60, 144] {
+            let dt = 1. / f64::from(hz);
+            let mut world = Domain::new_empty(|_: [f64; 2]| Column::default());
+            let mut bike = Rolls::new(&models::MOTORCYCLE, 8);
+            bike.place(&mut world, Location::ZERO, 0.);
+            let helm = Helm::default();
+            let step = |world: &mut Domain, bike: &mut Rolls, input: Option<&Helm>| {
+                bike.steer(input, dt);
+                bike.act(world, dt);
+                world.step_among(dt, Controls::default(), Some(bike.at()), &mut [bike]);
+            };
+            for _ in 0..hz {
+                step(&mut world, &mut bike, Some(&helm));
+            }
+            assert!(!bike.leave_for(&crate::craft::person::CARD));
+            let mut t = 0.;
+            while bike.dismount().is_none() && t < 1. {
+                step(&mut world, &mut bike, Some(&helm));
+                assert!(bike.manned && bike.with.mass() > 270.);
+                t += dt;
+            }
+            let next = bike.dismount().expect("stand down before dismount");
+            assert!(next.is_person() && bike.leave_for(next));
+            assert!((0.3..0.4).contains(&t));
+            assert!(bike.with.stand_shoe().is_some());
+            for _ in 0..4 * hz {
+                step(&mut world, &mut bike, None);
+            }
+            assert!(
+                bike.with.stand_load() > 100. && !bike.with.fallen,
+                "at {hz} Hz {:?}",
+                bike.with.lean()
+            );
+            assert_eq!(bike.with.feet(), [0.; 2]);
+            for _ in 0..3 * hz {
+                step(&mut world, &mut bike, Some(&helm));
+            }
+            let lean = bike.with.lean()[0];
+            assert!(
+                bike.with.stand_shoe().is_none() && !bike.with.fallen && lean.abs() < 0.1,
+                "remounted at {hz} Hz, lean {lean}"
+            );
+        }
+    }
 
     #[test]
     fn distant_sleeper_skips_fine_ground_and_wakes_in_full_on_a_push() {
