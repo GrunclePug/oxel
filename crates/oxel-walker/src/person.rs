@@ -311,13 +311,19 @@ pub struct Sole {
     /// Middle of its lower side.
     pub at: Location,
     pub yaw: f64,
-    /// On the ground. The rest is 0 in the air.
+    /// On the ground. Push, sinkage and slip are zero in the air.
     pub down: bool,
     /// Force of the ground on it, N.
     pub push: Vec3,
     /// Depth below the surface, m, and speed over it, m/s.
     pub sunk: f64,
     pub slip: f64,
+    /// Speed down through the surface, weighted by entrained air, m/s.
+    pub entry_speed: f64,
+    /// Upward component of the two jets, m/s, and projected area
+    /// of the boot that threw them, m². Both zero without spray.
+    pub spray: f64,
+    pub area: f64,
 }
 
 /// Somebody in deep water, for sounds, films and measurements.
@@ -621,13 +627,33 @@ impl Person {
     }
     /// The left and the right sole.
     pub fn soles(&self) -> [Sole; 2] {
-        self.feet.map(|f| Sole {
-            at: self.origin.translated(f.at),
-            yaw: f.yaw,
-            down: f.down,
-            push: if f.down { f.push } else { [0.; 3] },
-            sunk: if f.down { f.sink } else { 0. },
-            slip: if f.down { norm(f.slip) } else { 0. },
+        std::array::from_fn(|i| {
+            let f = &self.feet[i];
+            let b = &self.breaks[i + 2];
+            let (spray, area) = if b.thrown > 0. {
+                let radius = b.wide / b.thrown;
+                (
+                    b.up / b.thrown * std::f64::consts::FRAC_1_SQRT_2,
+                    std::f64::consts::PI * radius * radius,
+                )
+            } else {
+                (0., 0.)
+            };
+            Sole {
+                entry_speed: if b.air > 0. {
+                    (-b.left[1][1] / b.air).max(0.)
+                } else {
+                    0.
+                },
+                spray,
+                area,
+                at: self.origin.translated(f.at),
+                yaw: f.yaw,
+                down: f.down,
+                push: if f.down { f.push } else { [0.; 3] },
+                sunk: if f.down { f.sink } else { 0. },
+                slip: if f.down { norm(f.slip) } else { 0. },
+            }
         })
     }
     /// How well the ground holds, as friction, and how far the weight is out of
