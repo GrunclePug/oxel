@@ -591,7 +591,7 @@ mod tests {
                 })
                 .count();
             assert!(
-                off * 100 <= steady.len() - 1,
+                off * 100 < steady.len(),
                 "{off} of {} frames uneven at {display} Hz (rate {mean})",
                 steady.len() - 1
             );
