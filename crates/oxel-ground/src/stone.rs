@@ -1,6 +1,6 @@
 //! Drawn shape of a thrown or landed stone, clod or lump of snow.
 //!
-//! One source for both the simulation's resting height ([`vertical_span`]) and
+//! One source for both the simulation's resting height (`vertical_span`) and
 //! the renderer's mesh buffer ([`shapes`]) and shader ([`wgsl`]).
 use glam::{Quat, Vec3};
 use std::sync::LazyLock;
@@ -16,7 +16,7 @@ const ID_ADD: u32 = 7;
 oxel_systems::params! {
     /// Cut-plane and aspect-ratio parameters of a drawn stone, clod or lump of snow.
     #[derive(Clone, Copy, Debug, PartialEq)]
-    pub struct StoneShape {
+    struct StoneShape {
         /// Initial radial bound before cutting planes trim the icosahedron.
         pub cut_max: f32 = 1.12, "stone cut max radius" [0.5..=2.0, "", 0.02];
         /// Minimum dot product against a cutting plane normal before trimming.
@@ -85,7 +85,7 @@ fn fine_directions() -> &'static [Vec3] {
 }
 
 /// PCG4D hash matching `body_dice` in WGSL.
-pub fn dice(a: u32, b: u32) -> [f32; 4] {
+fn dice(a: u32, b: u32) -> [f32; 4] {
     let mut v = [a, b, a ^ 0x5bd1_e995, b.wrapping_add(0x27d4_eb2f)];
     for x in &mut v {
         *x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -107,7 +107,7 @@ pub fn dice(a: u32, b: u32) -> [f32; 4] {
 }
 
 /// Random cutting planes for a single piece from `f = dice(id * 31 + 7, index)`.
-pub fn cuts(f: [f32; 4]) -> [Vec3; 4] {
+fn cuts(f: [f32; 4]) -> [Vec3; 4] {
     let s = StoneShape::default();
     [
         (Vec3::new(f[0], f[1], f[2]) - Vec3::splat(0.5) + Vec3::splat(0.01)).normalize(),
@@ -123,7 +123,8 @@ pub fn cuts(f: [f32; 4]) -> [Vec3; 4] {
 }
 
 /// Local-space corner of a cut, flattened stone before rotation.
-pub fn local(at: Vec3, f: [f32; 4], radius: f32) -> Vec3 {
+#[cfg(test)]
+fn local(at: Vec3, f: [f32; 4], radius: f32) -> Vec3 {
     let s = StoneShape::default();
     let planes = cuts(f);
     let mut r = s.cut_max;
@@ -141,9 +142,8 @@ pub fn local(at: Vec3, f: [f32; 4], radius: f32) -> Vec3 {
     at * r * scale * radius
 }
 
-/// Normalize a piece quaternion the same way the renderer does.
-pub fn pose(orientation: [f64; 4]) -> Quat {
-    let q = Quat::from_array(orientation.map(|v| v as f32));
+/// Use the same rotation for a drawn stone and its contact with the ground.
+pub fn upright(q: Quat) -> Quat {
     if q.length_squared() > 1e-10 {
         q.normalize()
     } else {
@@ -153,7 +153,7 @@ pub fn pose(orientation: [f64; 4]) -> Quat {
 
 /// Distances from a single piece's centre down to its lowest drawn corner and up
 /// to its highest drawn corner, both `>= 0` in metres.
-pub fn vertical_span(id: u32, solid_radius: f32, orientation: [f64; 4]) -> (f64, f64) {
+pub(crate) fn vertical_span(id: u32, solid_radius: f32, orientation: [f64; 4]) -> (f64, f64) {
     if !(solid_radius > 0. && solid_radius.is_finite()) {
         return (0., 0.);
     }
@@ -166,7 +166,7 @@ pub fn vertical_span(id: u32, solid_radius: f32, orientation: [f64; 4]) -> (f64,
         s.scale_base[2] + s.scale_span[2] * f[1],
     ) * solid_radius;
     // The world-Y coordinate of `rot * (v * scale)` is `dot(v * scale, up_in_local)`.
-    let up = pose(orientation).conjugate() * Vec3::Y;
+    let up = upright(Quat::from_array(orientation.map(|v| v as f32))).conjugate() * Vec3::Y;
     let axis = up * scale;
     let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
     for &at in fine_directions() {
@@ -185,7 +185,13 @@ pub fn vertical_span(id: u32, solid_radius: f32, orientation: [f64; 4]) -> (f64,
 }
 
 /// World-Y coordinate of the lowest drawn corner of a single piece at `center_y`.
-pub fn lowest_corner_y(center_y: f64, id: u32, solid_radius: f32, orientation: [f64; 4]) -> f64 {
+#[cfg(test)]
+pub(crate) fn lowest_corner_y(
+    center_y: f64,
+    id: u32,
+    solid_radius: f32,
+    orientation: [f64; 4],
+) -> f64 {
     center_y - vertical_span(id, solid_radius, orientation).0
 }
 
@@ -257,7 +263,7 @@ mod tests {
                 let radius = 0.025_f32;
                 let (bottom, top) = vertical_span(id, radius, orientation);
                 let f = dice(id.wrapping_mul(ID_MUL).wrapping_add(ID_ADD), 0);
-                let q = pose(orientation);
+                let q = upright(Quat::from_array(orientation.map(|v| v as f32)));
                 let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
                 for &[x, y, z, _] in &mesh[ROUGH as usize..] {
                     let corner = q * local(Vec3::new(x, y, z), f, radius);

@@ -11,7 +11,7 @@ use super::{
 use crate::camera::{FAR, Lens, NEAR};
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Quat, Vec3};
-use oxel_ground::stone::{FINE, ROUGH, shapes};
+use oxel_ground::stone::{FINE, ROUGH, shapes, upright};
 use oxel_ground::{Location, Material, Medium, Particle};
 use std::{collections::HashMap, f32::consts::PI};
 use wgpu::*;
@@ -93,14 +93,6 @@ pub(super) fn finite(p: &Particle) -> bool {
             .chain(&p.angular_velocity)
             .chain(&p.orientation)
             .all(|x| x.is_finite())
-}
-
-fn upright(q: Quat) -> Quat {
-    if q.length_squared() > 1e-10 {
-        q.normalize()
-    } else {
-        Quat::IDENTITY
-    }
 }
 
 /// A whole number near `n` that averages to it over many parcels. The same
