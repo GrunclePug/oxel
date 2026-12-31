@@ -511,7 +511,7 @@ impl Bubble {
                     .is_some_and(|b| b.is_sleeping())
             }) {
                 entry.slept.get_or_insert(out.over.from);
-                entry.woke_load = entry.load();
+                // Keep entry.woke_load intact across snapshot restores and bubble transfers.
                 let pull = out.gravity.down(self.place_of(entry), out.over.from);
                 self.watch(slot, entry, out.land, out.motion, pull);
             }
