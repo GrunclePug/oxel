@@ -70,8 +70,8 @@ fn a_walk_starts_and_ends_at_once_and_both_sides_book_it() {
 /// They stopped in mid-step and stayed so for as long as they stood.
 #[test]
 fn who_stops_closes_the_stride_and_does_not_freeze() {
-    // The key is let go at any moment of a step, on rock and in snow.
-    for (snow, late) in (0..8).map(|i| (0.3 * f64::from(i % 2), 4 * i)) {
+    // The key is let go at any moment of a stride, on rock and in snow.
+    for (snow, late) in (0..18).map(|i| (0.3 * f64::from(i % 2), 2 * i)) {
         let mut world = strip(
             move |_| Column {
                 snow_depth: snow,
@@ -88,7 +88,8 @@ fn who_stops_closes_the_stride_and_does_not_freeze() {
         who.intent = Intent::default();
         let along = |who: &Person| who.at().relative_to(Location::ZERO)[2];
         let mut farthest = along(&who);
-        for _ in 0..66 {
+        // Whoever lets go just after a foot has left the ground still takes the closing step.
+        for _ in 0..120 {
             step(&mut world, &mut who);
             farthest = farthest.max(along(&who));
         }
@@ -101,7 +102,7 @@ fn who_stops_closes_the_stride_and_does_not_freeze() {
             let [l, r] = who.soles();
             assert!(
                 l.down && r.down,
-                "a foot is in the air 1.1 s after the stop, {snow} m of snow, {late}"
+                "a foot is in the air 2 s after the stop, {snow} m of snow, {late}"
             );
             l.at.relative_to(r.at)[2].abs()
         };
@@ -124,7 +125,10 @@ fn who_stops_closes_the_stride_and_does_not_freeze() {
                 .fold(0., f64::max);
             frozen = if moved < 1e-5 { frozen + 1 } else { 0 };
             assert!(frozen < 10, "frozen");
-            assert!(moved < 0.004, "a jerk of {moved} m");
+            assert!(
+                moved < 0.004,
+                "a jerk of {moved} m, {snow} m of snow, {late}"
+            );
             far = far.max(pose.place.relative_to(start)[0].abs());
             last = pose;
         }
@@ -441,8 +445,6 @@ fn whoever_loses_the_deck_from_under_them_falls() {
     assert!(who.at().local[1].abs() < 0.1, "stands at {:?}", who.at());
 }
 
-/// Whoever fell over in snow once left a flat plate of 0.5 by 0.4 m there, with four
-/// straight edges along the axes of the world.
 /// Hands, knees and hips go into what gives way, as boots do, down to what bears them. They
 /// used to lie on top of deep mud and got up clean. A knee with its shin bears on more than the
 /// half of a sole that a boot stands on at least, so it does not go as deep.
@@ -508,6 +510,8 @@ fn limbs_sink_into_mud_and_snow_and_get_out_again() {
     }
 }
 
+/// Whoever fell over in snow once left a flat plate of 0.5 by 0.4 m there, with four
+/// straight edges along the axes of the world.
 #[test]
 fn who_lies_in_snow_leaves_a_round_print() {
     let snow = |_: [f64; 2]| Column {
@@ -1217,4 +1221,41 @@ fn a_person_falling_into_deep_water_makes_splash_foam_and_ring_wave() {
         "floating at rest should not radiate waves: {:.2} mm",
         calm_wave * 1e3
     );
+}
+
+/// Players hold the stick while they get up. Without the double support of a first step the foot
+/// in front never came down in time: the hips fell by 25 cm onto it, twice in a row.
+#[test]
+fn who_walks_on_while_getting_up_does_not_sink_to_the_knees() {
+    for hz in [30, 60, 144] {
+        for push in [[0., 338.], [234., 260.], [-234., 260.], [0., -420.]] {
+            let mut world = Domain::new_box(|_| rock(), [[-3., -6.], [3., 14.]]);
+            let mut who = Person::new(Location::ZERO, 0.);
+            let mut step = |who: &mut Person| {
+                let at = who.at();
+                world.step_among(1. / f64::from(hz), Default::default(), Some(at), &mut [who]);
+            };
+            for _ in 0..hz {
+                step(&mut who);
+            }
+            who.shove([push[0], 0., push[1]], 0.45);
+            who.intent = ahead(false);
+            let hips = |who: &Person| who.hips().relative_to(Location::ZERO)[1];
+            let (mut lay, mut walked, mut low) = (false, 0, 9_f64);
+            for _ in 0..7 * hz {
+                step(&mut who);
+                lay |= hips(&who) < 0.35;
+                let stands = who.soles().iter().any(|s| s.down);
+                if walked > 0 || lay && stands && hips(&who) > 0.9 {
+                    walked += 1;
+                    low = low.min(hips(&who));
+                    assert!(stands, "both feet in the air, {push:?} at {hz} Hz");
+                }
+            }
+            assert!(
+                walked > 2 * hz && low > 0.82 && who.books().falls == 1,
+                "{push:?} at {hz} Hz: hips down to {low:.2} m in {walked} ticks"
+            );
+        }
+    }
 }

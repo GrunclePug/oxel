@@ -57,6 +57,12 @@ params! {
         pub gasps: f64 = 0.16, "more breaths when spent" [0.0..=1., "1/s", 0.01];
         /// Two presses of the button within this time ask for a sprint.
         pub presses: f64 = 0.35, "double press within" [0.1..=1., "s", 0.05];
+        /// Where a metre costs more than on a road they partly slow down and partly work harder,
+        /// as far as the burst goes: at 0 they only slow down, at 100 % they keep the pace.
+        pub digs: f64 = 0.6, "keeps the pace up" [0.0..=1., unit::PERCENT, 0.05];
+        /// How much the last step counts when they judge what the ground takes. They find their
+        /// pace over some steps, or it would swing.
+        pub learns: f64 = 0.25, "learns from a step" [0.02..=1., unit::PERCENT, 0.01];
         /// How much more than the work of a comfortable descent the legs take up in a run.
         pub drops: f64 = 2., "brakes in a run" [1.0..=4., "", 0.1];
     }
@@ -324,13 +330,14 @@ impl Wind {
     }
     pub fn run_with(&self, most: f64, way: Way, e: &Effort) -> f64 {
         // Match the effort of a flat run at the requested speed. Steep
-        // grades, a load, soft ground and water all use part of that budget.
-        let fresh = METRE * most;
+        // grades, a load, soft ground and water all use part of that budget, and make
+        // them work harder while they have the reserve for it.
+        let cost = (running_with(1., way, e) - e.standing).max(METRE);
+        let fresh = METRE * most * (cost / METRE).powf(e.tires.digs);
         let critical = e.lasting - e.standing;
         let reserve = (self.left / (1. - e.fade)).min(1.);
         let extra = (fresh - critical).clamp(0., e.extra);
         let power = fresh.min(critical + extra * reserve * reserve.sqrt());
-        let cost = running_with(1., way, e) - e.standing;
         // A downhill discount in oxygen cost does not restore sprint
         // power or the ability to brake every step. At speed allow twice
         // the eccentric work of a comfortable downhill walk.
@@ -341,7 +348,7 @@ impl Wind {
         } else {
             most
         };
-        limit.min(power / cost.max(METRE))
+        limit.min(power / cost)
     }
 }
 

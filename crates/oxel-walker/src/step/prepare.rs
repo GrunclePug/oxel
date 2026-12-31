@@ -84,8 +84,20 @@ impl Preparation {
 }
 
 impl Person {
+    /// Start a walk with the weight on both boots, for somebody who has just got up and
+    /// already wants to go on.
+    pub(crate) fn sets_off(&mut self) {
+        if self.wish != [0.; 2] {
+            self.prep.first = Some(Start {
+                foot: self.behind(),
+                phase: 0.,
+            });
+        }
+    }
     pub(super) fn choose(&mut self, was: [f64; 2]) {
-        if self.floating || self.fall.is_some() {
+        // Whoever has the boots under them again walks while the arms still settle.
+        let falls = self.fall.as_ref().is_some_and(|f| !f.supported());
+        if self.floating || falls {
             self.prep = Preparation::default();
             return;
         }

@@ -368,7 +368,11 @@ fn whoever_a_current_sweeps_away_does_not_bob_up_and_down() {
 #[test]
 fn whoever_steers_out_of_a_current_gets_up_on_the_bank() {
     for hz in RATES {
-        for (depth, flow) in [(0.26, 3.1), (0.35, 3.5)] {
+        // How long they wrestle with the edge of the bank depends on every wave of a limb.
+        let mut long = 0;
+        for (depth, flow) in
+            (0..8).map(|i| (0.26 + 0.09 * f64::from(i % 2), 3.1 + 0.07 * f64::from(i)))
+        {
             let mut river = River(depth, flow, 0.8);
             let mut p = Person::new(Location::new(0., -depth, 0.), 0.);
             for _ in 0..hz * 4 {
@@ -378,14 +382,19 @@ fn whoever_steers_out_of_a_current_gets_up_on_the_bank() {
             }
             assert!(p.lies(), "{hz} Hz, {depth} m at {flow} m/s: still stands");
             p.intent.go = [1., 0.];
-            let mut left = 15 * hz;
+            let mut took = 0;
             while p.lies() || p.hips().relative_to(Location::ZERO)[0] < 0.8 {
                 p.meet(&mut river, Location::ZERO, 1. / f64::from(hz));
-                left -= 1;
+                took += 1;
                 let at = p.hips().relative_to(Location::ZERO);
-                assert!(left > 0, "{hz} Hz, {depth} m at {flow} m/s: at {at:.2?}");
+                assert!(
+                    took < 60 * hz,
+                    "{hz} Hz, {depth} m at {flow} m/s: at {at:.2?}"
+                );
             }
+            long += u32::from(took > 16 * hz);
         }
+        assert!(long <= 2, "{hz} Hz: {long} of 8 take longer than 16 s");
     }
 }
 

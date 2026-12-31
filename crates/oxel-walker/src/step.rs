@@ -4,7 +4,7 @@ mod prepare;
 use crate::{
     effort::{self, Way},
     footing::{self, AREA, Bed, SOLE},
-    gait::{Gait, walk_to_run},
+    gait::{Gait, covers, walk_to_run},
     person::*,
     stride,
     swim::{Breaks, Edge, Swim},
@@ -310,7 +310,7 @@ impl Person {
         });
         self.aim = facing;
         if want < 0.02 {
-            self.wish = [0.; 2];
+            self.choose_pace([0.; 2]);
             self.way = Way {
                 grade: 0.,
                 load: (self.build.load + self.coat_kg) / self.build.mass,
@@ -351,7 +351,7 @@ impl Person {
         let turned = 0.65 + 0.35 * along.max(0.);
         let fast = self.build.run * weight.powf(0.25).min(1.);
         let speed = if self.intent.crouch || self.roof > 0.5 {
-            effort::stroll_with(0.8 * want, self.way, &self.effort)
+            self.stroll(0.8 * want)
         } else if self.intent.run {
             // Use the ground under this step, including the first one in or
             // out of deep mud. Both peers still have the full stick here.
@@ -362,18 +362,14 @@ impl Person {
                 fast
             };
             let most = fast * want * if along < 0.5 { 0.5 } else { 1. };
-            let runs = self
-                .wind_left
-                .run_with(most.max(0.5), self.way, &self.effort)
-                * self.exertion.endurance(&self.effort.tires);
+            let walks = self.stroll(most.min(self.build.walk * want));
             if self.wades {
-                runs.min(effort::stroll_with(
-                    self.build.walk * want,
-                    self.way,
-                    &self.effort,
-                ))
+                walks
             } else {
-                runs
+                let runs = self.finds_pace(most.max(0.5), |v, way| {
+                    self.wind_left.run_with(v, way, &self.effort)
+                });
+                walks.max(runs * self.exertion.endurance(&self.effort.tires))
             }
         } else {
             // Short steps push less along the ground. People take them where
@@ -381,11 +377,7 @@ impl Person {
             // with a friction of 0.12 (Hsu et al. 2016). Steps grow with the
             // friction, and the pace with their square.
             let careful = 0.36 + 21. * self.hold * self.hold;
-            effort::stroll_with(
-                (self.build.walk * want).min(careful),
-                self.way,
-                &self.effort,
-            )
+            self.stroll((self.build.walk * want).min(careful))
         };
         // Nobody wades faster than they can lean against the water. What flows along with
         // them does not count: they stir that themselves.
@@ -397,7 +389,35 @@ impl Person {
             self.gravity,
             &self.water_body,
         ) + against;
-        self.wish = dir.map(|d| d * (speed * turned).min(wades.max(0.2)));
+        self.choose_pace(dir.map(|d| d * (speed * turned).min(wades.max(0.2))));
+    }
+
+    /// What the ground takes belongs to a step, and `way` has it per metre at the pace they chose.
+    fn choose_pace(&mut self, wish: [f64; 2]) {
+        let [was, now] = [self.wish, wish].map(|v| covers(v[0].hypot(v[1]), self.way.weight));
+        self.way.drag *= was / now;
+        self.wish = wish;
+    }
+
+    /// The fastest of the paces up to `most` that `fits` still allows for what the last steps
+    /// took. Longer steps spread that over more metres.
+    fn finds_pace(&self, most: f64, fits: impl Fn(f64, Way) -> f64) -> f64 {
+        let chose = self.wish[0].hypot(self.wish[1]);
+        let step = self.way.drag * covers(chose, self.way.weight);
+        let mut pace = most;
+        for _ in 0..12 {
+            let drag = step / covers(pace, self.way.weight) + self.wading / self.build.mass;
+            let next = fits(most, Way { drag, ..self.way });
+            if next > pace - 0.005 {
+                break;
+            }
+            pace = next;
+        }
+        pace
+    }
+
+    fn stroll(&self, most: f64) -> f64 {
+        self.finds_pace(most, |v, way| effort::stroll_with(v, way, &self.effort))
     }
 
     /// Standing still costs nothing once the ground has settled under the feet.
@@ -1294,8 +1314,9 @@ impl Person {
             }
             self.feet[i] = f;
         }
-        self.phase =
-            (self.phase + h / (2. * gait.step) * smooth(3. * speed.max(want))).rem_euclid(1.);
+        let steps = h / gait.step * smooth(3. * speed.max(want));
+        self.phase = (self.phase + 0.5 * steps).rem_euclid(1.);
+        self.gone += steps;
 
         // Loaded soles go down as far as the ground lets them.
         for i in 0..2 {
@@ -2235,12 +2256,14 @@ impl Person {
 
     /// Breath, and what the ground and the water took per metre.
     fn tire(&mut self, speed: f64, dt: f64) {
-        self.gone += speed * dt;
-        if self.gone > 0.8 {
-            let drag = std::mem::take(&mut self.crushed) / (self.gone * self.build.mass);
-            self.books.ground += drag * self.gone * self.build.mass;
-            self.way.drag += (drag + self.wading / self.build.mass - self.way.drag) * 0.4;
-            self.gone = 0.;
+        if self.gone > 1. {
+            self.books.ground += self.crushed;
+            let step = std::mem::take(&mut self.crushed) / std::mem::take(&mut self.gone);
+            let chose = self.wish[0].hypot(self.wish[1]);
+            let drag = step / (self.build.mass * covers(chose, self.way.weight));
+            // Steps on the way to a pace push harder than those that hold it.
+            let near = (speed / chose.max(0.3)).min(1.).powi(2);
+            self.way.drag += (drag - self.way.drag) * self.effort.tires.learns * near;
         } else if speed < 0.05 {
             self.crushed = 0.;
         }
@@ -2253,6 +2276,10 @@ impl Person {
         let extra = (wind - 0.5 * self.air * 0.60 * speed_over_ground.powi(2)).max(0.);
         let along = extra - (wade[0] * v[0] + wade[2] * v[2]) / speed_over_ground.max(0.1);
         self.wading += (along.max(0.) - self.wading) * -(-dt / 0.5).exp_m1();
+        let way = Way {
+            drag: self.way.drag + self.wading / self.build.mass,
+            ..self.way
+        };
         let work = std::mem::take(&mut self.muscle_work);
         let power = if self.lies() || work > 0. {
             self.effort.standing + work / (self.build.mass * dt * effort::MUSCLE)
@@ -2260,9 +2287,9 @@ impl Person {
             let [x, z] = [0, 1].map(|k| self.velocity[2 * k] - self.wet.flow[k]);
             effort::swimming_with(x.hypot(z), self.swim.flat, &self.effort)
         } else if self.run {
-            effort::running_with(speed, self.way, &self.effort)
+            effort::running_with(speed, way, &self.effort)
         } else {
-            effort::walking_with(speed, self.way, &self.effort)
+            effort::walking_with(speed, way, &self.effort)
         };
         self.books.burned += power * self.build.mass * dt;
         self.wind_left.spend_with(power, dt, &self.effort);
