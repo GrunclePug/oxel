@@ -9,6 +9,7 @@ pub mod footing;
 pub mod gait;
 mod habit;
 mod limbs;
+pub mod motorcycle;
 mod person;
 mod pose;
 pub mod seat;

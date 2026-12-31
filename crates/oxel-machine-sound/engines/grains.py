@@ -27,12 +27,16 @@ def track(audio, anchors):
 
 def grains(source, anchors):
     audio, phase = track(np.fromfile(f"{source}.raw", "<f4").astype(float), anchors)
-    pulse = signal.sosfilt(signal.butter(2, 260, fs=RATE, output="sos"), audio)
-    first = phase[np.argmax(pulse[:phase.searchsorted(1)])]
     # Keep the air around the engine but tame the close microphone on the 350.
     low = signal.sosfilt(signal.butter(2, 600, fs=RATE, output="sos"), audio)
     filtered = .43 * audio + .77 * low if source == 238847 else audio
     filtered = signal.sosfilt(signal.butter(6, 10000, fs=RATE, output="sos"), filtered)
+    return cycles(audio, phase, filtered)
+
+
+def cycles(audio, phase, filtered):
+    pulse = signal.sosfilt(signal.butter(2, 260, fs=RATE, output="sos"), audio)
+    first = phase[np.argmax(pulse[:phase.searchsorted(1)])]
     for centre in np.arange(first + 1, phase[-1] - 1):
         lo, hi = phase.searchsorted([centre-1, centre+1])
         if max(abs(audio[lo:hi+1])) >= .99:
@@ -47,26 +51,31 @@ def grains(source, anchors):
         yield rpm, half, np.rint(np.sign(x) * np.sqrt(abs(x)) * 46).clip(-127,127).astype('i1').tobytes()
 
 
-idle = grains(391671, [(47.5,605),(48,604),(49,685),(51,660),(52.7,675),(53.5,798),
-                       (54.25,855),(55,825),(55.75,960),(58,980),(59.75,1010)])
-pull = grains(238847, list(zip(np.arange(3.25, 28), [
-    1240,1460,1500,1635,1635,1725,1785,1875,1940,2020,2160,2260,2290,
-    2410,2560,2640,2770,2930,3270,3550,3920,4270,4570,4800,5080])))
-top = grains(238847, [(28.55,4800),(29.25,5160),(30,5410),(31,5560),(32.2,5670)])
-lift = grains(391671, [(12.85,1560),(13.25,1500),(13.75,1425),(14.25,1320),
-                       (14.75,1230),(15.25,1050),(15.75,975),(16.25,885),(17.25,890)])
-# The 350 falls from 5700 rpm to the top of the Caprice coast in under
-# two seconds. Follow the third order at the top and the fourth lower down.
-decel = grains(238847, [(32.4,5670),(32.55,5120),(32.7,4680),(32.85,4240),
-                        (33,3840),(33.15,3440),(33.3,3080),(33.45,2775),
-                        (33.6,2470),(33.75,2180),(33.9,1920),(34.05,1640),(34.2,1440)])
-drive = sorted([*idle, *pull, *top])
-coast = sorted([*lift, *decel])
-with Path(__file__).with_name("chevy.bank").open("wb") as f:
-    f.write(struct.pack("<HH", len(drive), len(coast)))
-    offset = 4 + 8 * (len(drive) + len(coast))
-    for rpm, half, data in drive + coast:
-        f.write(struct.pack("<HHI", rpm, half, offset))
-        offset += len(data)
-    for _, _, data in drive + coast:
-        f.write(data)
+def pack(name, drive, coast):
+    with Path(__file__).with_name(name).open("wb") as f:
+        f.write(struct.pack("<HH", len(drive), len(coast)))
+        offset = 4 + 8 * (len(drive) + len(coast))
+        for rpm, half, data in drive + coast:
+            f.write(struct.pack("<HHI", rpm, half, offset))
+            offset += len(data)
+        for _, _, data in drive + coast:
+            f.write(data)
+
+
+if __name__ == "__main__":
+    idle = grains(391671, [(47.5,605),(48,604),(49,685),(51,660),(52.7,675),(53.5,798),
+                           (54.25,855),(55,825),(55.75,960),(58,980),(59.75,1010)])
+    pull = grains(238847, list(zip(np.arange(3.25, 28), [
+        1240,1460,1500,1635,1635,1725,1785,1875,1940,2020,2160,2260,2290,
+        2410,2560,2640,2770,2930,3270,3550,3920,4270,4570,4800,5080])))
+    top = grains(238847, [(28.55,4800),(29.25,5160),(30,5410),(31,5560),(32.2,5670)])
+    lift = grains(391671, [(12.85,1560),(13.25,1500),(13.75,1425),(14.25,1320),
+                           (14.75,1230),(15.25,1050),(15.75,975),(16.25,885),(17.25,890)])
+    # The 350 falls from 5700 rpm to the top of the Caprice coast in under
+    # two seconds. Follow the third order at the top and the fourth lower down.
+    decel = grains(238847, [(32.4,5670),(32.55,5120),(32.7,4680),(32.85,4240),
+                            (33,3840),(33.15,3440),(33.3,3080),(33.45,2775),
+                            (33.6,2470),(33.75,2180),(33.9,1920),(34.05,1640),(34.2,1440)])
+    drive = sorted([*idle, *pull, *top])
+    coast = sorted([*lift, *decel])
+    pack("chevy.bank", drive, coast)

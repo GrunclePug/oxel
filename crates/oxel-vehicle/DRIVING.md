@@ -55,8 +55,11 @@ itself must lean farther, as in the [Darmstadt measurements](https://www.ifz.de/
 The rider estimates the shift with the average radius of the two
 crowns. The contact solver still finds each tyre's loaded strip. The
 rider feels wheelspin at that strip and reserves part of the grip for
-drive or braking. When the surface changes under a bend, a slide can
-still put the machine down.
+drive or braking. While bringing the machine upright on loose dirt,
+the rider eases off the brake so that the front tyre can still steer.
+The remaining pressure depends on bank, roll speed and the turn at the
+fork. When the surface changes under a bend, a slide can still put the
+machine down.
 
 A [bank-angle switch](https://www.veloxracing.com/downloads/manuals/Yamaha-YZF-R1-Service-2002.pdf#page=36)
 cuts ignition on a fallen machine. Here the frame must bear on the
@@ -85,6 +88,30 @@ ball of the foot stays where it landed until the ankle slides or the
 rider takes another step. Backing up uses the same action in neutral.
 A slow stop and a normal dismount give the rider time to put down the
 stand. Its steel shoe has to find ground that can take the load.
+
+Press **E** to get off. A rider at rest waits for the stand. After a
+fall, step to the lower side. Face the machine and press **F** to take
+the grip and the rail beside the saddle. The walker bends down to lift
+a dropped bike, then walks with it. **W** and **S** push it forwards and
+backwards, and **A** and **D** turn the bars. Stop and press **F** to
+lower the stand and let go. Letting go in motion leaves it unsupported.
+
+The hand force acts halfway between the two grips, with a reaction
+through the walker's feet. Its moment about the line of tyre contact
+has to overcome the weight of the tilted machine. Reach, leg strength
+and the friction at the boots limit the lift. The hands cannot help
+someone who is already falling or swimming.
+
+A hard impact or a low-side at speed can throw the rider. The host
+uses the same fitted hips, hands and feet as the picture. The pelvis
+carries its incoming velocity, including rotation of the frame. The
+frame keeps the remaining momentum. The rider's grip limit is an
+estimate, using the loss of speed over about one fork compression.
+See [rider motion under braking and impact](https://saemobilus.sae.org/articles/motorcycle-rider-trajectory-pitch-brake-applications-impacts-2008-01-0164).
+
+The skid plate, pegs, bars and engine guards have different bearing
+areas. The same contact that slows the slide delivers pressure and work
+to the bed. The work limits the soil pushed ahead of the machine.
 
 For direction changes, compare the [instrumented lane changes, figure 47](https://doi.org/10.34726/hss.2021.54766)
 with peak rates of about 20–80°/s and the

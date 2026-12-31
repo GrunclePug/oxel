@@ -54,7 +54,7 @@ params! {
         pub level: bool = true, "even out loudness";
         /// Effective exhaust length relative to the distance from intake to tailpipe.
         pub pipe: f64 = 1.1, "pipe length factor" [0.4..=2., "×", 0.05];
-        /// Level of engines and exhausts.
+        /// Level of engines, exhausts and the motorcycle drivetrain.
         pub engine: f64 = 1., "engines" [0.0..=2., unit::PERCENT, 0.05];
         /// Rolling, loose stones and sliding.
         pub tyres: f64 = 1., "tyres" [0.0..=2., unit::PERCENT, 0.05];
@@ -137,7 +137,8 @@ impl Drive {
         // Estimate a single 52 mm outlet on the 4.3 L, area scaled with size.
         let area = 0.002124 * make.size / 0.0043;
         Self {
-            recorded: engine == Engine::Pickup,
+            recorded: engine == Engine::Pickup
+                || (engine == Engine::Motorcycle && make.cylinders == 2.),
             hz: (crank.abs() * make.cylinders / (2. * std::f64::consts::TAU)) as f32,
             cycle: Cycle {
                 cut: cut as f32,
@@ -197,6 +198,35 @@ pub struct Footprint {
     pub gravel_d50_m: f32,
 }
 
+/// What the final drive transmits to the rear wheel on a motorcycle.
+#[derive(Default, Clone, Copy)]
+pub struct Chain {
+    /// Rear wheel angular speed (rad/s) and axle torque command (N m).
+    pub omega: f32,
+    pub torque: f32,
+    /// Estimated friction power across the slipping clutch, W.
+    pub slip: f32,
+}
+
+impl Chain {
+    fn read(v: &Vehicle) -> Option<Self> {
+        let d = &v.power.drive;
+        let ratio = d.ratio(&v.power.gears, v.power.is_low());
+        let omega = v.wheels.last()?.omega;
+        let torque = v.power.pulls();
+        let slip = if d.locked || d.gear <= 0 || ratio <= 0. {
+            0.
+        } else {
+            ((torque / ratio) * (d.crank - omega * ratio)).abs()
+        };
+        Some(Self {
+            omega: omega as f32,
+            torque: torque as f32,
+            slip: slip as f32,
+        })
+    }
+}
+
 #[derive(Default, Clone, Copy)]
 pub struct Machine {
     pub path: Path,
@@ -205,6 +235,7 @@ pub struct Machine {
     /// all three follow the machine centre (e.g. a small distant source).
     pub engine_paths: Option<[Path; 3]>,
     pub road: Road,
+    pub chain: Option<Chain>,
     /// Wheel order is stable. Unloaded and absent wheels have zero load.
     pub feet: [Footprint; 6],
 }
@@ -317,6 +348,11 @@ impl Machine {
             path,
             drive,
             engine_paths: None,
+            chain: if drive.engine == Engine::Motorcycle {
+                Chain::read(v)
+            } else {
+                None
+            },
             road,
             feet,
         }
@@ -501,7 +537,8 @@ impl<const N: usize> Scene for Traffic<N> {
             drive.pipe *= sound.pipe as f32;
             slot.reflects = drive.recorded && !tick.enclosed;
             slot.motor.tune(drive);
-            slot.tyres.contacts(source.surface(), &source.feet);
+            slot.tyres
+                .contacts(source.surface(), &source.feet, source.chain);
         }
         self.air.tune(tick.weather);
         self.calls.tune(&tick.calls);
@@ -535,7 +572,9 @@ impl<const N: usize> Scene for Traffic<N> {
         }
         let mut reflected = [0.; 2];
         for slot in &mut self.slots {
-            slot.voice.mix(&mut frame, || road * slot.tyres.sample());
+            slot.voice.mix(&mut frame, || {
+                engine * slot.tyres.drive() + road * slot.tyres.sample()
+            });
             // A shared crank advances once, even if one of the three paths
             // falls out of earshot. A distant engine does no synthesis.
             let mut emitted = None;
@@ -563,6 +602,32 @@ impl<const N: usize> Scene for Traffic<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_twin_reads_its_gear_and_crank_from_the_driveline() {
+        let mut v = Vehicle::new(oxel_vehicle::fleet::motorcycle());
+        let ratio = v.power.gears.ratio(2, v.power.is_low());
+        v.power.drive.gear = 2;
+        v.power.drive.crank = 391.;
+        v.power.drive.locked = false;
+        v.wheels.last_mut().unwrap().omega = 18.;
+        let m = Machine::vehicle(Path::default(), &v);
+        assert!(m.drive.recorded && m.drive.engine == Engine::Motorcycle);
+        let rpm = 391. * 60. / std::f64::consts::TAU;
+        assert!((f64::from(m.drive.hz) * 60. - rpm).abs() < 0.001);
+        let chain = m.chain.unwrap();
+        assert_eq!(chain.omega, 18.);
+        let power = (v.power.pulls() * (391. / ratio - 18.)).abs();
+        assert!((f64::from(chain.slip) - power).abs() < 0.1);
+        v.power.drive.locked = true;
+        assert_eq!(
+            Machine::vehicle(Path::default(), &v).chain.unwrap().slip,
+            0.
+        );
+        let truck = Vehicle::new(oxel_vehicle::fleet::pickup());
+        let m = Machine::vehicle(Path::default(), &truck);
+        assert!(m.drive.recorded && m.chain.is_none());
+    }
 
     #[test]
     fn loaded_footprints_set_water_and_stone_size() {

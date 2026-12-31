@@ -2,7 +2,10 @@
 
 use super::gravel::{D50, Gravel};
 use super::motor::{RATE, follow, noise};
-use super::{Footprint, passage::Tread};
+use super::{
+    Chain, Footprint,
+    passage::{Bike, Tread},
+};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Road {
@@ -42,6 +45,7 @@ pub struct Tyres {
     squeal: Tone,
     gravel: Gravel,
     mud: Tread,
+    bike: Bike,
     poles: [f32; 3],
     patch: f32,
     lumps: f32,
@@ -60,6 +64,7 @@ impl Tyres {
             squeal: Tone::default(),
             gravel: Gravel::default(),
             mud: Tread::default(),
+            bike: Bike::default(),
             poles: [0.; 3],
             patch: 0.,
             lumps: 0.,
@@ -70,9 +75,9 @@ impl Tyres {
 
     #[cfg(test)]
     fn tune(&mut self, road: Road) {
-        self.contacts(road, &[]);
+        self.contacts(road, &[], None);
     }
-    pub fn contacts(&mut self, road: Road, feet: &[Footprint]) {
+    pub fn contacts(&mut self, road: Road, feet: &[Footprint], chain: Option<Chain>) {
         if !(road.speed.is_finite()
             && road.slip.is_finite()
             && road.wetness.is_finite()
@@ -80,6 +85,7 @@ impl Tyres {
             && road.weight.into_iter().all(f32::is_finite))
         {
             self.mud = Tread::default();
+            self.bike = Bike::default();
             self.target = Road {
                 gravel_d50_m: D50,
                 ..Road::default()
@@ -93,6 +99,7 @@ impl Tyres {
         self.mud.tune(&self.target, feet, self.seed);
         // Recorded clods have their own tails, also after a wheel lifts.
         self.target.weight[4] = 0.;
+        self.bike.tune(&mut self.target, chain, self.seed);
         if self.target.weight[1] > 0. {
             self.target.gravel_d50_m = if road.gravel_d50_m > 0. {
                 road.gravel_d50_m.clamp(0.005, 0.08)
@@ -143,6 +150,10 @@ impl Tyres {
     }
 
     /// One mono sample at 48 kHz.
+    pub fn drive(&mut self) -> f32 {
+        self.bike.drive()
+    }
+
     pub fn sample(&mut self) -> f32 {
         let r = &mut self.road;
         follow(&mut r.speed, self.target.speed);
@@ -158,7 +169,7 @@ impl Tyres {
             self.gravel = Gravel::default();
             self.lumps = 0.;
             self.patch = 0.;
-            return self.output(0.0) + self.mud.sample();
+            return self.output(0.0) + self.mud.sample() + self.bike.tyre();
         }
         follow(&mut r.wetness, self.target.wetness);
         let wet = r.wetness;
@@ -198,7 +209,7 @@ impl Tyres {
             + sand * shear * (0.6 * hiss + 0.62 * spray)
             + dirt * (0.52 * scrub + 0.56 * shear * hiss)
             + snow * (0.59 * crust + 0.38 * shear * spray);
-        self.output(roll * rolling + skid * sliding) + self.mud.sample()
+        self.output(roll * rolling + skid * sliding) + self.mud.sample() + self.bike.tyre()
     }
 
     // Dull the very highest frequencies and remove the pressure offset

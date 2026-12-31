@@ -57,6 +57,9 @@ recordings! {
     MudPull => "../../recordings/mud-pull.bank",
     MudSpatter => "../../recordings/mud-spatter.bank",
     Tread => "../../recordings/tread.bank",
+    Chain => "../../recordings/chain.bank",
+    Clutch => "../../recordings/clutch.bank",
+    Paving => "../../recordings/paving.bank",
 }
 
 pub(crate) fn prepare() {
@@ -309,6 +312,11 @@ mod tests {
     #[test]
     fn recorded_soil_has_separate_quiet_ended_takes() {
         check_gestures(&[MudPress, MudPull, MudChurn, MudSpatter, Tread], 950_000);
+    }
+
+    #[test]
+    fn recorded_running_gear_has_a_quiet_overlap() {
+        check_gestures(&[Chain, Clutch, Paving], 540_000);
     }
 
     fn check_gestures(banks: &[Kind], budget: usize) {
