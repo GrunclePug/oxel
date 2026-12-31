@@ -143,6 +143,41 @@ pub(crate) fn beside<R: Send>(background: bool, body: impl FnOnce() -> R + Send)
     body()
 }
 
+/// Work that a later tick will need. One thread does it, no tick waits for it, and while two
+/// pieces of it are waiting there is no place for more.
+pub(crate) fn ahead(work: impl FnOnce() + Send + 'static) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering::*};
+        static WAITS: AtomicUsize = AtomicUsize::new(0);
+        let Some(pool) = scouts().filter(|_| WAITS.load(Relaxed) < 2) else {
+            return;
+        };
+        WAITS.fetch_add(1, Relaxed);
+        pool.spawn(move || {
+            // Whoever needs the result meets the same mistake in a tick, which can report it.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+            WAITS.fetch_sub(1, Relaxed);
+        });
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = work;
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn scouts() -> Option<&'static rayon::ThreadPool> {
+    static SCOUTS: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    SCOUTS
+        .get_or_init(|| solvers().and_then(|_| build("ground-ahead", 1, |_| {})))
+        .as_ref()
+}
+/// Wait until all that was asked [`ahead`] is done.
+#[cfg(test)]
+pub(crate) fn caught_up() {
+    if let Some(pool) = scouts() {
+        pool.install(|| ());
+    }
+}
+
 /// Answers that do not depend on each other, for the wheels of a vehicle.
 /// Inside the pool a part that no worker picks up costs no more than a call.
 pub(crate) fn few<T: Send, const N: usize>(f: impl Fn(usize) -> T + Sync) -> [T; N] {
