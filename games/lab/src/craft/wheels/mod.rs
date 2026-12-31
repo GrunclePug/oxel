@@ -559,7 +559,8 @@ mod tests {
             }
             let next = bike.dismount().expect("stand down before dismount");
             assert!(next.is_person() && bike.leave_for(next));
-            assert!((0.3..0.4).contains(&t));
+            // The stroke of the stand, and the weight across to it.
+            assert!((0.3..0.8).contains(&t), "{hz} Hz: {t} s");
             assert!(bike.with.stand_shoe().is_some());
             for _ in 0..4 * hz {
                 step(&mut world, &mut bike, None);

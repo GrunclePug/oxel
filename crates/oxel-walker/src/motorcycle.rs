@@ -5,7 +5,7 @@ use crate::{Intent, Person, Touch};
 use glam::{DQuat, DVec3};
 use oxel_ground::{Location, Vehicle, VehicleControls};
 
-/// How far the hips may be from their place beside the bike before the hands slip off, m.
+/// How far the hips may fall behind their place beside the bike before the arms are straight, m.
 const REACH: f64 = 0.48;
 
 /// The walker owns this grip. Letting go never deploys a hidden support.
@@ -97,8 +97,9 @@ impl Hold {
             ..Default::default()
         };
         let span = arms.map(|v| v.length()).into_iter().fold(0., f64::max);
-        let reach = who.stature.scale();
-        if error.length() > REACH || span > 1.06 * reach {
+        let farthest = 1.06 * who.stature.scale();
+        // A fallen bike keeps them off with its bars, so only the arms count.
+        if span > farthest {
             if hold.reach >= 0.99 {
                 *hold = Hold::default();
             }
@@ -115,7 +116,7 @@ impl Hold {
         });
         // Give the shoulders time to come over the bike and the fingers
         // to close. Do not send a grip to a visitor before it bears.
-        hold.reach = (hold.reach + dt / 0.30).min(1.);
+        hold.reach = (hold.reach + dt / 0.35).min(1.);
         if !who.grounded() || hold.reach < 1. {
             return;
         }
@@ -146,7 +147,10 @@ impl Hold {
         let reach = centre - bottom;
         let length2 = reach.dot(left).powi(2) + reach.y * reach.y;
         let towards = if hold.closing { 0.10 } else { side * 0.025 };
-        let correction = (3.5 * (lean - towards)).clamp(-1.0, 1.0);
+        // They bring it up no faster than they can follow the bars with
+        // their feet, and hold it where the arms are nearly straight.
+        let follows = ((farthest - span) / 0.15).clamp(0., 1.);
+        let correction = (3.5 * (lean - towards)).clamp(-1.0, 1.0) * follows;
         let mass = bike.mass();
         let inertia = bike.build.body.inertia[2] + mass * (height * height + com.dot(left).powi(2));
         let lift = mass * bike.gravity * com.dot(left) + 5. * inertia * (fall + correction);

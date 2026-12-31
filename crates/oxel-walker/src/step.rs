@@ -1984,7 +1984,12 @@ impl Person {
         }
         velocity[2] -= blend(before.flow[1], after.flow[1]);
         let area = boot_area(velocity);
+        let spray = match motion {
+            BootMotion::Enter => oxel_hydro::spray(norm(velocity), area, self.gravity),
+            _ => 0.,
+        };
         Some(BootWater {
+            spray: spray * FRAC_1_SQRT_2,
             foot: i,
             at: self.origin.translated(at),
             when: elapsed + fraction * h,
@@ -2397,6 +2402,8 @@ mod boots {
                                     norm(sub(hit.velocity, [speed - 0.3, vertical, 0.4])) < 1e-9
                                 );
                                 assert!(hit.area > 0.);
+                                // The hips are still over dry land. The boot splashes all the same.
+                                assert_eq!(hit.spray > 0., direction > 0.);
                                 assert_eq!(
                                     hit.motion,
                                     if direction > 0. {

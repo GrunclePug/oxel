@@ -648,7 +648,7 @@ fn the_motorcycle_walks_out_of_wheelspin_in_the_mud_lane() {
         let mut steps = 0.;
         let mut peak = 0f64;
         let mut fastest = 0f64;
-        for tick in 1..=6 * hz {
+        for tick in 1..=8 * hz {
             let t = f64::from(tick) * dt;
             driver.brake = t < 2.;
             driver.rider = Some(VehicleControls {

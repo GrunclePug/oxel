@@ -218,7 +218,10 @@ fn the_motorcycle_tread_throws_clods_while_the_jacket_dries() {
     let start = coat.by_stuff();
     let air = Air {
         humidity: 0.25,
-        sun: 820.,
+        sun: oxel_coat::Sunshine {
+            beam: 820.,
+            ..oxel_coat::Sunshine::NONE
+        },
         wind: [0., 0., -8.],
         ..Air::default()
     };

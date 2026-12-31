@@ -91,7 +91,7 @@ impl Contacts {
                     normal: y.abs() as f32,
                     area: hit.area as f32,
                     spray: if action == WadeAction::Enter {
-                        feet[hit.foot].spray as f32
+                        hit.spray as f32
                     } else {
                         0.
                     },
