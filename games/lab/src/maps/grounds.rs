@@ -358,49 +358,49 @@ mod tests {
     }
 
     #[test]
-    fn gravel_spills_raggedly_onto_dry_strip_edges_without_touching_cores_or_trees() {
+    fn grounds_strips_preserve_legacy_soil_and_plan_reports_no_trees() {
         assert!(!PLAN.grows_trees(), "grounds plan must report no trees");
         assert!(super::super::valley::PLAN.grows_trees());
         assert!(super::super::shore::PLAN.grows_trees());
-        // Dry dirt (0) and Dry sand (2): edge at 1.0 m inside varies irregularly along Z
-        // between gravel spill and clean strip soil, while the ±2.8 m core stays pure.
-        for strip_idx in [0, 2] {
+        // Regenerated strip edges must keep exact pre-slice-4 stock, packing, and moisture
+        // so existing Grounds saves never disagree with regenerated sites.
+        let mut h = 0xcbf2_9ce4_8422_2325_u64;
+        let mut mix_bits = |v: f64| {
+            h ^= v.to_bits();
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        for strip_idx in 0..6 {
             let mid = strips::middle(strip_idx);
             let center = oxel_server::grounds::column([mid, 80.]);
-            let base = center.soil[0] / center.soil.iter().sum::<f64>();
-            let (mut lo, mut hi) = (1.0_f64, 0.0_f64);
-            for k in 0..80 {
-                let z = 25. + 1.5 * f64::from(k);
-                let edge = oxel_server::grounds::column([mid - 5.0, z]);
-                let frac = edge.soil[0] / edge.soil.iter().sum::<f64>();
-                lo = lo.min(frac);
-                hi = hi.max(frac);
-                let core = oxel_server::grounds::column([mid + 2.8, z]);
-                let core_frac = core.soil[0] / core.soil.iter().sum::<f64>();
-                assert!(
-                    (core_frac - base).abs() < 1e-9,
-                    "strip {strip_idx} core changed at z={z}: {core_frac} vs {base}"
-                );
-            }
-            assert!(
-                hi > base + 0.15 && hi - lo > 0.15,
-                "strip {strip_idx} border is not ragged (lo={lo:.3}, hi={hi:.3}, base={base:.3})"
-            );
-        }
-        // Wet troughs (Wet sand 3, Mud 4, Flooded mud 5) stay untouched along their edges.
-        for strip_idx in [3, 4, 5] {
-            let mid = strips::middle(strip_idx);
-            let center = oxel_server::grounds::column([mid, 80.]);
-            let base = center.soil[0] / center.soil.iter().sum::<f64>();
+            let base: [f64; 4] = center.soil.map(|m| m / center.soil.iter().sum::<f64>());
             for k in 0..20 {
                 let z = 30. + 5. * f64::from(k);
-                let edge = oxel_server::grounds::column([mid - 5.0, z]);
-                let frac = edge.soil[0] / edge.soil.iter().sum::<f64>();
-                assert!(
-                    (frac - base).abs() < 1e-9,
-                    "wet strip {strip_idx} edge changed at z={z}: {frac} vs {base}"
-                );
+                for off in [-5.0, 2.8, 5.0] {
+                    let col = oxel_server::grounds::column([mid + off, z]);
+                    let sum: f64 = col.soil.iter().sum();
+                    for (m, b) in col.soil.iter().zip(base) {
+                        assert!(
+                            (m / sum - b).abs() < 1e-12,
+                            "strip {strip_idx} soil changed at off={off}, z={z}"
+                        );
+                    }
+                    assert!(
+                        (col.compaction - center.compaction).abs() < 1e-12
+                            && (col.moisture - center.moisture).abs() < 1e-12,
+                        "strip {strip_idx} packing/moisture changed at off={off}, z={z}"
+                    );
+                    mix_bits(col.height);
+                    for m in col.soil {
+                        mix_bits(m);
+                    }
+                    mix_bits(col.compaction);
+                    mix_bits(col.moisture);
+                }
             }
         }
+        assert_eq!(
+            h, 0xc2c5_fdb4_c160_b9f1,
+            "grounds legacy ground hash diverged"
+        );
     }
 }

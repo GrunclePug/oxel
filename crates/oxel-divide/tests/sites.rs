@@ -81,3 +81,74 @@ fn rough_cut_geology_cannot_hold_a_deep_bench_beyond_repose() {
         "steep sites {steep}, loose cover up to {worst} m"
     );
 }
+
+/// Regenerated ground beneath existing Divide Route saves must stay bit-exact
+/// on road shoulders and verges (`6fe48bd4d^1` / `c09c1535e`).
+#[test]
+fn route_verge_preserves_legacy_ground() {
+    use oxel_divide::Divide;
+    use oxel_ground::Geology;
+
+    let hash = |acc: &mut u64, v: f64| {
+        *acc ^= v.to_bits();
+        *acc = acc.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    let cell = |x: f64, z: f64| Location::new(x, 0., z).cell;
+
+    let route = Divide::new(Scenario::ProvingGround, 42);
+    let mut route_hash = 0xcbf2_9ce4_8422_2325_u64;
+    for z in [-30., -10., -4., 30., 50.] {
+        let [mid, _] = route.track_at(z).expect("divide track at z");
+        for off in [2.4, 2.75, 3.2, -2.75] {
+            let c = route.column(cell(mid + off, z));
+            hash(&mut route_hash, c.height);
+            for m in c.soil {
+                hash(&mut route_hash, m);
+            }
+            hash(&mut route_hash, c.compaction);
+            hash(&mut route_hash, c.moisture);
+            hash(&mut route_hash, c.snow_depth);
+            hash(&mut route_hash, c.asphalt);
+            hash(&mut route_hash, c.water_level.unwrap_or(f64::NAN));
+        }
+    }
+    assert_eq!(
+        route_hash, 0x0433_419d_6d4d_a397,
+        "divide route legacy ground hash diverged"
+    );
+}
+
+/// Regenerated ground beneath existing Divide Rollover saves must stay bit-exact
+/// on ramp verges (`6fe48bd4d^1` / `c09c1535e`).
+#[test]
+fn rollover_verge_preserves_legacy_ground() {
+    use oxel_divide::Divide;
+    use oxel_ground::Geology;
+
+    let hash = |acc: &mut u64, v: f64| {
+        *acc ^= v.to_bits();
+        *acc = acc.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    let cell = |x: f64, z: f64| Location::new(x, 0., z).cell;
+
+    let rollover = Divide::new(Scenario::Rollover, 42);
+    let mut rollover_hash = 0xcbf2_9ce4_8422_2325_u64;
+    for z in [6., 12., 18.] {
+        for x in [-6.8, -5.8, -5.2, 7.8, 8.6, 9.6] {
+            let c = rollover.column(cell(x, z));
+            hash(&mut rollover_hash, c.height);
+            for m in c.soil {
+                hash(&mut rollover_hash, m);
+            }
+            hash(&mut rollover_hash, c.compaction);
+            hash(&mut rollover_hash, c.moisture);
+            hash(&mut rollover_hash, c.snow_depth);
+            hash(&mut rollover_hash, c.asphalt);
+            hash(&mut rollover_hash, c.water_level.unwrap_or(f64::NAN));
+        }
+    }
+    assert_eq!(
+        rollover_hash, 0x19ec_69dd_75bf_cf6e,
+        "divide rollover legacy ground hash diverged"
+    );
+}
