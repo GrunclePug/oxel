@@ -133,6 +133,10 @@ params! {
         pub lets_go: f64 = 0.9, "steps off at" [0.5..=1., unit::PERCENT, 0.01];
         /// They let go once it rolls no faster.
         pub quiet: f64 = 0.05, "steps off below" [0.005..=0.5, "rad/s", 0.005];
+        /// Once the tyres go over the ground no faster.
+        pub still: f64 = 0.08, "stands still below" [0.01..=0.5, "m/s", 0.01];
+        /// Time to put the stand down or to fold it.
+        pub stand: f64 = 0.32, "moves the stand in" [0.05..=2., "s", 0.02];
         /// Time for a step at a stand.
         pub step: f64 = 0.74, "time for a step" [0.3..=2., "s", 0.02];
         /// How much less with each m/s.

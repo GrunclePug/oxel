@@ -139,10 +139,11 @@ impl Stance {
     /// The stand bears, or its shoe finds no ground as far down as the leg can let the bike.
     /// One that comes down too fast hits the ground with its shoe and goes on over it, unless
     /// somebody holds it until it rests.
-    pub(super) fn over_stand(&self, [lean, rate]: [f64; 2]) -> bool {
-        let rests = rate.abs() < 0.05;
+    pub(super) fn over_stand(&self, how: &Feet, [lean, rate]: [f64; 2]) -> bool {
+        let rests = rate.abs() < how.quiet;
         let stays = lean + 0.25 * rate < stand::TOUCHES + self.slope;
-        self.stand.load > 0. && (stays || rests) || lean - self.level > 0.9 * self.rest && rests
+        let low = lean - self.level > how.lets_go * self.rest;
+        self.stand.load > 0. && (stays || rests) || low && rests
     }
 
     pub(super) fn stow(&mut self) {

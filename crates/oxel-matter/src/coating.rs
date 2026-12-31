@@ -134,6 +134,11 @@ params! {
         pub washes: f32 = 1., "water washes" [0.0..=10., unit::PERCENT, 0.1];
         /// How fast wet things dry.
         pub dries: f32 = 1., "things dry" [0.0..=100., unit::PERCENT, 0.5];
+        /// Air that comes to a side in the lee or to the inside of a thing, as a share of the
+        /// speed around it. The air that turns round in the wake of a blunt body is still a
+        /// fifth to two fifths as fast. An estimate: nobody has measured it over the sides of
+        /// these vehicles.
+        pub lee: f32 = 0.3, "wind behind things" [0.0..=1., unit::PERCENT, 0.05];
         /// How often what moves on a thing is worked out. More costs more, and what runs
         /// fast runs more evenly.
         pub looks: f32 = 30., "looks each second" [5.0..=240., "", 1.];

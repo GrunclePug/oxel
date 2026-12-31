@@ -13,7 +13,6 @@ pub(in crate::rigid) struct Stand {
 const HINGE: Vec3 = [0.14, 0.275, -0.04];
 // Lower outside corner of the welded shoe, relative to the hinge in the mesh.
 const SHOE: Vec3 = [0.047, -0.106, -0.331];
-const STROKE: f64 = 0.32;
 /// Lean from level ground at which the shoe is sure to bear, rad.
 pub(super) const TOUCHES: f64 = 0.25;
 /// How far a parked one leans over to its stand at the least, before that takes the weight.
@@ -30,13 +29,14 @@ impl Vehicle {
     /// steep for it: that one falls when they step off. A stand that they have begun to fold
     /// is still out for an instant, and nobody stops it once they are gone.
     pub fn can_dismount(&self) -> bool {
-        let stands = |s: &Stance| {
-            let stays = s.stand.down && s.stand.out == 1.;
-            stays && self.creeps() < 0.08 && s.over_stand(self.lean())
+        let (Some(s), Some(r)) = (self.stance.as_deref(), &self.build.rider) else {
+            return true;
         };
-        self.stance.as_deref().is_none_or(stands)
+        let how = &r.ways.feet;
+        let stays = s.stand.down && s.stand.out == 1.;
+        (stays && self.creeps() < how.still && s.over_stand(how, self.lean()))
             || self.fallen
-            || (!self.is_level() && (self.chassis_grounded || self.speed() < 0.08))
+            || (!self.is_level() && (self.chassis_grounded || self.speed() < how.still))
     }
 
     /// How fast the tyres go over the ground, along it or across, m/s. The frame above them
@@ -84,11 +84,12 @@ impl Vehicle {
     }
 
     pub(in crate::rigid) fn swing_stand(&mut self, dt: f64) {
-        let Some(s) = self.stance.as_deref_mut() else {
+        let (Some(s), Some(r)) = (self.stance.as_deref_mut(), &self.build.rider) else {
             return;
         };
         let target = f64::from(u8::from(s.stand.down));
-        s.stand.out += (target - s.stand.out).clamp(-dt / STROKE, dt / STROKE);
+        let step = dt / r.ways.feet.stand;
+        s.stand.out += (target - s.stand.out).clamp(-step, step);
     }
 
     /// Fraction of the stroke completed, from stowed to fully deployed.
