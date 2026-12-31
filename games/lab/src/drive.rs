@@ -21,7 +21,7 @@ use oxel_ground::{
         },
     },
 };
-use oxel_ground_render::{Picture, camera::Orbit};
+use oxel_ground_render::{Picture, Upscale, camera::Orbit};
 use std::{collections::BTreeSet, iter, sync::Arc, time::Instant};
 
 /// Seconds between two frames of a film, and in a tick of a replay that names no
@@ -86,6 +86,8 @@ pub struct Desk {
     pub revision: u64,
     /// Whether this card can follow rays.
     pub traces: bool,
+    /// On a card with DLSS, whether the last picture used Ray Reconstruction.
+    pub dlss: Option<bool>,
     /// Its driver still compiles the shaders for them.
     pub learns: bool,
     pub hud: bool,
@@ -414,6 +416,7 @@ impl Desk {
             settings: Configuration::default(),
             revision: 0,
             traces: false,
+            dlss: None,
             learns: false,
             hud: !opts.no_hud,
             paused: false,
@@ -447,7 +450,7 @@ impl Desk {
             visibility: Default::default(),
             ticks: opts.ticks,
             ran: opts.ticks.unwrap_or(1. / STEP),
-            picture: Tuned::new(Self::picture_for(opts.map)),
+            picture: Tuned::new(Self::picture_for(opts.map, Upscale::Off)),
             comfort: Tuned::default(),
             turns: vec![],
             tuning: false,
@@ -533,11 +536,25 @@ impl Desk {
             ..self.map.wind
         }
     }
+    /// A window learns about its card after loading the player's choices.
+    /// Keep explicit choices, including Off, ahead of the card's default.
+    pub fn offer_dlss(&mut self) {
+        self.dlss = Some(false);
+        let here = self.map.scope(self.site);
+        anew(
+            &mut self.picture,
+            Self::picture_for(self.map, Upscale::DlssBalanced),
+        );
+        if let Some((_, value)) = self.settings.lookup(here, Layer::Scene, "picture/upscale") {
+            let _ = Order::Set("upscale".into(), value.clone()).obey(&mut self.picture);
+        }
+    }
     /// Picture defaults for a map, setting the water body's measured optical class.
-    fn picture_for(map: &Map) -> Picture {
+    fn picture_for(map: &Map, upscale: Upscale) -> Picture {
         // The lab's ray switch includes a bounce. Other renderers can
         // use ray shadows alone, including styles that shade their own sky.
         let mut picture = Picture {
+            upscale,
             bounce: 1,
             ..Picture::default()
         };
@@ -547,7 +564,8 @@ impl Desk {
     /// Another map has another weather and water kind, but for what the player has turned.
     pub fn move_to(&mut self, map: &Map) {
         anew(&mut self.weather, Weather::of(map));
-        anew(&mut self.picture, Self::picture_for(map));
+        let made = Self::picture_for(map, self.picture.made().upscale);
+        anew(&mut self.picture, made);
     }
     /// Another experiment may begin slowed down, but for whoever has chosen a speed.
     pub fn settle(&mut self, site: &Site) {

@@ -20,17 +20,30 @@ params! {
         Quality = "quality",
         Balanced = "balanced",
         Performance = "performance",
+        DlssQuality = "DLSS RR quality",
+        DlssBalanced = "DLSS RR balanced",
+        DlssPerformance = "DLSS RR performance",
     }
 }
 
 impl Upscale {
+    /// The matching portable mode if the device cannot reconstruct rays.
+    pub fn portable(self) -> Self {
+        match self {
+            Self::DlssQuality => Self::Quality,
+            Self::DlssBalanced => Self::Balanced,
+            Self::DlssPerformance => Self::Performance,
+            mode => mode,
+        }
+    }
+
     pub(crate) fn size(self, output: [u32; 2]) -> [u32; 2] {
         let percent = match self {
             Self::Off | Self::Calm => 100,
             Self::UltraQuality => 77,
-            Self::Quality => 67,
-            Self::Balanced => 59,
-            Self::Performance => 50,
+            Self::Quality | Self::DlssQuality => 67,
+            Self::Balanced | Self::DlssBalanced => 59,
+            Self::Performance | Self::DlssPerformance => 50,
         };
         output.map(|side| ((side * percent + 50) / 100).max(1))
     }
@@ -40,7 +53,7 @@ params! {
     /// What of the picture is a matter of taste. Hand it over in [`Settings`](crate::Settings).
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Picture {
-        /// Calm edges over time at full size, or draw at 77, 67, 59 or 50 percent per side.
+        /// Calm edges at full size, or draw fewer pixels. DLSS Ray Reconstruction runs with ray traced light. Without a supported RTX card it uses ordinary upscaling at the matching scale.
         pub upscale: Upscale = Upscale::Off, "upscale";
         /// The last step, from the light in the scene to the screen.
         pub finish: Finish = Finish::default(), "finish";

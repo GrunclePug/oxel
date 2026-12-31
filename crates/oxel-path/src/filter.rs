@@ -43,6 +43,30 @@ pub struct Filter {
     parity: usize,
 }
 
+pub(super) fn attachment(
+    device: &Device,
+    name: &str,
+    format: TextureFormat,
+    [width, height]: [u32; 2],
+) -> TextureView {
+    device
+        .create_texture(&TextureDescriptor {
+            label: Some(name),
+            size: Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
 impl Filter {
     /// Each full-resolution history binding uses 12 bytes per pixel.
     /// Larger outputs can still use the quarter-resolution reuse path.
@@ -228,24 +252,7 @@ impl Filter {
         sun_ctx: Option<(&TextureView, &History, &Buffer)>,
     ) -> Self {
         let label = Some("Diffuse filter");
-        let make_tex = |name, format, [w, h]: [u32; 2]| {
-            device
-                .create_texture(&TextureDescriptor {
-                    label: Some(name),
-                    size: Extent3d {
-                        width: w,
-                        height: h,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: TextureDimension::D2,
-                    format,
-                    usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
-        };
+        let make_tex = |name, format, size| attachment(device, name, format, size);
         let geometry = make_tex(
             "Diffuse filter",
             TextureFormat::Rgba16Float,

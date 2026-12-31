@@ -16,6 +16,8 @@ pub mod crowd_floor;
 mod daylight;
 mod deck;
 mod depths;
+#[cfg(feature = "dlss")]
+mod dlss;
 mod dodge;
 mod enclosed;
 mod exposure;
@@ -70,7 +72,7 @@ pub use flames::Flame;
 pub use frame::Settings;
 pub use globe::{Globe, Look, MESH_ENDS, Skin};
 pub use gpu::{
-    Compiling, DEPTH, GBUFFER, GBUFFER_TARGETS, Gpu, HDR, MIRROR, MOTION, MOTION_UNKNOWN,
+    Compiling, DEPTH, Driver, GBUFFER, GBUFFER_TARGETS, Gpu, HDR, MIRROR, MOTION, MOTION_UNKNOWN,
     PipelineBuild, PipelineWatch, SAMPLES, TRANSLUCENT, checked, motion_known, texture,
 };
 pub use landscape::Landscape;
@@ -983,6 +985,7 @@ struct BouncePipelines {
     filtered_half: oxel_path::Compiled,
     plain: oxel_path::Compiled,
     direct: oxel_path::Compiled,
+    fresh_half: std::sync::OnceLock<oxel_path::Compiled>,
 }
 
 fn compile_bounce(gpu: &Gpu, reused: bool, filtered: bool, half: bool) -> oxel_path::Compiled {
@@ -1119,6 +1122,7 @@ impl Draft {
                             filtered_half,
                             plain,
                             direct,
+                            fresh_half: Default::default(),
                         }))
                     }
                     (Err(e), _, _, _)
@@ -1195,6 +1199,8 @@ pub struct Renderer {
     screen: Screen,
     prev_camera: Option<PrevCamera>,
     temporal: oxel_upscale::Temporal,
+    #[cfg(feature = "dlss")]
+    reconstruction: dlss::Reconstruction,
     phase: u32,
     targets_ready: bool,
     track_view: TextureView,
@@ -1570,6 +1576,8 @@ impl Renderer {
                 layouts,
                 prev_camera: None,
                 temporal,
+                #[cfg(feature = "dlss")]
+                reconstruction: dlss::Reconstruction::default(),
                 phase: 0,
                 targets_ready: false,
                 track_view,
@@ -1622,6 +1630,17 @@ impl Renderer {
     }
     pub fn follows_rays(&self) -> bool {
         self.rays.is_some()
+    }
+    /// True only while this camera is using NVIDIA Ray Reconstruction.
+    pub fn reconstructs_rays(&self) -> bool {
+        #[cfg(feature = "dlss")]
+        {
+            self.reconstruction.camera().is_some()
+        }
+        #[cfg(not(feature = "dlss"))]
+        {
+            false
+        }
     }
     /// Capture the immutable layouts needed to compile a look on a background thread.
     pub fn draft(&self) -> Draft {
@@ -1721,6 +1740,7 @@ impl Renderer {
                         .join()
                         .unwrap_or_else(|p| std::panic::resume_unwind(p)),
                     direct,
+                    fresh_half: Default::default(),
                 }
             }));
         } else if !rays {
@@ -1967,7 +1987,9 @@ impl Renderer {
         )
     }
     /// Record a frame for `output`, which has the size of the lens. A window
-    /// without any area draws nothing.
+    /// without any area draws nothing. With DLSS Ray Reconstruction, commands
+    /// up to and including reconstruction are submitted here. Submit the
+    /// remaining encoder as usual for the lens and any later overlays.
     pub fn draw(
         &mut self,
         gpu: &Gpu,
@@ -1979,7 +2001,15 @@ impl Renderer {
         if s.lens.size.contains(&0) {
             return MeshUpload::default();
         }
+        let mut s = s;
+        // Turning off ray tracing also turns off its reconstruction. Keep
+        // full resolution while the window is still preparing ray pipelines.
+        if !s.settings.rays && s.settings.picture.upscale.portable() != s.settings.picture.upscale {
+            s.settings.picture.upscale = Upscale::Off;
+        }
         let mode = s.settings.picture.upscale;
+        #[cfg(feature = "dlss")]
+        let camera = self.reconstruction.prepare(gpu, &s.settings, s.lens.size);
         if mode == Upscale::Off || s.settings.view != 0 {
             if self.temporal.reset() && !s.settings.wants_targets() {
                 self.screen.gbuffer = None;
@@ -1993,10 +2023,23 @@ impl Renderer {
         settings.output_size = Some(lens.size);
         lens.size = mode.size(lens.size);
         settings.targets = true;
+        #[cfg(feature = "dlss")]
+        if let Some(camera) = camera {
+            lens.size = camera.size();
+            // Feed unfiltered samples to RR. The native temporal filter and
+            // bounce history would denoise the same light a second time.
+            settings.picture.reuse = false;
+            settings.picture.filter = false;
+            self.temporal.reset();
+        }
         if settings.cut || self.screen.size != lens.size {
             self.phase = 0;
         }
         settings.jitter = oxel_upscale::jitter(self.phase);
+        #[cfg(feature = "dlss")]
+        if let Some(camera) = camera {
+            settings.jitter = camera.jitter(self.phase);
+        }
         self.phase = self.phase.wrapping_add(1);
         self.draw_scene(
             gpu,
@@ -2045,7 +2088,9 @@ impl Renderer {
             s.settings.picture.filter = false;
         }
         let filter = reuse && s.settings.picture.filter;
-        let half_bounce = filter && s.settings.picture.half_bounce;
+        let reconstructs_rays = self.reconstructs_rays();
+        let half_bounce =
+            (filter || (reconstructs_rays && path.samples == 1)) && s.settings.picture.half_bounce;
         if path.samples == 0
             || self.bounce.as_ref().is_some_and(|b| {
                 b.reuses() != reuse || b.filter().is_some() != filter || b.half() != half_bounce
@@ -2079,7 +2124,8 @@ impl Renderer {
                 .trace(&gpu.device, &mut self.tables, crown_maps);
             self.bind(gpu);
         }
-        if s.settings.picture.upscale != Upscale::Off
+        if !reconstructs_rays
+            && s.settings.picture.upscale != Upscale::Off
             && s.settings.view == 0
             && let Some(leaves) = actors.foliage()
         {
@@ -2401,7 +2447,7 @@ impl Renderer {
                 path,
             };
             self.meter.lap("cloud mix");
-            let end = self.meter.start_builds(gpu, cmd);
+            let end = self.meter.start_commands(gpu, cmd, "Ray scene");
             let resized = rays.resizes(s.mesh);
             rays.lay(
                 gpu,
@@ -2438,7 +2484,7 @@ impl Renderer {
             if path.samples != 0 && rays.complete {
                 frame.lens.w = -rays::REACH;
             }
-            self.meter.end_builds(cmd, end);
+            self.meter.end_commands(cmd, end);
             self.meter.lap("Ray scene");
             if sheltered {
                 let shelter = self
@@ -2908,7 +2954,11 @@ impl Renderer {
                     let spare = filter.then_some(&screen.resolved.view);
                     let chart = Some(&self.tables.chart);
                     if let Some(compiled) = self.bounce_pipelines.as_ref() {
-                        let ready = if !reuse {
+                        let ready = if !reuse && half_bounce {
+                            compiled
+                                .fresh_half
+                                .get_or_init(|| compile_bounce(gpu, false, false, true))
+                        } else if !reuse {
                             &compiled.direct
                         } else if half_bounce {
                             &compiled.filtered_half
@@ -3030,6 +3080,18 @@ impl Renderer {
                         normal,
                         size: lens.size,
                     },
+                );
+            }
+            #[cfg(feature = "dlss")]
+            if let Some(camera) = self.reconstruction.camera() {
+                let reflected =
+                    self.mirrors.is_some() && self.rays.as_ref().is_some_and(|r| r.complete);
+                camera.surfaces(
+                    gpu,
+                    cmd,
+                    &mut self.meter,
+                    (lens, s.settings.jitter, reflected),
+                    (screen, gbuf, &self.tables.reflectance),
                 );
             }
             // Partial leaves need the light behind them, including the late sky and reflections.
@@ -3161,9 +3223,11 @@ impl Renderer {
             && self.rays.as_ref().is_some_and(|r| r.complete)
             && screen.gbuffer.is_some()
         {
-            {
-                // The single centre sample can fall in a millimetre-wide gap.
-                // Retain subpixel actor coverage for the same draw.
+            let bounce = self.bounce.as_mut().expect("prepared with geometry");
+            if bounce.fresh_half().is_none() {
+                // At native resolution a single centre can fall in a seam.
+                // RR already reconstructs the jittered edges. A cleared depth
+                // tells the bounce there is no second set of actor samples.
                 let mut p = pass(
                     cmd,
                     &mut self.meter,
@@ -3172,13 +3236,23 @@ impl Renderer {
                     Some(&screen.covered.depth),
                     true,
                 );
-                p.set_bind_group(0, lit, &[]);
-                actors.opaque(&mut p);
+                if !reconstructs_rays {
+                    p.set_bind_group(0, lit, &[]);
+                    actors.opaque(&mut p);
+                }
             }
-            let bounce = self.bounce.as_mut().expect("prepared with geometry");
             bounce.illuminate_sky(cmd, frame.sources(), sky_light);
             let mut p = if let Some(filter) = bounce.filter() {
                 filter.begin(cmd, &screen.opaque.view, self.meter.pass("Diffuse bounce"))
+            } else if let Some(fresh) = bounce.fresh_half() {
+                pass(
+                    cmd,
+                    &mut self.meter,
+                    "Diffuse bounce",
+                    Some(&fresh.light),
+                    None,
+                    true,
+                )
             } else {
                 pass(
                     cmd,
@@ -3190,10 +3264,19 @@ impl Renderer {
                 )
             };
             let [w, h] = s.settings.output_size.unwrap_or(lens.size);
+            let bounce_view = frame.bounce(path.samples);
+            let bounce_view = if reconstructs_rays {
+                oxel_path::View {
+                    seed: self.phase.wrapping_mul(0x9e37_79b9),
+                    ..bounce_view
+                }
+            } else {
+                bounce_view
+            };
             bounce.frame(
                 &gpu.queue,
                 &mut p,
-                frame.bounce(path.samples),
+                bounce_view,
                 oxel_path::Motion {
                     previous: (!reset_history).then(|| frame.prev_view_proj.to_cols_array_2d()),
                     jitter: s.settings.jitter,
@@ -3204,6 +3287,17 @@ impl Renderer {
                 },
             );
             drop(p);
+            if let Some(fresh) = bounce.fresh_half() {
+                let mut p = pass(
+                    cmd,
+                    &mut self.meter,
+                    "Diffuse direct",
+                    Some(&screen.opaque.view),
+                    None,
+                    false,
+                );
+                fresh.combine(&mut p);
+            }
             if let Some(filter) = bounce.filter() {
                 for stage in filter.stages(&screen.opaque.view) {
                     let time = self.meter.pass(stage.label);
@@ -3229,6 +3323,10 @@ impl Renderer {
             self.totals = None;
         }
         self.meter.lap("opaque");
+        #[cfg(feature = "dlss")]
+        if let Some(camera) = self.reconstruction.camera() {
+            camera.before_transparency(cmd, &screen.opaque.color);
+        }
         let water_bank = screen.bank.as_ref().filter(|_| rough_bank);
         if let Some(wb) = water_bank {
             let mut p = pass(
@@ -3583,29 +3681,46 @@ impl Renderer {
         let whole = if reconstruct {
             use oxel_upscale::{Guides, Input, Mask, Resolve};
             let gbuf = screen.gbuffer.as_ref().expect("temporal motion targets");
-            let colour = self.temporal.resolve(
-                &gpu.device,
-                &gpu.queue,
+            #[cfg(feature = "dlss")]
+            let rr = self.reconstruction.render(
+                gpu,
                 cmd,
-                Input {
+                &mut self.meter,
+                dlss::Frame {
+                    lens,
                     colour: &primary.view,
-                    depth: &primary.z,
-                    motion: &gbuf.motion_view,
-                    mask: leaf_cover
-                        .as_ref()
-                        .map_or(Mask::Transmittance, Mask::Subpixel),
-                    guides: Some(Guides {
-                        normal: &gbuf.normal_view,
-                        albedo_roughness: &gbuf.albedo_view,
-                    }),
+                    depth: &screen.opaque.z,
                     jitter: s.settings.jitter,
-                    render_size: lens.size,
-                    output_size: print_size,
-                    exposure: light.gained,
-                    reset: reset_history,
-                    timestamps: self.meter.compute("Reconstruct HDR"),
+                    reset: reset_history || self.phase == 1,
                 },
             );
+            #[cfg(not(feature = "dlss"))]
+            let rr = None::<TextureView>;
+            let colour = rr.as_ref().unwrap_or_else(|| {
+                self.temporal.resolve(
+                    &gpu.device,
+                    &gpu.queue,
+                    cmd,
+                    Input {
+                        colour: &primary.view,
+                        depth: &primary.z,
+                        motion: &gbuf.motion_view,
+                        mask: leaf_cover
+                            .as_ref()
+                            .map_or(Mask::Transmittance, Mask::Subpixel),
+                        guides: Some(Guides {
+                            normal: &gbuf.normal_view,
+                            albedo_roughness: &gbuf.albedo_view,
+                        }),
+                        jitter: s.settings.jitter,
+                        render_size: lens.size,
+                        output_size: print_size,
+                        exposure: light.gained,
+                        reset: reset_history,
+                        timestamps: self.meter.compute("Reconstruct HDR"),
+                    },
+                )
+            });
             let soft = dodge.map_or(&screen.no_clouds, |map| &map.maps[0]);
             reconstructed = primary.with_colour(&gpu.device, &self.layouts.behind, colour, soft);
             &reconstructed

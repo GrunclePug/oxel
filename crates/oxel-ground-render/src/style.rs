@@ -678,6 +678,10 @@ mod tests {
                 oxel_path::Bounce::shader_source_half(bounce_material, true),
             ),
             (
+                "bounce fresh half",
+                oxel_path::Bounce::shader_source_half_mode(bounce_material, true, false),
+            ),
+            (
                 "bounce unfiltered",
                 oxel_path::Bounce::shader_source(
                     bounce_material,

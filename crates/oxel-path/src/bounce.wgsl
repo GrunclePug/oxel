@@ -170,7 +170,7 @@ var<private> observation:vec3f;
 
 fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3f {
     var hit:RayIntersection;
-    if FILTERED {
+    if FILTERED || HALF {
         hit = trace_to_budget(p,way,what,0u,view.reach,12.,128u);
     } else {
         hit = trace_ray(p,way,what,0u);
@@ -187,13 +187,13 @@ fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3
     let n = faceForward(material.n,way,material.n);
     let dist_eye = distance(point,view.eye);
     let start = point + n*(view.bias + 2e-4*dist_eye);
-    let far_second = FILTERED && dist_eye > 18.;
+    let far_second = (FILTERED || HALF) && dist_eye > 18.;
     var light = vec3f(0.);
     let sun_cos = dot(n,view.sun);
     if sun_cos > 0. && view.sun.y > 0. {
         var sun_ok = false;
         let sun_mask = mask(dice(key ^ 0x75d9543bu));
-        if FILTERED {
+        if FILTERED || HALF {
             sun_ok = open_budget(start,view.sun,sun_mask,8.,64u,far_second);
         } else {
             sun_ok = open(start,view.sun,sun_mask);
@@ -206,7 +206,7 @@ fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3
     if up.y > 0. {
         var sky_ok = false;
         let sky_mask = mask(dice(key ^ 0xcc312e91u));
-        if FILTERED {
+        if FILTERED || HALF {
             sky_ok = open_budget(start,up,sky_mask,8.,64u,far_second);
         } else {
             sky_ok = open(start,up,sky_mask);
@@ -232,7 +232,7 @@ fn integrate(pixel:vec2i,p:vec3f,n:vec3f,seed:u32,first:u32,shade:f32,aperture:f
         // One cosine-weighted continuation. Its pdf cancels the Lambertian
         // cosine / pi. The sun and sky use separate visibility queries.
         if !INDIRECT_ONLY { total += sunlight(origin,n,what); }
-        if FULL {
+        if FULL && !HALF {
             total+=solar(origin,n,shade,sky,what)+local_sum(origin,n,what);
         }
         total += aperture*incoming_light(origin,hemisphere(n,uv),what,key,sky);

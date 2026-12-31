@@ -829,7 +829,12 @@ impl Hud {
             A::LEFT_CENTER,
             format!(
                 "{}  /  {}",
-                MODES[d.view as usize], DETAIL[d.drawing.quality as usize]
+                if d.view == 0 && d.dlss == Some(true) {
+                    "DLSS RR"
+                } else {
+                    MODES[d.view as usize]
+                },
+                DETAIL[d.drawing.quality as usize]
             ),
             12.,
             DIM,

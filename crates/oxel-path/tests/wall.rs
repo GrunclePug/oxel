@@ -1921,11 +1921,22 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
 
 #[test]
 fn odd_row_rail_does_not_leak_background_indirect_light() {
+    check_rail(None);
+}
+
+#[test]
+fn fresh_bounce_keeps_the_rail_dark_in_every_phase() {
+    for seed in 0..4 {
+        check_rail(Some(seed));
+    }
+}
+
+fn check_rail(fresh: Option<u32>) {
     let Some((device, queue)) = card() else {
         return;
     };
-    const W: u32 = 16;
-    const H: u32 = 16;
+    const W: u32 = 17;
+    const H: u32 = 15;
     const ROW_BYTES: u32 = (W * 8).div_ceil(256) * 256;
     let extent = Extent3d {
         width: W,
@@ -1971,27 +1982,47 @@ fn odd_row_rail_does_not_leak_background_indirect_light() {
         usage: BufferUsages::STORAGE,
         contents: bytemuck::cast_slice(&[0_f32; 4]),
     });
-    let mut bounce = Bounce::combined_half(
-        &device,
-        Scene {
-            instances: &tlas,
-            materials: &materials,
-            depth: &depth,
-            normals: &normals,
-            albedo: &albedo,
-        },
-        MATERIAL,
-        oxel_path::Guides {
-            motion: Some((&motion, [W, H])),
-            paint: &paint,
-            colour: &cov_c,
-            depth: &cov_z,
-        },
-        &spare,
-        None,
-    );
+    let scene = Scene {
+        instances: &tlas,
+        materials: &materials,
+        depth: &depth,
+        normals: &normals,
+        albedo: &albedo,
+    };
+    let guides = oxel_path::Guides {
+        motion: fresh.is_none().then_some((&motion, [W, H])),
+        paint: &paint,
+        colour: &cov_c,
+        depth: &cov_z,
+    };
+    let mut bounce = if fresh.is_some() {
+        let compiled = Bounce::compile_combined_mode_with(
+            &device,
+            MATERIAL,
+            false,
+            false,
+            false,
+            true,
+            |d, name, code| {
+                d.create_shader_module(ShaderModuleDescriptor {
+                    label: Some(name),
+                    source: ShaderSource::Wgsl(code.into()),
+                })
+            },
+            |d, desc| d.create_render_pipeline(desc),
+        );
+        Bounce::combined_with(&device, &compiled, scene, guides, None, None)
+    } else {
+        Bounce::combined_half(&device, scene, MATERIAL, guides, &spare, None)
+    };
     let bg_tag = half::f16::from_bits(1024 + 2047).to_f32();
     let rail_tag = half::f16::from_bits(2048 + 2047).to_f32();
+    // The unfiltered guide holds XYZ instead of octahedral XY and previous depth.
+    let [rail_z, bg_z] = if fresh.is_some() {
+        [0., 0.]
+    } else {
+        [0.5, 0.05]
+    };
     let init_src = format!(
         "
         @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {{
@@ -2001,10 +2032,10 @@ fn odd_row_rail_does_not_leak_background_indirect_light() {
         @fragment fn fs(@builtin(position) xy: vec4f) -> Out {{
             if i32(xy.y) == 5 {{
                 // Odd-row 1-px rail: owner 2, opposite normal (0,-1,0 -> oct (0,-1)), near z=0.5.
-                return Out(vec4f(0., -1., 0.5, {rail_tag:?}), 0.5);
+                return Out(vec4f(0., -1., {rail_z:?}, {rail_tag:?}), 0.5);
             }}
             // Far bright background: owner 1, up normal (0,1,0 -> oct (0,1)), far z=0.05.
-            return Out(vec4f(0., 1., 0.05, {bg_tag:?}), 0.05);
+            return Out(vec4f(0., 1., {bg_z:?}, {bg_tag:?}), 0.05);
         }}
         "
     );
@@ -2059,7 +2090,7 @@ fn odd_row_rail_does_not_leak_background_indirect_light() {
     clear_tex(&mut cmd, &motion, Color::TRANSPARENT);
     clear_tex(&mut cmd, &colour, Color::BLACK);
     {
-        let guide = bounce.filter().unwrap().geometry();
+        let guide = bounce.filter().map_or(&normals, |f| f.geometry());
         let mut p = cmd.begin_render_pass(&RenderPassDescriptor {
             color_attachments: &[Some(RenderPassColorAttachment {
                 view: guide,
@@ -2100,7 +2131,27 @@ fn odd_row_rail_does_not_leak_background_indirect_light() {
         clear: 1.,
         ..Default::default()
     });
-    let mut pass = bounce.filter().unwrap().begin(&mut cmd, &colour, None);
+    fn attach(view: &TextureView) -> Option<RenderPassColorAttachment<'_>> {
+        Some(RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: Operations {
+                load: LoadOp::Load,
+                store: StoreOp::Store,
+            },
+        })
+    }
+    let mut pass = if let Some(filter) = bounce.filter() {
+        filter.begin(&mut cmd, &colour, None)
+    } else {
+        cmd.begin_render_pass(&RenderPassDescriptor {
+            color_attachments: &[attach(
+                &bounce.fresh_half().expect("half-resolution light").light,
+            )],
+            ..Default::default()
+        })
+    };
     bounce.frame(
         &queue,
         &mut pass,
@@ -2110,7 +2161,7 @@ fn odd_row_rail_does_not_leak_background_indirect_light() {
             eye: [0., 2., 0.],
             reach: 16.,
             sun: [0., 1., 0.],
-            seed: 0,
+            seed: fresh.unwrap_or(0),
             direct: [0.; 3],
             samples: 1,
             diffuse: [4. * std::f32::consts::PI; 3],
@@ -2123,8 +2174,19 @@ fn odd_row_rail_does_not_leak_background_indirect_light() {
         },
     );
     drop(pass);
-    for stage in bounce.filter().unwrap().stages(&colour) {
-        stage.draw(&mut cmd, None);
+    if let Some(filter) = bounce.filter() {
+        for stage in filter.stages(&colour) {
+            stage.draw(&mut cmd, None);
+        }
+    } else {
+        let mut pass = cmd.begin_render_pass(&RenderPassDescriptor {
+            color_attachments: &[attach(&colour)],
+            ..Default::default()
+        });
+        bounce
+            .fresh_half()
+            .expect("full-resolution direct pass")
+            .combine(&mut pass);
     }
     let buf = device.create_buffer(&BufferDescriptor {
         label: None,
@@ -2155,6 +2217,13 @@ fn odd_row_rail_does_not_leak_background_indirect_light() {
     };
     let bg = red_at(8, 4);
     let rail = red_at(8, 5);
+    if fresh.is_some() {
+        let last = red_at(W as usize - 1, H as usize - 1);
+        assert!(
+            (last - 4.).abs() < 0.02,
+            "odd edge lost its sky: {last}, {fresh:?}"
+        );
+    }
     assert!(
         bg > 1.0 && rail < 0.05,
         "odd-row rail must not leak bright background indirect light: bg={bg:.4} rail={rail:.4}"

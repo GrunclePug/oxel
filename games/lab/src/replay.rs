@@ -200,7 +200,7 @@ pub fn run(opts: &Options) -> Result<()> {
         return blind(opts, &events);
     }
     let size = opts.size();
-    let gpu = crate::memory::open(&wgpu::Instance::default(), None)?;
+    let gpu = crate::memory::open(&Default::default(), None)?;
     let target = offscreen(&gpu.device, size);
     let target_view = target.create_view(&Default::default());
     let mut display = (!opts.no_hud).then(|| Display::new(&gpu, target.format()));
@@ -208,6 +208,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let (mut game, mut field) = Game::start(opts, site, None)?;
     let mut mesh = Mesh::default();
     game.desk.traces = gpu.rays;
+    game.desk.dlss = gpu.supports_ray_reconstruction().then_some(false);
     let mut stage = if opts.impatient {
         let nursery = oxel_plants_render::Nursery::default();
         let (send, recv) = std::sync::mpsc::channel();
@@ -343,6 +344,9 @@ pub fn run(opts: &Options) -> Result<()> {
             },
         )?;
         game.desk.visibility = stage.renderer.counts();
+        if let Some(active) = &mut game.desk.dlss {
+            *active = stage.renderer.reconstructs_rays();
+        }
         if let Some(display) = display.as_mut() {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(

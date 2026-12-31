@@ -1,0 +1,333 @@
+//! Optional Vulkan device and per-camera NVIDIA Ray Reconstruction.
+mod guides;
+#[cfg(test)]
+mod tests;
+use crate::{
+    Gpu, HDR, Lens, Meter, Screen, Settings, Upscale, camera, gpu::texture, targets::Gbuffer,
+};
+use anyhow::{Result, ensure};
+use dlss_wgpu::{
+    DlssFeatureFlags as Flags, DlssPerfQualityMode as Quality, DlssSdk, FeatureSupport,
+    ray_reconstruction::{
+        DlssRayReconstruction as RayReconstruction, DlssRayReconstructionDepthMode as Depth,
+        DlssRayReconstructionRenderParameters as Parameters,
+        DlssRayReconstructionRoughnessMode as Roughness,
+        DlssRayReconstructionSpecularGuide as Specular,
+    },
+};
+use glam::DMat4;
+use std::sync::{Arc, Mutex};
+use uuid::Uuid;
+use wgpu::*;
+
+// A stable project GUID for Oxel. All three NGX entry points need the same one.
+const PROJECT: Uuid = uuid::uuid!("d26b80d0-754a-4632-9ab8-bbb731dbba07");
+pub(crate) type Sdk = Arc<Mutex<DlssSdk>>;
+
+pub(crate) fn instance() -> Option<Instance> {
+    let mut support = FeatureSupport::default();
+    let descriptor = InstanceDescriptor::new_without_display_handle();
+    match dlss_wgpu::create_instance(PROJECT, &descriptor, &mut support) {
+        Ok(instance) if support.ray_reconstruction_supported => Some(instance),
+        Ok(_) => None,
+        Err(e) => {
+            eprintln!("DLSS Ray Reconstruction unavailable on this system ({e})");
+            None
+        }
+    }
+}
+
+pub(crate) fn device(
+    adapter: &Adapter,
+    desc: &DeviceDescriptor<'_>,
+) -> (Option<(Device, Queue)>, Option<Sdk>) {
+    let info = adapter.get_info();
+    if info.backend != Backend::Vulkan || info.vendor != 0x10de {
+        return (None, None);
+    }
+    let mut support = FeatureSupport::default();
+    let limits = Some(desc.required_limits.clone());
+    let pair = match dlss_wgpu::request_device(PROJECT, adapter, desc, &mut support, limits) {
+        Ok(pair) => pair,
+        Err(e) => {
+            eprintln!("DLSS Ray Reconstruction unavailable on this card ({e})");
+            return (None, None);
+        }
+    };
+    let sdk = if support.ray_reconstruction_supported {
+        match DlssSdk::new(PROJECT, pair.0.clone()) {
+            Ok(sdk) => Some(sdk),
+            Err(e) => {
+                eprintln!("DLSS initialization failed ({e})");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    (Some(pair), sdk)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Mode {
+    output: [u32; 2],
+    quality: Quality,
+}
+
+impl Mode {
+    fn requested(settings: &Settings, output: [u32; 2]) -> Option<Self> {
+        if !settings.rays || settings.view != 0 || settings.picture.bounce == 0 {
+            return None;
+        }
+        let quality = match settings.picture.upscale {
+            Upscale::DlssQuality => Quality::Quality,
+            Upscale::DlssBalanced => Quality::Balanced,
+            Upscale::DlssPerformance => Quality::Performance,
+            _ => return None,
+        };
+        Some(Self { output, quality })
+    }
+}
+
+/// One context per renderer. A failed mode falls back for the rest of its
+/// lifetime, without allocating new GPU resources on every frame.
+#[derive(Default)]
+pub(crate) struct Reconstruction {
+    mode: Option<Mode>,
+    camera: Option<Camera>,
+}
+
+impl Reconstruction {
+    pub fn prepare(&mut self, gpu: &Gpu, settings: &Settings, output: [u32; 2]) -> Option<&Camera> {
+        let requested = Mode::requested(settings, output);
+        if requested != self.mode {
+            self.camera = None;
+            self.mode = requested;
+            if let (Some(mode), Some(sdk)) = (requested, &gpu.dlss) {
+                match Camera::new(gpu, sdk, mode) {
+                    Ok(camera) => self.camera = Some(camera),
+                    Err(e) => eprintln!(
+                        "DLSS Ray Reconstruction unavailable ({e}), using temporal upscaling"
+                    ),
+                }
+            }
+        }
+        self.camera.as_ref()
+    }
+
+    pub fn camera(&self) -> Option<&Camera> {
+        self.camera.as_ref()
+    }
+
+    pub fn render(
+        &mut self,
+        gpu: &Gpu,
+        cmd: &mut CommandEncoder,
+        meter: &mut Meter,
+        frame: Frame<'_>,
+    ) -> Option<TextureView> {
+        let camera = self.camera.as_mut()?;
+        match camera.render(gpu, cmd, meter, frame) {
+            Ok(()) => Some(camera.reconstructed.clone()),
+            Err(e) => {
+                eprintln!("DLSS Ray Reconstruction failed ({e}), using temporal upscaling");
+                self.camera = None;
+                None
+            }
+        }
+    }
+}
+
+pub(crate) struct Camera {
+    rr: RayReconstruction,
+    guides: guides::Guides,
+    opaque: TextureView,
+    reconstructed: TextureView,
+    first: bool,
+}
+
+pub(crate) struct Frame<'a> {
+    pub lens: &'a Lens,
+    pub colour: &'a TextureView,
+    pub depth: &'a TextureView,
+    pub jitter: [f32; 2],
+    pub reset: bool,
+}
+
+impl Camera {
+    fn new(gpu: &Gpu, sdk: &Sdk, mode: Mode) -> Result<Self> {
+        let device = &gpu.device;
+        let rr = RayReconstruction::new(
+            mode.output,
+            mode.quality,
+            Flags::InvertedDepth
+                | Flags::LowResolutionMotionVectors
+                | Flags::HighDynamicRange
+                | Flags::AlphaUpscaling,
+            Roughness::Packed,
+            Depth::Hardware,
+            sdk.clone(),
+            device,
+            &gpu.queue,
+        )?;
+        let size = rr.render_resolution();
+        ensure!(
+            size.into_iter()
+                .zip(mode.output)
+                .all(|(n, m)| n > 0 && n <= m),
+            "invalid input resolution {size:?}"
+        );
+        let guides = crate::checked(gpu, "DLSS guides", || guides::Guides::new(device, size))?;
+        let image = |name, size, usage| {
+            texture(
+                device,
+                name,
+                size,
+                HDR,
+                TextureUsages::TEXTURE_BINDING | usage,
+            )
+            .create_view(&Default::default())
+        };
+        let opaque = image("DLSS opaque light", size, TextureUsages::COPY_DST);
+        let reconstructed = image(
+            "Reconstructed HDR",
+            mode.output,
+            TextureUsages::STORAGE_BINDING | TextureUsages::RENDER_ATTACHMENT,
+        );
+        Ok(Self {
+            rr,
+            guides,
+            opaque,
+            reconstructed,
+            first: true,
+        })
+    }
+
+    pub fn size(&self) -> [u32; 2] {
+        self.rr.render_resolution()
+    }
+
+    pub fn jitter(&self, phase: u32) -> [f32; 2] {
+        self.rr.suggested_jitter(phase, self.size())
+    }
+
+    pub fn surfaces(
+        &self,
+        gpu: &Gpu,
+        cmd: &mut CommandEncoder,
+        meter: &mut Meter,
+        (lens, jitter, traced): (&Lens, [f32; 2], bool),
+        surfaces: (&Screen, &Gbuffer, &TextureView),
+    ) {
+        let view = guides::View {
+            inverse: lens.inverse.as_mat4().to_cols_array(),
+            jitter,
+            traced: u32::from(traced),
+            pad: 0,
+        };
+        self.guides.draw(gpu, cmd, meter, view, surfaces);
+    }
+
+    pub fn before_transparency(&self, cmd: &mut CommandEncoder, light: &Texture) {
+        cmd.copy_texture_to_texture(
+            light.as_image_copy(),
+            self.opaque.texture().as_image_copy(),
+            light.size(),
+        );
+    }
+
+    fn render(
+        &mut self,
+        gpu: &Gpu,
+        cmd: &mut CommandEncoder,
+        meter: &mut Meter,
+        f: Frame<'_>,
+    ) -> Result<()> {
+        let [diffuse, specular, normal, distance, motion] = &self.guides.targets;
+        let output = self.rr.upscaled_resolution();
+        let (view, projection) = matrices(f.lens, output);
+        let [w, h] = self.size();
+        let params = Parameters {
+            diffuse_albedo: diffuse,
+            specular_albedo: specular,
+            normals: normal,
+            roughness: None,
+            color: f.colour,
+            depth: f.depth,
+            motion_vectors: motion,
+            specular_guide: Specular::SpecularHitDistance {
+                texture_view: distance,
+                world_to_view_rows_array: view,
+                view_to_clip_rows_array: projection,
+            },
+            transparency_overlay: None,
+            color_before_transparency: Some(&self.opaque),
+            screen_space_subsurface_scattering_guide: None,
+            depth_of_field_guide: None,
+            responsivity_mask: None,
+            alpha: None,
+            dlss_output_alpha: None,
+            dlss_output: &self.reconstructed,
+            reset: f.reset || self.first,
+            // Oxel shifts geometry right and down in input pixels. NGX wants
+            // the position sampled and previous minus current in input pixels.
+            jitter_offset: f.jitter.map(|offset| -offset),
+            partial_texture_size: None,
+            motion_vector_scale: Some([
+                -(w as f32) / output[0] as f32,
+                -(h as f32) / output[1] as f32,
+            ]),
+        };
+        if self.first {
+            // NGX writes through Vulkan, outside wgpu's initialization tracking.
+            // Otherwise the first wgpu read clears the just-reconstructed image.
+            drop(crate::targets::pass(
+                cmd,
+                meter,
+                "Initialize DLSS output",
+                Some(&self.reconstructed),
+                None,
+                true,
+            ));
+        }
+        let end = meter.start_commands(gpu, cmd, "DLSS Ray Reconstruction");
+        let commands = match self.rr.render(params, cmd, &gpu.adapter) {
+            Ok(commands) => commands,
+            Err(e) => {
+                meter.end_commands(cmd, end);
+                return Err(e.into());
+            }
+        };
+        // dlss_wgpu records barriers in the caller's encoder. Its Vulkan
+        // commands must follow that encoder immediately in the same submit.
+        let after = gpu
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor {
+                label: Some("After DLSS Ray Reconstruction"),
+            });
+        let before = std::mem::replace(cmd, after);
+        gpu.queue.submit([before.finish(), commands]);
+        meter.end_commands(cmd, end);
+        if self.first {
+            eprintln!(
+                "DLSS Ray Reconstruction active, {w}×{h} to {}×{}",
+                output[0], output[1]
+            );
+        }
+        self.first = false;
+        Ok(())
+    }
+}
+
+// Recover the world-to-view transform from the unjittered lens, retaining
+// roll and the floating origin. The lens was built at the output aspect.
+fn matrices(lens: &Lens, [w, h]: [u32; 2]) -> ([f32; 16], [f32; 16]) {
+    let projection = glam::dcamera::rh::proj::directx::perspective_infinite_reverse(
+        lens.fov,
+        f64::from(w) / f64::from(h),
+        camera::NEAR,
+    );
+    let view = projection.inverse() * lens.view_proj_f64;
+    let rows = |m: DMat4| m.as_mat4().transpose().to_cols_array();
+    (rows(view), rows(projection))
+}

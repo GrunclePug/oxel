@@ -19,6 +19,7 @@ use oxel_ground::systems::{
     cores,
     params::{Order, Value},
 };
+use oxel_ground_render::Driver;
 use oxel_ground_render::{Gpu, Meter, texture};
 use oxel_plants_render::Nursery;
 use oxel_window::{Pace, Screen};
@@ -35,7 +36,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use wgpu::{CommandEncoder, Instance, TextureFormat, TextureUsages, TextureView};
+use wgpu::{CommandEncoder, TextureFormat, TextureUsages, TextureView};
 use winit::{
     dpi::LogicalSize,
     event::{ElementState, WindowEvent},
@@ -66,7 +67,7 @@ pub fn run(mut options: Options) -> Result<()> {
     options.site()?;
     let event_loop = EventLoop::new()?;
     // The world needs no card, and the driver takes longer to wake than the window to open.
-    let instance = Making::start("lab-driver", Instance::default);
+    let instance = Making::start("lab-driver", Driver::default);
     let nursery = Nursery::default();
     let (grows, wood) = channel();
     let world = Making::start("lab-world", {
@@ -115,7 +116,7 @@ type World = (Game, Live<Field>);
 type Wood = Receiver<crate::stage::First>;
 /// What goes on before there is a window.
 struct Begun {
-    instance: Making<Instance>,
+    instance: Making<Driver>,
     world: Making<Result<World>>,
     habits: Habits,
     nursery: Nursery,
@@ -360,14 +361,14 @@ impl Session {
         // The driver wakes up to the end, also when there is no window.
         let instance = instance.take().unwrap_or_else(|panic| resume_unwind(panic));
         let window = Arc::new(window?);
-        let surface = instance.create_surface(window.clone())?;
+        let surface = instance.instance().create_surface(window.clone())?;
         let mut gpu = crate::memory::open(&instance, Some(&surface))?;
         if let Some(folder) = crate::tuning::config() {
             gpu = gpu.with_cache(folder);
         }
         let (mut screen, format) = Screen::linear(
             window.clone(),
-            &instance,
+            instance.instance(),
             &gpu.adapter,
             &gpu.device,
             surface,
@@ -583,6 +584,9 @@ impl Play {
         let stage = Drawing::new(first?, format, nursery.clone(), wood);
         steps.done(Step::Crafts);
         game.desk.traces = gpu.rays;
+        if gpu.supports_ray_reconstruction() {
+            game.desk.offer_dlss();
+        }
         let mut play = Self {
             sound,
             stage,
@@ -750,6 +754,11 @@ impl Play {
         if let Drawing::Full(stage) = &self.stage {
             self.game.desk.visibility = stage.renderer.counts();
             self.game.desk.learns = stage.learns();
+            if let Some(active) = &mut self.game.desk.dlss {
+                *active = stage.renderer.reconstructs_rays();
+            }
+        } else if let Some(active) = &mut self.game.desk.dlss {
+            *active = false;
         }
         let record = (self.log.as_ref().zip(elapsed))
             .map(|(_, elapsed)| crate::trace::desktop(&self.game, &frame, elapsed));

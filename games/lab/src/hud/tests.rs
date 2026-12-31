@@ -1006,27 +1006,70 @@ fn every_place_and_craft_can_be_reached_in_a_window_of_any_height() {
         }
     }
 }
+fn click(d: &mut Driver, label: &str) {
+    let pos = texts(d, SIZE)
+        .into_iter()
+        .find(|(s, _)| s == label)
+        .unwrap()
+        .1
+        .center();
+    for pressed in [true, false] {
+        d.input(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+    }
+}
+
+#[test]
+fn ray_reconstruction_only_appears_for_supported_rays_and_remembers_off() {
+    use oxel_ground::systems::params::Value;
+    use oxel_ground_render::Upscale;
+    let mut d = Driver::on("grounds");
+    d.game.desk.traces = true;
+    d.hud.panel = Some(Panel::Setup);
+    let shows = |d: &mut Driver| texts(d, SIZE).iter().any(|(s, _)| s == "DLSS RR");
+    d.game
+        .desk
+        .set("drawing/ray traced light", Value::Switch(true));
+    assert!(!shows(&mut d));
+    d.game.desk.offer_dlss();
+    assert!(shows(&mut d));
+    assert_eq!(d.game.desk.picture.upscale, Upscale::DlssBalanced);
+    let indicator = |d: &mut Driver| {
+        texts(d, SIZE)
+            .into_iter()
+            .find(|(s, _)| s.starts_with("DLSS RR  /"))
+    };
+    assert!(indicator(&mut d).is_none());
+    d.game.desk.dlss = Some(true);
+    assert!(indicator(&mut d).unwrap().1.width() < super::CAMERA_WIDTH - 54.);
+    d.game.desk.dlss = Some(false);
+    for (caption, choice) in [
+        ("Performance", Upscale::DlssPerformance),
+        ("Quality", Upscale::DlssQuality),
+        ("Balanced", Upscale::DlssBalanced),
+        ("Off", Upscale::Off),
+    ] {
+        click(&mut d, caption);
+        assert_eq!(d.game.desk.picture.upscale, choice);
+    }
+    click(&mut d, "Ray traced light");
+    assert!(!shows(&mut d));
+    let habits = crate::tuning::Habits::of(&mut d.game.desk);
+    let mut next = Driver::on("grounds");
+    habits.take_up(&mut next.game.desk, &Options::parse_from(["lab"]));
+    next.game.desk.offer_dlss();
+    assert_eq!(next.game.desk.picture.upscale, Upscale::Off);
+}
+
 #[test]
 fn starting_fresh_requires_one_confirmation_for_this_place() {
-    fn click(d: &mut Driver, label: &str) {
-        let pos = texts(d, SIZE)
-            .into_iter()
-            .find(|(s, _)| s == label)
-            .unwrap()
-            .1
-            .center();
-        for pressed in [true, false] {
-            d.input(vec![
-                Event::PointerMoved(pos),
-                Event::PointerButton {
-                    pos,
-                    pressed,
-                    button: PointerButton::Primary,
-                    modifiers: Modifiers::NONE,
-                },
-            ]);
-        }
-    }
     let mut d = Driver::on("grounds");
     d.hud.panel = Some(Panel::Sites);
     let epoch = d.field.report.epoch;

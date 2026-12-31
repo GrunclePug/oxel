@@ -133,6 +133,9 @@ fn trace_mirrors(
     var ray: ray_query;
     var sum = vec3f(0.);
     var count = 0.;
+    // The additive apply reads RGB only. Keep the first reflected path length
+    // in the spare channel for reconstruction, including the nearer water hit.
+    var distance_m = 65504.;
     var low = 1e30;
     var high = 0.;
     for (var i = 0u; i < GLAZING_TAPS; i++) {
@@ -177,6 +180,7 @@ fn trace_mirrors(
                     }
                 }
                 let fade = mirror_fade(eye, depth);
+                if i == 0u { distance_m = min(depth, 65504.); }
                 sample = mix(light, sky, fade);
             }
         }
@@ -189,5 +193,5 @@ fn trace_mirrors(
         if i == 3u && high - low <= 0.2 * high { break; }
     }
     let reflected = sum / count;
-    textureStore(delta_out, px, vec4f((reflected - sky) * m.rgb, 0.));
+    textureStore(delta_out, px, vec4f((reflected - sky) * m.rgb, distance_m));
 }

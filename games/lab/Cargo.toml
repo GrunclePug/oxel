@@ -10,6 +10,7 @@ repository.workspace = true
 
 [features]
 default = ["pads"]
+dlss = ["oxel-ground-render/dlss"]
 pads = ["oxel-input/pads"]
 ray-probe = ["dep:oxel-chunks", "dep:oxel-chunks-render"]
 

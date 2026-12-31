@@ -116,7 +116,7 @@ pub struct Tables {
     compare: Sampler,
     pub packs: TextureView,
     repeat: Sampler,
-    reflectance: TextureView,
+    pub(super) reflectance: TextureView,
     lookup: Sampler,
     pub sky: TextureView,
     access: TextureView,
