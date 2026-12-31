@@ -345,6 +345,13 @@ fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     let part=clamp(rest/(rest+share[more]-third),0.,0.5);
 
     let patchy=noise_at(label,5,vec3f(9.)).w;
+    let slope_coverage=smoothstep(0.91,0.995,g.n.y);
+    // Darker, finer deposits collect on gentle ground. On slopes the stone
+    // fraction sets the share of exposed, lighter patches.
+    let deposited=smoothstep(-0.8,1.2,-patchy);
+    let gravel_patch=smoothstep(-0.4,0.9,patchy+2.*share.x-0.75);
+    let weathering=mix(0.17*gravel_patch*(1.-0.45*g.wet),-deposited*(0.14+0.06*g.wet),slope_coverage)
+        *smoothstep(0.18,0.75,g.loose)*(1.-smoothstep(0.6,4.5,nat_long(g)));
     let one=nat_scan(more);
     let two=nat_scan(less);
     let flat=(1.-0.6*g.packed)*(1.-0.35*g.wet)*frame.picture.ground_height_of_lumps;
@@ -401,7 +408,7 @@ fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     if f.less>=0 { broad=mix(broad,nat_broad(less,axes,label,g.dx,g.dy),part); }
     let grain=nat_grain(label,nat_long(g));
     var out:NatLayer;
-    out.color=ratio*(mean/shown)*broad*(1.+0.05*patchy+0.05*d.n+0.05*grain.w*(1.-stone));
+    out.color=ratio*(mean/shown)*broad*(1.+weathering+0.05*patchy+0.05*d.n+0.05*grain.w*(1.-stone));
 
     // Beyond what is traced, prints and stones shade themselves on average.
     let nl=dot(g.n,frame.sun.xyz);

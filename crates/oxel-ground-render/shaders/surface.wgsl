@@ -128,10 +128,10 @@ fn print_in_snow(v:Veil, depth:f32)->Veil {
 /// The straight lines of one sample give every edge stairs and every slope a crease.
 fn print_texels(at:vec2f, dx:vec2f, dy:vec2f, layer:i32)->vec2f {
     const WIDE=4096.;
-    // Texels along the narrow side of what the pixel sees. A sampler goes up to eight
+    // Texels along the narrow side of what the pixel sees. A sampler goes up to sixteen
     // times as far along the other one.
     let long=max(max(dot(dx,dx),dot(dy,dy)),1e-20);
-    let narrow=WIDE*max(abs(dx.x*dy.y-dx.y*dy.x)/sqrt(long),0.125*sqrt(long));
+    let narrow=WIDE*max(abs(dx.x*dy.y-dx.y*dy.x)/sqrt(long),0.0625*sqrt(long));
     let spline=1.-smoothstep(0.4,0.8,narrow);
     if spline==0. { return textureSampleGrad(imprints,pack_sampler,at,layer,dx,dy).rg; }
     let q=at*WIDE;

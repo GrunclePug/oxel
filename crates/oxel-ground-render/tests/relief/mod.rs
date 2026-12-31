@@ -1,4 +1,6 @@
 //! What fits between the vertices of the ground.
+mod scans;
+
 use super::*;
 
 fn gravel() -> Stage {
