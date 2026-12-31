@@ -817,11 +817,20 @@ and independent tyre/rim clearance against the authored concrete profile.
 
 # DLSS Ray Reconstruction
 
-These need the `dlss` feature. The first runs on any card, the next two on one that supports Ray Reconstruction.
+These need the `dlss` feature. The first runs on any card, the others on one that supports Ray Reconstruction.
 
 - `oxel-ground-render` → `the_guides_follow_the_material_and_not_the_weight_of_its_mirror` reads back both albedo guides
   for bare metal, metal and paint below a coat, dull stone and open ground. Metal has no diffuse part, also where its
   deferred reflection has faded out. Before the scene for rays is complete, the packed bits are only a roughness.
+- `the_picture_keeps_its_place_and_its_edges` lays the last pictures of a lens that stands, turns or slides at 20 m/s
+  over one of twice the size from the same place. They lie within 0.08 px of it and keep most of its contrast. With the
+  sign of the jitter turned around, a still picture went to and fro by 0.25 px.
+- `a_point_of_unknown_motion_stands_still_in_the_world` compares the motion that DLSS gets, for ground and sky without
+  a known one, with the last lens at every pixel.
+- `a_lens_under_water_leaves_the_picture_to_the_temporal_resolve` dips the lens and comes up again. The resolver
+  changes in the picture that crosses the water, both ways.
+- `the_guides_compile_once_and_beside_the_others` finds their pipeline among the prepared ones, and the same one after
+  a change of size and quality.
 - `other_threads_submit_and_map_while_contexts_go` drops nine contexts while another thread uses the queue. The copy of
   `dlss_wgpu` in `vendor` waits through wgpu for that, since `vkDeviceWaitIdle` needs all queues to itself.
 - `reconstructs_the_output_after_cuts_resizes_and_switching_denoisers` looks for black rows in the first frame after

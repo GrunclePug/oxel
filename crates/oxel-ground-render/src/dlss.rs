@@ -328,10 +328,10 @@ impl Camera {
             dlss_output_alpha: None,
             dlss_output: &self.reconstructed,
             reset: f.reset || self.first || self.stale,
-            // Oxel shifts geometry right and down in input pixels. NGX wants
-            // the position sampled and previous minus current in input pixels.
-            jitter_offset: f.jitter.map(|offset| -offset),
+            // Both count how the lens shifts the picture right and down, in input pixels.
+            jitter_offset: f.jitter,
             partial_texture_size: None,
+            // From now to where it was, in input pixels.
             motion_vector_scale: Some([
                 -(w as f32) / output[0] as f32,
                 -(h as f32) / output[1] as f32,
