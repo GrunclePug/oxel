@@ -311,6 +311,8 @@ impl Craft for Rolls {
     }
 
     fn follow(&mut self, pose: &oxel_server::Pose, age: f64, amount: f64) -> f64 {
+        // The host knows how it stands, also where somebody parked it.
+        self.settled = true;
         let velocity = glam::DVec3::from(pose.velocity);
         let turn = glam::DQuat::from_array(pose.turn);
         let shift = |from| (glam::DVec3::from(pose.at.relative_to(from)) + velocity * age) * amount;
