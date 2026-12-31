@@ -546,3 +546,184 @@ fn a_locked_stand_is_not_enough_to_step_off_a_rolling_bike() {
         assert!(b.can_dismount());
     }
 }
+
+#[test]
+fn a_sliding_motorcycle_ploughs_with_its_guards_and_footrests() {
+    use oxel_systems::ground::{Strength, Underside};
+    #[derive(Default)]
+    struct Clay {
+        cut: f64,
+        work: f64,
+        widths: Vec<f64>,
+    }
+    impl Ground for Clay {
+        fn sample(&self, _: f64, _: f64) -> Surface {
+            Surface {
+                material: 4,
+                moisture: 0.8,
+                soil_depth: 0.26,
+                ..Default::default()
+            }
+        }
+        fn strength(&self, _: f64, _: f64, p: f64, _: f64) -> Option<Strength> {
+            Some(Strength {
+                sinkage: (0.065 * (p / 1e5).sqrt()).min(0.26),
+                shear_pa: p * 0.2,
+                ..Strength::default()
+            })
+        }
+        fn apply_shape(&mut self, c: Contact, _: &Underside) {
+            if c.wheel.is_some() || c.work <= 0. {
+                return;
+            }
+            let movement = add(
+                scale(c.forward, c.slip_speed),
+                scale(cross(c.normal, c.forward), c.lateral_speed),
+            );
+            assert!(
+                dot(movement, c.impulse) >= -1e-5,
+                "load travels with its leading edge"
+            );
+            self.cut += c.dt * c.width * c.sinkage * norm(movement);
+            self.work += c.work;
+            if !self.widths.contains(&c.width) {
+                self.widths.push(c.width);
+            }
+        }
+    }
+    impl Road for Clay {}
+    for hz in RATES {
+        let mut bed = Clay::default();
+        let mut v = rolling(&Plain::default(), 9.);
+        v.orientation = turn(Z, -1.3);
+        v.position[1] = 0.65;
+        v.velocity = [2., 0., 9.];
+        v.angular_velocity = [0., 0., -1.2];
+        v.sync_wheels();
+        let input = Controls {
+            engine_off: true,
+            ..Default::default()
+        };
+        for _ in 0..hz {
+            v.step(1. / f64::from(hz), input, &mut bed);
+        }
+        assert!(
+            bed.cut > 0.005 && bed.widths.len() >= 2 && bed.work > 1000.,
+            "{hz} Hz, {} m³, {} J, {:?} m",
+            bed.cut,
+            bed.work,
+            bed.widths
+        );
+    }
+}
+
+#[test]
+fn a_loose_motorcycle_has_nobody_to_hold_the_brake() {
+    for hz in RATES {
+        let mut a = rolling(&Plain::default(), 8.);
+        let mut b = a.clone();
+        let dt = 1. / f64::from(hz);
+        let mut road = Plain::default();
+        for _ in 0..hz / 2 {
+            let loose = Controls {
+                engine_off: true,
+                ..Default::default()
+            };
+            a.step(dt, loose, &mut road);
+            b.step(
+                dt,
+                Controls {
+                    brake: true,
+                    ..loose
+                },
+                &mut road,
+            );
+            assert!(norm(sub(a.velocity, b.velocity)) < 1e-8);
+            assert!(norm(sub(a.angular_velocity, b.angular_velocity)) < 1e-8);
+        }
+        assert!(b.velocity[2] > 7.);
+    }
+}
+
+#[test]
+fn a_released_rider_and_the_machine_share_the_impact_impulse() {
+    for hz in RATES {
+        let mut road = Plain::default();
+        let mut b = rolling(&road, 11.);
+        drive(&mut b, &mut road, 1. / f64::from(hz), 0.15, go(0.35, 0.4));
+        let depart = b.rider_velocity();
+        b.apply_impulse_at_point([175., 23., -1400.], add(b.position, [0., -0.65, 0.72]));
+        let about = |b: &Vehicle| {
+            let (p, l) = b.momenta();
+            (p, add(l, cross(sub(b.center_of_mass(), b.position), p)))
+        };
+        let (before, spin) = about(&b);
+        let mass = b.mass();
+        let whole = scale(sub(b.center_of_mass(), b.position), mass);
+        b.eject_rider(depart);
+        let rider = mass - b.mass();
+        assert!((rider - 80.).abs() < 1e-7);
+        let first = sub(whole, scale(sub(b.center_of_mass(), b.position), b.mass()));
+        let (after, left) = about(&b);
+        assert!(norm(sub(before, add(after, scale(depart, rider)))) < 1e-6);
+        assert!(norm(sub(spin, add(left, cross(first, depart)))) < 1e-6);
+        assert_eq!(b.feet(), [0.; 2]);
+        assert!(b.stand_shoe().is_none());
+    }
+}
+
+#[test]
+fn the_rider_takes_the_weight_across_before_stepping_off() {
+    for hz in RATES {
+        for side in [-1., 0., 1.] {
+            let mut road = Plain::default();
+            let mut bike = rolling(&road, 0.);
+            let dt = 1. / f64::from(hz);
+            // Ask as soon as we mount, or after resting on either boot.
+            if side != 0. {
+                drive(
+                    &mut bike,
+                    &mut road,
+                    dt,
+                    1.25,
+                    Controls {
+                        steer: side,
+                        ..brake()
+                    },
+                );
+                assert!(bike.lean()[0] * side > 0.);
+            }
+            for _ in 0..hz * 2 {
+                bike.side_stand(true);
+                bike.step(dt, brake(), &mut road);
+                if bike.can_dismount() {
+                    break;
+                }
+            }
+            assert!(
+                bike.can_dismount() && bike.stand_shoe().is_some(),
+                "{hz} Hz side {side}, velocity {:?} lean {:?}",
+                bike.velocity,
+                bike.lean()
+            );
+            let when = bike.lean().map(f64::to_degrees);
+            bike.release_rider();
+            drive(
+                &mut bike,
+                &mut road,
+                dt,
+                3.,
+                Controls {
+                    engine_off: true,
+                    ..brake()
+                },
+            );
+            assert!(
+                bike.stand_load() > 100. && !bike.fallen,
+                "{hz} Hz side {side}, released at {when:?}°, now {:?}° on {} N",
+                bike.lean().map(f64::to_degrees),
+                bike.stand_load()
+            );
+        }
+    }
+}

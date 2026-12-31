@@ -16,11 +16,17 @@ const SHOE: Vec3 = [0.047, -0.106, -0.331];
 const STROKE: f64 = 0.32;
 
 impl Vehicle {
-    /// The rider can let go once stopped with the hinge locked. A bike already lying
+    /// A rider must be beside the machine to pick it up first.
+    pub fn needs_lift(&self) -> bool {
+        self.stance.is_some() && (self.fallen || self.chassis_grounded && self.up()[1] < 0.8)
+    }
+
+    /// The rider can let go once stopped, tipping onto the locked stand. A bike lying
     /// on the frame cannot be parked on its stand.
     pub fn can_dismount(&self) -> bool {
-        self.stance.is_none()
-            || (self.stand_travel() == 1. && self.speed() < 0.08)
+        self.stance
+            .as_deref()
+            .is_none_or(|s| s.stand.out == 1. && self.speed() < 0.08 && s.over_stand(self.lean()))
             || self.fallen
             || (self.chassis_grounded && self.up()[1] < 0.9)
     }

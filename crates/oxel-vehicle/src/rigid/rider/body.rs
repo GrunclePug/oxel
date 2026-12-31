@@ -129,3 +129,51 @@ impl Stance {
         self.body.displacement
     }
 }
+
+impl Vehicle {
+    /// Velocity at the rider's mass centre in world axes. Include the
+    /// stroke of the legs and body relative to the machine.
+    pub fn rider_velocity(&self) -> Vec3 {
+        let Some(s) = self.stance.as_deref() else {
+            return self.velocity;
+        };
+        let Some(rider) = &self.build.rider else {
+            return self.velocity;
+        };
+        let origin = Body::seated(&self.build, self.carries(rider));
+        let arm = rotate(self.orientation, add(origin, s.body.displacement));
+        add(
+            self.velocity,
+            add(
+                cross(self.angular_velocity, arm),
+                rotate(self.orientation, s.body.velocity),
+            ),
+        )
+    }
+
+    /// Separate at a collision. The collision solver has just delivered
+    /// the external impulse to the combined system. Give the rider their
+    /// departing momentum and leave the rest on the frame. The torso was
+    /// modelled as a point mass on the frame until this instant.
+    pub fn eject_rider(&mut self, velocity: Vec3) {
+        let Some(r) = &self.build.rider else { return };
+        let Some(s) = self.stance.as_deref().filter(|s| !s.body.empty) else {
+            return;
+        };
+        let mass = self.carries(r);
+        let at = add(Body::seated(&self.build, mass), s.body.displacement);
+        let delta = scale(sub(self.rider_velocity(), velocity), mass);
+        let point = add(self.position, rotate(self.orientation, at));
+        self.side_stand(false);
+        self.release_rider();
+        self.apply_impulse_at_point(delta, point);
+    }
+}
+
+impl Stance {
+    /// Relative speed of the seated pelvis. The upper body can move
+    /// laterally while the hips rise and move along the saddle.
+    pub fn saddle_velocity(&self) -> Vec3 {
+        [0., self.body.velocity[1], self.body.velocity[2]]
+    }
+}

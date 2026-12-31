@@ -248,3 +248,59 @@ fn one_that_is_set_down_elsewhere_or_leaves_makes_no_hole_and_no_wave() {
         assert!(off.abs() < 0.03, "{off} m at {x}, {z}");
     }
 }
+
+#[test]
+fn the_motorcycle_ploughs_mud_under_the_frame_in_a_slide() {
+    use oxel_ground::{
+        CELL,
+        systems::math::{Z, turn},
+    };
+    for hz in [30, 60, 144] {
+        let dt = 1. / f64::from(hz);
+        let mut world = Domain::new_empty(|_| Column {
+            height: 0.,
+            soil: [0., 0., 0., 0.4],
+            moisture: 0.75,
+            steepest: 0.,
+            ..Column::default()
+        });
+        let mut bike = Drives::motorcycle(9.);
+        bike.v.orientation = turn(Z, -1.3);
+        bike.v.angular_velocity = [0., 0., -1.2];
+        bike.v.position[1] = 0.65;
+        bike.v.velocity = [2., 0., 9.];
+        bike.v.sync_wheels();
+        bike.input = oxel_vehicle::Controls {
+            engine_off: true,
+            tyre: oxel_vehicle::TyreKind::AllTerrain,
+            ..Default::default()
+        };
+        for _ in 0..hz {
+            bike.ride(&mut world, dt);
+            assert_eq!(bike.v.feet(), [0.; 2]);
+        }
+        let mut volume = 0.;
+        let mut deep = 0_f64;
+        let mut high = 0_f64;
+        let mut heap = 0_f64;
+        for i in -10..50 {
+            for j in -12..114 {
+                let point =
+                    Location::new((f64::from(i) + 0.5) * CELL, 0., (f64::from(j) + 0.5) * CELL);
+                let ground = world.sample(point);
+                deep = deep.max(-ground.height);
+                high = high.max(ground.height);
+                let change = ground.soil.iter().sum::<f64>() - 0.4;
+                volume += (-change).max(0.) * CELL * CELL;
+                heap += change.max(0.) * CELL * CELL;
+            }
+        }
+        println!(
+            "{hz} Hz, cut {volume:.6} m³, pushed {heap:.6} m³, depth {deep:.3} m, heave {high:.3} m, grains {}",
+            world.particles().len()
+        );
+        // An 8 cm wide guard cutting a 2 cm groove for five metres
+        // sweeps eight litres. A slide bears on more than one guard.
+        assert!(volume > 0.008 && heap > 0.004 && deep > 0.015);
+    }
+}
