@@ -101,6 +101,7 @@ struct NatHit {
     sun: f32,
     mark: f32,
     beyond: f32,  // metres from the triangle to the point along the line of sight
+    traced: f32,  // how much of the relief keeps its height and shade
 }
 fn nat_side(n:vec3f)->i32 {
     let a=abs(n);
@@ -139,18 +140,41 @@ fn nat_height(f:NatRelief, q:vec3f, p:vec3f)->f32 {
 /// What pressed a print flattened the lumps and sank the stones there.
 fn nat_pressed(h:f32, print:vec2f)->f32 { return h*(1.-0.85*min(1.,1.4*print.y))+print.x; }
 /// Follow the view ray into the relief, then light what it meets.
-fn nat_trace(g:Ground, f:NatRelief, label:vec3f, near:f32)->NatHit {
+fn nat_trace(g:Ground, relief:NatRelief, label:vec3f, near:f32, snow:bool)->NatHit {
     let q=fine(label);
-    let nv=clamp(dot(g.n,g.view),0.02,1.);
-    // Metres along the line of sight for each metre of height.
-    let slant=near/max(0.2,nv);
-    let along=(g.view-g.n*nv)*slant;
+    // The prism starts on the rasterized triangle. Smoothed normals are for
+    // lighting. Using them here makes the floor wander across a steep edit.
+    let cross_slope=cross(g.dy,g.dx);
+    let triangle=select(-cross_slope,cross_slope,cross_slope.y>=0.)
+        *inverseSqrt(max(1e-30,dot(cross_slope,cross_slope)));
+    // A deep snow print reaches across the compacted triangles of the bed.
+    // Blend into their smoothed tangent to avoid extending one wall under
+    // the floor of the next triangle.
+    let soft=select(0.,smoothstep(0.05,0.07,relief.veil.span.x),snow);
+    let face=normalize(mix(triangle,g.n,soft));
+    let nv=clamp(dot(face,g.view),0.,1.);
+    // Print heights are vertical. On a rock wall a scan follows the face.
+    let upright=(1.-soft)*smoothstep(0.24,0.43,face.y);
+    let up=normalize(mix(face,vec3f(0.,1.,0.),upright));
+    let vertical=dot(face,up);
+    let horiz=length(g.p.xz-frame.eye.xz);
+    let large=smoothstep(0.01,0.035,max(relief.veil.span.x,relief.veil.span.y));
+    let detailed_print=(1.-soft)*large*(1.-smoothstep(9.,11.,horiz));
+    // Surface grains can be smaller than a pixel before the imprint that
+    // displaced them is. Keep the imprint's trace independent of their fade.
+    let scale=max(near,detailed_print)*mix(smoothstep(0.035,0.17,nv),1.,soft);
+    var f=relief;
+    f.rise*=near/max(near,max(detailed_print,1e-6));
+    let slant=scale*vertical/max(mix(0.035,0.2,soft),nv);
+    // Move to the point where the ray hits a plane of height h, then
+    // subtract that height to read the chart at its base.
+    let along=g.view*slant-up*mix(scale,nv*slant,soft);
     let top=nat_joined(f,(1.-f.mean)*f.rise)+f.veil.span.y;
     let bottom=nat_joined(f,-f.mean*f.rise)-f.veil.span.x;
     var at=0.;
     // Where the relief moves nothing by a pixel there is nothing to follow.
-    let moves=(top-bottom)*slant*sqrt(max(0.,1.-nv*nv))/max(g.pixel,1e-6);
-    if near>0.001 && moves>0.7 {
+    let moves=(top-bottom)*length(along)/max(g.pixel,1e-6);
+    if scale>0.001 && moves>0.7 {
         // A boot goes much deeper than a lug.
         let cap=select(6.,10.,frame.settings.y>1.5)+min(14.,120.*max(0.,top-bottom-0.05));
         let steps=i32(clamp(min(cap,2.+0.5*moves),1.,24.));
@@ -174,6 +198,7 @@ fn nat_trace(g:Ground, f:NatRelief, label:vec3f, near:f32)->NatHit {
         at=mix(above,below,clamp(over/max(1e-7,over-under),0.,1.));
     }
     var r:NatHit;
+    r.traced=scale;
     r.offset=along*at;
     let here=q+r.offset;
     let p=g.p+r.offset;
@@ -191,7 +216,6 @@ fn nat_trace(g:Ground, f:NatRelief, label:vec3f, near:f32)->NatHit {
     var walls=0.;
     if f.prints>0. {
         let print=print_under(f.veil,p.xz,f.dx.xz,f.dy.xz);
-        let horiz=length(g.p.xz-frame.eye.xz);
         let deep_keep=smoothstep(0.03,0.04,f.veil.span.x)*(1.-smoothstep(9.,11.,horiz));
         far_recess=max(0.,-print.x*slant)*deep_keep;
         r.mark=print.y;
@@ -211,10 +235,10 @@ fn nat_trace(g:Ground, f:NatRelief, label:vec3f, near:f32)->NatHit {
     let lumps=top-bottom-f.veil.span.x-f.veil.span.y;
     r.open=1.-clamp(1.1*max(0.,-lump)/max(0.002,lumps)+walls,0.,0.6);
     r.sun=1.;
-    let nl=dot(g.n,frame.sun.xyz);
+    let nl=dot(face,frame.sun.xyz);
     // Shade shorter than a pixel is in the mean already.
-    if near>0. && nl>0.02 && f.rise.x+f.prints>0. && (top-bottom)>nl*g.pixel {
-        let ray=(frame.sun.xyz-g.n*nl)/max(0.16,nl);
+    if scale>0. && nl>0.02 && f.rise.x+f.prints>0. && (top-bottom)>nl*g.pixel {
+        let ray=frame.sun.xyz*(vertical/max(0.16,nl))-up;
         let rise=max(0.,top-h);
         var hidden=0.;
         for(var i=1;i<=4;i++) {
@@ -223,7 +247,7 @@ fn nat_trace(g:Ground, f:NatRelief, label:vec3f, near:f32)->NatHit {
             hidden=max(hidden,smoothstep(0.0003,0.002+0.2*s,gap));
             if hidden>=1. { break; }
         }
-        r.sun=1.-0.92*hidden*near;
+        r.sun=1.-0.92*hidden*scale;
     }
     return r;
 }
@@ -321,6 +345,13 @@ fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     let part=clamp(rest/(rest+share[more]-third),0.,0.5);
 
     let patchy=noise_at(label,5,vec3f(9.)).w;
+    let slope_coverage=smoothstep(0.91,0.995,g.n.y);
+    // Darker, finer deposits collect on gentle ground. On slopes the stone
+    // fraction sets the share of exposed, lighter patches.
+    let deposited=smoothstep(-0.8,1.2,-patchy);
+    let gravel_patch=smoothstep(-0.4,0.9,patchy+2.*share.x-0.75);
+    let weathering=mix(0.17*gravel_patch*(1.-0.45*g.wet),-deposited*(0.14+0.06*g.wet),slope_coverage)
+        *smoothstep(0.18,0.75,g.loose)*(1.-smoothstep(0.6,4.5,nat_long(g)));
     let one=nat_scan(more);
     let two=nat_scan(less);
     let flat=(1.-0.6*g.packed)*(1.-0.35*g.wet)*frame.picture.ground_height_of_lumps;
@@ -348,7 +379,7 @@ fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     var hit:NatHit;
     hit.open=1.;
     hit.sun=1.;
-    if near>0. || f.prints>0. { hit=nat_trace(g,f,label,near); }
+    if near>0. || f.prints>0. { hit=nat_trace(g,f,label,near,false); }
     let q=fine(label)+hit.offset;
     let resolved=1.-smoothstep(0.006,0.05,sharp);
 
@@ -377,7 +408,7 @@ fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     if f.less>=0 { broad=mix(broad,nat_broad(less,axes,label,g.dx,g.dy),part); }
     let grain=nat_grain(label,nat_long(g));
     var out:NatLayer;
-    out.color=ratio*(mean/shown)*broad*(1.+0.05*patchy+0.05*d.n+0.05*grain.w*(1.-stone));
+    out.color=ratio*(mean/shown)*broad*(1.+weathering+0.05*patchy+0.05*d.n+0.05*grain.w*(1.-stone));
 
     // Beyond what is traced, prints and stones shade themselves on average.
     let nl=dot(g.n,frame.sun.xyz);
@@ -387,8 +418,9 @@ fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
         if near>0. { mark=hit.mark; } else { mark=print_under(f.veil,g.p.xz,g.dx.xz,g.dy.xz).y; }
     }
     mark+=afar.x;
-    out.sun=mix(nat_shade(rough*flat),hit.sun,near)*(1.-0.92*(1.-near)*print_shade(afar.y,nl));
-    out.open=mix(1.-0.12*rough,hit.open,near);
+    let shape_light=max(near,hit.traced);
+    out.sun=mix(nat_shade(rough*flat),hit.sun,shape_light)*(1.-0.92*(1.-near)*print_shade(afar.y,nl));
+    out.open=mix(1.-0.12*rough,hit.open,shape_light);
     out.beyond=hit.beyond;
 
     // Wind ripples need dry, loose, undisturbed sand.
@@ -589,7 +621,7 @@ fn nat_snow(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     let near=nat_deep(g.range)*(1.-smoothstep(0.006,0.03,g.pixel));
     let resolved=1.-smoothstep(0.02,0.05,g.pixel);
     if resolved*(f.veil.relief+f.veil.mark)>0. {
-        hit=nat_trace(g,f,label,near);
+        hit=nat_trace(g,f,label,near,true);
         hit.slope*=resolved;
         hit.beyond*=resolved;
         hit.open=mix(1.,hit.open,resolved);

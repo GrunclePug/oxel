@@ -1,4 +1,6 @@
 //! What fits between the vertices of the ground.
+mod scans;
+
 use super::*;
 
 fn gravel() -> Stage {
@@ -445,4 +447,85 @@ fn hollow_below_coarse_mesh_does_not_self_shadow_with_rays() {
         shaded_med < open_med * 0.5,
         "walls failed to shadow gravel hollows: shaded {shaded_med:.5} vs open {open_med:.5}"
     );
+}
+
+/// Recover the floor of the same pressed patch from cameras on all sides.
+#[test]
+fn a_sloped_print_has_the_same_depth_from_every_side() {
+    use oxel_ground::{Contact, Ground, Underside};
+
+    let mut stage = Stage::new();
+    let rise = glam::DVec2::new(0.6, 0.23);
+    stage.world = Domain::new_empty(move |[x, z]: [f64; 2]| Column {
+        height: rise.dot(glam::DVec2::new(x, z)),
+        soil: [0., 0., 0.4, 0.],
+        moisture: 0.2,
+        ..Default::default()
+    });
+    let middle = Location::ZERO;
+    let [length, width] = [0.8, 0.6];
+    let block = Underside::block(length, width);
+    stage
+        .world
+        .step_with(1. / 60., middle, |ground: &mut dyn Ground, origin, dt| {
+            let [x, _, z] = middle.relative_to(origin);
+            let normal = glam::DVec3::new(-rise.x, 1., -rise.y).normalize();
+            ground.apply_shape(
+                Contact {
+                    wheel: Some(4),
+                    point: [x, ground.height(x, z) - 0.13, z],
+                    normal: normal.to_array(),
+                    forward: glam::DVec3::new(0., rise.y, 1.).normalize().to_array(),
+                    impulse: (-100. * dt * normal).to_array(),
+                    normal_load: 100.,
+                    pressure: 100. / (length * width),
+                    length,
+                    width,
+                    dt,
+                    ..Default::default()
+                },
+                &block,
+            );
+        });
+    stage.world.step_empty(1. / 60., middle);
+    let expected = |world: &Domain, at| world.sample(at).height + world.imprints().relief(at);
+    let floor = expected(&stage.world, middle);
+    assert!(floor < -0.10, "a {floor} m print");
+
+    let target = middle.translated([0., floor, 0.]);
+    let settings = Settings {
+        targets: true,
+        picture: Picture {
+            ground: oxel_ground_render::picture::Relief {
+                rough: 0.,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let warm = Orbit { target, ..close() };
+    draw_settings(&mut stage, &warm, SIZE, settings, &mut ());
+    draw_settings(&mut stage, &warm, SIZE, settings, &mut ());
+    for range in [1.9, 4.5, 9.0] {
+        for turn in 0..8 {
+            let camera = Orbit {
+                target,
+                pitch: 1.03,
+                yaw: f64::from(turn) * PI / 4.,
+                range,
+                ..close()
+            };
+            let (_, lens) = draw_settings(&mut stage, &camera, SIZE, settings, &mut ());
+            let depth = read_depth(&stage.gpu, stage.renderer.targets().unwrap().depth);
+            let [x, y] = SIZE.map(|v| v / 2);
+            let point = unproject_px(lens.inverse, x, y, depth[(y * SIZE[0] + x) as usize], SIZE);
+            let at = lens.anchor.translated(point.to_array());
+            let expected = expected(&stage.world, at);
+            let error = (at.local[1] - expected).abs();
+            let px = error / f64::from(lens.pixel_at(range as f32)) * 1440. / f64::from(SIZE[1]);
+            eprintln!("turn {turn}, {range} m: {error:.6} m, {px:.3} px at 1440p");
+            assert!(px <= 1., "turn {turn}, {range} m: depth error {px:.3} px");
+        }
+    }
 }

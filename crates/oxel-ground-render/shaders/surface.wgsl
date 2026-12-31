@@ -128,10 +128,10 @@ fn print_in_snow(v:Veil, depth:f32)->Veil {
 /// The straight lines of one sample give every edge stairs and every slope a crease.
 fn print_texels(at:vec2f, dx:vec2f, dy:vec2f, layer:i32)->vec2f {
     const WIDE=4096.;
-    // Texels along the narrow side of what the pixel sees. A sampler goes up to eight
+    // Texels along the narrow side of what the pixel sees. A sampler goes up to sixteen
     // times as far along the other one.
     let long=max(max(dot(dx,dx),dot(dy,dy)),1e-20);
-    let narrow=WIDE*max(abs(dx.x*dy.y-dx.y*dy.x)/sqrt(long),0.125*sqrt(long));
+    let narrow=WIDE*max(abs(dx.x*dy.y-dx.y*dy.x)/sqrt(long),0.0625*sqrt(long));
     let spline=1.-smoothstep(0.4,0.8,narrow);
     if spline==0. { return textureSampleGrad(imprints,pack_sampler,at,layer,dx,dy).rg; }
     let q=at*WIDE;
@@ -603,13 +603,13 @@ struct PrintedGbuf {
 }
 /// Reserve space in front of the bed for stones and raised print rims. Changing only
 /// clip Z keeps the same projected triangles, interpolated points and material derivatives.
-/// A 34 mm scan reaches at most 16 mm above the mean; at the 5x slant limit, 10 cm covers
-/// grains plus 15 cm for raised print rims independent of `ground_height_of_lumps`.
+/// The projection of a height along a grazing ray can be up to 6.3 times
+/// as long. Allow for the 64 mm print range and the crests of the scans.
 fn relief_front(s:Land)->Land {
     var v=s;
     let w=s.clip.w;
     if w<=0. { return v; }
-    let span=0.1*frame.picture.ground_height_of_lumps+0.15;
+    let span=0.16*frame.picture.ground_height_of_lumps+0.41;
     let z=s.clip.z;
     v.clip.z=max(z,min(w,z*w/max(max(z,1e-4),w-span)));
     return v;

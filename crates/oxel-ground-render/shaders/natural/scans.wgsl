@@ -64,8 +64,10 @@ struct NatScanned { ratio:vec3f, height:f32, slope:vec2f }
 fn nat_scanned(id:i32, q:vec2f, dx:vec2f, dy:vec2f, at:NatPatch)->NatScanned {
     let turn=nat_scan(id).turn;
     let uv=nat_turned(turn,q);
-    let ux=nat_turned(turn,dx);
-    let uy=nat_turned(turn,dy);
+    // The scan is resolved on the final pixel grid. A balanced render has
+    // wider input pixels, not coarser material. Scale both anisotropic axes.
+    let ux=nat_turned(turn,dx)/max(1.,frame.sampling.z);
+    let uy=nat_turned(turn,dy)/max(1.,frame.sampling.w);
     var c=textureSampleGrad(packs,pack_sampler,uv+at.one,id,ux,uy);
     var s=textureSampleGrad(packs,pack_sampler,uv+at.one,6+id/2,ux,uy);
     if at.share>0. {
@@ -100,20 +102,28 @@ fn nat_axes(n:vec3f)->vec3f {
     let axes=max(sq*sq*sq-0.004,vec3f(0.));
     return axes/max(1e-6,dot(axes,vec3f(1.)));
 }
-fn nat_blotches(id:i32, p:vec2f, wide:f32)->vec3f {
-    let a=textureSampleLevel(packs,pack_sampler,p*(1./16.),id,wide-4.).rgb;
-    let b=textureSampleLevel(packs,pack_sampler,p.yx*(1./128.)+0.37,id,wide-7.).rgb;
-    return mix(vec3f(1.),4.*a*a,0.3)*mix(vec3f(1.),4.*b*b,0.22);
+fn nat_blotches(id:i32, p:vec2f, dx:vec2f, dy:vec2f, warp:vec2f)->vec3f {
+    let a=textureSampleGrad(packs,pack_sampler,p*(1./16.)+warp,id,dx*(1./16.),dy*(1./16.)).rgb;
+    // Rotate the next octave. Its deposits do not run through the same
+    // places as the gravel and lumps of the first one.
+    let turn=mat2x2f(vec2f(1.,0.5),vec2f(-0.5,1.));
+    let b=textureSampleGrad(packs,pack_sampler,turn*p*(1./128.)+0.37-0.31*warp,
+        id,turn*dx*(1./128.),turn*dy*(1./128.)).rgb;
+    return mix(vec3f(1.),4.*a*a,0.34)*mix(vec3f(1.),4.*b*b,0.29);
 }
 
-/// Broad blotches, 16 and 128 m wide, projected from the same sides as the grains.
+/// Broad blotches projected from the same sides as the grains. The slowly
+/// changing chart breaks tile repetitions without a hard edge at a patch.
 fn nat_broad(id:i32, axes:vec3f, q:vec3f, dx:vec3f, dy:vec3f)->vec3f {
     let p=coarse(q);
-    let wide=log2(max(1e-4,max(length(dx),length(dy)))*2048.);
+    let a=dx/max(1.,frame.sampling.z);
+    let b=dy/max(1.,frame.sampling.w);
+    let wide=max(length(dx),length(dy));
+    let shim=0.125*(1.-smoothstep(2.,12.,wide))*noise_at(q,7,vec3f(2.,17.,11.)).xz;
     var colour=vec3f(0.);
-    if axes.y>0. { colour=axes.y*nat_blotches(id,p.xz,wide); }
-    if axes.x>0. { colour+=axes.x*nat_blotches(id,p.zy,wide); }
-    if axes.z>0. { colour+=axes.z*nat_blotches(id,p.xy,wide); }
+    if axes.y>0. { colour=axes.y*nat_blotches(id,p.xz,a.xz,b.xz,shim); }
+    if axes.x>0. { colour+=axes.x*nat_blotches(id,p.zy,a.zy,b.zy,shim); }
+    if axes.z>0. { colour+=axes.z*nat_blotches(id,p.xy,a.xy,b.xy,shim); }
     return colour;
 }
 

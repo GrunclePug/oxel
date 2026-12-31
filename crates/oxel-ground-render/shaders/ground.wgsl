@@ -126,7 +126,15 @@ fn post_of(c:PostCorner)->Post {
         let p=post_at(c.ids.y,first+(at>>vec2u(1u)));
         if w<1. || any((at&vec2u(1u))!=vec2u(0u)) {
             let q=post_at(c.ids.y,first+((at+1u)>>vec2u(1u)));
-            a=blended(a,p,q,w,vec2f(at&vec2u(1u))*c.place.z);
+            var weight=w;
+            // Same height-error bound as Piece::relief_weight. The pinned
+            // stitch vertices still take the full parent value.
+            if c.place.z==0.140625 && c.away.z*c.place.z>=9.5 && w<1. {
+                let error=abs(a.point.y-0.5*(p.point.y+q.point.y));
+                let pixel=length(away)*c.place.z*(1.5*0.4452287/1440.);
+                weight=mix(min(w,pixel/max(1e-6,error)),w,smoothstep(0.45,1.,w));
+            }
+            a=blended(a,p,q,weight,vec2f(at&vec2u(1u))*c.place.z);
         } else {
             let own=a.point.xz;
             a=p;

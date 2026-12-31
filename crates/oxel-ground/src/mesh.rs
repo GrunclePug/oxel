@@ -39,7 +39,7 @@ pub use pieces::{POSTS, Piece, QUADS};
 
 const MAX_LEVELS: usize = 20;
 /// No level has more places along a side of its table.
-const MAX_STRIDE: usize = 181;
+const MAX_STRIDE: usize = 191;
 // 512 * 9/64 m = 72 m. The picture is drawn around the anchor in single precision, which
 // is 8 micrometres at this distance.
 const ANCHOR_REBASE_CELLS: u128 = 512;
@@ -828,18 +828,16 @@ fn to_lattice_observer(obs_cell: i128, obs_local: f64) -> (i128, f64) {
 /// How large each level was when its grid ended where it does: squares along a side.
 ///
 /// - `detail < 2` keeps the same grid on every level (`56` / `64`).
-/// - `detail == 2` has `80` on the near levels and `128` on those beyond, which sharpens
-///   the ridges and needs a level less at 1500 to 1800 m.
-/// - `detail >= 3` has `96` on the near levels and `144` beyond.
+/// - High and Ultra keep full cell pitch out to about 10 m, and bridge
+///   that larger area with the two following levels. Beyond those they
+///   use 128 and 144 squares respectively.
 #[inline]
 fn level_quads(detail: u8, level: usize) -> usize {
     match detail {
         0 => 56,
         1 => 64,
-        2 if level < 3 => 80,
-        2 => 128,
-        _ if level < 3 => 96,
-        _ => 144,
+        2 => [156, 112, 88, 128][level.min(3)],
+        _ => [156, 120, 104, 144][level.min(3)],
     }
 }
 
@@ -850,7 +848,8 @@ fn quads(detail: u8, finer: usize, level: usize) -> usize {
     match (level + 1).checked_sub(finer) {
         _ if finer == 0 => level_quads(detail, level),
         Some(0) => 120,
-        Some(1) => 96,
+        Some(1) if detail < 2 => 96,
+        Some(1) => level_quads(detail, 0),
         Some(l) => level_quads(detail, l - 1),
         None => 144,
     }
@@ -861,6 +860,9 @@ fn quads(detail: u8, finer: usize, level: usize) -> usize {
 #[inline]
 fn band(detail: u8, finer: usize, level: usize, n: usize) -> f64 {
     let usual = ((n / 8) as f64).min((n / 2) as f64 - 1.5 - MIN_UNMORPHED_CELLS);
+    if detail >= 2 && level == finer {
+        return usual.min(6.);
+    }
     match level.checked_sub(finer + 3) {
         Some(0) if detail >= 2 => usual.min(6.),
         Some(_) if detail >= 2 => usual.min(5.),

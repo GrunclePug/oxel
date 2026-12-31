@@ -103,6 +103,19 @@ impl Cell {
             f32::from(self.veil.mark) / 255.,
         ]
     }
+    /// Repair shape marks that older saves let through their supporting bed.
+    fn recover_shape(&mut self) {
+        if self.shape {
+            let floor = -self.held.recorded_depth();
+            for texel in &mut self.texels {
+                if texel.height() < floor - 0.5 * Texel::STEP {
+                    *texel = Texel::new(floor, texel.mark());
+                }
+            }
+        }
+        self.measure();
+    }
+
     fn measure(&mut self) {
         let ends = self
             .texels
@@ -365,6 +378,9 @@ fn indexed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<Key, Tile>
         tile.index();
         if tile.slots.iter().flatten().filter(|&&s| s != 0).count() != tile.cells.len() {
             return Err(D::Error::custom("duplicate print in one layer"));
+        }
+        for cell in &mut tile.cells {
+            cell.recover_shape();
         }
     }
     Ok(tiles)
