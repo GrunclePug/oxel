@@ -64,23 +64,26 @@ impl Ride {
             if let Some(target) = bike.by_hand.grips(&bike.with, bike.at()) {
                 self.held += dt;
                 // The visitor should first see a grip when the hands have reached it.
-                    use glam::DVec3;
-                    use oxel_walker::skeleton::Joint::{HandL, HandR};
-                    let pose = who.shown().pose();
-                    let mut missed = [0.; 2];
-                    for (i, joint) in [HandL, HandR].into_iter().enumerate() {
-                        let touch = who.hands[i].expect("holding the bar and rear handrail");
-                            let wrist = DVec3::from(pose.joints[joint as usize].at);
-                            let tip = wrist
-                                + DVec3::from(touch.along)
-                                    * (who.reach.palm_open - who.reach.palm_curl)
-                                + DVec3::from(touch.palm) * who.reach.handle_thick;
-                            missed[i] =
-                                DVec3::from(target[i].0.relative_to(pose.place)).distance(tip);
-                    }
-                    assert!(missed.into_iter().all(|m| m < 0.065),
-                        "{} Hz at {:.3} s, bank {:.1}°, palms missed by {:?} m",
-                        self.hz, self.held, bike.with.lean()[0].to_degrees(), missed);
+                use glam::DVec3;
+                use oxel_walker::skeleton::Joint::{HandL, HandR};
+                let pose = who.shown().pose();
+                let mut missed = [0.; 2];
+                for (i, joint) in [HandL, HandR].into_iter().enumerate() {
+                    let touch = who.hands[i].expect("holding the bar and rear handrail");
+                    let wrist = DVec3::from(pose.joints[joint as usize].at);
+                    let tip = wrist
+                        + DVec3::from(touch.along) * (who.reach.palm_open - who.reach.palm_curl)
+                        + DVec3::from(touch.palm) * who.reach.handle_thick;
+                    missed[i] = DVec3::from(target[i].0.relative_to(pose.place)).distance(tip);
+                }
+                assert!(
+                    missed.into_iter().all(|m| m < 0.065),
+                    "{} Hz at {:.3} s, bank {:.1}°, palms missed by {:?} m",
+                    self.hz,
+                    self.held,
+                    bike.with.lean()[0].to_degrees(),
+                    missed
+                );
             } else {
                 self.held = 0.;
             }

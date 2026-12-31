@@ -2752,50 +2752,61 @@ pub(crate) mod tests {
 
     #[test]
     fn a_walker_can_pick_up_the_bike_after_letting_go_in_motion() {
-        let machine=Card::find("motorcycle").unwrap();
-        let person=Card::find("person").unwrap();
-        for hz in [30,60,144] {
-            let mut field=grounds();
-            let dt=1./f64::from(hz);
-            let start=Location::new(43.5,0.,8.);
-            field.put(machine,start,0.);
-            field.command(vec![Command::Enter(machine),drives(0.)]);
-            let bike=field.helm;
-            let advance=|f:&mut Field,secs:f64| {
-                for _ in 0..(secs/dt).round() as u32 {
+        let machine = Card::find("motorcycle").unwrap();
+        let person = Card::find("person").unwrap();
+        for hz in [30, 60, 144] {
+            let mut field = grounds();
+            let dt = 1. / f64::from(hz);
+            let start = Location::new(43.5, 0., 8.);
+            field.put(machine, start, 0.);
+            field.command(vec![Command::Enter(machine), drives(0.)]);
+            let bike = field.helm;
+            let advance = |f: &mut Field, secs: f64| {
+                for _ in 0..(secs / dt).round() as u32 {
                     assert!(f.step(dt));
                 }
             };
-            let grab=|f:&mut Field|{
-                let Command::Orders(o)=drives(0.) else{unreachable!()};
-                f.command(vec![Command::Tap(Helm{
-                    tapped:[egui::Key::F].into_iter().collect(),
-                    ..o.helm
-                }),drives(0.)]);
+            let grab = |f: &mut Field| {
+                let Command::Orders(o) = drives(0.) else {
+                    unreachable!()
+                };
+                f.command(vec![
+                    Command::Tap(Helm {
+                        tapped: [egui::Key::F].into_iter().collect(),
+                        ..o.helm
+                    }),
+                    drives(0.),
+                ]);
             };
-            advance(&mut field,1.);
+            advance(&mut field, 1.);
             field.command(vec![Command::Enter(person)]);
-            advance(&mut field,1.);
-            assert_ne!(field.helm,bike);
+            advance(&mut field, 1.);
+            assert_ne!(field.helm, bike);
             grab(&mut field);
-            advance(&mut field,1.2);
+            advance(&mut field, 1.2);
             field.command(vec![drives(1.)]);
-            advance(&mut field,1.3);
-            let rolls=field.crafts[bike].1.show(&field.world);
-            assert!(glam::DVec3::from(rolls.velocity).length()>0.8,"{hz} Hz {:?}",rolls.velocity);
+            advance(&mut field, 1.3);
+            let rolls = field.crafts[bike].1.show(&field.world);
+            assert!(
+                glam::DVec3::from(rolls.velocity).length() > 0.8,
+                "{hz} Hz {:?}",
+                rolls.velocity
+            );
             grab(&mut field);
-            advance(&mut field,2.4);
-            let fallen=field.crafts[bike].1.show(&field.world);
-            assert!(!field.crafts[bike].1.can_mount(),"{hz} Hz stayed up");
+            advance(&mut field, 2.4);
+            let fallen = field.crafts[bike].1.show(&field.world);
+            assert!(!field.crafts[bike].1.can_mount(), "{hz} Hz stayed up");
             grab(&mut field);
-            advance(&mut field,3.8);
-            let raised=field.crafts[bike].1.show(&field.world);
-            let up=glam::DQuat::from_array(raised.turn)*glam::DVec3::Y;
-            let [dx,_,dz]=raised.at.relative_to(fallen.at);
-            let dragged=dx.hypot(dz);
-            assert!(field.crafts[bike].1.can_mount()&&up.y>0.97&&dragged<0.9,
-                "{hz} Hz, up {up:?}, dragged {dragged} m");
-            let who=field.crafts[field.helm].1.walker().unwrap();
+            advance(&mut field, 3.8);
+            let raised = field.crafts[bike].1.show(&field.world);
+            let up = glam::DQuat::from_array(raised.turn) * glam::DVec3::Y;
+            let [dx, _, dz] = raised.at.relative_to(fallen.at);
+            let dragged = dx.hypot(dz);
+            assert!(
+                field.crafts[bike].1.can_mount() && up.y > 0.97 && dragged < 0.9,
+                "{hz} Hz, up {up:?}, dragged {dragged} m"
+            );
+            let who = field.crafts[field.helm].1.walker().unwrap();
             assert!(who.grounded() && who.hands.iter().all(Option::is_some));
         }
     }

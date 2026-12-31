@@ -672,6 +672,6 @@ mod tests {
 mod handling;
 
 #[cfg(test)]
-mod spills;
-#[cfg(test)]
 mod riding_coats;
+#[cfg(test)]
+mod spills;

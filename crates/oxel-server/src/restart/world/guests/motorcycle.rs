@@ -200,8 +200,14 @@ fn a_server_walker_pushes_only_their_own_bike_and_releases_it_on_disconnect() ->
         guests.step(&mut world);
         if tick < units(0.2) {
             let rows = guests.view(&world);
-            let reaching = rows.iter().find(|row| row.id == person).context("walker left")?;
-            assert!(reaching.pose.hubs.is_empty(), "hands still reaching at tick {tick}");
+            let reaching = rows
+                .iter()
+                .find(|row| row.id == person)
+                .context("walker left")?;
+            assert!(
+                reaching.pose.hubs.is_empty(),
+                "hands still reaching at tick {tick}"
+            );
         }
         if tick >= units(1.5) && tick % units(0.25) == 0 {
             let rows = guests.view(&world);

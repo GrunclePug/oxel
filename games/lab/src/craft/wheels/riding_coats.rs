@@ -198,8 +198,9 @@ fn the_motorcycle_tread_throws_clods_while_the_jacket_dries() {
             if spin > 1. {
                 assert!(tossed - previous > 0.4 * start);
                 assert!(
-                    gone.iter().any(|p| p.of(Stuff::Mud) > 0.
-                        && glam::DVec3::from(p.velocity).length() > 5.)
+                    gone.iter()
+                        .any(|p| p.of(Stuff::Mud) > 0.
+                            && glam::DVec3::from(p.velocity).length() > 5.)
                 );
             } else {
                 assert!(tossed < 0.2 * start);

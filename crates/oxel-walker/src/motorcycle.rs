@@ -5,6 +5,9 @@ use crate::{Intent, Person, Touch};
 use glam::{DQuat, DVec3};
 use oxel_ground::{Location, Vehicle, VehicleControls};
 
+/// How far the hips may be from their place beside the bike before the hands slip off, m.
+const REACH: f64 = 0.48;
+
 /// The walker owns this grip. Letting go never deploys a hidden support.
 #[derive(Clone, Copy, Default)]
 pub struct Hold {
@@ -87,13 +90,15 @@ impl Hold {
         let walking = (4. * error + drift - up * drift.y).clamp_length_max(1.55);
         who.intent = Intent {
             go: [walking.x / 1.7, walking.z / 1.7],
-            face: Some(yaw - side * std::f64::consts::FRAC_PI_2),
+            // Square to the bike to lift it. To push, they turn halfway
+            // into the way they go: nobody keeps up with a sidestep.
+            face: Some(yaw - side * std::f64::consts::FRAC_PI_2 * (1. - 0.5 * throttle.max(0.))),
             crouch: arms.iter().any(|p| p.y < -0.32),
             ..Default::default()
         };
         let span = arms.map(|v| v.length()).into_iter().fold(0., f64::max);
         let reach = who.stature.scale();
-        if error.length() > 0.48 || span > 1.06 * reach {
+        if error.length() > REACH || span > 1.06 * reach {
             if hold.reach >= 0.99 {
                 *hold = Hold::default();
             }
@@ -108,7 +113,9 @@ impl Hold {
                 curl: 1.,
             })
         });
-        hold.reach = (hold.reach + dt / 0.24).min(1.);
+        // Give the shoulders time to come over the bike and the fingers
+        // to close. Do not send a grip to a visitor before it bears.
+        hold.reach = (hold.reach + dt / 0.30).min(1.);
         if !who.grounded() || hold.reach < 1. {
             return;
         }
@@ -149,7 +156,10 @@ impl Hold {
         let brace = who.withstands(dt) / dt;
         let sideways = (-force * reach.y).clamp(-brace, brace);
         let stride = (throttle * 1.25 - speed) * mass * 2.5;
-        let push = stride.clamp(-rider.paddles, rider.paddles);
+        // Arms push no further than they reach. A walker whom the bike
+        // leaves behind pushes less and less, until both go as fast.
+        let lag = error.dot(ahead) * stride.signum();
+        let push = stride.clamp(-rider.paddles, rider.paddles) * (1. - lag / REACH).clamp(0., 1.);
         let along = (left * sideways + ahead * push).clamp_length_max(brace.min(600.));
         let effort = along + up * press;
         let j = effort * dt;
@@ -169,7 +179,7 @@ pub type Grip = (Location, [f64; 4]);
 
 impl Hold {
     pub fn grips(&self, bike: &Vehicle, at: Location) -> Option<[Grip; 2]> {
-        if self.reach == 0. || !self.active() {
+        if self.reach < 1. || !self.active() {
             return None;
         }
         let palm = bike.yaw() - self.side * std::f64::consts::FRAC_PI_2;
