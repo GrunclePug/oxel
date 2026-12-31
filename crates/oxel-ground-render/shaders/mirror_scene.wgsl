@@ -89,6 +89,7 @@ fn mirror_water(start:vec3f,way:vec3f,end:f32)->MirrorWater {
     let positive=way.xz>=vec2f(0.);
     let step=select(vec2i(-1),vec2i(1),positive);
     var entry=0.;
+    var above=false;
     for(var i=0;i<2;i++){
         let tile=frame.mirror_pools[i];
         let scale=tile.z*vec2f(size);
@@ -103,7 +104,12 @@ fn mirror_water(start:vec3f,way:vec3f,end:f32)->MirrorWater {
             let leave=min(next.x,next.y);
             let cell=textureLoad(pool_chart,at,3+i,0);
             if cell.z>0. {
-                let t=(32.*cell.x+cell.y-start.y)/way.y;
+                // Between two wet cells the ray can pass above the
+                // lower one and enter below the next. Check the join
+                // against the waves just like a hit within a cell.
+                let level=(32.*cell.x+cell.y-start.y)/way.y;
+                let t=select(level,max(level,entry),above);
+                above=level>=leave;
                 if t>=entry && t<leave && t>0.005 && t<stop {
                     if pool_known(start.xz+way.xz*t)>0. {
                         let checked=water_hit_from(pool_chart,frame.pools,start,way,stop,t);
@@ -112,7 +118,7 @@ fn mirror_water(start:vec3f,way:vec3f,end:f32)->MirrorWater {
                         return MirrorWater(vec4f(0.,1.,0.,t),cell.z);
                     }
                 }
-            }
+            } else {above=false;}
             if leave>=stop {return best;}
             entry=leave;
             let crossed=next<=vec2f(leave);

@@ -716,6 +716,14 @@ fn water_uses_the_current_height_and_stops_at_the_bank() {
             let hit=water_hit_from(heights,pools,q,ray,select(10.02,10.04,x==25u),10.);
             return vec4f(hit.w,hit.xy,1.);
         }
+        if x==26u || x==27u {
+            // The two wet cells send the correction back and forth
+            // across x=4. The ray passes that edge at t=3.875.
+            let q=vec3f(1.675,10.,4.);
+            let ray=vec3f(0.6,-0.8,0.);
+            let hit=water_hit_from(heights,pools,q,ray,select(8.,3.8,x==27u),4.);
+            return vec4f(hit.w,hit.xy,1.);
+        }
         let hit=water_hit(heights,pools,start,way,select(8.,2.,x==0u));
         return vec4f(hit.w,hit.xy,1.);
     }";
@@ -782,6 +790,8 @@ fn water_uses_the_current_height_and_stops_at_the_bank() {
         hits[25][0] > 10.02 && hits[25][0] < 10.04,
         "the wave is in front"
     );
+    assert_eq!(hits[26][0], 3.875, "two wet neighbours meet at their edge");
+    assert_eq!(hits[27], [0.; 3], "the solid precedes the edge");
 }
 
 /// A cutout canopy with 10% pinhole gaps beside an opaque solid roof:
