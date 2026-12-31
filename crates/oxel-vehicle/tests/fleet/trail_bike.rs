@@ -1,0 +1,548 @@
+//! Rider inputs and support on the same road, through the complete wheel solver.
+use super::*;
+use oxel_vehicle::{DrivingHelp, TyreKind};
+
+const RATES: [i32; 3] = [30, 60, 144];
+
+fn rolling(road: &Plain, speed: f64) -> Vehicle {
+    let mut bike = stands(&fleet::motorcycle(), road);
+    bike.velocity = scale(Z, speed);
+    for w in &mut bike.wheels {
+        w.omega = speed / (w.mount.tyre.radius - w.deflection);
+    }
+    bike.sync_wheels();
+    bike
+}
+
+#[test]
+fn a_free_machine_has_no_rider_to_hold_it() {
+    for hz in RATES {
+        for side in [-1., 1.] {
+            let dt = 1. / f64::from(hz);
+            let mut road = Plain::default();
+            let mut bike = rolling(&road, 0.);
+            drive(&mut bike, &mut road, dt, 1., brake());
+            let empty = Controls {
+                engine_off: true,
+                ..go(0., 0.)
+            };
+            let push = side * 0.1 * bike.mass();
+            bike.apply_impulse_at_point([push, 0., 0.], add(bike.position, [0., 0.2, 0.]));
+            for _ in 0..4 * hz {
+                bike.step(dt, empty, &mut road);
+                assert_eq!(bike.feet(), [0.; 2]);
+                assert_eq!(bike.feels.swing, 0.);
+                assert!((bike.mass() - 204.).abs() < 1e-6);
+            }
+            assert!(
+                bike.chassis_grounded && bike.up()[1] < 0.5 && bike.fallen,
+                "{hz} Hz: {:?}, {:?}",
+                bike.up(),
+                bike.feels
+            );
+            drive(&mut bike, &mut road, dt, 2., empty);
+            assert!(bike.chassis_grounded && bike.up()[1] < 0.5);
+        }
+    }
+}
+
+#[test]
+fn one_clutch_and_throttle_for_keys_pad_and_a_second_press() {
+    for hz in RATES {
+        let dt = 1. / f64::from(hz);
+        let mut road = Plain::default();
+        let mut initial = rolling(&road, 0.);
+        drive(&mut initial, &mut road, dt, 1., brake());
+        drive(&mut initial, &mut road, dt, 0.08, go(1., 0.));
+        drive(&mut initial, &mut road, dt, 0.08, go(0., 0.));
+        let launch = |help, keys| {
+            let mut bike = initial.clone();
+            let gas = Controls {
+                help,
+                keys,
+                ..go(1., 0.)
+            };
+            drive(&mut bike, &mut Plain::default(), dt, 2., gas);
+            (bike.position, bike.velocity, bike.wheels)
+        };
+        let keys = launch(DrivingHelp::Full, true);
+        // A fresh pedal history used to select a different controller.
+        initial.pedal = Default::default();
+        for help in [DrivingHelp::Off, DrivingHelp::Some, DrivingHelp::Full] {
+            let mut bike = initial.clone();
+            drive(
+                &mut bike,
+                &mut road,
+                dt,
+                2.,
+                Controls { help, ..go(1., 0.) },
+            );
+            assert_eq!(keys.0, bike.position, "{hz} Hz, {help:?}");
+            assert_eq!(keys.1, bike.velocity);
+            assert_eq!(keys.2, bike.wheels);
+        }
+    }
+}
+
+#[test]
+fn the_twin_pulls_from_the_first_metre_to_a_hundred() {
+    for hz in RATES {
+        let dt = 1. / f64::from(hz);
+        let mut road = Plain::default();
+        let mut bike = rolling(&road, 0.);
+        drive(&mut bike, &mut road, dt, 1., brake());
+        let mut shifted = false;
+        let mut time = 0.;
+        while ahead(&bike) < 100. / 3.6 && time < 7. {
+            bike.step(
+                dt,
+                Controls {
+                    keys: true,
+                    tyre: TyreKind::AllTerrain,
+                    ..go(1., 0.)
+                },
+                &mut road,
+            );
+            time += dt;
+            if (time - 1.).abs() < dt * 0.5 {
+                assert_eq!(bike.power.drive.gear, 1);
+                assert!(
+                    ahead(&bike) > 4.9,
+                    "{hz} Hz: {:.1} km/h after 1 s",
+                    ahead(&bike) * 3.6
+                );
+            }
+            if bike.power.drive.gear == 2 && !shifted {
+                assert!(
+                    (15.0..20.).contains(&ahead(&bike)),
+                    "first ends at {} m/s",
+                    ahead(&bike)
+                );
+                shifted = true;
+            }
+            assert!(bike.up()[1] > 0.93 && !bike.fallen);
+        }
+        assert!(
+            shifted && (4.0..5.35).contains(&time),
+            "{hz} Hz: 0 to 100 km/h in {time:.2} s"
+        );
+    }
+}
+
+#[test]
+fn a_firm_bar_press_rolls_in_and_changes_sides() {
+    for hz in RATES {
+        let dt = 1. / f64::from(hz);
+        for material in [0, 1, 3] {
+            let mut road = Plain {
+                material,
+                ..Plain::default()
+            };
+            let mut bike = rolling(&road, 15.);
+            let mut rates = [0_f64; 2];
+            let mut banks = [0.; 2];
+            for i in 0..4 * hz {
+                let t = f64::from(i) * dt;
+                let side = if t < 0.5 {
+                    0.
+                } else if t < 2.5 {
+                    1.
+                } else {
+                    -1.
+                };
+                let gas = (0.4 + 0.3 * (15. - ahead(&bike))).clamp(0., 1.);
+                bike.step(
+                    dt,
+                    Controls {
+                        tyre: TyreKind::AllTerrain,
+                        ..go(gas, side)
+                    },
+                    &mut road,
+                );
+                let [bank, rate] = bike.lean().map(f64::to_degrees);
+                assert!(
+                    bike.feet() == [0.; 2] && !bike.fallen && !bike.chassis_grounded,
+                    "{hz} Hz, material {material}, {t:.3} s at {bank:.2}°"
+                );
+                let k = usize::from(t >= 2.5);
+                rates[k] = rates[k].max(side * rate);
+                if i + 1 == hz || i + 1 == 3 * hz {
+                    banks[k] = side * bank;
+                }
+            }
+            let [first, second] = rates;
+            let road_turn = first > 55. && second > 85. && banks[0] > 24. && banks[1] > 0.;
+            let trail_turn = first > 30. && second > 42. && banks[0] > 12. && banks[1] > 0.;
+            assert!(
+                if material == 0 { road_turn } else { trail_turn },
+                "{hz} Hz, material {material}: {rates:?} °/s, {banks:?}°"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_rider_takes_both_feet_out_of_a_slide() {
+    for hz in RATES {
+        let mut road = Plain {
+            material: 4,
+            moisture: 0.85,
+            ..Plain::default()
+        };
+        let mut bike = rolling(&road, 6.);
+        bike.velocity = [4., 0., 4.5];
+        bike.orientation = turn(Z, -0.35);
+        bike.sync_wheels();
+        for _ in 0..hz {
+            bike.step(1. / f64::from(hz), go(1., 0.), &mut road);
+            if bike.speed() > 3. {
+                assert_eq!(bike.feet(), [0.; 2], "{hz} Hz, {:?} m/s", bike.velocity);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_stand_bears_weight_only_where_its_shoe_finds_ground() {
+    use oxel_systems::ground::{Strength, Underside};
+    struct Verge {
+        depth: f64,
+        load: f64,
+        marks: usize,
+    }
+    impl Ground for Verge {
+        fn sample(&self, x: f64, _: f64) -> Surface {
+            Surface {
+                soil_depth: if x > 0.2 { self.depth } else { 0. },
+                ..Surface::default()
+            }
+        }
+        fn strength(&self, x: f64, _: f64, p: f64, _: f64) -> Option<Strength> {
+            (x > 0.2).then_some(Strength {
+                sinkage: (p / 250_000. * self.depth).min(self.depth),
+                ..Strength::default()
+            })
+        }
+        fn apply_shape(&mut self, c: Contact, _: &Underside) {
+            if c.wheel == Some(6) {
+                self.load += c.normal_load * c.dt;
+                self.marks += 1;
+            }
+        }
+    }
+    impl Road for Verge {}
+    for hz in RATES {
+        for depth in [0., 0.02, 0.45] {
+            let dt = 1. / f64::from(hz);
+            let mut road = Verge {
+                depth,
+                load: 0.,
+                marks: 0,
+            };
+            let mut b = rolling(&Plain::default(), 0.);
+            for _ in 0..hz {
+                b.step(dt, brake(), &mut road);
+            }
+            b.side_stand(true);
+            for k in 0..hz {
+                b.step(dt, brake(), &mut road);
+                if k < hz / 5 {
+                    assert!(b.stand_shoe().is_none());
+                }
+            }
+            assert!(b.stand_shoe().is_some());
+            let empty = Controls {
+                engine_off: true,
+                ..brake()
+            };
+            for _ in 0..hz * 5 {
+                b.step(dt, empty, &mut road);
+            }
+            let angle = b.lean()[0].to_degrees();
+            let shoe = b.stand_shoe().unwrap();
+            assert!(
+                road.marks > 0 && road.load > 1.,
+                "{hz} Hz at {depth} m: shoe {shoe:?}, lean {angle}"
+            );
+            if depth == 0.45 {
+                assert!(
+                    b.chassis_grounded && b.fallen,
+                    "{hz} Hz: shoe {shoe:?}, lean {angle}"
+                );
+            } else {
+                assert!(
+                    !b.chassis_grounded && !b.fallen && (5. ..24.).contains(&angle),
+                    "{hz} Hz at {depth} m: shoe {shoe:?}, lean {angle}"
+                );
+                assert!(
+                    b.stand_load() > 100. && shoe[1].abs() <= depth + 0.002,
+                    "{hz} Hz at {depth} m: shoe {shoe:?}, {} N",
+                    b.stand_load()
+                );
+                b.side_stand(false);
+                for _ in 0..hz * 3 {
+                    b.step(dt, empty, &mut road);
+                }
+                assert!(b.fallen && b.stand_load() == 0.);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_body_moves_against_the_bike_without_steering_it_in_air() {
+    for hz in RATES {
+        let dt = 1. / f64::from(hz);
+        let mut road = Plain::default();
+        let mut bike = rolling(&road, 15.);
+        bike.air.pressure = 0.;
+        bike.translate([0., 15., 0.]);
+        let from = bike.center_of_mass();
+        let (linear, spin) = bike.momenta();
+        let mut stroke = 0.0_f64;
+        for i in 0..hz {
+            let gas = go(0., if i < hz / 2 { 1. } else { -1. });
+            bike.step(dt, gas, &mut road);
+            let t = f64::from(i + 1) * dt;
+            let (p, l) = bike.momenta();
+            let gravity = [0., -GRAVITY, 0.];
+            let momentum = add(linear, scale(gravity, t * bike.mass()));
+            let centre = add(
+                from,
+                add(scale(linear, t / bike.mass()), scale(gravity, 0.5 * t * t)),
+            );
+            assert!(
+                norm(sub(momentum, p)) < 1e-6,
+                "{p:?} instead of {momentum:?}"
+            );
+            assert!(norm(sub(l, spin)) < 1e-6, "{l:?} instead of {spin:?}");
+            assert!(
+                norm(sub(bike.center_of_mass(), centre)) < 1e-7,
+                "{:?} instead of {centre:?}",
+                bike.center_of_mass()
+            );
+            stroke = stroke.max(bike.stance.as_ref().unwrap().rider_offset()[0].abs());
+        }
+        assert!((0.02..0.16).contains(&stroke), "body stroke {stroke} m");
+    }
+}
+
+#[test]
+fn set_a_foot_uphill_before_turning_on_a_bank() {
+    for hz in RATES {
+        for grade in [0.12_f64, -0.12, 0.18, -0.18] {
+            let side = -grade.signum();
+            let uphill = usize::from(side < 0.);
+            let dt = 1. / f64::from(hz);
+            let mut road = Slope(grade);
+            let mut bike = Vehicle::new(fleet::motorcycle()).put(0., 0., 0., &road);
+            for _ in 0..hz {
+                bike.step(dt, brake(), &mut road);
+            }
+            let mut out = 0_f64;
+            for i in 0..3 * hz {
+                let throttle = if 2 * i < hz { 0. } else { 0.45 };
+                bike.step(dt, go(throttle, side * 0.75), &mut road);
+                if 2 * i <= hz && bike.feels.soles[uphill].is_some() {
+                    out = out.max(bike.feet()[uphill]);
+                }
+                assert!(
+                    !bike.chassis_grounded && !bike.fallen,
+                    "{hz} Hz, grade {grade}, {i}: {:?} at {:?}",
+                    bike.lean(),
+                    bike.position
+                );
+            }
+            assert!(
+                out > 0.95 && side * bike.yaw() > 0.2 && ahead(&bike) > 1.,
+                "{hz} Hz, grade {grade}, foot {out}, {} rad at {} m/s",
+                bike.yaw(),
+                ahead(&bike)
+            );
+        }
+    }
+}
+
+#[test]
+fn paddling_alternates_grounded_and_swinging_boots() {
+    for hz in RATES {
+        for gas in [-1., 0.12] {
+            let dt = 1. / f64::from(hz);
+            let mut road = Plain::default();
+            let mut bike = rolling(&road, 0.);
+            drive(&mut bike, &mut road, dt, 1., brake());
+            let mut steps = [0; 2];
+            let mut ground = [0.; 2];
+            let mut support = [None; 2];
+            let mut clear = [false; 2];
+            for k in 0..3 * hz {
+                bike.step(dt, go(gas, 0.), &mut road);
+                if k < hz / 3 {
+                    continue;
+                }
+                for i in 0..2 {
+                    let Some(sole) = bike.feels.soles[i] else {
+                        continue;
+                    };
+                    let at = add(bike.position, rotate(bike.orientation, sole));
+                    if bike.feet()[i] < 0.99 {
+                        continue;
+                    }
+                    if at[1] > 0.024 {
+                        clear[i] = true;
+                        support[i] = None;
+                    } else if at[1] < 0.005 {
+                        if clear[i] {
+                            steps[i] += 1;
+                            clear[i] = false;
+                        }
+                        if let Some(last) = support[i]
+                            && norm(sub(at, last)) < 0.2 * dt
+                        {
+                            ground[i] += dt;
+                        }
+                        support[i] = Some(at);
+                    }
+                }
+            }
+            assert!(
+                steps.into_iter().all(|n| n >= 2) && ground.into_iter().all(|t| t > 0.25),
+                "{hz} Hz at {gas} pedal: {steps:?} steps and {ground:?} s planted"
+            );
+            assert!(gas.signum() * bike.position[2] > 0.6 && !bike.fallen);
+            if gas < 0. {
+                assert_eq!(bike.power.drive.gear, 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn no_support_over_a_missing_heel_or_collapsed_snow() {
+    #[derive(Default)]
+    struct Verge {
+        trench: Option<Contact>,
+        snow: bool,
+        contact: Vec<Contact>,
+        shoe: Option<Vec3>,
+    }
+
+    impl Ground for Verge {
+        fn sample(&self, x: f64, z: f64) -> Surface {
+            let verge = x.abs() > 0.16;
+            let cut = self.trench.is_some_and(|heel| {
+                let offset = sub([x, heel.point[1], z], heel.point);
+                let along = dot(offset, heel.forward);
+                let cross = offset[0] * heel.forward[2] - offset[2] * heel.forward[0];
+                along.abs() < 0.5 * heel.length + 0.015 && cross.abs() < 0.5 * heel.width + 0.015
+            });
+            Surface {
+                height: if cut {
+                    -0.45
+                } else if verge && !self.snow {
+                    0.12
+                } else {
+                    0.
+                },
+                snow_depth: if self.snow && x > 0.20 { 0.45 } else { 0. },
+                ..Surface::default()
+            }
+        }
+
+        fn loaded(&self, x: f64, z: f64, pressure: f64, _: f64) -> f64 {
+            let bed = self.sample(x, z);
+            bed.height - if pressure > 0. { bed.snow_depth } else { 0. }
+        }
+
+        fn apply(&mut self, contact: Contact) {
+            self.contact.push(contact);
+        }
+    }
+
+    impl Road for Verge {
+        fn turns(&mut self, bike: &Vehicle, _: f64) {
+            self.shoe = bike.stand_shoe();
+        }
+    }
+
+    let held = Controls {
+        tyre: TyreKind::OffRoad,
+        ..brake()
+    };
+    for hz in RATES {
+        let dt = 1. / f64::from(hz);
+        let mut road = Verge::default();
+        let mut bike = Vehicle::new(fleet::motorcycle()).put(0., 0., 0., &road);
+        bike.air.pressure = 0.;
+        for _ in 0..2 * hz {
+            road.contact.clear();
+            bike.step(dt, held, &mut road);
+        }
+        let heel = road
+            .contact
+            .iter()
+            .copied()
+            .find(|c| matches!(c.wheel, Some(2 | 4)) && c.normal_load > 10.)
+            .expect("standing boot has a loaded heel on the uncut bank");
+        road.trench = Some(heel);
+        road.contact.clear();
+        bike.step(dt, held, &mut road);
+        for c in road.contact.iter().filter(|c| c.wheel == heel.wheel) {
+            assert!(
+                c.normal_load <= 10. || c.point[1] <= road.height(c.point[0], c.point[2]) + 0.03,
+                "{hz} Hz, heel bears over a 0.45 m opening: {c:?}"
+            );
+        }
+
+        let mut road = Verge {
+            snow: true,
+            ..Verge::default()
+        };
+        let mut bike = Vehicle::new(fleet::motorcycle()).put(0., 0., 0., &road);
+        bike.air.pressure = 0.;
+        for tick in 0..2 * hz {
+            if tick == hz {
+                bike.side_stand(true);
+            }
+            bike.step(dt, held, &mut road);
+        }
+        assert!(bike.stand_shoe().is_some());
+        let empty = Controls {
+            engine_off: true,
+            ..held
+        };
+        for _ in 0..3 * hz {
+            road.contact.clear();
+            bike.step(dt, empty, &mut road);
+            for patch in road.contact.iter().filter(|c| c.wheel == Some(6)) {
+                let [x, y, z] = road.shoe.expect("stand extended");
+                let floor = road.loaded(x, z, patch.pressure, patch.width);
+                assert!(
+                    patch.normal_load < 10. || y - floor < 0.15,
+                    "{hz} Hz, shoe bore {} N at {y} m above a bed at {floor} m",
+                    patch.normal_load
+                );
+            }
+        }
+        assert!(bike.fallen, "{hz} Hz, could not sink through the cover");
+    }
+}
+
+#[test]
+fn a_locked_stand_is_not_enough_to_step_off_a_rolling_bike() {
+    for hz in RATES {
+        let mut road = Plain::default();
+        let mut b = rolling(&road, 0.);
+        let dt = 1. / f64::from(hz);
+        drive(&mut b, &mut road, dt, 1., brake());
+        b.side_stand(true);
+        drive(&mut b, &mut road, dt, 0.6, brake());
+        assert!(b.can_dismount() && b.stand_shoe().is_some());
+        // A locked hinge cannot tell a rider whether the tyres are still
+        // sliding on a slope. Apply a short downhill shove after it locks.
+        b.apply_impulse_at_point(scale(Z, 0.45 * b.mass()), b.center_of_mass());
+        assert!(b.speed() > 0.2 && !b.can_dismount());
+        drive(&mut b, &mut road, dt, 1., brake());
+        assert!(b.can_dismount());
+    }
+}

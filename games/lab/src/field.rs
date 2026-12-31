@@ -935,6 +935,9 @@ impl Field {
         if !self.report.map.takes(card) || here.sealed() || jumps {
             return;
         }
+        if self.crafts[self.helm].0 != card && !self.crafts[self.helm].1.leave_for(card) {
+            return;
+        }
         let leaving = self.helm;
         let known = self.crafts.iter().position(|(c, _)| *c == card);
         self.helm = known.unwrap_or_else(|| {
@@ -1788,6 +1791,9 @@ impl Simulation for Field {
             .step_among_at(pickup, dt, drive, focus, &mut guests);
         drop(guests);
         drop(met);
+        if let Some(next) = self.crafts[self.helm].1.dismount() {
+            self.enter(next);
+        }
         self.session(Some(helm), dt);
         // Refresh bench grips after the step so rendered hands never lag moving tools by one tick.
         if self.crafts[self.helm].0.bench {

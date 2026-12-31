@@ -1,0 +1,78 @@
+//! A single hinged side stand on the left. The same travel turns the mesh
+//! and brings the shoe to the soil. The reaction is a third contact in the
+//! wheel solver. Only the over-centre position can take the weight.
+use super::*;
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(in crate::rigid) struct Stand {
+    pub(in crate::rigid) load: f64,
+    pub(super) out: f64,
+    pub(super) down: bool,
+}
+
+const HINGE: Vec3 = [0.14, 0.275, -0.04];
+// Lower outside corner of the welded shoe, relative to the hinge in the mesh.
+const SHOE: Vec3 = [0.047, -0.106, -0.331];
+const STROKE: f64 = 0.32;
+
+impl Vehicle {
+    /// The rider can let go once stopped with the hinge locked. A bike already lying
+    /// on the frame cannot be parked on its stand.
+    pub fn can_dismount(&self) -> bool {
+        self.stance.is_none()
+            || (self.stand_travel() == 1. && self.speed() < 0.08)
+            || self.fallen
+            || (self.chassis_grounded && self.up()[1] < 0.9)
+    }
+
+    /// Put the stand down before getting out of the saddle. This cannot
+    /// raise a dropped bike, or put a foot under one that is moving.
+    pub fn side_stand(&mut self, down: bool) {
+        let may_lower = !self.fallen && self.up()[1] > 0.9 && self.speed() < 1.;
+        if let Some(s) = self.stance.as_deref_mut() {
+            s.stand.down = down && may_lower;
+        }
+    }
+
+    pub(in crate::rigid) fn swing_stand(&mut self, dt: f64) {
+        let Some(s) = self.stance.as_deref_mut() else {
+            return;
+        };
+        let target = f64::from(u8::from(s.stand.down));
+        s.stand.out += (target - s.stand.out).clamp(-dt / STROKE, dt / STROKE);
+    }
+
+    /// Fraction of the stroke completed, from stowed to fully deployed.
+    pub fn stand_travel(&self) -> f64 {
+        self.stance.as_deref().map_or(0., |s| s.stand.out)
+    }
+
+    /// Show the host's hinge position on a remote model.
+    pub fn follow_stand(&mut self, travel: f64) {
+        if let Some(s) = self.stance.as_deref_mut() {
+            s.stand.out = travel.clamp(0., 1.);
+            s.stand.load = 0.;
+        }
+    }
+
+    /// The angle of the moving stand about its own hinge.
+    pub fn stand_turn(&self) -> Quat {
+        turn(unit_or([-1., -0.8, 0.4], X), 0.94 * self.stand_travel())
+    }
+
+    /// Position in world coordinates, only when the stand is locked down.
+    pub fn stand_shoe(&self) -> Option<Vec3> {
+        let s = self.stance.as_deref()?;
+        if s.stand.out < 1. {
+            return None;
+        }
+        let hinge = sub(HINGE, crate::fleet::MOTORCYCLE_MIDDLE);
+        let at = add(hinge, rotate(self.stand_turn(), SHOE));
+        Some(add(self.position, rotate(self.orientation, at)))
+    }
+
+    /// Reaction on the shoe, N. A stand over a ditch carries nothing.
+    pub fn stand_load(&self) -> f64 {
+        self.stance.as_deref().map_or(0., |s| s.stand.load)
+    }
+}

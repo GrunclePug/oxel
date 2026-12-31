@@ -71,6 +71,7 @@ impl Actor {
             turn: turn.to_array(),
             velocity,
             hubs: vec![],
+            stand: 0,
             asleep,
         }
     }
@@ -320,6 +321,21 @@ impl Roster {
             .craft
             .or_else(|| previous.map(|i| self.entries[i].tag.kind))
             .unwrap_or(Kind::Pickup);
+        // A client keeps requesting the new craft until the host has
+        // transferred the seat. Keep the two feet on the bike while braking
+        // and lowering the stand. A dropped machine cannot use its stand.
+        if let Some(i) = previous
+            && kind != self.entries[i].tag.kind
+            && let Actor::Rig(bike) = &mut self.entries[i].actor
+            && !bike.ready_to_leave()
+        {
+            if let Some((on, finish)) = input.finish
+                && on == self.entries[i].tag.kind
+            {
+                self.entries[i].finish = Some(finish);
+            }
+            return Ok(self.location(i, world).at);
+        }
         let new_id = self.entries.len();
         let id = match self
             .entries
@@ -712,6 +728,38 @@ impl Roster {
 // A ceiling of eight wheels per build. The first four belong to Domain.
 fn first(id: usize) -> usize {
     4 + 8 * id
+}
+
+#[test]
+fn a_server_dismount_waits_for_the_stop_and_the_stand() -> Result<()> {
+    let mut world = (Scene::GROUNDS.create)();
+    let mut guests = Roster::new(Map::Grounds, &mut world);
+    let choose = |kind| Input {
+        craft: Some(kind),
+        ..Default::default()
+    };
+    guests.apply(&mut world, 0, choose(Kind::Motorcycle))?;
+    let id = guests.current(0).context("no motorcycle")?;
+    let Actor::Rig(mounted) = &mut guests.entries[id].actor else {
+        unreachable!()
+    };
+    mounted.body.velocity[2] = 1.4;
+    guests.apply(&mut world, 0, choose(Kind::Person))?;
+    assert_eq!(guests.current(0), Some(id));
+    for _ in 0..240 {
+        let Actor::Rig(bike) = &mut guests.entries[id].actor else {
+            unreachable!()
+        };
+        bike.step(&mut crate::restart::Concrete);
+        let ready = bike.body.stand_shoe().is_some();
+        guests.apply(&mut world, 0, choose(Kind::Person))?;
+        if guests.current(0) != Some(id) {
+            assert!(ready, "rider left before the hinge locked");
+            assert_eq!(guests.current(0), guests.person(0));
+            return Ok(());
+        }
+    }
+    anyhow::bail!("never got off")
 }
 
 #[test]

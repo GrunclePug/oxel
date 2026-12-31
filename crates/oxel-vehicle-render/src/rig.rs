@@ -87,8 +87,8 @@ struct Link {
     dial: Option<Dial>,
     /// The axis of a steering wheel.
     helm: Option<DVec3>,
-    /// The axis of a side stand, and how far it swings out.
-    stand: Option<(DVec3, f64)>,
+    /// This link follows the physical side stand.
+    stand: bool,
     /// By its place among the shapes. The second one is that of a lamp that is lit.
     shape: Option<[usize; 2]>,
 }
@@ -108,7 +108,7 @@ pub struct Rig {
 /// What the driver does that shows on the vehicle.
 #[derive(Clone, Copy, Default)]
 pub struct Shows {
-    /// Somebody is in it. The lamps are on and a side stand is folded up.
+    /// Somebody is in it. The lamps are on.
     pub manned: bool,
 }
 
@@ -213,7 +213,7 @@ impl Rig {
                     }
                 }),
                 helm: has("helm").map(three),
-                stand: has("stand").map(|s| (three(&s[0]), number(&s[1]))),
+                stand: has("stand").is_some(),
                 shape: None,
             };
             if let (Some(c), Some((end, _))) = (has("coil"), aims) {
@@ -326,8 +326,8 @@ impl Rig {
         if let Some(axis) = link.helm {
             turn *= DQuat::from_axis_angle(axis.normalize(), self.rack * steering(v));
         }
-        if let Some((axis, out)) = link.stand.filter(|_| !shows.manned) {
-            turn *= DQuat::from_axis_angle(axis.normalize(), out);
+        if link.stand {
+            turn *= DQuat::from_array(v.stand_turn());
         }
         (joint, turn, way)
     }
@@ -495,13 +495,16 @@ impl Rig {
                 }
                 let shift = v.stance.as_deref().map_or(0., |s| s.shift);
                 let size = v.stance.as_deref().map_or(1., |s| s.person.scale());
+                let [across, rise, ahead] =
+                    v.stance.as_deref().map_or([0.; 3], |s| s.rider_offset());
                 let speed = v.speed();
                 // The hands follow the real bar, even for the brief press
                 // away from the bend. The eyes and shoulders lead into it.
                 let lead = v.feels.aims;
                 let free = (1. - steer.abs() / v.build.steering.lock).max(0.);
                 seat::Seat {
-                    hips: find("seat", oxel_vehicle::fleet::MOTORCYCLE_SEAT) + DVec3::X * shift,
+                    hips: find("seat", oxel_vehicle::fleet::MOTORCYCLE_SEAT)
+                        + DVec3::new(shift, rise, ahead),
                     // They duck from the wind, keep their head up in a bend, and follow
                     // bars that they turn far, or one of them would be out of reach.
                     // When sliding a hip off the saddle at a stop, counter-lean the
@@ -510,7 +513,9 @@ impl Rig {
                         0.22 + 0.012 * speed.min(40.)
                             + 0.55 * steer.abs()
                             + (1. - size).max(0.) * 1.6,
-                        0.16 * free * lead - 0.15 * lean - 0.2 * steer - shift / (0.30 * size),
+                        // The measured weight shift includes the hips. Keep the
+                        // remaining upper-body reach within the span of the bars.
+                        0.04 * free * lead - 0.2 * steer + (across - shift) / (0.22 * size),
                     ],
                     hands: pair("grip_left", [0.4, 0.27, 0.3], 0.).map(held),
                     palms: [turn * -DVec3::Y; 2],

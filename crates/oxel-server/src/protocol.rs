@@ -3,7 +3,7 @@
 mod distant;
 mod marks;
 mod picture;
-const VERSION: u16 = 12;
+const VERSION: u16 = 13;
 use anyhow::{Result, ensure};
 use oxel_ground::{Location, systems::state};
 use oxel_net::transport::local::Link;
@@ -150,7 +150,12 @@ pub struct Pose {
     pub at: Location,
     pub turn: [f64; 4],
     pub velocity: [f64; 3],
+    /// World positions and world turns of vehicle hubs. A nearby falling
+    /// walker sends the 19 major pivots in oxel_walker::skeleton::Joint
+    /// order, Pelvis through FootR. Empty when distant or upright.
     pub hubs: Vec<(Location, [f64; 4])>,
+    /// Side stand stroke. A fully deployed shoe is 255.
+    pub stand: u8,
     pub asleep: bool,
 }
 
@@ -391,15 +396,24 @@ fn only_finite_controls_and_local_seats() {
         session: u64::MAX,
         ack: Some([u8::MAX; 32]),
         view: u64::MAX,
-        craft: Some(Kind::Pickup),
-        finish: Some((Kind::Pickup, Finish([[u8::MAX; 32]; 8]))),
         dig: Some([1., 1.]),
         action: Some(Action::Grab),
         ..input
     };
-    let bytes = state::encode(*b"PLAY", VERSION, &full).unwrap();
-    assert!(bytes.len() <= 512);
-    assert_eq!(Input::parse(&bytes).unwrap().finish, full.finish);
+    for kind in [Kind::Pickup, Kind::Motorcycle] {
+        let full = Input {
+            craft: Some(kind),
+            finish: Some((kind, Finish([[u8::MAX; 32]; 8]))),
+            ..full
+        };
+        let bytes = state::encode(*b"PLAY", VERSION, &full).unwrap();
+        assert!(
+            bytes.len() <= 512,
+            "PLAY {VERSION} uses {} bytes",
+            bytes.len()
+        );
+        assert_eq!(Input::parse(&bytes).unwrap().finish, full.finish);
+    }
     input.seat = Some(SEATS as u8);
     assert!(!valid(&input));
     input.seat = Some(1);

@@ -130,7 +130,10 @@ mod tests {
             Kind::Rally,
         ] {
             for (z, closing, short) in [(110., 5., true), (80., 25., false), (30., 0., false)] {
-                let original = view(z, closing, kind);
+                let mut original = view(z, closing, kind);
+                if kind == Kind::Motorcycle {
+                    original.guests[1].pose.stand = 137;
+                }
                 let seats = original.guests.clone();
                 let full = miniz_oxide::deflate::compress_to_vec_zlib(
                     &state::encode(*b"VIEW", VERSION, &original)?,
@@ -155,6 +158,7 @@ mod tests {
                     assert_eq!(got.pose.at, sent.pose.at);
                     assert_eq!(got.pose.velocity, sent.pose.velocity);
                     assert_eq!(got.pose.turn, sent.pose.turn);
+                    assert_eq!(got.pose.stand, sent.pose.stand);
                     assert_eq!(got.pose.hubs.len(), sent.pose.hubs.len());
                     for (a, b) in sent.pose.hubs.iter().zip(&got.pose.hubs) {
                         assert!(DVec3::from(a.0.relative_to(b.0)).length() < 0.001);

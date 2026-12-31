@@ -808,7 +808,10 @@ and moves them with their parts.
 This picture approximates the pattern a visitor sees. It cannot change
 the server's tyre loads, terrain or saved quantities. A process restart
 discards cosmetic pictures. The server saves the physical tyre coats.
-These controls and views use version 12 of PLAY and VIEW. Rebuild both
+When leaving a motorcycle, the host brakes and keeps the rider in the seat
+until the side stand locks or the machine drops. Each pose carries the
+travel of the hinge in one byte, even when the hubs are out of range.
+These controls and views use version 13 of PLAY and VIEW. Rebuild both
 ends together.
 
 ### Distant vehicles

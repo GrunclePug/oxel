@@ -13,6 +13,7 @@ use oxel_vehicle::{
 use std::sync::Arc;
 mod ford;
 mod steering;
+mod trail_bike;
 
 /// A level plain of one material, which sums up what stands on it.
 #[derive(Default)]
@@ -1166,8 +1167,10 @@ fn an_engine_without_a_driver_stops_and_starts_again() {
             engine_off: true,
             ..brake()
         };
+        v.side_stand(true);
         drive(&mut v, &mut g, TICK, 5., off);
         assert_eq!(v.power.drive.crank, 0., "{} still turns", build.name);
+        v.side_stand(false);
         drive(&mut v, &mut g, TICK, 3., brake());
         let d = &v.power.drive;
         assert!(

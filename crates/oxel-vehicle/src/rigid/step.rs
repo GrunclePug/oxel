@@ -322,7 +322,14 @@ impl Vehicle {
         if !controls.throttle.is_finite() {
             controls.throttle = 0.;
         }
-        self.pedal.read(&mut controls, &self.build.aids, dt);
+        if self.build.rider.is_some() {
+            // The rider always has the same controls, clutch and brake valves.
+            // A second press changes neither the gearing nor the hand on the lever.
+            controls.help = DrivingHelp::Some;
+            self.seat_rider(controls.engine_off);
+        } else {
+            self.pedal.read(&mut controls, &self.build.aids, dt);
+        }
         self.tyre = controls.tyre;
         let reaction = if detail == Detail::Far && self.can_simplify() {
             self.far(dt, controls, ground)
@@ -430,6 +437,7 @@ impl Vehicle {
     ) -> Kick<W> {
         let pulled = |a: &&Axle| a.pulls(controls.four_wheel_drive);
         let driven = || build.axles.iter().filter(pulled).flat_map(Axle::all);
+        self.swing_stand(h);
         let hands = self.drives(controls);
         let hands = match &build.rider {
             Some(rider) => self.rides(rider, hands, ground, h),
@@ -557,7 +565,7 @@ impl Vehicle {
             brakes: 1.,
             eases: 1.,
             bears: f64::INFINITY,
-            leans: 0.,
+            posture: [0.; 3],
         }
     }
     /// Whether nothing holds a wheel up, neither the ground nor a body that lies on it. The
@@ -589,17 +597,15 @@ impl Vehicle {
         }
         let free_guides: [bool; W] = from_fn(|i| self.hangs(i));
         self.drift(0.5 * h, &mut brakes, free_guides);
-        let mut motion = self.steer(hands.angle, h);
+        let mut motion = self.steer(hands, h);
         ground.turns(self, h);
         super::water::exchange(self, &mut motion, ground, h);
         super::drag::exchange(self, &mut motion, h);
-        if let Some(rider) = &build.rider {
+        if let Some(rider) = &build.rider
+            && !input.engine_off
+        {
             let gas = if input.brake { 0. } else { input.throttle };
             self.stands_by(rider, &mut motion, gas.clamp(-1., 1.), ground, h);
-            // Both sides of the internal impulse must act at the same orientation.
-            self.feels.swing += hands.leans;
-            let turn = scale(self.forward(), hands.leans);
-            motion.impulse(&body_row([0.; 3], inverse(self.orientation, turn)));
         }
         Kick {
             motion,
@@ -732,7 +738,7 @@ impl Vehicle {
     fn deliver<const W: usize>(&mut self, loads: Loads<W>, ground: &mut impl Road) {
         let Loads {
             motion,
-            contacts,
+            mut contacts,
             mut brakes,
             free_guides,
             h,
@@ -743,10 +749,11 @@ impl Vehicle {
     }
     /// Turn the wheels towards an angle of the steering, and say how all of it moves
     /// then.
-    fn steer<const W: usize>(&mut self, angle: f64, h: f64) -> Motion<W> {
+    fn steer<const W: usize>(&mut self, hands: Hands, h: f64) -> Motion<W> {
+        let angle = hands.angle;
         let build = self.build.clone();
         let wanted = |w: &Wheel| build.steering.turns(angle, &build.mounts[0], &w.mount);
-        if self.wheels.iter().all(|w| w.steer == wanted(w)) {
+        if self.stance.is_none() && self.wheels.iter().all(|w| w.steer == wanted(w)) {
             return Motion::from_body(self);
         }
         // The canonical spin includes orbital momentum of carried mass.
@@ -755,6 +762,7 @@ impl Vehicle {
         let vcm = scale(p, 1. / self.mass());
         let joint = self.joint_speeds(vcm);
         let old_com = self.com_offset();
+        self.move_rider(hands.posture, h);
         let most = build.steering.rate * h;
         for w in &mut self.wheels {
             w.steer += (wanted(w) - w.steer).clamp(-most, most);
