@@ -43,7 +43,14 @@ jobs:
           echo '1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4  nextest.tar.gz' | sha256sum --check
           tar -xzf nextest.tar.gz -C "$HOME/.cargo/bin" cargo-nextest
       - name: Check workspace
-        run: make ${{ github.event_name == 'workflow_dispatch' && 'ci-full' || 'ci' }}
+        run: |
+          # A run that the machine cuts off says nothing else about why.
+          while sleep 30; do
+            echo "left: $(free -m | awk '/^Mem/ {print $7}') MB of memory, $(df -m --output=avail . | tail -1) MB of disk," \
+              "most in use by $(ps -eo rss=,comm= --sort=-rss | head -4 | awk '{printf "%s %d MB  ", $2, $1 / 1024}')"
+          done &
+          trap "kill $!" EXIT
+          make ${{ github.event_name == 'workflow_dispatch' && 'ci-full' || 'ci' }}
       - name: Upload test output
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -82,7 +89,14 @@ jobs:
           echo '1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4  nextest.tar.gz' | sha256sum --check
           tar -xzf nextest.tar.gz -C "$HOME/.cargo/bin" cargo-nextest
       - name: Test
-        run: make test-sim ARGS='--partition hash:${{ matrix.part }}/8'
+        run: |
+          # A run that the machine cuts off says nothing else about why.
+          while sleep 30; do
+            echo "left: $(free -m | awk '/^Mem/ {print $7}') MB of memory, $(df -m --output=avail . | tail -1) MB of disk," \
+              "most in use by $(ps -eo rss=,comm= --sort=-rss | head -4 | awk '{printf "%s %d MB  ", $2, $1 / 1024}')"
+          done &
+          trap "kill $!" EXIT
+          make test-sim ARGS='--partition hash:${{ matrix.part }}/8'
       - name: Test the examples in the documentation
         if: matrix.part == 1
         run: make test-sim-doc
