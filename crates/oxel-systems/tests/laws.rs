@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 /// of its path, a piece of the line, and why.
 const FINE: &[(&str, &str, &str)] = &[
     (
-        "oxel-ground/src/tick.rs",
-        "self.guest_steps+=1",
-        "how many guests moved within one tick, zero again at the next",
+        "oxel-ground/src/tick/fleet.rs",
+        "*guest_steps+=1",
+        "how many guests moved within one tick, reset to zero in tick.rs at the start of each tick",
     ),
     (
         "oxel-bodies/src/impact.rs",
