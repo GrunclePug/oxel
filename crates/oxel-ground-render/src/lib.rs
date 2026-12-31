@@ -3900,8 +3900,8 @@ mod switches {
         assert_eq!(HalfMirrors::layout([17, 2], &limits), None);
     }
 
-    /// Draw the land from high above with rays, and ask before and after each picture. The last
-    /// number is how many pieces the land has.
+    /// Draw the land from high above with rays, and ask before each picture but the first, which
+    /// makes them, and after each. The last number is how many pieces the land has.
     fn from_above(
         pictures: usize,
         mut before: impl FnMut(usize, &mut rays::Rays),
@@ -3929,7 +3929,9 @@ mod switches {
         };
         let lens = orbit.lens(mesh.anchor, size, 0.);
         for picture in 0..pictures {
-            before(picture, renderer.rays.as_mut().expect("rays"));
+            if let Some(rays) = renderer.rays.as_mut() {
+                before(picture, rays);
+            }
             let settings = Settings {
                 rays: true,
                 picture: Picture {
@@ -3971,7 +3973,7 @@ mod switches {
         from_above(
             30,
             |picture, rays| {
-                if picture > 0 && picture % 10 == 0 {
+                if picture % 10 == 0 {
                     rays.forget();
                 }
             },

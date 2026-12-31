@@ -879,14 +879,19 @@ fn a_block_that_somebody_ran_into_still_rests() {
     assert!(more.abs() < 1e-6, "{more} m³ went again");
 }
 
-/// Somebody leads a block and holds it still. It is no wall of the quay, and can go again.
+/// Somebody leads a block out into the harbour and holds it still there. That makes no wall of
+/// it, which would take the water out of its place once more.
 #[test]
-fn a_block_that_is_led_is_no_wall() {
+fn a_block_that_is_led_and_stops_is_no_wall() {
     let (mut pool, bodies, block) = quay(|_| 0.);
-    assert!(bodies.rests(&pool, block));
-    assert!(bodies.lead(&mut pool, block, Some([[0.; 3]; 2])));
-    pool.step_empty(TICK, Location::ZERO);
-    assert!(!bodies.rests(&pool, block));
+    let mut led = |speed: f64| {
+        assert!(bodies.lead(&mut pool, block, Some([[speed, 0., 0.], [0.; 3]])));
+        (0..60).for_each(|_| pool.step_empty(TICK, Location::ZERO));
+        pool.diagnostics().edit_water_m3
+    };
+    let [goes, stands] = [led(-0.4), led(0.)];
+    let more = stands - goes;
+    assert!(more.abs() < 1e-9, "{more} m³ went when it stopped");
 }
 
 /// A world keeps bodies only where somebody is. The lake fell into the hole that one left,

@@ -615,7 +615,7 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-bodies | `a_block_that_is_put_away_leaves_no_hole` | A world that drops a body far from everybody fills its place up to the water around, with the same volume that it displaced. |
 | oxel-bodies | `a_block_gives_back_no_more_than_it_took` | The lake rises by 20 cm after the block has come. When the block goes, no more water comes back than had to make room for it. |
 | oxel-bodies | `a_block_that_somebody_ran_into_still_rests` | A push wakes a block of the quay. It still counts as resting, so a world can put it away, and it takes no more water. |
-| oxel-bodies | `a_block_that_is_led_is_no_wall` | A block that somebody leads with no speed is not one that stands for good. |
+| oxel-bodies | `a_block_that_is_led_and_stops_is_no_wall` | Lead a block out into the harbour and stop it. It displaces the water there, and none is taken out as for a wall that stands for good. |
 | oxel-bodies | `a_wall_keeps_its_place_in_the_water_when_everybody_goes` | An observer swings from 2 m to 26 m, so that the tile under a block changes its detail. The block displaces the same water throughout. |
 | oxel-ground | `water_beside_a_wall_comes_back_level` | With `--features store`. A tile with a wall in the water comes back from a save. The lake is level and has the same volume, first in the preview and then in the exact ground. |
 | oxel-ground | `a_world_opens_with_the_water_level_at_its_walls` | With `--features store`. Open a saved world anew, with the tile at a wall in three levels of detail. No body has claimed its place yet. That tile is read in full before the first tick. |
