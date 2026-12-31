@@ -1081,8 +1081,19 @@ impl Moving {
                 ease = (0.5f64 * ease).max(0.1);
             }
             last = size;
+            // The forces from turning grow as spin squared. Beyond one
+            // radian their change can outweigh the inertia in the solve.
+            // Shorten the whole correction, then form the forces again.
+            let mut by = ease;
+            for &spin in s.b[3..s.n].as_chunks::<3>().0 {
+                let [x, y, z] = spin.map(|w| dt * w);
+                // The sum of the magnitudes bounds the length from above.
+                if by * (x.abs() + y.abs() + z.abs()) > 1. {
+                    by = by.min(x.hypot(y).hypot(z).recip());
+                }
+            }
             for (u, b) in u.iter_mut().zip(&s.b) {
-                *u += ease * b;
+                *u += by * b;
             }
             if size < 1e-7 || (turn > 5 && size < 1e-4) {
                 break;
@@ -1207,9 +1218,14 @@ impl Moving {
         } else {
             (DVec3::ZERO, 0., off / far)
         };
-        // Across the bend it still turns the moment. A little stiffness along it
-        // keeps the equations sound.
-        let falls = falls * share * (DMat3::IDENTITY - outer(way)) + 0.02 * falls * outer(way);
+        // With no crown or further link to turn, a yielding joint can
+        // send the light stub past straight into the opposite bend. Use
+        // the secant stiffness there to let it unload in the same step.
+        let falls = if i + 1 == self.links.len() && l.crown == 0. {
+            falls * share * DMat3::IDENTITY
+        } else {
+            falls * share * (DMat3::IDENTITY - outer(way)) + 0.02 * falls * outer(way)
+        };
         // The spring keeps of the turn what gives the moment, and the wood has given way by the
         // rest. Where only the speed of a swing asks for more it has not.
         let over = turn + moment / l.spring;

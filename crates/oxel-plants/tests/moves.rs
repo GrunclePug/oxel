@@ -218,6 +218,46 @@ fn inner(t: &Moving) -> f64 {
 fn nowhere(t: &Moving) -> Around {
     Around::of(t, |_| Bed::flat(-1e4), |_| None, |_| DVec3::ZERO)
 }
+
+/// A blow on the Divide left a short stump twisted about its axis. While
+/// it flies the joint can spend the work stored in it, never add to it.
+#[test]
+fn a_broken_stump_can_unwind() {
+    let tree = Tree::new(&SPRUCE, 0.038, 2.82);
+    let (home, now) = (loam(), loam().strata());
+    for (twist, torn) in [(0.06, false), (0.02, true)] {
+        // The ordinary step of a blow and the shortest one for spinning wood.
+        for dt in [1. / 480., 1. / 1920.] {
+            let roots = Roots::grow(&tree, &home, |_| now, &LAW);
+            let mut stump = Moving::struck(&tree, DVec3::ZERO, roots, 0.5);
+            stump.part(0.271).expect("two links below the break");
+            stump.plate.as_mut().expect("root plate").roots = None;
+            stump.weigh(15.76);
+            stump.links[1].turn = DQuat::from_rotation_y(twist);
+            let stored = inner(&stump);
+            if torn {
+                stump.links[1].tear = Some(Tear {
+                    open: 0.,
+                    most: 0.,
+                    parts: tree.folds(),
+                    way: DVec3::Y,
+                    energy: stored,
+                });
+            }
+            let mut time = 0.;
+            while time < DT {
+                stump.step(dt, &nowhere(&stump), &mut [], &mut []);
+                time += dt;
+                let left = inner(&stump);
+                assert!(
+                    left <= stored,
+                    "{left} J from {stored} J at {time} s, torn {torn}, dt {dt}"
+                );
+            }
+        }
+    }
+}
+
 /// Nothing makes a piece of a stem that flies whirl about faster and faster, however
 /// light it is.
 #[test]
