@@ -83,6 +83,7 @@ impl Fall {
         self.body.valid()
             && self.support.as_ref().is_none_or(|s| s.valid())
             && self.control.yaw.is_finite()
+            && self.control.holds()
             && self.control.side.abs() == 1.
             && (0. ..=1.).contains(&self.control.shock)
             && self

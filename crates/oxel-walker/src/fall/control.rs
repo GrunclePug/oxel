@@ -217,6 +217,14 @@ impl Control {
         self.shock = (self.shock * (-h / 0.85).exp() + hit / 8.).min(1.);
     }
 
+    /// Whether a saved one makes sense.
+    pub fn holds(&self) -> bool {
+        self.since >= 0.
+            && self.air >= 0.
+            && [self.since, self.air].into_iter().all(f64::is_finite)
+            && (0. ..=1.).contains(&self.grasp)
+    }
+
     /// For how long they have been at this part of getting up, s.
     pub fn since(&self) -> f64 {
         self.since
