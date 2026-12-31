@@ -70,6 +70,11 @@ pub struct SolidHit {
 pub trait Obstacles: Send + Sync {
     /// Can anything reach the box about this point with these half sides?
     fn near(&self, at: Location, reach: f64) -> bool;
+    /// Does any piece give way to a push? All vehicles share its place and the moment of
+    /// [`Self::advance`], so they then take their turns one after the other.
+    fn moves(&self) -> bool {
+        false
+    }
     /// Advance predicted mobile-body poses to fraction `alpha` in `[0, 1]` of this tick.
     fn advance(&self, _alpha: f64) {}
     /// For each piece within `travel` metres of the rubber, give its witness

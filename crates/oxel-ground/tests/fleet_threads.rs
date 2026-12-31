@@ -2,10 +2,21 @@
 //! Verify that disjoint parallel guest solving produces bit-identical vehicle
 //! states and world checkpoints across thread counts (1, 2, 6, 8) and caller
 //! slice orderings, while keeping overlapping pickups in fixed wheel order.
-use oxel_ground::{Controls, Domain, Guest, Location, Material, TestBed, VehicleControls};
+use oxel_ground::{
+    Controls, Domain, Guest, Location, Material, TestBed, VehicleControls,
+    systems::{Io, Next, Span, Step},
+};
 use oxel_systems::ground::Ground;
-use oxel_vehicle::Vehicle;
-use std::process::Command;
+use oxel_vehicle::{
+    Vehicle,
+    rigid::{Mould, Obstacles, SolidHit},
+};
+use std::{
+    collections::HashSet,
+    process::Command,
+    sync::{Arc, Mutex},
+    thread::ThreadId,
+};
 
 #[derive(Clone)]
 struct Driver {
@@ -144,4 +155,67 @@ fn eight_drivers_match_to_the_bit_across_thread_counts() {
             "mismatch for workers={workers}, shuffle={shuffle}"
         );
     }
+}
+
+/// A loose body somewhere, that notes who turns its clock in this tick, and the most in any.
+#[derive(Clone, Default)]
+struct Loose(Arc<Mutex<(HashSet<ThreadId>, usize)>>);
+impl Obstacles for Loose {
+    fn near(&self, _: Location, _: f64) -> bool {
+        false
+    }
+    fn moves(&self) -> bool {
+        true
+    }
+    fn advance(&self, _: f64) {
+        let mut turns = self.0.lock().expect("no vehicle has failed");
+        turns.0.insert(std::thread::current().id());
+        turns.1 = turns.1.max(turns.0.len());
+    }
+    fn contacts(&self, _: Location, _: &Mould, _: [f64; 3], _: f64, _: &mut dyn FnMut(SolidHit)) {}
+}
+
+/// Everybody sees a loose body at its place at one moment of the tick, and it keeps the pushes it
+/// got. Vehicles on several threads would turn that clock for each other, and one whose answer
+/// is thrown away would push twice.
+#[test]
+fn vehicles_beside_a_loose_body_take_turns() {
+    let mut world = Domain::new_empty(TestBed {
+        material: Material::Mud,
+        depth: 0.4,
+        moisture: 0.85,
+        ..Default::default()
+    });
+    let loose = Loose::default();
+    let (ground, mine) = (world.ground(), loose.clone());
+    world.graph_mut().add("loose", Step::new(0), |w| {
+        w.rank(Domain::MEET - 1);
+        let ground = w.writes(&ground);
+        move |io: &Io, _: Span| {
+            mine.0.lock().expect("no vehicle has failed").0.clear();
+            io.write(&ground)
+                .set_obstacles(Some(Box::new(mine.clone())));
+            Next::Again
+        }
+    });
+    let mut cars = [24., 48., 72.].map(|z| Driver {
+        origin: Location::new(0., 0., z),
+        vehicle: Vehicle {
+            first: z as usize / 6,
+            ..Vehicle::default()
+        },
+        controls: VehicleControls {
+            throttle: 0.65,
+            ..VehicleControls::default()
+        },
+    });
+    for _ in 0..30 {
+        let mut guests: Vec<&mut (dyn Guest + Send)> = cars
+            .iter_mut()
+            .map(|c| c as &mut (dyn Guest + Send))
+            .collect();
+        world.step_among(1. / 60., Controls::default(), None, &mut guests);
+    }
+    let turns = loose.0.lock().expect("no vehicle has failed").1;
+    assert_eq!(turns, 1, "threads that moved the loose body");
 }
