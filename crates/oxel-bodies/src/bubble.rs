@@ -438,6 +438,8 @@ impl Bubble {
         out: &mut Outside,
         holds: &mut [Hold],
     ) {
+        // Whoever waits for a tile in this tick says so again.
+        self.basin.afar.clear();
         let dt = out.over.dt();
         let mut visits = Vec::new();
         let mut wheels = Vec::new();
@@ -1672,12 +1674,12 @@ impl Bubble {
                 return false;
             }
             if entry.swim.known() {
-                if !berth.floods(out.land, out.motion.water_film) {
+                if !berth.floods(out.land, out.motion.water_film, &mut self.awaited) {
                     return true;
                 }
             } else {
                 // Wider cells and previews do not know which of their water is in its place.
-                let tiles = || berth.tiles.iter().map(|(tile, _)| *tile);
+                let tiles = || berth.tiles.iter().map(|s| s.tile);
                 if tiles().any(|t| out.land.wet_afar(t) || out.land.previews(t)) {
                     self.awaited.extend(tiles());
                     return true;
@@ -2282,44 +2284,91 @@ struct Berth {
     slot: Slot,
     /// The cells under it, the last ones included.
     cells: [Cell; 2],
-    /// The tiles of those, and whether it has seen the water of each since that came to rest.
-    tiles: Vec<(Key, bool)>,
+    /// The tiles of those.
+    tiles: Vec<Stretch>,
     /// Elevation of its lowest point, m.
     low: f64,
     /// The one it looked at last.
     next: usize,
 }
+/// What it knows of the water in one tile.
+struct Stretch {
+    tile: Key,
+    /// Whether it has seen that water since it came to rest.
+    seen: bool,
+    /// The level in wider cells for which it needs the tile in full detail, m.
+    asks: Option<f64>,
+    /// The highest one at which it still stood dry there.
+    dry: f64,
+}
+/// The level in wider cells goes so much higher until a wall that stood dry looks again, m.
+const RISES: f64 = 0.02;
 impl Berth {
     fn new(slot: Slot, origin: Location, all: engine::Aabb) -> Self {
         let cells = [all.mins, all.maxs].map(|p| place(p.to_array(), origin).cell);
         let along = |k: usize| cells[0][k] >> 4..=cells[1][k] >> 4;
-        let tiles = along(0).flat_map(|x| along(1).map(move |z| ([x, z], false)));
+        let tiles = along(0).flat_map(|x| along(1).map(move |z| [x, z]));
+        let look = |tile| Stretch {
+            tile,
+            seen: false,
+            asks: None,
+            dry: f64::NEG_INFINITY,
+        };
         Self {
             slot,
             cells,
-            tiles: tiles.collect(),
+            tiles: tiles.map(look).collect(),
             low: all.mins.y + origin.local[1],
             next: 0,
         }
     }
     /// Whether water has come to it, over its lowest point. In each step it looks at one of the
-    /// tiles where water moves.
-    fn floods(&mut self, land: &Land, water_film: f64) -> bool {
+    /// tiles where water moves. Wider cells only know a mean. When that rises over its lowest
+    /// point, it waits for the tile in full detail. Each time it stands dry after all, the mean
+    /// has to rise further, so it does not ask for ever.
+    fn floods(&mut self, land: &Land, water_film: f64, awaited: &mut Vec<Key>) -> bool {
+        for look in &self.tiles {
+            let coarse = land.wet_afar(look.tile) || land.previews(look.tile);
+            awaited.extend((look.asks.is_some() && coarse).then_some(look.tile));
+        }
+        let ([low, high], bottom) = (self.cells, self.low);
         let count = self.tiles.len();
         for _ in 0..count {
             self.next = (self.next + 1) % count;
-            let (tile, seen) = &mut self.tiles[self.next];
-            if !land.wet(*tile) {
-                *seen = false;
-                continue;
-            }
-            if std::mem::replace(seen, !land.flows(*tile)) && *seen {
-                continue;
-            }
-            let ([low, high], tile) = (self.cells, *tile);
+            let look = &mut self.tiles[self.next];
+            let tile = look.tile;
             let along = |k: usize| low[k].max(tile[k] << 4)..=high[k].min((tile[k] << 4) + 15);
-            let over = |cell| flood(land, cell, water_film).is_some_and(|level| level > self.low);
-            return along(0).any(|x| along(1).any(|z| over([x, z])));
+            let mut cells = along(0).flat_map(|x| along(1).map(move |z| [x, z]));
+            if land.wet_afar(tile) {
+                look.seen = false;
+                if look.asks.is_some() {
+                    continue;
+                }
+                let stage = cells.filter_map(|cell| land.stage(cell));
+                let stage = stage.fold(f64::NEG_INFINITY, f64::max);
+                look.asks = (stage > bottom && stage > look.dry + RISES).then_some(stage);
+                return false;
+            }
+            if land.previews(tile) {
+                continue;
+            }
+            if land.wet(tile) {
+                if std::mem::replace(&mut look.seen, !land.flows(tile)) && look.seen {
+                    continue;
+                }
+                let over = |cell| flood(land, cell, water_film).is_some_and(|level| level > bottom);
+                if cells.any(over) {
+                    return true;
+                }
+            } else {
+                look.seen = false;
+            }
+            if let Some(stage) = look.asks.take() {
+                look.dry = look.dry.max(stage);
+            }
+            if land.wet(tile) {
+                return false;
+            }
         }
         false
     }
