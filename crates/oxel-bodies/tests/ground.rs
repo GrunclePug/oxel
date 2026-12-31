@@ -1138,3 +1138,86 @@ fn dig_precheck_preserves_soft_impact_and_hard_ground_stops() {
         "tumbling body on bare rock must stay above rock surface (y={rock_y:.4})"
     );
 }
+
+/// A non-frail 2 m horizontal timber rotating at 24 rad/s with stationary COM must rebuild
+/// a cached heightfield slab when a fresh ridge sits inside its angular sweep (outside linear + 5 cm).
+#[test]
+fn rotating_timber_hits_freshly_edited_ridge_in_its_sweep() {
+    let flat_rock = |_: [f64; 2]| Column {
+        height: 0.,
+        hardness: 1.,
+        joints: 0.,
+        ..Column::default()
+    };
+    let mut world = Domain::new_box(flat_rock, [[-1., -1.], [4., 4.]]);
+    let bodies = Bodies::join(&mut world);
+    // Warm and cache tile [0, 0]'s flat heightfield slab via a nearby awake body in the same bubble.
+    let anchor = Solid::new(Shape::cuboid([0.15; 3]), 800.);
+    let _seed = bodies.add(&mut world, anchor, at(0.4, 0.25, 0.4));
+    world.step_empty(TICK, Location::new(1., 0., 1.));
+
+    // Raise a +0.6 m ridge at cell [13, 4] (x ~= 1.898 m, z ~= 0.633 m): strictly outside
+    // the timber's start-of-tick z in [0.92, 1.08] + 0.05 m margin (z >= 0.87 -> vertex row z >= 5),
+    // yet squarely inside the +X end's 1-tick sweep at 24 rad/s (z down to ~0.53 m).
+    let cell = oxel_ground::CELL;
+    let ridge_at = Location::at_cell(13, 4).translated([0.5 * cell, 0., 0.5 * cell]);
+    let disk_r = 0.05;
+    let factor = cell * cell / (std::f64::consts::PI * disk_r * disk_r);
+    world.release_column(ridge_at, disk_r, 0.6 * factor, Material::Sand);
+    assert!(
+        world.sample(ridge_at).height > 0.5,
+        "ridge should stand > 0.5 m high (got {})",
+        world.sample(ridge_at).height
+    );
+
+    let timber = Solid::new(Shape::cuboid([1.0, 0.08, 0.08]), 600.);
+    let one = bodies.throw(
+        &mut world,
+        timber,
+        at(1.0, 0.09, 1.0),
+        [0., 0., 0.],
+        [0., 24., 0.],
+    );
+    world.step_empty(TICK, Location::new(1., 0., 1.));
+
+    let wy = bodies.state(&world, one).unwrap().twist[4];
+    assert!(
+        wy < 16.,
+        "rotating timber swept past freshly edited ridge without rebuilding cached slab (wy={wy:.3} rad/s)"
+    );
+}
+
+/// A rotating non-frail timber whose stationary COM and start-of-tick AABB + 5 cm stay strictly
+/// inside tile [0, 0] must still load neighbouring tile [0, 1] when its angular sweep crosses into it.
+#[test]
+fn rotating_timber_loads_neighbor_tile_across_boundary() {
+    // Tile [0, 0] vertices run through z = 16 (z = 16.5 * CELL = 2.3203 m); cell row z >= 17
+    // (z >= 2.39 m) belongs strictly to neighbouring tile [0, 1].
+    let wall = |[_, z]: [f64; 2]| Column {
+        height: if z >= 2.38 { 0.6 } else { 0. },
+        hardness: 1.,
+        joints: 0.,
+        ..Column::default()
+    };
+    let mut world = Domain::new_box(wall, [[-1., 0.], [4., 4.5]]);
+    let bodies = Bodies::join(&mut world);
+    let focus = Location::new(1.0, 0., 2.25);
+
+    // Timber COM at z = 2.18 m, half_z = 0.08 m -> max z = 2.26 m; +0.05 m = 2.31 m < 2.3203 m.
+    // Spinning at -24 rad/s sweeps the +X tip to z ~= 2.57 m, deep into the +0.6 m wall on tile [0, 1].
+    let timber = Solid::new(Shape::cuboid([1.0, 0.08, 0.08]), 600.);
+    let one = bodies.throw(
+        &mut world,
+        timber,
+        at(1.0, 0.09, 2.18),
+        [0., 0., 0.],
+        [0., -24., 0.],
+    );
+    world.step_empty(TICK, focus);
+
+    let wy = bodies.state(&world, one).unwrap().twist[4];
+    assert!(
+        wy > -16.,
+        "rotating timber swept into neighbouring tile [0, 1] wall without loading tile (wy={wy:.3} rad/s)"
+    );
+}
