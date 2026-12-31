@@ -13,11 +13,8 @@ pub(in crate::rigid) struct Stand {
 const HINGE: Vec3 = [0.14, 0.275, -0.04];
 // Lower outside corner of the welded shoe, relative to the hinge in the mesh.
 const SHOE: Vec3 = [0.047, -0.106, -0.331];
-const STROKE: f64 = 0.32;
 /// Lean from level ground at which the shoe is sure to bear, rad.
 pub(super) const TOUCHES: f64 = 0.25;
-/// How far a parked one leans over to its stand at the least, before that takes the weight.
-const LEANS: f64 = 0.16;
 
 impl Vehicle {
     /// A rider must be beside the machine to pick it up first.
@@ -27,20 +24,39 @@ impl Vehicle {
 
     /// The rider can let go once stopped, tipping onto the locked stand. A bike lying
     /// on the frame cannot be parked on its stand, nor one that has stopped on a bank too
-    /// steep for it: that one falls when they step off.
+    /// steep for it: that one falls when they step off. A stand that they have begun to fold
+    /// is still out for an instant, and nobody stops it once they are gone.
     pub fn can_dismount(&self) -> bool {
-        // It still tips over to the stand while that takes the weight.
-        let rolls = dot(self.velocity, self.forward()).abs();
-        self.stance
-            .as_deref()
-            .is_none_or(|s| s.stand.out == 1. && rolls < 0.08 && s.over_stand(self.lean()))
+        let (Some(s), Some(r)) = (self.stance.as_deref(), &self.build.rider) else {
+            return true;
+        };
+        let how = &r.ways.feet;
+        let stays = s.stand.down && s.stand.out == 1.;
+        (stays && self.creeps() < how.still && s.over_stand(how, self.lean()))
             || self.fallen
-            || (!self.is_level() && (self.chassis_grounded || self.speed() < 0.08))
+            || (!self.is_level() && (self.chassis_grounded || self.speed() < how.still))
+    }
+
+    /// How fast the tyres go over the ground, along it or across, m/s. The frame above them
+    /// may still tip over to the stand.
+    fn creeps(&self) -> f64 {
+        let low = |w: &Wheel| sub(w.position, scale(Y, w.mount.tyre.radius));
+        let ends = [&self.wheels[0], &self.wheels[self.wheels.len() - 1]].map(low);
+        let foot = scale(add(ends[0], ends[1]), 0.5);
+        let turns = cross(self.angular_velocity, sub(foot, self.position));
+        let [x, _, z] = add(self.velocity, turns);
+        x.hypot(z)
     }
 
     /// Whether the stand can hold it the way it is.
     fn is_level(&self) -> bool {
-        self.up()[1] > 0.9
+        let steep = self.build.rider.map_or(0., |r| r.ways.feet.steep);
+        self.up()[1] > steep.cos()
+    }
+
+    /// Lean at which the shoe of the stand is sure to bear on the ground that it is over, rad.
+    pub fn leans_on_stand(&self) -> f64 {
+        TOUCHES + self.stance.as_deref().map_or(0., |s| s.slope)
     }
 
     /// Put the stand down before getting out of the saddle. This cannot
@@ -56,11 +72,12 @@ impl Vehicle {
     /// the bike leans over to it. One that starts upright may fall to the other side.
     pub fn rest_on_stand(&mut self) {
         self.side_stand(true);
+        let leans = self.build.rider.map_or(0., |r| r.ways.feet.parks);
         let Some(s) = self.stance.as_deref_mut().filter(|s| s.stand.down) else {
             return;
         };
         s.stand.out = 1.;
-        let over = (LEANS - self.lean()[0]).max(0.);
+        let over = (leans - self.lean()[0]).max(0.);
         let [x, _, z] = self.forward();
         let tips = turn(unit_or([x, 0., z], Z), -over);
         // About the line on which the tyres stand.
@@ -72,11 +89,12 @@ impl Vehicle {
     }
 
     pub(in crate::rigid) fn swing_stand(&mut self, dt: f64) {
-        let Some(s) = self.stance.as_deref_mut() else {
+        let (Some(s), Some(r)) = (self.stance.as_deref_mut(), &self.build.rider) else {
             return;
         };
         let target = f64::from(u8::from(s.stand.down));
-        s.stand.out += (target - s.stand.out).clamp(-dt / STROKE, dt / STROKE);
+        let step = dt / r.ways.feet.stand;
+        s.stand.out += (target - s.stand.out).clamp(-step, step);
     }
 
     /// Fraction of the stroke completed, from stowed to fully deployed.

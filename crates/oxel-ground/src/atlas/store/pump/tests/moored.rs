@@ -223,8 +223,16 @@ fn a_body_that_goes_from_wide_cells_leaves_its_place_free() {
     w.put_away(&[(cell, DEEP)]);
     assert_eq!(w.bed.trace.edit_water_m3, 0., "m³ came into wide cells");
     assert_eq!(w.bed.map.kept.at(cell), DEEP);
-    w.bed.map.patches[slot].adapt(0);
-    let (_, found) = on(w, |land| land.claim(cell, DEEP));
+    let t = &mut w.bed.map.patches[slot];
+    t.adapt(0);
+    let beside = t.point(i + SIDE).cell;
+    // Somebody drives by before it is back, and what is left over near them was their own.
+    w.bed.map.driver = A;
+    let (_, found) = on(w, |land| {
+        land.claim(beside, DEEP);
+        land.arrived();
+        land.claim(cell, DEEP)
+    });
     assert_eq!(found, DEEP, "the body finds its place taken");
 }
 

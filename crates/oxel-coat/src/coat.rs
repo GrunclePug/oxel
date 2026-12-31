@@ -190,10 +190,6 @@ impl Sunshine {
             && front.open & way(toward) != 0
     }
 }
-/// Air that comes to a place behind the object or inside of it, as a share of the speed
-/// around it. The air that turns round in the wake of a blunt body is still a fifth to two
-/// fifths as fast. An estimate, for nobody has measured it over the sides of these vehicles.
-const LEE: f32 = 0.3;
 impl Default for Air<'_> {
     fn default() -> Self {
         Self {
@@ -384,6 +380,7 @@ impl Settings {
             beads: 1.,
             washes: 1.,
             dries: 1.,
+            lee: 0.3,
             looks: 10.,
         },
     };
@@ -1999,7 +1996,7 @@ impl Coat {
                 .is_some_and(|c| c.blocks(felt.turn, middle, flow.map(|v| -v / fast)));
         let wind_at = |open: u32| {
             let gets = if lee { 0. } else { stream.reaches(open) };
-            fast * (LEE + (1. - LEE) * gets)
+            fast * (self.habits.lee + (1. - self.habits.lee) * gets)
         };
         // Two texels that each get a part of it from other sides do not make one that gets all.
         let wind = if immersed == 0 {

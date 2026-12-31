@@ -16,7 +16,7 @@
    3 crates/oxel-boat/src/tuning.rs
   25 crates/oxel-boat/src/vessel.rs
    5 crates/oxel-boat/src/waves.rs
-  12 crates/oxel-bodies/src/bubble.rs
+  13 crates/oxel-bodies/src/bubble.rs
    5 crates/oxel-bodies/src/dig.rs
    1 crates/oxel-bodies/src/floor.rs
    4 crates/oxel-bodies/src/guest.rs
@@ -68,7 +68,7 @@
    1 crates/oxel-cloth/src/touch.rs
   12 crates/oxel-cloth/src/weave.rs
    9 crates/oxel-coat-render/src/lib.rs
-  72 crates/oxel-coat/src/coat.rs
+  75 crates/oxel-coat/src/coat.rs
    6 crates/oxel-coat/src/dip.rs
    3 crates/oxel-coat/src/dust.rs
    1 crates/oxel-coat/src/shapes.rs
@@ -110,7 +110,7 @@
   21 crates/oxel-ground-render/src/globe.rs
    7 crates/oxel-ground-render/src/globe/patch.rs
    1 crates/oxel-ground-render/src/gpu.rs
-   2 crates/oxel-ground-render/src/ground.rs
+   3 crates/oxel-ground-render/src/ground.rs
    2 crates/oxel-ground-render/src/ground/spill.rs
   12 crates/oxel-ground-render/src/haze.rs
   10 crates/oxel-ground-render/src/haze/light.rs
@@ -176,7 +176,7 @@
   10 crates/oxel-ground/src/ground.rs
    5 crates/oxel-ground/src/heaven.rs
    7 crates/oxel-ground/src/hull.rs
-  61 crates/oxel-ground/src/imprint.rs
+  63 crates/oxel-ground/src/imprint.rs
   23 crates/oxel-ground/src/imprint/held.rs
    6 crates/oxel-ground/src/imprint/pattern.rs
    7 crates/oxel-ground/src/imprint/stamp.rs
@@ -184,10 +184,10 @@
    6 crates/oxel-ground/src/imprint/way.rs
   13 crates/oxel-ground/src/jet.rs
   35 crates/oxel-ground/src/jets.rs
-  18 crates/oxel-ground/src/mesh.rs
+  19 crates/oxel-ground/src/mesh.rs
    1 crates/oxel-ground/src/mesh/anew.rs
    4 crates/oxel-ground/src/mesh/bank.rs
-   7 crates/oxel-ground/src/mesh/pieces.rs
+  14 crates/oxel-ground/src/mesh/pieces.rs
   58 crates/oxel-ground/src/murk.rs
    4 crates/oxel-ground/src/others.rs
    3 crates/oxel-ground/src/panels.rs
@@ -227,7 +227,7 @@
   28 crates/oxel-hydro/src/spray.rs
   39 crates/oxel-hydro/src/submerged.rs
    6 crates/oxel-hydro/src/tread_data.rs
- 102 crates/oxel-matter/src/coating.rs
+ 109 crates/oxel-matter/src/coating.rs
   43 crates/oxel-matter/src/soft.rs
    1 crates/oxel-mesh/src/lib.rs
   18 crates/oxel-planet/src/check.rs
@@ -388,7 +388,7 @@
   12 crates/oxel-space/src/touch.rs
    1 crates/oxel-space/src/worlds.rs
    1 crates/oxel-systems/src/clock.rs
-   9 crates/oxel-systems/src/clock/schedule.rs
+  11 crates/oxel-systems/src/clock/schedule.rs
   11 crates/oxel-systems/src/field.rs
    3 crates/oxel-systems/src/graph.rs
    1 crates/oxel-systems/src/ground.rs
@@ -400,20 +400,19 @@
    2 crates/oxel-systems/src/skin/form.rs
    4 crates/oxel-systems/src/skin/meet.rs
    5 crates/oxel-vehicle-render/src/model.rs
-  77 crates/oxel-vehicle-render/src/rig.rs
-  15 crates/oxel-vehicle-render/src/seat.rs
+  59 crates/oxel-vehicle-render/src/rig.rs
   28 crates/oxel-vehicle-render/src/truck/mod.rs
   34 crates/oxel-vehicle-render/src/truck/pickup.rs
    9 crates/oxel-vehicle-render/src/truck/tyre.rs
   24 crates/oxel-vehicle/src/build.rs
  149 crates/oxel-vehicle/src/fleet/buggy.rs
- 164 crates/oxel-vehicle/src/fleet/motorcycle.rs
+ 193 crates/oxel-vehicle/src/fleet/motorcycle.rs
  115 crates/oxel-vehicle/src/fleet/pickup.rs
  150 crates/oxel-vehicle/src/fleet/rally.rs
  146 crates/oxel-vehicle/src/fleet/sedan.rs
  147 crates/oxel-vehicle/src/fleet/sixwheeler.rs
   39 crates/oxel-vehicle/src/rigid/bed.rs
-  11 crates/oxel-vehicle/src/rigid/contact.rs
+  18 crates/oxel-vehicle/src/rigid/contact.rs
    1 crates/oxel-vehicle/src/rigid/dynamics.rs
    8 crates/oxel-vehicle/src/rigid/far.rs
   43 crates/oxel-vehicle/src/rigid/geometry.rs
@@ -421,7 +420,10 @@
   18 crates/oxel-vehicle/src/rigid/mod.rs
    7 crates/oxel-vehicle/src/rigid/planing.rs
    1 crates/oxel-vehicle/src/rigid/power.rs
-  16 crates/oxel-vehicle/src/rigid/rider.rs
+   7 crates/oxel-vehicle/src/rigid/rider.rs
+   4 crates/oxel-vehicle/src/rigid/rider/body.rs
+  19 crates/oxel-vehicle/src/rigid/rider/stance.rs
+  12 crates/oxel-vehicle/src/rigid/rider/stand.rs
    2 crates/oxel-vehicle/src/rigid/road.rs
    4 crates/oxel-vehicle/src/rigid/rubber.rs
    4 crates/oxel-vehicle/src/rigid/step.rs
@@ -429,6 +431,7 @@
   17 crates/oxel-vehicle/src/rigid/tread/cuts.rs
    3 crates/oxel-vehicle/src/rigid/water.rs
   17 crates/oxel-vehicle/src/tuning.rs
+   5 crates/oxel-vehicle/src/ways.rs
   30 crates/oxel-walker/src/climb.rs
    3 crates/oxel-walker/src/deck.rs
   11 crates/oxel-walker/src/draw/asset.rs
@@ -436,16 +439,20 @@
   16 crates/oxel-walker/src/draw/fitting.rs
   10 crates/oxel-walker/src/draw/mod.rs
   27 crates/oxel-walker/src/draw/skin.rs
-  26 crates/oxel-walker/src/effort.rs
+  38 crates/oxel-walker/src/draw/skin/garment.rs
+  27 crates/oxel-walker/src/effort.rs
  104 crates/oxel-walker/src/fall.rs
   13 crates/oxel-walker/src/footing.rs
   29 crates/oxel-walker/src/gait.rs
-  73 crates/oxel-walker/src/limbs.rs
+  92 crates/oxel-walker/src/limbs.rs
+   2 crates/oxel-walker/src/motorcycle.rs
   19 crates/oxel-walker/src/person.rs
-  88 crates/oxel-walker/src/pose.rs
+  89 crates/oxel-walker/src/pose.rs
+  15 crates/oxel-walker/src/seat.rs
   65 crates/oxel-walker/src/skeleton.rs
   27 crates/oxel-walker/src/solid.rs
- 289 crates/oxel-walker/src/step.rs
+   5 crates/oxel-walker/src/state.rs
+ 301 crates/oxel-walker/src/step.rs
   31 crates/oxel-walker/src/step/prepare.rs
    3 crates/oxel-walker/src/stride/mod.rs
  434 crates/oxel-walker/src/stride/table.rs
@@ -477,7 +484,7 @@
    1 games/lab/src/craft/exhibit.rs
   55 games/lab/src/craft/hands.rs
    3 games/lab/src/craft/mod.rs
-   6 games/lab/src/craft/person.rs
+   9 games/lab/src/craft/person.rs
   11 games/lab/src/craft/pickup.rs
   17 games/lab/src/craft/poles.rs
    7 games/lab/src/craft/ship/aloft.rs
@@ -485,10 +492,10 @@
    8 games/lab/src/craft/ship/home.rs
    5 games/lab/src/craft/ship/hull.rs
   35 games/lab/src/craft/ship/mod.rs
-  46 games/lab/src/craft/wheels/mod.rs
+  47 games/lab/src/craft/wheels/mod.rs
    1 games/lab/src/desktop.rs
   16 games/lab/src/drive.rs
-   6 games/lab/src/field.rs
+  10 games/lab/src/field.rs
   19 games/lab/src/film/mod.rs
   87 games/lab/src/film/scenes.rs
   15 games/lab/src/film/sheet.rs
@@ -504,7 +511,7 @@
  323 games/lab/src/hud/icons.rs
  159 games/lab/src/hud/mod.rs
   21 games/lab/src/hud/opening.rs
- 138 games/lab/src/hud/panels.rs
+ 144 games/lab/src/hud/panels.rs
  114 games/lab/src/hud/parameters.rs
    1 games/lab/src/join.rs
   58 games/lab/src/maps/bay.rs
@@ -513,7 +520,7 @@
   69 games/lab/src/maps/grounds/contact.rs
  380 games/lab/src/maps/lake.rs
  132 games/lab/src/maps/lakeside.rs
- 147 games/lab/src/maps/mod.rs
+ 151 games/lab/src/maps/mod.rs
  232 games/lab/src/maps/playground.rs
  149 games/lab/src/maps/ray_probe/bounds.rs
   47 games/lab/src/maps/ray_probe/sides.rs
@@ -533,6 +540,7 @@
    4 games/lab/src/sound/animals/scenes.rs
   75 games/lab/src/sound/animals/song.rs
   19 games/lab/src/sound/banks.rs
+   6 games/lab/src/sound/contacts.rs
    8 games/lab/src/sound/runoff.rs
    5 games/lab/src/stage.rs
    9 games/lab/src/stage/hall.rs

@@ -542,6 +542,11 @@ fn a_locked_stand_is_not_enough_to_step_off_a_rolling_bike() {
         // sliding on a slope. Apply a short downhill shove after it locks.
         b.apply_impulse_at_point(scale(Z, 0.45 * b.mass()), b.center_of_mass());
         assert!(b.speed() > 0.2 && !b.can_dismount());
+        // Nor sideways, on ice for instance. The frame alone may tip.
+        let mut slides = b.clone();
+        slides.velocity = [0.5, 0., 0.];
+        slides.angular_velocity = [0.; 3];
+        assert!(slides.stand_load() > 0. && !slides.can_dismount());
         drive(&mut b, &mut road, dt, 1., brake());
         assert!(b.can_dismount());
     }
@@ -791,6 +796,47 @@ fn a_bike_that_was_parked_rests_on_its_stand_across_a_slope() {
             assert!(
                 !bike.fallen && bike.stand_load() > 100. && bike.speed() < 0.02,
                 "{hz} Hz, rises by {rise}: lean {:?}, {} N on the stand",
+                bike.lean(),
+                bike.stand_load()
+            );
+        }
+    }
+}
+
+/// Somebody gets on a parked bike and off again before the stand has begun to move. It folded
+/// under the empty bike, which fell on them.
+#[test]
+fn whoever_gets_off_at_once_leaves_the_stand_down() {
+    for hz in RATES {
+        let dt = 1. / f64::from(hz);
+        for rides in [0, 1, hz / 10, hz / 2] {
+            let mut road = Plain::default();
+            let mut bike = Vehicle::new(fleet::motorcycle()).put(0., 0., 0., &road);
+            bike.rest_on_stand();
+            for _ in 0..rides {
+                bike.side_stand(false);
+                bike.step(dt, brake(), &mut road);
+            }
+            bike.side_stand(false);
+            assert!(!bike.can_dismount(), "{hz} Hz, {rides}: the stand folds");
+            let mut waits = 0;
+            while !bike.can_dismount() {
+                bike.side_stand(true);
+                bike.step(dt, brake(), &mut road);
+                waits += 1;
+                assert!(waits < 2 * hz, "{hz} Hz, {rides}: cannot get off");
+            }
+            bike.release_rider();
+            let empty = Controls {
+                engine_off: true,
+                ..brake()
+            };
+            for _ in 0..hz * 3 {
+                bike.step(dt, empty, &mut road);
+            }
+            assert!(
+                !bike.fallen && bike.stand_load() > 100.,
+                "{hz} Hz, {rides}: lean {:?}, {} N on the stand",
                 bike.lean(),
                 bike.stand_load()
             );

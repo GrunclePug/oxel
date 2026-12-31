@@ -1,6 +1,6 @@
 //! What moving costs a person, and how fast they choose to go for it. Powers are
 //! metabolic, in W per kg of body mass.
-use oxel_systems::{GRAVITY, params};
+use oxel_systems::{GRAVITY, params, params::unit};
 
 params! {
     /// Metabolic power limits and reserve that shape walking, hiking and sprinting pace.
@@ -22,8 +22,48 @@ params! {
         pub fade: f64 = 0.2, "reserve fade" [0.05..=0.5, "", 0.05];
         /// Time constant for smoothing reported metabolic power.
         pub smooth_tau: f64 = 4., "power smoothing" [0.5..=15.0, "s", 0.5];
+        /// How somebody tires over a long way.
+        #[serde(skip)]
+        pub tires: Tires = Tires::default(), "long runs";
     }
 }
+params! {
+    /// How long hard work goes on, and what shows of it.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Tires {
+        /// From a fresh start to the limit at the sustainable power.
+        pub lasts: f64 = 1080., "to the limit in" [120.0..=7200., "s", 60.];
+        /// Beyond this many times that power the limit comes no sooner.
+        pub hardest: f64 = 1.15, "hardest that counts" [1.0..=2., "", 0.05];
+        /// Share of it below which they recover.
+        pub eases: f64 = 0.75, "recovers below" [0.2..=1., unit::PERCENT, 0.05];
+        /// How long a rest takes for that.
+        pub rests: f64 = 600., "recovers in" [30.0..=7200., "s", 30.];
+        /// How long a rest takes to fill the reserve for a sprint.
+        pub refills: f64 = 110., "sprint reserve back in" [10.0..=1200., "s", 10.];
+        /// From this share of the way to the limit on they slow down.
+        pub slows: f64 = 0.65, "slows down from" [0.0..=1.5, unit::PERCENT, 0.05];
+        /// How much slower they get over as long again.
+        pub slower: f64 = 0.23, "slows down by" [0.0..=0.5, unit::PERCENT, 0.01];
+        /// The farthest past it that they get slower still.
+        pub slowest: f64 = 1.35, "slowest after" [0.0..=2., unit::PERCENT, 0.05];
+        /// Breaths of somebody who stands.
+        pub breathes: f64 = 0.22, "breaths at rest" [0.05..=1., "1/s", 0.01];
+        /// How many more at the sustainable power.
+        pub pants: f64 = 0.49, "more breaths at work" [0.0..=2., "1/s", 0.01];
+        /// Beyond this many times that power they breathe no quicker.
+        pub quickest: f64 = 1.45, "quickest breath at" [1.0..=3., "", 0.05];
+        /// How many more when they are spent.
+        pub gasps: f64 = 0.16, "more breaths when spent" [0.0..=1., "1/s", 0.01];
+        /// Two presses of the button within this time ask for a sprint.
+        pub presses: f64 = 0.35, "double press within" [0.1..=1., "s", 0.05];
+        /// How much more than the work of a comfortable descent the legs take up in a run.
+        pub drops: f64 = 2., "brakes in a run" [1.0..=4., "", 0.1];
+    }
+}
+
+/// What a metre of running costs on firm level ground, J/kg (Minetti et al. 2002).
+const METRE: f64 = 3.6;
 
 /// Work of muscles that shorten, over the energy they burn.
 pub const MUSCLE: f64 = 0.25;
@@ -131,7 +171,7 @@ pub fn stroll_with(most: f64, way: Way, e: &Effort) -> f64 {
 impl Effort {
     /// Critical speed on a level, firm surface in the absence of drag (m/s).
     pub fn critical(&self) -> f64 {
-        (self.lasting - self.standing) / 3.6
+        (self.lasting - self.standing) / METRE
     }
 }
 
@@ -184,9 +224,9 @@ pub(crate) struct Exertion {
 }
 
 impl Exertion {
-    pub(crate) fn button(&mut self, held: bool, tapped: bool, now: f64) {
+    pub(crate) fn button(&mut self, held: bool, tapped: bool, now: f64, how: &Tires) {
         if tapped || (held && !self.held) {
-            self.sprint = self.pressed.is_some_and(|last| now - last <= 0.35);
+            self.sprint = self.pressed.is_some_and(|last| now - last <= how.presses);
             self.pressed = (!self.sprint).then_some(now);
         }
         self.held = held;
@@ -212,10 +252,13 @@ impl Exertion {
         let effort = wind.intensity(e);
         // About 18 minutes to the limit at critical speed. At 85% the
         // corresponding duration is nearly an hour. Ease up to recover.
-        let hard = effort.min(1.15).powi(7);
-        let rest = (1. - effort / 0.75).max(0.);
-        self.strain = ((self.strain + dt * hard / 1080.) * (-dt * rest / 600.).exp()).min(2.);
-        let breaths = 0.22 + 0.49 * effort.min(1.45) + 0.16 * self.fatigue(wind);
+        let how = &e.tires;
+        let hard = effort.min(how.hardest).powi(7);
+        let rest = (1. - effort / how.eases).max(0.);
+        let strain = self.strain + dt * hard / how.lasts;
+        self.strain = (strain * (-dt * rest / how.rests).exp()).min(2.);
+        let breaths =
+            how.breathes + how.pants * effort.min(how.quickest) + how.gasps * self.fatigue(wind);
         self.phase = (self.phase + breaths * dt).fract();
     }
 
@@ -229,8 +272,8 @@ impl Exertion {
 
     /// Fall back towards a jog after prolonged running. Only the last part
     /// of a hard effort affects the pace chosen, so starting stays responsive.
-    pub(crate) fn endurance(self) -> f64 {
-        1. - 0.23 * (self.strain - 0.65).clamp(0., 1.35)
+    pub(crate) fn endurance(self, how: &Tires) -> f64 {
+        1. - how.slower * (self.strain - how.slows).clamp(0., how.slowest)
     }
 
     pub(crate) fn valid(self, now: f64) -> bool {
@@ -264,12 +307,12 @@ impl Wind {
         self.power += (power - self.power) * -(-dt / e.smooth_tau).exp_m1();
         let over = power - e.lasting;
         if over > 0. {
-            // On level ground every metre above critical speed costs 3.6 J/kg.
+            // On level ground every metre above critical speed costs METRE.
             self.left = (self.left - over * dt / e.reserve).max(0.);
         } else {
             // Recovery slows both near critical power and as the store fills.
             let rest = -over / (e.lasting - e.standing);
-            self.left += (1. - self.left) * -(-dt * rest / 110.).exp_m1();
+            self.left += (1. - self.left) * -(-dt * rest / e.tires.refills).exp_m1();
         }
     }
     pub(crate) fn intensity(self, e: &Effort) -> f64 {
@@ -282,7 +325,7 @@ impl Wind {
     pub fn run_with(&self, most: f64, way: Way, e: &Effort) -> f64 {
         // Match the effort of a flat run at the requested speed. Steep
         // grades, a load, soft ground and water all use part of that budget.
-        let fresh = 3.6 * most;
+        let fresh = METRE * most;
         let critical = e.lasting - e.standing;
         let reserve = (self.left / (1. - e.fade)).min(1.);
         let extra = (fresh - critical).clamp(0., e.extra);
@@ -292,12 +335,13 @@ impl Wind {
         // power or the ability to brake every step. At speed allow twice
         // the eccentric work of a comfortable downhill walk.
         let downhill = descent(way);
-        let limit = if downhill * most > 2. * e.braking {
-            2. * e.braking / downhill
+        let brakes = e.tires.drops * e.braking;
+        let limit = if downhill * most > brakes {
+            brakes / downhill
         } else {
             most
         };
-        limit.min(power / cost.max(3.6))
+        limit.min(power / cost.max(METRE))
     }
 }
 
@@ -367,7 +411,7 @@ mod tests {
             let mut speed = 0.;
             let mut distance = 0.;
             for i in 0..1800 * hz {
-                speed = wind.run(e.critical() + 0.07, flat) * effort.endurance();
+                speed = wind.run(e.critical() + 0.07, flat) * effort.endurance(&e.tires);
                 distance += speed * dt;
                 wind.spend(running(speed, flat), dt);
                 effort.advance(wind, &e, dt);

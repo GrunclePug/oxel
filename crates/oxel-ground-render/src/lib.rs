@@ -1231,6 +1231,7 @@ pub struct Renderer {
     cloud_cells: deck::cells::Detail,
     mirror: Option<deck::mirror::Mirror>,
     cloud_mix: deck::MixPipelines,
+    sky_sum: deck::mirror::Sum,
     shroud: shroud::Shroud,
     pipelines: Pipelines,
     debug: RenderPipeline,
@@ -1529,6 +1530,7 @@ impl Renderer {
                         deck::reproject::Pipelines::new(device, &uniform, &layouts.frame),
                         deck::cells::group(gpu, &layouts.cloud_cells),
                         deck::MixPipelines::new(device),
+                        deck::mirror::Sum::new(device, &layouts.frame),
                     )
                 })
             });
@@ -1576,7 +1578,7 @@ impl Renderer {
                 cast,
             )
         });
-        let (cloud_reproj, cloud_cells, cloud_mix) = clouds;
+        let (cloud_reproj, cloud_cells, cloud_mix, sky_sum) = clouds;
         let (occlusion, under_pipelines, temporal) = support;
         Ok((
             Self {
@@ -1601,6 +1603,7 @@ impl Renderer {
                 cloud_cells,
                 mirror: None,
                 cloud_mix,
+                sky_sum,
                 shroud: shroud::Shroud::new(),
                 debug,
                 ground: ground::Ground::new(gpu, &layouts.ground),
@@ -1902,8 +1905,8 @@ impl Renderer {
                     deck::mirror::Mirror::new(
                         &gpu.device,
                         &self.layouts.cloud_filter,
-                        &self.layouts.frame,
                         self.plain.clone(),
+                        &self.sky_sum,
                     )
                 });
                 if let Some(clouds) = &mut self.screen.billows {

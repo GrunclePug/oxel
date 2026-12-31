@@ -156,6 +156,8 @@ pub(crate) struct Kept {
     found: Vec<Afloat>,
     /// Tiles with a vehicle near, which says by itself what it holds back.
     near: Vec<Key>,
+    /// How much of a cell was left free for one that the world has put away, m.
+    away: KeyMap<f64>,
 }
 impl Kept {
     pub fn is_empty(&self) -> bool {
@@ -172,6 +174,7 @@ impl Kept {
             .get(&place.cell)
             .map_or(place, |f| both(*f, place));
         self.keep(all);
+        *self.away.entry(place.cell).or_default() += place.depth;
     }
     /// How much of a cell is kept, m.
     pub fn at(&self, cell: Key) -> f64 {
@@ -228,9 +231,18 @@ impl Kept {
             depth: depth.min(kept.depth),
             ..*kept
         };
-        kept.depth = rest(kept.depth, claimed.depth);
-        if kept.depth == 0. {
+        let left = rest(kept.depth, claimed.depth);
+        kept.depth = left;
+        if left == 0. {
             self.kept.remove(&cell);
+        }
+        // Nobody can tell whose place it was. It counts as that of a body which was there all
+        // along, or the one that is still away would find water in its own.
+        if let Some(away) = self.away.get_mut(&cell) {
+            *away = away.min(left);
+            if *away == 0. {
+                self.away.remove(&cell);
+            }
         }
         Some(claimed)
     }
@@ -256,12 +268,21 @@ impl Kept {
             same
         });
     }
-    /// All bodies that are near a vehicle have come. What is left there was the vehicle.
+    /// All bodies that are near a vehicle have come. What is left there was the vehicle, but
+    /// for the places of those that the world has put away: no water filled them, so they stay
+    /// free until their bodies come back.
     pub fn leave_vehicles(&mut self) {
         let near = std::mem::take(&mut self.near);
-        if !near.is_empty() {
-            self.kept.retain(|cell, _| !near.contains(&tile(*cell)));
+        if near.is_empty() {
+            return;
         }
+        let away = &self.away;
+        self.kept.retain(|cell, f| {
+            if near.contains(&tile(*cell)) {
+                f.depth = away.get(cell).map_or(0., |depth| depth.min(f.depth));
+            }
+            f.depth > 0.
+        });
     }
 }
 /// Two that hold back water in one cell.
@@ -447,6 +468,26 @@ impl Prediction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A wall from a saved world and a body that the world has put away share a cell. The
+    /// wall comes back first. The other found water in its place then.
+    #[test]
+    fn who_comes_back_first_leaves_the_place_of_the_other() {
+        let cell = [3, 5];
+        let at = |depth| Afloat {
+            cell,
+            depth,
+            level: 0.,
+        };
+        let mut kept = Kept::default();
+        kept.keep(at(0.3));
+        kept.add(at(0.5));
+        assert_eq!(kept.claim(cell, 0.3).map(|f| f.depth), Some(0.3));
+        kept.near.push(tile(cell));
+        kept.leave_vehicles();
+        assert!((kept.at(cell) - 0.5).abs() < 1e-12, "{}", kept.at(cell));
+        assert!((kept.find(cell, 0.5) - 0.5).abs() < 1e-12);
+    }
 
     #[test]
     fn floats_alone_need_no_vehicle_pressure_search() {

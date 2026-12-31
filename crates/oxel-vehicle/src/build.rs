@@ -691,6 +691,9 @@ params! {
         pub falls: f64 = 1.1, "falls from" [0.3..=1.5, unit::DEGREE, unit::DEGREE.one];
         /// How fast they push it back with their feet.
         pub backs: f64 = 1., "walks back at" [0.1..=5., unit::KMH, 0.5 / 3.6];
+        /// What their hands, trunk and feet do, and when.
+        #[serde(skip)]
+        pub ways: crate::ways::Ways = crate::ways::Ways::default(), "how they ride";
     }
 }
 

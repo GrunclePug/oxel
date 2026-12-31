@@ -11,6 +11,7 @@ use wgpu::*;
 
 const SIDE: u32 = 1536;
 const LEVELS: u32 = 9;
+const LABEL: &str = "Diffuse sky";
 /// A turn through the image in seconds. Motion of the observer and
 /// wind are continuous even on rows that have not yet turned over.
 const PERIOD: f64 = 0.2;
@@ -49,34 +50,17 @@ pub(crate) fn layout(device: &Device) -> BindGroupLayout {
     })
 }
 
-pub(crate) struct Mirror {
-    pub image: Filtered,
-    /// The same scene group as for land, without the image being drawn.
-    pub source: BindGroup,
+/// Sums the light of the whole image. Built with the renderer, since the first sky comes only
+/// with the first picture.
+pub(crate) struct Sum {
+    light: BindGroupLayout,
     integrate: ComputePipeline,
-    sky: BindGroup,
-    received: Buffer,
-    previous: Option<View>,
 }
 
-impl Mirror {
-    pub fn new(
-        device: &Device,
-        layout: &BindGroupLayout,
-        frame: &BindGroupLayout,
-        source: BindGroup,
-    ) -> Self {
-        let image = Filtered::new(device, layout, [SIDE; 2], LEVELS, "Sky in mirrors");
-        let label = "Diffuse sky";
-        let received = device.create_buffer(&BufferDescriptor {
-            label: Some(label),
-            // SkyLight: five irradiances and the four vectors of the path sky.
-            size: 9 * size_of::<Vec4>() as u64,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
+impl Sum {
+    pub fn new(device: &Device, frame: &BindGroupLayout) -> Self {
         let light = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some(label),
+            label: Some(LABEL),
             entries: &[
                 BindGroupLayoutEntry {
                     visibility: ShaderStages::COMPUTE,
@@ -96,7 +80,7 @@ impl Mirror {
         });
         let module = shader(
             device,
-            label,
+            LABEL,
             &[
                 &crate::picture::wgsl(),
                 include_str!("../../shaders/frame.wgsl"),
@@ -106,13 +90,37 @@ impl Mirror {
         let integrate = compute(
             device,
             &module,
-            label,
+            LABEL,
             "sky_light",
             &[Some(frame), Some(&light)],
         );
+        Self { light, integrate }
+    }
+}
+
+pub(crate) struct Mirror {
+    pub image: Filtered,
+    /// The same scene group as for land, without the image being drawn.
+    pub source: BindGroup,
+    integrate: ComputePipeline,
+    sky: BindGroup,
+    received: Buffer,
+    previous: Option<View>,
+}
+
+impl Mirror {
+    pub fn new(device: &Device, layout: &BindGroupLayout, source: BindGroup, sum: &Sum) -> Self {
+        let image = Filtered::new(device, layout, [SIDE; 2], LEVELS, "Sky in mirrors");
+        let received = device.create_buffer(&BufferDescriptor {
+            label: Some(LABEL),
+            // SkyLight: five irradiances and the four vectors of the path sky.
+            size: 9 * size_of::<Vec4>() as u64,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
         let sky = group(
             device,
-            &light,
+            &sum.light,
             &[
                 BindingResource::TextureView(&image.view),
                 received.as_entire_binding(),
@@ -121,7 +129,7 @@ impl Mirror {
         Self {
             image,
             source,
-            integrate,
+            integrate: sum.integrate.clone(),
             sky,
             received,
             previous: None,
@@ -136,8 +144,8 @@ impl Mirror {
         frame: &BindGroup,
     ) -> &Buffer {
         let mut pass = cmd.begin_compute_pass(&ComputePassDescriptor {
-            label: Some("Diffuse sky"),
-            timestamp_writes: meter.compute("Diffuse sky"),
+            label: Some(LABEL),
+            timestamp_writes: meter.compute(LABEL),
         });
         pass.set_pipeline(&self.integrate);
         pass.set_bind_group(0, frame, &[]);

@@ -8,6 +8,7 @@ pub mod rigid;
 pub mod state;
 pub mod traffic;
 pub mod tuning;
+pub mod ways;
 pub use build::Build;
 pub use rigid::{
     Cargo, CoatLoad, Controls, Detail, DrivingHelp, PatchPlane, Road, Rolling, Tread, TreadCell,
