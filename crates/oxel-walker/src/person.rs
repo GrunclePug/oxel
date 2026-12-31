@@ -311,6 +311,14 @@ pub(crate) struct Wet {
     pub flow: [f64; 2],
 }
 
+/// A level boot can enter or leave through the side of a puddle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootMotion {
+    Enter,
+    Leave,
+    Stride,
+}
+
 /// A boot crossing the surface, or passing the middle of its swing
 /// below it. A submerged stroke pushes a wave without breaking the seal.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -326,9 +334,7 @@ pub struct BootWater {
     /// Area projected across that flow, m², and water depth, m.
     pub area: f64,
     pub depth: f64,
-    /// A mid-swing stroke. Otherwise the sign of the vertical speed
-    /// distinguishes entering from leaving the water.
-    pub submerged: bool,
+    pub motion: BootMotion,
 }
 
 /// What a sole does, for sounds, films and measurements.

@@ -14,7 +14,7 @@ use oxel_machine_sound::{
     Tick,
     tools::{Work, Wrench},
 };
-use oxel_walker::{Person, Sole};
+use oxel_walker::{BootMotion, Person, Sole};
 
 fn material(m: Soil) -> Material {
     match m {
@@ -78,12 +78,10 @@ impl Contacts {
         }
         for hit in who.boot_water() {
             let [x, y, z] = hit.velocity;
-            let action = if hit.submerged {
-                WadeAction::Stride
-            } else if y > 0. {
-                WadeAction::Leave
-            } else {
-                WadeAction::Enter
+            let action = match hit.motion {
+                BootMotion::Enter => WadeAction::Enter,
+                BootMotion::Leave => WadeAction::Leave,
+                BootMotion::Stride => WadeAction::Stride,
             };
             self.events.record(
                 path(hit.at, false),

@@ -1924,38 +1924,64 @@ impl Person {
             return None;
         }
         let surface = |[x, _, z]: Vec3| water::surface(ground, &ground.sample(x, z), x, z);
-        let before = surface(was);
-        let after = surface(f.at);
-        if before.depth <= 0. && after.depth <= 0. {
-            return None;
-        }
-        let gap = |y: f64, w: Wet| {
-            if w.depth > 0. {
-                y - w.top
+        let delta = sub(f.at, was);
+        let mut before = surface(was);
+        let mut after = surface(f.at);
+        let motion = match (
+            before.depth > 0. && was[1] < before.top,
+            after.depth > 0. && f.at[1] < after.top,
+        ) {
+            (false, true) => BootMotion::Enter,
+            (true, false) => BootMotion::Leave,
+            (true, true) if gone < 0.5 && f.gone >= 0.5 => BootMotion::Stride,
+            _ => return None,
+        };
+        // Clip to the wet side before solving for the surface. A dry
+        // bed flush with the sole has zero gap but no water to displace.
+        // Only a crossing at the shore needs the extra ground samples.
+        let mut lo = 0.;
+        let mut hi = 1.;
+        if before.depth <= 0. || after.depth <= 0. {
+            let (mut dry, mut wet, edge) = if before.depth <= 0. {
+                (0., 1., after)
             } else {
-                (y - w.top).max(0.)
+                (1., 0., before)
+            };
+            let mut shore = edge;
+            for _ in 0..12 {
+                let mid = 0.5 * (dry + wet);
+                let water = surface(add(was, scale(delta, mid)));
+                if water.depth > 0. {
+                    wet = mid;
+                    shore = water;
+                } else {
+                    dry = mid;
+                }
             }
-        };
-        let start = gap(was[1], before);
-        let end = gap(f.at[1], after);
-        let submerged = start < 0. && end < 0.;
-        let fraction = if (start < 0.) != (end < 0.) {
-            start / (start - end)
-        } else if submerged && gone < 0.5 && f.gone >= 0.5 {
-            (0.5 - gone) / (f.gone - gone)
-        } else {
-            return None;
-        };
-        let blend = |a: f64, b: f64| a + (b - a) * fraction;
-        let depth = blend(before.depth, after.depth);
-        if depth <= 0. {
-            return None;
+            if before.depth <= 0. {
+                (lo, before) = (wet, shore);
+            } else {
+                (hi, after) = (wet, shore);
+            }
         }
-        let mut at = add(was, scale(sub(f.at, was), fraction));
+        let start = was[1] + delta[1] * lo - before.top;
+        let end = f.at[1] - delta[1] * (1. - hi) - after.top;
+        let part = match motion {
+            BootMotion::Stride => (0.5 - gone) / (f.gone - gone),
+            BootMotion::Enter if start <= 0. => 0.,
+            BootMotion::Leave if end <= 0. => 1.,
+            _ => start / (start - end),
+        };
+        let fraction = lo + (hi - lo) * part;
+        let blend = |a: f64, b: f64| a + (b - a) * part;
+        let depth = blend(before.depth, after.depth);
+        let mut at = add(was, scale(delta, fraction));
         at[1] = blend(before.top, after.top);
-        let mut velocity = scale(sub(f.at, was), 1. / h);
+        let mut velocity = scale(delta, 1. / h);
         velocity[0] -= blend(before.flow[0], after.flow[0]);
-        velocity[1] = (end - start) / h;
+        if hi > lo {
+            velocity[1] -= (after.top - before.top) / ((hi - lo) * h);
+        }
         velocity[2] -= blend(before.flow[1], after.flow[1]);
         let area = boot_area(velocity);
         Some(BootWater {
@@ -1965,7 +1991,7 @@ impl Person {
             velocity,
             area,
             depth,
-            submerged,
+            motion,
         })
     }
 
@@ -2287,7 +2313,14 @@ mod boots {
                         assert_eq!(hits.len(), 1);
                         let hit = hits[0];
                         assert_eq!(hit.foot, 0);
-                        assert!(!hit.submerged);
+                        assert_eq!(
+                            hit.motion,
+                            if normal < 0. {
+                                BootMotion::Enter
+                            } else {
+                                BootMotion::Leave
+                            }
+                        );
                         assert_eq!(hit.depth, depth);
                         assert!((start + hit.when - time).abs() < 1e-10);
                         assert!(norm(sub(hit.at.relative_to(p.origin), sole(time))) < 1e-10);
@@ -2297,6 +2330,89 @@ mod boots {
                         assert!(hits.is_empty());
                     }
                     p.boot_water = Default::default();
+                }
+            }
+        }
+    }
+
+    // A level shore with a sharp change in depth. Either slide in at
+    // bed level or step over the lip and meet the surface a little later.
+    struct Shore(f64);
+    impl Ground for Shore {
+        fn sample(&self, x: f64, _: f64) -> oxel_systems::ground::Surface {
+            oxel_systems::ground::Surface {
+                water_depth: if x > 0.5 { self.0 } else { 0. },
+                water_velocity: [0.3, -0.4],
+                ..Default::default()
+            }
+        }
+    }
+
+    #[test]
+    fn a_level_sole_crosses_the_shore_once_each_way() {
+        for hz in [30, 60, 144] {
+            let dt = 1. / f64::from(hz);
+            let steps = (dt * 240_f64).ceil() as usize;
+            let h = dt / steps as f64;
+            for depth in [0.03, 0.20] {
+                for direction in [1., -1.] {
+                    for raised in [false, true] {
+                        let mut p = Person::new(Location::ZERO, 0.);
+                        let ground = Shore(depth);
+                        let time = 0.07313;
+                        let speed = 1.25 * direction;
+                        let vertical = if raised { -direction } else { 0. };
+                        let place = if raised { 0.500125 } else { 0.5 };
+                        let sole = |t: f64| {
+                            [
+                                place + speed * (t - time),
+                                if raised {
+                                    depth + vertical * (t - time)
+                                } else {
+                                    0.
+                                },
+                                0.,
+                            ]
+                        };
+                        p.feet[0].at = sole(0.);
+                        let mut count = 0;
+                        for frame in 0..hz / 6 {
+                            let start = f64::from(frame) * dt;
+                            for n in 0..steps {
+                                let was = p.feet.map(|f| (f.at, f.gone));
+                                let ahead = n as f64 * h;
+                                p.feet[0].at = sole(start + ahead + h);
+                                p.wet_feet(&ground, was, ahead, h);
+                            }
+                            for hit in p.boot_water() {
+                                count += 1;
+                                assert_eq!(hit.foot, 0);
+                                assert_eq!(hit.depth, depth);
+                                assert!((start + hit.when - time).abs() < 2e-6);
+                                assert!(
+                                    norm(sub(hit.at.relative_to(p.origin), [place, depth, 0.]))
+                                        < 3e-6
+                                );
+                                assert!(
+                                    norm(sub(hit.velocity, [speed - 0.3, vertical, 0.4])) < 1e-9
+                                );
+                                assert!(hit.area > 0.);
+                                assert_eq!(
+                                    hit.motion,
+                                    if direction > 0. {
+                                        BootMotion::Enter
+                                    } else {
+                                        BootMotion::Leave
+                                    }
+                                );
+                            }
+                            p.boot_water = Default::default();
+                        }
+                        assert_eq!(
+                            count, 1,
+                            "{hz} Hz, {depth} m, direction {direction}, raised {raised}"
+                        );
+                    }
                 }
             }
         }

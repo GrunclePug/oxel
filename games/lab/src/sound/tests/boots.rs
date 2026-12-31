@@ -171,16 +171,22 @@ fn each_water_sound_follows_its_sole_through_the_surface() {
                             assert!(w.depth > 0. && w.area > 0.);
                             match w.action {
                                 WadeAction::Enter => {
-                                    assert!(!hit.submerged && hit.velocity[1] < 0.);
+                                    assert!(
+                                        hit.motion == oxel_walker::BootMotion::Enter
+                                            && hit.velocity[1] < 0.
+                                    );
                                     early |= down == [false; 2] && w.spray > 0.;
                                     entries += 1;
                                 }
                                 WadeAction::Leave => {
-                                    assert!(!hit.submerged && hit.velocity[1] > 0.);
+                                    assert!(
+                                        hit.motion == oxel_walker::BootMotion::Leave
+                                            && hit.velocity[1] > 0.
+                                    );
                                     leaves += 1;
                                 }
                                 WadeAction::Stride => {
-                                    assert!(hit.submerged);
+                                    assert_eq!(hit.motion, oxel_walker::BootMotion::Stride);
                                     assert_eq!(w.spray, 0.);
                                     strides += 1;
                                 }

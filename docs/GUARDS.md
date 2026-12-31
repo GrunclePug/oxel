@@ -527,7 +527,10 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
   even under water. In the walker, `the_sole_crosses_at_the_same_instant_at_each_step_rate`
   drives a boot both ways through a sloping waterline with stationary
   hips over dry ground. It checks position, relative velocity and time within
-  the substep. The mixer delays both the impact and returning drops.
+  the substep. `a_level_sole_crosses_the_shore_once_each_way` slides a
+  sole across the edge and steps over it into 3 and 20 cm at all three
+  rates. Check entry and exit separately, including a level sole with
+  zero vertical speed. The mixer delays both the impact and returning drops.
   `a_submerged_step_keeps_the_bed_material` separates a muffled sand or
   asphalt strike from the burst at the surface.
   Set `OXEL_LISTEN` to an existing directory and run the ignored
