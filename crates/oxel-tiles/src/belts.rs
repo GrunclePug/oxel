@@ -89,7 +89,8 @@ impl Way {
     }
 }
 
-/// When a side of a splitter gets its turn.
+/// When a side of a splitter gets its turn. What finds no room on a belt slower than
+/// the splitter doesn't wait for it, but goes to the next side that takes it.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
@@ -200,6 +201,10 @@ pub struct Lane<T> {
     /// [`Belts::close`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub closed: bool,
+    /// What kind of belt it is, for a speed of its own. See [`Belts::step`]. A
+    /// splitter has none.
+    #[serde(default, skip_serializing_if = "is_first")]
+    pub grade: u8,
     /// What is on it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ride: Option<Ride<T>>,
@@ -221,12 +226,17 @@ pub struct Lane<T> {
     turns: Vec<(T, Way)>,
 }
 
+fn is_first(grade: &u8) -> bool {
+    *grade == 0
+}
+
 impl<T> Lane<T> {
     fn new(way: Way, splits: bool) -> Self {
         Self {
             way,
             splits,
             closed: false,
+            grade: 0,
             ride: None,
             last: None,
             next: None,
@@ -258,6 +268,16 @@ impl<T> Lane<T> {
         sides.is_some_and(|sides| sides[side as usize].rank == Rank::Never)
     }
 
+    /// The same belt with what is on it, running another way.
+    fn along(&self, way: Way, ride: Option<Ride<T>>) -> Self {
+        Self {
+            closed: self.closed,
+            grade: self.grade,
+            ride,
+            ..Self::new(way, false)
+        }
+    }
+
     /// Whether what is on a splitter, if anything, has picked a way.
     fn leaves(&self) -> bool {
         self.ride.as_ref().is_none_or(|ride| ride.at > HALF)
@@ -273,6 +293,10 @@ impl<T> Lane<T> {
 /// by itself. Each of its [sides](Side) can go before or after the others, and take
 /// only some things.
 ///
+/// Belts of different [grades](Belts::set_grade) can go at different speeds. A
+/// splitter goes as fast as the fastest belt that leads to it or away from it,
+/// directly or through splitters next to it.
+///
 /// Each lane carries one thing at a time. On a full belt they ride one tile
 /// apart. A loop with something on every lane stands still until one is free.
 #[derive(Clone)]
@@ -287,6 +311,13 @@ pub struct Belts<T> {
 #[derive(Clone)]
 struct Plan {
     links: Vec<Links>,
+    /// The grades that lanes get their speed from: that of a belt, or those of all
+    /// the belts around a splitter. Each set is there once.
+    paces: Vec<Vec<u8>>,
+    /// How far things go in this step at each of those paces, by the fastest grade.
+    speeds: Vec<u16>,
+    /// Whether those differ.
+    mixed: bool,
     /// How far each lane is in this step.
     turns: Vec<Turn>,
     /// The lanes that wait, each for the one after it.
@@ -311,6 +342,31 @@ struct Links {
     feeders: [Option<usize>; 4],
     /// Whether it has more than one feeder.
     merges: bool,
+    /// Which of the plan's paces it goes at.
+    pace: usize,
+}
+
+impl Plan {
+    /// How far things go on lane `i` in this step.
+    fn speed(&self, i: usize) -> u16 {
+        self.speeds[self.links[i].pace]
+    }
+
+    /// Whether lane `i` stands still while others move, so that none may wait for it.
+    fn stands(&self, i: usize) -> bool {
+        self.mixed && self.speed(i) == 0
+    }
+
+    /// Where something on lane `i` gets to the end of its tile no sooner than what
+    /// is at `at` on lane `k`. If `i` isn't the slower one, that is a tile behind.
+    fn behind(&self, i: usize, k: usize, at: u16) -> u16 {
+        let (speed, ahead) = (self.speed(i), self.speed(k));
+        if speed < ahead {
+            LONG - ((LONG - at) * speed).div_ceil(ahead)
+        } else {
+            at
+        }
+    }
 }
 
 impl<T> Default for Belts<T> {
@@ -452,11 +508,7 @@ impl<T: Copy + PartialEq> Belts<T> {
                 went: 0,
                 ..ride
             });
-            *lane = Lane {
-                ride,
-                closed: lane.closed,
-                ..Lane::new(way, false)
-            };
+            *lane = lane.along(way, ride);
         }
         self.plan = None;
         !line.is_empty()
@@ -505,11 +557,7 @@ impl<T: Copy + PartialEq> Belts<T> {
     fn set_way(&mut self, i: usize, way: Way) {
         let lane = &mut self.lanes[i].1;
         if lane.way != way {
-            *lane = Lane {
-                ride: lane.ride,
-                closed: lane.closed,
-                ..Lane::new(way, false)
-            };
+            *lane = lane.along(way, lane.ride);
             self.plan = None;
         }
     }
@@ -531,6 +579,23 @@ impl<T: Copy + PartialEq> Belts<T> {
             self.plan = None;
         }
         changed
+    }
+
+    /// Makes the belt on a tile that runs up or down if `upright`, or else the level
+    /// one, one of another grade, which can go at another speed. Nothing else about
+    /// it changes. Returns the grade it had, or `None` if there is no such belt. A
+    /// splitter has no grade.
+    pub fn set_grade(&mut self, pos: TilePos, upright: bool, grade: u8) -> Option<u8> {
+        let i = self.lane_along(pos, upright)?;
+        let lane = &mut self.lanes[i].1;
+        if lane.splits {
+            return None;
+        }
+        let was = std::mem::replace(&mut lane.grade, grade);
+        if was != grade {
+            self.plan = None;
+        }
+        Some(was)
     }
 
     /// Makes a tile a splitter, whatever was there. What is on a belt stays. Of
@@ -723,15 +788,23 @@ impl<T: Copy + PartialEq> Belts<T> {
         }
     }
 
-    /// Moves everything by up to `speed`, at most just under half a tile. Call it
-    /// once a tick.
+    /// Moves everything by up to the speed of what it is on, at most just under half a
+    /// tile. Call it once a tick.
+    ///
+    /// `speeds` has the speed of each [grade](Belts::set_grade) of belt, in order. A
+    /// grade past its end goes as fast as the last one. If it is empty, nothing moves.
     ///
     /// Where a belt leads to no other lane, `into` is asked every tick about what
     /// waits at its end, with the tile it leads to and the way it goes. If it
     /// says yes, the thing leaves the belt. It is never asked about a splitter.
-    pub fn step(&mut self, speed: u16, mut into: impl FnMut(TilePos, Way, &T) -> bool) {
-        let speed = speed.min(FAST);
+    pub fn step(&mut self, speeds: &[u16], mut into: impl FnMut(TilePos, Way, &T) -> bool) {
         let mut plan = self.plan.take().unwrap_or_else(|| self.plan());
+        let of = |grade: &u8| speeds.get(usize::from(*grade)).or(speeds.last());
+        for (speed, grades) in plan.speeds.iter_mut().zip(&plan.paces) {
+            let fastest = grades.iter().filter_map(of).max();
+            *speed = fastest.map_or(0, |speed| FAST.min(*speed));
+        }
+        plan.mixed = plan.speeds.windows(2).any(|pair| pair[0] != pair[1]);
         plan.turns.fill(Turn::ToCome);
         for first in 0..self.lanes.len() {
             if plan.turns[first] == Turn::ToCome && self.lanes[first].1.ride.is_some() {
@@ -749,9 +822,9 @@ impl<T: Copy + PartialEq> Belts<T> {
                 }
                 plan.stack.pop();
                 let onto = if self.lanes[i].1.splits {
-                    self.share(&plan, i, speed)
+                    self.share(&plan, i)
                 } else {
-                    self.carry(&plan, i, speed, &mut into)
+                    self.carry(&plan, i, &mut into)
                 };
                 plan.turns[i] = Turn::Over;
                 if let Some(k) = onto {
@@ -767,9 +840,9 @@ impl<T: Copy + PartialEq> Belts<T> {
         &mut self,
         plan: &Plan,
         i: usize,
-        speed: u16,
         into: &mut impl FnMut(TilePos, Way, &T) -> bool,
     ) -> Option<usize> {
+        let speed = plan.speed(i);
         let (pos, lane) = &mut self.lanes[i];
         let way = lane.way;
         let Some(k) = plan.links[i].outs[way as usize] else {
@@ -784,17 +857,18 @@ impl<T: Copy + PartialEq> Belts<T> {
             return None;
         };
         lane.ride.as_mut()?.went = 0;
-        let next = self.is_next(plan, k, way, speed);
+        let next = self.is_next(plan, k, way);
         self.advance(plan, i, k, next, speed)
     }
 
     /// Moves what is on a splitter. Returns the lane it went onto, if it did.
-    fn share(&mut self, plan: &Plan, i: usize, speed: u16) -> Option<usize> {
+    fn share(&mut self, plan: &Plan, i: usize) -> Option<usize> {
+        let speed = plan.speed(i);
         let lane = &self.lanes[i].1;
         let (mut way, mut ride) = (lane.way, lane.ride?);
         ride.went = 0;
         let mut left = speed;
-        if ride.at <= HALF || !self.opens(plan, i, way, speed) {
+        if ride.at <= HALF || !self.opens(plan, i, way) {
             // It picks a way in the middle, also when the one it took has closed.
             ride.went = speed.min(HALF.saturating_sub(ride.at));
             ride.at = ride.at.min(HALF) + ride.went;
@@ -803,7 +877,7 @@ impl<T: Copy + PartialEq> Belts<T> {
             if left == 0 {
                 return None;
             }
-            way = self.choose(plan, i, speed)?;
+            way = self.choose(plan, i)?;
             let lane = &mut self.lanes[i].1;
             lane.way = way;
             lane.turns.retain(|(item, _)| *item != ride.item);
@@ -818,25 +892,27 @@ impl<T: Copy + PartialEq> Belts<T> {
     }
 
     /// The way that what is in the middle of splitter `i` goes now, if it can.
-    fn choose(&self, plan: &Plan, i: usize, speed: u16) -> Option<Way> {
+    fn choose(&self, plan: &Plan, i: usize) -> Option<Way> {
         let lane = &self.lanes[i].1;
         let ride = lane.ride.as_ref()?;
         let mut turns = lane.turns.iter();
         let last = turns.find(|(item, _)| *item == ride.item);
         let turns = last.map_or(lane.way, |(_, way)| *way).others();
-        // Where something still moves there will be room soon.
+        // Where something still moves there will be room soon, but not soon enough on
+        // a slower belt. That would hold up what the others could take.
         let moves = |way: &Way| {
             plan.links[i].outs[*way as usize].is_some_and(|k| {
                 let ahead = &self.lanes[k].1;
                 let back = ahead.splits && ride.from == way.back();
-                !back && ahead.ride.as_ref().is_some_and(|ride| ride.went > 0)
+                let slow = plan.speed(k) < plan.speed(i);
+                !back && !slow && ahead.ride.as_ref().is_some_and(|ride| ride.went > 0)
             })
         };
         for rank in Rank::ALL {
             let mut ways = turns
                 .into_iter()
                 .filter(|way| self.rank(plan, i, ride.item, *way) == Some(rank));
-            let open = ways.clone().find(|way| self.opens(plan, i, *way, speed));
+            let open = ways.clone().find(|way| self.opens(plan, i, *way));
             if open.is_some() || ways.any(|way| moves(&way)) {
                 return open;
             }
@@ -881,7 +957,13 @@ impl<T: Copy + PartialEq> Belts<T> {
     ) -> Option<usize> {
         let lane = &self.lanes[i].1;
         let (way, mut ride) = (lane.way, lane.ride?);
-        let to = (ride.at + speed).min(self.room(k, way, next)).max(ride.at);
+        let room = self.room(plan, i, k, way, next);
+        let mut to = ride.at + speed;
+        if to > LONG {
+            // For the rest of the tick it goes as fast as things do there.
+            to = LONG + (to - LONG) * plan.speed(k) / plan.speed(i);
+        }
+        let to = to.min(room).max(ride.at);
         ride.went += to - ride.at;
         ride.at = to;
         let ahead = &mut self.lanes[k].1;
@@ -903,28 +985,44 @@ impl<T: Copy + PartialEq> Belts<T> {
         Some(k)
     }
 
-    /// How far along its own tile something may go that comes onto lane `k`
-    /// going `way`, and whether it may go beyond if it is `next` there.
-    fn room(&self, k: usize, way: Way, next: bool) -> u16 {
+    /// How far along its own tile something on lane `i` may go that comes onto lane
+    /// `k` going `way`, and whether it may go beyond if it is `next` there.
+    fn room(&self, plan: &Plan, i: usize, k: usize, way: Way, next: bool) -> u16 {
         let lane = &self.lanes[k].1;
         let most = match &lane.ride {
-            None => 2 * LONG,
+            None => LONG + self.gone(plan, k).unwrap_or(LONG),
             // In a row it keeps a tile's distance.
-            Some(ahead) if ahead.from == way || (lane.way == way && !lane.splits) => ahead.at,
-            Some(ahead) => ahead.at.max(END),
+            Some(ahead) if ahead.from == way => ahead.at,
+            // From a slower belt it sets out sooner, to be there when there is room.
+            Some(ahead) if lane.way == way && !lane.splits => plan.behind(i, k, ahead.at),
+            Some(ahead) => plan.behind(i, k, ahead.at).max(END),
         };
         if next { most } else { most.min(END) }
     }
 
+    /// How far what last left belt `k` is along the next lane. At one speed nothing
+    /// catches up with it. At several it may go on slowly, and what comes onto `k`
+    /// has to stay a tile behind.
+    fn gone(&self, plan: &Plan, k: usize) -> Option<u16> {
+        let lane = &self.lanes[k].1;
+        if !plan.mixed || lane.splits {
+            return None;
+        }
+        let on = plan.links[k].outs[lane.way as usize]?;
+        let ride = self.lanes[on].1.ride.as_ref()?;
+        (ride.from == lane.way).then_some(ride.at)
+    }
+
     /// Whether what comes onto lane `k` going `way` is the next to do so.
-    fn is_next(&self, plan: &Plan, k: usize, way: Way, speed: u16) -> bool {
+    fn is_next(&self, plan: &Plan, k: usize, way: Way) -> bool {
         if !plan.links[k].merges {
             return true;
         }
         if let Some(held) = self.held(plan, k) {
             return held == way;
         }
-        // Whoever is in the middle of its tile first, or in turn.
+        // Whoever is in the middle of its tile first, or in turn. On a slower belt it
+        // has to be further along, or it would hold up the others for too long.
         let lane = &self.lanes[k].1;
         let mut ways = lane.last.unwrap_or(lane.way.back()).others();
         let ready = |from: &Way| {
@@ -933,10 +1031,12 @@ impl<T: Copy + PartialEq> Belts<T> {
             };
             let look = self.look(plan, feeder);
             let leaves = |item| self.rank(plan, feeder, item, *from).is_some();
+            let near = plan.behind(feeder, k, HALF).min(END);
+            let (speed, stands) = (plan.speed(feeder), plan.stands(feeder));
             let feeder = &self.lanes[feeder].1;
             feeder.ride.as_ref().is_some_and(|ride| {
                 if !feeder.splits {
-                    return ride.at + speed >= HALF;
+                    return ride.at + speed >= near && !stands;
                 }
                 ride.at == HALF
                     && leaves(ride.item)
@@ -964,13 +1064,14 @@ impl<T: Copy + PartialEq> Belts<T> {
     /// The way of the thing that is sure to come onto lane `k` next.
     fn held(&self, plan: &Plan, k: usize) -> Option<Way> {
         let way = self.lanes[k].1.next?;
-        let feeder = &self.lanes[plan.links[k].feeders[way as usize]?].1;
+        let i = plan.links[k].feeders[way as usize].filter(|&i| !plan.stands(i))?;
+        let feeder = &self.lanes[i].1;
         let ride = feeder.ride.as_ref()?;
         (!feeder.splits || (ride.at > HALF && feeder.way == way)).then_some(way)
     }
 
     /// Whether what is on splitter `i` can leave it going `way`.
-    fn opens(&self, plan: &Plan, i: usize, way: Way, speed: u16) -> bool {
+    fn opens(&self, plan: &Plan, i: usize, way: Way) -> bool {
         let Some(k) = plan.links[i].outs[way as usize] else {
             return false;
         };
@@ -981,8 +1082,8 @@ impl<T: Copy + PartialEq> Belts<T> {
             return false;
         }
         let look = self.look(plan, i);
-        self.is_next(plan, k, way, speed)
-            && self.room(k, way, true) > HALF
+        self.is_next(plan, k, way)
+            && self.room(plan, i, k, way, true) > HALF
             && self.fits(plan, k, way, 1, look, ride.item)
     }
 
@@ -1066,6 +1167,8 @@ impl<T: Copy + PartialEq> Belts<T> {
             }
             if lane.ride.is_none() {
                 count -= 1;
+            } else if plan.stands(k) {
+                return false;
             }
             if count == 0 {
                 return true;
@@ -1124,11 +1227,65 @@ impl<T: Copy + PartialEq> Belts<T> {
         for link in &mut links {
             link.merges = link.feeders.iter().flatten().count() > 1;
         }
+        let paces = self.paces(&mut links);
         Plan {
+            speeds: vec![0; paces.len()],
+            paces,
+            mixed: false,
             turns: vec![Turn::ToCome; links.len()],
             stack: Vec::new(),
             links,
         }
+    }
+
+    /// Finds the grades that each lane gets its speed from. Splitters that lead to
+    /// each other share those of all the belts around them.
+    fn paces(&self, links: &mut [Links]) -> Vec<Vec<u8>> {
+        let mut paces = Vec::<Vec<u8>>::new();
+        let mut pace = |grades: &[u8]| {
+            let known = paces.iter().position(|pace| pace == grades);
+            known.unwrap_or_else(|| {
+                paces.push(grades.to_vec());
+                paces.len() - 1
+            })
+        };
+        let mut seen = vec![false; links.len()];
+        for first in 0..links.len() {
+            let lane = &self.lanes[first].1;
+            if !lane.splits {
+                links[first].pace = pace(&[lane.grade]);
+            }
+            if !lane.splits || seen[first] {
+                continue;
+            }
+            seen[first] = true;
+            let mut group = vec![first];
+            let mut grades = Vec::new();
+            let mut done = 0;
+            while let Some(&i) = group.get(done) {
+                done += 1;
+                let Links { outs, feeders, .. } = links[i];
+                for k in outs.into_iter().chain(feeders).flatten() {
+                    let lane = &self.lanes[k].1;
+                    if !lane.splits {
+                        grades.push(lane.grade);
+                    } else if !seen[k] {
+                        seen[k] = true;
+                        group.push(k);
+                    }
+                }
+            }
+            if grades.is_empty() {
+                grades.push(0);
+            }
+            grades.sort_unstable();
+            grades.dedup();
+            let pace = pace(&grades);
+            for i in group {
+                links[i].pace = pace;
+            }
+        }
+        paces
     }
 
     /// The lane that takes what leaves `pos` going `way`.
@@ -1211,12 +1368,49 @@ mod tests {
         belts
     }
 
+    /// Gives belts the grades drawn in text, one digit to a tile.
+    fn grade(belts: &mut Belts<u32>, rows: &[&str]) {
+        for (y, row) in (0..).zip(rows) {
+            for (x, tile) in (0..).zip(row.chars()) {
+                if let Some(grade) = tile.to_digit(10) {
+                    for upright in [false, true] {
+                        belts.set_grade(at(x, y), upright, grade as u8);
+                    }
+                }
+            }
+        }
+    }
+
     /// Steps `ticks` times and returns what left the belts, with the tile it
     /// left to. Tiles in `shut` take nothing.
     fn run(belts: &mut Belts<u32>, ticks: u32, shut: &[TilePos]) -> Vec<(TilePos, u32)> {
+        feed(belts, ticks, &[], shut)
+    }
+
+    /// The same, with every tile in `from` kept full of its own number.
+    fn feed(
+        belts: &mut Belts<u32>,
+        ticks: u32,
+        from: &[TilePos],
+        shut: &[TilePos],
+    ) -> Vec<(TilePos, u32)> {
+        rush(belts, &[SPEED], ticks, from, shut)
+    }
+
+    /// The same, with a speed for each grade.
+    fn rush(
+        belts: &mut Belts<u32>,
+        speeds: &[u16],
+        ticks: u32,
+        from: &[TilePos],
+        shut: &[TilePos],
+    ) -> Vec<(TilePos, u32)> {
         let mut out = Vec::new();
         for _ in 0..ticks {
-            belts.step(SPEED, |pos, _, item| {
+            for (item, pos) in (0..).zip(from) {
+                belts.put(*pos, item);
+            }
+            belts.step(speeds, |pos, _, item| {
                 let takes = !shut.contains(&pos);
                 if takes {
                     out.push((pos, *item));
@@ -1227,21 +1421,18 @@ mod tests {
         out
     }
 
-    /// The same, with every tile in `from` kept full of its own number.
-    fn feed(
-        belts: &mut Belts<u32>,
-        ticks: u32,
-        from: &[TilePos],
-        shut: &[TilePos],
-    ) -> Vec<(TilePos, u32)> {
-        let mut out = Vec::new();
-        for _ in 0..ticks {
-            for (item, pos) in (0..).zip(from) {
-                belts.put(*pos, item);
+    /// Checks that nothing is less than a tile behind what came the same way, but
+    /// for things set down in `from`.
+    fn in_a_row(belts: &Belts<u32>, from: &[TilePos]) {
+        for (pos, ahead) in belts.iter().filter_map(|(pos, l)| Some((pos, l.ride?))) {
+            let last = ahead.from.back().after(pos);
+            let fed = from.contains(&pos) || from.contains(&last);
+            let mut lanes = belts.lanes(last).filter(|_| !fed);
+            let lane = lanes.find(|lane| !lane.splits && lane.way == ahead.from);
+            if let Some(ride) = lane.and_then(|lane| lane.ride) {
+                assert!(ride.at <= ahead.at, "{pos:?}: {ahead:?} and {ride:?}");
             }
-            out.extend(run(belts, 1, shut));
         }
-        out
     }
 
     fn places(belts: &Belts<u32>) -> Vec<(TilePos, u16)> {
@@ -1375,7 +1566,7 @@ mod tests {
         belts.put(at(1, 0), 2);
         let mut asked = Vec::new();
         for _ in 0..3 {
-            belts.step(SPEED, |pos, way, item| {
+            belts.step(&[SPEED], |pos, way, item| {
                 asked.push((pos, way, *item));
                 false
             });
@@ -1709,7 +1900,7 @@ mod tests {
         let mut got = [0; 2];
         for tick in 0..8 * 400 {
             belts.put(at(0, 1), 0);
-            belts.step(SPEED, |pos, _, _| {
+            belts.step(&[SPEED], |pos, _, _| {
                 let slow = pos == at(3, 1);
                 let takes = !slow || tick % 40 == 0;
                 got[usize::from(slow)] += usize::from(takes);
@@ -2084,7 +2275,7 @@ mod tests {
             for (item, pos) in (0..).zip([at(0, 0), at(2, 1)]) {
                 belts.put(pos, item);
             }
-            belts.step(SPEED, |_, _, item| {
+            belts.step(&[SPEED], |_, _, item| {
                 got[*item as usize] += usize::from(tick % 20 == 0);
                 tick % 20 == 0
             });
@@ -2094,6 +2285,289 @@ mod tests {
         let mut belts = super::tests::belts(&[">SSS>S>"]);
         feed(&mut belts, 100, &[at(0, 0)], &[]);
         assert_eq!(feed(&mut belts, 60 * 8, &[at(0, 0)], &[]).len(), 60);
+    }
+
+    #[test]
+    fn faster_belts_carry_more() {
+        let (two, three) = ([at(0, 0), at(0, 2)], [at(0, 0), at(0, 1), at(0, 2)]);
+        let one = &two[..1];
+        for (rows, grades, from, want) in [
+            (&[">>>>"][..], &["0000"][..], one, &[60][..]),
+            (&[">>>>"], &["1111"], one, &[120]),
+            // A line carries what its slowest part can.
+            (&[">>>>>>"], &["111000"], one, &[60]),
+            (&[">>>>>>"], &["000111"], one, &[60]),
+            (&[">>>v  ", "  v<  ", "  >>>>"], &["010101"; 3], one, &[60]),
+            // Splitters keep up with the belts around them, also in a row.
+            (&[">S>"], &["1 1"], one, &[120]),
+            (&[">SS>"], &["1  1"], one, &[120]),
+            (&[">SSS>"], &["1   1"], one, &[120]),
+            (
+                &[">SSS>  ", "       ", "    >>>"],
+                &["0   0  ", "", "    111"],
+                one,
+                &[60],
+            ),
+            (&[">SSS>>"], &["1   00"], one, &[60]),
+            (
+                &["  ^>", ">SS ", "  v>"],
+                &["1 00", "1", "  00"],
+                &[at(0, 1)],
+                &[120],
+            ),
+            // Slow belts fill a fast one together, and share it with a fast one.
+            (&["v  ", ">>>", "^  "], &["0", "111", "0"], &two, &[60, 60]),
+            (&["v  ", "S>>", "^  "], &["0", " 11", "0"], &two, &[60, 60]),
+            (&["v  ", "SS>", "^  "], &["0", "  1", "0"], &two, &[60, 60]),
+            (
+                &[">v ", " >>", ">^ "],
+                &["00", " 11", "00"],
+                &two,
+                &[60, 60],
+            ),
+            (
+                &[">v ", ">>>", ">^ "],
+                &["00", "011", "00"],
+                &three,
+                &[40, 40, 40],
+            ),
+            (
+                &[">v ", " >>", ">^ "],
+                &["00", " 11", "11"],
+                &two,
+                &[60, 60],
+            ),
+            (
+                &[">v ", " >>", ">^ "],
+                &["00", " 00", "11"],
+                &two,
+                &[30, 30],
+            ),
+        ] {
+            for speeds in [[8, 16], [4, 8], [16, 32]] {
+                let mut belts = belts(rows);
+                grade(&mut belts, grades);
+                let tiles = 60 * 64 / u32::from(speeds[0]);
+                rush(&mut belts, &speeds, tiles, from, &[]);
+                let mut out = Vec::new();
+                for _ in 0..tiles {
+                    out.extend(rush(&mut belts, &speeds, 1, from, &[]));
+                    in_a_row(&belts, from);
+                }
+                for (item, want) in (0..).zip(want) {
+                    let got = out.iter().filter(|(_, i)| *i == item).count();
+                    // A step is never a whole half of a tile.
+                    let near = if speeds[1] > FAST { 5 } else { 1 };
+                    assert!(
+                        got.abs_diff(*want) <= near,
+                        "{rows:?} {grades:?} {speeds:?}: {got}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_very_slow_belt_gets_its_turn() {
+        for rows in [&["  v ", ">>>>"], &["  v ", ">>S>"]] {
+            for (grades, slow) in [(&["  1 ", "0011"], 0), (&["  0 ", "1111"], 1)] {
+                let mut belts = belts(rows);
+                grade(&mut belts, grades);
+                let from = [at(0, 1), at(2, 0)];
+                let out = rush(&mut belts, &[1, 31], 64 * 20, &from, &[]);
+                let got = out.iter().filter(|(_, item)| *item == slow).count();
+                assert!(
+                    got >= 15 && out.len() > 8 * got,
+                    "{rows:?} {grades:?}: {got}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_with_slow_belts_closes_up_and_goes_on() {
+        let rows = &[">>>>v", " v<<<", " >>>>"];
+        for speeds in [[8, 16], [3, 31], [16, 5], [13, 14]] {
+            let (from, end) = ([at(0, 0)], at(5, 2));
+            let mut belts = belts(rows);
+            grade(&mut belts, &["11010", " 0011", " 1101"]);
+            for _ in 0..600 {
+                assert_eq!(rush(&mut belts, &speeds, 1, &from, &[end]), []);
+                in_a_row(&belts, &from);
+            }
+            assert!(places(&belts).iter().all(|(_, at)| *at == END));
+            assert_eq!(places(&belts).len(), 13);
+            let mut out = Vec::new();
+            for _ in 0..600 {
+                out.extend(rush(&mut belts, &speeds, 1, &[], &[]));
+                in_a_row(&belts, &[]);
+            }
+            assert_eq!(out.len(), 13, "{speeds:?}");
+        }
+        // Around a loop with a gap, as fast as its slow belts go.
+        let mut belts = belts(&[">>v", "^ v", "^<<"]);
+        grade(&mut belts, &["110", "1 0", "111"]);
+        let tiles: Vec<_> = belts.iter().map(|(pos, _)| pos).collect();
+        for (item, pos) in (0..7).zip(&tiles) {
+            belts.put(*pos, item);
+        }
+        let (mut passed, mut last) = (0, None);
+        for _ in 0..8 * 100 {
+            rush(&mut belts, &[8, 16], 1, &[], &[]);
+            in_a_row(&belts, &[]);
+            let now = belts.lanes(at(2, 1)).find_map(|lane| Some(lane.ride?.item));
+            passed += usize::from(now.is_some() && now != last);
+            last = now.or(last);
+        }
+        assert_eq!(places(&belts).len(), 7);
+        assert!(passed > 80, "{passed}");
+    }
+
+    #[test]
+    fn a_slow_side_gets_what_it_can_and_the_rest_goes_on() {
+        use Rank::{First, Last};
+        use Way::{Down, Left, Right, Up};
+        let ends = [at(1, -1), at(4, 2), at(1, 5)];
+        for (grades, sides, want) in [
+            // The way out to the right is slow.
+            (
+                [" 1", " 1", "1 00", " 1", " 1"],
+                &[(Right, First, &[][..]), (Up, Last, &[])][..],
+                [0, 60, 60],
+            ),
+            (
+                [" 0", " 0", "1 00", " 1", " 1"],
+                &[(Down, Last, &[])],
+                [60, 60, 0],
+            ),
+            (
+                [" 0", " 0", "1 00", " 1", " 1"],
+                &[(Up, First, &[]), (Right, Last, &[])],
+                [60, 0, 60],
+            ),
+            (
+                [" 1", " 1", "1 00", " 1", " 1"],
+                &[(Up, First, &[])],
+                [120, 0, 0],
+            ),
+        ] {
+            let mut belts = belts(&[" ^ ", " ^ ", ">S>>", " v ", " v "]);
+            grade(&mut belts, &grades);
+            set(&mut belts, sides);
+            rush(&mut belts, &[8, 16], 100, &[at(0, 2)], &[]);
+            let out = rush(&mut belts, &[8, 16], 60 * 8, &[at(0, 2)], &[]);
+            let got = ends.map(|pos| count(&out, pos));
+            let near = got
+                .iter()
+                .zip(want)
+                .all(|(got, want)| got.abs_diff(want) <= 1);
+            assert!(near, "{grades:?} {sides:?}: {got:?}");
+        }
+        // What comes in on a slow side goes first, and a fast one fills the gaps.
+        let mut belts = belts(&["  v ", ">>S>"]);
+        grade(&mut belts, &["  1", "00 1"]);
+        set(&mut belts, &[(Left, First, &[])]);
+        let from = [at(0, 1), at(2, 0)];
+        rush(&mut belts, &[8, 16], 100, &from, &[]);
+        let out = rush(&mut belts, &[8, 16], 60 * 8, &from, &[]);
+        let got = [0, 1].map(|item| out.iter().filter(|(_, i)| *i == item).count());
+        assert!(got.iter().all(|got| got.abs_diff(60) <= 1), "{got:?}");
+    }
+
+    #[test]
+    fn a_belt_that_stands_still_holds_up_no_other() {
+        // One on its way in stops, and so does one of two ways out.
+        let mut belts = belts(&[" v   ", ">>S> ", "  v  "]);
+        grade(&mut belts, &[" 1", "00 0", "  1"]);
+        let from = [at(0, 1), at(1, 0)];
+        for ticks in 0..20 {
+            let mut belts = belts.clone();
+            rush(&mut belts, &[8, 8], 100 + ticks, &from, &[]);
+            let out = rush(&mut belts, &[8, 0], 60 * 8, &from[..1], &[]);
+            assert!(count(&out, at(4, 1)) >= 57, "{ticks}: {}", out.len());
+            let on = places(&belts).len();
+            let out = rush(&mut belts, &[8, 8], 200, &[], &[]);
+            assert_eq!(out.len(), on, "{ticks}");
+        }
+        // With no speeds at all nothing moves.
+        rush(&mut belts, &[8], 100, &from, &[]);
+        let before = places(&belts);
+        rush(&mut belts, &[], 10, &[], &[at(4, 1), at(2, 3)]);
+        assert_eq!(places(&belts), before);
+    }
+
+    #[test]
+    fn belts_get_another_grade_in_place() {
+        let pos = at(1, 1);
+        let mut belts = belts(&[" v ", ">>>", " ^S"]);
+        assert!(belts.close(at(0, 1), true));
+        for _ in 0..30 {
+            feed(&mut belts, 1, &[at(1, 0), at(0, 1), at(1, 2)], &[]);
+            let mut graded = belts.clone();
+            assert_eq!(graded.set_grade(pos, false, 3), Some(0));
+            assert_eq!(graded.set_grade(at(0, 1), false, 1), Some(0));
+            assert_eq!(graded.lanes(pos).next().unwrap().grade, 3);
+            assert_ne!(graded, belts);
+            // It goes on from there, and back it is as if nothing had been.
+            let mut on = graded.clone();
+            rush(&mut on, &[8, 8, 8], 9, &[], &[]);
+            assert_eq!(graded.set_grade(pos, false, 0), Some(3));
+            assert_eq!(graded.set_grade(at(0, 1), false, 0), Some(1));
+            assert_eq!(graded, belts);
+            run(&mut graded, 9, &[]);
+            assert_eq!(places(&on), places(&graded));
+        }
+        let mut one = super::tests::belts(&[">>"]);
+        one.put(at(0, 0), 1);
+        for (grade, to) in [(0, 40), (1, 56), (0, 0)] {
+            one.set_grade(at(0, 0), false, grade);
+            rush(&mut one, &[8, 16], 1, &[], &[]);
+            assert_eq!(places(&one)[0].1, to, "it goes faster at once");
+        }
+        for (pos, upright) in [
+            (pos, true),
+            (at(2, 2), false),
+            (at(2, 2), true),
+            (at(9, 9), true),
+        ] {
+            assert_eq!(belts.set_grade(pos, upright, 1), None);
+        }
+
+        // Each of two that cross has its own. It stays with a belt that turns.
+        let grades = |belts: &Belts<u32>| belts.lanes(pos).map(|l| l.grade).collect::<Vec<_>>();
+        let mut belts = super::tests::belts(&["   ", " + ", "   "]);
+        assert_eq!(belts.set_grade(pos, true, 2), Some(0));
+        assert_eq!(grades(&belts), [0, 2]);
+        assert_eq!(belts.set_grade(pos, false, 1), Some(0));
+        assert!(belts.lay(pos, Way::Up) && belts.lay(pos, Way::Left));
+        assert_eq!(grades(&belts), [1, 2]);
+        assert_eq!(belts.take_up_lane(pos, false).unwrap().grade, 1);
+        assert!(belts.turn(pos, Way::Right) && belts.reverse(pos) && belts.close(pos, true));
+        assert_eq!(grades(&belts), [2]);
+        assert_eq!(belts.split(pos), None);
+        assert_eq!(grades(&belts), [0], "a splitter has none");
+    }
+
+    #[test]
+    fn grades_of_one_speed_make_no_difference() {
+        for seed in 0..40 {
+            let mut plain = network(seed);
+            let mut graded = plain.clone();
+            shuffle(&mut graded, seed);
+            let from = sources(&plain);
+            let speed = [3, 8, 13, 31][seed as usize % 4];
+            for tick in 0..200 {
+                let out = rush(&mut plain, &[speed], 1, &from, &[]);
+                assert_eq!(rush(&mut graded, &[speed; 3], 1, &from, &[]), out);
+                let rides = |belts: &Belts<u32>| -> Vec<_> {
+                    belts
+                        .iter()
+                        .map(|(_, lane)| (lane.way, lane.ride))
+                        .collect()
+                };
+                assert_eq!(rides(&graded), rides(&plain), "{seed} {tick}");
+            }
+        }
     }
 
     #[test]
@@ -2204,6 +2678,14 @@ mod tests {
              ((x:1,y:1),(way:Right,splits:true,ride:Some((item:5,from:Right,at:16,went:8)),last:Some(Right))),\
              ((x:2,y:1),(way:Right)),((x:2,y:2),(way:Down))]"
         );
+        // A grade is only there if it isn't the first, so what has none still loads.
+        let text = "[((x:0,y:1),(way:Right,closed:true)),((x:1,y:1),(way:Right,grade:2))]";
+        let mut graded = ron::from_str::<Belts<u32>>(text).unwrap();
+        assert_eq!(ron::to_string(&graded).unwrap(), text);
+        assert_eq!(graded.set_grade(at(1, 1), false, 0), Some(2));
+        let text = text.replace(",grade:2", "");
+        assert_eq!(ron::to_string(&graded).unwrap(), text);
+        assert_eq!(ron::from_str::<Belts<u32>>(&text).unwrap(), graded);
         for (text, why) in [
             (
                 "[((x:0,y:1),(way:Right)),((x:0,y:1),(way:Left))]",
@@ -2237,12 +2719,18 @@ mod tests {
 
     #[test]
     fn things_are_drawn_without_jumps() {
-        for speed in [1, 7, 8, 31, 200] {
+        for speeds in [1, 7, 8, 31, 200]
+            .map(|speed| [speed; 2])
+            .into_iter()
+            .chain([[8, 16], [31, 3], [2, 200]])
+        {
+            let speed = speeds[0].max(speeds[1]);
             let mut belts = belts(&["v<<", ">v ", "vS ", ">>v"]);
+            grade(&mut belts, &["010", "10", "1", "010"]);
             belts.put(at(2, 0), 0);
             let mut last = spots(&belts, 1.0)[&0].1;
             loop {
-                belts.step(speed, |_, _, _| true);
+                belts.step(&speeds, |_, _, _| true);
                 let Some((_, from)) = spots(&belts, 0.0).get(&0).copied() else {
                     break;
                 };
@@ -2260,9 +2748,46 @@ mod tests {
         }
     }
 
-    /// Feeds belts and splitters laid at random. Nothing gets lost, jumps or goes
-    /// back to the splitter it came from, and a copy loaded from a save goes on
-    /// the same.
+    /// Belts and splitters laid at random, always the same for a seed.
+    fn network(seed: u64) -> Belts<u32> {
+        let noise = Noise::new(seed);
+        let dice = |id: u64, pos: TilePos, sides: u64| noise.fork(id).bits(pos.x, pos.y) % sides;
+        let mut belts = Belts::default();
+        for pos in (0..36).map(|i| at(i % 6, i / 6)) {
+            let way = |id| Way::ALL[dice(id, pos, 4) as usize];
+            match dice(0, pos, 10) {
+                0 | 1 => continue,
+                2..=4 if seed % 3 > 0 => assert_eq!(belts.split(pos), None),
+                5 => assert!(belts.lay(pos, way(1)) | belts.lay(pos, way(2))),
+                _ => assert!(belts.lay(pos, way(1))),
+            }
+        }
+        belts
+    }
+
+    /// Gives belts one of three grades at random.
+    fn shuffle(belts: &mut Belts<u32>, seed: u64) {
+        let noise = Noise::new(seed).fork(60);
+        let lanes: Vec<_> = belts
+            .iter()
+            .map(|(pos, l)| (pos, l.way.upright()))
+            .collect();
+        for (pos, upright) in lanes {
+            let grade = noise.fork(upright.into()).bits(pos.x, pos.y) % 3;
+            belts.set_grade(pos, upright, grade as u8);
+        }
+    }
+
+    /// The tiles that no lane leads to.
+    fn sources(belts: &Belts<u32>) -> Vec<TilePos> {
+        let plan = belts.plan();
+        let lanes = belts.iter().zip(&plan.links);
+        lanes
+            .filter(|(_, links)| links.feeders == [None; 4])
+            .map(|((pos, _), _)| pos)
+            .collect()
+    }
+
     /// Any line of it turns around without a change to the rest.
     fn turns_around(belts: &Belts<u32>) {
         for (pos, _) in belts.iter() {
@@ -2293,21 +2818,19 @@ mod tests {
         }
     }
 
+    /// Feeds belts and splitters laid at random. Nothing gets lost, jumps or goes
+    /// back to the splitter it came from, and a copy loaded from a save goes on
+    /// the same.
     #[test]
     fn any_network_holds_together() {
-        for seed in 0..40 {
+        for seed in 0..80 {
             let noise = Noise::new(seed);
             let dice =
                 |id: u64, pos: TilePos, sides: u64| noise.fork(id).bits(pos.x, pos.y) % sides;
-            let mut belts = Belts::default();
-            for pos in (0..36).map(|i| at(i % 6, i / 6)) {
-                let way = |id| Way::ALL[dice(id, pos, 4) as usize];
-                match dice(0, pos, 10) {
-                    0 | 1 => continue,
-                    2..=4 if seed % 3 > 0 => assert_eq!(belts.split(pos), None),
-                    5 => assert!(belts.lay(pos, way(1)) | belts.lay(pos, way(2))),
-                    _ => assert!(belts.lay(pos, way(1))),
-                }
+            let mut belts = network(seed);
+            // The second half goes at different speeds.
+            if seed >= 40 {
+                shuffle(&mut belts, seed);
             }
             turns_around(&belts);
             // Some of the splitters sort what comes and go by rank.
@@ -2330,12 +2853,9 @@ mod tests {
                 }
             }
             // Fed where nothing else comes in.
-            let plan = belts.plan();
-            let open = |(i, (pos, _)): (usize, (TilePos, &Lane<u32>))| {
-                (plan.links[i].feeders == [None; 4]).then_some(pos)
-            };
-            let from: Vec<_> = belts.iter().enumerate().filter_map(open).collect();
-            let speed = [3, 8, 13, 31][dice(3, at(0, 0), 4) as usize];
+            let from = sources(&belts);
+            let speeds = [0, 1, 2].map(|x| [3, 8, 13, 31][dice(3, at(x, 0), 4) as usize]);
+            let mixed = seed >= 40 && speeds.windows(2).any(|pair| pair[0] != pair[1]);
             let (mut put, mut gone) = (0, 0);
             let mut paths = BTreeMap::<u32, Vec<TilePos>>::new();
             let mut copy = belts.clone();
@@ -2350,13 +2870,16 @@ mod tests {
                     copy = ron::from_str(&ron::to_string(&belts).unwrap()).unwrap();
                 }
                 let before = spots(&belts, 1.0);
-                belts.step(speed, |pos, _, _| {
+                belts.step(&speeds, |pos, _, _| {
                     let takes = dice(4, pos, 3) > 0;
                     gone += usize::from(takes);
                     takes
                 });
-                copy.step(speed, |pos, _, _| dice(4, pos, 3) > 0);
+                copy.step(&speeds, |pos, _, _| dice(4, pos, 3) > 0);
                 assert_eq!(copy, belts, "{seed} {tick}");
+                if mixed {
+                    in_a_row(&belts, &from);
+                }
                 let now = spots(&belts, 0.0);
                 assert_eq!(now.len() + gone, put as usize, "{seed} {tick}");
                 for (item, (pos, spot)) in now {
