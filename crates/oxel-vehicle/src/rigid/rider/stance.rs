@@ -375,7 +375,11 @@ impl Landing {
             0.
         };
         let total = heel + area(fore);
-        (total > 0.).then(|| (fore, heel / total))
+        if total > 0. {
+            Some((fore, heel / total))
+        } else {
+            None
+        }
     }
 
     fn half(&self, part: Part, r: &Rider) -> Vec3 {
