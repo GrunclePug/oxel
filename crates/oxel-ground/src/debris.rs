@@ -617,7 +617,48 @@ fn footprint_state(
     map.height_state(lo, hi)
 }
 
-/// Centre bed height and exact hard-ground resting centre height for a rotated piece.
+/// Maximum `h_v - y_tri` over all drawn triangles whose XZ projection covers grid vertex `(pu, pv)`.
+fn support_at_grid_vertex(
+    pu: f64,
+    pv: f64,
+    h_v: f64,
+    uv_y: &[[f64; 3]; 42],
+    faces: &[[u8; 3]; 80],
+) -> f64 {
+    let mut best = f64::NEG_INFINITY;
+    for &[ia, ib, ic] in faces {
+        let [au, av, ay] = uv_y[ia as usize];
+        let [bu, bv, by] = uv_y[ib as usize];
+        let [cu, cv, cy] = uv_y[ic as usize];
+        if pu < au.min(bu).min(cu)
+            || pu > au.max(bu).max(cu)
+            || pv < av.min(bv).min(cv)
+            || pv > av.max(bv).max(cv)
+        {
+            continue;
+        }
+        let det = (bu - au) * (cv - av) - (cu - au) * (bv - av);
+        if det.abs() <= 1e-12 {
+            continue;
+        }
+        let w1 = ((pu - au) * (cv - av) - (cu - au) * (pv - av)) / det;
+        let w2 = ((bu - au) * (pv - av) - (pu - au) * (bv - av)) / det;
+        let w0 = 1. - w1 - w2;
+        if w0 >= -1e-9 && w1 >= -1e-9 && w2 >= -1e-9 {
+            best = best.max(h_v - (w0 * ay + w1 * by + w2 * cy));
+        }
+    }
+    best
+}
+
+/// Centre bed height and exact hard-ground resting centre height for a rotated drawn mesh.
+///
+/// On level or planar terrain stencils (including across cell and tile seams) the maximum
+/// penetration over the entire drawn mesh occurs at one of the 42 corners, so edge and
+/// triangle checks are skipped. On non-coplanar stencils (ridges, valleys, peaks, twisted
+/// bilinear quads) this evaluates the exact maximum over vertices, mesh-edge crossings of
+/// cell-centre grid lines, concave twisted-quad edge arches, and grid vertices lying under
+/// drawn triangles.
 fn support_height(
     map: &Atlas,
     p: Location,
@@ -627,6 +668,17 @@ fn support_height(
     let (base, ix_min, ix_max, iz_min, iz_max) = footprint_quads(p, footprint);
     let nx = (ix_max - ix_min + 2) as usize;
     let nz = (iz_max - iz_min + 2) as usize;
+    let u0 = base.local[0] / crate::CELL;
+    let v0 = base.local[2] / crate::CELL;
+    let uv_y: [[f64; 3]; 42] = std::array::from_fn(|i| {
+        let c = corners[i];
+        [
+            u0 + f64::from(c.x) / crate::CELL,
+            v0 + f64::from(c.z) / crate::CELL,
+            f64::from(c.y),
+        ]
+    });
+    let mesh = crate::stone::fine_mesh();
     if nx <= 4 && nz <= 4 {
         let mut grid = [0_f64; 16];
         for kz in 0..nz {
@@ -636,38 +688,172 @@ fn support_height(
                 grid[kz * nx + kx] = map.read([cx, cz], |c| c.env.water.bed);
             }
         }
-        let sample_grid = |u: f64, v: f64| {
-            let gx = u / crate::CELL;
-            let gz = v / crate::CELL;
-            let ix = gx.floor() as i128;
-            let iz = gz.floor() as i128;
-            let fx = gx - ix as f64;
-            let fz = gz - iz as f64;
-            let kx = (ix - ix_min).clamp(0, (nx - 2) as i128) as usize;
-            let kz = (iz - iz_min).clamp(0, (nz - 2) as i128) as usize;
-            let row0 = kz * nx + kx;
+        let sample_uv = |u: f64, v: f64| {
+            let kx = (u.floor() as i128 - ix_min).clamp(0, (nx - 2) as i128);
+            let kz = (v.floor() as i128 - iz_min).clamp(0, (nz - 2) as i128);
+            let fx = (u - (ix_min + kx) as f64).clamp(0., 1.);
+            let fz = (v - (iz_min + kz) as f64).clamp(0., 1.);
+            let row0 = kz as usize * nx + kx as usize;
             let row1 = row0 + nx;
             (1. - fx) * (1. - fz) * grid[row0]
                 + fx * (1. - fz) * grid[row0 + 1]
                 + (1. - fx) * fz * grid[row1]
                 + fx * fz * grid[row1 + 1]
         };
-        let bed = sample_grid(base.local[0], base.local[2]);
+        let bed = sample_uv(u0, v0);
         let mut support = f64::NEG_INFINITY;
-        for &c in corners {
-            let h = sample_grid(
-                base.local[0] + f64::from(c.x),
-                base.local[2] + f64::from(c.z),
-            );
-            support = support.max(h - f64::from(c.y));
+        for &[u, v, y] in &uv_y {
+            support = support.max(sample_uv(u, v) - y);
+        }
+        // Fast path: any coplanar stencil (flat or planar slope) attains its maximum at a corner.
+        let (h00, dx, dz) = (grid[0], grid[1] - grid[0], grid[nx] - grid[0]);
+        let mut planar = true;
+        'plane: for kz in 0..nz {
+            for kx in 0..nx {
+                if (grid[kz * nx + kx] - (h00 + dx * kx as f64 + dz * kz as f64)).abs() > 1e-12 {
+                    planar = false;
+                    break 'plane;
+                }
+            }
+        }
+        if planar {
+            return (bed, support);
+        }
+        let mut twisted = false;
+        'twist: for kz in 0..(nz - 1) {
+            for kx in 0..(nx - 1) {
+                let r0 = kz * nx + kx;
+                let r1 = r0 + nx;
+                if (grid[r0] - grid[r0 + 1] - grid[r1] + grid[r1 + 1]).abs() > 1e-12 {
+                    twisted = true;
+                    break 'twist;
+                }
+            }
+        }
+        // Drawn mesh edges crossing cell-centre grid lines and concave twisted-quad arches.
+        for &[ia, ib] in &mesh.edges {
+            let [ua, va, ya] = uv_y[ia as usize];
+            let [ub, vb, yb] = uv_y[ib as usize];
+            let (du, dv, dy) = (ub - ua, vb - va, yb - ya);
+            let mut ts = [0., 1., 0., 0., 0., 0.];
+            let mut n_ts = 2_usize;
+            for kx in (ix_min + 1)..=ix_max {
+                let line = kx as f64;
+                if (ua - line) * (ub - line) < 0. {
+                    let t = (line - ua) / du;
+                    support = support.max(sample_uv(line, va + t * dv) - (ya + t * dy));
+                    if twisted && n_ts < ts.len() {
+                        ts[n_ts] = t;
+                        n_ts += 1;
+                    }
+                }
+            }
+            for kz in (iz_min + 1)..=iz_max {
+                let line = kz as f64;
+                if (va - line) * (vb - line) < 0. {
+                    let t = (line - va) / dv;
+                    support = support.max(sample_uv(ua + t * du, line) - (ya + t * dy));
+                    if twisted && n_ts < ts.len() {
+                        ts[n_ts] = t;
+                        n_ts += 1;
+                    }
+                }
+            }
+            if twisted && du.abs() > 1e-12 && dv.abs() > 1e-12 {
+                for i in 1..n_ts {
+                    let key = ts[i];
+                    let mut j = i;
+                    while j > 0 && ts[j - 1] > key {
+                        ts[j] = ts[j - 1];
+                        j -= 1;
+                    }
+                    ts[j] = key;
+                }
+                for w in ts[..n_ts].windows(2) {
+                    let (t0, t1) = (w[0], w[1]);
+                    let dt_seg = t1 - t0;
+                    if dt_seg <= 1e-12 {
+                        continue;
+                    }
+                    let tm = 0.5 * (t0 + t1);
+                    let kx = ((ua + tm * du).floor() as i128 - ix_min).clamp(0, (nx - 2) as i128)
+                        as usize;
+                    let kz = ((va + tm * dv).floor() as i128 - iz_min).clamp(0, (nz - 2) as i128)
+                        as usize;
+                    let r0 = kz * nx + kx;
+                    let r1 = r0 + nx;
+                    let twist = grid[r0] - grid[r0 + 1] - grid[r1] + grid[r1 + 1];
+                    let a = twist * du * dv * dt_seg * dt_seg;
+                    if a < -1e-12 {
+                        let p0 = sample_uv(ua + t0 * du, va + t0 * dv) - (ya + t0 * dy);
+                        let p1 = sample_uv(ua + t1 * du, va + t1 * dv) - (ya + t1 * dy);
+                        let s_star = 0.5 - (p1 - p0) / (2. * a);
+                        if (0. ..1.).contains(&s_star) {
+                            let t_star = t0 + s_star * dt_seg;
+                            support = support.max(
+                                sample_uv(ua + t_star * du, va + t_star * dv) - (ya + t_star * dy),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // Cell-centre grid vertices strictly inside the footprint under any drawn triangle.
+        for gx in (ix_min + 1)..=ix_max {
+            for gz in (iz_min + 1)..=iz_max {
+                let h_v = grid[(gz - iz_min) as usize * nx + (gx - ix_min) as usize];
+                support = support.max(support_at_grid_vertex(
+                    gx as f64,
+                    gz as f64,
+                    h_v,
+                    &uv_y,
+                    &mesh.faces,
+                ));
+            }
         }
         return (bed, support);
     }
+    // Giant-piece fallback (> 3 cells wide): query map.height on vertices, edge crossings, and grid peaks.
     let bed = map.height(p);
     let mut support = f64::NEG_INFINITY;
     for &c in corners {
         let h = map.height(p.translated([f64::from(c.x), 0., f64::from(c.z)]));
         support = support.max(h - f64::from(c.y));
+    }
+    for &[ia, ib] in &mesh.edges {
+        let [ua, va, ya] = uv_y[ia as usize];
+        let [ub, vb, yb] = uv_y[ib as usize];
+        let (du, dv, dy) = (ub - ua, vb - va, yb - ya);
+        for kx in (ix_min + 1)..=ix_max {
+            let line = kx as f64;
+            if (ua - line) * (ub - line) < 0. {
+                let t = (line - ua) / du;
+                let dx = (line - u0) * crate::CELL;
+                let dz = (va + t * dv - v0) * crate::CELL;
+                support = support.max(map.height(p.translated([dx, 0., dz])) - (ya + t * dy));
+            }
+        }
+        for kz in (iz_min + 1)..=iz_max {
+            let line = kz as f64;
+            if (va - line) * (vb - line) < 0. {
+                let t = (line - va) / dv;
+                let dx = (ua + t * du - u0) * crate::CELL;
+                let dz = (line - v0) * crate::CELL;
+                support = support.max(map.height(p.translated([dx, 0., dz])) - (ya + t * dy));
+            }
+        }
+    }
+    for gx in (ix_min + 1)..=ix_max {
+        for gz in (iz_min + 1)..=iz_max {
+            let h_v = map.read([base.cell[0] + gx, base.cell[1] + gz], |c| c.env.water.bed);
+            support = support.max(support_at_grid_vertex(
+                gx as f64,
+                gz as f64,
+                h_v,
+                &uv_y,
+                &mesh.faces,
+            ));
+        }
     }
     (bed, support)
 }
