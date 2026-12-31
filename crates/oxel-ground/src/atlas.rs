@@ -2878,11 +2878,7 @@ impl Atlas {
         } else {
             [1., 0., 0., 0.]
         };
-        q.snow_density = if q.snow > 0. {
-            1000. * q.snow_swe / q.snow
-        } else {
-            150.
-        };
+        q.snow_density = Self::snow_density(q.snow, q.snow_swe);
         q.liquid = liquid;
         if liquid > 0. {
             q.flow = [mx / liquid, mz / liquid];
@@ -2912,6 +2908,14 @@ impl Atlas {
         dz[2] += pitch;
         q.label_normal = unit_or(cross(dz, dx), q.normal);
         q
+    }
+    /// Effective snowpack bulk density (kg/m³), falling back to fresh powder density when dry.
+    fn snow_density(snow: f64, snow_swe: f64) -> f64 {
+        if snow > 0. {
+            1000. * snow_swe / snow
+        } else {
+            150.
+        }
     }
     /// Lightweight surface sample for vehicle contact queries, bit-exact to
     /// [`Self::sample`] for all fields of [`oxel_systems::ground::Surface`].
@@ -2967,11 +2971,7 @@ impl Atlas {
                 ..Default::default()
             }
             .dominant();
-            let snow_density = if snow > 0. {
-                1000. * snow_swe / snow
-            } else {
-                150.
-            };
+            let snow_density = Self::snow_density(snow, snow_swe);
             let flow = if liquid > 0. {
                 [mx / liquid, mz / liquid]
             } else {

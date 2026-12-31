@@ -29,8 +29,21 @@ const CELL_UM: i128 = 140_625;
 const TILE_UM: i128 = CELL_UM * SIDE as i128;
 /// Maximum vehicles collected into one contiguous batch.
 const MAX_BATCH: usize = 32;
-/// Maximum acceleration bound (m/s^2) used to pad a vehicle's motion envelope over `dt`.
-const MAX_ACCEL_MPS2: f64 = 25.;
+
+oxel_systems::params! {
+    /// Motion and eligibility envelope bounds used to size concurrent guest vehicle slices over `dt`.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) struct WaveEnvelope {
+        /// Maximum acceleration bound (m/s^2) used to pad a vehicle's motion envelope over `dt`.
+        pub max_accel_mps2: f64 = 25., "wave motion acceleration bound" [5.0..=100.0, "m/s²", 1.0];
+        /// Snow depth (m) above which a tile is treated as snowy and excluded from dry wave slices,
+        /// matching the 4 mm snow-cover threshold in `jets.rs` and `debris/roost.rs`.
+        pub snow_cover_m: f64 = 0.004, "wave snow cover threshold" [0.0005..=0.05, "m", 0.0005];
+        /// Half-width (m) of a rigid chassis contact patch (half of the 0.16 m chassis contact
+        /// width in `oxel-vehicle`), added to soil-shove shoulder reach when a body point can hit ground.
+        pub chassis_half_width_m: f64 = 0.08, "wave chassis contact half-width" [0.01..=0.5, "m", 0.01];
+    }
+}
 
 /// World XZ rectangle in exact integer micrometres.
 #[derive(Clone, Copy, Debug)]
@@ -344,10 +357,11 @@ impl Road for ProbingRoad<'_> {
 }
 
 fn tile_has_snow(t: &Patch) -> bool {
+    let snow_cover_m = WaveEnvelope::default().snow_cover_m;
     t.snow_active
         || t.data
             .iter()
-            .any(|c| c.env.snow_depth > 0.004 || c.env.snow_swe > 0.)
+            .any(|c| c.env.snow_depth > snow_cover_m || c.env.snow_swe > 0.)
 }
 
 fn gravity_at(bed: &Coupling, at: Location) -> f64 {
@@ -493,8 +507,10 @@ fn compute_bounds(
     let vx = vehicle.velocity[0].abs();
     let vz = vehicle.velocity[2].abs();
     let omega = norm(vehicle.angular_velocity);
-    let travel_x = vx * dt + 0.5 * MAX_ACCEL_MPS2 * dt * dt;
-    let travel_z = vz * dt + 0.5 * MAX_ACCEL_MPS2 * dt * dt;
+    let env = WaveEnvelope::default();
+    let max_accel = env.max_accel_mps2;
+    let travel_x = vx * dt + 0.5 * max_accel * dt * dt;
+    let travel_z = vz * dt + 0.5 * max_accel * dt * dt;
 
     let holders = ctx.holders(bed);
 
@@ -577,9 +593,9 @@ fn compute_bounds(
                 return None;
             }
             let p_y = vehicle.position[1] + world[1];
-            let fall_y = (vy * dt + spin_pad) + 0.5 * MAX_ACCEL_MPS2 * dt * dt + 0.25;
+            let fall_y = (vy * dt + spin_pad) + 0.5 * max_accel * dt * dt + 0.25;
             if p_y <= bed.map.height(p_at) + fall_y {
-                let pad = 0.08 + shoulder + spin_pad + CELL;
+                let pad = env.chassis_half_width_m + shoulder + spin_pad + CELL;
                 if !write_box.include_xz(p_at, pad + travel_x, pad + travel_z) {
                     return None;
                 }
