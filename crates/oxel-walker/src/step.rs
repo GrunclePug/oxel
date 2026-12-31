@@ -1990,7 +1990,11 @@ impl Person {
         let mut velocity = scale(delta, 1. / h);
         velocity[0] -= blend(before.flow[0], after.flow[0]);
         if hi > lo {
-            velocity[1] -= (after.top - before.top) / ((hi - lo) * h);
+            // A slope of the water adds to the way down. What is steeper than
+            // one in one is a front that they walk into, and counts as that.
+            let wet = hi - lo;
+            let run = wet * delta[0].hypot(delta[2]);
+            velocity[1] -= (after.top - before.top).clamp(-run, run) / (wet * h);
         }
         velocity[2] -= blend(before.flow[1], after.flow[1]);
         let area = boot_area(velocity);

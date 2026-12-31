@@ -833,7 +833,9 @@ impl<const W: usize> Patch<W> {
                     wheel: v.first.checked_add(v.wheels.len() + 4),
                     point: sub(point, scale(hit.n, sinkage)),
                     sinkage: sinkage + (hit.bed.height - point[1]).max(0.),
-                    slip_speed: hub,
+                    // The mean over the step, as below: it can stop inside it.
+                    slip_speed: 0.5 * (hub0 + hub),
+                    lateral_speed: 0.5 * (v0 + side),
                     ..contact
                 };
                 return g.apply_shape(contact, &Underside::block(length, self.width));

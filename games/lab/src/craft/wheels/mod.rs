@@ -248,7 +248,7 @@ impl Craft for Rolls {
         let turn = glam::DQuat::from_array(pose.turn);
         let shift = |from| (glam::DVec3::from(pose.at.relative_to(from)) + velocity * age) * amount;
         let delta = shift(self.at());
-        self.with.translate(delta.to_array());
+        self.with.follow_to(delta.to_array());
         self.with.velocity = glam::DVec3::from(self.with.velocity)
             .lerp(velocity, amount)
             .to_array();
@@ -290,7 +290,7 @@ impl Craft for Rolls {
         }
         if !std::mem::replace(&mut self.settled, true) && !self.manned {
             self.with.power.stop();
-            self.with.side_stand(true);
+            self.with.rest_on_stand();
         }
         // Whoever gets out pulls the brake.
         self.controls = match helm {

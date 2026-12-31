@@ -40,7 +40,8 @@ fn check(v: &Vehicle) -> io::Result<()> {
         || !v.power.fuel_kg.is_finite()
         || v.power.fuel_kg < 0.
         || !valid_coat(&v.body_coat)
-        || v.first.checked_add(n).is_none()
+        // The boots, the frame and the stand come after the wheels.
+        || v.first.checked_add(n + 4).is_none()
         || v.power.gears != v.build.gears
         || v.power.gears.ratios.is_empty()
         || !(-1..=v.power.gears.ratios.len() as i32).contains(&v.power.drive.gear)

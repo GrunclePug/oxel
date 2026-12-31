@@ -8,9 +8,12 @@ pub(in crate::rigid) struct Approach {
     through: f64,
 }
 
+/// Longest time that they stay up on the pegs for one ledge, s.
+const LONGEST: f64 = 2.;
+
 impl Approach {
     pub(super) fn valid(&self) -> bool {
-        (-1. ..=1.).contains(&self.next) && (0. ..=2.).contains(&self.through)
+        (-1. ..=1.).contains(&self.next) && (0. ..=LONGEST).contains(&self.through)
     }
 }
 
@@ -52,7 +55,7 @@ impl Vehicle {
                 let from = front.point[1];
                 let rough = (y + from - 2. * half).abs() > 0.065;
                 if near || rough {
-                    state.through = (far + base) / speed + 0.09;
+                    state.through = ((far + base) / speed + 0.09).min(LONGEST);
                 }
             }
         }

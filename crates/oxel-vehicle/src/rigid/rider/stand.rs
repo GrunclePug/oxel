@@ -22,21 +22,35 @@ impl Vehicle {
     }
 
     /// The rider can let go once stopped, tipping onto the locked stand. A bike lying
-    /// on the frame cannot be parked on its stand.
+    /// on the frame cannot be parked on its stand, nor one that has stopped on a bank too
+    /// steep for it: that one falls when they step off.
     pub fn can_dismount(&self) -> bool {
         self.stance
             .as_deref()
             .is_none_or(|s| s.stand.out == 1. && self.speed() < 0.08 && s.over_stand(self.lean()))
             || self.fallen
-            || (self.chassis_grounded && self.up()[1] < 0.9)
+            || (!self.is_level() && (self.chassis_grounded || self.speed() < 0.08))
+    }
+
+    /// Whether the stand can hold it the way it is.
+    fn is_level(&self) -> bool {
+        self.up()[1] > 0.9
     }
 
     /// Put the stand down before getting out of the saddle. This cannot
     /// raise a dropped bike, or put a foot under one that is moving.
     pub fn side_stand(&mut self, down: bool) {
-        let may_lower = !self.fallen && self.up()[1] > 0.9 && self.speed() < 1.;
+        let may_lower = !self.fallen && self.is_level() && self.speed() < 1.;
         if let Some(s) = self.stance.as_deref_mut() {
             s.stand.down = down && may_lower;
+        }
+    }
+
+    /// It has been standing here for some time: the stand is down and needs no stroke.
+    pub fn rest_on_stand(&mut self) {
+        self.side_stand(true);
+        if let Some(s) = self.stance.as_deref_mut() {
+            s.stand.out = f64::from(u8::from(s.stand.down));
         }
     }
 

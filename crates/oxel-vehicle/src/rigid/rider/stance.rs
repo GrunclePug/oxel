@@ -594,11 +594,6 @@ impl Vehicle {
             stance.side = 1.;
         }
         stance.move_feet(&r, speed, 0., backs, dt);
-        if backs {
-            // Translating the observer's copy has already shifted the
-            // stored footprints. Leave a planted sole behind on the bed.
-            stance.steps.translate(scale(self.velocity, -dt));
-        }
         let stride = stance.stride(&r, if backs { -1. } else { 0. }, speed, dt);
         for (foot, side) in SIDES.into_iter().enumerate() {
             if self.feet()[foot] == 0. {
@@ -611,6 +606,17 @@ impl Vehicle {
             } else {
                 self.feels.soles[foot] = None;
             }
+        }
+    }
+
+    /// Bring an observer's copy to where the host has it. A planted sole
+    /// stays behind on the bed, unless the whole machine has been moved.
+    pub fn follow_to(&mut self, offset: Vec3) {
+        self.translate(offset);
+        if let (Some(s), Some(r)) = (self.stance.as_deref_mut(), &self.build.rider)
+            && norm(offset) < r.stride
+        {
+            s.steps.translate(scale(offset, -1.));
         }
     }
 
@@ -647,6 +653,9 @@ impl Vehicle {
         let speed = self.velocity[0].hypot(self.velocity[2]);
         let walks = self.feels.walks;
         let [lean, falling] = self.lean();
+        if let Some(stance) = self.stance.as_deref_mut() {
+            stance.loaded = [0.; 2];
+        }
         if self.fallen
             || self.feels.down > 0.
             || lean.abs() > r.falls
@@ -663,7 +672,6 @@ impl Vehicle {
         };
         let loses = speed < r.stands && (lean_ahead - stance.level) * stance.side < -r.leans_on;
         stance.move_feet(r, speed, tips, walking || loses, dt);
-        stance.loaded = [0.; 2];
         let direction = if gas < 0. { -1. } else { 1. };
         let stepping = walks > 0.05 && speed < r.stands && gas.abs() > 0.;
         let stride = stance.stride(r, if stepping { direction } else { 0. }, speed, dt);

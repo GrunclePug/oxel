@@ -135,16 +135,15 @@ impl Vehicle {
         let (front, rear) = (&self.wheels[0], &self.wheels[self.wheels.len() - 1]);
         if input.engine_off {
             // Only a walker within reach can turn the fork or squeeze
-            // the brake. Otherwise let go wherever the fork was left.
-            let (angle, brake) = self
-                .stance
-                .as_deref()
-                .and_then(|s| s.bars)
-                .unwrap_or((front.steer, input.brake && self.stand_shoe().is_some()));
+            // the brake. Otherwise let go wherever the fork was left. Whoever
+            // parks leaves it in gear, which holds the rear wheel alone.
+            let bars = self.stance.as_deref().and_then(|s| s.bars);
+            let (angle, brake) = bars.unwrap_or((front.steer, false));
             return Hands {
                 controls: Controls {
                     throttle: 0.,
                     brake,
+                    handbrake: bars.is_none() && self.stand_shoe().is_some(),
                     ..input
                 },
                 angle,
