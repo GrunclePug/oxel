@@ -282,26 +282,15 @@ fn road(track: &Track, y: f64, d: Drift, w: &Way, under: Deposit, wet: f64) -> (
         (0.43 + 0.30 * w.wheels + 0.25 * d.bar - 0.24 * d.lens - 0.21 * sort).clamp(0.04, 0.96);
     let bare = w.bare();
     let ditch = w.there * w.ditch * (1. - w.road);
-    // Let shoulder gravel spill raggedly 0.45–2.10 m past the road edge onto the bank.
-    let stray = (0.5 + 0.42 * d.bar + 0.34 * d.lens + 0.18 * d.ripple).clamp(0., 1.);
-    let reach = 0.45 + 1.65 * stray;
-    let edge_t = w.there * w.graded * (1. - smooth(0., reach, w.edge.max(0.)));
-    let spill = 0.5 * (edge_t + edge_t * edge_t) * (1. - bare);
-    let share = bare.max(0.85 * ditch).max(0.85 * spill);
-    let road_mix = blend(
-        blend(
-            blend(gravel, loose_sand(sort), sand),
-            alluvial(sort),
-            ditch * (1. - 0.7 * spill),
-        ),
-        under.mix,
-        // Wheels sweep their own paths clean, and what they drag along ends up beside.
-        track.soiled * (1. - w.wheels),
-    );
     let laid = Deposit {
-        y: y + 0.6 * form * bare.max(0.85 * ditch),
+        y: y + 0.6 * form,
         depth: 0.48 + 0.15 * d.bar + 0.07 * d.lens,
-        mix: blend(road_mix, gravel, 0.55 * spill),
+        mix: blend(
+            blend(blend(gravel, loose_sand(sort), sand), alluvial(sort), ditch),
+            under.mix,
+            // Wheels sweep their own paths clean, and what they drag along ends up beside.
+            track.soiled * (1. - w.wheels),
+        ),
         pack: (0.27 + 0.19 * w.wheels + 0.11 * sort + 0.06 * d.fines)
             * (1. - 0.6 * ditch)
             * (1. - 0.52 * wet),
@@ -309,11 +298,11 @@ fn road(track: &Track, y: f64, d: Drift, w: &Way, under: Deposit, wet: f64) -> (
             + 0.30 * ditch
             + 0.56 * wet)
             .clamp(0.025, 1.),
-        snow: under.snow * (1. - bare),
+        snow: under.snow * ditch,
         substrate: [0.5 + 0.32 * d.bar, 0.3],
         ..under
     };
-    (laid, share)
+    (laid, bare.max(0.85 * ditch))
 }
 
 // The proof reach is held behind a gravel control sill. A single horizontal

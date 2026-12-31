@@ -75,10 +75,10 @@
    2 crates/oxel-coat/src/splash.rs
   27 crates/oxel-coat/src/surface.rs
    2 crates/oxel-coat/src/touch.rs
- 259 crates/oxel-divide/src/alluvium.rs
+ 250 crates/oxel-divide/src/alluvium.rs
   16 crates/oxel-divide/src/cascades.rs
    3 crates/oxel-divide/src/lattice.rs
- 107 crates/oxel-divide/src/lib.rs
+ 103 crates/oxel-divide/src/lib.rs
    7 crates/oxel-divide/src/season.rs
  178 crates/oxel-divide/src/surface.rs
   36 crates/oxel-divide/src/survey.rs
@@ -511,7 +511,7 @@
   41 games/lab/src/maps/firs.rs
  215 games/lab/src/maps/grounds.rs
   69 games/lab/src/maps/grounds/contact.rs
- 385 games/lab/src/maps/lake.rs
+ 380 games/lab/src/maps/lake.rs
  132 games/lab/src/maps/lakeside.rs
  147 games/lab/src/maps/mod.rs
  232 games/lab/src/maps/playground.rs

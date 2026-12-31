@@ -104,7 +104,7 @@ pub struct Way {
     pub ditch: f64,
     /// Share of anything of it.
     pub there: f64,
-    pub graded: f64,
+    graded: f64,
     grade: f64,
     middle: f64,
 }

@@ -612,30 +612,36 @@ mod tests {
         }
     }
 
+    /// Decorative loose gravel stones remain graded and active along Divide's road shoulders
+    /// even after restoring exact legacy generated soil beneath saves.
     #[test]
-    fn divide_road_spills_gravel_raggedly() {
-        // 0.8 m outside the graded track edge (~2.7 m from centre), gravel share varies
-        // irregularly along the road rather than cutting off along a straight line.
-        let (mut lo, mut hi) = (1.0_f64, 0.0_f64);
-        for k in -40..40 {
-            let z = f64::from(k);
-            if (10.0..23.0).contains(&z) {
-                continue;
-            }
-            let Some([mid, _]) = LAND.track_at(z) else {
-                continue;
-            };
-            let col = LAND.column(cell([mid + 2.75, z]));
-            let sum: f64 = col.soil.iter().sum();
-            if sum > 0.05 {
-                let g = col.soil[0] / sum;
-                lo = lo.min(g);
-                hi = hi.max(g);
+    fn divide_road_shoulder_strews_graded_stones() {
+        use oxel_plants::floor::{Kind, Lay, lay};
+
+        let is_stone = |k: Kind| matches!(k, Kind::StoneA | Kind::StoneB | Kind::StoneC);
+        let ask = Lay {
+            seed: oxel_plants::woods::SEED,
+            site: &PLAN.site,
+            stems: &[],
+            season: Season::Summer,
+            keep: &|k| if is_stone(k) { 1. } else { 0. },
+        };
+        let mut small = 0usize;
+        let mut large = 0usize;
+        for tile in [[-1, -2], [0, -2], [0, -1], [0, 0]] {
+            for p in lay(tile, &ask) {
+                if is_stone(Kind::ALL[usize::from(p.looks[0])]) {
+                    if p.looks[2] <= 22 {
+                        small += 1;
+                    } else if p.looks[2] >= 28 {
+                        large += 1;
+                    }
+                }
             }
         }
         assert!(
-            hi - lo > 0.12,
-            "Divide road edge gravel should vary raggedly (lo={lo:.3}, hi={hi:.3})"
+            small > large && large > 10,
+            "expected graded loose stones on Divide road tiles (small={small}, large={large})"
         );
     }
 }

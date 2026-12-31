@@ -424,9 +424,8 @@ pub fn column(at: [f64; 2]) -> Column {
             asphalt = paved(lane.max(circle).max((YARD[0] - x.abs()).min(z - YARD[1])));
         }
         sand *= 1. - ramp * (1. - smooth(-1., 3., z));
-        let stray = 1.8 * hills(at, 5.2, 73) + 0.8 * bumps(at, 1.9, 74);
-        let outer = (ROAD + 2.4 + stray).clamp(ROAD + 1.0, ROAD + 4.2);
-        gravel = gravel.max(ramp * (1. - smooth(ROAD + 0.25, outer, side)) * smooth(1., -1., z));
+        gravel =
+            gravel.max(ramp * (1. - smooth(ROAD + 0.5, ROAD + 2.5, side)) * smooth(1., -1., z));
     }
     for (k, middle) in [MEADOW, PAD].into_iter().enumerate() {
         let r = (x - middle[0]).hypot(z - middle[1]);
@@ -858,5 +857,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Regenerated Lake road shoulders must stay bit-exact (`6fe48bd4d^1` / `c09c1535e`)
+    /// so existing Lake saves never disagree with regenerated sites.
+    #[test]
+    fn lake_road_shoulder_preserves_legacy_ground() {
+        let mut h = 0xcbf2_9ce4_8422_2325_u64;
+        let mut mix_bits = |v: f64| {
+            h ^= v.to_bits();
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        for z in [-35., -45., -60., -90., -120.] {
+            let [mid, turn] = bends(z);
+            let scale = turn.hypot(1.);
+            for side in [ROAD + 0.35, ROAD + 1.2, ROAD + 2.0, ROAD + 2.6, ROAD + 3.4] {
+                let c = column([mid + side * scale, z]);
+                mix_bits(c.height);
+                for m in c.soil {
+                    mix_bits(m);
+                }
+                mix_bits(c.compaction);
+                mix_bits(c.moisture);
+                mix_bits(c.asphalt);
+            }
+        }
+        assert_eq!(
+            h, 0xf059_477f_0ac4_f2f7,
+            "lake road shoulder legacy ground hash diverged"
+        );
     }
 }

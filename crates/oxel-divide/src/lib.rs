@@ -300,9 +300,8 @@ impl Divide {
                     let crumbled = ramp.crumbled * (small + self.wander(c, 1, 0x2f55));
                     let out = (ax - side).max(ends) + crumbled;
                     asphalt = 1. - smooth(-0.5 * CELL, 0.5 * CELL, out);
-                    // Beside it lies the gravel it was laid on, spilling raggedly onto the dirt.
-                    let verge_reach = (ramp.verge + 0.85 * wide + 0.55 * small).max(0.8);
-                    let verge = (1. - smooth(0.4, verge_reach, out)) * (1. - asphalt);
+                    // Beside it lies the gravel it was laid on.
+                    let verge = (1. - smooth(0.5, ramp.verge, out)) * (1. - asphalt);
                     let gravel = [ramp.stones, 0.25, 0.12, 0.01];
                     for i in 0..4 {
                         mix4[i] = mix(mix4[i], gravel[i], verge);
