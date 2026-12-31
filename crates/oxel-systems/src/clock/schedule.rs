@@ -159,6 +159,8 @@ pub(super) struct Playhead {
     now: f64,
     /// Usual time between two frames.
     pub frame: f64,
+    /// Last observed frame interval, including a possible display stall.
+    frame_gap: f64,
     delay: f64,
     /// Longest delay that a tick needed, by the slot of time in which it was
     /// ready, and the newest of these.
@@ -183,6 +185,7 @@ impl Playhead {
             motion_rate: 1.,
             now,
             frame: 1. / 60.,
+            frame_gap: 1. / 60.,
             delay: tick,
             needs: [0.; SLOTS],
             slot: 0,
@@ -223,6 +226,7 @@ impl Playhead {
             return;
         }
         self.frame *= speed / self.speed;
+        self.frame_gap *= speed / self.speed;
         self.needs = [0.; SLOTS];
         self.motion_rate = 1.;
         (self.speed, self.since, self.turns) = (speed, now, true);
@@ -258,12 +262,25 @@ impl Playhead {
     /// Sample the reconstructed clock in seconds of simulation. Published
     /// ticks can cover different fractions of their scheduled wall slots.
     pub fn sample(&mut self, now: f64, stamp: f64, latest: f64, rate: f64) -> f64 {
-        let dt = (now - self.now).max(0.);
+        let elapsed = (now - self.now).max(0.);
+        let stalled =
+            self.reserve_floor > 0. && elapsed > 2.5 * self.frame && elapsed > 1.5 * self.frame_gap;
+        if elapsed > 0. {
+            self.frame_gap = elapsed;
+        }
+        let dt = if stalled { self.frame } else { elapsed };
         if stamp >= self.since {
             self.motion_rate += (rate - self.motion_rate) * -(-dt / (0.25 * self.speed)).exp_m1();
         }
         let turning = now - self.since < self.speed;
-        let shown = self.advance(now, stamp);
+        let before = self.shown;
+        let mut shown = self.advance(now, stamp);
+        if stalled {
+            // Rebase wall time while spending only one frame of motion.
+            // The cadence estimate still sees the recorded interval.
+            shown = (now - self.target_delay()).min(stamp).max(before);
+            self.shown = shown;
+        }
         let goal = if turning {
             (now - self.target_delay()).min(stamp)
         } else {
@@ -273,7 +290,9 @@ impl Playhead {
         let step = dt * self.motion_rate;
         let predicted = self.motion + step;
         let correction = (target - predicted) * -(-dt / (0.3 * self.speed)).exp_m1();
-        let next = if dt > FORGET * self.speed {
+        let next = if stalled {
+            predicted
+        } else if dt > FORGET * self.speed {
             target
         } else if turning {
             predicted + correction
@@ -612,6 +631,76 @@ mod tests {
             let tail = &rows[(2. * display) as usize..];
             assert!(tail.windows(2).all(|w| w[1][2] > w[0][2]));
         }
+    }
+
+    #[test]
+    fn the_first_ten_frames_after_a_display_stall_keep_the_driving_reserve() {
+        let mut failures = Vec::new();
+        for display in [60., 144.] {
+            let frame = 1. / display;
+            for stall in [0.05_f64, 0.1, 0.25, 0.5] {
+                let mut head = Playhead::new(0., 0., TICK);
+                head.set_reserve(0.062, 0.030);
+                let (mut stamp, mut latest, mut shown) = (0., 0., 0.);
+                let mut publish = |head: &mut Playhead, until: f64| {
+                    while stamp + TICK <= until + 1e-9 {
+                        stamp += TICK;
+                        latest += TICK;
+                        head.arrived(stamp, TICK, stamp, TICK);
+                    }
+                    (stamp, latest)
+                };
+                for i in 1..=(4. * display) as u32 {
+                    let now = f64::from(i) * frame;
+                    let (stamp, latest) = publish(&mut head, now);
+                    shown = head.sample(now, stamp, latest, 1.);
+                }
+                // The simulation can fill at most 100 ms of new poses
+                // while the display is stalled. Then its wall clock skips
+                // to where it can continue publishing.
+                let (stamp, latest) = publish(&mut head, 4. + stall.min(0.1));
+                let (mut stamp, mut latest) = (stamp, latest);
+                for i in 0..10 {
+                    let now = 4. + stall + f64::from(i) * frame;
+                    if i > 0 && latest + TICK <= 4. + stall.min(0.1) + f64::from(i) * frame + 1e-9 {
+                        latest += TICK;
+                        stamp = now;
+                        head.arrived(stamp, TICK, now, TICK);
+                    }
+                    let next = head.sample(now, stamp, latest, 1.);
+                    let moved = next - shown;
+                    let buffered = latest - next;
+                    if !(0.8 * frame..=1.2 * frame).contains(&moved) || buffered < 2. * TICK {
+                        failures.push((display, stall, i + 1, moved, buffered));
+                    }
+                    shown = next;
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "(Hz, stall, frame, moved, reserve): {failures:?}"
+        );
+    }
+
+    #[test]
+    fn alternating_long_frames_do_not_accumulate_playback_lag() {
+        let mut head = Playhead::new(0., 0., TICK);
+        head.set_reserve(0.062, 0.030);
+        let (mut now, mut stamp, mut shown) = (0., 0., 0.);
+        for i in 0..600 {
+            now += if i % 2 == 0 { TICK } else { 4. * TICK };
+            while stamp + TICK <= now + 1e-9 {
+                stamp += TICK;
+                head.arrived(stamp, TICK, stamp, TICK);
+            }
+            shown = head.sample(now, stamp, stamp, 1.);
+        }
+        assert!(
+            stamp - shown < 0.15,
+            "{:.3} s of lag after {now:.3} s",
+            stamp - shown
+        );
     }
 
     #[test]
