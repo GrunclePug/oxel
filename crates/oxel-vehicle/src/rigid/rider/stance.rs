@@ -135,10 +135,9 @@ impl Stance {
         self.fitted = (size != boot::SOLE).then(|| Arc::new(Soles::new(size)));
     }
 
-    /// The tyres still have to carry the frame towards the stand after
-    /// the hands let go. Account for motion away from the shoe.
+    /// The stand bears, or its shoe finds no ground as far down as the leg can let the bike.
     pub(super) fn over_stand(&self, [lean, rate]: [f64; 2]) -> bool {
-        self.stand.load > 0. || lean - self.level + 0.25 * rate.min(0.) > 0.012
+        self.stand.load > 0. || lean - self.level > 0.9 * self.rest && rate.abs() < 0.05
     }
 
     pub(super) fn stow(&mut self) {
@@ -233,12 +232,15 @@ impl Stance {
         let lift = drop.min(BALL_AHEAD.hypot(ANKLE[1]) - ANKLE[1]);
         let down = (height - (drop - lift).max(0.)) / height.hypot(width);
         let angle = down.clamp(-1., 1.).acos() - width.atan2(height);
-        let rest = if self.stand.down {
-            r.leans_on.max(0.055)
+        // They let it down until the stand bears, which is out before the bike gets there. One
+        // that fell on it from upright went on over it where the ground falls to that side.
+        let (rest, most) = if self.stand.down {
+            let shoe = stand::TOUCHES + s.slope;
+            (shoe.max(r.leans_on), shoe.max(0.25 * r.falls))
         } else {
-            r.leans_on
+            (r.leans_on, 0.25 * r.falls)
         };
-        let ask = angle.max(rest).min(0.25 * r.falls);
+        let ask = angle.max(rest).min(most);
         let holdable = ((1. - 0.25) * r.leg * (x + ask.sin() * falls.high) / falls.weight.max(1.))
             .clamp(0., 1.)
             .asin();
@@ -259,13 +261,21 @@ impl Stance {
         }
     }
 
-    fn move_feet(&mut self, r: &Rider, speed: f64, tips: f64, walking: bool, dt: f64) {
+    fn move_feet(
+        &mut self,
+        r: &Rider,
+        bore: [f64; 2],
+        speed: f64,
+        tips: f64,
+        walking: bool,
+        dt: f64,
+    ) {
         let tip_gate = if self.side == 0. { r.tips } else { 2. * r.tips };
         for (i, side) in SIDES.into_iter().enumerate() {
             let catch = speed < r.dabs && side * tips > tip_gate;
             // A pivot on a loaded foot is possible. Picking it straight
             // up before the other one is down is not.
-            let bears = self.loaded[i] > 10. && speed < r.stands && self.feet[1 - i].out < 0.99;
+            let bears = bore[i] > 10. && speed < r.stands && self.feet[1 - i].out < 0.99;
             let target = if catch || bears || side == self.side || walking {
                 1.
             } else {
@@ -593,7 +603,8 @@ impl Vehicle {
         } else if stance.side == 0. {
             stance.side = 1.;
         }
-        stance.move_feet(&r, speed, 0., backs, dt);
+        let bore = stance.loaded;
+        stance.move_feet(&r, bore, speed, 0., backs, dt);
         let stride = stance.stride(&r, if backs { -1. } else { 0. }, speed, dt);
         for (foot, side) in SIDES.into_iter().enumerate() {
             if self.feet()[foot] == 0. {
@@ -653,9 +664,9 @@ impl Vehicle {
         let speed = self.velocity[0].hypot(self.velocity[2]);
         let walks = self.feels.walks;
         let [lean, falling] = self.lean();
-        if let Some(stance) = self.stance.as_deref_mut() {
-            stance.loaded = [0.; 2];
-        }
+        // What the boots bore in the last step tells which of them may come up now.
+        let stance = self.stance.as_deref_mut();
+        let bore = stance.map_or([0.; 2], |s| std::mem::take(&mut s.loaded));
         if self.fallen
             || self.feels.down > 0.
             || lean.abs() > r.falls
@@ -671,7 +682,7 @@ impl Vehicle {
             return;
         };
         let loses = speed < r.stands && (lean_ahead - stance.level) * stance.side < -r.leans_on;
-        stance.move_feet(r, speed, tips, walking || loses, dt);
+        stance.move_feet(r, bore, speed, tips, walking || loses, dt);
         let direction = if gas < 0. { -1. } else { 1. };
         let stepping = walks > 0.05 && speed < r.stands && gas.abs() > 0.;
         let stride = stance.stride(r, if stepping { direction } else { 0. }, speed, dt);

@@ -4,7 +4,7 @@ use oxel_vehicle::{DrivingHelp, TyreKind};
 
 const RATES: [i32; 3] = [30, 60, 144];
 
-fn rolling(road: &Plain, speed: f64) -> Vehicle {
+fn rolling(road: &impl Road, speed: f64) -> Vehicle {
     let mut bike = stands(&fleet::motorcycle(), road);
     bike.velocity = scale(Z, speed);
     for w in &mut bike.wheels {
@@ -536,7 +536,7 @@ fn a_locked_stand_is_not_enough_to_step_off_a_rolling_bike() {
         let dt = 1. / f64::from(hz);
         drive(&mut b, &mut road, dt, 1., brake());
         b.side_stand(true);
-        drive(&mut b, &mut road, dt, 0.6, brake());
+        drive(&mut b, &mut road, dt, 1., brake());
         assert!(b.can_dismount() && b.stand_shoe().is_some());
         // A locked hinge cannot tell a rider whether the tyres are still
         // sliding on a slope. Apply a short downhill shove after it locks.
@@ -675,10 +675,12 @@ fn a_released_rider_and_the_machine_share_the_impact_impulse() {
 #[test]
 fn the_rider_takes_the_weight_across_before_stepping_off() {
     for hz in RATES {
-        for side in [-1., 0., 1.] {
-            let mut road = Plain::default();
+        // Down to the stand by 10%, level, and up to it.
+        for (side, rise) in [(-1., 0.), (0., 0.), (1., 0.), (0., -0.1), (0., 0.1)] {
+            let mut road = Bank([rise, 0.]);
             let mut bike = rolling(&road, 0.);
             let dt = 1. / f64::from(hz);
+            let mut took = 0;
             // Ask as soon as we mount, or after resting on either boot.
             if side != 0. {
                 drive(
@@ -693,16 +695,20 @@ fn the_rider_takes_the_weight_across_before_stepping_off() {
                 );
                 assert!(bike.lean()[0] * side > 0.);
             }
-            for _ in 0..hz * 2 {
+            for _ in 0..hz * 3 {
                 bike.side_stand(true);
                 bike.step(dt, brake(), &mut road);
+                took += 1;
                 if bike.can_dismount() {
                     break;
                 }
             }
+            let took = f64::from(took) * dt;
+            // Where the ground falls to that side the stand bears only at 18 degrees.
+            let most = if rise < 0. { 2.2 } else { 1.2 };
             assert!(
-                bike.can_dismount() && bike.stand_shoe().is_some(),
-                "{hz} Hz side {side}, velocity {:?} lean {:?}",
+                bike.can_dismount() && bike.stand_shoe().is_some() && took < most,
+                "{hz} Hz side {side} rise {rise} after {took} s, velocity {:?} lean {:?}",
                 bike.velocity,
                 bike.lean()
             );
@@ -720,10 +726,108 @@ fn the_rider_takes_the_weight_across_before_stepping_off() {
             );
             assert!(
                 bike.stand_load() > 100. && !bike.fallen,
-                "{hz} Hz side {side}, released at {when:?}°, now {:?}° on {} N",
+                "{hz} Hz side {side} rise {rise}, released at {when:?}°, now {:?}° on {} N",
                 bike.lean().map(f64::to_degrees),
                 bike.stand_load()
             );
         }
+    }
+}
+
+/// Rock that rises by so much for each metre along X and Z.
+struct Bank([f64; 2]);
+impl Ground for Bank {
+    fn sample(&self, x: f64, z: f64) -> Surface {
+        let [across, along] = self.0;
+        Surface {
+            height: across * x + along * z,
+            normal: unit_or([-across, 1., -along], Y),
+            ..Surface::default()
+        }
+    }
+}
+impl Road for Bank {}
+
+/// Somebody stopped on their way up a bank that is too steep for the stand. They could neither
+/// get off nor ride on.
+#[test]
+fn a_rider_steps_off_on_a_bank_too_steep_for_the_stand() {
+    for hz in RATES {
+        let mut road = Bank([0., 0.6]);
+        let mut bike = Vehicle::new(fleet::motorcycle()).put(0., 0., 0., &road);
+        let mut left = false;
+        for _ in 0..hz * 4 {
+            bike.side_stand(true);
+            bike.step(1. / f64::from(hz), brake(), &mut road);
+            left |= bike.can_dismount();
+        }
+        assert!(
+            left,
+            "{hz} Hz: up {:?}, {} m/s, stand {}",
+            bike.up(),
+            bike.speed(),
+            bike.stand_travel()
+        );
+    }
+}
+
+/// A bike that an older save left upright, or that a map puts down, has no rider to tip it onto
+/// its stand. Across a slope it fell to the other side.
+#[test]
+fn a_bike_that_was_parked_rests_on_its_stand_across_a_slope() {
+    for hz in RATES {
+        for rise in [-0.05, 0., 0.1] {
+            let mut road = Bank([rise, 0.]);
+            let mut bike = Vehicle::new(fleet::motorcycle()).put(0., 0., 0., &road);
+            bike.release_rider();
+            bike.rest_on_stand();
+            let empty = Controls {
+                engine_off: true,
+                ..brake()
+            };
+            for _ in 0..hz * 5 {
+                bike.step(1. / f64::from(hz), empty, &mut road);
+            }
+            assert!(
+                !bike.fallen && bike.stand_load() > 100. && bike.speed() < 0.02,
+                "{hz} Hz, rises by {rise}: lean {:?}, {} N on the stand",
+                bike.lean(),
+                bike.stand_load()
+            );
+        }
+    }
+}
+
+/// Whoever parks leaves it in gear. That holds the rear wheel, and no hand is on the lever of
+/// the front one.
+#[test]
+fn a_parked_bike_holds_its_rear_wheel_alone() {
+    for hz in RATES {
+        let dt = 1. / f64::from(hz);
+        let mut road = Plain::default();
+        let mut bike = Vehicle::new(fleet::motorcycle()).put(0., 0., 0., &road);
+        bike.release_rider();
+        bike.rest_on_stand();
+        let empty = Controls {
+            engine_off: true,
+            ..brake()
+        };
+        for _ in 0..hz * 3 {
+            bike.step(dt, empty, &mut road);
+        }
+        assert!(!bike.fallen);
+        let from = [0, 1].map(|k: usize| bike.wheels[k].spin);
+        // Somebody pushes it along by the saddle.
+        for _ in 0..hz / 2 {
+            let at = bike.center_of_mass();
+            let push = 0.6 * bike.mass() * GRAVITY * dt;
+            bike.apply_impulse_at_point([0., 0., push], at);
+            bike.step(dt, empty, &mut road);
+        }
+        let turned = [0, 1].map(|k: usize| (bike.wheels[k].spin - from[k]).abs());
+        assert!(
+            turned[0] > 0.3 && turned[1] < 0.05 * turned[0],
+            "{hz} Hz: the wheels turned by {turned:?} rad"
+        );
     }
 }
