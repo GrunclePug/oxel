@@ -979,3 +979,4 @@ Counts, never times. Each stands for work that a fast drive did more than once.
 | Crate | Test | What it holds |
 | --- | --- | --- |
 | oxel-ground | `a_footprint_asks_once_for_each_cell_that_a_hull_fills` | A hull fills a tile beside four others. The pressure on a vehicle looks up what bodies hold back 320 times, once for each cell and for each neighbour at the rim, not for each face. |
+| oxel-bodies | `mobile_bodies_ask_once_in_a_step_for_the_box_of_a_wall` | Five fixed blocks and four crates lie near a wheel. A step works out five boxes of fixed bodies, not twenty. |
