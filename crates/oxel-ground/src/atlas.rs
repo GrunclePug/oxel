@@ -345,7 +345,7 @@ impl Fresh {
 
 /// When something last changed, and in which fine cells. The first number is the
 /// revision before that. None means a change of unknown extent.
-#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Revision {
     stamp: u64,
     source: Option<(u64, CellMask)>,
@@ -1018,6 +1018,62 @@ impl Patch {
     pub(crate) fn kept(&self) -> &[Residual] {
         &self.finer
     }
+    /// True when a cloned read-only worker patch was never modified relative to `base`.
+    pub(crate) fn is_unchanged_from(&self, base: &Self) -> bool {
+        Shared::ptr_eq(&self.data, &base.data)
+            && self.born == base.born
+            && self.edits == base.edits
+            && self.leaf_edits == base.leaf_edits
+            && self.heard == base.heard
+            && self.heard_direct == base.heard_direct
+            && self.loads == base.loads
+            && self.above == base.above
+            && self.contacted == base.contacted
+            && self.awake.to_bits() == base.awake.to_bits()
+            && self.wake.map(f64::to_bits) == base.wake.map(f64::to_bits)
+            && self.wet == base.wet
+            && self.stamp == base.stamp
+            && self.shows == base.shows
+            && self.solid == base.solid
+            && self.dirty == base.dirty
+            && self.covered == base.covered
+            && self.hosts == base.hosts
+            && self.jostled == base.jostled
+            && self.altered == base.altered
+            && self.soil_active == base.soil_active
+            && self.snow_active == base.snow_active
+            && self.seeping == base.seeping
+            && self.forcing_site == base.forcing_site
+            && self.front.to_bits() == base.front.to_bits()
+            && self.calm.to_bits() == base.calm.to_bits()
+            && self.fell.to_bits() == base.fell.to_bits()
+            && self.new_rim == base.new_rim
+            && self.news == base.news
+            && self.unsent == base.unsent
+            && self.released == base.released
+            && self.snow_released == base.snow_released
+            && self.fresh.loads == base.fresh.loads
+            && self.fresh.heights == base.fresh.heights
+            && self.stands.len() == base.stands.len()
+            && self
+                .stands
+                .iter()
+                .zip(&base.stands)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+            && self.slid.len() == base.slid.len()
+            && self
+                .slid
+                .iter()
+                .zip(&base.slid)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+            && self.moored.len() == base.moored.len()
+            && self
+                .moored
+                .iter()
+                .zip(&base.moored)
+                .all(|(a, b)| a[0].to_bits() == b[0].to_bits() && a[1].to_bits() == b[1].to_bits())
+            && self.rubble.eq_bits(&base.rubble)
+    }
     /// One fine cell with everything it holds, for a solver. A picture reads only
     /// the numbers it shows, see [`crate::view`].
     pub fn fine(&self, i: usize) -> GroundCell {
@@ -1163,6 +1219,8 @@ pub struct Atlas {
     pub(crate) under_sky: bool,
     /// Soil, pore and snow parameters synced from `Domain::set_soil_params`.
     pub(crate) soil: oxel_soil::SoilParams,
+    /// Set when a bounded worker map observes a tile lookup or edit outside its slice.
+    pub(crate) outside: Option<std::sync::atomic::AtomicBool>,
 }
 impl Atlas {
     /// Resident patches holding a separate `untouched` copy: `[altered, unaltered]`.
@@ -1232,7 +1290,23 @@ impl Atlas {
             damp: Default::default(),
             under_sky: false,
             soil: Default::default(),
+            outside: None,
         }
+    }
+    pub(crate) fn bound(&mut self) {
+        self.outside = Some(std::sync::atomic::AtomicBool::new(false));
+    }
+    #[inline]
+    pub(crate) fn note_outside(&self) {
+        if let Some(flag) = &self.outside {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    #[inline]
+    pub(crate) fn is_outside(&self) -> bool {
+        self.outside
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
     }
     #[inline]
     pub fn index(&self, c: Key) -> Option<(usize, usize)> {
@@ -1242,6 +1316,10 @@ impl Atlas {
     /// A distant wheel changes the packing without launching soil or snow.
     /// Leave the solver's support and the observer's cache where they are.
     pub(crate) fn track(&mut self, c: Key, change: Track) {
+        if self.outside.is_some() {
+            self.note_outside();
+            return;
+        }
         let key = tile(c);
         // Store-backed columns must change on the sheet that the writer
         // publishes. A separate dormant record would hide a saved edit
@@ -1306,6 +1384,10 @@ impl Atlas {
         let key = tile(c);
         let s = match self.ids.get(&key) {
             Some(&k) if self.patches[k].active => return self.patches[k].fine(local(c)),
+            _ if self.outside.is_some() => {
+                self.note_outside();
+                return GroundCell::default();
+            }
             _ if let Some(w) = weather => w.read(self, c, originals),
             Some(&k) => self.patches[k].fine(local(c)),
             None => {
@@ -1380,6 +1462,16 @@ impl Atlas {
     }
 
     pub fn ensure(&mut self, id: Key, lev: usize) -> usize {
+        if self.outside.is_some() {
+            if let Some(&i) = self.ids.get(&id)
+                && self.patches[i].active
+                && self.patches[i].level == lev
+            {
+                return i;
+            }
+            self.note_outside();
+            return 0;
+        }
         if let Some(&i) = self.ids.get(&id) {
             let t = &mut self.patches[i];
             if t.level != lev || !t.active {
@@ -2240,7 +2332,7 @@ impl Atlas {
 
 /// Lower left of the four cell centres around a point. Once in the cell,
 /// the shift can only cross one boundary. Keep the rounding of Location.
-fn lower(mut p: Location) -> Location {
+pub(crate) fn lower(mut p: Location) -> Location {
     let original = p;
     for k in 0..2 {
         let d = p.local[2 * k] - 0.5 * CELL;
@@ -2531,6 +2623,7 @@ impl Atlas {
         // and all four corners must still see the same tile history.
         if let Some(base) = self.site.repeated()
             && self.weather.is_none()
+            && self.outside.is_none()
             && base.env.water.depth == 0.
         {
             let first = lower(p).cell;
@@ -2819,6 +2912,168 @@ impl Atlas {
         dz[2] += pitch;
         q.label_normal = unit_or(cross(dz, dx), q.normal);
         q
+    }
+    /// Lightweight surface sample for vehicle contact queries, bit-exact to
+    /// [`Self::sample`] for all fields of [`oxel_systems::ground::Surface`].
+    pub(crate) fn surface_sample(&self, p: Location) -> oxel_systems::ground::Surface {
+        if p.local[0] == CELL * 0.5 && p.local[2] == CELL * 0.5 {
+            let s = self.center(p);
+            return oxel_systems::ground::Surface {
+                height: s.height,
+                normal: s.normal,
+                material: s.dominant() as u32,
+                moisture: s.moisture,
+                compaction: s.compaction,
+                soil_depth: s.overburden,
+                snow_depth: s.snow,
+                snow_density: s.snow_density,
+                water_depth: s.water,
+                water_velocity: s.flow,
+            };
+        }
+        self.between_cells(p, |v, [x, z]| {
+            let weights = [(1. - x) * (1. - z), x * (1. - z), (1. - x) * z, x * z];
+            let (mut height, mut liquid, mut mx, mut mz) = (0., 0., 0., 0.);
+            let (mut snow, mut snow_swe, mut asphalt) = (0., 0., 0.);
+            let (mut compaction, mut overburden, mut moisture) = (0., 0., 0.);
+            let mut soil = [0.; 4];
+            for (s, w) in v.into_iter().zip(weights) {
+                let (l, e) = (&s.layer, &s.env);
+                height += e.water.bed * w;
+                liquid += e.water.depth * w;
+                mx += e.water.depth * w * e.water.vx;
+                mz += e.water.depth * w * e.water.vz;
+                snow += e.snow_depth * w;
+                snow_swe += e.snow_swe * w;
+                asphalt += s.asphalt * w;
+                compaction += l.compaction * w;
+                overburden += l.depth() * w;
+                moisture += l.moisture * w;
+                for i in 0..4 {
+                    soil[i] += l.soil[i] * w;
+                }
+            }
+            let sum = soil.iter().sum::<f64>();
+            let material = if sum > 1e-12 {
+                soil.map(|n| n / sum)
+            } else {
+                [1., 0., 0., 0.]
+            };
+            let dominant = TerrainSample {
+                snow,
+                asphalt,
+                overburden,
+                material,
+                ..Default::default()
+            }
+            .dominant();
+            let snow_density = if snow > 0. {
+                1000. * snow_swe / snow
+            } else {
+                150.
+            };
+            let flow = if liquid > 0. {
+                [mx / liquid, mz / liquid]
+            } else {
+                [0.; 2]
+            };
+            let normal = Self::face_normal(v.map(|s| s.env.water.bed), [x, z], CELL);
+            let water = level_between(&Self::corners(v, [0.; 4]), weights, CELL).0;
+            oxel_systems::ground::Surface {
+                height,
+                normal,
+                material: dominant as u32,
+                moisture,
+                compaction,
+                soil_depth: overburden,
+                snow_depth: snow,
+                snow_density,
+                water_depth: water,
+                water_velocity: flow,
+            }
+        })
+    }
+    /// Lightweight soil sample for bearing-plate and strength queries, bit-exact
+    /// to [`Self::sample`].
+    pub(crate) fn soil_sample(&self, p: Location) -> Option<(oxel_soil::Layer, [f64; 2])> {
+        if p.local[0] == CELL * 0.5 && p.local[2] == CELL * 0.5 {
+            let s = self.center(p);
+            if matches!(
+                s.dominant(),
+                crate::Material::Asphalt | crate::Material::Snow
+            ) {
+                return None;
+            }
+            return Some((
+                oxel_soil::Layer {
+                    bed: s.bedrock,
+                    soil: s.soil,
+                    moisture: s.moisture,
+                    compaction: s.compaction,
+                    firmness: s.firmness,
+                    rut: s.rut,
+                    passes: s.passes,
+                    ..Default::default()
+                },
+                s.substrate,
+            ));
+        }
+        self.between_cells(p, |v, [x, z]| {
+            let weights = [(1. - x) * (1. - z), x * (1. - z), (1. - x) * z, x * z];
+            let (mut snow, mut asphalt, mut overburden) = (0., 0., 0.);
+            let (mut bedrock, mut moisture, mut compaction, mut firmness, mut rut, mut passes) =
+                (0., 0., 0., 0., 0., 0.);
+            let mut soil = [0.; 4];
+            let mut substrate = [0.; 2];
+            for (s, w) in v.into_iter().zip(weights) {
+                let l = &s.layer;
+                bedrock += l.bed * w;
+                snow += s.env.snow_depth * w;
+                asphalt += s.asphalt * w;
+                for (dst, property) in substrate.iter_mut().zip(s.substrate) {
+                    *dst += w * property;
+                }
+                compaction += l.compaction * w;
+                firmness += l.firmness * w;
+                rut += l.rut * w;
+                passes += l.passes * w;
+                overburden += l.depth() * w;
+                moisture += l.moisture * w;
+                for i in 0..4 {
+                    soil[i] += l.soil[i] * w;
+                }
+            }
+            let sum = soil.iter().sum::<f64>();
+            let material = if sum > 1e-12 {
+                soil.map(|n| n / sum)
+            } else {
+                [1., 0., 0., 0.]
+            };
+            let dominant = TerrainSample {
+                snow,
+                asphalt,
+                overburden,
+                material,
+                ..Default::default()
+            }
+            .dominant();
+            if matches!(dominant, crate::Material::Asphalt | crate::Material::Snow) {
+                return None;
+            }
+            Some((
+                oxel_soil::Layer {
+                    bed: bedrock,
+                    soil,
+                    moisture,
+                    compaction,
+                    firmness,
+                    rut,
+                    passes,
+                    ..Default::default()
+                },
+                substrate,
+            ))
+        })
     }
 }
 

@@ -499,6 +499,12 @@ pub struct Debris {
     #[cfg(test)]
     #[serde(skip)]
     low_flights: usize,
+    /// Base wheel index for a bounded wave worker's local `scoops` slice.
+    #[serde(skip)]
+    pub(crate) scoop_offset: usize,
+    /// Deferred RNG-ordered debris emissions recorded during a parallel vehicle wave.
+    #[serde(skip)]
+    defer: Option<Vec<roost::DeferredDebris>>,
 }
 
 pub(crate) fn receiver(map: &mut Atlas, p: Location) -> (usize, usize) {
@@ -653,6 +659,14 @@ impl Debris {
         last.map_or_else(haze::Wake::default, |(_, wake)| *wake)
     }
     pub fn shed_snow(&mut self, anchor: Location, r: oxel_vehicle::Cargo) {
+        if let Some(log) = &mut self.defer {
+            log.push(roost::DeferredDebris::ShedSnow {
+                emission_offset: self.emission_offset,
+                origin: anchor,
+                cargo: r,
+            });
+            return;
+        }
         self.shed_snow_from(anchor, r, Leaves::default());
     }
     fn shed_snow_from(&mut self, mut anchor: Location, mut r: oxel_vehicle::Cargo, leaves: Leaves) {
@@ -680,6 +694,14 @@ impl Debris {
                 + held)
     }
     pub fn splash(&mut self, mut origin: Location, mut drop: Spray) -> bool {
+        if let Some(log) = &mut self.defer {
+            log.push(roost::DeferredDebris::Splash {
+                emission_offset: self.emission_offset,
+                origin,
+                drop,
+            });
+            return true;
+        }
         drop.position[1] += std::mem::take(&mut origin.local[1]);
         let id = self.number();
         if drop.drop_diameter() < haze::FINEST_DROP_M {
@@ -692,6 +714,15 @@ impl Debris {
     }
     /// Water that a tyre has parted and that is still joined.
     pub fn launch(&mut self, mut origin: Location, mut water: Spray, sheet: Sheet) {
+        if let Some(log) = &mut self.defer {
+            log.push(roost::DeferredDebris::Launch {
+                emission_offset: self.emission_offset,
+                origin,
+                water,
+                sheet,
+            });
+            return;
+        }
         water.position[1] += std::mem::take(&mut origin.local[1]);
         let id = self.number();
         self.drops.push(DropItem::new(
@@ -947,6 +978,16 @@ impl Debris {
     /// Each loses its grip at its own moment while the wheel turns on.
     const LETS_GO: f64 = 0.15;
     pub fn tear(&mut self, anchor: Location, lump: Grain, tread: TreadRelease, area: f64) {
+        if let Some(log) = &mut self.defer {
+            log.push(roost::DeferredDebris::Tear {
+                emission_offset: self.emission_offset,
+                origin: anchor,
+                lump,
+                tread,
+                area,
+            });
+            return;
+        }
         self.burst_mode(
             anchor,
             lump,
@@ -956,6 +997,52 @@ impl Debris {
             Leaves::default(),
             false,
         );
+    }
+    /// Build a lightweight per-vehicle debris state for a parallel wave worker.
+    pub(crate) fn make_worker(&self, first: usize, wheel_count: usize) -> Self {
+        let mut wakes = BTreeMap::new();
+        if let Some(&wake) = self.wakes.get(&first) {
+            wakes.insert(first, wake);
+        }
+        let end = (first + wheel_count).min(self.scoops.len());
+        let scoops = if first < end {
+            self.scoops[first..end].to_vec()
+        } else {
+            Vec::new()
+        };
+        Self {
+            budget: self.budget,
+            roost: self.roost,
+            soil: self.soil,
+            flow: self.flow,
+            wakes,
+            scoops,
+            scoop_offset: first,
+            defer: Some(Vec::new()),
+            ..Self::default()
+        }
+    }
+    /// Merge one worker's local scoops and replay its deferred emissions in wheel order.
+    pub(crate) fn commit_worker(
+        &mut self,
+        first: usize,
+        mut worker: Self,
+        trace: &mut crate::Diagnostics,
+    ) {
+        if !worker.scoops.is_empty() {
+            let need = first + worker.scoops.len();
+            if self.scoops.len() < need {
+                self.scoops.resize(need, roost::Scoop::default());
+            }
+            self.scoops[first..need].copy_from_slice(&worker.scoops);
+        }
+        if let Some(events) = worker.defer.take() {
+            self.replay_deferred(events, trace);
+        }
+        if let Some(wake) = worker.wakes.remove(&first) {
+            self.wakes.insert(first, wake);
+        }
+        self.emission_offset = worker.emission_offset;
     }
     fn burst(
         &mut self,

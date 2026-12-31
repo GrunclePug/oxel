@@ -570,6 +570,23 @@ impl Murk {
         }
         soil
     }
+    /// Partition underwater cut soil without mutating wheel storage, for deferred commit.
+    pub(crate) fn cut_floats(&self, mut soil: [f64; 4]) -> ([f64; 4], [f64; 4]) {
+        let clouds = self.params.clouds;
+        let mut floats = [0.; 4];
+        for (out, v) in floats.iter_mut().zip(&mut soil).skip(1) {
+            let f = clouds * *v;
+            *out = f;
+            *v -= f;
+        }
+        (soil, floats)
+    }
+    /// Commit deferred underwater cut soil to wheel `i` in serial order.
+    pub(crate) fn add_cut(&mut self, i: usize, floats: [f64; 4]) {
+        for (sum, f) in self.wheel(i).cut.iter_mut().zip(floats).skip(1) {
+            *sum += f;
+        }
+    }
     /// Let go of air, m³. Its largest bubbles have this diameter in m, or 0 for a
     /// plume as breaking water makes it. However short the steps are in which it
     /// comes, it leaves in parcels.

@@ -63,6 +63,16 @@ impl Coupling {
         spot: crate::atlas::leaf::Spot,
     ) -> Cargo {
         if r.take || r.contact {
+            if self.wave_log.is_some() {
+                let mut local_trace = crate::Diagnostics::default();
+                let out = cargo_contact(&mut self.map, &mut local_trace, &self.soil, r, at, spot);
+                if local_trace.cargo_impulse_ns != [0.; 3]
+                    && let Some(log) = &mut self.wave_log
+                {
+                    log.record_cargo(local_trace.cargo_impulse_ns);
+                }
+                return out;
+            }
             return cargo_contact(&mut self.map, &mut self.trace, &self.soil, r, at, spot);
         }
         let (serial, now, i) = (self.map.serial, self.map.now, spot.cell);
@@ -120,8 +130,13 @@ impl Coupling {
         if out.snow_kg > 0. || out.mineral_kg != [0.; 4] {
             let mass = out.mineral_kg.iter().sum::<f64>() + out.snow_kg;
             let dm = mass;
-            for (j, v) in self.trace.cargo_impulse_ns.iter_mut().zip(out.velocity) {
-                *j += dm * v;
+            let delta = out.velocity.map(|v| dm * v);
+            if let Some(log) = &mut self.wave_log {
+                log.record_cargo(delta);
+            } else {
+                for (j, v) in self.trace.cargo_impulse_ns.iter_mut().zip(delta) {
+                    *j += v;
+                }
             }
             cell.sync();
             if let Some((high, rose)) = lies {

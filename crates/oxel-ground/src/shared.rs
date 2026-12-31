@@ -19,6 +19,12 @@ impl<T> From<T> for Shared<T> {
         Self(Arc::new(value))
     }
 }
+impl<T> Shared<T> {
+    #[inline]
+    pub(crate) fn ptr_eq(a: &Self, b: &Self) -> bool {
+        Arc::ptr_eq(&a.0, &b.0)
+    }
+}
 impl<T> Deref for Shared<T> {
     type Target = T;
     #[inline]

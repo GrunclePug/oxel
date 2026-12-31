@@ -67,6 +67,22 @@ impl Coupling {
         if self.map.site.walls().is_some() {
             return;
         }
+        if let Some(log) = &self.wave_log {
+            for wheel in &vehicle.wheels {
+                let key = tile(self.origin.translated(wheel.position).cell);
+                for x in -1..=1 {
+                    for z in -1..=1 {
+                        let id = add(key, x, z);
+                        if !log.is_active_level0(id) {
+                            self.map.note_outside();
+                            return;
+                        }
+                    }
+                }
+            }
+            self.wet_near = self.wet_around(tile(self.origin.translated(vehicle.position).cell));
+            return;
+        }
         for wheel in &vehicle.wheels {
             let key = tile(self.origin.translated(wheel.position).cell);
             for x in -1..=1 {
