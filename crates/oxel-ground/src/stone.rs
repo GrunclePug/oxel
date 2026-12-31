@@ -69,8 +69,8 @@ pub fn shapes() -> Vec<[f32; 4]> {
 }
 
 /// The 42 unique unit directions of the [`FINE`] subdivided icosahedron.
-fn fine_directions() -> &'static [Vec3] {
-    static DIRS: LazyLock<Vec<Vec3>> = LazyLock::new(|| {
+fn fine_directions() -> &'static [Vec3; 42] {
+    static DIRS: LazyLock<[Vec3; 42]> = LazyLock::new(|| {
         let all = shapes();
         let mut unique: Vec<Vec3> = Vec::with_capacity(42);
         for &[x, y, z, _] in &all[ROUGH as usize..] {
@@ -80,6 +80,8 @@ fn fine_directions() -> &'static [Vec3] {
             }
         }
         unique
+            .try_into()
+            .expect("subdivided icosahedron has 42 unique directions")
     });
     &DIRS
 }
@@ -151,8 +153,57 @@ pub fn upright(q: Quat) -> Quat {
     }
 }
 
+/// Unique rotated corners of a single piece in world metres relative to its centre.
+pub(crate) fn corners(id: u32, solid_radius: f32, orientation: [f64; 4]) -> [Vec3; 42] {
+    if !(solid_radius > 0. && solid_radius.is_finite()) {
+        return [Vec3::ZERO; 42];
+    }
+    let s = StoneShape::default();
+    let f = dice(id.wrapping_mul(ID_MUL).wrapping_add(ID_ADD), 0);
+    let planes = cuts(f);
+    let scale = Vec3::new(
+        s.scale_base[0] + s.scale_span[0] * f[3],
+        s.scale_base[1] + s.scale_span[1] * f[0],
+        s.scale_base[2] + s.scale_span[2] * f[1],
+    ) * solid_radius;
+    let q = upright(Quat::from_array(orientation.map(|v| v as f32)));
+    let dirs = fine_directions();
+    std::array::from_fn(|k| {
+        let at = dirs[k];
+        let mut r = s.cut_max;
+        for (i, &cut) in planes.iter().enumerate() {
+            let c = at.dot(cut);
+            if c > s.cut_min_dot {
+                r = r.min((s.cut_base + s.cut_step * i as f32) / c);
+            }
+        }
+        q * (at * r * scale)
+    })
+}
+
+/// Drawn `(bottom, top)` vertical extent and horizontal footprint `[min_x, max_x, min_z, max_z]`
+/// (always containing `(0, 0)`), in metres.
+pub(crate) fn bounds(corners: &[Vec3; 42]) -> ((f64, f64), [f64; 4]) {
+    let (mut min_y, mut max_y) = (0_f32, 0_f32);
+    let (mut min_x, mut max_x) = (0_f32, 0_f32);
+    let (mut min_z, mut max_z) = (0_f32, 0_f32);
+    for &c in corners {
+        min_y = min_y.min(c.y);
+        max_y = max_y.max(c.y);
+        min_x = min_x.min(c.x);
+        max_x = max_x.max(c.x);
+        min_z = min_z.min(c.z);
+        max_z = max_z.max(c.z);
+    }
+    (
+        (f64::from(-min_y), f64::from(max_y)),
+        [min_x, max_x, min_z, max_z].map(f64::from),
+    )
+}
+
 /// Distances from a single piece's centre down to its lowest drawn corner and up
 /// to its highest drawn corner, both `>= 0` in metres.
+#[cfg(test)]
 pub(crate) fn vertical_span(id: u32, solid_radius: f32, orientation: [f64; 4]) -> (f64, f64) {
     if !(solid_radius > 0. && solid_radius.is_finite()) {
         return (0., 0.);
