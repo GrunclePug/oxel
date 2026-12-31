@@ -1210,6 +1210,8 @@ pub struct Atlas {
     pub kept: crate::pressure::Kept,
     /// What stands in the water for good, by cell. See [`crate::Land::build`].
     pub built: KeyMap<crate::around::Built>,
+    /// Water that comes back to these cells as soon as they are in memory, m.
+    pub owed: Vec<(Key, f64)>,
     /// Display-only fine prints. Never read by the simulation.
     pub imprints: crate::imprint::Imprints,
     /// Finer cells over some of the tiles at full resolution, see [`leaf`].
@@ -1289,6 +1291,7 @@ impl Atlas {
             floats: Default::default(),
             kept: Default::default(),
             built: Default::default(),
+            owed: Vec::new(),
             tide: false,
             imprints: Default::default(),
             split: leaf::Split::GROUND,

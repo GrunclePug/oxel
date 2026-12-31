@@ -5,7 +5,7 @@ pub mod state;
 use crate::{
     dip::{Dip, Floor},
     dust::Dose,
-    surface::{Stream, Surface, TEXELS, chance, chances, way},
+    surface::{Front, Stream, Surface, TEXELS, chance, chances, way},
 };
 use oxel_matter::coating::{
     ALL, Base, EVAPORATES, Habits, STUFFS, State, Stock, Stuff, dries, drips, runs, warms,
@@ -174,6 +174,20 @@ impl Sunshine {
                 .sum::<f64>();
         // Three degrees change what a side gets by a twentieth at most.
         (self.beam - other.beam).abs() <= 1. && (turned < 1.4e-3 || self.beam <= 1.)
+    }
+    /// The same in the axes of an object with this turn.
+    fn seen(self, turn: Quat) -> Self {
+        Self {
+            toward: inverse(turn, self.toward),
+            ..self
+        }
+    }
+    /// Whether some of a tile may lie in it, both in the axes of the object.
+    fn reaches(&self, front: &Front) -> bool {
+        let toward = self.toward.map(|v| v as f32);
+        self.beam > 0.
+            && dot3(front.out, toward) + front.spread > 0.
+            && front.open & way(toward) != 0
     }
 }
 /// Air that comes to a place behind the object or inside of it, as a share of the speed
@@ -765,7 +779,8 @@ impl Calm {
         let changed = size(along(wind, self.breeze, -1.));
         ((air.celsius - self.celsius).abs() <= 0.1
             && (air.humidity - self.humidity).abs() <= 0.01
-            && air.sun.close(self.sun)
+            // As the object has it, which may have turned.
+            && air.sun.seen(motion.turn).close(self.sun.seen(self.turn))
             && changed <= 1.)
             .then_some((wind, changed))
     }
@@ -1719,14 +1734,12 @@ impl Coat {
         );
         let temp_changed = (air.celsius - self.celsius).abs() > 0.1;
         // The sun goes on, or the object turns under it.
-        let sun = Sunshine {
-            toward: inverse(motion.turn, air.sun.toward),
-            ..air.sun
+        let sun = air.sun.seen(motion.turn);
+        let suns = (!sun.close(self.lit)).then(|| [std::mem::replace(&mut self.lit, sun), sun]);
+        let lit = |place: u32| {
+            let front = &surface.fronts[place as usize];
+            suns.is_some_and(|suns| suns.iter().any(|sun| sun.reaches(front)))
         };
-        let lit = !sun.close(self.lit);
-        if lit {
-            self.lit = sun;
-        }
         self.celsius = air.celsius;
         self.tick = self.tick.wrapping_add(1);
         let elapsed = dt as f32;
@@ -1740,7 +1753,7 @@ impl Coat {
             if temp_changed && tile.waits.is_infinite() {
                 tile.waits = 0.;
             }
-            if lit && tile.waits.is_infinite() {
+            if tile.waits.is_infinite() && lit(tile.place) {
                 // It was dry and as warm as it gets, so nothing happened to it until now.
                 (tile.waits, tile.since) = (0., elapsed);
             }
@@ -1988,18 +2001,29 @@ impl Coat {
             let gets = if lee { 0. } else { stream.reaches(open) };
             fast * (LEE + (1. - LEE) * gets)
         };
-        let wind = wind_at(front.open);
+        // Two texels that each get a part of it from other sides do not make one that gets all.
+        let wind = if immersed == 0 {
+            surface
+                .ways(tile.place as usize)
+                .iter()
+                .copied()
+                .map(wind_at)
+                .fold(wind_at(0), f32::max)
+        } else {
+            let dry = (0..TEXELS).filter(|i| immersed >> i & 1 == 0);
+            dry.map(|i| wind_at(surface.open[first + i]))
+                .fold(wind_at(0), f32::max)
+        };
         let loss_at = |open: u32| {
             let wind = wind_at(open);
             self.habits.dries * dries(before, air.celsius, air.humidity, wind)
         };
-        let loss = loss_at(front.open);
-        let mut here = (front.open, loss);
-        let sun = inverse(felt.turn, air.sun.toward).map(|v| v as f32);
+        let loss = self.habits.dries * dries(before, air.celsius, air.humidity, wind);
+        let mut here = (front.open, loss_at(front.open));
+        let seen = air.sun.seen(felt.turn);
+        let sun = seen.toward.map(|v| v as f32);
         let light = way(sun);
-        let sun_hits = air.sun.beam > 0.
-            && dot3(front.out, sun) + front.spread > 0.
-            && front.open & light != 0
+        let sun_hits = seen.reaches(front)
             && !self
                 .shelter
                 .is_some_and(|c| c.blocks(felt.turn, middle, sun));

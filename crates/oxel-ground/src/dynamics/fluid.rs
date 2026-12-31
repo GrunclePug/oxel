@@ -291,7 +291,11 @@ fn press(presses: &[Press], dt: f64, map: &mut Atlas, truck: Location, d: &mut D
         } else {
             0.
         };
-        let ours = 1. - theirs;
+        let ours = if level == 0 && !map.kept.is_empty() {
+            crate::pressure::of_vehicles(map, [front, cell], bodies)
+        } else {
+            1. - theirs
+        };
         if ours <= 0. {
             continue;
         }

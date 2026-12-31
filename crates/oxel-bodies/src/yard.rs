@@ -403,11 +403,9 @@ impl Yard {
                 .remove_body(body);
         }
     }
-    /// What a body displaces, m in each cell, and how much water was taken out of the world to
-    /// make room for it, m³.
-    pub fn displaced(&self, slot: Slot) -> Option<(&[(crate::seat::Cell, f64)], f64)> {
-        let swim = &self.entries.get(slot)?.swim;
-        Some((&swim.holds, swim.took))
+    /// What a body displaces, m in each cell.
+    pub fn displaced(&self, slot: Slot) -> Option<&[(crate::seat::Cell, f64)]> {
+        self.entries.get(slot).map(|e| &*e.swim.holds)
     }
     pub fn remove(&mut self, slot: Slot) -> bool {
         if self.entries.get(slot).is_none() {

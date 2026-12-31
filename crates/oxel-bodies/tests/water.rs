@@ -841,63 +841,101 @@ fn a_film_behind_a_wall_does_not_draw_the_lake_up() {
     );
 }
 
-/// The lake rises after the block has come, by water from elsewhere. When the block goes, no
-/// more comes back than had to make room for it.
+/// The water of a pool within these cells, m³.
+fn free(pool: &Domain, [across, along]: [std::ops::Range<i128>; 2]) -> f64 {
+    let cells = across.flat_map(|i| along.clone().map(move |j| [i, j]));
+    let depths = cells.map(|cell| pool.physics_cell(cell).env.water.depth);
+    depths.sum::<f64>() * oxel_ground::CELL.powi(2)
+}
+
+/// The world puts a block away when everybody goes, and back when somebody comes. Water fills
+/// its place and goes again, so that no wave runs either time, and in the end there is as much
+/// as before.
 #[test]
-fn a_block_gives_back_no_more_than_it_took() {
-    let (mut pool, bodies, block) = quay(|x| if x < -2.8 { 0.4 } else { 0. });
-    for _ in 0..60 * 20 {
-        pool.step_empty(TICK, Location::ZERO);
-    }
-    let took = -pool.diagnostics().edit_water_m3;
-    let risen = spilt(&pool).1;
-    assert!(risen > 0.1, "the lake stands at {risen} m");
+fn a_block_that_goes_and_comes_back_leaves_the_lake_as_it_was() {
+    let (mut pool, bodies, block) = quay(|_| 0.);
+    let all = |pool: &Domain| free(pool, [-40..24, -16..16]);
+    let edits = |pool: &Domain| pool.diagnostics().edit_water_m3;
+    // Lowest and highest water at the wall in four seconds.
+    let sways = |pool: &mut Domain| {
+        (0..60 * 4).fold([f64::MAX, f64::MIN], |[low, high], _| {
+            pool.step_empty(TICK, Location::ZERO);
+            let level = spilt(pool).1;
+            [low.min(level), high.max(level)]
+        })
+    };
+    let rested = sways(&mut pool);
+    let (had, went) = (all(&pool), edits(&pool));
+    let quiet = |now: [f64; 2], what: &str| {
+        let more = [rested[0] - now[0], now[1] - rested[1]];
+        assert!(
+            more.iter().all(|v| *v < 0.01),
+            "the lake swayed {rested:?} m, and {now:?} m when the block {what}"
+        );
+    };
     assert!(bodies.put_away(&mut pool, block));
-    // What a wave had left on top of it comes back in the next tick.
-    pool.step_empty(TICK, Location::ZERO);
-    let left = -pool.diagnostics().edit_water_m3;
+    let came = edits(&pool) - went;
+    assert!(came > 1.5, "{came} m³ fill the place of the block");
+    let more = all(&pool) - had - came;
+    assert!(more.abs() < 1e-6, "{more} m³ are not booked");
+    quiet(sways(&mut pool), "went");
+    let wide = 16. * oxel_ground::CELL;
+    let same = Solid::of([Part::new(Shape::cuboid([0.45, 1.585, wide + 0.2]), 2400.)]);
+    let at = Pose::at(Location::new(0., -0.315, 0.));
+    bodies.lay(&mut pool, same, at, true);
+    quiet(sways(&mut pool), "came back");
+    let [more, net] = [all(&pool) - had, edits(&pool) - went];
     assert!(
-        took > 1.5 && left.abs() < 1e-9,
-        "took {took} m³, {left} m³ of it are gone"
+        more.abs() < 0.02 && net.abs() < 0.02,
+        "{more} m³ more, {net} m³ of edits"
     );
 }
 
-/// A crate falls into the water and pushes it aside. When the world puts it away, that water is
-/// all still there, and closes over its place. The world made as much again.
+/// The same for a crate that fell into the water and floats. Nothing made room for it at
+/// first, and the world gained as much water as it had pushed aside.
 #[test]
-fn what_came_into_the_water_by_itself_gives_none_back() {
+fn a_crate_that_floats_goes_and_comes_back_too() {
     let mut pool = tank(false);
     let bodies = Bodies::join(&mut pool);
-    let crate_ = Solid::of([Part::new(Shape::cuboid([0.3; 3]), 500.)]);
-    let one = bodies.add(
-        &mut pool,
-        crate_,
-        Pose::at(Location::new(0., DEEP + 0.8, 0.)),
-    );
-    for _ in 0..60 * 8 {
+    let wood = || Solid::of([Part::new(Shape::cuboid([0.3; 3]), 500.)]);
+    let above = Pose::at(Location::new(0., DEEP + 0.8, 0.));
+    let one = bodies.add(&mut pool, wood(), above);
+    let mut last = [0.; 3];
+    for tick in 0..60 * 30 {
         pool.step_empty(TICK, Location::ZERO);
+        if tick % 600 == 599 {
+            last[tick / 600] = height(&bodies, &pool, one) - DEEP;
+        }
     }
     let floats = height(&bodies, &pool, one) - DEEP;
     assert!(floats.abs() < 0.1, "it is {floats} m off the water");
-    let full = |pool: &Domain| -> f64 {
-        let cells = (-19..19).flat_map(|i| (-19..19).map(move |j| [i, j]));
-        let depths = cells.map(|cell| pool.physics_cell(cell).env.water.depth);
-        depths.sum::<f64>() * oxel_ground::CELL.powi(2)
-    };
-    let (had, went) = (full(&pool), pool.diagnostics().edit_water_m3);
-    assert!(went.abs() < 1e-9, "{went} m³ made room for it");
+    let all = |pool: &Domain| free(pool, [-19..19, -19..19]);
+    let had = all(&pool);
+    let edits = pool.diagnostics().edit_water_m3;
+    assert!(edits.abs() < 1e-9, "{edits} m³ made room for it");
+    let pose = bodies.pose(&pool, one).expect("it floats");
     assert!(bodies.put_away(&mut pool, one));
-    let came = pool.diagnostics().edit_water_m3 - went;
-    let more = full(&pool) - had;
+    let place = all(&pool) - had;
     assert!(
-        came.abs() < 1e-9 && more.abs() < 1e-9,
-        "{came} m³ came, {more} m³ are there"
+        (place - 0.108).abs() < 0.01,
+        "{place} m³ fill its place, off the water by {last:?} m"
     );
+    for _ in 0..60 {
+        pool.step_empty(TICK, Location::ZERO);
+    }
+    // It sleeps, and has no place in the water until something touches it.
+    let one = bodies.lay(&mut pool, wood(), pose, false);
+    bodies.push(&mut pool, one, pose.at, [0., -1., 0.]);
+    for _ in 0..3 {
+        pool.step_empty(TICK, Location::ZERO);
+    }
+    let more = all(&pool) - had;
+    assert!(more.abs() < 0.01, "{more} m³ more than before it went");
 }
 
 /// Dry land, with a ditch through it that a wall of 8 m stands across. All its corners stay
 /// dry. Behind a step of `head` m the ditch is full.
-fn ditch(head: f64) -> (Domain, Bodies, Slot) {
+fn ditch(head: f64, wide: bool) -> (Domain, Bodies, Slot) {
     let ground = move |[x, z]: [f64; 2]| {
         let height = if z.abs() < 0.7 { -0.5 } else { 0.6 };
         Column {
@@ -908,7 +946,11 @@ fn ditch(head: f64) -> (Domain, Bodies, Slot) {
             ..Column::default()
         }
     };
-    let mut land = Domain::new_box(ground, [[-6., -4.5], [6., 4.5]]);
+    let mut land = if wide {
+        Domain::new_empty(ground)
+    } else {
+        Domain::new_box(ground, [[-6., -4.5], [6., 4.5]])
+    };
     let bodies = Bodies::join(&mut land);
     let wall = Solid::of([Part::new(Shape::cuboid([0.35, 1., 4.]), 2400.)]);
     let wall = bodies.lay(&mut land, wall, Pose::at(Location::new(0., 0.2, 0.)), true);
@@ -918,7 +960,7 @@ fn ditch(head: f64) -> (Domain, Bodies, Slot) {
 /// Water that rose later reached a long wall between its corners, and ran on through it.
 #[test]
 fn a_ditch_that_fills_later_stops_at_the_wall_across_it() {
-    let (mut land, ..) = ditch(0.4);
+    let (mut land, ..) = ditch(0.4, false);
     let (mut before, mut behind) = (0_f64, 0_f64);
     for _ in 0..60 * 8 {
         land.step_empty(TICK, Location::ZERO);
@@ -935,6 +977,27 @@ fn a_ditch_that_fills_later_stops_at_the_wall_across_it() {
     assert!(
         room.abs() < 2e-3,
         "{room} m³ made room for a wall that was there first"
+    );
+}
+
+/// The same while everybody is far away, so that wider cells do for the ditch. They let the
+/// water run through the wall, which never heard of it.
+#[test]
+fn a_ditch_that_fills_far_away_stops_at_the_wall_too() {
+    let (mut land, ..) = ditch(0.4, true);
+    for _ in 0..30 {
+        land.step_empty(TICK, Location::ZERO);
+    }
+    let (mut before, mut behind) = (0_f64, 0_f64);
+    for _ in 0..60 * 12 {
+        land.step_empty(TICK, Location::new(0., 0., 26.));
+        before = before.max(land.sample(Location::new(-0.9, 0., 0.07)).water);
+        behind = behind.max(land.sample(Location::new(2.6, 0., 0.07)).water);
+    }
+    assert!(before > 0.2, "{before} m of water came to the wall");
+    assert!(
+        behind < 0.03,
+        "{behind} m went through the wall, of {before} m"
     );
 }
 

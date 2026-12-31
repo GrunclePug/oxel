@@ -146,9 +146,8 @@ fn a_saved_wall_keeps_its_place_until_all_of_it_has_come() -> io::Result<()> {
         let t = &w.bed.map.patches[w.bed.map.ids[&A]];
         [0, SIDE, 2 * SIDE, 3 * SIDE].map(|i| t.data[i].env.displacement)
     };
-    let kept = |land: &crate::Land| [0, SIDE, 2 * SIDE, 3 * SIDE].map(|i| land.leftover(cells[i]));
-    let (w, left) = on(w, |land| kept(land));
-    assert_eq!(left, [DEEP, DEEP, DEEP, 0.]);
+    let kept =
+        |land: &crate::Land| [0, SIDE, 2 * SIDE, 3 * SIDE].map(|i| land.0.map.kept.at(cells[i]));
     let wall = |rows: &[f64]| -> Vec<Afloat> {
         let row = |(k, depth): (usize, &f64)| {
             let place = |&cell: &Key| Afloat {
@@ -181,10 +180,95 @@ fn a_saved_wall_keeps_its_place_until_all_of_it_has_come() -> io::Result<()> {
     });
     assert_eq!(depths(&w), [DEEP, DEEP, DEEP, 0.]);
     assert_eq!(left, [0.; 4]);
+    // Nothing of that is left for anybody else.
+    let (w, again) = on(w, |land| {
+        let wall = cells[..3 * SIDE].iter();
+        wall.map(|c| land.claim(*c, DEEP)).sum::<f64>()
+    });
+    assert_eq!(again, 0.);
     // They go, and nothing holds the water back any more.
     let (w, ()) = on(w, |land| land.float(Vec::new()));
     assert_eq!(depths(&w), [0.; 4]);
     Ok(())
+}
+
+/// Two bodies share cells of a saved lake, and both come in one tick. What is kept there is
+/// given to the first that asks. Each found all of it, and no water made room for the second.
+#[test]
+fn two_bodies_do_not_find_the_same_place() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("quay");
+    drop(walled(&path)?);
+    let mut w = lake();
+    w.open_store(&path, 1, 42, 1)?;
+    visit(&mut w.bed.map, A);
+    let cell = w.bed.map.patches[w.bed.map.ids[&A]].point(0).cell;
+    let (w, found) = on(w, |land| {
+        let found = [0.75 * DEEP, 0.75 * DEEP, DEEP].map(|depth| land.claim(cell, depth));
+        let both = Afloat {
+            cell,
+            depth: 2. * DEEP,
+            level: 0.,
+        };
+        land.float(vec![both]);
+        found
+    });
+    assert_eq!(found, [0.75 * DEEP, 0.25 * DEEP, 0.]);
+    // Both are there now, one of them where water was.
+    let e = &w.bed.map.patches[w.bed.map.ids[&A]].data[0].env;
+    assert_eq!(e.displacement, 2. * DEEP);
+    Ok(())
+}
+
+/// A body floats beside one that is still to come, and grows into its place. The part that is
+/// left keeps its level. That came out 10 cm too low, and the lake moved at the joint.
+#[test]
+fn what_is_left_of_a_place_keeps_its_level() {
+    let mut w = lake();
+    let map = &mut w.bed.map;
+    visit(map, A);
+    let slot = map.ids[&A];
+    let cell = map.patches[slot].point(0).cell;
+    let at = |depth, level| Afloat { cell, depth, level };
+    let e = &mut map.patches[slot].data[0].env;
+    // 10 cm of a body at 0.8 m, and 20 cm at 0.5 m of one to come.
+    (e.displacement, e.displacement_level_m) = (0.3, Some(0.6));
+    map.floats = Floats::new(vec![at(0.1, 0.8)], Floats::default()).0;
+    map.patches[slot].contacted = true;
+    map.kept.keep(at(0.2, 0.5));
+    let (w, ()) = on(w, |land| land.float(vec![at(0.2, 0.8)]));
+    let map = &w.bed.map;
+    let e = &map.patches[slot].data[0].env;
+    assert!((e.displacement - 0.3).abs() < 1e-12);
+    let level = e.displacement_level_m.expect("something floats there");
+    assert!((level - 0.7).abs() < 1e-12, "{level} m");
+    assert!((map.kept.at(cell) - 0.1).abs() < 1e-12);
+}
+
+/// Water that made room for a wall comes back when the wall goes. If nobody is near, the ground
+/// is not even in memory, and it was lost.
+#[test]
+fn water_waits_for_ground_that_is_not_there() {
+    let mut w = lake();
+    visit(&mut w.bed.map, A);
+    let slot = w.bed.map.ids[&A];
+    let cell = w.bed.map.patches[slot].point(0).cell;
+    let far = [cell[0] + 5000, cell[1]];
+    let went = |w: &Domain| w.bed.trace.edit_water_m3 / (CELL * CELL);
+    let (w, ()) = on(w, |land| {
+        land.build(&[(cell, 1.)]);
+        // The same wall stands somewhere else as well.
+        let built = land.0.map.built[&cell];
+        land.0.map.built.insert(far, built);
+    });
+    assert!((went(&w) + DEEP).abs() < 1e-9, "{} m went", went(&w));
+    let (mut w, ()) = on(w, |land| land.build(&[]));
+    assert!(went(&w).abs() < 1e-9, "{} m are missing here", went(&w));
+    // The water of the other one waits, and comes with its ground.
+    visit(&mut w.bed.map, crate::atlas::tile(far));
+    let (w, ()) = on(w, |land| land.build(&[]));
+    assert!((went(&w) - DEEP).abs() < 1e-9, "{} m came there", went(&w));
+    assert!(w.bed.map.owed.is_empty());
 }
 
 /// A boat gets its place after its world has opened, and the tile around it wakes only then.
