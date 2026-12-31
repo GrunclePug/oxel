@@ -69,6 +69,9 @@ pub struct Blow {
 }
 
 impl Blow {
+    pub fn is_silent(&self) -> bool {
+        self.level <= 0.
+    }
     /// Effective mass times closing speed gives the impulse. Use Jv/2 as
     /// the energy scale, with a floor for resting constraints and tremor.
     pub fn hit(what: Material, radius: f64, impulse: f64, speed: f64) -> Self {
@@ -318,7 +321,7 @@ impl Events {
     }
 
     pub fn push(&mut self, path: Path, blow: Blow) {
-        if blow.level > 0. {
+        if !blow.is_silent() {
             self.record(path, Event::Blow(blow));
         }
     }

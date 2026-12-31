@@ -111,6 +111,9 @@ pub(crate) struct Bubble {
     awaited: Vec<Key>,
     /// What broke off in this tick.
     pub born: Vec<Born>,
+    /// Mobile bodies gathered for the wheels nearby, and boxes of fixed ones worked out for them.
+    #[cfg(test)]
+    gathered: [std::sync::atomic::AtomicUsize; 2],
 }
 
 impl Bubble {
@@ -157,6 +160,8 @@ impl Bubble {
             unmoored: vec![],
             awaited: vec![],
             born: vec![],
+            #[cfg(test)]
+            gathered: Default::default(),
         }
     }
     /// All that it holds.
@@ -1037,7 +1042,20 @@ impl Bubble {
                 list.push(u);
             }
         };
+        // A quay has hundreds of corners, and each part of each mobile body asks for its box.
+        let fixed: Vec<_> = fixed_members
+            .iter()
+            .flat_map(|&slot| self.body(entries, slot).colliders())
+            .map(|&handle| {
+                #[cfg(test)]
+                self.gathered[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let c = &self.world.colliders[handle];
+                (c, c.compute_aabb())
+            })
+            .collect();
         for &(slot, pos0) in mobiles {
+            #[cfg(test)]
+            self.gathered[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let entry = entries.get(slot).expect("every member has an entry");
             let body = &self.world.bodies[entry.handle];
             let mut supports = Vec::new();
@@ -1079,30 +1097,24 @@ impl Bubble {
                 let Some(mc) = c.shape().as_support_map() else {
                     continue;
                 };
-                for &fixed_slot in fixed_members {
-                    let fb = self.body(entries, fixed_slot);
-                    for &fh in fb.colliders() {
-                        let fc = &self.world.colliders[fh];
-                        let fa = fc.compute_aabb();
-                        if aabb.mins.x > fa.maxs.x + MARGIN
-                            || aabb.maxs.x < fa.mins.x - MARGIN
-                            || aabb.mins.y > fa.maxs.y + MARGIN
-                            || aabb.maxs.y < fa.mins.y - MARGIN
-                            || aabb.mins.z > fa.maxs.z + MARGIN
-                            || aabb.maxs.z < fa.mins.z - MARGIN
-                        {
-                            continue;
-                        }
-                        let Some(fshape) = fc.shape().as_support_map() else {
-                            continue;
-                        };
-                        let rel = c.position().inverse() * *fc.position();
-                        if let Some(contact) =
-                            contact_support_map_support_map(&rel, mc, fshape, MARGIN)
-                        {
-                            let into = c.position().rotation * (-contact.normal1);
-                            push_normal(&mut supports, into.to_array());
-                        }
+                for &(fc, fa) in &fixed {
+                    if aabb.mins.x > fa.maxs.x + MARGIN
+                        || aabb.maxs.x < fa.mins.x - MARGIN
+                        || aabb.mins.y > fa.maxs.y + MARGIN
+                        || aabb.maxs.y < fa.mins.y - MARGIN
+                        || aabb.mins.z > fa.maxs.z + MARGIN
+                        || aabb.maxs.z < fa.mins.z - MARGIN
+                    {
+                        continue;
+                    }
+                    let Some(fshape) = fc.shape().as_support_map() else {
+                        continue;
+                    };
+                    let rel = c.position().inverse() * *fc.position();
+                    if let Some(contact) = contact_support_map_support_map(&rel, mc, fshape, MARGIN)
+                    {
+                        let into = c.position().rotation * (-contact.normal1);
+                        push_normal(&mut supports, into.to_array());
                     }
                 }
             }
@@ -2428,6 +2440,43 @@ mod tests {
     use oxel_ground::{Column, Domain, Material};
     use oxel_systems::{Io, Next, Span, Step};
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn mobile_bodies_ask_once_in_a_step_for_the_box_of_a_wall() {
+        let mut world = Domain::new_with_pickup(|_: [f64; 2]| Column {
+            hardness: 1.,
+            joints: 0.,
+            ..Column::default()
+        });
+        let bodies = Bodies::join(&mut world);
+        let block = |half: f64| Solid::new(Shape::cuboid([half; 3]), 600.);
+        for i in 0..5 {
+            let at = Location::new(-2. + f64::from(i), 0.25, 3.2);
+            bodies.lay(&mut world, block(0.25), Pose::at(at), true);
+        }
+        for i in 0..4 {
+            let at = Location::new(-1.5 + f64::from(i), 0.15, 2.6);
+            bodies.add(&mut world, block(0.15), Pose::at(at));
+        }
+        for step in 0..8 {
+            world.step(1. / 60., Default::default());
+            let mut yard = world.graph_mut().edit(&bodies.yard);
+            let mut counts = [0; 2];
+            for bubble in yard.bubbles.values_mut() {
+                for (sum, n) in counts.iter_mut().zip(&mut bubble.gathered) {
+                    *sum += std::mem::take(n.get_mut());
+                }
+            }
+            // Where the wheels are is known from the step before.
+            if step >= 4 {
+                assert_eq!(
+                    counts,
+                    [4, 5],
+                    "step {step}: crates near a wheel, and boxes of five blocks for them"
+                );
+            }
+        }
+    }
 
     #[test]
     fn extent_and_seat_bound_angular_sweep_about_actual_com() {

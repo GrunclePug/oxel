@@ -2251,6 +2251,28 @@ pub(crate) mod tests {
         assert!(pickup(&field).upgrade().is_some());
     }
 
+    impl Field {
+        /// See [`crate::sound::Link::looked_at`].
+        pub(crate) fn looked_at(&mut self) -> [bool; crate::craft::FLEET.len()] {
+            self.sound.looked_at()
+        }
+        /// Leave a craft there without anybody in it.
+        pub(crate) fn park(&mut self, card: &'static Card, at: Location) {
+            self.put(card, at, 0.);
+        }
+        /// Every craft with wheels, and whether it makes a sound or holds the player.
+        pub(crate) fn road_sounds(&self) -> Vec<(&'static Card, bool)> {
+            let sounds = |(i, (card, craft)): (usize, &(&'static Card, Box<dyn Craft>))| {
+                let Some(crate::sound::Source::Road(v)) = craft.source(&self.world) else {
+                    return None;
+                };
+                let machine = oxel_machine_sound::Machine::vehicle(Default::default(), v);
+                Some((*card, i == self.helm || !machine.is_silent()))
+            };
+            self.crafts.iter().enumerate().filter_map(sounds).collect()
+        }
+    }
+
     /// A world makes no tick before somebody plays. Here they do, and step on it this much.
     pub(crate) fn drives(throttle: f64) -> Command {
         let Command::Orders(mut o) = orders(false) else {
