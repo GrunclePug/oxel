@@ -407,6 +407,14 @@ impl Game {
             self.tick = view.tick;
             self.dug = view.dug;
             let switched = mine.kind != self.target.kind;
+            // The host can remove a rider after impact. A stale request
+            // to drive that same bike must not put them straight back on.
+            if mine.kind == Kind::Person
+                && self.target.kind == Kind::Motorcycle
+                && self.input.craft == Some(Kind::Motorcycle)
+            {
+                self.input.craft = Some(Kind::Person);
+            }
             self.target = mine;
             self.previous = std::mem::replace(&mut self.latest, view.guests);
             self.interval = self.received.elapsed().as_secs_f64().clamp(0.01, 0.25);
@@ -759,6 +767,61 @@ mod tests {
                 .map(|(a, b)| DQuat::from_array(a.turn).angle_between(DQuat::from_array(b.turn)))
                 .fold(0_f64, f64::max);
             assert!((angle - 0.94 * f64::from(travel) / 255.).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn a_visitor_sees_the_boot_strokes_and_the_turn_of_the_bar_in_reverse() {
+        use oxel_walker::skeleton::Joint;
+        for hz in [30, 60, 144] {
+            let dt = 1. / f64::from(hz);
+            let world = Domain::new_empty(|_| oxel_ground::Column::default());
+            let mut bike = (Card::find("motorcycle").unwrap().build)();
+            let mut v = oxel_vehicle::Vehicle::new(oxel_vehicle::fleet::motorcycle());
+            let mut pose = Pickup {
+                at: Location::new(0., 0., 0.),
+                turn: v.orientation,
+                velocity: [0., 0., -0.62],
+                hubs: vec![],
+                stand: 0,
+                asleep: false,
+            };
+            let mut low = [1_f64; 2];
+            let mut high = [0_f64; 2];
+            let mut bar = 0.;
+            for k in 1..=hz * 3 {
+                v.position[2] -= 0.62 * dt;
+                v.wheels[0].steer = 0.32;
+                for w in &mut v.wheels {
+                    w.spin -= 0.62 * dt / w.mount.tyre.radius;
+                }
+                v.sync_wheels();
+                pose.at = Location::ZERO.translated(v.position);
+                pose.hubs = v
+                    .wheels
+                    .iter()
+                    .map(|w| (Location::ZERO.translated(w.position), w.orientation))
+                    .collect();
+                let shown = guest(bike.as_mut(), &world, &pose, true, dt);
+                if k < hz {
+                    continue;
+                }
+                let seat = &shown.seated[0];
+                for (i, joint) in [Joint::ToesL, Joint::ToesR].into_iter().enumerate() {
+                    let h = seat.place.translated(seat.joints[joint as usize].at).local[1];
+                    low[i] = low[i].min(h);
+                    high[i] = high[i].max(h);
+                }
+                let left = seat.joints[Joint::HandL as usize].at;
+                let right = seat.joints[Joint::HandR as usize].at;
+                bar = left[2] - right[2];
+            }
+            assert!(
+                low.iter().all(|h| *h < 0.08) && high.iter().all(|h| (0.095..0.2).contains(h)),
+                "{hz} Hz from {low:?} m to {high:?} m, bar {bar} m"
+            );
+            assert!(bar.abs() > 0.12, "{hz} Hz bar {bar} m");
+            assert!(world.imprints().is_empty());
         }
     }
 

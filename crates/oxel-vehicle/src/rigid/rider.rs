@@ -134,13 +134,19 @@ impl Vehicle {
         self.fallen |= self.feels.down >= 0.5;
         let (front, rear) = (&self.wheels[0], &self.wheels[self.wheels.len() - 1]);
         if input.engine_off {
-            // No hands, no boots. Leave the fork where the rider released it.
+            // Only a walker within reach can turn the fork or squeeze
+            // the brake. Otherwise let go wherever the fork was left. Whoever
+            // parks leaves it in gear, which holds the rear wheel alone.
+            let bars = self.stance.as_deref().and_then(|s| s.bars);
+            let (angle, brake) = bars.unwrap_or((front.steer, false));
             return Hands {
                 controls: Controls {
                     throttle: 0.,
+                    brake,
+                    handbrake: bars.is_none() && self.stand_shoe().is_some(),
                     ..input
                 },
-                angle: front.steer,
+                angle,
                 eases: 0.,
                 ..hands
             };
@@ -456,7 +462,25 @@ impl Vehicle {
         } else {
             0.5
         };
-        let brakes = eases * earth.min(1.) * on_front;
+        // On loose ground the fork may need a large steering angle to
+        // stand the bike up. Braking that wheel hard makes the braking
+        // force pull sideways *against* the turn. Squeeze progressively
+        // as the wheel comes back in line and the rider catches the roll.
+        let mut brakes = eases * earth.min(1.) * on_front;
+        if soil && (input.brake || self.braking > 0.) {
+            let force = |w: &Wheel| w.mount.brake / w.mount.tyre.radius;
+            let full = force(front) + force(rear);
+            // In the catch, leave room for as much lateral as longitudinal
+            // force in the available friction circle. Once straight the
+            // whole lever travel is available again.
+            let each = rider.trusts * grip * std::f64::consts::FRAC_1_SQRT_2;
+            let limit = each * self.mass() * g / full.max(1.);
+            let bank = lean.abs() + 0.6 * self.tips().abs() + 0.25 * front.steer.abs();
+            let loading = bank.max(0.35 * falling.abs());
+            let turning = (loading / (0.8 * rider.cares)).min(1.);
+            let rolling = (speed / (0.4 * rider.crawls) - 1.).clamp(0., 1.);
+            brakes *= 1. - turning * rolling * (1. - limit.min(1.));
+        }
         let wants = if input.throttle < 0. && !input.brake {
             1.
         } else if input.throttle > 0.

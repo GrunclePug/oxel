@@ -604,6 +604,7 @@ impl Coupling {
         let Atlas {
             patches,
             floats,
+            kept,
             holders,
             serial,
             ..
@@ -634,10 +635,13 @@ impl Coupling {
                 }
                 // What floats stays where its own turn has put it.
                 let float = if t.level == 0 {
-                    floats.at([
-                        t.key[0] * 16 + (i as i128 & 15),
-                        t.key[1] * 16 + (i as i128 >> 4),
-                    ])
+                    kept.with(
+                        floats,
+                        [
+                            t.key[0] * 16 + (i as i128 & 15),
+                            t.key[1] * 16 + (i as i128 >> 4),
+                        ],
+                    )
                 } else {
                     None
                 };
@@ -673,6 +677,7 @@ impl Coupling {
         let Atlas {
             patches,
             floats,
+            kept,
             holders,
             serial,
             ..
@@ -687,7 +692,7 @@ impl Coupling {
                     continue;
                 }
                 let float = if t.level == 0 {
-                    floats.at(t.point(i).cell)
+                    kept.with(floats, t.point(i).cell)
                 } else {
                     None
                 };

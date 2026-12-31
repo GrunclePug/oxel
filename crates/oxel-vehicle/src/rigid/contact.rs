@@ -230,32 +230,39 @@ impl<const W: usize> Patch<W> {
             -hit.rim_gap.max(0.) / h - 0.5 * h * a.min(0.)
         });
         let shoe = !wheel && spot.is_none();
-        let width = if wheel {
-            wide
-        } else if shoe {
-            SHOE_WIDTH
+        let frame = spot
+            .filter(|_| v.stance.is_some())
+            .and_then(crate::fleet::motorcycle_guard);
+        // A chassis query only needs the height, slope and snow. Once
+        // a guard actually touches, sample the mineral bed as well. Its
+        // strength sets the depth of the furrow under the sliding frame.
+        let bearing = if frame.is_some() {
+            g.sample(hit.point[0], hit.point[2])
         } else {
-            0.16
+            hit.bed
         };
-        let length = if wheel {
-            0.
+        let [length, width] = if wheel {
+            [0., wide]
         } else if shoe {
-            SHOE_LENGTH
+            [SHOE_LENGTH, SHOE_WIDTH]
         } else {
-            0.16
+            frame.unwrap_or([0.16; 2])
         };
         // Backward Euler spring and damper. Positive advance is speculative
         // and cannot push the body before it reaches the surface.
         let depth = (-hit.gap).max(0.);
         let (target, compliance) = match mount {
-            None if shoe && !is_snow(&hit.bed) && hit.bed.soil_depth > depth => {
-                // A small steel shoe can go through soft cover. Linearize the
-                // pressure law near the expected reaction on the parked bike.
+            None if (shoe || frame.is_some())
+                && !is_snow(&bearing)
+                && bearing.soil_depth > depth =>
+            {
+                // The shoe and the guards can dig in. Linearize the pressure
+                // law around the load carried by one of two or three contacts.
                 let support = 0.4 * v.mass() * g.gravity();
                 let [x, _, z] = hit.point;
                 let sink = oxel_systems::person::boot::sink(
                     g,
-                    hit.bed,
+                    bearing,
                     x,
                     z,
                     support / (width * length),
@@ -826,10 +833,28 @@ impl<const W: usize> Patch<W> {
                     wheel: v.first.checked_add(v.wheels.len() + 4),
                     point: sub(point, scale(hit.n, sinkage)),
                     sinkage: sinkage + (hit.bed.height - point[1]).max(0.),
-                    slip_speed: hub,
+                    // The mean over the step, as below: it can stop inside it.
+                    slip_speed: 0.5 * (hub0 + hub),
+                    lateral_speed: 0.5 * (v0 + side),
                     ..contact
                 };
                 return g.apply_shape(contact, &Underside::block(length, self.width));
+            }
+            if v.stance.is_some() {
+                // This is a sliding shape. It travels with the frame.
+                // Wheel slip instead reports the opposite relative speed
+                // of the tread passing through a contact patch.
+                // Use the same mean velocity as the friction work,
+                // including a slide that stops inside this step.
+                let shift = scale(hit.n, sinkage);
+                let scrape = Contact {
+                    point: sub(point, shift),
+                    moment: add(moment, cross(shift, impulse)),
+                    slip_speed: 0.5 * (hub0 + hub),
+                    lateral_speed: 0.5 * (v0 + side),
+                    ..contact
+                };
+                return g.apply_shape(scrape, &Underside::block(length, self.width));
             }
             return g.apply(contact);
         };
@@ -953,7 +978,12 @@ impl<const W: usize> Contacts<W> {
                 bed,
                 point: sub(p, scale(n, gap)),
                 n,
-                f: flat_forward(n),
+                f: if v.stance.is_some() {
+                    let ahead = v.forward();
+                    unit_or(sub(ahead, scale(n, dot(n, ahead))), flat_forward(n))
+                } else {
+                    flat_forward(n)
+                },
                 gap,
                 body: None,
                 body_vel: [0.; 3],

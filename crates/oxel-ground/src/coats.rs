@@ -63,10 +63,14 @@ fn eddies(friction: f64, drag: f64) -> f64 {
 #[derive(Clone, Debug)]
 pub struct Worn {
     pub coat: Coat,
+    /// Relative turn about a wheel's local X axle, in unwrapped radians.
+    /// Leave at zero for parts which turn by less than half a turn per update.
+    pub spin: f64,
     last: Option<Last>,
 }
 #[derive(Clone, Copy, Debug)]
 struct Last {
+    spin: f64,
     at: Location,
     turn: Quat,
     /// Velocity and spin, once it is known how it moves, and how both change.
@@ -75,7 +79,11 @@ struct Last {
 }
 impl Worn {
     pub fn new(coat: Coat) -> Self {
-        Self { coat, last: None }
+        Self {
+            coat,
+            spin: 0.,
+            last: None,
+        }
     }
     /// It comes to another place without a way between the two.
     pub fn moved(&mut self) {
@@ -85,15 +93,29 @@ impl Worn {
     /// How it came here from where it was `dt` seconds ago, and from where places count.
     fn came(&mut self, at: Location, turn: Quat, gravity: Vec3, dt: f64) -> (Motion, Location) {
         let old = self.last.unwrap_or(Last {
+            spin: self.spin,
             at,
             turn,
             moves: None,
             changes: [[0.; 3]; 2],
         });
         let [x, y, z, w] = old.turn;
+        let back = [-x, -y, -z, w];
+        let sweep = self.spin - old.spin;
+        let angular = if sweep == 0. {
+            way(compose(turn, back))
+        } else {
+            // Take the roll out before finding the shorter turn of the
+            // fork. Add it back along the axle halfway through that turn.
+            use oxel_systems::math::{X, increment, rotate};
+            let fork = compose(turn, oxel_systems::math::turn(X, -sweep));
+            let yaw = way(compose(fork, back));
+            let axle = rotate(increment(yaw, 0.5), rotate(old.turn, X));
+            add(yaw, scale(axle, sweep))
+        };
         let moves = [
             scale(at.relative_to(old.at), 1. / dt),
-            scale(way(compose(turn, [-x, -y, -z, w])), 1. / dt),
+            scale(angular, 1. / dt),
         ];
         let part = 1. - (-dt / KNOCK).exp();
         let changes = std::array::from_fn(|k| {
@@ -102,6 +124,7 @@ impl Worn {
             add(old.changes[k], scale(sub(new, old.changes[k]), part))
         });
         self.last = Some(Last {
+            spin: self.spin,
             at,
             turn,
             moves: self.last.map(|_| moves),
@@ -180,9 +203,6 @@ std::thread_local! {
     static WEAR_MANY_RESCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Share of the sunlight that paint, rubber, glass and trim turn into heat, taken together.
-/// White paint takes a quarter and black rubber nearly all.
-const TAKES: f64 = 0.7;
 pub(crate) fn sunshine(toward: [f64; 3], beam: f64) -> Sunshine {
     let long = toward.iter().map(|v| v * v).sum::<f64>().sqrt();
     if beam <= 0. || toward[1] <= 0. || long <= 0. {
@@ -190,7 +210,7 @@ pub(crate) fn sunshine(toward: [f64; 3], beam: f64) -> Sunshine {
     }
     Sunshine {
         toward: toward.map(|v| v / long),
-        beam: (TAKES * beam) as f32,
+        beam: beam as f32,
     }
 }
 
@@ -262,6 +282,7 @@ impl Domain {
         for (worn, at, turn) in items.iter_mut() {
             let (at, turn) = (*at, *turn);
             if let Some(old) = worn.last
+                && old.spin == worn.spin
                 && worn.coat.is_idle_clean(dt)
                 && !has_thrown
                 && !has_floating
@@ -516,9 +537,11 @@ impl Domain {
         runoff
     }
     /// The same as [`Self::act_on`] for something that is here now, whoever moved it. Call
-    /// it after each step. What turns by more than half a turn in one needs `act_on`.
+    /// it after each step. Use [`Worn::spin`] for a wheel, [`Self::act_on`] for any other
+    /// part that turns by more than half a turn in a step.
     pub fn wear(&mut self, worn: &mut Worn, at: Location, turn: Quat, dt: f64) -> Discharge {
         if let Some(old) = worn.last
+            && old.spin == worn.spin
             && worn.coat.is_idle_clean(dt)
             && !self.bed.debris.has_thrown()
             && !self.bed.debris.has_floating()
@@ -1360,6 +1383,41 @@ impl Bed for Reach<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fast_tread_keeps_the_direction_of_the_thrown_mud() {
+        use oxel_systems::math::{X, Y, rotate, turn};
+        let mesh = oxel_coat::shapes::Mesh::block([0.04, 0.32, 0.32], 0.04);
+        let surface = std::sync::Arc::new(oxel_coat::Surface::new(
+            &mesh.corners,
+            &mesh.triangles,
+            0.04,
+        ));
+        for hz in [30, 60, 144] {
+            for omega in [-120., 120.] {
+                let mut wheel = Worn::new(Coat::new(surface.clone(), oxel_coat::Base::RUBBER));
+                let dt = 1. / f64::from(hz);
+                let fork = turn(Y, 0.35);
+                let axle = rotate(fork, X);
+                let spun = |phase| compose(fork, turn(X, phase));
+                wheel.came(Location::ZERO, fork, [0.; 3], dt);
+                for n in 1..=hz {
+                    let angle = f64::from(n) * dt * omega;
+                    wheel.spin = angle;
+                    let (motion, _) = wheel.came(Location::ZERO, spun(angle), [0.; 3], dt);
+                    let forward = dot(motion.spin, axle);
+                    assert!(
+                        (forward - omega).abs() < 1e-8,
+                        "{hz} Hz, expected {omega} rad/s, got {forward}"
+                    );
+                    assert!(norm(motion.twist) < 1e-7);
+                }
+                wheel.moved();
+                let (parked, _) = wheel.came(Location::ZERO, fork, [0.; 3], dt);
+                assert!(norm(parked.spin) < 1e-9);
+            }
+        }
+    }
 
     #[test]
     fn loose_water_outside_the_pores_goes_back_as_drops() {

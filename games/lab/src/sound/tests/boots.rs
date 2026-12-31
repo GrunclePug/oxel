@@ -1,7 +1,11 @@
 //! Follow a walking person with the listener at eye height. Retain the real
 //! foot and terrain reports, but isolate the contacts from wind and wildlife.
 use super::*;
-use oxel_audio::{SAMPLE_RATE, live::impacts::Cursor, wav};
+use oxel_audio::{
+    SAMPLE_RATE,
+    live::impacts::{Cursor, WadeAction},
+    wav,
+};
 use oxel_ground::Column;
 use oxel_walker::{Intent, Person};
 use std::path::PathBuf;
@@ -118,7 +122,7 @@ fn boots_in_water() {
 /// Compare crossings with the actual stance changes. One foot may hit
 /// water before it lands, including on the two-foot landing after a jump.
 #[test]
-fn a_wet_boot_also_sounds_as_it_leaves() {
+fn each_water_sound_follows_its_sole_through_the_surface() {
     use oxel_audio::live::impacts::Event;
     let path = Path::new(&Listener::default(), -DVec3::Y, DVec3::ZERO, false);
     for hz in [30, 60, 144] {
@@ -127,7 +131,8 @@ fn a_wet_boot_also_sounds_as_it_leaves() {
             let mut who = Person::new(Location::ZERO, 0.);
             let mut contacts = Contacts::default();
             let mut cursor = Cursor::default();
-            let mut was = who.soles().map(|s| s.down);
+            let mut strides = 0;
+            let mut leaves = 0;
             let (mut entries, mut beds) = (0, 0);
             let mut early = false;
             for i in 0..5 * hz {
@@ -145,36 +150,69 @@ fn a_wet_boot_also_sounds_as_it_leaves() {
                     &mut [&mut who],
                 );
                 let down = who.soles().map(|s| s.down);
-                contacts.boots(&world, &who, |_, _| path);
-                let mut releases = 0;
+                let places = std::cell::RefCell::new(Vec::new());
+                contacts.boots(&world, &who, |point, wet| {
+                    if !wet {
+                        places.borrow_mut().push(point);
+                    }
+                    path
+                });
+                let mut expected = who.boot_water();
+                let mut places = places.into_inner().into_iter();
                 for (_, _, event) in contacts.events.read(&mut cursor).1 {
                     assert!(i >= hz / 4, "a standing boot");
                     match event {
-                        Event::Wade(w) if w.lifting => releases += 1,
                         Event::Wade(w) => {
+                            let hit = expected.next().expect("a boot crossed or swept the water");
+                            assert_eq!(places.next(), Some(hit.at));
+                            assert!((f64::from(w.when) - hit.when).abs() < 1e-7);
+                            assert!((0. ..=1. / f64::from(hz)).contains(&hit.when));
+                            assert_eq!(w.normal, hit.velocity[1].abs() as f32);
                             assert!(w.depth > 0. && w.area > 0.);
-                            early |= down == [false; 2] && w.spray > 0.;
-                            entries += 1;
+                            match w.action {
+                                WadeAction::Enter => {
+                                    assert!(
+                                        hit.motion == oxel_walker::BootMotion::Enter
+                                            && hit.velocity[1] < 0.
+                                    );
+                                    early |= down == [false; 2] && w.spray > 0.;
+                                    entries += 1;
+                                }
+                                WadeAction::Leave => {
+                                    assert!(
+                                        hit.motion == oxel_walker::BootMotion::Leave
+                                            && hit.velocity[1] > 0.
+                                    );
+                                    leaves += 1;
+                                }
+                                WadeAction::Stride => {
+                                    assert_eq!(hit.motion, oxel_walker::BootMotion::Stride);
+                                    assert_eq!(w.spray, 0.);
+                                    strides += 1;
+                                }
+                            }
                         }
                         Event::Step { .. } => beds += 1,
                         _ => unreachable!(),
                     }
                 }
-                let left = was.into_iter().zip(down).filter(|(a, b)| *a && !*b).count();
-                assert_eq!(
-                    releases,
-                    if cm > 0 { left } else { 0 },
-                    "{hz} Hz, {cm} cm, tick {i}"
-                );
+                assert!(expected.next().is_none());
                 contacts.boots(&world, &who, |_, _| path);
                 assert_eq!(contacts.events.read(&mut cursor).1.count(), 0, "repeat");
-                was = down;
             }
             let steps = who.books().steps;
             assert!(steps >= 4);
             assert_eq!(beds, steps, "{hz} Hz, {cm} cm");
-            let wet = if cm > 0 { steps } else { 0 };
-            assert_eq!(entries, wet, "{hz} Hz, {cm} cm");
+            println!(
+                "{hz} Hz, {cm} cm, {steps} plants, {entries} entries, {leaves} exits, {strides} submerged"
+            );
+            match cm {
+                0 => assert_eq!(entries + leaves + strides, 0),
+                1 => assert!(entries >= 4 && leaves >= 4),
+                10 => assert!(entries + strides >= 4),
+                40 | 100 => assert!(strides >= 4),
+                _ => unreachable!(),
+            }
             if cm == 40 {
                 assert!(
                     early,
@@ -222,7 +260,7 @@ fn a_submerged_step_keeps_the_bed_material() {
                         assert_eq!(surface, bed);
                         beds += 1;
                     }
-                    Event::Wade(w) if !w.lifting => {
+                    Event::Wade(w) if w.action != WadeAction::Leave => {
                         assert!(w.depth > 0.05);
                         entries += 1;
                     }
@@ -236,4 +274,49 @@ fn a_submerged_step_keeps_the_bed_material() {
             "{bed:?}: {entries} entries, {beds} contacts"
         );
     }
+}
+
+/// A boot which never clears knee-deep water can make a submerged
+/// stroke, but cannot start a withdrawal at the surface.
+#[test]
+fn a_submerged_sole_does_not_break_the_surface_on_toe_off() {
+    use oxel_audio::live::impacts::Event;
+    let path = Path::new(&Listener::default(), -DVec3::Y, DVec3::ZERO, false);
+    let mut failures = vec![];
+    for hz in [30, 60, 144] {
+        let mut world = on_asphalt(40, 10.);
+        let mut who = Person::new(Location::ZERO, 0.);
+        let mut contacts = Contacts::default();
+        let mut cursor = Cursor::default();
+        let (mut lifts, mut wet) = (0, 0);
+        let mut highest = 0_f64;
+        for i in 0..3 * hz {
+            if i == hz / 4 {
+                who.intent.go = [0., 1.];
+            }
+            let at = who.at();
+            world.step_among(
+                1. / f64::from(hz),
+                Default::default(),
+                Some(at),
+                &mut [&mut who],
+            );
+            contacts.boots(&world, &who, |_, _| path);
+            for f in who.soles() {
+                highest = highest.max(f.at.local[1]);
+            }
+            for (_, _, event) in contacts.events.read(&mut cursor).1 {
+                if let Event::Wade(w) = event {
+                    wet += 1;
+                    lifts += u32::from(w.action == WadeAction::Leave);
+                }
+            }
+        }
+        println!("{hz} Hz, highest sole {highest:.4} m, {lifts} releases, {wet} water events");
+        assert!(highest < 0.38 && wet > 1);
+        if lifts != 0 {
+            failures.push((hz, lifts));
+        }
+    }
+    assert!(failures.is_empty(), "submerged releases {failures:?}");
 }

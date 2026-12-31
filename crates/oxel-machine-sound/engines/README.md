@@ -1,12 +1,26 @@
 # Engine recordings
 
-The live pickup uses the Chevrolet recordings credited in [NOTICES.md](NOTICES.md).
-The six-cylinder driveline still sets crank speed. The player follows each
-720-degree cycle of the donor, including on fuel cut. Setting `Drive::recorded`
-to false selects the simulated pickup described below. The other engines
-use the simulated banks.
+The pickup and motorcycle use the microphones credited in [NOTICES.md](NOTICES.md).
+Their drivelines set crank speed. Pressure follows a pair of overlapping
+720° cycles selected anew at each revolution pair, including on overrun.
+The pickup counts six compression strokes per cycle. The twin counts two,
+preserving the 270° and 450° gaps within each recording. Idle comes from
+another Yamaha using the CP2. The on-road recording is of a smaller 270°
+parallel twin. Above the top recorded speed, about 7400 rpm, the player
+transposes the fastest cycles to the actual engine speed.
 
-The closed-throttle bank runs from about 875 to 5540 rpm. Follow the
+`Drive::recorded = false` selects the simulated engine described below.
+The other engines use the simulated banks. The motorcycle's final drive
+and tyres [play separately](../../oxel-audio/recordings/NOTICES.md).
+Their speeds come from the wheel and contact patch. The ratio and
+transmitted axle torque give the estimated power lost at the clutch.
+
+Run `cargo run -p oxel-machine-sound --example twin -- DIRECTORY` for a
+matched motorcycle and pickup on the same throttle course. It writes
+telemetry and three microphones for each vehicle, including the rider's
+seat and a stationary listener. It uses no output device.
+
+The pickup closed-throttle bank runs from about 875 to 5540 rpm. Follow the
 falling revs of the 350 into the slower Caprice, then the idle cycles.
 Fuel can come back while the throttle is still shut. The pressure of
 the last compressions falls with crank speed after ignition is off.

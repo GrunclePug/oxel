@@ -224,6 +224,10 @@ impl Far {
         // A residual film stays in the hollows of the bed. Pooling
         // it all on the lowest row would invent a ridge at each seam.
         if all <= crate::dynamics::STRIKES {
+            if self.held[q] > 0. {
+                cell.env.displacement = self.held[q];
+                cell.env.displacement_level_m = Some(cell.env.head());
+            }
             return;
         }
         let level = level();
@@ -237,6 +241,8 @@ impl Far {
         }
         water.depth = depth;
         cell.env.displacement = deep * part;
+        // The level counts from the bed as it was made, and the bed may have settled since.
+        let level = level + self.rise[q];
         cell.env.displacement_level_m = (cell.env.displacement > 0.).then_some(level);
     }
 

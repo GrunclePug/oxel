@@ -103,7 +103,7 @@ fn controls(d: &Desk) -> Vec<(&'static str, &'static str)> {
     let mut all = vec![(throttle, "W S"), (steer, "A D"), (brake, "Space")];
     if d.shared && craft.key == "person" {
         all.extend(craft.help.iter().filter_map(|&(label, key)| match key {
-            "F" => Some(("Pick up or drop a board", key)),
+            "F" => Some(("Take hold of a bike or board", key)),
             "T" => Some(("Cut a held board in two", key)),
             "G" => None,
             _ => Some((label, key)),

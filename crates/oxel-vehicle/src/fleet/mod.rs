@@ -11,6 +11,7 @@ mod rally;
 mod sedan;
 mod sixwheeler;
 pub use buggy::{MIDDLE as BUGGY_MIDDLE, buggy};
+pub(crate) use motorcycle::guard as motorcycle_guard;
 pub use motorcycle::{MIDDLE as MOTORCYCLE_MIDDLE, SEAT as MOTORCYCLE_SEAT, motorcycle};
 pub use pickup::pickup;
 pub use rally::{MIDDLE as RALLY_MIDDLE, rally};

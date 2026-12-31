@@ -53,6 +53,9 @@ world snapshot, propagation paths and mixer as a live game.
 
 - `oxel-lab` → `the_pickup_sheds_its_load_on_firm_ground` drives the pickup for 100 m in Grounds mud and 200 m on a sealed road. It weighs the body, arches, underside and wheels, checks the 15–50 kg range, and checks that most of the wet soil and dry minerals come off by 150 m and stay off at 200 m. It balances each mineral against the field, airborne material and road.
 - `oxel-coat` → `a_side_dries_by_its_water_its_air_and_its_sun` times how long a film takes on each side of a painted block. Half the water takes about half as long. At 50 km/h the front and the sides dry alike and much sooner than at rest, and the back in the lee takes longer. The sun shortens it only where it shines.
+- `oxel-coat` → `a_film_stays_longer_behind_a_ledge_in_the_same_patch` drives a flat top with a ledge on it through the air. When most of the film ahead of the ledge is gone, most of it behind the ledge is still there, in the same patch.
+- `oxel-coat` → `a_side_that_turns_into_the_sun_warms_from_then_on` leaves a dusty side in the shade for half an hour and turns it into the sun. Water that falls on it five seconds later dries as slowly as on a cold side. It was hot at once.
+- `oxel-coat` → `a_sleeping_coat_notices_that_it_turned_in_the_sun` turns a dusty block that sleeps by five degrees. It wakes in the sun and sleeps on without one. `a_tile_knows_the_ways_of_each_of_its_places` checks that a patch gets as much air as its best place, and not what all of them get together.
 - `oxel-coat` → `repeated_impacts_leave_a_finite_cake_of_mud` weighs all the mud and water on a repeatedly hit door and in the rejected splashes. `wet_clods_come_off_by_distance_and_leave_a_smear` compares two speeds and 30, 60 and 144 Hz against a parked panel, counting every unit shed.
 - `oxel-coat` → `a_submerged_wheel_washes_clean_and_sleeps_until_it_surfaces` checks four revolutions at 30, 60 and 144 Hz, no tile scans or runoff while immersed, a new deposit and a bank at one shoulder. `oxel-lab` → `the_stream_washes_the_pickup_tread_and_all_its_dust` weighs fine dust and mud from the actual wheel in the stream.
 - `python3 tools/vehicles/coat_cost.py DIVIDE_LOG LAKE_LOG` checks the pickup with High at 5120×1440. Use a fresh store, seed 42, automatic steps and a live `--session-log` for each drive. After the detailed view appears, hold the accelerator straight ahead for 13 s on Divide/route and 10 s on Lake/ford. Sum the coat timings on unpaused frames above 2 m/s, divide by the number of recorded steps, and require less than 1.5 ms on each course.
@@ -260,12 +263,15 @@ Run these with the simulation profile of nextest.
 | oxel-ground-render | `dust_hides_a_box_only_as_far_as_its_face`, `flying_gravel_keeps_its_colour_in_front_of_a_box` | Move past a glazed box in a dust plume and compare light reaching the eye with a fine integral up to the box. A stone flying in front keeps its own colour. |
 | oxel-ground | `landed_stones_rest_on_their_drawn_bottom_without_hovering`, `unique_fine_directions_match_all_drawn_corners` | Turn stones of four sizes on hard ground and gravel. Their lowest drawn corners must touch the hard surface or settle into loose material without passing through the layer. |
 | oxel-ground | `a_shape_cannot_press_through_the_bed`, `a_saved_shape_loses_only_the_recess_below_its_old_bed` | Press the same rigid shape through a thin gravel cover and into a deep bed. The shallow print ends at the bed, and reopening an old print keeps the rim and valid detail while repairing its recess. |
+| oxel-ground | `a_saved_shape_respects_the_packed_bed` | Reopen a shape saved 90 mm into a layer with 100 mm loose and 77 mm packed mud. Heal at the packed bed while keeping its rim, finer relief and a live imprint in the same tile. |
 | oxel-ground | `landed_stones_rest_on_sloped_and_seamed_beds`, `cached_stone_reprobes_when_grade_changes_at_fixed_centre_height` | Check each rotated corner against the ground below it on paved slopes and loose gravel. Tilt the ground without changing its centre height, then edit a neighbouring tile under the edge of a stone. |
 | oxel-ground | `landed_stones_clear_ridges_peaks_and_twisted_beds` | Compare the underside of each stone with the terrain across its entire footprint. Check ridges, buried peaks and saddle surfaces where the closest point lies between corners. |
 | oxel-lab | `blast_on_dry_ground_raises_a_rolling_dust_skirt` | Firing the Blast tool on dry ground raises a linked multi-quadrant rolling dust skirt wider than 8 m in saved air. |
 | oxel-ground-render | `traced_skylight_reaches_only_the_open_part_of_a_hollow` | Give one half of a level bed a 40% opening to the sky and the other a clear view. Check the ratio of indirect light with one filtered and eight unfiltered rays. The same sun must add the same light to both. |
 | oxel-ground-render | `traced_low_sun_keeps_shaded_slopes_cooler_and_porous_ground_backlit` | Under a low sun with ray tracing, a shaded slope tilted away from the sun must receive dimmer, bluer skylight than one tilted towards it, and porous ground viewed back-lit at a grazing angle must keep Oren-Nayar backscatter over Lambertian. |
-| oxel-ground-render | `a_sloped_print_has_the_same_depth_from_every_side` | Recover an imprint floor from the G-buffer across eight angles and three distances. Allow at most one output pixel against the height of the ground and its vertical relief. |
+| oxel-ground-render | `a_sloped_print_has_the_same_depth_from_every_side`, `a_print_stays_on_its_floor_across_a_crease` | Recover an imprint floor from the G-buffer across eight angles and three distances. Allow at most one output pixel against the height of the ground and its vertical relief. The crease variant looks through a flat shoulder into a 1:2 slope. |
+| oxel-ground-render | `changing_a_print_drops_only_its_motion_history` | Stamp a print between frames. The changed tile loses its reprojection history for that frame, with motion still known away from it and restored on the next unchanged frame. |
+| oxel-ground-render | `a_boot_in_a_print_receives_light_through_the_open_top`, `a_mirror_sees_a_boot_below_the_original_terrain` | A boot above a deep print's floor must receive sunlight and show in a reflection. The original terrain surface must not hide it. |
 | oxel-ground | `high_keeps_a_narrow_edit_at_ten_metres` | Compare a narrow ridge against the finest samples at 2, 5, 10, 20 and 40 m. Report error at 1117 and 1440 pixels high and bound the 10 m ridge by one pixel. |
 | oxel-ground-render | `ground_scans_use_the_output_pixel_footprint` | Keep the render size fixed and double the output size. A synthetic ground scan should recover contrast as a smaller output-pixel footprint resolves more of the pattern. |
 | oxel-ground-render | `grains_write_both_sides_of_the_contact_plane`, `loose_grains_cover_part_of_a_sole_at_contact` | Recover heights from the depth image of level gravel, sand, dirt and mud. Peaks and hollows must straddle the support plane. A thin sole just clear of the plane must show between the stones and disappear below them in both drawing paths. |
@@ -436,11 +442,27 @@ cargo run --profile play --locked --offline -p oxel-walker --features draw --exa
 | oxel-ground | `a_brake_digs_little_until_the_wheel_nearly_locks` | At 30, 60 and 144 Hz check actual skid within one point at 0 and 20%. Compare the highway tyre at 20, 45 and 71% skid with the measured extra sinkage at 94%. |
 | oxel-vehicle | `road_automatics_shift_earlier_for_keys_but_honour_a_full_trigger` | First upshift of the pickup, sedan and six-wheeler with both inputs. |
 | oxel-lab | `the_dashboard_explains_a_flooded_pickup_and_its_restart` | Submerge the inlet at the slipway, see the warning, recover, see the drain and check the engine stays off while draining. |
-| oxel-vehicle | `a_free_machine_has_no_rider_to_hold_it`, `the_body_moves_against_the_bike_without_steering_it_in_air` | Release a bike to either side and check its bare mass and lack of boot pressure through the fall. Move the rider in flight and account for both momenta and the centre of mass at 30, 60 and 144 Hz. |
+| oxel-vehicle | `a_free_machine_has_no_rider_to_hold_it`, `a_loose_motorcycle_has_nobody_to_hold_the_brake`, `the_body_moves_against_the_bike_without_steering_it_in_air` | Release a bike to either side and check its bare mass and lack of boot or lever pressure through the fall. Move the rider in flight and account for both momenta and the centre of mass at 30, 60 and 144 Hz. |
 | oxel-vehicle, oxel-lab, oxel-server | `the_stand_bears_weight_only_where_its_shoe_finds_ground`, `a_locked_stand_is_not_enough_to_step_off_a_rolling_bike`, `the_rider_lowers_the_stand_before_leaving`, `a_parked_bike_keeps_its_support_and_an_old_rig_still_opens`, `an_empty_motorcycle_needs_its_stand_after_a_restart` | Time the hinge, measure the reaction under the shoe on firm and yielding beds, take away its support and check the fall. Reopen a parked rig and mount again. |
 | oxel-vehicle | `no_support_over_a_missing_heel_or_collapsed_snow`, `a_paddling_rider_resumes_on_the_same_foot` | Cut a trench under a loaded heel. Let fresh snow collapse under the side stand. Resume a saved stride and compare the continuing ride step by step. |
 | oxel-server, oxel-lab | `a_server_dismount_waits_for_the_stop_and_the_stand`, `a_remote_bike_shows_the_stand_moving_before_the_seat_empties` | Ask to leave a moving bike. Keep the driver in the picture while braking and lowering the stand, then release the seat. |
 | oxel-lab | `a_motorcycle_rider_rises_to_cross_rocks_and_kerbs` | Ride the Grounds 10 cm step, rock and wheel stop at 18 km/h. Measure rise before contact, speed through both wheels and travel beyond the obstacle at 30, 60 and 144 Hz. |
+| oxel-vehicle | `the_rider_takes_the_weight_across_before_stepping_off` | Park from either boot or just after mounting, on level ground and across a slope of 10% either way. The rider lets the bike down until the stand bears, and it remains there after release. |
+| oxel-vehicle | `a_rider_steps_off_on_a_bank_too_steep_for_the_stand` | Stop on the way up a bank of 31 degrees and ask to get off. |
+| oxel-vehicle | `a_bike_that_was_parked_rests_on_its_stand_across_a_slope` | One that an older save or a map put there upright rests on its stand, also where the ground falls 5% to the stand or 10% to the other side. |
+| oxel-vehicle | `a_parked_bike_holds_its_rear_wheel_alone` | Push a parked bike along. The front wheel turns, as nobody holds the lever, and the rear one is held by the gear. |
+| oxel-lab | `the_walker_takes_hold_after_stepping_off_the_motorcycle`, `a_walker_can_pick_up_the_bike_after_letting_go_in_motion` | Step off, take the bars with the grab key, push, let go in motion and pick the bike up again. Check both hands and the parked bike's travel in the playing field. |
+| oxel-ground, oxel-lab | `a_fast_tread_keeps_the_direction_of_the_thrown_mud`, `the_displayed_tread_follows_the_wheel_through_a_full_turn` | At ±120 rad/s, compare the wheel, the mud and an interpolated view of the steering fork. Keep the same direction even when sampling farther apart than half a revolution. |
+| oxel-lab | `the_front_tyre_sprays_the_fork_and_the_engine_case` | Spin two wet treads over a dry surface. Measure the mud shed, in flight and caught by parts of the motorcycle. |
+| oxel-lab | `the_pegs_carry_the_mud_on_the_riders_boots_and_coat`, `the_motorcycle_tread_throws_clods_while_the_jacket_dries` | Weigh muddy clothes and the frame, compare with a visitor, spin the real tread and dry the jacket. |
+| oxel-lab | `the_motorcycle_and_its_rider_keep_their_own_mud_when_dismounting` | Run the real wheels and rider through wet soil. Measure layer depth and mass, then step to dry ground and check that the clothes still carry the load. |
+| oxel-lab | `a_side_blow_that_rolls_the_frame_out_from_under_the_rider_ejects_them`, `the_falling_pelvis_keeps_its_speed_across_the_saddle` | Check a rolling blow at speed and a crash during a slide across the seat. Compare the initial speed of the fall with the last stroke of the hips. |
+| oxel-vehicle, oxel-lab, oxel-server | `a_released_rider_and_the_machine_share_the_impact_impulse`, `the_rider_leaves_the_motorcycle_once_in_the_playing_field`, `a_crash_releases_the_drawn_rider_with_their_incoming_velocity`, `emergency_braking_and_a_kerb_are_not_a_crash`, `the_host_hands_an_ejected_seat_to_the_falling_person_once` | Apply an off-centre blow, account for momentum and compare the exact last visible pose with the one passed to the fall. Check braking, a bump and a late message asking for the same seat. |
+| oxel-lab, oxel-walker, oxel-vehicle-render | `a_walker_lifts_the_near_bar_to_pick_up_a_motorcycle`, `a_walker_turns_and_pushes_the_bike_in_both_directions`, `a_walker_cannot_hold_the_bar_from_the_ground_or_from_another_vehicle`, `the_host_and_the_drawn_motorcycle_share_seat_bars_and_pegs` | Take hold from the ground on either side, lift, park, push forwards and backwards and steer. Check the contact points against the model at five steering angles. |
+| oxel-server | `a_server_walker_pushes_only_their_own_bike_and_releases_it_on_disconnect` | Walk the parked bike across level ground, show both handholds to a peer and let go when the driver leaves. |
+| oxel-lab | `the_motorcycle_walks_out_of_wheelspin_in_the_mud_lane` | Hold the brake in the unrolled mud of the Grounds. Release and pull away. The rider works with both boots and the frame stays within 14° of vertical. |
+| oxel-lab | `the_motorcycle_turns_off_the_rolled_apron_onto_dry_dirt` | Turn both ways over the boundary between packed gravel and the dirt trough, reverse the lean and brake. Check bank and distance at 30, 60 and 144 Hz. |
+| oxel-vehicle, oxel-ground | `a_sliding_motorcycle_ploughs_with_its_guards_and_footrests`, `the_motorcycle_ploughs_mud_under_the_frame_in_a_slide` | Drop a bike at 9 m/s. Check friction work, direction and bearing widths, then measure the actual rut and displaced soil after one second at 30, 60 and 144 Hz. |
 | oxel-ground | `the_motorcycle_starts_on_the_grounds_gravel_and_reverses_on_dirt`, `the_motorcycle_can_hold_a_bend_on_deformable_dirt`, `the_motorcycle_rider_walks_a_spinning_rear_out_of_a_rut` | Measure pull away over packed gravel and boot propulsion over dirt. Hold a bend at 8 and 15 m/s. Check progress, both boots and bank in an 11 cm rut in wet mud. |
 | oxel-vehicle | `one_clutch_and_throttle_for_keys_pad_and_a_second_press`, `the_twin_pulls_from_the_first_metre_to_a_hundred`, `a_firm_bar_press_rolls_in_and_changes_sides` | Compare full throttle after a second press with a fresh trigger in every help setting. Measure first gear, first upshift and time to 100 km/h. Measure entry and reversal rates and the bank reached after half a second on asphalt, gravel and dirt. |
 | oxel-vehicle | `set_a_foot_uphill_before_turning_on_a_bank`, `paddling_alternates_grounded_and_swinging_boots`, `the_rider_takes_both_feet_out_of_a_slide` | Start uphill across 12 and 18% grades to either side. Track the soles in world coordinates to measure ground time and count steps in both directions. Slide on wet clay and check that both feet stay on the pegs above walking pace. |
@@ -522,9 +544,18 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 ### Boots in water
 
 - In [the lab](../games/lab/src/sound/tests/boots.rs),
-  `a_wet_boot_also_sounds_as_it_leaves` follows the two soles at 30, 60
-  and 144 Hz. Check every lift and entry, the early splash on a jump,
-  quiet standing and reading a tick twice.
+  `each_water_sound_follows_its_sole_through_the_surface` follows the
+  two soles at 30, 60 and 144 Hz. Check position, speed and time of each
+  crossing, submerged strides, early splash on a jump, quiet standing
+  and reading a tick twice. `a_submerged_sole_does_not_break_the_surface_on_toe_off`
+  guards the 40 cm walk. Formerly every toe-off played a withdrawal,
+  even under water. In the walker, `the_sole_crosses_at_the_same_instant_at_each_step_rate`
+  drives a boot both ways through a sloping waterline with stationary
+  hips over dry ground. It checks position, relative velocity and time within
+  the substep. `a_level_sole_crosses_the_shore_once_each_way` slides a
+  sole across the edge and steps over it into 3 and 20 cm at all three
+  rates. Check entry and exit separately, including a level sole with
+  zero vertical speed. The mixer delays both the impact and returning drops.
   `a_submerged_step_keeps_the_bed_material` separates a muffled sand or
   asphalt strike from the burst at the surface.
   Set `OXEL_LISTEN` to an existing directory and run the ignored
@@ -540,6 +571,50 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
   `the_drops_arrive_after_a_quiet_gap_even_at_a_distance` follows both
   bursts through a half-second propagation delay without allocating,
   then checks that a scene cut clears pending drops.
+
+### Mud underfoot and under load
+
+- In [the lab](../games/lab/src/sound/tests/mud.rs),
+  `releasing_a_stuck_sole_sounds_once` counts one release per loaded
+  sole lifted at 30, 60 and 144 Hz. Previously a sole left a 37 mm
+  hole silently. A second read of the same tick must stay quiet.
+  The ignored `walking_and_driving_through_mud` writes stereo captures
+  to `OXEL_LISTEN`. Compare compact and sticky ground, a flooded path,
+  a run, spinning tyres and a pickup reaching pavement.
+- `a_sliding_crate_keeps_sounding_after_the_impact`,
+  `a_fallen_walker_scrapes_the_ground_only_during_the_slide` and
+  `a_toppled_bike_has_scrapes_without_its_tyres` isolate motion over
+  the bed. Before, all three were silent outside the initial collision.
+  `a_fairing_scrapes_by_distance_with_prints_hidden` drives one measured
+  patch the same distance at three update rates with drawing off.
+- `a_deep_seal_pulls_harder_until_it_floods` checks release strength,
+  air entry and spatter against displaced volume and free water.
+  `a_wheel_pulls_once_on_leaving_and_never_just_on_stopping` compares
+  every output sample at 30, 60 and 144 Hz. The former continuous
+  tyre noise ended on loss of load.
+  `recorded_soil_has_separate_quiet_ended_takes` checks bank sizes,
+  levels, individual lengths and quiet cuts.
+
+### Motorcycle pressure and final drive
+
+- In `oxel-machine-sound`, `the_twin_reads_its_gear_and_crank_from_the_driveline`
+  checks the production bike and pickup. The bike used to select the
+  simulated bank. `the_twin_at_idle_has_a_270_degree_gap_then_450`
+  checks the two unequal gaps in the pressure at the exhaust.
+  `the_two_recorded_ranges_are_sorted_and_never_repeat_a_grain`
+  includes the pull and coast of both engines.
+  `a_twin_keeps_turning_through_a_change_of_load_and_gear` compares
+  every sample through an open and closed throttle at 30, 60 and 144 Hz,
+  including a change of indicated gear at fixed crank speed. The engine
+  callback must allocate nothing.
+- `a_spinning_chain_a_slipping_clutch_and_a_rolling_tyre_are_independent`
+  separates spin, slip and rolling speed and checks continuous pressure
+  across repeated control updates. `recorded_running_gear_has_a_quiet_overlap`
+  checks the cuts, sizes and levels in `oxel-audio`.
+- Run the [twin example](../crates/oxel-machine-sound/examples/twin.rs)
+  with an output directory for both vehicles, following the same controls
+  from rest through shifts and a lift. Compare the crank and load log to
+  the close microphone, the rider's seat and the stationary pass.
 
 ### Water beyond the driver
 
@@ -628,7 +703,15 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-bodies | `a_wall_that_stands_for_good_holds_back_a_wave` | A step of 40 cm runs at a cast block on the edge of a quay. It is thrown back. No water rises inside the block or reaches the yard behind it. Nobody touches the block before: it takes its place in the water asleep. |
 | oxel-bodies | `a_film_behind_a_wall_does_not_draw_the_lake_up` | 4 mm on the yard do not raise the level at which the block displaces the lake. The lake stays within 2 mm and the film does not grow. |
 | oxel-bodies | `a_block_that_is_put_away_leaves_no_hole` | A world that drops a body far from everybody fills its place up to the water around, with the same volume that it displaced. |
-| oxel-bodies | `a_block_gives_back_no_more_than_it_took` | The lake rises by 20 cm after the block has come. When the block goes, no more water comes back than had to make room for it. |
+| oxel-bodies | `a_block_that_goes_and_comes_back_leaves_the_lake_as_it_was`, `a_crate_that_floats_goes_and_comes_back_too` | The world puts a body away and lays it again, one of a quay, and one that fell in and floats. Water fills the place and goes again. No wave runs either time, and in the end there is as much as before. |
+| oxel-ground | `a_body_that_goes_from_wide_cells_leaves_its_place_free` | The world puts a body away while the lake is there in wider cells that are half yard. Their mean does not tell how much belongs in the place, so it stays free, and the body finds it again. |
+| oxel-bodies | `a_ditch_that_fills_far_away_stops_at_the_wall_too` | The same ditch as below, with nobody near, so that the water moves in wide cells. Also one that is a single cell wide. |
+| oxel-bodies | `a_ditch_that_fills_later_stops_at_the_wall_across_it` | Water rises in a ditch and meets a wall of 8 m between its corners, which stay dry. Behind the wall it stays dry. |
+| oxel-bodies | `a_dry_wall_lets_its_tiles_rest` | Waves run along a shore, and a wall stands dry in the same tile. When everybody has gone, that tile stays in wide cells. The wall refined it again and again to look for water. |
+| oxel-ground | `a_saved_wall_keeps_its_place_until_all_of_it_has_come` | Pieces of a saved wall come back one after another. The water stays out of the places of those to come, and each finds its own room already made. |
+| oxel-ground | `a_car_beside_a_saved_wall_takes_no_place_of_what_is_to_come` | A car is parked at the wall of a saved lake. The places of pieces that come later stay theirs until all have come. |
+| oxel-ground | `two_bodies_do_not_find_the_same_place`, `what_is_left_of_a_place_keeps_its_level`, `water_waits_for_ground_that_is_not_there` | What is kept of a cell goes to the first body that asks, and the rest of it stays at its level. Water that a wall gives back to ground that is not in memory comes with that ground. |
+| oxel-ground | `a_preview_knows_what_stands_in_a_film_and_on_a_settled_bed` | The preview of a saved tile keeps what stood in a film there, and counts the level of what is displaced from the bed as it is now. |
 | oxel-bodies | `a_block_that_somebody_ran_into_still_rests` | A push wakes a block of the quay. It still counts as resting, so a world can put it away, and it takes no more water. |
 | oxel-bodies | `a_block_that_is_led_and_stops_is_no_wall` | Lead a block out into the harbour and stop it. It displaces the water there, and none is taken out as for a wall that stands for good. |
 | oxel-bodies | `a_wall_keeps_its_place_in_the_water_when_everybody_goes` | An observer swings from 2 m to 26 m, so that the tile under a block changes its detail. The block displaces the same water throughout. |
@@ -669,7 +752,7 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-ground-render | `a_trough_keeps_the_reflection_of_the_shore`, `a_rough_reflection_averages_a_distant_shore` | Turn the reflected cone across the horizon and the edge of the picture. A broad cone should average the stripes on a wall 40 m away and fade smoothly out of view. |
 | oxel-ground-render | `a_card_behind_the_camera_shows_in_paint_and_glass` | Reflect a moving red card behind the eye, then a fence with gaps narrower than a pixel. Opaque wheelhouse glass must show rail and sky in the same pixel via the compute mirror pass, and transparent panes and paint must reflect the card. |
 | oxel-ground-render | `a_mirror_sees_both_needles_and_the_gaps`, `a_mirror_sees_grass_until_its_tile_goes` | Trace into an off-screen green cutout over red sky and a patch of grass behind the eye through the deferred compute mirror pass. Remove each and check the reflection clears on the same draw. |
-| oxel-ground-render | `a_mirror_sees_the_bark_change_at_its_height` | Reflect one face of a trunk, 4 m high, with green bark below 6 m and blue bark above. Every column of the mirror goes over at the same height. The whole face used to take the bark at one of its corners. The same for trees 0.8 and 1.25 times as tall as their shape. |
+| oxel-ground-render | `a_mirror_sees_the_bark_change_at_its_height` | Reflect one face of a trunk, 4 m high, with green bark below 6 m and blue bark above. Every column of the mirror goes over at the same height. The whole face used to take the bark at one of its corners. The same for trees 0.8 and 1.25 times as tall as their shape, for one that leans and for one that bends at a joint. |
 | oxel-ground-render | `a_rough_reflection_fades_across_the_bumper` | Aim a rough mirror across the low edge of a bumper. Half the reflection should remain at the edge, without a sudden cut to sky. |
 | oxel-ground-render | `water_and_paint_mirror_the_clouds_overhead`, `the_sky_turns_over_by_time` | Compare cloud cover and edge detail in the direct sky with a mirror, polished paint and rough paint in three directions. Look for horizontal and vertical cuts across wet varnish and sharp corners in a magnified image of a cloud. Move the camera and compare the last frame with a fresh sky. Check refresh at 30, 60 and 144 Hz. |
 | oxel-ground-render | `the_light_does_not_jump_while_all_of_the_ground_is_laid_again` | Lay more pieces of ground again than one picture has time for. The scene for rays stays complete, and no piece keeps its old shape for more pictures than the work needs. The whole picture used to fall back to shadow maps and flash. |
@@ -698,8 +781,10 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 - `oxel-lab` → `telemetry_keeps_the_tail_across_graph_wraps_and_discards_late_answers_after_reset` and `telemetry_uses_strict_budgets_and_matches_only_the_same_picture` check uneven step counts, percentiles, 1% low, strict time limits and late GPU results. `oxel-ground-render` → `live_gpu_time_spans_overlapping_passes_and_ignores_the_tail` checks the card's span when passes overlap and the readback has space left.
 - `oxel-systems` → `road_speed_matches_each_uneven_frame_at_any_step_rate`, `a_single_late_step_at_road_speed_never_exhausts_poses_at_60_or_240_hz`, `resuming_after_a_window_stall_never_freezes_at_zero_blend`, `resuming_after_a_stall_keeps_the_driving_reserve` and `watch_read_at_before_speed_change_never_panics` check uneven display intervals at 60–100 km/h, single 42.43 ms late steps at 60 and 240 Hz, overloaded slow motion, zero idle reserve and post-stall resumption.
 - `oxel-systems` → `the_divide_drive_keeps_moving_at_its_actual_pace` replays measured full tick costs at 60 and 144 Hz, including a 110.5 ms hitch. At most 1% of frames may differ from the actual pace by more than a fifth after warmup. `sustained_late_ticks_do_not_stop_the_picture_on_entry` checks movement when healthy ticks give way to sustained overload. `the_motion_reserve_follows_a_change_to_slow_motion` checks recovery of the road-speed buffer after switching to 1/16 speed.
-- `oxel-systems` → `independent_systems_can_overlap_on_a_guest_tick` checks that a guest sees its predecessor's writes and stays on the caller's thread while a disjoint system runs.
+- `oxel-systems` → `the_first_ten_frames_after_a_display_stall_keep_the_driving_reserve` checks that motion resumes within 20% of the normal frame step and retains two ticks of poses after 50, 100, 250 and 500 ms display stalls. `alternating_long_frames_do_not_accumulate_playback_lag` and `ready_poses_stop_crediting_the_simulation_when_the_display_falls_behind` check sustained uneven cadence and bounded buffering during repeated stalls.
+- `oxel-systems` → `a_guest_runs_after_the_owner_of_a_captured_resource` checks that guest closures see earlier updates to resources held outside the graph ports. `traffic_keeps_its_momenta_with_busy_workers` repeats the eight bodies traffic checks twenty times in one process with several worlds using the solver pool.
 - `oxel-ground` → `an_open_tile_retires_submicron_runoff_without_losing_water` starts with 0.4 µm of residual runoff. The tile gives up its hydraulic stencil and retains its entire water stock at 30, 60 and 144 Hz.
+- `oxel-ground` → `a_prewetted_receiver_keeps_draining_after_the_last_ice_pulse` checks two mobile film gauges after thaw. Moving the driver away preserves the transfer within 1% and keeps the fine receiving face.
 - `oxel-camera` → `following_a_moving_pickup_does_not_surge_on_uneven_frames` checks linear-aim integration on uneven frames at 60–100 km/h.
 - `oxel-ground-render` → `prepared_ray_style_matches_synchronous_switch`, `no_pipeline_is_made_on_the_draw_thread_after_load`, and `oxel-lab` → `every_look_builds_without_a_graphics_card`, `live_stage_builds_no_pipelines_on_draw_thread_after_load` check that background-compiled ray, shelter, actor and `oxel-path` diffuse-bounce pipelines match the synchronous switch and that zero render or compute pipelines are created on the drawing thread after loading finishes (across first draws, resizes, resets, temporal upscaling, undergrowth, distant wood streaming, feature toggles, look switches and all bounce modes).
 

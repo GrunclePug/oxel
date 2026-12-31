@@ -4,7 +4,7 @@ mod spill;
 
 use super::gpu::*;
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec2, Vec3, Vec4};
+use glam::{Mat4, Vec2, Vec3, Vec3Swizzles, Vec4};
 use oxel_ground::{Mesh, POSTS, Piece, QUADS, Vertex};
 use std::ops::Range;
 use wgpu::*;
@@ -101,16 +101,28 @@ pub(crate) fn placed_layout() -> VertexBufferLayout<'static> {
 pub(crate) fn layout(device: &Device) -> BindGroupLayout {
     device.create_bind_group_layout(&BindGroupLayoutDescriptor {
         label: Some("Vertices of the ground"),
-        entries: &[BindGroupLayoutEntry {
-            binding: 0,
-            visibility: ShaderStages::VERTEX | ShaderStages::COMPUTE,
-            ty: BindingType::Buffer {
-                ty: BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: None,
+        entries: &[
+            BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::VERTEX | ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
             },
-            count: None,
-        }],
+            BindGroupLayoutEntry {
+                binding: 1,
+                visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
     })
 }
 
@@ -235,6 +247,9 @@ impl Last {
 
 pub(crate) struct Ground {
     posts: Stream,
+    print_beds: Stream,
+    bed_bins: Vec<Vec<Placed>>,
+    bed_bytes: Vec<[u32; 4]>,
     placed: Stream,
     corners: Buffer,
     wet_corners: Stream,
@@ -410,9 +425,20 @@ impl Ground {
             },
         );
         let posts = Stream::new(device, "Vertices of the ground", BufferUsages::STORAGE);
-        let group = group(device, layout, &[posts.buffer.as_entire_binding()]);
+        let print_beds = Stream::new(device, "Drawn bed under deep prints", BufferUsages::STORAGE);
+        let group = group(
+            device,
+            layout,
+            &[
+                posts.buffer.as_entire_binding(),
+                print_beds.buffer.as_entire_binding(),
+            ],
+        );
         Self {
             posts,
+            print_beds,
+            bed_bins: Vec::new(),
+            bed_bytes: Vec::new(),
             placed: Stream::new(device, "Pieces of the ground", BufferUsages::VERTEX),
             corners,
             wet_corners: Stream::new(
@@ -432,6 +458,69 @@ impl Ground {
             spills: spill::Spills::default(),
         }
     }
+    /// Index the same pieces the eye draws, including the next piece when a
+    /// ray crosses an edge. Each bin covers half a print tile.
+    pub fn prepare_print_beds(
+        &mut self,
+        gpu: &Gpu,
+        layout: &BindGroupLayout,
+        pieces: &[Piece],
+        eye: Vec3,
+        needed: bool,
+    ) {
+        const SIDE: usize = 32;
+        const BIN: f32 = 1.125;
+        let low = (eye.xz() / BIN).floor() - Vec2::splat((SIDE / 2) as f32);
+        if !needed {
+            if !self.bed_bytes.is_empty() {
+                self.bed_bytes.clear();
+                self.print_beds.write(gpu, &[0; 16]);
+            }
+            return;
+        }
+        self.bed_bins.resize_with(SIDE * SIDE, Vec::new);
+        self.bed_bins.iter_mut().for_each(Vec::clear);
+        // One without quarters lies under finer ones and shows nothing.
+        for p in pieces.iter().filter(|p| p.quarters != 0) {
+            let corner = Vec2::from_array(p.corner);
+            let first = corner + p.step * Vec2::new(p.rim[0][0] as f32, p.rim[1][0] as f32);
+            let last = corner + p.step * Vec2::new(p.rim[0][1] as f32, p.rim[1][1] as f32);
+            let lo = (first / BIN - low)
+                .floor()
+                .clamp(Vec2::ZERO, Vec2::splat(SIDE as f32));
+            let hi = (last / BIN - low)
+                .ceil()
+                .clamp(Vec2::ZERO, Vec2::splat(SIDE as f32));
+            let mut placed = Placed::of(p);
+            placed.ids[3] |= p.quarters << 20;
+            for z in lo.y as usize..hi.y as usize {
+                for x in lo.x as usize..hi.x as usize {
+                    self.bed_bins[z * SIDE + x].push(placed);
+                }
+            }
+        }
+        self.bed_bytes.clear();
+        self.bed_bytes.resize(1 + SIDE * SIDE, [0; 4]);
+        self.bed_bytes[0] = [(low.x * BIN).to_bits(), (low.y * BIN).to_bits(), 1, 0];
+        for (i, bin) in self.bed_bins.iter().enumerate() {
+            let first = self.bed_bytes.len() as u32;
+            self.bed_bytes[1 + i] = [first, bin.len() as u32, 0, 0];
+            self.bed_bytes.extend_from_slice(bytemuck::cast_slice(bin));
+        }
+        let bytes = bytemuck::cast_slice(&self.bed_bytes);
+        if self.print_beds.reserve(&gpu.device, bytes.len()) {
+            self.group = group(
+                &gpu.device,
+                layout,
+                &[
+                    self.posts.buffer.as_entire_binding(),
+                    self.print_beds.buffer.as_entire_binding(),
+                ],
+            );
+        }
+        self.print_beds.write(gpu, bytes);
+    }
+
     /// Take all vertices again.
     pub fn reset(&mut self) {
         self.previous = Last::default();
@@ -452,7 +541,10 @@ impl Ground {
                 self.group = group(
                     &gpu.device,
                     layout,
-                    &[self.posts.buffer.as_entire_binding()],
+                    &[
+                        self.posts.buffer.as_entire_binding(),
+                        self.print_beds.buffer.as_entire_binding(),
+                    ],
                 );
             }
             self.posts.write(gpu, vertex_bytes(&mesh.vertices));
@@ -596,10 +688,19 @@ impl Ground {
             partial: partial_start..self.room.len() as u32,
         }
     }
-    /// Those that throw a shadow into a map of the sun.
-    pub fn shade(&mut self, pieces: &[Piece], sun: &Mat4) -> Seen {
+    /// Those that throw a shadow into a map of the sun, with the pieces that
+    /// carry deep prints separated so a fragment can write their true depth.
+    pub fn shade(&mut self, mesh: &Mesh, sun: &Mat4, deep: &[[i128; 2]]) -> [Seen; 2] {
         let view = View::of(sun);
-        self.pick(pieces, |_, p| view.shows(p, bent(p)), |p| p.quarters)
+        let seen = |p: &Piece| view.shows(p, bent(p));
+        let printed = |p: &Piece| mesh.lies_on(p, deep);
+        let plain = self.pick(&mesh.pieces, |_, p| seen(p) && !printed(p), |p| p.quarters);
+        let cut = if deep.is_empty() {
+            Seen(std::array::from_fn(|_| 0..0))
+        } else {
+            self.pick(&mesh.pieces, |_, p| seen(p) && printed(p), |p| p.quarters)
+        };
+        [plain, cut]
     }
     fn pick(
         &mut self,
@@ -658,7 +759,7 @@ impl Ground {
         out: &mut crate::Visibility,
         pieces: &[Piece],
         eye: [&Seen; 2],
-        shadows: &[Seen],
+        shadows: &[[Seen; 2]],
     ) {
         let mut all = crate::Amount::default();
         for p in pieces {
@@ -688,8 +789,10 @@ impl Ground {
         let mut main = amounts(eye[0]);
         main += amounts(eye[1]);
         record(&mut out.eye, main);
-        for shadow in shadows {
-            record(&mut out.shadow, amounts(shadow));
+        for [plain, cut] in shadows {
+            let mut total = amounts(plain);
+            total += amounts(cut);
+            record(&mut out.shadow, total);
         }
     }
     /// Hand what all passes see to the card.

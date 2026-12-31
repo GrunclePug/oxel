@@ -431,8 +431,9 @@ impl Graph {
     pub fn advance_to(&mut self, moment: Time) {
         self.run(moment, None);
     }
-    /// Run one tick with this closure as the guest. It stays on the calling
-    /// thread while systems with independent ports can work beside it.
+    /// Run one tick with this closure as the guest. A guest can borrow state
+    /// outside the graph ports. Systems due beside it run in order on the calling
+    /// thread so that those dependencies hold too.
     pub fn advance_with(&mut self, guest: Node, run: &mut dyn FnMut(&Io, Span)) {
         assert!(
             self.entries.iter().any(|e| e.id == guest.0),
@@ -476,15 +477,15 @@ impl Graph {
                     cost += if r.asleep.is_some() { 0. } else { r.cost };
                 }
             }
-            if self.serial || due.len() < 2 || cost < self.alone_us {
+            let visited = guest
+                .as_ref()
+                .is_some_and(|g| due.iter().any(|&i| self.entries[i].id == g.0.0));
+            if self.serial || visited || due.len() < 2 || cost < self.alone_us {
                 for e in due.iter().map(|&i| &self.entries[i]) {
                     e.run(self.ladder, guest.as_mut().filter(|g| g.0.0 == e.id));
                 }
             } else {
-                let visit = guest
-                    .as_mut()
-                    .filter(|g| due.iter().any(|&i| self.entries[i].id == g.0.0));
-                self.overlap(&due, visit);
+                self.overlap(&due);
             }
             let soonest = self
                 .entries
@@ -499,7 +500,7 @@ impl Graph {
         let mut all = self.entries.iter_mut().map(|e| whole(e.running.get_mut()));
         all.all(|r| r.asleep.is_some() && r.senses.iter().all(|s| s.seen == s.port.revision()))
     }
-    fn overlap(&mut self, due: &[usize], guest: Option<&mut Guest>) {
+    fn overlap(&mut self, due: &[usize]) {
         let (entries, ladder) = (&self.entries, self.ladder);
         if !self.plans.contains_key(due) {
             let mut plan = Plan {
@@ -521,13 +522,7 @@ impl Graph {
         }
         let plan = self.plans[due].clone();
         if plan.chain {
-            let mut guest = guest;
-            return due.iter().for_each(|&i| {
-                entries[i].run(
-                    ladder,
-                    guest.as_deref_mut().filter(|g| g.0.0 == entries[i].id),
-                );
-            });
+            return due.iter().for_each(|&i| entries[i].run(ladder, None));
         }
         let waits: Vec<_> = plan.waits.iter().map(|&n| AtomicUsize::new(n)).collect();
         struct All<'s>(
@@ -552,74 +547,7 @@ impl Graph {
                 j = k;
             }
         }
-        struct Before<'b, 's> {
-            side: &'b rayon::Scope<'s>,
-            all: &'s All<'s>,
-            needed: &'b [bool],
-            guest: usize,
-        }
-        fn before<'b, 's>(scope: &rayon::Scope<'b>, mut j: usize, path: &'b Before<'b, 's>) {
-            let all = path.all;
-            loop {
-                all.0[all.1[j]].run(all.4, None);
-                let mut mine = None;
-                for &k in &all.2.then[j] {
-                    if all.3[k].fetch_sub(1, AcqRel) != 1 || k == path.guest {
-                        continue;
-                    }
-                    if !path.needed[k] {
-                        path.side.spawn(move |side| go(side, k, all));
-                    } else if let Some(other) = mine.replace(k) {
-                        scope.spawn(move |scope| before(scope, other, path));
-                    }
-                }
-                let Some(k) = mine else { return };
-                j = k;
-            }
-        }
         let all = All(entries, due, &plan, &waits, ladder);
-        if let Some(guest) = guest {
-            let at = due
-                .iter()
-                .position(|&i| entries[i].id == guest.0.0)
-                .expect("the guest is due");
-            let mut needed = vec![false; due.len()];
-            needed[at] = true;
-            for j in (0..at).rev() {
-                needed[j] = plan.then[j].iter().any(|&k| needed[k]);
-            }
-            let all = &all;
-            rayon::in_place_scope(|side| {
-                for j in (0..due.len()).filter(|&j| !needed[j] && plan.waits[j] == 0) {
-                    side.spawn(move |side| go(side, j, all));
-                }
-                let path = Before {
-                    side,
-                    all,
-                    needed: &needed,
-                    guest: at,
-                };
-                // The inner scope joins only the guest's prerequisites. Every
-                // system starts from its own incoming edges in either scope.
-                let mut roots = (0..at).filter(|&j| needed[j] && plan.waits[j] == 0);
-                if let Some(first) = roots.next() {
-                    let path = &path;
-                    rayon::scope(|scope| {
-                        for j in roots {
-                            scope.spawn(move |scope| before(scope, j, path));
-                        }
-                        before(scope, first, path);
-                    });
-                }
-                entries[due[at]].run(ladder, Some(guest));
-                for &k in &plan.then[at] {
-                    if waits[k].fetch_sub(1, AcqRel) == 1 {
-                        side.spawn(move |side| go(side, k, all));
-                    }
-                }
-            });
-            return;
-        }
         rayon::scope(|s| {
             for j in (0..due.len()).filter(|&j| plan.waits[j] == 0) {
                 let all = &all;

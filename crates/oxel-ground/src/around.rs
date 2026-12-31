@@ -2,8 +2,9 @@
 //! tile, beside what it asks around one place with [`Land::meet`].
 use crate::{
     CELL, Land, Location,
-    atlas::{Key, SIDE, add},
-    pressure::{self, Afloat, Floats},
+    atlas::{Key, SIDE, add, tile},
+    contact::Coupling,
+    pressure::{self, Afloat, Floats, Holder},
     swell::Wave,
 };
 use oxel_soil::{Plate, THROWS};
@@ -81,6 +82,16 @@ impl Land {
         let map = &self.0.map;
         let tile = map.ids.get(&tile).map(|&i| &map.patches[i]);
         tile.is_some_and(|t| t.wet && t.level > 0)
+    }
+    /// The level of the water over a cell in wider cells, m, and the share of the wider cell
+    /// that one in full detail covers. All of its water may lie in that one. Nothing where it
+    /// is dry.
+    pub fn stage(&self, cell: Key) -> Option<[f64; 2]> {
+        let map = &self.0.map;
+        let (t, i) = map.index(cell)?;
+        let tile = &map.patches[t];
+        let e = &tile.data[i].env;
+        (e.water.depth > crate::dynamics::FILM).then(|| [e.head(), CELL * CELL / tile.area()])
     }
     /// Whether the saved ground of a tile is still being read. Until it is here, a preview
     /// knows how much water a quarter of the tile has, but not in which cells.
@@ -179,12 +190,10 @@ impl Land {
     pub fn float(&mut self, cells: Vec<Afloat>) {
         debug_assert!(cells.is_sorted_by(|a, b| a.cell < b.cell));
         let map = &mut self.0.map;
-        let old;
+        let mut old;
         (map.floats, old) = Floats::new(cells, std::mem::take(&mut map.floats));
+        map.kept.join(&mut old);
         let (mut a, mut b) = (old.iter().peekable(), map.floats.cells().iter().peekable());
-        // No vehicle has been in these. What a saved world says was displaced there may be
-        // this very body, from before it was saved.
-        let mut fresh: Vec<usize> = Vec::new();
         while let Some(cell) = a.peek().into_iter().chain(b.peek()).map(|f| f.cell).min() {
             let was = a.next_if(|f| f.cell == cell);
             let is = b.next_if(|f| f.cell == cell);
@@ -194,20 +203,21 @@ impl Land {
             let Some((t, i)) = map.index(cell).filter(|(t, _)| map.patches[*t].level == 0) else {
                 continue;
             };
+            let vehicles = vehicles(&map.holders, &map.guests, map.driver);
             let tile = &mut map.patches[t];
-            if !tile.contacted {
-                fresh.push(t);
-            }
+            map.kept.settle(tile, &old, vehicles);
+            // One that nobody asked to make room, such as a crate of a saved world, may come
+            // back to its place too.
+            let [had, has] = [was, is].map(|f| f.map_or(0., |f| f.depth));
+            let claimed = map.kept.claim(cell, has - had);
+            let own = had + claimed.map_or(0., |f| f.depth);
             let c = &mut tile.data[i].env;
-            let rest = if was.is_none() && fresh.contains(&t) {
-                0.
-            } else {
-                pressure::rest(c.displacement, was.map_or(0., |f| f.depth))
-            };
+            let rest = pressure::rest(c.displacement, own);
             // The level of the others is what is left of the mean of both.
             let level = c.displacement_level_m.unwrap_or(0.);
+            let without = |f: &Afloat| (level - f.level) * f.depth / rest;
             let theirs = if rest > 0. {
-                was.map_or(level, |f| level + (level - f.level) * f.depth / rest)
+                level + was.map_or(0., without) + claimed.as_ref().map_or(0., without)
             } else {
                 0.
             };
@@ -219,7 +229,6 @@ impl Land {
                 })
             });
             let wet = c.water.depth > 0.;
-            tile.contacted = true;
             tile.touch_cell(map.serial, i);
             if wet {
                 tile.wet = true;
@@ -231,11 +240,19 @@ impl Land {
             }
         }
     }
+    /// All bodies that are near have come. What a saved world still holds back around a
+    /// vehicle was that vehicle.
+    pub fn arrived(&mut self) {
+        self.0.map.kept.leave_vehicles();
+    }
     /// Which of these cells something fills from the ground up that nothing moves, and up to
     /// which elevation in m: the wall of a quay, a pile. Its body still says in
     /// [`float`](Self::float) what it displaces. The water meets it as it meets rock, runs
     /// over it only above its top and does not push it. It holds until the next call.
     pub fn build(&mut self, tops: &[(Key, f64)]) {
+        for (cell, depth) in std::mem::take(&mut self.0.map.owed) {
+            give_back(&mut self.0, cell, depth);
+        }
         let map = &mut self.0.map;
         let same = |(cell, top): &(Key, f64)| map.built.get(cell).is_some_and(|b| b.top == *top);
         if tops.len() == map.built.len() && tops.iter().all(same) {
@@ -262,13 +279,27 @@ impl Land {
         let mut gone: Vec<_> = old.into_iter().collect();
         gone.sort_unstable_by_key(|(cell, _)| *cell);
         for (cell, was) in gone {
-            pour(&mut self.0, cell, was.drained);
+            give_back(&mut self.0, cell, was.drained);
         }
     }
     /// What the water did to those bodies since the last call. Whoever makes water
     /// step at another rate than its bodies loses nothing and gets nothing twice.
     pub fn waves(&mut self) -> Waves {
         self.0.map.floats.take()
+    }
+    /// Something comes into a cell that has always been there, and displaces so much of it, in
+    /// m. In a saved world the water may have stayed out of its place all the time. The answer
+    /// is how much of the place was kept like that. It belongs to whoever asked, who says in
+    /// the next [`float`](Self::float) that it is there. For the rest see [`drain`](Self::drain).
+    pub fn claim(&mut self, cell: Key, depth: f64) -> f64 {
+        let map = &mut self.0.map;
+        let Some((t, _)) = map.index(cell).filter(|(t, _)| map.patches[*t].level == 0) else {
+            return 0.;
+        };
+        let vehicles = vehicles(&map.holders, &map.guests, map.driver);
+        let floats = map.floats.cells();
+        map.kept.settle(&mut map.patches[t], floats, vehicles);
+        map.kept.find(cell, depth)
     }
     /// Take this much water out of a cell, in m, or all that there is, and tell how
     /// much that was. For whoever puts something into it that has always been there:
@@ -317,15 +348,25 @@ pub(crate) struct Built {
     drained: f64,
 }
 
-/// Give water back to a cell, m, that [`Land::drain`] took from there. It has no speed.
-fn pour(bed: &mut crate::contact::Coupling, cell: Key, depth: f64) {
-    let Some((t, i)) = bed.map.index(cell).filter(|_| depth > 0.) else {
-        return;
+/// The tiles in which vehicles are.
+fn vehicles(holders: &[Holder], guests: &[Key], driver: Key) -> impl Iterator<Item = Key> {
+    let holders = holders.iter().map(|h| tile(h.at.cell));
+    holders.chain(guests.iter().copied()).chain([driver])
+}
+
+/// Give water back to a cell, m, that [`Land::drain`] took from there. It has no speed. False
+/// if that ground is not in memory.
+fn pour(bed: &mut Coupling, cell: Key, depth: f64) -> bool {
+    let Some((t, i)) = bed.map.index(cell) else {
+        return false;
     };
+    if depth <= 0. {
+        return true;
+    }
     let (serial, tile) = (bed.map.serial, &mut bed.map.patches[t]);
     // A wider cell has more room for it.
     let area = tile.area();
-    let depth = depth * crate::CELL * crate::CELL / area;
+    let depth = depth * CELL * CELL / area;
     let w = &mut tile.data[i].env.water;
     let share = w.depth / (w.depth + depth);
     (w.vx, w.vz) = (w.vx * share, w.vz * share);
@@ -333,58 +374,51 @@ fn pour(bed: &mut crate::contact::Coupling, cell: Key, depth: f64) {
     bed.trace.edit_water_m3 += depth * area;
     tile.wet = true;
     tile.touch_cell(serial, i);
+    if tile.gives_way(i) {
+        bed.map.replan |= tile.awake <= 0.;
+        tile.awake = 1.;
+    }
+    true
+}
+/// The same as soon as the ground is back.
+fn give_back(bed: &mut Coupling, cell: Key, depth: f64) {
+    if depth > 0. && !pour(bed, cell, depth) {
+        bed.map.owed.push((cell, depth));
+    }
 }
 
 impl crate::Domain {
-    /// Somebody takes a body out that nobody is near enough to see. It displaces water in
-    /// these cells, so many m in each. The water around comes back there up to its level, so
-    /// that no wave runs into the hole, or out of it over what the body held back. No more
-    /// comes than made room for it, also when the lake has risen since. It counts as an edit,
-    /// as [`Land::drain`] does.
+    /// Somebody takes a body out that nobody is near enough to see, and will put it back when
+    /// somebody comes. Until then water fills its place: so many m in each of these cells as it
+    /// holds back there, but only up to the level around it. Whoever puts it back
+    /// [`drain`](Land::drain)s the same out of there. So nobody needs to know how the body came
+    /// into the water, or how much there was then. Both count as edits. Ground that is not in
+    /// memory keeps the place free, and the body [`claim`](Land::claim)s it. So do wider cells:
+    /// their mean of a lake and its bank does not tell how much belongs there.
     pub fn put_away(&mut self, holds: &[(Key, f64)]) {
         let bed = &mut self.bed;
-        let map = &mut bed.map;
-        let film = crate::dynamics::FILM;
-        // Deep water counts for more: a film on the yard behind it is no part of the lake.
-        let [mut all, mut sum] = [0.; 2];
-        let held = |cell: Key| holds.iter().any(|h| h.0 == cell);
-        let mut around: Vec<Key> = holds
-            .iter()
-            .flat_map(|&(cell, _)| (0..9).map(move |k| add(cell, k % 3 - 1, k / 3 - 1)))
-            .filter(|&cell| !held(cell))
-            .collect();
-        around.sort_unstable();
-        around.dedup();
-        for cell in around {
-            let Some((t, i)) = map.index(cell) else {
-                continue;
-            };
-            let e = &map.patches[t].data[i].env;
-            if e.displacement == 0. && e.water.depth > film {
-                all += e.water.depth;
-                sum += e.water.depth * (e.water.bed + e.water.depth);
-            }
-        }
-        let level = (all > 0.).then(|| sum / all);
         for &(cell, depth) in holds {
             let map = &mut bed.map;
-            let most = depth + map.built.remove(&cell).map_or(0., |was| was.drained);
+            let around = map.floats.at(cell).map(|f| f.level);
             map.floats.less(cell, depth);
-            let Some((t, i)) = map.index(cell).filter(|(t, _)| map.patches[*t].level == 0) else {
-                continue;
-            };
-            let e = &mut map.patches[t].data[i].env;
-            let level = level.or(e.displacement_level_m);
-            e.displacement = pressure::rest(e.displacement, depth);
-            if e.displacement == 0. {
-                e.displacement_level_m = None;
+            let drained = map.built.remove(&cell).map_or(0., |was| was.drained);
+            if let Some((t, i)) = map.index(cell) {
+                let wider = map.patches[t].level > 0;
+                let e = &mut map.patches[t].data[i].env;
+                let level = around.or(e.displacement_level_m).unwrap_or(f64::INFINITY);
+                if wider {
+                    let level = if level.is_finite() { level } else { e.head() };
+                    map.kept.add(Afloat { cell, depth, level });
+                } else {
+                    e.displacement = pressure::rest(e.displacement, depth);
+                    if e.displacement == 0. {
+                        e.displacement_level_m = None;
+                    }
+                    let missing = level - e.head();
+                    pour(bed, cell, depth.min(missing));
+                }
             }
-            // Another one still displaces the rest of it. A wall keeps what is on top of it.
-            let full = level.map_or(0., |level| level - e.water.bed - e.displacement);
-            let back = (full - e.water.depth).clamp(0., most);
-            let serial = map.serial;
-            map.patches[t].touch_cell(serial, i);
-            pour(bed, cell, back);
+            give_back(bed, cell, drained);
         }
     }
 }

@@ -440,14 +440,32 @@ fn reflected_sheet(
     away: f32,
     make: impl FnOnce(&mut Stage) -> Level,
 ) -> Option<[image::RgbaImage; 2]> {
-    reflected_panels(away, false, 1., make)
+    reflected_panels(away, false, Grown::default(), make)
 }
 
-/// The copy is so many times as tall as its shape, and stands there as high as without that.
+/// How a copy stands beside its shape. Its corners come out as high as without that.
+#[derive(Clone, Copy, Debug)]
+struct Grown {
+    size: [f32; 2],
+    /// Metres that the wind pushes its top aside.
+    bend: f32,
+    /// Whether it stands on a joint, which has the card bend it for the rays.
+    jointed: bool,
+}
+impl Default for Grown {
+    fn default() -> Self {
+        Self {
+            size: [1.; 2],
+            bend: 0.,
+            jointed: false,
+        }
+    }
+}
+
 fn reflected_panels(
     away: f32,
     seam: bool,
-    tall: f32,
+    grown: Grown,
     make: impl FnOnce(&mut Stage) -> Level,
 ) -> Option<[image::RgbaImage; 2]> {
     struct Both<'a> {
@@ -571,15 +589,22 @@ fn reflected_panels(
     let mut level = make(&mut stage);
     let after = std::mem::take(&mut stage.crowd.plots);
     for v in &mut level.corners {
-        v.position = [v.arm[0], (6. + v.arm[1]) / tall, 0.];
+        v.position = [v.arm[0], (6. + v.arm[1]) / grown.size[1], 0.];
     }
     let copy = Copy {
         shape: stage.crowd.shape(&stage.gpu, &[level]),
         at: [0., 0., away * side as f32],
-        size: [1., tall],
+        size: grown.size,
+        bend: [grown.bend, 0.],
+        joints: 0..u32::from(grown.jointed),
         ..Default::default()
     };
-    stage.crowd.plots = vec![Arc::new(Plot::new(Location::ZERO, vec![copy], vec![]))];
+    let joint = Joint {
+        span: [0., 100.],
+        ..Joint::default()
+    };
+    let joints = if grown.jointed { vec![joint] } else { vec![] };
+    stage.crowd.plots = vec![Arc::new(Plot::new(Location::ZERO, vec![copy], joints))];
     let mut draw = |stage: &mut Stage| {
         stage.world.mesh(probe.target, 1800., 2, &mut stage.mesh);
         let lens = probe.lens(stage.mesh.anchor, SIZE, f64::MIN);
@@ -674,7 +699,7 @@ fn a_mirror_sees_the_far_wood_behind_the_eye() {
 /// If the coverage ray misses it, a red sky line appears at the seam.
 #[test]
 fn a_mirror_keeps_the_far_wood_at_a_panel_edge() {
-    let Some([sheet, sky]) = reflected_panels(160., true, 1., |stage| {
+    let Some([sheet, sky]) = reflected_panels(160., true, Grown::default(), |stage| {
         let mut level = bush(stage.crowd.coat(&GREEN), 1, 80., f32::INFINITY);
         for v in &mut level.corners {
             v.core = true;
@@ -934,16 +959,23 @@ fn a_mirror_sees_bark_even_with_full_texture_arrays() {
 
 /// A far trunk has faces some metres high. Each took the bark of one of its corners, so a
 /// birch stood in glass and water with a brown foot as high as that. Those that have grown
-/// taller than their shape had the change higher up again.
+/// taller than their shape had the change higher up again, and so had those that lean in the
+/// wind or stand on a joint.
 #[test]
 fn a_mirror_sees_the_bark_change_at_its_height() {
-    [1., 1.25, 0.8]
-        .into_iter()
-        .for_each(bark_changes_at_its_height);
+    for size in [[1.; 2], [1., 1.25], [0.9, 0.8]] {
+        for (bend, jointed) in [(0., false), (0.8, false), (0., true)] {
+            bark_changes_at_its_height(Grown {
+                size,
+                bend,
+                jointed,
+            });
+        }
+    }
 }
 
-fn bark_changes_at_its_height(tall: f32) {
-    let Some([image, _]) = reflected_panels(5., false, tall, |stage| {
+fn bark_changes_at_its_height(grown: Grown) {
+    let Some([image, _]) = reflected_panels(5., false, grown, |stage| {
         let bark = |colour| Picture {
             colour: image::RgbImage::from_pixel(64, 64, image::Rgb(colour)),
             relief: image::RgbImage::from_pixel(64, 64, image::Rgb([128, 128, 0])),
@@ -994,13 +1026,14 @@ fn bark_changes_at_its_height(tall: f32) {
             edges.push(*foot.iter().min().expect("a foot"));
         }
     }
-    assert!(edges.len() > 30, "both barks in {} columns", edges.len());
+    let columns = edges.len();
+    assert!(columns > 30, "both barks in {columns} columns: {grown:?}");
     let [low, high] = [edges.iter().min(), edges.iter().max()].map(|y| *y.expect("an edge"));
     // The face lies upright before the mirror, so the edge is level but for its perspective.
-    assert!(high - low < 12, "from row {low} to {high}");
+    assert!(high - low < 12, "from row {low} to {high}: {grown:?}");
     assert!(
         (35..65).contains(&low),
-        "row {low} is not 6 m high at {tall}"
+        "row {low} is not 6 m high: {grown:?}"
     );
 }
 

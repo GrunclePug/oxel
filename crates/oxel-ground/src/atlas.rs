@@ -225,6 +225,9 @@ pub struct Patch {
     /// A melt front and its receiving faces retain their original
     /// pitch until moving runoff has drained or entered an established pool.
     pub film: Film,
+    /// Fine receivers fed by a mobile film in the current hydraulic pass.
+    #[serde(skip)]
+    pub(crate) fed_film: Film,
     /// Real inward runoff since the last source pass, including a front
     /// whose opposite incident momenta cancel within this volume.
     pub received_drain: bool,
@@ -420,6 +423,7 @@ impl Patch {
             conducting: false,
             draining: false,
             film: Film::default(),
+            fed_film: Film::default(),
             received_drain: false,
             soil_active: false,
             snow_active: false,
@@ -1202,8 +1206,12 @@ pub struct Atlas {
     pub(crate) holders: Vec<crate::pressure::Holder>,
     /// Water that bodies of other crates hold back.
     pub floats: crate::pressure::Floats,
+    /// What was displaced before the world opened, and nobody has claimed since.
+    pub kept: crate::pressure::Kept,
     /// What stands in the water for good, by cell. See [`crate::Land::build`].
     pub built: KeyMap<crate::around::Built>,
+    /// Water that comes back to these cells as soon as they are in memory, m.
+    pub owed: Vec<(Key, f64)>,
     /// Display-only fine prints. Never read by the simulation.
     pub imprints: crate::imprint::Imprints,
     /// Finer cells over some of the tiles at full resolution, see [`leaf`].
@@ -1281,7 +1289,9 @@ impl Atlas {
             dug: Vec::new(),
             holders: vec![],
             floats: Default::default(),
+            kept: Default::default(),
             built: Default::default(),
+            owed: Vec::new(),
             tide: false,
             imprints: Default::default(),
             split: leaf::Split::GROUND,

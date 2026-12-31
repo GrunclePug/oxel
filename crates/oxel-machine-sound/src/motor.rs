@@ -1,6 +1,6 @@
 //! Follow the crank through the dyno recordings and the adjustable pipe.
 
-use super::{Engine, exhaust::Exhaust, head::Head, pipe::Pipe};
+use super::{Engine, exhaust::Exhaust, head::Head, pipe::Pipe, recording::Bank};
 use std::f32::consts::TAU;
 
 pub(super) const RATE: f32 = oxel_audio::SAMPLE_RATE as f32;
@@ -207,17 +207,21 @@ impl Motor {
         // More gas passes the pipe per second as the crank speeds up.
         let flow = 0.88 + 0.34 * (self.hz / 280.).min(1.);
         let mut level = flow * (0.34 + 0.78 * self.load);
-        let recorded = self.target.recorded && self.target.engine == Engine::Pickup;
+        let bank = Bank::for_engine(self.target.engine).filter(|_| self.target.recorded);
         let mut response = 0.004;
         let c = self.target.cycle;
-        if recorded && running && c.coasting && !c.starter {
+        if let Some(bank) = bank
+            && running
+            && c.coasting
+            && !c.starter
+        {
             // The spinning crank still pumps air. The recorded coast was
             // louder than idle, but lifting at light load must not swell.
-            let rpm = self.hz * 20.;
-            let pumping = 0.34 + 0.19 * ((rpm - 600.) / 700.).clamp(0., 1.);
+            let rpm = bank.rpm(self.hz);
+            let pumping = 0.34 + 0.19 * ((rpm - bank.idle()) / 700.).clamp(0., 1.);
             level = level.max((flow * pumping).min(self.gain));
             // The last unfired strokes slow and weaken together.
-            level *= 1. - c.cut * (1. - (rpm / 600.).min(1.));
+            level *= 1. - c.cut * (1. - (rpm / bank.idle()).min(1.));
             if level < self.gain {
                 response = 1. / (0.16 * RATE);
             }
@@ -240,10 +244,10 @@ impl Motor {
         let mut cycle = self.target.cycle;
         follow(&mut self.induction, cycle.induction);
         cycle.induction = self.induction;
-        if recorded {
+        if let Some(bank) = bank {
             let mut sound =
                 self.player
-                    .sample(self.phase, self.hz, self.load, cycle, &mut self.seed);
+                    .sample(bank, self.phase, self.hz, self.load, cycle, &mut self.seed);
             for (x, mean) in sound.iter_mut().zip(&mut self.mean) {
                 *mean += 0.0016 * (*x - *mean);
                 *x = self.gain * (*x - *mean);
@@ -385,5 +389,51 @@ mod tests {
             pressure(&mut motor);
         }
         assert_eq!(motor.sample(), [0.; 3]);
+    }
+
+    #[test]
+    fn a_twin_keeps_turning_through_a_change_of_load_and_gear() {
+        let render = |hz: usize, shift: bool| {
+            let mut motor = Motor::new(469);
+            let mut pcm = Vec::with_capacity(3 * 48_000);
+            let stats = allocation_counter::measure(|| {
+                for k in 0..3 * hz {
+                    let second = k / hz;
+                    motor.tune(Drive {
+                        engine: Engine::Motorcycle,
+                        recorded: true,
+                        hz: 62.5,
+                        gear: if shift && k >= hz / 2 { 3 } else { 2 },
+                        load: if second == 1 { 0.86 } else { 0.08 },
+                        cycle: Cycle {
+                            coasting: second == 2,
+                            cut: if second == 2 { 1. } else { 0. },
+                            ..Cycle::default()
+                        },
+                        ..Drive::default()
+                    });
+                    for _ in k * 48_000 / hz..(k + 1) * 48_000 / hz {
+                        pcm.push(motor.sample()[0]);
+                    }
+                }
+            });
+            assert_eq!(stats.count_total, 0);
+            pcm
+        };
+        crate::prepare_recordings();
+        let mono = render(60, false);
+        for hz in [30, 60, 144] {
+            assert!(mono == render(hz, true), "{hz} Hz");
+        }
+        let power = |i: usize| {
+            mono[48_000 * i + 24_000..48_000 * (i + 1)]
+                .iter()
+                .map(|x| x * x)
+                .sum::<f32>()
+        };
+        assert!(power(1) > 2. * power(0));
+        assert!(power(2) > 0. && power(2) < power(1));
+        // Fuel cut still drives the recorded, closed-throttle bank.
+        assert!(mono.iter().all(|s| s.is_finite()));
     }
 }

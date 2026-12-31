@@ -264,8 +264,8 @@ impl Bodies {
         graph.edit(&self.ports.pieces).leave(body);
         true
     }
-    /// The same for one that nobody is near enough to see. The water that made room for it
-    /// comes back, so that it leaves no wave.
+    /// The same for one that nobody is near enough to see, and that comes back when somebody is.
+    /// Until then water fills its place, so that it leaves no wave. See [`Domain::put_away`].
     pub fn put_away(&self, world: &mut Domain, body: Slot) -> bool {
         let yard = world.graph().look(&self.yard);
         let holds = yard.displaced(body).map(<[_]>::to_vec);

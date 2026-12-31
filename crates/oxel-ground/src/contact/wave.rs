@@ -527,6 +527,8 @@ pub(crate) fn step_on_worker(
         }
     }
 
+    map.kept = (bed.map.kept).within(|key| map.ids.contains_key(&key));
+
     // Copy holders matching exact serial state before any later out-of-order writers.
     map.holders = slice.holders.clone();
     map.prepare_roads(std::iter::once(slice.guest_key));

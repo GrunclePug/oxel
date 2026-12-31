@@ -620,7 +620,8 @@ impl Things {
                         let gap = away(held.now.0, mover.at);
                         let reach = stood[which as usize].reach();
                         if held.slot.is_none() && gap < mover.needs(reach, &rules) {
-                            self.coming.push((gap, which));
+                            // A long one is as near as its end.
+                            self.coming.push((gap - reach, which));
                         }
                     }
                 }

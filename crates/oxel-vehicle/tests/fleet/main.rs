@@ -44,7 +44,7 @@ impl Road for Plain {}
 const MOON: f64 = 1.62;
 
 const TICK: f64 = 1. / 60.;
-fn stands(build: &Arc<Build>, ground: &Plain) -> Vehicle {
+fn stands(build: &Arc<Build>, ground: &impl Road) -> Vehicle {
     Vehicle::new(build.clone()).put(0., 0., 0., ground)
 }
 fn go(throttle: f64, steer: f64) -> Controls {
@@ -61,7 +61,7 @@ fn brake() -> Controls {
         ..go(0., 0.)
     }
 }
-fn drive(v: &mut Vehicle, g: &mut Plain, dt: f64, seconds: f64, controls: Controls) {
+fn drive(v: &mut Vehicle, g: &mut impl Road, dt: f64, seconds: f64, controls: Controls) {
     for _ in 0..(seconds / dt).round() as usize {
         v.step(dt, controls, g);
         assert!(v.is_sound(), "{} is lost", v.build.name);

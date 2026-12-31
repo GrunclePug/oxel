@@ -72,3 +72,15 @@ filtered and levelled the sound, aligned it to crank angle and encoded
 overlapping pairs of cycles with eight-bit companding. To rebuild, decode
 each preview with ffmpeg using `-ar 48000 -ac 1 -f f32le` to `238847.raw`
 and `391671.raw` and run grains.py in the directory with those files.
+
+## Motorcycle recordings in twin.bank
+
+- [XSR700 tickover loop.wav](https://freesound.org/people/richwise/sounds/432304/) by richwise, [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). Seconds 0.35–6.1 supply the 689 cm³ CP2 at idle.
+- [Motorcycle(CFMOTO 450MT) start riding on the road](https://freesound.org/people/W3J/sounds/881965/) by W3J, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Seconds 35.28–43.65, 113.02–114.75 and 343–353.15 supply acceleration in gear and take-up. Seconds 70.21–75.9 and 367.53–372 supply overrun. This is a smaller 270° parallel twin.
+
+We adapted the high-quality Freesound previews to mono, reduced wind and
+handling noise, aligned pressure to the measured crank phase, levelled
+overlapping pairs of complete cycles, and used the pickup's companding.
+Decode each preview with ffmpeg using `-ar 48000 -ac 1 -f f32le` to
+`432304.raw` and `881965.raw` and run `twin.py` with NumPy and SciPy.
+The [running gear](../../oxel-audio/recordings/NOTICES.md) has separate credits.

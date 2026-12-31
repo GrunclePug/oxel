@@ -5,7 +5,7 @@ pub mod state;
 use crate::{
     dip::{Dip, Floor},
     dust::Dose,
-    surface::{Surface, TEXELS, chance, chances, reached, way},
+    surface::{Front, Stream, Surface, TEXELS, chance, chances, way},
 };
 use oxel_matter::coating::{
     ALL, Base, EVAPORATES, Habits, STUFFS, State, Stock, Stuff, dries, drips, runs, warms,
@@ -153,8 +153,8 @@ pub struct Air<'a> {
     pub sun: Sunshine,
     pub clouds: &'a [Cloud],
 }
-/// Sunlight that an object takes up as heat. The rest of a clear sky takes about as much
-/// heat again as it sends light.
+/// The light of the sun. The rest of a clear sky takes about as much heat again as it sends
+/// light.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sunshine {
     /// The way to the sun, of length one.
@@ -172,11 +172,27 @@ impl Sunshine {
             - (0..3)
                 .map(|k| self.toward[k] * other.toward[k])
                 .sum::<f64>();
-        (self.beam - other.beam).abs() <= 1. && (turned < 1e-3 || self.beam <= 1.)
+        // Three degrees change what a side gets by a twentieth at most.
+        (self.beam - other.beam).abs() <= 1. && (turned < 1.4e-3 || self.beam <= 1.)
+    }
+    /// The same in the axes of an object with this turn.
+    fn seen(self, turn: Quat) -> Self {
+        Self {
+            toward: inverse(turn, self.toward),
+            ..self
+        }
+    }
+    /// Whether some of a tile may lie in it, both in the axes of the object.
+    fn reaches(&self, front: &Front) -> bool {
+        let toward = self.toward.map(|v| v as f32);
+        self.beam > 0.
+            && dot3(front.out, toward) + front.spread > 0.
+            && front.open & way(toward) != 0
     }
 }
 /// Air that comes to a place behind the object or inside of it, as a share of the speed
-/// around it. In the wake of a car and under it that is a fifth to a half. An estimate.
+/// around it. The air that turns round in the wake of a blunt body is still a fifth to two
+/// fifths as fast. An estimate, for nobody has measured it over the sides of these vehicles.
 const LEE: f32 = 0.3;
 impl Default for Air<'_> {
     fn default() -> Self {
@@ -763,7 +779,8 @@ impl Calm {
         let changed = size(along(wind, self.breeze, -1.));
         ((air.celsius - self.celsius).abs() <= 0.1
             && (air.humidity - self.humidity).abs() <= 0.01
-            && air.sun.close(self.sun)
+            // As the object has it, which may have turned.
+            && air.sun.seen(motion.turn).close(self.sun.seen(self.turn))
             && changed <= 1.)
             .then_some((wind, changed))
     }
@@ -845,6 +862,8 @@ pub struct Coat {
     rolling: bool,
     /// Warmth of the air at last, which is that of what is new, °C.
     celsius: f32,
+    /// The sun as its sides had it when they last had to look, in its own axes.
+    lit: Sunshine,
     /// Water that the air took, in steps.
     dried: u64,
     revision: u64,
@@ -893,6 +912,7 @@ impl Coat {
             rests: 0.,
             tick: 0,
             celsius: 15.,
+            lit: Sunshine::NONE,
             dried: 0,
             revision: 0,
             swept_revision: 0,
@@ -1713,6 +1733,13 @@ impl Coat {
             Some((&felt, air)),
         );
         let temp_changed = (air.celsius - self.celsius).abs() > 0.1;
+        // The sun goes on, or the object turns under it.
+        let sun = air.sun.seen(motion.turn);
+        let suns = (!sun.close(self.lit)).then(|| [std::mem::replace(&mut self.lit, sun), sun]);
+        let lit = |place: u32| {
+            let front = &surface.fronts[place as usize];
+            suns.is_some_and(|suns| suns.iter().any(|sun| sun.reaches(front)))
+        };
         self.celsius = air.celsius;
         self.tick = self.tick.wrapping_add(1);
         let elapsed = dt as f32;
@@ -1725,6 +1752,10 @@ impl Coat {
             tile.since += elapsed;
             if temp_changed && tile.waits.is_infinite() {
                 tile.waits = 0.;
+            }
+            if tile.waits.is_infinite() && lit(tile.place) {
+                // It was dry and as warm as it gets, so nothing happened to it until now.
+                (tile.waits, tile.since) = (0., elapsed);
             }
             if tile.still.is_some_and(|s| s.rests == f32::INFINITY) {
                 // What holds still does not save up time.
@@ -1957,16 +1988,42 @@ impl Coat {
         let tile_heater = self
             .heater
             .filter(|h| size(along(middle, h.at, -1.)) <= h.radius + reach);
-        // Only what the air gets to dries with its speed.
+        // Only what the air gets to dries with its speed. A tile has one temperature, for its
+        // skin conducts, and the place with most air sets that. Each texel dries by its own.
         let front = &surface.fronts[tile.place as usize];
         let flow = felt.breeze(middle);
-        let wind = size(flow) * (LEE + (1. - LEE) * reached(front.open, flow));
-        let loss = self.habits.dries * dries(tile.celsius, air.celsius, air.humidity, wind);
-        let sun = inverse(felt.turn, air.sun.toward).map(|v| v as f32);
+        let (fast, stream) = (size(flow), Stream::new(flow));
+        let lee = fast > 0.1
+            && self
+                .shelter
+                .is_some_and(|c| c.blocks(felt.turn, middle, flow.map(|v| -v / fast)));
+        let wind_at = |open: u32| {
+            let gets = if lee { 0. } else { stream.reaches(open) };
+            fast * (LEE + (1. - LEE) * gets)
+        };
+        // Two texels that each get a part of it from other sides do not make one that gets all.
+        let wind = if immersed == 0 {
+            surface
+                .ways(tile.place as usize)
+                .iter()
+                .copied()
+                .map(wind_at)
+                .fold(wind_at(0), f32::max)
+        } else {
+            let dry = (0..TEXELS).filter(|i| immersed >> i & 1 == 0);
+            dry.map(|i| wind_at(surface.open[first + i]))
+                .fold(wind_at(0), f32::max)
+        };
+        let loss_at = |open: u32| {
+            let wind = wind_at(open);
+            self.habits.dries * dries(before, air.celsius, air.humidity, wind)
+        };
+        let loss = self.habits.dries * dries(before, air.celsius, air.humidity, wind);
+        let mut here = (front.open, loss_at(front.open));
+        let seen = air.sun.seen(felt.turn);
+        let sun = seen.toward.map(|v| v as f32);
         let light = way(sun);
-        let sun_hits = air.sun.beam > 0.
-            && dot3(front.out, sun) + front.spread > 0.
-            && front.open & light != 0
+        let sun_hits = seen.reaches(front)
             && !self
                 .shelter
                 .is_some_and(|c| c.blocks(felt.turn, middle, sun));
@@ -1999,8 +2056,11 @@ impl Coat {
             let spot = surface.spots[first + i];
             if sun_hits && surface.open[first + i] & light != 0 {
                 // Snow throws most of it back.
-                let snowy = weight(tile.heaps[Stuff::Snow as usize][i]) > 0;
-                let takes = if snowy { 0.3 } else { 1. };
+                let takes = if weight(tile.heaps[Stuff::Snow as usize][i]) > 0 {
+                    0.2
+                } else {
+                    surface.base_at(first + i, self.base).takes
+                };
                 received += takes * air.sun.beam * area * dot3(spot.out, sun).max(0.);
             }
             if let Some(heater) = tile_heater {
@@ -2055,8 +2115,13 @@ impl Coat {
                 } else {
                     1.
                 };
+                // Neighbours mostly have the same ways open.
+                let open = surface.open[first + i];
+                if open != here.0 {
+                    here = (open, loss_at(open));
+                }
                 let due =
-                    loss * eager * rim * span / per + chance([tick, (first + i) as u32, 7, 0]);
+                    here.1 * eager * rim * span / per + chance([tick, (first + i) as u32, 7, 0]);
                 let gone = tile.take(i, Stuff::Water as usize, due as u32);
                 changed |= gone > 0;
                 has_water |= weight(tile.heaps[Stuff::Water as usize][i]) > 0;

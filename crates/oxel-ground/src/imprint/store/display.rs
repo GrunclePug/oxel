@@ -314,6 +314,7 @@ impl PrintReader {
                 veiled: revision,
                 span: [0; 2],
                 texels: [Texel::default(); TEXELS],
+                pending_floor: false,
             };
             if *slot == 0 {
                 tile.cells.push(cell);

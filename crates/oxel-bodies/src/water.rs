@@ -234,7 +234,6 @@ impl Basin {
     /// Begin a step. `all` is what every body of the bubble displaces.
     pub fn begin<'a>(&mut self, all: impl Iterator<Item = &'a Swim> + Clone, waves: &Waves) {
         self.step += 1;
-        self.afar.clear();
         self.passing.clear();
         self.known.clear();
         for i in self.waved.drain(..) {
@@ -421,7 +420,11 @@ impl Basin {
                 all + depth,
             )
         });
-        let [mean, passes] = [sum, waves].map(|sum| (all > 0.).then(|| sum / all));
+        let [mean, passes] = if all > 0. {
+            [Some(sum / all), Some(waves / all)]
+        } else {
+            [None; 2]
+        };
         // A level that follows every wave of its own would pump energy into the body.
         // So it follows small ones hardly at all, and a flood within half a second.
         let level = match (swim.level, mean) {
@@ -477,7 +480,10 @@ impl Basin {
         if put {
             raft.displace(self, now);
             for (i, own) in raft.own.iter().enumerate().filter(|(_, own)| **own > 0.) {
-                self.spots[raft.spots[i] as usize].pool.depth -= land.drain(raft.cell(i), *own);
+                let (cell, spot) = (raft.cell(i), &mut self.spots[raft.spots[i] as usize]);
+                // Before the world was saved it stood there too, and that water is gone.
+                let had = land.claim(cell, *own);
+                spot.pool.depth -= land.drain(cell, own - had);
             }
         }
         Some(raft)

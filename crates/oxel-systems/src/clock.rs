@@ -62,6 +62,8 @@ use std::{
 
 /// Seconds of ticks that may wait for a frame before the simulation does.
 const AHEAD: f64 = 0.1;
+/// Seconds of already-received poses that may be queued ahead of playback.
+const BUFFERED: f64 = 0.25;
 
 /// How much of the world is in a tick.
 ///
@@ -324,8 +326,10 @@ fn take<S: Simulation>(
 pub struct Live<S: Simulation> {
     commands: Sender<S::Command>,
     ticks: Option<Receiver<Parcel<S>>>,
-    /// Lets the simulation go on by the length of each tick that arrived here.
+    /// Lets the simulation go on when the display can buffer more poses.
     room: Option<Sender<f64>>,
+    /// Arrived tick time for which the simulation has not yet been given room.
+    pending_room: f64,
     /// And the usual seconds between two frames.
     rate: Arc<Mutex<(Rate, f64)>>,
     spare: Sender<Patch<S>>,
@@ -397,6 +401,7 @@ impl<S: Simulation> Live<S> {
             commands,
             ticks: Some(ticks),
             room: Some(room),
+            pending_room: 0.,
             rate,
             spare,
             thread: Some(thread),
@@ -488,17 +493,15 @@ impl<S: Simulation> Live<S> {
                     let before = self.ahead.back().map_or(&self.latest, |p| &p.0);
                     let tick = &mut parcel.0;
                     tick.motion = before.motion + tick.length;
-                    let _ = self
-                        .room
-                        .as_ref()
-                        .expect("taken only by drop")
-                        .send(tick.length);
+                    self.pending_room += tick.length;
                     self.playhead
                         .arrived(tick.stamp, tick.gap, tick.ready, tick.length);
                     self.ahead.push_back(parcel);
                 }
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
+                    // The producer may be waiting for room when the painter exits.
+                    self.room = None;
                     let end = self.thread.take().map(JoinHandle::join);
                     match end {
                         Some(Err(panic)) => std::panic::resume_unwind(panic),
@@ -506,6 +509,19 @@ impl<S: Simulation> Live<S> {
                     }
                 }
             }
+        }
+    }
+
+    fn make_room(&mut self) {
+        let buffered = self
+            .ahead
+            .back()
+            .map_or(0., |p| p.0.motion - self.latest.motion);
+        let credited = buffered - self.pending_room;
+        let credit = self.pending_room.min((BUFFERED - credited).max(0.));
+        if credit > 0. {
+            self.pending_room -= credit;
+            let _ = self.room.as_ref().expect("taken only by drop").send(credit);
         }
     }
 
@@ -523,6 +539,7 @@ impl<S: Simulation> Live<S> {
             self.due.push(patch);
             self.earlier = std::mem::replace(&mut self.latest, tick).state;
         }
+        self.make_room();
         let tick = &mut self.latest;
         let jumped = run != tick.mark.run;
         if jumped {
@@ -736,6 +753,7 @@ mod tests {
             commands,
             ticks: None,
             room: None,
+            pending_room: 0.,
             rate: Arc::new(Mutex::new((Rate::default(), 0.016))),
             spare,
             thread: None,
@@ -775,6 +793,7 @@ mod tests {
             commands,
             ticks: None,
             room: None,
+            pending_room: 0.,
             rate: Arc::new(Mutex::new((Rate::default(), 0.016))),
             spare,
             thread: None,
@@ -799,6 +818,60 @@ mod tests {
             frame.elapsed
         );
         assert_eq!(live.ahead.len(), 2, "resuming drained the buffered reserve");
+    }
+
+    #[test]
+    fn ready_poses_stop_crediting_the_simulation_when_the_display_falls_behind() {
+        let (commands, _) = channel();
+        let (spare, _) = channel();
+        let (give, ticks) = channel();
+        let (room, vacancy) = channel();
+        let length = 0.02;
+        let mut live = Live::<Dummy> {
+            commands,
+            ticks: Some(ticks),
+            room: Some(room),
+            pending_room: 0.,
+            rate: Arc::new(Mutex::new((Rate::default(), length))),
+            spare,
+            thread: None,
+            watch: Arc::new(Watch::start()),
+            playhead: Playhead::new(0., 0., length),
+            ahead: VecDeque::new(),
+            latest: tick(0., length, length, 0.),
+            earlier: 0.,
+            passed: Vec::new(),
+            due: Vec::new(),
+            picture: (),
+            time: 0.,
+        };
+        for i in 1..=17 {
+            let time = f64::from(i) * length;
+            give.send((tick(time, length, length, time), ())).unwrap();
+        }
+        live.receive();
+        live.make_room();
+        assert!((vacancy.try_recv().unwrap() - BUFFERED).abs() < 1e-12);
+        live.make_room();
+        assert!(vacancy.try_recv().is_err());
+        // Credit resumes by just the amount of motion the display consumed.
+        live.latest = live.ahead.pop_front().unwrap().0;
+        live.make_room();
+        assert!((vacancy.try_recv().unwrap() - length).abs() < 1e-12);
+        // A producer waiting at the limit must exit if the painter fails.
+        live.thread = Some(thread::spawn(move || {
+            assert!(matches!(
+                vacancy.recv_timeout(Duration::from_secs(1)),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+            ));
+            panic!("painter failed");
+        }));
+        drop(give);
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| live.receive()));
+        assert_eq!(
+            failed.unwrap_err().downcast_ref::<&str>(),
+            Some(&"painter failed")
+        );
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! independent so a shower of stones cannot swallow a shift or a footfall.
 use crate::{
     contacts::{Contact, Impact, Material},
-    wading::{Boots, Passage},
+    passage::{Boots, Earth, Passage},
 };
 use oxel_audio::live::{
     Voice,
@@ -27,7 +27,7 @@ fn material(surface: Surface) -> Material {
 
 fn measured(event: Event) -> Option<Contact> {
     match event {
-        Event::Blow(_) | Event::Wade(_) => None,
+        Event::Blow(_) | Event::Wade(_) | Event::Mud(_) => None,
         Event::Contact(hit) => {
             if hit.speed < 0.18 || hit.impulse < 0.002 {
                 return None;
@@ -146,14 +146,14 @@ const LIMIT: usize = 120_000;
 )]
 enum Hit {
     Contact(Impact),
-    Water(Passage),
+    Recorded(Passage),
 }
 
 impl Hit {
     fn sample(&mut self) -> f32 {
         match self {
             Self::Contact(hit) => hit.sample(),
-            Self::Water(wave) => wave.sample(),
+            Self::Recorded(wave) => wave.sample(),
         }
     }
 
@@ -162,7 +162,7 @@ impl Hit {
             Self::Contact(hit) => quiet >= 2400 || (!hit.is_active() && quiet >= 96),
             // The drops may not have landed yet. Measure at the ear, so
             // distance never shortens the gap between the two sounds.
-            Self::Water(wave) => heard >= wave.length && quiet >= 96,
+            Self::Recorded(wave) => heard >= wave.length && quiet >= 96,
         }
     }
 }
@@ -181,6 +181,7 @@ struct Slot {
 pub(super) struct Knocks {
     tools: Impacts,
     boots: Boots,
+    mud: Earth,
     blows: Events,
     cursor: Cursor,
     slots: [Slot; 24],
@@ -196,6 +197,7 @@ impl Knocks {
             }
             self.blows.reset();
             self.boots = Boots::default();
+            self.mud = Earth::default();
         }
         for (serial, path, event) in arrivals {
             if let Event::Blow(blow) = event {
@@ -211,13 +213,15 @@ impl Knocks {
             let Some(slot) = pool.iter_mut().find(|s| s.hit.is_none()) else {
                 continue;
             };
-            let hit = if let Event::Wade(w) = event {
-                let Some(wave) = self.boots.cross(w, serial) else {
-                    continue;
-                };
+            let recorded = match event {
+                Event::Wade(w) => self.boots.cross(w, serial),
+                Event::Mud(m) => self.mud.sound(m, serial),
+                _ => None,
+            };
+            let hit = if let Some(passage) = recorded {
                 // The recordings have a lead-in of their own.
                 slot.ramp = [1.; 2];
-                Hit::Water(wave)
+                Hit::Recorded(passage)
             } else {
                 let Some(contact) = measured(event) else {
                     continue;
@@ -303,7 +307,7 @@ mod tests {
             area: 0.03,
             spray: 3.1,
             gravity: 9.81,
-            lifting: false,
+            ..Default::default()
         };
         events.record(path, Event::Wade(w));
         let stats = allocation_counter::measure(|| {

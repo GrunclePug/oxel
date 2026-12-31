@@ -43,6 +43,7 @@ pub const CARD: Card = Card {
         ("Run, press twice and hold to sprint", "Shift"),
         ("Crouch or dive", "Q"),
         ("Take hold or let go", "F"),
+        ("Push or steer a motorcycle", "W S    A D"),
         ("Stand in a boat", "I"),
         ("Lean port, starboard", "U    O"),
         ("Throw, longer is harder", "T"),
@@ -78,6 +79,7 @@ pub const CARD: Card = Card {
             saw_watch_yaw: None,
             dig_click: None,
             rigging: None,
+            grips: None,
             floors: vec![],
             placed: 0,
         })
@@ -153,6 +155,8 @@ struct Walk {
     /// Whose each of their decks is. One stays at its place in the list, because a
     /// foot on it goes by that.
     floors: Vec<Floor>,
+    /// Authoritative bar and rail. Falling samples use the whole body.
+    grips: Option<[oxel_walker::motorcycle::Grip; 2]>,
     placed: u64,
 }
 impl Craft for Walk {
@@ -164,6 +168,7 @@ impl Craft for Walk {
         let shift = |from| (glam::DVec3::from(pose.at.relative_to(from)) + velocity * age) * amount;
         let delta = shift(self.who.at());
         let f = glam::DQuat::from_rotation_y(self.who.yaw()).slerp(turn, amount) * glam::DVec3::Z;
+        self.grips = pose.hubs.as_slice().try_into().ok();
         self.who.correct_pose(
             delta.to_array(),
             f.x.atan2(f.z),
@@ -183,6 +188,7 @@ impl Craft for Walk {
     fn place(&mut self, world: &mut Domain, mut at: Location, heading: f64) {
         at.local[1] = world.sample(at).height;
         self.who.relocate(at, heading);
+        self.grips = None;
         self.hands.relocate();
         self.feet.jump();
         self.wield.clear();
@@ -562,22 +568,9 @@ impl Craft for Walk {
             self.who.wear(0., [0.; 3], [0.; 3]);
             return;
         }
-        let pose = self.who.shown().pose();
+        let pose = self.shown().pose();
         let inv_yaw = DQuat::from_rotation_y(-self.who.yaw());
-        let mut total = oxel_coat::Load::default();
-        for (i, coat) in coats.iter().enumerate() {
-            let (Some(coat), Some(&joint)) = (coat, oxel_walker::draw::SEGMENTS.get(i)) else {
-                continue;
-            };
-            let (load, _) = coat.weigh();
-            if load.kg <= 0. {
-                continue;
-            }
-            let placed = pose.joints[joint as usize];
-            let at = inv_yaw * DVec3::from_array(placed.at);
-            let turn = inv_yaw * DQuat::from_array(placed.turn);
-            total.add(&load.in_frame(at.to_array(), turn.to_array()));
-        }
+        let total = super::coats::person_load(coats, &pose, inv_yaw);
         self.who.wear(total.kg, total.first, total.inertia());
     }
     fn show(&self, world: &Domain) -> Shown {
@@ -664,7 +657,7 @@ impl Craft for Walk {
                 ("Breath", format!("{:.0} %", 100. * who.stamina())),
                 ("Gait", does.into()),
             ],
-            person: Some(who.shown()),
+            person: Some(self.shown()),
             ground: (ground.water <= 0.).then_some((below, ground.normal)),
             held: self.hands.holds(),
             ..Shown::new(&super::FLEET[1], who.at())
@@ -720,6 +713,13 @@ fn bar_penetration(
 }
 
 impl Walk {
+    fn shown(&self) -> oxel_walker::Shown {
+        let mut shown = self.who.shown();
+        if let Some(hands) = &self.grips {
+            shown.remote_grips(hands);
+        }
+        shown
+    }
     fn apply_worker_hands(&mut self, worker: Worker) {
         self.who.brace = worker.pull;
         let hips = self.who.hips();

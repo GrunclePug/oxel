@@ -14,24 +14,61 @@ const HINGE: Vec3 = [0.14, 0.275, -0.04];
 // Lower outside corner of the welded shoe, relative to the hinge in the mesh.
 const SHOE: Vec3 = [0.047, -0.106, -0.331];
 const STROKE: f64 = 0.32;
+/// Lean from level ground at which the shoe is sure to bear, rad.
+pub(super) const TOUCHES: f64 = 0.25;
+/// How far a parked one leans over to its stand at the least, before that takes the weight.
+const LEANS: f64 = 0.16;
 
 impl Vehicle {
-    /// The rider can let go once stopped with the hinge locked. A bike already lying
-    /// on the frame cannot be parked on its stand.
+    /// A rider must be beside the machine to pick it up first.
+    pub fn needs_lift(&self) -> bool {
+        self.stance.is_some() && (self.fallen || self.chassis_grounded && self.up()[1] < 0.8)
+    }
+
+    /// The rider can let go once stopped, tipping onto the locked stand. A bike lying
+    /// on the frame cannot be parked on its stand, nor one that has stopped on a bank too
+    /// steep for it: that one falls when they step off.
     pub fn can_dismount(&self) -> bool {
-        self.stance.is_none()
-            || (self.stand_travel() == 1. && self.speed() < 0.08)
+        // It still tips over to the stand while that takes the weight.
+        let rolls = dot(self.velocity, self.forward()).abs();
+        self.stance
+            .as_deref()
+            .is_none_or(|s| s.stand.out == 1. && rolls < 0.08 && s.over_stand(self.lean()))
             || self.fallen
-            || (self.chassis_grounded && self.up()[1] < 0.9)
+            || (!self.is_level() && (self.chassis_grounded || self.speed() < 0.08))
+    }
+
+    /// Whether the stand can hold it the way it is.
+    fn is_level(&self) -> bool {
+        self.up()[1] > 0.9
     }
 
     /// Put the stand down before getting out of the saddle. This cannot
     /// raise a dropped bike, or put a foot under one that is moving.
     pub fn side_stand(&mut self, down: bool) {
-        let may_lower = !self.fallen && self.up()[1] > 0.9 && self.speed() < 1.;
+        let may_lower = !self.fallen && self.is_level() && self.speed() < 1.;
         if let Some(s) = self.stance.as_deref_mut() {
             s.stand.down = down && may_lower;
         }
+    }
+
+    /// It has been standing here for some time: the stand is down and needs no stroke, and
+    /// the bike leans over to it. One that starts upright may fall to the other side.
+    pub fn rest_on_stand(&mut self) {
+        self.side_stand(true);
+        let Some(s) = self.stance.as_deref_mut().filter(|s| s.stand.down) else {
+            return;
+        };
+        s.stand.out = 1.;
+        let over = (LEANS - self.lean()[0]).max(0.);
+        let [x, _, z] = self.forward();
+        let tips = turn(unit_or([x, 0., z], Z), -over);
+        // About the line on which the tyres stand.
+        let w = &self.wheels[0];
+        let foot = sub(w.position, scale(Y, w.mount.tyre.radius));
+        self.position = add(foot, rotate(tips, sub(self.position, foot)));
+        self.orientation = compose(tips, self.orientation);
+        self.sync_wheels();
     }
 
     pub(in crate::rigid) fn swing_stand(&mut self, dt: f64) {

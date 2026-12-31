@@ -201,7 +201,7 @@ impl Rig {
             // Older rigs did not distinguish a parked bike from one with a
             // rider at the controls. An upright one was left on its stand.
             seat.controls.engine_off = true;
-            body.side_stand(true);
+            body.rest_on_stand();
         }
         ensure!(
             raw_coats.is_empty() || raw_coats.len() == body.wheels.len(),
@@ -310,7 +310,7 @@ impl Rig {
         let mut rig = Self::new(id);
         rig.body = Vehicle::new(build);
         rig.body.first = first;
-        rig.body.side_stand(true);
+        rig.body.rest_on_stand();
         rig.seat.controls.engine_off = rig.body.stance.is_some();
         rig.coats = crate::rig::wheel_coats(&rig.body);
         rig.seat.origin = at;

@@ -107,9 +107,13 @@ fn within(power: f64, most: f64, cost: impl Fn(f64) -> f64) -> f64 {
 pub fn stroll(most: f64, way: Way) -> f64 {
     stroll_with(most, way, &Effort::default())
 }
+/// Work that the legs take up on the way down, J/kg for each metre along it.
+fn descent(way: Way) -> f64 {
+    GRAVITY * way.weight * -way.grade
+}
 /// Speed a person walks at using live metabolic settings.
 pub fn stroll_with(most: f64, way: Way, e: &Effort) -> f64 {
-    let down = GRAVITY * way.weight * -way.grade;
+    let down = descent(way);
     let most = if down * most > e.braking {
         e.braking / down
     } else {
@@ -287,7 +291,7 @@ impl Wind {
         // A downhill discount in oxygen cost does not restore sprint
         // power or the ability to brake every step. At speed allow twice
         // the eccentric work of a comfortable downhill walk.
-        let downhill = -GRAVITY * way.weight * way.grade;
+        let downhill = descent(way);
         let limit = if downhill * most > 2. * e.braking {
             2. * e.braking / downhill
         } else {

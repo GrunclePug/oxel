@@ -33,7 +33,7 @@ fn ears(at: Location, centre: Location) -> Ears {
     }
 }
 
-fn report() -> Report {
+pub(super) fn report() -> Report {
     let options = Options::parse_from(["lab", "--map", "grounds"]);
     let mut report = Field::new(options.map, options.site().unwrap(), 42, None).state();
     report.helm = 0;

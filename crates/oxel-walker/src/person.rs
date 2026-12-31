@@ -272,6 +272,10 @@ pub struct Person {
     /// Where hands and feet go through the surface in this tick, and how many ticks
     /// there have been, by which the sheets of water that they throw hang together.
     pub(crate) breaks: [Breaks; EDGES],
+    // At most an exit, a submerged stroke and an entry per boot in
+    // one swing. These are reports, never part of the next step.
+    #[serde(skip)]
+    pub(crate) boot_water: [Option<BootWater>; 6],
     /// Where the trunk enters the surface in this tick.
     #[serde(skip)]
     pub(crate) body_entry: Breaks,
@@ -314,6 +318,35 @@ pub(crate) struct Wet {
     pub top: f64,
     pub depth: f64,
     pub flow: [f64; 2],
+}
+
+/// A level boot can enter or leave through the side of a puddle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootMotion {
+    Enter,
+    Leave,
+    Stride,
+}
+
+/// A boot crossing the surface, or passing the middle of its swing
+/// below it. A submerged stroke pushes a wave without breaking the seal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BootWater {
+    /// Which sole and how many seconds into the last step.
+    pub foot: usize,
+    pub when: f64,
+    /// Place on the free surface, directly above a submerged stroke.
+    pub at: Location,
+    /// Horizontal velocity relative to the flow, m/s. The vertical
+    /// component is the rate of separation from the local waterline.
+    pub velocity: Vec3,
+    /// Area projected across that flow, m², and water depth, m.
+    pub area: f64,
+    pub depth: f64,
+    /// How fast the water rises that a boot throws up as it comes in, m/s. It goes out as
+    /// steeply as it goes up, see [`Sole::spray`].
+    pub spray: f64,
+    pub motion: BootMotion,
 }
 
 /// What a sole does, for sounds, films and measurements.
@@ -468,6 +501,7 @@ impl Person {
             kept: None,
             washed: [([0.; 3], [0.; 3], 0.); PARTS],
             breaks: [Breaks::default(); EDGES],
+            boot_water: [None; 6],
             body_entry: Breaks::default(),
             plunge: [0.; 3],
             ticks: 0,
@@ -687,6 +721,10 @@ impl Person {
     /// Whether a sole is on the ground.
     pub fn grounded(&self) -> bool {
         self.feet.iter().any(|f| f.down)
+    }
+    /// Motion through the water during the last step, in substep order.
+    pub fn boot_water(&self) -> impl Iterator<Item = &BootWater> {
+        self.boot_water.iter().flatten()
     }
     /// The left and the right sole.
     pub fn soles(&self) -> [Sole; 2] {
