@@ -212,15 +212,21 @@ struct Laid {
     seen: Particle,
     left: f64,
     bed: f64,
-    /// Last revision state read for `bed`; skips re-probing ground whose corner state is unchanged.
+    /// Last revision state read for the tiles under this piece's footprint.
     #[serde(skip)]
     bed_state: Option<crate::atlas::HeightState>,
+    /// Cached hard-ground resting centre height from exact rotated-corner support, m.
+    #[serde(skip)]
+    support_y: f64,
     /// Unpaved soil and snow thickness at `seen.position`, cached with `bed`, m.
     #[serde(skip)]
     loose_depth: f64,
     /// Drawn `(bottom, top)` vertical extent from the piece centre, m.
     #[serde(skip)]
     span: Option<(f64, f64)>,
+    /// Horizontal footprint `[min_x, max_x, min_z, max_z]` of the rotated piece, m.
+    #[serde(skip)]
+    footprint: [f64; 4],
 }
 oxel_systems::params! {
     /// Budget for soil parcels kept in flight and resting on the ground.
@@ -588,6 +594,84 @@ fn loose_cover(map: &Atlas, p: Location) -> f64 {
     })
 }
 
+/// Base bilinear quad and inclusive quad index span covering `p` plus `footprint`.
+fn footprint_quads(p: Location, footprint: [f64; 4]) -> (Location, i128, i128, i128, i128) {
+    let base = crate::atlas::lower(p);
+    let [min_x, max_x, min_z, max_z] = footprint;
+    let ix_min = ((base.local[0] + min_x) / crate::CELL).floor() as i128;
+    let ix_max = ((base.local[0] + max_x) / crate::CELL).floor() as i128;
+    let iz_min = ((base.local[2] + min_z) / crate::CELL).floor() as i128;
+    let iz_max = ((base.local[2] + max_z) / crate::CELL).floor() as i128;
+    (base, ix_min, ix_max, iz_min, iz_max)
+}
+
+/// Revision token covering every cell read by [`support_height`] for `p` and `footprint`.
+fn footprint_state(
+    map: &Atlas,
+    p: Location,
+    footprint: [f64; 4],
+) -> Option<crate::atlas::HeightState> {
+    let (base, ix_min, ix_max, iz_min, iz_max) = footprint_quads(p, footprint);
+    let lo = [base.cell[0] + ix_min, base.cell[1] + iz_min];
+    let hi = [base.cell[0] + ix_max + 1, base.cell[1] + iz_max + 1];
+    map.height_state(lo, hi)
+}
+
+/// Centre bed height and exact hard-ground resting centre height for a rotated piece.
+fn support_height(
+    map: &Atlas,
+    p: Location,
+    corners: &[glam::Vec3; 42],
+    footprint: [f64; 4],
+) -> (f64, f64) {
+    let (base, ix_min, ix_max, iz_min, iz_max) = footprint_quads(p, footprint);
+    let nx = (ix_max - ix_min + 2) as usize;
+    let nz = (iz_max - iz_min + 2) as usize;
+    if nx <= 4 && nz <= 4 {
+        let mut grid = [0_f64; 16];
+        for kz in 0..nz {
+            let cz = base.cell[1] + iz_min + kz as i128;
+            for kx in 0..nx {
+                let cx = base.cell[0] + ix_min + kx as i128;
+                grid[kz * nx + kx] = map.read([cx, cz], |c| c.env.water.bed);
+            }
+        }
+        let sample_grid = |u: f64, v: f64| {
+            let gx = u / crate::CELL;
+            let gz = v / crate::CELL;
+            let ix = gx.floor() as i128;
+            let iz = gz.floor() as i128;
+            let fx = gx - ix as f64;
+            let fz = gz - iz as f64;
+            let kx = (ix - ix_min).clamp(0, (nx - 2) as i128) as usize;
+            let kz = (iz - iz_min).clamp(0, (nz - 2) as i128) as usize;
+            let row0 = kz * nx + kx;
+            let row1 = row0 + nx;
+            (1. - fx) * (1. - fz) * grid[row0]
+                + fx * (1. - fz) * grid[row0 + 1]
+                + (1. - fx) * fz * grid[row1]
+                + fx * fz * grid[row1 + 1]
+        };
+        let bed = sample_grid(base.local[0], base.local[2]);
+        let mut support = f64::NEG_INFINITY;
+        for &c in corners {
+            let h = sample_grid(
+                base.local[0] + f64::from(c.x),
+                base.local[2] + f64::from(c.z),
+            );
+            support = support.max(h - f64::from(c.y));
+        }
+        return (bed, support);
+    }
+    let bed = map.height(p);
+    let mut support = f64::NEG_INFINITY;
+    for &c in corners {
+        let h = map.height(p.translated([f64::from(c.x), 0., f64::from(c.z)]));
+        support = support.max(h - f64::from(c.y));
+    }
+    (bed, support)
+}
+
 impl Laid {
     const LIES_S: f64 = 2.5;
     const SINKS_S: f64 = 1.5;
@@ -605,42 +689,57 @@ impl Laid {
             left: Self::SINKS_S + Self::LIES_S * (0.5 + part),
             bed: f64::NAN,
             bed_state: None,
+            support_y: 0.,
             loose_depth: 0.,
             span: None,
+            footprint: [0.; 4],
         }
     }
     fn lie(&mut self, map: &Atlas, dt: f64) {
         let before = self.left;
         self.left -= dt;
         let fresh = self.span.is_none();
+        let mut corners_cache = None;
         let (bottom, top) = *self.span.get_or_insert_with(|| {
-            crate::stone::vertical_span(self.seen.id, self.seen.solid_radius, self.seen.orientation)
+            let corners =
+                crate::stone::corners(self.seen.id, self.seen.solid_radius, self.seen.orientation);
+            let (span, footprint) = crate::stone::bounds(&corners);
+            self.footprint = footprint;
+            corners_cache = Some(corners);
+            span
         });
         let p = &mut self.seen.position;
         let height = p.local[1];
-        // Tyres, tools, weather and tracks may lower or shift the ground under it.
+        // Tyres, tools, weather and tracks may lower or tilt the ground under it.
         // Skip re-probing when every bilinear corner's live/retired revision state is unchanged.
-        if self.bed.is_nan() || fresh {
-            self.bed = map.height(*p);
-            self.loose_depth = loose_cover(map, *p);
-            self.bed_state = map.height_state(*p);
+        let probe = if self.bed.is_nan() || fresh {
+            Some(footprint_state(map, *p, self.footprint))
         } else if (before * 8.).floor() != (self.left * 8.).floor() {
-            let state = map.height_state(*p);
-            if state.is_none() || self.bed_state != state {
-                self.bed = map.height(*p);
-                self.loose_depth = loose_cover(map, *p);
-                self.bed_state = state;
-            }
+            let state = footprint_state(map, *p, self.footprint);
+            (state.is_none() || self.bed_state != state).then_some(state)
+        } else {
+            None
+        };
+        if let Some(state) = probe {
+            let corners = corners_cache.unwrap_or_else(|| {
+                crate::stone::corners(self.seen.id, self.seen.solid_radius, self.seen.orientation)
+            });
+            let (bed, support_y) = support_height(map, *p, &corners, self.footprint);
+            self.bed = bed;
+            self.support_y = support_y;
+            self.loose_depth = loose_cover(map, *p);
+            self.bed_state = state;
         }
         let embed = (Self::EMBED_SHARE * bottom).min(self.loose_depth);
-        let target = self.bed + bottom - embed;
+        let target = self.support_y - embed;
         if self.left >= Self::SINKS_S {
             let step = Self::DROPS_MPS * dt;
             p.local[1] += (target - p.local[1]).clamp(-step, step);
         } else {
             let over = (p.local[1] - target).max(0.);
             p.local[1] -= over.min(Self::DROPS_MPS * dt);
-            let span = (bottom + top).max(2. * f64::from(self.seen.solid_radius));
+            let span = (top + (self.support_y - self.bed).max(bottom))
+                .max(2. * f64::from(self.seen.solid_radius));
             p.local[1] -= span * dt / Self::SINKS_S;
         }
         self.seen.pace = [0., ((p.local[1] - height) / dt) as f32, 0.];
@@ -2952,7 +3051,7 @@ mod solid_tests {
         assert!(w.bed.map.index(lower_at.cell).is_some());
         assert_eq!(
             w.bed.debris.laid[0].bed_state,
-            w.bed.map.height_state(lower_at)
+            footprint_state(&w.bed.map, lower_at, w.bed.debris.laid[0].footprint)
         );
     }
 

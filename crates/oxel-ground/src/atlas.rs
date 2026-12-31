@@ -2387,23 +2387,20 @@ impl Atlas {
     pub fn height(&self, p: Location) -> f64 {
         self.bilinear(p, |c| c.env.water.bed)
     }
-    /// Cache token for [`Self::height`] at `p`, or `None` when time-varying drift or sleeping
-    /// snow/climate intervals prevent reusing a cached bed height across ticks.
-    pub(crate) fn height_state(&self, p: Location) -> Option<HeightState> {
-        let a = lower(p);
+    /// Cache token covering every cell in the inclusive rectangle `[lo, hi]`, or `None` when
+    /// it spans more than two tiles on an axis or any touched tile has active drift or sleeping
+    /// snow/climate intervals.
+    pub(crate) fn height_state(&self, lo: Key, hi: Key) -> Option<HeightState> {
+        let (tlo, thi) = (tile(lo), tile(hi));
+        if !(0..=1).contains(&(thi[0] - tlo[0])) || !(0..=1).contains(&(thi[1] - tlo[1])) {
+            return None;
+        }
         let weather_clock = self.weather.as_ref().map(Weathering::clock_bits);
-        let mut corners = [CornerState::Retired {
-            dormant_ptr: 0,
-            dormant_stamp: 0,
-            dormant_tracks: 0,
-        }; 4];
-        for (i, slot) in corners.iter_mut().enumerate() {
-            let c = add(a.cell, (i & 1) as i128, (i >> 1) as i128);
-            let key = tile(c);
+        let state_of = |key: Key| -> Option<CornerState> {
             if self.drifts.get(&key).is_some() || self.climate.sleeping(key) {
                 return None;
             }
-            *slot = if let Some(&t) = self.ids.get(&key) {
+            Some(if let Some(&t) = self.ids.get(&key) {
                 let patch = &self.patches[t];
                 CornerState::Live {
                     born: patch.born,
@@ -2424,11 +2421,31 @@ impl Atlas {
                     dormant_stamp: 0,
                     dormant_tracks: 0,
                 }
-            };
-        }
+            })
+        };
+        let c00 = state_of([tlo[0], tlo[1]])?;
+        let c10 = if thi[0] == tlo[0] {
+            c00
+        } else {
+            state_of([thi[0], tlo[1]])?
+        };
+        let c01 = if thi[1] == tlo[1] {
+            c00
+        } else {
+            state_of([tlo[0], thi[1]])?
+        };
+        let c11 = if thi == tlo {
+            c00
+        } else if thi[0] == tlo[0] {
+            c01
+        } else if thi[1] == tlo[1] {
+            c10
+        } else {
+            state_of([thi[0], thi[1]])?
+        };
         Some(HeightState {
             weather_clock,
-            corners,
+            corners: [c00, c10, c01, c11],
         })
     }
     pub fn rut(&self, p: Location) -> f64 {
