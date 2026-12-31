@@ -34,7 +34,7 @@ const DAMP: Air = Air {
     wind: [0.; 3],
     celsius: 15.,
     humidity: 1.,
-    sun: 0.,
+    sun: Sunshine::NONE,
     clouds: &[],
 };
 
@@ -713,12 +713,15 @@ fn grounded_texels_do_not_shed_until_contact_clears() {
 #[test]
 fn sun_and_wind_dry_a_film_where_they_reach_it() {
     let mesh = surface(&Mesh::block([0.4, 0.01, 0.4], 0.1), 0.02);
-    let after = |sun, speed| {
+    let after = |beam, speed| {
         let mut c = Coat::new(mesh.clone(), Base::PAINT);
         c.spread(Stuff::Water, 0.03, 1., |p| p[1].abs() > 0.004);
         let air = Air {
             humidity: 0.6,
-            sun,
+            sun: Sunshine {
+                beam,
+                ..Sunshine::NONE
+            },
             wind: [speed, 0., 0.],
             ..DAMP
         };
@@ -1195,6 +1198,107 @@ fn saved_sleeping_coat_does_not_charge_fresh_water_after_load() {
     assert!(
         there < 1.1 * here,
         "it dries {there:.3} steps a frame after a save, {here:.3} without one"
+    );
+}
+
+/// Seconds until a tenth is left of so many kg/m² of water on a painted block, on the texels
+/// that look one way.
+fn dries_in(kg: f32, motion: &Motion, air: &Air, side: impl Fn([f32; 3]) -> bool) -> f64 {
+    let block = surface(&Mesh::block([0.4, 0.4, 0.4], 0.05), 0.05);
+    let mut coat = Coat::new(block.clone(), Base::PAINT);
+    let there: Vec<u32> = (0..block.spots.len())
+        .filter(|&i| block.spots[i].area > 0. && side(block.spots[i].out))
+        .map(|i| i as u32)
+        .collect();
+    let area = |i: u32| f64::from(block.spots[i as usize].area);
+    for &i in &there {
+        coat.put(
+            i,
+            Stuff::Water,
+            (f64::from(kg) * area(i) / block.unit()) as u32,
+            1.,
+        );
+    }
+    let wet = |coat: &Coat| -> f64 {
+        there
+            .iter()
+            .map(|&i| f64::from(coat.water(i)) * area(i))
+            .sum()
+    };
+    let (full, dt) = (wet(&coat), 0.5);
+    let left = (1..40_000).find(|_| {
+        coat.step(motion, air, dt, &mut vec![]);
+        wet(&coat) < 0.1 * full
+    });
+    dt * f64::from(left.expect("it dries within hours"))
+}
+
+/// No clock says when a thing is dry. That follows from how much water sticks to it, from the
+/// air that gets there and from the sun on that side.
+#[test]
+fn a_side_dries_by_its_water_its_air_and_its_sun() {
+    let still = Motion::default();
+    let shade = Air {
+        celsius: 16.,
+        ..Air::default()
+    };
+    let ahead = |out: [f32; 3]| out[0] > 0.9;
+    let behind = |out: [f32; 3]| out[0] < -0.9;
+    let along = |out: [f32; 3]| out[2] > 0.9;
+    let on_top = |out: [f32; 3]| out[1] > 0.9;
+    // So little that nothing runs or blows off.
+    let kg = 0.012;
+    let calm = dries_in(kg, &still, &shade, along);
+    // A little less than half as long, since the paint cools down only as it dries.
+    let half = dries_in(0.5 * kg, &still, &shade, along);
+    assert!(
+        (0.3..0.6).contains(&(half / calm)),
+        "half of it takes {half} s, not {calm} s"
+    );
+
+    let drive = Motion {
+        velocity: [14., 0., 0.],
+        ..Motion::default()
+    };
+    let [front, side, back] = [
+        dries_in(kg, &drive, &shade, ahead),
+        dries_in(kg, &drive, &shade, along),
+        dries_in(kg, &drive, &shade, behind),
+    ];
+    assert!(
+        side < 0.2 * calm,
+        "{side} s at 50 km/h and {calm} s at rest"
+    );
+    assert!(
+        (0.8..1.25).contains(&(front / side)),
+        "{front} s ahead, {side} s beside"
+    );
+    assert!(back > 1.5 * side, "{back} s in the lee, {side} s beside");
+
+    let noon = Air {
+        sun: Sunshine {
+            toward: [0.6, 0.8, 0.],
+            beam: 550.,
+        },
+        ..shade
+    };
+    let [sunny, dark] = [
+        dries_in(kg, &still, &noon, on_top),
+        dries_in(kg, &still, &noon, behind),
+    ];
+    // The sun alone brings 440 W/m² on this side, and a kilogram takes 2.46 MJ. Some of the
+    // heat goes into the paint and back into the air.
+    let least = 0.9 * f64::from(kg) * 2.46e6 / 440.;
+    assert!(
+        (least..5. * least).contains(&sunny) && sunny < 0.25 * calm,
+        "{sunny} s in the sun, {least} s by its heat alone, {calm} s in the shade"
+    );
+    assert!(
+        (0.7..1.1).contains(&(dark / calm)),
+        "{dark} s on the side in the shade, not {calm} s"
+    );
+    println!(
+        "{kg} kg/m²: {calm} s at rest, {front} {side} {back} s at 50 km/h, {sunny} s in the sun"
     );
 }
 

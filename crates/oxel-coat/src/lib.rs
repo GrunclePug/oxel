@@ -47,7 +47,8 @@ mod splash;
 mod surface;
 mod touch;
 pub use coat::{
-    Air, Cloud, Coat, Heater, Load, Motion, Piece, Settings, Shelter, SpotVisual, Stats, state,
+    Air, Cloud, Coat, Heater, Load, Motion, Piece, Settings, Shelter, SpotVisual, Stats, Sunshine,
+    state,
 };
 pub use dip::{Bed, Dipped, PreparedDip, Under, dip, finish_dip, prepare_dip};
 pub use dust::{Puff, settle};

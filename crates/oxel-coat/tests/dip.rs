@@ -73,7 +73,7 @@ const DAMP: Air = Air {
     wind: [0.; 3],
     celsius: 15.,
     humidity: 1.,
-    sun: 0.,
+    sun: Sunshine::NONE,
     clouds: &[],
 };
 /// kg on the part of a coat that is `there`, and that of the soil in it.
@@ -423,7 +423,10 @@ fn moving_out_of_a_pond_releases_the_drying_mask() {
     let dry = Air {
         humidity: 0.2,
         wind: [10., 0., 0.],
-        sun: 400.,
+        sun: Sunshine {
+            beam: 400.,
+            ..Sunshine::NONE
+        },
         ..DAMP
     };
     let mut gone = vec![];

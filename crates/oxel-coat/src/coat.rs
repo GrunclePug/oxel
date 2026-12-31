@@ -5,7 +5,7 @@ pub mod state;
 use crate::{
     dip::{Dip, Floor},
     dust::Dose,
-    surface::{Surface, TEXELS, chance, chances, way},
+    surface::{Surface, TEXELS, chance, chances, reached, way},
 };
 use oxel_matter::coating::{
     ALL, Base, EVAPORATES, Habits, STUFFS, State, Stock, Stuff, dries, drips, runs, warms,
@@ -150,17 +150,41 @@ pub struct Air<'a> {
     pub celsius: f32,
     /// 0 to 1.
     pub humidity: f32,
-    /// Sunshine that the object takes up, W/m².
-    pub sun: f32,
+    pub sun: Sunshine,
     pub clouds: &'a [Cloud],
 }
+/// Sunlight that an object takes up as heat. The rest of a clear sky takes about as much
+/// heat again as it sends light.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sunshine {
+    /// The way to the sun, of length one.
+    pub toward: Vec3,
+    /// On a face that looks at it, W/m².
+    pub beam: f32,
+}
+impl Sunshine {
+    pub const NONE: Self = Self {
+        toward: [0., 1., 0.],
+        beam: 0.,
+    };
+    fn close(self, other: Self) -> bool {
+        let turned = 1.
+            - (0..3)
+                .map(|k| self.toward[k] * other.toward[k])
+                .sum::<f64>();
+        (self.beam - other.beam).abs() <= 1. && (turned < 1e-3 || self.beam <= 1.)
+    }
+}
+/// Air that comes to a place behind the object or inside of it, as a share of the speed
+/// around it. In the wake of a car and under it that is a fifth to a half. An estimate.
+const LEE: f32 = 0.3;
 impl Default for Air<'_> {
     fn default() -> Self {
         Self {
             wind: [0.; 3],
             celsius: 15.,
             humidity: 0.7,
-            sun: 0.,
+            sun: Sunshine::NONE,
             clouds: &[],
         }
     }
@@ -729,7 +753,7 @@ struct Calm {
     waits: f32,
     celsius: f32,
     humidity: f32,
-    sun: f32,
+    sun: Sunshine,
 }
 
 impl Calm {
@@ -739,7 +763,7 @@ impl Calm {
         let changed = size(along(wind, self.breeze, -1.));
         ((air.celsius - self.celsius).abs() <= 0.1
             && (air.humidity - self.humidity).abs() <= 0.01
-            && (air.sun - self.sun).abs() <= 1.
+            && air.sun.close(self.sun)
             && changed <= 1.)
             .then_some((wind, changed))
     }
@@ -1933,16 +1957,19 @@ impl Coat {
         let tile_heater = self
             .heater
             .filter(|h| size(along(middle, h.at, -1.)) <= h.radius + reach);
-        let wind = size(along(felt.velocity(middle), felt.wind, -1.));
-        let loss = self.habits.dries * dries(tile.celsius, air.celsius, air.humidity, wind);
-        let sky = inverse(felt.turn, [0., 1., 0.]).map(|v| v as f32);
-        let light = way(sky);
+        // Only what the air gets to dries with its speed.
         let front = &surface.fronts[tile.place as usize];
-        let sun_hits = air.sun > 0.
+        let flow = felt.breeze(middle);
+        let wind = size(flow) * (LEE + (1. - LEE) * reached(front.open, flow));
+        let loss = self.habits.dries * dries(tile.celsius, air.celsius, air.humidity, wind);
+        let sun = inverse(felt.turn, air.sun.toward).map(|v| v as f32);
+        let light = way(sun);
+        let sun_hits = air.sun.beam > 0.
+            && dot3(front.out, sun) + front.spread > 0.
             && front.open & light != 0
             && !self
                 .shelter
-                .is_some_and(|c| c.blocks(felt.turn, middle, sky));
+                .is_some_and(|c| c.blocks(felt.turn, middle, sun));
         let mut received = 0.;
         let mut phase = false;
         let mut has_water = false;
@@ -1971,7 +1998,10 @@ impl Coat {
             }
             let spot = surface.spots[first + i];
             if sun_hits && surface.open[first + i] & light != 0 {
-                received += air.sun * area * dot3(spot.out, sky).max(0.);
+                // Snow throws most of it back.
+                let snowy = weight(tile.heaps[Stuff::Snow as usize][i]) > 0;
+                let takes = if snowy { 0.3 } else { 1. };
+                received += takes * air.sun.beam * area * dot3(spot.out, sun).max(0.);
             }
             if let Some(heater) = tile_heater {
                 received += area * heater.received(spot.at);

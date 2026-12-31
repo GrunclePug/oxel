@@ -17,7 +17,7 @@ const DAMP: Air = Air {
     wind: [0.; 3],
     celsius: 15.,
     humidity: 1.,
-    sun: 0.,
+    sun: Sunshine::NONE,
     clouds: &[],
 };
 

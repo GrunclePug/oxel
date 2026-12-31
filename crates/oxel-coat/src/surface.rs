@@ -189,6 +189,24 @@ pub fn way(from: [f32; 3]) -> u32 {
     };
     1 << (step(from[0]) + 3 * step(from[1]) + 9 * step(from[2]))
 }
+/// Share of what flows along `flow` that reaches a place with these open ways, 0 to 1. A
+/// flat face has half of the ways against the stream open, whether it looks into it or lies
+/// along it, and that is as good as all of them.
+pub(crate) fn reached(open: u32, flow: [f32; 3]) -> f32 {
+    let (mut all, mut free) = (0_u32, 0_u32);
+    for n in 0..27 {
+        let Some(way) = toward(n) else { continue };
+        let against: f32 = (0..3).map(|k| -flow[k] * way[k] as f32).sum();
+        if against > 1e-3 * flow.iter().fold(0_f32, |m, v| m.max(v.abs())) {
+            all += 1;
+            free += open >> n & 1;
+        }
+    }
+    if all == 0 {
+        return 1.;
+    }
+    (2. * free as f32 / all as f32).min(1.)
+}
 /// The unit vector of such a bit. The one in the middle is no way.
 fn toward(n: usize) -> Option<Vec3> {
     let v = [n % 3, n / 3 % 3, n / 9].map(|k| k as f64 - 1.);
