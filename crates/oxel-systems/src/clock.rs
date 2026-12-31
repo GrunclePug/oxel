@@ -277,6 +277,8 @@ struct Tick<A> {
     ready: f64,
     /// Seconds of the world in it.
     length: f64,
+    /// The length of every published tick up to and including this one.
+    motion: f64,
     moved: bool,
     mark: Mark,
     state: A,
@@ -309,6 +311,7 @@ fn take<S: Simulation>(
         gap: 1.,
         ready: 0.,
         length: 0.,
+        motion: 0.,
         moved: true,
         mark,
         state,
@@ -481,8 +484,10 @@ impl<S: Simulation> Live<S> {
         let ticks = self.ticks.as_ref().expect("taken only by drop");
         loop {
             match ticks.try_recv() {
-                Ok(parcel) => {
-                    let tick = &parcel.0;
+                Ok(mut parcel) => {
+                    let before = self.ahead.back().map_or(&self.latest, |p| &p.0);
+                    let tick = &mut parcel.0;
+                    tick.motion = before.motion + tick.length;
                     let _ = self
                         .room
                         .as_ref()
@@ -505,24 +510,14 @@ impl<S: Simulation> Live<S> {
     }
 
     fn show(&mut self, now: f64) -> Frame<'_, S> {
-        let newest = self.ahead.back().map_or(&self.latest, |p| &p.0).stamp;
-        let mut shown = self.playhead.advance(now, newest);
+        let newest = self.ahead.back().map_or(&self.latest, |p| &p.0);
+        let shown = self
+            .playhead
+            .sample(now, newest.stamp, newest.motion, newest.pace.rate);
         self.rate.lock().expect("nobody panics with it").1 = self.playhead.frame;
         self.passed.clear();
         let run = self.latest.mark.run;
-        while let Some((next, _)) = self.ahead.front()
-            && shown > self.latest.stamp
-        {
-            let before = self.latest.stamp;
-            let start = next.stamp - next.gap;
-            if shown < start {
-                // Skip dead wall time where the simulation paused behind `AHEAD` or `FORGET`,
-                // carrying at most one usual frame (and one tick) into the resumed pose so a
-                // post-stall snap cannot drain the buffered reserve.
-                let carry = (shown - before).min(self.playhead.frame).min(next.gap);
-                shown = (start + carry).min(newest);
-                self.playhead.bridge(shown);
-            }
+        while !self.ahead.is_empty() && shown > self.latest.motion {
             let (tick, patch) = self.ahead.pop_front().expect("checked front");
             self.passed.push(tick.state.clone());
             self.due.push(patch);
@@ -540,10 +535,10 @@ impl<S: Simulation> Live<S> {
         for patch in self.due.drain(..) {
             let _ = self.spare.send(patch);
         }
-        let blend = if jumped || !tick.moved {
+        let blend = if jumped || !tick.moved || tick.length == 0. {
             1.
         } else {
-            ((shown - tick.stamp) / tick.gap + 1.).clamp(0., 1.)
+            ((shown - tick.motion) / tick.length + 1.).clamp(0., 1.)
         };
         self.picture.sample(blend);
         let lag_s = if tick.moved {
@@ -710,6 +705,7 @@ mod tests {
             gap,
             ready: stamp + 0.01,
             length,
+            motion: time - 1.,
             moved: true,
             mark: Mark { time, run: [0; 2] },
             state: time,
@@ -726,8 +722,8 @@ mod tests {
     }
 
     /// After a window stall past `AHEAD`, `Schedule::resume` advances `due`
-    /// across wall time that was not simulated. `Live::show` must bridge that
-    /// empty hole instead of pinning `blend` at 0.0 for several frames.
+    /// across wall time that was not simulated. Presentation must still use
+    /// the accumulated tick lengths across that hole.
     #[test]
     fn resuming_after_a_window_stall_never_freezes_at_zero_blend() {
         let (commands, _) = channel();
@@ -767,7 +763,7 @@ mod tests {
     }
 
     #[test]
-    fn bridging_a_post_stall_snap_keeps_the_driving_reserve() {
+    fn resuming_after_a_stall_keeps_the_driving_reserve() {
         let (commands, _) = channel();
         let (spare, _) = channel();
         let first = tick(1.0, 0.016, 0.016, 1.0);
@@ -799,14 +795,10 @@ mod tests {
         let frame = live.show(1.230);
         assert!(
             frame.elapsed > 0.01 && frame.elapsed <= 0.016 + 1e-9,
-            "bridging a snap jumped too far or froze: elapsed={}",
+            "a resumed frame jumped too far or froze: elapsed={}",
             frame.elapsed
         );
-        assert_eq!(
-            live.ahead.len(),
-            2,
-            "post-stall bridge drained the buffered reserve"
-        );
+        assert_eq!(live.ahead.len(), 2, "resuming drained the buffered reserve");
     }
 
     #[test]

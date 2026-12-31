@@ -76,7 +76,10 @@ impl Schedule {
     }
     /// The clock goes at this speed. The machine needs as long for a tick as before.
     pub fn set_speed(&mut self, speed: f64) {
-        self.load *= speed / std::mem::replace(&mut self.speed, speed);
+        if speed != self.speed {
+            self.load *= speed / std::mem::replace(&mut self.speed, speed);
+            self.passed = [self.tick; 2];
+        }
     }
     /// Seconds to wait before the coming tick.
     pub fn wait(&mut self, now: f64) -> f64 {
@@ -134,7 +137,7 @@ impl Schedule {
             self.gap = (self.load + 0.15 * late).max(self.tick);
             self.due += self.gap;
         }
-        let fade = (-self.gap / MEMORY).exp();
+        let fade = (-self.gap / (MEMORY * self.speed)).exp();
         let [simulated, real] = self.passed.map(|t| t * fade);
         self.passed = [simulated + self.tick, real + self.gap];
     }
@@ -149,6 +152,10 @@ impl Schedule {
 /// newest one that the next arrives in time.
 pub(super) struct Playhead {
     shown: f64,
+    /// Seconds played through the actual lengths of the published ticks.
+    motion: f64,
+    /// Simulated seconds per second of the watch, for the presentation clock.
+    motion_rate: f64,
     now: f64,
     /// Usual time between two frames.
     pub frame: f64,
@@ -172,6 +179,8 @@ impl Playhead {
     pub fn new(now: f64, stamp: f64, tick: f64) -> Self {
         Self {
             shown: stamp,
+            motion: 0.,
+            motion_rate: 1.,
             now,
             frame: 1. / 60.,
             delay: tick,
@@ -197,14 +206,16 @@ impl Playhead {
         self.reserve_floor = clean(floor_s);
         self.reserve_margin = clean(headroom_s);
     }
-    /// Advance `shown` across dead wall time where the simulation was paused.
-    pub fn bridge(&mut self, shown: f64) {
-        self.shown = self.shown.max(shown);
-    }
     fn target_delay(&self) -> f64 {
         let floor = self.reserve_floor * self.speed;
         let margin = self.reserve_margin * self.speed;
-        (self.delay + margin).max(floor).min(PATIENCE)
+        // A road-speed buffer can afford to retain the space needed for an
+        // outlier while the simulation is already losing time.
+        let mut delay = self.delay;
+        if margin > 0. && self.motion_rate < 0.95 {
+            delay = self.needs.iter().copied().fold(delay, f64::max);
+        }
+        (delay + margin).max(floor).min(PATIENCE)
     }
     /// The clock goes at this speed from `now` on.
     pub fn set_speed(&mut self, speed: f64, now: f64) {
@@ -213,6 +224,7 @@ impl Playhead {
         }
         self.frame *= speed / self.speed;
         self.needs = [0.; SLOTS];
+        self.motion_rate = 1.;
         (self.speed, self.since, self.turns) = (speed, now, true);
         self.slot = self.slot_at(now);
     }
@@ -242,6 +254,48 @@ impl Playhead {
             needs[0]
         }
         .max(tick);
+    }
+    /// Sample the reconstructed clock in seconds of simulation. Published
+    /// ticks can cover different fractions of their scheduled wall slots.
+    pub fn sample(&mut self, now: f64, stamp: f64, latest: f64, rate: f64) -> f64 {
+        let dt = (now - self.now).max(0.);
+        if stamp >= self.since {
+            self.motion_rate += (rate - self.motion_rate) * -(-dt / (0.25 * self.speed)).exp_m1();
+        }
+        let turning = now - self.since < self.speed;
+        let shown = self.advance(now, stamp);
+        let goal = if turning {
+            (now - self.target_delay()).min(stamp)
+        } else {
+            shown
+        };
+        let target = latest + (goal - stamp) * self.motion_rate;
+        let step = dt * self.motion_rate;
+        let predicted = self.motion + step;
+        let correction = (target - predicted) * -(-dt / (0.3 * self.speed)).exp_m1();
+        let next = if dt > FORGET * self.speed {
+            target
+        } else if turning {
+            predicted + correction
+        } else {
+            predicted + correction.clamp(-0.1 * step, 0.1 * step)
+        };
+        let tail = 0.25 * step;
+        let remaining = latest - next;
+        let limit = if self.reserve_floor > 0.
+            && !turning
+            && dt <= FORGET * self.speed
+            && tail > 0.
+            && remaining < tail
+        {
+            // Spend the last of the reserve gradually if the producer drops
+            // behind. A frame still has a real pair of poses to blend.
+            latest - tail * (remaining / tail - 1.).exp()
+        } else {
+            latest
+        };
+        self.motion = next.min(limit).max(self.motion);
+        self.motion
     }
     /// The moment to show at `now`, on the scale of the stamps.
     pub fn advance(&mut self, now: f64, newest: f64) -> f64 {
@@ -419,7 +473,7 @@ mod tests {
         cost: impl Fn(usize, f64) -> f64,
     ) -> (Vec<[f64; 3]>, usize, f64) {
         let mut schedule = Schedule::new(0., rate);
-        let mut ticks: Vec<[f64; 5]> = Vec::new();
+        let mut ticks: Vec<[f64; 6]> = Vec::new();
         let (mut world, mut now) = (0., 0.);
         while now < seconds {
             schedule.set_rate(rate, 1. / display);
@@ -429,7 +483,7 @@ mod tests {
             let end = now + cost(ticks.len(), tick);
             schedule.finish(now, end);
             world += tick;
-            ticks.push([stamp, gap, end, tick, world]);
+            ticks.push([stamp, gap, end, tick, world, schedule.rate()]);
             now = end;
         }
         let mut head = Playhead::new(0., 0., TICK);
@@ -450,12 +504,13 @@ mod tests {
             if seen == 0 {
                 continue;
             }
-            let shown = head.advance(t, ticks[seen - 1][0]);
-            while at + 1 < seen && shown > ticks[at][0] {
+            let [stamp, _, _, _, available, rate] = ticks[seen - 1];
+            let shown = head.sample(t, stamp, available, rate);
+            while at + 1 < seen && shown > ticks[at][4] {
                 at += 1;
             }
-            let [stamp, gap, _, tick, world] = ticks[at];
-            let alpha = ((shown - stamp) / gap + 1.).clamp(0., 1.);
+            let [_, _, _, tick, world, _] = ticks[at];
+            let alpha = ((shown - world) / tick + 1.).clamp(0., 1.);
             if t > 2. {
                 exhausted += usize::from(at + 1 == seen && alpha >= 1. - 1e-9);
                 max_delay = max_delay.max(head.target_delay());
@@ -506,6 +561,111 @@ mod tests {
                 "idle delay {idle_delay:.4} s at {display} Hz"
             );
         }
+    }
+
+    #[test]
+    fn the_divide_drive_keeps_moving_at_its_actual_pace() {
+        // Measured tick costs from the Divide field route at road speed.
+        // Each includes the step, the previous picture wait, and the next picture read.
+        const COST_MS: [f64; 59] = [
+            34.4, 38.6, 35.9, 34.8, 41.6, 36.9, 36.6, 35.2, 41.3, 38.4, 54.2, 46.0, 55.7, 35.4,
+            39.6, 39.8, 46.3, 42.2, 44.0, 35.4, 28.2, 26.9, 27.4, 28.5, 29.0, 33.0, 42.7, 36.6,
+            48.7, 35.5, 33.1, 34.3, 41.5, 37.0, 50.1, 38.2, 39.2, 39.0, 32.7, 34.6, 40.0, 49.1,
+            38.5, 32.8, 38.0, 36.5, 37.8, 41.4, 41.0, 39.3, 37.9, 38.2, 40.1, 110.5, 34.0, 35.5,
+            35.8, 42.9, 52.5,
+        ];
+        for display in [60., 144.] {
+            let (rows, _, _) = play_reserved(REAL, display, 24., (0.062, 0.030), |k, _| {
+                COST_MS[k % COST_MS.len()] * 1e-3
+            });
+            let steady = &rows[(8. * display) as usize..];
+            let first = steady[0];
+            let last = steady[steady.len() - 1];
+            let mean = (last[2] - first[2]) / (last[0] - first[0]);
+            assert!((0.75..0.9).contains(&mean), "{mean} simulated s/s");
+            let off = steady
+                .windows(2)
+                .filter(|w| {
+                    let wanted = (w[1][0] - w[0][0]) * mean;
+                    (w[1][2] - w[0][2] - wanted).abs() > 0.2 * wanted
+                })
+                .count();
+            assert!(
+                off * 100 <= steady.len() - 1,
+                "{off} of {} frames uneven at {display} Hz (rate {mean})",
+                steady.len() - 1
+            );
+        }
+    }
+
+    #[test]
+    fn sustained_late_ticks_do_not_stop_the_picture_on_entry() {
+        for display in [60., 144.] {
+            let (rows, exhausted, _) = play_reserved(REAL, display, 6., (0.062, 0.030), |k, _| {
+                if k < 180 {
+                    0.011
+                } else {
+                    0.041 + (k % 4) as f64 * 0.006
+                }
+            });
+            assert_eq!(exhausted, 0, "the picture ran out of poses at {display} Hz");
+            let tail = &rows[(2. * display) as usize..];
+            assert!(tail.windows(2).all(|w| w[1][2] > w[0][2]));
+        }
+    }
+
+    #[test]
+    fn the_motion_reserve_follows_a_change_to_slow_motion() {
+        let mut head = Playhead::new(0., 0., TICK);
+        head.set_reserve(0.062, 0.030);
+        let turn = Turn {
+            at: 4.,
+            from: 1.,
+            to: 0.0625,
+        };
+        let mut schedule = Schedule::new(0., SIXTY);
+        let (mut now, mut world) = (0., 0.);
+        let mut ticks = Vec::new();
+        while turn.real(now) < 8. {
+            schedule.set_speed(turn.speed(turn.real(now)));
+            now += schedule.wait(now);
+            let end = turn.watch(turn.real(now) + 0.050);
+            world += TICK;
+            ticks.push([schedule.due, schedule.gap, end, world, schedule.rate()]);
+            schedule.finish(now, end);
+            now = end;
+        }
+        let mut seen = 0;
+        let mut samples = [[0.; 2]; 2];
+        for k in 1..=8 * 144 {
+            let real = f64::from(k) / 144.;
+            let now = turn.watch(real);
+            let speed = turn.speed(real);
+            head.set_speed(speed, now);
+            while ticks.get(seen).is_some_and(|tick| tick[2] <= now) {
+                let [stamp, gap, ready, ..] = ticks[seen];
+                head.arrived(stamp, gap, ready, TICK);
+                seen += 1;
+            }
+            if seen == 0 {
+                continue;
+            }
+            let [stamp, _, _, latest, rate] = ticks[seen - 1];
+            let shown = head.sample(now, stamp, latest, rate);
+            if k == 5 * 144 {
+                samples[0] = [shown, latest - shown];
+            } else if k == 8 * 144 {
+                samples[1] = [shown, latest - shown];
+            }
+        }
+        let [[first, reserve], [last, _]] = samples;
+        assert!(reserve < 2. * TICK, "{reserve:.4} s behind after 1 second");
+        let wanted = 3. * turn.to;
+        assert!(
+            (last - first - wanted).abs() < TICK,
+            "shown {:.4} s instead of {wanted:.4}",
+            last - first
+        );
     }
 
     #[test]
