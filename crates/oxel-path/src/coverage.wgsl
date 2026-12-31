@@ -16,7 +16,9 @@ fn painted(hit:RayIntersection,at:u32)->vec3f {
 fn bark_at(hit:RayIntersection,at:u32)->vec3f {
     let b=hit.barycentrics;
     let highs=vec3f(unpack2x16float(records[at+7]),unpack2x16float(records[at+8]).x);
-    let high=dot(highs,vec3f(1.-b.x-b.y,b.x,b.y));
+    // The bark changes at metres over the ground, and this tree may be taller than its shape.
+    let tall=length(transpose(hit.object_to_world)[1].xyz);
+    let high=dot(highs,vec3f(1.-b.x-b.y,b.x,b.y))*tall;
     let turns=unpack2x16float(records[at+9]);
     let turned=saturate((high-turns.x)/max(turns.y-turns.x,0.01));
     let wide=unpack2x16float(records[at+6]);

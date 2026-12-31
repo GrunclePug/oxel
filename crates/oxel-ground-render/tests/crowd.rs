@@ -440,12 +440,14 @@ fn reflected_sheet(
     away: f32,
     make: impl FnOnce(&mut Stage) -> Level,
 ) -> Option<[image::RgbaImage; 2]> {
-    reflected_panels(away, false, make)
+    reflected_panels(away, false, 1., make)
 }
 
+/// The copy is so many times as tall as its shape, and stands there as high as without that.
 fn reflected_panels(
     away: f32,
     seam: bool,
+    tall: f32,
     make: impl FnOnce(&mut Stage) -> Level,
 ) -> Option<[image::RgbaImage; 2]> {
     struct Both<'a> {
@@ -569,11 +571,12 @@ fn reflected_panels(
     let mut level = make(&mut stage);
     let after = std::mem::take(&mut stage.crowd.plots);
     for v in &mut level.corners {
-        v.position = [v.arm[0], 6. + v.arm[1], 0.];
+        v.position = [v.arm[0], (6. + v.arm[1]) / tall, 0.];
     }
     let copy = Copy {
         shape: stage.crowd.shape(&stage.gpu, &[level]),
         at: [0., 0., away * side as f32],
+        size: [1., tall],
         ..Default::default()
     };
     stage.crowd.plots = vec![Arc::new(Plot::new(Location::ZERO, vec![copy], vec![]))];
@@ -671,7 +674,7 @@ fn a_mirror_sees_the_far_wood_behind_the_eye() {
 /// If the coverage ray misses it, a red sky line appears at the seam.
 #[test]
 fn a_mirror_keeps_the_far_wood_at_a_panel_edge() {
-    let Some([sheet, sky]) = reflected_panels(160., true, |stage| {
+    let Some([sheet, sky]) = reflected_panels(160., true, 1., |stage| {
         let mut level = bush(stage.crowd.coat(&GREEN), 1, 80., f32::INFINITY);
         for v in &mut level.corners {
             v.core = true;
@@ -930,10 +933,17 @@ fn a_mirror_sees_bark_even_with_full_texture_arrays() {
 }
 
 /// A far trunk has faces some metres high. Each took the bark of one of its corners, so a
-/// birch stood in glass and water with a brown foot as high as that.
+/// birch stood in glass and water with a brown foot as high as that. Those that have grown
+/// taller than their shape had the change higher up again.
 #[test]
 fn a_mirror_sees_the_bark_change_at_its_height() {
-    let Some([image, _]) = reflected_sheet(5., |stage| {
+    [1., 1.25, 0.8]
+        .into_iter()
+        .for_each(bark_changes_at_its_height);
+}
+
+fn bark_changes_at_its_height(tall: f32) {
+    let Some([image, _]) = reflected_panels(5., false, tall, |stage| {
         let bark = |colour| Picture {
             colour: image::RgbImage::from_pixel(64, 64, image::Rgb(colour)),
             relief: image::RgbImage::from_pixel(64, 64, image::Rgb([128, 128, 0])),
@@ -988,7 +998,10 @@ fn a_mirror_sees_the_bark_change_at_its_height() {
     let [low, high] = [edges.iter().min(), edges.iter().max()].map(|y| *y.expect("an edge"));
     // The face lies upright before the mirror, so the edge is level but for its perspective.
     assert!(high - low < 12, "from row {low} to {high}");
-    assert!((35..65).contains(&low), "row {low} is not 6 m high");
+    assert!(
+        (35..65).contains(&low),
+        "row {low} is not 6 m high at {tall}"
+    );
 }
 
 fn check_bark(tiles: usize, pages: usize) {
