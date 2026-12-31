@@ -84,6 +84,8 @@ pub const MOUNT: Mount = Mount {
     mass: HUB_MASS,
     inertia: SPIN_INERTIA,
     brake: 2300.,
+    // An estimate: two pads, seals and a share of two axles and a transfer case full of oil.
+    drags: 10.,
     arch: 1.,
 };
 

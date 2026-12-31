@@ -124,6 +124,8 @@ fn build() -> Build {
         mass: 16.,
         inertia: 0.75,
         brake: 700.,
+        // Estimates: two discs at the front, a disc, the chain and the gearbox at the rear.
+        drags: 1.8,
         arch: 0.,
     };
     // The end of the swingarm goes down and a little ahead.
@@ -152,6 +154,7 @@ fn build() -> Build {
         mass: 24.,
         inertia: 1.15,
         brake: 350.,
+        drags: 2.6,
         arch: 0.,
     };
     let engine = Make {

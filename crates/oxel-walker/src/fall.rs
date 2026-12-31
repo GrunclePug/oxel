@@ -521,6 +521,7 @@ impl Person {
             self.settle(ground, ahead + h);
             self.level = 0.5 * (self.feet[0].at[1] + self.feet[1].at[1]);
             self.prep = Default::default();
+            self.sets_off();
             self.rest = 0.;
             self.accept_weight(fall, root_speed, v);
             return;

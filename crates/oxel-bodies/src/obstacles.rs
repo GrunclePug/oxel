@@ -417,6 +417,9 @@ impl Obstacles for Shared {
             (0..3).all(|i| offset[i].abs() <= m.reach + reach)
         })
     }
+    fn moves(&self) -> bool {
+        !self.0.mobile.is_empty()
+    }
     fn advance(&self, alpha: f64) {
         self.0
             .current_alpha

@@ -120,8 +120,7 @@ wgpu = { version = "30.0.1", default-features = false, features = ["std", "parki
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 
 [patch.crates-io]
-# 6.0.0 with one change. A feature waits for the GPU through wgpu before it goes,
-# not by a vkDeviceWaitIdle that other threads know nothing about.
+# 6.0.0 with three changes to how it waits and locks. Its README lists them.
 dlss_wgpu = { path = "vendor/dlss_wgpu" }
 # Parry 0.31 requires rstar 0.13. Use the upstream heapless 0.9 update
 # until Parry accepts a released rstar with that fix.

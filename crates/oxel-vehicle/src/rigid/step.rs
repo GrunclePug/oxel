@@ -588,7 +588,11 @@ impl Vehicle {
         // stop. Under support put both spring and damper at the same
         // time as the normal impulse, keeping static equilibrium exact.
         let bites = self.braking * hands.brakes * h;
-        let mut brakes: [f64; W] = from_fn(|i| self.wheels[i].mount.brake * bites);
+        let mut brakes: [f64; W] = from_fn(|i| {
+            let w = &self.wheels[i];
+            let rolls = w.mount.tyre.loss * w.normal_load * w.mount.tyre.radius;
+            (w.mount.brake * bites).max((w.mount.drags - rolls) * h)
+        });
         if input.handbrake {
             let [_, rear] = build.end_axles();
             for i in rear.all() {
@@ -655,7 +659,8 @@ impl Vehicle {
         let forward = dot(self.velocity, rotate(self.orientation, Z));
         let mut guides: [Guide<W>; W] = from_fn(|i| {
             let w = &self.wheels[i];
-            let hold = if input.help.abs(&build.aids) {
+            // The valve only lets go of a brake that somebody holds.
+            let hold = if self.braking > 0. && input.help.abs(&build.aids) {
                 release_speed(&build.aids, forward, w)
             } else {
                 0.
@@ -704,7 +709,7 @@ impl Vehicle {
             for (g, impacted) in guides.iter_mut().zip(free_guides) {
                 g.solve(&mut motion, !impacted);
             }
-            if self.braking > 0. || input.handbrake {
+            if brakes.iter().any(|&b| b > 0.) {
                 for g in &mut guides {
                     let [lo, hi] = g.brake_range();
                     g.shaft.project(&mut motion, g.hold, 0., lo, hi);

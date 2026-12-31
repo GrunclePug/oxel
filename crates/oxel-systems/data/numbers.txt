@@ -405,12 +405,12 @@
   34 crates/oxel-vehicle-render/src/truck/pickup.rs
    9 crates/oxel-vehicle-render/src/truck/tyre.rs
   24 crates/oxel-vehicle/src/build.rs
- 149 crates/oxel-vehicle/src/fleet/buggy.rs
- 193 crates/oxel-vehicle/src/fleet/motorcycle.rs
+ 150 crates/oxel-vehicle/src/fleet/buggy.rs
+ 195 crates/oxel-vehicle/src/fleet/motorcycle.rs
  115 crates/oxel-vehicle/src/fleet/pickup.rs
- 150 crates/oxel-vehicle/src/fleet/rally.rs
- 146 crates/oxel-vehicle/src/fleet/sedan.rs
- 147 crates/oxel-vehicle/src/fleet/sixwheeler.rs
+ 151 crates/oxel-vehicle/src/fleet/rally.rs
+ 147 crates/oxel-vehicle/src/fleet/sedan.rs
+ 148 crates/oxel-vehicle/src/fleet/sixwheeler.rs
   39 crates/oxel-vehicle/src/rigid/bed.rs
   18 crates/oxel-vehicle/src/rigid/contact.rs
    1 crates/oxel-vehicle/src/rigid/dynamics.rs

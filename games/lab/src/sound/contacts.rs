@@ -120,7 +120,7 @@ impl Contacts {
                 // deepens keep a low, muffled trace of the material below.
                 // Halve its mean square pressure over the first 6 mm.
                 let pressure = (1. + depth / 0.006).sqrt().recip() as f32;
-                if ground.dominant() == Soil::Mud {
+                if ground.dominant() == Soil::Mud && !patch.deck {
                     let dt = Time(now.0 - previous.0).seconds().max(1e-6);
                     let normal = (foot.at.relative_to(last.at)[1] / dt).abs();
                     // A sole can still work loose sideways. The bed can
@@ -150,15 +150,21 @@ impl Contacts {
                 let dt = self.previous.map_or(0., |t| {
                     Time(world.graph().now().0.saturating_sub(t.0)).seconds()
                 });
+                // Nothing tells yet what a deck is made of. Most are planks and crates.
+                let (surface, wetness) = if patch.deck {
+                    (Material::Wood, f64::from(u8::from(depth > 0.)))
+                } else {
+                    (material(ground.dominant()), ground.moisture)
+                };
                 let hit = Event::Step {
-                    surface: material(ground.dominant()),
+                    surface,
                     mass: who.mass(),
                     speed,
                     load,
                     impulse: load * dt,
                     slip: foot.slip,
                     sunk: foot.sunk,
-                    wetness: ground.moisture,
+                    wetness,
                 };
                 self.events
                     .record(path(at, depth > 0.).emitted(pressure, false), hit);

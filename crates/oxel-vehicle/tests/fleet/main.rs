@@ -1203,3 +1203,38 @@ fn only_keys_change_gear_early() {
     let [foot, key] = [false, true].map(most);
     assert!(key < 0.85 * foot, "{key} against {foot} rad/s");
 }
+
+/// Bearings, seals, pads and gears stop a wheel that nothing else touches. It used to turn for
+/// ever on a vehicle that lay on its side or on its roof.
+#[test]
+fn a_wheel_in_the_air_runs_down() {
+    let ground = Plain::default();
+    for build in fleet::all() {
+        let two = build.rider.is_some();
+        let mut ends = vec![];
+        for hz in [30, 60, 144] {
+            let mut v = stands(&build, &ground);
+            let over = if two { 1.4 } else { std::f64::consts::PI };
+            v.orientation = compose(turn(Z, over), v.orientation);
+            v.position[1] = 1.5;
+            v.sync_wheels();
+            for w in &mut v.wheels {
+                w.omega = 30.;
+            }
+            let mut g = Plain::default();
+            let mut last = 0.;
+            for tick in 0..40 * hz {
+                let off = Controls {
+                    engine_off: two,
+                    ..Controls::default()
+                };
+                v.step(1. / f64::from(hz), off, &mut g);
+                if v.wheels.iter().any(|w| w.omega.abs() > 0.05) {
+                    last = f64::from(tick) / f64::from(hz);
+                }
+            }
+            ends.push(last);
+        }
+        assert!(ends.iter().all(|&s| s < 30.), "{}: {ends:?} s", build.name);
+    }
+}

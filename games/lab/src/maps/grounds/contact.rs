@@ -1149,3 +1149,47 @@ mod table {
         motorcycle_30 motorcycle 30, motorcycle_60 motorcycle 60, motorcycle_144 motorcycle 144,
     );
 }
+
+/// Who presses run in mud runs, and keeps running: the wet ground costs speed, but it never
+/// throws them back below a walk and up again, also when the breath runs out and they walk.
+#[test]
+fn whoever_presses_run_in_mud_runs() {
+    use oxel_walker::{Person, effort::Run};
+    for hz in [30, 60, 144] {
+        let dt = 1. / f64::from(hz);
+        let went = [(Run::Distance, 1.9), (Run::Sprint, 2.4)].map(|(mode, least)| {
+            let origin = Location::new(oxel_server::grounds::strips::middle(4), 0., 62.);
+            let mut world = Domain::new_empty(oxel_server::grounds::column);
+            world.load_ground_at(origin);
+            let mut who = Person::new(origin, 0.);
+            who.intent.go = [0., 1.];
+            let mut was = 0.;
+            let paces: Vec<f64> = (0..40)
+                .map(|_| {
+                    for _ in 0..hz {
+                        who.request_run(mode);
+                        world.step_among(
+                            dt,
+                            Controls::default(),
+                            Some(who.hips()),
+                            &mut [&mut who],
+                        );
+                    }
+                    let far = who.hips().relative_to(origin)[2];
+                    far - std::mem::replace(&mut was, far)
+                })
+                .collect();
+            assert!(
+                paces[2..12].iter().all(|&pace| pace > least)
+                    && paces[12..].iter().all(|&pace| pace > 1.3)
+                    && paces.windows(2).all(|w| w[1] > 0.8 * w[0]),
+                "{mode:?} at {hz} Hz, metres in each second: {paces:.2?}"
+            );
+            paces[..12].iter().sum::<f64>()
+        });
+        assert!(
+            went[1] > 1.15 * went[0],
+            "sprint and run at {hz} Hz: {went:.1?} m"
+        );
+    }
+}
