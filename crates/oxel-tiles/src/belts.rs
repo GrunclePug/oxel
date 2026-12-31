@@ -11,6 +11,8 @@ use crate::grid::TilePos;
 const LONG: u16 = 64;
 /// The middle of a tile.
 const HALF: u16 = LONG / 2;
+/// How many kinds of things a splitter remembers the last way of.
+const KINDS: usize = 32;
 /// The most that anything moves in a tick. A longer step could pass the middle
 /// of a tile and leave it at once.
 const FAST: u16 = HALF - 1;
@@ -120,13 +122,15 @@ pub struct Side<T> {
     /// what comes in from here.
     #[serde(skip_serializing_if = "Rank::is_even")]
     pub rank: Rank,
-    /// The only things that leave here, if there are any. They leave nowhere else
-    /// but on sides that also name them, and as a last resort on a side that is
-    /// [`Rank::Last`] and names nothing. Until there is room they wait. It says
-    /// nothing about what comes in, and nothing at all on a side that is
-    /// [`Rank::Never`].
+    /// The only things that leave here, if there are any. It says nothing about
+    /// what comes in, and nothing at all on a side that is [`Rank::Never`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub only: Vec<T>,
+    /// Whether those things leave nowhere else but on sides that also name them, and
+    /// as a last resort on a side that is [`Rank::Last`] and names nothing. Until
+    /// there is room they wait, and so does all that is behind them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keeps: bool,
 }
 
 impl<T> Default for Side<T> {
@@ -134,6 +138,7 @@ impl<T> Default for Side<T> {
         Self {
             rank: Rank::default(),
             only: Vec::new(),
+            keeps: false,
         }
     }
 }
@@ -143,8 +148,6 @@ impl<T> Default for Side<T> {
 struct Rules<T> {
     /// In the order of [`Way::ALL`].
     sides: [Side<T>; 4],
-    /// The ways out, the one that was taken longest ago first.
-    turns: [Way; 4],
 }
 
 /// How the belt next to a splitter leads.
@@ -208,6 +211,10 @@ pub struct Lane<T> {
     /// What a splitter was told to do, if anything.
     #[serde(skip_serializing_if = "Option::is_none")]
     rules: Option<Box<Rules<T>>>,
+    /// The way that the last of each kind left a splitter, the latest at the end.
+    /// Each kind takes turns of its own, or two that alternate would always part.
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    turns: Vec<(T, Way)>,
 }
 
 impl<T> Lane<T> {
@@ -220,6 +227,7 @@ impl<T> Lane<T> {
             next: None,
             quick: false,
             rules: None,
+            turns: Vec::new(),
         }
     }
 
@@ -256,8 +264,9 @@ impl<T> Lane<T> {
 /// A tile holds one lane, or two that cross. One lane takes things from behind
 /// and from both sides. Two lanes only take what comes straight along them and
 /// never mix. A splitter is a tile of its own that takes things from every belt
-/// that leads to it and shares them out among the lanes that lead away. Each of
-/// its [sides](Side) can go before or after the others, and take only some things.
+/// that leads to it and shares them out among the lanes that lead away, each kind
+/// by itself. Each of its [sides](Side) can go before or after the others, and take
+/// only some things.
 ///
 /// Each lane carries one thing at a time. On a full belt they ride one tile
 /// apart. A loop with something on every lane stands still until one is free.
@@ -532,13 +541,8 @@ impl<T: Copy + PartialEq> Belts<T> {
         let Some(i) = self.only(pos).filter(|&i| self.lanes[i].1.splits) else {
             return false;
         };
-        let lane = &mut self.lanes[i].1;
-        let turns = match &lane.rules {
-            Some(rules) => rules.turns,
-            None => lane.way.others(),
-        };
         let plain = sides.iter().all(|side| *side == Side::default());
-        lane.rules = (!plain).then(|| Box::new(Rules { sides, turns }));
+        self.lanes[i].1.rules = (!plain).then(|| Box::new(Rules { sides }));
         self.plan = None;
         true
     }
@@ -685,6 +689,10 @@ impl<T: Copy + PartialEq> Belts<T> {
                     side.only = only.filter_map(|item| now(*item)).collect();
                 }
             }
+            let turns = lane.turns.iter();
+            lane.turns = turns
+                .filter_map(|(item, way)| Some((now(*item)?, *way)))
+                .collect();
         }
     }
 
@@ -771,9 +779,10 @@ impl<T: Copy + PartialEq> Belts<T> {
             way = self.choose(plan, i, speed)?;
             let lane = &mut self.lanes[i].1;
             lane.way = way;
-            if let Some(rules) = &mut lane.rules {
-                // A stable sort, so the others stay in their order.
-                rules.turns.sort_by_key(|turn| *turn == way);
+            lane.turns.retain(|(item, _)| *item != ride.item);
+            lane.turns.push((ride.item, way));
+            if lane.turns.len() > KINDS {
+                lane.turns.remove(0);
             }
         }
         self.lanes[i].1.ride = Some(ride);
@@ -785,8 +794,9 @@ impl<T: Copy + PartialEq> Belts<T> {
     fn choose(&self, plan: &Plan, i: usize, speed: u16) -> Option<Way> {
         let lane = &self.lanes[i].1;
         let ride = lane.ride.as_ref()?;
-        let turns = lane.rules.as_ref().map(|rules| rules.turns);
-        let turns = turns.unwrap_or_else(|| lane.way.others());
+        let mut turns = lane.turns.iter();
+        let last = turns.find(|(item, _)| *item == ride.item);
+        let turns = last.map_or(lane.way, |(_, way)| *way).others();
         // Where something still moves there will be room soon.
         let moves = |way: &Way| {
             plan.links[i].outs[*way as usize].is_some_and(|k| {
@@ -820,13 +830,14 @@ impl<T: Copy + PartialEq> Belts<T> {
             let side = &rules.sides[way as usize];
             leaves && side.rank != Rank::Never && side.only.contains(&item)
         };
+        let kept = |way: Way| rules.sides[way as usize].keeps && names(way);
         let side = &rules.sides[way as usize];
         let may = if side.rank == Rank::Never {
             false
         } else if !side.only.is_empty() {
             names(way)
         } else {
-            side.rank == Rank::Last || !Way::ALL.into_iter().any(names)
+            side.rank == Rank::Last || !Way::ALL.into_iter().any(kept)
         };
         may.then_some(side.rank)
     }
@@ -1539,7 +1550,18 @@ mod tests {
             all[*way as usize] = Side {
                 rank: *rank,
                 only: only.to_vec(),
+                keeps: false,
             };
+        }
+        assert!(belts.set_sides(at, all));
+    }
+
+    /// Makes each side of the only splitter keep what it names.
+    fn keep(belts: &mut Belts<u32>) {
+        let at = belts.iter().find(|(_, lane)| lane.splits).unwrap().0;
+        let mut all = belts.sides(at).unwrap();
+        for side in &mut all {
+            side.keeps = !side.only.is_empty();
         }
         assert!(belts.set_sides(at, all));
     }
@@ -1634,7 +1656,88 @@ mod tests {
     }
 
     #[test]
-    fn a_side_takes_only_what_it_names() {
+    fn each_kind_is_shared_by_itself() {
+        use Rank::{Even, First, Last};
+        use Way::{Down, Right, Up};
+        let three = &[" ^ ", ">S>", " v "][..];
+        let two = &["   ", ">S>", " v "][..];
+        let ends = [at(1, -1), at(3, 1), at(1, 3)];
+        // Half of what comes is 0, in step with two ends.
+        let (even, odd) = (&[0, 1][..], &[0, 1, 0, 2, 0, 2, 0, 1][..]);
+        let half = [0, 15, 15];
+        for (rows, turns, sides, shut, want) in [
+            (two, even, &[][..], &[][..], [half, half, [0; 3]]),
+            (two, odd, &[], &[], [half, [0, 8, 7], [0, 8, 7]]),
+            (three, even, &[], &[], [[10; 3], [10; 3], [0; 3]]),
+            // One side takes only some of it, and the other anything.
+            (
+                two,
+                even,
+                &[(Right, Even, &[0][..])],
+                &[],
+                [half, [0, 0, 30], [0; 3]],
+            ),
+            (
+                two,
+                odd,
+                &[(Right, Even, &[0])],
+                &[],
+                [half, [0, 0, 15], [0, 0, 15]],
+            ),
+            // It goes around what is full, and by rank.
+            (
+                two,
+                even,
+                &[(Right, Even, &[0])],
+                &[1],
+                [[0, 0, 30], [0, 0, 30], [0; 3]],
+            ),
+            (
+                two,
+                even,
+                &[(Right, First, &[0])],
+                &[],
+                [[0, 30, 0], [0, 0, 30], [0; 3]],
+            ),
+            (
+                two,
+                even,
+                &[(Right, Last, &[0])],
+                &[],
+                [[0, 0, 30], [0, 0, 30], [0; 3]],
+            ),
+            (
+                three,
+                odd,
+                &[(Right, Even, &[0]), (Up, Even, &[0, 1]), (Down, Even, &[2])],
+                &[],
+                [[15, 15, 0], [15, 0, 0], [0, 0, 15]],
+            ),
+        ] {
+            let mut belts = belts(rows);
+            set(&mut belts, sides);
+            let shut: Vec<_> = shut.iter().map(|&i: &usize| ends[i]).collect();
+            mix(&mut belts, 200, (at(0, 1), turns), &shut);
+            let out = mix(&mut belts, 60 * 8, (at(0, 1), turns), &shut);
+            for item in 0..3 {
+                let got = ends.map(|pos| out.iter().filter(|out| **out == (pos, item)).count());
+                for (got, want) in got.iter().zip(want[item as usize]) {
+                    assert!(
+                        got.abs_diff(want) <= 1,
+                        "{rows:?} {turns:?} {sides:?} {shut:?} {item}: {got:?}"
+                    );
+                }
+            }
+        }
+        // It doesn't remember more kinds than it has to.
+        let mut belts = belts(two);
+        let all: Vec<u32> = (0..100).collect();
+        mix(&mut belts, 2000, (at(0, 1), &all), &[]);
+        assert_eq!(belts.lanes(at(1, 1)).next().unwrap().turns.len(), KINDS);
+    }
+
+    #[test]
+    fn a_side_keeps_what_it_names() {
         use Rank::{Even, First, Last};
         use Way::{Down, Left, Right, Up};
         let rows = &[" ^ ", ">S>", " v "][..];
@@ -1648,12 +1751,11 @@ mod tests {
                 &[][..],
                 [[0, 30, 0], [8, 0, 8], [8, 0, 8]],
             ),
-            // On two sides that name it, it makes up for what else goes there, or
-            // it goes by rank.
+            // On two sides that name it, it takes turns, or it goes by rank.
             (
                 &[(Right, Even, &[0]), (Up, Even, &[0, 1])],
                 &[],
-                [[7, 23, 0], [15, 0, 0], [0, 0, 15]],
+                [[15, 15, 0], [15, 0, 0], [0, 0, 15]],
             ),
             (
                 &[(Right, First, &[0]), (Up, Even, &[0, 1])],
@@ -1678,6 +1780,7 @@ mod tests {
         ] {
             let mut belts = belts(rows);
             set(&mut belts, sides);
+            keep(&mut belts);
             let shut: Vec<_> = shut.iter().map(|&i: &usize| ends[i]).collect();
             mix(&mut belts, 200, turns, &shut);
             let out = mix(&mut belts, 60 * 8, turns, &shut);
@@ -1693,6 +1796,7 @@ mod tests {
         }
         let mut gone = belts(&["   ", ">S>", " v "]);
         set(&mut gone, &[(Up, Even, &[0])]);
+        keep(&mut gone);
         let out = mix(&mut gone, 400, turns, &[]);
         assert!(out.iter().all(|(_, item)| *item != 0) && out.is_empty());
         // Once there is one, it goes on.
@@ -1725,6 +1829,7 @@ mod tests {
         ] {
             let mut belts = belts(rows);
             set(&mut belts, sides);
+            keep(&mut belts);
             let shut: Vec<_> = shut.iter().map(|&i: &usize| ends[i]).collect();
             feed(&mut belts, 100, &[at(0, 1)], &shut);
             let out = feed(&mut belts, 60 * 8, &[at(0, 1)], &shut);
@@ -1833,10 +1938,11 @@ mod tests {
                 (Way::Up, Rank::Last, &[]),
             ],
         );
+        keep(&mut belts);
         assert_eq!(
             ron::to_string(&belts.lanes(pos).next()).unwrap(),
             "Some((way:Right,splits:true,rules:Some((\
-             sides:((rank:Last),(rank:First,only:[5,6]),(),()),turns:(Down,Left,Up,Right)))))"
+             sides:((rank:Last),(rank:First,only:[5,6],keeps:true),(),())))))"
         );
         assert_eq!(
             ron::from_str::<Belts<u32>>(&ron::to_string(&belts).unwrap()).unwrap(),
@@ -1848,7 +1954,7 @@ mod tests {
         assert_eq!(belts.pick(pos, |_| true), Some(7));
         assert!(belts.set_sides(pos, Default::default()));
         assert_eq!(belts, plain, "it is as if nothing had been set");
-        let text = "[((x:0,y:1),(way:Up,rules:Some((sides:((),(),(),()),turns:(Up,Up,Up,Up)))))]";
+        let text = "[((x:0,y:1),(way:Up,rules:Some((sides:((),(),(),())))))]";
         let error = ron::from_str::<Belts<u32>>(text).unwrap_err();
         assert!(error.to_string().contains("no splitter"), "{error}");
 
@@ -2152,6 +2258,7 @@ mod tests {
                         only: (0..if kind < 3 { 600 } else { 0 })
                             .filter(|item| item % 3 == kind)
                             .collect(),
+                        keeps: dice(id + 20, pos, 2) == 0,
                     }
                 });
                 if seed % 2 > 0 {
