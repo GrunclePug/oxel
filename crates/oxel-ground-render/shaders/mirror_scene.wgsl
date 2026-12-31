@@ -131,11 +131,17 @@ fn mirror_water(start:vec3f,way:vec3f,end:f32)->MirrorWater {
 
 fn mirror_light(hit:RayIntersection,p:vec3f,way:vec3f)->vec3f {
     let face=reflected_face(hit,p,way);
-    let outer=faceForward(face.n,way,face.n);
-    let nl=max(0.,dot(outer,frame.sun.xyz));
+    return mirror_shade(face,p,way,face.n);
+}
+fn mirror_shade(face:Surface,p:vec3f,way:vec3f,geometry:vec3f)->vec3f {
+    // A grain may tilt past the horizon. Only the triangle decides
+    // which side is up and where the shadow starts.
+    let outer=faceForward(geometry,way,geometry);
+    let normal=faceForward(face.n,way,geometry);
+    let nl=max(0.,dot(normal,frame.sun.xyz));
     var sun=0.;
     if nl>0. {sun=nl*frame.sun.w*visibility_at(p,outer);}
-    let light=face.colour*0.318309886*(sky_ambient(outer)+sun*frame.insolation.rgb);
+    let light=face.colour*0.318309886*(sky_ambient(normal)+sun*frame.insolation.rgb);
     return style_air(p,light);
 }
 

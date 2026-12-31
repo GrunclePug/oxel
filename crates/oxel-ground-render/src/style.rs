@@ -15,7 +15,7 @@
 //! ```
 //!
 //! Hooks may define helper functions. Their names share one module, so prefix
-//! them. `shaders/surface.wgsl` documents every field of `Ground` and `Water`,
+//! them. `shaders/ground_sample.wgsl` and `shaders/surface.wgsl` document `Ground` and `Water`,
 //! and `shaders/water.wgsl` holds ripples, foam and reflections to build on.
 use crate::pack::Maps;
 use std::{borrow::Cow, path::PathBuf, sync::LazyLock};
@@ -95,6 +95,16 @@ macro_rules! wgsl {
     ($path:literal) => {
         wgsl_of($path, include_str!(concat!("../shaders/", $path)))
     };
+    ($first:literal, $($rest:literal),+ $(,)?) => {
+        if FOLDER.is_some() {
+            [wgsl!($first), $(wgsl!($rest)),+].concat().into()
+        } else {
+            Cow::Borrowed(concat!(
+                include_str!(concat!("../shaders/", $first)),
+                $(include_str!(concat!("../shaders/", $rest))),+
+            ))
+        }
+    };
 }
 
 impl Style {
@@ -103,16 +113,11 @@ impl Style {
         Self {
             name: "Natural".into(),
             light: wgsl!("natural/light.wgsl"),
-            ground: if FOLDER.is_some() {
-                [wgsl!("natural/asphalt.wgsl"), wgsl!("natural/ground.wgsl")]
-                    .concat()
-                    .into()
-            } else {
-                Cow::Borrowed(concat!(
-                    include_str!("../shaders/natural/asphalt.wgsl"),
-                    include_str!("../shaders/natural/ground.wgsl")
-                ))
-            },
+            ground: wgsl!(
+                "natural/scans.wgsl",
+                "natural/asphalt.wgsl",
+                "natural/ground.wgsl"
+            ),
             water: wgsl!("natural/water.wgsl"),
             depths: wgsl!("natural/depths.wgsl"),
             sky: wgsl!("natural/sky.wgsl"),
@@ -127,7 +132,32 @@ impl Style {
     }
 
     /// The ray-tracing pieces joined into [`Self::prelude`] when rays are on.
-    fn ray_prelude() -> String {
+    fn ray_prelude(pairs: Option<bool>) -> String {
+        // Only the actor module draws windows. Keep the natural material
+        // helpers out of a project's own ground shader namespace.
+        let panes = if let Some(pairs) = pairs {
+            Cow::Owned(
+                [
+                    wgsl!("ground_sample.wgsl"),
+                    wgsl!("marks.wgsl"),
+                    wgsl!("natural/scans.wgsl"),
+                    wgsl!("natural/asphalt.wgsl"),
+                    Cow::Borrowed(if pairs {
+                        "fn pane_active(needed:bool)->bool {return subgroupAny(needed);}
+                     fn beside_pane(v:vec4f)->vec4f {return quadSwapX(v);}"
+                    } else {
+                        "fn pane_active(needed:bool)->bool {return needed;}
+                     fn beside_pane(v:vec4f)->vec4f {return v;}"
+                    }),
+                    wgsl!("pane.wgsl"),
+                ]
+                .join("\n"),
+            )
+        } else {
+            Cow::Borrowed(
+                "fn pane_ground(t:RayGround,h:RayIntersection,p:vec3f,w:vec3f,q:vec3f,d:f32)->Surface {return t.base;}",
+            )
+        };
         [
             wgsl!("rays.wgsl"),
             wgsl!("sun_rays.wgsl"),
@@ -137,6 +167,7 @@ impl Style {
             Cow::Borrowed(oxel_path::RAY_WATER),
             wgsl!("ray_ground.wgsl"),
             wgsl!("mirror_scene.wgsl"),
+            panes,
             wgsl!("mirrors.wgsl"),
         ]
         .concat()
@@ -177,6 +208,17 @@ impl Style {
 
     /// Everything an app-drawn object needs to be lit like the terrain.
     pub(crate) fn prelude(&self, rays: bool) -> String {
+        self.raster(rays, None)
+    }
+
+    pub(crate) fn actor_prelude(&self, gpu: &crate::Gpu, rays: bool) -> String {
+        self.raster(
+            rays,
+            Some(gpu.device.features().contains(wgpu::Features::SUBGROUP)),
+        )
+    }
+
+    fn raster(&self, rays: bool, pairs: Option<bool>) -> String {
         [
             Cow::Borrowed(if rays { "enable wgpu_ray_query;" } else { "" }),
             Cow::Owned(crate::picture::wgsl()),
@@ -188,7 +230,7 @@ impl Style {
             wgsl!("pool.wgsl"),
             wgsl!("drops.wgsl"),
             if rays {
-                Cow::Owned(Self::ray_prelude())
+                Cow::Owned(Self::ray_prelude(pairs))
             } else {
                 wgsl!("no_rays.wgsl")
             },
@@ -205,6 +247,8 @@ impl Style {
     pub(crate) fn source(&self, rays: bool) -> String {
         [
             Cow::Owned(self.prelude(rays)),
+            wgsl!("ground_sample.wgsl"),
+            wgsl!("marks.wgsl"),
             wgsl!("ground.wgsl"),
             wgsl!("surface.wgsl"),
             wgsl!("afar.wgsl"),
@@ -212,7 +256,6 @@ impl Style {
             wgsl!("centre.wgsl"),
             wgsl!("samples.wgsl"),
             wgsl!("resolve.wgsl"),
-            wgsl!("marks.wgsl"),
             // Without rays nobody runs it, but a look that it cannot use is refused at once.
             wgsl!("laid.wgsl"),
             wgsl!("weathered.wgsl"),
@@ -258,7 +301,12 @@ mod tests {
         if std::env::var_os("OXEL_SHADERS").is_some() {
             let style = super::Style::natural();
             let read = |name| super::wgsl_of(name, "");
-            let ground = [read("natural/asphalt.wgsl"), read("natural/ground.wgsl")].concat();
+            let ground = [
+                read("natural/scans.wgsl"),
+                read("natural/asphalt.wgsl"),
+                read("natural/ground.wgsl"),
+            ]
+            .concat();
             assert!(style.ground == ground, "the ground ignored OXEL_SHADERS");
             return;
         }
@@ -610,7 +658,8 @@ mod tests {
             include_str!("../shaders/ray_ground.wgsl"),
         );
         for (name, composed) in [
-            ("ray prelude", super::Style::ray_prelude()),
+            ("ray prelude", super::Style::ray_prelude(None)),
+            ("window rays", super::Style::ray_prelude(Some(true))),
             ("mirror compute", super::Style::mirror_compute_rays()),
             (
                 "bounce filtered",

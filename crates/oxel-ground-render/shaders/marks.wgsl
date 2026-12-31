@@ -81,31 +81,36 @@ fn marks_at(p:vec3f, dx:vec3f, dy:vec3f)->Marks {
     if any(square<vec2f(0.)) || any(square>=grid.zw) { return m; }
     let list=marks_read(2u+u32(square.y*grid.z+square.x));
     let first=u32(list.x);
-    for(var i=0u;i<u32(list.y);i++) {
+    // Even if every shape meets this square, its list cannot exceed
+    // the 1024 by 8192 texture at three texels per shape.
+    const MAX_SHAPES=1024u*8192u/3u;
+    for(var i=0u;i<MAX_SHAPES;i++) {
+        if i>=u32(list.y) {break;}
         let entry=marks_read(first+(i>>2u));
         let k=u32(entry[i&3u]);
         let head=marks_read(k);
         let c=marks_cover(u32(head.x)&3u,head.w,marks_read(k+1u),marks_read(k+2u),at,dx.xz,dy.xz);
-        if c<=0. { continue; }
-        switch u32(head.x)>>2u {
-            case 0u: {
-                // Two bars that meet share a pixel, so what they cover adds up.
-                let colour=unpack4x8unorm(u32(head.y)).rgb;
-                let sum=min(1.,m.paint+c);
-                m.left=mix(m.left,head.z,c/max(sum,1e-4));
-                m.colour=mix(m.colour,colour*colour,c/max(sum,1e-4));
-                m.paint=sum;
-            }
-            case 1u: {
-                m.patched=max(m.patched,c*head.z);
-                // It came after the paint.
-                m.paint*=1.-c;
-                m.oil*=1.-c;
-            }
-            case 2u: { m.seam=max(m.seam,c*head.z); }
-            default: {
-                let q=(at-marks_read(k+1u).xy)/marks_read(k+1u).w;
-                m.oil=max(m.oil,head.z*(1.-smoothstep(0.2,1.,length(q))));
+        if c>0. {
+            switch u32(head.x)>>2u {
+                case 0u: {
+                    // Two bars that meet share a pixel, so what they cover adds up.
+                    let colour=unpack4x8unorm(u32(head.y)).rgb;
+                    let sum=min(1.,m.paint+c);
+                    m.left=mix(m.left,head.z,c/max(sum,1e-4));
+                    m.colour=mix(m.colour,colour*colour,c/max(sum,1e-4));
+                    m.paint=sum;
+                }
+                case 1u: {
+                    m.patched=max(m.patched,c*head.z);
+                    // It came after the paint.
+                    m.paint*=1.-c;
+                    m.oil*=1.-c;
+                }
+                case 2u: { m.seam=max(m.seam,c*head.z); }
+                default: {
+                    let q=(at-marks_read(k+1u).xy)/marks_read(k+1u).w;
+                    m.oil=max(m.oil,head.z*(1.-smoothstep(0.2,1.,length(q))));
+                }
             }
         }
     }

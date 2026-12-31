@@ -15,7 +15,13 @@ fn nat_crack(q:vec3f, k:i32, shift:vec3f)->f32 {
     let n=noise_at(q,k,shift);
     return abs(n.w)*CELL*exp2(f32(k))/max(0.35,length(n.xyz));
 }
+fn nat_bitumen(age:f32)->vec3f {
+    return mix(vec3f(0.030,0.031,0.034),vec3f(0.092,0.0925,0.093),age);
+}
 fn nat_asphalt(g:Ground)->NatLayer {
+    return nat_asphalt_on(g,nat_patch(g.p));
+}
+fn nat_asphalt_on(g:Ground,offsets:NatPatch)->NatLayer {
     var on:Marks;
     if g.n.y>0.43 { on=marks_at(g.p,g.dx,g.dy); }
     let near=1.-smoothstep(0.0015,0.005,g.pixel);
@@ -25,11 +31,11 @@ fn nat_asphalt(g:Ground)->NatLayer {
 
     // Aged bitumen is grey, and its stones stand out of it. A young patch is still black.
     let old=frame.picture.road_age*(1.-0.8*on.patched);
-    var color=mix(vec3f(0.030,0.031,0.034),vec3f(0.092,0.0925,0.093),old);
+    var color=nat_bitumen(old);
     color*=1.+old*(0.08*broad+0.07*worn+0.05*blot);
     // Stones and grit as they were scanned. New asphalt still has bitumen on them.
     let axes=nat_axes(g.n);
-    let scan=nat_scan_on(NAT_ASPHALT,axes,fine(g.p),g.dx,g.dy,nat_patch(g.p));
+    let scan=nat_scan_on(NAT_ASPHALT,axes,fine(g.p),g.dx,g.dy,offsets);
     let own=nat_scan(NAT_ASPHALT);
     let tops=scan.height-own.mean;
     // The scanned road had earth on it, so only its light and dark count.

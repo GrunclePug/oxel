@@ -185,6 +185,8 @@ impl Gpu {
                 | Features::SHADER_EARLY_DEPTH_TEST;
             wanted |= Features::INDIRECT_FIRST_INSTANCE | Features::PIPELINE_CACHE;
             wanted.set(Features::EXPERIMENTAL_RAY_QUERY, rays);
+            // Adjacent window pixels may share a ground sample.
+            wanted.set(Features::SUBGROUP, rays);
             pollster::block_on(adapter.request_device(&DeviceDescriptor {
                 label: Some("Terrain"),
                 // Measurements use the first, and deep prints are cheaper with the second.

@@ -7079,6 +7079,249 @@ fn calm_converges_to_a_supersampled_ground_and_forgets_cuts() {
     assert!(draw(Upscale::Off, [0.; 2], false) == four);
     assert!(stage.renderer.targets().is_none());
 }
+
+/// A stripe narrower than the mesh spacing, behind the camera. Only the
+/// clear pane should resolve fresh paint between the cached vertices.
+#[test]
+fn a_near_window_reads_the_road_between_posts() {
+    use oxel_ground_render::{Coat, Form, Mark};
+    let mut stage = Stage::new();
+    if !bounce::available(&stage.gpu) {
+        return;
+    }
+    // One fully paved side and one shoulder. With a smooth road border
+    // the latter shows asphalt on about half of each cached footprint.
+    stage.world = Domain::new_empty(|p: [f64; 2]| Column {
+        asphalt: if p[0] >= 0. { 1. } else { 0.51 },
+        ..Column::default()
+    });
+    stage.picture.road.ragged = 0.;
+    stage.picture.road.age = 0.;
+    stage.rays = true;
+    stage.picture.bounce = 1;
+    stage.picture.finish.adapts = 0.;
+    stage.picture.upscale = oxel_ground_render::Upscale::Off;
+    let camera = Orbit {
+        target: Location::new(0., 1.6, 0.),
+        yaw: 0.,
+        pitch: 0.,
+        range: 2.,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    let side = camera.eye().relative_to(camera.target)[2].signum();
+    let panel = |a, b| {
+        [(a, 0.1), (b, 0.1), (b, 2.6), (a, 2.6)].map(|(x, y)| SolidVertex {
+            position: [x, y, 0.],
+            normal: [0., 0., side as f32],
+            colour: [0.; 3],
+            coat: 1.,
+            rough: 0.06,
+            ..Default::default()
+        })
+    };
+    let indices = [0, 1, 2, 0, 2, 3];
+    let mut solids = Solids::default();
+    let pane = solids.glass(&stage.gpu, &panel(0., 2.), &indices);
+    let paint = solids.shape(&stage.gpu, &panel(-2., 0.), &indices);
+    let shoulder = solids.glass(&stage.gpu, &panel(-2., 0.), &indices);
+    solids.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
+    let panels = |other| {
+        [pane, other].map(|shape| Part {
+            key: shape as u64 + 1,
+            shape,
+            at: Location::ZERO,
+            turn: [0., 0., 0., 1.],
+        })
+    };
+    solids.show(panels(paint));
+    for _ in 0..6 {
+        stage.among(&camera, SIZE, &[], &mut solids).unwrap();
+    }
+    let image = |stage: &mut Stage, solids: &mut Solids, colour| {
+        let marks = [-1., 1.].map(|sign| {
+            let x = sign * 7.5 * oxel_ground::CELL;
+            Mark {
+                form: Form::Bar {
+                    ends: [[x, 3. * side], [x, 6. * side]],
+                    width: 0.08,
+                },
+                coat: Coat::Paint { colour, left: 1. },
+            }
+        });
+        stage.renderer.mark(&stage.gpu, &marks);
+        stage.among(&camera, SIZE, &[], solids).unwrap()
+    };
+    let red = image(&mut stage, &mut solids, [1., 0., 0.]);
+    let blue = image(&mut stage, &mut solids, [0., 0., 1.]);
+    // Rebuild just the actors as on a card without quad exchange. A
+    // shared lookup must not erase or spread the stripe at its edges.
+    let mut kit = stage.renderer.kit(&stage.gpu);
+    let unpaired = if kit.gpu.device.features().contains(wgpu::Features::SUBGROUP) {
+        let singles = kit
+            .prelude
+            .replace("quadSwapX(v)", "v")
+            .replace("subgroupAny(needed)", "needed");
+        assert!(
+            singles.len() < kit.prelude.len(),
+            "expected the sharing shader"
+        );
+        kit.prelude = &singles;
+        solids.restyle(&kit).unwrap();
+        Some(image(&mut stage, &mut solids, [0., 0., 1.]))
+    } else {
+        None
+    };
+    let lens = camera.lens(Location::ZERO, SIZE, 0.);
+    let middle = lens.view_proj_f64.project_point3(glam::dvec3(1., 1.6, 0.));
+    let glass = usize::from(middle.x > 0.);
+    let mut changed = [0; 2];
+    let mut disagreements = 0;
+    for (x, y, p) in red.enumerate_pixels() {
+        if y <= 145 {
+            continue;
+        }
+        let stripe = |frame: &image::RgbaImage| {
+            let q = frame.get_pixel(x, y);
+            p[0].saturating_sub(q[0]) > 8 && q[2].saturating_sub(p[2]) > 8
+        };
+        let side = usize::from(x >= SIZE[0] / 2);
+        let painted = stripe(&blue);
+        changed[side] += usize::from(painted);
+        if side == glass && unpaired.as_ref().is_some_and(|one| stripe(one) != painted) {
+            disagreements += 1;
+        }
+    }
+    assert!(changed[glass] > 24, "stripe on each half {changed:?}");
+    assert_eq!(changed[1 - glass], 0, "the coat keeps its vertex colours");
+    eprintln!("Stripe pixels per panel {changed:?}, {disagreements} disputed edges");
+    assert!(
+        5 * disagreements < changed[glass],
+        "{disagreements} disputed stripe pixels"
+    );
+
+    // Replace the paint with a second window. A stripe crossing a
+    // partly paved shoulder must be weaker there than on the road.
+    solids.show(panels(shoulder));
+    check_pane_sharing(&mut stage, &mut solids, &camera);
+    let red = image(&mut stage, &mut solids, [1., 0., 0.]);
+    let blue = image(&mut stage, &mut solids, [0., 0., 1.]);
+    let mut signal = [0_u32; 2];
+    for (x, y, p) in red.enumerate_pixels() {
+        if y > 145 {
+            let q = blue.get_pixel(x, y);
+            let strength = p[0].saturating_sub(q[0]).min(q[2].saturating_sub(p[2]));
+            signal[usize::from(x >= SIZE[0] / 2)] += u32::from(strength);
+        }
+    }
+    let ratio = f64::from(signal[1 - glass]) / f64::from(signal[glass]);
+    eprintln!("Shoulder/road {ratio:.3}, stripe {signal:?}");
+    assert!(
+        (0.15..0.82).contains(&ratio),
+        "shoulder/road {ratio}, stripe {signal:?}"
+    );
+}
+
+// Two rays hitting the same scan can still disagree on local colour,
+// e.g. at the edge of a wet patch. Give them red and blue base colours
+// so even a single shared colour is conspicuous.
+fn check_pane_sharing(stage: &mut Stage, solids: &mut Solids, camera: &Orbit) {
+    let mut kit = stage.renderer.kit(&stage.gpu);
+    let pairs = kit.gpu.device.features().contains(wgpu::Features::SUBGROUP);
+    let mut probe = kit
+        .prelude
+        .replace("fn pane_light(", "fn traced_pane(")
+        .replace("fn nat_asphalt_on(", "fn traced_road(")
+        .replace("fn nat_patch(", "fn source_patch(");
+    probe.push_str(
+        r"
+        var<private> reads:u32;
+        var<private> shoulder:bool;
+        fn nat_asphalt_on(g:Ground,offsets:NatPatch)->NatLayer {
+            var road=traced_road(g,offsets);
+            if shoulder {road.color=nat_bitumen(frame.picture.road_age);}
+            return road;
+        }
+        fn nat_patch(p:vec3f)->NatPatch {
+            reads+=1u;
+            return source_patch(p);
+        }
+        fn pane_light(p:vec3f,n:vec3f,way:vec3f)->vec3f {
+            let right=ray_corner(p).x>0.;
+            let clip=frame.view_proj*vec4f(p,1.);
+            var mean=select(vec3f(0.25,0.,0.),vec3f(0.,0.,0.25),right);
+            var code=192u+u32(NAT_EARTH+1);
+            var at=vec3f(0.);
+            shoulder=clip.y < -0.5*clip.w;
+            if shoulder {
+                mean=vec3f(0.1);
+                code=nat_road_pattern(0.5,0.);
+            } else if clip.x>0. {
+                // Both sides of a painted stripe are brighter than dry bitumen.
+                mean=select(vec3f(0.8),vec3f(0.32),right);
+                code=nat_road_pattern(1.,select(0.,1.,right));
+                at=vec3f(7.5*CELL,0.,4.*sign(frame.eye.z));
+            }
+            let base=Surface(vec3f(0.,1.,0.),mean);
+            let triangle=RayGround(base,vec3u(code));
+            var hit:RayIntersection;
+            hit.t=1.;
+            reads=0u;
+            let ground=pane_ground(triangle,hit,at,-base.n,p,1.);
+            if shoulder {return vec3f(select(0.,2.,all(abs(ground.colour-mean)<vec3f(1e-5))));}
+            if clip.y>0. {return vec3f(select(0.,2.,reads==1u));}
+            if clip.x>0. {return vec3f(ground.colour.b);}
+            return 8.*ground.colour;
+        }
+    ",
+    );
+    kit.prelude = &probe;
+    solids
+        .restyle(&kit)
+        .expect("compile the two-colour ground probe");
+    let paired = stage
+        .among(camera, SIZE, &[], solids)
+        .expect("draw the probe");
+    let mut alternating = 0;
+    let mut wet = 0;
+    let mut counted = 0;
+    let mut unchanged = 0;
+    for x in (64..208).step_by(2) {
+        let a = paired.get_pixel(x, 160);
+        let b = paired.get_pixel(x + 1, 160);
+        if a[0] > a[2] && b[2] > b[0] {
+            alternating += 1;
+        }
+        let dry = paired.get_pixel(x + 208, 160);
+        let damp = paired.get_pixel(x + 209, 160);
+        if dry[2].saturating_sub(damp[2]) > 8 {
+            wet += 1;
+        }
+        let first = paired.get_pixel(x, 100)[1];
+        let second = paired.get_pixel(x + 1, 100)[1];
+        if first > 90 && (second < 40) == pairs {
+            counted += 1;
+        }
+        if paired.get_pixel(x, 224)[1] > 90 && paired.get_pixel(x + 1, 224)[1] > 90 {
+            unchanged += 1;
+        }
+    }
+    eprintln!(
+        "Of 72 pairs, {alternating} kept both colours, {wet} kept wet paint darker and {counted} made the expected reads (pairing {pairs})"
+    );
+    assert!(alternating > 65, "the two rays must keep their own colours");
+    assert!(wet > 65, "the paint must stay darker on the wet side");
+    assert!(counted > 65, "one scan per matching pair when supported");
+    assert!(
+        unchanged > 65,
+        "{unchanged}/72 neutral shoulders kept the cached mean"
+    );
+    solids
+        .restyle(&stage.renderer.kit(&stage.gpu))
+        .expect("restore the glass shader");
+}
+
 /// The card is behind the camera. Its colour can only reach black paint and
 /// glass in a reflection. Moving it away should restore the sky on that draw.
 #[test]
@@ -7759,9 +8002,14 @@ fn emissive_custom_ground_glows_with_gbuffer_on() {
     let mut stage = Stage::new();
     let style = Style {
         name: "Glowing ground".into(),
-        ground: "fn style_ground(g:Ground)->Material {
+        // A custom look copied from Natural may define these helpers.
+        // Glass shaders must not import duplicate names into the hook.
+        ground: "struct NatLayer {tone:vec3f}
+        fn nat_scan()->NatLayer {return NatLayer(vec3f(0.,0.8,0.));}
+        fn nat_asphalt(g:Ground)->NatLayer {return nat_scan();}
+        fn style_ground(g:Ground)->Material {
             var m=material(vec3f(0.),1.,0.,g.n);
-            m.emissive=vec3f(0.,0.8,0.);
+            m.emissive=nat_asphalt(g).tone;
             return m;
         }"
         .into(),

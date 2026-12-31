@@ -364,12 +364,6 @@ fn gbuffer_glazed(raw: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known:
     return gbuffer_out(m, p, prev_p, clip_xy, known, alpha);
 }
 
-fn pane_light(p:vec3f,outer:vec3f,way:vec3f)->vec3f {
-    let sky=sky_mirrored(p,way);
-    if frame.lens.w>=0. || water_down(p)>0. {return sky;}
-    return mirror_once(p,outer,way,sky);
-}
-
 /// Specialized G-buffer path for ground (`SURFACE_GROUND`, wet/snow already applied,
 /// metal/coat/through/emissive all zero). Falls back to `gbuffer_finish` for custom
 /// ground styles that use any of those features after computing `vis` uniformly across

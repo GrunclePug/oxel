@@ -1033,7 +1033,7 @@ impl Draft {
         let packs = pack::texture(gpu, &style.maps)?;
         let mut layouts = self.layouts;
         layouts.scene = scene_layout(gpu, rays);
-        let prelude = style.prelude(rays);
+        let prelude = style.actor_prelude(gpu, rays);
         let (pipelines, shelter, ray_scene, bounce, mirrors) = std::thread::scope(|s| {
             fn join<T>(h: std::thread::ScopedJoinHandle<'_, T>) -> T {
                 h.join()
@@ -1690,7 +1690,7 @@ impl Renderer {
         let mirrors = rays
             .then(|| mirrors::Mirrors::new(gpu, &style, &layouts.scene))
             .transpose()?;
-        let prelude = style.prelude(rays);
+        let prelude = style.actor_prelude(gpu, rays);
         actors.restyle(&Kit {
             prelude: &prelude,
             scene: &layouts.scene,

@@ -3,7 +3,6 @@
 // to the pixel: octaves of noise between the mesh spacing and the pixel width
 // break up material borders without changing their average, bend the normal and
 // shade the hollows. Close to the eye, stones and tyre prints gain real depth.
-const NAT_WET=vec3f(0.41,0.37,0.34);
 
 /// Bumps per metre of height, for a bump of the size that thin snow leaves bare.
 const NAT_LUMP=125.;
@@ -66,107 +65,6 @@ fn nat_dust(c:f32, d:NatDetail, part:f32)->f32 {
     return 1./(1.+exp(-t*sharp));
 }
 
-// Scans of real ground, see `scans.rs`. Each holds colour over its mean colour, height and slope,
-// so the colours above stay what the ground has on average, near and far.
-const NAT_GRAVEL=0;
-const NAT_SANDY=1;
-const NAT_EARTH=2;
-const NAT_MUDDY=3;
-const NAT_ROCK=4;
-const NAT_ASPHALT=5;
-/// Deviation of the heights of a scan, whose range is 1.
-const NAT_DEVIATES=0.15;
-struct NatScan {
-    turn: vec2f,   // whole tiles in 9 m along both axes: how wide it is and how it lies
-    rise: f32,     // metres from its lowest to its highest point
-    mean: f32,     // mean height, 0 to 1
-    rough: f32,    // deviation of its slope
-}
-fn nat_scan(id:i32)->NatScan {
-    // Tiles are 2.8, 2.5, 1.5, 1.3, 2.8 and 2.0 m wide, as the real ones were.
-    switch id {
-        case 0 { return NatScan(vec2f(3.,1.),0.034,0.56,0.55); }
-        case 1 { return NatScan(vec2f(2.,3.),0.012,0.45,0.20); }
-        case 2 { return NatScan(vec2f(6.,1.),0.016,0.39,0.38); }
-        case 3 { return NatScan(vec2f(6.,3.),0.034,0.54,0.54); }
-        case 4 { return NatScan(vec2f(1.,3.),0.05,0.58,0.30); }
-        default { return NatScan(vec2f(4.,2.),0.003,0.63,0.13); }
-    }
-}
-/// Which two parts of a scan a place shows, and how much of the second one. The eye finds a tile
-/// that repeats, so each patch of ground takes another part (after I. Quilez).
-struct NatPatch { one:vec2f, two:vec2f, share:f32 }
-fn nat_patch(q:vec3f)->NatPatch {
-    let l=1.7*noise_at(q,4,vec3f(5.,17.,29.)).w;
-    let f=fract(l);
-    let odd=floor(l+0.5);
-    let even=floor(l);
-    let hash=vec2f(0.754878,0.569840);
-    // Between two whole numbers one of them is the nearest and the other the lowest or its neighbour.
-    let other=select(even,even+1.,f<0.5);
-    return NatPatch(fract(odd*hash),fract(other*hash),0.5*smoothstep(0.7,1.,2.*min(f,1.-f)));
-}
-fn nat_turned(turn:vec2f, p:vec2f)->vec2f {
-    return vec2f(turn.x*p.x-turn.y*p.y,turn.y*p.x+turn.x*p.y)*(1./9.);
-}
-struct NatScanned { ratio:vec3f, height:f32, slope:vec2f }
-/// A scan on a plane. `wider` shows it that many times as large, on coordinates that repeat
-/// every `9*wider` m.
-fn nat_scanned(id:i32, q:vec2f, dx:vec2f, dy:vec2f, at:NatPatch)->NatScanned {
-    let turn=nat_scan(id).turn;
-    let uv=nat_turned(turn,q);
-    let ux=nat_turned(turn,dx);
-    let uy=nat_turned(turn,dy);
-    var c=textureSampleGrad(packs,pack_sampler,uv+at.one,id,ux,uy);
-    var s=textureSampleGrad(packs,pack_sampler,uv+at.one,6+id/2,ux,uy);
-    if at.share>0. {
-        c=mix(c,textureSampleGrad(packs,pack_sampler,uv+at.two,id,ux,uy),at.share);
-        s=mix(s,textureSampleGrad(packs,pack_sampler,uv+at.two,6+id/2,ux,uy),at.share);
-    }
-    let own=4.*(select(s.xy,s.zw,(id&1)==1)-0.5);
-    // Back from the axes of the scan.
-    let back=normalize(turn);
-    return NatScanned(4.*c.rgb*c.rgb,c.a,vec2f(back.x*own.x+back.y*own.y,back.x*own.y-back.y*own.x));
-}
-struct NatOn { ratio:vec3f, height:f32, slope:vec3f }
-/// The same on any surface, from up to three sides by `axes`, which add up to one.
-fn nat_scan_on(id:i32, axes:vec3f, q:vec3f, dx:vec3f, dy:vec3f, at:NatPatch)->NatOn {
-    var r=NatOn(vec3f(0.),0.,vec3f(0.));
-    if axes.y>0. {
-        let s=nat_scanned(id,q.xz,dx.xz,dy.xz,at);
-        r=NatOn(axes.y*s.ratio,axes.y*s.height,axes.y*vec3f(s.slope.x,0.,s.slope.y));
-    }
-    if axes.x>0. {
-        let s=nat_scanned(id,q.zy+vec2f(0.71,0.38),dx.zy,dy.zy,at);
-        r=NatOn(r.ratio+axes.x*s.ratio,r.height+axes.x*s.height,r.slope+axes.x*vec3f(0.,s.slope.y,s.slope.x));
-    }
-    if axes.z>0. {
-        let s=nat_scanned(id,q.xy+vec2f(0.32,0.97),dx.xy,dy.xy,at);
-        r=NatOn(r.ratio+axes.z*s.ratio,r.height+axes.z*s.height,r.slope+axes.z*vec3f(s.slope.x,s.slope.y,0.));
-    }
-    return r;
-}
-fn nat_axes(n:vec3f)->vec3f {
-    let sq=n*n;
-    let axes=max(sq*sq*sq-0.004,vec3f(0.));
-    return axes/max(1e-6,dot(axes,vec3f(1.)));
-}
-fn nat_blotches(id:i32, p:vec2f, wide:f32)->vec3f {
-    let a=textureSampleLevel(packs,pack_sampler,p*(1./16.),id,wide-4.).rgb;
-    let b=textureSampleLevel(packs,pack_sampler,p.yx*(1./128.)+0.37,id,wide-7.).rgb;
-    return mix(vec3f(1.),4.*a*a,0.3)*mix(vec3f(1.),4.*b*b,0.22);
-}
-
-/// Broad blotches, 16 and 128 m wide, projected from the same sides as the grains.
-fn nat_broad(id:i32, axes:vec3f, q:vec3f, dx:vec3f, dy:vec3f)->vec3f {
-    let p=coarse(q);
-    let wide=log2(max(1e-4,max(length(dx),length(dy)))*2048.);
-    var colour=vec3f(0.);
-    if axes.y>0. { colour=axes.y*nat_blotches(id,p.xz,wide); }
-    if axes.x>0. { colour+=axes.x*nat_blotches(id,p.zy,wide); }
-    if axes.z>0. { colour+=axes.z*nat_blotches(id,p.xy,wide); }
-    return colour;
-}
 /// A print belongs to the top of a column. Its map has no vertical axis.
 fn nat_print(g:Ground)->Veil {
     if g.n.y<=0.43 { return Veil(); }
@@ -340,14 +238,6 @@ fn nat_deep(range:f32)->f32 {
     return 1.-smoothstep(deep,max(deep+1.,frame.picture.ground_depth_ends_at),range);
 }
 
-struct NatLayer {
-    color: vec3f,
-    rough: f32,
-    slope: vec3f,
-    open: f32,
-    sun: f32,
-    beyond: f32, // as in `NatHit`
-}
 /// Bedded rock. Bands follow a gently dipping plane across the whole map.
 fn nat_rock(g:Ground, d:NatDetail)->NatLayer {
     let steep=1.-smoothstep(0.55,0.95,g.n.y);
@@ -527,16 +417,6 @@ fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     out.open*=clamp(1.+0.09*min(0.,d.n),0.7,1.);
     return out;
 }
-/// Sand-sized texture, fading out where a pixel spans many grains.
-fn nat_grain(q:vec3f, pixel:f32)->vec4f {
-    if pixel>=0.015 { return vec4f(0.); }
-    var n=vec4f(0.);
-    for(var k=-6;k<=-4;k++) {
-        let seen=smoothstep(0.6,1.8,CELL*exp2(f32(k))/pixel);
-        if seen>0. { n+=0.6*seen*noise_at(q,k,vec3f(23.)); }
-    }
-    return n;
-}
 /// Snow of 550 kg/m³. Fresh snow has 150.
 const NAT_OLD_SNOW=vec3f(0.80,0.845,0.875);
 // Low plants and crowns from above. `oxel_planet::cover` has the same, so that ground has
@@ -591,13 +471,7 @@ fn nat_turf(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     let facing=saturate(dot(g.view,g.n));
     let upright=saturate((share.x+share.y)*frame.picture.undergrowth_how_much_of_it);
     let rows=(1.-smoothstep(0.12,0.52,facing))*upright;
-    var tuft=vec4f(0.);
-    for(var k=0;k>=-5;k--) {
-        let near=smoothstep(0.75,2.25,CELL*exp2(f32(k))/footprint);
-        if near<=0. { break; }
-        tuft+=near*exp2(0.25*f32(k))*noise_at(label,k,vec3f(27.,5.,2.));
-    }
-    tuft*=0.46-0.40*rows;
+    var tuft=nat_tuft(label,footprint)*(0.46-0.40*rows);
     // Beyond the last resolved blades, clusters still catch and lose
     // the sun. A gust travels across rooted clumps without taking their
     // colour or their shadow along with it. Moss and litter stay put.
@@ -821,9 +695,13 @@ fn style_ground(g:Ground)->Material {
         mat=min(1.,mat*(1.+0.047*rows));
     }
     var layer:NatLayer;
+    var paved=0.;
     if mat<1. && soil<0.999 && snow<0.999 {
         layer=nat_rock(under,below);
-        if g.paved>0. { layer=nat_mix(layer,nat_asphalt(under),nat_asphalt_ends(under)); }
+        if g.paved>0. {
+            paved=nat_asphalt_ends(under);
+            layer=nat_mix(layer,nat_asphalt(under),paved);
+        }
     }
     if mat<1. && soil>0.001 && snow<0.999 {
         // Sheared soil has lost its pattern and takes the one of the place.
@@ -849,9 +727,26 @@ fn style_ground(g:Ground)->Material {
     // them without changing the mean. Once all pores are full there
     // is no dry patch left on top of a grain.
     var cap_wet=0.;
+    var wet_tint=0.;
     if wet_pore>0. {
         cap_wet=nat_dust(wet_pore,low,0.35*swash_soil*smoothstep(0.1,0.9,wet_pore));
-        layer.color*=mix(vec3f(1.),NAT_WET,(1.-exp(-4.*cap_wet))*(1./0.981684));
+        wet_tint=(1.-exp(-4.*cap_wet))*(1./0.981684);
+        layer.color*=mix(vec3f(1.),NAT_WET,wet_tint);
+    }
+    // A spare byte in the ray vertex. On the shoulder let the same
+    // pavement blend limit the weight of road detail and fresh paint.
+    let exposed=(1.-snow)*(1.-g.crowns)*(1.-smoothstep(0.,0.06,g.water));
+    let road=paved*(1.-soil)*(1.-mat)*exposed;
+    if round(8.*road)>0. {
+        ground_pattern=nat_road_pattern(road,wet_tint);
+    } else {
+        var scan=NAT_ROCK;
+        if soil>0.5 {
+            let coarse_soil=select(NAT_GRAVEL,NAT_SANDY,g.mineral.y>g.mineral.x);
+            let fine_soil=select(NAT_EARTH,NAT_MUDDY,g.mineral.w>g.mineral.z);
+            scan=select(coarse_soil,fine_soil,g.mineral[fine_soil]>g.mineral[coarse_soil]);
+        }
+        ground_pattern=u32(scan+1) | (u32(round(7.*mat))<<3u) | (u32(round(3.*exposed))<<6u);
     }
     if mat>0. {
         let beyond=layer.beyond;
