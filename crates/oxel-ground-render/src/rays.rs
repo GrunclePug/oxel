@@ -136,7 +136,11 @@ struct Expand {
 impl Expand {
     fn new(device: &Device) -> Self {
         let label = "Two sides for rays";
-        let module = shader(device, label, &[include_str!("../shaders/caster.wgsl")]);
+        let module = shader(
+            device,
+            label,
+            &[oxel_path::RAY_WORDS, include_str!("../shaders/caster.wgsl")],
+        );
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some(label),
             entries: &std::array::from_fn::<_, 4, _>(|i| BindGroupLayoutEntry {

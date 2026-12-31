@@ -49,7 +49,7 @@ fn reflected_face(hit:RayIntersection,p:vec3f,way:vec3f)->Surface {
     if hit.instance_custom_data==0u {return Surface(-way,vec3f(0.18));}
     let at=record_at(hit);
     let face=face_material(hit,at);
-    return Surface(face.n,face.colour*page_at(hit,at).rgb);
+    return Surface(face.n,painted(hit,at));
 }
 
 fn mirror_finite(v:vec3f)->bool { return all(v==v) && all(abs(v)<vec3f(1e6)); }

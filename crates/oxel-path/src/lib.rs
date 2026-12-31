@@ -17,7 +17,9 @@ use wgpu::*;
 
 /// Shared decoding for renderers reflecting the same packed faces.
 /// Requires `Surface` and the `records` storage binding.
-pub const RAY_MATERIAL: &str = include_str!("record.wgsl");
+pub const RAY_MATERIAL: &str = concat!(include_str!("words.wgsl"), include_str!("record.wgsl"));
+/// How long the record of a face is by the key of its [`Span`], for who writes them.
+pub const RAY_WORDS: &str = include_str!("words.wgsl");
 /// Finest-level cutout test shared by mirrors and the diffuse bounce.
 /// Requires `RAY_MATERIAL` and the `leaves` texture array.
 pub const RAY_COVERAGE: &str = include_str!("coverage.wgsl");

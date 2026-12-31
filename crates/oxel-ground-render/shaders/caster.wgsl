@@ -17,6 +17,9 @@ fn triple(at:u32)->vec3f {
 fn uv(at:u32,scale:vec2f)->u32 {
     return pack2x16float(bitcast<vec2f>(vec2u(packed[at+6],packed[at+7]))*scale);
 }
+fn paint(colour:vec3f,page:u32)->u32 {
+    return pack4x8unorm(vec4f(sqrt(max(colour,vec3f(0.))),0.)) | (page<<24);
+}
 fn write_record(face:u32, ids:vec3u) {
     let at=(ids+pick.corner)*pick.stride;
     let a=at.x;
@@ -24,7 +27,7 @@ fn write_record(face:u32, ids:vec3u) {
     let area=cross(triple(at.y)-p,triple(at.z)-p);
     let normal=area*inverseSqrt(max(dot(area,area),1e-20));
     let textured=(pick.material&0x400001u)!=0u;
-    let dst=4u*(pick.material&0x1ffffeu)+face*select(2u,5u,textured);
+    let dst=4u*(pick.material&0x1ffffeu)+face*record_words(pick.material);
     var tiled=0.;
     var colour=vec3f(0.);
     var page=0u;
@@ -54,13 +57,23 @@ fn write_record(face:u32, ids:vec3u) {
                 var scale=vec2f(1.);
                 if (kind&1024u)!=0u {
                     page=1u+u32(skin.x);
+                } else if (pick.material&1u)!=0u {
+                    // Metres around and along, and what crowd_bark needs beside them.
+                    page=u32(skin.x);
+                    colour=low.rgb;
+                    tiled=1.;
+                    materials[dst+5]=paint(high.rgb,u32(skin.y));
+                    materials[dst+6]=pack2x16float(1./max(skin.zw,vec2f(0.001)));
+                    materials[dst+7]=pack2x16float(vec2f(p.y,triple(at.y).y));
+                    materials[dst+8]=pack2x16float(vec2f(triple(at.z).y,0.));
+                    materials[dst+9]=pack2x16float(vec2f(low.w,high.w));
                 } else {
                     // Match crowd_tile's periodic metres. A branch can share
                     // a mesh with cutouts, so mark individual solid faces.
                     let stem=factor>=0.5;
                     page=u32(select(skin.x,skin.y,stem));
                     scale=vec2f(1.,-1.)/max(0.001,select(skin.z,skin.w,stem));
-                    tiled=1.;
+                    tiled=0.5;
                 }
                 materials[dst+2]=uv(a,scale);
                 materials[dst+3]=uv(at.y,scale);
@@ -70,7 +83,7 @@ fn write_record(face:u32, ids:vec3u) {
         default: {}
     }
     materials[dst]=pack4x8snorm(vec4f(normal,tiled));
-    materials[dst+1]=pack4x8unorm(vec4f(sqrt(max(colour,vec3f(0.))),0.)) | (page<<24);
+    materials[dst+1]=paint(colour,page);
 }
 
 @compute @workgroup_size(64)

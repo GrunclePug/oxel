@@ -929,6 +929,68 @@ fn a_mirror_sees_bark_even_with_full_texture_arrays() {
     check_bark(129, 128);
 }
 
+/// A far trunk has faces some metres high. Each took the bark of one of its corners, so a
+/// birch stood in glass and water with a brown foot as high as that.
+#[test]
+fn a_mirror_sees_the_bark_change_at_its_height() {
+    let Some([image, _]) = reflected_sheet(5., |stage| {
+        let bark = |colour| Picture {
+            colour: image::RgbImage::from_pixel(64, 64, image::Rgb(colour)),
+            relief: image::RgbImage::from_pixel(64, 64, image::Rgb([128, 128, 0])),
+        };
+        let tiles = [bark([0, 255, 0]), bark([0, 0, 255])];
+        let pictures = Pictures::new(&stage.gpu.device, &stage.gpu.queue, &tiles, &[needles(64)]);
+        stage.crowd.wear(pictures.expect("two tiles and a page"));
+        let mut level = bush(0, 1, 4., f32::INFINITY);
+        let tile = |number| oxel_ground_render::crowd::Tile {
+            number,
+            wide: 1.,
+            deep: 0.,
+        };
+        let coat = stage.crowd.coat(&Coat {
+            colours: [[1.; 3]; 2],
+            // The mirror hangs 6 m over the ground, and shows the trunk from 4 to 8 m.
+            turns: Some([5.9, 6.1]),
+            rough: 1.,
+            sheet: None,
+            skin: Some(Skin::Bark {
+                tiles: [tile(0), tile(1)],
+                moss: 0.,
+            }),
+        });
+        for v in &mut level.corners {
+            v.core = true;
+            v.coat = coat;
+            v.uv = [v.arm[0], v.arm[1]];
+        }
+        level
+    }) else {
+        return;
+    };
+    let is = |p: &image::Rgba<u8>, c: usize| p[c] > p[0].max(p[3 - c]).saturating_mul(3);
+    // The rows in which a column of the mirror shows each.
+    let mut edges = Vec::new();
+    for x in 0..image.width() {
+        let rows = |c| -> Vec<u32> {
+            let shows = |y: &u32| is(image.get_pixel(x, *y), c);
+            (0..image.height()).filter(shows).collect()
+        };
+        let [foot, stem] = [rows(1), rows(2)];
+        if foot.len() > 8 && stem.len() > 8 {
+            assert!(
+                stem.iter().max() <= foot.iter().min().map(|y| y + 2).as_ref(),
+                "column {x}: {stem:?} over {foot:?}"
+            );
+            edges.push(*foot.iter().min().expect("a foot"));
+        }
+    }
+    assert!(edges.len() > 30, "both barks in {} columns", edges.len());
+    let [low, high] = [edges.iter().min(), edges.iter().max()].map(|y| *y.expect("an edge"));
+    // The face lies upright before the mirror, so the edge is level but for its perspective.
+    assert!(high - low < 12, "from row {low} to {high}");
+    assert!((35..65).contains(&low), "row {low} is not 6 m high");
+}
+
 fn check_bark(tiles: usize, pages: usize) {
     let Some([image, _]) = reflected_sheet(5., |stage| {
         let tile = oxel_ground_render::crowd::Tile {
