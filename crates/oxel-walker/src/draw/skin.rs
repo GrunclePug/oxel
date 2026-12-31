@@ -5,7 +5,7 @@
 //! they share the place of a joint and take the turn about the bone's own axis
 //! wholly or not at all. The vertex shader blends screws (dual quaternions),
 //! which keeps the girth of a bent or wrung limb.
-mod garment;
+pub(super) mod garment;
 use super::asset::Point;
 use crate::skeleton::{JOINTS, Joint, PERSON, Placed, Pose};
 use bytemuck::Zeroable;

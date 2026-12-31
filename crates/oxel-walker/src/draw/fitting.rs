@@ -590,3 +590,44 @@ fn the_open_knee_and_the_two_faces_of_its_fold() {
     );
     assert!(raised > 0.002 && slope > 0.06);
 }
+
+/// A material boundary duplicates both ends of an edge. The two
+/// surfaces must still meet after the hips have turned.
+#[test]
+fn both_sides_of_a_material_seam_stay_together_at_the_waist() {
+    let a = Asset::geometry(PERSON).unwrap();
+    for (hip, knee) in [(-0.96, 1.35), (0.37, 0.45), (-1.52, 1.84)] {
+        let bones = palette(&stride(hip, knee), None, &a.heads);
+        let mut edges = HashMap::new();
+        let mut count = 0;
+        let mut gap = 0_f32;
+        for part in &a.near.parts {
+            let range = part.indices.start as usize..part.indices.end as usize;
+            for tri in a.indices[range].as_chunks::<3>().0 {
+                for k in 0..3 {
+                    let mut pair = [tri[k], tri[(k + 1) % 3]].map(|i| a.points[i as usize]);
+                    if pair.iter().any(|p| !(0.74..1.10).contains(&p.position[1])) {
+                        continue;
+                    }
+                    pair.sort_by_key(|p| p.position.map(f32::to_bits));
+                    let key = pair.map(|p| p.position.map(f32::to_bits));
+                    if let Some(other) = edges.insert(key, pair) {
+                        if pair.map(|p| p.cover[1]) == other.map(|p| p.cover[1]) {
+                            continue;
+                        }
+                        count += 1;
+                        for (one, two) in pair.into_iter().zip(other) {
+                            let [x, y] = [one, two].map(|p| bent(anchor(p, &a.heads), &bones));
+                            gap = gap.max(x.distance(y));
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "hip {hip} knee {knee}, {count} doubled waist edges, maximum gap {:.3} mm",
+            gap * 1000.
+        );
+        assert!(count >= 60 && gap < 0.00001, "{count} edges, {gap} m");
+    }
+}
