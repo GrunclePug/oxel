@@ -126,6 +126,7 @@ impl Patch {
         self.jostled = false;
         self.draining = false;
         self.film = Film::default();
+        self.fed_film = Film::default();
         self.received_drain = false;
         self.mark = None;
     }
@@ -636,6 +637,10 @@ impl Fluid {
             block.incoming = Film::default();
         }
         let least = super::least_film(map);
+        // A wetting front has to open its receiving face before the
+        // first drops add up to a mobile film of their own.
+        let feeds =
+            |t: &Patch, i: usize| t.data[i].env.water.depth > least || t.pace.melts || t.thermal;
         for s in &network.spans {
             let (a, b) = (&map.patches[s.a], &map.patches[s.b]);
             if !a.film.any() && !b.film.any() || a.level != 0 || b.level != 0 {
@@ -659,11 +664,16 @@ impl Fluid {
                     }
                     let h = a.data[j].env.water.depth;
                     let now = chunk.water(k).depth;
-                    if !(now > h && now > least) {
+                    if now <= h {
                         continue;
                     }
-                    let reaches = |i: usize| film.contains(i) && h <= a.data[i].env.water.depth;
-                    if super::below_wave_scale(h)
+                    let shallow = super::below_wave_scale(h);
+                    let reaches = |i: usize| {
+                        film.contains(i)
+                            && (now > least || feeds(a, i))
+                            && (shallow || h <= a.data[i].env.water.depth)
+                    };
+                    if now > least && shallow
                         || !j.is_multiple_of(SIDE) && reaches(j - 1)
                         || j % SIDE + 1 < SIDE && reaches(j + 1)
                         || j >= SIDE && reaches(j - SIDE)
@@ -708,7 +718,10 @@ impl Fluid {
                     }
                     let (above, h) = (donor.data[i].env.water.depth, taker.data[j].env.water.depth);
                     let now = chunk.water(k).depth;
-                    if now > h && now > least && (h <= above || super::below_wave_scale(h)) {
+                    if now > h
+                        && (now > least || feeds(donor, i))
+                        && (h <= above || super::below_wave_scale(h))
+                    {
                         blocks[to].incoming.mark(j);
                     }
                 }
@@ -1032,6 +1045,7 @@ impl Fluid {
             let mut changed = CellMask::default();
             block.refit = !t.film.any() && block.incoming.any();
             t.film.extend(block.incoming);
+            t.fed_film = block.incoming;
             let film = t.film;
             // How far any of it moved, for a picture.
             let mut by = 0_f64;
@@ -1653,7 +1667,6 @@ mod tests {
                 .advance(fluid.ladder.after(fluid.flow.now(), 1), &Pool);
             fluid.follow_films(&map, &network);
 
-            let least = super::super::least_film(&map);
             let mut expected = vec![Film::default(); map.patches.len()];
             for s in &network.spans {
                 let (a, b) = (&map.patches[s.a], &map.patches[s.b]);
@@ -1674,10 +1687,9 @@ mod tests {
                             .flow
                             .get(spot.place, spot.cell(j, SIDE))
                             .map_or(h, |w| w.depth);
-                        if now > h
-                            && now > least
-                            && (h <= above || super::super::below_wave_scale(h))
-                        {
+                        // All marked donors in this fixture can supply a film,
+                        // including to a receiver that is still submicron.
+                        if now > h && (h <= above || super::super::below_wave_scale(h)) {
                             expected[to].mark(j);
                         }
                     }

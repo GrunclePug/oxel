@@ -225,6 +225,9 @@ pub struct Patch {
     /// A melt front and its receiving faces retain their original
     /// pitch until moving runoff has drained or entered an established pool.
     pub film: Film,
+    /// Fine receivers fed by a mobile film in the current hydraulic pass.
+    #[serde(skip)]
+    pub(crate) fed_film: Film,
     /// Real inward runoff since the last source pass, including a front
     /// whose opposite incident momenta cancel within this volume.
     pub received_drain: bool,
@@ -420,6 +423,7 @@ impl Patch {
             conducting: false,
             draining: false,
             film: Film::default(),
+            fed_film: Film::default(),
             received_drain: false,
             soil_active: false,
             snow_active: false,
