@@ -1345,9 +1345,10 @@ impl Bubble {
             .iter()
             .map(|c| self.world.colliders[*c].compute_aabb());
         let all = boxes.reduce(|a, b| engine::BoundingVolume::merged(&a, &b))?;
-        let margin = 0.05 + dt * body.linvel().length();
-        let grow = |v: engine::Vector, by: f64| v.to_array().map(|x| x + by);
-        Some((grow(all.mins, -margin), grow(all.maxs, margin)))
+        let margin = sweep_margin(body, &all, dt).map(|m| m + 0.05);
+        let low = [0, 1, 2].map(|k| all.mins[k] - margin[k]);
+        let high = [0, 1, 2].map(|k| all.maxs[k] + margin[k]);
+        Some((low, high))
     }
     /// What the ground carried in the last step of the engine.
     fn feel(&mut self, entries: &Entries, awake: &[Slot], touch: f64) {
@@ -1908,7 +1909,6 @@ fn stand(
             entry.bases[seat.base].feet(body.rotation().to_array(), body.translation().to_array());
         let even = seat.follow(origin, land, &feet);
         if even && dot(feet[0].out, up(seat.slope)) < -0.95 {
-            let held = Held::new(seat, &feet, dt * body.linvel().length());
             let boxes = body
                 .colliders()
                 .iter()
@@ -1916,7 +1916,11 @@ fn stand(
             let all = boxes
                 .reduce(|a, b| engine::BoundingVolume::merged(&a, &b))
                 .expect("a seat needs a side");
-            hold.clear = held.is_clear(origin, land, all.mins.to_array(), all.maxs.to_array());
+            let travel = sweep_margin(body, &all, dt);
+            let held = Held::new(seat, &feet, travel[0].max(travel[2]));
+            let low = [0, 1, 2].map(|k| all.mins[k] - travel[k]);
+            let high = [0, 1, 2].map(|k| all.maxs[k] + travel[k]);
+            hold.clear = held.is_clear(origin, land, low, high);
             hold.seat = Some(held);
         } else {
             entry.foot.seat = None;
@@ -2197,4 +2201,178 @@ fn reach([low, high]: [[f64; 2]; 2], [x, _, z]: Vec3) -> [[f64; 2]; 2] {
         [low[0].min(x), low[1].min(z)],
         [high[0].max(x), high[1].max(z)],
     ]
+}
+/// Conservative per-axis linear and angular travel of any collider point about the actual COM over `dt`, m.
+fn sweep_margin(body: &engine::RigidBody, all: &engine::Aabb, dt: f64) -> Vec3 {
+    let linear = dt * body.linvel().length();
+    let angvel = body.angvel();
+    let omega = angvel.length();
+    if omega == 0. {
+        return [linear; 3];
+    }
+    let com = body.center_of_mass();
+    let radius = (all.mins - com).abs().max((all.maxs - com).abs()).length();
+    let arc = (dt * omega).min(2.) * radius;
+    let axis = (angvel / omega).to_array();
+    axis.map(|a| linear + arc * (1. - a * a).max(0.).sqrt())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Bodies, Pose, Shape, Solid};
+    use oxel_ground::{Column, Domain, Material};
+    use oxel_systems::{Io, Next, Span, Step};
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn extent_and_seat_bound_angular_sweep_about_actual_com() {
+        let dt = 1. / 60.;
+        let flat_rock = |_: [f64; 2]| Column {
+            height: 0.,
+            hardness: 1.,
+            joints: 0.,
+            ..Column::default()
+        };
+        let mut world = Domain::new_box(flat_rock, [[-1., -1.], [4., 4.]]);
+        let bodies = Bodies::join(&mut world);
+        let timber = Solid::new(Shape::cuboid([1.0, 0.08, 0.08]), 600.);
+        let slot = bodies.add(&mut world, timber, Pose::at(Location::new(1.0, 0.081, 1.0)));
+
+        let inspect_extent = |world: &mut Domain, lin: Vec3, ang: Vec3| -> (Vec3, Vec3) {
+            let mut yard = world.graph_mut().edit(&bodies.yard);
+            let (bid, handle) = {
+                let e = yard.entries.get(slot).unwrap();
+                (e.bubble, e.handle)
+            };
+            {
+                let b = &mut yard.bubbles.get_mut(&bid).unwrap().world.bodies[handle];
+                b.set_linvel(engine::Vector::from_array(lin), true);
+                b.set_angvel(engine::Vector::from_array(ang), true);
+            }
+            let bubble = &yard.bubbles[&bid];
+            bubble.extent(&yard.entries, slot, dt).unwrap()
+        };
+
+        // 1. Non-rotating fast path: exact linear + 0.05 m padding on every axis.
+        let (lo0, hi0) = inspect_extent(&mut world, [3., 0., 0.], [0.; 3]);
+        assert!((hi0[0] - lo0[0] - (2.0 + 2. * (0.05 + 3. * dt))).abs() < 1e-9);
+        assert!((hi0[1] - lo0[1] - (0.16 + 2. * (0.05 + 3. * dt))).abs() < 1e-9);
+        assert!((hi0[2] - lo0[2] - (0.16 + 2. * (0.05 + 3. * dt))).abs() < 1e-9);
+
+        // 2. Pure Y-spin at 24 rad/s: X/Z expand by >= 0.40 m, Y keeps exact 0.05 m (no vertical bloat).
+        let (lo_y, hi_y) = inspect_extent(&mut world, [0.; 3], [0., 24., 0.]);
+        let pad_z = (hi_y[2] - lo_y[2] - 0.16) * 0.5;
+        let pad_y = (hi_y[1] - lo_y[1] - 0.16) * 0.5;
+        assert!(pad_z > 0.45 && pad_z < 0.50, "unexpected Z pad {pad_z}");
+        assert!(
+            (pad_y - 0.05).abs() < 1e-9,
+            "pure Y-spin should not pad Y: {pad_y}"
+        );
+
+        // 3. Pitch/roll spin about Z at 24 rad/s: Y expands by >= 0.40 m for vertical reach.
+        let (lo_z, hi_z) = inspect_extent(&mut world, [0.; 3], [0., 0., 24.]);
+        let pad_y_roll = (hi_z[1] - lo_z[1] - 0.16) * 0.5;
+        assert!(
+            pad_y_roll > 0.45,
+            "roll spin must expand vertical reach: {pad_y_roll}"
+        );
+
+        // 4. Extreme spin is capped at 2 * radius (no giant global padding).
+        let (lo_fast, hi_fast) = inspect_extent(&mut world, [0.; 3], [0., 500., 0.]);
+        let pad_fast = (hi_fast[2] - lo_fast[2] - 0.16) * 0.5;
+        assert!(
+            pad_fast > 2.0 && pad_fast < 2.2,
+            "extreme spin pad should cap near 2*R + 0.05: {pad_fast}"
+        );
+
+        // 5. Coat-shifted COM: shifting COM by -0.5 m along X increases far-tip radius to ~1.5 m.
+        let base_kg = 2.0 * 0.16 * 0.16 * 600.;
+        let coat_kg = base_kg;
+        bodies.weigh(
+            &mut world,
+            slot,
+            coat_kg,
+            [-coat_kg, 0., 0.],
+            [0.5, 1.0, 1.0, 0., 0., 0.],
+        );
+        let (lo_c, hi_c) = inspect_extent(&mut world, [0.; 3], [0., 24., 0.]);
+        let pad_z_coat = (hi_c[2] - lo_c[2] - 0.16) * 0.5;
+        assert!(
+            pad_z_coat > 0.65,
+            "coat-shifted COM should enlarge angular radius to ~1.5 m (pad_z={pad_z_coat})"
+        );
+        bodies.weigh(&mut world, slot, 0., [0.; 3], [0.; 6]);
+
+        // 6. Seated spinning timber: stand() keeps hold.clear=true on flat ground, and returns
+        //    hold.clear=false when an edited ridge sits inside the angular sweep (25 cm sideways).
+        let clear_flag: Arc<Mutex<Option<bool>>> = Arc::new(Mutex::new(None));
+        let armed = Arc::new(Mutex::new(false));
+        let ground = world.ground();
+        let yard_port = bodies.yard.clone();
+        let armed_run = armed.clone();
+        let flag_run = clear_flag.clone();
+        world.graph_mut().add("seat-probe", Step::new(0), move |w| {
+            w.rank(Domain::TOUCH - 1);
+            let land = w.writes(&ground);
+            let yard_w = w.writes(&yard_port);
+            move |io: &Io, _: Span| {
+                if std::mem::take(&mut *armed_run.lock().unwrap()) {
+                    let land = io.write(&land);
+                    let mut yard = io.write(&yard_w);
+                    let yard = &mut *yard;
+                    let entry = yard.entries.get_mut(slot).unwrap();
+                    let bubble = yard.bubbles.get_mut(&entry.bubble).unwrap();
+                    let body = &mut bubble.world.bodies[entry.handle];
+                    body.set_position(
+                        engine::Pose::from_translation(engine::Vector::new(1.0, 0.081, 1.0)),
+                        true,
+                    );
+                    body.set_linvel(engine::Vector::ZERO, true);
+                    body.set_angvel(engine::Vector::new(0., 24., 0.), true);
+                    bubble
+                        .world
+                        .bodies
+                        .propagate_modified_body_positions_to_colliders(
+                            &mut bubble.world.colliders,
+                        );
+                    let body = &bubble.world.bodies[entry.handle];
+                    let base = (0..entry.bases.len())
+                        .find(|&i| entry.bases[i].feet[0].out[1] < -0.9)
+                        .expect("cuboid has bottom face");
+                    let feet = entry.bases[base]
+                        .feet(body.rotation().to_array(), body.translation().to_array());
+                    entry.foot.seat = Some(Seat::new(base, &feet));
+                    let hold = stand(
+                        entry,
+                        &mut bubble.world,
+                        slot,
+                        bubble.origin,
+                        &land,
+                        dt,
+                        2e-3,
+                    );
+                    *flag_run.lock().unwrap() = Some(hold.clear);
+                }
+                Next::Again
+            }
+        });
+        *armed.lock().unwrap() = true;
+        world.step_empty(dt, Location::new(1., 0., 1.));
+        assert!(
+            clear_flag.lock().unwrap().take().unwrap(),
+            "spinning seated timber on flat ground should stay clear"
+        );
+        let cell = oxel_ground::CELL;
+        let ridge_at = Location::at_cell(13, 4).translated([0.5 * cell, 0., 0.5 * cell]);
+        let disk_r = 0.05;
+        let factor = cell * cell / (std::f64::consts::PI * disk_r * disk_r);
+        world.release_column(ridge_at, disk_r, 0.6 * factor, Material::Sand);
+        *armed.lock().unwrap() = true;
+        world.step_empty(dt, Location::new(1., 0., 1.));
+        assert!(
+            !clear_flag.lock().unwrap().take().unwrap(),
+            "spinning seated timber with ridge in angular sweep must clear=false"
+        );
+    }
 }
