@@ -14,6 +14,7 @@ mod recording;
 pub mod tools;
 pub use fire::Fire;
 mod tyres;
+mod wading;
 mod water;
 pub use water::{Surf, Water};
 
