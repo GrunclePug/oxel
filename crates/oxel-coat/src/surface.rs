@@ -144,6 +144,9 @@ pub struct Surface {
     /// Ways by which something can come to each texel in a straight line, one bit each,
     /// see [`way`]. Nothing lies on a texel without any: that is inside.
     pub open: Vec<u32>,
+    /// The different values of that in each tile, one tile after another, and where those of
+    /// each end.
+    ways: (Vec<u32>, Vec<u32>),
     /// The tiles that texels of each tile have links to, besides itself.
     pub beside: Vec<Vec<u32>>,
     /// All tiles that cover something, group by group.
@@ -428,6 +431,7 @@ impl Surface {
             extents: vec![],
             fronts: vec![],
             open: vec![],
+            ways: Default::default(),
             beside: vec![],
             groups: vec![],
             looks: [0.; 6],
@@ -766,6 +770,7 @@ impl Surface {
                 }
             })
             .collect();
+        self.gather_ways();
         self.uneven = self
             .spots
             .iter()
@@ -838,6 +843,22 @@ impl Surface {
     /// Weight of the smallest step in kg on any texel of this surface.
     pub fn unit(&self) -> f64 {
         STEP * self.pitch * self.pitch
+    }
+    fn gather_ways(&mut self) {
+        self.ways = Default::default();
+        for open in self.open.as_chunks::<TEXELS>().0 {
+            let mut some: Vec<u32> = open.iter().copied().filter(|open| *open != 0).collect();
+            some.sort_unstable();
+            some.dedup();
+            self.ways.0.extend(some);
+            self.ways.1.push(self.ways.0.len() as u32);
+        }
+    }
+    /// The different [open](Self::open) ways of the texels of a tile.
+    pub(crate) fn ways(&self, tile: usize) -> &[u32] {
+        let (ways, ends) = &self.ways;
+        let first = tile.checked_sub(1).map_or(0, |before| ends[before]);
+        &ways[first as usize..ends[tile] as usize]
     }
     pub fn tiles(&self) -> usize {
         self.size[0] * self.size[1]
@@ -1667,5 +1688,31 @@ fn front(tile: &[Spot; TEXELS]) -> Front {
         skin_warms: 0.,
         open: 0,
         exposed: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two places in one tile each look at a third of the ways against the wind, and at others.
+    /// Together they saw enough of them for all of it.
+    #[test]
+    fn a_tile_knows_the_ways_of_each_of_its_places() {
+        let stream = Stream::new([-1., 0., 0.]);
+        let ways = (0..27).map(|n| 1 << n);
+        let against: Vec<u32> = ways.filter(|w| stream.against & w != 0).collect();
+        assert_eq!(against.len(), 9);
+        let [a, b] = [0, 3].map(|k| against[k..k + 3].iter().sum::<u32>());
+        let mut surface = Surface::new(&[], &[], 0.05);
+        surface.open = vec![0; 2 * TEXELS];
+        surface.open[..3].copy_from_slice(&[a, b, a]);
+        surface.open[TEXELS + 5] = b;
+        surface.gather_ways();
+        assert_eq!(surface.ways(0), [a.min(b), a.max(b)]);
+        assert_eq!(surface.ways(1), [b]);
+        let best = |ways: &[u32]| ways.iter().map(|w| stream.reaches(*w)).fold(0., f32::max);
+        assert!((best(surface.ways(0)) - 2. / 3.).abs() < 1e-6);
+        assert_eq!(stream.reaches(a | b), 1.);
     }
 }
