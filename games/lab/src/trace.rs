@@ -6,6 +6,7 @@ use crate::{
 };
 use oxel_ground::{Controls, Domain, Location, Mesh, TerrainSample, systems::clock::Frame};
 use oxel_plants::woods::{Seen, Woods};
+use oxel_walker::skeleton::{Joint, Pose};
 use serde_json::{Value, json};
 
 fn drive_input(control: &Controls) -> Value {
@@ -180,7 +181,18 @@ pub fn row(game: &Game, w: &Domain, mesh: &Mesh, tick: u32) -> Value {
     let crafts: Vec<Value> = game
         .crafts
         .iter()
-        .map(|c| json!({"key":c.card.key,"position":relative(c.at),"orientation":c.turn,"velocity":c.velocity}))
+        .map(|c| {
+            let mut row = json!({"key":c.card.key,"position":relative(c.at),"orientation":c.turn,"velocity":c.velocity});
+            if let Some(person) = &c.person {
+                row["joints"] = joints(w, &person.pose(), origin);
+                let gait = c.gauges.iter().find(|(what, _)| *what == "Gait");
+                row["does"] = json!(gait.map_or("", |(_, does)| does));
+            }
+            if let Some(pose) = c.seated.first() {
+                row["joints"] = joints(w, pose, origin);
+            }
+            row
+        })
         .collect();
     let unrest: Vec<Value> = w
         .unrest()
@@ -188,12 +200,43 @@ pub fn row(game: &Game, w: &Domain, mesh: &Mesh, tick: u32) -> Value {
         .map(|u| json!({"at":relative(u.at),"why":u.why,"depth":u.depth,"speed":u.speed,"cells":u.cells}))
         .collect();
     let sky = game.desk.outside.map(|o| json!({"day":o.day,"hour":o.hour,"celsius":o.celsius,"wind":o.wind,"rain":o.rain,"snow":o.snow,"cloud":o.cloud}));
-    json!({"tick":tick,"sky":sky.unwrap_or(json!({})),"craft":game.here().card.key,"crafts":crafts,"driver":driver(game),"input":input,"time":d.time,"position":relative(pose.position),"cell":pose.position.cell.map(|n|n.to_string()),
+    json!({"tick":tick,"notice":game.notice.unwrap_or(""),"sky":sky.unwrap_or(json!({})),"craft":game.here().card.key,"crafts":crafts,"driver":driver(game),"input":input,"time":d.time,"position":relative(pose.position),"cell":pose.position.cell.map(|n|n.to_string()),
         "orientation":pose.orientation,"velocity":pose.velocity,"angular_velocity":pose.angular_velocity,
         "wheels":wheels,"diagnostics":diagnostics,"unrest":unrest,"probe":game.probe.map(|p|field(w.sample(p))),
         "probes":probes,"position_local":pose.position.local,
         "observer":relative(observer),"observer_cell":observer.cell.map(|n|n.to_string()),
         "observer_local":observer.local,"revision":mesh.revision})
+}
+
+/// Where a person has their joints, and how high the ground is below each.
+fn joints(w: &Domain, pose: &Pose, origin: Location) -> Value {
+    [
+        ("pelvis", Joint::Pelvis),
+        ("chest", Joint::Chest),
+        ("neck", Joint::Neck),
+        ("head", Joint::Head),
+        ("shoulder_l", Joint::UpperArmL),
+        ("shoulder_r", Joint::UpperArmR),
+        ("wrist_l", Joint::HandL),
+        ("wrist_r", Joint::HandR),
+        ("knuckles_l", Joint::Middle1L),
+        ("knuckles_r", Joint::Middle1R),
+        ("knee_l", Joint::ShinL),
+        ("knee_r", Joint::ShinR),
+        ("ankle_l", Joint::FootL),
+        ("ankle_r", Joint::FootR),
+        ("toes_l", Joint::ToesL),
+        ("toes_r", Joint::ToesR),
+    ]
+    .into_iter()
+    .map(|(name, joint)| {
+        let at = pose.place.translated(pose.joints[joint as usize].at);
+        let [x, y, z] = at.relative_to(origin);
+        let over = at.local[1] - w.sample(at).height;
+        (name.to_owned(), json!([x, y, z, over]))
+    })
+    .collect::<serde_json::Map<_, _>>()
+    .into()
 }
 
 /// This visits all modified patches, including offscreen ones. Call outside
