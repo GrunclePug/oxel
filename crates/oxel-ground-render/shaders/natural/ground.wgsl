@@ -139,6 +139,57 @@ fn nat_height(f:NatRelief, q:vec3f, p:vec3f)->f32 {
 }
 /// What pressed a print flattened the lumps and sank the stones there.
 fn nat_pressed(h:f32, print:vec2f)->f32 { return h*(1.-0.85*min(1.,1.4*print.y))+print.x; }
+/// Find the gap to the bed and print at the world point on the ray.
+fn nat_bed_gap(g:Ground, f:NatRelief, q:vec3f, t:f32, chart:ptr<function,PrintBedQuad>)->vec4f {
+    let p=g.p-g.view*t;
+    let bed=print_bed_cached(p.xz,chart);
+    if bed.y==0. { return vec4f(0.,0.,0.,1e6); }
+    let on=vec3f(p.x,bed.x,p.z);
+    let off=on-g.p;
+    var local=f;
+    local.veil=print_in_ground(print_veil(p.xz));
+    local.veil.relief*=1.-smoothstep(9.,11.,distance(p.xz,frame.eye.xz));
+    let height=nat_height(local,q+off,on);
+    return vec4f(off,p.y-bed.x-height);
+}
+
+/// Return the first surface of the displaced heightfield, even if it is
+/// carried by a different triangle than the original rasterized point.
+fn nat_trace_bed(g:Ground, f:NatRelief, q:vec3f, span:vec2f, face:vec3f)->vec4f {
+    var chart:PrintBedQuad;
+    // When a sward or new snow moves the visible surface, follow its own
+    // relief. The chart contains the bed before those visual layers.
+    let base=print_bed_cached(g.p.xz,&chart);
+    if base.y==0. || abs(base.x-g.p.y)>=0.001 { return vec4f(0.,0.,0.,1e6); }
+    // A height is not a distance along the ray. Allow both the starting
+    // slope and level land on its other side, within the neighbourhood.
+    let slant=max(6.3,1./max(0.035,abs(g.view.y)));
+    let across=abs(face.y)/max(0.035,abs(dot(face,g.view)));
+    let reach=max(slant,across);
+    var a=-min(0.41,max(0.,reach*span.x));
+    let end=min(2.84,max(0.024,-reach*span.y+0.022));
+    let steps=i32(clamp(ceil((end-a)/0.022),3.,150.));
+    let step=(end-a)/f32(steps);
+    var above=nat_bed_gap(g,f,q,a,&chart);
+    if above.w<=0. { return vec4f(above.xyz,a); }
+    for(var i=1;i<=steps;i++) {
+        var b=a+step;
+        var below=nat_bed_gap(g,f,q,b,&chart);
+        if below.w<=0. {
+            for(var j=0;j<4;j++) {
+                let t=mix(a,b,clamp(above.w/max(1e-7,above.w-below.w),0.15,0.85));
+                let at=nat_bed_gap(g,f,q,t,&chart);
+                if at.w>0. { a=t; above=at; } else { b=t; below=at; }
+            }
+            let w=saturate(above.w/max(1e-7,above.w-below.w));
+            return vec4f(mix(above.xyz,below.xyz,w),mix(a,b,w));
+        }
+        a=b;
+        above=below;
+    }
+    return vec4f(0.,0.,0.,1e6);
+}
+
 /// Follow the view ray into the relief, then light what it meets.
 fn nat_trace(g:Ground, relief:NatRelief, label:vec3f, near:f32, snow:bool)->NatHit {
     let q=fine(label);
@@ -172,9 +223,16 @@ fn nat_trace(g:Ground, relief:NatRelief, label:vec3f, near:f32, snow:bool)->NatH
     let top=nat_joined(f,(1.-f.mean)*f.rise)+f.veil.span.y;
     let bottom=nat_joined(f,-f.mean*f.rise)-f.veil.span.x;
     var at=0.;
+    var bed_hit=vec4f(0.,0.,0.,1e6);
+    if g.print_bed && !snow && g.snow_depth<=0.001 && f.veil.span.x>=0.028 && detailed_print>0. {
+        var bed=f;
+        bed.rise=relief.rise*near;
+        bed_hit=nat_trace_bed(g,bed,q,vec2f(top,bottom),triangle);
+    }
+    let on_bed=bed_hit.w<1e5;
     // Where the relief moves nothing by a pixel there is nothing to follow.
     let moves=(top-bottom)*length(along)/max(g.pixel,1e-6);
-    if scale>0.001 && moves>0.7 {
+    if !on_bed && scale>0.001 && moves>0.7 {
         // A boot goes much deeper than a lug.
         let cap=select(6.,10.,frame.settings.y>1.5)+min(14.,120.*max(0.,top-bottom-0.05));
         let steps=i32(clamp(min(cap,2.+0.5*moves),1.,24.));
@@ -199,9 +257,10 @@ fn nat_trace(g:Ground, relief:NatRelief, label:vec3f, near:f32, snow:bool)->NatH
     }
     var r:NatHit;
     r.traced=scale;
-    r.offset=along*at;
+    r.offset=select(along*at,bed_hit.xyz,on_bed);
     let here=q+r.offset;
     let p=g.p+r.offset;
+    if on_bed { f.veil=print_in_ground(print_veil(p.xz)); }
     let h=nat_height(f,here,p);
     r.height=h;
     // Even straight down, where there is no visible parallax to march,
@@ -209,7 +268,7 @@ fn nat_trace(g:Ground, relief:NatRelief, label:vec3f, near:f32, snow:bool)->NatH
     // before the 16 m pipeline split while keeping deep-print recess inside
     // the horizontal reach of `Prints::deep_tiles` (11 m).
     let near_depth=1.-smoothstep(RELIEF_DEPTH_FADE.x,RELIEF_DEPTH_FADE.y,g.range);
-    let signed=-select(h,at,moves>0.7)*slant;
+    let signed=select(-select(h,at,moves>0.7)*slant,bed_hit.w,on_bed);
     var far_recess=0.;
     // Lumps and stones shade the hollows between them.
     var lump=h;

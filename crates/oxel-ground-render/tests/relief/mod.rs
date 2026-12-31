@@ -529,3 +529,115 @@ fn a_sloped_print_has_the_same_depth_from_every_side() {
         }
     }
 }
+
+/// Look through a print that starts on the flat shoulder and ends in a slope.
+#[test]
+fn a_print_stays_on_its_floor_across_a_crease() {
+    use oxel_ground::{CELL, Contact, Ground, Underside};
+
+    let mut stage = Stage::new();
+    if let Ok(meter) = oxel_ground_render::Meter::start(&stage.gpu) {
+        stage.renderer.meter = meter;
+    }
+    let edge = CELL * 0.5;
+    stage.world = Domain::new_empty(move |[x, _]: [f64; 2]| Column {
+        height: -0.5 * (x - edge).max(0.),
+        soil: [0., 0., 0.4, 0.],
+        ..Default::default()
+    });
+    let middle = Location::new(edge, 0., 0.);
+    let [length, width] = [0.9, 0.9];
+    let block = Underside::block(length, width);
+    stage
+        .world
+        .step_with(1. / 60., middle, |ground: &mut dyn Ground, origin, dt| {
+            let [x, _, z] = middle.relative_to(origin);
+            ground.apply_shape(
+                Contact {
+                    wheel: Some(1),
+                    point: [x, ground.height(x, z) - 0.14, z],
+                    normal: [0., 1., 0.],
+                    forward: [0., 0., 1.],
+                    impulse: [0., -100. * dt, 0.],
+                    normal_load: 100.,
+                    pressure: 100. / (length * width),
+                    length,
+                    width,
+                    dt,
+                    ..Default::default()
+                },
+                &block,
+            );
+        });
+    stage.world.step_empty(1. / 60., middle);
+    let settings = Settings {
+        targets: true,
+        picture: Picture {
+            ground: oxel_ground_render::picture::Relief {
+                rough: 0.,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let camera = Orbit {
+        target: middle.translated([0.058, -0.138, 0.]),
+        yaw: PI / 2.,
+        range: 2.4,
+        pitch: 0.55,
+        ..close()
+    };
+    draw_settings(&mut stage, &camera, SIZE, settings, &mut ());
+    let mut worst = 0.0_f64;
+    let mut crossed = false;
+    let mut surface_ms = Vec::new();
+    for target_x in [-0.058, 0.058] {
+        for yaw in [PI / 2., -PI / 2., PI / 3., -PI / 3.] {
+            let look = Orbit {
+                yaw,
+                target: middle.translated([target_x, -0.138, 0.]),
+                ..camera
+            };
+            let (_, lens) = draw_settings(&mut stage, &look, SIZE, settings, &mut ());
+            if let Ok(spans) = stage.renderer.meter.read(&stage.gpu)
+                && let Some((_, ms)) = spans.iter().find(|(label, _)| *label == "Solid surfaces")
+            {
+                surface_ms.push(*ms);
+            }
+            let depth = read_depth(&stage.gpu, stage.renderer.targets().unwrap().depth);
+            let [eye_x, eye_y, _] = look.eye().relative_to(middle);
+            for offset in [-4, 0, 4] {
+                let [x, y] = [(SIZE[0] / 2).wrapping_add_signed(offset), SIZE[1] / 2];
+                let point =
+                    unproject_px(lens.inverse, x, y, depth[(y * SIZE[0] + x) as usize], SIZE);
+                let at = lens.anchor.translated(point.to_array());
+                let [hit_x, hit_y, _] = at.relative_to(middle);
+                if eye_y > 0. && hit_y < 0. && hit_x > 0. {
+                    // This ray meets the original flat bed before the edge
+                    // and the displaced floor after it.
+                    let at_level = eye_x + (hit_x - eye_x) * eye_y / (eye_y - hit_y);
+                    crossed |= at_level < -0.005;
+                }
+                let print = stage.world.imprints().relief(at);
+                assert!(print < -0.02, "missed the print at {at:?} ({print:.4} m)");
+                let expected = stage.world.sample(at).height + print;
+                let error = (at.local[1] - expected).abs();
+                let pixels = error / f64::from(lens.pixel_at(2.4)) * 1440. / f64::from(SIZE[1]);
+                worst = worst.max(pixels);
+                eprintln!(
+                    "target {target_x}, yaw {yaw:.3}, pixel {offset}: vertical error {error:.4} m ({pixels:.2} px)"
+                );
+            }
+        }
+    }
+    surface_ms.sort_by(f64::total_cmp);
+    if let Some(ms) = surface_ms.get(surface_ms.len() / 2) {
+        eprintln!(
+            "solid surfaces GPU median {ms:.4} ms over {} views",
+            surface_ms.len()
+        );
+    }
+    assert!(crossed, "the rays must cross the crease below the base bed");
+    assert!(worst <= 1., "crease depth error {worst:.2} px");
+}

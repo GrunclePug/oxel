@@ -5,6 +5,7 @@ struct Ground {
     view: vec3f,        // unit vector towards the eye
     range: f32,         // distance to the eye
     pixel: f32,         // width of one pixel projected on the surface
+    print_bed: bool,    // the eye can follow deep prints across mesh triangles
     spacing: f32,       // distance between simulated samples drawn here
     dx: vec3f,          // change of p to the next pixel right
     dy: vec3f,          // and to the next pixel down

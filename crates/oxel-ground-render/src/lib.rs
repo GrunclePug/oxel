@@ -2586,6 +2586,13 @@ impl Renderer {
         // write relief depth; bare rock and relief-free styles keep hardware per-sample depth.
         const RELIEF_DEPTH_REACH: f32 = 16.;
         let deep = self.prints.deep_tiles(eye);
+        ground.prepare_print_beds(
+            gpu,
+            &self.layouts.ground,
+            pieces,
+            lens.eye,
+            !deep.is_empty(),
+        );
         let reach = (s
             .settings
             .picture
