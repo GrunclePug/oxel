@@ -52,6 +52,9 @@ pub(crate) struct Entry {
     pub over: f64,
     pub cuts: OnceLock<Arc<Cuts>>,
     pub swim: Swim,
+    /// Of one that nothing moves: the cells that it fills up to an elevation in m, found
+    /// when it first stands in water.
+    pub tops: OnceLock<Vec<(crate::seat::Cell, f64)>>,
     /// Water that goes along with it, see [`Raft::drags`](crate::water::Raft).
     pub drags: Six,
     /// What the ground and other bodies bore in its last step, N and N m.
@@ -94,6 +97,7 @@ impl Entry {
             fall: [0.; 3],
             cuts: OnceLock::new(),
             swim: Swim::default(),
+            tops: OnceLock::new(),
             drags: [0.; 6],
             stands: [0.; 6],
             dig: None,
@@ -187,6 +191,9 @@ pub(crate) struct Yard {
     since: f64,
     /// Whether the water has to hear anew what is displaced.
     stirred: bool,
+    /// Tiles in which something displaces water that does not move by itself. It never sleeps
+    /// and never wakes, so no bubble names them.
+    walled: Vec<crate::seat::Cell>,
     /// How often a rod has moved.
     pub stirs: u64,
     /// Shared obstacle batch for the current tick's wheel contacts.
@@ -352,6 +359,8 @@ impl Yard {
             .get_mut(&entry.bubble)
             .expect("new home")
             .take_in(slot, &mut entry, body, asleep);
+        // The ground does not keep which of them are walls.
+        self.stirred |= !entry.swim.holds.is_empty();
         self.entries.put(slot, entry);
     }
 
@@ -389,6 +398,10 @@ impl Yard {
                 .world
                 .remove_body(body);
         }
+    }
+    /// What a body displaces, m in each cell.
+    pub fn displaced(&self, slot: Slot) -> Option<&[(crate::seat::Cell, f64)]> {
+        self.entries.get(slot).map(|e| &*e.swim.holds)
     }
     pub fn remove(&mut self, slot: Slot) -> bool {
         if self.entries.get(slot).is_none() {
@@ -676,6 +689,7 @@ impl Yard {
             return false;
         };
         entry.led = twist;
+        entry.tops = OnceLock::new();
         let world = &mut self
             .bubbles
             .get_mut(&entry.bubble)
@@ -1037,7 +1051,24 @@ pub(crate) fn system(
                     })
                     .collect(),
             );
+            let mut tops: Vec<_> = yard
+                .entries
+                .iter()
+                .filter(|(_, e)| e.led == Some([0.; 6]) && !e.swim.holds.is_empty())
+                .flat_map(|(_, e)| yard.bubbles[&e.bubble].tops(e, &land))
+                .copied()
+                .collect();
+            tops.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
+            tops.dedup_by_key(|top| top.0);
+            land.build(&tops);
+            yard.walled = (yard.entries.iter())
+                .filter(|(_, e)| e.led.is_some())
+                .flat_map(|(_, e)| e.swim.holds.iter().map(|(cell, _)| cell.map(|c| c >> 4)))
+                .collect();
+            yard.walled.sort_unstable();
+            yard.walled.dedup();
         }
+        held.extend_from_slice(&yard.walled);
         held.sort_unstable();
         held.dedup();
         land.hold(&held);

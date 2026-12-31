@@ -64,6 +64,10 @@ impl Volume {
         c.layer.soil = self.minerals.map(|v| v / AREA);
         c.env.water.cargo = self.cargo.map(|v| v / AREA);
         c.env.water.depth = self.water / AREA;
+        // The four columns are samples, and one that stands in a wall says nothing about the
+        // rest of its quarter. Beside the mean of the water it would be a heap of metres.
+        (c.env.displacement, c.env.previous_displacement) = (0., 0.);
+        c.env.displacement_level_m = None;
         c.env.pore_water = self.pore / AREA;
         c.env.soak = c.env.soak.min(c.env.pore_water);
         c.env.snow_depth = self.snow / AREA;

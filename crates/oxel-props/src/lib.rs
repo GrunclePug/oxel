@@ -670,7 +670,7 @@ impl Things {
             if !stays {
                 own.slot = None;
                 for slot in &raised.slots {
-                    bodies.remove(world, *slot);
+                    bodies.put_away(world, *slot);
                 }
             }
             stays
@@ -689,7 +689,7 @@ impl Things {
             if !alone || !bodies.rests(world, *slot) {
                 return true;
             }
-            bodies.remove(world, *slot);
+            bodies.put_away(world, *slot);
             own.slot = None;
             false
         });

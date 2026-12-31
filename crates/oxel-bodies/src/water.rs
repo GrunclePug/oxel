@@ -194,6 +194,8 @@ pub(crate) struct Basin {
     known: Vec<(u32, Cell)>,
     /// Those with waves in this step.
     waved: Vec<u32>,
+    /// Tiles beside some body whose water moves in wider cells for now.
+    pub afar: Vec<Cell>,
     /// The waves that pass in the middle of each block of cells that this step asked for.
     /// None where that is dry.
     passing: HashMap<Cell, Option<Wave>>,
@@ -224,6 +226,7 @@ impl Basin {
     /// Begin a step. `all` is what every body of the bubble displaces.
     pub fn begin<'a>(&mut self, all: impl Iterator<Item = &'a Swim> + Clone, waves: &Waves) {
         self.step += 1;
+        self.afar.clear();
         self.passing.clear();
         self.known.clear();
         for i in self.waved.drain(..) {
@@ -359,7 +362,22 @@ impl Basin {
         let first = [cell(low[0], 0) - more, cell(low[2], 1) - more];
         let last = [cell(high[0], 0) + more, cell(high[2], 1) + more];
         let tiles = |k: usize| (first[k] >> 4)..=(last[k] >> 4);
-        let wet = tiles(0).any(|x| tiles(1).any(|z| land.wet([x as i128, z as i128])));
+        let mut wet = false;
+        let mut afar = false;
+        for x in tiles(0).map(i128::from) {
+            for z in tiles(1).map(i128::from) {
+                wet |= land.wet([x, z]);
+                if land.wet_afar([x, z]) {
+                    afar = true;
+                    self.afar.push([x, z]);
+                }
+            }
+        }
+        if !wet && afar {
+            // It is still in the water, and keeps its place there until that is back in full
+            // detail. The lake would fall into the hole, and be thrown out of it later.
+            return None;
+        }
         if !wet {
             self.give(&swim.holds);
             *swim = Swim {
@@ -382,18 +400,20 @@ impl Basin {
                 )
             })
             .collect();
-        // The level of the open water around it.
+        // The level of the open water around it. Deep water counts for more: a film on a
+        // yard is no part of the lake that the wall before it stands in.
         let film = self.motion.water_film;
         let open = |s: &&Spot| s.held == 0. && s.pool.others == 0. && s.pool.depth > film;
         let around = spots.iter().map(|&i| &self.spots[i as usize]).filter(open);
-        let (sum, waves, count) = around.fold((0., 0., 0), |(sum, waves, n), s| {
+        let (sum, waves, all) = around.fold((0., 0., 0.), |(sum, waves, all), s| {
+            let depth = s.pool.depth;
             (
-                sum + s.pool.bed + s.pool.depth - s.passes.height,
-                waves + s.passes.height,
-                n + 1,
+                sum + depth * (s.pool.bed + depth - s.passes.height),
+                waves + depth * s.passes.height,
+                all + depth,
             )
         });
-        let [mean, passes] = [sum, waves].map(|sum| (count > 0).then(|| sum / f64::from(count)));
+        let [mean, passes] = [sum, waves].map(|sum| (all > 0.).then(|| sum / all));
         // A level that follows every wave of its own would pump energy into the body.
         // So it follows small ones hardly at all, and a flood within half a second.
         let level = match (swim.level, mean) {
@@ -647,6 +667,53 @@ impl Cuts {
         };
         self.ways[way].iter().map(place).collect()
     }
+}
+/// The cells that a body fills from the ground up, and the elevation of its top in each. It
+/// covers most of the cell, and what it leaves open under it is little of the water there.
+/// `level` is that of the water, and `bed` tells the ground under a cell, all from `origin`.
+pub(crate) fn tops(
+    places: &[Placed],
+    now: Motion,
+    origin: Location,
+    level: f64,
+    bed: impl Fn(Cell) -> f64,
+) -> Vec<(Cell, f64)> {
+    let mut over: BTreeMap<Cell, [f64; 3]> = BTreeMap::new();
+    for slice in places {
+        let low = now.at[1] + slice.low[1];
+        let long = (level - low).clamp(0., slice.tall);
+        if long <= 0. {
+            continue;
+        }
+        let at = add(now.at, slice.at(0.5 * long));
+        let part = |k: usize| at[2 * k] / CELL - 0.5;
+        let [i, j] = [0, 1].map(|k| part(k).floor());
+        let (a, b) = (part(0) - i, part(1) - j);
+        for (di, dj, share) in [
+            (0, 0, (1. - a) * (1. - b)),
+            (1, 0, a * (1. - b)),
+            (0, 1, (1. - a) * b),
+            (1, 1, a * b),
+        ] {
+            let cell = [
+                i as i128 + di + origin.cell[0],
+                j as i128 + dj + origin.cell[1],
+            ];
+            let area = share * slice.area / AREA;
+            let sum = over.entry(cell).or_default();
+            *sum = [
+                sum[0] + area,
+                sum[1] + area * low,
+                sum[2] + area * (low + slice.tall),
+            ];
+        }
+    }
+    over.into_iter()
+        .filter(|(_, [area, ..])| *area > 0.5)
+        .map(|(cell, [area, low, top])| (cell, low / area, top / area))
+        .filter(|&(cell, low, _)| low - bed(cell) < 0.25 * (level - bed(cell)))
+        .map(|(cell, _, top)| (cell, top))
+        .collect()
 }
 /// The axis that is closest to upright, and how close each is.
 pub(crate) fn upright(turn: Quat) -> (usize, Vec3) {

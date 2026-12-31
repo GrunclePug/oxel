@@ -569,6 +569,28 @@ impl Atlas {
         self.arrive_keys(ready, start)
     }
 
+    /// Read the tiles at once in which bodies displace water. A preview has only a mean for
+    /// the water, so it would show a trough beside every wall, and the solver would make a
+    /// wave of it. Bodies stay where somebody is, so this happens when a world opens.
+    pub(in crate::atlas) fn finish_floating(&mut self) {
+        let Some(store) = &self.store else { return };
+        if store.reads.active.is_empty() {
+            return;
+        }
+        let reads = |key: &Key| store.reads.active.get(key).is_some_and(Read::is_physical);
+        let floating = self.floats.cells().iter().map(|f| tile(f.cell));
+        let mut ready: Vec<_> = floating.filter(reads).collect();
+        ready.sort_unstable();
+        ready.dedup();
+        if ready.is_empty() {
+            return;
+        }
+        if let Err(error) = self.arrive_keys(ready, std::time::Instant::now()) {
+            let store = self.store.as_ref().expect("attached");
+            store.writer.state.lock().expect("store lock").fail(error);
+        }
+    }
+
     /// Synchronously install exact saved ground for the immediate placement
     /// ring around `at`. Called only outside the simulation step (e.g. Rescue,
     /// vehicle/person placement) so nothing spawns on a coarse preview.

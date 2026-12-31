@@ -264,6 +264,15 @@ impl Bodies {
         graph.edit(&self.ports.pieces).leave(body);
         true
     }
+    /// The same for one that nobody is near enough to see. The water that made room for it
+    /// comes back, so that it leaves no wave.
+    pub fn put_away(&self, world: &mut Domain, body: Slot) -> bool {
+        let yard = world.graph().look(&self.yard);
+        let holds = yard.displaced(body).map(<[_]>::to_vec);
+        drop(yard);
+        world.put_away(&holds.unwrap_or_default());
+        self.remove(world, body)
+    }
     /// Let the shape of a body decide what the ground does with it. It cuts in with
     /// its edges, sinks, heaps up soil ahead of it and leaves a furrow, where others
     /// stand on what is below them. For a spade, a stake, an anchor or the blade of a
