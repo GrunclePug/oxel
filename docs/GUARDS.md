@@ -971,3 +971,11 @@ These need the `dlss` feature. The first runs on any card, the others on one tha
 - `oxel-walker` → `limbs_sink_into_mud_and_snow_and_get_out_again` measures how deep the knees go into deep mud and snow, and that rock stops them. They used to lie on top of mud and got up clean, which `person_knees_get_muddy_after_kneeling` in `oxel-lab` weighs. `who_leans_on_a_wall_while_getting_up_stays_up` gives somebody who is just back on their boots the small push of a wall in each tick, which used to throw them down again each time, and a real blow, which still does.
 - `oxel-walker` → `whoever_a_current_sweeps_away_does_not_bob_up_and_down` counts falls in four currents that take people off their feet, and asks that they work their way out to the side when the player steers there. They stood up at once and fell again, two to three times a second. `person/current` in `oxel-validation` counts them too.
 - `oxel-walker` → `a_blow_and_the_resulting_slide_balance_the_ground_impulse` adds up impulse and moment from a shove until the legs take over, on the ground and with the hands and chest on a deck beside it. The deck used to bear nothing of what holds the hips up if any limb touched the ground. `a_deck_and_the_ground_share_what_holds_the_hips` does the sum for one limb on each. `thin_snow_over_mud_ends_where_the_snow_does` checks where a limb stops, `who_stands_up_low_or_rolls_in_haste_gets_up_too` turns the parameters to their ends, and `a_save_with_nonsense_about_getting_up_is_refused` spoils a save. `a_prediction_waits_for_the_host_to_finish_the_fall` also takes a picture of a fall after somebody was already up again in the prediction.
+
+# Cost of a simulation step
+
+Counts, never times. Each stands for work that a fast drive did more than once.
+
+| Crate | Test | What it holds |
+| --- | --- | --- |
+| oxel-ground | `a_footprint_asks_once_for_each_cell_that_a_hull_fills` | A hull fills a tile beside four others. The pressure on a vehicle looks up what bodies hold back 320 times, once for each cell and for each neighbour at the rim, not for each face. |
