@@ -215,6 +215,12 @@ struct Laid {
     /// Last revision state read for `bed`; skips re-probing ground whose corner state is unchanged.
     #[serde(skip)]
     bed_state: Option<crate::atlas::HeightState>,
+    /// Unpaved soil and snow thickness at `seen.position`, cached with `bed`, m.
+    #[serde(skip)]
+    loose_depth: f64,
+    /// Drawn `(bottom, top)` vertical extent from the piece centre, m.
+    #[serde(skip)]
+    span: Option<(f64, f64)>,
 }
 oxel_systems::params! {
     /// Budget for soil parcels kept in flight and resting on the ground.
@@ -569,12 +575,21 @@ impl Tail {
     }
 }
 
+/// Thickness of unpaved soil and snow available for a landed piece to bed into, m.
+fn loose_cover(map: &Atlas, p: Location) -> f64 {
+    map.read(p.cell, |c| {
+        (1. - c.asphalt).clamp(0., 1.) * (c.layer.depth() + c.env.snow_depth)
+    })
+}
+
 impl Laid {
     const LIES_S: f64 = 2.5;
     const SINKS_S: f64 = 1.5;
     /// Fall speed of a wet clod or a stone of 1 to 3 cm in water, and good
     /// enough for one that loses its footing.
     const DROPS_MPS: f64 = 1.;
+    /// Share of a piece's drawn lower span that embeds into loose soil or snow.
+    const EMBED_SHARE: f64 = 0.25;
     fn new(mut seen: Particle) -> Self {
         (seen.velocity, seen.angular_velocity) = ([0.; 3], [0.; 3]);
         // Neighbours that fell together do not go together.
@@ -584,30 +599,43 @@ impl Laid {
             left: Self::SINKS_S + Self::LIES_S * (0.5 + part),
             bed: f64::NAN,
             bed_state: None,
+            loose_depth: 0.,
+            span: None,
         }
     }
     fn lie(&mut self, map: &Atlas, dt: f64) {
-        let r = f64::from(self.seen.solid_radius);
         let before = self.left;
         self.left -= dt;
+        let fresh = self.span.is_none();
+        let (bottom, top) = *self.span.get_or_insert_with(|| {
+            crate::stone::vertical_span(self.seen.id, self.seen.solid_radius, self.seen.orientation)
+        });
         let p = &mut self.seen.position;
         let height = p.local[1];
         // Tyres, tools, weather and tracks may lower or shift the ground under it.
         // Skip re-probing when every bilinear corner's live/retired revision state is unchanged.
-        if self.bed.is_nan() {
+        if self.bed.is_nan() || fresh {
             self.bed = map.height(*p);
+            self.loose_depth = loose_cover(map, *p);
             self.bed_state = map.height_state(*p);
         } else if (before * 8.).floor() != (self.left * 8.).floor() {
             let state = map.height_state(*p);
             if state.is_none() || self.bed_state != state {
                 self.bed = map.height(*p);
+                self.loose_depth = loose_cover(map, *p);
                 self.bed_state = state;
             }
         }
-        let over = (p.local[1] - self.bed - r).max(0.);
-        p.local[1] -= over.min(Self::DROPS_MPS * dt);
-        if self.left < Self::SINKS_S {
-            p.local[1] -= 2. * r * dt / Self::SINKS_S;
+        let embed = (Self::EMBED_SHARE * bottom).min(self.loose_depth);
+        let target = self.bed + bottom - embed;
+        if self.left >= Self::SINKS_S {
+            let step = Self::DROPS_MPS * dt;
+            p.local[1] += (target - p.local[1]).clamp(-step, step);
+        } else {
+            let over = (p.local[1] - target).max(0.);
+            p.local[1] -= over.min(Self::DROPS_MPS * dt);
+            let span = (bottom + top).max(2. * f64::from(self.seen.solid_radius));
+            p.local[1] -= span * dt / Self::SINKS_S;
         }
         self.seen.pace = [0., ((p.local[1] - height) / dt) as f32, 0.];
     }

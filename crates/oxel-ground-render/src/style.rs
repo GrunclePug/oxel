@@ -228,6 +228,7 @@ impl Style {
             Cow::Borrowed(&*self.depths),
             Cow::Borrowed(&*self.finish),
             wgsl!("depths.wgsl"),
+            Cow::Owned(oxel_ground::stone::wgsl()),
             wgsl!("bodies.wgsl"),
             wgsl!("thrown.wgsl"),
             wgsl!("flames.wgsl"),

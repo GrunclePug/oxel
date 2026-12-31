@@ -1071,8 +1071,154 @@ fn what_lies_on_snow_lies_on_its_surface() {
     for _ in 0..60 {
         lump.lie(&w.bed.map, DT);
     }
+    let (bottom, _) =
+        crate::stone::vertical_span(lump.seen.id, lump.seen.solid_radius, lump.seen.orientation);
+    let expected = bottom * (1. - Laid::EMBED_SHARE);
     let over = lump.seen.position.local[1] - top;
-    assert!((over - 0.01).abs() < 1e-3, "{over} m above the snow");
+    assert!(
+        (over - expected).abs() < 1e-3,
+        "{over} m above the snow (expected {expected})"
+    );
+}
+
+#[test]
+fn landed_stones_rest_on_their_drawn_bottom_without_hovering() {
+    use glam::{EulerRot, Quat};
+    let hard = Domain::on_test_bed(crate::TestBed {
+        material: crate::Material::Asphalt,
+        depth: 0.,
+        ..Default::default()
+    });
+    let loose = Domain::on_test_bed(crate::TestBed {
+        material: crate::Material::Gravel,
+        depth: 0.2,
+        ..Default::default()
+    });
+    let thin = Domain::on_test_bed(crate::TestBed {
+        material: crate::Material::Gravel,
+        depth: 0.001,
+        ..Default::default()
+    });
+    let turns = [
+        [0., 0., 0., 1.],
+        Quat::from_rotation_x(std::f32::consts::FRAC_PI_4)
+            .to_array()
+            .map(f64::from),
+        Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)
+            .to_array()
+            .map(f64::from),
+        Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)
+            .to_array()
+            .map(f64::from),
+        Quat::from_euler(EulerRot::XYZ, 0.9, -0.7, 1.4)
+            .to_array()
+            .map(f64::from),
+        Quat::from_rotation_z(std::f32::consts::PI)
+            .to_array()
+            .map(f64::from),
+    ];
+    let sizes = [0.03_f32, 0.005, 0.015, 0.05];
+    let ids = [137_u32, 0, 1, 7, 42];
+    let mut max_hard_gap = f64::NEG_INFINITY;
+    let mut max_loose_gap = f64::NEG_INFINITY;
+    for &radius in &sizes {
+        for &id in &ids {
+            for &orientation in &turns {
+                let (bottom, _) = crate::stone::vertical_span(id, radius, orientation);
+                let mut at_hard = hard.bed.origin.translated([3., 0., 3.]);
+                let bed_hard = hard.bed.map.height(at_hard);
+                at_hard.local[1] = bed_hard + f64::from(radius);
+                let mut on_hard = Laid::new(Particle {
+                    id,
+                    position: at_hard,
+                    orientation,
+                    solid_radius: radius,
+                    solid_count: 1.,
+                    ..Default::default()
+                });
+                let mut at_loose = loose.bed.origin.translated([3., 0., 3.]);
+                let bed_loose = loose.bed.map.height(at_loose);
+                at_loose.local[1] = bed_loose + f64::from(radius);
+                let mut on_loose = Laid::new(Particle {
+                    id,
+                    position: at_loose,
+                    orientation,
+                    solid_radius: radius,
+                    solid_count: 1.,
+                    ..Default::default()
+                });
+                for _ in 0..30 {
+                    on_hard.lie(&hard.bed.map, DT);
+                    on_loose.lie(&loose.bed.map, DT);
+                }
+                let gap_hard = crate::stone::lowest_corner_y(
+                    on_hard.seen.position.local[1],
+                    id,
+                    radius,
+                    orientation,
+                ) - bed_hard;
+                let gap_loose = crate::stone::lowest_corner_y(
+                    on_loose.seen.position.local[1],
+                    id,
+                    radius,
+                    orientation,
+                ) - bed_loose;
+                max_hard_gap = max_hard_gap.max(gap_hard);
+                max_loose_gap = max_loose_gap.max(gap_loose);
+                assert!(
+                    gap_hard.abs() < 1e-4,
+                    "stone id={id} r={radius} hovered {:.2} mm over flat hard ground (bottom={:.2} mm)",
+                    gap_hard * 1e3,
+                    bottom * 1e3,
+                );
+                assert!(
+                    (-0.4 * bottom..=-0.1 * bottom).contains(&gap_loose),
+                    "stone id={id} r={radius} sat {:.2} mm relative to flat loose gravel (bottom={:.2} mm)",
+                    gap_loose * 1e3,
+                    bottom * 1e3,
+                );
+            }
+        }
+    }
+    // Thin loose cover must clamp embedding so the stone never sinks below the loose layer.
+    let (thin_bottom, _) = crate::stone::vertical_span(7, 0.03, turns[0]);
+    let mut at_thin = thin.bed.origin.translated([3., 0., 3.]);
+    let bed_thin = thin.bed.map.height(at_thin);
+    at_thin.local[1] = bed_thin + 0.03;
+    let mut on_thin = Laid::new(Particle {
+        id: 7,
+        position: at_thin,
+        orientation: turns[0],
+        solid_radius: 0.03,
+        solid_count: 1.,
+        ..Default::default()
+    });
+    for _ in 0..30 {
+        on_thin.lie(&thin.bed.map, DT);
+    }
+    let gap_thin =
+        crate::stone::lowest_corner_y(on_thin.seen.position.local[1], 7, 0.03, turns[0]) - bed_thin;
+    assert!(
+        (gap_thin + 0.001).abs() < 1e-4 && thin_bottom * 0.25 > 0.001,
+        "thin loose cover embed {:.3} mm should clamp to -1.000 mm",
+        gap_thin * 1e3,
+    );
+    // Round-tripping through serde skips cached bed/span fields; reloading must keep loose embed.
+    let saved = postcard::to_allocvec(&on_thin).unwrap();
+    let mut loaded: Laid = postcard::from_bytes(&saved).unwrap();
+    loaded.lie(&thin.bed.map, DT);
+    let gap_loaded =
+        crate::stone::lowest_corner_y(loaded.seen.position.local[1], 7, 0.03, turns[0]) - bed_thin;
+    assert!(
+        (gap_loaded - gap_thin).abs() < 1e-6,
+        "reloaded stone shifted by {:.3} mm",
+        (gap_loaded - gap_thin) * 1e3,
+    );
+    eprintln!(
+        "landed stones: max hard gap {:.3} mm, max loose gap {:.3} mm",
+        max_hard_gap * 1e3,
+        max_loose_gap * 1e3,
+    );
 }
 
 #[test]
