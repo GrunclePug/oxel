@@ -41,6 +41,14 @@ fn walled(path: &Path) -> io::Result<Domain> {
     Ok(w)
 }
 
+/// What a system of bodies does with the ground.
+fn on<R>(mut w: Domain, act: impl FnOnce(&mut crate::Land) -> R) -> (Domain, R) {
+    let mut land = crate::Land(w.bed);
+    let answer = act(&mut land);
+    w.bed = land.0;
+    (w, answer)
+}
+
 /// Highest and lowest surface in tile A, m.
 fn surface(map: &Atlas) -> [f64; 2] {
     let heads = map.patches[map.ids[&A]].data.iter().map(|c| c.env.head());
@@ -118,6 +126,67 @@ fn a_world_opens_with_the_water_level_at_its_walls() -> io::Result<()> {
     Ok(())
 }
 
+/// A quay is laid piece by piece while somebody comes nearer. The first piece in a tile took all
+/// that was displaced there for its own, so the lake fell into the places of the others, and
+/// they threw it out again.
+#[test]
+fn a_saved_wall_keeps_its_place_until_all_of_it_has_come() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("quay");
+    drop(walled(&path)?);
+    let mut w = lake();
+    w.open_store(&path, 1, 42, 1)?;
+    visit(&mut w.bed.map, A);
+    let slot = w.bed.map.ids[&A];
+    let cells: Vec<_> = {
+        let t = &w.bed.map.patches[slot];
+        (0..4 * SIDE).map(|i| t.point(i).cell).collect()
+    };
+    let depths = |w: &Domain| {
+        let t = &w.bed.map.patches[w.bed.map.ids[&A]];
+        [0, SIDE, 2 * SIDE, 3 * SIDE].map(|i| t.data[i].env.displacement)
+    };
+    let kept = |land: &crate::Land| [0, SIDE, 2 * SIDE, 3 * SIDE].map(|i| land.leftover(cells[i]));
+    let (w, left) = on(w, |land| kept(land));
+    assert_eq!(left, [DEEP, DEEP, DEEP, 0.]);
+    let wall = |rows: &[f64]| -> Vec<Afloat> {
+        let row = |(k, depth): (usize, &f64)| {
+            let place = |&cell: &Key| Afloat {
+                cell,
+                depth: *depth,
+                level: 0.,
+            };
+            cells[k * SIDE..][..SIDE].iter().map(place).collect()
+        };
+        let mut all: Vec<_> = rows.iter().enumerate().flat_map::<Vec<_>, _>(row).collect();
+        all.sort_unstable_by_key(|f| f.cell);
+        all
+    };
+    // One piece comes, and half of the next one.
+    let (mut w, left) = on(w, |land| {
+        land.float(wall(&[DEEP, 0.5 * DEEP]));
+        kept(land)
+    });
+    assert_eq!(left, [0., 0.5 * DEEP, DEEP, 0.]);
+    for tick in 0..30 {
+        assert_eq!(depths(&w), [DEEP, DEEP, DEEP, 0.], "tick {tick}");
+        w.step_empty(1. / 60., at(A));
+    }
+    let [high, low] = surface(&w.bed.map);
+    assert!(high.abs().max(low.abs()) < 1e-6, "{low} to {high} m");
+    // The rest comes.
+    let (w, left) = on(w, |land| {
+        land.float(wall(&[DEEP; 3]));
+        kept(land)
+    });
+    assert_eq!(depths(&w), [DEEP, DEEP, DEEP, 0.]);
+    assert_eq!(left, [0.; 4]);
+    // They go, and nothing holds the water back any more.
+    let (w, ()) = on(w, |land| land.float(Vec::new()));
+    assert_eq!(depths(&w), [0.; 4]);
+    Ok(())
+}
+
 /// A boat gets its place after its world has opened, and the tile around it wakes only then.
 /// Until time goes on, that one is read in full as well.
 #[test]
@@ -185,5 +254,55 @@ fn an_older_record_with_water_may_have_a_wall_in_it() -> io::Result<()> {
     let mut old = new.clone();
     assert!(old.remove(&far::HELD).is_some());
     assert!(stands(old)? && !stands(new)?);
+    Ok(())
+}
+
+/// The bed of a quarter may have settled since it was made, and what stood in a film on it is
+/// still displaced there. A preview left the first out of the level at the wall, and forgot the
+/// second.
+#[test]
+fn a_preview_knows_what_stands_in_a_film_and_on_a_settled_bed() -> io::Result<()> {
+    let site = lake().bed.map.site.clone();
+    let film = 0.25 * crate::dynamics::STRIKES;
+    for (deep, sinks) in [(film, 0.), (1.5, 0.25)] {
+        let mut patch = Patch::new(A, &site, 0);
+        for (i, c) in patch.data.iter_mut().enumerate() {
+            c.layer.bed -= sinks;
+            c.sync();
+            let e = &mut c.env;
+            // A wall stands in half of each quarter.
+            let held = if i % 2 == 0 { deep } else { 0. };
+            e.water.depth = deep - held;
+            (e.displacement, e.displacement_level_m) =
+                (held, (held > 0.).then_some(e.water.bed + deep));
+        }
+        let archive = Archive::exact(&mut patch);
+        let tile = Tile {
+            archive: Some(archive),
+            page: Default::default(),
+            reliefs: Default::default(),
+            fine: None,
+            prints: None,
+        };
+        let base = bands::Original::new(&site.tile(A));
+        let mut bands = bands::encode(&base, &tile)?;
+        bands.retain(|b, _| b.step >= 8);
+        let far = far::Far::read(&site, A, bands)?;
+        let seen = far.preview(&site, A);
+        for c in seen.exact.as_ref().expect("all columns").data.iter() {
+            let e = &c.env;
+            let level = e.displacement_level_m.expect("something stands there");
+            assert!(
+                (e.displacement - 0.5 * deep).abs() < 1e-9,
+                "{} m of {deep}",
+                e.displacement
+            );
+            assert!(
+                (e.head() - level).abs() < 1e-9,
+                "{} m against {level} m",
+                e.head()
+            );
+        }
+    }
     Ok(())
 }

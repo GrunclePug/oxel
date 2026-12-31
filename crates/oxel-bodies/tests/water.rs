@@ -853,12 +853,131 @@ fn a_block_gives_back_no_more_than_it_took() {
     let risen = spilt(&pool).1;
     assert!(risen > 0.1, "the lake stands at {risen} m");
     assert!(bodies.put_away(&mut pool, block));
+    // What a wave had left on top of it comes back in the next tick.
+    pool.step_empty(TICK, Location::ZERO);
     let left = -pool.diagnostics().edit_water_m3;
     assert!(
-        took > 1.5 && left > -1e-9,
+        took > 1.5 && left.abs() < 1e-9,
         "took {took} m³, {left} m³ of it are gone"
     );
-    assert!(left < 0.05 * took, "{left} m³ of {took} m³ never came back");
+}
+
+/// A crate falls into the water and pushes it aside. When the world puts it away, that water is
+/// all still there, and closes over its place. The world made as much again.
+#[test]
+fn what_came_into_the_water_by_itself_gives_none_back() {
+    let mut pool = tank(false);
+    let bodies = Bodies::join(&mut pool);
+    let crate_ = Solid::of([Part::new(Shape::cuboid([0.3; 3]), 500.)]);
+    let one = bodies.add(
+        &mut pool,
+        crate_,
+        Pose::at(Location::new(0., DEEP + 0.8, 0.)),
+    );
+    for _ in 0..60 * 8 {
+        pool.step_empty(TICK, Location::ZERO);
+    }
+    let floats = height(&bodies, &pool, one) - DEEP;
+    assert!(floats.abs() < 0.1, "it is {floats} m off the water");
+    let full = |pool: &Domain| -> f64 {
+        let cells = (-19..19).flat_map(|i| (-19..19).map(move |j| [i, j]));
+        let depths = cells.map(|cell| pool.physics_cell(cell).env.water.depth);
+        depths.sum::<f64>() * oxel_ground::CELL.powi(2)
+    };
+    let (had, went) = (full(&pool), pool.diagnostics().edit_water_m3);
+    assert!(went.abs() < 1e-9, "{went} m³ made room for it");
+    assert!(bodies.put_away(&mut pool, one));
+    let came = pool.diagnostics().edit_water_m3 - went;
+    let more = full(&pool) - had;
+    assert!(
+        came.abs() < 1e-9 && more.abs() < 1e-9,
+        "{came} m³ came, {more} m³ are there"
+    );
+}
+
+/// Dry land, with a ditch through it that a wall of 8 m stands across. All its corners stay
+/// dry. Behind a step of `head` m the ditch is full.
+fn ditch(head: f64) -> (Domain, Bodies, Slot) {
+    let ground = move |[x, z]: [f64; 2]| {
+        let height = if z.abs() < 0.7 { -0.5 } else { 0.6 };
+        Column {
+            height,
+            hardness: 1.,
+            joints: 0.,
+            water_level: Some(if x < -2.6 { height.max(head) } else { height }),
+            ..Column::default()
+        }
+    };
+    let mut land = Domain::new_box(ground, [[-6., -4.5], [6., 4.5]]);
+    let bodies = Bodies::join(&mut land);
+    let wall = Solid::of([Part::new(Shape::cuboid([0.35, 1., 4.]), 2400.)]);
+    let wall = bodies.lay(&mut land, wall, Pose::at(Location::new(0., 0.2, 0.)), true);
+    (land, bodies, wall)
+}
+
+/// Water that rose later reached a long wall between its corners, and ran on through it.
+#[test]
+fn a_ditch_that_fills_later_stops_at_the_wall_across_it() {
+    let (mut land, ..) = ditch(0.4);
+    let (mut before, mut behind) = (0_f64, 0_f64);
+    for _ in 0..60 * 8 {
+        land.step_empty(TICK, Location::ZERO);
+        before = before.max(land.sample(Location::new(-0.65, 0., 0.07)).water);
+        behind = behind.max(land.sample(Location::new(0.9, 0., 0.07)).water);
+    }
+    assert!(before > 0.2, "{before} m of water came to the wall");
+    assert!(
+        behind < 0.01,
+        "{behind} m went through the wall, of {before} m"
+    );
+    // It notices the first of it when that is already under its edge.
+    let room = land.diagnostics().edit_water_m3;
+    assert!(
+        room.abs() < 2e-3,
+        "{room} m³ made room for a wall that was there first"
+    );
+}
+
+/// Waves run along a shore, and a wall stands dry beside it in the same tile. When everybody
+/// goes, wider cells do for that water. The wall had them refined to see whether it is still
+/// dry, let go, and began again.
+#[test]
+fn a_dry_wall_lets_its_tiles_rest() {
+    let ground = |[x, _]: [f64; 2]| Column {
+        height: if x > 1. { 0.6 } else { -1.2 },
+        hardness: 1.,
+        joints: 0.,
+        water_level: Some(if x < -20. { 0.3 } else { 0. }),
+        ..Column::default()
+    };
+    let mut land = Domain::new_empty(ground);
+    let bodies = Bodies::join(&mut land);
+    let wall = Solid::of([Part::new(Shape::cuboid([0.2, 0.5, 0.3]), 2400.)]);
+    let at = Pose::at(Location::new(1.6, 1., 0.9));
+    bodies.lay(&mut land, wall, at, true);
+    let here = Location::new(0.6, 0., 0.9);
+    for _ in 0..30 {
+        land.step_empty(TICK, here);
+    }
+    // Whether its tile is there in full detail. From far away a still one is not there at all.
+    let pitch = |land: &Domain| land.contact_patch(here).map(|(_, pitch, _)| pitch);
+    assert_eq!(pitch(&land), Some(oxel_ground::CELL));
+    let (mut fine, mut wide) = (0, 0);
+    for tick in 0..60 * 8 {
+        land.step_empty(TICK, Location::new(-26., 0., 0.));
+        if tick >= 60 {
+            match pitch(&land) {
+                Some(pitch) if pitch == oxel_ground::CELL => fine += 1,
+                Some(_) => wide += 1,
+                None => {}
+            }
+        }
+    }
+    assert!(wide > 60, "its tile had moving water in {wide} ticks");
+    assert_eq!(
+        fine, 0,
+        "ticks in which the wall held its tile in fine cells"
+    );
 }
 
 /// Something ran into a block of the quay. It is awake for that, but it stands as firm as

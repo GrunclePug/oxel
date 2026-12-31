@@ -4,7 +4,7 @@
 mod fleet;
 use crate::{
     CELL, Location,
-    atlas::{Atlas, Key, KeyMap, add},
+    atlas::{Atlas, Key, KeyMap, add, tile},
 };
 pub(crate) use fleet::{Fleet, check_contact};
 use oxel_systems::{ground::Reaction, math::cross};
@@ -142,6 +142,52 @@ impl Floats {
             }
         }
         all
+    }
+}
+/// What a saved world says is displaced by bodies that are still to come. The water stays out
+/// of their places until then.
+#[derive(Clone, Default)]
+pub(crate) struct Kept(KeyMap<Afloat>);
+impl Kept {
+    /// What floats in a cell, and what is kept there. No vehicle holds that back.
+    pub fn with(&self, floats: &Floats, cell: Key) -> Option<Afloat> {
+        match (floats.at(cell), self.0.get(&cell)) {
+            (Some(a), Some(b)) => {
+                let depth = a.depth + b.depth;
+                let level = a.level + (b.level - a.level) * b.depth / depth;
+                Some(Afloat { cell, depth, level })
+            }
+            (one, other) => one.or(other.copied()),
+        }
+    }
+    /// How much of a cell is kept, m.
+    pub fn at(&self, cell: Key) -> f64 {
+        self.0.get(&cell).map_or(0., |f| f.depth)
+    }
+    /// The same in some tiles alone.
+    pub fn within(&self, holds: impl Fn(Key) -> bool) -> Self {
+        let some = self.0.iter().filter(|(cell, _)| holds(tile(**cell)));
+        Self(some.map(|(cell, f)| (*cell, *f)).collect())
+    }
+    pub fn keep(&mut self, place: Afloat) {
+        self.0.insert(place.cell, place);
+    }
+    /// Nobody will come for what is left in a tile.
+    pub fn forsake(&mut self, key: Key) {
+        self.0.retain(|cell, _| tile(*cell) != key);
+    }
+    /// A body has come that displaces so much of a cell, in m. The answer is how much of that
+    /// was kept for it.
+    pub fn claim(&mut self, cell: Key, depth: f64) -> f64 {
+        let Some(kept) = self.0.get_mut(&cell) else {
+            return 0.;
+        };
+        let claimed = depth.min(kept.depth);
+        kept.depth = rest(kept.depth, claimed);
+        if kept.depth == 0. {
+            self.0.remove(&cell);
+        }
+        claimed
     }
 }
 /// Who drives through the water, by the number of the first wheel, and where. What a cell

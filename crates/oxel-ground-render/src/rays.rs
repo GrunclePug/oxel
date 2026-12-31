@@ -131,6 +131,8 @@ pub(crate) struct Triangles<'a> {
     pub part: u32,
     pub kept: u32,
     pub format: u32,
+    /// How many times as tall as its shape a trunk is whose corners are in their place already.
+    pub tall: f32,
 }
 
 struct Expand {
@@ -230,6 +232,7 @@ impl Casters {
             part: 0,
             kept: count,
             format: 0,
+            tall: 1.,
         };
         self.mesh_caster(gpu, label, corners, triangles, Build::Still)
     }
@@ -253,6 +256,7 @@ impl Casters {
                 part: 0,
                 kept: count,
                 format: 1,
+                tall: 1.,
             },
             Build::Still,
         )
@@ -328,6 +332,7 @@ impl Casters {
                 72 => 3,
                 _ => 0,
             },
+            tall: 1.,
         };
         let build = if moving { Build::Moving } else { Build::Still };
         self.coloured_caster(gpu, "Opaque parts", corners, triangles, build, paint)
@@ -361,6 +366,7 @@ impl Casters {
             part,
             kept,
             format,
+            tall,
         } = triangles;
         let device = &gpu.device;
         // The indirect path sees both windings without duplicating triangles.
@@ -389,9 +395,11 @@ impl Casters {
                 corners.stride as u32 / 4
             };
             // Selection ends in a runtime array, so even a shape without
-            // texture colours supplies one (absent) entry.
+            // texture colours supplies one (absent) entry. Crowds have none, and say there
+            // how tall they are.
+            let last = if format == 4 { tall.to_bits() } else { 0 };
             let selection = [
-                first, count, corner, part, 0, sides, material, format, stride, 0,
+                first, count, corner, part, 0, sides, material, format, stride, last,
             ];
             let mut swatches;
             let words = if let Some(palette) = body.filter(|p| !p.is_empty()) {
