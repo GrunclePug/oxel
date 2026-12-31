@@ -504,6 +504,7 @@ impl Person {
         let old = std::mem::replace(self, Self::new(at, yaw));
         (self.build, self.manner, self.habit) = (old.build, old.manner, old.habit);
         self.gravity = old.gravity;
+        self.stature = old.stature;
         (self.wind, self.air) = (old.wind, old.air);
         self.decks = old.decks;
         self.prints = old.prints;
@@ -538,6 +539,26 @@ impl Person {
         }
         self.body_entry = Breaks::dry();
     }
+
+    /// Release a rider at the displayed pelvis and boots. Use world axes,
+    /// with linear velocity at the pelvis in m/s and angular velocity in rad/s.
+    pub fn release_pose(&mut self, pose: &crate::skeleton::Pose, velocity: Vec3, spin: Vec3) {
+        use crate::skeleton::Joint;
+        let root = pose.joints[Joint::Pelvis as usize];
+        let [x, _, z] = rotate(root.turn, Z);
+        let yaw = if x.hypot(z) > 1e-6 {
+            x.atan2(z)
+        } else {
+            self.yaw
+        };
+        self.release(pose.place.translated(root.at), yaw, velocity, root.turn, spin);
+        for (foot, joint) in self.feet.iter_mut().zip([Joint::FootL, Joint::FootR]) {
+            let boot = pose.joints[joint as usize];
+            let sole = rotate(boot.turn, [0., -ANKLE, BEHIND]);
+            foot.at = add(sub(boot.at, root.at), sole);
+        }
+    }
+
     /// The hands go to what they hold, and back.
     pub(crate) fn grasp(&mut self, dt: f64, ahead: f64) {
         let mut hands = self.hands;
@@ -792,6 +813,34 @@ pub(crate) fn tips_toward(pitch: f64) -> f64 {
 mod tests {
     use super::*;
     use oxel_ground::{Column, Domain};
+
+    #[test]
+    fn a_rider_leaves_the_saddle_at_the_pelvis_with_its_velocity() {
+        use crate::skeleton::Joint;
+        let mut rider = Person::new(Location::new(10., 4., -30.), 1.2);
+        rider.stature.height = 1.92;
+        let mut pose = rider.shown().pose();
+        let offset = [1., 3., -0.4];
+        pose.place = pose.place.translated(offset);
+        for j in &mut pose.joints {
+            j.at = sub(j.at, offset);
+        }
+        let root = pose.joints[Joint::Pelvis as usize];
+        let at = pose.place.translated(root.at);
+        let (velocity, spin) = ([8., 2., -6.], [1., -2., 3.]);
+        rider.release_pose(&pose, velocity, spin);
+        assert_eq!(rider.hips(), at);
+        assert_eq!(rider.stature.height, 1.92);
+        assert_eq!(rider.velocity(), velocity);
+        assert_eq!(rider.tumbles(), Some((root.turn, spin)));
+        assert!(rider.lies() && !rider.grounded());
+        assert_eq!(rider.books().falls, 1);
+        for (foot, j) in rider.soles().iter().zip([Joint::FootL, Joint::FootR]) {
+            let boot = pose.joints[j as usize];
+            let tip = add(boot.at, rotate(boot.turn, [0., -ANKLE, BEHIND]));
+            assert!(norm(foot.at.relative_to(pose.place.translated(tip))) < 1e-8);
+        }
+    }
 
     #[test]
     fn release_starts_with_trailing_feet_and_the_given_tilt() {
