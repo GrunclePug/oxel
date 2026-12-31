@@ -208,6 +208,7 @@ impl Style {
             wgsl!("afar.wgsl"),
             wgsl!("billows.wgsl"),
             wgsl!("centre.wgsl"),
+            wgsl!("samples.wgsl"),
             wgsl!("resolve.wgsl"),
             wgsl!("marks.wgsl"),
             // Without rays nobody runs it, but a look that it cannot use is refused at once.

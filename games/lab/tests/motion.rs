@@ -79,7 +79,7 @@ fn every_surface_has_motion_and_a_picture_test() {
             "a_broken_sign_plate",
         ),
         (
-            "coat",
+            "coat coat_glass",
             "coat_gbuffer coat_film coat_motion",
             coat,
             "snow_reprojects",
@@ -128,13 +128,14 @@ fn every_surface_has_motion_and_a_picture_test() {
         murk_above_fs murk_below_fs murk_chart_fs murk_lay_fs murk_lit_above_fs murk_lit_below_fs murk_pool_fs
         murk_shafts_fs net_fs resolve_fs roof_fs shelter_fs shelter_resolve_fs shelter_soft_1 shelter_soft_2
         shelter_soft_4 swash_fs track_fs
-        bubble_fs fall_fs haze_fs thrown_fs veil_fs veil_over_fs".split_whitespace(){
+        bubble_fs cloud_brush_fs fall_fs haze_fs thrown_fs veil_fs veil_over_fs".split_whitespace(){
         names.remove(name);
     }
     // Pictures of the sky, shore and nearby grass that only mirrors read. They have no
     // pixels of the scene. Distant trees blend sheets thinner than a pixel
     // over the sky and keep its motion.
-    for name in "bank_fs floor_reflected_fs mirror_filter_fs mirror_sky_fs crowd_distant_fs"
+    for name in "bank_fs floor_reflected_fs mirror_filter_fs mirror_sky_fs crowd_distant_fs
+        wet_half_depth_fs wet_half_fs"
         .split_whitespace()
     {
         names.remove(name);

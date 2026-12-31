@@ -114,6 +114,7 @@ impl Shelter {
             &[
                 &Style::natural().prelude(true),
                 include_str!("../shaders/centre.wgsl"),
+                include_str!("../shaders/samples.wgsl"),
                 include_str!("../shaders/shelter.wgsl"),
             ],
         );

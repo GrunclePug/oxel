@@ -3343,6 +3343,8 @@ impl Renderer {
                 p.set_pipeline(&look.water);
                 p.set_bind_group(1, water_view, &[]);
                 ground.draw_wet(&mut p, &spills);
+                // What flies in front of it reads the plain picture again.
+                p.set_bind_group(1, &screen.opaque.group, &[]);
             }
             if let Some(planet) = look.globe.get() {
                 self.planet.over(&mut p, planet);
