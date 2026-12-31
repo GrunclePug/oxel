@@ -3,20 +3,20 @@
 In the lab search for `driving help`. The choice travels with the player across
 vehicles. A scene can override it like any other player setting. Reset to
 `by device` for full with keys and some with the pad. Games send the resolved
-choice on `Controls` each tick. Existing callers get full.
+choice on `Controls` each tick. Existing callers get full. The motorcycle has one rider across all inputs.
 
 * **Off** gives direct pedals and steering. No brake modulation, brake on a
   spinning half-shaft, throttle or clutch trimming, speed steering or correction
   into a slide. The gearbox, differential locks, steering rate and travel still
-  apply. A bike still has a rider who balances, walks and steers by leaning.
+  apply.
 * **Some** adds the systems fitted below. No system turns the wheel for you.
 * **Full** also permits the driver to meter power over loose ground in the
-  buggy, six-wheeler and rally car, countersteer in the rally car and manage
-  throttle and clutch on the bike. The individual build settings still apply.
+  buggy, six-wheeler and rally car and countersteer in the rally car.
+  The individual build settings still apply.
 
 Hold B (A and B together on the pad) for the rear brake. Or floor the throttle,
-lift and floor it again within 0.4 seconds. Either gives direct control until
-released. Space or A alone is the ordinary service brake.
+lift and floor it again within 0.4 seconds. On four or more wheels either
+gives direct control until released. Space or A alone is the ordinary service brake.
 
 ## Steering the motorcycle
 
@@ -31,7 +31,18 @@ they asked for, so they do not plant a boot to undo it. In the air the
 hands line up the front tyre for landing. Moving the torso exchanges
 angular momentum with the machine until the wheels take load again.
 
-With full help the rider also eases out the clutch when the rear wheel
+The same rider works the clutch and throttle on keys and pad, even on a
+second full press. B controls the rear brake. The bike has ABS as on the
+[2024 Ténéré 700](https://cdn2.yamaha-motor.eu/prod/product-assets/2024/XTZ700/Factsheets/2024-XTZ700_en.pdf).
+Its 204 kg wet mass, 689 cm³ twin, 54 kW at 9,000 rpm and suspension travel
+follow the [manufacturer's data](https://cdn2.yamaha-motor.eu/prod/product-assets/2021/XTZ700/Factsheets/2021-XTZ700_en-GB.pdf).
+The [service manual](https://www.orbsurfer.com/pdfs/Yamaha%20Tenere700_2020-sm.pdf#page=28)
+gives both reductions and all six ratios. Compare the start with the
+[5.1 s run to 100 km/h](https://www.insella.it/prova/yamaha-tenere-700-2019).
+The [rear-wheel dynamometer trace](https://www.cycleworld.com/bikes/yamaha-tenere-700-dyno-test-2023/)
+includes driveline loss. Torque in the engine model is at the crank.
+
+The rider eases out the clutch when the rear wheel
 has to spin up the engine. As the bike slows, weight leaves the rear
 wheel and the rider can let the clutch transmit less torque. The
 [Motorcycle Operator Manual](https://msf-usa.org/wp-content/uploads/2023/02/motorcycle-operator-manual.pdf#page=12)
@@ -61,16 +72,37 @@ lean and lifts the heel further. Each part of the sole that bears
 weight presses its own tread into soft ground. If it slides, the
 friction work limits how much loose material it can push ahead.
 
+When the front wheel approaches a step or an exposed rock, the rider
+[rises on the pegs](https://itd.idaho.gov/wp-content/uploads/2025/03/motorcycle_manual.pdf#page=62)
+and shifts back. Lookahead follows the turned front wheel. Both axles
+have to pass the obstacle before the rider sits down. Moving the rider
+changes the centre of mass and the load on the suspension. The tyre
+and the fork still have to climb the step.
+
+During a standing start, balance and traction share the contact patches.
+A rider at walking speed can push with alternating boots. The planted
+ball of the foot stays where it landed until the ankle slides or the
+rider takes another step. Backing up uses the same action in neutral.
+A slow stop and a normal dismount give the rider time to put down the
+stand. Its steel shoe has to find ground that can take the load.
+
+For direction changes, compare the [instrumented lane changes, figure 47](https://doi.org/10.34726/hss.2021.54766)
+with peak rates of about 20–80°/s and the
+[roll rate recorded on a track](https://www.datamc.org/data-acquisition/gps-data-analysis/roll-rate/).
+Racing transitions can approach 200°/s. A tall trail bike needs room to
+catch the roll with the remaining grip. Dry-road grip is below the
+[peak measured on pavement](https://www.trl.co.uk/uploads/trl/documents/PPR496.pdf#page=8).
+The [surface table](https://rosap.ntl.bts.gov/view/dot/88343/dot_88343_DS1.pdf#page=200)
+gives 0.60 for gravel and 0.68 for dry dirt. These are estimates on
+uniform surfaces. [Wet mud can supply as little as 0.1–0.3](https://www.mdpi.com/2071-1050/15/8/6945).
+A soft bed supplies its own strength and shear response. The rider
+estimates the attainable force from the loaded strip and steers for
+the slip angle it needs. The tyres still have to develop that force.
+
 ## What is fitted in Some
 
 * **Rally car** — mechanical only. [FIA Appendix J, article 254A](https://argent.fia.com/web/fia-public.nsf/AA14B02E46310FC5C1257A8A00392E92/%24FILE/254A%20%2812-13%29-%2828.09.2012%29.pdf)
   prohibits electronic driver aids in Super 2000 Rally, explicitly including ABS and ASR.
-* **Motorcycle** — the rider works the clutch since the player has no lever.
-  The rider feeds in torque up to a share of the static tipping moment, with
-  no wheelspin or pitch feedback. A hard launch can still lift the front.
-  The only electronic aid is ABS, as on the [2024 Ténéré 700](https://cdn2.yamaha-motor.eu/prod/product-assets/2024/XTZ700/Factsheets/2024-XTZ700_en.pdf).
-  Use Off for ABS disabled. The [2025 model](https://cdn2.yamaha-motor.eu/prod/product-assets/2025/XTZ700/Factsheets/2025-XTZ700_en-GB.pdf)
-  with traction control is a different generation.
 * **Buggy** — we specify a mechanically braked home-built rail. [VW buggy steering brakes](https://www.chirco.com/dune-buggy-and-baja-bug-vw-parts/dune-buggy-brakes-pedals-and-parts/dune-buggy-cutting-brakes-parts/)
   are an example of the driver applying a brake directly. A Subaru engine
   alone does not supply wheel sensors or a brake modulator.

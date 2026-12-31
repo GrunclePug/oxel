@@ -32,14 +32,15 @@ impl Parking {
     /// Try before stepping. Even a slow change is measured from the bed at
     /// the start of rest, so repeated small changes eventually wake it.
     pub fn rests(&mut self, v: &Vehicle, road: &dyn Road) -> bool {
-        if !self.asleep {
+        if !self.asleep || (v.build.rider.is_some() && !v.chassis_grounded && v.stand_load() <= 0.)
+        {
             return false;
         }
         let limits = v.build.aids;
         let clear = road.unchanged(v, self.reach, self.revision);
         // The chassis can rest on a ridge between the wheels. Hub samples
         // alone cannot show that the ridge was dug away.
-        if !clear && v.chassis_grounded {
+        if !clear && (v.chassis_grounded || v.stand_load() > 0.) {
             self.wake();
             return false;
         }
@@ -69,7 +70,9 @@ impl Parking {
     pub fn settle(&mut self, v: &mut Vehicle, road: &dyn Road, dt: f64) {
         let limits = v.build.aids;
         let moves = v.speed().max(norm(v.angular_velocity));
-        let falls = !v.chassis_grounded && v.wheels.iter().all(|w| !w.grounded);
+        let falls = !v.chassis_grounded
+            && (v.build.rider.is_some() && v.stand_load() <= 0.
+                || v.wheels.iter().all(|w| !w.grounded));
         if limits.sleep_after <= 0. || moves > limits.still || falls || v.power.has_water() {
             self.wake();
             return;
@@ -104,6 +107,9 @@ impl Vehicle {
         (self.velocity, self.angular_velocity) = ([0.; 3], [0.; 3]);
         self.power.stands();
         self.feels.swing = 0.;
+        if let Some(s) = self.stance.as_deref_mut() {
+            s.body.rest();
+        }
         for w in &mut self.wheels {
             (w.velocity, w.omega, w.travel_rate) = ([0.; 3], 0., 0.);
             w.slip = 0.;

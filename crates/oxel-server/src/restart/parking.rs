@@ -94,6 +94,8 @@ impl Rig {
             "no key for this vehicle"
         );
         self.seat.driver = Some(player);
+        self.seat.controls.engine_off = false;
+        self.body.side_stand(false);
         self.detail = Detail::Full;
         self.park.wake();
         Ok(())
@@ -101,16 +103,29 @@ impl Rig {
 
     pub fn drive(&mut self, player: u64, input: Controls) -> Result<()> {
         ensure!(self.seat.driver == Some(player), "not driving this vehicle");
+        self.body.side_stand(false);
         self.seat.controls = input;
         Ok(())
+    }
+
+    pub fn ready_to_leave(&mut self) -> bool {
+        if self.body.can_dismount() {
+            return true;
+        }
+        self.brake();
+        self.seat.controls.steer = 0.;
+        self.body.side_stand(true);
+        false
     }
 
     pub fn leave(&mut self, player: u64) {
         if self.seat.driver == Some(player) {
             self.seat.driver = None;
             self.left = true;
+            self.body.release_rider();
             self.seat.controls = Controls {
                 brake: true,
+                engine_off: self.body.stance.is_some(),
                 tyre: self.seat.controls.tyre,
                 ..Controls::default()
             };
@@ -180,7 +195,14 @@ impl Rig {
             pending.six.into_iter().all(f64::is_finite),
             "bad vehicle push"
         );
-        let (body, park) = oxel_vehicle::state::decode(&vehicle)?;
+        let (mut body, park) = oxel_vehicle::state::decode(&vehicle)?;
+        let mut seat = seat;
+        if seat.driver.is_none() && body.stance.is_some() && !seat.controls.engine_off {
+            // Older rigs did not distinguish a parked bike from one with a
+            // rider at the controls. An upright one was left on its stand.
+            seat.controls.engine_off = true;
+            body.side_stand(true);
+        }
         ensure!(
             raw_coats.is_empty() || raw_coats.len() == body.wheels.len(),
             "incompatible wheel coat count"
@@ -261,6 +283,7 @@ impl Rig {
                 .iter()
                 .map(|w| (at(w.position), w.orientation))
                 .collect(),
+            stand: (self.body.stand_travel() * 255.).round() as u8,
             asleep: self.park.asleep(),
         }
     }
@@ -287,6 +310,8 @@ impl Rig {
         let mut rig = Self::new(id);
         rig.body = Vehicle::new(build);
         rig.body.first = first;
+        rig.body.side_stand(true);
+        rig.seat.controls.engine_off = rig.body.stance.is_some();
         rig.coats = crate::rig::wheel_coats(&rig.body);
         rig.seat.origin = at;
         rig
@@ -473,5 +498,41 @@ fn restored_sedan_brakes_like_the_same_rig_that_kept_driving() -> Result<()> {
         }
     }
     assert_eq!(back.encode()?, running.encode()?);
+    Ok(())
+}
+
+#[test]
+fn an_empty_motorcycle_needs_its_stand_after_a_restart() -> Result<()> {
+    let mut bike = Rig::on_map(1, Location::ZERO, 8, oxel_vehicle::fleet::motorcycle());
+    bike.take(1, Keys::Owner)?;
+    bike.drive(
+        1,
+        Controls {
+            brake: true,
+            ..Controls::default()
+        },
+    )?;
+    for _ in 0..120 {
+        bike.step(&mut Concrete);
+    }
+    for _ in 0..240 {
+        if bike.ready_to_leave() {
+            break;
+        }
+        bike.step(&mut Concrete);
+    }
+    assert!(bike.body.stand_shoe().is_some());
+    bike.leave(1);
+    for _ in 0..480 {
+        bike.step(&mut Concrete);
+    }
+    for mut rig in [bike.clone(), Rig::decode(&bike.encode()?)?] {
+        for _ in 0..480 {
+            rig.step(&mut Concrete);
+        }
+        assert!(rig.body.stand_load() > 100. && !rig.body.fallen);
+        assert_eq!(rig.body.feet(), [0.; 2]);
+        assert!((rig.body.mass() - 204.).abs() < 1e-5);
+    }
     Ok(())
 }

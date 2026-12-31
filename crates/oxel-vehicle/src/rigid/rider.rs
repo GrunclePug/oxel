@@ -9,7 +9,10 @@ use super::geometry::normal;
 use super::rubber::Rubber;
 use super::*;
 use crate::build::Rider;
+mod body;
 mod stance;
+mod stand;
+mod unweight;
 pub use stance::{Foot, Stance};
 
 /// What a rider feels of the machine and the ground, and keeps in mind.
@@ -63,8 +66,8 @@ pub(super) struct Hands {
     pub eases: f64,
     /// N m on the rear wheel up to which the clutch bites.
     pub bears: f64,
-    /// Roll impulse on the machine at midstep, N m s.
-    pub leans: f64,
+    /// Where the rider is moving their weight, in frame axes.
+    pub posture: Vec3,
 }
 /// Slope of an angle, up to nearly upright.
 fn steep(angle: f64) -> f64 {
@@ -78,8 +81,6 @@ struct Topples {
     high: f64,
     /// N m for each rad of lean.
     weight: f64,
-    /// Its inertia about its own middle, kg m².
-    own: f64,
 }
 
 impl Vehicle {
@@ -112,7 +113,6 @@ impl Vehicle {
             slow: high + spread / (mass * high),
             high,
             weight: mass * g * high,
-            own: spread,
         }
     }
     /// What the hands of its rider do with what the driver asks for: a turn is a lean.
@@ -133,6 +133,18 @@ impl Vehicle {
         self.feels.down = if down { self.feels.down + dt } else { 0. };
         self.fallen |= self.feels.down >= 0.5;
         let (front, rear) = (&self.wheels[0], &self.wheels[self.wheels.len() - 1]);
+        if input.engine_off {
+            // No hands, no boots. Leave the fork where the rider released it.
+            return Hands {
+                controls: Controls {
+                    throttle: 0.,
+                    ..input
+                },
+                angle: front.steer,
+                eases: 0.,
+                ..hands
+            };
+        }
         if self.fallen || down {
             self.feels.soles = [None; 2];
             if let Some(stance) = &mut self.stance {
@@ -150,7 +162,7 @@ impl Vehicle {
                 brakes: rider.drags,
                 eases: 0.,
                 bears: f64::INFINITY,
-                leans: 0.,
+                posture: [0.; 3],
             };
         }
         let steering = self.build.steering;
@@ -158,13 +170,19 @@ impl Vehicle {
         let ahead = dot(self.velocity, self.forward());
         let speed = ahead.max(0.);
         let bed = ground.sample(front.position[0], front.position[2]);
-        let [grip, _] = holds(
+        let [surface, _] = holds(
             &self.build.grips,
             self.tyre,
             &front.mount.tyre,
             &bed,
             front.coverage,
         );
+        let [front_soil, rear_soil] = self.stance.as_ref().map_or([None; 2], |s| s.soil);
+        let soil = front_soil.is_some() || rear_soil.is_some();
+        let grip = [front_soil, rear_soil]
+            .into_iter()
+            .flatten()
+            .fold(surface, |mu, values| mu.min(values[2]));
         // They know what the ground holds and how tight they can turn.
         let tightest = (0.8 * steering.lock).tan() / base;
         // A wheel in the air holds nothing, so on rough ground they lean less.
@@ -181,9 +199,14 @@ impl Vehicle {
         let radius = 0.5 * (crown(front) + crown(rear));
         let arm = (falls.high - radius).max(radius);
         let bank = |angle: f64| angle + (angle.sin() * radius / arm).clamp(-1., 1.).asin();
+        // The bank takes time to establish. When driving out of a slow
+        // turn, look ahead by a fraction of a second at the thrust that
+        // has actually reached the road.
+        let picks_up = (rear.tractive_force / self.mass()).clamp(0., g);
+        let entering = speed + 0.32 * picks_up * (2. - speed / rider.crawls).clamp(0., 1.);
         let most = bank(
             (trusts * trail * grip)
-                .min(speed * speed * tightest / g)
+                .min(entering * entering * tightest / g)
                 .atan(),
         )
         .min(rider.leans);
@@ -225,32 +248,30 @@ impl Vehicle {
             (side * arm).atan2(up * arm + radius)
         };
         let balanced = force(lean - slope);
-        // They lean over only as fast as what is left of the grip can stop it again.
-        let left = (grip - steep(force(wanted - slope)).abs()).max(0.1 * grip) * g / falls.slow;
-        let most = (2. * rider.stops * left * (wanted - lean).abs()).sqrt();
-        // Set the roll in motion with a short press. The contact line
-        // can move out under the rider at roughly speed × 2.6 degrees.
-        // As the weight goes over, catch it with the bars. Then let the
-        // roll build at part of the rate of a free fall from upright.
-        let entering = wanted * (wanted - lean) > 0.;
-        let most = if entering && speed >= rider.stands {
-            let start = speed.max(rider.crawls) * 0.045 / falls.slow;
-            // On a change of side take the old lean back out first.
-            let roll = 0.45 * (g / falls.slow).sqrt() * lean * wanted.signum();
-            most.min((start - 3. * roll).max(roll))
-        } else {
-            most
-        };
-        // Ask for a quicker roll on entry. Damping it harder too left a
-        // light stick turning the bars out for much of the first bend.
-        let quick = if entering {
-            1.6 * rider.quick
-        } else {
-            rider.quick
-        };
-        let swings = quick / (2. * rider.calm) * (wanted - lean);
-        let swings = swings.clamp(-most, most);
-        // The bend under which it swings there like a spring with a damper.
+        // The bars must catch the roll before reaching the requested bank.
+        // Estimate the available angular deceleration across the remaining arc.
+        // On a reversal gravity initially helps it stop. Only the fork receives
+        // this request, through its angle, rate and actual front tyre contact.
+        let delta = wanted - lean;
+        let average = 0.5 * (steep(balanced) + steep(force(wanted - slope)));
+        let reserve = (grip - delta.signum() * average).max(0.05 * grip);
+        let reserve = if soil { 0.52 * reserve } else { reserve };
+        let catch = (2. * rider.stops * reserve * g / falls.slow * delta.abs()).sqrt();
+        let quick = rider.quick / (2. * rider.calm);
+        let rapid = (0.96 + 0.14 * speed).min(2.65);
+        let mut rate = catch.min(rapid);
+        if wanted * delta > 0. && lean * wanted >= 0. && speed > rider.crawls {
+            // An initial press sends the contact line briefly outwards. Let
+            // gravity build the roll from there. On a reversal first pick
+            // up the previous lean while the tyres still have purchase.
+            // At the handover from pointing the wheel to pressing
+            // the bar, there is little forward motion to start the roll.
+            let start = speed * 0.06 / falls.slow
+                * (1. + 2.4 * (2.25 - speed / rider.crawls).clamp(0., 1.));
+            let fall = 0.85 * (g / falls.slow).sqrt() * lean;
+            rate = rate.min(start.hypot(fall));
+        }
+        let swings = (1.28 * quick * delta).clamp(-rate, rate);
         let sway = 2. * rider.calm * rider.quick * (falling - swings);
         // What the ground holds to either side, and more on the side to which it falls.
         let holds = |side: f64| {
@@ -276,6 +297,13 @@ impl Vehicle {
             let holds = holds.clamp(-rider.most * grip, rider.most * grip);
             let needs = if front.material == 0 && self.build.grips.compliant {
                 Rubber::angle(&front.mount.tyre, holds, steep(lean - slope), grip)
+            } else if let Some([low, mid, high]) = front_soil {
+                // Invert the measured lateral force curve. Match only
+                // what the tread can mobilise in a finite contact patch.
+                let force = holds.abs();
+                let between = |a: f64, b: f64| ((force - a) / (b - a).max(0.001)).clamp(0., 1.);
+                (0.07 * between(0., low) + 0.08 * between(low, mid) + 0.15 * between(mid, high))
+                    .copysign(holds)
             } else if (1..=4).contains(&front.material) {
                 // Loose soil has to move before it can hold a lateral force.
                 rider.shear_angle * holds / grip.max(0.05)
@@ -291,7 +319,8 @@ impl Vehicle {
             let [_, up, back] = front.mount.kingpin;
             let turned = (left * cosine).atan2(forward * up - left * sine * back);
             let turn_in = (steer.abs() / rider.tips).min(1.);
-            let balances = ((speed - turn_in * rider.crawls) / rider.crawls).clamp(0., 1.);
+            let balances = ((speed - turn_in * rider.crawls * 0.62) / ((2. - 0.62) * rider.crawls))
+                .clamp(0., 1.);
             let braced = self.stance.as_deref().map_or(0., Stance::braced);
             let still = (1. - speed / rider.backs).clamp(0., 1.);
             let on_pegs =
@@ -301,7 +330,13 @@ impl Vehicle {
                 * (braced.max(balances) / (1. + speed / rider.crawls))
                     .max(still)
                     .max(on_pegs);
-            (points + (turned - points) * balances).clamp(-steering.lock, steering.lock)
+            // While crossing from one lean to the other the front wheel
+            // has to come under the old lean first. Pointing it straight
+            // into the new bend works against that roll.
+            let pressing = balances.powf(1.6);
+            let pick_up = (-steer * lean / 0.25).clamp(0., 1.) * balances;
+            let mixing = pressing + (1. - pressing) * pick_up;
+            (points + (turned - points) * mixing).clamp(-steering.lock, steering.lock)
         } else {
             // In the air they hold it the way it goes, so that it lands rolling.
             slides(front) * turns
@@ -313,7 +348,17 @@ impl Vehicle {
         // The harder it pulls the more of the weight goes to the rear wheel.
         // To get going they try it even where the slope alone seems to take all.
         let slow = (1. - speed / rider.goes).clamp(0., 1.);
-        let holds = rider.pulls * eases.max(rider.tries * slow) * grip;
+        // Rear drive and lateral thrust share the same patch. Give
+        // the tread time to bite before the rider commits to the bank.
+        let bend = (wanted.abs().max(lean.abs()) / rider.cares).min(1.);
+        let drive = if soil {
+            // A spinning rear can mobilise more shear in a straight
+            // launch than the front can use at a moderate slip angle.
+            surface + (0.66 * grip - surface) * bend
+        } else {
+            grip
+        };
+        let holds = rider.pulls * eases.max(rider.tries * slow) * drive;
         let high = falls.high / base;
         let sits = 1. - self.feels.walks * self.carries(rider) / self.mass();
         let torque = self.power.pulls();
@@ -356,12 +401,32 @@ impl Vehicle {
         // The shoulder rolls on a smaller circle. The solver already
         // knows how fast the tread slips there, including the hub motion.
         let spin = if rear.grounded {
-            rear.patch_speed.slip / rear.patch_speed.hub.abs().max(rider.rolls)
+            let patch = rear.patch_speed;
+            let reference = if rear.material == 0 {
+                patch.hub.abs()
+            } else {
+                // The lugs have to shear a loose surface to build thrust.
+                (patch.hub + patch.slip).abs().max(patch.hub.abs())
+            };
+            patch.slip / reference.max(rider.rolls)
         } else {
             (rear.omega * rear.mount.tyre.radius - ahead) / ahead.max(rider.rolls)
         };
         let loose = spin.max(rider.swings * slides(rear).abs());
         let [some, all] = rider.spins;
+        let some = if rear.material == 0 {
+            some
+        } else {
+            (1.5 * some).min(0.9 * all)
+        };
+        let [some, all] = if soil {
+            [
+                (2.1 * some).min(all * 0.85) * (1. - 0.81 * bend),
+                (all + 0.1) * (1. - 0.57 * bend),
+            ]
+        } else {
+            [some, all]
+        };
         let holds = ((all - loose) / (all - some)).clamp(0., 1.);
         gas *= holds;
         let [more, less] = [rider.tries_harder, rider.lets_go];
@@ -394,7 +459,17 @@ impl Vehicle {
         let brakes = eases * earth.min(1.) * on_front;
         let wants = if input.throttle < 0. && !input.brake {
             1.
-        } else if input.throttle > 0. && !input.brake {
+        } else if input.throttle > 0.
+            && !input.brake
+            && (input.throttle < rider.effort
+                || rear.sinkage > 0.04
+                // In a rut even a few tenths of a metre a second of
+                // tread motion can be all spin and no progress.
+                || (spin > 0.4 && ahead < 0.65)
+                || (ahead < 0.5 && (front.sinkage > 0.04
+                    || (rear.material != 0 && rear.patch_speed.slip > 0.28)))
+                || (self.feels.walks > 0.45 && ahead < 0.9))
+        {
             2. * (1. - ahead / rider.pace).clamp(0., 0.5)
         } else {
             0.
@@ -402,19 +477,18 @@ impl Vehicle {
         let [up, down] = [rider.stands_up, rider.sits_down];
         let walks = self.feels.walks;
         let walks = walks + (wants - walks).clamp(-down * dt, up * dt);
-        // The trunk swings against the machine. Return that momentum
-        // through the wheels once the rider catches the lean. Returning
-        // it during the push fights the start of the bend.
-        let swing = self.feels.swing;
-        let back = if flies > 0. || entering {
-            0.
-        } else {
-            swing / rider.rights
-        };
-        let shoulders = self.carries(rider) * falls.high * falls.slow;
-        let turns = swing + ((falls.own + shoulders) * sway - back) * dt;
-        let push = turns.clamp(-rider.throws, rider.throws) - swing;
-        let push = push.clamp(-rider.trunk * dt, rider.trunk * dt);
+        let shift = self.stance.as_deref().map_or(0., |s| s.shift);
+        let moving = (speed / rider.crawls).clamp(0., 1.);
+        // At a walking turn a rider counterweights the bike, moving
+        // their torso out so the frame can roll in beneath them.
+        let upright = (2. - speed / rider.crawls).clamp(0., 1.);
+        let across = ((0.14 - 0.22 * upright) * aims - 0.15 * lean + 0.45 * (falling - swings))
+            .clamp(-0.52, 0.52);
+        let towards = ((wanted - lean) * 1.4 - 0.35 * falling - 1.5 * slope).clamp(-0.5, 0.5);
+        let moving = (moving + 0.5 * steer.abs().min(1.)).min(1.).max(flies);
+        let body = across * moving + (1. - moving) * towards;
+        let [rise, fore] = self.unweight(speed, ground, dt);
+        let posture = [0.32 * shift + 0.22 * body, rise, fore];
         self.feels = Feels {
             eased,
             dares,
@@ -422,20 +496,7 @@ impl Vehicle {
             walks,
             aims,
             wanted,
-            swing,
             ..self.feels
-        };
-        // Balance, steering by lean and walking are the rider's body. With
-        // direct pedals the rider never meters the player's throttle or brakes.
-        let (gas, bears, brakes) = match input.help {
-            super::DrivingHelp::Full => (gas, bears, brakes),
-            super::DrivingHelp::Some => {
-                // The player has no clutch lever. Feed it in up to
-                // the static tipping torque. Nothing senses or limits spin.
-                let tip = front.mount.load() * earth / high;
-                (1., rider.reserve * tip * rear.mount.tyre.radius, 1.)
-            }
-            super::DrivingHelp::Off => (1., f64::INFINITY, 1.),
         };
         Hands {
             controls: input,
@@ -444,7 +505,7 @@ impl Vehicle {
             bears,
             // With the rear wheel up nobody pulls harder.
             brakes,
-            leans: push,
+            posture,
         }
     }
     // A dab catches an unintended fall. The opposite bar pressure

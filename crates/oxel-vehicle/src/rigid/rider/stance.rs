@@ -8,7 +8,7 @@ use oxel_systems::person::{
 
 /// The ball of a boot in the frame of the motorcycle. Interpolate from
 /// the peg as the leg reaches out. The last few millimetres take load.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Foot {
     pub out: f64,
     pub pitch: f64,
@@ -28,19 +28,27 @@ impl Default for Foot {
 
 /// Only a motorcycle needs this. The positions of the soles in a saved
 /// rig let a rider take up the same stance on return.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Stance {
+    #[serde(with = "Size")]
     pub person: Stature,
+    pub(in crate::rigid) body: body::Body,
+    pub(in crate::rigid) steps: Steps,
+    pub(in crate::rigid) stand: stand::Stand,
+    pub(super) approach: unweight::Approach,
+    pub(in crate::rigid) soil: [Option<[f64; 3]>; 2],
     pub feet: [Foot; 2],
     /// Hips to the left on the seat, m.
     pub shift: f64,
     side: f64,
+    loaded: [f64; 2],
     rest: f64,
     level: f64,
     slope: f64,
     clear: f64,
     /// Travel to and from the pegs before easing the two ends.
     travel: [f64; 2],
+    #[serde(skip)]
     fitted: Option<Arc<Soles>>,
 }
 
@@ -69,7 +77,57 @@ pub(super) struct Support {
     pub clear: f64,
 }
 
+// Stature is shared with the walker, whose save format is independent.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(remote = "Stature")]
+struct Size {
+    height: f64,
+}
+
 impl Stance {
+    // Keep the bearing foot and the measured shear curves across a restart.
+    // Parallel-axis terms and boot moulds are always rebuilt from the rig.
+    pub(crate) fn valid(&self) -> bool {
+        let unit = |x: f64| (0. ..=1.).contains(&x);
+        let steps = &self.steps;
+        let body = &self.body;
+        self.approach.valid()
+            && unit(self.stand.out)
+            && (0. ..=1e9).contains(&self.stand.load)
+            && (self.stand.load == 0. || self.stand.out == 1.)
+            && unit(norm(body.displacement))
+            && (0. ..=500.).contains(&norm(body.velocity))
+            && (!body.empty || (body.displacement == [0.; 3] && body.velocity == [0.; 3]))
+            && (1. ..=2.5).contains(&self.person.height)
+            && (0. ..1.).contains(&steps.phase)
+            && [-1., 0., 1.].contains(&steps.direction)
+            && unit(steps.ahead)
+            && steps
+                .plants
+                .iter()
+                .flatten()
+                .flatten()
+                .all(|x| x.is_finite())
+            && self
+                .soil
+                .iter()
+                .flatten()
+                .flatten()
+                .all(|x| (0. ..=100.).contains(x))
+            && self.feet.iter().all(|f| {
+                unit(f.out)
+                    && f.pitch.is_finite()
+                    && (0.99..=1.01).contains(&norm(f.normal))
+                    && (0.99..=1.01).contains(&norm(f.forward))
+            })
+            && self.travel.into_iter().all(unit)
+            && self.loaded.into_iter().all(|f| (0. ..=1e9).contains(&f))
+            && [-1., 0., 1.].contains(&self.side)
+            && [self.shift, self.rest, self.level, self.slope, self.clear]
+                .into_iter()
+                .all(f64::is_finite)
+    }
+
     fn fit(&mut self, r: &Rider) {
         let size = [r.sole, r.boot];
         self.fitted = (size != boot::SOLE).then(|| Arc::new(Soles::new(size)));
@@ -82,6 +140,9 @@ impl Stance {
         self.rest = 0.;
         self.slope = 0.;
         self.travel = [0.; 2];
+        self.steps = Steps::default();
+        self.approach = unweight::Approach::default();
+        self.loaded = [0.; 2];
     }
 
     pub(super) fn braced(&self) -> f64 {
@@ -109,9 +170,10 @@ impl Stance {
     /// forward and can stand farther out from the bike.
     fn place(&self, r: &Rider, side: f64) -> [f64; 2] {
         let short = self.shortage(r, side);
+        let down = (side * self.slope.sin()).max(0.);
         [
-            r.foot[0] - short.min(0.5 * r.boot),
-            r.foot[2] - short.min(0.5 * r.sole),
+            r.foot[0] - (short + 0.28 * down).min(r.boot),
+            r.foot[2] - (short + 0.35 * down).min(0.5 * r.sole),
         ]
     }
 
@@ -127,22 +189,24 @@ impl Stance {
             self.rest = 0.;
             return 0.;
         }
-        // Explicit bar input can change sides. With the bars near centre
-        // keep the chosen foot, favouring the uphill side on first approach.
-        if s.steer.abs() > r.tips {
+        // Allow for the time needed to come off the peg. On a bank
+        // start with the nearer (uphill) foot. Only change that choice
+        // if the machine is already going away from its support.
+        let ahead = s.lean - s.level + 0.25 * s.falling;
+        if ahead.abs() > r.tips && self.side * ahead <= 0. {
+            self.side = ahead.signum();
+        } else if s.slope.abs() > r.leans_on {
+            if self.side == 0. || (s.slope * self.side > 0. && ahead.abs() < r.leans_on) {
+                self.side = -s.slope.signum();
+            }
+        } else if s.steer.abs() > r.tips {
             self.side = s.steer.signum();
         } else if self.side == 0. {
-            let off = s.lean - s.level;
-            let lead = off + 0.25 * s.falling;
-            self.side = if lead.abs() > r.leans_on || s.slope * lead > 0. {
-                lead.signum()
-            } else if s.slope.abs() > r.leans_on {
-                -s.slope.signum()
+            self.side = if ahead.abs() > r.leans_on {
+                ahead.signum()
             } else {
                 1.
             };
-        } else if self.side * (s.lean - s.level) < -r.tips {
-            self.side = -self.side;
         }
         let scale = self.person.scale();
         let width = self.across(r, self.side) + HIP[0] * scale;
@@ -169,7 +233,10 @@ impl Stance {
         let tip_gate = if self.side == 0. { r.tips } else { 2. * r.tips };
         for (i, side) in SIDES.into_iter().enumerate() {
             let catch = speed < r.dabs && side * tips > tip_gate;
-            let target = if catch || side == self.side || walking {
+            // A pivot on a loaded foot is possible. Picking it straight
+            // up before the other one is down is not.
+            let bears = self.loaded[i] > 10. && speed < r.stands && self.feet[1 - i].out < 0.99;
+            let target = if catch || bears || side == self.side || walking {
                 1.
             } else {
                 0.
@@ -182,6 +249,74 @@ impl Stance {
         }
         let balance = self.feet[0].out - self.feet[1].out;
         self.shift = self.across(r, balance) * balance;
+    }
+}
+
+/// Once the boot takes weight, its ball stays at this spot on the road.
+/// The other leg folds and swings through for the next step.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(in crate::rigid) struct Steps {
+    plants: [Option<Vec3>; 2],
+    phase: f64,
+    direction: f64,
+    ahead: f64,
+}
+
+impl Steps {
+    const SUPPORT: f64 = 0.70;
+
+    pub(in crate::rigid) fn translate(&mut self, offset: Vec3) {
+        for at in self.plants.iter_mut().flatten() {
+            *at = add(*at, offset);
+        }
+    }
+
+    fn phase(&self, foot: usize) -> f64 {
+        (self.phase + 0.5 * foot as f64).fract()
+    }
+
+    fn advance(&mut self, r: &Rider, direction: f64, speed: f64, side: f64, dt: f64) {
+        if direction == 0. {
+            *self = Self::default();
+            return;
+        }
+        if direction != self.direction {
+            *self = Self {
+                direction,
+                // Start the stride on the supporting side. Mirrored inputs
+                // should not put the heavy first push on the same boot.
+                phase: if side < 0. { 0.5 } else { 0. },
+                ..Self::default()
+            };
+        }
+        let period = (0.74 - 0.32 * speed).clamp(0.44, 0.74);
+        // Aim half a stance ahead of the hip. Even a trapped wheel
+        // needs another foothold for the next push.
+        self.ahead = (0.5 * period * Self::SUPPORT * speed + 0.045).min(0.88 * r.stride);
+        let advance = dt / period;
+        for k in 0..2 {
+            if self.phase(k) + advance >= 1. {
+                self.plants[k] = None;
+            }
+        }
+        self.phase = (self.phase + advance).fract();
+    }
+
+    fn bearing(&self, foot: usize) -> f64 {
+        let phase = self.phase(foot);
+        ease(phase / 0.07) * ease((Self::SUPPORT - phase) / 0.07)
+    }
+
+    fn foot(&mut self, foot: usize, target: Vec3) -> (Vec3, f64) {
+        let phase = self.phase(foot);
+        let start = *self.plants[foot].get_or_insert(target);
+        let t = ((phase - Self::SUPPORT) / (1. - Self::SUPPORT)).max(0.);
+        let rise = if t > 0. {
+            0.078 * (std::f64::consts::PI * t).sin()
+        } else {
+            0.
+        };
+        (add(start, scale(sub(target, start), ease(t))), rise)
     }
 }
 
@@ -222,14 +357,25 @@ impl Landing {
     }
 
     /// A heel lifts clear as soon as a row of lugs separates from the ground.
-    fn press(&self, r: &Rider, soles: &Soles) -> (Part, f64) {
+    fn press(&self, r: &Rider, soles: &Soles, ground: &impl Road) -> Option<(Part, f64)> {
         let fore = if self.pitch > 0.5 {
             Part::Toes
         } else {
             Part::Ball
         };
-        let heel = soles.area(Part::Heel) * ease(1. - self.pitch.sin() * r.sole * 0.5 / boot::LUG);
-        (fore, heel / (heel + soles.area(fore)))
+        // A boot can span a step or a rut. Check the ground under each
+        // part before allocating its share of the force.
+        let area = |part| {
+            let [x, y, z] = self.half(part, r);
+            soles.area(part) * ease(1. + (ground.height(x, z) - y) / boot::LUG)
+        };
+        let heel = if self.pitch.sin() * r.sole * 0.5 < boot::LUG {
+            area(Part::Heel) * ease(1. - self.pitch.sin() * r.sole * 0.5 / boot::LUG)
+        } else {
+            0.
+        };
+        let total = heel + area(fore);
+        (total > 0.).then(|| (fore, heel / total))
     }
 
     fn half(&self, part: Part, r: &Rider) -> Vec3 {
@@ -247,8 +393,10 @@ impl Vehicle {
         };
         // A live tuning change must not finish a foot's stroke. Only
         // infer a stance from the saved contacts when there is none.
+        let mass = self.carries(&r);
         if let Some(stance) = &mut self.stance {
             stance.fit(&r);
+            stance.body.weigh(&self.build, mass);
             return;
         }
         let mut stance = Box::<Stance>::default();
@@ -280,12 +428,17 @@ impl Vehicle {
         let stance = self.stance.as_deref()?;
         let left = unit_or(cross(Y, self.forward()), X);
         let direction = cross(left, Y);
-        let [x, z] = stance.place(r, side);
+        let [mut x, z] = stance.place(r, side);
+        if stance.steps.direction != 0. {
+            // Bring the feet in closer during a stride to leave
+            // fore-and-aft reach without rocking the whole bike.
+            x = x.min(r.foot[0] - 0.75 * r.boot);
+        }
         let size = stance.person.scale();
         let offset = [
             stance.shift + side * HIP[0] * size,
-            (HIP[1] - PELVIS[1]) * size,
-            0.,
+            (HIP[1] - PELVIS[1]) * size + stance.body.displacement[1],
+            stance.body.displacement[2],
         ];
         let hip = add(
             self.position,
@@ -395,12 +548,31 @@ impl Vehicle {
             return;
         }
         let tips = self.catch(lean);
-        let ahead = dot(self.velocity, self.forward());
-        let walking = gas < 0. || (gas > 0. && ahead < r.stands);
+        let lean_ahead = lean + 0.25 * falling;
+        let walking =
+            speed < r.stands && (walks > 0. || (gas > 0. && self.feels.aims.abs() > 0.05));
         let Some(stance) = self.stance.as_deref_mut() else {
             return;
         };
-        stance.move_feet(r, speed, tips, walking, dt);
+        let loses = speed < r.stands && (lean_ahead - stance.level) * stance.side < -r.leans_on;
+        stance.move_feet(r, speed, tips, walking || loses, dt);
+        stance.loaded = [0.; 2];
+        let direction = if gas < 0. { -1. } else { 1. };
+        let stepping = walks > 0.05 && speed < r.stands && gas.abs() > 0.;
+        stance.steps.advance(
+            r,
+            if stepping { direction } else { 0. },
+            speed,
+            stance.side,
+            dt,
+        );
+        let stride = if stepping {
+            // Under the hip, with the ankle behind the ball of the boot.
+            let below = crate::fleet::MOTORCYCLE_SEAT[2] + BALL_AHEAD - r.foot[2];
+            below + direction * stance.steps.ahead
+        } else {
+            0.
+        };
         let level = stance.level;
         let fitted = stance.fitted.clone();
         if stance.travel == [0.; 2] {
@@ -434,13 +606,12 @@ impl Vehicle {
         let supported = self.build.body.mass * g;
         let leg = r.leg.min(supported);
         let difference = (couple / arm).clamp(-leg, leg);
-        let direction = if gas < 0. { -1. } else { 1. };
         let speed = dot(self.velocity, self.forward()) * direction;
         let pace = if gas < 0. { r.backs } else { r.pace };
         let effort = (gas.abs() / r.effort).min(1.) * (1. - speed / pace).clamp(0., 1.);
         let push = r.paddles * effort;
         let weight = self.carries(r) * g;
-        let lift = (weight + push).min(r.lift * supported);
+        let lift = (weight * effort + push).min(r.lift * supported);
         let total = (walks * lift).clamp(difference.abs(), 2. * r.leg - difference.abs());
         for (foot, side) in SIDES.into_iter().enumerate() {
             let out = self.feet()[foot];
@@ -448,17 +619,41 @@ impl Vehicle {
                 self.feels.soles[foot] = None;
                 continue;
             }
-            let Some(mut land) = self.landing(r, side, r.stride * walks, ground) else {
+            let Some(mut land) = self.landing(r, side, stride, ground) else {
                 // The ground is out of reach, so the boot has nowhere to stay.
                 self.feels.soles[foot] = None;
                 continue;
             };
+            let mut bearing = 1.;
+            let mut other = 1.;
+            if stepping {
+                let left = unit_or(cross(Y, self.forward()), X);
+                let steps = &mut self.stance.as_mut().expect("mounted rider").steps;
+                let (mut at, rise) = steps.foot(foot, land.at);
+                // The knee can unfold only to the end of its reach. A
+                // planted boot bears on the actual bed at its anchor.
+                land.bed = ground.sample(at[0], at[2]);
+                at[1] = land.bed.height + rise;
+                land.at = at;
+                land.up = normal(land.bed);
+                land.way = unit_or(cross(left, land.up), land.way);
+                land.lean();
+                bearing = steps.bearing(foot);
+                other = steps.bearing(1 - foot);
+            }
             // The target is useful to the artist even where the boot
             // hangs over a drop. Load starts in the last two lug heights
             // of travel, and only where a straight leg actually reaches.
             self.aim_boot(foot, &land);
             let ready = ready(out) * ease((land.spare - 0.5 * boot::LUG) / (2. * boot::LUG));
-            let load = 0.5 * (total + side * difference) * ready;
+            // Pick up part of the other leg's share as that foot
+            // leaves the ground, without exceeding single-leg strength.
+            let support = 0.5 * (total + side * difference);
+            // Only transfer thrust to the planted foot when doing so
+            // does not press the machine away from its needed support.
+            let transfer = (total - difference.abs()) * 0.5;
+            let support = support + 0.55 * (1. - other) * transfer;
+            let load = support.min(leg) * ready * bearing;
             if load <= 0. {
                 continue;
             }
@@ -473,23 +668,64 @@ impl Vehicle {
                 cross(scale(Y, self.angular_velocity[1]), arm),
             );
             let velocity = sub(v, scale(land.up, dot(v, land.up)));
-            let speed = norm(velocity);
-            let planted = if walks > 0. {
-                direction * (direction * dot(velocity, land.way)).clamp(0., pace)
+            let slip = if stepping {
+                // A stride can cancel the motion along the bike. A
+                // sideways skid beyond the ankle's reach takes the boot
+                // with it, and moves its next support by the same slip.
+                let left = cross(land.up, land.way);
+                let lateral = dot(velocity, left);
+                let ahead = dot(velocity, land.way);
+                let slip = add(
+                    scale(left, lateral - lateral.clamp(-0.22, 0.22)),
+                    scale(land.way, ahead - ahead.clamp(-pace, pace)),
+                );
+                let stance = self.stance.as_mut().expect("matching rider");
+                if let Some(p) = &mut stance.steps.plants[foot] {
+                    *p = add(*p, scale(slip, dt));
+                }
+                slip
             } else {
-                0.
+                velocity
             };
-            let slip = sub(velocity, scale(land.way, planted));
-            let (fore, heel) = land.press(r, soles);
-            let pressure = (1. - heel) * bears / soles.area(fore);
+            let speed = norm(slip);
+            let Some((fore, heel)) = land.press(r, soles, ground) else {
+                continue;
+            };
+            let pressure =
+                bears * ((1. - heel) / soles.area(fore)).max(heel / soles.area(Part::Heel));
             let [x, _, z] = land.at;
-            let sink = boot::sink(ground, land.bed, x, z, pressure, r.boot).min(land.spare);
+            let gives = |share| boot::sink(ground, land.bed, x, z, pressure * share, r.boot);
+            let mut sink = gives(1.);
+            let mut carried = 1.;
+            if sink > land.spare {
+                // The leg can extend only so far. On yielding ground find
+                // the part of the load it can carry within that stroke.
+                let mut high = 1.;
+                carried = 0.;
+                for _ in 0..6 {
+                    let mid = 0.5 * (high + carried);
+                    if gives(mid) > land.spare {
+                        high = mid;
+                    } else {
+                        carried = mid;
+                    }
+                }
+                if carried == 0. {
+                    continue;
+                }
+                sink = gives(carried);
+            }
             if sink > 0. {
                 land.at[1] -= sink;
                 land.lean();
                 self.aim_boot(foot, &land);
             }
-            let (fore, heel) = land.press(r, soles);
+            let Some((fore, heel)) = land.press(r, soles, ground) else {
+                continue;
+            };
+            self.stance.as_mut().expect("matching rider").loaded[foot] = load * carried;
+            let force = scale(force, carried);
+            let bears = bears * carried;
             let [grip, _] = holds(
                 &self.build.grips,
                 TyreKind::OffRoad,
