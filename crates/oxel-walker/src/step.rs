@@ -352,7 +352,7 @@ impl Person {
             let runs = self
                 .wind_left
                 .run_with(most.max(0.5), self.way, &self.effort)
-                * self.exertion.endurance();
+                * self.exertion.endurance(&self.effort.tires);
             if self.wades {
                 runs.min(effort::stroll_with(
                     self.build.walk * want,

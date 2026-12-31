@@ -160,6 +160,9 @@ pub struct Person {
     pub manner: Manner,
     /// How they set their feet and keep their balance.
     pub habit: Habit,
+    /// How they walk beside a motorcycle.
+    #[serde(skip)]
+    pub leads: crate::motorcycle::Leads,
     /// Metabolic power limits and sprint reserve.
     pub effort: Effort,
     /// Buoyancy and hydrodynamic drag properties of the body in water.
@@ -404,6 +407,10 @@ impl Params for Person {
         to.group("steps", |to| {
             self.habit.walk(&Habit::default(), &GROUP, to);
         });
+        to.group("beside a motorcycle", |to| {
+            self.leads
+                .walk(&crate::motorcycle::Leads::default(), &GROUP, to);
+        });
         to.group("posture", |to| {
             self.manner.walk(&Manner::default(), &GROUP, to);
         });
@@ -428,6 +435,7 @@ impl Person {
             stature: crate::skeleton::Stature::default(),
             manner: Manner::default(),
             habit: Habit::default(),
+            leads: Default::default(),
             effort: Effort::default(),
             water_body: WaterBody::default(),
             reach: crate::pose::ReachPose::default(),
@@ -546,6 +554,7 @@ impl Person {
     pub fn relocate(&mut self, at: Location, yaw: f64) {
         let old = std::mem::replace(self, Self::new(at, yaw));
         (self.build, self.manner, self.habit) = (old.build, old.manner, old.habit);
+        self.leads = old.leads;
         self.gravity = old.gravity;
         self.stature = old.stature;
         (self.wind, self.air) = (old.wind, old.air);
@@ -659,7 +668,8 @@ impl Person {
     /// Observe the run button before a load in the hands can suppress
     /// running. A tap can start and end between two samples.
     pub fn run_button(&mut self, held: bool, tapped: bool) {
-        self.exertion.button(held, tapped, self.idle);
+        self.exertion
+            .button(held, tapped, self.idle, &self.effort.tires);
     }
 
     /// The requested pace can be sent even if a short release of Shift was missed.

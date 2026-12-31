@@ -4,14 +4,69 @@
 use crate::{Intent, Person, Touch};
 use glam::{DQuat, DVec3};
 use oxel_ground::{Location, Vehicle, VehicleControls};
+use oxel_systems::{params, params::unit};
 
-/// How far the hips may fall behind their place beside the bike before the arms are straight, m.
-const REACH: f64 = 0.48;
-
-/// Who cannot get to the bars, because a rock is in the way, gives up after this long, s.
-const PATIENCE: f64 = 1.5;
-/// How fast they let the bike down on its stand, as the lean ahead of the present one, rad.
-const LOWERS: f64 = 0.12;
+params! {
+    /// How somebody walks beside a motorcycle, picks it up and pushes it.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Leads {
+        /// How far they stand from the middle between the bar and the saddle, for a
+        /// person of ordinary height.
+        pub beside: f64 = 0.43, "stands beside it by" [0.2..=1., unit::CENTIMETRE, 0.01];
+        /// How far a hand reaches from the hips.
+        pub arms: f64 = 1.06, "reach of the arms" [0.5..=1.5, unit::CENTIMETRE, 0.01];
+        /// They take hold of it from this far.
+        pub from: f64 = 2.8, "takes hold within" [0.5..=5., "m", 0.1];
+        /// Of one that rolls no faster.
+        pub catches: f64 = 3., "holds on up to" [0.5..=8., unit::KMH, 0.1];
+        /// Time for the shoulders to come over it and the fingers to close.
+        pub grasps: f64 = 0.35, "takes hold in" [0.05..=2., "s", 0.05];
+        /// Who cannot get to the bars, because a rock is in the way, gives up after this
+        /// long.
+        pub patience: f64 = 1.5, "gives up after" [0.2..=10., "s", 0.1];
+        /// Coming nearer by less than this does not count.
+        pub nears: f64 = 0.02, "gets nearer by" [0.0..=0.2, unit::CENTIMETRE, 0.01];
+        /// How eagerly they go to their place beside it.
+        pub goes: f64 = 4., "goes to it" [0.5..=12., "1/s", 0.1];
+        /// No faster than this.
+        pub steps: f64 = 1.55, "walks beside it at" [0.3..=3., unit::KMH, 0.05];
+        /// They crouch for a grip so far below the hips.
+        pub crouches: f64 = 0.32, "crouches for a grip below" [0.0..=0.8, unit::CENTIMETRE, 0.02];
+        /// Beyond this lean they pick it up from the side on which it lies.
+        pub lies: f64 = 0.6, "lies from a lean of" [0.1..=1.4, unit::DEGREE, 0.05];
+        /// It is up again below this one.
+        pub stands: f64 = 0.4, "is up from a lean of" [0.1..=1., unit::DEGREE, 0.05];
+        /// Share of the steering that they use.
+        pub steers: f64 = 0.85, "steers" [0.1..=1., unit::PERCENT, 0.05];
+        /// How far they tilt it towards themselves to push it.
+        pub tilts: f64 = 0.025, "tilts it towards them" [0.0..=0.3, unit::DEGREE, 0.005];
+        /// They put the stand down when it leans no more and goes no faster than this.
+        pub parks: [f64; 2] = [0.25, 0.8];
+        /// How far they tilt it while the stand comes out.
+        pub waits: f64 = 0.1, "tilts it for the stand" [0.0..=0.3, unit::DEGREE, 0.005];
+        /// How fast they let it down on the stand, as the lean ahead of the present one.
+        pub lowers: f64 = 0.12, "lets it down" [0.01..=0.5, unit::DEGREE, 0.01];
+        /// The farthest they let it down.
+        pub lowest: f64 = 0.4, "lets it down to" [0.1..=0.8, unit::DEGREE, 0.02];
+        /// How eagerly they bring it to the lean that they want.
+        pub rights: f64 = 3.5, "rights it" [0.5..=12., "1/s", 0.1];
+        /// How well they damp that.
+        pub damps: f64 = 5., "steadies it" [0.5..=20., "1/s", 0.5];
+        /// Over this last part of their reach they pull less and less.
+        pub gives: f64 = 0.15, "gives near the end of the reach" [0.02..=0.5, unit::CENTIMETRE, 0.01];
+        /// What they lift, in their own weights.
+        pub lifts: f64 = 1.9, "lifts" [0.2..=3., "× weight", 0.1];
+        /// How fast they push it.
+        pub pushes: f64 = 1.25, "pushes it at" [0.3..=3., unit::KMH, 0.05];
+        /// How eagerly they bring it to that speed.
+        pub eager: f64 = 2.5, "gets it going" [0.2..=10., "1/s", 0.1];
+        /// How far the hips may fall behind their place beside it before the arms are
+        /// straight.
+        pub lag: f64 = 0.48, "may fall behind by" [0.1..=1., unit::CENTIMETRE, 0.02];
+        /// The hardest they push and pull along the ground.
+        pub force: f64 = 600., "pushes with" [100.0..=1500., "N", 10.];
+    }
+}
 
 /// The walker owns this grip. Letting go never deploys a hidden support.
 #[derive(Clone, Copy, Default)]
@@ -44,6 +99,7 @@ impl Hold {
         let Some(rider) = bike.build.rider else {
             return;
         };
+        let how = who.leads;
         let [lean, fall] = bike.lean();
         let yaw = bike.yaw();
         let (s, c) = yaw.sin_cos();
@@ -53,17 +109,23 @@ impl Hold {
         let hips = DVec3::from(who.hips().relative_to(here));
         let hold = self;
         let hands_busy = who.shovel.is_some() || who.hands.iter().any(Option::is_some);
-        if who.lies() || who.swims() || hands_busy || bike.speed() > 3. || hips.length() > 2.8 {
+        if who.lies()
+            || who.swims()
+            || hands_busy
+            || bike.speed() > how.catches
+            || hips.length() > how.from
+        {
             *hold = Hold::default();
         } else if take {
             if hold.side != 0. {
-                if bike.speed() < 0.8 && lean.abs() < 0.25 {
+                let [leans, rolls] = how.parks;
+                if bike.speed() < rolls && lean.abs() < leans {
                     hold.closing = true;
                 } else {
                     *hold = Hold::default();
                 }
             } else {
-                let side = if lean.abs() > 0.6 {
+                let side = if lean.abs() > how.lies {
                     lean.signum()
                 } else {
                     hips.dot(left).signum()
@@ -79,7 +141,7 @@ impl Hold {
         if side == 0. {
             return;
         }
-        let turn = (input.steer * 0.85).clamp(-1., 1.);
+        let turn = (input.steer * how.steers).clamp(-1., 1.);
         let throttle = if hold.closing || bike.fallen || input.brake {
             0.
         } else {
@@ -88,7 +150,7 @@ impl Hold {
         let grips = bike.handholds(side).map(DVec3::from);
         let arms = grips.map(|p| p - hips);
         let centre = 0.5 * (grips[0] + grips[1]);
-        let spacing = 0.43 * who.stature.scale();
+        let spacing = how.beside * who.stature.scale();
         let beside = centre + left * (side * spacing);
         let gap = beside - hips;
         let error = gap - up * gap.y;
@@ -96,26 +158,26 @@ impl Hold {
         // Step with the bar as it arcs up off the ground. Matching only
         // the forward speed leaves the walker an arm's length behind.
         let drift = DVec3::from(bike.velocity) + DVec3::from(bike.angular_velocity).cross(centre);
-        let walking = (4. * error + drift - up * drift.y).clamp_length_max(1.55);
+        let walking = (how.goes * error + drift - up * drift.y).clamp_length_max(how.steps);
         who.intent = Intent {
-            go: [walking.x / 1.7, walking.z / 1.7],
+            go: [walking.x, walking.z].map(|v| v / who.build.walk),
             // Square to the bike to lift it. To push, they turn halfway
             // into the way they go: nobody keeps up with a sidestep.
             face: Some(yaw - side * std::f64::consts::FRAC_PI_2 * (1. - 0.5 * throttle.max(0.))),
-            crouch: arms.iter().any(|p| p.y < -0.32),
+            crouch: arms.iter().any(|p| p.y < -how.crouches),
             ..Default::default()
         };
         let span = arms.map(|v| v.length()).into_iter().fold(0., f64::max);
-        let farthest = 1.06 * who.stature.scale();
+        let farthest = how.arms * who.stature.scale();
         // A fallen bike keeps them off with its bars, so only the arms count.
         if span > farthest {
             let gap = error.length();
-            if hold.nearest.is_none_or(|nearest| gap < nearest - 0.02) {
+            if hold.nearest.is_none_or(|nearest| gap < nearest - how.nears) {
                 (hold.nearest, hold.waits) = (Some(gap), 0.);
             } else {
                 hold.waits += dt;
             }
-            if hold.reach >= 0.99 || hold.waits > PATIENCE {
+            if hold.reach >= 1. || hold.waits > how.patience {
                 *hold = Hold::default();
             }
             return;
@@ -131,7 +193,7 @@ impl Hold {
         });
         // Give the shoulders time to come over the bike and the fingers
         // to close. Do not send a grip to a visitor before it bears.
-        hold.reach = (hold.reach + dt / 0.35).min(1.);
+        hold.reach = (hold.reach + dt / how.grasps).min(1.);
         if !who.grounded() || hold.reach < 1. {
             return;
         }
@@ -162,38 +224,38 @@ impl Hold {
         let reach = centre - bottom;
         let length2 = reach.dot(left).powi(2) + reach.y * reach.y;
         let towards = if !hold.closing {
-            side * 0.025
+            side * how.tilts
         } else if bike.stand_shoe().is_some() {
             // On until the stand bears. How far that is depends on the ground below it.
-            (lean + LOWERS).min(0.4)
+            (lean + how.lowers).min(how.lowest)
         } else {
-            0.10
+            how.waits
         };
         // They bring it up no faster than they can follow the bars with
         // their feet, and hold it where the arms are nearly straight.
-        let follows = ((farthest - span) / 0.15).clamp(0., 1.);
-        let correction = (3.5 * (lean - towards)).clamp(-1.0, 1.0) * follows;
+        let follows = ((farthest - span) / how.gives).clamp(0., 1.);
+        let correction = (how.rights * (lean - towards)).clamp(-1.0, 1.0) * follows;
         let mass = bike.mass();
         let inertia = bike.build.body.inertia[2] + mass * (height * height + com.dot(left).powi(2));
-        let lift = mass * bike.gravity * com.dot(left) + 5. * inertia * (fall + correction);
+        let lift = mass * bike.gravity * com.dot(left) + how.damps * inertia * (fall + correction);
         let force = lift / length2.max(0.2);
-        let press =
-            (force * reach.dot(left)).clamp(0., rider.leg.min(1.9 * who.mass() * who.gravity));
+        let press = (force * reach.dot(left))
+            .clamp(0., rider.leg.min(how.lifts * who.mass() * who.gravity));
         let brace = who.withstands(dt) / dt;
         let sideways = (-force * reach.y).clamp(-brace, brace);
-        let stride = (throttle * 1.25 - speed) * mass * 2.5;
+        let stride = (throttle * how.pushes - speed) * mass * how.eager;
         // Arms push no further than they reach. A walker whom the bike
         // leaves behind pushes less and less, until both go as fast.
         let lag = error.dot(ahead) * stride.signum();
-        let push = stride.clamp(-rider.paddles, rider.paddles) * (1. - lag / REACH).clamp(0., 1.);
-        let along = (left * sideways + ahead * push).clamp_length_max(brace.min(600.));
+        let push = stride.clamp(-rider.paddles, rider.paddles) * (1. - lag / how.lag).clamp(0., 1.);
+        let along = (left * sideways + ahead * push).clamp_length_max(brace.min(how.force));
         let effort = along + up * press;
         let j = effort * dt;
         bike.apply_impulse_at_point(j.to_array(), (centre + origin).to_array());
         who.brace = [effort.x, effort.z];
         let rest = who.brace((-j).to_array(), dt);
         who.shove(rest, centre.y - hips.y);
-        if bike.fallen && lean.abs() < 0.4 && !bike.chassis_grounded {
+        if bike.fallen && lean.abs() < how.stands && !bike.chassis_grounded {
             bike.fallen = false;
         }
     }
@@ -250,6 +312,8 @@ pub fn astride(v: &Vehicle) -> crate::seat::Seat {
     let size = v.stance.as_deref().map_or(1., |s| s.person.scale());
     let [across, rise, ahead] = v.stance.as_deref().map_or([0.; 3], |s| s.rider_offset());
     let speed = v.speed();
+    let ways = v.build.rider.map_or_else(Default::default, |r| r.ways);
+    let how = &ways.seat;
     // The hands follow the real bar, even for the brief press
     // away from the bend. The eyes and shoulders lead into it.
     let lead = v.feels.aims;
@@ -261,17 +325,21 @@ pub fn astride(v: &Vehicle) -> crate::seat::Seat {
         // When sliding a hip off the saddle at a stop, counter-lean the
         // shoulders back over the bars so both hands stay on the grips.
         leans: [
-            0.22 + 0.012 * speed.min(40.) + 0.55 * steer.abs() + (1. - size).max(0.) * 1.6,
+            how.stoops
+                + how.ducks * speed.min(how.fast)
+                + how.follows * steer.abs()
+                + (1. - size).max(0.) * how.reaches,
             // The measured weight shift includes the hips. Keep the
             // remaining upper-body reach within the span of the bars.
-            0.04 * free * lead - 0.2 * steer + (across - shift) / (0.22 * size),
+            how.leads * free * lead - how.turns * steer
+                + (across - shift) / (ways.trunk.high * size),
         ],
         hands: [left, right],
         palms: [turn * -DVec3::Y; 2],
         feet,
         toes: [0.; 2],
-        gaze: DQuat::from_rotation_z(0.6 * lean)
-            * DQuat::from_rotation_y(0.4 * lead + 0.3 * lean)
+        gaze: DQuat::from_rotation_z(how.head * lean)
+            * DQuat::from_rotation_y(how.looks * lead + how.sees * lean)
             * DVec3::Z,
     }
 }

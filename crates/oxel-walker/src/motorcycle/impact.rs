@@ -49,24 +49,25 @@ impl Impact {
 
     pub fn release(&mut self, at: Location, v: &mut Vehicle, dt: f64) -> Option<Spill> {
         let stance = v.stance.as_ref()?;
+        let holds = &v.build.rider.as_ref()?.ways.thrown;
         self.elapsed = dt;
         let now = DVec3::from(v.velocity);
         // Follow the loss of frame velocity through one fork compression.
         // Even braking at one g changes speed by less than 1 m/s in this
         // time. These thresholds approximate the rider's grip on the bars.
-        let decay = (-dt / 0.09).exp();
+        let decay = (-dt / holds.within).exp();
         self.lost = decay * self.lost + (self.before - now);
         self.twist = decay * self.twist + (self.spin - DVec3::from(v.angular_velocity));
         let speed = self.before.x.hypot(self.before.z);
         let frame = DQuat::from_array(v.orientation);
-        let blow =
-            self.lost.x.hypot(self.lost.z) > 3.6 || (self.before.y < -4. && self.lost.y < -5.);
-        let slide = v.chassis_grounded && speed > 2.8 && v.lean()[0].abs() > 0.85;
+        let blow = self.lost.x.hypot(self.lost.z) > holds.stops
+            || (self.before.y < -holds.falls && self.lost.y < -holds.lands);
+        let slide = v.chassis_grounded && speed > holds.slides && v.lean()[0].abs() > holds.lies;
         // The further grip from the axis receives the larger blow.
         let bars = || {
             v.saddle()[1..3]
                 .iter()
-                .any(|&grip| self.twist.cross(frame * DVec3::from(grip)).length() > 3.6)
+                .any(|&grip| self.twist.cross(frame * DVec3::from(grip)).length() > holds.stops)
         };
         if !blow && !slide && !bars() {
             return None;

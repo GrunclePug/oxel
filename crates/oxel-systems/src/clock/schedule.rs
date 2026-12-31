@@ -6,6 +6,12 @@ use super::Rate;
 const LATE: f64 = 2.5;
 /// Share of each interval in the mean length of a frame.
 const EVENS: f64 = 0.1;
+/// Share of what a tick came late that the next ones make up for at once.
+const CATCHES: f64 = 0.15;
+/// Real time in seconds in which the picture comes to the moment that it should show.
+const NEARER: f64 = 0.3;
+/// Seconds between two frames before anybody has measured them.
+const FRAME: f64 = 1. / 60.;
 /// Beyond this much delay the past is dropped instead of caught up, in seconds.
 const FORGET: f64 = 0.1;
 /// Longest time that a frame trails the newest tick, for very slow machines.
@@ -108,7 +114,7 @@ impl Schedule {
         if let Rate::Real { shortest, longest } = self.rate {
             let since = now - self.due;
             self.tick = (since.clamp(shortest, longest) * PARTS).floor() / PARTS;
-            let paced = (self.load + 0.15 * (since - self.load).max(0.)).min(since);
+            let paced = (self.load + CATCHES * (since - self.load).max(0.)).min(since);
             self.gap = if since > longest {
                 paced.max(self.tick)
             } else {
@@ -138,7 +144,7 @@ impl Schedule {
         self.load += (usual - self.load) * -(-self.gap / USUAL).exp_m1();
         if let Rate::Fixed(_) = self.rate {
             let late = (end - self.due - self.tick).max(0.);
-            self.gap = (self.load + 0.15 * late).max(self.tick);
+            self.gap = (self.load + CATCHES * late).max(self.tick);
             self.due += self.gap;
         }
         let fade = (-self.gap / (MEMORY * self.speed)).exp();
@@ -188,8 +194,8 @@ impl Playhead {
             motion: 0.,
             motion_rate: 1.,
             now,
-            frame: 1. / 60.,
-            frame_gap: 1. / 60.,
+            frame: FRAME,
+            frame_gap: FRAME,
             delay: tick,
             needs: [0.; SLOTS],
             slot: 0,
@@ -296,7 +302,7 @@ impl Playhead {
         let target = latest + (goal - stamp) * self.motion_rate;
         let step = dt * self.motion_rate;
         let predicted = self.motion + step;
-        let correction = (target - predicted) * -(-dt / (0.3 * self.speed)).exp_m1();
+        let correction = (target - predicted) * -(-dt / (NEARER * self.speed)).exp_m1();
         let next = if stalled {
             predicted
         } else if dt > FORGET * self.speed {
@@ -334,7 +340,7 @@ impl Playhead {
         let delay = self.target_delay();
         let next = self.shown + step;
         let error = now - delay - next;
-        let nearer = error * -(-dt / (0.3 * self.speed)).exp_m1();
+        let nearer = error * -(-dt / (NEARER * self.speed)).exp_m1();
         let told = self.needs.iter().any(|need| *need > 0.);
         self.turns &= !told || nearer.abs() > 0.1 * step;
         let next = if error.abs() > 1.5 * FORGET {

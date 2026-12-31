@@ -110,8 +110,8 @@ impl Vehicle {
         }
         // A finite stroke, speed and strength. Only the rider's relative
         // position is commanded. Neither angle nor rate of the frame is set.
-        let lever = 0.22 * mass;
-        let rate = 9. / r.rights;
+        let lever = r.ways.trunk.high * mass;
+        let rate = r.ways.trunk.quick / r.rights;
         let towards = sub(target, body.displacement);
         let accel = scale(sub(scale(towards, rate), scale(body.velocity, 2.)), rate);
         let limit = |v: Vec3, most: f64| scale(v, (most / norm(v).max(1e-12)).min(1.));
