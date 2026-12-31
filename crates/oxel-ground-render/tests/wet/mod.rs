@@ -1391,6 +1391,166 @@ fn a_rough_reflection_fades_across_the_bumper() {
     );
 }
 
+/// A coloured wall filling the rough reflection cone over wind-rippled water
+/// within 12 m must keep vivid reflection colour instead of fading into sky or
+/// stepping over the silhouette on coarse march steps.
+#[test]
+fn a_close_coloured_wall_stays_vivid_over_rippled_water() {
+    let mut stage = pool(1.);
+    let camera = Orbit {
+        fov: 1.0,
+        ..view(0.18, 5.0)
+    };
+    // At z = 1.5 the reflected cone (spread ~ 0.219 rad, along ~ 3.3..4.2 m) spans
+    // +/- 0.73..0.91 m around wall_y in [0.9, 1.4], staying strictly inside [0.0, 2.6].
+    let mut solids = mark(&stage, 8., [0.0, 2.6], 1.5);
+    let reflect_row = |view_proj: glam::DMat4, anchor: Location, wall_y: f64| -> u32 {
+        // Mirrored wall point below the y = 0 water plane projects to the exact reflected row.
+        let at = Location::new(0., -wall_y, 1.5).relative_to(anchor);
+        project_px(view_proj, at.into(), SIZE)
+            .expect("reflected wall point on screen")
+            .y
+            .round()
+            .clamp(0., f64::from(SIZE[1] - 1)) as u32
+    };
+    let mean_rgb = |img: &image::RgbaImage, y0: u32, y1: u32| -> [f64; 3] {
+        let mut sum = [0.0f64; 3];
+        let mut n = 0u64;
+        for y in y0..y1 {
+            for x in 120..(SIZE[0] - 120) {
+                let p = img.get_pixel(x, y).0;
+                for c in 0..3 {
+                    sum[c] += f64::from(p[c]);
+                }
+                n += 1;
+            }
+        }
+        sum.map(|s| s / n.max(1) as f64)
+    };
+
+    // 1. Direct high-spread cone (spread.x ~ 0.219, matching wind-rippled capillary
+    //    spread at a close boat hull) against pure blue sky, compared against the
+    //    same uniform red wall at narrow spread (hidden = 0.0004).
+    let chart_for = |hidden: &'static str| Style {
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {
+            return m.albedo;
+        }"
+        .into(),
+        water: format!(
+            "fn style_water(w:Water)->vec3f {{
+            let ray=reflect(-w.view,vec3f(0.,1.,0.));
+            return water_reflect(w.p,vec3f(0.,1.,0.),ray,{hidden},w.pixel,w.uv*frame.viewport.xy);
+        }}"
+        )
+        .into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(0.,0.,1.);}".into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart_for("0.0004"), &mut solids)
+        .unwrap();
+    let (ref_img, lens) =
+        draw_settings(&mut stage, &camera, SIZE, Settings::default(), &mut solids);
+    let y0 = reflect_row(lens.view_proj_f64, stage.mesh.anchor, 0.9);
+    let y1 = reflect_row(lens.view_proj_f64, stage.mesh.anchor, 1.4);
+    assert!(y1 > y0 + 8, "expected reflected wall band, got {y0}..{y1}");
+    let ref_rgb = mean_rgb(&ref_img, y0, y1);
+    let ref_rb = ref_rgb[0] - ref_rgb[2];
+
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart_for("0.012"), &mut solids)
+        .unwrap();
+    let (chart_img, _) = draw_settings(&mut stage, &camera, SIZE, Settings::default(), &mut solids);
+    let chart_rgb = mean_rgb(&chart_img, y0, y1);
+    let chart_rb = chart_rgb[0] - chart_rgb[2];
+    println!(
+        "close rippled wall chart over rows {y0}..{y1}: ref(0.0004) rgb={ref_rgb:.1?} R-B={ref_rb:.2} | rough(0.012) rgb={chart_rgb:.1?} R-B={chart_rb:.2}"
+    );
+
+    // 2. Low hull-height strip ([0.25, 0.55] at z = 2.5, camera at range 6.5) with
+    //    broad = 1.0 (hidden = 0.0008, spread ~ 0.057, well below rough_fade):
+    //    isolates `coarse = 1. - rough_fade` so coarse ray steps cannot jump over
+    //    a low silhouette at 2..3 m along the reflected ray.
+    let hull_cam = Orbit {
+        fov: 1.0,
+        ..view(0.18, 6.5)
+    };
+    let mut low_hull = mark(&stage, 8., [0.25, 0.55], 2.5);
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart_for("0.0008"), &mut low_hull)
+        .unwrap();
+    let (hull_img, hull_lens) = draw_settings(
+        &mut stage,
+        &hull_cam,
+        SIZE,
+        Settings::default(),
+        &mut low_hull,
+    );
+    let hull_row = |wall_y: f64| -> u32 {
+        let at = Location::new(0., -wall_y, 2.5).relative_to(stage.mesh.anchor);
+        project_px(hull_lens.view_proj_f64, at.into(), SIZE)
+            .expect("reflected low hull on screen")
+            .y
+            .round()
+            .clamp(0., f64::from(SIZE[1] - 1)) as u32
+    };
+    let hy0 = hull_row(0.32);
+    let hy1 = hull_row(0.48);
+    assert!(
+        hy1 > hy0 + 2,
+        "expected reflected low-hull band, got {hy0}..{hy1}"
+    );
+    let hull_rgb = mean_rgb(&hull_img, hy0, hy1);
+    let hull_rb = hull_rgb[0] - hull_rgb[2];
+    println!("close low hull chart over rows {hy0}..{hy1}: rgb={hull_rgb:.1?} R-B={hull_rb:.2}");
+
+    // 3. Full Natural water shader under brisk wind (10 m/s) at full resolution.
+    stage
+        .renderer
+        .set_style(&stage.gpu, Style::natural(), &mut solids)
+        .unwrap();
+    let mut settings = Settings::default();
+    settings.picture.water.half_mirrors = false;
+    settings.time = 0.5;
+    settings.falling.wind = [0., 0.];
+    let (calm_img, _) = draw_settings(&mut stage, &camera, SIZE, settings, &mut solids);
+    settings.falling.wind = [10., 0.];
+    let (wind_img, _) = draw_settings(&mut stage, &camera, SIZE, settings, &mut solids);
+    let calm_rgb = mean_rgb(&calm_img, y0, y1);
+    let wind_rgb = mean_rgb(&wind_img, y0, y1);
+    let calm_rb = calm_rgb[0] - calm_rgb[2];
+    let wind_rb = wind_rgb[0] - wind_rgb[2];
+    let mut wind_diff = 0u64;
+    for y in y0..y1 {
+        for x in 120..(SIZE[0] - 120) {
+            if calm_img.get_pixel(x, y).0 != wind_img.get_pixel(x, y).0 {
+                wind_diff += 1;
+            }
+        }
+    }
+    println!(
+        "close rippled wall natural: calm rgb={calm_rgb:.1?} R-B={calm_rb:.2} | wind rgb={wind_rgb:.1?} R-B={wind_rb:.2} (diff_px={wind_diff})"
+    );
+    assert!(
+        ref_rb > 200. && chart_rb >= 0.85 * ref_rb,
+        "close high-spread reflection lost wall colour into sky/coarse steps: ref={ref_rb:.2}, rough={chart_rb:.2}"
+    );
+    // The 0.30 m strip covers the central +/-1 sigma of the 0.057 rad cone at ~2.4 m
+    // (outer tails see sky), so it must stay strongly red-dominant rather than stepping
+    // over the strip into blue sky.
+    assert!(
+        hull_rb > 50.,
+        "coarse march stepped over close low-hull silhouette: low_hull={hull_rb:.2}"
+    );
+    assert!(
+        wind_diff > 100 && calm_rb > 15. && wind_rb >= 0.55 * calm_rb,
+        "natural wind-rippled reflection faded close coloured wall: calm={calm_rb:.2}, wind={wind_rb:.2}, diff_px={wind_diff}"
+    );
+}
+
 /// A depth gather can round to the adjacent block before the
 /// projected coordinate crosses a texel centre. Even very close to the
 /// centre the interpolated depths must stay on the plane of the bed.

@@ -367,14 +367,14 @@ fn water_reflect_light(
     let has_bank=textureNumLevels(behind_clouds)>1u;
     let broad=select(0.,smoothstep(2.,6.,ellipse.x*frame.viewport.y),has_bank);
     var line=water_line(p,ray);
-    // Smoothly fade SSR into prefiltered shore + sky where thick foam, downward
-    // back-faces, or churned/distant chop makes sharp screen-space parallax
-    // invisible, while preserving low-Fresnel boat/pier reflections on dark water.
-    let vis_fade=smoothstep(0.04,0.16,mirror_vis);
-    let rough_fade=(1.-smoothstep(0.16,0.28,spread.x))
-        *(1.-smoothstep(0.07,0.16,spread.x)*smoothstep(8.,20.,line.start.z));
+    // Smoothly fade SSR into prefiltered shore + sky where thick foam, deep
+    // downward back-faces, or distant rough chop (12..24 m, matching the shore
+    // bank handoff) makes sharp parallax invisible, while keeping nearby boats,
+    // piers and banks at full reflection weight and step density.
+    let vis_fade=smoothstep(0.01,0.06,mirror_vis);
+    let rough_fade=select(1.,1.-smoothstep(0.07,0.16,spread.x)*smoothstep(12.,24.,line.start.z),has_bank);
     let ssr_fade=vis_fade*rough_fade;
-    let coarse=max(broad,1.-rough_fade);
+    let coarse=1.-rough_fade;
     // Keep at least 4 bisection steps on the non-fast path so `water_cross`
     // preserves sharp foreground silhouettes (`steps > 3`).
     let refine=select(i32(round(mix(9.,4.,coarse))),2,fast);
@@ -382,7 +382,7 @@ fn water_reflect_light(
     // between two probes. At a slope of one in five, 2 cm along
     // the ray resolves 4 mm in height. Budget the extra probes
     // only over the first half metre, retaining the distant reach.
-    let tight=select((1.-smoothstep(1.3,2.6,line.start.z))*(1.-broad)*rough_fade,0.,fast);
+    let tight=select((1.-smoothstep(1.3,2.6,line.start.z))*(1.-broad),0.,fast);
     let steps=select(i32(round(mix(28.,15.,coarse)))+i32(27.*tight),8,fast);
     let first=mix(max(0.04,0.35*w_pixel),0.02,tight);
     var end=first;
