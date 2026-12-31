@@ -566,12 +566,13 @@ fn nat_turf(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     // one across it. Stop resolving the little hollows between roots.
     let facing=saturate(dot(g.view,g.n));
     let upright=saturate((share.x+share.y)*frame.picture.undergrowth_how_much_of_it);
-    let rows=(1.-smoothstep(0.12,0.52,facing))*upright;
+    // They only take the place of the tufts as fast as the rows farther out are drawn.
+    let rows=(1.-smoothstep(0.12,0.52,facing))*upright*smoothstep(5.,23.,g.range);
     var tuft=nat_tuft(label,footprint)*(0.46-0.40*rows);
     // Beyond the last resolved blades, clusters still catch and lose
     // the sun. A gust travels across rooted clumps without taking their
     // colour or their shadow along with it. Moss and litter stay put.
-    let grass=upright*smoothstep(6.,23.,g.range);
+    let grass=upright*smoothstep(6.,16.,g.range);
     if grass>0. {
         let clumps=1.-smoothstep(0.17,0.62,footprint);
         tuft+=grass*(1.-smoothstep(0.7,2.5,footprint))*vec4f(0.07*group_noise.xyz,0.085*patchy);
