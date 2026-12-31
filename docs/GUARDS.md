@@ -984,3 +984,4 @@ Counts, never times. Each stands for work that a fast drive did more than once.
 | oxel-lab | `a_parked_one_rests_in_a_puddle_and_holds_its_water_back` | Each craft with wheels stands in 12 cm of real water at 30, 60 and 144 Hz. It falls asleep, stays where it is, keeps the water out of its place and wakes on a push. With the player 100 m away no solver steps it. |
 | oxel-ground | `the_ground_of_a_tile_is_worked_out_once` | Three askers, one computation, the same bits as cell by cell. Walls start anew, and old tiles make room. |
 | oxel-ground | `a_driver_finds_the_ground_ahead_worked_out` | A drive across 16 rows of tiles. From the ninth on, no tile that comes into reach still has to be worked out. |
+| oxel-lab | `nobody_looks_for_a_craft_that_makes_no_sound` | A parked car beside the pickup of the player at 30, 60 and 144 Hz. Only the craft of the player and those that turn, roll or slip get a sight line to the ears. |

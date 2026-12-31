@@ -17,7 +17,7 @@ pub fn obstruction(
     hits as f32 * 0.2
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
 pub struct Screen {
     measured: Option<f64>,
     last: f64,
@@ -25,6 +25,10 @@ pub struct Screen {
     share: f32,
 }
 impl Screen {
+    /// The share that was covered at the last [`Self::update`].
+    pub fn share(&self) -> f32 {
+        self.share
+    }
     /// Time in seconds on the world clock. Reading a paused world twice
     /// cannot run the filter twice or cast another set of rays.
     pub fn update(&mut self, now: f64, probe: impl FnOnce() -> f32) -> f32 {
