@@ -523,6 +523,21 @@ impl Map {
         }
     }
 
+    /// The way to the sun and its light on a face that looks at it, W/m², through clear air
+    /// with 1.5 cm of water in it.
+    pub fn sunbeam(&self) -> ([f64; 3], f64) {
+        use oxel_ground::sky::light::{clear, straight};
+        const ABOVE: f64 = 1361.;
+        let [azimuth, high] =
+            [self.sun.azimuth, self.sun.elevation].map(|v| f64::from(v).to_radians());
+        let (up, level) = high.sin_cos();
+        let falls = clear(ABOVE, up, 1.5, 0.1, 0.2, 1.);
+        (
+            [azimuth.sin() * level, up, azimuth.cos() * level],
+            straight(ABOVE, up, 1.5, 0.1, 1., falls),
+        )
+    }
+
     /// Whether this craft can be here.
     pub fn takes(&self, card: &Card) -> bool {
         card.only.is_none_or(|key| key == self.key)

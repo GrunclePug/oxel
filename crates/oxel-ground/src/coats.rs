@@ -9,8 +9,8 @@ use crate::{
     skin::BANK,
 };
 use oxel_coat::{
-    Air, Bed, Cloud, Coat, Lump, Motion, Piece, PreparedDip, Puff, STUFFS, Stock, Stuff, Under,
-    dip, finish_dip, pass_hit, prepare_dip, settle, splash_hit,
+    Air, Bed, Cloud, Coat, Lump, Motion, Piece, PreparedDip, Puff, STUFFS, Stock, Stuff, Sunshine,
+    Under, dip, finish_dip, pass_hit, prepare_dip, settle, splash_hit,
 };
 use oxel_hydro::{GRAIN_KG_M3, Spray};
 use oxel_sky::ground::saturated;
@@ -180,6 +180,20 @@ std::thread_local! {
     static WEAR_MANY_RESCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Share of the sunlight that paint, rubber, glass and trim turn into heat, taken together.
+/// White paint takes a quarter and black rubber nearly all.
+const TAKES: f64 = 0.7;
+pub(crate) fn sunshine(toward: [f64; 3], beam: f64) -> Sunshine {
+    let long = toward.iter().map(|v| v * v).sum::<f64>().sqrt();
+    if beam <= 0. || toward[1] <= 0. || long <= 0. {
+        return Sunshine::NONE;
+    }
+    Sunshine {
+        toward: toward.map(|v| v / long),
+        beam: (TAKES * beam) as f32,
+    }
+}
+
 impl Domain {
     /// Give the pickup's body coat its share of this step's spray hits.
     /// Its surface and the collision hull share the pickup's body axes.
@@ -195,6 +209,21 @@ impl Domain {
     /// Give back the space kept for what leaves coats when nobody wears one any more.
     pub fn release_coat_scratch(&mut self) {
         self.bed.shed = Vec::new();
+    }
+    /// Moisture of the air, 0 to 1, and the sun. Nobody asks where nothing can dry.
+    fn air_around(&self, needed: bool) -> (f32, Sunshine) {
+        let usual = Air::default().humidity;
+        if !needed {
+            return (usual, Sunshine::NONE);
+        }
+        self.outlook().map_or((usual, self.sun), |sky| {
+            let now = sky.at(self.graph().now());
+            let toward = sky.site().axes(now.light.sun);
+            (
+                (now.q[0] / saturated(now.t[0], now.pressure)) as f32,
+                sunshine(toward, now.light.beam),
+            )
+        })
     }
     /// Run work with many parallel parts on the threads that step the worlds.
     pub fn share<R: Send>(body: impl FnOnce() -> R + Send) -> R {
@@ -212,19 +241,10 @@ impl Domain {
         let has_floating = self.bed.debris.has_floating();
         let falls = self.falling();
         let has_clouds = falls.rain > 0. || falls.snow > 0.;
-        let usual = Air::default();
-        let needs_humidity = has_clouds || items.iter().any(|(w, _, _)| !w.coat.is_empty());
-        let humidity = if needs_humidity {
-            self.outlook().map_or(usual.humidity, |sky| {
-                let now = sky.at(self.graph().now());
-                (now.q[0] / saturated(now.t[0], now.pressure)) as f32
-            })
-        } else {
-            usual.humidity
-        };
+        let needs_air = has_clouds || items.iter().any(|(w, _, _)| !w.coat.is_empty());
+        let (humidity, air_sun) = self.air_around(needs_air);
         let air_humidity = if falls.rain > 0. { 1. } else { humidity };
         let air_celsius = self.forcing.air_temp_c as f32;
-        let air_sun = self.forcing.solar_wm2 as f32;
 
         let mut shed = vec![(Location::ZERO, Vec::new()); items.len()];
         let celsius = self.forcing.air_temp_c as f32;
@@ -576,21 +596,13 @@ impl Domain {
             [false, true] => &clouds[1..],
             [false, false] => &[],
         };
-        let usual = Air::default();
-        let humidity = if !coat.is_empty() || has_clouds {
-            self.outlook().map_or(usual.humidity, |sky| {
-                let now = sky.at(self.graph().now());
-                (now.q[0] / saturated(now.t[0], now.pressure)) as f32
-            })
-        } else {
-            usual.humidity
-        };
+        let (humidity, sun) = self.air_around(!coat.is_empty() || has_clouds);
         let air = Air {
             wind,
             celsius: self.forcing.air_temp_c as f32,
             // Nothing dries in the rain.
             humidity: if falls.rain > 0. { 1. } else { humidity },
-            sun: self.forcing.solar_wm2 as f32,
+            sun,
             clouds,
         };
         let mut gone = std::mem::take(&mut self.bed.shed);

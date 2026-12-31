@@ -106,6 +106,8 @@ pub struct Domain {
     pub(crate) truck: Vehicle,
     pub(crate) tick: Tick,
     pub(crate) forcing: Forcing,
+    /// The sun over a world without a sky of its own.
+    pub(crate) sun: oxel_coat::Sunshine,
     /// The initial values captured by the current air law, before gusts drift.
     air_law: (crate::wind::Flow, f64, i64),
     tide: bool,
@@ -286,6 +288,7 @@ impl Domain {
                 heat_transfer_wm2k: 10.,
                 ..Default::default()
             },
+            sun: oxel_coat::Sunshine::NONE,
             tide: false,
             above: None,
             counted: None,
@@ -361,6 +364,12 @@ impl Domain {
     /// ground, snow or water at a place.
     pub fn wind_at(&self, place: Location, above: f64) -> [f64; 3] {
         self.bed.debris.flow.at(place, above)
+    }
+    /// Let the sun shine from there, given as a vector of any length, with so many W/m² on a
+    /// face that looks at it. It warms and dries what vehicles wear. Snow on the ground does
+    /// not feel it. A world with a sky has the sun of that.
+    pub fn set_sun(&mut self, toward: [f64; 3], beam: f64) {
+        self.sun = crate::coats::sunshine(toward, beam);
     }
     pub fn set_weather(&mut self, rain_mps: f64, temp_c: f64, tide: bool) {
         self.tide = tide;

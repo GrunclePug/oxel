@@ -1540,6 +1540,9 @@ impl Field {
         self.world
             .set_weather(orders.rain, orders.temperature, orders.tide);
         self.world.set_wind(orders.wind);
+        let (toward, beam) = self.report.map.sunbeam();
+        let beam = if orders.rain > 0. { 0. } else { beam };
+        self.world.set_sun(toward, beam);
     }
 }
 
