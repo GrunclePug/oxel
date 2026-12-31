@@ -432,7 +432,11 @@ impl Basin {
                 all + depth,
             )
         });
-        let [mean, passes] = [sum, waves].map(|sum| (all > 0.).then(|| sum / all));
+        let [mean, passes] = if all > 0. {
+            [Some(sum / all), Some(waves / all)]
+        } else {
+            [None; 2]
+        };
         // A level that follows every wave of its own would pump energy into the body.
         // So it follows small ones hardly at all, and a flood within half a second.
         let level = match (swim.level, mean) {
