@@ -480,7 +480,8 @@ impl Ground {
         }
         self.bed_bins.resize_with(SIDE * SIDE, Vec::new);
         self.bed_bins.iter_mut().for_each(Vec::clear);
-        for p in pieces {
+        // One without quarters lies under finer ones and shows nothing.
+        for p in pieces.iter().filter(|p| p.quarters != 0) {
             let corner = Vec2::from_array(p.corner);
             let first = corner + p.step * Vec2::new(p.rim[0][0] as f32, p.rim[1][0] as f32);
             let last = corner + p.step * Vec2::new(p.rim[0][1] as f32, p.rim[1][1] as f32);

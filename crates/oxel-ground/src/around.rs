@@ -83,12 +83,15 @@ impl Land {
         let tile = map.ids.get(&tile).map(|&i| &map.patches[i]);
         tile.is_some_and(|t| t.wet && t.level > 0)
     }
-    /// The level of the water over a cell in wider cells, m. Nothing where that is dry.
-    pub fn stage(&self, cell: Key) -> Option<f64> {
+    /// The level of the water over a cell in wider cells, m, and the share of the wider cell
+    /// that one in full detail covers. All of its water may lie in that one. Nothing where it
+    /// is dry.
+    pub fn stage(&self, cell: Key) -> Option<[f64; 2]> {
         let map = &self.0.map;
         let (t, i) = map.index(cell)?;
-        let e = &map.patches[t].data[i].env;
-        (e.water.depth > crate::dynamics::FILM).then(|| e.head())
+        let tile = &map.patches[t];
+        let e = &tile.data[i].env;
+        (e.water.depth > crate::dynamics::FILM).then(|| [e.head(), CELL * CELL / tile.area()])
     }
     /// Whether the saved ground of a tile is still being read. Until it is here, a preview
     /// knows how much water a quarter of the tile has, but not in which cells.
@@ -236,7 +239,11 @@ impl Land {
                 tile.awake = 1.;
             }
         }
-        map.kept.leave_vehicles();
+    }
+    /// All bodies that are near have come. What a saved world still holds back around a
+    /// vehicle was that vehicle.
+    pub fn arrived(&mut self) {
+        self.0.map.kept.leave_vehicles();
     }
     /// Which of these cells something fills from the ground up that nothing moves, and up to
     /// which elevation in m: the wall of a quay, a pile. Its body still says in
@@ -367,6 +374,10 @@ fn pour(bed: &mut Coupling, cell: Key, depth: f64) -> bool {
     bed.trace.edit_water_m3 += depth * area;
     tile.wet = true;
     tile.touch_cell(serial, i);
+    if tile.gives_way(i) {
+        bed.map.replan |= tile.awake <= 0.;
+        tile.awake = 1.;
+    }
     true
 }
 /// The same as soon as the ground is back.
@@ -382,7 +393,8 @@ impl crate::Domain {
     /// holds back there, but only up to the level around it. Whoever puts it back
     /// [`drain`](Land::drain)s the same out of there. So nobody needs to know how the body came
     /// into the water, or how much there was then. Both count as edits. Ground that is not in
-    /// memory keeps the place free, and the body [`claim`](Land::claim)s it.
+    /// memory keeps the place free, and the body [`claim`](Land::claim)s it. So do wider cells:
+    /// their mean of a lake and its bank does not tell how much belongs there.
     pub fn put_away(&mut self, holds: &[(Key, f64)]) {
         let bed = &mut self.bed;
         for &(cell, depth) in holds {
@@ -391,17 +403,20 @@ impl crate::Domain {
             map.floats.less(cell, depth);
             let drained = map.built.remove(&cell).map_or(0., |was| was.drained);
             if let Some((t, i)) = map.index(cell) {
-                let tile = &mut map.patches[t];
-                // Wider cells know the mean of it.
-                let share = CELL * CELL / tile.area();
-                let e = &mut tile.data[i].env;
+                let wider = map.patches[t].level > 0;
+                let e = &mut map.patches[t].data[i].env;
                 let level = around.or(e.displacement_level_m).unwrap_or(f64::INFINITY);
-                e.displacement = pressure::rest(e.displacement, depth * share);
-                if e.displacement == 0. {
-                    e.displacement_level_m = None;
+                if wider {
+                    let level = if level.is_finite() { level } else { e.head() };
+                    map.kept.add(Afloat { cell, depth, level });
+                } else {
+                    e.displacement = pressure::rest(e.displacement, depth);
+                    if e.displacement == 0. {
+                        e.displacement_level_m = None;
+                    }
+                    let missing = level - e.head();
+                    pour(bed, cell, depth.min(missing));
                 }
-                let missing = (level - e.head()) / share;
-                pour(bed, cell, depth.min(missing));
             }
             give_back(bed, cell, drained);
         }

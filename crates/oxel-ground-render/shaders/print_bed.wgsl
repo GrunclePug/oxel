@@ -46,7 +46,7 @@ fn print_bed_cached(p:vec2f, last:ptr<function,PrintBedQuad>)->vec2f {
     }
     let map=print_beds[0];
     if map.z==0u { return vec2f(0.); }
-    let bin=vec2i(floor((p-bitcast<vec2f>(map.xy))*(1./1.125)));
+    let bin=vec2i(floor((p-bitcast<vec2f>(map.xy))/1.125));
     if any(bin<vec2i(0)) || any(bin>=vec2i(32)) { return vec2f(0.); }
     let row=print_beds[1u+u32(bin.x+32*bin.y)].xy;
     for(var i=0u;i<row.y;i++) {

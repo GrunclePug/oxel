@@ -404,6 +404,10 @@ impl Bubble {
             free: [x, y, z, 0., 0., 0.],
         }
     }
+    /// Whether nothing that stands here for good still waits for its tiles.
+    pub fn has_all(&self) -> bool {
+        self.awaited.is_empty()
+    }
     /// Tiles that must stay at full detail.
     pub fn holds(&self, tiles: &mut Vec<Key>) {
         for body in self.awake_bodies() {
@@ -1324,6 +1328,7 @@ impl Bubble {
         dt: f64,
         tol: f64,
     ) {
+        let had = self.floor.len();
         for &slot in awake {
             let Some((mut low, mut high)) = self.extent(entries, slot, dt) else {
                 continue;
@@ -1352,7 +1357,9 @@ impl Bubble {
             }
             self.bounds = reach(reach(self.bounds, low), high);
         }
-        if self.floor.len() > 64 {
+        // Only what is laid makes it larger, and who rests lays nothing. To measure all bodies in
+        // each step cost more than a millisecond in a world with many walls.
+        if self.floor.len() > had.max(64) {
             let mut used = Vec::new();
             for &slot in &self.members {
                 let Some((low, high)) = self.extent(entries, slot, dt) else {
@@ -2344,9 +2351,12 @@ impl Berth {
                 if look.asks.is_some() {
                     continue;
                 }
+                // A ditch may be as narrow as one cell, and fills so much faster than the mean.
                 let stage = cells.filter_map(|cell| land.stage(cell));
-                let stage = stage.fold(f64::NEG_INFINITY, f64::max);
-                look.asks = (stage > bottom && stage > look.dry + RISES).then_some(stage);
+                let [stage, share] = stage
+                    .max_by(|a, b| a[0].total_cmp(&b[0]))
+                    .unwrap_or([f64::NEG_INFINITY, 1.]);
+                look.asks = (stage > bottom && stage > look.dry + RISES * share).then_some(stage);
                 return false;
             }
             if land.previews(tile) {

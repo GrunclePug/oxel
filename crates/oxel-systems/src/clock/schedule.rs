@@ -2,6 +2,10 @@
 //! seconds, so that tests need no real clock.
 use super::Rate;
 
+/// An interval so many times longer than a frame is a stall of the display.
+const LATE: f64 = 2.5;
+/// Share of each interval in the mean length of a frame.
+const EVENS: f64 = 0.1;
 /// Beyond this much delay the past is dropped instead of caught up, in seconds.
 const FORGET: f64 = 0.1;
 /// Longest time that a frame trails the newest tick, for very slow machines.
@@ -263,8 +267,9 @@ impl Playhead {
     /// ticks can cover different fractions of their scheduled wall slots.
     pub fn sample(&mut self, now: f64, stamp: f64, latest: f64, rate: f64) -> f64 {
         let elapsed = (now - self.now).max(0.);
-        let stalled =
-            self.reserve_floor > 0. && elapsed > 2.5 * self.frame && elapsed > 1.5 * self.frame_gap;
+        let stalled = self.reserve_floor > 0.
+            && elapsed > LATE * self.frame
+            && elapsed > 1.5 * self.frame_gap;
         if elapsed > 0. {
             self.frame_gap = elapsed;
         }
@@ -273,11 +278,13 @@ impl Playhead {
             self.motion_rate += (rate - self.motion_rate) * -(-dt / (0.25 * self.speed)).exp_m1();
         }
         let turning = now - self.since < self.speed;
-        let before = self.shown;
+        let (before, cadence) = (self.shown, self.frame);
         let mut shown = self.advance(now, stamp);
         if stalled {
+            // One long wait says little about how fast the display goes. It counts as the
+            // shortest that is a stall, so that the frames get longer if they keep coming.
+            self.frame = self.frame.min(cadence + EVENS * (LATE - 1.) * cadence);
             // Rebase wall time while spending only one frame of motion.
-            // The cadence estimate still sees the recorded interval.
             shown = (now - self.target_delay()).min(stamp).max(before);
             self.shown = shown;
         }
@@ -322,7 +329,7 @@ impl Playhead {
         self.now = self.now.max(now);
         // Smooth only the frame cadence handed back to the scheduler.
         // The pose has to cover the actual elapsed interval.
-        self.frame += (dt.clamp(1e-4, 0.1) - self.frame) * 0.1;
+        self.frame += (dt.clamp(1e-4, 0.1) - self.frame) * EVENS;
         let step = dt;
         let delay = self.target_delay();
         let next = self.shown + step;
@@ -660,6 +667,7 @@ mod tests {
                 // to where it can continue publishing.
                 let (stamp, latest) = publish(&mut head, 4. + stall.min(0.1));
                 let (mut stamp, mut latest) = (stamp, latest);
+                let cadence = head.frame;
                 for i in 0..10 {
                     let now = 4. + stall + f64::from(i) * frame;
                     if i > 0 && latest + TICK <= 4. + stall.min(0.1) + f64::from(i) * frame + 1e-9 {
@@ -670,6 +678,11 @@ mod tests {
                     let next = head.sample(now, stamp, latest, 1.);
                     let moved = next - shown;
                     let buffered = latest - next;
+                    assert!(
+                        (head.frame / cadence - 1.).abs() < 0.16,
+                        "a wait of {stall} s makes frames of {cadence} s into {}",
+                        head.frame
+                    );
                     if !(0.8 * frame..=1.2 * frame).contains(&moved) || buffered < 2. * TICK {
                         failures.push((display, stall, i + 1, moved, buffered));
                     }

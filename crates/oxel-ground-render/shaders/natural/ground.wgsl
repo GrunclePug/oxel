@@ -139,6 +139,12 @@ fn nat_height(f:NatRelief, q:vec3f, p:vec3f)->f32 {
 }
 /// What pressed a print flattened the lumps and sank the stones there.
 fn nat_pressed(h:f32, print:vec2f)->f32 { return h*(1.-0.85*min(1.,1.4*print.y))+print.x; }
+/// The print at a point of the bed, which goes over into the plain ground from 9 to 11 m.
+fn nat_bed_veil(p:vec2f)->Veil {
+    var veil=print_in_ground(print_veil(p));
+    veil.relief*=1.-smoothstep(9.,11.,distance(p,frame.eye.xz));
+    return veil;
+}
 /// Find the gap to the bed and print at the world point on the ray.
 fn nat_bed_gap(g:Ground, f:NatRelief, q:vec3f, t:f32, chart:ptr<function,PrintBedQuad>)->vec4f {
     let p=g.p-g.view*t;
@@ -147,8 +153,7 @@ fn nat_bed_gap(g:Ground, f:NatRelief, q:vec3f, t:f32, chart:ptr<function,PrintBe
     let on=vec3f(p.x,bed.x,p.z);
     let off=on-g.p;
     var local=f;
-    local.veil=print_in_ground(print_veil(p.xz));
-    local.veil.relief*=1.-smoothstep(9.,11.,distance(p.xz,frame.eye.xz));
+    local.veil=nat_bed_veil(p.xz);
     let height=nat_height(local,q+off,on);
     return vec4f(off,p.y-bed.x-height);
 }
@@ -260,7 +265,7 @@ fn nat_trace(g:Ground, relief:NatRelief, label:vec3f, near:f32, snow:bool)->NatH
     r.offset=select(along*at,bed_hit.xyz,on_bed);
     let here=q+r.offset;
     let p=g.p+r.offset;
-    if on_bed { f.veil=print_in_ground(print_veil(p.xz)); }
+    if on_bed { f.veil=nat_bed_veil(p.xz); }
     let h=nat_height(f,here,p);
     r.height=h;
     // Even straight down, where there is no visible parallax to march,

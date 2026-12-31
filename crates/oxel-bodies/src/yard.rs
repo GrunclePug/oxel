@@ -1075,6 +1075,9 @@ pub(crate) fn system(
             yard.walled.sort_unstable();
             yard.walled.dedup();
         }
+        if yard.bubbles.values().all(|b| b.has_all()) {
+            land.arrived();
+        }
         held.extend_from_slice(&yard.walled);
         held.sort_unstable();
         held.dedup();

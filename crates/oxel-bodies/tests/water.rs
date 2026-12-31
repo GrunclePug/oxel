@@ -935,9 +935,9 @@ fn a_crate_that_floats_goes_and_comes_back_too() {
 
 /// Dry land, with a ditch through it that a wall of 8 m stands across. All its corners stay
 /// dry. Behind a step of `head` m the ditch is full.
-fn ditch(head: f64, wide: bool) -> (Domain, Bodies, Slot) {
+fn ditch(head: f64, wide: bool, half: f64) -> (Domain, Bodies, Slot) {
     let ground = move |[x, z]: [f64; 2]| {
-        let height = if z.abs() < 0.7 { -0.5 } else { 0.6 };
+        let height = if (z - 0.07).abs() < half { -0.5 } else { 0.6 };
         Column {
             height,
             hardness: 1.,
@@ -960,7 +960,7 @@ fn ditch(head: f64, wide: bool) -> (Domain, Bodies, Slot) {
 /// Water that rose later reached a long wall between its corners, and ran on through it.
 #[test]
 fn a_ditch_that_fills_later_stops_at_the_wall_across_it() {
-    let (mut land, ..) = ditch(0.4, false);
+    let (mut land, ..) = ditch(0.4, false, 0.7);
     let (mut before, mut behind) = (0_f64, 0_f64);
     for _ in 0..60 * 8 {
         land.step_empty(TICK, Location::ZERO);
@@ -984,21 +984,25 @@ fn a_ditch_that_fills_later_stops_at_the_wall_across_it() {
 /// water run through the wall, which never heard of it.
 #[test]
 fn a_ditch_that_fills_far_away_stops_at_the_wall_too() {
-    let (mut land, ..) = ditch(0.4, true);
-    for _ in 0..30 {
-        land.step_empty(TICK, Location::ZERO);
+    // The narrow one is a single cell wide. A few litres are through there before the mean of
+    // the wider cells tells the wall.
+    for (half, most) in [(0.7, 0.03), (0.07, 0.08)] {
+        let (mut land, ..) = ditch(0.4, true, half);
+        for _ in 0..30 {
+            land.step_empty(TICK, Location::ZERO);
+        }
+        let (mut before, mut behind) = (0_f64, 0_f64);
+        for _ in 0..60 * 12 {
+            land.step_empty(TICK, Location::new(0., 0., 26.));
+            before = before.max(land.sample(Location::new(-0.9, 0., 0.07)).water);
+            behind = behind.max(land.sample(Location::new(2.6, 0., 0.07)).water);
+        }
+        assert!(before > 0.2, "{before} m of water came to the wall");
+        assert!(
+            behind < most,
+            "{behind} m went through the wall, of {before} m in a ditch of {half} m"
+        );
     }
-    let (mut before, mut behind) = (0_f64, 0_f64);
-    for _ in 0..60 * 12 {
-        land.step_empty(TICK, Location::new(0., 0., 26.));
-        before = before.max(land.sample(Location::new(-0.9, 0., 0.07)).water);
-        behind = behind.max(land.sample(Location::new(2.6, 0., 0.07)).water);
-    }
-    assert!(before > 0.2, "{before} m of water came to the wall");
-    assert!(
-        behind < 0.03,
-        "{behind} m went through the wall, of {before} m"
-    );
 }
 
 /// Waves run along a shore, and a wall stands dry beside it in the same tile. When everybody
