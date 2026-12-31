@@ -1,0 +1,244 @@
+//! Walking beside a motorcycle. One hand takes the end of the bar and the
+//! other the rail beside the saddle. The walker has to stay within reach.
+//! Pushes go through the hands, and back to the walker's boots.
+use crate::{Intent, Person, Touch};
+use glam::{DQuat, DVec3};
+use oxel_ground::{Location, Vehicle, VehicleControls};
+
+/// The walker owns this grip. Letting go never deploys a hidden support.
+#[derive(Clone, Copy, Default)]
+pub struct Hold {
+    side: f64,
+    reach: f64,
+    closing: bool,
+}
+
+impl Hold {
+    pub fn active(&self) -> bool {
+        self.side != 0.
+    }
+
+    /// The walker reaches for the grip, then can push with both feet on
+    /// the ground. Bike and hips are in chart coordinates, forces in N.
+    pub fn guide(
+        &mut self,
+        who: &mut Person,
+        bike: &mut Vehicle,
+        here: Location,
+        input: VehicleControls,
+        take: bool,
+        dt: f64,
+    ) {
+        let Some(rider) = bike.build.rider else {
+            return;
+        };
+        let [lean, fall] = bike.lean();
+        let yaw = bike.yaw();
+        let (s, c) = yaw.sin_cos();
+        let ahead = DVec3::new(s, 0., c);
+        let left = DVec3::new(c, 0., -s);
+        let up = DVec3::Y;
+        let hips = DVec3::from(who.hips().relative_to(here));
+        let hold = self;
+        let hands_busy = who.shovel.is_some() || who.hands.iter().any(Option::is_some);
+        if who.lies() || who.swims() || hands_busy || bike.speed() > 3. || hips.length() > 2.8 {
+            *hold = Hold::default();
+        } else if take {
+            if hold.side != 0. {
+                if bike.speed() < 0.8 && lean.abs() < 0.25 {
+                    hold.closing = true;
+                } else {
+                    *hold = Hold::default();
+                }
+            } else {
+                let side = if lean.abs() > 0.6 {
+                    lean.signum()
+                } else {
+                    hips.dot(left).signum()
+                };
+                *hold = Hold {
+                    side,
+                    ..Hold::default()
+                };
+            }
+        }
+        let side = hold.side;
+        bike.lead_bars(None);
+        if side == 0. {
+            return;
+        }
+        let turn = (input.steer * 0.85).clamp(-1., 1.);
+        let throttle = if hold.closing || bike.fallen || input.brake {
+            0.
+        } else {
+            input.throttle.clamp(-1., 1.)
+        };
+        let grips = bike.handholds(side).map(DVec3::from);
+        let arms = grips.map(|p| p - hips);
+        let centre = 0.5 * (grips[0] + grips[1]);
+        let spacing = 0.43 * who.stature.scale();
+        let beside = centre + left * (side * spacing);
+        let gap = beside - hips;
+        let error = gap - up * gap.y;
+        let speed = ahead.dot(DVec3::from(bike.velocity));
+        // Step with the bar as it arcs up off the ground. Matching only
+        // the forward speed leaves the walker an arm's length behind.
+        let drift = DVec3::from(bike.velocity) + DVec3::from(bike.angular_velocity).cross(centre);
+        let walking = (4. * error + drift - up * drift.y).clamp_length_max(1.55);
+        who.intent = Intent {
+            go: [walking.x / 1.7, walking.z / 1.7],
+            face: Some(yaw - side * std::f64::consts::FRAC_PI_2),
+            crouch: arms.iter().any(|p| p.y < -0.32),
+            ..Default::default()
+        };
+        let span = arms.map(|v| v.length()).into_iter().fold(0., f64::max);
+        let reach = who.stature.scale();
+        if error.length() > 0.48 || span > 1.06 * reach {
+            if hold.reach >= 0.99 {
+                *hold = Hold::default();
+            }
+            return;
+        }
+        let palm = -left * side;
+        who.hands = arms.map(|arm| {
+            Some(Touch {
+                at: arm.to_array(),
+                palm: palm.to_array(),
+                along: (-up).to_array(),
+                curl: 1.,
+            })
+        });
+        hold.reach = (hold.reach + dt / 0.24).min(1.);
+        if !who.grounded() || hold.reach < 1. {
+            return;
+        }
+        bike.lead_bars(Some((turn, throttle == 0.)));
+        bike.side_stand(hold.closing);
+        if hold.closing && bike.stand_shoe().is_some() && bike.can_dismount() {
+            bike.lead_bars(None);
+            *hold = Hold::default();
+            return;
+        }
+        // About the line of tyre contacts, the effort needed to pick up
+        // the weight changes with both the bank and the hand position.
+        let origin = DVec3::from(bike.position);
+        // While it lies on its side a tyre can be clear of the
+        // ground. Locate the rolling line of the unloaded rubber there.
+        let foot = |i: usize| {
+            let w = &bike.wheels[i];
+            if w.grounded {
+                return DVec3::from(w.point);
+            }
+            let axle = DQuat::from_array(w.orientation) * DVec3::X;
+            let down = bike.moulds[i].support(axle.to_array(), (-up).to_array());
+            DVec3::from(w.position) + DVec3::from(down)
+        };
+        let bottom = 0.5 * (foot(0) + foot(1)) - origin;
+        let com = DVec3::from(bike.center_of_mass()) - origin - bottom;
+        let height = com.dot(up);
+        let reach = centre - bottom;
+        let length2 = reach.dot(left).powi(2) + reach.y * reach.y;
+        let towards = if hold.closing { 0.10 } else { side * 0.025 };
+        let correction = (3.5 * (lean - towards)).clamp(-1.0, 1.0);
+        let mass = bike.mass();
+        let inertia = bike.build.body.inertia[2] + mass * (height * height + com.dot(left).powi(2));
+        let lift = mass * bike.gravity * com.dot(left) + 5. * inertia * (fall + correction);
+        let force = lift / length2.max(0.2);
+        let press =
+            (force * reach.dot(left)).clamp(0., rider.leg.min(1.9 * who.mass() * who.gravity));
+        let brace = who.withstands(dt) / dt;
+        let sideways = (-force * reach.y).clamp(-brace, brace);
+        let stride = (throttle * 1.25 - speed) * mass * 2.5;
+        let push = stride.clamp(-rider.paddles, rider.paddles);
+        let along = (left * sideways + ahead * push).clamp_length_max(brace.min(600.));
+        let effort = along + up * press;
+        let j = effort * dt;
+        bike.apply_impulse_at_point(j.to_array(), (centre + origin).to_array());
+        who.brace = [effort.x, effort.z];
+        let rest = who.brace((-j).to_array(), dt);
+        who.shove(rest, centre.y - hips.y);
+        if bike.fallen && lean.abs() < 0.4 && !bike.chassis_grounded {
+            bike.fallen = false;
+        }
+    }
+}
+
+/// World position and turn of one hand. The palm faces forward and
+/// the curled fingers point down in the local grip frame.
+pub type Grip = (Location, [f64; 4]);
+
+impl Hold {
+    pub fn grips(&self, bike: &Vehicle, at: Location) -> Option<[Grip; 2]> {
+        if self.reach == 0. || !self.active() {
+            return None;
+        }
+        let palm = bike.yaw() - self.side * std::f64::consts::FRAC_PI_2;
+        let turn = DQuat::from_rotation_y(palm).to_array();
+        Some(bike.handholds(self.side).map(|p| (at.translated(p), turn)))
+    }
+}
+
+impl crate::Shown {
+    /// Receive a complete pair. An ordinary gait or a fall has its own pose.
+    pub fn remote_grips(&mut self, hands: &[Grip; 2]) {
+        self.grasps = hands.map(|(at, turn)| {
+            let q = DQuat::from_array(turn);
+            (
+                1.,
+                Touch {
+                    at: at.relative_to(self.place),
+                    palm: (q * DVec3::Z).to_array(),
+                    along: (q * -DVec3::Y).to_array(),
+                    curl: 1.,
+                },
+            )
+        });
+    }
+}
+
+/// The last seated pose is needed even on a host with no renderer.
+pub fn astride(v: &Vehicle) -> crate::seat::Seat {
+    let [lean, _] = v.lean();
+    let [hips, left, right, peg_l, peg_r] = v.saddle().map(DVec3::from);
+    let steer = v.wheels[0].steer;
+    let vec = DVec3::from_array;
+    let turn = DQuat::from_axis_angle(vec(v.wheels[0].mount.kingpin), steer);
+    let mut feet = [peg_l, peg_r];
+    let out = v.feet();
+    for (i, goal) in v.feels.soles.into_iter().enumerate() {
+        if let Some(sole) = goal {
+            feet[i] = feet[i].lerp(vec(sole), out[i]);
+        }
+    }
+    let shift = v.stance.as_deref().map_or(0., |s| s.shift);
+    let size = v.stance.as_deref().map_or(1., |s| s.person.scale());
+    let [across, rise, ahead] = v.stance.as_deref().map_or([0.; 3], |s| s.rider_offset());
+    let speed = v.speed();
+    // The hands follow the real bar, even for the brief press
+    // away from the bend. The eyes and shoulders lead into it.
+    let lead = v.feels.aims;
+    let free = (1. - steer.abs() / v.build.steering.lock).max(0.);
+    crate::seat::Seat {
+        hips: hips + DVec3::new(shift, rise, ahead),
+        // They duck from the wind, keep their head up in a bend, and follow
+        // bars that they turn far, or one of them would be out of reach.
+        // When sliding a hip off the saddle at a stop, counter-lean the
+        // shoulders back over the bars so both hands stay on the grips.
+        leans: [
+            0.22 + 0.012 * speed.min(40.) + 0.55 * steer.abs() + (1. - size).max(0.) * 1.6,
+            // The measured weight shift includes the hips. Keep the
+            // remaining upper-body reach within the span of the bars.
+            0.04 * free * lead - 0.2 * steer + (across - shift) / (0.22 * size),
+        ],
+        hands: [left, right],
+        palms: [turn * -DVec3::Y; 2],
+        feet,
+        toes: [0.; 2],
+        gaze: DQuat::from_rotation_z(0.6 * lean)
+            * DQuat::from_rotation_y(0.4 * lead + 0.3 * lean)
+            * DVec3::Z,
+    }
+}
+
+mod impact;
+pub use impact::{Impact, Spill};

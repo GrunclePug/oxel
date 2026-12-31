@@ -66,6 +66,26 @@ use std::collections::BTreeMap;
 /// material quantities or authority over loads. This fits even a full PLAY.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finish(pub [[u8; 32]; 8]);
+impl Finish {
+    /// The remaining two rows picture the rider. A pedestrian's next
+    /// own sample can use all eight again, with finer bins.
+    pub const MOTORCYCLE: usize = 192;
+    /// 0xff is outside the pigment palette. For the time between leaving
+    /// the bike and the next coat packet, retain the four original bins
+    /// per garment piece without inventing any more detail.
+    const DISMOUNTED: u8 = 0xff;
+    pub fn dismounted(mut self) -> Self {
+        let bytes = self.0.as_flattened_mut();
+        bytes[..Self::MOTORCYCLE].fill(0);
+        if bytes[Self::MOTORCYCLE..].iter().any(|&b| b != 0) {
+            bytes[0] = Self::DISMOUNTED;
+        }
+        self
+    }
+    pub fn rider_only(&self) -> bool {
+        self.0[0][0] == Self::DISMOUNTED
+    }
+}
 
 /// Brake lamps, where the driver looks, and travel and tyre squash in mm.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,7 +173,8 @@ pub struct Pose {
     pub velocity: [f64; 3],
     /// World positions and world turns of vehicle hubs. A nearby falling
     /// walker sends the 19 major pivots in oxel_walker::skeleton::Joint
-    /// order, Pelvis through FootR. Empty when distant or upright.
+    /// order, Pelvis through FootR. Two entries mean the left and right
+    /// handholds while walking a bike. Empty when distant or walking free.
     pub hubs: Vec<(Location, [f64; 4])>,
     /// Side stand stroke. A fully deployed shoe is 255.
     pub stand: u8,

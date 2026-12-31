@@ -100,7 +100,7 @@ road_fleet! {
     "Motorcycle", 5.2, 0.35, &[[0., -0.3, 0.6], [0., 0., -0.9]], {
         eyes: &[seat("Rider", [0., 0.8, -0.03])],
         stick: ["Throttle, paddle back", "Lean", "Brake"],
-        help: &[("Rear brake", "B")],
+        help: &[("Rear brake", "B"), ("Step off, then lift or push", "E    F")],
     };
     BUGGY, 16,
     "Buggy", 7.5, 0.4, &[[0., 0.05, 2.35], [0., 0.1, -1.8]], {
@@ -136,7 +136,10 @@ impl Shown {
             stalled: !power.drive.motor.fires,
         });
         self.engine_note = if fallen {
-            Some(("Bike down · R", "Bike down · R to recover"))
+            Some((
+                "Bike down · E",
+                "Step off with E, then use F beside the bike to lift",
+            ))
         } else if power.draining() {
             Some(("Draining", "Draining · restarts automatically"))
         } else if power.drowned() {
@@ -164,6 +167,8 @@ struct Rolls {
     manned: bool,
     /// Its engine has run, or has been stopped before the first look at it.
     settled: bool,
+    by_hand: oxel_walker::motorcycle::Hold,
+    impact: oxel_walker::motorcycle::Impact,
     leaving: Option<&'static Card>,
     placed: u64,
     solid: Pieces,
@@ -187,6 +192,8 @@ impl Rolls {
             origin: Location::ZERO,
             controls: Controls::default(),
             manned: false,
+            by_hand: Default::default(),
+            impact: Default::default(),
             settled: false,
             leaving: None,
             placed: 0,
@@ -194,6 +201,32 @@ impl Rolls {
             dt: 1. / 60.,
             parking: Parking::default(),
             detail: Detail::Full,
+        }
+    }
+    fn load(&mut self, coats: &[Option<Arc<Coated>>], rider: oxel_coat::Load) {
+        let (mut body, all) = self.kind.rig().weigh_parts(
+            &self.with,
+            rig::Shows {
+                manned: self.manned,
+            },
+            |i| coats.get(i)?.as_ref().map(|coat| coat.weigh()),
+        );
+        body.add(&rider);
+        self.with.body_wears(oxel_vehicle::CoatLoad {
+            kg: body.kg,
+            first: body.first,
+            second: body.second,
+        });
+        for (wheel, (load, full)) in all.iter().enumerate().take(self.with.wheels.len()) {
+            self.with.wears(
+                wheel,
+                oxel_vehicle::CoatLoad {
+                    kg: load.kg,
+                    first: load.first,
+                    second: load.second,
+                },
+                *full,
+            );
         }
     }
     /// Give its place in metres from here.
@@ -239,6 +272,40 @@ impl Craft for Rolls {
     fn dismount(&self) -> Option<&'static Card> {
         self.leaving.filter(|_| self.with.can_dismount())
     }
+    fn can_mount(&self) -> bool {
+        !self.with.needs_lift()
+    }
+    fn guide(&mut self, who: Option<&mut oxel_walker::Person>, helm: &Helm, dt: f64) {
+        let Some(who) = who else {
+            self.by_hand = Default::default();
+            self.with.lead_bars(None);
+            return;
+        };
+        let here = self.at();
+        self.by_hand.guide(
+            who,
+            &mut self.with,
+            here,
+            helm.controls.into(),
+            helm.tapped.has(egui::Key::F),
+            dt,
+        );
+        if self.by_hand.active() {
+            self.parking.wake();
+            self.detail = Detail::Full;
+        }
+    }
+
+    fn spill(&mut self) -> Option<oxel_walker::motorcycle::Spill> {
+        if !self.manned {
+            return None;
+        }
+        let at = self.at();
+        let spill = self.impact.release(at, &mut self.with, self.dt)?;
+        self.manned = false;
+        self.leaving = None;
+        Some(spill)
+    }
     fn seat_rider(&mut self, world: &Domain, dt: f64) {
         self.with.follow_rider(&Lies(world, self.origin), dt);
     }
@@ -261,6 +328,19 @@ impl Craft for Rolls {
             for (wheel, (at, q)) in self.with.wheels.iter_mut().zip(&pose.hubs) {
                 wheel.position = at.relative_to(self.origin);
                 wheel.orientation = *q;
+                if self.with.stance.is_some() {
+                    // The wheel pose on the wire already includes the fork.
+                    // A roll about the axle cannot change its direction.
+                    use glam::{DQuat, DVec3};
+                    let local = turn.inverse() * DQuat::from_array(*q);
+                    let axis = DVec3::from(wheel.mount.kingpin).normalize();
+                    let normal = DVec3::X - axis * axis.x;
+                    let axle = local * DVec3::X;
+                    wheel.steer = axis.dot(normal.cross(axle)).atan2(normal.dot(axle));
+                    let roll = DQuat::from_axis_angle(axis, -wheel.steer) * local;
+                    let change = roll * DQuat::from_rotation_x(-wheel.spin);
+                    wheel.spin += change.to_scaled_axis().x;
+                }
             }
         }
         self.manned = true;
@@ -271,6 +351,7 @@ impl Craft for Rolls {
         self.origin = at;
         self.with.position = [0.; 3];
         self.with.relocate(0., 0., heading, &Lies(world, at));
+        self.by_hand = Default::default();
         self.settled = false;
         self.leaving = None;
         world.let_go(self.with.first);
@@ -278,14 +359,24 @@ impl Craft for Rolls {
         self.parking.wake();
     }
     fn recover(&mut self, world: &mut Domain, _: Location, heading: f64) {
+        if self.with.needs_lift() {
+            return;
+        }
         let [x, z] = self.with.dry(&Lies(world, self.origin));
         self.place(world, self.origin.translated([x, 0., z]), heading);
     }
     fn steer(&mut self, helm: Option<&Helm>, _: f64) {
         self.detail = Detail::Full;
         self.manned = helm.is_some();
+        if self.manned && self.with.stance.is_some() {
+            self.impact.begin(&self.with);
+        } else {
+            self.impact = Default::default();
+        }
         if self.manned {
             self.parking.wake();
+            self.by_hand = Default::default();
+            self.with.lead_bars(None);
             self.with.side_stand(self.leaving.is_some());
         }
         if !std::mem::replace(&mut self.settled, true) && !self.manned {
@@ -343,29 +434,17 @@ impl Craft for Rolls {
         Some(&mut self.tuned)
     }
     fn wears(&mut self, _: &mut Domain, coats: &[Option<Arc<Coated>>]) {
-        let (body, all) = self.kind.rig().weigh_parts(
-            &self.with,
-            rig::Shows {
-                manned: self.manned,
-            },
-            |i| coats.get(i)?.as_ref().map(|coat| coat.weigh()),
-        );
-        self.with.body_wears(oxel_vehicle::CoatLoad {
-            kg: body.kg,
-            first: body.first,
-            second: body.second,
-        });
-        for (wheel, (load, full)) in all.iter().enumerate().take(self.with.wheels.len()) {
-            self.with.wears(
-                wheel,
-                oxel_vehicle::CoatLoad {
-                    kg: load.kg,
-                    first: load.first,
-                    second: load.second,
-                },
-                *full,
-            );
-        }
+        self.load(coats, oxel_coat::Load::default());
+    }
+    fn dressed(&mut self, _: &mut Domain, shown: &Shown) {
+        let rider = match (&shown.rider_coats, shown.seated.first()) {
+            (Some(parts), Some(pose)) => {
+                let inverse = glam::DQuat::from_array(self.with.orientation).inverse();
+                super::coats::person_load(parts, pose, inverse)
+            }
+            _ => oxel_coat::Load::default(),
+        };
+        self.load(shown.coats.as_deref().unwrap_or_default(), rider);
     }
     fn source<'a>(&'a self, _: &'a Domain) -> Option<crate::sound::Source<'a>> {
         Some(crate::sound::Source::Road(&self.with))
@@ -386,7 +465,7 @@ impl Craft for Rolls {
                 },
                 at,
             ),
-            contacts: self.kind.rig().contacts(v).collect(),
+            contacts: self.kind.rig().treads(v).collect(),
             seated: self
                 .manned
                 .then(|| self.kind.rig().driver(v, at, self.kind.sits))
@@ -588,3 +667,11 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod handling;
+
+#[cfg(test)]
+mod spills;
+#[cfg(test)]
+mod riding_coats;

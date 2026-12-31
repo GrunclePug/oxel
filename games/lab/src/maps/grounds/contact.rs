@@ -624,6 +624,50 @@ fn hit(build: Arc<Build>, obstacle: Obstacle, hz: u32, angle: f64, one: bool, km
 }
 
 #[test]
+fn the_motorcycle_walks_out_of_wheelspin_in_the_mud_lane() {
+    // At the start of the long mud run there is no firm dirt at either
+    // side of the wheel. This includes the load on each sinking boot.
+    for hz in [30, 60, 144] {
+        let dt=1./f64::from(hz);
+        let origin=Location::new(oxel_server::grounds::strips::middle(4),0.,62.);
+        let mut world=Domain::new_empty(oxel_server::grounds::column);
+        world.load_ground_at(origin);
+        let [x,_,z]=origin.relative_to(Location::ZERO);
+        let mut v=Vehicle::new(fleet::motorcycle());
+        v.relocate(x,z,0.,&Bed(&world));
+        v.first=8;
+        let parts=v.build.pieces();
+        let mut driver=Driver{v,origin:Location::ZERO,parts,dt,brake:true,rider:None};
+        let mut steps=0.;
+        let mut peak=0f64;
+        let mut fastest=0f64;
+        for tick in 1..=6*hz {
+            let t=f64::from(tick)*dt;
+            driver.brake=t<2.;
+            driver.rider=Some(VehicleControls{
+                throttle:if t<0.78 {0.}else if driver.brake {0.9}else {1.},
+                keys:true,tyre:oxel_vehicle::TyreKind::AllTerrain,
+                ..Default::default()
+            });
+            world.step_among(dt,Controls::default(),Some(driver.at()),&mut [&mut driver]);
+            let v=&driver.v;
+            if t>=2. {
+                peak=peak.max(v.lean()[0].abs().to_degrees());
+                fastest=fastest.max(v.wheels[1].patch_speed.slip.abs());
+                if v.feet().iter().all(|&p| p>0.95) {
+                    steps+=dt*v.feels.walks;
+                }
+            }
+        }
+        let metres=driver.at().relative_to(origin)[2];
+        assert!(
+            metres>0.8 && peak<14. && fastest>0.2 && steps>0.3,
+            "{hz} Hz, {metres} m forward, {peak}° bank, {fastest} m/s slip, {steps} s pushing"
+        );
+    }
+}
+
+#[test]
 fn the_motorcycle_turns_off_the_rolled_apron_onto_dry_dirt() {
     // Cross the change from the 2 cm gravel bed to the dirt trough while
     // turning, then ask for the other side and stop. The two axles are
