@@ -526,6 +526,7 @@ impl Fluid {
         } = self;
         let walls = map.site.corners();
         let water = &*flow;
+        let built = &map.built;
         workers::zip(&mut map.patches, blocks, |t, block| {
             if !block.runs || !block.joins && !t.pace.stirred.any() && !t.contacted {
                 return;
@@ -548,7 +549,14 @@ impl Fluid {
                 let (e, k) = (&c.env, spot.cell(i, n));
                 let w = &e.water;
                 let old = chunk.filter(|_| !block.joins).map(|c| c.water(k));
-                let bed = e.hydraulic_bed();
+                // What stands there for good is a step up to its top, however high the
+                // water around it is, and nobody asks how that pushes it.
+                let top = if e.displacement > 0. && t.level == 0 {
+                    built.get(&t.point(i).cell).copied()
+                } else {
+                    None
+                };
+                let bed = top.map_or_else(|| e.hydraulic_bed(), |top| top.max(e.hydraulic_bed()));
                 // The ground of a column does not change without its height.
                 let [rough, dunes] = match old {
                     Some(o) if o.bed == bed => [o.rough, o.dunes],
@@ -564,7 +572,10 @@ impl Fluid {
                 if old != Some(new) {
                     block.cells.push((k, Some(new)));
                 }
-                let body = (e.displacement, e.displacement_level_m);
+                let body = match top {
+                    Some(_) => (0., None),
+                    None => (e.displacement, e.displacement_level_m),
+                };
                 if chunk.map_or((0., None), |c| c.body(k)) != body {
                     block.bodies.push((k, body));
                 }

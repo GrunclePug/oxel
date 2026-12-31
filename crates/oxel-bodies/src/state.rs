@@ -261,6 +261,7 @@ fn capture(bodies: &Bodies, world: &Domain, slot: Slot) -> io::Result<Loose> {
         fall,
         over,
         swim,
+        tops: _,
         drags,
         stands,
         dig,

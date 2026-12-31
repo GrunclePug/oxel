@@ -748,3 +748,161 @@ fn wet_sleeper_with_dry_com_across_tile_boundary_stays_asleep_until_pool_drains(
         world.sample(leg_probe).water
     );
 }
+
+/// A harbour 1.9 m deep before a yard 1.25 m over the water, and a cast block that nothing
+/// moves on the edge between them, 2 cm higher than the yard. The water begins at `level`.
+fn quay(level: impl Fn(f64) -> f64 + Send + Sync + 'static) -> (Domain, Bodies, Slot) {
+    let ground = move |[x, _]: [f64; 2]| Column {
+        height: if x > 0. { YARD } else { -1.9 },
+        hardness: 1.,
+        joints: 0.,
+        water_level: Some(level(x)),
+        ..Column::default()
+    };
+    // The block reaches out of both sides.
+    let wide = 16. * oxel_ground::CELL;
+    let mut pool = Domain::new_box(ground, [[-5.6, -wide], [3.4, wide]]);
+    let bodies = Bodies::join(&mut pool);
+    let block = Solid::of([Part::new(Shape::cuboid([0.45, 1.585, wide + 0.2]), 2400.)]);
+    let block = bodies.lay(
+        &mut pool,
+        block,
+        Pose::at(Location::new(0., -0.315, 0.)),
+        true,
+    );
+    // Somebody bumped into it.
+    bodies.push(&mut pool, block, Location::ZERO, [1., 0., 0.]);
+    for _ in 0..3 {
+        pool.step_empty(TICK, Location::ZERO);
+    }
+    let went = pool.diagnostics().edit_water_m3;
+    assert!(went < -1.5, "it took the place of {} m³", -went);
+    (pool, bodies, block)
+}
+const YARD: f64 = 1.25;
+/// Water on the yard, m³, and the height of that in the harbour a hand's breadth before the
+/// block, m.
+fn spilt(pool: &Domain) -> (f64, f64) {
+    let cell = oxel_ground::CELL;
+    let mut sum = 0.;
+    for i in 4..24 {
+        for j in -16..16 {
+            let at = |k: i32| (f64::from(k) + 0.5) * cell;
+            sum += pool.sample(Location::new(at(i), 0., at(j))).water * cell * cell;
+        }
+    }
+    let before = pool.sample(Location::new(-0.65, 0., 0.07));
+    (sum, before.height + before.water)
+}
+
+/// The wake of a boat went into the block, up inside it and over the yard behind.
+#[test]
+fn a_wall_that_stands_for_good_holds_back_a_wave() {
+    // Half of a step of 40 cm runs at the wall, which throws it back twice as high.
+    let (mut pool, ..) = quay(|x| if x < -2.8 { 0.4 } else { 0. });
+    let (mut highest, mut inside) = (0_f64, 0_f64);
+    for _ in 0..60 * 12 {
+        pool.step_empty(TICK, Location::ZERO);
+        let (yard, before) = spilt(&pool);
+        highest = highest.max(before);
+        inside = inside.max(pool.sample(Location::new(-0.21, 0., 0.07)).liquid);
+        assert!(
+            yard < 1e-6,
+            "{yard} m³ on the yard after a wave of {highest} m"
+        );
+    }
+    assert!(
+        (0.25..0.9).contains(&highest),
+        "the wave rose to {highest} m"
+    );
+    assert!(
+        inside < 1e-6,
+        "{inside} m of a wave of {highest} m went into the block"
+    );
+}
+
+/// A film on the yard is no part of the lake that a block stands in. Its level counted as
+/// much, so that the block pushed ever more of the lake up to it.
+#[test]
+fn a_film_behind_a_wall_does_not_draw_the_lake_up() {
+    let (mut pool, ..) = quay(|x| if x > 0. { YARD + 0.004 } else { 0. });
+    let (begin, _) = spilt(&pool);
+    assert!(begin > 0.01, "{begin} m³ on the yard at first");
+    let mut off = [0_f64; 2];
+    for _ in 0..60 * 12 {
+        pool.step_empty(TICK, Location::ZERO);
+        let (yard, before) = spilt(&pool);
+        off = [off[0].max(yard - begin), off[1].max(before.abs())];
+    }
+    assert!(
+        off[0] < 1e-6 && off[1] < 2e-3,
+        "{} m³ more on the yard, and the lake at the wall went {} m",
+        off[0],
+        off[1]
+    );
+}
+
+/// A world keeps bodies only where somebody is. The lake fell into the hole that one left,
+/// and that wave went over the quay.
+#[test]
+fn a_block_that_is_put_away_leaves_no_hole() {
+    let (mut pool, bodies, block) = quay(|_| 0.);
+    let area = oxel_ground::CELL.powi(2);
+    // In the harbour, m³. A row beyond the wall of the pool is no part of it.
+    let holds = |pool: &Domain| -> f64 {
+        let cells = (-40..0).flat_map(|i| (-16..16).map(move |j| [i, j]));
+        let depths = cells.map(|cell| pool.physics_cell(cell).env.water.depth);
+        area * depths.sum::<f64>()
+    };
+    let (had, went) = (holds(&pool), pool.diagnostics().edit_water_m3);
+    assert!(bodies.put_away(&mut pool, block));
+    let full = 40. * 32. * 1.9 * area;
+    let has = holds(&pool);
+    assert!((has - full).abs() < 1e-6, "{has} m³ of {full}");
+    let came = pool.diagnostics().edit_water_m3 - went;
+    assert!(came >= has - had - 1e-6, "{came} m³ are booked");
+    let mut off = 0_f64;
+    for _ in 0..60 * 4 {
+        pool.step_empty(TICK, Location::ZERO);
+        off = off.max(spilt(&pool).1.abs());
+    }
+    // The bump alone makes ripples of 2 mm. The hole was good for 0.9 m.
+    assert!(off < 5e-3, "the lake at the wall went {off} m");
+}
+
+/// Nobody is near, so the lake moves in wider cells. A block in the quay lost its place in the
+/// water whenever that happened, and threw metres of water over the edge when it was back.
+#[test]
+fn a_wall_keeps_its_place_in_the_water_when_everybody_goes() {
+    let ground = |[x, _]: [f64; 2]| Column {
+        height: if x > 0. { YARD } else { -1.9 },
+        hardness: 1.,
+        joints: 0.,
+        water_level: Some(if x < -20. { 0.3 } else { 0. }),
+        ..Column::default()
+    };
+    let mut lake = Domain::new_empty(ground);
+    let bodies = Bodies::join(&mut lake);
+    let block = Solid::of([Part::new(Shape::cuboid([0.45, 1.585, 1.3]), 2400.)]);
+    let at = Pose::at(Location::new(0., -0.315, 0.));
+    lake.step_empty(TICK, Location::ZERO);
+    bodies.lay(&mut lake, block, at, true);
+    let inside = Location::new(-0.21, 0., 0.07);
+    for tick in 0..60 * 16 {
+        // To and fro along the water, near enough to hear the block and too far to see its tile
+        // in full detail for most of the time.
+        let away = 14. + 12. * (0.4 * f64::from(tick) * TICK).sin();
+        lake.step_empty(TICK, Location::new(-away, 0., 0.));
+        if tick < 3 {
+            continue;
+        }
+        let seen = lake.sample(inside);
+        assert!(
+            seen.water > 1.5,
+            "a hole of {} m in the wall in tick {tick}",
+            1.9 - seen.water
+        );
+        let yard = lake.sample(Location::new(0.63, 0., 0.07)).liquid;
+        assert!(yard < 1e-6, "{yard} m on the yard in tick {tick}");
+    }
+}

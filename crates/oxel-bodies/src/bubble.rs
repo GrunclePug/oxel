@@ -397,6 +397,7 @@ impl Bubble {
             let [x, _, z] = body.translation().to_array();
             tiles.push(self.origin.translated([x, 0., z]).cell.map(|c| c >> 4));
         }
+        tiles.extend_from_slice(&self.basin.afar);
         // Wider cells know nothing of what a sleeper displaces, and the water would
         // fall into the hole.
         if self.wet_sleepers > 0 {
@@ -1261,6 +1262,22 @@ impl Bubble {
     }
     fn body(&self, entries: &Entries, slot: Slot) -> &engine::RigidBody {
         &self.world.bodies[entries.get(slot).expect("every member has an entry").handle]
+    }
+    /// The cells that a member at rest in the water fills, and up to which elevation, m.
+    pub fn tops<'a>(&self, entry: &'a Entry, land: &Land) -> &'a [(Cell, f64)] {
+        entry.tops.get_or_init(|| {
+            let now = Motion::of(&self.world.bodies[entry.handle]);
+            let cuts = entry
+                .cuts
+                .get_or_init(|| Arc::new(Cuts::new(&entry.solid, entry.frame)));
+            let places = cuts.placed(crate::water::upright(now.turn).0, now);
+            let high = self.origin.local[1];
+            let level = entry.swim.level.unwrap_or(0.);
+            let bed = |cell| land.bed(cell) - high;
+            let mut tops = crate::water::tops(&places, now, self.origin, level, bed);
+            tops.iter_mut().for_each(|top| top.1 += high);
+            tops
+        })
     }
     /// What others gave.
     pub fn receive(&mut self, entries: &mut Entries, pushes: &mut Taking<Push>, over: Span) {

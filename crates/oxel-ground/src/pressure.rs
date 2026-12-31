@@ -53,6 +53,12 @@ impl Floats {
     pub fn cells(&self) -> &[Afloat] {
         &self.cells
     }
+    /// Nothing displaces so much in a cell any more.
+    pub fn less(&mut self, cell: Key, depth: f64) {
+        if let Some(i) = self.find(cell) {
+            self.cells[i].depth = rest(self.cells[i].depth, depth);
+        }
+    }
     /// Retain displacement for buoyancy and any impulse already owed.
     /// Pressure scratch is needed again only when the water runs.
     pub fn stop(&mut self) {
