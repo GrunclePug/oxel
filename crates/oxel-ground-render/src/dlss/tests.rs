@@ -601,3 +601,130 @@ fn reconstructs_the_output_after_cuts_resizes_and_switching_denoisers() {
     let bounce = prepared.unwrap().bounce.unwrap();
     assert!(bounce.fresh_half.is_some(), "compiled later, in a frame");
 }
+
+/// How far `a` lies right of and below `b`, px, and how much of the contrast of `b` it has.
+fn beside(a: &[f32], b: &[f32], [w, h]: [usize; 2]) -> ([f64; 2], f64) {
+    let slope = |p: &[f32], i: usize| {
+        [p[i + 1] - p[i - 1], p[i + w] - p[i - w]].map(|d| 0.5 * f64::from(d))
+    };
+    let (mut m, mut r, mut contrast) = ([0.; 3], [0.; 2], [0.; 2]);
+    // Below the sky.
+    for i in (h / 3..h - 4).flat_map(|y| y * w + 4..y * w + w - 4) {
+        let ([ax, ay], [bx, by]) = (slope(a, i), slope(b, i));
+        let off = f64::from(a[i] - b[i]);
+        m = [m[0] + bx * bx, m[1] + bx * by, m[2] + by * by];
+        r = [r[0] - bx * off, r[1] - by * off];
+        contrast = [
+            contrast[0] + ax * ax + ay * ay,
+            contrast[1] + bx * bx + by * by,
+        ];
+    }
+    let all = m[0] * m[2] - m[1] * m[1];
+    let shift = [m[2] * r[0] - m[1] * r[1], m[0] * r[1] - m[1] * r[0]].map(|s| s / all);
+    (shift, (contrast[0] / contrast[1]).sqrt())
+}
+
+/// The lens shifts each picture by a part of a pixel. DLSS got that the wrong way round, so
+/// what stood still went to and fro by a quarter of a pixel in every picture and lost its edges.
+#[test]
+fn the_picture_keeps_its_place_and_its_edges() {
+    let gpu = Driver::default().open(None).unwrap();
+    if !gpu.supports_ray_reconstruction() {
+        eprintln!("No supported NVIDIA device with the DLSS runtime");
+        return;
+    }
+    // Blocks of up to 70 cm in the plain.
+    let world = Domain::new_empty(|at: [f64; 2]| {
+        let [i, j] = at.map(|v| (v / 1.5).floor() as i64);
+        let some = (i.wrapping_mul(73_856_093) ^ j.wrapping_mul(19_349_663)).rem_euclid(7);
+        Column {
+            height: if (i + j) % 3 == 0 {
+                0.12 * some as f64
+            } else {
+                0.
+            },
+            hardness: 1.,
+            ..Column::default()
+        }
+    });
+    let mut mesh = Mesh::default();
+    world.mesh(Location::ZERO, 600., 2, &mut mesh);
+    let size = [960, 540];
+    let double = size.map(|s| 2 * s);
+    let format = offscreen(&gpu.device, size).format();
+    let shoot = |renderer: &mut Renderer, target: &wgpu::Texture, lens: &crate::Lens, upscale| {
+        let settings = Settings {
+            rays: true,
+            picture: Picture {
+                bounce: 1,
+                upscale,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut cmd = gpu.device.create_command_encoder(&Default::default());
+        let view = target.create_view(&Default::default());
+        let scene = plain(&mesh, lens, settings);
+        renderer.draw(&gpu, &mut cmd, &view, scene, &mut ());
+        gpu.queue.submit([cmd.finish()]);
+    };
+    let start = |size| {
+        let (style, sun) = (Style::natural(), Sun::default());
+        let renderer = Renderer::new(&gpu, size, format, style, sun, None).unwrap();
+        (renderer, offscreen(&gpu.device, size))
+    };
+    let read = |target: &wgpu::Texture| -> Vec<f32> {
+        let pixels = gpu.read_pixels(target).unwrap();
+        let luma = |p: &[u8; 4]| {
+            [1., 2., 1.]
+                .iter()
+                .zip(p)
+                .map(|(k, &v)| k * f32::from(v))
+                .sum()
+        };
+        pixels.as_chunks::<4>().0.iter().map(luma).collect()
+    };
+    // How the lens moves to the right in m/s and turns in rad/s.
+    for (slides, turns, least) in [(0., 0., 0.9), (0., 0.5, 0.8), (20., 0., 0.7)] {
+        let lens = |picture: u32, size| {
+            let t = f64::from(picture) / 60.;
+            let orbit = camera::Orbit {
+                target: Location::ZERO.translated([slides * t, 0., 0.]),
+                yaw: turns * t,
+                pitch: 0.25,
+                range: 6.,
+                ..Default::default()
+            };
+            orbit.lens(mesh.anchor, size, 0.)
+        };
+        let (mut renderer, target) = start(size);
+        for picture in 0..36 {
+            shoot(
+                &mut renderer,
+                &target,
+                &lens(picture, size),
+                Upscale::DlssBalanced,
+            );
+            if picture < 32 {
+                continue;
+            }
+            let got = read(&target);
+            // The same place in full detail, by a lens that stands still.
+            let (mut fine, large) = start(double);
+            for _ in 0..16 {
+                shoot(&mut fine, &large, &lens(picture, double), Upscale::Off);
+            }
+            let (all, [w, h]) = (read(&large), size.map(|s| s as usize));
+            let truth: Vec<_> = (0..w * h)
+                .map(|i| {
+                    let at = 4 * w * (i / w) + 2 * (i % w);
+                    0.25 * (all[at] + all[at + 1] + all[at + 2 * w] + all[at + 2 * w + 1])
+                })
+                .collect();
+            let (shift, contrast) = beside(&got, &truth, [w, h]);
+            eprintln!("{slides} m/s {turns} rad/s: {shift:.3?} px, contrast {contrast:.2}");
+            assert!(shift.iter().all(|s| s.abs() < 0.08), "off by {shift:?} px");
+            assert!(contrast > least, "{contrast:.2} of the edges are left");
+        }
+    }
+}
