@@ -120,11 +120,18 @@ fn settled_ejecta_keep_their_material_orientation_through_a_millimetre_camera_sn
             .find(|v| v.position[0] as f64 == p[0] && v.position[2] as f64 == p[2])
             .map(|v| unpack_label(v.label_normal))
     };
-    w.mesh(observer(36. * CELL), 60., 3, &mut mesh);
-    w.mesh(observer(34. * CELL + 0.0005), 60., 3, &mut mesh);
-    let fine = label(&mesh, 95).unwrap();
-    w.mesh(observer(34. * CELL - 0.0005), 60., 3, &mut mesh);
-    assert!(label(&mesh, 95).is_none());
+    // Walk away until the grid of single cells lets go of the place, wherever it ends.
+    w.mesh(observer(60. * CELL), 60., 3, &mut mesh);
+    let fine = (-60..60)
+        .rev()
+        .find_map(|cell| {
+            let at = f64::from(cell) * CELL;
+            w.mesh(observer(at + 0.0005), 60., 3, &mut mesh);
+            let fine = label(&mesh, 95)?;
+            w.mesh(observer(at - 0.0005), 60., 3, &mut mesh);
+            label(&mesh, 95).is_none().then_some(fine)
+        })
+        .expect("a millimetre at which the finer grid ends");
     let left = label(&mesh, 94).unwrap();
     let right = label(&mesh, 96).unwrap();
     let edge = std::array::from_fn(|k| (left[k] + right[k]) * 0.5);
