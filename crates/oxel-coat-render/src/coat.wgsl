@@ -63,8 +63,12 @@ fn coat_vertex(a: CoatIn) -> CoatOut {
     var turn = a.turn;
     var position = rotate_frame(a.position, turn);
     var before = rotate_frame(a.position, a.last_turn);
+    o.own = a.position;
     if thing.skinned > 0. {
         let bent = coat_bend(a.vertex, false);
+        // Attached panels have different local origins. Sample the grain
+        // of their mud in the one reference garment shared by the pins.
+        o.own = pins[a.vertex].position;
         turn = bent.turn;
         position = bent.p;
         o.p = coat_place(position, rotate_frame(a.lift, turn), a.home, 0) + a.offset;
@@ -79,7 +83,6 @@ fn coat_vertex(a: CoatIn) -> CoatOut {
     o.clip = frame.view_proj * vec4f(o.p, 1.);
     o.normal = rotate_frame(a.normal, turn);
     o.uv = a.uv;
-    o.own = a.position;
     o.contact = a.contact;
     // Shear on a 0.5 mm rivulet, from the same drag coefficient as the film.
     var air = vec3f(frame.falls[7].w, 0., frame.falls[8].w);
