@@ -192,6 +192,75 @@ fn a_saved_wall_keeps_its_place_until_all_of_it_has_come() -> io::Result<()> {
     Ok(())
 }
 
+/// The world puts a body away while the lake is there in wider cells, and each is half yard.
+/// Their mean does not tell how much belongs in the place of the body, so less came back than
+/// went when somebody was near again.
+#[test]
+fn a_body_that_goes_from_wide_cells_leaves_its_place_free() {
+    let bank = |[x, _]: [f64; 2]| (x / CELL).floor() as i64 & 1 == 1;
+    let mut w = Domain::new_empty(move |at: [f64; 2]| Column {
+        height: if bank(at) { 1. } else { -DEEP },
+        water_level: Some(0.),
+        ..soil([0.; 2])
+    });
+    assert!(w.set_resolution(single()));
+    visit(&mut w.bed.map, A);
+    let slot = w.bed.map.ids[&A];
+    let t = &mut w.bed.map.patches[slot];
+    let i = (0..SIDE).find(|&i| t.point(i).cell[0] & 1 == 0);
+    let i = i.expect("every other column is lake");
+    let e = &mut t.data[i].env;
+    assert_eq!(e.water.depth, DEEP);
+    (e.displacement, e.displacement_level_m, e.water.depth) = (DEEP, Some(0.), 0.);
+    let cell = t.point(i).cell;
+    t.adapt(1);
+    let place = Afloat {
+        cell,
+        depth: DEEP,
+        level: 0.,
+    };
+    w.bed.map.floats = Floats::new(vec![place], Floats::default()).0;
+    w.put_away(&[(cell, DEEP)]);
+    assert_eq!(w.bed.trace.edit_water_m3, 0., "m³ came into wide cells");
+    assert_eq!(w.bed.map.kept.at(cell), DEEP);
+    w.bed.map.patches[slot].adapt(0);
+    let (_, found) = on(w, |land| land.claim(cell, DEEP));
+    assert_eq!(found, DEEP, "the body finds its place taken");
+}
+
+/// A car is parked on the quay of a saved lake. Pieces of the wall that came a tick later had
+/// lost their places to it, and threw as much water out again.
+#[test]
+fn a_car_beside_a_saved_wall_takes_no_place_of_what_is_to_come() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("quay");
+    drop(walled(&path)?);
+    let mut w = lake();
+    w.open_store(&path, 1, 42, 1)?;
+    let map = &mut w.bed.map;
+    visit(map, A);
+    map.driver = A;
+    let t = &map.patches[map.ids[&A]];
+    let row = |k: usize| -> Vec<Key> { (0..SIDE).map(|i| t.point(k * SIDE + i).cell).collect() };
+    let [first, second] = [0, 1].map(row);
+    let place = |&cell: &Key| Afloat {
+        cell,
+        depth: DEEP,
+        level: 0.,
+    };
+    let mut wall: Vec<_> = first.iter().map(place).collect();
+    wall.sort_unstable_by_key(|f| f.cell);
+    let (_, [waits, over]) = on(w, |land| {
+        land.float(wall);
+        let waits = land.0.map.kept.at(second[0]);
+        land.arrived();
+        [waits, land.0.map.kept.at(second[0])]
+    });
+    assert_eq!(waits, DEEP, "the second piece has lost its place");
+    assert_eq!(over, 0., "what the car holds back is still kept");
+    Ok(())
+}
+
 /// Two bodies share cells of a saved lake, and both come in one tick. What is kept there is
 /// given to the first that asks. Each found all of it, and no water made room for the second.
 #[test]

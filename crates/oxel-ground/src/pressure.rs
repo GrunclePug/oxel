@@ -165,6 +165,14 @@ impl Kept {
     pub fn keep(&mut self, place: Afloat) {
         self.kept.insert(place.cell, place);
     }
+    /// The place of one that goes and will come back, beside those of others.
+    pub fn add(&mut self, place: Afloat) {
+        let all = self
+            .kept
+            .get(&place.cell)
+            .map_or(place, |f| both(*f, place));
+        self.keep(all);
+    }
     /// How much of a cell is kept, m.
     pub fn at(&self, cell: Key) -> f64 {
         self.kept.get(&cell).map_or(0., |f| f.depth)
@@ -248,8 +256,7 @@ impl Kept {
             same
         });
     }
-    /// The bodies of this tick have come, and all that are near a vehicle came with them. What
-    /// is left there was the vehicle.
+    /// All bodies that are near a vehicle have come. What is left there was the vehicle.
     pub fn leave_vehicles(&mut self) {
         let near = std::mem::take(&mut self.near);
         if !near.is_empty() {
