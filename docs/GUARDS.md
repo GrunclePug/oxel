@@ -401,6 +401,10 @@ cargo run --profile play --locked --offline -p oxel-walker --features draw --exa
 
 | Crate | Test | What it checks |
 | --- | --- | --- |
+| oxel-lab | `the_pickup_lands_among_the_spruces`, `a_flying_splinter_stays_finite` | Land a pickup on the Divide slope at six speeds from 15 to 30 m/s and six rates from 20 to 240 Hz. Each landing must put a tyre on the ground and break wood free. Check the pickup, wheels and moving links at every step, then repeat the 60 Hz impact that once sent a splinter spinning out of control. |
+| oxel-plants | `a_broken_stump_can_unwind` | Let an uprooted spruce stump unwind in flight with an intact or a torn joint. At both 1/480 and 1/1920 s, bending and motion relative to the centre of mass must use no more than the energy stored at release. |
+| oxel-lab | `the_broken_spruce_stays_near_the_impact` | Land on the Divide at 18 m/s and 30 Hz. Over the next 0.4 s each severed link must stay within 14.4 m of the start, accounting for the local origin of each piece. |
+| oxel-plants | `a_wheel_cannot_give_more_than_it_loses` | Hit a severed tip with a tyre in three starting positions. Include the energy of any initial compression. The pair must gain no energy and the caller must retain control of the tyre position. |
 | oxel-vehicle | `the_pickup_breathes_behind_the_headlamp_and_a_splash_drains` | On level ground 0.84 m of water and a brief wave leave it running at 30, 60 and 144 Hz. |
 | oxel-vehicle | `the_local_waterline_floods_the_inlet_then_the_starter_recovers` | Only water at the moving inlet fills the air box. Repeated waves interrupt the drain. |
 | oxel-ground | `it_drains_after_a_rescue_even_with_the_brake_held` | With the brakes held on dry level ground the rescued pickup drains and restarts at 30, 60 and 144 Hz. |
@@ -577,6 +581,7 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-lab | `the_flooded_strip_stays_visible_between_pixel_rows` | Look across the flooded strip on the Grounds from 109, 139 and 145 m. As the camera turns through one pixel, the strip must stay visible and narrow with both single-sample and resolved opaque depth. |
 | oxel-ground-render | `wind_bends_a_reflection_only_once` | On a level pond with a 4.6 m/s wind, the mirror takes its slope from the wave field only once. |
 | oxel-ground-render | `a_close_coloured_wall_stays_vivid_over_rippled_water` | Reflect a red wall and a low hull against blue sky. Both must keep their colour on rough water. Repeat with the natural material in a 10 m/s wind. |
+| oxel-ground-render | `a_submerged_bed_keeps_rock_and_soil_texture_through_clear_water` | Follow the refracted view past the edge of the picture. Compare colour and contrast with the visible part of the same bed, first over bare rock and then over a mix of gravel and sand. |
 | oxel-ground-render | `half_res_mirrors_match_full_res` | Compare full and half resolution on still and flowing water. Add a 4 m/s wind without changing the current and check that it changes the reflections in both modes. |
 | oxel-ground-render | `full_water_does_not_allocate_half_mirrors`, `half_mirrors_must_fit_the_whole_padded_binding` | At 97 × 55, switch half-resolution reflections on and off and check when their maps exist. The padded copy must fit both GPU buffer limits, including at the 128 MiB boundary. |
 | oxel-ground-render | `a_smooth_curve_has_no_steps_at_triangle_edges` | Check the slope of resolved depth across a curved panel for seams between nearly tangent faces. |
