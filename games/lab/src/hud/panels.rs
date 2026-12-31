@@ -666,7 +666,7 @@ impl Hud {
                         let response = button(ui, rect, ("dlss", value), caption, selected)
                             .on_hover_text("DLSS Ray Reconstruction denoises ray traced light and restores the picture to the window size.");
                         if response.clicked() && !selected {
-                            d.set("picture/upscale", Value::Choice(value.into()));
+                            d.set_in_force("picture/upscale", Value::Choice(value.into()));
                         }
                         left += width + 4.;
                     }

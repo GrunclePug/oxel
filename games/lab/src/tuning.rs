@@ -300,6 +300,11 @@ fn comfort(desk: &mut Desk) -> Configuration {
     };
     all.values
         .retain(|path, _| personal(path) || path.starts_with("picture/"));
+    // Its default depends on the build and the card, so even a choice that
+    // equals the default here has to reach the next one.
+    if let Some(chosen) = desk.settings.values.get("picture/upscale") {
+        all.values.insert("picture/upscale".into(), chosen.clone());
+    }
     for path in ["features/clouds", "features/undergrowth"] {
         if let Some(Value::Switch(false)) = desk.settings.values.get(path) {
             all.values.insert(path.into(), Value::Switch(false));

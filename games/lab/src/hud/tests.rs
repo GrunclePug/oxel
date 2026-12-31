@@ -1061,11 +1061,25 @@ fn ray_reconstruction_only_appears_for_supported_rays_and_remembers_off() {
     }
     click(&mut d, "Ray traced light");
     assert!(!shows(&mut d));
-    let habits = crate::tuning::Habits::of(&mut d.game.desk);
-    let mut next = Driver::on("grounds");
-    habits.take_up(&mut next.game.desk, &Options::parse_from(["lab"]));
-    next.game.desk.offer_dlss();
+    let relaunch = |old: &mut Driver, card: bool| {
+        let habits = crate::tuning::Habits::of(&mut old.game.desk);
+        let mut next = Driver::on("grounds");
+        habits.take_up(&mut next.game.desk, &Options::parse_from(["lab"]));
+        if card {
+            next.game.desk.offer_dlss();
+        }
+        next
+    };
+    // Off is the usual choice of a build without DLSS, which must hand it on all the same.
+    let mut without = relaunch(&mut d, false);
+    let mut next = relaunch(&mut without, true);
     assert_eq!(next.game.desk.picture.upscale, Upscale::Off);
+    let explicit = Value::Choice("DLSS RR balanced".into());
+    next.game.desk.set("picture/upscale", explicit);
+    let mut without = relaunch(&mut next, false);
+    assert_eq!(without.game.desk.picture.upscale, Upscale::DlssBalanced);
+    let again = relaunch(&mut without, true);
+    assert_eq!(again.game.desk.picture.upscale, Upscale::DlssBalanced);
 }
 
 #[test]

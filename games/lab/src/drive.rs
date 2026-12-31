@@ -508,6 +508,15 @@ impl Desk {
             eprintln!("{fault}");
         }
     }
+    /// Changes the value that counts here, also where this world or scene has one of its own.
+    pub fn set_in_force(&mut self, path: &str, value: Value<String>) {
+        let here = self.map.scope(self.site);
+        let found = self.settings.lookup(here, Layer::Scene, path);
+        let layer = found.map_or(Layer::Game, |(layer, _)| layer);
+        for fault in self.turn_at(layer, Order::Set(path.into(), value)) {
+            eprintln!("{fault}");
+        }
+    }
     /// The sky of its own that the player wants, if any.
     pub fn passes(&self) -> Option<Passes> {
         let w = &*self.weather;
@@ -1015,5 +1024,10 @@ mod upscale_tests {
             assert!(desk.turn_at(layer, order).is_empty());
             assert_eq!(desk.picture.upscale, expected);
         }
+        // The buttons change the scene that overrides the others, and nothing else.
+        desk.set_in_force("picture/upscale", Value::Choice("balanced".into()));
+        assert_eq!(desk.picture.upscale, Upscale::Balanced);
+        let game = desk.settings.values.get("picture/upscale");
+        assert_eq!(game, Some(&Value::Choice("performance".into())));
     }
 }
