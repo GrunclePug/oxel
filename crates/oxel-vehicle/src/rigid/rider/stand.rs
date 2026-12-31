@@ -2,6 +2,7 @@
 //! and brings the shoe to the soil. The reaction is a third contact in the
 //! wheel solver. Only the over-centre position can take the weight.
 use super::*;
+use crate::rigid::contact::{SHOE_LENGTH, SHOE_WIDTH};
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(in crate::rigid) struct Stand {
@@ -15,6 +16,24 @@ const HINGE: Vec3 = [0.14, 0.275, -0.04];
 const SHOE: Vec3 = [0.047, -0.106, -0.331];
 /// Lean from level ground at which the shoe is sure to bear, rad.
 pub(super) const TOUCHES: f64 = 0.25;
+/// Thickness of the plate that is bolted under the shoe, m.
+const PLATE: f64 = 0.005;
+
+/// How the stand turns about its hinge, `out` of the way down.
+fn swings(out: f64) -> Quat {
+    turn(unit_or([-1., -0.8, 0.4], X), 0.94 * out)
+}
+
+impl Build {
+    /// The plate under the stand while that is up: its middle from the hinge, how it lies and
+    /// half its size, m. Under a parked bike it lies flat on the ground.
+    pub fn stand_plate(&self) -> Option<(Vec3, Quat, Vec3)> {
+        let leans = self.rider?.ways.feet.parks;
+        let lies = compose(swings(-1.), turn(Z, leans));
+        let half = [0.5 * SHOE_WIDTH, 0.5 * PLATE, 0.5 * SHOE_LENGTH];
+        Some((add(SHOE, rotate(lies, [0., half[1], 0.])), lies, half))
+    }
+}
 
 impl Vehicle {
     /// A rider must be beside the machine to pick it up first.
@@ -138,7 +157,7 @@ impl Vehicle {
 
     /// The angle of the moving stand about its own hinge.
     pub fn stand_turn(&self) -> Quat {
-        turn(unit_or([-1., -0.8, 0.4], X), 0.94 * self.stand_travel())
+        swings(self.stand_travel())
     }
 
     /// Position in world coordinates, only when the stand is locked down.

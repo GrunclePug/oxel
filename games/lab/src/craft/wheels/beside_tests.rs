@@ -301,6 +301,67 @@ fn a_lift_is_a_squat_with_a_straight_back() {
     }
 }
 
+/// Two centimetres of rolled gravel were enough to make the stand useless. The shoe sinks
+/// in until the ground bears it, and there the bike stays.
+fn soil(soil: [f64; 4], compaction: f64, moisture: f64) -> Column {
+    Column {
+        soil,
+        compaction,
+        moisture,
+        hardness: 0.95,
+        ..Column::default()
+    }
+}
+fn stays_parked(name: &str, land: Land, may_hold: bool) {
+    let mut faults = vec![];
+    {
+        for hz in [30, 60, 144] {
+            for lean in [-1.3, 1.3] {
+                let mut scene = Scene::new(hz, land, 0.4, lean, [1.7 * lean, 0.], 0.);
+                scene.wait(1.5);
+                let done = scene.lifts(18.);
+                let from = scene.bike_at();
+                scene.wait(12.);
+                let lean = scene.bike().lean()[0].to_degrees();
+                let went = (scene.bike_at() - from).length();
+                let held = scene.who().hands.iter().all(Option::is_some) && lean.abs() < 8.;
+                let stands = done.is_ok() && (2. ..28.).contains(&lean) && went < 0.08;
+                let stands = stands || may_hold && done.is_err() && held;
+                let text = format!("{name}, {hz} Hz, {lean:.0}°, {went:.2} m after {done:.1?}");
+                eprintln!("{text}");
+                if !stands {
+                    faults.push(text);
+                }
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+#[test]
+fn a_parked_motorcycle_stays_on_rolled_gravel() {
+    stays_parked("rolled gravel", |_| rolled(0.), false);
+}
+#[test]
+fn a_parked_motorcycle_stays_on_a_slight_slope() {
+    stays_parked("slope", |[x, z]| rolled(0.06 * x + 0.05 * z), false);
+}
+#[test]
+fn a_parked_motorcycle_stays_on_loose_gravel() {
+    stays_parked(
+        "loose gravel",
+        |_| soil([0.4, 0., 0., 0.], 0.3, 0.05),
+        false,
+    );
+}
+#[test]
+fn a_parked_motorcycle_stays_on_dirt() {
+    stays_parked("dirt", |_| soil([0., 0.05, 0.35, 0.], 0.5, 0.2), false);
+}
+#[test]
+fn nobody_leaves_a_motorcycle_that_sinks_into_sand() {
+    stays_parked("sand", |_| soil([0., 0.4, 0., 0.], 0.35, 0.1), true);
+}
+
 /// Nobody can lift it out of three metres of water, and nobody could get it back either.
 #[test]
 fn a_motorcycle_in_deep_water_comes_ashore() {
