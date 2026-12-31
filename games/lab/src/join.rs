@@ -336,6 +336,14 @@ impl Game {
         if self.target.crew.is_some_and(|c| c.recovery.is_none()) && h.lean != 0. {
             drive.steer = 0.;
         }
+        // Send the requested stick length. A live exchange can coalesce
+        // several samples, including the release between two run presses.
+        if h.held.has(Key::ShiftLeft)
+            && !h.held.has(Key::Q)
+            && let Some(person) = craft.walker()
+        {
+            [drive.throttle, drive.steer] = person.running_input([drive.throttle, drive.steer]);
+        }
         let sample = Input {
             drive: drive.into(),
             look: h.look,

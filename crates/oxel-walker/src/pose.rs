@@ -123,7 +123,8 @@ impl Person {
         let head = heading(self.yaw);
         let run = self.limbs.mix[2];
         let air = self.limbs.flies();
-        let forward = (0.02 * speed + 0.045 * run * speed.min(4.) / 4.) * (1. - self.prep.braking);
+        let forward = (0.02 * speed + 0.045 * run * speed.min(4.) / 4. + 0.048 * self.sprint())
+            * (1. - self.prep.braking);
         let slope = (self.way.grade * speed.min(1.)).clamp(-0.25, 0.6) * 0.35;
         let r = self.reach;
         let weight = (self.mass() * g).max(1.);

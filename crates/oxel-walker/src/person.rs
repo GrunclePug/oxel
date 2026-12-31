@@ -1,7 +1,7 @@
 //! One person: what they want, what they are doing and what they can be asked.
 use crate::{
     deck::Deck,
-    effort::{Effort, Way, Wind},
+    effort::{Effort, Exertion, Way, Wind},
     fall::Fall,
     footing::Bed,
     habit::Habit,
@@ -224,6 +224,8 @@ pub struct Person {
     /// Acceleration of late, for the lean of the trunk.
     pub(crate) pull: [f64; 2],
     pub(crate) wind_left: Wind,
+    #[serde(skip)]
+    pub(crate) exertion: Exertion,
     /// Speed over the ground that is wanted now, and by how much the steps of late
     /// went beyond it.
     pub(crate) wish: [f64; 2],
@@ -422,6 +424,7 @@ impl Person {
             sway: [0.; 2],
             pull: [0.; 2],
             wind_left: Wind::default(),
+            exertion: Exertion::default(),
             wish: [0.; 2],
             drift: [0.; 2],
             way: Way {
@@ -504,10 +507,13 @@ impl Person {
         let old = std::mem::replace(self, Self::new(at, yaw));
         (self.build, self.manner, self.habit) = (old.build, old.manner, old.habit);
         self.gravity = old.gravity;
+        self.stature = old.stature;
         (self.wind, self.air) = (old.wind, old.air);
         self.decks = old.decks;
         self.prints = old.prints;
         self.wind_left = old.wind_left;
+        self.exertion = old.exertion;
+        self.idle = old.idle;
         self.books = old.books;
     }
 
@@ -538,6 +544,32 @@ impl Person {
         }
         self.body_entry = Breaks::dry();
     }
+
+    /// Release a rider at the displayed pelvis and boots. Use world axes,
+    /// with linear velocity at the pelvis in m/s and angular velocity in rad/s.
+    pub fn release_pose(&mut self, pose: &crate::skeleton::Pose, velocity: Vec3, spin: Vec3) {
+        use crate::skeleton::Joint;
+        let root = pose.joints[Joint::Pelvis as usize];
+        let [x, _, z] = rotate(root.turn, Z);
+        let yaw = if x.hypot(z) > 1e-6 {
+            x.atan2(z)
+        } else {
+            self.yaw
+        };
+        self.release(
+            pose.place.translated(root.at),
+            yaw,
+            velocity,
+            root.turn,
+            spin,
+        );
+        for (foot, joint) in self.feet.iter_mut().zip([Joint::FootL, Joint::FootR]) {
+            let boot = pose.joints[joint as usize];
+            let sole = rotate(boot.turn, [0., -ANKLE, BEHIND]);
+            foot.at = add(sub(boot.at, root.at), sole);
+        }
+    }
+
     /// The hands go to what they hold, and back.
     pub(crate) fn grasp(&mut self, dt: f64, ahead: f64) {
         let mut hands = self.hands;
@@ -584,13 +616,33 @@ impl Person {
             self.still = 0.;
         }
     }
-    /// 1 fresh, 0 spent.
+    /// Observe the run button before a load in the hands can suppress
+    /// running. A tap can start and end between two samples.
+    pub fn run_button(&mut self, held: bool, tapped: bool) {
+        self.exertion.button(held, tapped, self.idle);
+    }
+
+    /// Express a player's stick or keys as a fraction of top speed, also
+    /// for the server. The second press asks for the full sprint. Swimming
+    /// and wading have their own speed limits.
+    pub fn running_input(&self, stick: [f64; 2]) -> [f64; 2] {
+        if !self.exertion.paced() || self.wades || self.floating {
+            return stick;
+        }
+        let pace = ((self.effort.critical() + 0.07) / self.build.run).min(1.);
+        let size = stick[0].hypot(stick[1]).max(1.);
+        stick.map(|x| x * (pace / size))
+    }
+    /// 1 fresh, 0 spent. Limited by both the short burst and lasting fatigue.
     pub fn stamina(&self) -> f64 {
-        self.wind_left.left
+        1. - self.exertion.fatigue(self.wind_left)
     }
     /// Metabolic power of the last seconds, W per kg.
     pub fn power(&self) -> f64 {
         self.wind_left.power
+    }
+    pub fn crouches(&self) -> bool {
+        self.limbs.crouches() > 0.5
     }
     pub fn runs(&self) -> bool {
         self.run
@@ -792,6 +844,34 @@ pub(crate) fn tips_toward(pitch: f64) -> f64 {
 mod tests {
     use super::*;
     use oxel_ground::{Column, Domain};
+
+    #[test]
+    fn a_rider_leaves_the_saddle_at_the_pelvis_with_its_velocity() {
+        use crate::skeleton::Joint;
+        let mut rider = Person::new(Location::new(10., 4., -30.), 1.2);
+        rider.stature.height = 1.92;
+        let mut pose = rider.shown().pose();
+        let offset = [1., 3., -0.4];
+        pose.place = pose.place.translated(offset);
+        for j in &mut pose.joints {
+            j.at = sub(j.at, offset);
+        }
+        let root = pose.joints[Joint::Pelvis as usize];
+        let at = pose.place.translated(root.at);
+        let (velocity, spin) = ([8., 2., -6.], [1., -2., 3.]);
+        rider.release_pose(&pose, velocity, spin);
+        assert_eq!(rider.hips(), at);
+        assert_eq!(rider.stature.height, 1.92);
+        assert_eq!(rider.velocity(), velocity);
+        assert_eq!(rider.tumbles(), Some((root.turn, spin)));
+        assert!(rider.lies() && !rider.grounded());
+        assert_eq!(rider.books().falls, 1);
+        for (foot, j) in rider.soles().iter().zip([Joint::FootL, Joint::FootR]) {
+            let boot = pose.joints[j as usize];
+            let tip = add(boot.at, rotate(boot.turn, [0., -ANKLE, BEHIND]));
+            assert!(norm(foot.at.relative_to(pose.place.translated(tip))) < 1e-8);
+        }
+    }
 
     #[test]
     fn release_starts_with_trailing_feet_and_the_given_tilt() {

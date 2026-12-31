@@ -40,7 +40,8 @@ pub const CARD: Card = Card {
         Key::O,
     ],
     help: &[
-        ("Run, crouch or dive", "Shift    Q"),
+        ("Run, press twice and hold to sprint", "Shift"),
+        ("Crouch or dive", "Q"),
         ("Take hold or let go", "F"),
         ("Stand in a boat", "I"),
         ("Lean port, starboard", "U    O"),
@@ -194,6 +195,10 @@ impl Craft for Walk {
         self.placed += 1;
     }
     fn steer(&mut self, helm: Option<&Helm>, dt: f64) {
+        self.who.run_button(
+            helm.is_some_and(|h| h.held.has(Key::ShiftLeft)),
+            helm.is_some_and(|h| h.tapped.has(Key::ShiftLeft)),
+        );
         if let Some(worker) = self.attending {
             let delta = worker.stands.relative_to(self.who.at());
             let dist = delta[0].hypot(delta[2]);
@@ -261,7 +266,11 @@ impl Craft for Walk {
             };
             return;
         }
-        self.who.intent = self.hands.steer(helm, &self.who, wants, dt);
+        let mut intent = self.hands.steer(helm, &self.who, wants, dt);
+        if intent.run && !intent.crouch {
+            intent.go = self.who.running_input(intent.go);
+        }
+        self.who.intent = intent;
     }
     fn act(&mut self, world: &mut Domain, dt: f64) {
         if let Some(worker) = self.attending {
@@ -576,11 +585,17 @@ impl Craft for Walk {
     fn show(&self, world: &Domain) -> Shown {
         let who = &self.who;
         let (sin, cos) = (0.5 * who.yaw()).sin_cos();
+        let speed = who.speed_over_ground();
         let does = match () {
+            () if who.rises() => "rises",
             () if who.lies() => "down",
             () if who.swims() => "swims",
-            () if who.runs() => "runs",
-            () => "walks",
+            () if who.crouches() => "crouches",
+            () if speed < 0.12 => "stands",
+            () if !who.runs() => "walks",
+            () if speed < 2.6 => "jogs",
+            () if speed < 4.5 => "runs",
+            () => "sprints",
         };
         let ground = world.sample(who.at());
         let mut below = who.at();
@@ -1103,5 +1118,36 @@ mod tests {
         )
         .expect("bar crosses trunk");
         assert!((full - 1.0).abs() < 1e-6, "got {full}");
+    }
+
+    #[test]
+    fn holding_run_is_a_distance_pace_and_a_second_press_sprints() {
+        for hz in [30., 60., 144.] {
+            let mut t = Try::new(&[], [0.; 3], 0., hz);
+            t.go(Some(0.), How::Run, 3.);
+            let shown = t.crafts[0].1.show(&t.world);
+            let gait = |s: &Shown| {
+                s.gauges
+                    .iter()
+                    .find(|(name, _)| *name == "Gait")
+                    .unwrap()
+                    .1
+                    .clone()
+            };
+            eprintln!(
+                "{hz} Hz held Shift, {:.2} km/h, {}",
+                3.6 * shown.velocity[2],
+                gait(&shown)
+            );
+            assert!((2.55..3.05).contains(&shown.velocity[2]) && gait(&shown) == "runs");
+            t.go(Some(0.), How::Walk, 0.5);
+            t.go(Some(0.), How::Run, 0.1);
+            t.go(Some(0.), How::Walk, 0.1);
+            t.go(Some(0.), How::Run, 2.);
+            let shown = t.crafts[0].1.show(&t.world);
+            assert!(shown.velocity[2] > 4.9 && gait(&shown) == "sprints");
+            t.go(None, How::Walk, 3.);
+            assert_eq!(gait(&t.crafts[0].1.show(&t.world)), "stands");
+        }
     }
 }
