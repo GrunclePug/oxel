@@ -1349,8 +1349,17 @@ fn min_drawn_mesh_clearance(laid: &Laid, map: &crate::atlas::Atlas) -> f64 {
                 sample_pt(dx, dy, dz);
             }
         }
-        // Exact edge intersections with cell-centre grid lines.
+        // Exact edge intersections with cell-centre grid lines and dense interior edge samples.
         for [e0, e1] in [[pts[0], pts[1]], [pts[1], pts[2]], [pts[2], pts[0]]] {
+            const EDGE_N: usize = 64;
+            for step in 1..EDGE_N {
+                let t = step as f64 / EDGE_N as f64;
+                sample_pt(
+                    f64::from(e0.x) + t * f64::from(e1.x - e0.x),
+                    f64::from(e0.y) + t * f64::from(e1.y - e0.y),
+                    f64::from(e0.z) + t * f64::from(e1.z - e0.z),
+                );
+            }
             let (ua, va) = (
                 (base.local[0] + f64::from(e0.x)) / crate::CELL,
                 (base.local[2] + f64::from(e0.z)) / crate::CELL,
@@ -1734,6 +1743,52 @@ fn landed_stones_clear_ridges_peaks_and_twisted_beds() {
         "gravel ridge clearance {:+.3} mm (bottom={:.3} mm)",
         gravel_gap * 1e3,
         bottom7 * 1e3,
+    );
+
+    // Wide stone (> 3 cells across) on a paved saddle 4*(x-cx)*(z-cz) clamped to +/-0.45 m:
+    // exercises the spilled stencil path (id=7, r=0.120 m, rx=120 deg, centred on a cell centre).
+    let (cx, cz) = (5.5 * crate::CELL, 5.5 * crate::CELL);
+    let mut wide_saddle = Domain::new_empty(Surface {
+        height: move |x, z| 4. * (x - cx).clamp(-0.45, 0.45) * (z - cz).clamp(-0.45, 0.45),
+        asphalt: 1.,
+        gravel: 0.,
+    });
+    let at_wide = Location::new(cx, 0., cz);
+    wide_saddle.step_empty(DT, at_wide);
+    let rot_120 = Quat::from_rotation_x(120_f32.to_radians())
+        .to_array()
+        .map(f64::from);
+    let wide_stone = settle_at(&wide_saddle.bed.map, at_wide, 7, 0.12, rot_120);
+    let wide_gap = min_drawn_mesh_clearance(&wide_stone, &wide_saddle.bed.map);
+    eprintln!(
+        "wide saddle id=7 r=120mm rx=120deg: center_y={:+.8} m mesh_clearance={:+.5} mm",
+        wide_stone.seen.position.local[1],
+        wide_gap * 1e3,
+    );
+    assert!(
+        wide_gap.abs() < 1e-4,
+        "wide saddle id=7 r=0.12 rx=120deg cut {:+.3} mm (center_y={:.8} m)",
+        wide_gap * 1e3,
+        wide_stone.seen.position.local[1],
+    );
+
+    // Direct-read path (> 256 stencil cells, r=1.5 m) on the same saddle keeps exact clearance.
+    let mut direct_stone = Laid::new(Particle {
+        id: 7,
+        position: Location::new(cx, wide_saddle.bed.map.height(at_wide) + 1.5, cz),
+        orientation: rot_120,
+        solid_radius: 1.5,
+        solid_count: 1.,
+        ..Default::default()
+    });
+    for _ in 0..90 {
+        direct_stone.lie(&wide_saddle.bed.map, DT);
+    }
+    let direct_gap = min_drawn_mesh_clearance(&direct_stone, &wide_saddle.bed.map);
+    assert!(
+        direct_gap.abs() < 2e-4,
+        "direct-path giant stone on saddle had clearance {:+.3} mm",
+        direct_gap * 1e3,
     );
 }
 
