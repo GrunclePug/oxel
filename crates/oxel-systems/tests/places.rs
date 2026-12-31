@@ -338,6 +338,82 @@ fn a_guest_stays_on_its_thread_and_a_panic_is_no_end() {
     );
 }
 
+#[test]
+fn independent_systems_can_overlap_on_a_guest_tick() {
+    use std::{
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc::channel,
+        },
+        time::Duration,
+    };
+
+    let crew = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .expect("graph workers");
+    crew.install(|| {
+        let mut graph = Graph::new(Time(0));
+        graph.alone_us = 0.;
+        let road = graph.port("road", "", 0_u32);
+        let permit = graph.port("permit", "", false);
+        let toll = graph.port("toll", "", false);
+        graph.add("prepare", Step::new(0), |w| {
+            let road = w.writes(&road);
+            move |io: &Io, _: Span| {
+                *io.write(&road) += 1;
+                Next::Again
+            }
+        });
+        let (route_open, ready_route) = channel();
+        graph.add("route", Step::new(0), |w| {
+            let (road, permit) = (w.reads(&road), w.writes(&permit));
+            move |io: &Io, _: Span| {
+                *io.write(&permit) = *io.read(&road) == 1;
+                route_open.send(()).expect("the toll system listens");
+                Next::Again
+            }
+        });
+        graph.add("toll", Step::new(0), |w| {
+            let toll = w.writes(&toll);
+            move |io: &Io, _: Span| {
+                *io.write(&toll) = ready_route.recv_timeout(Duration::from_secs(1)).is_ok();
+                Next::Again
+            }
+        });
+        let (guest, (permit, toll)) = graph.guest("guest", Step::new(0), |w| {
+            w.rank(1);
+            (w.reads(&permit), w.reads(&toll))
+        });
+        let (send_a, heard_a) = channel();
+        let (send_b, heard_b) = channel();
+        let met = std::sync::Arc::new(AtomicBool::new(false));
+        let system_met = met.clone();
+        graph.add("independent", Step::new(0), |_| {
+            move |_: &Io, _: Span| {
+                send_a.send(()).expect("the guest listens");
+                system_met.store(
+                    heard_b.recv_timeout(Duration::from_secs(1)).is_ok(),
+                    Ordering::Relaxed,
+                );
+                Next::Again
+            }
+        });
+        let home = std::thread::current().id();
+        graph.advance_with(guest, &mut |io, _| {
+            assert_eq!(std::thread::current().id(), home);
+            assert!(*io.read(&permit));
+            assert!(*io.read(&toll), "conflict-free predecessors ran in series");
+            send_b.send(()).expect("the system listens");
+            assert!(heard_a.recv_timeout(Duration::from_secs(1)).is_ok());
+        });
+        assert!(
+            met.load(Ordering::Relaxed),
+            "disjoint systems ran in series"
+        );
+    });
+}
+
 struct Counter(Write<f64>, f64);
 impl System for Counter {
     fn step(&mut self, io: &Io, _: Span) -> Next {
