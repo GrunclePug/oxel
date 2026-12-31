@@ -5,6 +5,31 @@ use oxel_boat::Boat;
 use oxel_ground::Domain;
 use oxel_machine_sound::Water;
 
+/// Complete the bearing patches at their own points. Saturation and a
+/// layer of free water have different effects on a withdrawing tread.
+pub(super) fn patches(
+    world: &Domain,
+    at: oxel_ground::Location,
+    v: &oxel_vehicle::Vehicle,
+    machine: &mut oxel_machine_sound::Machine,
+) {
+    for (foot, wheel) in machine.feet.iter_mut().zip(&v.wheels) {
+        if foot.load > 0. {
+            let offset = DVec3::from(wheel.point) - DVec3::from(v.position);
+            let patch = world.sample(at.translated(offset.to_array()));
+            if foot.material == 1 {
+                foot.gravel_d50_m = patch.gravel_d50() as f32;
+            }
+            foot.water = patch.water as f32;
+            foot.wetness = if patch.water > 0. {
+                1.
+            } else {
+                patch.moisture as f32
+            };
+        }
+    }
+}
+
 pub(super) fn water(boat: &Boat, world: &Domain, path: Path) -> Water {
     let mut water = Water {
         path,

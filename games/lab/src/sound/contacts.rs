@@ -3,7 +3,7 @@ use super::{Card, FLEET, Report, SLOTS};
 use glam::{DQuat, DVec3};
 use oxel_audio::live::{
     Path,
-    impacts::{Blow, Contact, Event, Events, Material, Wade, WadeAction},
+    impacts::{Blow, Contact, Event, Events, Material, Mud, MudAction, Wade, WadeAction},
 };
 use oxel_bodies::{Bodies, ImpactMaterial};
 use oxel_ground::{
@@ -14,7 +14,7 @@ use oxel_machine_sound::{
     Tick,
     tools::{Work, Wrench},
 };
-use oxel_walker::{BootMotion, Person, Sole};
+use oxel_walker::{BootMotion, Person, Sole, footing::AREA};
 
 fn material(m: Soil) -> Material {
     match m {
@@ -44,6 +44,7 @@ pub(super) struct Contacts {
     pub animals: super::animals::Animals,
     pub drips: [super::runoff::Drips; FLEET.len()],
     previous: Option<Time>,
+    slide: Option<(Location, f64)>,
     steps: Option<(Time, u64, [Sole; 2])>,
     // The outboards share one lever at the helm.
     gears: [Option<i32>; FLEET.len() + 1],
@@ -103,17 +104,49 @@ impl Contacts {
         }
         let speed = DVec3::from(who.velocity()).length();
         for (foot, last) in feet.into_iter().zip(old) {
-            if foot.down && !last.down && steps > was {
-                let at = foot.at;
+            let planted = foot.down && !last.down && steps > was;
+            let lifting = last.down && !foot.down;
+            if planted || lifting {
+                // Use the last bearing patch at toe-off. Its successor
+                // has no reaction load and may already be over dry ground.
+                let patch = if lifting { last } else { foot };
+                let at = patch.at;
                 let ground = world.sample(at);
                 let level = ground.height + ground.water;
                 // A deck can support the foot above the local bed, even over a lake.
                 let depth = (level - at.local[1]).clamp(0., ground.water.max(0.));
-                let load = DVec3::from(foot.push).length();
+                let load = DVec3::from(patch.push).length();
                 // A thin film still transmits the heel strike. As water
                 // deepens keep a low, muffled trace of the material below.
                 // Halve its mean square pressure over the first 6 mm.
                 let pressure = (1. + depth / 0.006).sqrt().recip() as f32;
+                if ground.dominant() == Soil::Mud {
+                    let dt = Time(now.0 - previous.0).seconds().max(1e-6);
+                    let normal = (foot.at.relative_to(last.at)[1] / dt).abs();
+                    // A sole can still work loose sideways. The bed can
+                    // end the vertical motion inside a single time step.
+                    let motion = normal.hypot(patch.slip).clamp(0.15, 5.);
+                    self.events.record(
+                        path(at, depth > 0.).emitted(pressure, false),
+                        Event::Mud(Mud {
+                            action: if lifting {
+                                MudAction::Pull
+                            } else {
+                                MudAction::Press
+                            },
+                            area: (2. * AREA) as f32,
+                            speed: motion as f32,
+                            load: load as f32,
+                            sunk: patch.sunk as f32,
+                            wetness: ground.moisture as f32,
+                            water: depth as f32,
+                        }),
+                    );
+                    continue;
+                }
+                if lifting {
+                    continue;
+                }
                 let dt = self.previous.map_or(0., |t| {
                     Time(world.graph().now().0.saturating_sub(t.0)).seconds()
                 });
@@ -184,6 +217,51 @@ impl Contacts {
         }
     }
 
+    // A fairing or a body ploughs fresh mud as it moves. A single
+    // footprint can be handed back in many solver substeps.
+    fn sliding(&mut self, world: &Domain, dt: f64, path: impl Fn(Location, bool) -> Path) {
+        let Some((at, c)) = world.sliding_contact() else {
+            self.slide = None;
+            return;
+        };
+        let ground = world.sample(at);
+        if ground.dominant() != Soil::Mud {
+            self.slide = None;
+            return;
+        }
+        let speed = (c.slip_speed * c.slip_speed + c.lateral_speed * c.lateral_speed).sqrt();
+        // A vertical landing can briefly slip at a single corner. It
+        // takes a strip of moving soil to start a separate scrape.
+        let width = c.width.min(c.length).clamp(0.1, 0.16);
+        // Count fractions of a strip, using the *current* sliding speed.
+        // Keeping the interval in metres at the initial speed would lose
+        // the last scrape as a fast slide brakes to a halt.
+        let span = width + 0.092 * speed;
+        let mut left = self
+            .slide
+            .filter(|(old, _)| DVec3::from(at.relative_to(*old)).length() < 0.5 + 2. * speed * dt)
+            .map_or(0.20 * width / span, |(_, left)| left);
+        left -= speed * dt / span;
+        if left <= 0. {
+            // Each interval clears a fresh strip. Several strips scatter
+            // together at speed, keeping a fast skid out of the step voices.
+            left = (left + 1.).max(0.);
+            self.events.record(
+                path(at, ground.water > 0.),
+                Event::Mud(Mud {
+                    action: MudAction::Shear,
+                    area: (c.length * c.width) as f32,
+                    load: c.normal_load as f32,
+                    speed: speed as f32,
+                    sunk: c.sinkage as f32,
+                    wetness: ground.moisture as f32,
+                    water: ground.water as f32,
+                }),
+            );
+        }
+        self.slide = Some((at, left));
+    }
+
     pub fn collect(
         &mut self,
         world: &Domain,
@@ -210,6 +288,7 @@ impl Contacts {
             return;
         }
         let dt = Time(now.0 - last.0).seconds();
+        self.sliding(world, dt, &path);
         if let Some(bodies) = bodies {
             let hits = bodies.impacts(world);
             for (hit, at) in hits

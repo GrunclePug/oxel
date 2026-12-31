@@ -296,21 +296,7 @@ impl Ears {
                         });
                         radiate(&mut machine, outlets);
                         if route.audible() {
-                            for (foot, wheel) in machine.feet.iter_mut().zip(&v.wheels) {
-                                if foot.load > 0. {
-                                    let offset = DVec3::from(wheel.point) - DVec3::from(v.position);
-                                    let patch =
-                                        world.sample(shown.at.translated(offset.to_array()));
-                                    if foot.material == 1 {
-                                        foot.gravel_d50_m = patch.gravel_d50() as f32;
-                                    }
-                                    foot.wetness = if patch.water > 0. {
-                                        1.
-                                    } else {
-                                        patch.moisture as f32
-                                    };
-                                }
-                            }
+                            water::patches(world, shown.at, v, &mut machine);
                         }
                         tick.machines[i] = machine;
                     }

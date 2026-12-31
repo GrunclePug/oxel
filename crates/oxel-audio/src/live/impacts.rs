@@ -184,8 +184,32 @@ pub enum WadeAction {
     Stride,
 }
 
+/// One contact with deformable mud. Lifting uses the last *loaded* patch.
+#[derive(Clone, Copy, Debug)]
+pub struct Mud {
+    pub action: MudAction,
+    /// Area of the contact in m² and normal force in N.
+    pub area: f32,
+    pub load: f32,
+    /// Closing, withdrawal or shear speed in m/s.
+    pub speed: f32,
+    /// Sinkage and free water over the soil, m.
+    pub sunk: f32,
+    pub water: f32,
+    /// Pore saturation, 0 to 1.
+    pub wetness: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MudAction {
+    Press,
+    Pull,
+    Shear,
+}
+
 #[derive(Clone, Copy)]
 pub enum Event {
+    Mud(Mud),
     Wade(Wade),
     Contact(Contact),
     /// Rubber sole on the named surface. Mass in kg, body speed and slip
@@ -212,6 +236,12 @@ pub enum Event {
 impl Event {
     fn blows(self) -> [Blow; 2] {
         let one = match self {
+            Self::Mud(m) => Blow::hit(
+                Material::Mud,
+                f64::from(m.area.sqrt()),
+                f64::from(0.01 * m.load),
+                f64::from(m.speed),
+            ),
             Self::Wade(w) => {
                 let mass = 1000. * w.area * w.depth.min(0.1);
                 let speed = libm::hypotf(w.normal, 0.3 * w.speed);

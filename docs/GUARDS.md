@@ -553,6 +553,29 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
   bursts through a half-second propagation delay without allocating,
   then checks that a scene cut clears pending drops.
 
+### Mud underfoot and under load
+
+- In [the lab](../games/lab/src/sound/tests/mud.rs),
+  `releasing_a_stuck_sole_sounds_once` counts one release per loaded
+  sole lifted at 30, 60 and 144 Hz. Previously a sole left a 37 mm
+  hole silently. A second read of the same tick must stay quiet.
+  The ignored `walking_and_driving_through_mud` writes stereo captures
+  to `OXEL_LISTEN`. Compare compact and sticky ground, a flooded path,
+  a run, spinning tyres and a pickup reaching pavement.
+- `a_sliding_crate_keeps_sounding_after_the_impact`,
+  `a_fallen_walker_scrapes_the_ground_only_during_the_slide` and
+  `a_toppled_bike_has_scrapes_without_its_tyres` isolate motion over
+  the bed. Before, all three were silent outside the initial collision.
+  `a_fairing_scrapes_by_distance_with_prints_hidden` drives one measured
+  patch the same distance at three update rates with drawing off.
+- `a_deep_seal_pulls_harder_until_it_floods` checks release strength,
+  air entry and spatter against displaced volume and free water.
+  `a_wheel_pulls_once_on_leaving_and_never_just_on_stopping` compares
+  every output sample at 30, 60 and 144 Hz. The former continuous
+  tyre noise ended on loss of load.
+  `recorded_soil_has_separate_quiet_ended_takes` checks bank sizes,
+  levels, individual lengths and quiet cuts.
+
 ### Water beyond the driver
 
 - In [catchment](../crates/oxel-ground/tests/catchment.rs),

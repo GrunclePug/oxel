@@ -13,8 +13,8 @@ mod pipe;
 mod recording;
 pub mod tools;
 pub use fire::Fire;
+mod passage;
 mod tyres;
-mod wading;
 mod water;
 pub use water::{Surf, Water};
 
@@ -190,6 +190,9 @@ pub struct Footprint {
     /// Surface moisture fraction and fraction of load carried by water.
     pub wetness: f32,
     pub afloat: f32,
+    /// Depth of the imprint and free water over the bed, metres.
+    pub sunk: f32,
+    pub water: f32,
     /// Median exposed stone diameter in metres, zero when unknown.
     pub gravel_d50_m: f32,
 }
@@ -295,6 +298,8 @@ impl Machine {
                     width: patch.width as f32,
                     afloat: w.afloat as f32,
                     wetness: w.moisture as f32,
+                    sunk: w.sinkage as f32,
+                    water: 0.,
                     gravel_d50_m: 0.,
                 };
             }
@@ -496,7 +501,7 @@ impl<const N: usize> Scene for Traffic<N> {
             drive.pipe *= sound.pipe as f32;
             slot.reflects = drive.recorded && !tick.enclosed;
             slot.motor.tune(drive);
-            slot.tyres.tune(source.surface());
+            slot.tyres.contacts(source.surface(), &source.feet);
         }
         self.air.tune(tick.weather);
         self.calls.tune(&tick.calls);

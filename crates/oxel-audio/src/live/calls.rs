@@ -52,6 +52,11 @@ recordings! {
     Slosh => "../../recordings/slosh.bank",
     Lift => "../../recordings/lift.bank",
     Cloth => "../../recordings/cloth.bank",
+    MudPress => "../../recordings/mud-press.bank",
+    MudChurn => "../../recordings/mud-churn.bank",
+    MudPull => "../../recordings/mud-pull.bank",
+    MudSpatter => "../../recordings/mud-spatter.bank",
+    Tread => "../../recordings/tread.bank",
 }
 
 pub(crate) fn prepare() {
@@ -298,9 +303,17 @@ mod tests {
 
     #[test]
     fn boot_recordings_reach_silence_at_both_ends() {
-        let banks = [Puddle, Wading, Slosh, Lift, Cloth];
-        assert!(banks.iter().map(|b| b.bank().len()).sum::<usize>() < 1_200_000);
-        for bank in banks {
+        check_gestures(&[Puddle, Wading, Slosh, Lift, Cloth], 1_200_000);
+    }
+
+    #[test]
+    fn recorded_soil_has_separate_quiet_ended_takes() {
+        check_gestures(&[MudPress, MudPull, MudChurn, MudSpatter, Tread], 950_000);
+    }
+
+    fn check_gestures(banks: &[Kind], budget: usize) {
+        assert!(banks.iter().map(|b| b.bank().len()).sum::<usize>() < budget);
+        for &bank in banks {
             assert!((7..=31).contains(&bank.variants()));
             for index in 0..bank.variants() {
                 let take = bank.take(index);

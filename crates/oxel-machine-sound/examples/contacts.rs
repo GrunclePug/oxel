@@ -5,7 +5,7 @@ use oxel_audio::{
     Listener, SAMPLE_RATE,
     live::{
         Mix, Path, Playback,
-        impacts::{Contact, Event, Material, Wade, WadeAction},
+        impacts::{Contact, Event, Material, Mud as Print, MudAction, Wade, WadeAction},
     },
 };
 use oxel_machine_sound::{Sound, Tick, Traffic};
@@ -43,12 +43,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         for frame in 0..450 {
             let t = frame % 150;
-            if name == "step-puddle" {
+            if name == "step-puddle" || name == "step-mud" {
                 if matches!(frame % 60, 12 | 26) {
                     let lifting = frame % 60 == 26;
                     let strength = [1., 1.14, 0.87, 1.07][frame / 60 % 4];
-                    tick.events.record(
-                        path,
+                    let hit = if surface == Mud {
+                        Event::Mud(Print {
+                            action: if lifting {
+                                MudAction::Pull
+                            } else {
+                                MudAction::Press
+                            },
+                            speed: 0.55 * strength,
+                            area: 0.027,
+                            load: 820. * strength,
+                            sunk: 0.036,
+                            water: 0.,
+                            wetness: 0.9,
+                        })
+                    } else {
                         Event::Wade(Wade {
                             depth: 0.01,
                             speed: 1.6 * strength,
@@ -62,8 +75,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             } else {
                                 WadeAction::Enter
                             },
-                        }),
-                    );
+                        })
+                    };
+                    tick.events.record(path, hit);
                 }
             } else if name.starts_with("step-") {
                 if frame % 60 == 12 {
@@ -78,7 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             impulse: 820. * strength / 120.,
                             slip: 0.28 * strength,
                             sunk: 0.01,
-                            wetness: if surface == Mud { 0.9 } else { 0. },
+                            wetness: 0.,
                         },
                     );
                 }

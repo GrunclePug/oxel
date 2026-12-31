@@ -1,87 +1,14 @@
 //! One burst per passage of the free surface. A thin film parts under a
 //! sole, deeper water closes behind it, and submerged legs push a longer
 //! wave. The water returning to the surface travels separately from the boot.
-use crate::motor::{RATE, noise};
+use super::{Choices, Passage, noise};
 use oxel_audio::live::{
-    calls::{Kind, Take},
+    calls::Kind,
     impacts::{Wade, WadeAction},
 };
 
-/// Draw without replacement. Even across a refill, don't choose the
-/// gesture we just heard. The bank guard limits this to 31 takes.
 #[derive(Default)]
-struct Choices {
-    left: u32,
-    last: u32,
-}
-
-impl Choices {
-    fn draw(&mut self, bank: Kind, seed: &mut u32) -> Take {
-        if self.left == 0 {
-            self.left = (1 << bank.variants()) - 1;
-        }
-        let mut choices = self.left & !self.last;
-        noise(seed);
-        for _ in 0..*seed % choices.count_ones() {
-            choices &= choices - 1;
-        }
-        let index = choices.trailing_zeros();
-        self.last = 1 << index;
-        self.left &= !self.last;
-        bank.take(index as u8)
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-struct Layer {
-    take: Take,
-    gain: f32,
-    rate: f32,
-    start: usize,
-    end: usize,
-}
-
-#[derive(Default)]
-pub(super) struct Passage {
-    layers: [Layer; 3],
-    count: usize,
-    frame: usize,
-    pub length: usize,
-}
-
-impl Passage {
-    fn add(&mut self, take: Take, gain: f32, rate: f32, delay: f32) {
-        let start = (delay * RATE).round() as usize;
-        let end = start + (take.seconds() * f64::from(RATE) / f64::from(rate)).ceil() as usize;
-        self.layers[self.count] = Layer {
-            take,
-            gain,
-            rate,
-            start,
-            end,
-        };
-        self.count += 1;
-        self.length = self.length.max(end);
-    }
-
-    pub fn sample(&mut self) -> f32 {
-        let frame = self.frame;
-        self.frame += 1;
-        let mut pressure = 0.;
-        for layer in &self.layers[..self.count] {
-            if (layer.start..layer.end).contains(&frame) {
-                pressure += layer.gain
-                    * layer
-                        .take
-                        .pressure_at((frame - layer.start) as f32 * layer.rate);
-            }
-        }
-        pressure
-    }
-}
-
-#[derive(Default)]
-pub(super) struct Boots {
+pub(crate) struct Boots {
     puddle: Choices,
     wading: Choices,
     slosh: Choices,
@@ -169,6 +96,7 @@ impl Boots {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::motor::RATE;
 
     #[test]
     fn a_foot_uses_every_take_before_repeating_one() {
@@ -178,6 +106,11 @@ mod tests {
             Kind::Slosh,
             Kind::Lift,
             Kind::Cloth,
+            Kind::MudPress,
+            Kind::MudPull,
+            Kind::MudChurn,
+            Kind::MudSpatter,
+            Kind::Tread,
         ] {
             let mut choices = Choices::default();
             let mut seed = 42;

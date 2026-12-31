@@ -1887,7 +1887,7 @@ impl Person {
         }
         if let Some((at, normal, force)) = self.laid.take() {
             let load = dot(force, normal).abs() / dt;
-            let contact = Contact {
+            let mut contact = Contact {
                 point: at,
                 normal,
                 forward: [normal[1], -normal[0], 0.],
@@ -1899,6 +1899,16 @@ impl Person {
                 dt,
                 ..Contact::default()
             };
+            if normal[1] > 0.5
+                && let Some(fall) = &self.fall
+            {
+                // A rolling body can be at rest at its support even while
+                // the hips move. Report the velocity at the print.
+                let speed = add(self.velocity, cross(fall.spin, sub(at, self.hip)));
+                let along = unit_or(contact.forward, X);
+                contact.slip_speed = dot(speed, along);
+                contact.lateral_speed = dot(speed, cross(normal, along));
+            }
             // Whoever leans on a wall touches it with their side.
             if normal[1] > 0.5 {
                 ground.apply_shape(contact, &BACK_SIDE);
