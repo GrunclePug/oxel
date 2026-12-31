@@ -1682,7 +1682,12 @@ fn style_bed_blends_minerals_smoothly_across_ties() {
         .renderer
         .set_style(&stage.gpu, style, &mut solids)
         .unwrap();
-    let (img, _) = draw_settings(&mut stage, &camera, SIZE, Settings::default(), &mut solids);
+    // Sample horizontally at 3x width so quantized smooth crossover gradients stay well below the
+    // continuity bar on both hardware and software Vulkan while a hard mineral switch still jumps
+    // across a single pixel.
+    let size = [SIZE[0] * 3, SIZE[1]];
+    let margin = size[0] / 24;
+    let (img, _) = draw_settings(&mut stage, &camera, size, Settings::default(), &mut solids);
 
     let bands = ["2way_gravel_sand", "3way_tie", "3way_runner_up", "4way_tie"];
     let passes = [
@@ -1694,11 +1699,11 @@ fn style_bed_blends_minerals_smoothly_across_ties() {
     for (b_idx, band) in bands.iter().enumerate() {
         for (p_idx, (pass, min_span_2way)) in passes.iter().enumerate() {
             let row = (b_idx * 3 + p_idx) as u32;
-            let y = (row * 2 + 1) * SIZE[1] / 24;
+            let y = (row * 2 + 1) * size[1] / 24;
             let mut max_jump = [0.0f64; 3];
             let mut lo = [1.0f64; 3];
             let mut hi = [0.0f64; 3];
-            for x in 20..(SIZE[0] - 21) {
+            for x in margin..(size[0] - margin - 1) {
                 let a = img.get_pixel(x, y).0.map(linear);
                 let b = img.get_pixel(x + 1, y).0.map(linear);
                 for c in 0..3 {
