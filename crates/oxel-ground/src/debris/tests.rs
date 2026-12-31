@@ -1313,7 +1313,7 @@ fn landed_stones_rest_on_sloped_and_seamed_beds() {
             stone
         };
 
-    // Finding C6 exact case: ID 7, r=30 mm, X rotation 285 deg on +25% and -25% paved X grades.
+    // The same 30 mm stone used to float on one slope and sink into the opposite slope.
     let rot_285 = Quat::from_rotation_x(285_f32.to_radians())
         .to_array()
         .map(f64::from);
@@ -1327,10 +1327,6 @@ fn landed_stones_rest_on_sloped_and_seamed_beds() {
         w.step_empty(DT, here);
         let stone = settle_at(&w.bed.map, here, 7, 0.03, rot_285);
         let gap = min_drawn_corner_clearance(&stone, &w.bed.map);
-        eprintln!(
-            "grade25 C6 id=7 r=30mm rx=285deg gx={gx:+.2}: min_clearance={:+.5} mm",
-            gap * 1e3,
-        );
         assert!(
             gap.abs() < 1e-4,
             "stone id=7 r=0.03 rx=285deg on gx={gx:+.2} paved grade had clearance {:+.3} mm",
