@@ -372,7 +372,9 @@ impl HitIsland {
                         ..v.guest.clone()
                     });
                 }
-                body.once(step_dt, around, &mut guests, &mut []);
+                body.timed(step_dt, around, &mut guests, &mut [], |i, t, j| {
+                    self.visitors[near[i]].later.push((t, j));
+                });
                 if self.meet_enabled {
                     let owner = |i: usize| self.visitors[near[i]].of.map(|of| of.0);
                     for other in body.touched(&guests).filter_map(owner) {
@@ -419,10 +421,7 @@ impl HitIsland {
                     }
                     continue;
                 }
-                for (held, got) in v.held.iter_mut().zip(v.guest.got) {
-                    *held += step_dt * got;
-                }
-                v.guest.drift(step_dt);
+                v.drift(step_dt);
             }
             if self.bodies.values().any(|(b, _)| b.gives()) {
                 self.stopped_part = Some(part);
@@ -529,8 +528,57 @@ struct Visitor {
     guest: Guest,
     /// What it had got from trees by each moment, times how long that lasted.
     held: [DVec3; 2],
+    /// Impulses after the start of this step, with their arrival times in seconds.
+    later: Vec<(f64, [DVec3; 2])>,
     /// It is a link of another tree: of which piece, and the height of its middle on that, m.
     of: Option<(Slot, f64)>,
+}
+impl Visitor {
+    fn drift(&mut self, dt: f64) {
+        let g = &mut self.guest;
+        let mut held = g.got.map(|j| dt * j);
+        if self.later.is_empty() {
+            g.drift(dt);
+        } else {
+            // Several pieces can hit this body in a different order from
+            // the one we solved them in. Work back from its final twist.
+            self.later.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let mut travel = dt * g.speed;
+            let mut turn = DQuat::IDENTITY;
+            let mut spin = g.spin;
+            let mut until = dt;
+            for (t, j) in self.later.drain(..) {
+                let [v, w] = g.response(j);
+                // Until t neither the motion nor the handoff includes j.
+                travel -= t * v;
+                for (sum, impulse) in held.iter_mut().zip(j) {
+                    *sum -= t * impulse;
+                }
+                // Rotations about different axes must compose in order.
+                turn *= DQuat::from_scaled_axis((until - t) * spin);
+                spin -= w;
+                until = t;
+            }
+            g.at += travel;
+            g.turn = (turn * DQuat::from_scaled_axis(until * spin) * g.turn).normalize();
+        }
+        for (sum, impulse) in self.held.iter_mut().zip(held) {
+            *sum += impulse;
+        }
+    }
+    /// Impulse for the motion over this tick, then the total to keep.
+    /// Opposite blows can cancel and still move the body between them.
+    fn handoff(&self, dt: f64) -> Option<[Push; 2]> {
+        let empty = [DVec3::ZERO; 2];
+        if self.guest.got == empty && self.held == empty {
+            return None;
+        }
+        let push = |[push, moment]: [DVec3; 2]| Push {
+            axes: 0,
+            six: six(push, moment),
+        };
+        Some([push(self.held.map(|sum| sum / dt)), push(self.guest.got)])
+    }
 }
 
 #[derive(Default)]
@@ -780,14 +828,10 @@ impl Woods {
                 visitors.truncate(bodies);
             }
         }
-        for v in visitors.iter().filter(|v| v.guest.got != [DVec3::ZERO; 2]) {
-            let push = |[push, moment]: [DVec3; 2]| Push {
-                axes: 0,
-                six: six(push, moment),
-            };
-            let mean = push(v.held.map(|sum| sum / dt));
-            out.pushes
-                .blow(v.slot, 0, mean, push(v.guest.got), out.over);
+        for v in &visitors {
+            if let Some([mean, all]) = v.handoff(dt) {
+                out.pushes.blow(v.slot, 0, mean, all, out.over);
+            }
         }
         if !self.stands.is_empty() {
             let time = self.time;
@@ -970,6 +1014,7 @@ impl Woods {
                 origin: seen.at,
                 guest,
                 held: [DVec3::ZERO; 2],
+                later: Vec::new(),
                 of: None,
             })
         };
@@ -1380,6 +1425,7 @@ impl Woods {
                         got: [DVec3::ZERO; 2],
                     },
                     held: [DVec3::ZERO; 2],
+                    later: Vec::new(),
                     of: Some((slot, mid)),
                 };
                 self.follow(&mut v);
@@ -1801,6 +1847,7 @@ impl Woods {
                             got: [DVec3::ZERO; 2],
                         },
                         held: [DVec3::ZERO; 2],
+                        later: Vec::new(),
                         of: None,
                     },
                 ));
@@ -1970,7 +2017,11 @@ impl Woods {
                     }
                 };
                 let mut guests: Vec<Guest> = near.iter().map(lend).collect();
-                piece.body.once(step_dt, around, &mut guests, &mut cables);
+                piece
+                    .body
+                    .timed(step_dt, around, &mut guests, &mut cables, |i, t, j| {
+                        visitors[near[i]].later.push((t, j));
+                    });
                 if self.meet.enabled {
                     let owner = |i: usize| visitors[near[i]].of.map(|of| of.0);
                     for other in piece.body.touched(&guests).filter_map(owner) {
@@ -2025,10 +2076,7 @@ impl Woods {
                     self.follow(v);
                     continue;
                 }
-                for (held, got) in v.held.iter_mut().zip(v.guest.got) {
-                    *held += step_dt * got;
-                }
-                v.guest.drift(step_dt);
+                v.drift(step_dt);
             }
             self.tear(hit, part as f64 * step_dt, out);
         }
@@ -2663,3 +2711,6 @@ impl Woods {
         found
     }
 }
+
+#[cfg(test)]
+mod tests;

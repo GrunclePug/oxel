@@ -1036,8 +1036,9 @@ impl Moving {
                 .ceil()
                 .max(1.);
             let h = left / parts;
-            self.once(h, around, guests, cables);
-            guests.iter_mut().for_each(|g| g.drift(h));
+            self.advance(h, around, guests, cables, &mut |part, guests| {
+                guests.iter_mut().for_each(|g| g.drift(part));
+            });
             left -= h;
         }
     }
@@ -1045,6 +1046,69 @@ impl Moving {
     /// guests where they are, for others to meet them, and the caller lets them
     /// [drift](Guest::drift) on.
     pub fn once(&mut self, dt: f64, around: &Around, guests: &mut [Guest], cables: &mut [Cable]) {
+        self.timed(dt, around, guests, cables, |_, _, _| {});
+    }
+    /// As in `once`, also tell the caller which impulses arrived after
+    /// the start, and how far into the step they came.
+    pub(crate) fn timed(
+        &mut self,
+        dt: f64,
+        around: &Around,
+        guests: &mut [Guest],
+        cables: &mut [Cable],
+        mut later: impl FnMut(usize, f64, [DVec3; 2]),
+    ) {
+        let mut saved = Vec::new();
+        let mut elapsed = 0.;
+        self.advance(dt, around, guests, cables, &mut |part, guests| {
+            if part == dt {
+                return;
+            }
+            // Only a split step needs the intermediate poses. The first
+            // impulse acts for the whole step, later ones for its tail.
+            if elapsed == 0. {
+                saved.extend(guests.iter().map(|g| (g.at, g.turn, g.got)));
+            } else {
+                for (i, (g, (_, _, old))) in guests.iter().zip(&mut saved).enumerate() {
+                    if !g.is_tree() && *old != g.got {
+                        later(i, elapsed, [g.got[0] - old[0], g.got[1] - old[1]]);
+                        *old = g.got;
+                    }
+                }
+            }
+            guests.iter_mut().for_each(|g| g.drift(part));
+            elapsed += part;
+        });
+        for (g, (at, turn, _)) in guests.iter_mut().zip(saved) {
+            (g.at, g.turn) = (at, turn);
+        }
+    }
+    /// Let guests move once for each accepted interval, even when a
+    /// half needs splitting again.
+    fn advance(
+        &mut self,
+        dt: f64,
+        around: &Around,
+        guests: &mut [Guest],
+        cables: &mut [Cable],
+        accepted: &mut impl FnMut(f64, &mut [Guest]),
+    ) {
+        if self.try_once(dt, around, guests, cables) {
+            accepted(dt, guests);
+        } else {
+            let half = 0.5 * dt;
+            self.advance(half, around, guests, cables, accepted);
+            self.advance(half, around, guests, cables, accepted);
+        }
+    }
+    /// Ask for a shorter interval before booking any impulses.
+    fn try_once(
+        &mut self,
+        dt: f64,
+        around: &Around,
+        guests: &mut [Guest],
+        cables: &mut [Cable],
+    ) -> bool {
         if around.gravity != self.gravity {
             self.feel(around.gravity);
         }
@@ -1111,23 +1175,7 @@ impl Moving {
             && self.fronds.is_none()
             && self.needs_shorter(&p, dt, guests)
         {
-            let half = 0.5 * dt;
-            self.once(half, around, guests, cables);
-            // Meet the guests where they are halfway through. Keep both
-            // impulses but leave their drift to the caller as usual.
-            let places: Vec<_> = guests
-                .iter_mut()
-                .map(|g| {
-                    let place = (g.at, g.turn);
-                    g.drift(half);
-                    place
-                })
-                .collect();
-            self.once(half, around, guests, cables);
-            for (g, place) in guests.iter_mut().zip(places) {
-                (g.at, g.turn) = place;
-            }
-            return;
+            return false;
         }
         let (had, before) = (self.momentum(self.at)[0], self.books.sum());
         self.keep(&p, dt, around, guests, cables);
@@ -1140,6 +1188,7 @@ impl Moving {
         // in from outside is exact, so the tree gets just that.
         let want = had + self.books.sum() - before;
         self.speed += (want - self.momentum(self.at)[0]) / self.goes_along();
+        true
     }
     /// Does a contact spring respond faster than this step? A blow across
     /// the link moves the point of contact by translation and rotation.
