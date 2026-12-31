@@ -68,22 +68,61 @@ pub fn shapes() -> Vec<[f32; 4]> {
     out.into_iter().map(|p| p.extend(0.).to_array()).collect()
 }
 
-/// The 42 unique unit directions of the [`FINE`] subdivided icosahedron.
-fn fine_directions() -> &'static [Vec3; 42] {
-    static DIRS: LazyLock<[Vec3; 42]> = LazyLock::new(|| {
+/// Deduplicated vertex directions, unique edges, and drawn triangles of the [`FINE`] mesh.
+pub(crate) struct FineMesh {
+    /// The 42 unique unit directions of the [`FINE`] subdivided icosahedron.
+    pub dirs: [Vec3; 42],
+    /// The 120 unique undirected edges as pairs of vertex indices into `dirs`.
+    pub edges: [[u8; 2]; 120],
+    /// The 80 drawn triangles as triples of vertex indices into `dirs`.
+    pub faces: [[u8; 3]; 80],
+}
+
+/// Topology and unique unit directions of the [`FINE`] subdivided icosahedron, derived
+/// directly from [`shapes`] so simulation contact matches the drawn triangles.
+pub(crate) fn fine_mesh() -> &'static FineMesh {
+    static MESH: LazyLock<FineMesh> = LazyLock::new(|| {
         let all = shapes();
-        let mut unique: Vec<Vec3> = Vec::with_capacity(42);
-        for &[x, y, z, _] in &all[ROUGH as usize..] {
-            let d = Vec3::new(x, y, z);
-            if !unique.iter().any(|u| u.distance_squared(d) < 1e-10) {
-                unique.push(d);
+        let fine = &all[ROUGH as usize..];
+        let mut dirs: Vec<Vec3> = Vec::with_capacity(42);
+        let mut index_of = |d: Vec3| -> u8 {
+            if let Some(i) = dirs.iter().position(|u| u.distance_squared(d) < 1e-10) {
+                i as u8
+            } else {
+                let i = dirs.len() as u8;
+                dirs.push(d);
+                i
+            }
+        };
+        let mut faces: Vec<[u8; 3]> = Vec::with_capacity(80);
+        let mut edges: Vec<[u8; 2]> = Vec::with_capacity(120);
+        for tri in fine.as_chunks::<3>().0 {
+            let f = [
+                index_of(Vec3::new(tri[0][0], tri[0][1], tri[0][2])),
+                index_of(Vec3::new(tri[1][0], tri[1][1], tri[1][2])),
+                index_of(Vec3::new(tri[2][0], tri[2][1], tri[2][2])),
+            ];
+            faces.push(f);
+            for [a, b] in [[f[0], f[1]], [f[1], f[2]], [f[2], f[0]]] {
+                let e = if a < b { [a, b] } else { [b, a] };
+                if !edges.contains(&e) {
+                    edges.push(e);
+                }
             }
         }
-        unique
-            .try_into()
-            .expect("subdivided icosahedron has 42 unique directions")
+        FineMesh {
+            dirs: dirs
+                .try_into()
+                .expect("subdivided icosahedron has 42 unique directions"),
+            edges: edges
+                .try_into()
+                .expect("subdivided icosahedron has 120 unique edges"),
+            faces: faces
+                .try_into()
+                .expect("subdivided icosahedron has 80 triangles"),
+        }
     });
-    &DIRS
+    &MESH
 }
 
 /// PCG4D hash matching `body_dice` in WGSL.
@@ -167,7 +206,7 @@ pub(crate) fn corners(id: u32, solid_radius: f32, orientation: [f64; 4]) -> [Vec
         s.scale_base[2] + s.scale_span[2] * f[1],
     ) * solid_radius;
     let q = upright(Quat::from_array(orientation.map(|v| v as f32)));
-    let dirs = fine_directions();
+    let dirs = &fine_mesh().dirs;
     std::array::from_fn(|k| {
         let at = dirs[k];
         let mut r = s.cut_max;
@@ -220,7 +259,7 @@ pub(crate) fn vertical_span(id: u32, solid_radius: f32, orientation: [f64; 4]) -
     let up = upright(Quat::from_array(orientation.map(|v| v as f32))).conjugate() * Vec3::Y;
     let axis = up * scale;
     let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
-    for &at in fine_directions() {
+    for &at in &fine_mesh().dirs {
         let mut r = s.cut_max;
         for (i, &cut) in planes.iter().enumerate() {
             let c = at.dot(cut);
@@ -300,7 +339,22 @@ mod tests {
     fn unique_fine_directions_match_all_drawn_corners() {
         let mesh = shapes();
         assert_eq!(mesh.len(), (ROUGH + FINE) as usize);
-        assert_eq!(fine_directions().len(), 42);
+        let topo = fine_mesh();
+        assert_eq!(topo.dirs.len(), 42);
+        assert_eq!(topo.edges.len(), 120);
+        assert_eq!(topo.faces.len(), 80);
+        for (tri, &[ia, ib, ic]) in mesh[ROUGH as usize..]
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(&topo.faces)
+        {
+            for (v, idx) in tri.iter().zip([ia, ib, ic]) {
+                assert!(
+                    topo.dirs[idx as usize].distance_squared(Vec3::new(v[0], v[1], v[2])) < 1e-10
+                );
+            }
+        }
         let turns = [
             [0., 0., 0., 1.],
             [0., 0., 0., 0.],
