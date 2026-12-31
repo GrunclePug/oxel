@@ -88,7 +88,7 @@ pub struct Point {
     pub weights: [[u8; 4]; 2],
     /// Texture coordinates of the weave, parts of the 128 tiles that `figure.wgsl` counts.
     pub weave: [u16; 2],
-    /// Open sky of 255, weave, fitting piece number and a spare byte.
+    /// Open sky of 255, weave, fitting piece number and the outdoor outfit flag.
     pub cover: [u8; 4],
 }
 
@@ -436,6 +436,13 @@ impl Asset {
                 .all(|m| !m.parts.is_empty()),
             "a level is missing"
         );
+        // The outdoor outfit is the one with a jacket (tailor.py).
+        // The reference body also uses a textile weave for its shorts.
+        if out.points.iter().any(|p| p.cover[2] == 1) {
+            for point in &mut out.points {
+                point.cover[3] = 1;
+            }
+        }
         Ok(out)
     }
 

@@ -360,6 +360,15 @@ fn the_reference_is_complete_and_wears_fitted_shorts() {
 fn the_shoulders_elbows_hips_and_knees_keep_their_skin() {
     use crate::{draw::asset::BODY, skeleton::Joint::*};
     let a = Asset::geometry(BODY).unwrap();
+    for p in &a.points {
+        let skin = anchor(*p, &a.heads);
+        assert!(
+            skin.joints
+                .iter()
+                .flatten()
+                .all(|&i| usize::from(i) < super::garment::KNEES)
+        );
+    }
     let mut edges = std::collections::BTreeSet::new();
     for p in a.near.parts.iter().filter(|p| p.kind == Kind::Body) {
         let indices = &a.indices[p.indices.start as usize..p.indices.end as usize];
@@ -414,4 +423,171 @@ fn the_shoulders_elbows_hips_and_knees_keep_their_skin() {
         }
     }
     eprintln!("shoulders, elbows, hips, knees, 1% and 99% edge lengths / rest {worst:.2?}");
+}
+
+/// Turn one leg at the hip and bend the knee while the other boot
+/// stays planted. Markers on the shipped mesh move with the garment.
+fn stride(hip: f64, flex: f64) -> Pose {
+    use crate::skeleton::Joint::*;
+    use glam::{DQuat, DVec3};
+    let mut pose = rest();
+    let hp = DVec3::from(pose.joints[ThighL as usize].at);
+    let kn = DVec3::from(pose.joints[ShinL as usize].at);
+    let leg = DQuat::from_rotation_x(hip);
+    let knee = DQuat::from_rotation_x(flex);
+    for joint in [ThighL, ShinL, FootL, ToesL] {
+        let j = &mut pose.joints[joint as usize];
+        let mut p = DVec3::from(j.at);
+        let lower = joint != ThighL;
+        if lower {
+            p = kn + knee * (p - kn);
+        }
+        j.at = (hp + leg * (p - hp)).to_array();
+        j.turn = if lower { leg * knee } else { leg }.to_array();
+    }
+    pose
+}
+
+fn p95(mut distances: Vec<f32>) -> f32 {
+    assert!(distances.len() >= 60);
+    distances.sort_unstable_by(f32::total_cmp);
+    distances[distances.len() * 95 / 100]
+}
+
+#[test]
+fn a_muddy_cuff_does_not_tug_the_waistband() {
+    let a = Asset::geometry(PERSON).unwrap();
+    let bones = palette(&stride(-0.9, 0.), None, &a.heads);
+    let mut distances = Vec::new();
+    for i in a.used(&a.near) {
+        let p = a.points[i];
+        let [x, y, z] = p.position;
+        if x.abs() < 0.26 && z.abs() < 0.23 && (0.95..1.15).contains(&y) && p.cover[2] == 1 {
+            let moved = bent(anchor(p, &a.heads), &bones);
+            distances.push(moved.distance(Vec3::from(p.position)));
+        }
+    }
+    let peak = distances.iter().copied().fold(0., f32::max);
+    let motion = p95(distances);
+    eprintln!("jacket p95={motion:.5} m, peak={peak:.5} m");
+    assert!(motion < 0.004 && peak < 0.018);
+}
+
+#[test]
+fn the_trousers_hang_from_the_hips_while_the_knee_folds() {
+    use crate::skeleton::Joint::*;
+    let a = Asset::geometry(PERSON).unwrap();
+    let vertices = a.used(&a.near);
+    let shin = ShinL as usize;
+    let knee = Vec3::from(a.heads[shin]);
+    for (hip, flex) in [(-0.96, 1.35), (0.37, 0.45), (-1.52, 1.84)] {
+        let pose = stride(hip, flex);
+        let lower = pose.joints[shin];
+        let joints = palette(&pose, None, &a.heads);
+        let mut band: [Vec<f32>; 4] = std::array::from_fn(|_| Vec::new());
+        for &i in &vertices {
+            let p = a.points[i];
+            let [x, y, z] = p.position;
+            if p.cover[1] != 3 || p.cover[2] != 0 || !(0.15..1.05).contains(&y) {
+                continue;
+            }
+            let moved = bent(anchor(p, &a.heads), &joints);
+            let rest = Vec3::from(p.position);
+            let travel = moved.distance(rest);
+            if y > 0.93 {
+                band[0].push(travel);
+            }
+            if x.abs() < 0.08 && y > 0.88 && z < 0. {
+                band[1].push(travel);
+            }
+            if x < -0.05 && y < 0.75 {
+                band[2].push(travel);
+            }
+            if x > 0.05 && (0.20..0.26).contains(&y) {
+                let rigid = glam::DVec3::from(lower.at)
+                    + glam::DQuat::from_array(lower.turn) * (rest - knee).as_dvec3();
+                band[3].push(rigid.as_vec3().distance(moved));
+            }
+        }
+        let [waist, seat, other, cuff] = band.map(p95);
+        eprintln!(
+            "hip {hip}, knee {flex}, p95 in m, waist {waist:.4}, seat {seat:.4}, planted {other:.4}, cuff {cuff:.4}"
+        );
+        assert!(waist < 0.009 && seat < 0.025 && other < 0.001 && cuff < 0.015);
+    }
+}
+
+#[test]
+fn the_trouser_seat_is_continuous_across_the_centre_seam() {
+    use crate::skeleton::Joint::*;
+    let garment = Asset::geometry(PERSON).unwrap();
+    let bones = palette(&stride(-1., 0.), None, &garment.heads);
+    let mut worst = 0_f32;
+    let mut seen = 0;
+    for part in &garment.near.parts {
+        for triangle in garment.indices[part.indices.start as usize..part.indices.end as usize]
+            .as_chunks::<3>()
+            .0
+        {
+            for k in 0..3 {
+                let [a, b] =
+                    [triangle[k], triangle[(k + 1) % 3]].map(|i| garment.points[i as usize]);
+                if [a, b].iter().any(|p| {
+                    p.cover[1] != 3 || p.cover[2] != 0 || !(0.74..0.98).contains(&p.position[1])
+                }) || a.position[0] * b.position[0] > 0.
+                {
+                    continue;
+                }
+                let edge = Vec3::from(a.position).distance(b.position.into());
+                if edge < 0.001 {
+                    continue;
+                }
+                let [x, y] = [a, b].map(|p| bent(anchor(p, &garment.heads), &bones));
+                worst = worst.max(x.distance(y) / edge);
+                seen += 1;
+            }
+        }
+    }
+    eprintln!("{seen} edges crossing the seat seam, longest ratio {worst:.3}");
+    assert!(seen > 60 && worst < 3.5);
+}
+
+#[test]
+fn the_open_knee_and_the_two_faces_of_its_fold() {
+    use crate::skeleton::Joint::*;
+    let garment = Asset::geometry(PERSON).unwrap();
+    let k = ShinL as usize;
+    let bones = palette(&stride(0., 1.4), None, &garment.heads);
+    let [x, y, z] = garment.heads[k];
+    let point = |dy: f32| {
+        let mut p = garment.points[0];
+        p.position = [x, y + dy, z - 0.08];
+        p.cover[1] = 3;
+        p.cover[2] = 0;
+        p.joints[0] = [k as u8, 0, 0, 0];
+        p.weights[0] = [255, 0, 0, 0];
+        let anchor = anchor(p, &garment.heads);
+        let mut turn = glam::Vec4::ZERO;
+        for (&j, &w) in anchor
+            .joints
+            .iter()
+            .flatten()
+            .zip(anchor.weights.iter().flatten())
+        {
+            turn += glam::Vec4::from(bones[j as usize].turn) * f32::from(w);
+        }
+        let rot = glam::Quat::from_array(turn.normalize().to_array());
+        let normal = rot * (-Vec3::Z);
+        (normal, bent(anchor, &bones))
+    };
+    let (a, low) = point(-0.018);
+    let (b, peak) = point(0.);
+    let (c, high) = point(0.018);
+    let raised = (peak - 0.5 * (low + high)).dot(b);
+    let slope = (c - a).dot(glam::Quat::from_rotation_x(0.7) * Vec3::Y);
+    eprintln!(
+        "fold {:.2} mm, opposing normal slope {slope:.3}",
+        1000. * raised
+    );
+    assert!(raised > 0.002 && slope > 0.06);
 }

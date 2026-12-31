@@ -56,6 +56,27 @@ cargo run --profile play --locked -p oxel-walker --features draw --example figur
 cargo run --profile play --locked -p oxel-walker --features draw --example film -- swim 8 12 --base-body
 ```
 
+## Keeping dirt on the garment
+
+The wearer, the shadows, the ray mesh and the mud layer share the same
+rest points and joint weights. A panel stores corners relative to its
+own bone for contact. Procedural mud grain uses the pin in garment
+coordinates, so a change of panel at a seam leaves its colour unchanged.
+The motion vector still comes from the actual current and previous
+surfaces, including any difference in deposit thickness.
+
+The waistband and the back of the jacket hang from the pelvis. The
+front hem lifts when a raised thigh presses into it. At each knee two
+layers of influence share the rotation of the shin and thigh. Shortening
+pushes folds out behind the knee. The crests are laid out once on the
+cloth. The shader needs no extra vertex attributes or passes.
+
+These are pose-dependent folds. The [sheet solver](../oxel-cloth/README.md)
+models loose accessories and a jacket hem, and has no fitted trouser
+pattern. Keeping the existing garment mesh also keeps the closest,
+middle and far views, the garment’s collision surface and its mud maps
+in the same material frame.
+
 ## Walking, running and running out of breath
 
 In the lab, hold **Shift** for a distance run. Press twice and keep holding

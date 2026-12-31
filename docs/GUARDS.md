@@ -384,12 +384,21 @@ for this mesh, including the thickness of its padding and buckles.
   checks the distribution of local stretches on each side during those poses.
   `the_reference_body_is_only_for_headless_pictures` checks that `--base-body`
   is rejected outside `--headless`.
+- `a_muddy_cuff_does_not_tug_the_waistband` and
+  `the_trousers_hang_from_the_hips_while_the_knee_folds` rotate one thigh
+  and bend its knee on the shipped mesh. Check the upper jacket, seat,
+  supporting leg, moving cuff and the compressed fabric behind the knee.
+  `the_trouser_seat_is_continuous_across_the_centre_seam` checks even edges
+  below 5 mm. `the_open_knee_and_the_two_faces_of_its_fold` checks the
+  height of the fold and its surface normals.
 - `dirt_follows_the_bending_cloth_at_picture_rates` compares deformed coat
   anchors with the underlying vertices during a run and crouch.
   [`mud_reprojects_with_the_cloth_at_picture_rates`](../crates/oxel-coat-render/tests/motion.rs)
   measures the motion vectors of a muddy patch between two moving joints
   on the GPU, including a camera cut, a second layer picking up mud and a
   pose held for a second picture. Both tests cover 30, 60 and 144 Hz.
+  Moving only a skinned panel’s local origin must change zero bytes
+  of the rendered mud’s albedo.
 
 ```sh
 export OXEL_FITTING="$PWD/target/seats.json"
