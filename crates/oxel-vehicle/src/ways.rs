@@ -41,7 +41,7 @@ params! {
         /// The fastest roll.
         pub rolls_most: f64 = 2.65, "fastest roll" [0.5..=6., "rad/s", 0.05];
         /// How far the front wheel goes out to the other side to begin a lean.
-        pub press: f64 = 0.06, "counter-steers" [0.0..=0.3, unit::CENTIMETRE, 0.005];
+        pub press: f64 = 0.06, "counter-steers" [0.0..=0.3, unit::DEGREE, 0.005];
         /// How much more of that near the speed below which they balance with their feet.
         pub presses: f64 = 2.4, "counter-steers more when slow" [0.0..=6., "", 0.1];
         /// Up to this many times that speed.
@@ -89,7 +89,7 @@ params! {
         /// Share of the lean of full care at which the brakes only get what the bend leaves.
         pub cares: f64 = 0.8, "careful with the brakes from" [0.1..=2., unit::PERCENT, 0.05];
         /// Share of the speed of balance below which they brake as hard as they like.
-        pub free: f64 = 0.4, "brakes freely below" [0.0..=1., unit::PERCENT, 0.05];
+        pub free: f64 = 0.4, "brakes freely below" [0.05..=1., unit::PERCENT, 0.05];
     }
 }
 params! {
@@ -135,6 +135,11 @@ params! {
         pub quiet: f64 = 0.05, "steps off below" [0.005..=0.5, "rad/s", 0.005];
         /// Once the tyres go over the ground no faster.
         pub still: f64 = 0.08, "stands still below" [0.01..=0.5, "m/s", 0.01];
+        /// Steepest ground on which they trust the stand, rad.
+        pub steep: f64 = 0.451, "parks on slopes up to" [0.05..=0.8, unit::DEGREE, 0.01];
+        /// How far they lean a parked one over to its stand at the least, before that takes
+        /// the weight.
+        pub parks: f64 = 0.16, "leans it on the stand by" [0.02..=0.4, unit::DEGREE, 0.01];
         /// Time to put the stand down or to fold it.
         pub stand: f64 = 0.32, "moves the stand in" [0.05..=2., "s", 0.02];
         /// Time for a step at a stand.

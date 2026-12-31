@@ -47,7 +47,7 @@ pub struct Stance {
     loaded: [f64; 2],
     rest: f64,
     level: f64,
-    slope: f64,
+    pub(super) slope: f64,
     clear: f64,
     /// Travel to and from the pegs before easing the two ends.
     travel: [f64; 2],
@@ -335,7 +335,7 @@ impl Steps {
             };
         }
         let how = &r.ways.feet;
-        let period = (how.step - how.hurries * speed).clamp(how.quickest, how.step);
+        let period = (how.step - how.hurries * speed).max(how.quickest.min(how.step));
         // Aim half a stance ahead of the hip. Even a trapped wheel
         // needs another foothold for the next push.
         self.ahead = (0.5 * period * how.bears * speed + how.ahead).min(how.strides * r.stride);

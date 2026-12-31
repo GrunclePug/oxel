@@ -51,6 +51,8 @@ world snapshot, propagation paths and mixer as a live game.
 
 # Vehicle coats
 
+- `oxel-lab` → `a_walker_parks_a_motorcycle_on_a_slope_or_lets_it_lie_down` picks a motorcycle up on six slopes and parks it. Either the stand bears it or it lies there, and nobody holds it for ever.
+- `oxel-ground` → `who_comes_back_first_leaves_the_place_of_the_other` lets a wall and a body that the world has put away share a cell. The wall comes back first, and the place of the other stays free of water.
 - `oxel-lab` → `the_pickup_sheds_its_load_on_firm_ground` drives the pickup for 100 m in Grounds mud and 200 m on a sealed road. It weighs the body, arches, underside and wheels, checks the 15–50 kg range, and checks that most of the wet soil and dry minerals come off by 150 m and stay off at 200 m. It balances each mineral against the field, airborne material and road.
 - `oxel-coat` → `a_side_dries_by_its_water_its_air_and_its_sun` times how long a film takes on each side of a painted block. Half the water takes about half as long. At 50 km/h the front and the sides dry alike and much sooner than at rest, and the back in the lee takes longer. The sun shortens it only where it shines.
 - `oxel-coat` → `a_film_stays_longer_behind_a_ledge_in_the_same_patch` drives a flat top with a ledge on it through the air. When most of the film ahead of the ledge is gone, most of it behind the ledge is still there, in the same patch.

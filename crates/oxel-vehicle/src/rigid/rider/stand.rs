@@ -15,8 +15,6 @@ const HINGE: Vec3 = [0.14, 0.275, -0.04];
 const SHOE: Vec3 = [0.047, -0.106, -0.331];
 /// Lean from level ground at which the shoe is sure to bear, rad.
 pub(super) const TOUCHES: f64 = 0.25;
-/// How far a parked one leans over to its stand at the least, before that takes the weight.
-const LEANS: f64 = 0.16;
 
 impl Vehicle {
     /// A rider must be beside the machine to pick it up first.
@@ -52,7 +50,13 @@ impl Vehicle {
 
     /// Whether the stand can hold it the way it is.
     fn is_level(&self) -> bool {
-        self.up()[1] > 0.9
+        let steep = self.build.rider.map_or(0., |r| r.ways.feet.steep);
+        self.up()[1] > steep.cos()
+    }
+
+    /// Lean at which the shoe of the stand is sure to bear on the ground that it is over, rad.
+    pub fn leans_on_stand(&self) -> f64 {
+        TOUCHES + self.stance.as_deref().map_or(0., |s| s.slope)
     }
 
     /// Put the stand down before getting out of the saddle. This cannot
@@ -68,11 +72,12 @@ impl Vehicle {
     /// the bike leans over to it. One that starts upright may fall to the other side.
     pub fn rest_on_stand(&mut self) {
         self.side_stand(true);
+        let leans = self.build.rider.map_or(0., |r| r.ways.feet.parks);
         let Some(s) = self.stance.as_deref_mut().filter(|s| s.stand.down) else {
             return;
         };
         s.stand.out = 1.;
-        let over = (LEANS - self.lean()[0]).max(0.);
+        let over = (leans - self.lean()[0]).max(0.);
         let [x, _, z] = self.forward();
         let tips = turn(unit_or([x, 0., z], Z), -over);
         // About the line on which the tyres stand.

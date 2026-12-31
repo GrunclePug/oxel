@@ -231,12 +231,15 @@ impl Kept {
             depth: depth.min(kept.depth),
             ..*kept
         };
-        kept.depth = rest(kept.depth, claimed.depth);
-        if kept.depth == 0. {
+        let left = rest(kept.depth, claimed.depth);
+        kept.depth = left;
+        if left == 0. {
             self.kept.remove(&cell);
         }
+        // Nobody can tell whose place it was. It counts as that of a body which was there all
+        // along, or the one that is still away would find water in its own.
         if let Some(away) = self.away.get_mut(&cell) {
-            *away = rest(*away, claimed.depth);
+            *away = away.min(left);
             if *away == 0. {
                 self.away.remove(&cell);
             }
@@ -465,6 +468,26 @@ impl Prediction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A wall from a saved world and a body that the world has put away share a cell. The
+    /// wall comes back first. The other found water in its place then.
+    #[test]
+    fn who_comes_back_first_leaves_the_place_of_the_other() {
+        let cell = [3, 5];
+        let at = |depth| Afloat {
+            cell,
+            depth,
+            level: 0.,
+        };
+        let mut kept = Kept::default();
+        kept.keep(at(0.3));
+        kept.add(at(0.5));
+        assert_eq!(kept.claim(cell, 0.3).map(|f| f.depth), Some(0.3));
+        kept.near.push(tile(cell));
+        kept.leave_vehicles();
+        assert!((kept.at(cell) - 0.5).abs() < 1e-12, "{}", kept.at(cell));
+        assert!((kept.find(cell, 0.5) - 0.5).abs() < 1e-12);
+    }
 
     #[test]
     fn floats_alone_need_no_vehicle_pressure_search() {

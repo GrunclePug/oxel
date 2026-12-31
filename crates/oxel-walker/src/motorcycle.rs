@@ -13,6 +13,9 @@ params! {
         /// How far they stand from the middle between the bar and the saddle, for a
         /// person of ordinary height.
         pub beside: f64 = 0.43, "stands beside it by" [0.2..=1., unit::CENTIMETRE, 0.01];
+        /// How far behind the middle of its grips they walk when they push it ahead. They are
+        /// turned to the way then, and the arm at the handrail would not reach.
+        pub behind: f64 = 0.04, "walks behind the middle by" [0.0..=0.3, unit::CENTIMETRE, 0.01];
         /// How far a hand reaches from the hips.
         pub arms: f64 = 1.06, "reach of the arms" [0.5..=1.5, unit::CENTIMETRE, 0.01];
         /// They take hold of it from this far.
@@ -24,6 +27,8 @@ params! {
         /// Who cannot get to the bars, because a rock is in the way, gives up after this
         /// long.
         pub patience: f64 = 1.5, "gives up after" [0.2..=10., "s", 0.1];
+        /// Who parks it where no stand holds it lets go of it after this long.
+        pub gives_up: f64 = 4., "parks it for at most" [1.0..=20., "s", 0.5];
         /// Coming nearer by less than this does not count.
         pub nears: f64 = 0.02, "gets nearer by" [0.0..=0.2, unit::CENTIMETRE, 0.01];
         /// How eagerly they go to their place beside it.
@@ -78,6 +83,8 @@ pub struct Hold {
     /// come no nearer, s.
     nearest: Option<f64>,
     waits: f64,
+    /// For how long they have been parking it, s.
+    parks: f64,
 }
 
 impl Hold {
@@ -151,7 +158,7 @@ impl Hold {
         let arms = grips.map(|p| p - hips);
         let centre = 0.5 * (grips[0] + grips[1]);
         let spacing = how.beside * who.stature.scale();
-        let beside = centre + left * (side * spacing);
+        let beside = centre + left * (side * spacing) - ahead * (how.behind * throttle.max(0.));
         let gap = beside - hips;
         let error = gap - up * gap.y;
         let speed = ahead.dot(DVec3::from(bike.velocity));
@@ -204,6 +211,16 @@ impl Hold {
             *hold = Hold::default();
             return;
         }
+        if hold.closing {
+            // Over a ditch or on too steep a slope no stand bears. Then it lies down.
+            hold.parks += dt;
+            if hold.parks > how.gives_up {
+                bike.lead_bars(None);
+                bike.side_stand(false);
+                *hold = Hold::default();
+                return;
+            }
+        }
         // About the line of tyre contacts, the effort needed to pick up
         // the weight changes with both the bank and the hand position.
         let origin = DVec3::from(bike.position);
@@ -227,7 +244,8 @@ impl Hold {
             side * how.tilts
         } else if bike.stand_shoe().is_some() {
             // On until the stand bears. How far that is depends on the ground below it.
-            (lean + how.lowers).min(how.lowest)
+            let lowest = how.lowest.max(bike.leans_on_stand() + how.lowers);
+            (lean + how.lowers).min(lowest)
         } else {
             how.waits
         };

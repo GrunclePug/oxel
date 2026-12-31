@@ -672,7 +672,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod handling;
+mod handling_tests;
 
 #[cfg(test)]
 mod riding_coats;
