@@ -519,7 +519,6 @@ fn the_trousers_hang_from_the_hips_while_the_knee_folds() {
 
 #[test]
 fn the_trouser_seat_is_continuous_across_the_centre_seam() {
-    use crate::skeleton::Joint::*;
     let garment = Asset::geometry(PERSON).unwrap();
     let bones = palette(&stride(-1., 0.), None, &garment.heads);
     let mut worst = 0_f32;
