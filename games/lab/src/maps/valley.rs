@@ -395,6 +395,87 @@ fn rocky(at: [f64; 2]) -> Option<Strewn> {
 mod tests {
     use super::*;
 
+    fn landing(start: Location, [pitch, roll]: [f64; 2], speed: f64, hz: u32) {
+        use glam::{DQuat, DVec3, EulerRot};
+        use oxel_ground::Controls;
+        use oxel_plants::woods::Woods;
+
+        let heading = -0.87;
+        let direction = DVec3::new(-14.81, -3.71, 11.37).normalize();
+        let controls = Controls {
+            throttle: 1.,
+            keys: true,
+            ..Default::default()
+        };
+        let mut land = world(SEED);
+        land.set_sampling_seed(u64::from(SEED));
+        let mut trees = Woods::new(&mut land, &PLAN);
+        trees.grow(&mut land);
+        land.relocate(start, heading);
+        land.correct_pickup(|origin, truck| {
+            truck.position = start.relative_to(origin);
+            truck.orientation = DQuat::from_euler(EulerRot::YXZ, heading, pitch, roll).to_array();
+            truck.angular_velocity = [-3.72, 0.14, -0.3];
+            truck.velocity = (direction * speed).to_array();
+            for w in &mut truck.wheels {
+                w.omega = speed / w.mount.tyre.radius;
+            }
+            truck.sync_wheels();
+        });
+        let mut landed = false;
+        let mut struck = false;
+        let dt = 1. / f64::from(hz);
+        while land.graph().now().seconds() < 0.4 {
+            land.step(dt, controls);
+            let truck = land.pickup().expect("pickup on the Divide");
+            let wheels = truck.wheels.iter().all(|w| {
+                [w.normal_load, w.sinkage, w.pressure, w.slip]
+                    .into_iter()
+                    .chain(w.point)
+                    .chain(w.normal)
+                    .all(f64::is_finite)
+            });
+            assert!(
+                truck.is_sound() && truck.power.drive.crank.is_finite() && wheels,
+                "{speed} m/s at {hz} Hz"
+            );
+            landed |= truck.wheels.iter().any(|w| w.grounded);
+            for piece in trees.forest.moved(&land) {
+                struck |= !piece.rooted;
+                assert!(
+                    piece
+                        .links
+                        .iter()
+                        .all(|l| l.body.0.is_finite() && l.body.1.is_finite()),
+                    "tree at {speed} m/s and {hz} Hz"
+                );
+            }
+        }
+        assert!(
+            landed && struck,
+            "missed the landing or trees at {speed} m/s and {hz} Hz"
+        );
+    }
+
+    /// The pickup drops onto a slope on the Divide. At 18.5 m/s and 30 Hz
+    /// a broken stump once sent a non-finite impulse back to the pickup.
+    #[test]
+    fn the_pickup_lands_among_the_spruces() {
+        let start = Location::new(-66.43, 8.33, 182.91);
+        for speed in [15., 18.5, 21., 24., 27., 30.] {
+            for hz in [20, 30, 40, 60, 120, 240] {
+                landing(start, [0.15, 0.18], speed, hz);
+            }
+        }
+    }
+
+    /// With a little less roll, a piece of the stem once spun out of control
+    /// before the pickup showed any sign of it.
+    #[test]
+    fn a_flying_splinter_stays_finite() {
+        landing(Location::new(-66.43, 8.36, 182.88), [0.16, 0.12], 30., 60);
+    }
+
     /// The track is what one drives on, at its full width and through the ford.
     #[test]
     fn nothing_grows_or_lies_on_the_track() {
