@@ -196,6 +196,10 @@ pub struct Lane<T> {
     /// Whether it is a splitter.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub splits: bool,
+    /// Whether a belt only takes what comes straight along it, as at a crossing. See
+    /// [`Belts::close`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
     /// What is on it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ride: Option<Ride<T>>,
@@ -222,6 +226,7 @@ impl<T> Lane<T> {
         Self {
             way,
             splits,
+            closed: false,
             ride: None,
             last: None,
             next: None,
@@ -262,8 +267,8 @@ impl<T> Lane<T> {
 /// A world's conveyor belts and what rides on them.
 ///
 /// A tile holds one lane, or two that cross. One lane takes things from behind
-/// and from both sides. Two lanes only take what comes straight along them and
-/// never mix. A splitter is a tile of its own that takes things from every belt
+/// and from both sides, unless its sides are [closed](Belts::close). Two lanes only
+/// take what comes straight along them and never mix. A splitter is a tile of its own that takes things from every belt
 /// that leads to it and shares them out among the lanes that lead away, each kind
 /// by itself. Each of its [sides](Side) can go before or after the others, and take
 /// only some things.
@@ -449,6 +454,7 @@ impl<T: Copy + PartialEq> Belts<T> {
             });
             *lane = Lane {
                 ride,
+                closed: lane.closed,
                 ..Lane::new(way, false)
             };
         }
@@ -501,10 +507,30 @@ impl<T: Copy + PartialEq> Belts<T> {
         if lane.way != way {
             *lane = Lane {
                 ride: lane.ride,
+                closed: lane.closed,
                 ..Lane::new(way, false)
             };
             self.plan = None;
         }
+    }
+
+    /// Closes the sides of the belts on a tile, or opens them again. A closed belt
+    /// only takes what comes straight along it, for one that passes under something
+    /// else. What would join it from the side ends there instead. It stays closed when
+    /// it is turned. Returns whether anything changed, which a splitter never does.
+    pub fn close(&mut self, pos: TilePos, closed: bool) -> bool {
+        let tile = self.tile(pos);
+        let mut changed = false;
+        for (_, lane) in &mut self.lanes[tile] {
+            if !lane.splits && lane.closed != closed {
+                lane.closed = closed;
+                changed = true;
+            }
+        }
+        if changed {
+            self.plan = None;
+        }
+        changed
     }
 
     /// Makes a tile a splitter, whatever was there. What is on a belt stays. Of
@@ -604,14 +630,14 @@ impl<T: Copy + PartialEq> Belts<T> {
     }
 
     /// The way things go when they come onto a tile that is a corner: its only
-    /// lane is a belt that is fed from one side, and not from behind.
+    /// lane is an open belt that is fed from one side, and not from behind.
     pub fn bend(&self, pos: TilePos) -> Option<Way> {
         let lane = &self.lanes[self.only(pos)?].1;
         let fed = |way: &Way| {
             self.lanes(way.back().after(pos))
                 .any(|from| from.leads(*way))
         };
-        if lane.splits || fed(&lane.way) {
+        if lane.splits || lane.closed || fed(&lane.way) {
             return None;
         }
         let side = lane.way.turned();
@@ -626,10 +652,11 @@ impl<T: Copy + PartialEq> Belts<T> {
     }
 
     /// As [`Belts::put`], for something that comes onto the tile going `way`. Where
-    /// two belts cross, it gets on the one that runs that way.
+    /// two belts cross or the sides are closed, it only gets on one that runs that way.
     pub fn put_along(&mut self, pos: TilePos, way: Way, item: T) -> bool {
         let runs = |&i: &usize| self.lanes[i].1.way == way;
-        let lane = self.only(pos).or_else(|| self.tile(pos).find(runs));
+        let open = self.only(pos).filter(|&i| !self.lanes[i].1.closed);
+        let lane = open.or_else(|| self.tile(pos).find(runs));
         lane.is_some_and(|i| self.set_down(i, item))
     }
 
@@ -1117,7 +1144,7 @@ impl<T: Copy + PartialEq> Belts<T> {
         });
         match along {
             Some(i) => (self.lanes[i].1.way == way).then_some(i),
-            None => tile.next(),
+            None => tile.next().filter(|&i| !self.lanes[i].1.closed),
         }
     }
 
@@ -1519,6 +1546,43 @@ mod tests {
         belts.put(at(0, 1), 7);
         belts.lay(at(1, 1), Way::Left);
         assert_eq!(run(&mut belts, 100, &[]), [(at(1, 1), 7)]);
+    }
+
+    #[test]
+    fn a_closed_belt_takes_nothing_from_the_side() {
+        let under = at(1, 1);
+        let mut belts = belts(&[" v ", ">v<", " v "]);
+        assert!(belts.close(under, true) && !belts.close(under, true));
+        let from = [at(0, 1), at(1, 0), at(2, 1)];
+        // What comes from the sides ends there, as at a tile with no belt.
+        let out = feed(&mut belts, 400, &from, &[]);
+        let ends = [(0, under), (1, at(1, 3)), (2, under)];
+        assert!(out.iter().all(|&(pos, item)| ends.contains(&(item, pos))));
+        assert!(count(&out, at(1, 3)) > 45 && count(&out, under) > 90);
+        assert!(belts.take_up(at(1, 0)).len() == 1 && belts.bend(under).is_none());
+        run(&mut belts, 100, &[]);
+        assert!(!belts.put_along(under, Way::Right, 5));
+        assert!(belts.put_along(under, Way::Down, 5));
+        // It stays closed, whichever way it runs and in a save.
+        assert!(belts.reverse(under));
+        assert_eq!(belts.lanes(under).next().unwrap().way, Way::Up);
+        let saved = ron::to_string(&belts).unwrap();
+        belts = ron::from_str(&saved).unwrap();
+        assert!(belts.lanes(under).all(|lane| lane.closed));
+        assert!(belts.close(under, false));
+        assert!(!ron::to_string(&belts).unwrap().contains("closed"));
+        let out = feed(&mut belts, 400, &[at(0, 1), at(2, 1)], &[]);
+        assert!(
+            out[4..].iter().all(|(pos, _)| *pos == at(1, 0)),
+            "they join"
+        );
+        // A splitter has no closed sides, and one beside a closed belt leads elsewhere.
+        belts.close(under, true);
+        belts.split(at(0, 1));
+        assert_eq!(belts.joint(at(0, 1), Way::Right), None);
+        belts.split(under);
+        assert!(!belts.close(under, true));
+        assert_eq!(belts.joint(at(0, 1), Way::Right), Some(Joint::Both));
     }
 
     #[test]
