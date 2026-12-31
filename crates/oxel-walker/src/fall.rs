@@ -235,7 +235,12 @@ impl Person {
             return true;
         };
         let first = !std::mem::replace(&mut self.following_fall, true);
-        if let Some(fall) = &mut self.fall {
+        if let Some(mut fall) = self.fall.take() {
+            if fall.supported() {
+                // They were up again in the prediction. For the host they still fall.
+                let tree = fall.body.tree(self);
+                self.free_pelvis(&mut fall, &tree);
+            }
             let from = fall.bones();
             let blend = if first {
                 bones
@@ -243,6 +248,7 @@ impl Person {
                 from.blend(&bones, amount)
             };
             fall.body.align(&blend);
+            self.fall = Some(fall);
         } else {
             let pose = bones.pose(self.hips(), scale);
             let fall = Fall::from_pose(&pose, [0.; 3], self.yaw);
@@ -456,7 +462,7 @@ impl Person {
         Motor::advance(&motors, body, &mut motion, h);
         self.muscle_work += motors.iter().map(|m| m.work(&motion)).sum::<f64>();
         let impulses = contacts.apply(self, body, &motion, ahead);
-        self.bear(ground, guide, h, ahead);
+        self.bear(ground, &contacts, guide, h, ahead);
         fall.control.touch(impulses, h, tree.mass);
         body.open(h);
         let next = body.tree(self);
@@ -486,14 +492,13 @@ impl Person {
             self.accept_weight(fall, self.velocity.into(), v);
             return;
         }
+        // Whoever does not stand up straight is there a little lower, too.
+        let tall = (self.gets_up.high - 0.1).min(0.82) * self.stature.scale();
         if !self.following_fall
             && fall.control.effort == Effort::Stand
             && up.y > 0.91
-            && (boots.into_iter().all(|gap| gap < 0.05) || fall.control.since() > 1.8)
-            && self
-                .feet
-                .iter()
-                .all(|f| self.hip[1] - f.at[1] > 0.82 * self.stature.scale())
+            && (boots.into_iter().all(|gap| gap < 0.05) || fall.control.since > 1.8)
+            && self.feet.iter().all(|f| self.hip[1] - f.at[1] > tall)
             && (v - V::from(self.carried)).length() < 0.9
             && m[0].w.length() < 1.25
         {
@@ -519,7 +524,14 @@ impl Person {
 
     /// What holds the hips of somebody who gets up goes into the ground under their hands,
     /// knees and boots, each by what it bears anyway, or into the deck that they are on.
-    fn bear(&mut self, ground: &dyn Ground, guide: control::Guide, h: f64, ahead: f64) {
+    fn bear(
+        &mut self,
+        ground: &dyn Ground,
+        contacts: &Contacts,
+        guide: control::Guide,
+        h: f64,
+        ahead: f64,
+    ) {
         let (impulse, twist) = (guide.force * h, guide.torque * h);
         if impulse == V::ZERO {
             return;
@@ -533,16 +545,20 @@ impl Person {
         if guide.water == 1. {
             return;
         }
-        if contact::share(self, impulse, twist) {
+        if contacts.share(self, impulse, twist, ahead) {
             return;
         }
         let at = V::from(self.hip) + guide.at;
         let near = [at.x, self.hip[1] + 0.28 * self.stature.scale(), at.z];
         let (deck, _, normal) = self.below(ground, near, ahead);
         let back = (-impulse).to_array();
-        match deck {
-            Some(k) => self.decks[k].push(at.to_array(), back, self.origin, ahead),
-            None => self.lay(at.to_array(), normal, back),
+        let turn = (guide.at.cross(impulse) - twist).to_array();
+        if let Some(k) = deck {
+            self.decks[k].push(at.to_array(), back, self.origin, ahead);
+            self.decks[k].twist(turn);
+        } else {
+            self.lay(at.to_array(), normal, back);
+            self.laid_turn = add(self.laid_turn, turn);
         }
     }
 
@@ -807,6 +823,10 @@ mod impulse_tests {
         p.tumble(&mut Flat, 0., 0.004);
         // The water carries them now, though the limbs still come round to the stroke.
         assert!(p.swims());
+        // The host says that they still fall. So they do here, and do not swim on beside it.
+        assert!(p.follow_fall(&joints, 0.5));
+        assert!(p.fall.as_ref().is_some_and(|f| !f.supported()));
+        assert!(!p.swims());
     }
     #[test]
     fn joint_impulses_move_the_limb_and_leave_the_total_moment_alone() {
@@ -970,7 +990,12 @@ mod impulse_tests {
                 self.moment += V::from(c.point).cross(push) + V::from(c.moment);
             }
         }
-        for hz in [30, 60, 144] {
+        // Then the same with a low deck at rest under their hands and chest, while the knees are
+        // beside it.
+        for (hz, deck) in [30, 60, 144]
+            .into_iter()
+            .flat_map(|hz| [(hz, false), (hz, true)])
+        {
             let mut p = Person::new(Location::ZERO, -0.6);
             for _ in 0..hz {
                 p.meet(&mut Flat, Location::ZERO, 1. / f64::from(hz));
@@ -998,21 +1023,53 @@ mod impulse_tests {
             // its torque at the centre from the start of each substep.
             p.air = 0.;
             let mut plate = Plate::default();
+            if deck {
+                p.decks.push(crate::Deck {
+                    boxes: vec![[[-3., -0.2, 0.75], [3., 0.02, 3.]]],
+                    ..crate::Deck::default()
+                });
+            }
+            let mut on_deck = [0.; 2];
+            let mut stages = std::collections::BTreeSet::new();
             let mut want = after.w + at.cross(after.v);
             let n = (240. / f64::from(hz)).ceil() as i32;
             let steps = n * hz;
             let h = 1. / f64::from(steps);
             let gravity = -V::Y * p.mass() * p.gravity * h;
-            for _ in 0..steps {
+            // All the way up, until the legs of a walker take over.
+            let mut count = 0;
+            while count < 8 * steps && p.fall.as_ref().is_some_and(|f| !f.supported()) {
+                let before = p.clone();
+                let was = (plate.impulse, plate.moment);
                 let from = total(&p).1;
                 p.meet(&mut plate, Location::ZERO, h);
+                if p.fall.as_ref().is_none_or(|f| f.supported()) {
+                    // Their first step on their legs counts no more.
+                    (plate.impulse, plate.moment) = was;
+                    p = before;
+                    break;
+                }
+                stages.insert(p.fall.as_ref().expect("still down").control.effort as usize);
+                if let Some(deck) = p.decks.first_mut() {
+                    let [push, turn] = deck.take().map(V::from);
+                    on_deck[usize::from(p.rises())] += push.length();
+                    plate.impulse += push;
+                    plate.moment += turn;
+                }
                 want += 0.5 * (from + total(&p).1).cross(gravity);
+                count += 1;
             }
             let (end, to) = total(&p);
-            let momentum = (end.v + plate.impulse).distance(after.v + gravity * f64::from(steps));
+            let momentum = (end.v + plate.impulse).distance(after.v + gravity * f64::from(count));
             let moment = (end.w + to.cross(end.v) + plate.moment).distance(want);
             eprintln!(
-                "{hz} Hz, momentum balance {momentum:.3e} N s, moment balance {moment:.3e} N m s"
+                "{hz} Hz, momentum balance {momentum:.3e} N s, moment balance {moment:.3e} N m s \
+                 after {count} steps, stages {stages:?}, {on_deck:.0?} N s on the deck"
+            );
+            assert!(count < 8 * steps && stages.contains(&(Effort::Stand as usize)));
+            assert!(
+                !deck || on_deck[1] > 50.,
+                "the deck bore nothing: {on_deck:?}"
             );
             assert!(momentum < 1e-7 && moment < 1e-7);
         }

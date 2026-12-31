@@ -37,10 +37,10 @@ pub(super) struct Control {
     pub side: f64,
     pub support: [f64; N],
     /// For how long they have been trying this, and since when nothing has borne them, s.
-    since: f64,
-    air: f64,
+    pub since: f64,
+    pub air: f64,
     /// Share of their strength that is in what holds the hips. It takes a moment to build up.
-    grasp: f64,
+    pub grasp: f64,
 }
 
 pub(super) struct Goal {
@@ -206,11 +206,6 @@ impl Control {
             && self.air >= 0.
             && [self.since, self.air].into_iter().all(f64::is_finite)
             && (0. ..=1.).contains(&self.grasp)
-    }
-
-    /// For how long they have been at this part of getting up, s.
-    pub fn since(&self) -> f64 {
-        self.since
     }
 
     #[expect(clippy::too_many_arguments, reason = "one state of the body")]
@@ -746,7 +741,7 @@ impl Control {
     ) -> Guide {
         let (p, scale) = (field.p, field.scale);
         let how = &p.gets_up;
-        let weight = tree.mass * p.gravity;
+        let weight = tree.mass * p.gravity.max(0.1);
         let spin = motion[0].w;
         let velocity = tree.momentum(motion).v / tree.mass - V::from(p.carried);
         let bears = self.support.iter().sum::<f64>().max(1.);

@@ -1,5 +1,5 @@
 //! Everybody who falls gets up again, whatever they fell from and into, at any rate of steps.
-use super::*;
+use super::{plan::GetsUp, *};
 use glam::{DQuat as Rot, DVec3 as V};
 use oxel_ground::{Contact, Location};
 use oxel_systems::ground::Surface;
@@ -120,10 +120,9 @@ fn who_falls_gets_up_in_one_go() {
 #[test]
 fn who_falls_into_water_of_any_depth_comes_up_and_stays_up() {
     let mut faults = vec![];
-    for (hz, depth) in RATES
-        .into_iter()
-        .flat_map(|hz| [0.3, 0.45, 0.6, 0.75, 0.9, 1., 1.1, 1.2, 2.5].map(|depth| (hz, depth)))
-    {
+    for (hz, depth) in RATES.into_iter().flat_map(|hz| {
+        [0.3, 0.45, 0.6, 0.75, 0.9, 1., 1.1, 1.2, 1.5, 1.8, 2.5].map(|depth| (hz, depth))
+    }) {
         for push in [[0., -400.], [0., 400.], [350., 0.]] {
             let mut pool = Pool(depth);
             let mut p = stands(&mut pool, hz);
@@ -137,7 +136,7 @@ fn who_falls_into_water_of_any_depth_comes_up_and_stays_up() {
             }
             let ends = (p.lies(), p.swims(), head(&p), p.swim.tilt);
             eprintln!("{hz} Hz {depth} m {push:?}: under until {under:.1} s, {ends:.2?}");
-            if under > 4. || p.lies() || p.swims() != (depth > 2.) {
+            if under > 4. || p.lies() || p.swims() != (depth > 1.4) {
                 faults.push((hz, depth, push, under, ends));
             }
         }
@@ -216,4 +215,50 @@ fn who_leans_on_a_wall_while_getting_up_stays_up() {
             assert_eq!(fell, falls, "{hz} Hz, {blow}");
         }
     }
+}
+
+/// The ends of the parameters that decide when somebody is up, or tries the other shoulder.
+#[test]
+fn who_stands_up_low_or_rolls_in_haste_gets_up_too() {
+    let (high, rolls) = (GetsUp::default().high, GetsUp::default().rolls);
+    for hz in RATES {
+        for (high, rolls) in [(0.8, rolls), (1., rolls), (high, 0.6), (high, 5.)] {
+            for id in 0..16 {
+                let mut p = falls(id, hz);
+                (p.gets_up.high, p.gets_up.rolls) = (high, rolls);
+                let mut left = 9 * hz;
+                while p.lies() {
+                    p.meet(&mut Pool(0.), Location::ZERO, 1. / f64::from(hz));
+                    left -= 1;
+                    assert!(left > 0, "{hz} Hz, fall {id}, {high} m, {rolls} s");
+                }
+            }
+        }
+    }
+}
+
+/// Something impossible about somebody who gets up is neither saved nor loaded.
+#[test]
+fn a_save_with_nonsense_about_getting_up_is_refused() -> std::io::Result<()> {
+    use crate::state;
+    let spoil: [fn(&mut Fall); 6] = [
+        |f| f.control.grasp = 1.5,
+        |f| f.control.since = -1.,
+        |f| f.control.air = f64::NAN,
+        |f| f.control.side = 0.,
+        |f| f.control.shock = 2.,
+        |f| f.support.as_mut().expect("on their boots").since = -1.,
+    ];
+    let mut p = falls(0, 60);
+    while !p.fall.as_ref().is_some_and(|f| f.supported()) {
+        p.meet(&mut Pool(0.), Location::ZERO, 1. / 60.);
+    }
+    assert!(state::decode(&state::encode(&p)?).is_ok());
+    for (k, spoil) in spoil.into_iter().enumerate() {
+        let mut q = p.clone();
+        spoil(q.fall.as_mut().expect("still coming round"));
+        assert!(!q.fall.as_ref().expect("still coming round").valid(), "{k}");
+        assert!(state::encode(&q).is_err(), "{k}");
+    }
+    Ok(())
 }

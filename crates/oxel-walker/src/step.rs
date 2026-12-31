@@ -1911,6 +1911,7 @@ impl Person {
                 normal,
                 forward: [normal[1], -normal[0], 0.],
                 impulse: force,
+                moment: std::mem::take(&mut self.laid_turn),
                 normal_load: load,
                 pressure: load / (BACK[0] * BACK[1]),
                 length: BACK[0],
@@ -2238,7 +2239,9 @@ impl Person {
     }
 
     pub(crate) fn lay(&mut self, at: Vec3, normal: Vec3, back: Vec3) {
-        let before = self.laid.map_or([0.; 3], |l| l.2);
+        let (was, before) = self.laid.map_or((at, [0.; 3]), |l| (l.0, l.2));
+        // The same moment as before about the new place.
+        self.laid_turn = add(self.laid_turn, cross(sub(was, at), before));
         self.laid = Some((at, normal, add(before, back)));
     }
 

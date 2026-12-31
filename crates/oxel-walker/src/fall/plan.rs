@@ -28,7 +28,7 @@ params! {
         pub high: f64 = 0.94, "stands at" [0.8..=1., unit::CENTIMETRE, 0.01];
         /// After this long they go on as they lie, or try it over the other shoulder if
         /// something holds them on their back.
-        pub rolls: f64 = 1.6, "rolls for at most" [0.3..=5., "s", 0.1];
+        pub rolls: f64 = 1.6, "rolls for at most" [0.6..=5., "s", 0.1];
         /// Coming to the knees.
         pub kneels: f64 = 0.9, "kneels for at most" [0.3..=5., "s", 0.1];
         /// Bringing the boot through.

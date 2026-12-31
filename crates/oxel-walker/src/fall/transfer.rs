@@ -11,7 +11,7 @@ use oxel_ground::Ground;
 pub(super) struct Support {
     pub water: bool,
     /// For how long it has carried them, s.
-    since: f64,
+    pub since: f64,
     // Pose of the real pelvis relative to the walking reference point.
     pub offset: [f64; 3],
     position: [f64; 3],
@@ -31,6 +31,7 @@ impl Support {
             .chain(self.spin.into_iter().flatten())
             .chain(self.fingers.into_iter().flatten())
             .all(f64::is_finite)
+            && self.since >= 0.
             && self
                 .target
                 .iter()

@@ -11,7 +11,7 @@ use crate::{
 };
 use glam::{DMat3 as Mat, DVec3 as V};
 use oxel_ground::{Contact, Ground, Underside};
-use oxel_systems::person::boot::{BEHIND, HALVES, SOLE, sole};
+use oxel_systems::person::boot::{BEHIND, HALVES, LUG, SOLE, sink, sole};
 use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -147,11 +147,17 @@ fn yields(
         return firm;
     }
     let s = ground.sample(at.x, at.z);
-    let room = s.snow_depth.max(s.soil_depth) * normal.y;
+    // Snow gives way first, and what lies below it once it is gone.
+    let layer = if s.snow_depth > LUG {
+        s.snow_depth
+    } else {
+        s.soil_depth
+    };
+    let room = layer * normal.y;
     let [length, width] = cover.size();
     let bed = footing::Bed::fit(s.height, normal.to_array(), weight, |load| {
         let pressure = load / (length * width);
-        oxel_systems::person::boot::sink(ground, s, at.x, at.z, pressure, width)
+        sink(ground, s, at.x, at.z, pressure, width)
     });
     if bed.deep <= 0. {
         firm
@@ -171,20 +177,25 @@ pub(crate) struct Print {
     id: usize,
     cover: Cover,
     left: bool,
+    /// What the ground bore of the patch itself, N s. Its slip is weighed by this.
+    slid: f64,
     c: Contact,
 }
 
 pub(crate) fn press(prints: &mut Vec<Print>, ground: &mut dyn Ground, dt: f64) {
     for Print {
-        mut c, cover, left, ..
+        mut c,
+        cover,
+        left,
+        slid,
+        ..
     } in prints.drain(..)
     {
-        let weight = c.normal_load;
         c.dt = dt;
-        c.normal_load = weight / dt;
+        c.normal_load /= dt;
         c.pressure = c.normal_load / (c.width * c.length);
-        c.slip_speed /= weight;
-        c.lateral_speed /= weight;
+        c.slip_speed /= slid;
+        c.lateral_speed /= slid;
         c.hub_speed = c.slip_speed;
         ground.apply_shape(c, cover.underside(left));
     }
@@ -447,6 +458,7 @@ impl Contacts {
                         id: c.id,
                         cover,
                         left: i == FootL as usize,
+                        slid: 0.,
                         c: contact,
                     });
                     p.printed.last_mut().expect("a new contact")
@@ -457,6 +469,8 @@ impl Contacts {
             out.impulse = (V::from(out.impulse) + other).to_array();
             out.moment = (V::from(out.moment) + (at - V::from(out.point)).cross(other)).to_array();
             out.normal_load += load;
+            mark.slid += load;
+            let out = &mut mark.c;
             out.work += work;
             out.slip_speed += load * slip.dot(f);
             out.lateral_speed += load * slip.dot(n.cross(f));
@@ -465,6 +479,59 @@ impl Contacts {
             p.carried = (carried / total).to_array();
         }
         loads
+    }
+
+    /// Put what holds the hips, `impulse` there and `twist` about them, onto what bears the
+    /// body in this step, each place by its load: marks on the ground and the decks of
+    /// vehicles. If nothing does in this one, onto the marks of this tick. Returns false if
+    /// there are none either.
+    pub fn share(&self, p: &mut Person, impulse: V, twist: V, ahead: f64) -> bool {
+        let base = V::from(p.hip);
+        let deck = |c: &Touch| match c.other.other {
+            Other::Deck(k) => Some(k),
+            _ => None,
+        };
+        // The deck or the mark, where, its normal and the load on it.
+        let mut places: Vec<(Option<usize>, usize, V, V, f64)> = self
+            .touches
+            .iter()
+            .filter(|c| !matches!(c.other.other, Other::Limb(_)))
+            .map(|c| {
+                let n = c.other.normal;
+                (deck(c), c.id, base + c.at, n, c.impulse.dot(n))
+            })
+            .filter(|&(.., load)| load > 1e-8)
+            .collect();
+        if places.is_empty() {
+            places.extend(p.printed.iter().map(|m| {
+                let (at, n) = (V::from(m.c.point), V::from(m.c.normal));
+                (None, m.id, at, n, m.slid)
+            }));
+        }
+        let bears = places.iter().map(|&(.., load)| load).sum::<f64>();
+        if bears <= 0. {
+            return false;
+        }
+        let mut rest = -base.cross(impulse) - twist;
+        for &(_, _, at, _, load) in &places {
+            rest += at.cross(impulse * (load / bears));
+        }
+        for (deck, id, at, normal, load) in places {
+            let part = load / bears;
+            let (back, turn) = (-impulse * part, rest * part);
+            if let Some(k) = deck {
+                p.decks[k].push(at.to_array(), back.to_array(), p.origin, ahead);
+                p.decks[k].twist(turn.to_array());
+            } else if let Some(mark) = p.printed.iter_mut().find(|m| m.id == id) {
+                let out = &mut mark.c;
+                // The point of the mark is where the patch first touched in this tick.
+                let arm = at - V::from(out.point);
+                out.impulse = (V::from(out.impulse) + back).to_array();
+                out.moment = (V::from(out.moment) + arm.cross(back) + turn).to_array();
+                out.normal_load += (-back.dot(normal)).max(0.);
+            }
+        }
+        true
     }
 }
 
@@ -476,28 +543,6 @@ pub(super) fn parts(
     pads(tree, body, scale)
         .into_iter()
         .map(|p| (p.center, p.radius))
-}
-
-/// Adds what holds the hips of somebody to the marks that they leave in this tick, `impulse` at
-/// the hips and `twist` about them. Without any there is nothing to add it to.
-pub(super) fn share(p: &mut Person, impulse: V, twist: V) -> bool {
-    let bears = p.printed.iter().map(|m| m.c.normal_load).sum::<f64>();
-    if bears <= 0. {
-        return false;
-    }
-    let mut rest = -V::from(p.hip).cross(impulse) - twist;
-    for mark in &mut p.printed {
-        let part = impulse * (mark.c.normal_load / bears);
-        rest += V::from(mark.c.point).cross(part);
-    }
-    for mark in &mut p.printed {
-        let part = mark.c.normal_load / bears;
-        let c = &mut mark.c;
-        c.impulse = (V::from(c.impulse) - impulse * part).to_array();
-        c.moment = (V::from(c.moment) + rest * part).to_array();
-        c.normal_load += impulse.dot(V::from(c.normal)).max(0.) * part;
-    }
-    true
 }
 
 /// The world's collision solver returns one wrench about the centre of
@@ -531,6 +576,30 @@ pub(super) fn sense(body: &Skeleton, tree: &Tree, scale: f64, impulse: V, moment
 mod tests {
     use super::*;
     use glam::DQuat as Rot;
+
+    /// Thin snow over deep mud bears like snow, and at its bottom a limb stops as a boot does.
+    /// It used to go on through the mud with the strength of the snow.
+    #[test]
+    fn thin_snow_over_mud_ends_where_the_snow_does() {
+        struct Snowy;
+        impl Ground for Snowy {
+            fn sample(&self, _: f64, _: f64) -> oxel_systems::ground::Surface {
+                oxel_systems::ground::Surface {
+                    snow_depth: 0.05,
+                    soil_depth: 0.4,
+                    ..Default::default()
+                }
+            }
+            fn loaded(&self, _: f64, _: f64, pressure: f64, _: f64) -> f64 {
+                -(pressure / 4e5).min(0.05)
+            }
+            fn apply(&mut self, _: Contact) {}
+        }
+        let bears = |deep: f64| yields(&Snowy, 785., V::ZERO, V::Y, Cover::Body, -deep, 0.).1;
+        assert!((1. ..785.).contains(&bears(0.01)), "{}", bears(0.01));
+        assert!(bears(0.02) > bears(0.01) && bears(0.02).is_finite());
+        assert_eq!(bears(0.051), f64::INFINITY);
+    }
     use oxel_ground::Location;
     #[test]
     fn a_flat_hand_can_rest_on_either_edge_without_burying_a_finger() {

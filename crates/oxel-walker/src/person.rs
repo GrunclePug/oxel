@@ -306,6 +306,10 @@ pub struct Person {
     pub(crate) stirred: Vec3,
     /// Where the body itself touched the ground: place, normal, N s on the ground.
     pub(crate) laid: Option<(Vec3, Vec3, Vec3)>,
+    /// The moment that goes with it about that place, N m s. Nothing is left of it after a
+    /// tick.
+    #[serde(skip)]
+    pub(crate) laid_turn: Vec3,
     pub(crate) books: Books,
     pub(crate) limbs: Limbs,
     /// Neither foot was on the ground at the end of the last step of time.
@@ -530,6 +534,7 @@ impl Person {
             wading: 0.,
             stirred: [0.; 3],
             laid: None,
+            laid_turn: [0.; 3],
             books: Books::default(),
             limbs: Limbs::default(),
             airborne: false,
