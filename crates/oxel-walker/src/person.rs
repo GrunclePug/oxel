@@ -298,7 +298,7 @@ pub struct Person {
     pub(crate) leant: f64,
     /// Offset of the weight that wind and current ask for, m.
     pub(crate) tip: [f64; 2],
-    /// Work in J on the ground since `gone` metres, and N of drag in water.
+    /// Work in J on the ground during the last `gone` steps, and N of drag in water.
     pub(crate) crushed: f64,
     pub(crate) gone: f64,
     pub(crate) wading: f64,
@@ -367,6 +367,8 @@ pub struct Sole {
     pub yaw: f64,
     /// On the ground. Push, sinkage and slip are zero in the air.
     pub down: bool,
+    /// On a deck, whatever the ground below that is.
+    pub deck: bool,
     /// Force of the ground on it, N.
     pub push: Vec3,
     /// Depth below the surface, m, and speed over it, m/s.
@@ -774,6 +776,7 @@ impl Person {
                 at: self.origin.translated(f.at),
                 yaw: f.yaw,
                 down: f.down,
+                deck: f.deck.is_some(),
                 push: if f.down { f.push } else { [0.; 3] },
                 sunk: if f.down { f.sink } else { 0. },
                 slip: if f.down { norm(f.slip) } else { 0. },

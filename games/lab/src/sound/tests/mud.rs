@@ -3,7 +3,7 @@
 use super::*;
 use oxel_audio::{
     SAMPLE_RATE,
-    live::impacts::{Cursor, Event, MudAction},
+    live::impacts::{Cursor, Event, Material, MudAction},
     wav,
 };
 use oxel_ground::Column;
@@ -450,5 +450,43 @@ fn a_toppled_bike_has_scrapes_without_its_tyres() {
     assert!(
         landed && skids >= 2,
         "body grounded {landed}, {skids} scrapes"
+    );
+}
+
+/// Dry planks above a bed of mud: each step knocks on wood, and nothing sucks.
+#[test]
+fn a_deck_over_mud_sounds_like_planks() {
+    let mut world = Domain::new_box(|_| clay("sticky"), [[-2., -2.], [2., 10.]]);
+    let floor = Location::new(0., world.sample(Location::ZERO).height + 0.4, 0.);
+    let mut who = Person::new(floor, 0.);
+    who.decks = vec![oxel_walker::Deck {
+        at: floor,
+        boxes: vec![[[-2., -0.2, -2.], [2., 0., 10.]]],
+        ..Default::default()
+    }];
+    let mut contacts = Contacts::default();
+    let mut cursor = Cursor::default();
+    let path = Path::new(&Listener::default(), DVec3::ZERO, DVec3::ZERO, false);
+    let mut steps = 0;
+    for _ in 0..4 * 60 {
+        who.intent.go = [0., 1.];
+        let at = who.at();
+        world.step_among(1. / 60., Default::default(), Some(at), &mut [&mut who]);
+        contacts.boots(&world, &who, |_, _| path);
+        for (_, _, event) in contacts.events.read(&mut cursor).1 {
+            match event {
+                Event::Step {
+                    surface, wetness, ..
+                } => {
+                    assert_eq!((surface, wetness), (Material::Wood, 0.));
+                    steps += 1;
+                }
+                _ => panic!("more than a step on dry planks"),
+            }
+        }
+    }
+    assert!(
+        steps >= 4 && who.soles().iter().any(|s| s.deck),
+        "{steps} steps"
     );
 }
