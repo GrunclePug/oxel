@@ -114,7 +114,12 @@ fn shelter_dice(pixel:vec2i, i:u32)->vec2f {
 /// Light from this direction where nothing stands in its way.
 fn open_from(way:vec3f)->vec3f {
     if way.y<=0. { return ground_flux()*0.318309886; }
-    return sky_above(way);
+    let weight=frame.sides[0].w;
+    if weight<=0. { return sky_above(way); }
+    let at=frame.mirror_origin;
+    let uv=mirror_uv(way+at.xyz*(way.y/max(at.w,100.)));
+    let cloud=textureSampleLevel(reflected_sky,optical_sampler,uv,5.).rgb;
+    return mix(sky_above(way),cloud,weight);
 }
 /// Rays go so far. Hills beyond hide little of the sky.
 const SHELTER_FAR=60.;
@@ -175,7 +180,7 @@ struct Sheltered { @location(0) light:vec4f, @location(1) place:vec2u }
     // the open, whatever the rays.
     let from_p=p+n*(0.004+4e-4*far);
     let sides=ray_sides(n);
-    let whole=max(irradiance_term(incident_uv(n),0).rgb*0.318309886,vec3f(1e-9));
+    let whole=max(sky_ambient(n)*0.318309886,vec3f(1e-9));
     var lost=vec3f(0.);
     // Each goes out, and where it meets something a second one asks from there whether the sun
     // gets to it. Where it went through the top of water a third one asks whether what the
@@ -204,7 +209,7 @@ struct Sheltered { @location(0) light:vec4f, @location(1) place:vec2u }
         let hit=ray_hit(from_here,goes,select(SHELTER_FAR,4e4,asks==ASKS_SUN),RAY_GROUND|what);
         let meets=hit.kind!=RAY_QUERY_INTERSECTION_NONE;
         if asks==ASKS_MIRROR {
-            if !meets { lost-=top.mirrors*(sky_above(goes)+select(vec3f(0.),sun_mirrored(goes),sunny)); }
+            if !meets { lost-=top.mirrors*(open_from(goes)+select(vec3f(0.),sun_mirrored(goes),sunny)); }
             asks=ASKS_AROUND;
         } else if asks==ASKS_SUN {
             sunny=!meets;
@@ -239,7 +244,7 @@ struct Sheltered { @location(0) light:vec4f, @location(1) place:vec2u }
     // Where this place was in the last frame.
     var count=0.;
     var before=vec3f(0.);
-    if shelter.known>0. {
+    if shelter.known>0. && frame.sides[1].w==0. {
         var way=mat4x4f(vec4f(1.,0.,0.,0.),vec4f(0.,1.,0.,0.),vec4f(0.,0.,1.,0.),vec4f(0.,0.,0.,1.));
         if thing {
             way=moves[own.instance_custom_data&RAY_MOVES];
@@ -298,7 +303,8 @@ fn sent_back(hit:RayIntersection)->SentBack {
     n*=select(-1.,1.,n.y>0.)*inverseSqrt(max(dot(n,n),1e-20));
     let root=unpack4x8unorm(first.colour).rgb;
     let matt=0.318309886*root*root;
-    return SentBack(matt*(0.5+0.5*n.y)*frame.ambient.rgb,matt*max(dot(n,frame.sun.xyz),0.)*sun);
+    let sky=select((0.5+0.5*n.y)*frame.ambient.rgb,sky_ambient(n),frame.sides[0].w>0.);
+    return SentBack(matt*sky,matt*max(dot(n,frame.sun.xyz),0.)*sun);
 }
 /// The share of light that water mirrors, by the cosine to its normal.
 fn water_mirrors(c:f32)->f32 { return fresnel_schlick(c,vec3f(0.02)).x; }

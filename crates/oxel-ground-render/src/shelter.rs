@@ -63,6 +63,7 @@ pub struct Kept {
     beat: Option<u32>,
     /// So many frames until each place has seen enough rays.
     wants: u32,
+    measured: bool,
 }
 
 impl Shelter {
@@ -216,6 +217,7 @@ impl Shelter {
             groups,
             beat: None,
             wants: KEEP as u32,
+            measured: false,
         }
     }
     /// Hand it what moved, the ground as rays meet it, and where the last picture was.
@@ -319,7 +321,12 @@ impl Kept {
     /// Whether the next frame looks for more. While the game is `paused` the picture stands
     /// still, but first it may see enough rays where that `rests` which showed a frame ago
     /// something else.
-    pub fn finds(&mut self, paused: bool, rests: bool) -> bool {
+    pub fn finds(&mut self, paused: bool, rests: bool, measured: bool) -> bool {
+        if self.measured != measured {
+            self.measured = measured;
+            self.beat = None;
+            self.wants = KEEP as u32;
+        }
         if paused && !rests {
             self.wants = KEEP as u32;
         }

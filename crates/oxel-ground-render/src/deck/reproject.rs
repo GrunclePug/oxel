@@ -310,7 +310,7 @@ pub(crate) fn frame_layout(device: &Device) -> BindGroupLayout {
     device.create_bind_group_layout(&BindGroupLayoutDescriptor {
         label: Some("Frame for clouds and sample resolve"),
         entries: &[BindGroupLayoutEntry {
-            visibility: ShaderStages::FRAGMENT,
+            visibility: ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
             ..uniform_entry(0)
         }],
     })

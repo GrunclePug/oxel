@@ -694,6 +694,109 @@ fn clouds_shade_the_ground_that_they_hide_from_the_sun() {
     );
 }
 
+fn cloud_sky(stage: &Stage, camera: &Orbit) -> Skylight {
+    let mut clouds = stage.world.clouds();
+    clouds.cover = 0.25;
+    clouds.base = 1000.;
+    Skylight {
+        day: None,
+        clouds,
+        pace: 1.,
+        blows: vec![],
+        changes: None,
+        habit: Default::default(),
+        look: Default::default(),
+        snow: 0.,
+        shroud: None,
+        eye: camera.eye(),
+        time: 0.,
+    }
+}
+
+/// The sky seen in reflection lights a horizontal receiver with its cosine integral.
+/// The red and blue gradients also check the octahedron's solid angle weights.
+#[test]
+fn a_cloud_lights_the_water_as_brightly_as_it_shows() {
+    let mut stage = Stage::new();
+    let style = Style {
+        clouds: "fn style_clouds(ray:vec3f,clear:vec3f,cloud:vec4f)->vec3f {
+            let east=select(0.15,-0.15,frame.settings.z>0.5);
+            let side=select(ray.x,ray.z,frame.settings.z>1.5);
+            return vec3f(0.9*ray.y,0.2+east*ray.x,side*side)*0.318309886;
+        }"
+        .into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f {
+            let up=vec3f(0.,1.,0.);
+            if uv.y<0.25 { return sky_mirrored(frame.eye.xyz,up)*3.14159265; }
+            if uv.y>0.75 {
+                if uv.x<0.25 { return vec3f(frame.sides[1].w); }
+                let east=vec3f(1.,0.,0.);
+                return vec3f(0.25)+sky_ambient(east)-sky_ambient(-east);
+            }
+            if uv.x<0.25 { return water_shaded(0.)/0.95; }
+            if uv.x<0.5 { return sky_irradiance(frame.eye.xyz,up,up,9u); }
+            if uv.x<0.75 { return sky_ambient(up); }
+            sheltered=1.;
+            return from_sky(frame.eye.xyz,up,up,9u);
+        }"
+        .into(),
+        ..Style::natural()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, style, &mut ())
+        .unwrap();
+    let camera = Orbit::chase(stage.world.pose());
+    let sky = cloud_sky(&stage, &camera);
+    let ways = stage.ways();
+    let mut sample = |weather: Option<&Skylight>, rays: bool, time: f64| {
+        stage.time = time;
+        stage.rays = rays;
+        stage.picture.bounce = 0;
+        stage.renderer.follow(&stage.gpu, weather, true);
+        let frame = stage.seen(&camera, SIZE, &[]).unwrap();
+        if weather.is_some() {
+            let zenith = frame.get_pixel(240, 50).0;
+            assert!(zenith[0] > 235 && zenith[2] < 10, "sky {zenith:?}");
+        }
+        (
+            [60, 180, 300, 420].map(|x| frame.get_pixel(x, 135).0),
+            frame.get_pixel(240, 230).0,
+            frame.get_pixel(60, 230)[0] > 128,
+        )
+    };
+    let clear = sample(None, false, 0.);
+    for rays in ways.into_iter().rev() {
+        let (seen, sides, _) = sample(Some(&sky), rays, 0.);
+        // Integrals of y, 1 and x² against y dΩ are 2π/3, π and π/4.
+        for pixel in seen {
+            for (value, expected) in pixel.into_iter().zip([203, 124, 137]) {
+                assert!(
+                    value.abs_diff(expected) <= 3,
+                    "sky light {seen:?} rays {rays}"
+                );
+            }
+        }
+        // The difference between the walls is ∫ x L dΩ = (0, 0.1, 0).
+        for (value, expected) in sides.into_iter().zip([137, 160, 137]) {
+            assert!(value.abs_diff(expected) <= 3, "east minus west {sides:?}");
+        }
+    }
+    assert!(!sample(Some(&sky), false, 0.).2, "steady sky");
+    let (reversed, sides, cut) = sample(Some(&sky), false, 1.);
+    assert!(cut && sides[1] < 120, "new direction {sides:?}, cut {cut}");
+    assert!(reversed[0][1].abs_diff(124) <= 3, "same level {reversed:?}");
+    assert!(!sample(Some(&sky), false, 1.).2, "steady again");
+    // Moving the blue pair from east/west to north/south keeps the level
+    // and dipole fixed, but not the energy sheltered by a particular wall.
+    assert!(sample(Some(&sky), false, 2.).2, "new bright walls");
+    assert_eq!(
+        sample(None, false, 1.),
+        clear,
+        "no cloud light left in a clear sky"
+    );
+}
+
 /// Calm water, looked at from above, mirrors a cloud as one smooth shape. The steps of the
 /// walk to it once showed as stacked slices with sharp rims. Ripples finer than a pixel
 /// smear it, which once was a matter of chance and left a pattern of dots.
@@ -1054,6 +1157,38 @@ fn cloud(camera: &Orbit, way: f64, through: f64) -> Particle {
         haze: true,
         ..Default::default()
     }
+}
+
+#[test]
+fn haze_sees_the_same_cloud_as_the_ground() {
+    let mut stage = Stage::new();
+    let style = Style {
+        clouds: "fn style_clouds(ray:vec3f, clear:vec3f, cloud:vec4f)->vec3f {
+            return select(clear,vec3f(0.,0.,1.),ray.y>0.);
+        }".into(),
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return vec3f(0.); }".into(),
+        grain: "fn style_grain(albedo:vec3f, light:vec3f)->vec3f { return light; }".into(),
+        ..black_dust_on_white()
+    };
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            elevation: -12.,
+            azimuth: 45.,
+        },
+    );
+    stage
+        .renderer
+        .set_style(&stage.gpu, style, &mut ())
+        .unwrap();
+    let camera = Orbit::chase(stage.world.pose());
+    let sky = cloud_sky(&stage, &camera);
+    stage.renderer.follow(&stage.gpu, Some(&sky), true);
+    let seen = stage
+        .seen(&camera, SIZE, &[cloud(&camera, 0.55, 1.)])
+        .unwrap();
+    let [r, g, b, _] = seen.get_pixel(240, 135).0;
+    assert!(b > 100 && r < 25 && g < 25, "light in haze {r} {g} {b}");
 }
 
 #[test]
@@ -2673,6 +2808,78 @@ fn matt(colour: [f64; 3], finish: &str) -> Style {
         ..Style::natural()
     }
 }
+/// X positive has the red half of the sky and the wall. Both halves
+/// contribute the same light to an open horizontal receiver.
+#[test]
+fn a_wall_blocks_the_cloud_light_on_its_side() {
+    let mut stage = Stage::new();
+    if !stage.gpu.rays {
+        return;
+    }
+    stage.world = Domain::new_empty(|[x, _]: [f64; 2]| Column {
+        height: 6. * ((x - 1.5) / 0.4).clamp(0., 1.),
+        ..Column::default()
+    });
+    stage.rays = true;
+    stage.picture.bounce = 0;
+    let mut style = matt(
+        [0.08; 3],
+        "return 15.*behind_at(uv)/max(frame.ambient.rgb,vec3f(1e-6));",
+    );
+    style.light = "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {
+        return m.albedo*env*0.318309886;
+    }"
+    .into();
+    style.clouds = "fn style_clouds(ray:vec3f,clear:vec3f,cloud:vec4f)->vec3f {
+        if ray.y<=0. { return clear; }
+        let red=smoothstep(-0.1,0.1,ray.x);
+        return vec3f(red,0.5,1.-red)*0.636619772;
+    }"
+    .into();
+    stage
+        .renderer
+        .set_style(&stage.gpu, style, &mut ())
+        .unwrap();
+    let camera = Orbit {
+        target: Location::ZERO,
+        yaw: 0.,
+        pitch: 1.5,
+        range: 2.,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    let sky = cloud_sky(&stage, &camera);
+    let mut sample = |light: Option<&Skylight>| {
+        stage.renderer.follow(&stage.gpu, light, true);
+        // Keep the time and viewpoint fixed until sampling stops.
+        for _ in 0..25 {
+            stage.seen(&camera, SIZE, &[]).unwrap();
+        }
+        let frame = stage.seen(&camera, SIZE, &[]).unwrap();
+        [0, 1, 2].map(|k| {
+            (0..1600)
+                .map(|i| linear(frame.get_pixel(220 + i % 40, 115 + i / 40)[k]))
+                .sum::<f64>()
+                / 1600.
+        })
+    };
+    let clear = sample(None);
+    let [red, green, blue] = sample(Some(&sky));
+    assert!(
+        blue > 1.2 * green && green > 1.2 * red,
+        "sheltered floor {red} {green} {blue}"
+    );
+    let back = sample(None);
+    assert!(
+        clear
+            .into_iter()
+            .zip(back)
+            .all(|(a, b)| (a - b).abs() < 0.04),
+        "paused {clear:?} vs {back:?}"
+    );
+}
+
 /// The floor of a red trench sees some of the sky. The sun shines on one of the walls, on all of
 /// it or only high up, and both walls send light back. That comes out the same whether they are
 /// in the picture or beside it.

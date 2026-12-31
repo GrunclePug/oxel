@@ -683,7 +683,13 @@ fn water_uses_the_current_height_and_stops_at_the_bank() {
         bytemuck::cast_slice(&values),
     );
     let source = "
-    @group(0) @binding(0) var chart:texture_2d_array<f32>;
+    // Isolate the shore reflection from the rest of the tracer.
+    const INV_PI=0.318309886;
+    struct Sky {pools:array<vec4f,2>,sky_scale:vec4f,sky_across:vec4f}
+    struct Eye {sources:Sky,diffuse:vec3f,bias:f32}
+    var<private> view:Eye;
+    fn sky_light(way:vec3f)->vec3f {return vec3f(0.,0.,1.);}
+    fn open(p:vec3f,way:vec3f,what:u32)->bool {return true;}
     @vertex fn triangle(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
         return vec4f(vec2f(f32(i&1u),f32(i>>1u))*4.-1.,0.,1.);
     }
@@ -695,12 +701,27 @@ fn water_uses_the_current_height_and_stops_at_the_bank() {
         let oblique=x==20u;
         let start=select(p,vec3f(2.25,10.,4.),oblique);
         let way=select(vec3f(0.,-1.,0.),vec3f(0.6,-0.8,0.),oblique);
-        let hit=water_hit(chart,pools,start,way,select(8.,2.,x==0u));
+        if x>=21u && x<=23u {
+            view.sources.pools=pools;
+            view.sources.sky_across.w=1.;
+            view.sources.sky_scale.w=f32(x-21u)*0.5;
+            view.diffuse=vec3f(1./INV_PI,0.,0.);
+            return across_water(vec3f(4.5,10.,4.),way,8.,0u);
+        }
+        let hit=water_hit(heights,pools,start,way,select(8.,2.,x==0u));
         return vec4f(hit.w,hit.xy,1.);
     }";
     let module = device.create_shader_module(ShaderModuleDescriptor {
         label: None,
-        source: ShaderSource::Wgsl([oxel_path::RAY_WATER, source].concat().into()),
+        source: ShaderSource::Wgsl(
+            [
+                oxel_path::RAY_WATER,
+                include_str!("../src/shore.wgsl"),
+                source,
+            ]
+            .concat()
+            .into(),
+        ),
     });
     let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
         label: None,
@@ -727,7 +748,7 @@ fn water_uses_the_current_height_and_stops_at_the_bank() {
         label: None,
         layout: &pipeline.get_bind_group_layout(0),
         entries: &[BindGroupEntry {
-            binding: 0,
+            binding: 16,
             resource: BindingResource::TextureView(&chart.create_view(&Default::default())),
         }],
     });
@@ -744,6 +765,9 @@ fn water_uses_the_current_height_and_stops_at_the_bank() {
     assert_eq!(hits[10], [5., 0., 1.], "outer chart");
     assert_eq!(hits[19], [0.; 3], "beyond both charts");
     assert_eq!(hits[20][0], 3.75, "oblique ray meets the slope at x=4.5");
+    assert_eq!(hits[21], [1., 0., 0.], "above the clouds");
+    assert_eq!(hits[22], [0.5, 0., 0.5], "halfway through the layer");
+    assert_eq!(hits[23], [0., 0., 1.], "below the clouds");
 }
 
 /// A cutout canopy with 10% pinhole gaps beside an opaque solid roof:
@@ -1681,9 +1705,14 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
         [0., 1., 0., 0.],
         [0., -0.5, 0., 1.],
     ];
-    let run_frames = |bounce: &mut Bounce, direct: f32, diffuse: f32, seam: bool| -> Vec<f32> {
+    let run_frames = |bounce: &mut Bounce,
+                      direct: f32,
+                      diffuse: f32,
+                      seam: bool,
+                      skies: Option<[&Buffer; 2]>|
+     -> Vec<f32> {
         let mut last = Vec::new();
-        for _ in 0..16 {
+        for frame in 0..16 {
             let mut cmd = device.create_command_encoder(&Default::default());
             let colour = output.create_view(&Default::default());
             let guide = bounce.filter().unwrap().geometry();
@@ -1725,11 +1754,15 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
                     ..Default::default()
                 }));
             }
-            bounce.illuminate(oxel_path::Sources {
-                radius: 0.001,
-                clear: 1.,
-                ..Default::default()
-            });
+            bounce.illuminate_sky(
+                &mut cmd,
+                oxel_path::Sources {
+                    radius: 0.001,
+                    clear: 1.,
+                    ..Default::default()
+                },
+                skies.map(|pair| pair[usize::from(frame == 15)]),
+            );
             let mut pass = bounce.filter().unwrap().begin(&mut cmd, &colour, None);
             bounce.frame(
                 &queue,
@@ -1794,7 +1827,7 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
 
     // 1. Pure sky ambient (no direct sun): contact shade directly under the shelf stays dark,
     // while open floor stays bright on both even (y=8, hp.y=4) and odd (y=10, hp.y=5) half-res rows.
-    let sky = run_frames(&mut half_bounce, 0., std::f32::consts::PI, false);
+    let sky = run_frames(&mut half_bounce, 0., std::f32::consts::PI, false, None);
     for row in [8usize, 10usize] {
         let off = row * W as usize;
         assert!(
@@ -1808,7 +1841,7 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
     // 2. Direct sun only: hard solid edge at x = 0.0 (pixel 15 lit vs 17 dark; pixel 16 straddles 0)
     // stays sharp across both even and odd rows.
     half_bounce.forget();
-    let sun = run_frames(&mut half_bounce, std::f32::consts::PI, 0., false);
+    let sun = run_frames(&mut half_bounce, std::f32::consts::PI, 0., false, None);
     for row in [8usize, 10usize] {
         let off = row * W as usize;
         assert!(
@@ -1827,6 +1860,7 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
         std::f32::consts::PI,
         std::f32::consts::PI,
         true,
+        None,
     );
     let mid = 8 * W as usize;
     assert!(
@@ -1834,6 +1868,31 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
         "full MSAA seam must keep exact seam colour (0.5) without double-lighting, got {:.4}",
         seam[mid + 8]
     );
+
+    // The CPU estimate stays fixed. A change in the measured sky alone
+    // must clear even a converged tile on the first frame of the darker sky.
+    let measured = |energy: f32, age: f32| {
+        let mut values = [[0_f32; 4]; 9];
+        values[0] = [energy * std::f32::consts::PI; 4];
+        values[5] = [1.; 4];
+        values[8][3] = age;
+        device.create_buffer_init(&util::BufferInitDescriptor {
+            label: None,
+            usage: BufferUsages::COPY_SRC,
+            contents: bytemuck::cast_slice(&values),
+        })
+    };
+    let bright = measured(1., 1.);
+    let dark = measured(0.2, 2.);
+    let cut = run_frames(
+        &mut half_bounce,
+        0.,
+        std::f32::consts::PI,
+        false,
+        Some([&bright, &dark]),
+    );
+    let open = cut[mid + 8];
+    assert!((0.13..=0.21).contains(&open), "first shaded frame {open}");
 }
 
 #[test]

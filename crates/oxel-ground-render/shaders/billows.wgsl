@@ -478,7 +478,7 @@ fn ice_light(ray:vec3f, begins:f32, to:f32)->Billows {
     let gain=mix(frame.gains.w,1.,frame.globe.w);
     let sun=gain*GLOBE_SUN*globe_sunlight(9000.,sun_up);
     let forward=deck_turn(dot(ray,frame.solar.xyz),0.67);
-    let sky=mix(frame.ambient.rgb,globe_daylight(sun_up),frame.globe.w);
+    let sky=mix(frame.table_sky.rgb,globe_daylight(sun_up),frame.globe.w);
     let sent=sun*(0.6*forward+0.065)+0.12*sky;
     let through=exp(-depth);
     let clear=deck_clear(frame.globe.y,ray,far);

@@ -89,7 +89,7 @@ fn drop_crowd(one:vec3f)->vec3f {
     let d=&thrown_dark[id.x];
     let p=(*d).place.xyz;
     let up=vec3f(0.,1.,0.);
-    let whole=irradiance_term(incident_uv(up),0).rgb;
+    let whole=sky_ambient(up);
     let sky=dot(sky_irradiance(p,up,up,9u),vec3f(1.))/max(dot(whole,vec3f(1.)),1e-8);
     // The mean chord through a sphere is 2D/3, and D here three times the scale.
     let one=water_tint((*d).silt.xyz,(*d).velocity.w*2.);

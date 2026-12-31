@@ -90,11 +90,27 @@ fn incident_uv(n:vec3f)->vec2f {
     let size=vec2f(textureDimensions(sky_integral));
     return ((0.5*oct+0.5)*(size-1.)+0.5)/size;
 }
+/// Interpolate the five cosine integrals. Even terms describe the mean
+/// on opposing walls, odd terms the excess on the side facing bright clouds.
+/// A constant sky covers (1 + n.y)/2 of the projected hemisphere.
+fn measured_sky(table:vec3f,n:vec3f)->vec3f {
+    let weight=frame.sides[0].w;
+    if weight<=0. { return table; }
+    let x=frame.sides[0].rgb;
+    let west=frame.sides[1].rgb;
+    let z=frame.sides[2].rgb;
+    let north=frame.sides[3].rgb;
+    let up=frame.ambient.rgb-frame.table_sky.rgb*(1.-weight);
+    let even=(x+west)*(n.x*n.x)+(z+north)*(n.z*n.z);
+    let odd=(x-west)*n.x+(z-north)*n.z;
+    let sky=max(vec3f(0.),up*(n.y*n.y)+weight*(even+odd));
+    return table*(1.-weight)+mix(weight*ground_flux(),sky,saturate(0.5+0.5*n.y));
+}
 /// Sky irradiance without vehicle aperture blockers, for rough ground whose diffuse
 /// occlusion is already traced by the path pass.
 fn sky_ambient(n:vec3f)->vec3f {
     let a=irradiance_term(incident_uv(n),0);
-    var whole=a.rgb;
+    var whole=measured_sky(a.rgb,n);
     if frame.globe.w>0. { whole=globe_irradiance(whole,n); }
     return whole;
 }
@@ -102,7 +118,7 @@ fn sky_irradiance(p:vec3f,n:vec3f,outer:vec3f,owner:u32)->vec3f {
     let uv=incident_uv(n);
     let layer=0;
     let a=irradiance_term(uv,layer);
-    var whole=a.rgb;
+    var whole=measured_sky(a.rgb,n);
     if frame.globe.w>0. { whole=globe_irradiance(whole,n); }
     let body=frame.blockers[0].center;
     if body.w==0. || dot(p-body.xyz,p-body.xyz)>144. {return whole;}

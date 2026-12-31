@@ -947,6 +947,37 @@ impl Bounce {
         }
     }
 
+    /// As in [`Self::illuminate`], replacing the sky from a GPU buffer holding
+    /// five RGBA cosine integrals (level first), then scale, along, up and
+    /// across as in [`Sources`]. Record before opening the pass. Queue writes
+    /// in `frame` precede all commands in the submission.
+    pub fn illuminate_sky(
+        &mut self,
+        cmd: &mut CommandEncoder,
+        mut sources: Sources,
+        sky: Option<&Buffer>,
+    ) {
+        sources.sky_across[3] = if sky.is_some() { 1. } else { 0. };
+        self.illuminate(sources);
+        let Some(sky) = sky else {
+            return;
+        };
+        cmd.copy_buffer_to_buffer(
+            sky,
+            0,
+            &self.uniform,
+            std::mem::offset_of!(View, diffuse) as u64,
+            12,
+        );
+        cmd.copy_buffer_to_buffer(
+            sky,
+            5 * 16,
+            &self.uniform,
+            (size_of::<View>() + std::mem::offset_of!(Sources, sky_scale)) as u64,
+            4 * 16,
+        );
+    }
+
     pub fn frame(
         &mut self,
         queue: &Queue,

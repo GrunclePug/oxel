@@ -1840,6 +1840,7 @@ impl Renderer {
                     deck::mirror::Mirror::new(
                         &gpu.device,
                         &self.layouts.cloud_filter,
+                        &self.layouts.frame,
                         self.plain.clone(),
                     )
                 });
@@ -2317,6 +2318,13 @@ impl Renderer {
         }
         // From orbit the weather map already includes the high clouds.
         frame.deck[6].w *= (1. - skylight::ease(f64::from(frame.globe.y), [30e3, 80e3])) as f32;
+        let ice = frame.deck[6].w > 0. && frame.globe.x > 0.;
+        frame.table_sky.w = deck::shared_sky(
+            (frame.deck[2].w > 0.).then_some([frame.deck[3].x, frame.deck[3].y]),
+            eye.local[1],
+            ice,
+            frame.globe,
+        );
         self.planet
             .prepare(gpu, s.globe.as_ref(), lens, hole, wants_targets);
         if wants_targets && self.screen.gbuffer.is_none() {
@@ -2454,7 +2462,7 @@ impl Renderer {
                     carried,
                     pixel: lens.pixel_at(1.),
                 };
-                finds = kept.finds(paused, rests);
+                finds = kept.finds(paused, rests, frame.table_sky.w > 0.);
                 if finds {
                     shelter.follow(gpu, kept, rays.moves(), rays.laid(), &moment);
                 }
@@ -2655,12 +2663,6 @@ impl Renderer {
         self.meter.lap("shadow");
         self.bodies
             .look_up(cmd, &mut self.meter, &look.bodies, plain_light, &dark);
-        if water_on {
-            self.thrown
-                .light(cmd, &mut self.meter, &look.thrown, plain_light, &dim);
-        }
-        self.haze
-            .gather(cmd, &mut self.meter, &look.haze, plain_light);
         let mut leaf_cover = None;
         let reconstruct = s.settings.picture.upscale != Upscale::Off && s.settings.view == 0;
         let print_size = if reconstruct {
@@ -2707,7 +2709,6 @@ impl Renderer {
         let wipe = water_on && dip.above && murk_empty && !clear;
         self.screen.clear = murk_empty && (clear || dip.above);
         let billows = self.deck.as_ref().filter(|deck| deck.shows());
-        let ice = frame.deck[6].w > 0. && frame.globe.x > 0.;
         let ice_over_land = ice && frame.globe.y > shroud::ICE_BASE - deck::NEAR as f32;
         let cloud_over_land =
             ice_over_land || billows.is_some_and(|deck| eye.local[1] > deck.lowest() - deck::NEAR);
@@ -2767,6 +2768,29 @@ impl Renderer {
             self.screen.billows = None;
             None
         };
+        // The hemisphere at the eye lights nearby land and water below the
+        // cloud layer. In flight the ground can have a different sky.
+        let sky_light = self
+            .mirror
+            .as_ref()
+            .filter(|_| frame.table_sky.w > 0.)
+            .map(|mirror| {
+                let sky = mirror.irradiance(cmd, &mut self.meter, &self.cloud_reproj.frame_group);
+                cmd.copy_buffer_to_buffer(
+                    sky,
+                    0,
+                    &self.uniform,
+                    std::mem::offset_of!(Frame, ambient) as u64,
+                    5 * size_of::<glam::Vec4>() as u64,
+                );
+                sky
+            });
+        if water_on {
+            self.thrown
+                .light(cmd, &mut self.meter, &look.thrown, plain_light, &dim);
+        }
+        self.haze
+            .gather(cmd, &mut self.meter, &look.haze, plain_light);
         let screen = &self.screen;
         let murky = screen.gathered.as_ref().filter(|_| !murk_empty);
         if let Some(water) = &self.water
@@ -3134,7 +3158,7 @@ impl Renderer {
                 actors.opaque(&mut p);
             }
             let bounce = self.bounce.as_mut().expect("prepared with geometry");
-            bounce.illuminate(frame.sources(light.sky_dipole));
+            bounce.illuminate_sky(cmd, frame.sources(), sky_light);
             let mut p = if let Some(filter) = bounce.filter() {
                 filter.begin(cmd, &screen.opaque.view, self.meter.pass("Diffuse bounce"))
             } else {

@@ -95,12 +95,9 @@ fn sun_across(m: Material, p: vec3f) -> f32 {
 /// What of the light of the last `light_with` came from the sky, where rays find how much
 /// of it gets there. `shelter.wgsl` dims it after the picture is drawn.
 var<private> light_open: vec3f;
-/// How much of it somebody will.
-var<private> sheltered: f32;
 fn from_sky(p: vec3f, n: vec3f, outer: vec3f, owner: u32) -> vec3f {
     if sheltered <= 0. { return sky_irradiance(p, n, outer, owner); }
-    var whole = irradiance_term(incident_uv(n), 0).rgb;
-    if frame.globe.w > 0. { whole = globe_irradiance(whole, n); }
+    let whole = sky_ambient(n);
     if sheltered >= 1. { return whole; }
     return mix(sky_irradiance(p, n, outer, owner), whole, sheltered);
 }

@@ -28,6 +28,9 @@ struct Frame {
     viewport: vec4f,   // width, height, reciprocal width, reciprocal height
     insolation: vec4f, // linear colour of direct light past all clouds, exposure as a mean of `gains`
     ambient: vec4f,    // sky irradiance, share of the sky without clouds and of the land in the sun
+    sides: array<vec4f,4>, // sky on ±X and ±Z walls, first two w are measurement weight and history cut
+    table_sky: vec4f,  // level irradiance of the tables, share of the observer's sky seen by the ground
+    dipole: array<vec4f,3>, // analytic scale, along the sun and vertical
     settings: vec4f,   // diagnostic view, detail level, time (s), shadow texel
     fine: vec4f,       // mesh anchor modulo 9 m on each axis, 1 if haze can cast a shadow, 2 with haze in view
     focus: vec4f,      // centre of the finest mesh level, and how much wider a pixel is than with a view

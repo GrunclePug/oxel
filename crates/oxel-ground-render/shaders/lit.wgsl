@@ -2,6 +2,9 @@
 // sky light, corner shade, wetness, raindrop crowns, clearcoat, translucency
 // and haze.
 
+/// Share of the sky tested for obstructions after drawing opaque surfaces.
+var<private> sheltered: f32;
+
 // Only the first material evaluation in a G-buffer fragment can offer
 // diffuse light to the path pass. Styles without a diffuse term offer none.
 var<private> path_share: f32;
