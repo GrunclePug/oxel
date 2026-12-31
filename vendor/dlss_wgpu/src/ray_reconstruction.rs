@@ -113,6 +113,9 @@ impl DlssRayReconstruction {
             })?
         }
 
+        // A submission also runs what waited for earlier ones, and that may drop another
+        // feature, which takes the lock.
+        drop(locked_sdk);
         queue.submit([command_encoder.finish()]);
 
         Ok(Self {

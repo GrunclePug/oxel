@@ -102,8 +102,10 @@ use gpu::*;
 pub use ground::MeshUpload;
 use oxel_ground::{
     Imprints, Mesh, Particle,
-    sky::{Lately, outlook::Clouds},
+    sky::{Lately, outlook::Clouds, wind::Flow},
+    wind_sea::WindSea,
 };
+use std::borrow::Cow;
 use targets::*;
 use wgpu::*;
 
@@ -1247,7 +1249,7 @@ pub struct Renderer {
     water: Option<WaterGpu>,
     dry_water: [TextureView; 6],
     /// Fetch-limited wind waves and drifting gust field from the active simulation.
-    sea_state: Option<(oxel_ground::wind_sea::WindSea, oxel_ground::sky::wind::Flow)>,
+    sea_state: Option<(WindSea, Flow)>,
     flames: flames::Flames,
     lights: Vec<Light>,
     planet: globe::Planet,
@@ -1937,11 +1939,7 @@ impl Renderer {
     }
     /// Share the simulation's fetch-limited wind waves and drifting gust field with the
     /// renderer so water geometry, ripples, lee, and cat's paws match what lifts boats.
-    pub fn wind_sea(
-        &mut self,
-        sea: &oxel_ground::wind_sea::WindSea,
-        flow: oxel_ground::sky::wind::Flow,
-    ) {
+    pub fn wind_sea(&mut self, sea: &WindSea, flow: Flow) {
         self.sea_state = Some((sea.clone(), flow));
     }
     /// Hand this to a new actor's `restyle` before the first draw.
@@ -2035,16 +2033,18 @@ impl Renderer {
             s.settings.picture.upscale = Upscale::Off;
         }
         let mode = s.settings.picture.upscale;
+        let dip = self.dip(&s);
+        self.meter.lap("dip");
         #[cfg(feature = "dlss")]
-        let rests = self.reconstruction.rests();
-        #[cfg(feature = "dlss")]
-        let camera = self.reconstruction.prepare(gpu, &s.settings, s.lens.size);
+        let camera = self
+            .reconstruction
+            .prepare(gpu, &s.settings, s.lens.size, dip.above);
         if mode == Upscale::Off || s.settings.view != 0 {
             if self.temporal.reset() && !s.settings.wants_targets() {
                 self.screen.gbuffer = None;
             }
             self.phase = 0;
-            return self.draw_scene(gpu, cmd, output, s, actors);
+            return self.draw_scene(gpu, cmd, output, s, dip, actors);
         }
 
         let mut lens = s.lens.clone();
@@ -2054,8 +2054,9 @@ impl Renderer {
         settings.targets = true;
         #[cfg(feature = "dlss")]
         let camera = camera.filter(|camera| {
+            // Under water the resolve that takes over keeps the size.
             lens.size = camera.size();
-            !rests
+            dip.above
         });
         #[cfg(feature = "dlss")]
         if camera.is_some() {
@@ -2083,8 +2084,47 @@ impl Renderer {
                 settings,
                 ..s
             },
+            dip,
             actors,
         )
+    }
+
+    /// The waves of the wind on the water of a picture.
+    fn wind_waves<'a>(
+        state: &'a Option<(WindSea, Flow)>,
+        settings: &Settings,
+    ) -> Option<Cow<'a, (WindSea, Flow)>> {
+        if settings.picture.water.look == WaterLook::Off {
+            return None;
+        }
+        if let Some(state) = state {
+            return Some(Cow::Borrowed(state));
+        }
+        let w = settings.falling.wind;
+        let speed = w[0].hypot(w[1]);
+        let towards = if speed > 1e-4 { w[0].atan2(w[1]) } else { 0. };
+        let sea = WindSea::new(speed, towards, 320., settings.gravity);
+        let mut flow = Flow::default();
+        if speed > 1e-4 {
+            flow.set(oxel_ground::Wind {
+                speed,
+                towards,
+                roughness: 0.003,
+            });
+            flow.pass(settings.time.max(0.));
+        }
+        Some(Cow::Owned((sea, flow)))
+    }
+
+    /// How the water lies over the lens.
+    fn dip(&self, s: &Scene<'_>) -> Dip {
+        let Some(wind_sea) = Self::wind_waves(&self.sea_state, &s.settings) else {
+            return Dip::dry();
+        };
+        let (sea, flow) = &*wind_sea;
+        let waves = Some((sea, flow, s.settings.time.max(0.)));
+        let lag = s.settings.lag_s;
+        Dip::new(s.lens, s.mesh, s.wakes, s.churns, s.swell, waves, lag)
     }
 
     fn draw_scene(
@@ -2093,6 +2133,7 @@ impl Renderer {
         cmd: &mut CommandEncoder,
         output: &TextureView,
         s: Scene<'_>,
+        dip: Dip,
         actors: &mut dyn Actors,
     ) -> MeshUpload {
         let lens = s.lens;
@@ -2195,7 +2236,9 @@ impl Renderer {
         let aloft = [light.aloft, light.above, light.above + level, below];
         let sun = light.sun;
         let mut frame = Frame::new(lens, light, gains, s.settings, self.style.tuning);
-        let (mut back, mut before) = (None, None);
+        let mut back = None;
+        #[cfg(feature = "dlss")]
+        let mut before = None;
         let mut prev_camera_valid = false;
         let eye_world = lens.anchor.translated(lens.eye.as_dvec3().to_array());
         let forward = (lens.focus - lens.eye).as_dvec3().normalize_or_zero();
@@ -2217,7 +2260,10 @@ impl Renderer {
                 let shift = glam::DVec3::from_array(lens.anchor.relative_to(prev.anchor));
                 let seen = prev.view_proj * glam::DMat4::from_translation(shift);
                 back = Some(seen.inverse().as_mat4());
-                before = Some(seen);
+                #[cfg(feature = "dlss")]
+                {
+                    before = Some(seen);
+                }
                 frame.prev_view_proj = seen.as_mat4();
                 frame.prev_info =
                     glam::Vec4::new(1., prev.time, f32::from(u8::from(prev.has_globe)), 0.);
@@ -2267,32 +2313,8 @@ impl Renderer {
         // `s.settings.time` is already the interpolated render timestamp (`clock.rs` subtracts
         // `lag_s` once). Only build a fallback wind sea when water rendering is enabled.
         let sea_time = s.settings.time.max(0.);
-        let fallback_sea;
-        let fallback_flow;
-        let active_sea_flow = if water_on {
-            if let Some((sea, flow)) = &self.sea_state {
-                Some((sea, flow))
-            } else {
-                let w = s.settings.falling.wind;
-                let speed = w[0].hypot(w[1]);
-                let towards = if speed > 1e-4 { w[0].atan2(w[1]) } else { 0. };
-                fallback_sea =
-                    oxel_ground::wind_sea::WindSea::new(speed, towards, 320., s.settings.gravity);
-                let mut fl = oxel_ground::sky::wind::Flow::default();
-                if speed > 1e-4 {
-                    fl.set(oxel_ground::Wind {
-                        speed,
-                        towards,
-                        roughness: 0.003,
-                    });
-                    fl.pass(sea_time);
-                }
-                fallback_flow = fl;
-                Some((&fallback_sea, &fallback_flow))
-            }
-        } else {
-            None
-        };
+        let wind_sea = Self::wind_waves(&self.sea_state, &s.settings);
+        let active_sea_flow = wind_sea.as_deref().map(|(sea, flow)| (sea, flow));
         if let Some(water) = &mut self.water {
             frame.wakes = water.wakes.update(gpu, s.wakes, lens.anchor, lag);
             frame.churns = water.churns.update(gpu, s.churns, lens.anchor);
@@ -2340,24 +2362,14 @@ impl Renderer {
         self.meter.lap("particles");
         let caustics = water_look != WaterLook::Simple;
         let swash_active = self.water.as_ref().is_some_and(|w| w.depths.swash_active());
-        let (dip, dewy, swash_corner) = if water_on {
-            let dip = Dip::new(
-                lens,
-                s.mesh,
-                s.wakes,
-                s.churns,
-                s.swell,
-                active_sea_flow.map(|(sea, flow)| (sea, flow, sea_time)),
-                lag,
-            );
-            self.meter.lap("dip");
+        let (dewy, swash_corner) = if water_on {
             self.port.see(&dip, s.settings.time);
             let dewy = dip.below || self.port.is_wet();
             let corner =
                 depths::describe(&mut frame, lens, dip, &self.port, caustics, swash_active);
-            (dip, dewy, corner)
+            (dewy, corner)
         } else {
-            (Dip::dry(), false, [0; 2])
+            (false, [0; 2])
         };
         // The reference shades the whole near field. Use maps during rasterization
         // so a deferred patch cannot leak light through a partial ray scene.
@@ -3728,7 +3740,6 @@ impl Renderer {
                     depth: &screen.opaque.z,
                     jitter: s.settings.jitter,
                     reset: reset_history || self.phase == 1,
-                    above: dip.above,
                 },
             );
             #[cfg(not(feature = "dlss"))]

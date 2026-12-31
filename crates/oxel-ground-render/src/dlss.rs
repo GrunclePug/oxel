@@ -115,13 +115,22 @@ impl Mode {
 pub(crate) struct Reconstruction {
     mode: Option<Mode>,
     camera: Option<Camera>,
-    /// The lens is under water. What it sees there has neither the depth nor the motion of
+    /// The whole lens is under water. What it sees there has neither the depth nor the motion of
     /// the opaque scene, so the temporal resolve takes the picture until it is up again.
     rests: bool,
 }
 
 impl Reconstruction {
-    pub fn prepare(&mut self, gpu: &Gpu, settings: &Settings, output: [u32; 2]) -> Option<&Camera> {
+    /// The camera for a picture, also for one that it does not draw since no part of the lens
+    /// is `above` the water.
+    pub fn prepare(
+        &mut self,
+        gpu: &Gpu,
+        settings: &Settings,
+        output: [u32; 2],
+        above: bool,
+    ) -> Option<&Camera> {
+        self.rests = !above;
         let requested = Mode::requested(settings, output);
         if requested != self.mode {
             self.camera = None;
@@ -135,15 +144,14 @@ impl Reconstruction {
                 }
             }
         }
-        self.camera.as_ref()
+        let camera = self.camera.as_mut()?;
+        camera.stale |= !above;
+        Some(camera)
     }
 
     /// The one that this picture is drawn for.
     pub fn camera(&self) -> Option<&Camera> {
         self.camera.as_ref().filter(|_| !self.rests)
-    }
-    pub fn rests(&self) -> bool {
-        self.rests
     }
 
     pub fn render(
@@ -153,12 +161,7 @@ impl Reconstruction {
         meter: &mut Meter,
         frame: Frame<'_>,
     ) -> Option<TextureView> {
-        let camera = self.camera.as_mut()?;
-        let above = frame.above;
-        if std::mem::replace(&mut self.rests, !above) || !above {
-            camera.stale = true;
-            return None;
-        }
+        let camera = self.camera.as_mut().filter(|_| !self.rests)?;
         match camera.render(gpu, cmd, meter, frame) {
             Ok(()) => Some(camera.reconstructed.clone()),
             Err(e) => {
@@ -189,8 +192,6 @@ pub(crate) struct Frame<'a> {
     pub depth: &'a TextureView,
     pub jitter: [f32; 2],
     pub reset: bool,
-    /// Whether any of the lens is over the water.
-    pub above: bool,
 }
 
 impl Camera {

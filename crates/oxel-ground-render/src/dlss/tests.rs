@@ -417,8 +417,31 @@ fn a_lens_under_water_leaves_the_picture_to_the_temporal_resolve() {
         assert_ne!(renderer.screen.size, size, "it keeps its input resolution");
     }
     let [rr, temporal] = [[true, false], [false, true]];
-    // It learns that it is up again from the first picture there.
-    assert_eq!(seen, [rr, rr, temporal, temporal, temporal, temporal, rr]);
+    assert_eq!(seen, [rr, rr, temporal, temporal, temporal, rr, rr]);
+}
+
+/// The guides compiled anew, in a frame, at every change of size or quality.
+#[test]
+fn the_guides_compile_once_and_beside_the_others() {
+    let gpu = Driver::default().open(None).unwrap();
+    let Some(runtime) = &gpu.dlss else {
+        eprintln!("No supported NVIDIA device with the DLSS runtime");
+        return;
+    };
+    let format = offscreen(&gpu.device, [64, 64]).format();
+    let (style, sun) = (Style::natural(), Sun::default());
+    let renderer = Renderer::new(&gpu, [64, 64], format, style, sun, None).unwrap();
+    assert!(runtime.guides.get().is_none());
+    let prepared = renderer.draft().prepare(&gpu, Style::natural(), true);
+    drop(prepared.unwrap());
+    let compiled = runtime.guides.get().expect("compiled later, in a frame");
+    for (output, quality) in [
+        ([640, 360], Quality::Quality),
+        ([817, 461], Quality::Balanced),
+    ] {
+        let camera = Camera::new(&gpu, runtime, Mode { output, quality }).unwrap();
+        assert_eq!(camera.guides.pipeline(), compiled);
+    }
 }
 
 fn plain<'a>(mesh: &'a Mesh, lens: &'a crate::Lens, settings: Settings) -> Scene<'a> {
@@ -577,8 +600,4 @@ fn reconstructs_the_output_after_cuts_resizes_and_switching_denoisers() {
     let prepared = renderer.draft().prepare(&gpu, Style::natural(), true);
     let bounce = prepared.unwrap().bounce.unwrap();
     assert!(bounce.fresh_half.is_some(), "compiled later, in a frame");
-    let runtime = gpu.dlss.as_ref().unwrap();
-    let compiled = runtime.guides(&gpu).unwrap().clone();
-    let camera = renderer.reconstruction.camera();
-    assert!(camera.is_none_or(|c| *c.guides.pipeline() == compiled));
 }
