@@ -218,14 +218,18 @@ impl Person {
         let s = ground.sample(x, z);
         self.wet = water::surface(ground, &s, x, z);
         self.way.rough = if s.snow_depth > 0.004 { 0.3 } else { 0. };
-        let deck = self
-            .feet
-            .iter()
-            .filter(|f| f.down && f.deck.is_some())
-            .map(|f| f.at[1])
-            .reduce(f64::min);
+        let deck = if self.fall.is_some() {
+            let (deck, floor, _) = self.under_hips(ground, 0.);
+            deck.map(|_| floor)
+        } else {
+            self.feet
+                .iter()
+                .filter(|f| f.down && f.deck.is_some())
+                .map(|f| f.at[1])
+                .reduce(f64::min)
+        };
         if let Some(floor) = deck {
-            // Water below the planks does not slow a walker on top.
+            // Water below the planks neither slows a walker on top nor carries who lies there.
             self.wet.depth = self.wet.depth.min((self.wet.top - floor).max(0.));
         }
         // Who wants to go somewhere swims once the water is at their chest, where
@@ -254,7 +258,11 @@ impl Person {
             };
         // Who loses their balance there falls first.
         let falls = !was && self.sway[0].hypot(self.sway[1]) > self.habit.lost;
-        self.floating = s.water_depth > deep && deck.is_none() && sunk && !falls;
+        let carries = match deck {
+            Some(_) => self.fall.is_some() && self.wet.depth > deep,
+            None => s.water_depth > deep,
+        };
+        self.floating = carries && sunk && !falls;
         if self.fall.is_none() {
             if self.floating && !was {
                 self.mount = None;
@@ -1788,7 +1796,7 @@ impl Person {
     }
     /// Whether whoever gets onto their feet here stays on them: the water neither pushes the
     /// boots along nor tips them, as in [`Self::legs`]. `share` is how much of that is enough.
-    pub(crate) fn finds_footing(&self, ground: &dyn Ground, share: f64) -> bool {
+    pub(crate) fn finds_footing(&self, ground: &dyn Ground, ahead: f64, share: f64) -> bool {
         if self.wet.depth <= 0. {
             return true;
         }
@@ -1799,8 +1807,11 @@ impl Person {
         let weight = (all - lifted).max(0.15 * all);
         let [x, _, z] = self.hip;
         let push = norm(wade);
-        push <= share * footing::grip(ground, x, z, weight, 0.)
-            && 0.5 * wet * push <= share * self.habit.catch * weight
+        let holds = match self.under_hips(ground, ahead).0 {
+            Some(d) => self.decks[d].grip * weight,
+            None => footing::grip(ground, x, z, weight, 0.),
+        };
+        push <= share * holds && 0.5 * wet * push <= share * self.habit.catch * weight
     }
     /// The same for somebody who moves with `velocity`.
     fn forces(&self, velocity: Vec3) -> (Vec3, Vec3, f64) {

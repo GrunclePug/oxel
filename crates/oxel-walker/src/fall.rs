@@ -394,6 +394,11 @@ impl Person {
         self.fall = Some(Box::new(fall));
     }
 
+    /// What the hips are over: a deck or the ground, how high that is, and its normal.
+    pub(crate) fn under_hips(&self, ground: &dyn Ground, ahead: f64) -> (Option<usize>, f64, Vec3) {
+        let [x, y, z] = self.hip;
+        self.below(ground, [x, y + 0.28 * self.stature.scale(), z], ahead)
+    }
     /// All decks can be reached for, including those whose contacts
     /// the world solves separately.
     fn below(
@@ -501,7 +506,7 @@ impl Person {
             && self.feet.iter().all(|f| self.hip[1] - f.at[1] > tall)
             && (v - V::from(self.carried)).length() < 0.9
             && m[0].w.length() < 1.25
-            && self.finds_footing(ground, self.gets_up.dares)
+            && self.finds_footing(ground, ahead, self.gets_up.dares)
         {
             self.yaw = fall.control.yaw;
             let root_speed = self.velocity.into();

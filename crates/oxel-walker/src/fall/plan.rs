@@ -40,7 +40,7 @@ params! {
         /// slide along with it.
         pub dares: f64 = 0.65, "stands up in a current below" [0.2..=1., unit::PERCENT, 0.05];
         /// How high the hips are then. Lower down the water rolls them over.
-        pub crouches: f64 = 0.5, "crouches in a current at" [0.4..=0.7, unit::CENTIMETRE, 0.01];
+        pub crouches: f64 = 0.5, "crouches in a current at" [0.5..=0.7, unit::CENTIMETRE, 0.01];
         /// How fast they get on like that, to where it is weaker.
         pub creeps: f64 = 0.3, "creeps in a current at" [0.1..=1., "m/s", 0.05];
         /// The most that somebody afloat gets out of the water with their arms, in weights.

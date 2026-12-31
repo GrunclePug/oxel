@@ -441,9 +441,9 @@
   27 crates/oxel-walker/src/draw/skin.rs
   38 crates/oxel-walker/src/draw/skin/garment.rs
   27 crates/oxel-walker/src/effort.rs
-  45 crates/oxel-walker/src/fall.rs
+  46 crates/oxel-walker/src/fall.rs
   84 crates/oxel-walker/src/fall/contact.rs
- 233 crates/oxel-walker/src/fall/control.rs
+ 234 crates/oxel-walker/src/fall/control.rs
  130 crates/oxel-walker/src/fall/motor.rs
   80 crates/oxel-walker/src/fall/segment.rs
   15 crates/oxel-walker/src/fall/transfer.rs

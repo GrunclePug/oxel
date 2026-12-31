@@ -711,6 +711,10 @@ fn wind(bench: &mut Bench) {
         let before = who.books().burned;
         let way = film(&mut who, 4., &mut floor);
         let pace = mean(way.iter().map(Moment::speed));
+        assert!(
+            who.books().falls == 0 && who.velocity()[2] > 0.,
+            "nobody keeps the pace who lies down or is blown back"
+        );
         bench
             .near(
                 &format!("pace against {speed} m/s"),
@@ -914,10 +918,11 @@ fn get_up(bench: &mut Bench) {
     let at = Location::new(0., 0.13, 0.);
     who.release(at, 0., [0.; 3], on_the_back, [0.; 3]);
     let way = film(&mut who, 8., &mut on(Floor::default()));
+    // From then on they stay up.
     let up = way
         .iter()
-        .position(|m| m.hips[1] > 0.85)
-        .unwrap_or(way.len());
+        .rposition(|m| m.hips[1] < 0.85)
+        .map_or(0, |last| last + 1);
     // Two reviews of young adults: 2.6 and 3.7 s.
     bench.within("from lying to standing", "s", up as f64 * tick(), 2.2..=3.7);
 }

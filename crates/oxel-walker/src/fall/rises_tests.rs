@@ -2,7 +2,7 @@
 use super::{plan::GetsUp, *};
 use glam::{DQuat as Rot, DVec3 as V};
 use oxel_ground::{Contact, Location};
-use oxel_systems::ground::Surface;
+use oxel_systems::ground::{Strength, Surface};
 
 const RATES: [i32; 3] = [30, 60, 144];
 
@@ -271,55 +271,142 @@ fn a_save_with_nonsense_about_getting_up_is_refused() -> std::io::Result<()> {
     Ok(())
 }
 
+/// A river this deep and fast, on wet concrete, as far as this to either side. Then the bank.
+struct River(f64, f64, f64);
+impl Ground for River {
+    fn sample(&self, x: f64, _: f64) -> Surface {
+        let River(depth, flow, wide) = *self;
+        if x.abs() > wide {
+            return Surface::default();
+        }
+        Surface {
+            height: -depth,
+            water_depth: depth,
+            water_velocity: [0., -flow],
+            ..Surface::default()
+        }
+    }
+    fn strength(&self, _: f64, _: f64, pressure: f64, _: f64) -> Option<Strength> {
+        Some(Strength {
+            shear_pa: 0.49 * pressure,
+            ..Strength::default()
+        })
+    }
+    fn apply(&mut self, _: Contact) {}
+    fn stir(&mut self, _: Vec3, impulse: Vec3) -> Vec3 {
+        impulse
+    }
+}
+
 /// Water that takes somebody off their feet goes on doing so. They do not bob up and down in it
 /// several times a second, they keep the head over it, and they get out at the side.
 #[test]
 fn whoever_a_current_sweeps_away_does_not_bob_up_and_down() {
-    struct Stream(f64, f64);
-    impl Ground for Stream {
-        fn sample(&self, _: f64, _: f64) -> Surface {
-            Surface {
-                height: -self.0,
-                water_depth: self.0,
-                water_velocity: [0., -self.1],
-                ..Surface::default()
-            }
-        }
-        fn apply(&mut self, _: Contact) {}
-        fn stir(&mut self, _: Vec3, impulse: Vec3) -> Vec3 {
-            impulse
-        }
-    }
+    let own = GetsUp::default();
+    let rivers = [(0.26, 3.1), (0.35, 2.6), (0.35, 3.5), (0.5, 2.5), (0.8, 2.)];
+    let ends = [
+        GetsUp { dares: 0.2, ..own },
+        GetsUp { dares: 1., ..own },
+        GetsUp {
+            crouches: 0.7,
+            ..own
+        },
+    ];
+    let cases = rivers.map(|river| (river, own)).into_iter().chain(
+        ends.into_iter()
+            .flat_map(|how| [((0.31, 3.2), how), ((0.5, 2.5), how)]),
+    );
     let mut faults = vec![];
-    for hz in RATES {
-        // They stand still, and then they try to get out at the side.
-        for (k, go) in (0..8).map(|k| (k / 2, f64::from(k % 2))) {
-            let (depth, flow) = [(0.35, 2.6), (0.35, 3.5), (0.5, 2.5), (0.8, 2.)][k as usize];
-            let mut stream = Stream(depth, flow);
-            let mut p = Person::new(Location::new(0., -depth, 0.), 0.);
-            p.intent.go = [go, 0.];
-            let mut changes = vec![];
-            let mut was = (0, false, false);
-            let (mut under, mut worst) = (0., 0.);
-            for k in 0..hz * 8 {
-                p.meet(&mut stream, Location::ZERO, 1. / f64::from(hz));
-                under = if head(&p) < 0. {
-                    under + 1. / f64::from(hz)
-                } else {
-                    0.
-                };
-                worst = f64::max(worst, under);
-                let now = (p.books().falls, p.lies(), p.swims());
-                if now != was {
-                    changes.push((f64::from(k) / f64::from(hz), now));
-                    was = now;
+    for ((depth, flow), how) in cases {
+        for hz in RATES {
+            // Some stand still, others try to get out at the side.
+            for go in [0., 1.] {
+                let mut river = River(depth, flow, f64::MAX);
+                let mut p = Person::new(Location::new(0., -depth, 0.), 0.);
+                p.gets_up = how;
+                p.intent.go = [go, 0.];
+                let (mut under, mut worst) = (0., 0.);
+                let mut changes = vec![];
+                for k in 0..hz * 8 {
+                    p.meet(&mut river, Location::ZERO, 1. / f64::from(hz));
+                    under = if head(&p) < 0. {
+                        under + 1. / f64::from(hz)
+                    } else {
+                        0.
+                    };
+                    worst = f64::max(worst, under);
+                    let now = p.fall.as_ref().map(|f| f.control.effort);
+                    if changes.last().is_none_or(|&(_, was)| was != now) {
+                        changes.push((f64::from(k) / f64::from(hz), now));
+                    }
+                }
+                let falls = p.books().falls;
+                let aside = p.hips().relative_to(Location::ZERO)[0].abs();
+                let ends = how != own;
+                if !(1..=4).contains(&falls)
+                    || worst > 2.
+                    || go > 0. && aside < if ends { 0.3 } else { 0.7 }
+                {
+                    let how = [how.dares, how.crouches];
+                    let told = format!(
+                        "{depth} m at {flow} m/s, {how:?}, {hz} Hz, go {go}: {falls} falls, under \
+                         for {worst:.2} s, {aside:.2} m aside, {changes:.1?}"
+                    );
+                    faults.push(told);
                 }
             }
-            let aside = p.hips().relative_to(Location::ZERO)[0].abs();
-            if p.books().falls > 4 || worst > 2. || go > 0. && aside < 0.7 {
-                faults.push((hz, depth, flow, go, changes, worst, aside));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// They get to the bank by themselves, and stand up there.
+#[test]
+fn whoever_steers_out_of_a_current_gets_up_on_the_bank() {
+    for hz in RATES {
+        for (depth, flow) in [(0.26, 3.1), (0.35, 3.5)] {
+            let mut river = River(depth, flow, 0.8);
+            let mut p = Person::new(Location::new(0., -depth, 0.), 0.);
+            while !p.lies() {
+                p.meet(&mut river, Location::ZERO, 1. / f64::from(hz));
+            }
+            p.intent.go = [1., 0.];
+            let mut left = 15 * hz;
+            while p.lies() || p.hips().relative_to(Location::ZERO)[0].abs() < 0.8 {
+                p.meet(&mut river, Location::ZERO, 1. / f64::from(hz));
+                left -= 1;
+                let at = p.hips().relative_to(Location::ZERO);
+                assert!(left > 0, "{hz} Hz, {depth} m at {flow} m/s: at {at:.2?}");
             }
         }
     }
-    assert!(faults.is_empty(), "{faults:?}");
+}
+
+/// A pier over a fast river is dry. Whoever falls on it gets up, and does not swim on the planks.
+#[test]
+fn who_falls_on_a_pier_over_a_river_gets_up() {
+    for hz in RATES {
+        for (depth, over) in [(1., 0.1), (2., 0.1), (2., 1.)] {
+            let mut p = Person::new(Location::new(0., over, 0.), 0.);
+            p.decks.push(crate::Deck {
+                boxes: vec![[[-3., over - 0.2, -9.], [3., over, 9.]]],
+                ..crate::Deck::default()
+            });
+            let mut river = River(depth, 2.5, f64::MAX);
+            let mut lay = false;
+            for k in 0..hz * 9 {
+                if k == hz / 3 {
+                    p.shove([250., 0., 0.], 0.5);
+                }
+                p.meet(&mut river, Location::ZERO, 1. / f64::from(hz));
+                lay |= p.lies();
+                assert!(!p.swims(), "{hz} Hz: swims {over} m over {depth} m");
+            }
+            let hips = p.hips().relative_to(Location::ZERO)[1] - over;
+            assert!(
+                lay && !p.lies() && hips > 0.85,
+                "{hz} Hz, {over} m over {depth} m: {hips} m"
+            );
+        }
+    }
 }

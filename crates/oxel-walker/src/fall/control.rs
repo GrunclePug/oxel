@@ -227,30 +227,35 @@ impl Control {
         let scale = p.stature.scale();
         let how = &p.gets_up;
         let velocity = tree.momentum(motion).v / tree.mass - V::from(p.carried);
-        let firm = p.finds_footing(ground, how.dares);
-        // Water bears them too. There is nothing to roll over on, they get their feet down.
-        let awash = !p.floating
-            && p.wet.depth > 0.30
-            && p.wet.top > p.hip[1] - 0.38 * scale
-            && (velocity.length() < 2.1 || !firm);
-        let mut hips = (how.low + (how.high - how.low) * smooth(up.y / 0.85)) * scale;
-        if awash && !firm {
-            hips = hips.min(how.crouches * scale);
-        }
-        let field = Field {
+        let firm = p.finds_footing(ground, ahead, how.dares);
+        let mut field = Field {
             p,
             ground,
             ahead,
             scale,
             root: V::from(p.hip),
-            hips,
+            hips: (how.low + (how.high - how.low) * smooth(up.y / 0.85)) * scale,
             firm,
         };
+        let height = -field.floor(V::ZERO).0.y;
+        // Water bears them too. There is nothing to roll over on, they get their feet down.
+        let deep = p.wet.depth > 0.30;
+        let bears = deep && p.wet.top > p.hip[1] - 0.38 * scale;
+        let awash = !p.floating
+            && if firm {
+                bears && velocity.length() < 2.1
+            } else {
+                // Shallow water that takes them off their feet holds them down as well. With
+                // room above the crouch, or they would leave it whenever they reach it.
+                bears || height < (how.crouches + 0.2) * scale
+            };
+        if awash && !firm {
+            field.hips = field.hips.min(how.crouches * scale);
+        }
         let pelvis = body.rotation(Pelvis as usize);
         let front = chest * V::Z;
         let back = (pelvis * V::Z).y;
         let side = chest * V::X;
-        let height = -field.floor(V::ZERO).0.y;
         let foot = [FootL as usize, FootR as usize].map(|i| tree.link[i].joint);
         let weight = tree.mass * p.gravity.max(0.1);
         let feet = (self.support[FootL as usize] + self.support[FootR as usize]) / weight;
@@ -300,7 +305,7 @@ impl Control {
         if awash && !firm {
             // Whoever fords a strong current faces it and goes sideways. It rolls over those
             // who stand across it.
-            let [x, z] = p.wet.flow;
+            let [x, z] = [0, 1].map(|k| p.wet.flow[k] - p.carried[2 * k]);
             self.yaw = (-x).atan2(-z);
         }
         let facing = yaw(self.yaw);
@@ -376,7 +381,7 @@ impl Control {
         let way = if holds { h / how.grasps } else { -h / 0.1 };
         self.grasp = (self.grasp + way).clamp(0., 1.);
         let guide = if holds {
-            let lift = if awash { Some(lift) } else { None };
+            let lift = (awash && deep).then_some(lift);
             self.guide(&field, tree, motion, [pelvis, q[0]], height, strength, lift)
         } else {
             Guide::default()
@@ -804,14 +809,19 @@ impl Control {
                 over
             };
             let mut away = (flat(middle - tree.center) * 2.4).clamp_length_max(0.6);
-            if lift.is_some() && !field.firm {
+            if self.effort == Effort::Stand && !field.firm {
                 // Out of a current that does not let them stand, the way that the player wants.
                 // They go along with it on the way, as they cannot do both. Not before the neck
                 // is at the surface, or it rolls them over.
                 let way = V::new(p.wish[0], 0., p.wish[1]);
                 let neck = p.hip[1] + tree.link[Head as usize].joint.y - p.wet.top;
                 let share = smooth(neck / (0.1 * scale) + 1.5) * (way.length() / 0.2).min(1.);
-                let along = V::new(p.wet.flow[0], 0., p.wet.flow[1]).normalize_or_zero();
+                let along = V::new(
+                    p.wet.flow[0] - p.carried[0],
+                    0.,
+                    p.wet.flow[1] - p.carried[2],
+                )
+                .normalize_or_zero();
                 let to = way.normalize_or_zero();
                 // The boots come after, so what pulls back over them would hold them here.
                 away -= share * to * away.dot(to).min(0.);
