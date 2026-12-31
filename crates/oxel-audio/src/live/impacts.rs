@@ -155,8 +155,28 @@ pub struct Contact {
     pub wetness: f64,
 }
 
+/// One passage of a boot through the free surface, or a submerged stride.
+/// Keep this separate from the impulse against the bed below it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Wade {
+    /// Free water over the supporting surface, m.
+    pub depth: f32,
+    /// Speed along the surface relative to the current, m/s.
+    pub speed: f32,
+    /// Speed normal to the surface on entry or withdrawal, m/s.
+    pub normal: f32,
+    /// Projected area opening the surface, m².
+    pub area: f32,
+    /// Speed of the water thrown up by the edge, m/s.
+    pub spray: f32,
+    /// Local gravitational acceleration, m/s².
+    pub gravity: f32,
+    pub lifting: bool,
+}
+
 #[derive(Clone, Copy)]
 pub enum Event {
+    Wade(Wade),
     Contact(Contact),
     /// Rubber sole on the named surface. Mass in kg, body speed and slip
     /// in m/s, load in N, first tick's impulse in N s, sinkage in m.
@@ -182,6 +202,16 @@ pub enum Event {
 impl Event {
     fn blows(self) -> [Blow; 2] {
         let one = match self {
+            Self::Wade(w) => {
+                let mass = 1000. * w.area * w.depth.min(0.1);
+                let speed = libm::hypotf(w.normal, 0.3 * w.speed);
+                Blow::hit(
+                    Material::Water,
+                    w.area.sqrt() as f64,
+                    (mass * speed) as f64,
+                    speed as f64,
+                )
+            }
             Self::Contact(c) => {
                 return std::array::from_fn(|i| {
                     let size = if c.size[i] > 0. { c.size[i] } else { c.size[0] };

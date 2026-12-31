@@ -494,6 +494,28 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 - `the_first_gust_has_no_sharp_click` checks for a two-millisecond snap in the windward ear as the wind rises.
 - `a_wall_shelters_the_ear_but_its_own_body_does_not` checks a crossing, a miss and an endpoint inside a solid.
 
+### Boots in water
+
+- In [the lab](../games/lab/src/sound/tests/boots.rs),
+  `a_wet_boot_also_sounds_as_it_leaves` follows the two soles at 30, 60
+  and 144 Hz. Check every lift and entry, the early splash on a jump,
+  quiet standing and reading a tick twice.
+  `a_submerged_step_keeps_the_bed_material` separates a muffled sand or
+  asphalt strike from the burst at the surface.
+  Set `OXEL_LISTEN` to an existing directory and run the ignored
+  `boots_in_water` for stereo walks, runs and landings with the physical
+  walker, water solver and device mixer. Compare the dry walk with
+  1, 10, 40 and 100 cm over the same asphalt. Check that a puddle has
+  sharper peaks and more high-frequency energy than knee-deep water.
+- `boot_recordings_reach_silence_at_both_ends` checks levels, length,
+  quiet cuts and bank size. `a_foot_uses_every_take_before_repeating_one`
+  guards the sequence across refills.
+- `a_larger_faster_foot_sends_more_water_up_and_it_takes_longer_to_return`
+  checks pressure, depth and the return time in the local gravity.
+  `the_drops_arrive_after_a_quiet_gap_even_at_a_distance` follows both
+  bursts through a half-second propagation delay without allocating,
+  then checks that a scene cut clears pending drops.
+
 ### Water beyond the driver
 
 - In [catchment](../crates/oxel-ground/tests/catchment.rs),

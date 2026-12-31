@@ -44,3 +44,21 @@ To rebuild, decode the preview into `685236/source.raw` with
 `ffmpeg -i 685236/source.mp3 -ar 24000 -ac 1 -f f32le 685236/source.raw`.
 Run [runoff.py](runoff.py) with NumPy and SciPy from the parent of
 `685236`. It lists the exact cuts.
+
+## Boots in water
+
+These five Freesound recordings are [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
+Each bank holds separate gestures in the same 16-bit format as the drops.
+
+| Bank | Recording | Author | Preview |
+| --- | --- | --- | --- |
+| puddle | [Steps on wet area](https://freesound.org/people/bruno.auzet/sounds/670304/) | bruno.auzet | [MP3](https://cdn.freesound.org/previews/670/670304_11519060-hq.mp3) |
+| wading | [Wading in shallow water](https://freesound.org/people/ryansitz/sounds/342932/) | ryansitz | [MP3](https://cdn.freesound.org/previews/342/342932_5800259-hq.mp3) |
+| slosh | [Wading through a small river, recording 2](https://freesound.org/people/JW_Audio/sounds/803663/) | JW_Audio | [MP3](https://cdn.freesound.org/previews/803/803663_13183432-hq.mp3) |
+| lift | [Splashing footsteps shallow water](https://freesound.org/people/ChristopherJngs/sounds/861369/) | ChristopherJngs | [MP3](https://cdn.freesound.org/previews/861/861369_8154783-hq.mp3) |
+| cloth | [Wringing wet cloth into water](https://freesound.org/people/phonoflora/sounds/518475/) | phonoflora | [MP3](https://cdn.freesound.org/previews/518/518475_401348-hq.mp3) |
+
+Decode the previews to mono as above, one numbered directory per source.
+Run [boots.py](boots.py) with NumPy and SciPy from their parent directory.
+It removes rumble, compensates for interpolation, cuts and fades each
+gesture and sets its level with headroom for the peaks.

@@ -5,7 +5,7 @@ use oxel_audio::{
     Listener, SAMPLE_RATE,
     live::{
         Mix, Path, Playback,
-        impacts::{Contact, Event, Material},
+        impacts::{Contact, Event, Material, Wade},
     },
 };
 use oxel_machine_sound::{Sound, Tick, Traffic};
@@ -43,7 +43,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         for frame in 0..450 {
             let t = frame % 150;
-            if name.starts_with("step-") {
+            if name == "step-puddle" {
+                if matches!(frame % 60, 12 | 26) {
+                    let lifting = frame % 60 == 26;
+                    let strength = [1., 1.14, 0.87, 1.07][frame / 60 % 4];
+                    tick.events.record(
+                        path,
+                        Event::Wade(Wade {
+                            depth: 0.01,
+                            speed: 1.6 * strength,
+                            normal: if lifting { 0. } else { 0.5 * strength },
+                            area: 0.027,
+                            spray: if lifting { 0. } else { strength },
+                            gravity: 9.81,
+                            lifting,
+                        }),
+                    );
+                }
+            } else if name.starts_with("step-") {
                 if frame % 60 == 12 {
                     let strength = [1., 1.14, 0.87, 1.07][frame / 60 % 4];
                     tick.events.record(
@@ -56,11 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             impulse: 820. * strength / 120.,
                             slip: 0.28 * strength,
                             sunk: 0.01,
-                            wetness: match surface {
-                                Water => 1.,
-                                Mud => 0.9,
-                                _ => 0.,
-                            },
+                            wetness: if surface == Mud { 0.9 } else { 0. },
                         },
                     );
                 }

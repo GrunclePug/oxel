@@ -3,7 +3,7 @@ use super::{Card, FLEET, Report, SLOTS};
 use glam::{DQuat, DVec3};
 use oxel_audio::live::{
     Path,
-    impacts::{Blow, Contact, Event, Events, Material},
+    impacts::{Blow, Contact, Event, Events, Material, Wade},
 };
 use oxel_bodies::{Bodies, ImpactMaterial};
 use oxel_ground::{
@@ -14,7 +14,7 @@ use oxel_machine_sound::{
     Tick,
     tools::{Work, Wrench},
 };
-use oxel_walker::Person;
+use oxel_walker::{Person, Sole, footing::AREA};
 
 fn material(m: Soil) -> Material {
     match m {
@@ -44,7 +44,8 @@ pub(super) struct Contacts {
     pub animals: super::animals::Animals,
     pub drips: [super::runoff::Drips; FLEET.len()],
     previous: Option<Time>,
-    steps: Option<(u64, [bool; 2])>,
+    steps: Option<(u64, [Sole; 2])>,
+    entered: [bool; 2],
     // The outboards share one lever at the helm.
     gears: [Option<i32>; FLEET.len() + 1],
     ratchets: [Option<Wrench>; FLEET.len()],
@@ -69,35 +70,90 @@ impl Contacts {
     pub fn boots(&mut self, world: &Domain, who: &Person, path: impl Fn(Location, bool) -> Path) {
         let steps = who.books().steps;
         let feet = who.soles();
-        let old = self.steps.replace((steps, feet.map(|f| f.down)));
-        let Some((was, down)) = old else { return };
-        if steps <= was || who.swims() || who.lies() {
+        let Some((was, old)) = self.steps.replace((steps, feet)) else {
+            return;
+        };
+        if steps < was || who.swims() || who.lies() {
+            self.entered = [false; 2];
             return;
         }
-        let speed = DVec3::from(who.velocity()).length();
-        for (foot, planted) in feet.iter().zip(down) {
-            if foot.down && !planted {
-                let surface = floor(world, foot.at);
-                let load = DVec3::from(foot.push).length();
+        let velocity = DVec3::from(who.velocity());
+        for (i, (foot, last)) in feet.into_iter().zip(old).enumerate() {
+            let lifting = last.down && !foot.down;
+            let planted = foot.down && !last.down && steps > was;
+            // A boot can break the surface long before it reaches the bed.
+            // The solver reports the jet over several substeps of that entry.
+            if lifting {
+                self.entered[i] = false;
+            }
+            let entering = !lifting
+                && !foot.down
+                && !self.entered[i]
+                && foot.spray > 0.
+                && foot.at.relative_to(last.at)[1] < 0.;
+            if !planted && !lifting && !entering {
+                continue;
+            }
+
+            let at = if lifting { last.at } else { foot.at };
+            let ground = world.sample(at);
+            let level = ground.height + ground.water;
+            // A deck can support the foot above the local bed, even over a lake.
+            let depth = (level - at.local[1]).clamp(0., ground.water.max(0.));
+            // A small jet below the surface just after toe-off is part of
+            // the lift. Only a crossing from above can start a new entry.
+            if entering && last.at.local[1] < level {
+                continue;
+            }
+            let load = DVec3::from(foot.push).length();
+            let speed = velocity.length();
+            if depth > 0. && (lifting || !self.entered[i]) {
+                let surface = at.translated([0., level - at.local[1], 0.]);
+                let [x, z] = ground.flow;
+                let normal = if lifting {
+                    velocity.y.max(0.)
+                } else if foot.entry_speed > 0. {
+                    foot.entry_speed
+                } else {
+                    // A slow foot may not throw a jet. Use the heel speed
+                    // estimate of the dry contact, or the fall on a landing.
+                    (0.22 * speed + 0.012 * load / who.mass()).max(-velocity.y)
+                };
+                self.events.record(
+                    path(surface, false),
+                    Event::Wade(Wade {
+                        depth: if entering { ground.water } else { depth } as f32,
+                        speed: DVec3::new(velocity.x - x, 0., velocity.z - z).length() as f32,
+                        normal: normal as f32,
+                        area: if foot.area > 0. { foot.area } else { 2. * AREA } as f32,
+                        spray: foot.spray as f32,
+                        gravity: who.gravity as f32,
+                        lifting,
+                    }),
+                );
+                self.entered[i] = !lifting;
+            }
+            if planted {
+                self.entered[i] = false;
+                // A thin film still transmits the heel strike. As water
+                // deepens keep a low, muffled trace of the material below.
+                // Halve its mean square pressure over the first 6 mm.
+                let pressure = (1. + depth / 0.006).sqrt().recip() as f32;
                 let dt = self.previous.map_or(0., |t| {
                     Time(world.graph().now().0.saturating_sub(t.0)).seconds()
                 });
                 let hit = Event::Step {
-                    surface,
+                    surface: material(ground.dominant()),
                     mass: who.mass(),
                     speed,
                     load,
                     impulse: load * dt,
                     slip: foot.slip,
                     sunk: foot.sunk,
-                    wetness: if surface == Material::Water {
-                        1.
-                    } else {
-                        world.sample(foot.at).moisture
-                    },
+                    wetness: ground.moisture,
                 };
-                // The splash comes from the surface, even with the sole submerged.
-                self.events.record(path(foot.at, false), hit);
+                self.events
+                    .record(path(at, depth > 0.).emitted(pressure, false), hit);
             }
         }
     }
