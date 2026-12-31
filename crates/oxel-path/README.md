@@ -23,17 +23,22 @@ for the smaller history. Zero samples selects the older ray shadows alone.
 The natural material reserves the diffuse part of near, opaque receivers.
 Nearby paint, glass and wet ground trace one reflection before the usual
 sky fallback. Light through leaves, skin and distant surfaces keep their
-own shading. The diffuse sky is uniform above the horizon. The sun has
-a disc. Local lights include both vehicle beams and flame clusters, with
-the same positions, intensities, spread and range as the forward shader.
+own shading. The lab measures how much light falls on a level surface
+and four upright walls from the same sky you see in reflections. A cloud
+can hide the solar disc while still lighting the ground and water. Local
+lights include both vehicle beams and flame clusters, with the same
+positions, intensities, spread and range as the forward shader.
 Visibility stops at a local source. Rays can receive light from the water
 chart. Rays pass through glass. Mirror rays run in a deferred compute pass
 over visible opaque pixels (with single-ray raster fallback only on
-transparent panes and 4x MSAA actor coverage), testing nearby leaves
-against the finest cutout page. Grass colours a reflected ground hit up to
-eight metres from the eye using the topmost blades in the current shadow
-list. This misses blades seen edge-on or against the sky. Diffuse rays
-skip grass.
+transparent panes and 4x MSAA actor coverage), testing leaves against
+the finest cutout page. Reflections include terrain behind the eye and
+a selection of distant trees. These extra trees use their coarsest
+geometry with bark colour and leaf cutouts. They have a separate upload
+budget and stay out of shadow and diffuse rays. Grass colours a reflected
+ground hit up to eight metres from the eye using the topmost blades in
+the current shadow list. This misses blades seen edge-on or against the
+sky. Diffuse rays skip grass.
 
 ## How the samples travel
 
@@ -93,8 +98,9 @@ to albedo alpha, where `open` is the visible fraction of sky in a hollow,
 and encode solar attenuation `sun` (including porous backscatter up to 3)
 in the five solar bits as `sqrt(sun / 3)`. This keeps roughness within 1/128
 for the filter. Both paths apply the opening to diffuse indirect light alone,
-after spatial filtering if used. Optional `Sources::sky_scale`, `sky_along`
-and `sky_up` give the hemispherical dipole of the sky relative to `View::diffuse / pi`.
+after spatial filtering if used. Optional `Sources::sky_scale`, `sky_along`,
+`sky_up` and `sky_across` give the hemispherical dipole of the sky relative
+to `View::diffuse / pi`. A zero scale selects a uniform sky.
 A material shader may also define `fn ground_underside(hit: RayIntersection) -> bool`
 (checking `!hit.front_face` on coarse ground triangles) so rays starting in a relief
 hollow or deep print below the coarse mesh step past its underside without
@@ -141,6 +147,13 @@ including any displacement, and recreate the pass if its view changes.
 The shader estimates a normal from wet neighbours. Descending rays test
 the chart before the nearest solid and mix reflected sky with the light
 from the bed. The bed material should include underwater absorption.
+
+For mirrors the lab also draws two coarser charts of standing water.
+Rays cross their cells in order out to the nearest solid or the end of the
+reflection. The depth of water over the bed sets the strength of thin
+films. A submerged object can show through the water without changing
+that depth. The distant charts omit waves and can miss features smaller
+than a cell (5 m on the inner chart and 25 m on the outer chart).
 
 A renderer can use `RAY_MATERIAL` to decode the same triangle records,
 `RAY_COVERAGE` to test the leaf pages and `RAY_WATER` for the same water

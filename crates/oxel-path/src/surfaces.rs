@@ -9,8 +9,10 @@ use wgpu::*;
 type Free = Arc<Mutex<Vec<Range<u32>>>>;
 const CUTOUT: u32 = 1 << 22;
 const BOTH: u32 = 1 << 21;
+const TILED: u32 = 1;
 
-/// Bits 0..20 address 16-byte blocks. Zero means no material.
+/// Bits 1..20 address 32-byte blocks. Zero means no material. Bit 0
+/// gives solid bark UVs without tagging it as a cutout for solar rays.
 #[derive(Debug)]
 pub struct Span {
     blocks: Range<u32>,
@@ -19,7 +21,7 @@ pub struct Span {
 }
 impl Span {
     pub fn key(&self) -> u32 {
-        self.blocks.start | self.tags
+        (self.blocks.start << 1) | self.tags
     }
 }
 impl Drop for Span {
@@ -47,10 +49,10 @@ struct Ranges {
     end: u32,
 }
 impl Ranges {
-    fn reserve(&mut self, faces: u32, cutout: bool, both: bool) -> Option<Arc<Span>> {
+    fn reserve(&mut self, faces: u32, tags: u32) -> Option<Arc<Span>> {
         let count = faces
-            .checked_mul(if cutout { 5 } else { 2 })?
-            .div_ceil(4)
+            .checked_mul(if tags & (CUTOUT | TILED) != 0 { 5 } else { 2 })?
+            .div_ceil(8)
             .max(1);
         let mut free = self.free.lock().expect("material ranges");
         let first = if let Some(i) = free.iter().position(|r| r.len() >= count as usize) {
@@ -62,7 +64,7 @@ impl Ranges {
             first
         } else {
             let first = self.end.max(1);
-            if count > BOTH - first {
+            if count > BOTH / 2 - first {
                 return None;
             }
             self.end = first + count;
@@ -70,7 +72,7 @@ impl Ranges {
         };
         Some(Arc::new(Span {
             blocks: first..first + count,
-            tags: (u32::from(cutout) * CUTOUT) | (u32::from(both) * BOTH),
+            tags,
             free: self.free.clone(),
         }))
     }
@@ -163,7 +165,14 @@ impl Surfaces {
         }
     }
     pub fn reserve(&mut self, faces: u32, cutout: bool, both: bool) -> Option<Arc<Span>> {
-        self.ranges.reserve(faces, cutout, both)
+        self.ranges.reserve(
+            faces,
+            (u32::from(cutout) * CUTOUT) | (u32::from(both) * BOTH),
+        )
+    }
+    /// Textured solid triangles without duplicate winding.
+    pub fn tiled(&mut self, faces: u32) -> Option<Arc<Span>> {
+        self.ranges.reserve(faces, TILED)
     }
     pub fn foliage(&mut self, device: &Device, coats: &Buffer, leaves: &TextureView) {
         if self.coats != *coats {
@@ -176,7 +185,7 @@ impl Surfaces {
         }
     }
     pub fn prepare(&mut self, device: &Device, cmd: &mut CommandEncoder) -> bool {
-        let size = (16 * u64::from(self.ranges.end)).next_power_of_two();
+        let size = (32 * u64::from(self.ranges.end)).next_power_of_two();
         if size > self.faces.size() {
             let faces = Self::storage(device, size);
             cmd.copy_buffer_to_buffer(&self.faces, 0, &faces, 0, self.faces.size());
@@ -194,14 +203,15 @@ mod tests {
     #[test]
     fn material_ranges_wait_for_last_copy_and_coalesce() {
         let mut atlas = Ranges::default();
-        let a = atlas.reserve(7, true, false).unwrap();
+        let a = atlas.reserve(7, CUTOUT).unwrap();
         let a2 = a.clone();
         drop(a);
-        let b = atlas.reserve(8, false, true).unwrap();
-        assert_eq!(a2.key(), CUTOUT | 1);
-        assert_eq!(b.key(), BOTH | 10);
+        let b = atlas.reserve(8, BOTH).unwrap();
+        assert_eq!(a2.key(), CUTOUT | 2);
+        assert_eq!(b.key(), BOTH | 12);
         drop((a2, b));
-        assert_eq!(atlas.reserve(26, false, false).unwrap().key(), 1);
-        assert!(atlas.reserve(u32::MAX, true, false).is_none());
+        assert_eq!(atlas.reserve(26, 0).unwrap().key(), 2);
+        assert_eq!(atlas.reserve(11, TILED).unwrap().key(), TILED | 2);
+        assert!(atlas.reserve(u32::MAX, CUTOUT).is_none());
     }
 }

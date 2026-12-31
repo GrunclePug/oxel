@@ -1,6 +1,6 @@
 // Packed by the renderer in primitive order. The upper bits distinguish
-// the ground, cutouts and duplicate winding. The remaining offset counts
-// groups of four words.
+// the ground, cutouts and duplicate winding. Bits 1..20 address eight-word
+// blocks. Bit 0 gives solid trunks texture coordinates.
 @group(0) @binding(6) var<storage,read> records:array<u32>;
 @group(0) @binding(7) var leaves:texture_2d_array<f32>;
 

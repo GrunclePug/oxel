@@ -138,7 +138,7 @@ fn light_bed(m: Material, p: vec3f, vis: f32) -> vec3f {
 }
 
 /// The same where `vis` of the sun arrives. Used by non-G-buffer raster passes
-/// (including 4x MSAA actor coverage), which keep a single opaque mirror ray.
+/// (including 4x MSAA actor coverage), which keep a single mirror ray.
 fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
     if raw.kind == SURFACE_GLOBE {
         return globe_light(raw, p);
@@ -162,7 +162,7 @@ fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
             let way = reflect(-view, n);
             var seen = style_sky(way);
             if r < 0.5 { seen = mix(sky_smeared(p, way, r * r), seen, smoothstep(0.3, 0.5, r)); }
-            light += (mirror_once(p, outer, way, seen, false) - seen) * (1. - r) * path_refl * gloss;
+            light += (mirror_once(p, outer, way, seen) - seen) * (1. - r) * path_refl * gloss;
         }
     }
     let replaced=select(0.,path_share,any(path_weight>vec3f(0.)));
@@ -189,7 +189,7 @@ fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
         // Paint is never as even as glass.
         let way = reflect(-view, outer);
         var mirrored = sky_smeared(p, way, 0.02);
-        if primary { mirrored = mirror_once(p, outer, way, mirrored, false); }
+        if primary { mirrored = mirror_once(p, outer, way, mirrored); }
         light = mix(light, mirrored, clearcoat * m.coat);
         path_weight *= 1. - clearcoat * m.coat;
         keep_mirror(mirrored, clearcoat * m.coat);
@@ -367,7 +367,7 @@ fn gbuffer_glazed(raw: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known:
 fn pane_light(p:vec3f,outer:vec3f,way:vec3f)->vec3f {
     let sky=sky_mirrored(p,way);
     if frame.lens.w>=0. || water_down(p)>0. {return sky;}
-    return mirror_once(p,outer,way,sky,true);
+    return mirror_once(p,outer,way,sky);
 }
 
 /// Specialized G-buffer path for ground (`SURFACE_GROUND`, wet/snow already applied,

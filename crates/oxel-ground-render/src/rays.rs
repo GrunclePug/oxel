@@ -183,7 +183,26 @@ impl Expand {
     }
 }
 
+/// A moving mesh will be requested again after it changes. Mirror-only
+/// meshes have a small, separate allowance and can arrive over several draws.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Build {
+    Still,
+    Moving,
+    Scenery,
+}
+
 impl Casters {
+    pub(crate) fn admit(&mut self, build: Build, count: usize) -> bool {
+        if build != Build::Scenery {
+            return self.queue.admit(count);
+        }
+        let Some(left) = self.scenery.checked_sub(count) else {
+            return false;
+        };
+        self.scenery = left;
+        true
+    }
     /// A solid with an existing storage-readable buffer of u32 indices.
     pub fn indexed(
         &mut self,
@@ -202,7 +221,7 @@ impl Casters {
             kept: count,
             format: 0,
         };
-        self.mesh_caster(gpu, label, corners, triangles, false)
+        self.mesh_caster(gpu, label, corners, triangles, Build::Still)
     }
 
     pub(crate) fn solid(
@@ -225,7 +244,7 @@ impl Casters {
                 kept: count,
                 format: 1,
             },
-            false,
+            Build::Still,
         )
     }
     pub(crate) fn foliage(&mut self, device: &Device, coats: &Buffer, leaves: &TextureView) {
@@ -300,7 +319,8 @@ impl Casters {
                 _ => 0,
             },
         };
-        self.coloured_caster(gpu, "Opaque parts", corners, triangles, moving, paint)
+        let build = if moving { Build::Moving } else { Build::Still };
+        self.coloured_caster(gpu, "Opaque parts", corners, triangles, build, paint)
     }
 
     pub(crate) fn mesh_caster(
@@ -309,9 +329,9 @@ impl Casters {
         label: &str,
         corners: Corners<'_>,
         triangles: Triangles<'_>,
-        moving: bool,
+        build: Build,
     ) -> Caster {
-        self.coloured_caster(gpu, label, corners, triangles, moving, None)
+        self.coloured_caster(gpu, label, corners, triangles, build, None)
     }
 
     fn coloured_caster(
@@ -320,7 +340,7 @@ impl Casters {
         label: &str,
         corners: Corners<'_>,
         triangles: Triangles<'_>,
-        moving: bool,
+        build: Build,
         body: Option<&[[f32; 3]]>,
     ) -> Caster {
         let Triangles {
@@ -338,7 +358,9 @@ impl Casters {
         let both = !self.path || !matches!(format, 1 | 4);
         let sides = if both { 2 } else { 1 };
         let len = (kept * sides).max(3);
-        let paint = if (self.path || matches!(format, 2 | 3)) && format != 0 {
+        let paint = if self.path && format == 4 && part == 1 {
+            self.expand.paint.tiled(kept / 3)
+        } else if (self.path || matches!(format, 2 | 3)) && format != 0 {
             self.expand.paint.reserve(kept / 3, part == 2, both)
         } else {
             None
@@ -387,7 +409,7 @@ impl Casters {
                 count.div_ceil(3 * 64),
             ));
         }
-        let flags = if moving {
+        let flags = if build == Build::Moving {
             AccelerationStructureFlags::PREFER_FAST_BUILD
         } else {
             AccelerationStructureFlags::PREFER_FAST_TRACE
@@ -401,8 +423,10 @@ impl Casters {
             part == 2 && material != 0,
         );
         caster.paint = paint;
-        if !moving {
-            self.again(&caster);
+        match build {
+            Build::Still => self.again(&caster),
+            Build::Moving => (),
+            Build::Scenery => self.builds.push((caster.clone(), 0)),
         }
         caster
     }
@@ -414,6 +438,7 @@ pub struct Casters {
     scene: Option<BindGroup>,
     builds: Vec<(Caster, u32)>,
     pub(crate) queue: oxel_path::Builds<(Caster, u32)>,
+    scenery: usize,
     pub(crate) path: bool,
     places: Vec<(u64, TlasInstance)>,
     anchor: Location,
@@ -518,6 +543,10 @@ impl Casters {
     pub(crate) fn crown(&mut self, shape: &Caster, at: &Affine3A) {
         self.put(shape, at, 0, CROWNS);
     }
+    /// Scenery outside the range of diffuse light and sun shadows.
+    pub(crate) fn reflected(&mut self, shape: &Caster, at: &Affine3A) {
+        self.put(shape, at, 0, REFLECTED);
+    }
     /// The same for a [`moving`](Self::moving) shape that is part of something that is now
     /// at `body`.
     pub fn carry(&mut self, shape: &Caster, at: &Affine3A, body: &Affine3A) {
@@ -537,6 +566,9 @@ impl Casters {
     }
     /// Forget the last frame, but not where things were in it.
     fn begin(&mut self, anchor: Location) {
+        // At most sixteen new pairs of crown and trunk, built before
+        // this draw's top-level structure, even if the main queue is full.
+        self.scenery = 32;
         let shift = Vec3::from(self.anchor.relative_to(anchor).map(|v| v as f32));
         self.anchor = anchor;
         std::mem::swap(&mut self.was, &mut self.now);
@@ -553,7 +585,7 @@ impl Casters {
     }
     /// See `RAY_MOVES` in `shelter.wgsl` for `with`, and `RAY_IS_GROUND` in `sun_rays.wgsl`.
     fn put(&mut self, shape: &Caster, at: &Affine3A, with: u32, mask: u8) {
-        let with = if self.path && mask != GROUND {
+        let with = if self.path && with & IS_GROUND == 0 {
             shape.paint.as_ref().map_or(0, |paint| paint.key())
         } else {
             with
@@ -567,7 +599,8 @@ impl Casters {
 
 /// What a ray may ask for, as in `rays.wgsl`.
 const GROUND: u8 = 1;
-const THINGS: u8 = 126;
+const THINGS: u8 = 62;
+const REFLECTED: u8 = 64;
 const CROWNS: u8 = 128;
 /// What a shape is. The bits below are for its moves, or for the number of the piece of the
 /// ground where its vertices begin.
@@ -576,7 +609,7 @@ const IS_GROUND: u32 = 1 << 23;
 pub(crate) const MOVES: usize = 1024;
 /// Rays share themselves out over so many groups, and a thing is in the way of some of them or
 /// of all.
-pub(crate) const GROUPS: u32 = 6;
+pub(crate) const GROUPS: u32 = 5;
 /// Corners of the triangles of a piece.
 const FACES: usize = 6 * QUADS * QUADS;
 
@@ -764,6 +797,7 @@ impl Rays {
                 scene: None,
                 builds: Vec::new(),
                 queue: Default::default(),
+                scenery: 0,
                 path: false,
                 places: Vec::new(),
                 anchor: Location::ZERO,
@@ -954,13 +988,20 @@ impl Rays {
             .filter(|p| eyes.shows(p, 0.))
             .map(|p| p.reach[0])
             .fold(f32::INFINITY, f32::min);
-        for piece in mesh
-            .pieces
-            .iter()
-            .filter(|p| p.quarters != 0 && (eyes.shows(p, BESIDE) || eyes.shaded_by(p, down, low)))
-        {
+        // A mirror can show a hill anywhere in the resident terrain,
+        // including behind the eye and outside the sun's shadow frustum.
+        let mut scenery = oxel_path::Budget::new(layer.path);
+        for piece in mesh.pieces.iter().filter(|p| p.quarters != 0) {
+            let lit = eyes.shows(piece, BESIDE) || eyes.shaded_by(piece, down, low);
+            if !lit && !self.casters.path {
+                continue;
+            }
             let shown = Shown::of(piece, &self.ages, layer.weather);
-            if shown.away.is_some() && shown.quarters == 0b1111 && turning.pieces.len() < TURNING {
+            if lit
+                && shown.away.is_some()
+                && shown.quarters == 0b1111
+                && turning.pieces.len() < TURNING
+            {
                 self.anew
                     .push(Placed::to(piece, count + turning.pieces.len()));
                 turning.pieces.push((piece.corner, shown));
@@ -968,7 +1009,8 @@ impl Rays {
             }
             let slot = &mut self.ground[piece.slot as usize];
             let changed = slot.as_ref().and_then(|l| l.shown) != Some(shown);
-            if changed && !budget.take() {
+            let allowance = if lit { &mut budget } else { &mut scenery };
+            if changed && !allowance.take() {
                 continue;
             }
             let laid = slot.get_or_insert_with(|| Laid {
@@ -998,7 +1040,7 @@ impl Rays {
                 &laid.caster,
                 &Affine3A::from_translation(Vec3::new(x, 0., z)),
                 IS_GROUND | piece.slot,
-                GROUND,
+                if lit { GROUND } else { REFLECTED },
             );
         }
         self.complete = budget.complete();

@@ -55,6 +55,7 @@ struct Frame {
                        // the shadows of the sun, m, or 0
     film: array<vec4f,4>,   // seconds since water covered it at 16 heights, 12.5 mm apart around the eye's
     pools: array<vec4f,2>,  // corner xz of a chart of the water near the lens, 1/width, height from which it counts
+    mirror_pools: array<vec4f,2>, // farther water levels beyond the wave charts, for rays from glass
     globe: vec4f,      // radius of the planet, height of the eye over its sea, 1 if crowns have shadow maps
                        // of their own that are not empty, share of the light high up
     planet: vec4f,     // turns axes of the planet into those here

@@ -136,6 +136,7 @@ impl Style {
             Cow::Borrowed(oxel_path::RAY_COVERAGE),
             Cow::Borrowed(oxel_path::RAY_WATER),
             wgsl!("ray_ground.wgsl"),
+            wgsl!("mirror_scene.wgsl"),
             wgsl!("mirrors.wgsl"),
         ]
         .concat()
@@ -150,6 +151,7 @@ impl Style {
             Cow::Borrowed(oxel_path::RAY_COVERAGE),
             Cow::Borrowed(oxel_path::RAY_WATER),
             wgsl!("ray_ground.wgsl"),
+            wgsl!("mirror_scene.wgsl"),
             wgsl!("mirror_pass.wgsl"),
         ]
         .concat()

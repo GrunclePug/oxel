@@ -14,8 +14,8 @@ struct Selection {
 fn triple(at:u32)->vec3f {
     return bitcast<vec3f>(vec3u(packed[at],packed[at+1],packed[at+2]));
 }
-fn uv(at:u32)->u32 {
-    return pack2x16float(bitcast<vec2f>(vec2u(packed[at+6],packed[at+7])));
+fn uv(at:u32,scale:vec2f)->u32 {
+    return pack2x16float(bitcast<vec2f>(vec2u(packed[at+6],packed[at+7]))*scale);
 }
 fn write_record(face:u32, ids:vec3u) {
     let at=(ids+pick.corner)*pick.stride;
@@ -23,8 +23,9 @@ fn write_record(face:u32, ids:vec3u) {
     let p=triple(a);
     let area=cross(triple(at.y)-p,triple(at.z)-p);
     let normal=area*inverseSqrt(max(dot(area,area),1e-20));
-    let leaf=pick.part==2u;
-    let dst=4u*(pick.material&0x1fffffu)+face*select(2u,5u,leaf);
+    let textured=(pick.material&0x400001u)!=0u;
+    let dst=4u*(pick.material&0x1ffffeu)+face*select(2u,5u,textured);
+    var tiled=0.;
     var colour=vec3f(0.);
     var page=0u;
     switch pick.layout_id {
@@ -48,16 +49,27 @@ fn write_record(face:u32, ids:vec3u) {
             let factor=select(saturate((p.y-low.w)/max(high.w-low.w,0.01)),
                 unpack4x8unorm(packed[a+9]).z,coats[coat+3].y>0.);
             colour=mix(low.rgb,high.rgb,factor);
-            if leaf {
-                if (kind&1024u)!=0u { page=1u+u32(coats[coat+4].x); }
-                materials[dst+2]=uv(a);
-                materials[dst+3]=uv(at.y);
-                materials[dst+4]=uv(at.z);
+            let skin=coats[coat+4];
+            if textured && skin.x>=0. {
+                var scale=vec2f(1.);
+                if (kind&1024u)!=0u {
+                    page=1u+u32(skin.x);
+                } else {
+                    // Match crowd_tile's periodic metres. A branch can share
+                    // a mesh with cutouts, so mark individual solid faces.
+                    let stem=factor>=0.5;
+                    page=u32(select(skin.x,skin.y,stem));
+                    scale=vec2f(1.,-1.)/max(0.001,select(skin.z,skin.w,stem));
+                    tiled=1.;
+                }
+                materials[dst+2]=uv(a,scale);
+                materials[dst+3]=uv(at.y,scale);
+                materials[dst+4]=uv(at.z,scale);
             }
         }
         default: {}
     }
-    materials[dst]=pack4x8snorm(vec4f(normal,0.));
+    materials[dst]=pack4x8snorm(vec4f(normal,tiled));
     materials[dst+1]=pack4x8unorm(vec4f(sqrt(max(colour,vec3f(0.))),0.)) | (page<<24);
 }
 

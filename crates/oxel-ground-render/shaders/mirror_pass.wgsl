@@ -1,18 +1,12 @@
 // Deferred glossy, clearcoat and glazing reflections in a compute pass.
 // Matte 8x8 tiles exit after reading the 4-byte mirror mask; active tiles write
 // signed reflection deltas into `delta_out` and emit indirect quads for additive apply.
-struct Surface { n: vec3f, colour: vec3f }
 struct DrawIndirect {
     vertex_count: u32,
     instance_count: atomic<u32>,
     first_vertex: u32,
     first_instance: u32,
 }
-
-@group(0) @binding(30) var<storage, read> ray_posts: array<LaidPost>;
-@group(0) @binding(31) var<storage, read> records: array<u32>;
-@group(0) @binding(33) var leaves: texture_2d_array<f32>;
-@group(0) @binding(34) var grass: texture_2d<f32>;
 
 @group(1) @binding(0) var depth_in: texture_depth_2d;
 @group(1) @binding(1) var normal_in: texture_2d<f32>;
@@ -21,7 +15,6 @@ struct DrawIndirect {
 @group(1) @binding(4) var<storage, read_write> indirect: DrawIndirect;
 @group(1) @binding(5) var<storage, read_write> tiles: array<u32>;
 
-const MIRROR_STEPS: u32 = 256u;
 const GLAZING_TAPS: u32 = 8u;
 const MIRROR_GLASS_WAVES: f32 = 0.004;
 
@@ -39,10 +32,6 @@ fn mirror_normal_raw(g: vec4f) -> vec3f {
     return g.xyz;
 }
 
-fn mirror_finite(v: vec3f) -> bool {
-    return all(v == v) && all(abs(v) < vec3f(1e6));
-}
-
 fn mirror_fallback_sky(p: vec3f, way: vec3f, is_coat: bool, r: f32) -> vec3f {
     if is_coat {
         return sky_smeared(p, way, 0.02);
@@ -52,47 +41,6 @@ fn mirror_fallback_sky(p: vec3f, way: vec3f, is_coat: bool, r: f32) -> vec3f {
         seen = mix(sky_smeared(p, way, r * r), seen, smoothstep(0.3, 0.5, r));
     }
     return seen;
-}
-
-fn mirror_reflected_grass(ground_colour: vec3f, p: vec3f) -> vec3f {
-    let uv = grass_uv(p);
-    let edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
-    let size = textureDimensions(grass);
-    if edge >= 0.5 || size.x <= 1u { return ground_colour; }
-    let pos = uv * vec2f(size) - 0.5;
-    let lo = floor(pos);
-    let f = pos - lo;
-    let base = vec2i(lo);
-    let last = vec2i(size) - vec2i(1);
-    var col = vec3f(0.);
-    var cover = 0.;
-    for (var dy = 0; dy < 2; dy++) {
-        for (var dx = 0; dx < 2; dx++) {
-            let w = select(1. - f.x, f.x, dx == 1) * select(1. - f.y, f.y, dy == 1);
-            let px = clamp(base + vec2i(dx, dy), vec2i(0), last);
-            let blade = textureLoad(grass, px, 0);
-            let high = blade.a + frame.eye.y - p.y;
-            if any(blade.rgb > vec3f(0.)) && high > 0. && high < 2.5 {
-                col += blade.rgb * w;
-                cover += w;
-            }
-        }
-    }
-    if cover <= 0. { return ground_colour; }
-    let fade = 1. - smoothstep(0.375, 0.5, edge);
-    return mix(ground_colour, col / cover, cover * fade);
-}
-
-fn mirror_reflected_face(hit: RayIntersection, p: vec3f, way: vec3f) -> Surface {
-    if (hit.instance_custom_data & RAY_IS_GROUND) != 0u {
-        var ground = ray_ground(hit);
-        ground.colour = mirror_reflected_grass(ground.colour, p);
-        return ground;
-    }
-    if hit.instance_custom_data == 0u { return Surface(-way, vec3f(0.18)); }
-    let at = record_at(hit);
-    let face = face_material(hit, at);
-    return Surface(face.n, face.colour * page_at(hit, at).rgb);
 }
 
 @compute @workgroup_size(8, 8)
@@ -178,8 +126,7 @@ fn trace_mirrors(
         vec2f(-5., -3.), vec2f(5., 3.), vec2f(-3., 5.), vec2f(3., -5.),
     );
 
-    const REACH = 48.;
-    let mask = RAY_GROUND | ray_group(0) | RAY_CROWNS;
+    let mask = mirror_mask();
     let start = p + n * (0.004 + 0.0002 * eye);
 
     // Single hoisted ray_query reused across all taps and water-sky checks.
@@ -198,7 +145,7 @@ fn trace_mirrors(
         }
         var sample = sky;
         if mirror_finite(dir) && dot(dir, dir) > 0.5 && dot(n, dir) > 0. {
-            rayQueryInitialize(&ray, casters, RayDesc(0u, mask, 0.002, REACH, start, dir));
+            rayQueryInitialize(&ray, casters, RayDesc(0u, mask, 0.002, MIRROR_REACH, start, dir));
             var step = 0u;
             for (; step < MIRROR_STEPS; step++) {
                 if !rayQueryProceed(&ray) { break; }
@@ -207,34 +154,29 @@ fn trace_mirrors(
             if step == MIRROR_STEPS { rayQueryTerminate(&ray); }
             let hit = rayQueryGetCommittedIntersection(&ray);
             let miss = hit.kind == RAY_QUERY_INTERSECTION_NONE;
-            let end = select(hit.t, REACH, miss);
-            let lake = water_hit(pool_chart, frame.pools, start, dir, end);
+            let end = select(hit.t, MIRROR_REACH, miss);
+            let water = mirror_water(start, dir, end);
+            let lake = water.surface;
             if !miss || lake.w > 0. {
                 var light = vec3f(0.);
                 if !miss {
-                    let face = mirror_reflected_face(hit, start + dir * end, dir);
-                    let outer = faceForward(face.n, dir, face.n);
-                    let nl = max(0., dot(outer, frame.sun.xyz));
-                    var sun = 0.;
-                    if nl > 0. { sun = nl * frame.sun.w * visibility_at(start + dir * end, outer); }
-                    let above = 0.5 + 0.5 * outer.y;
-                    light = face.colour * 0.318309886 * (above * frame.ambient.rgb + sun * frame.insolation.rgb);
+                    light = mirror_light(hit, start + dir * end, dir);
                 }
                 var depth = end;
                 if lake.w > 0. {
                     depth = lake.w;
                     let back = reflect(dir, lake.xyz);
                     let top = start + dir * depth + lake.xyz * 0.008;
-                    let share = water_share(lake, dir, end);
+                    let share = water_over_bed(lake.xyz, dir, water.depth);
                     if share > 0. && back.y > 0. && mirror_finite(top) && mirror_finite(back) && dot(back, back) > 0.5 {
-                        rayQueryInitialize(&ray, casters, RayDesc(RAY_ANY, RAY_GROUND | ray_group(0), 0.002, REACH, top, back));
+                        rayQueryInitialize(&ray, casters, RayDesc(RAY_ANY, RAY_GROUND | ray_group(0), 0.002, 48., top, back));
                         rayQueryProceed(&ray);
                         if rayQueryGetCommittedIntersection(&ray).kind == RAY_QUERY_INTERSECTION_NONE {
                             light = mix(light, sky_mirrored(top, back), share);
                         }
                     }
                 }
-                let fade = max(smoothstep(24., 36., eye), smoothstep(32., REACH, depth));
+                let fade = mirror_fade(eye, depth);
                 sample = mix(light, sky, fade);
             }
         }

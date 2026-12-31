@@ -381,6 +381,12 @@ pub(super) fn quarter_masks(rows: &[u16; QUADS]) -> (u32, u32) {
     (any_q, full_q)
 }
 
+fn wet_in_chart(cells: &[[u16; QUADS]], piece: &Piece) -> bool {
+    effective_wet_cells(cells, piece)
+        .iter()
+        .any(|row| *row != 0)
+}
+
 impl Ground {
     pub fn new(gpu: &Gpu, layout: &BindGroupLayout) -> Self {
         let device = &gpu.device;
@@ -505,6 +511,17 @@ impl Ground {
     /// the list. They keep their order, the finest first.
     pub fn see(&mut self, pieces: &[Piece], view: View, which: impl Fn(usize) -> bool) -> Seen {
         self.pick(pieces, |i, p| which(i) && view.shows(p, 0.), |p| p.quarters)
+    }
+    /// Coarse water levels in a pane, including pieces behind the eye.
+    pub fn see_chart(&mut self, pieces: &[Piece], view: View) -> Seen {
+        let cells = std::mem::take(&mut self.wet_cells);
+        let seen = self.pick(
+            pieces,
+            |_, p| view.shows(p, 0.) && wet_in_chart(&cells, p),
+            |p| p.quarters,
+        );
+        self.wet_cells = cells;
+        seen
     }
     /// Partition visible pieces into those that write relief depth and those that keep
     /// hardware per-sample triangle depth.
@@ -921,6 +938,20 @@ mod tests {
             assert_eq!(row, expected, "row {z}");
         }
         assert_eq!(quarter_masks(&rows), (0b1001, 0));
+    }
+
+    #[test]
+    fn mirror_chart_includes_a_dry_child_morphing_into_a_wet_parent() {
+        let mut cells = [[0u16; QUADS]; 2];
+        cells[1][1] = 1 << 2;
+        let mut child = blank_piece(0);
+        child.parent = Some((1, [0, 0]));
+        assert!(wet_in_chart(&cells, &child));
+        child.quarters &= !1;
+        assert!(!wet_in_chart(&cells, &child));
+        child.quarters = 0b1111;
+        child.parent = Some((1, [8, 8]));
+        assert!(!wet_in_chart(&cells, &child));
     }
 
     #[test]

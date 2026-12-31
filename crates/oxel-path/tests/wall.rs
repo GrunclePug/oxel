@@ -708,6 +708,14 @@ fn water_uses_the_current_height_and_stops_at_the_bank() {
             view.diffuse=vec3f(1./INV_PI,0.,0.);
             return across_water(vec3f(4.5,10.,4.),way,8.,0u);
         }
+        if x==24u || x==25u {
+            // The trial is in front of both solids. The corrected
+            // crossing at 10.03 m is behind only the first.
+            let q=vec3f(4.5,8.003,-5.5);
+            let ray=vec3f(0.,-0.1,sqrt(0.99));
+            let hit=water_hit_from(heights,pools,q,ray,select(10.02,10.04,x==25u),10.);
+            return vec4f(hit.w,hit.xy,1.);
+        }
         let hit=water_hit(heights,pools,start,way,select(8.,2.,x==0u));
         return vec4f(hit.w,hit.xy,1.);
     }";
@@ -768,6 +776,12 @@ fn water_uses_the_current_height_and_stops_at_the_bank() {
     assert_eq!(hits[21], [1., 0., 0.], "above the clouds");
     assert_eq!(hits[22], [0.5, 0., 0.5], "halfway through the layer");
     assert_eq!(hits[23], [0., 0., 1.], "below the clouds");
+    assert_eq!(hits[24], [0.; 3], "the corrected wave is behind the solid");
+    // The readback has half precision. Both adjacent halves lie between the solids.
+    assert!(
+        hits[25][0] > 10.02 && hits[25][0] < 10.04,
+        "the wave is in front"
+    );
 }
 
 /// A cutout canopy with 10% pinhole gaps beside an opaque solid roof:

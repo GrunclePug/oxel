@@ -23,6 +23,12 @@ struct ChartPoint {
 }
 @vertex fn chart_vs(c:PostCorner)->ChartPoint {
     let a=post_of(c);
+    if cascade_index.x>=2u {
+        let tile=frame.mirror_pools[cascade_index.x-2u];
+        let xy=(a.point.xz-tile.xy)*tile.z;
+        return ChartPoint(vec4f(xy*vec2f(2.,-2.)+vec2f(-1.,1.),0.5,1.),
+            a.point.y,vec4f(0.),a.point.w,wet_rim(a,a.point.w,0.));
+    }
     let pool=frame.pools[cascade_index.x];
     let uv=(a.point.xz-pool.xy)*pool.z;
     let step=max(CELL,0.012*distance(a.point.xz,frame.focus.xz));
@@ -33,7 +39,18 @@ struct ChartPoint {
     return ChartPoint(vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),0.5,1.),
         a.point.y-frame.pools[0].w,a.sediment,depth,wet_rim(a,depth,frame.pools[0].w));
 }
-@fragment fn chart_fs(s:ChartPoint)->@location(0) vec4f {
+@fragment fn levels_fs(s:ChartPoint)->@location(0) vec4f {
+    let height=s.land+s.depth;
+    if wet_ends(height,s.depth,s.rim) {return vec4f(0.);}
+    // Retain centimetres at altitude in a pair of half floats.
+    let high=floor(height/32.);
+    return vec4f(high,height-32.*high,min(1.,s.depth),0.);
+}
+struct ChartWater {
+    @location(0) surface: vec4f,
+    @location(1) depth: vec4f,
+}
+@fragment fn chart_fs(s:ChartPoint)->ChartWater {
     let size=max(s.load.yzw,vec3f(0.))*1.5/vec3f(0.00025,0.000056,0.000008);
     // In little water most bubbles have come up, see `water_bubbles`.
     let depth=select(max(s.depth,0.),0.,wet_ends(s.land+s.depth,s.depth,s.rim));
@@ -41,7 +58,8 @@ struct ChartPoint {
     // Preserve the sub-texel crossing on the dry side of the bank for the
     // history pass. Negative values still mean no water and no bubbles.
     let dry=select(-1.,clamp(s.depth/max(fwidth(s.depth),1e-5),-1.,-1e-4),s.depth<0.);
-    return vec4f(s.land+depth,dot(size,vec3f(1.)),dot(size,GRAINS_PALE),select(dry,air,depth>0.));
+    let surface=vec4f(s.land+depth,dot(size,vec3f(1.)),dot(size,GRAINS_PALE),select(dry,air,depth>0.));
+    return ChartWater(surface,vec4f(min(1.,depth),0.,0.,0.));
 }
 
 @group(1) @binding(0) var<uniform> swash_step: vec4f; // texel shift xz, decay damp, decay film (negative when dry)

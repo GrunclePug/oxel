@@ -15,6 +15,7 @@ pub struct Picture {
 pub struct Pictures {
     /// Colour and relief of the tiles, then of the pages.
     pub(crate) views: [TextureView; 4],
+    pub(super) rays: TextureView,
 }
 
 /// From sRGB to light and back, the way back in steps fine enough for the darkest colours.
@@ -167,12 +168,46 @@ impl Picture {
     }
 }
 
+// The ray passes already bind the cutout pages. Reserve their last colour
+// layers for a compact copy of the tiles, filtered in linear light. Keep
+// the cell size in step with page_at in oxel-path/coverage.wgsl.
+const RAY_TILE: u32 = 256;
+
+fn write(
+    queue: &Queue,
+    texture: &Texture,
+    level: u32,
+    origin: Origin3d,
+    side: u32,
+    pixels: &[[u8; 4]],
+) {
+    queue.write_texture(
+        TexelCopyTextureInfo {
+            mip_level: level,
+            origin,
+            ..texture.as_image_copy()
+        },
+        bytemuck::cast_slice(pixels),
+        TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * side),
+            rows_per_image: None,
+        },
+        Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
 fn upload(
     queue: &Queue,
     [colours, reliefs]: [&Texture; 2],
     layer: u32,
     picture: &Picture,
     cut: bool,
+    atlas: Option<(&Texture, u32)>,
 ) {
     picture
         .averages(cut, |level, side, texels| {
@@ -202,34 +237,47 @@ fn upload(
                     ]
                 })
                 .collect();
-            let write = |texture: &Texture, bytes: &[u8]| {
-                queue.write_texture(
-                    TexelCopyTextureInfo {
-                        mip_level: level,
-                        origin: Origin3d {
-                            x: 0,
-                            y: 0,
-                            z: layer,
-                        },
-                        ..texture.as_image_copy()
-                    },
-                    bytes,
-                    TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some((bytes.len() / side) as u32),
-                        rows_per_image: None,
-                    },
-                    Extent3d {
-                        width: side as u32,
-                        height: side as u32,
-                        depth_or_array_layers: 1,
-                    },
-                );
+            let origin = Origin3d {
+                x: 0,
+                y: 0,
+                z: layer,
             };
-            write(colours, bytemuck::cast_slice(&colour));
-            write(reliefs, bytemuck::cast_slice(&relief));
+            write(queue, colours, level, origin, side as u32, &colour);
+            write(queue, reliefs, level, origin, side as u32, &relief);
+            if let Some((atlas, mip)) = atlas {
+                let width = atlas.width() >> mip;
+                let cell = if cut { width } else { width.min(RAY_TILE) };
+                let row = width / cell;
+                let origin = if cut {
+                    origin
+                } else {
+                    Origin3d {
+                        x: layer % row * cell,
+                        y: (layer / row) % row * cell,
+                        z: atlas.depth_or_array_layers() - 1 - layer / (row * row),
+                    }
+                };
+                if side as u32 == cell {
+                    write(queue, atlas, mip, origin, cell, &colour);
+                } else if level == 0 && (side as u32) < cell {
+                    // A small source tile still fills a whole cell.
+                    let width = cell as usize;
+                    let scaled: Vec<_> = (0..width * width)
+                        .map(|i| {
+                            colour[(i / width * side / width) * side + i % width * side / width]
+                        })
+                        .collect();
+                    write(queue, atlas, mip, origin, cell, &scaled);
+                }
+            }
         })
         .expect("the array dimensions have been checked");
+}
+
+fn spill_width(page: u32, tile: u32) -> u32 {
+    // A ray tests the source alpha at level zero. Only bark, at
+    // level one, may be prefiltered to fit a smaller cell.
+    page.max(2 * tile)
 }
 
 impl Pictures {
@@ -252,17 +300,56 @@ impl Pictures {
         tiles: &[Picture],
         pages: &[Picture],
     ) -> Result<Self> {
-        let make = |all: &[Picture], cut: bool| -> Result<[TextureView; 2]> {
+        let rays = device.features().contains(Features::EXPERIMENTAL_RAY_QUERY);
+        let limit = device.limits().max_texture_array_layers as usize;
+        let side_of = |all: &[Picture]| -> Result<u32> {
             let side = all.first().map_or(1, |p| p.colour.width());
-            let fits = |p: &Picture| {
-                [&p.colour, &p.relief]
-                    .iter()
-                    .all(|i| i.dimensions() == (side, side))
-            };
+            ensure!(all.len() <= limit, "too many pictures in a crowd");
             ensure!(
-                side.is_power_of_two() && all.iter().all(fits),
+                side.is_power_of_two()
+                    && all.iter().all(|p| {
+                        [&p.colour, &p.relief]
+                            .iter()
+                            .all(|i| i.dimensions() == (side, side))
+                    }),
                 "pictures of a kind must be squares of one size, a power of two"
             );
+            Ok(side)
+        };
+        let tile = side_of(tiles)?.min(RAY_TILE);
+        let page = side_of(pages)?;
+        let row = (page / RAY_TILE).max(1);
+        let extra = if rays {
+            (tiles.len() as u32).div_ceil(row * row)
+        } else {
+            0
+        };
+        // Usually rays can share the leaf colour array. If the two sets
+        // would exceed the layer limit, give each its own mip in a compact
+        // array. Neither set loses layers or needs another shader binding.
+        let spill = pages.len().max(1) + extra as usize > limit;
+        let separate = spill.then(|| {
+            let side = spill_width(page, tile);
+            device.create_texture(&TextureDescriptor {
+                label: Some("Coats for rays"),
+                size: Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: tiles.len().max(pages.len()) as u32,
+                },
+                mip_level_count: 2,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba8UnormSrgb,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
+        });
+        let make = |all: &[Picture], cut: bool, atlas: Option<(&Texture, u32)>| {
+            let blank = if cut && rays { tile } else { 1 };
+            let side = all.first().map_or(blank, |p| p.colour.width());
+            let extra = if cut && !spill { extra } else { 0 };
+            let layers = all.len().max(1) as u32;
             let textures =
                 [TextureFormat::Rgba8UnormSrgb, TextureFormat::Rgba8Unorm].map(|format| {
                     device.create_texture(&TextureDescriptor {
@@ -270,7 +357,12 @@ impl Pictures {
                         size: Extent3d {
                             width: side,
                             height: side,
-                            depth_or_array_layers: all.len().max(1) as u32,
+                            depth_or_array_layers: layers
+                                + if format == TextureFormat::Rgba8UnormSrgb {
+                                    extra
+                                } else {
+                                    0
+                                },
                         },
                         mip_level_count: side.ilog2() + 1,
                         sample_count: 1,
@@ -283,19 +375,27 @@ impl Pictures {
             std::thread::scope(|threads| {
                 for (layer, picture) in all.iter().enumerate() {
                     let to = textures.each_ref();
-                    threads.spawn(move || upload(queue, to, layer as u32, picture, cut));
+                    threads.spawn(move || upload(queue, to, layer as u32, picture, cut, atlas));
                 }
             });
-            Ok(textures.map(|t| {
+            textures.map(|t| {
                 t.create_view(&TextureViewDescriptor {
                     dimension: Some(TextureViewDimension::D2Array),
                     ..Default::default()
                 })
-            }))
+            })
         };
-        let ([a, b], [c, d]) = (make(tiles, false)?, make(pages, true)?);
+        let [c, d] = make(pages, true, separate.as_ref().map(|t| (t, 0)));
+        let atlas = separate.as_ref().unwrap_or_else(|| c.texture());
+        let [a, b] = make(tiles, false, rays.then_some((atlas, u32::from(spill))));
+        let rays = atlas.create_view(&TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::D2Array),
+            mip_level_count: Some(1 + u32::from(spill)),
+            ..Default::default()
+        });
         Ok(Self {
             views: [a, b, c, d],
+            rays,
         })
     }
 }
@@ -303,6 +403,16 @@ impl Pictures {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spilled_atlas_preserves_single_texel_needles() {
+        // A vertical needle only one texel wide falls below the 50%
+        // ray cutoff if four neighbouring columns are averaged.
+        let page = 2048;
+        let side = spill_width(page, RAY_TILE);
+        assert!(side >= page, "would shrink the cutout to {side} pixels");
+        assert_eq!(spill_width(64, RAY_TILE) / 2, RAY_TILE);
+    }
 
     /// Needles stay green and cover as much, however small the picture is.
     #[test]

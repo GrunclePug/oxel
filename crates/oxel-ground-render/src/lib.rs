@@ -2470,6 +2470,19 @@ impl Renderer {
         }
         let crowned = crown_maps && self.rays.as_ref().is_some_and(rays::Rays::crowned);
         frame.globe.z = f32::from(u8::from(crowned));
+        let ground = &mut self.ground;
+        ground.begin();
+        let pieces = &s.mesh.pieces[..];
+        let levels = (water_on && frame.lens.w < 0.).then(|| {
+            let pools = depths::mirror_pools(lens.eye);
+            let seen = pools
+                .map(|c| ground.see_chart(pieces, ground::View::over(c.xy(), c.xy() + 1. / c.z)));
+            if seen.iter().any(|s| !s.is_empty()) {
+                frame.mirror_pools = pools;
+            }
+            seen
+        });
+        let water_in_mirrors = frame.mirror_pools[0].z > 0.;
         gpu.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&frame));
         if let Some(bytes) = self.shown.turn(s.settings.picture) {
@@ -2491,9 +2504,6 @@ impl Renderer {
         let style_relief = self.style.ground.contains("ground_beyond");
         let lumps_on = s.settings.picture.ground.rough > 0.;
         let snow_weather = frame.weather[0].w > 1.;
-        let ground = &mut self.ground;
-        ground.begin();
-        let pieces = &s.mesh.pieces[..];
         let eyes = ground::View::of(&lens.view_proj);
         let [printed, plain] = ground.see_relief(pieces, eyes, |piece, has_relief| {
             style_relief
@@ -2588,6 +2598,7 @@ impl Renderer {
         };
         let look = &self.pipelines;
         let swash = depths::SwashStep {
+            mirrors: water_in_mirrors,
             corner: swash_corner,
             time: s.settings.time,
             cut: s.settings.cut,
@@ -2603,7 +2614,14 @@ impl Renderer {
                 &look.depths,
                 &dip,
                 swash,
-                |p, k| ground.draw(p, &charts[k]),
+                |p, k| {
+                    let chart = if k < 2 {
+                        &charts[k]
+                    } else {
+                        &levels.as_ref().expect("water in mirrors")[k - 2]
+                    };
+                    ground.draw(p, chart);
+                },
             );
         }
         if frame.track.z > 0. {
