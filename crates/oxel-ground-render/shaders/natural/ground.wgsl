@@ -702,7 +702,9 @@ fn nat_snow(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     // and use the height and derivative of the same unit-variance field.
     let loose=(1.-0.8*max(ice,even))*(1.-0.6*hit.mark);
     let amplitude=min(SNOW_SETTLED_RMS*frame.picture.ground_height_of_lumps,0.25*g.snow_depth)*loose;
-    let slope=d.rises*amplitude+(drift*0.03+0.035*grain.xyz)*loose+hit.slope+rut.slope;
+    // Snow is rough at every width between its grains and the drifts. Without those of 2 to
+    // 14 cm it was smooth from where the grains are lost to where the drifts fill a pixel.
+    let slope=d.rises*amplitude+(drift*0.03+0.035*grain.xyz+0.012*d.slope)*loose+hit.slope+rut.slope;
     let near_depth=1.-smoothstep(RELIEF_DEPTH_FADE.x,RELIEF_DEPTH_FADE.y,g.range);
     hit.beyond-=near*near_depth*d.n*amplitude/max(0.2,dot(g.n,g.view));
     // Pressed grains are still grains. Under a low sun they send three times as much
