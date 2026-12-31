@@ -213,6 +213,31 @@ fn blow_out(spent: f64, new: f64, uses: f64) -> [f64; 2] {
     ]
 }
 
+struct SqueezedStone {
+    chart: Location,
+    point: [f64; 3],
+    width: f64,
+    length: f64,
+    axle: [f64; 3],
+    up: [f64; 3],
+    ahead: [f64; 3],
+    volume: f64,
+    moisture: f64,
+}
+
+fn powder_sample_point(
+    chart: Location,
+    w: &oxel_vehicle::Wheel,
+    axle: [f64; 3],
+    dt: f64,
+    side: f64,
+    [across, along]: [f64; 2],
+) -> Location {
+    let off = scale(axle, side * w.width * (0.5 + 4. * across));
+    let back = scale(w.velocity, dt * along);
+    chart.translated(add(w.point, add(off, back)))
+}
+
 /// Debris side effects deferred by a parallel vehicle worker and replayed in
 /// exact vehicle and wheel order so RNG seeds and particle IDs match serial.
 pub(super) enum DeferredDebris {
@@ -440,9 +465,8 @@ impl Debris {
                     let mut hi = [i128::MIN; 2];
                     for across in [-0.5, 0.5] {
                         for along in [-0.5, 0.5] {
-                            let off = scale(axle, side * w.width * (0.5 + 4. * across));
-                            let back = scale(w.velocity, dt * along);
-                            let c = chart.translated(add(w.point, add(off, back))).cell;
+                            let c =
+                                powder_sample_point(chart, w, axle, dt, side, [across, along]).cell;
                             lo[0] = lo[0].min(c[0]);
                             lo[1] = lo[1].min(c[1]);
                             hi[0] = hi[0].max(c[0]);
@@ -468,9 +492,7 @@ impl Debris {
                 } else {
                     // From under the truck to as far outside the wheel.
                     let [across, along] = [7, 8].map(|k| 0.5 * throw_of_dice(seed, k));
-                    let off = scale(axle, side * w.width * (0.5 + 4. * across));
-                    let back = scale(w.velocity, dt * along);
-                    let there = chart.translated(add(w.point, add(off, back)));
+                    let there = powder_sample_point(chart, w, axle, dt, side, [across, along]);
                     self.powder_from(
                         map,
                         dt,
@@ -702,36 +724,61 @@ impl Debris {
             return;
         }
 
+        self.emit_squeezed(
+            SqueezedStone {
+                chart,
+                point: w.point,
+                width: w.width,
+                length: w.length,
+                axle,
+                up,
+                ahead,
+                volume,
+                moisture,
+            },
+            |_, there| map.height(there),
+            trace,
+        );
+    }
+
+    fn emit_squeezed(
+        &mut self,
+        stone: SqueezedStone,
+        ground_y: impl FnOnce(bool, Location) -> f64,
+        trace: &mut crate::Diagnostics,
+    ) {
+        let roost = self.roost;
         let seed = self.number();
         let chance = |k: u32| 0.5 - 0.5 * throw_of_dice(seed, k);
         let speed = roost.squeezed_mps * (-2. * chance(1).ln()).sqrt();
-        let out = scale(axle, if chance(2) < 0.5 { -1. } else { 1. });
+        let neg = chance(2) < 0.5;
+        let out = scale(stone.axle, if neg { -1. } else { 1. });
         let [rises, turns] = [30. + 45. * chance(3), 100. * chance(4) - 50.].map(f64::to_radians);
-        let level = add(scale(out, turns.cos()), scale(ahead, turns.sin()));
+        let level = add(scale(out, turns.cos()), scale(stone.ahead, turns.sin()));
         let velocity = scale(
-            add(scale(level, rises.cos()), scale(up, rises.sin())),
+            add(scale(level, rises.cos()), scale(stone.up, rises.sin())),
             speed,
         );
         // Just beside the rubber and above the ground there.
-        let mut at = add(w.point, scale(out, 0.5 * w.width + roost.lug_m));
-        let there = chart.translated(at);
-        at[1] += (map.height(there) + roost.lug_m - there.local[1]).max(0.);
-        let mut lump = Grain::new(at, velocity, [volume, 0., 0., 0.]);
-        lump.moisture = moisture;
+        let mut at = add(stone.point, scale(out, 0.5 * stone.width + roost.lug_m));
+        let there = stone.chart.translated(at);
+        at[1] += (ground_y(neg, there) + roost.lug_m - there.local[1]).max(0.);
+        let mut lump = Grain::new(at, velocity, [stone.volume, 0., 0., 0.]);
+        lump.moisture = stone.moisture;
         self.aloft.flung_kg[0] += lump.mass();
         trace.thrown_ns = add(trace.thrown_ns, scale(velocity, lump.mass()));
-        let extent = [w.length.max(0.1), roost.lug_m];
+        let extent = [stone.length.max(0.1), roost.lug_m];
         let edge = TreadRelease {
             extent,
-            axle,
-            tangent: ahead,
+            axle: stone.axle,
+            tangent: stone.ahead,
             ..Default::default()
         };
         self.burst(
-            chart,
+            stone.chart,
             lump,
             edge,
-            volume / roost.lug_m,
+            stone.volume / roost.lug_m,
             Self::LETS_GO,
             Leaves::default(),
         );
@@ -869,40 +916,20 @@ impl Debris {
                     height_pos,
                 } => {
                     self.emission_offset = emission_offset;
-                    let seed = self.number();
-                    let chance = |k: u32| 0.5 - 0.5 * throw_of_dice(seed, k);
-                    let speed = roost.squeezed_mps * (-2. * chance(1).ln()).sqrt();
-                    let neg = chance(2) < 0.5;
-                    let out = scale(axle, if neg { -1. } else { 1. });
-                    let [rises, turns] =
-                        [30. + 45. * chance(3), 100. * chance(4) - 50.].map(f64::to_radians);
-                    let level = add(scale(out, turns.cos()), scale(ahead, turns.sin()));
-                    let velocity = scale(
-                        add(scale(level, rises.cos()), scale(up, rises.sin())),
-                        speed,
-                    );
-                    let mut at = add(point, scale(out, 0.5 * width + roost.lug_m));
-                    let there = chart.translated(at);
-                    let ground_y = if neg { height_neg } else { height_pos };
-                    at[1] += (ground_y + roost.lug_m - there.local[1]).max(0.);
-                    let mut lump = Grain::new(at, velocity, [volume, 0., 0., 0.]);
-                    lump.moisture = moisture;
-                    self.aloft.flung_kg[0] += lump.mass();
-                    trace.thrown_ns = add(trace.thrown_ns, scale(velocity, lump.mass()));
-                    let extent = [length.max(0.1), roost.lug_m];
-                    let edge = TreadRelease {
-                        extent,
-                        axle,
-                        tangent: ahead,
-                        ..Default::default()
-                    };
-                    self.burst(
-                        chart,
-                        lump,
-                        edge,
-                        volume / roost.lug_m,
-                        Self::LETS_GO,
-                        Leaves::default(),
+                    self.emit_squeezed(
+                        SqueezedStone {
+                            chart,
+                            point,
+                            width,
+                            length,
+                            axle,
+                            up,
+                            ahead,
+                            volume,
+                            moisture,
+                        },
+                        |neg, _| if neg { height_neg } else { height_pos },
+                        trace,
                     );
                 }
                 DeferredDebris::Lump {
