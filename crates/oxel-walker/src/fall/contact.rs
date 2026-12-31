@@ -125,7 +125,43 @@ struct Surface {
     gap: f64,
     moves: V,
     grip: f64,
+    /// Most that it bears before it gives way, N.
+    bears: f64,
     other: Other,
+}
+
+/// Mud and snow give way under a limb until they bear it, as under a boot.
+/// Takes the gap to the surface and how far the limb `falls` in this step.
+/// Returns the gap to what stops it, and the load that this bears.
+fn yields(
+    ground: &dyn Ground,
+    weight: f64,
+    at: V,
+    normal: V,
+    cover: Cover,
+    gap: f64,
+    falls: f64,
+) -> (f64, f64) {
+    let firm = (gap, f64::INFINITY);
+    if gap > falls {
+        return firm;
+    }
+    let s = ground.sample(at.x, at.z);
+    let room = s.snow_depth.max(s.soil_depth) * normal.y;
+    let [length, width] = cover.size();
+    let bed = footing::Bed::fit(s.height, normal.to_array(), weight, |load| {
+        let pressure = load / (length * width);
+        oxel_systems::person::boot::sink(ground, s, at.x, at.z, pressure, width)
+    });
+    if bed.deep <= 0. {
+        firm
+    } else if gap + room <= falls {
+        // Through all of it, down to what lies below.
+        (gap + room, f64::INFINITY)
+    } else {
+        let deep = (0.5 * falls - gap).max(0.);
+        (0., bed.bears(deep / normal.y))
+    }
 }
 
 /// Contact point, load and slip are combined by body patch over a tick,
@@ -164,6 +200,8 @@ struct Touch {
     normal_mass: f64,
     slip_mass: Mat,
     speed: f64,
+    /// Largest normal impulse, N·s.
+    most: f64,
     before: V,
     impulse: V,
     effective: Mat,
@@ -174,7 +212,7 @@ impl Touch {
         let n = self.other.normal;
         let relative = self.axis.relative(motion) - self.other.moves;
         let old = self.impulse.dot(n);
-        let load = (old + (self.speed - relative.dot(n)) * self.normal_mass).max(0.);
+        let load = (old + (self.speed - relative.dot(n)) * self.normal_mass).clamp(0., self.most);
         let normal = n * (load - old);
         let moving = relative + self.effective * normal;
         let slip = moving - n * moving.dot(n);
@@ -215,6 +253,7 @@ impl Contacts {
         let mut touches = Vec::with_capacity(10);
         let skin = pads(tree, body, p.stature.scale());
         let base = V::from(p.hip);
+        let weight = p.mass() * p.gravity.max(0.1);
         for (id, &pad) in skin.iter().enumerate() {
             let at = base + pad.center;
             let mut touch = |other: Surface| {
@@ -255,6 +294,7 @@ impl Contacts {
                     normal_mass: 1. / along,
                     slip_mass,
                     speed,
+                    most: other.bears * h,
                     before,
                     impulse: V::ZERO,
                     effective,
@@ -267,11 +307,15 @@ impl Contacts {
                 let hand = matches!(pad.cover, Cover::Hand | Cover::Heel | Cover::Ball);
                 let grip = footing::grip(ground, at.x, at.z, 300., 0.) / 300.;
                 let grip = grip.min(1.2) * if hand { 1. } else { 0.70 };
+                let own = Axis::point(tree, pad.joint, None, pad.center - n * pad.radius);
+                let falls = (-own.relative(motion).dot(n) * h).max(0.);
+                let (gap, bears) = yields(ground, weight, at, n, pad.cover, gap, falls);
                 touch(Surface {
                     normal: n,
                     gap,
                     moves: V::ZERO,
                     grip,
+                    bears,
                     other: Other::Ground,
                 });
             }
@@ -308,6 +352,7 @@ impl Contacts {
                         gap,
                         moves,
                         grip: d.grip,
+                        bears: f64::INFINITY,
                         other: Other::Deck(k),
                     });
                 }
@@ -337,6 +382,7 @@ impl Contacts {
                     gap: delta.length() - reach,
                     moves: V::ZERO,
                     grip: 0.22,
+                    bears: f64::INFINITY,
                     other: Other::Limb(j),
                 });
             }

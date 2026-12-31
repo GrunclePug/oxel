@@ -26,6 +26,9 @@ pub(super) enum Effort {
     Stand,
 }
 
+/// Nobody changes their mind sooner than this, s.
+const SETTLES: f64 = 0.3;
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub(super) struct Control {
     pub effort: Effort,
@@ -39,26 +42,6 @@ pub(super) struct Control {
     /// Share of their strength that is in what holds the hips. It takes a moment to build up.
     grasp: f64,
 }
-
-/// Share of the weight that the plan takes off the limbs, the most that it presses with, in
-/// weights, and the share of that which it may push along the ground with.
-const EASES: f64 = 0.8;
-const LIFTS: f64 = 1.5;
-const SHOVES: f64 = 0.6;
-/// The most that arms and legs turn the hips with, N m.
-const TURNS: f64 = 260.;
-/// The most that somebody afloat gets out of the water with their arms: weights in any way, and
-/// N m that turn the hips. Treading water lifts the head and half of the neck.
-const PADDLES: f64 = 0.12;
-const SCULLS: f64 = 70.;
-/// Hips over both boots while the back is level, and once it is up, in heights of the body
-/// that all lengths here are for, m.
-const LOW: f64 = 0.60;
-const HIGH: f64 = 0.94;
-/// How long each part takes at most before the next one begins, s.
-const ROLLS: f64 = 1.6;
-const KNEELS: f64 = 0.9;
-const PLANTS: f64 = 0.7;
 
 pub(super) struct Goal {
     pub relative: [Rot; N],
@@ -245,13 +228,14 @@ impl Control {
         let chest = body.rotation(Chest as usize);
         let up = chest * V::Y;
         let scale = p.stature.scale();
+        let how = &p.gets_up;
         let field = Field {
             p,
             ground,
             ahead,
             scale,
             root: V::from(p.hip),
-            hips: (LOW + (HIGH - LOW) * smooth(up.y / 0.85)) * scale,
+            hips: (how.low + (how.high - how.low) * smooth(up.y / 0.85)) * scale,
         };
         let velocity = tree.momentum(motion).v / tree.mass - V::from(p.carried);
         let pelvis = body.rotation(Pelvis as usize);
@@ -260,9 +244,9 @@ impl Control {
         let side = chest * V::X;
         let height = -field.floor(V::ZERO).0.y;
         let foot = [FootL as usize, FootR as usize].map(|i| tree.link[i].joint);
-        let feet =
-            (self.support[FootL as usize] + self.support[FootR as usize]) / (tree.mass * 9.81);
-        let load = self.support.iter().sum::<f64>() / (tree.mass * 9.81);
+        let weight = tree.mass * p.gravity.max(0.1);
+        let feet = (self.support[FootL as usize] + self.support[FootR as usize]) / weight;
+        let load = self.support.iter().sum::<f64>() / weight;
         let slow = velocity.length() < 1.55 && motion[2].w.length() < 4.5;
         let began = self.effort;
         self.since += h;
@@ -273,7 +257,8 @@ impl Control {
         // until the torso has rolled far enough to bear on both hands.
         if self.effort == Effort::Catch && slow && load > 0.22 && self.shock < 0.62 {
             self.side = if side.y < -0.05 { -1. } else { 1. };
-            self.effort = if up.y > 0.56 && height > 0.54 * scale && feet > 0.3 {
+            let boots = feet > 0.3_f64.min(0.5 * load);
+            self.effort = if up.y > 0.56 && height > 0.54 * scale && boots {
                 Effort::Stand
             } else if front.y > -0.44 || back > -0.10 {
                 Effort::Roll
@@ -282,8 +267,19 @@ impl Control {
             };
         }
         let prone = front.y < -0.49 && back < -0.20 && up.y > -0.45;
-        if self.effort == Effort::Roll && (prone || self.since > ROLLS && front.y < 0.) {
+        if self.effort == Effort::Roll && (prone || self.since > how.rolls && front.y < 0.) {
             self.effort = Effort::Kneel;
+        }
+        if self.effort == Effort::Roll && self.since > how.rolls {
+            let long = pelvis * V::Y;
+            if motion[0].w.dot(long).abs() < 0.5 {
+                // A wall or a slope is in the way. Over the other shoulder.
+                self.side = -self.side;
+                self.since = SETTLES;
+            }
+        } else if self.effort == Effort::Roll && self.since < SETTLES && side.y.abs() > 0.3 {
+            // What was left of the fall may have turned them onto the other shoulder.
+            self.side = side.y.signum();
         }
         if !self.rises() || self.effort == Effort::Kneel {
             let f = if up.y > 0.7 {
@@ -296,15 +292,15 @@ impl Control {
         let facing = yaw(self.yaw);
         let f = facing * V::Z;
         let advanced = foot.map(|v| v.dot(f));
-        let settled = began == self.effort && self.since > 0.3;
+        let settled = began == self.effort && self.since > SETTLES;
         if settled && self.effort == Effort::Kneel {
             let four = height > 0.42 * scale && up.y > -0.55 && front.y < -0.52;
-            if four || self.since > KNEELS && height > 0.3 * scale {
+            if four || self.since > how.kneels && height > 0.3 * scale {
                 self.effort = Effort::Plant;
             }
         } else if settled && self.effort == Effort::Plant {
             let through = advanced.into_iter().all(|z| z > -0.235 * scale);
-            if through || self.since > PLANTS {
+            if through || self.since > how.plants {
                 self.effort = Effort::Stand;
             }
         }
@@ -368,7 +364,7 @@ impl Control {
             [V::ZERO; N]
         };
         let holds = self.effort != Effort::Catch && (awash || load > 0.);
-        let way = if holds { h / 0.25 } else { -h / 0.1 };
+        let way = if holds { h / how.grasps } else { -h / 0.1 };
         self.grasp = (self.grasp + way).clamp(0., 1.);
         let guide = if holds {
             let lift = if awash { Some(lift) } else { None };
@@ -749,6 +745,7 @@ impl Control {
         lift: Option<f64>,
     ) -> Guide {
         let (p, scale) = (field.p, field.scale);
+        let how = &p.gets_up;
         let weight = tree.mass * p.gravity;
         let spin = motion[0].w;
         let velocity = tree.momentum(motion).v / tree.mass - V::from(p.carried);
@@ -768,7 +765,7 @@ impl Control {
             // About the long axis, front down, over the shoulder that is lower.
             let long = pelvis * V::Y;
             let level = long.cross(flat(long).normalize_or(V::Z)) * 3.;
-            let ask = -self.side * 2.7 * long + level;
+            let ask = -self.side * how.over * long + level;
             let force = V::Y * 0.4 * weight - flat(velocity) * tree.mass * 6.;
             // Whoever does not get over at once pushes harder.
             (force, (ask - spin) * (38. + 60. * self.since))
@@ -778,13 +775,13 @@ impl Control {
                 Effort::Kneel => 0.50 * scale,
                 Effort::Plant => 0.56 * scale,
                 // Water that holds them up is no reason to go under.
-                _ if lift.is_some() => field.hips.max(height.min(HIGH * scale)),
+                _ if lift.is_some() => field.hips.max(height.min(how.high * scale)),
                 _ => field.hips,
             };
             let fast = if self.effort == Effort::Stand {
-                0.85
+                how.stands
             } else {
-                0.65
+                how.climbs
             };
             let rise = ((up - height) * 5.).clamp(-0.4, fast);
             let middle = if self.effort == Effort::Stand {
@@ -795,7 +792,7 @@ impl Control {
             let away = (flat(middle - tree.center) * 2.4).clamp_length_max(0.6);
             let force = V::new(
                 (away.x - velocity.x) * 6. * tree.mass,
-                EASES * left + (rise - velocity.y) * 12. * tree.mass,
+                how.eases * left + (rise - velocity.y) * 12. * tree.mass,
                 (away.z - velocity.z) * 6. * tree.mass,
             );
             let mut error = wish * pelvis.inverse();
@@ -808,17 +805,19 @@ impl Control {
         let most = strength * smooth(self.grasp);
         // Hardly anything presses on the ground: they are about to lift off it.
         let lifts = if lift.is_none() && bears < 0.1 * weight {
-            0.85
+            0.85_f64.min(how.lifts)
         } else {
-            LIFTS
+            how.lifts
         };
         let mix = |ground: f64, water: f64| (ground + (water - ground) * swims) * most;
-        let down = mix(0., PADDLES);
-        let press = force.y.clamp(-down * weight, mix(lifts, PADDLES) * weight);
+        let down = mix(0., how.paddles);
+        let press = force
+            .y
+            .clamp(-down * weight, mix(lifts, how.paddles) * weight);
         // Hands, knees and boots slip on what they do not press on.
-        let holds = (SHOVES * press.max(0.)).max(PADDLES * swims * weight);
+        let holds = (how.shoves * press.max(0.)).max(how.paddles * swims * weight);
         let force = flat(force).clamp_length_max(holds) + V::Y * press;
-        let torque = torque.clamp_length_max(mix(TURNS, SCULLS));
+        let torque = torque.clamp_length_max(mix(how.turns, how.sculls));
         if swims > 0.99 {
             // Arms and hands push it off around them.
             return Guide {

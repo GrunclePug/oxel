@@ -5,6 +5,7 @@ mod contact;
 mod control;
 mod dynamics;
 mod motor;
+pub mod plan;
 mod segment;
 mod transfer;
 
@@ -764,7 +765,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod rises;
+mod rises_tests;
 #[cfg(test)]
 mod impulse_tests {
     use super::*;

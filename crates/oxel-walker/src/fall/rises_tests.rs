@@ -184,3 +184,36 @@ fn who_falls_on_a_deck_that_speeds_up_gets_up_and_goes_with_it() {
         assert!(slip.abs() < 0.05, "{hz} Hz: {slip} m/s against the deck");
     }
 }
+
+/// Whoever is back on their boots and leans on a wall gets a small push from it in each
+/// tick. That is no reason to fall again. A real blow still is.
+#[test]
+fn who_leans_on_a_wall_while_getting_up_stays_up() {
+    for hz in RATES {
+        let h = 1. / f64::from(hz);
+        for (blow, falls) in [(30., false), (400., true)] {
+            let mut p = stands(&mut Pool(0.), hz);
+            p.shove([0., 0., 300.], 0.4);
+            let supported = |p: &Person| p.fall.as_ref().is_some_and(|f| f.supported());
+            let mut left = 9 * hz;
+            while !supported(&p) {
+                p.meet(&mut Pool(0.), Location::ZERO, h);
+                left -= 1;
+                assert!(left > 0, "{hz} Hz: they never got up");
+            }
+            // The wall gives back what the weight leans on it with, in N.
+            for _ in 0..hz / 2 {
+                p.hit(oxel_systems::Push {
+                    axes: 0,
+                    six: [blow * if falls { 1. } else { h }, 0., 0., 0., 0., 0.],
+                });
+                p.meet(&mut Pool(0.), Location::ZERO, h);
+                if falls {
+                    break;
+                }
+            }
+            let fell = p.fall.is_some() && !supported(&p);
+            assert_eq!(fell, falls, "{hz} Hz, {blow}");
+        }
+    }
+}

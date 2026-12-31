@@ -423,7 +423,7 @@
    7 crates/oxel-vehicle/src/rigid/rider.rs
    4 crates/oxel-vehicle/src/rigid/rider/body.rs
   19 crates/oxel-vehicle/src/rigid/rider/stance.rs
-  12 crates/oxel-vehicle/src/rigid/rider/stand.rs
+  10 crates/oxel-vehicle/src/rigid/rider/stand.rs
    2 crates/oxel-vehicle/src/rigid/road.rs
    4 crates/oxel-vehicle/src/rigid/rubber.rs
    4 crates/oxel-vehicle/src/rigid/step.rs
@@ -441,18 +441,23 @@
   27 crates/oxel-walker/src/draw/skin.rs
   38 crates/oxel-walker/src/draw/skin/garment.rs
   27 crates/oxel-walker/src/effort.rs
- 104 crates/oxel-walker/src/fall.rs
+  45 crates/oxel-walker/src/fall.rs
+  84 crates/oxel-walker/src/fall/contact.rs
+ 231 crates/oxel-walker/src/fall/control.rs
+ 130 crates/oxel-walker/src/fall/motor.rs
+  80 crates/oxel-walker/src/fall/segment.rs
+  15 crates/oxel-walker/src/fall/transfer.rs
   13 crates/oxel-walker/src/footing.rs
   29 crates/oxel-walker/src/gait.rs
-  92 crates/oxel-walker/src/limbs.rs
+  84 crates/oxel-walker/src/limbs.rs
    2 crates/oxel-walker/src/motorcycle.rs
   19 crates/oxel-walker/src/person.rs
-  89 crates/oxel-walker/src/pose.rs
+  61 crates/oxel-walker/src/pose.rs
   15 crates/oxel-walker/src/seat.rs
   65 crates/oxel-walker/src/skeleton.rs
-  27 crates/oxel-walker/src/solid.rs
+  26 crates/oxel-walker/src/solid.rs
    5 crates/oxel-walker/src/state.rs
- 301 crates/oxel-walker/src/step.rs
+ 303 crates/oxel-walker/src/step.rs
   31 crates/oxel-walker/src/step/prepare.rs
    3 crates/oxel-walker/src/stride/mod.rs
  434 crates/oxel-walker/src/stride/table.rs
@@ -474,7 +479,7 @@
   46 games/lab/src/craft/boat/bail.rs
    4 games/lab/src/craft/boat/crew.rs
   21 games/lab/src/craft/boat/fleet.rs
-  81 games/lab/src/craft/boat/poses.rs
+  21 games/lab/src/craft/boat/poses.rs
    4 games/lab/src/craft/boat/trials.rs
    5 games/lab/src/craft/bolts.rs
    6 games/lab/src/craft/bumps.rs

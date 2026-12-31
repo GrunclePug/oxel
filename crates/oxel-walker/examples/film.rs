@@ -1,5 +1,6 @@
 //! `film <scene> [frames] [ticks between them] [yaw] [range] [pitch] [Hz]`:
 //! `shove` knocks them forward, `throw` starts in free flight and `sprint` runs on firm ground.
+//! `mud-shove` and `snow-shove` do it there.
 //! Draws without a window to `target/captures/walker/<scene>-<n>.png`.
 use anyhow::{Context, Result};
 use oxel_ground::{Column, Domain, Location, Mesh};
@@ -76,7 +77,10 @@ fn main() -> Result<()> {
     let (frames, every) = (number(1, 6.)? as usize, number(2, 8.)? as usize);
     let (yaw, range) = (number(3, -1.2)?, number(4, 3.6)?);
 
-    let kind = scene.clone();
+    let (kind, shoved) = match scene.strip_suffix("-shove") {
+        Some(kind) => (kind.to_owned(), true),
+        None => (scene.clone(), scene == "shove"),
+    };
     let mut world = Domain::new_empty(move |p: [f64; 2]| ground(&kind, p));
     let mut who = Person::new(Location::ZERO, 0.);
     if scene == "moon" {
@@ -99,7 +103,7 @@ fn main() -> Result<()> {
         "15–240 Hz and a positive picture interval"
     );
     let ticks = |n: i32| (f64::from(n) * hz / 60.).round() as usize;
-    let fall = matches!(scene.as_str(), "throw" | "shove");
+    let fall = shoved || scene == "throw";
     let warm = ticks(if water {
         900
     } else if fall {
@@ -108,10 +112,12 @@ fn main() -> Result<()> {
         200
     });
     std::fs::create_dir_all("target/captures/walker")?;
+    // One for all pictures: the renderer uploads only what the last update changed.
+    let mut mesh = Mesh::default();
     for tick in 0..warm + frames * every {
         if tick == warm + ticks(15) {
             match scene.as_str() {
-                "shove" => who.shove([0., 0., 330.], 0.4),
+                _ if shoved => who.shove([0., 0., 330.], 0.4),
                 "throw" => who.release(
                     Location::new(0., 1.45, 0.),
                     0.,
@@ -168,7 +174,6 @@ fn main() -> Result<()> {
             align: false,
             ..Orbit::default()
         };
-        let mut mesh = Mesh::default();
         world.mesh(camera.target, 600., 3, &mut mesh);
         let floor = world.sample(camera.eye()).height;
         let lens = camera.lens(mesh.anchor, SIZE, floor);

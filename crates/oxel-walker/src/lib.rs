@@ -4,7 +4,7 @@ pub mod deck;
 #[cfg(feature = "draw")]
 pub mod draw;
 pub mod effort;
-mod fall;
+pub mod fall;
 pub mod footing;
 pub mod gait;
 mod habit;

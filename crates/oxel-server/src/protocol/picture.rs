@@ -85,9 +85,9 @@ mod tests {
                     .map(|(k, j)| {
                         let t = 0.1 * (k + 1) as f64 * (s + 0.3);
                         let varies = DQuat::from_scaled_axis(DVec3::new(
-                            t.sin(),
-                            (2.1 * t).cos(),
-                            (0.8 * t).sin(),
+                            libm::sin(t),
+                            libm::cos(2.1 * t),
+                            libm::sin(0.8 * t),
                         ));
                         (pose.place.translated(j.at), (tilt * varies).to_array())
                     })

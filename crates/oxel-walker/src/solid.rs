@@ -80,11 +80,11 @@ impl Person {
     /// Apply the impulse at its height above the hips.
     pub fn hit(&mut self, push: Push) {
         let [x, y, z, a, b, c] = push.six;
-        if self.lies() {
+        let height = ((a * z - c * x) / (x * x + z * z).max(1e-9)).clamp(-0.9, 0.9);
+        if !self.lies() {
+            self.knock([x, y, z], [a, b, c], height);
+        } else if !(self.stands() && self.keeps_footing([x, y, z], height)) {
             self.world_hit([x, y, z], [a, b, c]);
-        } else {
-            let height = (a * z - c * x) / (x * x + z * z).max(1e-9);
-            self.knock([x, y, z], [a, b, c], height.clamp(-0.9, 0.9));
         }
     }
 }

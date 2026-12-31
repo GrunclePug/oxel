@@ -163,6 +163,9 @@ pub struct Person {
     /// How they walk beside a motorcycle.
     #[serde(skip)]
     pub leads: crate::motorcycle::Leads,
+    /// How they get up after a fall.
+    #[serde(skip)]
+    pub gets_up: crate::fall::plan::GetsUp,
     /// Metabolic power limits and sprint reserve.
     pub effort: Effort,
     /// Buoyancy and hydrodynamic drag properties of the body in water.
@@ -420,6 +423,10 @@ impl Params for Person {
             self.leads
                 .walk(&crate::motorcycle::Leads::default(), &GROUP, to);
         });
+        to.group("getting up", |to| {
+            self.gets_up
+                .walk(&crate::fall::plan::GetsUp::default(), &GROUP, to);
+        });
         to.group("posture", |to| {
             self.manner.walk(&Manner::default(), &GROUP, to);
         });
@@ -445,6 +452,7 @@ impl Person {
             manner: Manner::default(),
             habit: Habit::default(),
             leads: Default::default(),
+            gets_up: Default::default(),
             effort: Effort::default(),
             water_body: WaterBody::default(),
             reach: crate::pose::ReachPose::default(),
@@ -567,7 +575,7 @@ impl Person {
     pub fn relocate(&mut self, at: Location, yaw: f64) {
         let old = std::mem::replace(self, Self::new(at, yaw));
         (self.build, self.manner, self.habit) = (old.build, old.manner, old.habit);
-        self.leads = old.leads;
+        (self.leads, self.gets_up) = (old.leads, old.gets_up);
         self.gravity = old.gravity;
         self.stature = old.stature;
         (self.wind, self.air) = (old.wind, old.air);
@@ -820,36 +828,48 @@ impl Person {
     }
 
     pub(crate) fn knock(&mut self, impulse: Vec3, moment: Vec3, height: f64) {
-        self.still = 0.;
-        if self.lies() {
-            self.hit_at_hips(impulse, moment);
+        if self.stands() && self.keeps_footing(impulse, height) {
             return;
         }
-        let before = self.velocity;
-        let more = scale(impulse, 1. / self.mass());
-        let own = sub(self.velocity, self.carried);
-        self.velocity = add(self.velocity, more);
-        let fast = more[0].hypot(more[2]);
-        if fast <= 0. {
-            return;
-        }
-        let way = [more[0] / fast, more[2] / fast];
-        let against = |v: [f64; 2]| -(v[0] * way[0] + v[1] * way[1]).min(0.);
-        let braced = against([own[0], own[2]]) + against(self.wish);
-        let leant = self.habit.braces * self.span;
-        let added = (fast - braced - leant).max(0.);
-        let turn = (self.gravity.max(0.5) / STAND).sqrt();
-        let tips = self.habit.caught * added * (1. + height / STAND) / turn;
-        let sway = [self.sway[0] + tips * way[0], self.sway[1] + tips * way[1]];
-        if self.placed && !self.floating && sway[0].hypot(sway[1]) > self.habit.lost {
-            self.velocity = before;
+        if !self.lies() {
             let from = self.hips();
             self.topple();
             let shift = self.hips().relative_to(from);
             self.hit_at_hips(impulse, sub(moment, cross(shift, impulse)));
         } else {
+            self.hit_at_hips(impulse, moment);
+        }
+    }
+
+    /// Whether their legs carry them, if only just again after a fall.
+    pub(crate) fn stands(&self) -> bool {
+        self.fall
+            .as_ref()
+            .is_none_or(|f| f.supported() && !self.floating)
+    }
+
+    /// Take a blow with the legs, unless it knocks them over.
+    pub(crate) fn keeps_footing(&mut self, impulse: Vec3, height: f64) -> bool {
+        self.still = 0.;
+        let more = scale(impulse, 1. / self.mass());
+        let own = sub(self.velocity, self.carried);
+        let fast = more[0].hypot(more[2]);
+        if fast > 0. {
+            let way = [more[0] / fast, more[2] / fast];
+            let against = |v: [f64; 2]| -(v[0] * way[0] + v[1] * way[1]).min(0.);
+            let braced = against([own[0], own[2]]) + against(self.wish);
+            let leant = self.habit.braces * self.span;
+            let added = (fast - braced - leant).max(0.);
+            let turn = (self.gravity.max(0.5) / STAND).sqrt();
+            let tips = self.habit.caught * added * (1. + height / STAND) / turn;
+            let sway = [self.sway[0] + tips * way[0], self.sway[1] + tips * way[1]];
+            if self.placed && !self.floating && sway[0].hypot(sway[1]) > self.habit.lost {
+                return false;
+            }
             self.sway = sway;
         }
+        self.velocity = add(self.velocity, more);
+        true
     }
 }
 

@@ -443,6 +443,71 @@ fn whoever_loses_the_deck_from_under_them_falls() {
 
 /// Whoever fell over in snow once left a flat plate of 0.5 by 0.4 m there, with four
 /// straight edges along the axes of the world.
+/// Hands, knees and hips go into what gives way, as boots do, down to what bears them. They
+/// used to lie on top of deep mud and got up clean. A knee with its shin bears on more than the
+/// half of a sole that a boot stands on at least, so it does not go as deep.
+#[test]
+fn limbs_sink_into_mud_and_snow_and_get_out_again() {
+    let mud = Column {
+        soil: [0., 0., 0.1, 0.4],
+        moisture: 1.,
+        compaction: 0.,
+        ..rock()
+    };
+    let snow = Column {
+        snow_depth: 0.35,
+        snow_density: 150.,
+        ..rock()
+    };
+    for (name, ground, least, most) in [
+        ("rock", rock(), -0.02, 0.003),
+        ("mud", mud, 0.008, 0.05),
+        ("snow", snow, 0.08, 0.37),
+    ] {
+        for hz in [30, 60, 144] {
+            let mut world = Domain::new_box(move |_| ground, [[-3., -3.], [3., 3.]]);
+            let mut who = Person::new(Location::ZERO, 0.);
+            let top = world.sample(who.at()).height;
+            let (mut deepest, mut up) = (f64::MIN, None);
+            for tick in 0..hz * 9 {
+                if tick == hz {
+                    who.shove([0., 0., 300.], 0.4);
+                }
+                let at = who.at();
+                world.step_among(
+                    1. / f64::from(hz),
+                    Default::default(),
+                    Some(at),
+                    &mut [&mut who],
+                );
+                let lies = who.lies();
+                if tick > hz && lies {
+                    let pose = who.shown().pose();
+                    // The kneecap is this far below the joint.
+                    let knee = |j: Joint| {
+                        let at = pose.joints[j as usize].at;
+                        pose.place.translated(at).relative_to(Location::ZERO)[1] - 0.078
+                    };
+                    let low = knee(Joint::ShinL).min(knee(Joint::ShinR));
+                    deepest = deepest.max(top - low);
+                    up = None;
+                } else if tick > hz {
+                    up.get_or_insert(f64::from(tick - hz) / f64::from(hz));
+                }
+            }
+            let boot = top - who.at().relative_to(Location::ZERO)[1];
+            eprintln!(
+                "{name} at {hz} Hz: knees {deepest:.3} m deep, a boot {boot:.3} m, up after {up:.2?} s"
+            );
+            assert!(
+                (least..most).contains(&deepest),
+                "{name} at {hz} Hz: knees {deepest:.3} m deep"
+            );
+            assert!(up.is_some_and(|t| t < 7.), "{name} at {hz} Hz: {up:?}");
+        }
+    }
+}
+
 #[test]
 fn who_lies_in_snow_leaves_a_round_print() {
     let snow = |_: [f64; 2]| Column {

@@ -73,7 +73,7 @@ fn steady_or_grab(boat: &Boat, hip: DVec3, facing: DQuat, mut seat: Seat) -> Pos
     let along = hull.turn * DVec3::Z;
     // The rail passes under the hips during the roll. Keep facing downhill.
     let toward = DVec3::Y.cross(along).normalize_or(DVec3::X) * low_side;
-    let yaw_rail = DQuat::from_rotation_y(toward.x.atan2(toward.z));
+    let yaw_rail = DQuat::from_rotation_y(libm::atan2(toward.x, toward.z));
     // Face toward the dipping rail and pitch forward over it instead of tipping
     // sideways like a rigid board bolted to the hull.
     let over = smooth((heel - 46.) / 24.);
