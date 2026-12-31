@@ -542,6 +542,11 @@ fn a_locked_stand_is_not_enough_to_step_off_a_rolling_bike() {
         // sliding on a slope. Apply a short downhill shove after it locks.
         b.apply_impulse_at_point(scale(Z, 0.45 * b.mass()), b.center_of_mass());
         assert!(b.speed() > 0.2 && !b.can_dismount());
+        // Nor sideways, on ice for instance. The frame alone may tip.
+        let mut slides = b.clone();
+        slides.velocity = [0.5, 0., 0.];
+        slides.angular_velocity = [0.; 3];
+        assert!(slides.stand_load() > 0. && !slides.can_dismount());
         drive(&mut b, &mut road, dt, 1., brake());
         assert!(b.can_dismount());
     }

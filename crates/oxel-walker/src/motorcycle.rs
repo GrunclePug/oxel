@@ -8,12 +8,21 @@ use oxel_ground::{Location, Vehicle, VehicleControls};
 /// How far the hips may fall behind their place beside the bike before the arms are straight, m.
 const REACH: f64 = 0.48;
 
+/// Who cannot get to the bars, because a rock is in the way, gives up after this long, s.
+const PATIENCE: f64 = 1.5;
+/// How fast they let the bike down on its stand, as the lean ahead of the present one, rad.
+const LOWERS: f64 = 0.12;
+
 /// The walker owns this grip. Letting go never deploys a hidden support.
 #[derive(Clone, Copy, Default)]
 pub struct Hold {
     side: f64,
     reach: f64,
     closing: bool,
+    /// How near they have come to their place beside it so far, m, and for how long they have
+    /// come no nearer, s.
+    nearest: Option<f64>,
+    waits: f64,
 }
 
 impl Hold {
@@ -100,7 +109,13 @@ impl Hold {
         let farthest = 1.06 * who.stature.scale();
         // A fallen bike keeps them off with its bars, so only the arms count.
         if span > farthest {
-            if hold.reach >= 0.99 {
+            let gap = error.length();
+            if hold.nearest.is_none_or(|nearest| gap < nearest - 0.02) {
+                (hold.nearest, hold.waits) = (Some(gap), 0.);
+            } else {
+                hold.waits += dt;
+            }
+            if hold.reach >= 0.99 || hold.waits > PATIENCE {
                 *hold = Hold::default();
             }
             return;
@@ -146,7 +161,14 @@ impl Hold {
         let height = com.dot(up);
         let reach = centre - bottom;
         let length2 = reach.dot(left).powi(2) + reach.y * reach.y;
-        let towards = if hold.closing { 0.10 } else { side * 0.025 };
+        let towards = if !hold.closing {
+            side * 0.025
+        } else if bike.stand_shoe().is_some() {
+            // On until the stand bears. How far that is depends on the ground below it.
+            (lean + LOWERS).min(0.4)
+        } else {
+            0.10
+        };
         // They bring it up no faster than they can follow the bars with
         // their feet, and hold it where the arms are nearly straight.
         let follows = ((farthest - span) / 0.15).clamp(0., 1.);

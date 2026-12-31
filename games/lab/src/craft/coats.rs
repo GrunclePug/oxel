@@ -10,7 +10,10 @@ use oxel_plants::{
     woods,
 };
 pub use oxel_vehicle_render::coats::{Coated, Parts};
-use oxel_vehicle_render::coats::{Cut, Cuts, recut};
+use oxel_vehicle_render::{
+    Shape,
+    coats::{Cut, Cuts, recut},
+};
 use rayon::prelude::*;
 use std::{
     collections::HashMap,
@@ -478,12 +481,13 @@ impl Wardrobe {
             return;
         }
         let cuts_for = |card: &Card| FLEET.iter().position(|c| c == card);
-        let Some(cuts) = cuts_for(craft.card).and_then(|n| self.cuts(craft, n, wait)) else {
+        let Some(cuts) =
+            cuts_for(craft.card).and_then(|n| self.cuts(craft.fitted.as_ref(), n, wait))
+        else {
             return;
         };
         let outfit = if riding {
-            let Some(parts) =
-                cuts_for(&super::person::CARD).and_then(|n| self.cuts(craft, n, wait))
+            let Some(parts) = cuts_for(&super::person::CARD).and_then(|n| self.cuts(None, n, wait))
             else {
                 return;
             };
@@ -632,7 +636,9 @@ impl Wardrobe {
                 } else {
                     Discharge::default()
                 };
-                let Some(cuts) = self.cuts(craft, n, wait) else {
+                // Who rides wears clothes of their own, whatever the machine is fitted with.
+                let fitted = craft.fitted.as_ref().filter(|_| seat.is_none());
+                let Some(cuts) = self.cuts(fitted, n, wait) else {
                     if seat.is_none() {
                         craft.runoff = dt.and_then(|dt| runoff(panels, dt));
                     }
@@ -841,7 +847,12 @@ impl Wardrobe {
     }
     /// The cuts for what a craft has on. Laying a texture over a shape takes longer than a
     /// tick. Never display the old cut over a shape that has already changed.
-    fn cuts(&mut self, craft: &Shown, n: usize, wait: bool) -> Option<Cuts> {
+    fn cuts(
+        &mut self,
+        fitted: Option<&(u64, Arc<Vec<Shape>>)>,
+        n: usize,
+        wait: bool,
+    ) -> Option<Cuts> {
         if let std::collections::hash_map::Entry::Vacant(slot) = self.ready.entry(n) {
             #[cfg(test)]
             if wait {
@@ -862,7 +873,7 @@ impl Wardrobe {
             ));
         }
         let original = &self.ready[&n];
-        let Some((stamp, own)) = &craft.fitted else {
+        let Some((stamp, own)) = fitted else {
             return Some(original.clone());
         };
         let fitted = self.fitted.entry(n).or_insert_with(|| Fitted {
@@ -1270,7 +1281,7 @@ mod tests {
         craft.parts = vec![part(0), part(1), part(1)];
         let mut wardrobe = Wardrobe::default();
         let mut coats = |craft: &Shown| {
-            let cuts = wardrobe.cuts(craft, n, true).unwrap();
+            let cuts = wardrobe.cuts(craft.fitted.as_ref(), n, true).unwrap();
             let i = wardrobe.fits(craft, craft.card, &cuts);
             wardrobe.dresses[i].coats.clone()
         };

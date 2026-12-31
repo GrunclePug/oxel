@@ -151,3 +151,27 @@ fn a_walker_cannot_hold_the_bar_from_the_ground_or_from_another_vehicle() {
         }
     }
 }
+
+/// A rock keeps them off. They walked against it until somebody pressed the key again.
+#[test]
+fn a_walker_who_cannot_get_to_the_bar_gives_up() {
+    for hz in [30, 60, 144] {
+        let mut r = Ride::start(hz, 0.);
+        r.who = Person::new(Location::new(2.4, 0., 0.), -std::f64::consts::FRAC_PI_2);
+        for k in 0..2 * hz {
+            let tapped = if k == 0 {
+                Keys::from_iter([egui::Key::F])
+            } else {
+                Keys::default()
+            };
+            let input = Helm {
+                tapped,
+                ..Helm::default()
+            };
+            // They want to go there, and stay where they are.
+            r.bike.guide(Some(&mut r.who), &input, 1. / f64::from(hz));
+            assert!(k > hz || r.bike.by_hand.active());
+        }
+        assert!(!r.bike.by_hand.active(), "{hz} Hz");
+    }
+}

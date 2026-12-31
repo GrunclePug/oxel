@@ -156,6 +156,8 @@ pub(crate) struct Kept {
     found: Vec<Afloat>,
     /// Tiles with a vehicle near, which says by itself what it holds back.
     near: Vec<Key>,
+    /// How much of a cell was left free for one that the world has put away, m.
+    away: KeyMap<f64>,
 }
 impl Kept {
     pub fn is_empty(&self) -> bool {
@@ -172,6 +174,7 @@ impl Kept {
             .get(&place.cell)
             .map_or(place, |f| both(*f, place));
         self.keep(all);
+        *self.away.entry(place.cell).or_default() += place.depth;
     }
     /// How much of a cell is kept, m.
     pub fn at(&self, cell: Key) -> f64 {
@@ -232,6 +235,12 @@ impl Kept {
         if kept.depth == 0. {
             self.kept.remove(&cell);
         }
+        if let Some(away) = self.away.get_mut(&cell) {
+            *away = rest(*away, claimed.depth);
+            if *away == 0. {
+                self.away.remove(&cell);
+            }
+        }
         Some(claimed)
     }
     /// The same for one that floats only from the next [`Land::float`](crate::Land::float) on.
@@ -256,12 +265,21 @@ impl Kept {
             same
         });
     }
-    /// All bodies that are near a vehicle have come. What is left there was the vehicle.
+    /// All bodies that are near a vehicle have come. What is left there was the vehicle, but
+    /// for the places of those that the world has put away: no water filled them, so they stay
+    /// free until their bodies come back.
     pub fn leave_vehicles(&mut self) {
         let near = std::mem::take(&mut self.near);
-        if !near.is_empty() {
-            self.kept.retain(|cell, _| !near.contains(&tile(*cell)));
+        if near.is_empty() {
+            return;
         }
+        let away = &self.away;
+        self.kept.retain(|cell, f| {
+            if near.contains(&tile(*cell)) {
+                f.depth = away.get(cell).map_or(0., |depth| depth.min(f.depth));
+            }
+            f.depth > 0.
+        });
     }
 }
 /// Two that hold back water in one cell.

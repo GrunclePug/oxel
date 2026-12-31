@@ -29,13 +29,22 @@ impl Vehicle {
     /// on the frame cannot be parked on its stand, nor one that has stopped on a bank too
     /// steep for it: that one falls when they step off.
     pub fn can_dismount(&self) -> bool {
-        // It still tips over to the stand while that takes the weight.
-        let rolls = dot(self.velocity, self.forward()).abs();
         self.stance
             .as_deref()
-            .is_none_or(|s| s.stand.out == 1. && rolls < 0.08 && s.over_stand(self.lean()))
+            .is_none_or(|s| s.stand.out == 1. && self.creeps() < 0.08 && s.over_stand(self.lean()))
             || self.fallen
             || (!self.is_level() && (self.chassis_grounded || self.speed() < 0.08))
+    }
+
+    /// How fast the tyres go over the ground, along it or across, m/s. The frame above them
+    /// may still tip over to the stand.
+    fn creeps(&self) -> f64 {
+        let low = |w: &Wheel| sub(w.position, scale(Y, w.mount.tyre.radius));
+        let ends = [&self.wheels[0], &self.wheels[self.wheels.len() - 1]].map(low);
+        let foot = scale(add(ends[0], ends[1]), 0.5);
+        let turns = cross(self.angular_velocity, sub(foot, self.position));
+        let [x, _, z] = add(self.velocity, turns);
+        x.hypot(z)
     }
 
     /// Whether the stand can hold it the way it is.
