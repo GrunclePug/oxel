@@ -5,7 +5,7 @@ use oxel_audio::{
     Listener, SAMPLE_RATE,
     live::{
         Mix, Path, Playback,
-        impacts::{Contact, Event, Material, Wade},
+        impacts::{Contact, Event, Material, Wade, WadeAction},
     },
 };
 use oxel_machine_sound::{Sound, Tick, Traffic};
@@ -52,11 +52,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         Event::Wade(Wade {
                             depth: 0.01,
                             speed: 1.6 * strength,
-                            normal: if lifting { 0. } else { 0.5 * strength },
+                            normal: 0.5 * strength,
                             area: 0.027,
                             spray: if lifting { 0. } else { strength },
                             gravity: 9.81,
-                            lifting,
+                            when: 0.,
+                            action: if lifting {
+                                WadeAction::Leave
+                            } else {
+                                WadeAction::Enter
+                            },
                         }),
                     );
                 }

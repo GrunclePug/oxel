@@ -23,7 +23,7 @@ pub mod water;
 pub use deck::Deck;
 pub use habit::Habit;
 pub use limbs::Manner;
-pub use person::{Books, Build, Intent, Person, Sole, Swimming, Touch};
+pub use person::{Books, BootWater, Build, Intent, Person, Sole, Swimming, Touch};
 pub use pose::{ReachPose, Shown};
 pub use tool::{
     ActionStyle, Bite, HandleGrip, SawRig, ToolKind, ToolMesh, ToolSpec, ToolTuning, Wield,

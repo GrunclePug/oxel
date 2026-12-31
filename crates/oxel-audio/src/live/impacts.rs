@@ -171,7 +171,17 @@ pub struct Wade {
     pub spray: f32,
     /// Local gravitational acceleration, m/s².
     pub gravity: f32,
-    pub lifting: bool,
+    /// Seconds from the start of the game tick to this motion.
+    pub when: f32,
+    pub action: WadeAction,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WadeAction {
+    #[default]
+    Enter,
+    Leave,
+    Stride,
 }
 
 #[derive(Clone, Copy)]

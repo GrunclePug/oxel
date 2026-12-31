@@ -517,9 +517,15 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 ### Boots in water
 
 - In [the lab](../games/lab/src/sound/tests/boots.rs),
-  `a_wet_boot_also_sounds_as_it_leaves` follows the two soles at 30, 60
-  and 144 Hz. Check every lift and entry, the early splash on a jump,
-  quiet standing and reading a tick twice.
+  `each_water_sound_follows_its_sole_through_the_surface` follows the
+  two soles at 30, 60 and 144 Hz. Check position, speed and time of each
+  crossing, submerged strides, early splash on a jump, quiet standing
+  and reading a tick twice. `a_submerged_sole_does_not_break_the_surface_on_toe_off`
+  guards the 40 cm walk. Formerly every toe-off played a withdrawal,
+  even under water. In the walker, `the_sole_crosses_at_the_same_instant_at_each_step_rate`
+  drives a boot both ways through a sloping waterline with stationary
+  hips over dry ground. It checks position, relative velocity and time within
+  the substep. The mixer delays both the impact and returning drops.
   `a_submerged_step_keeps_the_bed_material` separates a muffled sand or
   asphalt strike from the burst at the surface.
   Set `OXEL_LISTEN` to an existing directory and run the ignored

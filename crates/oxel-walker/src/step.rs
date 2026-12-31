@@ -18,6 +18,15 @@ pub(crate) use prepare::Start;
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use std::sync::LazyLock;
 
+/// Height to the ankle. Present the sole to vertical motion and the
+/// toe of the boot to the current (Hoerner 1965).
+const HIGH: f64 = 0.1;
+fn boot_area(velocity: Vec3) -> f64 {
+    const TIP: f64 = HIGH * SOLE[1];
+    let ahead = velocity[0].hypot(velocity[2]);
+    (TIP * ahead + 2. * AREA * velocity[1].abs()) / norm(velocity).max(1e-9)
+}
+
 /// Water in which somebody who stands swims, up to the neck, m, and how deep the hips
 /// of a swimmer are under its surface at first.
 const SWIMS: f64 = 1.32;
@@ -64,6 +73,7 @@ impl Person {
     /// back to the ground and to the decks before it returns.
     pub fn meet(&mut self, ground: &mut dyn Ground, origin: Location, dt: f64) {
         self.rebase(origin);
+        self.boot_water = [None; 6];
         self.ease(dt);
         if !std::mem::replace(&mut self.placed, true) {
             let [x, y, z] = self.hip;
@@ -415,9 +425,9 @@ impl Person {
         self.jump(ahead, h);
         let walks = want > 0.02 || speed > self.habit.stands;
         self.lift(gait, walks);
-        let was = self.feet.map(|f| f.at);
+        let was = self.feet.map(|f| (f.at, f.gone));
         self.swing(ground, gait, rel, ahead, h);
-        self.wet_feet(was, h);
+        self.wet_feet(ground, was, ahead, h);
 
         // Push: how hard, and how the two feet share it.
         let down = self.feet.map(|f| f.down);
@@ -1890,23 +1900,87 @@ impl Person {
         }
     }
 
+    // The waterline under the hips can be different, or absent, at the
+    // leading boot. Interpolate the signed gap at each end of its swing
+    // segment. Toe-off and the middle of a submerged stroke are distinct.
+    fn boot_crossing(
+        &self,
+        ground: &dyn Ground,
+        i: usize,
+        (was, gone): (Vec3, f64),
+        elapsed: f64,
+        h: f64,
+    ) -> Option<BootWater> {
+        let f = &self.feet[i];
+        if f.at == was {
+            return None;
+        }
+        let surface = |[x, _, z]: Vec3| water::surface(ground, &ground.sample(x, z), x, z);
+        let before = surface(was);
+        let after = surface(f.at);
+        if before.depth <= 0. && after.depth <= 0. {
+            return None;
+        }
+        let gap = |y: f64, w: Wet| {
+            if w.depth > 0. {
+                y - w.top
+            } else {
+                (y - w.top).max(0.)
+            }
+        };
+        let start = gap(was[1], before);
+        let end = gap(f.at[1], after);
+        let submerged = start < 0. && end < 0.;
+        let fraction = if (start < 0.) != (end < 0.) {
+            start / (start - end)
+        } else if submerged && gone < 0.5 && f.gone >= 0.5 {
+            (0.5 - gone) / (f.gone - gone)
+        } else {
+            return None;
+        };
+        let blend = |a: f64, b: f64| a + (b - a) * fraction;
+        let depth = blend(before.depth, after.depth);
+        if depth <= 0. {
+            return None;
+        }
+        let mut at = add(was, scale(sub(f.at, was), fraction));
+        at[1] = blend(before.top, after.top);
+        let mut velocity = scale(sub(f.at, was), 1. / h);
+        velocity[0] -= blend(before.flow[0], after.flow[0]);
+        velocity[1] = (end - start) / h;
+        velocity[2] -= blend(before.flow[1], after.flow[1]);
+        let area = boot_area(velocity);
+        Some(BootWater {
+            foot: i,
+            at: self.origin.translated(at),
+            when: elapsed + fraction * h,
+            velocity,
+            area,
+            depth,
+            submerged,
+        })
+    }
+
     /// Boots that come down into water. They throw it up as hands and feet of swimmers do.
-    fn wet_feet(&mut self, was: [Vec3; 2], h: f64) {
-        // Height of a boot up to the ankle, the area of its front, and how much water
-        // holds back a block (Hoerner 1965).
-        const HIGH: f64 = 0.1;
-        const TIP: f64 = HIGH * SOLE[1];
+    fn wet_feet(&mut self, ground: &dyn Ground, was: [(Vec3, f64); 2], elapsed: f64, h: f64) {
+        for (i, from) in was.into_iter().enumerate() {
+            if let Some(hit) = self.boot_crossing(ground, i, from, elapsed, h)
+                && let Some(slot) = self.boot_water.iter_mut().find(|s| s.is_none())
+            {
+                *slot = Some(hit);
+            }
+        }
+        // Keep the same minimum depth and bulk flow for the solver's jet.
         const HOLDS: f64 = 1.05;
         if self.wet.depth < 0.005 {
             return;
         }
         let flow = [self.wet.flow[0], 0., self.wet.flow[1]];
-        for (i, was) in was.into_iter().enumerate() {
+        for (i, (was, _)) in was.into_iter().enumerate() {
             let f = &self.feet[i];
             let velocity = sub(scale(sub(f.at, was), 1. / h), flow);
             let speed = norm(velocity);
-            let ahead = velocity[0].hypot(velocity[2]);
-            let area = (TIP * ahead + 2. * AREA * velocity[1].abs()) / speed.max(1e-9);
+            let area = boot_area(velocity);
             let wet = ((self.wet.top - f.at[1]) / HIGH).clamp(0., 1.);
             let [x, z] = heading(f.yaw);
             let edge = Edge {
@@ -2150,6 +2224,72 @@ impl Person {
                 self.velocity = add(self.velocity, scale(n, into));
                 self.books.feet = add(self.books.feet, j);
                 self.decks[i].push(low, scale(j, -1.), self.origin, ahead);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod boots {
+    use super::*;
+
+    // A wet strip apart from the hips. Its surface rises 5 cm along x.
+    struct Strip(f64);
+    impl Ground for Strip {
+        fn sample(&self, x: f64, _: f64) -> oxel_systems::ground::Surface {
+            let depth = if x > 0.5 { self.0 } else { 0. };
+            oxel_systems::ground::Surface {
+                height: 0.4 + 0.05 * (x - 1.) - depth,
+                water_depth: depth,
+                water_velocity: [0.3, -0.4],
+                ..Default::default()
+            }
+        }
+    }
+    /// Move one sole through a known waterline with the hips still.
+    /// The crossing falls strictly inside a leg substep at every rate.
+    #[test]
+    fn the_sole_crosses_at_the_same_instant_at_each_step_rate() {
+        for hz in [30, 60, 144] {
+            let dt = 1. / f64::from(hz);
+            let steps = (dt * 240_f64).ceil() as usize;
+            let h = dt / steps as f64;
+            for (normal, depth) in [(-1.7, 0.4), (1.7, 0.4), (1.7, 0.003)] {
+                let mut p = Person::new(Location::ZERO, 0.);
+                let ground = Strip(depth);
+                let time = 0.07313;
+                let sole = |t: f64| {
+                    [
+                        1. + 0.7 * t,
+                        0.4 + 0.035 * t + normal * (t - time),
+                        2. - 0.2 * t,
+                    ]
+                };
+                p.feet[0].at = sole(0.);
+                for k in 0..(hz / 5) {
+                    let start = f64::from(k) * dt;
+                    for n in 0..steps {
+                        let ahead = n as f64 * h;
+                        let was = p.feet.map(|f| (f.at, f.gone));
+                        p.feet[0].at = sole(start + ahead + h);
+                        p.wet_feet(&ground, was, ahead, h);
+                    }
+                    let hits = p.boot_water().collect::<Vec<_>>();
+                    if (start..start + dt).contains(&time) {
+                        assert_eq!(hits.len(), 1);
+                        let hit = hits[0];
+                        assert_eq!(hit.foot, 0);
+                        assert!(!hit.submerged);
+                        assert_eq!(hit.depth, depth);
+                        assert!((start + hit.when - time).abs() < 1e-10);
+                        assert!(norm(sub(hit.at.relative_to(p.origin), sole(time))) < 1e-10);
+                        assert!(norm(sub(hit.velocity, [0.4, normal, 0.2])) < 1e-10);
+                        assert_eq!(p.velocity, [0.; 3]);
+                    } else {
+                        assert!(hits.is_empty());
+                    }
+                    p.boot_water = Default::default();
+                }
             }
         }
     }

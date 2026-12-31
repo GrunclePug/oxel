@@ -303,7 +303,7 @@ mod tests {
             area: 0.03,
             spray: 3.1,
             gravity: 9.81,
-            lifting: false,
+            ..Default::default()
         };
         events.record(path, Event::Wade(w));
         let stats = allocation_counter::measure(|| {
