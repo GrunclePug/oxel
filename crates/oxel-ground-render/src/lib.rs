@@ -676,15 +676,76 @@ impl Billows {
 
 struct WaterBank {
     bank: Filtered,
-    group: BindGroup,
-    half_size: [u32; 2],
-    half_depth: TextureView,
-    half_tex: Texture,
-    half_view: TextureView,
-    half_buf: Buffer,
-    half_bytes_per_row: u32,
-    water_half: BindGroup,
     water_full: BindGroup,
+    half: Option<HalfMirrors>,
+}
+
+/// Only a half-resolution trace needs a depth pass and a copy to storage.
+struct HalfMirrors {
+    behind: BindGroup,
+    depth: TextureView,
+    colour: Texture,
+    view: TextureView,
+    buffer: Buffer,
+    row: u32,
+    water: BindGroup,
+}
+
+impl HalfMirrors {
+    fn layout([width, height]: [u32; 2], limits: &Limits) -> Option<(u32, u64)> {
+        // Each texel is one vec4u. The shader uses the same padded stride.
+        let row = (width * TextureFormat::Rgba32Uint.block_copy_size(None)?)
+            .next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT);
+        let bytes = u64::from(row) * u64::from(height);
+        (bytes
+            <= limits
+                .max_storage_buffer_binding_size
+                .min(limits.max_buffer_size))
+        .then_some((row, bytes))
+    }
+
+    fn new(
+        device: &Device,
+        at: &Layouts,
+        opaque: &Layer,
+        bank: &Filtered,
+        size: [u32; 2],
+    ) -> Option<Self> {
+        let (row, bytes) = Self::layout(size, &device.limits())?;
+        let depth = texture(
+            device,
+            "Water half depth",
+            size,
+            DEPTH,
+            TextureUsages::RENDER_ATTACHMENT,
+        )
+        .create_view(&Default::default());
+        let colour = texture(
+            device,
+            "Water half reflections",
+            size,
+            TextureFormat::Rgba32Uint,
+            TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        );
+        let view = colour.create_view(&Default::default());
+        let buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("Water half reflections buffer"),
+            size: bytes,
+            usage: BufferUsages::COPY_DST | BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let behind = opaque.with_colour(device, &at.behind, &opaque.view, &bank.view);
+        let water = opaque.with_water(device, &at.water_behind, &opaque.view, &bank.view, &buffer);
+        Some(Self {
+            behind,
+            depth,
+            colour,
+            view,
+            buffer,
+            row,
+            water,
+        })
+    }
 }
 
 /// Targets that follow the window size.
@@ -717,48 +778,35 @@ struct Screen {
     shelter: Option<shelter::Kept>,
 }
 impl Screen {
+    fn water_maps(&mut self, device: &Device, at: &Layouts, settings: &Settings, visible: bool) {
+        if settings.picture.water.look != WaterLook::Full {
+            if self.bank.is_some() {
+                self.set_bank(device, at, false);
+            }
+            return;
+        }
+        if visible && self.bank.is_none() {
+            self.set_bank(device, at, true);
+        }
+        let Some(bank) = &mut self.bank else { return };
+        // Keep the maps when the camera looks away, but release them when switched off.
+        if !settings.picture.water.half_mirrors || settings.quality < 2 || settings.view != 0 {
+            bank.half = None;
+        } else if visible && bank.half.is_none() {
+            let size = self.size.map(|n| n.div_ceil(2));
+            bank.half = HalfMirrors::new(device, at, &self.opaque, &bank.bank, size);
+        }
+    }
+
     /// Water reads two pictures through the same texture slot. Suspended
     /// bubbles and silt take the half-size level. The reflected shore starts
     /// at quarter size and gets all the coarser levels to itself.
-    fn water_maps(&mut self, device: &Device, at: &Layouts, reflect: bool) {
+    fn set_bank(&mut self, device: &Device, at: &Layouts, reflect: bool) {
         self.bank = if reflect {
             let size = self.size.map(|n| n.div_ceil(2));
             let levels = (size[0].max(size[1]).ilog2() + 1).min(9);
             let bank = Filtered::new(device, &at.cloud_filter, size, levels, "Water and shore");
             self.clouds = bank.level(0).clone();
-            let group = self
-                .opaque
-                .with_colour(device, &at.behind, &self.opaque.view, &bank.view);
-            let half_depth = texture(
-                device,
-                "Water half depth",
-                size,
-                DEPTH,
-                TextureUsages::RENDER_ATTACHMENT,
-            )
-            .create_view(&Default::default());
-            let half_tex = texture(
-                device,
-                "Water half reflections",
-                size,
-                TextureFormat::Rgba32Uint,
-                TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
-            );
-            let half_view = half_tex.create_view(&Default::default());
-            let half_bytes_per_row = (size[0] * 16).div_ceil(256) * 256;
-            let half_buf = device.create_buffer(&BufferDescriptor {
-                label: Some("Water half reflections buffer"),
-                size: u64::from(half_bytes_per_row) * u64::from(size[1]),
-                usage: BufferUsages::COPY_DST | BufferUsages::STORAGE,
-                mapped_at_creation: false,
-            });
-            let water_half = self.opaque.with_water(
-                device,
-                &at.water_behind,
-                &self.opaque.view,
-                &bank.view,
-                &half_buf,
-            );
             let water_full = self.opaque.with_water(
                 device,
                 &at.water_behind,
@@ -768,15 +816,8 @@ impl Screen {
             );
             Some(WaterBank {
                 bank,
-                group,
-                half_size: size,
-                half_depth,
-                half_tex,
-                half_view,
-                half_buf,
-                half_bytes_per_row,
-                water_half,
                 water_full,
+                half: None,
             })
         } else {
             self.clouds = murk::Murk::picture(device, self.size);
@@ -2131,9 +2172,6 @@ impl Renderer {
             } else {
                 self.water = None;
                 self.screen.wet = None;
-                if self.screen.bank.is_some() {
-                    self.screen.water_maps(&gpu.device, &self.layouts, false);
-                }
                 self.screen.gathered = None;
                 self.port = Default::default();
                 self.dry_water.clone()
@@ -2651,9 +2689,8 @@ impl Renderer {
             && lens.size[0].max(lens.size[1]) > 2
             && dip.above
             && wet_seen.as_ref().is_some_and(|seen| !seen.is_empty());
-        if rough_bank && self.screen.bank.is_none() {
-            self.screen.water_maps(&gpu.device, &self.layouts, true);
-        }
+        self.screen
+            .water_maps(&gpu.device, &self.layouts, &s.settings, rough_bank);
         let murk_empty = self.water.as_ref().is_none_or(|w| w.murk.is_empty());
         if let Some(water) = &self.water
             && (dip.below || !murk_empty)
@@ -3249,17 +3286,15 @@ impl Renderer {
                     true,
                 );
             }
-            let use_half = water_bank.is_some()
-                && !spills.is_empty()
-                && s.settings.quality >= 2
-                && s.settings.picture.water.half_mirrors
-                && s.settings.view == 0;
-            if let Some(wb) = water_bank.filter(|_| use_half) {
+            let half = water_bank
+                .and_then(|bank| bank.half.as_ref())
+                .filter(|_| !spills.is_empty());
+            let water_view = if let Some(half) = half {
                 let mut p = cmd.begin_render_pass(&RenderPassDescriptor {
                     label: Some("Water half depth"),
                     color_attachments: &[],
                     depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                        view: &wb.half_depth,
+                        view: &half.depth,
                         depth_ops: Some(Operations {
                             load: LoadOp::Clear(0.),
                             store: StoreOp::Store,
@@ -3275,7 +3310,7 @@ impl Renderer {
                 drop(p);
 
                 let colors = [Some(RenderPassColorAttachment {
-                    view: &wb.half_view,
+                    view: &half.view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: Operations {
@@ -3287,7 +3322,7 @@ impl Renderer {
                     label: Some("Water reflections"),
                     color_attachments: &colors,
                     depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                        view: &wb.half_depth,
+                        view: &half.depth,
                         depth_ops: Some(Operations {
                             load: LoadOp::Load,
                             store: StoreOp::Store,
@@ -3299,30 +3334,24 @@ impl Renderer {
                 });
                 p.set_bind_group(0, lit, &[]);
                 p.set_pipeline(&look.water_half);
-                p.set_bind_group(1, &wb.group, &[]);
+                p.set_bind_group(1, &half.behind, &[]);
                 ground.draw_wet(&mut p, &spills);
                 drop(p);
                 cmd.copy_texture_to_buffer(
-                    wb.half_tex.as_image_copy(),
+                    half.colour.as_image_copy(),
                     TexelCopyBufferInfo {
-                        buffer: &wb.half_buf,
+                        buffer: &half.buffer,
                         layout: TexelCopyBufferLayout {
                             offset: 0,
-                            bytes_per_row: Some(wb.half_bytes_per_row),
-                            rows_per_image: Some(wb.half_size[1]),
+                            bytes_per_row: Some(half.row),
+                            rows_per_image: Some(half.colour.height()),
                         },
                     },
-                    Extent3d {
-                        width: wb.half_size[0],
-                        height: wb.half_size[1],
-                        depth_or_array_layers: 1,
-                    },
+                    half.colour.size(),
                 );
-            }
-            let water_view = match water_bank {
-                Some(wb) if use_half => &wb.water_half,
-                Some(wb) => &wb.water_full,
-                None => &screen.water_plain,
+                &half.water
+            } else {
+                water_bank.map_or(&screen.water_plain, |bank| &bank.water_full)
             };
             let mut p = pass(
                 cmd,
@@ -3613,6 +3642,57 @@ mod switches {
         fn cast(&mut self, _: &Gpu, _: &mut CommandEncoder, _: &Scene<'_>, _: &mut Casters) {
             assert!(self.0);
         }
+    }
+
+    #[test]
+    fn full_water_does_not_allocate_half_mirrors() {
+        let gpu = Gpu::new(&Instance::default(), None).expect("a graphics driver");
+        let size = [97, 55];
+        let target = offscreen(&gpu.device, size);
+        let mut renderer = Renderer::new(
+            &gpu,
+            size,
+            target.format(),
+            Style::natural(),
+            Sun::default(),
+            None,
+        )
+        .unwrap();
+        let screen = &mut renderer.screen;
+        let mut settings = Settings::default();
+        settings.picture.water.half_mirrors = false;
+        screen.water_maps(&gpu.device, &renderer.layouts, &settings, true);
+        assert!(screen.bank.as_ref().unwrap().half.is_none());
+        settings.picture.water.half_mirrors = true;
+        screen.water_maps(&gpu.device, &renderer.layouts, &settings, true);
+        let half = screen.bank.as_ref().unwrap().half.as_ref().unwrap();
+        assert_eq!([half.colour.width(), half.colour.height()], [49, 28]);
+        assert_eq!(half.buffer.size(), 1024 * 28);
+        screen.water_maps(&gpu.device, &renderer.layouts, &settings, false);
+        assert!(screen.bank.as_ref().unwrap().half.is_some());
+        settings.picture.water.half_mirrors = false;
+        screen.water_maps(&gpu.device, &renderer.layouts, &settings, false);
+        assert!(screen.bank.as_ref().unwrap().half.is_none());
+        settings.picture.water.look = WaterLook::Simple;
+        screen.water_maps(&gpu.device, &renderer.layouts, &settings, true);
+        assert!(screen.bank.is_none());
+    }
+
+    #[test]
+    fn half_mirrors_must_fit_the_whole_padded_binding() {
+        let mut limits = Limits::default();
+        assert_eq!(
+            HalfMirrors::layout([4096, 2048], &limits),
+            Some((65536, 128 << 20))
+        );
+        assert_eq!(HalfMirrors::layout([4096, 2160], &limits), None);
+        // Two unpadded rows need just 544 bytes. The copy needs 1024.
+        limits.max_storage_buffer_binding_size = 1023;
+        assert_eq!(HalfMirrors::layout([17, 2], &limits), None);
+        limits.max_storage_buffer_binding_size = 1024;
+        assert_eq!(HalfMirrors::layout([17, 2], &limits), Some((512, 1024)));
+        limits.max_buffer_size = 1023;
+        assert_eq!(HalfMirrors::layout([17, 2], &limits), None);
     }
 
     #[test]
