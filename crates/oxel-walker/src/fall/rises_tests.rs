@@ -369,9 +369,9 @@ fn whoever_a_current_sweeps_away_does_not_bob_up_and_down() {
 fn whoever_steers_out_of_a_current_gets_up_on_the_bank() {
     for hz in RATES {
         // How long they wrestle with the edge of the bank depends on every wave of a limb.
-        let mut long = 0;
+        let mut times = vec![];
         for (depth, flow) in
-            (0..8).map(|i| (0.26 + 0.09 * f64::from(i % 2), 3.1 + 0.07 * f64::from(i)))
+            (0..8).map(|i| (0.26 + 0.09 * f64::from(i % 2), 3.1 + 0.08 * f64::from(i)))
         {
             let mut river = River(depth, flow, 0.8);
             let mut p = Person::new(Location::new(0., -depth, 0.), 0.);
@@ -392,9 +392,10 @@ fn whoever_steers_out_of_a_current_gets_up_on_the_bank() {
                     "{hz} Hz, {depth} m at {flow} m/s: at {at:.2?}"
                 );
             }
-            long += u32::from(took > 16 * hz);
+            times.push(f64::from(took) / f64::from(hz));
         }
-        assert!(long <= 2, "{hz} Hz: {long} of 8 take longer than 16 s");
+        let long = times.iter().filter(|&&t| t > 16.).count();
+        assert!(long <= 2, "{hz} Hz: out after {times:.1?} s");
     }
 }
 
@@ -439,4 +440,89 @@ fn who_falls_on_a_pier_over_a_river_gets_up() {
             );
         }
     }
+}
+
+/// A player in a shared world sees themselves get up as the host says, and walk on with the
+/// stick held. Their own picture must not drop when the host lets go of the fall.
+#[test]
+fn whoever_follows_a_host_out_of_a_fall_does_not_drop() {
+    let mut faults = vec![];
+    for hz in RATES {
+        for push in [[0., 338.], [234., 260.], [-234., 260.], [0., -420.]] {
+            let mut ground = Pool(0.);
+            let mut host = stands(&mut ground, hz);
+            host.intent.go = [0., 1.];
+            let mut own = host.clone();
+            host.shove([push[0], 0., push[1]], 0.45);
+            let (mut lay, mut up, mut low) = (false, 0, 9_f64);
+            for _ in 0..7 * hz {
+                host.meet(&mut ground, Location::ZERO, 1. / f64::from(hz));
+                let part = 1. - (-20. / f64::from(hz)).exp();
+                let part = if own.follow_fall(&host.falling_joints(), part) {
+                    1.
+                } else {
+                    part
+                };
+                let off = host.at().relative_to(own.at()).map(|d| d * part);
+                let v = V::from(own.velocity()).lerp(host.velocity().into(), part);
+                own.correct_pose(off, host.yaw(), v.to_array());
+                own.meet(&mut ground, Location::ZERO, 1. / f64::from(hz));
+                let hips = own.hips().relative_to(Location::ZERO)[1];
+                lay |= hips < 0.35;
+                if up > 0 || lay && hips > 0.9 {
+                    up += 1;
+                    low = low.min(hips);
+                }
+            }
+            if up < 2 * hz || low < 0.8 {
+                faults.push(format!(
+                    "{push:?} at {hz} Hz: up for {up} ticks, down to {low:.2} m"
+                ));
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// From a stand and after a fall, whichever way they face. They lifted the outer foot first when
+/// they had to turn round, could not get it past the leg that they stood on, and dropped by
+/// 20 to 45 cm.
+#[test]
+fn a_walk_can_start_in_any_direction() {
+    let way = |part: i32| {
+        let (sin, cos) = (std::f64::consts::FRAC_PI_8 * f64::from(part)).sin_cos();
+        [sin, cos]
+    };
+    let starts = (0..16).map(|go| (None, go));
+    let falls = (0..64).map(|k| (Some(way(k / 4)), 4 * (k % 4)));
+    let mut faults = vec![];
+    for (hz, (push, go)) in RATES
+        .into_iter()
+        .flat_map(|hz| starts.clone().chain(falls.clone()).map(move |c| (hz, c)))
+    {
+        let mut floor = Pool(0.);
+        let mut p = stands(&mut floor, hz);
+        if let Some([x, z]) = push {
+            p.shove([350. * x, 0., 350. * z], 0.45);
+        }
+        p.intent.go = way(go);
+        let (mut up, mut low) = (0, 9_f64);
+        for _ in 0..7 * hz {
+            p.meet(&mut floor, Location::ZERO, 1. / f64::from(hz));
+            // On their boots, though the arms may still settle.
+            if p.fall.as_ref().is_none_or(|f| f.supported())
+                && (push.is_none() || p.books.falls > 0)
+            {
+                up += 1;
+                low = low.min(p.hip[1]);
+            }
+        }
+        let least = if push.is_some() { 0.75 } else { 0.83 };
+        if up < 2 * hz || low < least {
+            faults.push(format!(
+                "{hz} Hz, pushed {push:?}, to {go}/16: up for {up}, hips down to {low:.2} m"
+            ));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
