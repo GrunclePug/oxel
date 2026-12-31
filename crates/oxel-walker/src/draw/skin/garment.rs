@@ -62,6 +62,59 @@ fn smooth(t: f32) -> f32 {
     u * u * (3. - 2. * u)
 }
 
+/// A texture seam has more than one copy of a point. Work out the
+/// waistband binding once from the cloth side, preserving authored
+/// splits such as a belt over the trousers. The four original weights
+/// and the position identify a welded point, independently of the UVs.
+pub(in crate::draw) fn bind(points: &mut [Point], heads: &[[f32; 3]; JOINTS]) {
+    use std::collections::HashMap;
+    let mut waist = HashMap::new();
+    let hip = heads[ThighL as usize][1];
+    let knee = heads[ShinL as usize][1];
+    let key = |p: &Point| (p.position.map(f32::to_bits), p.joints[0], p.weights[0]);
+    let band = |p: &Point| p.position[1] > knee + 0.125 && p.position[1] < hip + 0.09;
+    for p in points.iter().filter(|p| band(p)) {
+        let [x, y, z] = p.position;
+        if p.cover[2] != 0
+            || !(p.cover[1] == 3 || p.cover[1] == 4 && y > hip - 0.14)
+            || !p.joints[0]
+                .into_iter()
+                .zip(p.weights[0])
+                .any(|(j, w)| leg(j) && w > 0)
+        {
+            continue;
+        }
+        waist.entry(key(p)).or_insert_with(|| {
+            let front = smooth((z + 0.02) / 0.14);
+            let hangs = smooth((hip - y - 0.045 + 0.03 * front) / 0.245);
+            let both = (255. * hangs).round() as u8;
+            let left = (f32::from(both) * left(x, y - hip)).round() as u8;
+            [255 - both, left, both - left, 0]
+        });
+    }
+    for p in points {
+        if band(p)
+            && let Some(&weights) = waist.get(&key(p))
+        {
+            p.joints[0] = [Pelvis as u8, ThighL as u8, ThighR as u8, 0];
+            p.weights[0] = weights;
+            p.cover[3] = 0;
+        } else {
+            p.cover[3] = 1;
+        }
+    }
+}
+
+fn leg(j: u8) -> bool {
+    (ThighL as u8..=ShinR as u8).contains(&j)
+}
+
+fn left(x: f32, height: f32) -> f32 {
+    // The blend narrows to leave separate legs free below the crotch.
+    let seam = 0.098 * smooth((height + 0.263) / 0.15);
+    smooth(0.5 + 0.5 * x / seam.max(0.00001))
+}
+
 /// Weights in the same units as the asset. Distribute twist afterwards.
 pub(super) fn weights(p: &Point, heads: &[[f32; 3]; JOINTS]) -> [(u8, f32); 6] {
     let mut weights = [(0, 0.); 6];
@@ -69,7 +122,6 @@ pub(super) fn weights(p: &Point, heads: &[[f32; 3]; JOINTS]) -> [(u8, f32); 6] {
         *v = (p.joints[0][i], f32::from(p.weights[0][i]));
     }
     let [_, weave, piece, outdoors] = p.cover;
-    let leg = |j: u8| (ThighL as u8..=ShinR as u8).contains(&j);
     if outdoors == 0 || !weights.iter().any(|&(j, w)| leg(j) && w > 0.) {
         return weights;
     }
@@ -79,27 +131,7 @@ pub(super) fn weights(p: &Point, heads: &[[f32; 3]; JOINTS]) -> [(u8, f32); 6] {
     let thigh = ThighL as usize + side;
     let shin = ShinL as usize + side;
     let knee = Vec3::from(heads[shin]);
-    // The upper parts of both legs are sewn together. The blend narrows
-    // to leave the separate trouser legs free below the crotch.
-    let seam = 0.098 * smooth((y - hip + 0.263) / 0.15);
-    let left = smooth(0.5 + 0.5 * x / seam.max(0.00001));
-    if piece == 0
-        && (weave == 3 || (weave == 4 && y > hip - 0.14))
-        && y > knee.y - 0.19
-        && y < hip + 0.09
-    {
-        let front = smooth((z + 0.02) / 0.14);
-        if y > knee.y + 0.125 {
-            let hangs = smooth((hip - y - 0.045 + 0.03 * front) / 0.245);
-            return [
-                (Pelvis as u8, 255. * (1. - hangs)),
-                (ThighL as u8, 255. * hangs * left),
-                (ThighR as u8, 255. * hangs * (1. - left)),
-                (0, 0.),
-                (0, 0.),
-                (0, 0.),
-            ];
-        }
+    if piece == 0 && weave == 3 && y > knee.y - 0.19 && y <= knee.y + 0.125 {
         let shin_share = smooth((knee.y + 0.125 - y) / 0.25);
         let behind = smooth((knee.z - z) / 0.074);
         let (s, c) = ((y - knee.y) * 80. + (x.abs() - knee.x.abs()) * 11.).sin_cos();
@@ -117,6 +149,7 @@ pub(super) fn weights(p: &Point, heads: &[[f32; 3]; JOINTS]) -> [(u8, f32); 6] {
         // Keep the original influence of the spine. Only return what
         // hung from the leg to the belt and the two sides of the hem.
         let pushed = smooth((z + 0.03) / 0.16) * smooth((hip + 0.04 - y) / 0.15);
+        let left = left(x, y - hip);
         let mut carried = 0.;
         for (j, w) in &mut weights {
             if leg(*j) {

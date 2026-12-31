@@ -396,6 +396,8 @@ for this mesh, including the thickness of its padding and buckles.
   `the_trouser_seat_is_continuous_across_the_centre_seam` checks even edges
   below 5 mm. `the_open_knee_and_the_two_faces_of_its_fold` checks the
   height of the fold and its surface normals.
+  `both_sides_of_a_material_seam_stay_together_at_the_waist` follows
+  both copies of the same edge across different weaves as the hip bends.
 - `dirt_follows_the_bending_cloth_at_picture_rates` compares deformed coat
   anchors with the underlying vertices during a run and crouch.
   [`mud_reprojects_with_the_cloth_at_picture_rates`](../crates/oxel-coat-render/tests/motion.rs)
