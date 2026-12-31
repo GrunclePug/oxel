@@ -715,7 +715,7 @@ fn chosen<T>(
 pub fn run(opts: &Options) -> Result<()> {
     let film = &opts.film;
     let effects = chosen(film, EFFECTS, |e| e.name)?;
-    let gpu = crate::memory::open(&Default::default(), None)?;
+    let gpu = crate::memory::open(&oxel_ground_render::Driver::native(), None)?;
     let first = oxel_ground_render::Sun {
         azimuth: 116.,
         elevation: 28.,

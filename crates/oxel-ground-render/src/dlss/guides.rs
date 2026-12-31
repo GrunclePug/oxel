@@ -1,9 +1,8 @@
 //! Pack the five low-resolution guide textures in one pass before the mirror
 //! scratch buffer is reused for transparencies. No additional rays are cast.
 use crate::{
-    Gpu, HDR, Meter, Screen,
+    Gpu, HDR, Meter,
     gpu::{Pipeline, group, texture, texture_entry, uniform_entry},
-    targets::Gbuffer,
 };
 use bytemuck::{Pod, Zeroable};
 use wgpu::*;
@@ -22,7 +21,8 @@ pub(super) struct View {
     pub inverse: [f32; 16],
     pub jitter: [f32; 2],
     pub traced: u32,
-    pub pad: u32,
+    /// Whether the surfaces were drawn for the combined pass, with packed finishes.
+    pub combined: u32,
 }
 
 pub(super) struct Guides {
@@ -75,13 +75,19 @@ impl Guides {
             samples: 1,
         }
         .create_for(device, &FORMATS.map(|f| (f, None)));
+        // Only tests read them back.
+        let read = if cfg!(test) {
+            TextureUsages::COPY_SRC
+        } else {
+            TextureUsages::empty()
+        };
         let targets = FORMATS.map(|format| {
             texture(
                 device,
                 label,
                 size,
                 format,
-                TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING | read,
             )
             .create_view(&Default::default())
         });
@@ -92,30 +98,22 @@ impl Guides {
         }
     }
 
+    /// `surfaces` in the order of the bindings in the shader, from the depth on.
     pub fn draw(
         &self,
         gpu: &Gpu,
         cmd: &mut CommandEncoder,
         meter: &mut Meter,
         view: View,
-        (screen, gbuf, reflectance): (&Screen, &Gbuffer, &TextureView),
+        surfaces: [&TextureView; 7],
     ) {
         gpu.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&view));
-        let sample = BindingResource::TextureView;
+        let [a, b, c, d, e, f, g] = surfaces.map(BindingResource::TextureView);
         let bindings = group(
             &gpu.device,
             &self.pipeline.get_bind_group_layout(0),
-            &[
-                self.uniform.as_entire_binding(),
-                sample(&screen.opaque.z),
-                sample(&gbuf.normal_view),
-                sample(&gbuf.albedo_view),
-                sample(&gbuf.motion_view),
-                sample(&gbuf.mirror_view),
-                sample(&screen.resolved.view),
-                sample(reflectance),
-            ],
+            &[self.uniform.as_entire_binding(), a, b, c, d, e, f, g],
         );
         let colors = self.targets.each_ref().map(|target| {
             Some(RenderPassColorAttachment {

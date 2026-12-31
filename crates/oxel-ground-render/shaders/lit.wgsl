@@ -240,6 +240,18 @@ struct GbufferOut {
     @location(4) mirror: vec4f,
 }
 
+/// Roughness beside the base colour. For the combined pass it stays within 1/128,
+/// and four low bits hold more. On ground (positive slot 11) they are the sky between
+/// its grains, applied after the light is filtered. On other surfaces the first says
+/// whether there is a clear coat, and three how much is metal.
+/// Binary16 represents every k/2048 up to one.
+fn packed_finish(m: Material) -> f32 {
+    if frame.lens.w >= 0. { return m.roughness; }
+    let solid = select(0., 8., m.coat > 0.) + round(7. * saturate(m.metal));
+    let fine = select(solid, round(15. * saturate(m.open)), m.kind == SURFACE_GROUND);
+    return (16. * min(127., floor(128. * saturate(m.roughness))) + fine) / 2048.;
+}
+
 /// Screen motion in pixels per frame (`current_px - prev_px`), or `MOTION_UNKNOWN`.
 fn vertex_motion(clip_xy: vec2f, prev_p: vec3f, known: bool) -> vec3f {
     let unknown=vec3f(MOTION_UNKNOWN,MOTION_UNKNOWN,0.);
@@ -308,15 +320,7 @@ fn gbuffer_finish(
     let motion = vertex_motion(clip_xy,prev_p,known);
     let guide_n = select(resolved.n, resolved.outer, resolved.coat > 0.);
     let guide = surface_guide(m,guide_n,motion.z,share);
-    var rough = resolved.roughness;
-    if frame.lens.w < 0. && m.kind == SURFACE_GROUND {
-        // Positive slot 11 in the combined pass. Binary16 represents every k/2048
-        // up to one. Keep roughness within 1/128 and the sky between grains in
-        // the four low bits. Filter the light before applying this local shade.
-        let bin = min(127.,floor(128.*saturate(rough)));
-        rough = (16.*bin + round(15.*saturate(resolved.open))) / 2048.;
-    }
-    return GbufferOut(colour, motion.xy, guide, vec4f(resolved.albedo, rough), mirror);
+    return GbufferOut(colour, motion.xy, guide, vec4f(resolved.albedo, packed_finish(resolved)), mirror);
 }
 
 /// Lit colour, motion, world normal, base colour + roughness, and deferred mirror
@@ -437,10 +441,5 @@ fn ground_gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, know
     }
     let motion = vertex_motion(clip_xy, prev_p, known);
     let guide = surface_guide(m, n, motion.z, share);
-    var rough = m.roughness;
-    if frame.lens.w < 0. {
-        let bin = min(127., floor(128. * saturate(rough)));
-        rough = (16. * bin + round(15. * saturate(m.open))) / 2048.;
-    }
-    return GbufferOut(vec4f(light, coverage), motion.xy, guide, vec4f(m.albedo, rough), mirror);
+    return GbufferOut(vec4f(light, coverage), motion.xy, guide, vec4f(m.albedo, packed_finish(m)), mirror);
 }

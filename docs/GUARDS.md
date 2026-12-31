@@ -781,3 +781,18 @@ and independent tyre/rim clearance against the authored concrete profile.
 - `oxel-plants` → `bracken_uses_sourced_fronds_and_keeps_cuts_ordered` verifies
   pinna-by-pinna 3D bracken stays within 224 triangles, keeps scattered single-frond
   roots and rank-ordered LOD cuts, and bakes four distinct tapering pinna cutouts on `BRACKEN_PAGE`.
+
+# DLSS Ray Reconstruction
+
+These need the `dlss` feature. The first runs on any card, the next two on one that supports Ray Reconstruction.
+
+- `oxel-ground-render` → `the_guides_follow_the_material_and_not_the_weight_of_its_mirror` reads back both albedo guides
+  for bare metal, metal and paint below a coat, dull stone and open ground. Metal has no diffuse part, also where its
+  deferred reflection has faded out. Before the scene for rays is complete, the packed bits are only a roughness.
+- `other_threads_submit_and_map_while_contexts_go` drops nine contexts while another thread uses the queue. The copy of
+  `dlss_wgpu` in `vendor` waits through wgpu for that, since `vkDeviceWaitIdle` needs all queues to itself.
+- `reconstructs_the_output_after_cuts_resizes_and_switching_denoisers` looks for black rows in the first frame after
+  each switch, and checks that the pipelines for it are prepared with the others.
+- `oxel-lab` → `ray_reconstruction_only_appears_for_supported_rays_and_remembers_off` carries Off and Balanced through
+  a start of a build whose own default is the same. `picture_upscale_obeys_game_world_and_scene` checks that a button
+  changes the scene that overrides the game, and leaves the game alone.

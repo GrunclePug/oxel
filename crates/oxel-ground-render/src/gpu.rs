@@ -98,14 +98,20 @@ impl Default for Driver {
                 dlss: true,
             };
         }
-        Self {
-            instance: Instance::default(),
-            dlss: false,
-        }
+        Self::native()
     }
 }
 
 impl Driver {
+    /// Without the reconstruction, for pictures that never ask for it.
+    pub fn native() -> Self {
+        Self {
+            instance: Instance::default(),
+            #[cfg(feature = "dlss")]
+            dlss: false,
+        }
+    }
+
     pub fn instance(&self) -> &Instance {
         &self.instance
     }

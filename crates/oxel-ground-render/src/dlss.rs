@@ -216,15 +216,25 @@ impl Camera {
         gpu: &Gpu,
         cmd: &mut CommandEncoder,
         meter: &mut Meter,
-        (lens, jitter, traced): (&Lens, [f32; 2], bool),
-        surfaces: (&Screen, &Gbuffer, &TextureView),
+        (lens, jitter): (&Lens, [f32; 2]),
+        [combined, traced]: [bool; 2],
+        (screen, gbuf, reflectance): (&Screen, &Gbuffer, &TextureView),
     ) {
         let view = guides::View {
             inverse: lens.inverse.as_mat4().to_cols_array(),
             jitter,
             traced: u32::from(traced),
-            pad: 0,
+            combined: u32::from(combined),
         };
+        let surfaces = [
+            &screen.opaque.z,
+            &gbuf.normal_view,
+            &gbuf.albedo_view,
+            &gbuf.motion_view,
+            &gbuf.mirror_view,
+            &screen.resolved.view,
+            reflectance,
+        ];
         self.guides.draw(gpu, cmd, meter, view, surfaces);
     }
 

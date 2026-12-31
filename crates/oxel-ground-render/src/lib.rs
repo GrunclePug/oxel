@@ -985,7 +985,8 @@ struct BouncePipelines {
     filtered_half: oxel_path::Compiled,
     plain: oxel_path::Compiled,
     direct: oxel_path::Compiled,
-    fresh_half: std::sync::OnceLock<oxel_path::Compiled>,
+    /// Only for a card that reconstructs rays.
+    fresh_half: Option<oxel_path::Compiled>,
 }
 
 fn compile_bounce(gpu: &Gpu, reused: bool, filtered: bool, half: bool) -> oxel_path::Compiled {
@@ -1044,7 +1045,8 @@ impl Draft {
             }
             let need_rays = rays && !self.had_rays;
             if rays {
-                gpu.compiling.expect(6 + u32::from(need_rays));
+                let fresh = u32::from(gpu.supports_ray_reconstruction());
+                gpu.compiling.expect(6 + u32::from(need_rays) + fresh);
             }
             let shelter = rays.then(|| {
                 let at = &layouts;
@@ -1105,30 +1107,40 @@ impl Draft {
                     })
                 })
             });
+            let bounce_fresh = (rays && gpu.supports_ray_reconstruction()).then(|| {
+                s.spawn(|| {
+                    gpu.compiling.one(|| {
+                        gpu.loading()?;
+                        Ok::<_, anyhow::Error>(compile_bounce(gpu, false, false, true))
+                    })
+                })
+            });
             let pipelines = compile(gpu, &style, rays, &layouts, self.format);
             let shelter = shelter.map(join).transpose();
             let mirrors = mirrors.map(join).transpose();
             let ray_scene = ray_scene.map(join).transpose();
+            let fresh_half = bounce_fresh.map(join).transpose();
             let bounce = match (
                 bounce_filtered.map(join),
                 bounce_filtered_half.map(join),
                 bounce_plain.map(join),
                 bounce_direct.map(join),
             ) {
-                (Some(f), Some(fh), Some(p), Some(d)) => match (f, fh, p, d) {
-                    (Ok(filtered), Ok(filtered_half), Ok(plain), Ok(direct)) => {
+                (Some(f), Some(fh), Some(p), Some(d)) => match (f, fh, p, d, fresh_half) {
+                    (Ok(filtered), Ok(filtered_half), Ok(plain), Ok(direct), Ok(fresh_half)) => {
                         Ok(Some(BouncePipelines {
                             filtered,
                             filtered_half,
                             plain,
                             direct,
-                            fresh_half: Default::default(),
+                            fresh_half,
                         }))
                     }
-                    (Err(e), _, _, _)
-                    | (_, Err(e), _, _)
-                    | (_, _, Err(e), _)
-                    | (_, _, _, Err(e)) => Err(e),
+                    (Err(e), ..)
+                    | (_, Err(e), ..)
+                    | (_, _, Err(e), ..)
+                    | (_, _, _, Err(e), _)
+                    | (.., Err(e)) => Err(e),
                 },
                 _ => Ok(None),
             };
@@ -1728,6 +1740,9 @@ impl Renderer {
                 let filtered = s.spawn(|| compile_bounce(gpu, true, true, false));
                 let filtered_half = s.spawn(|| compile_bounce(gpu, true, true, true));
                 let plain = s.spawn(|| compile_bounce(gpu, true, false, false));
+                let fresh_half = gpu
+                    .supports_ray_reconstruction()
+                    .then(|| s.spawn(|| compile_bounce(gpu, false, false, true)));
                 let direct = compile_bounce(gpu, false, false, false);
                 BouncePipelines {
                     filtered: filtered
@@ -1740,7 +1755,8 @@ impl Renderer {
                         .join()
                         .unwrap_or_else(|p| std::panic::resume_unwind(p)),
                     direct,
-                    fresh_half: Default::default(),
+                    fresh_half: fresh_half
+                        .map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))),
                 }
             }));
         } else if !rays {
@@ -2957,7 +2973,8 @@ impl Renderer {
                         let ready = if !reuse && half_bounce {
                             compiled
                                 .fresh_half
-                                .get_or_init(|| compile_bounce(gpu, false, false, true))
+                                .as_ref()
+                                .expect("prepared with the others on such a card")
                         } else if !reuse {
                             &compiled.direct
                         } else if half_bounce {
@@ -3090,7 +3107,8 @@ impl Renderer {
                     gpu,
                     cmd,
                     &mut self.meter,
-                    (lens, s.settings.jitter, reflected),
+                    (lens, s.settings.jitter),
+                    [frame.lens.w < 0., reflected],
                     (screen, gbuf, &self.tables.reflectance),
                 );
             }
