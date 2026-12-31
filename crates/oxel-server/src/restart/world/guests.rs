@@ -113,10 +113,10 @@ impl Actor {
                 let [yaw, down] = input.look;
                 p.intent = Intent {
                     jump: input.jump,
-                    run: input.run,
                     crouch: input.crouch,
                     ..Intent::from_view(c.throttle, c.steer, [yaw, -down])
                 };
+                p.request_run(input.run);
             }
             Self::Wood(_) => anyhow::bail!("a prop has no controls"),
         }
@@ -911,4 +911,78 @@ fn the_rest_of_a_blow_survives_one_restart_and_arrives_once() -> Result<()> {
     assert!(back.guests.view(&back.domain)[0].pose.velocity[0] > 0.1);
     back.saves.finish()?;
     Ok(())
+}
+
+#[test]
+fn the_host_and_prediction_agree_on_the_first_wading_step() {
+    use oxel_ground::{
+        Contact, Ground,
+        systems::ground::{Strength, Surface},
+    };
+    struct Mud(bool);
+    impl Ground for Mud {
+        fn sample(&self, _: f64, _: f64) -> Surface {
+            Surface {
+                soil_depth: if self.0 { 0.55 } else { 0. },
+                water_depth: if self.0 { 0.14 } else { 0. },
+                ..Surface::default()
+            }
+        }
+        fn strength(&self, _: f64, _: f64, pressure: f64, _: f64) -> Option<Strength> {
+            Some(Strength {
+                sinkage: if self.0 { 0.39 } else { 0. },
+                shear_pa: pressure * 0.63,
+                ..Strength::default()
+            })
+        }
+        fn apply(&mut self, _: Contact) {}
+    }
+    for hz in [30, 60, 144] {
+        let dt = 1. / f64::from(hz);
+        let at = Location::ZERO;
+        let mut p = Person::new(at, 0.);
+        p.run_button(true, true);
+        let mut actor = Actor::Feet(Box::new(Person::new(at, 0.)));
+        for tick in 0..2 * hz {
+            let deep = (hz / 2..hz).contains(&tick);
+            if tick == hz + hz / 4 || tick == hz + hz / 3 {
+                p.run_button(true, true);
+            }
+            p.intent = Intent {
+                run: true,
+                go: [0., 1.],
+                ..Default::default()
+            };
+            p.meet(&mut Mud(deep), at, dt);
+            // Input is submitted after the prediction has seen the new
+            // ground, possibly skipping button edges in the mailbox.
+            let mut input = Input {
+                run: p.run_mode(),
+                ..Input::default()
+            };
+            input.drive.throttle = 1.;
+            actor.steer(0, input).unwrap();
+            let Actor::Feet(q) = &mut actor else {
+                unreachable!()
+            };
+            q.meet(&mut Mud(deep), at, dt);
+            let requested = if tick >= hz + hz / 3 {
+                crate::Run::Sprint
+            } else {
+                crate::Run::Distance
+            };
+            assert_eq!(p.run_mode(), requested);
+            assert_eq!(q.run_mode(), requested);
+            assert_eq!(
+                p.intent.go, q.intent.go,
+                "{hz} Hz, tick {tick}, deep={deep}"
+            );
+            assert_eq!(
+                p.velocity(),
+                q.velocity(),
+                "{hz} Hz, tick {tick}, deep={deep}"
+            );
+            assert_eq!(p.hips(), q.hips());
+        }
+    }
 }

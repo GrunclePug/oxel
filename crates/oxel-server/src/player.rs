@@ -346,7 +346,7 @@ fn leaving_and_returning_between_pictures_retires_drawn_cells() {
         }
     };
     mail.input.drive.steer = 1.;
-    mail.input.run = true;
+    mail.input.run = crate::Run::Distance;
     mail.input.crew.row = [true; 2];
     mail.input.lift = 1;
     mail.input.action = Some(Action::Grab);
@@ -354,7 +354,7 @@ fn leaving_and_returning_between_pictures_retires_drawn_cells() {
     let stopped = mail.controls();
     assert!(
         stopped.drive.brake
-            && !stopped.run
+            && stopped.run == crate::Run::Walk
             && stopped.drive.steer == 0.
             && stopped.action.is_none()
             && stopped.lift == 0

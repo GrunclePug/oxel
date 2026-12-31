@@ -336,18 +336,19 @@ impl Game {
         if self.target.crew.is_some_and(|c| c.recovery.is_none()) && h.lean != 0. {
             drive.steer = 0.;
         }
-        // Send the requested stick length. A live exchange can coalesce
-        // several samples, including the release between two run presses.
-        if h.held.has(Key::ShiftLeft)
-            && !h.held.has(Key::Q)
-            && let Some(person) = craft.walker()
-        {
-            [drive.throttle, drive.steer] = person.running_input([drive.throttle, drive.steer]);
-        }
+        // Sample the pace separately from the unscaled stick. The host
+        // can miss either edge of a second press between two pictures.
+        let run = if h.held.has(Key::ShiftLeft) {
+            craft
+                .walker()
+                .map_or(oxel_server::Run::Walk, |p| p.run_mode())
+        } else {
+            oxel_server::Run::Walk
+        };
         let sample = Input {
             drive: drive.into(),
             look: h.look,
-            run: h.held.has(Key::ShiftLeft),
+            run,
             crouch: h.held.has(Key::Q),
             jump: helm.is_some() && h.controls.brake,
             crew: oxel_boat::skiff::Orders {

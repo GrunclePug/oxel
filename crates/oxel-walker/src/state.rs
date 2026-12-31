@@ -3,7 +3,7 @@ use crate::Person;
 use oxel_systems::state::{self, invalid};
 use std::io;
 
-const VERSION: u16 = 7;
+const VERSION: u16 = 8;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Pace {
@@ -18,10 +18,39 @@ impl Pace {
             exertion: p.exertion,
         }
     }
-    fn restore(self, p: &mut Person) {
+    fn restore(self, p: &mut Person, scaled: bool) {
         p.stature.height = self.height;
         p.exertion = self.exertion;
+        // WALK 7 and FALL 2 saved the distance pace in the length of
+        // the stick, except when the player was wading or swimming.
+        if scaled
+            && p.intent.run
+            && !p.intent.crouch
+            && !p.wades
+            && !p.floating
+            && p.run_mode() == crate::effort::Run::Distance
+        {
+            let pace = ((p.effort.critical() + 0.07) / p.build.run).min(1.);
+            let length = p.intent.go[0].hypot(p.intent.go[1]);
+            // A longer stick is necessarily raw, e.g. the first
+            // tick out of deep ground. For shorter sticks the old
+            // rows only retained the ground after the step.
+            if pace > 0. && length <= pace + 1e-12 {
+                p.intent.go = p.intent.go.map(|v| v / pace.max(length));
+            }
+        }
     }
+}
+
+// The previous row has the same layout and a different stick scale.
+fn paced<T: serde::de::DeserializeOwned>(
+    kind: [u8; 4],
+    version: u16,
+    bytes: &[u8],
+) -> io::Result<(T, bool)> {
+    state::decode(kind, version, bytes)
+        .map(|row| (row, false))
+        .or_else(|_| state::decode(kind, version - 1, bytes).map(|row| (row, true)))
 }
 
 fn check(p: &Person) -> io::Result<()> {
@@ -48,7 +77,7 @@ pub fn encode(p: &Person) -> io::Result<Vec<u8>> {
     if let Some(fall) = p.fall {
         return state::encode(
             *b"FALL",
-            2,
+            3,
             &(p, fall.released, p.body_entry.next(), Pace::of(p)),
         );
     }
@@ -71,17 +100,16 @@ fn previous(mut p: Person) -> Person {
     }
     if p.intent.run {
         p.run_button(true, false);
-        p.intent.go = p.running_input(p.intent.go);
     }
     p
 }
 
 pub fn decode(bytes: &[u8]) -> io::Result<Person> {
     let p = if bytes.starts_with(b"FALL") {
-        let (mut p, released, entry) = if let Ok((mut p, released, entry, pace)) =
-            state::decode::<(Person, bool, crate::swim::Breaks, Pace)>(*b"FALL", 2, bytes)
+        let (mut p, released, entry) = if let Ok(((mut p, released, entry, pace), scaled)) =
+            paced::<(Person, bool, crate::swim::Breaks, Pace)>(*b"FALL", 3, bytes)
         {
-            pace.restore(&mut p);
+            pace.restore(&mut p, scaled);
             (p, released, entry)
         } else {
             let (p, released, entry) = state::decode(*b"FALL", 1, bytes)?;
@@ -93,7 +121,7 @@ pub fn decode(bytes: &[u8]) -> io::Result<Person> {
             .released = released;
         p.body_entry = entry;
         p
-    } else if let Ok((mut p, mount, prep, swing, pace)) = state::decode::<(
+    } else if let Ok(((mut p, mount, prep, swing, pace), scaled)) = paced::<(
         Person,
         Option<crate::climb::Mount>,
         crate::step::Preparation,
@@ -101,7 +129,7 @@ pub fn decode(bytes: &[u8]) -> io::Result<Person> {
         Pace,
     )>(*b"WALK", VERSION, bytes)
     {
-        pace.restore(&mut p);
+        pace.restore(&mut p, scaled);
         p.mount = mount;
         p.prep = crate::step::Preparation { swing, ..prep };
         p
@@ -223,7 +251,7 @@ fn a_restart_keeps_pace_and_the_second_press() -> io::Result<()> {
     assert_eq!(p.exertion, q.exertion);
     assert_eq!(p.stature.height, q.stature.height);
     q.run_button(true, false);
-    assert_eq!(q.running_input([0., 1.]), [0., 1.]);
+    assert_eq!(q.run_mode(), crate::effort::Run::Sprint);
     Ok(())
 }
 
@@ -244,15 +272,92 @@ fn an_old_run_uses_the_new_default_pace_but_keeps_tuning() -> io::Result<()> {
     let mut q = read(&p)?;
     assert_eq!(q.effort, crate::effort::Effort::default());
     q.run_button(true, false);
-    let go = q.running_input([0., 1.]);
-    assert_eq!(q.intent.go, go);
-    assert!((go[1] * q.build.run - 2.82).abs() < 1e-8);
+    assert_eq!(q.run_mode(), crate::effort::Run::Distance);
+    assert_eq!(q.intent.go, [0., 1.]);
     // The released sample between two presses can be lost on the wire.
     q.idle += 0.2;
     q.run_button(true, true);
-    assert_eq!(q.running_input([0., 1.]), [0., 1.]);
+    assert_eq!(q.run_mode(), crate::effort::Run::Sprint);
     p.effort.lasting = 16.;
     p.effort.reserve = 900.;
     assert_eq!(read(&p)?.effort, p.effort);
+    Ok(())
+}
+
+#[test]
+fn a_saved_distance_run_needs_only_one_speed_limit() -> io::Result<()> {
+    let mut p = Person::new(oxel_ground::Location::ZERO, 0.);
+    p.run_button(true, true);
+    p.intent.run = true;
+    let stick = [0.3, 0.4];
+    let pace = (p.effort.critical() + 0.07) / p.build.run;
+    p.intent.go = stick.map(|x| x * pace);
+    let row = state::encode(
+        *b"WALK",
+        7,
+        &(&p, p.mount, p.prep, p.prep.swing, Pace::of(&p)),
+    )?;
+    let q = decode(&row)?;
+    for (asked, saved) in stick.into_iter().zip(q.intent.go) {
+        assert!(
+            (asked - saved).abs() < 1e-12,
+            "asked {asked}, saved {saved}"
+        );
+    }
+    assert_eq!(q.run_mode(), crate::effort::Run::Distance);
+    let saved = encode(&q)?;
+    assert_eq!(decode(&saved)?.intent.go, q.intent.go);
+    let at = oxel_ground::Location::new(0., 2., 0.);
+    let mut rider = Person::new(at, 0.);
+    rider.release(at, 0., [0., -1., 2.], [0., 0., 0., 1.], [0., 0.3, 0.]);
+    rider.run_button(true, true);
+    rider.intent = p.intent;
+    let falling = state::encode(
+        *b"FALL",
+        2,
+        &(&rider, true, rider.body_entry.next(), Pace::of(&rider)),
+    )?;
+    let resumed = decode(&falling)?;
+    assert_eq!(resumed.intent.go, q.intent.go);
+    assert_eq!(resumed.body_entry, rider.body_entry.next());
+    assert!(resumed.lies());
+    let loaded = decode(&encode(&resumed)?)?;
+    assert_eq!(loaded.intent.go, q.intent.go);
+    assert_eq!(loaded.body_entry, resumed.body_entry);
+    assert!(loaded.fall.is_some_and(|f| f.released));
+    // The old host received a speed fraction and no gesture. A short
+    // sprint stick and a distance run could be identical. Preserve
+    // the fraction as a direct movement request until new input.
+    let mut remote = Person::new(oxel_ground::Location::ZERO, 0.);
+    remote.intent = p.intent;
+    let raw = state::encode(
+        *b"WALK",
+        7,
+        &(
+            &remote,
+            remote.mount,
+            remote.prep,
+            remote.prep.swing,
+            Pace::of(&remote),
+        ),
+    )?;
+    let host = decode(&raw)?;
+    assert_eq!(host.intent, remote.intent);
+    assert_eq!(host.run_mode(), crate::effort::Run::Walk);
+    p.intent.go = [0., 0.75];
+    let leaving = state::encode(
+        *b"WALK",
+        7,
+        &(&p, p.mount, p.prep, p.prep.swing, Pace::of(&p)),
+    )?;
+    assert_eq!(decode(&leaving)?.intent.go, p.intent.go);
+    p.wades = true;
+    p.intent.go = stick;
+    let row = state::encode(
+        *b"WALK",
+        7,
+        &(&p, p.mount, p.prep, p.prep.swing, Pace::of(&p)),
+    )?;
+    assert_eq!(decode(&row)?.intent.go, stick);
     Ok(())
 }
