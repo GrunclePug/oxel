@@ -593,6 +593,16 @@ impl Casters {
         self.moves.push(Mat4::IDENTITY);
         self.crowned = false;
     }
+    /// Put a piece of the ground in its place.
+    fn ground(&mut self, shape: &Caster, piece: &Piece, lit: bool) {
+        let [x, z] = piece.corner;
+        self.put(
+            shape,
+            &Affine3A::from_translation(Vec3::new(x, 0., z)),
+            IS_GROUND | piece.slot,
+            if lit { GROUND } else { REFLECTED },
+        );
+    }
     /// See `RAY_MOVES` in `shelter.wgsl` for `with`, and `RAY_IS_GROUND` in `sun_rays.wgsl`.
     fn put(&mut self, shape: &Caster, at: &Affine3A, with: u32, mask: u8) {
         let with = if self.path && with & IS_GROUND == 0 {
@@ -714,6 +724,15 @@ impl Laid {
     }
 }
 
+/// A piece that has to take the shape that it shows now.
+struct Turn<'a> {
+    /// Pictures in which it did not get its turn.
+    late: u32,
+    piece: &'a Piece,
+    lit: bool,
+    shown: Shown,
+}
+
 type Tuning = ([[f32; 4]; 8], crate::picture::Relief, Road);
 /// What [`Rays::lay`] needs to have the card put the ground where it shows.
 pub(crate) struct Layer<'a> {
@@ -790,6 +809,9 @@ pub(crate) struct Rays {
     /// maps took over for a moment.
     steady: bool,
     linked: bool,
+    /// Pieces that get their turn in one picture, instead of as many as the settings say.
+    #[cfg(test)]
+    pub few: Option<usize>,
 }
 
 impl Rays {
@@ -850,6 +872,8 @@ impl Rays {
             complete: false,
             steady: false,
             linked: false,
+            #[cfg(test)]
+            few: None,
         };
         // A shader may not even look at one that was never built.
         let mut cmd = gpu.device.create_command_encoder(&Default::default());
@@ -956,6 +980,12 @@ impl Rays {
         let laid = self.ground.iter().flatten();
         laid.map(|l| l.late).max().unwrap_or(0)
     }
+    /// Some pieces were never there.
+    #[cfg(test)]
+    pub fn lose(&mut self, which: impl Fn(usize) -> bool) {
+        let all = self.ground.iter_mut().enumerate();
+        all.filter(|(i, _)| which(*i)).for_each(|(_, l)| *l = None);
+    }
     /// Lay all of the ground again: it has other colours.
     pub fn forget(&mut self) {
         self.last = Last::default();
@@ -1027,7 +1057,13 @@ impl Rays {
             Changes::All => ages.iter_mut().for_each(|age| *age = age.wrapping_add(1)),
         }
         self.casters.path = layer.path.samples != 0;
-        let mut budget = oxel_path::Budget::new(layer.path);
+        #[cfg_attr(not(test), expect(unused_mut, reason = "tests do with fewer"))]
+        let mut path = layer.path;
+        #[cfg(test)]
+        if let Some(few) = self.few {
+            path.patches = few;
+        }
+        let mut budget = oxel_path::Budget::new(path);
         self.anew.clear();
         let turning = self.turning.as_mut().expect("made beside the ground");
         std::mem::swap(&mut turning.pieces, &mut turning.had);
@@ -1040,12 +1076,14 @@ impl Rays {
             .fold(f32::INFINITY, f32::min);
         // A mirror can show a hill anywhere in the resident terrain,
         // including behind the eye and outside the sun's shadow frustum.
-        let mut scenery = oxel_path::Budget::new(layer.path);
+        let mut scenery = oxel_path::Budget::new(path);
         let place = |p: &Piece| {
             let [x, z] = p.corner.map(f64::from);
             (p.level, mesh.anchor.translated([x, 0., z]).cell)
         };
-        let mut wait: Vec<(u32, &Piece, bool, Shown)> = Vec::new();
+        // What has another shape by now: first the new ones, then those whose older shape may
+        // stay for a while.
+        let [mut come, mut wait] = [const { Vec::<Turn<'_>>::new() }; 2];
         for piece in mesh.pieces.iter().filter(|p| p.quarters != 0) {
             let lit = eyes.shows(piece, BESIDE) || eyes.shaded_by(piece, down, low);
             if !lit && !self.casters.path {
@@ -1062,75 +1100,74 @@ impl Rays {
                 turning.pieces.push((piece.corner, shown));
                 continue;
             }
-            let slot = &mut self.ground[piece.slot as usize];
-            let changed = slot.as_ref().and_then(|l| l.shown) != Some(shown);
-            if changed
-                && self.steady
-                && let Some(old) = slot
-                && old.stands_for(place(piece), &shown)
+            let slot = &self.ground[piece.slot as usize];
+            let turn = |late| Turn {
+                late,
+                piece,
+                lit,
+                shown,
+            };
+            match slot {
+                Some(laid) if laid.shown == Some(shown) => {
+                    self.casters.ground(&laid.caster, piece, lit)
+                }
+                Some(old) if self.steady && old.stands_for(place(piece), &shown) => {
+                    wait.push(turn(old.late))
+                }
+                _ => come.push(turn(0)),
+            }
+        }
+        let most = path.patches;
+        // A jump to another place. Rather one change to maps and back than a scene full of
+        // holes, or than thousands of shapes in one picture.
+        let holes = come.iter().filter(|turn| turn.lit).count();
+        self.steady &= !self.casters.path || holes <= 2 * most;
+        // Those that have waited longest come first, and then the finest.
+        wait.sort_by_key(|turn| std::cmp::Reverse(turn.late));
+        for (lit, allowance) in [(true, &mut budget), (false, &mut scenery)] {
+            // A part of the turns is theirs, however many new ones come in every picture.
+            let mut mine = wait.iter().filter(|turn| turn.lit == lit);
+            let first: Vec<_> = mine.by_ref().take(most.div_ceil(4)).collect();
+            let new = come.iter().filter(|turn| turn.lit == lit);
+            for (turn, stands) in (first.into_iter().map(|turn| (turn, true)))
+                .chain(new.map(|turn| (turn, false)))
+                .chain(mine.map(|turn| (turn, true)))
             {
-                wait.push((old.late, piece, lit, shown));
-                continue;
-            }
-            let allowance = if lit { &mut budget } else { &mut scenery };
-            // Light would come in where a piece is missing.
-            if changed && !allowance.take() && !(self.steady && lit) {
-                continue;
-            }
-            let laid = slot.get_or_insert_with(|| Laid {
-                caster: Caster::new(
-                    &gpu.device,
-                    "Piece of the ground",
-                    Corners {
-                        buffer: self.places.as_ref().expect("ground vertices"),
-                        stride: 16,
-                        first: piece.slot * POSTS as u32,
-                        count: POSTS as u32,
-                    },
-                    Some((self.faces.clone(), IndexFormat::Uint16, FACES as u32)),
-                    AccelerationStructureFlags::PREFER_FAST_BUILD,
-                ),
-                shown: None,
-                place: place(piece),
-                late: 0,
-            });
-            if changed {
-                (laid.shown, laid.place, laid.late) = (Some(shown), place(piece), 0);
+                let piece = turn.piece;
+                // Light would come in where a piece is missing.
+                let gets = allowance.take() || !stands && self.steady && lit;
+                let slot = &mut self.ground[piece.slot as usize];
+                if !gets {
+                    if let Some(old) = slot.as_mut().filter(|_| stands) {
+                        old.late += 1;
+                        self.casters.ground(&old.caster, piece, lit);
+                    }
+                    continue;
+                }
+                let laid = slot.get_or_insert_with(|| Laid {
+                    caster: Caster::new(
+                        &gpu.device,
+                        "Piece of the ground",
+                        Corners {
+                            buffer: self.places.as_ref().expect("ground vertices"),
+                            stride: 16,
+                            first: piece.slot * POSTS as u32,
+                            count: POSTS as u32,
+                        },
+                        Some((self.faces.clone(), IndexFormat::Uint16, FACES as u32)),
+                        AccelerationStructureFlags::PREFER_FAST_BUILD,
+                    ),
+                    shown: None,
+                    place: place(piece),
+                    late: 0,
+                });
+                (laid.shown, laid.place, laid.late) = (Some(turn.shown), place(piece), 0);
                 self.anew.push(Placed::to(piece, piece.slot as usize));
                 self.casters
                     .builds
                     .push((laid.caster.clone(), piece.quarters * FACES as u32));
+                self.casters.ground(&laid.caster, piece, lit);
             }
-            let [x, z] = piece.corner;
-            self.casters.put(
-                &laid.caster,
-                &Affine3A::from_translation(Vec3::new(x, 0., z)),
-                IS_GROUND | piece.slot,
-                if lit { GROUND } else { REFLECTED },
-            );
-        }
-        // Whoever has waited longest comes first, and then the finest.
-        wait.sort_by_key(|&(late, ..)| std::cmp::Reverse(late));
-        for (_, piece, lit, shown) in wait {
-            let laid = self.ground[piece.slot as usize]
-                .as_mut()
-                .expect("it has an older shape");
-            let allowance = if lit { &mut budget } else { &mut scenery };
-            if allowance.take() {
-                (laid.shown, laid.late) = (Some(shown), 0);
-                self.anew.push(Placed::to(piece, piece.slot as usize));
-                let first = piece.quarters * FACES as u32;
-                self.casters.builds.push((laid.caster.clone(), first));
-            } else {
-                laid.late += 1;
-            }
-            let [x, z] = piece.corner;
-            self.casters.put(
-                &laid.caster,
-                &Affine3A::from_translation(Vec3::new(x, 0., z)),
-                IS_GROUND | piece.slot,
-                if lit { GROUND } else { REFLECTED },
-            );
         }
         self.complete = budget.complete();
         let Turning {

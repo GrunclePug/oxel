@@ -3900,11 +3900,13 @@ mod switches {
         assert_eq!(HalfMirrors::layout([17, 2], &limits), None);
     }
 
-    /// Another look lays all of the ground again, and so did a skipped picture of a mesh. That
-    /// is more than one picture has time for. Maps took over from the rays meanwhile, and the
-    /// whole picture flashed.
-    #[test]
-    fn the_light_does_not_jump_while_all_of_the_ground_is_laid_again() {
+    /// Draw the land from high above with rays, and ask before and after each picture. The last
+    /// number is how many pieces the land has.
+    fn from_above(
+        pictures: usize,
+        mut before: impl FnMut(usize, &mut rays::Rays),
+        mut after: impl FnMut(usize, &rays::Rays, usize),
+    ) {
         let gpu = Gpu::new(&Instance::default(), None).expect("a graphics driver");
         let info = gpu.adapter.get_info();
         if !gpu.rays || info.driver == "llvmpipe" {
@@ -3926,12 +3928,8 @@ mod switches {
             ..Default::default()
         };
         let lens = orbit.lens(mesh.anchor, size, 0.);
-        let most = oxel_path::Settings::default().patches;
-        let mut first = None;
-        for picture in 0..30 {
-            if picture > 0 && picture % 10 == 0 {
-                renderer.rays.as_mut().expect("rays").forget();
-            }
+        for picture in 0..pictures {
+            before(picture, renderer.rays.as_mut().expect("rays"));
             let settings = Settings {
                 rays: true,
                 picture: Picture {
@@ -3959,17 +3957,87 @@ mod switches {
             gpu.queue.submit([cmd.finish()]);
             gpu.wait().unwrap();
             let rays = renderer.rays.as_ref().expect("rays");
-            if rays.complete {
-                first.get_or_insert(picture);
-            }
-            assert_eq!(rays.complete, first.is_some(), "picture {picture}");
-            // No piece keeps an old shape for long.
-            let late = rays.late();
-            assert!(late <= mesh.pieces.len().div_ceil(most) as u32, "{late}");
+            after(picture, rays, mesh.pieces.len());
         }
-        assert!(mesh.pieces.len() > most, "{} pieces", mesh.pieces.len());
-        let first = first.expect("complete at some time");
-        assert!((1..10).contains(&first), "complete in picture {first}");
+    }
+
+    /// Another look lays all of the ground again, and so did a skipped picture of a mesh. That
+    /// is more than one picture has time for. Maps took over from the rays meanwhile, and the
+    /// whole picture flashed.
+    #[test]
+    fn the_light_does_not_jump_while_all_of_the_ground_is_laid_again() {
+        let most = oxel_path::Settings::default().patches;
+        let mut first = None;
+        from_above(
+            30,
+            |picture, rays| {
+                if picture > 0 && picture % 10 == 0 {
+                    rays.forget();
+                }
+            },
+            |picture, rays, pieces| {
+                assert!(pieces > most, "{pieces} pieces");
+                if rays.complete {
+                    first.get_or_insert(picture);
+                }
+                assert_eq!(rays.complete, first.is_some(), "picture {picture}");
+                // No piece keeps an old shape for long.
+                let late = rays.late();
+                assert!(late <= pieces.div_ceil(most) as u32, "{late}");
+                let first = first.unwrap_or(picture);
+                assert!(first < 10, "complete in picture {first}");
+            },
+        );
+    }
+
+    /// Whoever drives fast meets new pieces in every picture. Those took all of the turns, and
+    /// the older ones never got another shape.
+    #[test]
+    fn pieces_that_wait_get_their_turn_among_new_ones() {
+        const FEW: usize = 128;
+        from_above(
+            60,
+            |picture, rays| {
+                rays.few = Some(FEW);
+                if picture == 20 {
+                    rays.forget();
+                }
+                if picture >= 20 {
+                    // Others in each picture, as many as have a turn.
+                    rays.lose(|i| i / FEW == picture % 3);
+                }
+            },
+            |picture, rays, pieces| {
+                let late = rays.late();
+                assert!(late <= pieces.div_ceil(FEW / 4) as u32, "{late}");
+                assert!(rays.complete || picture < 20, "picture {picture}");
+            },
+        );
+    }
+
+    /// After a jump to another place nothing is there yet. All of it at once would hold that
+    /// picture up, so maps give the light until the rays have the new place. That is one
+    /// change there and one back.
+    #[test]
+    fn a_jump_changes_the_light_once_and_back() {
+        const FEW: usize = 64;
+        let mut seen = Vec::new();
+        from_above(
+            60,
+            |picture, rays| {
+                rays.few = Some(FEW);
+                if picture == 30 {
+                    rays.lose(|_| true);
+                }
+            },
+            |_, rays, _| seen.push(rays.complete),
+        );
+        if seen.is_empty() {
+            return;
+        }
+        assert!(seen[29] && !seen[30] && seen[59], "{seen:?}");
+        let turns = seen[29..].windows(2).filter(|w| w[0] != w[1]).count();
+        assert_eq!(turns, 2, "{seen:?}");
     }
 
     #[test]

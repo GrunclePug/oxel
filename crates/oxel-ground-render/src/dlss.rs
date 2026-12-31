@@ -27,12 +27,19 @@ const PROJECT: Uuid = uuid::uuid!("d26b80d0-754a-4632-9ab8-bbb731dbba07");
 pub(crate) struct Runtime {
     sdk: Arc<Mutex<DlssSdk>>,
     guides: OnceLock<RenderPipeline>,
+    /// Held by whoever compiles them.
+    making: Mutex<()>,
 }
 
 impl Runtime {
     /// The pipeline of the guides, from the thread that prepares the others, or else when
     /// the first camera asks.
     pub fn guides(&self, gpu: &Gpu) -> Result<&RenderPipeline> {
+        if let Some(ready) = self.guides.get() {
+            return Ok(ready);
+        }
+        // Whoever comes second waits for the first one, and does not compile them again.
+        let _one = self.making.lock().expect("nobody fails in here");
         if let Some(ready) = self.guides.get() {
             return Ok(ready);
         }
@@ -76,6 +83,7 @@ pub(crate) fn device(
             Ok(sdk) => Some(Runtime {
                 sdk,
                 guides: OnceLock::new(),
+                making: Mutex::new(()),
             }),
             Err(e) => {
                 eprintln!("DLSS initialization failed ({e})");
