@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "games/*", "examples/drill", "examples/drive"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.164.2"
@@ -118,9 +119,12 @@ thiserror = "2.0.21"
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "wgsl"] }
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 
+[patch.crates-io]
+# 6.0.0 with one change. A feature waits for the GPU through wgpu before it goes,
+# not by a vkDeviceWaitIdle that other threads know nothing about.
+dlss_wgpu = { path = "vendor/dlss_wgpu" }
 # Parry 0.31 requires rstar 0.13. Use the upstream heapless 0.9 update
 # until Parry accepts a released rstar with that fix.
-[patch.crates-io]
 rstar = { git = "https://github.com/georust/rstar", rev = "d2fdf356570eb56b4d4614c3e285030a79f74b9f" }
 
 [workspace.lints.rust]
