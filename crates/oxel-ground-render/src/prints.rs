@@ -233,11 +233,17 @@ fn emit_blocks(
     }
 }
 
+struct HistoryMark {
+    origin: [u32; 2],
+    span: [[u8; 2]; CELLS_SIDE * CELLS_SIDE],
+}
+
 pub struct Prints {
     /// World the slots were read from.
     owner: u64,
     texture: Texture,
     veils: Texture,
+    changed_veils: Vec<HistoryMark>,
     /// The tiles in the two windows of shapes. Those of the wide one tell what the
     /// veils hold too.
     fine: Vec<Slot>,
@@ -291,6 +297,7 @@ impl Prints {
                 1,
                 TextureFormat::Rgba8Unorm,
             ),
+            changed_veils: Vec::new(),
             far: square(
                 "Distant tracks",
                 FAR_SPAN as usize * FAR_EDGE,
@@ -329,6 +336,21 @@ impl Prints {
         [&self.texture, &self.veils, &self.far].map(|t| t.create_view(&Default::default()))
     }
 
+    /// The spare span channel invalidates motion for this frame only.
+    fn clear_history_marks(&mut self, gpu: &Gpu) {
+        for HistoryMark { origin, span } in self.changed_veils.drain(..) {
+            let ends = span.map(|[low, high]| [low, high, 0, 0]);
+            write(
+                gpu,
+                &self.veils,
+                [0, 1],
+                origin,
+                [TILE_CELLS as u32; 2],
+                bytemuck::cast_slice(&ends),
+            );
+        }
+    }
+
     /// Bring the windows around `focus` up to date. Returns how far they reach
     /// from there, and how snow blurs what lies below it.
     pub fn update(&mut self, gpu: &Gpu, source: Option<&Imprints>, focus: Location) -> Vec4 {
@@ -338,6 +360,7 @@ impl Prints {
         if std::mem::replace(&mut self.owner, source.owner()) != source.owner() {
             self.invalidate();
         }
+        self.clear_history_marks(gpu);
         let middle = [0, 1].map(|a| (focus.cell[a] + TILE_CELLS / 2).div_euclid(TILE_CELLS));
         let now = Some((middle, source.revision()));
         if self.shows != now {
@@ -351,7 +374,7 @@ impl Prints {
             reach(WIDE_SPAN),
             reach(FAR_SPAN),
             Imprints::BLUR_BY_SNOW,
-            0.,
+            f32::from(u8::from(!self.changed_veils.is_empty())),
         )
     }
 
@@ -431,7 +454,9 @@ impl Prints {
             let origin = slot
                 .key
                 .map(|k| (k.rem_euclid(WIDE_SPAN) * TILE_CELLS) as u32);
-            let ends = span.map(|[low, high]| [low, high, 0, 0]);
+            // Include an erased print and the veil around a changing one.
+            self.changed_veils.push(HistoryMark { origin, span });
+            let ends = span.map(|[low, high]| [low, high, 255, 0]);
             for (layer, texels) in [(0, &veil), (1, &ends)] {
                 write(
                     gpu,

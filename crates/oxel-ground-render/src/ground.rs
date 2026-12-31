@@ -687,10 +687,19 @@ impl Ground {
             partial: partial_start..self.room.len() as u32,
         }
     }
-    /// Those that throw a shadow into a map of the sun.
-    pub fn shade(&mut self, pieces: &[Piece], sun: &Mat4) -> Seen {
+    /// Those that throw a shadow into a map of the sun, with the pieces that
+    /// carry deep prints separated so a fragment can write their true depth.
+    pub fn shade(&mut self, mesh: &Mesh, sun: &Mat4, deep: &[[i128; 2]]) -> [Seen; 2] {
         let view = View::of(sun);
-        self.pick(pieces, |_, p| view.shows(p, bent(p)), |p| p.quarters)
+        let seen = |p: &Piece| view.shows(p, bent(p));
+        let printed = |p: &Piece| mesh.lies_on(p, deep);
+        let plain = self.pick(&mesh.pieces, |_, p| seen(p) && !printed(p), |p| p.quarters);
+        let cut = if deep.is_empty() {
+            Seen(std::array::from_fn(|_| 0..0))
+        } else {
+            self.pick(&mesh.pieces, |_, p| seen(p) && printed(p), |p| p.quarters)
+        };
+        [plain, cut]
     }
     fn pick(
         &mut self,
@@ -749,7 +758,7 @@ impl Ground {
         out: &mut crate::Visibility,
         pieces: &[Piece],
         eye: [&Seen; 2],
-        shadows: &[Seen],
+        shadows: &[[Seen; 2]],
     ) {
         let mut all = crate::Amount::default();
         for p in pieces {
@@ -779,8 +788,10 @@ impl Ground {
         let mut main = amounts(eye[0]);
         main += amounts(eye[1]);
         record(&mut out.eye, main);
-        for shadow in shadows {
-            record(&mut out.shadow, amounts(shadow));
+        for [plain, cut] in shadows {
+            let mut total = amounts(plain);
+            total += amounts(cut);
+            record(&mut out.shadow, total);
         }
     }
     /// Hand what all passes see to the card.

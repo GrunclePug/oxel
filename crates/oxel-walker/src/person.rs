@@ -334,6 +334,9 @@ pub struct BootWater {
     /// Area projected across that flow, m², and water depth, m.
     pub area: f64,
     pub depth: f64,
+    /// How fast the water rises that a boot throws up as it comes in, m/s. It goes out as
+    /// steeply as it goes up, see [`Sole::spray`].
+    pub spray: f64,
     pub motion: BootMotion,
 }
 

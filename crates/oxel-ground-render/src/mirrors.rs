@@ -47,6 +47,7 @@ pub(crate) struct Mirrors {
 
 pub(crate) struct Draw<'a> {
     pub scene: &'a BindGroup,
+    pub terrain: &'a BindGroup,
     pub opaque: &'a Layer,
     pub resolved: &'a Layer,
     pub gbuf: &'a Gbuffer,
@@ -55,7 +56,12 @@ pub(crate) struct Draw<'a> {
 }
 
 impl Mirrors {
-    pub fn new(gpu: &Gpu, style: &Style, scene: &BindGroupLayout) -> Result<Self> {
+    pub fn new(
+        gpu: &Gpu,
+        style: &Style,
+        scene: &BindGroupLayout,
+        terrain: &BindGroupLayout,
+    ) -> Result<Self> {
         let unfilterable = TextureSampleType::Float { filterable: false };
         let tex = |binding, visibility, sample_type| BindGroupLayoutEntry {
             binding,
@@ -115,7 +121,7 @@ impl Mirrors {
                 .device
                 .create_pipeline_layout(&PipelineLayoutDescriptor {
                     label: Some("Glossy mirrors"),
-                    bind_group_layouts: &[Some(scene), Some(&trace_layout)],
+                    bind_group_layouts: &[Some(scene), Some(&trace_layout), None, Some(terrain)],
                     immediate_size: 0,
                 });
             let trace = Gpu::compute_pipeline(
@@ -258,6 +264,7 @@ impl Mirrors {
             p.set_pipeline(&self.trace_pipeline);
             p.set_bind_group(0, draw.scene, &[]);
             p.set_bind_group(1, &trace_group, &[]);
+            p.set_bind_group(3, draw.terrain, &[]);
             p.dispatch_workgroups(gx, gy, 1);
         }
         let apply_group = device.create_bind_group(&BindGroupDescriptor {
