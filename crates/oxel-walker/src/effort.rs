@@ -131,6 +131,38 @@ impl Effort {
     }
 }
 
+/// A held input travels with its requested pace. The host can miss
+/// both edges of a double press between successive pictures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(into = "u8", try_from = "u8")]
+pub enum Run {
+    #[default]
+    Walk,
+    Distance,
+    Sprint,
+}
+
+impl From<Run> for u8 {
+    fn from(mode: Run) -> Self {
+        match mode {
+            Run::Walk => 0,
+            Run::Distance => 1,
+            Run::Sprint => 2,
+        }
+    }
+}
+impl TryFrom<u8> for Run {
+    type Error = &'static str;
+    fn try_from(mode: u8) -> Result<Self, Self::Error> {
+        match mode {
+            0 => Ok(Self::Walk),
+            1 => Ok(Self::Distance),
+            2 => Ok(Self::Sprint),
+            _ => Err("unknown run mode"),
+        }
+    }
+}
+
 /// A critical speed describes the last minutes of an all-out test. It is
 /// not a speed that lasts all day. Long hard efforts gradually use up the
 /// ability to sustain that pace, even when the sprint reserve is untouched.
@@ -156,8 +188,20 @@ impl Exertion {
         self.held = held;
     }
 
-    pub(crate) fn paced(self) -> bool {
-        self.held && !self.sprint
+    pub(crate) fn mode(self) -> Run {
+        if !self.held {
+            Run::Walk
+        } else if self.sprint {
+            Run::Sprint
+        } else {
+            Run::Distance
+        }
+    }
+
+    pub(crate) fn request(&mut self, mode: Run) {
+        self.held = mode != Run::Walk;
+        self.sprint = mode == Run::Sprint;
+        self.pressed = None;
     }
 
     pub(crate) fn advance(&mut self, wind: Wind, e: &Effort, dt: f64) {

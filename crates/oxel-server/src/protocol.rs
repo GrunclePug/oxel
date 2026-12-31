@@ -8,6 +8,7 @@ use anyhow::{Result, ensure};
 use oxel_ground::{Location, systems::state};
 use oxel_net::transport::local::Link;
 use oxel_vehicle::Controls;
+pub use oxel_walker::effort::Run;
 use serde::{Deserialize, Serialize};
 use std::{
     net::{Ipv4Addr, SocketAddrV4},
@@ -94,7 +95,7 @@ pub struct Input {
     pub drive: Controls,
     pub look: [f64; 2],
     pub action: Option<Action>,
-    pub run: bool,
+    pub run: Run,
     pub crouch: bool,
     pub jump: bool,
     pub lift: i8,
@@ -468,4 +469,45 @@ fn large_compact_rejoin_crosses_page_boundaries() -> Result<()> {
         assert_eq!(*row, ([i as i128, 0], cell));
     }
     Ok(())
+}
+
+#[test]
+fn a_run_mode_occupies_one_checked_byte() {
+    let send = |run| {
+        let packet = state::encode(
+            *b"PLAY",
+            VERSION,
+            &Input {
+                run,
+                ..Input::default()
+            },
+        )
+        .unwrap();
+        state::payload(*b"PLAY", VERSION, &packet).unwrap().to_vec()
+    };
+    let walk = send(Run::Walk);
+    let sprint = send(Run::Sprint);
+    let diff: Vec<_> = walk
+        .iter()
+        .zip(sprint.iter())
+        .enumerate()
+        .filter(|(_, (x, y))| x != y)
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(walk.len(), sprint.len());
+    let [i] = diff.as_slice() else {
+        panic!("changed input positions {diff:?}")
+    };
+    for code in 0..=255 {
+        let mut bytes = walk.clone();
+        bytes[*i] = code;
+        let packet = state::envelope(*b"PLAY", VERSION, &bytes).unwrap();
+        let input = Input::parse(&packet);
+        match code {
+            0 => assert_eq!(input.unwrap().run, Run::Walk),
+            1 => assert_eq!(input.unwrap().run, Run::Distance),
+            2 => assert_eq!(input.unwrap().run, Run::Sprint),
+            _ => assert!(input.is_err(), "accepted pace {code}"),
+        }
+    }
 }

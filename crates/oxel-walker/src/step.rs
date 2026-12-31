@@ -330,6 +330,14 @@ impl Person {
         let speed = if self.intent.crouch || self.roof > 0.5 {
             effort::stroll_with(0.8 * want, self.way, &self.effort)
         } else if self.intent.run {
+            // Use the ground under this step, including the first one in or
+            // out of deep mud. Both peers still have the full stick here.
+            let fast = if self.run_mode() == effort::Run::Distance && !self.wades && !self.floating
+            {
+                fast * ((self.effort.critical() + 0.07) / self.build.run).min(1.)
+            } else {
+                fast
+            };
             let most = fast * want * if along < 0.5 { 0.5 } else { 1. };
             let runs = self
                 .wind_left

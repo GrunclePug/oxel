@@ -266,11 +266,7 @@ impl Craft for Walk {
             };
             return;
         }
-        let mut intent = self.hands.steer(helm, &self.who, wants, dt);
-        if intent.run && !intent.crouch {
-            intent.go = self.who.running_input(intent.go);
-        }
-        self.who.intent = intent;
+        self.who.intent = self.hands.steer(helm, &self.who, wants, dt);
     }
     fn act(&mut self, world: &mut Domain, dt: f64) {
         if let Some(worker) = self.attending {

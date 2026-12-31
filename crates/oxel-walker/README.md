@@ -82,9 +82,11 @@ in the same material frame.
 In the lab, hold **Shift** for a distance run. Press twice and keep holding
 to sprint. The same gesture works with the run button on a pad. A shorter
 stick deflection asks for a slower pace. `Person::run_button` reads
-presses between samples. `running_input` expresses the resulting pace as
-a fraction of top speed for both local input and the server. Trials can
-set `intent` directly to ask for a given fraction of top speed.
+presses between samples. The client sends the unscaled stick and the
+requested `Run` mode (0 walk, 1 distance, 2 sprint). Each side applies
+that pace after sampling the ground for the step. Wading needs the full
+stick from the first step in mud. Trials can set `intent` directly to
+ask for a given fraction of top speed.
 
 | Effort on level ground | Reference | Default in boots |
 | --- | --- | --- |

@@ -628,17 +628,17 @@ impl Person {
         self.exertion.button(held, tapped, self.idle);
     }
 
-    /// Express a player's stick or keys as a fraction of top speed, also
-    /// for the server. The second press asks for the full sprint. Swimming
-    /// and wading have their own speed limits.
-    pub fn running_input(&self, stick: [f64; 2]) -> [f64; 2] {
-        if !self.exertion.paced() || self.wades || self.floating {
-            return stick;
-        }
-        let pace = ((self.effort.critical() + 0.07) / self.build.run).min(1.);
-        let size = stick[0].hypot(stick[1]).max(1.);
-        stick.map(|x| x * (pace / size))
+    /// The requested pace can be sent even if a short release of Shift was missed.
+    pub fn run_mode(&self) -> crate::effort::Run {
+        self.exertion.mode()
     }
+
+    /// Accept the pace already chosen by a remote player.
+    pub fn request_run(&mut self, mode: crate::effort::Run) {
+        self.exertion.request(mode);
+        self.intent.run = mode != crate::effort::Run::Walk;
+    }
+
     /// 1 fresh, 0 spent. Limited by both the short burst and lasting fatigue.
     pub fn stamina(&self) -> f64 {
         1. - self.exertion.fatigue(self.wind_left)
