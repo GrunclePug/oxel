@@ -770,8 +770,7 @@ fn quay(level: impl Fn(f64) -> f64 + Send + Sync + 'static) -> (Domain, Bodies, 
         Pose::at(Location::new(0., -0.315, 0.)),
         true,
     );
-    // Somebody bumped into it.
-    bodies.push(&mut pool, block, Location::ZERO, [1., 0., 0.]);
+    // Nobody bumps into it. It has its place in the water all the same.
     for _ in 0..3 {
         pool.step_empty(TICK, Location::ZERO);
     }
@@ -840,6 +839,54 @@ fn a_film_behind_a_wall_does_not_draw_the_lake_up() {
         off[0],
         off[1]
     );
+}
+
+/// The lake rises after the block has come, by water from elsewhere. When the block goes, no
+/// more comes back than had to make room for it.
+#[test]
+fn a_block_gives_back_no_more_than_it_took() {
+    let (mut pool, bodies, block) = quay(|x| if x < -2.8 { 0.4 } else { 0. });
+    for _ in 0..60 * 20 {
+        pool.step_empty(TICK, Location::ZERO);
+    }
+    let took = -pool.diagnostics().edit_water_m3;
+    let risen = spilt(&pool).1;
+    assert!(risen > 0.1, "the lake stands at {risen} m");
+    assert!(bodies.put_away(&mut pool, block));
+    let left = -pool.diagnostics().edit_water_m3;
+    assert!(
+        took > 1.5 && left > -1e-9,
+        "took {took} m³, {left} m³ of it are gone"
+    );
+    assert!(left < 0.05 * took, "{left} m³ of {took} m³ never came back");
+}
+
+/// Something ran into a block of the quay. It is awake for that, but it stands as firm as
+/// before, so the world may still put it away.
+#[test]
+fn a_block_that_somebody_ran_into_still_rests() {
+    let (mut pool, bodies, block) = quay(|_| 0.);
+    let took = pool.diagnostics().edit_water_m3;
+    bodies.push(&mut pool, block, Location::ZERO, [5e4, 0., 0.]);
+    let mut off = 0_f64;
+    for _ in 0..60 {
+        pool.step_empty(TICK, Location::ZERO);
+        assert!(bodies.rests(&pool, block));
+        off = off.max(spilt(&pool).1.abs());
+    }
+    assert!(off < 1e-3, "the lake at the wall went {off} m");
+    let more = pool.diagnostics().edit_water_m3 - took;
+    assert!(more.abs() < 1e-6, "{more} m³ went again");
+}
+
+/// Somebody leads a block and holds it still. It is no wall of the quay, and can go again.
+#[test]
+fn a_block_that_is_led_is_no_wall() {
+    let (mut pool, bodies, block) = quay(|_| 0.);
+    assert!(bodies.rests(&pool, block));
+    assert!(bodies.lead(&mut pool, block, Some([[0.; 3]; 2])));
+    pool.step_empty(TICK, Location::ZERO);
+    assert!(!bodies.rests(&pool, block));
 }
 
 /// A world keeps bodies only where somebody is. The lake fell into the hole that one left,

@@ -559,7 +559,7 @@ impl Fluid {
                 // What stands there for good is a step up to its top, however high the
                 // water around it is, and nobody asks how that pushes it.
                 let top = if e.displacement > 0. && t.level == 0 {
-                    built.get(&t.point(i).cell).copied()
+                    built.get(&t.point(i).cell).map(|b| b.top)
                 } else {
                     None
                 };

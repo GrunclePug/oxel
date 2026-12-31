@@ -385,7 +385,7 @@ pub(super) fn encode(base: &Original, saved: &Tile) -> io::Result<Bands> {
     }
     let header = far::Header::measure(base.bed(), archive);
     saved.page.get_or_init(|| header.sample(archive));
-    bands.insert(far::BAND, postcard::to_allocvec(&header).map_err(invalid)?);
+    header.insert(&mut bands)?;
     Ok(bands)
 }
 

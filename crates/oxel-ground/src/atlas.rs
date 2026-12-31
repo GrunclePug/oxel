@@ -1202,8 +1202,8 @@ pub struct Atlas {
     pub(crate) holders: Vec<crate::pressure::Holder>,
     /// Water that bodies of other crates hold back.
     pub floats: crate::pressure::Floats,
-    /// Top of what stands in the water for good, m, by cell. See [`crate::Land::build`].
-    pub built: KeyMap<f64>,
+    /// What stands in the water for good, by cell. See [`crate::Land::build`].
+    pub built: KeyMap<crate::around::Built>,
     /// Display-only fine prints. Never read by the simulation.
     pub imprints: crate::imprint::Imprints,
     /// Finer cells over some of the tiles at full resolution, see [`leaf`].
@@ -2329,10 +2329,7 @@ impl Atlas {
             }
         }
         #[cfg(feature = "store")]
-        {
-            self.retry_returns();
-            self.finish_floating();
-        }
+        self.retry_returns();
     }
 }
 

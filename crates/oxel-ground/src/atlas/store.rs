@@ -1724,7 +1724,14 @@ impl crate::Domain {
                         .map(|(_, v)| v)
                 }) {
                     found.push((i, tile.clone(), None));
-                } else if t.level == 0 || fine_site {
+                } else if t.level == 0
+                    || fine_site
+                    // A wall or a boat stood in the water there. An older record does not
+                    // say how much of it that displaced, and a trough beside a quay would
+                    // run over the yard behind.
+                    || (store.far.get(t.key).and_then(|page| page.get()))
+                        .is_some_and(|far| far.stands)
+                {
                     to_read.push((i, t.key));
                 } else {
                     deferred.push((i, t.key, t.level));

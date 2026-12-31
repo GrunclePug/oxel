@@ -258,6 +258,8 @@ fn capture(bodies: &Bodies, world: &Domain, slot: Slot) -> io::Result<Loose> {
         foot,
         given,
         led,
+        // Always led too.
+        fixed: _,
         fall,
         over,
         swim,

@@ -105,6 +105,10 @@ pub(crate) struct Bubble {
     pub waves: bool,
     /// Sleepers that came from another bubble and do not listen here yet.
     strangers: Vec<Slot>,
+    /// Those that stand for good and have no place in the water yet, see [`moor`](Self::moor),
+    /// with the tiles that they wait for in full detail.
+    unmoored: Vec<Slot>,
+    awaited: Vec<Key>,
     /// What broke off in this tick.
     pub born: Vec<Born>,
 }
@@ -150,6 +154,8 @@ impl Bubble {
             stirred: false,
             waves: false,
             strangers: vec![],
+            unmoored: vec![],
+            awaited: vec![],
             born: vec![],
         }
     }
@@ -272,6 +278,9 @@ impl Bubble {
         if asleep {
             self.strangers.push(slot);
         }
+        if entry.fixed && entry.swim.holds.is_empty() {
+            self.unmoored.push(slot);
+        }
     }
     /// The body itself, in the engine alone.
     pub fn embody(&mut self, slot: Slot, entry: &mut Entry, state: &Body, asleep: bool) {
@@ -335,6 +344,7 @@ impl Bubble {
         self.basin.give(&entry.swim.holds);
         self.members.retain(|m| *m != slot);
         self.strangers.retain(|m| *m != slot);
+        self.unmoored.retain(|m| *m != slot);
         self.forget(slot);
     }
     pub fn wake(&mut self) {
@@ -398,6 +408,7 @@ impl Bubble {
             tiles.push(self.origin.translated([x, 0., z]).cell.map(|c| c >> 4));
         }
         tiles.extend_from_slice(&self.basin.afar);
+        tiles.extend_from_slice(&self.awaited);
         // Wider cells know nothing of what a sleeper displaces, and the water would
         // fall into the hole.
         if self.wet_sleepers > 0 {
@@ -528,6 +539,7 @@ impl Bubble {
         }
         self.waves = false;
         self.stirred = false;
+        self.moor(entries, out, dt);
         let mut awake: Vec<Slot> = std::mem::take(&mut self.awake);
         awake.clear();
         awake.extend(
@@ -1642,6 +1654,76 @@ impl Bubble {
                 watch.sleepers.push(slot);
             }
         }
+    }
+    /// What stands there for good takes its place in the water as soon as there is some. It
+    /// sleeps from the start, so nothing else would ever ask for it, and the lake would run
+    /// through a quay until somebody bumps into that.
+    fn moor(&mut self, entries: &mut Entries, out: &mut Outside, dt: f64) {
+        self.awaited.clear();
+        let mut left = std::mem::take(&mut self.unmoored);
+        let mut begun = false;
+        left.retain(|&slot| {
+            let entry = entries.get_mut(slot).expect("every member has an entry");
+            if !entry.fixed {
+                return false;
+            }
+            let body = &self.world.bodies[entry.handle];
+            let Some(all) = self.body_aabb(body) else {
+                return true;
+            };
+            let edge = 0.2;
+            let ends = [
+                [all.mins.x - edge, all.mins.z - edge],
+                [all.maxs.x + edge, all.maxs.z + edge],
+            ];
+            let tiles = floor::tiles(self.origin, ends[0], ends[1]);
+            let (mut wet, mut waits) = (false, false);
+            let first = self.awaited.len();
+            for tile in tiles {
+                wet |= out.land.wet(tile);
+                // Wider cells and previews do not know which of their water is in its place.
+                waits |= out.land.wet_afar(tile) || out.land.previews(tile);
+                self.awaited.push(tile);
+            }
+            if waits {
+                return true;
+            }
+            self.awaited.truncate(first);
+            // Once it is known to stand dry, the water has to rise to one of its corners.
+            let low = all.mins.y + self.origin.local[1];
+            let rises = |[x, z]: [f64; 2]| {
+                let cell = place([x, all.mins.y, z], self.origin).cell;
+                flood(out.land, cell, out.motion.water_film).is_some_and(|level| level > low)
+            };
+            if !wet || entry.swim.known() && !spots(all.mins, all.maxs).into_iter().any(rises) {
+                return true;
+            }
+            if !std::mem::replace(&mut begun, true) {
+                self.basin.motion = *out.motion;
+                let all = self.members.iter();
+                let all = all.map(|m| &entries.get(*m).expect("every member has an entry").swim);
+                self.basin.begin(all, out.waves);
+            }
+            let entry = entries.get_mut(slot).expect("every member has an entry");
+            let now = Motion::of(body);
+            let raft = self.basin.enter(
+                out.land,
+                self.origin,
+                (&entry.solid, entry.frame),
+                &entry.cuts,
+                &mut entry.swim,
+                (now, Some(all)),
+                dt,
+            );
+            if let Some(mut raft) = raft {
+                raft.displace(&mut self.basin, now);
+                raft.rest(&mut entry.swim);
+            }
+            entry.swim.met();
+            self.stirred |= !entry.swim.holds.is_empty();
+            entry.swim.holds.is_empty()
+        });
+        self.unmoored = left;
     }
     /// Wake those whose ground or water has changed.
     fn listen(&mut self, entries: &mut Entries, land: &Land, m: &crate::tuning::Motion) {

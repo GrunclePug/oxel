@@ -46,6 +46,9 @@ pub(crate) struct Entry {
     pub given: Six,
     /// The speed that it has whatever pushes it.
     pub led: Option<Six>,
+    /// Whether it stands there for good, like the wall of a quay, until somebody leads it or
+    /// lets it go. One that is led and only stops is no such thing.
+    pub fixed: bool,
     /// Gravity where it is, m/s².
     pub fall: Vec3,
     /// Seconds of its last tick, 0 if it slept.
@@ -94,6 +97,7 @@ impl Entry {
             foot: Footing::default(),
             given: [0.; 6],
             led: None,
+            fixed: false,
             fall: [0.; 3],
             cuts: OnceLock::new(),
             swim: Swim::default(),
@@ -135,7 +139,7 @@ impl Entry {
         self.solid.wet = was.solid.wet;
         self.bubble = was.bubble;
         self.handle = was.handle;
-        self.led = was.led;
+        (self.led, self.fixed) = (was.led, was.fixed);
         self.fall = was.fall;
         self.over = was.over;
         self.frail = was.frail;
@@ -306,7 +310,7 @@ impl Yard {
         entry.foot.sunk = self.motion.init_sink;
         entry.foot.grip = self.motion.init_grip;
         entry.frail = frail.map(Box::new);
-        entry.led = fixed.then_some([0.; 6]);
+        (entry.led, entry.fixed) = (fixed.then_some([0.; 6]), fixed);
         entry.lain = asleep && !fixed && entry.frail.is_none();
         let com = entry.com();
         self.entries.put(slot, entry);
@@ -688,8 +692,9 @@ impl Yard {
         let Some(entry) = self.entries.get_mut(slot) else {
             return false;
         };
-        entry.led = twist;
+        (entry.led, entry.fixed) = (twist, false);
         entry.tops = OnceLock::new();
+        self.stirred |= !entry.swim.holds.is_empty();
         let world = &mut self
             .bubbles
             .get_mut(&entry.bubble)
@@ -751,10 +756,12 @@ impl Yard {
     pub fn slots(&self) -> impl Iterator<Item = Slot> {
         self.entries.iter().map(|e| e.0)
     }
+    /// Whether it sleeps, or stands there for good. The engine may keep such a one awake
+    /// among others that move, but nothing moves it.
     pub fn rests(&self, slot: Slot) -> bool {
-        self.entries
-            .get(slot)
-            .is_some_and(|e| self.bubbles[&e.bubble].world.bodies[e.handle].is_sleeping())
+        self.entries.get(slot).is_some_and(|e| {
+            e.fixed || self.bubbles[&e.bubble].world.bodies[e.handle].is_sleeping()
+        })
     }
     pub fn awake(&self) -> usize {
         self.entries
@@ -1054,7 +1061,7 @@ pub(crate) fn system(
             let mut tops: Vec<_> = yard
                 .entries
                 .iter()
-                .filter(|(_, e)| e.led == Some([0.; 6]) && !e.swim.holds.is_empty())
+                .filter(|(_, e)| e.fixed && !e.swim.holds.is_empty())
                 .flat_map(|(_, e)| yard.bubbles[&e.bubble].tops(e, &land))
                 .copied()
                 .collect();

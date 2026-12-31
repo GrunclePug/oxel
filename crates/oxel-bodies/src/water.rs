@@ -43,6 +43,14 @@ pub(crate) struct Swim {
     known: bool,
 }
 impl Swim {
+    /// Whether the water around it knows that it is there.
+    pub fn known(&self) -> bool {
+        self.known
+    }
+    /// From here on water has to come to it, and nobody makes room for it any more.
+    pub fn met(&mut self) {
+        self.known = true;
+    }
     /// Of a body that has another form now and displaces nothing yet.
     pub fn anew(&self) -> Self {
         Self {
