@@ -1755,11 +1755,15 @@ fn silted(was: &[f64; 4], now: &[f64; 4]) -> f64 {
     moved / (DIAMETER_M + was.iter().sum::<f64>()).min(0.05)
 }
 
-/// Films keep their tiles busy until they are as thin as this, m. Under a sky that is a
-/// thousandth of a millimetre, which dries up in seconds. On bare rock nothing soaks in,
-/// and thinner ones ran on over the land for ever, a cell with each tick.
+/// A submicron residue stays in the water inventory. Outside an enclosed
+/// test bed it no longer needs a fine hydraulic stencil to move runoff.
+/// New melt and discharges still get their receiving faces.
 fn least_film(map: &Atlas) -> f64 {
-    if map.under_sky { 1e-6 } else { 0. }
+    if map.under_sky || map.site.walls().is_none() {
+        1e-6
+    } else {
+        0.
+    }
 }
 
 /// Local sources act on the connected stocks in this column only.
