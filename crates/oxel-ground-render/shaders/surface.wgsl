@@ -603,13 +603,13 @@ struct PrintedGbuf {
 }
 /// Reserve space in front of the bed for stones and raised print rims. Changing only
 /// clip Z keeps the same projected triangles, interpolated points and material derivatives.
-/// A 34 mm scan reaches at most 16 mm above the mean; at the 5x slant limit, 10 cm covers
-/// grains plus 15 cm for raised print rims independent of `ground_height_of_lumps`.
+/// The projection of a height along a grazing ray can be up to 6.3 times
+/// as long. Allow for the 64 mm print range and the crests of the scans.
 fn relief_front(s:Land)->Land {
     var v=s;
     let w=s.clip.w;
     if w<=0. { return v; }
-    let span=0.1*frame.picture.ground_height_of_lumps+0.15;
+    let span=0.16*frame.picture.ground_height_of_lumps+0.41;
     let z=s.clip.z;
     v.clip.z=max(z,min(w,z*w/max(max(z,1e-4),w-span)));
     return v;
