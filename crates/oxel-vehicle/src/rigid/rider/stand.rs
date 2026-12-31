@@ -27,11 +27,14 @@ impl Vehicle {
 
     /// The rider can let go once stopped, tipping onto the locked stand. A bike lying
     /// on the frame cannot be parked on its stand, nor one that has stopped on a bank too
-    /// steep for it: that one falls when they step off.
+    /// steep for it: that one falls when they step off. A stand that they have begun to fold
+    /// is still out for an instant, and nobody stops it once they are gone.
     pub fn can_dismount(&self) -> bool {
-        self.stance
-            .as_deref()
-            .is_none_or(|s| s.stand.out == 1. && self.creeps() < 0.08 && s.over_stand(self.lean()))
+        let stands = |s: &Stance| {
+            let stays = s.stand.down && s.stand.out == 1.;
+            stays && self.creeps() < 0.08 && s.over_stand(self.lean())
+        };
+        self.stance.as_deref().is_none_or(stands)
             || self.fallen
             || (!self.is_level() && (self.chassis_grounded || self.speed() < 0.08))
     }

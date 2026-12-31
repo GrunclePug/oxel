@@ -803,6 +803,47 @@ fn a_bike_that_was_parked_rests_on_its_stand_across_a_slope() {
     }
 }
 
+/// Somebody gets on a parked bike and off again before the stand has begun to move. It folded
+/// under the empty bike, which fell on them.
+#[test]
+fn whoever_gets_off_at_once_leaves_the_stand_down() {
+    for hz in RATES {
+        let dt = 1. / f64::from(hz);
+        for rides in [0, 1, hz / 10, hz / 2] {
+            let mut road = Plain::default();
+            let mut bike = Vehicle::new(fleet::motorcycle()).put(0., 0., 0., &road);
+            bike.rest_on_stand();
+            for _ in 0..rides {
+                bike.side_stand(false);
+                bike.step(dt, brake(), &mut road);
+            }
+            bike.side_stand(false);
+            assert!(!bike.can_dismount(), "{hz} Hz, {rides}: the stand folds");
+            let mut waits = 0;
+            while !bike.can_dismount() {
+                bike.side_stand(true);
+                bike.step(dt, brake(), &mut road);
+                waits += 1;
+                assert!(waits < 2 * hz, "{hz} Hz, {rides}: cannot get off");
+            }
+            bike.release_rider();
+            let empty = Controls {
+                engine_off: true,
+                ..brake()
+            };
+            for _ in 0..hz * 3 {
+                bike.step(dt, empty, &mut road);
+            }
+            assert!(
+                !bike.fallen && bike.stand_load() > 100.,
+                "{hz} Hz, {rides}: lean {:?}, {} N on the stand",
+                bike.lean(),
+                bike.stand_load()
+            );
+        }
+    }
+}
+
 /// Whoever parks leaves it in gear. That holds the rear wheel, and no hand is on the lever of
 /// the front one.
 #[test]
