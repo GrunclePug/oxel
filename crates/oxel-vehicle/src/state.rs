@@ -6,7 +6,10 @@ use crate::{
 };
 use oxel_systems::state::{self, invalid};
 use serde::{Deserialize, Deserializer};
-use std::{io, sync::LazyLock};
+use std::{
+    io,
+    sync::{Arc, LazyLock},
+};
 
 const VERSION: u16 = 9;
 const WITH_RIDER: u16 = 10;
@@ -92,6 +95,14 @@ pub fn decode(bytes: &[u8]) -> io::Result<(Vehicle, Parking)> {
             let (v, p, s) = state::decode(*b"RIGS", WITH_RIDER, bytes)?;
             (v, p, Some(s))
         };
+    // Not in the row, see `Mount::drags`.
+    if let Some(own) = fleet::all().into_iter().find(|b| b.name == v.build.name) {
+        let mounts = &mut Arc::make_mut(&mut v.build).mounts;
+        for ((mount, w), own) in mounts.iter_mut().zip(&mut v.wheels).zip(&own.mounts) {
+            mount.drags = own.drags;
+            w.mount.drags = own.drags;
+        }
+    }
     check(&v)?;
     v.moulds = v.build.mounts.iter().map(|m| Mould::of(&m.tyre)).collect();
     v.stance = mounted;
@@ -154,6 +165,50 @@ mod tests {
             assert_eq!(v.position, w.position);
             assert_eq!(v.orientation, w.orientation);
             assert_eq!(v.feels.soles, w.feels.soles);
+        }
+        Ok(())
+    }
+
+    /// Rows that commit 6f62e4c07 wrote, before `Mount::drags`. A test that writes its old row
+    /// with the structs of today passes whatever became of them, and one parked pickup that
+    /// does not open keeps a host from starting its world.
+    #[test]
+    fn rigs_that_an_older_build_saved_still_open() -> io::Result<()> {
+        let rows: [(&str, &[u8]); 2] = [
+            (
+                "Pickup",
+                include_bytes!("../data/rigs/pickup-6f62e4c07.bin"),
+            ),
+            (
+                "Motorcycle",
+                include_bytes!("../data/rigs/motorcycle-6f62e4c07.bin"),
+            ),
+        ];
+        for ((what, row), own) in rows.into_iter().zip([fleet::pickup(), fleet::motorcycle()]) {
+            let (mut v, park) = decode(row)?;
+            assert_eq!(v.build.name, own.name, "{what}");
+            assert_eq!(v.build.mounts, own.mounts, "{what}");
+            let at = v.position;
+            for _ in 0..60 {
+                v.step(
+                    1. / 60.,
+                    crate::Controls {
+                        brake: true,
+                        ..Default::default()
+                    },
+                    &mut Roadside,
+                );
+            }
+            assert!(
+                v.is_sound() && (v.position[1] - at[1]).abs() < 0.1,
+                "{what}: {:?}",
+                v.position
+            );
+            assert_eq!(
+                decode(&encode(&v, &park)?)?.0.wheels[0].mount,
+                own.mounts[0],
+                "{what}"
+            );
         }
         Ok(())
     }
