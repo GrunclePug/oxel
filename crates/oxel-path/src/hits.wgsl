@@ -10,7 +10,7 @@ fn actor(hit:RayIntersection,p:vec3f, incoming:vec3f)->Surface {
     }
     let at=record_at(hit);
     let face=face_material(hit,at);
-    let tint=face.colour*page_at(hit,at).rgb;
+    let tint=painted(hit,at);
     // The visible material also knows instance paint, grime and snow.
     return Surface(face.n,visible_surface(p,incoming,Surface(face.n,tint)).colour);
 }

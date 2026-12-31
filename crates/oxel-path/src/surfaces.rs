@@ -51,7 +51,12 @@ struct Ranges {
 impl Ranges {
     fn reserve(&mut self, faces: u32, tags: u32) -> Option<Arc<Span>> {
         let count = faces
-            .checked_mul(if tags & (CUTOUT | TILED) != 0 { 5 } else { 2 })?
+            .checked_mul(match tags {
+                // As record_words in words.wgsl counts them.
+                tags if tags & TILED != 0 => 10,
+                tags if tags & CUTOUT != 0 => 5,
+                _ => 2,
+            })?
             .div_ceil(8)
             .max(1);
         let mut free = self.free.lock().expect("material ranges");
@@ -211,7 +216,7 @@ mod tests {
         assert_eq!(b.key(), BOTH | 12);
         drop((a2, b));
         assert_eq!(atlas.reserve(26, 0).unwrap().key(), 2);
-        assert_eq!(atlas.reserve(11, TILED).unwrap().key(), TILED | 2);
+        assert_eq!(atlas.reserve(5, TILED).unwrap().key(), TILED | 2);
         assert!(atlas.reserve(u32::MAX, CUTOUT).is_none());
     }
 }
