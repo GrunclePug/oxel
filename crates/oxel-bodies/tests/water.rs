@@ -627,3 +627,124 @@ fn dry_sleepers_ignore_distant_swells_and_wake_for_flood_or_drain() {
         basin.sample(at).water
     );
 }
+
+/// A resting body whose centre of mass sits over a dry tile while its submerged end displaces
+/// calm water across the tile boundary must stay asleep, and still wake when that wet tile drains.
+#[test]
+fn wet_sleeper_with_dry_com_across_tile_boundary_stays_asleep_until_pool_drains() {
+    // Tile boundary along X is at 16 * 9/64 = 2.25 m; Z in [0.3, 1.9] stays inside tile z = 0.
+    // Tile [0, 0] (x in [0.9, 2.25)) holds calm water at y = 0.25 m; tile [1, 0] (x >= 2.25) is
+    // dry rock at y = 0.30 m. An excavatable dam at x in [0.5, 0.9] holds the pool above a -2 m drain.
+    let shore = |[x, _]: [f64; 2]| {
+        if x < 0.5 {
+            Column {
+                height: -2.0,
+                hardness: 1.,
+                joints: 0.,
+                ..Column::default()
+            }
+        } else if x < 0.9 {
+            Column {
+                height: 0.5,
+                hardness: 0.05,
+                joints: 0.,
+                ..Column::default()
+            }
+        } else if x < 2.25 {
+            Column {
+                height: 0.0,
+                hardness: 1.,
+                joints: 0.,
+                water_level: Some(0.25),
+                ..Column::default()
+            }
+        } else {
+            Column {
+                height: 0.30,
+                hardness: 1.,
+                joints: 0.,
+                ..Column::default()
+            }
+        }
+    };
+    let mut world = Domain::new_box(shore, [[-0.5, 0.3], [3.6, 1.9]]);
+    let bodies = Bodies::join(&mut world);
+    // Heavy main block resting on the dry shelf (x >= 2.37) with a lighter submerged leg
+    // extending into the wet pool (x in [1.67, 2.07]) so combined CoM sits inside dry tile [1, 0].
+    let shelf_block = Part::new(Shape::cuboid([0.35, 0.2, 0.35]), 2400.).at([0.45, 0.2, 0.]);
+    let wet_leg = Part::new(Shape::cuboid([0.20, 0.2, 0.35]), 400.).at([-0.40, -0.05, 0.]);
+    let straddler = Solid::of([shelf_block, wet_leg]).rubbing(0.8);
+    // Pose::at positions the solid origin (not CoM): placing it at (2.27, 0.307, 1.1) puts
+    // shelf_block on x in [2.37, 3.07] (y_bot = 0.307), wet_leg in x in [1.67, 2.07]
+    // (y in [0.057, 0.457]), and CoM at x ~= 2.65 m inside dry tile [1, 0].
+    let one = bodies.add(
+        &mut world,
+        straddler,
+        Pose::at(Location::new(2.27, 0.301, 1.1)),
+    );
+    let focus = Location::new(2.25, 0., 1.1);
+    // Let the initial placement splash dampen out before checking calm sleep persistence.
+    for _ in 0..180 {
+        world.step_empty(TICK, focus);
+    }
+    for _ in 0..60 * 5 {
+        world.step_empty(TICK, focus);
+        if bodies.rests(&world, one) {
+            break;
+        }
+    }
+    assert!(
+        bodies.rests(&world, one),
+        "straddling body did not settle to sleep"
+    );
+    let com = bodies.state(&world, one).unwrap().at;
+    let leg_probe = Location::new(1.87, 0., 1.1);
+    assert!(
+        com.relative_to(Location::ZERO)[0] > 2.35 && world.sample(com).water == 0.,
+        "expected CoM on dry tile 1, got com={:?} water={}",
+        com.relative_to(Location::ZERO),
+        world.sample(com).water
+    );
+    assert!(
+        world.sample(leg_probe).water > 0.15,
+        "expected wet pool under submerged end, got water={}",
+        world.sample(leg_probe).water
+    );
+
+    // Calm water: sleeper must stay asleep across ticks (must not wake on dry CoM tile).
+    for tick in 0..60 {
+        world.step_empty(TICK, focus);
+        assert!(
+            bodies.rests(&world, one),
+            "wet sleeper with dry CoM woke on calm tick {tick}"
+        );
+    }
+
+    // Drain tile [0, 0] completely: sleeper must wake once its displaced water drains away.
+    let dig = Brush {
+        tool: Tool::Excavate,
+        radius: 1.2,
+        strength: 1.,
+        ..Brush::default()
+    };
+    let mut woke = false;
+    for _ in 0..60 {
+        world.brush(Location::new(0.7, 0., 1.1), dig, 0.25);
+        world.step_empty(TICK, focus);
+        if !bodies.rests(&world, one) {
+            woke = true;
+        }
+    }
+    for _ in 0..300 {
+        world.step_empty(TICK, focus);
+        if !bodies.rests(&world, one) {
+            woke = true;
+            break;
+        }
+    }
+    assert!(
+        woke,
+        "draining the wet tile holding the submerged end must wake the sleeper (water={})",
+        world.sample(leg_probe).water
+    );
+}

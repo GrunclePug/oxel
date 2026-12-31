@@ -419,6 +419,14 @@ impl Held {
         let within = |v: f64, k: usize| v > self.low[k] && v < self.high[k];
         within(own[0], 0) && within(own[2], 1) && self.rise(ground) < self.wall
     }
+    /// Whether the seat covers every possible contact between a body in `low..=high`
+    /// and a heightfield triangle with vertices `tri`.
+    pub fn covers_triangle(&self, low: Vec3, high: Vec3, tri: [Vec3; 3]) -> bool {
+        let inside = [0, 1]
+            .iter()
+            .all(|&k| low[2 * k] > self.low[k] && high[2 * k] < self.high[k]);
+        inside && tri.into_iter().all(|v| self.rise(v) < self.wall)
+    }
     fn rise(&self, at: Vec3) -> f64 {
         dot(sub(at, self.at), self.up)
     }
