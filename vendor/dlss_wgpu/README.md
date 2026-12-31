@@ -1,5 +1,11 @@
 # dlss_wgpu - Deep Learning Super Sampling for wgpu
 
+This copy is version 6.0.0 from crates.io with three changes for this repository:
+
+* A feature waits for the GPU through wgpu before it goes, not by a `vkDeviceWaitIdle` that other threads know nothing about.
+* Releasing a feature takes the lock of the SDK.
+* `new` lets go of that lock before it submits its commands.
+
 A wrapper for using [DLSS](https://www.nvidia.com/en-us/geforce/technologies/dlss) with [wgpu](https://github.com/gfx-rs/wgpu) when targeting Vulkan.
 
 ## Version Chart
@@ -51,13 +57,3 @@ The development version of the DLSS SDK comes with an in-app overlay to help deb
 Due to a bug in DLSS, you should [expect to see Vulkan validation errors](https://forums.developer.nvidia.com/t/validation-errors-using-dlss-vulkan-sdk-due-to-vkcmdclearcolorimage/326493).
 
 These errors are safe to ignore.
-
-## Contributing
-
-You can run cargo commands without polluting your local environment by running:
-
-```sh
-docker run -v `pwd`:/src $(docker build -q .) cargo clippy
-```
-
-You must comply with the DLSS license to run this command.

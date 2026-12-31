@@ -16,7 +16,7 @@ Configurations that players saved keep loading: a parameter that changes its pat
 
 ### DLSS Ray Reconstruction
 
-On a supported NVIDIA RTX card, the optional `dlss` build can reconstruct ray-traced lighting and bring the image back to the window size. The HUD and menus stay at window resolution. For a local Vulkan build, install Clang, the Vulkan SDK and the [NVIDIA DLSS SDK 310.9.1](https://github.com/NVIDIA/DLSS/tree/v310.9.1) with its binary files. Set `VULKAN_SDK` and `DLSS_SDK` to their absolute roots. Leave `DLSS_SDK` set when starting the game so it can find both release libraries.
+On a supported NVIDIA RTX card, the optional `dlss` build can reconstruct ray-traced lighting and bring the image back to the window size. The HUD and menus stay at window resolution. For a local Vulkan build, install Clang, the Vulkan SDK and the [NVIDIA DLSS SDK 310.9.1](https://github.com/NVIDIA/DLSS/tree/v310.9.1) with its binary files. Set `VULKAN_SDK` and `DLSS_SDK` to their absolute roots. Leave `DLSS_SDK` set when starting the game so it can find both release libraries. When such a build starts on a supported card, NVIDIA's library looks online for newer versions of itself.
 
 ```sh
 cargo run --profile play --locked -p oxel-lab --features dlss -- --map lake --site slip --rays
