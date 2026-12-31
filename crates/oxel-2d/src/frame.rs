@@ -243,13 +243,15 @@ impl<'a> Frame<'a> {
                 let open = |dx, dy| bare(pos.offset(dx, dy));
                 let solid = set.get(cell.front).shape == Shape::Solid;
                 let hidden = solid && !(open(0, -1) || open(1, 0) || open(0, 1) || open(-1, 0));
-                if cell.back != Kind::AIR
-                    && !hidden
-                    && let Some(region) = self.art.tile_region(cell.back, pos, |_, _| false)
-                {
-                    self.tile(pos, region, [WALL, WALL, WALL, 1.0], 1.0);
+                if cell.back != Kind::AIR && !hidden {
+                    let wall = (cell.back, Kind::AIR);
+                    let regions = self.art.tile_regions(wall, pos, |_, _| false);
+                    for region in regions.into_iter().flatten() {
+                        self.tile(pos, region, [WALL, WALL, WALL, 1.0], 1.0);
+                    }
                 }
-                if let Some(region) = self.art.tile_region(cell.front, pos, open) {
+                let regions = self.art.tile_regions((cell.front, cell.back), pos, open);
+                for region in regions.into_iter().flatten() {
                     self.tile(pos, region, [1.0; 4], 1.0);
                 }
             }
@@ -267,7 +269,9 @@ impl<'a> Frame<'a> {
         tint: [f32; 4],
     ) {
         let open = |dx, dy| !grid.solid(set, pos.offset(dx, dy));
-        if let Some(region) = self.art.tile_region(kind, pos, open) {
+        let back = grid.get(pos).map_or(Kind::AIR, |cell| cell.back);
+        let regions = self.art.tile_regions((kind, back), pos, open);
+        for region in regions.into_iter().flatten() {
             self.tile(pos, region, tint, 0.0);
         }
     }

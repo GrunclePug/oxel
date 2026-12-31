@@ -221,7 +221,8 @@ pub struct Lane<T> {
     #[serde(skip_serializing_if = "Option::is_none")]
     rules: Option<Box<Rules<T>>>,
     /// The way that the last of each kind left a splitter, the latest at the end.
-    /// Each kind takes turns of its own, or two that alternate would always part.
+    /// Each kind takes turns of its own, or two that alternate would always part. So do
+    /// the sides of each [`Rank`], or what goes first would disturb the others.
     #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
     turns: Vec<(T, Way)>,
 }
@@ -878,9 +879,13 @@ impl<T: Copy + PartialEq> Belts<T> {
                 return None;
             }
             way = self.choose(plan, i)?;
+            let rank = |way: Way| self.rank(plan, i, ride.item, way);
+            let alike = Way::ALL.map(|other| rank(other) == rank(way));
             let lane = &mut self.lanes[i].1;
             lane.way = way;
-            lane.turns.retain(|(item, _)| *item != ride.item);
+            // Sides of another rank take turns of their own.
+            lane.turns
+                .retain(|(item, last)| *item != ride.item || !alike[*last as usize]);
             lane.turns.push((ride.item, way));
             if lane.turns.len() > KINDS {
                 lane.turns.remove(0);
@@ -895,9 +900,7 @@ impl<T: Copy + PartialEq> Belts<T> {
     fn choose(&self, plan: &Plan, i: usize) -> Option<Way> {
         let lane = &self.lanes[i].1;
         let ride = lane.ride.as_ref()?;
-        let mut turns = lane.turns.iter();
-        let last = turns.find(|(item, _)| *item == ride.item);
-        let turns = last.map_or(lane.way, |(_, way)| *way).others();
+        let ranks = Way::ALL.map(|way| self.rank(plan, i, ride.item, way));
         // Where something still moves there will be room soon, but not soon enough on
         // a slower belt. That would hold up what the others could take.
         let moves = |way: &Way| {
@@ -909,9 +912,15 @@ impl<T: Copy + PartialEq> Belts<T> {
             })
         };
         for rank in Rank::ALL {
-            let mut ways = turns
-                .into_iter()
-                .filter(|way| self.rank(plan, i, ride.item, *way) == Some(rank));
+            let of = |way: &Way| ranks[*way as usize] == Some(rank);
+            // After the side of this rank that had the last of them, or else after the
+            // last of all.
+            let turns = lane.turns.iter().rev();
+            let mut turns = turns.filter(|(item, _)| *item == ride.item);
+            let latest = turns.clone().next();
+            let last = turns.find(|(_, way)| of(way)).or(latest);
+            let after = last.map_or(lane.way, |(_, way)| *way).others();
+            let mut ways = after.into_iter().filter(of);
             let open = ways.clone().find(|way| self.opens(plan, i, *way));
             if open.is_some() || ways.any(|way| moves(&way)) {
                 return open;
@@ -2364,6 +2373,32 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn what_a_slow_first_side_leaves_is_shared_evenly() {
+        for first in [Way::Up, Way::Right, Way::Down] {
+            let mut belts = belts(&["  ^", ">>S>", "  v"]);
+            grade(&mut belts, &["  1", "11 1", "  1"]);
+            let mut sides: [Side<u32>; 4] = Default::default();
+            sides[first as usize].rank = Rank::First;
+            assert!(belts.set_sides(at(2, 1), sides));
+            assert!(belts.set_grade(first.after(at(2, 1)), first.upright(), 0) == Some(1));
+            let mut left = [0; 4];
+            for _ in 0..64 * 30 {
+                belts.put(at(0, 1), 5);
+                belts.step(&[8, 16], |pos, way, _| {
+                    left[way as usize] += u32::from(pos != at(0, 1));
+                    true
+                });
+            }
+            let others = Way::ALL
+                .iter()
+                .filter(|way| **way != first && **way != Way::Left);
+            let others: Vec<u32> = others.map(|way| left[*way as usize]).collect();
+            assert!(left[first as usize] >= 235, "{first:?}: {left:?}");
+            assert!(others[0].abs_diff(others[1]) <= 2, "{first:?}: {left:?}");
         }
     }
 

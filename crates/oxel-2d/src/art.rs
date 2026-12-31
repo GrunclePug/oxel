@@ -50,9 +50,17 @@ pub enum TileLook {
         /// Colours of what grows on an open top, light to dark.
         #[serde(default)]
         top: Vec<String>,
-        /// Colours of the lumps in it, dark to light, such as an ore's.
+        /// Colours of the lumps in it, dark to light, such as pebbles.
         #[serde(default)]
         lumps: Vec<String>,
+    },
+    /// Lumps in the ground that is behind the tile, such as an ore's. So one kind of
+    /// tile looks right in every kind of rock.
+    Ore {
+        /// Their colours, dark to light.
+        lumps: Vec<String>,
+        /// The tile whose ground they are in where there is none behind them.
+        rock: String,
     },
     /// A sprite, the same everywhere.
     Sprite(String),
@@ -79,6 +87,9 @@ pub enum ArtError {
     /// Ground has no shades.
     #[error("tile {0:?} needs at least one shade")]
     Shades(String),
+    /// An ore's rock isn't a tile with ground.
+    #[error("tile {0:?} lies in no kind of ground")]
+    Rock(String),
     /// A tile the game has isn't in the sheet, or uses a missing sprite.
     #[error("tile {0:?} has no picture")]
     Missing(String),
@@ -103,6 +114,11 @@ enum TileArt {
     Clear,
     /// The first of `PATCH * PATCH * MASKS` regions, by row, column and mask.
     Ground(usize),
+    /// The same for what goes over the ground behind it, or else over that of `rock`.
+    Ore {
+        first: usize,
+        rock: Kind,
+    },
     Sprite(usize),
 }
 
@@ -169,6 +185,15 @@ impl Art {
             names.insert(name.clone(), SpriteId(pictures.len()));
             pictures.push(sprite(name, rows, &colors)?);
         }
+        let list = |colors: &[String]| {
+            let colors = colors.iter().map(|color| parse_color(color));
+            colors.collect::<Result<Vec<_>, _>>()
+        };
+        // Each name gets its own grain.
+        let noise = |name: &str| {
+            let bytes = name.bytes();
+            bytes.fold(Noise::new(0), |n, b| n.fork(u64::from(b)))
+        };
         let mut tiles = Vec::new();
         for (_, def) in set.iter() {
             tiles.push(match sheet.tiles.get(&def.name) {
@@ -184,23 +209,13 @@ impl Art {
                     top,
                     lumps,
                 }) => {
-                    let list = |colors: &[String]| {
-                        colors
-                            .iter()
-                            .map(|c| parse_color(c))
-                            .collect::<Result<Vec<_>, _>>()
-                    };
                     let ground = Ground {
                         side: sheet.tile as usize,
                         shades: list(shades)?,
                         edge: parse_color(edge)?,
                         top: list(top)?,
                         lumps: list(lumps)?,
-                        // Each name gets its own grain.
-                        noise: def
-                            .name
-                            .bytes()
-                            .fold(Noise::new(0), |n, b| n.fork(u64::from(b))),
+                        noise: noise(&def.name),
                     };
                     if ground.shades.is_empty() {
                         return Err(ArtError::Shades(def.name.clone()));
@@ -213,6 +228,27 @@ impl Art {
                         }
                     }
                     TileArt::Ground(first)
+                }
+                Some(TileLook::Ore { lumps, rock }) => {
+                    let ground = |rock: &Kind| {
+                        let look = sheet.tiles.get(&set.get(*rock).name);
+                        matches!(look, Some(TileLook::Ground { .. }))
+                    };
+                    let rock = set.find(rock).filter(ground);
+                    let rock = rock.ok_or_else(|| ArtError::Rock(def.name.clone()))?;
+                    let (side, lumps) = (sheet.tile as usize, list(lumps)?);
+                    if lumps.is_empty() {
+                        return Err(ArtError::Shades(def.name.clone()));
+                    }
+                    let mut patch = vec![[0; 4]; (side * PATCH).pow(2)];
+                    scatter(&mut patch, side * PATCH, &lumps, noise(&def.name));
+                    let first = pictures.len();
+                    for place in 0..PATCH * PATCH {
+                        for mask in 0..MASKS {
+                            pictures.push(ore(&patch, side, place, mask));
+                        }
+                    }
+                    TileArt::Ore { first, rock }
                 }
             });
         }
@@ -270,28 +306,38 @@ impl Art {
         [u, v, u, v]
     }
 
-    /// The picture for a tile with these neighbours. `open` says whether the
-    /// tile `(dx, dy)` away leaves this side bare.
-    pub(crate) fn tile_region(
+    /// The pictures for a tile with these neighbours, one over the other. `back` is what
+    /// is behind it, and `open` says whether the tile `(dx, dy)` away leaves this side
+    /// bare.
+    pub(crate) fn tile_regions(
         &self,
-        kind: Kind,
+        (kind, back): (Kind, Kind),
         pos: TilePos,
         open: impl Fn(i32, i32) -> bool,
-    ) -> Option<Region> {
-        let index = match *self.tiles.get(usize::from(kind.0))? {
-            TileArt::Clear => return None,
-            TileArt::Sprite(i) => i,
-            TileArt::Ground(first) => {
-                let mask = [(0, -1, UP), (1, 0, RIGHT), (0, 1, DOWN), (-1, 0, LEFT)]
-                    .into_iter()
-                    .filter(|&(dx, dy, _)| open(dx, dy))
-                    .fold(0, |mask, (_, _, bit)| mask | bit);
-                // Below PATCH and not negative, so the casts are exact.
-                let part = |i: i32| i.rem_euclid(PATCH as i32) as usize;
-                first + (part(pos.y) * PATCH + part(pos.x)) * MASKS + mask
+    ) -> [Option<Region>; 2] {
+        let art = |kind: Kind| self.tiles.get(usize::from(kind.0)).copied();
+        let cut = |first: usize| {
+            let mask = [(0, -1, UP), (1, 0, RIGHT), (0, 1, DOWN), (-1, 0, LEFT)]
+                .into_iter()
+                .filter(|&(dx, dy, _)| open(dx, dy))
+                .fold(0, |mask, (_, _, bit)| mask | bit);
+            // Below PATCH and not negative, so the casts are exact.
+            let part = |i: i32| i.rem_euclid(PATCH as i32) as usize;
+            first + (part(pos.y) * PATCH + part(pos.x)) * MASKS + mask
+        };
+        let ground = |kind: Kind| match art(kind) {
+            Some(TileArt::Ground(first)) => Some(cut(first)),
+            _ => None,
+        };
+        let indices = match art(kind) {
+            None | Some(TileArt::Clear) => [None, None],
+            Some(TileArt::Sprite(i)) => [Some(i), None],
+            Some(TileArt::Ground(first)) => [Some(cut(first)), None],
+            Some(TileArt::Ore { first, rock }) => {
+                [ground(back).or_else(|| ground(rock)), Some(cut(first))]
             }
         };
-        Some(self.regions[index])
+        indices.map(|index| index.map(|index| self.regions[index]))
     }
 }
 
@@ -361,24 +407,7 @@ impl Ground {
                 pixels.push(self.shades[pick(spread, self.shades.len())]);
             }
         }
-        if let Some(last) = self.lumps.len().checked_sub(1) {
-            for i in 0..n * n / 21 {
-                let unit = |axis| self.noise.fork(3).unit(i as i32, axis);
-                let (x, y) = (pick(unit(0), n), pick(unit(1), n));
-                let wide = 1 + pick(unit(2), 2);
-                for dy in 0..=1 {
-                    for dx in 0..=wide {
-                        let tone = match (dx, dy) {
-                            (0, 0) => last,
-                            (_, 0) => last / 2,
-                            (d, _) if d < wide => last / 2,
-                            _ => 0,
-                        };
-                        pixels[(y + dy) % n * n + (x + dx) % n] = self.lumps[tone];
-                    }
-                }
-            }
-        }
+        scatter(&mut pixels, n, &self.lumps, self.noise);
         pixels
     }
 
@@ -464,6 +493,52 @@ impl Ground {
     }
 }
 
+/// Puts lumps of these colours, dark to light, all over a patch `n` pixels wide.
+fn scatter(pixels: &mut [Rgba], n: usize, lumps: &[Rgba], noise: Noise) {
+    let Some(last) = lumps.len().checked_sub(1) else {
+        return;
+    };
+    for i in 0..n * n / 21 {
+        let unit = |axis| noise.fork(3).unit(i as i32, axis);
+        let (x, y) = (pick(unit(0), n), pick(unit(1), n));
+        let wide = 1 + pick(unit(2), 2);
+        for dy in 0..=1 {
+            for dx in 0..=wide {
+                let tone = match (dx, dy) {
+                    (0, 0) => last,
+                    (_, 0) => last / 2,
+                    (d, _) if d < wide => last / 2,
+                    _ => 0,
+                };
+                pixels[(y + dy) % n * n + (x + dx) % n] = lumps[tone];
+            }
+        }
+    }
+}
+
+/// One tile cut out of a patch of lumps. They keep off its open sides, where the ground
+/// below has its outline.
+fn ore(patch: &[Rgba], side: usize, place: usize, mask: usize) -> Picture {
+    let (left, top) = (place % PATCH * side, place / PATCH * side);
+    let last = side - 1;
+    let pixels = (0..side * side).map(|i| {
+        let (x, y) = (i % side, i / side);
+        let edge = mask & UP != 0 && y < 2
+            || mask & DOWN != 0 && y == last
+            || mask & LEFT != 0 && x == 0
+            || mask & RIGHT != 0 && x == last;
+        if edge {
+            [0; 4]
+        } else {
+            patch[(top + y) * side * PATCH + left + x]
+        }
+    });
+    Picture {
+        width: side,
+        pixels: pixels.collect(),
+    }
+}
+
 /// The part of `count` that `unit`, from 0 to 1, falls into.
 fn pick(unit: f64, count: usize) -> usize {
     // Small and not negative, so the casts are exact.
@@ -538,6 +613,7 @@ pub(crate) mod tests {
             "dirt": Ground(shades: ["604020", "705030"], edge: "201008", top: ["40c040"]),
             "gold": Ground(shades: ["606060"], edge: "202020", lumps: ["a08000", "ffe000"]),
             "ladder": Sprite("ladder"),
+            "ore": Ore(lumps: ["0000ff"], rock: "gold"),
         },
     )"#;
 
@@ -545,7 +621,7 @@ pub(crate) mod tests {
         TileSet::new(
             ron::from_str(
                 r#"[(name: "air", shape: Open), (name: "dirt"), (name: "gold"),
-                    (name: "ladder", shape: Ladder)]"#,
+                    (name: "ladder", shape: Ladder), (name: "ore")]"#,
             )
             .unwrap(),
         )
@@ -577,8 +653,10 @@ pub(crate) mod tests {
     fn ground_is_outlined_only_where_it_is_open() {
         let art = Art::from_ron(SHEET, &set()).unwrap();
         let at = |x, open: bool| {
-            art.tile_region(Kind(1), TilePos::new(x, 0), |_, _| open)
-                .unwrap()
+            let kinds = (Kind(1), Kind::AIR);
+            let [region, over] = art.tile_regions(kinds, TilePos::new(x, 0), |_, _| open);
+            assert_eq!(over, None);
+            region.unwrap()
         };
         for x in 0..20 {
             for y in 0..8 {
@@ -590,11 +668,46 @@ pub(crate) mod tests {
             assert_eq!(pixel(&art, at(x, true), 0, 0), [0; 4], "rounded corner");
         }
         assert_eq!(
-            art.tile_region(Kind::AIR, TilePos::new(0, 0), |_, _| true),
-            None
+            art.tile_regions((Kind::AIR, Kind(1)), TilePos::new(0, 0), |_, _| true),
+            [None, None]
         );
         assert_eq!(at(1, false), at(1 + PATCH as i32, false));
         assert_ne!(at(1, false), at(2, false));
+    }
+
+    #[test]
+    fn ore_lies_in_the_ground_behind_it() {
+        let art = Art::from_ron(SHEET, &set()).unwrap();
+        let (dirt, gold, ore) = (Kind(1), Kind(2), Kind(4));
+        let look = |kinds, open: bool| art.tile_regions(kinds, TilePos::new(1, 0), |_, _| open);
+        for open in [false, true] {
+            let ground = |kind| look((kind, Kind::AIR), open)[0];
+            let [below, over] = look((ore, dirt), open);
+            assert_eq!(below, ground(dirt));
+            assert_eq!(look((ore, gold), open), [ground(gold), over]);
+            assert_eq!(
+                look((ore, Kind::AIR), open)[0],
+                ground(gold),
+                "its own rock"
+            );
+            assert_eq!(
+                look((ore, Kind(3)), open)[0],
+                ground(gold),
+                "a ladder is none"
+            );
+            // Only lumps, and none on the outline.
+            let mut lumps = 0;
+            for x in 0..PATCH as i32 {
+                let [_, over] = art.tile_regions((ore, dirt), TilePos::new(x, 0), |_, _| open);
+                for i in 0..64 {
+                    let color = pixel(&art, over.unwrap(), i % 8, i / 8);
+                    assert!([[0; 4], [0, 0, 0xff, 255]].contains(&color), "{color:?}");
+                    lumps += usize::from(color[3] > 0);
+                    assert!(!open || i >= 8 || color[3] == 0);
+                }
+            }
+            assert!((10..200).contains(&lumps), "{lumps}");
+        }
     }
 
     #[test]
@@ -608,6 +721,13 @@ pub(crate) mod tests {
             ("\"dirt\":", "\"mud\":", "tile \"dirt\" has no picture"),
             ("Sprite(\"ladder\")", "Sprite(\"rope\")", "tile \"ladder\""),
             ("[\"606060\"]", "[]", "\"gold\" needs at least one shade"),
+            (
+                "rock: \"gold\"",
+                "rock: \"ladder\"",
+                "tile \"ore\" lies in no",
+            ),
+            ("rock: \"gold\"", "rock: \"mud\"", "tile \"ore\" lies in no"),
+            ("[\"0000ff\"]", "[]", "\"ore\" needs at least one shade"),
             ("tiles:", "tile_set:", "Unexpected field"),
         ] {
             let text = SHEET.replacen(from, to, 1);
