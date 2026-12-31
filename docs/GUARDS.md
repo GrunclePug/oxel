@@ -964,3 +964,4 @@ These need the `dlss` feature. The first runs on any card, the others on one tha
 - `oxel-lab` → `ray_reconstruction_only_appears_for_supported_rays_and_remembers_off` carries Off and Balanced through
   a start of a build whose own default is the same. `picture_upscale_obeys_game_world_and_scene` checks that a button
   changes the scene that overrides the game, and leaves the game alone.
+- `oxel-walker` → `who_falls_gets_up_in_one_go` lets people fall in 16 ways at 30, 60 and 144 Hz. They have to be on their feet within seven seconds, with each part of getting up done once, no limb through the ground or past its joint, and never with straight knees and the head down. `who_falls_into_water_of_any_depth_comes_up_and_stays_up` does it in nine depths of water, where they lay under the surface for ever, and `who_falls_on_a_deck_that_speeds_up_gets_up_and_goes_with_it` on a deck that gains 3 m/s each second.

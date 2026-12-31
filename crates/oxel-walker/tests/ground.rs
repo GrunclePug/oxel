@@ -517,8 +517,9 @@ fn a_moving_deck_takes_along_whoever_lies_on_it() {
         ..Deck::default()
     });
     let mut lay = 0;
+    let mut v = 0.;
     for tick in 0..150 {
-        let v = 0.05 * f64::from(tick);
+        v = 0.05 * f64::from(tick);
         let deck = &mut who.decks[0];
         deck.at = deck.at.translated([0., 0., v * DT]);
         deck.velocity = [0., 0., v];
@@ -530,9 +531,15 @@ fn a_moving_deck_takes_along_whoever_lies_on_it() {
     }
     let [x, y, z] = who.at().relative_to(who.decks[0].at);
     assert!(lay > 30, "they lay for {lay} ticks");
+    // While they still slide aside from the push, little of the grip is left to go along with.
     assert!(
-        x.abs() < 3. && z.abs() < 1. && who.hips().relative_to(who.decks[0].at)[1] > 1.2,
+        x.abs() < 3. && z.abs() < 3. && who.hips().relative_to(who.decks[0].at)[1] > 1.2,
         "at {x} {y} {z} on the deck"
+    );
+    let slips = v - who.velocity()[2];
+    assert!(
+        slips.abs() < 1.2,
+        "the deck leaves them behind at {slips} m/s"
     );
 }
 

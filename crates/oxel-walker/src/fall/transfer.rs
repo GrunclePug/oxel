@@ -10,6 +10,8 @@ use oxel_ground::Ground;
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub(super) struct Support {
     pub water: bool,
+    /// For how long it has carried them, s.
+    since: f64,
     // Pose of the real pelvis relative to the walking reference point.
     pub offset: [f64; 3],
     position: [f64; 3],
@@ -23,6 +25,7 @@ impl Support {
     pub fn valid(&self) -> bool {
         self.position
             .into_iter()
+            .chain([self.since])
             .chain(self.velocity)
             .chain(self.offset)
             .chain(self.spin.into_iter().flatten())
@@ -63,6 +66,7 @@ impl Person {
         let body = &fall.body;
         let carry = Support {
             water: self.floating,
+            since: 0.,
             offset: [0.; 3],
             position: self.hips().relative_to(at),
             velocity: (root_speed - velocity).to_array(),
@@ -99,6 +103,12 @@ impl Person {
         let target = Skeleton::from_pose(&pose, V::ZERO);
         let strength = (0.6 + 0.4 * self.stamina()) * (1. - 0.78 * fall.control.shock);
         let follow = fall.support.as_mut().expect("contact already accepted");
+        follow.since += h;
+        // A stroke never holds still, and a loose hold stays behind it for good. So the hold
+        // gets firmer until nothing is left to see.
+        let hold = 7. + 3. * strength + 8. * follow.since;
+        // Feet that kick in shallow water never come to rest in it. What is left fades then.
+        let most = 3.2 * (-(follow.since - 0.5).max(0.) / 0.25).exp();
         let mut displacement = V::from(follow.position);
         let drift = request(displacement, follow.velocity.into(), 12., h);
         displacement += h * drift;
@@ -115,24 +125,31 @@ impl Person {
             let angle = difference(body.turn[i], follow.target[i]);
             let frame = Rot::from_scaled_axis(angle);
             let spin = V::from(body.spin[i]);
-            let local = spin - frame * V::from(follow.spin[i]);
-            let desired = request(angle, local, 7. + 3. * strength, h);
-            let rate = (difference(target.turn[i], follow.target[i]) / h).clamp_length_max(16.);
+            // The pose goes to and fro between the parts of a tick. Muscles that are at their
+            // limit answered to one way more than to the other, and bent the back double.
+            let seen = (difference(target.turn[i], follow.target[i]) / h).clamp_length_max(16.);
+            let was = V::from(follow.spin[i]);
+            let rate = was + (seen - was) * -(-h / 0.04).exp_m1();
             follow.target[i] = target.turn[i];
             follow.spin[i] = rate.to_array();
+            let local = spin - frame * rate;
+            let desired = request(angle, local, hold, h);
             let ask = (desired + frame * rate).clamp_length_max(13.);
             let change = motor::follow(i, spin, ask, strength, h);
             body.turn[i] = apply(change * h, body.turn[i]);
             body.spin[i] = change.to_array();
-            let left = difference(body.turn[i], target.turn[i]).length();
-            residual = residual.max(left + 0.05 * (change - rate).length());
+            let left = difference(body.turn[i], target.turn[i]);
+            if left.length() > most {
+                body.turn[i] = apply(left.clamp_length_max(most), target.turn[i]);
+            }
+            residual = residual.max(left.length() + 0.05 * (change - rate).length());
         }
         for (i, angle) in follow.fingers.iter_mut().enumerate() {
             let bend = V::from(*angle) * (-16. * h).exp();
             *angle = bend.to_array();
             body.small[i] = apply(bend, target.small[i]);
         }
-        if residual > 0.003 || self.following_fall {
+        if residual.min(most) > 0.003 || self.following_fall {
             self.fall = Some(fall);
         }
     }

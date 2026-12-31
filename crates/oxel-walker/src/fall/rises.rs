@@ -1,0 +1,186 @@
+//! Everybody who falls gets up again, whatever they fell from and into, at any rate of steps.
+use super::*;
+use glam::{DQuat as Rot, DVec3 as V};
+use oxel_ground::{Contact, Location};
+use oxel_systems::ground::Surface;
+
+const RATES: [i32; 3] = [30, 60, 144];
+
+/// Hard ground, below so much water.
+struct Pool(f64);
+impl Ground for Pool {
+    fn sample(&self, _: f64, _: f64) -> Surface {
+        Surface {
+            height: -self.0,
+            water_depth: self.0,
+            ..Surface::default()
+        }
+    }
+    fn apply(&mut self, _: Contact) {}
+    fn stir(&mut self, _: Vec3, impulse: Vec3) -> Vec3 {
+        impulse
+    }
+}
+fn stands(floor: &mut Pool, hz: i32) -> Person {
+    let mut p = Person::new(Location::new(0., -floor.0, 0.), 0.);
+    for _ in 0..hz {
+        p.meet(floor, Location::ZERO, 1. / f64::from(hz));
+    }
+    p
+}
+fn head(p: &Person) -> f64 {
+    p.eye().relative_to(Location::ZERO)[1]
+}
+
+/// Pushed over in eight directions, thrown at 7 m/s, dropped onto the front, the back and the
+/// sides, and let go of nearly upright.
+fn falls(id: usize, hz: i32) -> Person {
+    let mut p = stands(&mut Pool(0.), hz);
+    if id < 8 {
+        let (sin, cos) = (std::f64::consts::FRAC_PI_4 * id as f64).sin_cos();
+        p.shove([330. * sin, 0., 330. * cos], 0.4);
+    } else if id == 8 {
+        let turn = Rot::from_rotation_x(0.46).to_array();
+        let at = Location::new(0., 1.45, 0.);
+        p.release(at, 0., [0.5, 1., 7.], turn, [1.6, -0.5, 0.3]);
+    } else {
+        let (tip, roll, high) = [
+            (1.57, 0., 0.3),
+            (-1.57, 0., 0.3),
+            (-1.43, 1.1, 0.3),
+            (1.57, 0.98, 0.3),
+            (-1.57, 0.44, 0.3),
+            (0.07, 0., 0.97),
+            (-0.04, -0.02, 0.97),
+        ][id - 9];
+        let turn = (Rot::from_rotation_x(tip) * Rot::from_rotation_y(roll)).to_array();
+        p.release(Location::new(0., high, 0.), 0., [0.; 3], turn, [0.; 3]);
+    }
+    p
+}
+
+/// They rolled over, pushed up onto straight arms, fell back and tried again for ever. Others
+/// straightened their knees first and hung there head down before the back came up.
+#[test]
+fn who_falls_gets_up_in_one_go() {
+    let mut faults = vec![];
+    for (hz, id) in RATES
+        .into_iter()
+        .flat_map(|hz| (0..16).map(move |id| (hz, id)))
+    {
+        let h = 1. / f64::from(hz);
+        let mut p = falls(id, hz);
+        let mut tries = vec![];
+        let (mut low, mut fast, mut hangs, mut bent) =
+            (0_f64, 0_f64, 0., (0., crate::skeleton::Joint::Pelvis, 0.));
+        let mut done = None;
+        for k in 1..=hz * 7 {
+            let was = p.shown().pose();
+            p.meet(&mut Pool(0.), Location::ZERO, h);
+            let Some(f) = &p.fall else {
+                done = Some(f64::from(k) * h);
+                break;
+            };
+            if tries.last() != Some(&f.control.effort) {
+                tries.push(f.control.effort);
+            }
+            if k * 10 > hz {
+                for (i, by) in motor::limit_excess(&f.body).into_iter().enumerate() {
+                    if by > bent.0 {
+                        bent = (by, JOINT[i], f64::from(k) * h);
+                    }
+                }
+            }
+            let up = f.body.rotation(2) * V::Y;
+            if p.hip[1] > 0.8 && up.y < 0. {
+                hangs += h;
+            }
+            let now = p.shown().pose();
+            let shift = V::from(now.place.relative_to(was.place));
+            for (a, b) in now.joints.iter().zip(was.joints) {
+                low = low.min(now.place.relative_to(Location::ZERO)[1] + a.at[1]);
+                if f.rises() {
+                    fast = fast.max((shift + V::from(a.at) - V::from(b.at)).length() / h);
+                }
+            }
+        }
+        let again = (1..tries.len()).any(|i| tries[..i].contains(&tries[i]));
+        eprintln!(
+            "{hz} {id}: up {done:.2?} low {low:.3} fast {fast:.2} hangs {hangs:.2} bent {bent:.2?} {tries:?}"
+        );
+        if done.is_none() || again || low < -0.06 || fast > 9. || hangs > 0.2 || bent.0 > 10. {
+            faults.push((hz, id, done, low, fast, hangs, bent, tries));
+        }
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
+/// In water up to the hips they lay under it for ever, for nothing pressed on their hands and
+/// boots. In deeper water they drifted there half upright.
+#[test]
+fn who_falls_into_water_of_any_depth_comes_up_and_stays_up() {
+    let mut faults = vec![];
+    for (hz, depth) in RATES
+        .into_iter()
+        .flat_map(|hz| [0.3, 0.45, 0.6, 0.75, 0.9, 1., 1.1, 1.2, 2.5].map(|depth| (hz, depth)))
+    {
+        for push in [[0., -400.], [0., 400.], [350., 0.]] {
+            let mut pool = Pool(depth);
+            let mut p = stands(&mut pool, hz);
+            p.shove([push[0], 0., push[1]], 0.6);
+            let mut under = 0.;
+            for k in 1..=hz * 9 {
+                p.meet(&mut pool, Location::ZERO, 1. / f64::from(hz));
+                if head(&p) < 0. {
+                    under = f64::from(k) / f64::from(hz);
+                }
+            }
+            let ends = (p.lies(), p.swims(), head(&p), p.swim.tilt);
+            eprintln!("{hz} Hz {depth} m {push:?}: under until {under:.1} s, {ends:.2?}");
+            if under > 4. || p.lies() || p.swims() != (depth > 2.) {
+                faults.push((hz, depth, push, under, ends));
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
+/// A deck that speeds up under them pulls at their boots all the way up.
+#[test]
+fn who_falls_on_a_deck_that_speeds_up_gets_up_and_goes_with_it() {
+    for hz in RATES {
+        let h = 1. / f64::from(hz);
+        let mut p = Person::new(Location::new(0., 1.2, 0.), 0.);
+        p.decks.push(crate::Deck {
+            boxes: vec![[[-3., 1., -9.], [3., 1.2, 9.]]],
+            ..crate::Deck::default()
+        });
+        let mut was = None;
+        let speed = |t: f64| 3. * (t - 0.3).clamp(0., 2.);
+        for k in 0..hz * 8 {
+            let v = speed(f64::from(k) * h);
+            p.decks[0].at = p.decks[0].at.translated([0., 0., v * h]);
+            p.decks[0].velocity = [0., 0., v];
+            if k == hz / 3 {
+                p.shove([250., 0., 0.], 0.5);
+            }
+            p.meet(&mut Pool(0.), Location::ZERO, h);
+            let now = p.fall.as_ref().map(|f| (f.control.effort, f.supported()));
+            if now != was {
+                eprintln!("ride {hz} {:.2} {now:?}", f64::from(k) * h);
+                was = now;
+            }
+        }
+        let place = p.hips().relative_to(p.decks[0].at);
+        let slip = p.velocity()[2] - speed(8.);
+        eprintln!(
+            "{hz} Hz: lies {} at {place:.2?}, slips {slip:.3} m/s, {:?}",
+            p.lies(),
+            p.fall
+                .as_ref()
+                .map(|f| (f.control.effort, f.supported(), &f.support))
+        );
+        assert!(!p.lies() && place[1] > 2.05, "{hz} Hz: {place:?}");
+        assert!(slip.abs() < 0.05, "{hz} Hz: {slip} m/s against the deck");
+    }
+}

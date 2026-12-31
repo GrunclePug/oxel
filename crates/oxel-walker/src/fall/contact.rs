@@ -198,6 +198,10 @@ impl Contacts {
             c.solve(motion);
         }
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one state of the body and the ground"
+    )]
     pub fn gather(
         p: &Person,
         ground: &dyn Ground,
@@ -426,6 +430,28 @@ pub(super) fn parts(
     pads(tree, body, scale)
         .into_iter()
         .map(|p| (p.center, p.radius))
+}
+
+/// Adds what holds the hips of somebody to the marks that they leave in this tick, `impulse` at
+/// the hips and `twist` about them. Without any there is nothing to add it to.
+pub(super) fn share(p: &mut Person, impulse: V, twist: V) -> bool {
+    let bears = p.printed.iter().map(|m| m.c.normal_load).sum::<f64>();
+    if bears <= 0. {
+        return false;
+    }
+    let mut rest = -V::from(p.hip).cross(impulse) - twist;
+    for mark in &mut p.printed {
+        let part = impulse * (mark.c.normal_load / bears);
+        rest += V::from(mark.c.point).cross(part);
+    }
+    for mark in &mut p.printed {
+        let part = mark.c.normal_load / bears;
+        let c = &mut mark.c;
+        c.impulse = (V::from(c.impulse) - impulse * part).to_array();
+        c.moment = (V::from(c.moment) + rest * part).to_array();
+        c.normal_load += impulse.dot(V::from(c.normal)).max(0.) * part;
+    }
+    true
 }
 
 /// The world's collision solver returns one wrench about the centre of

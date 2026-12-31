@@ -364,6 +364,20 @@ impl Motor {
 }
 
 #[cfg(test)]
+pub(super) fn limit_excess(body: &Skeleton) -> [f64; N] {
+    std::array::from_fn(|i| {
+        if i == 0 {
+            return 0.;
+        }
+        let bounds = joint(i);
+        let f = Frame::new(&bounds);
+        let q = body.rotation(parent(i)).inverse() * body.rotation(i);
+        let a = f.axes(q);
+        (a - a.clamp(bounds.low, bounds.high)).length().to_degrees()
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use super::super::{
         control::Goal,
@@ -380,7 +394,7 @@ mod tests {
         let root = Rot::from_scaled_axis(V::new(0.7, -1.1, 0.8));
         let w = V::new(1.7, 0.8, -1.4);
         let h = 1e-7;
-        for i in 1..N {
+        for (i, name) in JOINT.iter().enumerate().skip(1) {
             let limits = joint(i);
             let frame = Frame::new(&limits);
             for t in [0.04, 0.4, 0.9] {
@@ -392,8 +406,7 @@ mod tests {
                 let want = frame.rates(root, a) * w;
                 assert!(
                     rate.distance(want) < 2e-5,
-                    "{:?} rate {rate} instead of {want}",
-                    JOINT[i]
+                    "{name:?} rate {rate} instead of {want}"
                 );
             }
         }
@@ -401,12 +414,13 @@ mod tests {
 
     fn test_budget(p: &Person, tree: &Tree, body: &Skeleton, strength: f64, h: f64) {
         let solve = Factor::new(tree);
-        for i in 1..N {
+        for (i, name) in JOINT.iter().enumerate().skip(1) {
             for sign in [-1., 1.] {
                 let goal = Goal {
                     relative: [Rot::IDENTITY; N],
                     torques: [V::splat(sign * 5000.); N],
                     strength,
+                    guide: Default::default(),
                 };
                 let mut motor = Motor::new(&solve, body, i, &goal, h);
                 let mut motion = [Motion::ZERO; N];
@@ -420,8 +434,7 @@ mod tests {
                     );
                     assert!(
                         ((torque / limit).length() - strength).abs() < 1e-8,
-                        "{:?} torque {torque}",
-                        JOINT[i]
+                        "{name:?} torque {torque}"
                     );
                 }
                 let m = tree.momentum(&motion);
@@ -442,17 +455,4 @@ mod tests {
             }
         }
     }
-}
-#[cfg(test)]
-pub(super) fn limit_excess(body: &Skeleton) -> [f64; N] {
-    std::array::from_fn(|i| {
-        if i == 0 {
-            return 0.;
-        }
-        let bounds = joint(i);
-        let f = Frame::new(&bounds);
-        let q = body.rotation(parent(i)).inverse() * body.rotation(i);
-        let a = f.axes(q);
-        (a - a.clamp(bounds.low, bounds.high)).length().to_degrees()
-    })
 }

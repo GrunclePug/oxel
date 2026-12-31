@@ -238,6 +238,13 @@ impl Person {
             (false, false) => SWIMS,
             (true, false) => 1.22,
         };
+        // Whoever fell into it rights themselves with arms and legs, and gets their feet down
+        // once all of them goes along with that.
+        let deep = if self.fall.is_some() {
+            deep.min(0.95)
+        } else {
+            deep
+        };
         // Somebody who lies in the water has the hips at its surface.
         let sunk = self.wet.top - self.hip[1]
             > if was || self.fall.is_some() {
@@ -1912,11 +1919,11 @@ impl Person {
                 ..Contact::default()
             };
             if normal[1] > 0.5
-                && let Some(fall) = &self.fall
+                && let Some((_, spin)) = self.tumbles()
             {
                 // A rolling body can be at rest at its support even while
                 // the hips move. Report the velocity at the print.
-                let speed = add(self.velocity, cross(fall.spin, sub(at, self.hip)));
+                let speed = add(self.velocity, cross(spin, sub(at, self.hip)));
                 let along = unit_or(contact.forward, X);
                 contact.slip_speed = dot(speed, along);
                 contact.lateral_speed = dot(speed, cross(normal, along));
