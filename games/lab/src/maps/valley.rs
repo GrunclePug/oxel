@@ -395,13 +395,33 @@ fn rocky(at: [f64; 2]) -> Option<Strewn> {
 mod tests {
     use super::*;
 
+    const DURATION: f64 = 0.4;
+
     fn landing(start: Location, [pitch, roll]: [f64; 2], speed: f64, hz: u32) {
+        drive(
+            start,
+            [-0.87, pitch, roll],
+            [-14.81, -3.71, 11.37],
+            [-3.72, 0.14, -0.3],
+            speed,
+            hz,
+        );
+    }
+
+    /// Farthest a broken stem gets from the start, in metres.
+    fn drive(
+        start: Location,
+        [heading, pitch, roll]: [f64; 3],
+        velocity: [f64; 3],
+        spin: [f64; 3],
+        speed: f64,
+        hz: u32,
+    ) -> f64 {
         use glam::{DQuat, DVec3, EulerRot};
         use oxel_ground::Controls;
         use oxel_plants::woods::Woods;
 
-        let heading = -0.87;
-        let direction = DVec3::new(-14.81, -3.71, 11.37).normalize();
+        let direction = DVec3::from_array(velocity).normalize();
         let controls = Controls {
             throttle: 1.,
             keys: true,
@@ -415,7 +435,7 @@ mod tests {
         land.correct_pickup(|origin, truck| {
             truck.position = start.relative_to(origin);
             truck.orientation = DQuat::from_euler(EulerRot::YXZ, heading, pitch, roll).to_array();
-            truck.angular_velocity = [-3.72, 0.14, -0.3];
+            truck.angular_velocity = spin;
             truck.velocity = (direction * speed).to_array();
             for w in &mut truck.wheels {
                 w.omega = speed / w.mount.tyre.radius;
@@ -423,9 +443,9 @@ mod tests {
             truck.sync_wheels();
         });
         let mut landed = false;
-        let mut struck = false;
+        let mut far = 0_f64;
         let dt = 1. / f64::from(hz);
-        while land.graph().now().seconds() < 0.4 {
+        while land.graph().now().seconds() < DURATION {
             land.step(dt, controls);
             let truck = land.pickup().expect("pickup on the Divide");
             let wheels = truck.wheels.iter().all(|w| {
@@ -441,20 +461,41 @@ mod tests {
             );
             landed |= truck.wheels.iter().any(|w| w.grounded);
             for piece in trees.forest.moved(&land) {
-                struck |= !piece.rooted;
-                assert!(
-                    piece
-                        .links
-                        .iter()
-                        .all(|l| l.body.0.is_finite() && l.body.1.is_finite()),
-                    "tree at {speed} m/s and {hz} Hz"
-                );
+                let shift = DVec3::from_array(piece.origin.relative_to(start));
+                for link in piece.links {
+                    let (at, turn) = link.body;
+                    assert!(
+                        at.is_finite() && turn.is_finite(),
+                        "tree at {speed} m/s and {hz} Hz"
+                    );
+                    if !piece.rooted {
+                        far = far.max((shift + at).length());
+                    }
+                }
             }
         }
         assert!(
-            landed && struck,
+            landed && far > 0.,
             "missed the landing or trees at {speed} m/s and {hz} Hz"
         );
+        far
+    }
+
+    /// A tyre once threw a treetop nearly two kilometres during this
+    /// landing. Allow a full flight at twice the pickup speed, as for
+    /// an elastic blow against a light, still piece of wood.
+    #[test]
+    fn the_broken_spruce_stays_near_the_impact() {
+        let speed = 18.;
+        let far = drive(
+            Location::new(-67.42 + 0.06, 8.09 + 0.04, 183.64 + 0.06),
+            [-0.85, -0.02 + 0.05, 0.3 - 0.06],
+            [-14.79, -4.33, 11.41],
+            [-3.69, 0.32, -0.12],
+            speed,
+            30,
+        );
+        assert!(far < 2. * speed * DURATION, "wood {far} m from the start");
     }
 
     /// The pickup drops onto a slope on the Divide. At 18.5 m/s and 30 Hz
