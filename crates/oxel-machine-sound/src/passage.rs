@@ -1,9 +1,11 @@
 //! A path carries one or more recorded pressure traces. Separate the parts
 //! that meet the ear at different times, such as a strike and returning drops.
+mod chain;
 mod mud;
 mod wading;
 
 use crate::motor::{RATE, noise};
+pub(super) use chain::Bike;
 pub(super) use mud::{Earth, Tread};
 use oxel_audio::live::calls::{Kind, Take};
 pub(super) use wading::Boots;
@@ -108,5 +110,44 @@ impl Overlap {
             }
         }
         pressure
+    }
+}
+
+/// Two overlapping, independently drawn segments of continuous motion.
+/// Keep their positions in source frames so that pitch can move under load
+/// without starting a new segment when the simulation sends a report.
+#[derive(Default)]
+pub(crate) struct Stream {
+    choices: Choices,
+    takes: [Take; 2],
+    head: f32,
+    previous: f32,
+    next: f32,
+    gain: f32,
+    rate: f32,
+}
+
+impl Stream {
+    fn sample(&mut self, bank: Kind, gain: f32, rate: f32, seed: &mut u32) -> f32 {
+        if self.gain == 0. && gain == 0. {
+            return 0.;
+        }
+        if self.gain == 0. {
+            self.rate = rate;
+        }
+        crate::motor::follow(&mut self.gain, gain);
+        crate::motor::follow(&mut self.rate, rate);
+        if self.head >= self.next {
+            self.takes[1] = self.takes[0];
+            self.previous = self.head;
+            self.takes[0] = self.choices.draw(bank, seed);
+            self.head = 0.;
+            // Both ends were faded over 30 ms by the packer.
+            self.next = (self.takes[0].seconds() as f32 - 0.037) * RATE;
+        }
+        let p = self.takes[0].pressure_at(self.head) + self.takes[1].pressure_at(self.previous);
+        self.head += self.rate;
+        self.previous += self.rate;
+        self.gain * p
     }
 }

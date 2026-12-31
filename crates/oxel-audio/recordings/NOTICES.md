@@ -81,3 +81,15 @@ Use the same 24 kHz mono decode as for the boots above, with one
 directory per source number. Run [mud.py](mud.py) using NumPy and SciPy
 from the parent directory. [gestures.py](gestures.py) writes the signed
 16-bit PCM takes and their byte offsets.
+
+## Motorcycle chain, clutch and paving
+
+- `chain.bank` uses [Motorcycle chain & gear box.mp3](https://freesound.org/people/What4candles/sounds/449441/) by What4candles, [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
+- `clutch.bank` uses [Motorcycle(CFMOTO 450MT) start riding on the road](https://freesound.org/people/W3J/sounds/881965/) by W3J, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The microphone includes the rest of the bike as the clutch takes up at 33.94–35.09 and 113.45–114.83 seconds.
+- `paving.bank` uses [Car rolling on asphalt .wav](https://freesound.org/people/orlandorizo/sounds/591079/) by orlandorizo, [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
+
+We adapted the Freesound previews to mono, high-pass filtered, cut,
+levelled and faded each segment. Decode the previews with ffmpeg using
+`-ar 24000 -ac 1 -f f32le` to `<sound id>/source.raw`, then run
+`running.py` with NumPy and SciPy. The [engine](../../oxel-machine-sound/engines/NOTICES.md)
+uses complete four-stroke cycles of two different bikes.

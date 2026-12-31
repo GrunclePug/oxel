@@ -588,6 +588,27 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
   `recorded_soil_has_separate_quiet_ended_takes` checks bank sizes,
   levels, individual lengths and quiet cuts.
 
+### Motorcycle pressure and final drive
+
+- In `oxel-machine-sound`, `the_twin_reads_its_gear_and_crank_from_the_driveline`
+  checks the production bike and pickup. The bike used to select the
+  simulated bank. `the_twin_at_idle_has_a_270_degree_gap_then_450`
+  checks the two unequal gaps in the pressure at the exhaust.
+  `the_two_recorded_ranges_are_sorted_and_never_repeat_a_grain`
+  includes the pull and coast of both engines.
+  `a_twin_keeps_turning_through_a_change_of_load_and_gear` compares
+  every sample through an open and closed throttle at 30, 60 and 144 Hz,
+  including a change of indicated gear at fixed crank speed. The engine
+  callback must allocate nothing.
+- `a_spinning_chain_a_slipping_clutch_and_a_rolling_tyre_are_independent`
+  separates spin, slip and rolling speed and checks continuous pressure
+  across repeated control updates. `recorded_running_gear_has_a_quiet_overlap`
+  checks the cuts, sizes and levels in `oxel-audio`.
+- Run the [twin example](../crates/oxel-machine-sound/examples/twin.rs)
+  with an output directory for both vehicles, following the same controls
+  from rest through shifts and a lift. Compare the crank and load log to
+  the close microphone, the rider's seat and the stationary pass.
+
 ### Water beyond the driver
 
 - In [catchment](../crates/oxel-ground/tests/catchment.rs),

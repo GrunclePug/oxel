@@ -114,7 +114,7 @@ impl Power {
         self.low
     }
     /// N m of the engine on all driven wheels together.
-    pub(super) fn pulls(&self) -> f64 {
+    pub fn pulls(&self) -> f64 {
         self.pull.torque
     }
     /// How many times as fast the crank turns as the wheels or, while they are slow, the
