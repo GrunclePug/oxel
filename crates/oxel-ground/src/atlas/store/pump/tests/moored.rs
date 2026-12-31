@@ -62,6 +62,8 @@ fn water_beside_a_wall_comes_back_level() -> io::Result<()> {
         cells.map(|c| c.env.water.depth).sum()
     };
     let rx = intercept(map);
+    // Some time after the world has opened.
+    map.now += 1.;
     visit(map, A);
     assert!(map.previews(A));
     let [high, low] = surface(map);
@@ -116,10 +118,31 @@ fn a_world_opens_with_the_water_level_at_its_walls() -> io::Result<()> {
     Ok(())
 }
 
-/// Older records do not say how much was displaced. One of their four samples in a wall tells
-/// that something stood there.
+/// A boat gets its place after its world has opened, and the tile around it wakes only then.
+/// Until time goes on, that one is read in full as well.
 #[test]
-fn an_older_record_tells_by_its_samples_that_a_wall_stood_there() -> io::Result<()> {
+fn a_tile_that_wakes_before_the_first_tick_ends_is_level_too() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("quay");
+    drop(walled(&path)?);
+    for (later, previews) in [(0., false), (1., true)] {
+        let mut w = lake();
+        w.open_store(&path, 1, 42, 1)?;
+        let map = &mut w.bed.map;
+        assert!(!map.ids.contains_key(&A));
+        map.now += later;
+        visit(map, A);
+        assert_eq!(map.previews(A), previews, "{later} s after it opened");
+        let [high, low] = surface(map);
+        assert!(high.abs().max(low.abs()) < 1e-9, "{low} to {high} m");
+    }
+    Ok(())
+}
+
+/// Older records do not say how much was displaced, so each with standing water counts as one
+/// in which there may be a wall. One without says so.
+#[test]
+fn an_older_record_with_water_may_have_a_wall_in_it() -> io::Result<()> {
     let site = lake().bed.map.site.clone();
     let mut patch = Patch::new(A, &site, 0);
     let e = &mut patch.data[0].env;
@@ -145,9 +168,22 @@ fn an_older_record_tells_by_its_samples_that_a_wall_stood_there() -> io::Result<
     let mut wrong = new.clone();
     wrong.insert(far::HELD, [1_f64; 4].map(f64::to_le_bytes).concat());
     assert!(bands::decode(&site, A, wrong).is_err());
-    for mut bands in [old, new] {
+    let stands = |mut bands: bands::Bands| {
         bands.retain(|b, _| b.step >= 8);
-        assert!(far::Far::read(&site, A, bands)?.stands);
-    }
+        far::Far::read(&site, A, bands).map(|far| far.stands)
+    };
+    assert!(stands(old)? && stands(new)?);
+    // The same lake with a dent in its bed, and nothing in the water.
+    let mut patch = Patch::new(A, &site, 0);
+    patch.data[3].layer.rut = 0.25;
+    let tile = Tile {
+        archive: Some(Archive::exact(&mut patch)),
+        page: Default::default(),
+        ..tile
+    };
+    let new = bands::encode(&base, &tile)?;
+    let mut old = new.clone();
+    assert!(old.remove(&far::HELD).is_some());
+    assert!(stands(old)? && !stands(new)?);
     Ok(())
 }

@@ -13,8 +13,9 @@ pub(super) const BAND: Band = Band {
     step: 8,
 };
 const WIDTH: i128 = BAND.step as i128;
-/// What bodies displaced in each quarter, m³, written only where there was some. The same
-/// quantity at another step, for another quantity would put every older world aside.
+/// What bodies displaced in each quarter, m³, written wherever water stands. A wet record
+/// without it is an older one, and does not say whether a wall stood there. The same quantity
+/// at another step, for another quantity would put every older world aside.
 pub(super) const HELD: Band = Band {
     quantity: BAND.quantity,
     step: 16,
@@ -29,7 +30,7 @@ pub(super) struct Far {
     levels: OnceLock<[f64; 4]>,
     // Mean depth in metres that bodies displaced in each quarter when the tile was written.
     held: [f64; 4],
-    /// Whether anything displaced water in it. Older records only tell by their samples.
+    /// Whether anything displaced water in it, or may have done.
     pub(super) stands: bool,
     pub(super) land: Arc<Archive>,
 }
@@ -98,6 +99,8 @@ pub(super) struct Header {
     // Has a band of its own.
     #[serde(skip)]
     held: [f64; 4],
+    #[serde(skip)]
+    tells: bool,
 }
 
 fn held(cells: &[GroundCell]) -> [f64; 4] {
@@ -118,16 +121,22 @@ impl Header {
             has_snow: a.has_snow,
             volumes: Volume::measure(bed, &e.data),
             held: held(&e.data),
+            tells: true,
         }
     }
 
     pub(super) fn insert(&self, bands: &mut bands::Bands) -> io::Result<()> {
         bands.insert(BAND, postcard::to_allocvec(self).map_err(invalid)?);
-        if self.held != [0.; 4] {
+        if self.held != [0.; 4] || self.pools() {
             let bytes = self.held.iter().flat_map(|v| v.to_le_bytes()).collect();
             bands.insert(HELD, bytes);
         }
         Ok(())
+    }
+
+    fn pools(&self) -> bool {
+        let mut volumes = self.volumes.iter();
+        volumes.any(|v| v.water / AREA > crate::dynamics::STRIKES)
     }
 
     pub(super) fn take(bands: &mut bands::Bands) -> io::Result<Self> {
@@ -137,6 +146,7 @@ impl Header {
         let mut input = bytes.as_slice();
         let mut header: Self = crate::checkpoint::take(&mut input)?;
         if let Some(bytes) = bands.remove(&HELD) {
+            header.tells = true;
             let (words, rest) = bytes.as_chunks::<8>();
             header.held = <[[u8; 8]; 4]>::try_from(words)
                 .ok()
@@ -157,7 +167,7 @@ impl Header {
         if self.has_snow != a.has_snow
             || self.amounts != exact.difference
             || self.volumes != Volume::measure(|i| base[i].env.water.bed, &exact.data)
-            || self.held != [0.; 4] && self.held != held(&exact.data)
+            || self.tells && self.held != held(&exact.data)
         {
             return Err(invalid(
                 "ground tile amounts disagree with regenerated site",
@@ -172,7 +182,9 @@ impl Header {
     }
 
     fn apply(&self, mut cells: [GroundCell; 4]) -> Far {
-        let stands = self.held != [0.; 4] || cells.iter().any(|c| c.env.displacement > 0.);
+        let stands = self.held != [0.; 4]
+            || cells.iter().any(|c| c.env.displacement > 0.)
+            || !self.tells && self.pools();
         for (v, c) in self.volumes.into_iter().zip(&mut cells) {
             v.apply(c);
         }

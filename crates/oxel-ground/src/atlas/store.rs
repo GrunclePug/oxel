@@ -517,6 +517,8 @@ pub(super) struct Store {
     deferred_live: bool,
     pub(super) candidates: Vec<usize>,
     reads: pump::Reads,
+    /// World time at which it was opened, s.
+    opened: f64,
     stats: Loading,
     waits: Arc<std::sync::atomic::AtomicU64>,
     wait_ns: std::sync::atomic::AtomicU64,
@@ -675,6 +677,7 @@ impl Store {
             deferred_live: false,
             candidates: Vec::new(),
             reads,
+            opened: f64::NEG_INFINITY,
             stats: Loading::default(),
             waits: Default::default(),
             wait_ns: Default::default(),
@@ -1697,6 +1700,7 @@ impl crate::Domain {
     }
 
     fn attach_store(&mut self, mut store: Store, stop: &AtomicBool) -> io::Result<()> {
+        store.opened = self.bed.trace.time;
         let map = &mut self.bed.map;
         let fine_site = map.site.is_fine();
         let mut found = Vec::new();
@@ -1727,7 +1731,7 @@ impl crate::Domain {
                 } else if t.level == 0
                     || fine_site
                     // A wall or a boat stood in the water there. An older record does not
-                    // say how much of it that displaced, and a trough beside a quay would
+                    // say so, nor how much that displaced, and a trough beside a quay would
                     // run over the yard behind.
                     || (store.far.get(t.key).and_then(|page| page.get()))
                         .is_some_and(|far| far.stands)

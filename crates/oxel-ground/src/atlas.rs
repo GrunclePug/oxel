@@ -2329,7 +2329,10 @@ impl Atlas {
             }
         }
         #[cfg(feature = "store")]
-        self.retry_returns();
+        {
+            self.retry_returns();
+            self.finish_opening();
+        }
     }
 }
 
