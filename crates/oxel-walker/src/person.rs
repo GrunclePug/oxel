@@ -1,7 +1,7 @@
 //! One person: what they want, what they are doing and what they can be asked.
 use crate::{
     deck::Deck,
-    effort::{Effort, Way, Wind},
+    effort::{Effort, Exertion, Way, Wind},
     fall::Fall,
     footing::Bed,
     habit::Habit,
@@ -224,6 +224,8 @@ pub struct Person {
     /// Acceleration of late, for the lean of the trunk.
     pub(crate) pull: [f64; 2],
     pub(crate) wind_left: Wind,
+    #[serde(skip)]
+    pub(crate) exertion: Exertion,
     /// Speed over the ground that is wanted now, and by how much the steps of late
     /// went beyond it.
     pub(crate) wish: [f64; 2],
@@ -422,6 +424,7 @@ impl Person {
             sway: [0.; 2],
             pull: [0.; 2],
             wind_left: Wind::default(),
+            exertion: Exertion::default(),
             wish: [0.; 2],
             drift: [0.; 2],
             way: Way {
@@ -509,6 +512,8 @@ impl Person {
         self.decks = old.decks;
         self.prints = old.prints;
         self.wind_left = old.wind_left;
+        self.exertion = old.exertion;
+        self.idle = old.idle;
         self.books = old.books;
     }
 
@@ -551,7 +556,13 @@ impl Person {
         } else {
             self.yaw
         };
-        self.release(pose.place.translated(root.at), yaw, velocity, root.turn, spin);
+        self.release(
+            pose.place.translated(root.at),
+            yaw,
+            velocity,
+            root.turn,
+            spin,
+        );
         for (foot, joint) in self.feet.iter_mut().zip([Joint::FootL, Joint::FootR]) {
             let boot = pose.joints[joint as usize];
             let sole = rotate(boot.turn, [0., -ANKLE, BEHIND]);
@@ -605,13 +616,33 @@ impl Person {
             self.still = 0.;
         }
     }
-    /// 1 fresh, 0 spent.
+    /// Observe the run button before a load in the hands can suppress
+    /// running. A tap can start and end between two samples.
+    pub fn run_button(&mut self, held: bool, tapped: bool) {
+        self.exertion.button(held, tapped, self.idle);
+    }
+
+    /// Express a player's stick or keys as a fraction of top speed, also
+    /// for the server. The second press asks for the full sprint. Swimming
+    /// and wading have their own speed limits.
+    pub fn running_input(&self, stick: [f64; 2]) -> [f64; 2] {
+        if !self.exertion.paced() || self.wades || self.floating {
+            return stick;
+        }
+        let pace = ((self.effort.critical() + 0.07) / self.build.run).min(1.);
+        let size = stick[0].hypot(stick[1]).max(1.);
+        stick.map(|x| x * (pace / size))
+    }
+    /// 1 fresh, 0 spent. Limited by both the short burst and lasting fatigue.
     pub fn stamina(&self) -> f64 {
-        self.wind_left.left
+        1. - self.exertion.fatigue(self.wind_left)
     }
     /// Metabolic power of the last seconds, W per kg.
     pub fn power(&self) -> f64 {
         self.wind_left.power
+    }
+    pub fn crouches(&self) -> bool {
+        self.limbs.crouches() > 0.5
     }
     pub fn runs(&self) -> bool {
         self.run

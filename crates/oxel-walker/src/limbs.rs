@@ -310,7 +310,11 @@ impl Person {
         }
     }
 
-    /// The upper body now.
+    /// How much a full run drives the limbs beyond the captured jog.
+    pub(crate) fn sprint(&self) -> f64 {
+        self.limbs.mix[2] * smooth((self.speed_over_ground() - 2.8) / 3.)
+    }
+
     pub(crate) fn holds(&self) -> Hold {
         let (l, manner) = (&self.limbs, &self.manner);
         let size = l.sizes(manner, self.speed_over_ground());
@@ -322,7 +326,11 @@ impl Person {
             sum(&|i| wave(GAITS[i]).at(l.phase, size[i]))
         };
         let still = self.rest;
-        let breath = (TAU * self.idle * (0.22 + 0.35 * (1. - self.wind_left.left))).sin();
+        let breath = self.exertion.breath();
+        let work = self.wind_left.intensity(&self.effort).min(1.5);
+        let tired = 1. - self.stamina();
+        let sprint = self.sprint();
+        let runs = l.mix[2];
         let mut arms = l.arms(manner, size);
         for (i, (arm, off)) in arms.iter_mut().zip(&l.off).enumerate() {
             // Set off with the arm opposite the swinging leg. On a cut,
@@ -336,7 +344,13 @@ impl Person {
                 };
                 arm[2] += 0.17 * shift;
             }
-            arm[1] += 0.12 * self.prep.braking;
+            // A stronger backswing opens the elbow behind the hip. On
+            // the way forward the elbow folds and the fist comes up.
+            let drive = (arm[0] + 0.396) * sprint;
+            arm[0] += 0.58 * drive + 0.13 * sprint - 0.09 * tired;
+            arm[1] += 0.12 * self.prep.braking + 0.06 * sprint;
+            arm[2] += 0.38 * drive - 0.19 * sprint - 0.32 * tired * runs;
+            arm[3] -= 0.10 * sprint;
             for (angle, [more, _]) in arm.iter_mut().zip(off) {
                 *angle += more;
             }
@@ -349,17 +363,23 @@ impl Person {
             .max(l.postures[3][0])
             .max(l.postures[4][0])
             .clamp(0., 1.);
-        let runs = l.mix[2];
+        let mut look = l.look.map(|[x, _]| x);
+        let nod = (2. * TAU * l.phase).sin();
+        look[1] += (0.009 * runs + 0.024 * sprint + 0.022 * tired * runs) * nod
+            - 0.05 * sprint
+            - 0.14 * tired;
         Hold {
             hips: turn(|g| &g.hips),
             tip: turn(|g| &g.tip),
-            breast: turn(|g| &g.breast) + self.prep.shoulders[0],
+            breast: turn(|g| &g.breast) * (1. + 0.12 * sprint) + self.prep.shoulders[0],
             lean: turn(|g| &g.lean),
             // The lean of the trunk comes from the forces. Only its nod is taken from here.
             bow: sum(&|i| GAITS[i].bow.at(l.phase, size[i]) - GAITS[i].bow.at(l.phase, 0.))
-                + 0.012 * still * breath,
+                + (0.012 * still + 0.017 * work + 0.020 * tired) * breath
+                + 0.12 * tired
+                + 0.021 * sprint * nod,
             arms,
-            look: l.look.map(|[x, _]| x),
+            look,
             grips: std::array::from_fn(|i| {
                 std::array::from_fn(|finger| {
                     let own = finger as f64 + 5. * i as f64;
@@ -371,7 +391,8 @@ impl Person {
             }),
         }
     }
-    pub(crate) fn speed_over_ground(&self) -> f64 {
+    /// Speed along the surface, discounting the motion of a moving deck.
+    pub fn speed_over_ground(&self) -> f64 {
         (self.velocity[0] - self.carried[0]).hypot(self.velocity[2] - self.carried[2])
     }
 }

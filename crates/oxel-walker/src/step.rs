@@ -129,8 +129,9 @@ impl Person {
             self.grasp(h, ahead);
             self.loosen(h);
         }
-        let moved = sub(self.hip, from);
-        self.tire((moved[0].hypot(moved[2]) / dt).min(10.), dt);
+        let moved = sub(sub(self.hip, from), scale(self.carried, dt));
+        let speed = (moved[0].hypot(moved[2]) / dt).min(10.);
+        self.tire(if self.lies() { 0. } else { speed }, dt);
         self.press(ground, dt);
         self.leant = 0.;
     }
@@ -289,7 +290,7 @@ impl Person {
             self.wish = [0.; 2];
             self.way = Way {
                 grade: 0.,
-                load: self.build.load / self.build.mass,
+                load: (self.build.load + self.coat_kg) / self.build.mass,
                 weight,
                 ..self.way
             };
@@ -311,7 +312,7 @@ impl Person {
             0.5 * (halves[0] + halves[1])
         };
         self.way.grade += (grade - self.way.grade) * -(-dt / 0.35).exp_m1();
-        self.way.load = self.build.load / self.build.mass;
+        self.way.load = (self.build.load + self.coat_kg) / self.build.mass;
         self.way.weight = weight;
         // Nobody runs where every step goes in up to the knee, nor into that.
         let far = 0.75 + 0.6 * norm(self.velocity);
@@ -332,7 +333,8 @@ impl Person {
             let most = fast * want * if along < 0.5 { 0.5 } else { 1. };
             let runs = self
                 .wind_left
-                .run_with(most.max(0.5), self.way, &self.effort);
+                .run_with(most.max(0.5), self.way, &self.effort)
+                * self.exertion.endurance();
             if self.wades {
                 runs.min(effort::stroll_with(
                     self.build.walk * want,
@@ -1260,7 +1262,11 @@ impl Person {
                     (0.95 * smooth(2. * s.time / s.push - 0.9), 0.008)
                 } else if self.prep.first.is_none() && (want > 0.02 || speed > 0.3) {
                     let part = f.time / gait.contact;
-                    (stride::along(&self.limbs.mix, part, |g| &g.stands), 0.03)
+                    let flat = self.strike_angle() * (1. - smooth(part / 0.34));
+                    (
+                        stride::along(&self.limbs.mix, part, |g| &g.stands) + flat,
+                        0.03,
+                    )
                 } else {
                     (0., 0.03)
                 };
@@ -1333,6 +1339,17 @@ impl Person {
         flies.max(0.) + if second { gait.step } else { 0. }
     }
 
+    /// The boot arrives flatter at speed. Carry the same adjustment
+    /// through touchdown, then let it roll on the ball as usual.
+    fn strike_angle(&self) -> f64 {
+        // Accelerating and changing direction also call for the ball
+        // of the foot. Use the closing speed as well as the pace.
+        let v = sub(self.velocity, self.carried);
+        let change = (v[0] - self.wish[0]).hypot(v[2] - self.wish[1]);
+        let pace = v[0].hypot(v[2]).max(self.wish[0].hypot(self.wish[1]));
+        -0.065 * self.limbs.mix[2] * smooth((4.4 - pace) / 1.35) * smooth(1. - change / 2.)
+    }
+
     /// Move a foot through the air as people do, to a place where it lands in `soon` seconds.
     fn carry(&self, f: &mut Foot, i: usize, goal: Vec3, soon: f64, h: f64) {
         let (at, pitch, yaw) = (f.at, f.pitch, f.yaw);
@@ -1355,7 +1372,10 @@ impl Person {
             add(at, [on * x, up, on * z])
         };
         let ankle = if self.grounded() || self.run {
-            let tips = |part: f64| stride::along(mix, part, |g| &g.tips);
+            let flat = self.strike_angle();
+            let tips = |part: f64| {
+                stride::along(mix, part, |g| &g.tips) + flat * smooth((part - 0.72) / 0.28)
+            };
             let late = 1. - part;
             f.pitch = tips(part) + (f.from_pitch - tips(0.)) * late * late;
             // Up first and then forward, by as much as the foot is stuck.
@@ -1376,7 +1396,10 @@ impl Person {
                 } else {
                     1.6 * part - 0.6
                 });
-            let rise = stride::along(mix, part, |g| &g.rise) * size.clamp(0.1, 1.7).sqrt();
+            let lift = 1.
+                + (0.12 * self.sprint() - 0.12 * mix[2] * (1. - self.stamina()))
+                    * smooth((0.80 - part) / 0.24);
+            let rise = stride::along(mix, part, |g| &g.rise) * size.clamp(0.1, 1.7).sqrt() * lift;
             // The way out of its hole, where the next place does not lead up as far anyway.
             let stuck = 0.9 * f.sink * (PI * part).sin().max(0.).powf(0.8);
             let stuck = (stuck - step.max(0.)).max(0.);
@@ -2044,11 +2067,17 @@ impl Person {
             self.crushed = 0.;
         }
         let (blow, wade, _) = self.around();
-        let hinder = add(blow, wade);
-        let along = -(hinder[0] * self.velocity[0] + hinder[2] * self.velocity[2])
-            / norm(self.velocity).max(0.1);
+        // The reference paces are outdoors. Charge the extra work against
+        // a headwind, without charging for still air a second time.
+        let v = sub(self.velocity, self.carried);
+        let speed_over_ground = v[0].hypot(v[2]);
+        let wind = -(blow[0] * v[0] + blow[2] * v[2]) / speed_over_ground.max(0.1);
+        let extra = (wind - 0.5 * self.air * 0.60 * speed_over_ground.powi(2)).max(0.);
+        let along = extra - (wade[0] * v[0] + wade[2] * v[2]) / speed_over_ground.max(0.1);
         self.wading += (along.max(0.) - self.wading) * -(-dt / 0.5).exp_m1();
-        let power = if self.floating {
+        let power = if self.lies() {
+            self.effort.standing
+        } else if self.floating {
             let [x, z] = [0, 1].map(|k| self.velocity[2 * k] - self.wet.flow[k]);
             effort::swimming_with(x.hypot(z), self.swim.flat, &self.effort)
         } else if self.run {
@@ -2058,6 +2087,7 @@ impl Person {
         };
         self.books.burned += power * self.build.mass * dt;
         self.wind_left.spend_with(power, dt, &self.effort);
+        self.exertion.advance(self.wind_left, &self.effort, dt);
     }
 
     pub(crate) fn lay(&mut self, at: Vec3, normal: Vec3, back: Vec3) {

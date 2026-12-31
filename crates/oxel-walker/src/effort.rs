@@ -12,13 +12,13 @@ params! {
         pub hiking: f64 = 9.8, "hiking power" [4.0..=20.0, "W/kg", 0.2];
         /// Downhill eccentric braking power absorbed comfortably by the legs.
         pub braking: f64 = 2.45, "downhill braking" [0.5..=8.0, "W/kg", 0.05];
-        /// Highest metabolic power that lasts indefinitely.
-        pub lasting: f64 = 13., "sustainable power" [6.0..=25.0, "W/kg", 0.5];
+        /// Critical power. Work above it consumes a finite reserve.
+        pub lasting: f64 = 11.34, "sustainable power" [6.0..=25.0, "W/kg", 0.5];
         /// Anaerobic energy reserve above sustainable power.
-        pub reserve: f64 = 720., "sprint reserve" [100.0..=2000., "J/kg", 20.];
-        /// Extra sprint power available while the reserve is above the fade threshold.
+        pub reserve: f64 = 396., "sprint reserve" [100.0..=2000., "J/kg", 20.];
+        /// Extra sprint power available at the beginning of an all-out effort.
         pub extra: f64 = 24., "sprint burst" [5.0..=60.0, "W/kg", 1.];
-        /// Reserve fraction below which sprint burst fades smoothly.
+        /// Fraction of the reserve usable at full power before the burst fades.
         pub fade: f64 = 0.2, "reserve fade" [0.05..=0.5, "", 0.05];
         /// Time constant for smoothing reported metabolic power.
         pub smooth_tau: f64 = 4., "power smoothing" [0.5..=15.0, "s", 0.5];
@@ -66,7 +66,8 @@ pub fn running(v: f64, way: Way) -> f64 {
 pub fn running_with(v: f64, way: Way, e: &Effort) -> f64 {
     let i = way.grade.clamp(-0.45, 0.45);
     let cost = ((((155.4 * i - 30.4) * i - 43.3) * i + 46.3) * i + 19.5) * i + 3.6;
-    e.standing + (cost * way.weight.min(1.5) + way.drag / MUSCLE) * v * (1. + way.load)
+    e.standing
+        + (cost * (1. + way.rough) * way.weight.min(1.5) + way.drag / MUSCLE) * v * (1. + way.load)
 }
 
 /// Power in deep water at `v` m/s through it. Somebody who treads water in the
@@ -123,6 +124,74 @@ pub fn stroll_with(most: f64, way: Way, e: &Effort) -> f64 {
     }
 }
 
+impl Effort {
+    /// Critical speed on a level, firm surface in the absence of drag (m/s).
+    pub fn critical(&self) -> f64 {
+        (self.lasting - self.standing) / 3.6
+    }
+}
+
+/// A critical speed describes the last minutes of an all-out test. It is
+/// not a speed that lasts all day. Long hard efforts gradually use up the
+/// ability to sustain that pace, even when the sprint reserve is untouched.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Exertion {
+    /// Accumulated hard work, in multiples of the time to exhaustion at CS.
+    strain: f64,
+    /// Breaths, integrated rather than multiplying a new rate by the whole run.
+    phase: f64,
+    /// Time of the last press of the run button in the person's own clock.
+    pressed: Option<f64>,
+    /// Holding run paces the effort. A double press asks for a sprint.
+    held: bool,
+    sprint: bool,
+}
+
+impl Exertion {
+    pub(crate) fn button(&mut self, held: bool, tapped: bool, now: f64) {
+        if tapped || (held && !self.held) {
+            self.sprint = self.pressed.is_some_and(|last| now - last <= 0.35);
+            self.pressed = (!self.sprint).then_some(now);
+        }
+        self.held = held;
+    }
+
+    pub(crate) fn paced(self) -> bool {
+        self.held && !self.sprint
+    }
+
+    pub(crate) fn advance(&mut self, wind: Wind, e: &Effort, dt: f64) {
+        let effort = wind.intensity(e);
+        // About 18 minutes to the limit at critical speed. At 85% the
+        // corresponding duration is nearly an hour. Ease up to recover.
+        let hard = effort.min(1.15).powi(7);
+        let rest = (1. - effort / 0.75).max(0.);
+        self.strain = ((self.strain + dt * hard / 1080.) * (-dt * rest / 600.).exp()).min(2.);
+        let breaths = 0.22 + 0.49 * effort.min(1.45) + 0.16 * self.fatigue(wind);
+        self.phase = (self.phase + breaths * dt).fract();
+    }
+
+    pub(crate) fn breath(self) -> f64 {
+        (std::f64::consts::TAU * self.phase).sin()
+    }
+
+    pub(crate) fn fatigue(self, wind: Wind) -> f64 {
+        (1. - wind.left).max(self.strain.min(1.))
+    }
+
+    /// Fall back towards a jog after prolonged running. Only the last part
+    /// of a hard effort affects the pace chosen, so starting stays responsive.
+    pub(crate) fn endurance(self) -> f64 {
+        1. - 0.23 * (self.strain - 0.65).clamp(0., 1.35)
+    }
+
+    pub(crate) fn valid(self, now: f64) -> bool {
+        (0. ..=2.).contains(&self.strain)
+            && (0. ..1.).contains(&self.phase)
+            && self.pressed.is_none_or(|t| (0. ..=now).contains(&t))
+    }
+}
+
 /// How much is left in the legs.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Wind {
@@ -146,19 +215,41 @@ impl Wind {
     pub fn spend_with(&mut self, power: f64, dt: f64, e: &Effort) {
         self.power += (power - self.power) * -(-dt / e.smooth_tau).exp_m1();
         let over = power - e.lasting;
-        // Rest fills the reserve again at about half the pace at which hard work
-        // empties it (Skiba et al. 2012).
-        let rate = if over > 0. { over } else { 0.5 * over };
-        self.left = (self.left - rate * dt / e.reserve).clamp(0., 1.);
+        if over > 0. {
+            // On level ground every metre above critical speed costs 3.6 J/kg.
+            self.left = (self.left - over * dt / e.reserve).max(0.);
+        } else {
+            // Recovery slows both near critical power and as the store fills.
+            let rest = -over / (e.lasting - e.standing);
+            self.left += (1. - self.left) * -(-dt * rest / 110.).exp_m1();
+        }
+    }
+    pub(crate) fn intensity(self, e: &Effort) -> f64 {
+        ((self.power - e.standing) / (e.lasting - e.standing)).max(0.)
     }
     /// Speed a person runs at who would do `most` when fresh.
     pub fn run(&self, most: f64, way: Way) -> f64 {
         self.run_with(most, way, &Effort::default())
     }
     pub fn run_with(&self, most: f64, way: Way, e: &Effort) -> f64 {
-        // The last fifth of the reserve fades instead of ending at once.
-        let extra = e.extra * (self.left / e.fade).min(1.);
-        within(e.lasting + extra, most, |v| running_with(v, way, e))
+        // Match the effort of a flat run at the requested speed. Steep
+        // grades, a load, soft ground and water all use part of that budget.
+        let fresh = 3.6 * most;
+        let critical = e.lasting - e.standing;
+        let reserve = (self.left / (1. - e.fade)).min(1.);
+        let extra = (fresh - critical).clamp(0., e.extra);
+        let power = fresh.min(critical + extra * reserve * reserve.sqrt());
+        let cost = running_with(1., way, e) - e.standing;
+        // A downhill discount in oxygen cost does not restore sprint
+        // power or the ability to brake every step. At speed allow twice
+        // the eccentric work of a comfortable downhill walk.
+        let downhill = -GRAVITY * way.weight * way.grade;
+        let limit = if downhill * most > 2. * e.braking {
+            2. * e.braking / downhill
+        } else {
+            most
+        };
+        limit.min(power / cost.max(3.6))
     }
 }
 
@@ -184,7 +275,7 @@ mod tests {
         }
         let tired = wind.run(6., FLAT);
         assert!(
-            (3.0..4.0).contains(&tired),
+            (2.7..2.9).contains(&tired),
             "{tired} m/s after four minutes"
         );
         for _ in 0..300 {
@@ -193,10 +284,53 @@ mod tests {
         assert_eq!(wind.run(6., FLAT), 6.);
     }
     #[test]
+    fn a_descent_does_not_grant_another_sprint() {
+        let tired = Wind {
+            left: 0.,
+            power: 11.34,
+        };
+        let downhill = Way {
+            grade: -0.2,
+            ..FLAT
+        };
+        assert!(tired.run(5.8, downhill) <= Effort::default().critical());
+        assert!(Wind::default().run(5.8, downhill) < 3.);
+    }
+    #[test]
     fn hills_and_snow_slow_a_walk_and_the_flat_does_not() {
         assert!((1.4..1.5).contains(&stroll(1.5, FLAT)));
         let up = stroll(1.5, Way { grade: 0.3, ..FLAT });
         assert!((0.4..0.7).contains(&up), "{up}");
         assert!(stroll(1.5, Way { drag: 1.5, ..FLAT }) < 1.);
+    }
+
+    #[test]
+    fn a_distance_run_gives_way_to_a_jog() {
+        let e = Effort::default();
+        let flat = Way {
+            weight: 1.,
+            ..Way::default()
+        };
+        let mut results = Vec::new();
+        for hz in [30, 60, 144] {
+            let mut effort = Exertion::default();
+            let mut wind = Wind::default();
+            let dt = 1. / f64::from(hz);
+            let mut speed = 0.;
+            let mut distance = 0.;
+            for i in 0..1800 * hz {
+                speed = wind.run(e.critical() + 0.07, flat) * effort.endurance();
+                distance += speed * dt;
+                wind.spend(running(speed, flat), dt);
+                effort.advance(wind, &e, dt);
+                if i == 120 * hz {
+                    assert!((2.70..2.90).contains(&speed));
+                }
+            }
+            eprintln!("{hz} Hz {distance:.1} m in half an hour, {speed:.2} m/s at the end");
+            assert!((2.1..2.57).contains(&speed));
+            results.push(distance);
+        }
+        assert!(results.iter().all(|&d| (d - results[0]).abs() < 0.2));
     }
 }

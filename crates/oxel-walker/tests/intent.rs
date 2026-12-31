@@ -559,3 +559,159 @@ fn a_direction_that_keeps_turning_takes_the_hips_along() {
         }
     }
 }
+
+#[test]
+fn a_burst_costs_distance_and_cannot_last_a_minute() {
+    let flat = oxel_walker::effort::Way {
+        weight: 1.,
+        ..Default::default()
+    };
+    for hz in RATES {
+        let mut t = Trial::new(hz);
+        t.who.intent = run();
+        t.who.air = 0.;
+        let mut speeds = [0.; 6];
+        let mut distance = 0.;
+        let mut sample = 0;
+        for i in 1..=90 * hz {
+            t.step();
+            let v = t.who.velocity()[2];
+            distance += (v - 2.75).max(0.) / f64::from(hz);
+            if [4, 10, 20, 30, 60, 90].contains(&(i / hz)) && i % hz == 0 {
+                speeds[sample] = v;
+                sample += 1;
+            }
+        }
+        eprintln!(
+            "{hz} Hz at 4,10,20,30,60,90s: {speeds:.3?} m/s, distance above critical {distance:.1} m, {:.1}% reserve",
+            100. * t.who.stamina()
+        );
+        assert!(
+            (5.4..6.3).contains(&speeds[0])
+                && speeds[2] < speeds[1]
+                && speeds[3] < 4.6
+                && speeds[4] < 3.5
+                && speeds[5] < 3.05
+        );
+        assert!((75.0..135.).contains(&distance));
+        assert!(t.who.stamina() < 0.15);
+        let exhausted = t.who.stamina();
+        t.who.intent = Intent::default();
+        for _ in 0..15 * hz {
+            t.step();
+        }
+        let brief = t.who.stamina();
+        for _ in 0..285 * hz {
+            t.step();
+        }
+        assert!(brief > exhausted && brief < 0.35 && t.who.stamina() > 0.85);
+        let fresh = oxel_walker::effort::Wind::default();
+        let cost = |way| fresh.run(5.8, way);
+        for (kind, way) in [
+            ("pack", oxel_walker::effort::Way { load: 0.25, ..flat }),
+            ("hill", oxel_walker::effort::Way { grade: 0.1, ..flat }),
+            ("drag", oxel_walker::effort::Way { drag: 0.3, ..flat }),
+            ("snow", oxel_walker::effort::Way { rough: 0.3, ..flat }),
+        ] {
+            assert!(cost(way) < 0.92 * cost(flat), "{kind}: {} m/s", cost(way));
+        }
+    }
+}
+
+#[test]
+fn a_sprinter_drives_the_arms_and_changes_foot_strike() {
+    use Joint::*;
+    fn measure(hz: i32, speed: f64) -> [f64; 9] {
+        let mut t = Trial::new(hz);
+        t.who.build.run = speed;
+        t.run_in();
+        let mut range = [[10_f64, -10_f64]; 4];
+        let mut lean = 0.;
+        let mut last = t.who.soles()[0].down;
+        let mut strike = 0.;
+        let mut count = 0;
+        let mut airborne = 0;
+        let mut cycles = 0;
+        let steps = t.who.books().steps;
+        let start = t.z();
+        for _ in 0..hz * 3 {
+            t.step();
+            let p = t.who.shown().pose();
+            let at = |j: Joint| p.joints[j as usize].at;
+            let points = |j: Joint| rotate(p.joints[j as usize].turn, [0., 0., 1.]);
+            let down = t.who.soles()[0].down;
+            if down && !last {
+                strike += points(FootL)[1].asin().to_degrees();
+                count += 1;
+            }
+            last = down;
+            lean += up(&t.who)[2].asin().to_degrees();
+            let arm = std::array::from_fn::<_, 3, _>(|k| at(ForearmL)[k] - at(UpperArmL)[k]);
+            for (out, x) in range.iter_mut().zip([
+                arm[2].atan2(-arm[1]).to_degrees(),
+                at(HandL)[2] - at(Chest)[2],
+                at(ShinL)[1] + p.place.local[1],
+                points(Head)[1].asin().to_degrees(),
+            ]) {
+                out[0] = out[0].min(x);
+                out[1] = out[1].max(x);
+            }
+            if !t.who.grounded() {
+                airborne += 1;
+            }
+            cycles += 1;
+        }
+        let steps = (t.who.books().steps - steps) as f64;
+        let [arm, hand, knee, head] = range.map(|[lo, hi]| hi - lo);
+        let result = [
+            arm,
+            hand,
+            knee,
+            head,
+            lean / f64::from(cycles),
+            strike / f64::from(count),
+            20. * steps,
+            1000. * f64::from(airborne) / f64::from(hz) / steps,
+            (t.z() - start) / steps,
+        ];
+        eprintln!(
+            "{hz} Hz {speed} m/s, arm °, hand m, knee m, head °, lean °, strike °, steps/min, flight ms, step m: {result:.3?}"
+        );
+        result
+    }
+    for hz in RATES {
+        let [jog, run, sprint] = [2.4, 2.95, 5.8].map(|v| measure(hz, v));
+        assert!((150. ..=180.).contains(&jog[6]) && (0.78..1.04).contains(&jog[8]));
+        assert!((180. ..=240.).contains(&sprint[6]) && (1.43..1.97).contains(&sprint[8]));
+        assert!(sprint[0] > jog[0] + 18. && sprint[1] > jog[1] + 0.09 && sprint[2] > jog[2] + 0.06);
+        assert!(sprint[3] > run[3] && sprint[4] > jog[4] + 2. && sprint[5] < jog[5] - 3.);
+        assert!(sprint[6] > jog[6] && sprint[7] > jog[7]);
+    }
+}
+
+#[test]
+fn a_weary_runner_drops_the_shoulders_and_keeps_breathing() {
+    for hz in RATES {
+        let bow = |t: &Trial| up(&t.who)[2].asin();
+        let mut t = Trial::new(hz);
+        let upright = bow(&t);
+        t.who.intent = run();
+        for _ in 0..45 * hz {
+            t.step();
+        }
+        t.who.intent = Intent::default();
+        for _ in 0..4 * hz {
+            t.step();
+        }
+        let (mut low, mut high) = (1_f64, 0_f64);
+        for _ in 0..3 * hz {
+            t.step();
+            let angle = bow(&t);
+            low = low.min(angle);
+            high = high.max(angle);
+        }
+        eprintln!("{hz} Hz at rest {upright:.3} rad, winded {low:.3} to {high:.3}");
+        assert!(high - low > 0.042 && 0.5 * (low + high) > upright + 0.055);
+        assert!(t.who.stamina() < 0.5);
+    }
+}
