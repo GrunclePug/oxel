@@ -155,9 +155,23 @@ fn trace_mirrors(
                 if accept(rayQueryGetCandidateIntersection(&ray)) { rayQueryConfirmIntersection(&ray); }
             }
             if step == MIRROR_STEPS { rayQueryTerminate(&ray); }
-            let hit = rayQueryGetCommittedIntersection(&ray);
+            var hit = rayQueryGetCommittedIntersection(&ray);
             let miss = hit.kind == RAY_QUERY_INTERSECTION_NONE;
-            let end = select(hit.t, MIRROR_REACH, miss);
+            var end = select(hit.t, MIRROR_REACH, miss);
+            if !miss && (hit.instance_custom_data & RAY_IS_GROUND) != 0u {
+                let inside=print_recess_depth(start+dir*end,dir);
+                if inside>0.002 && end+inside<MIRROR_REACH {
+                    rayQueryInitialize(&ray, casters, RayDesc(0u, mask & ~RAY_GROUND, end, end+inside, start, dir));
+                    for (var j=0u;j<MIRROR_STEPS;j++) {
+                        if !rayQueryProceed(&ray) { break; }
+                        if accept(rayQueryGetCandidateIntersection(&ray)) { rayQueryConfirmIntersection(&ray); }
+                        if j+1u==MIRROR_STEPS { rayQueryTerminate(&ray); }
+                    }
+                    let body=rayQueryGetCommittedIntersection(&ray);
+                    end+=inside;
+                    if body.kind!=RAY_QUERY_INTERSECTION_NONE { hit=body; end=body.t; }
+                }
+            }
             let water = mirror_water(start, dir, end);
             let lake = water.surface;
             if !miss || lake.w > 0. {

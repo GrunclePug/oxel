@@ -207,6 +207,7 @@ struct Pipelines {
     printed_gbuf: RenderPipeline,
     track: RenderPipeline,
     shadow: RenderPipeline,
+    shadow_printed: RenderPipeline,
     water: RenderPipeline,
     water_half_depth: RenderPipeline,
     water_half: RenderPipeline,
@@ -547,6 +548,17 @@ impl Pipelines {
                     ..spec
                 }
                 .create(device),
+                shadow_printed: Pipeline {
+                    label: "Terrain shadows in deep prints",
+                    depth: Some(CompareFunction::LessEqual),
+                    layouts: &[Some(&at.cascade), None, None, posts],
+                    vertex: "ground_print_shadow",
+                    fragment: Some("ground_print_shadow_fs"),
+                    cull: None,
+                    samples: 1,
+                    ..spec
+                }
+                .create_for(device, &[]),
                 remember: compute(
                     device,
                     module,
@@ -1061,11 +1073,12 @@ impl Draft {
             });
             let mirrors = rays.then(|| {
                 let scene = &layouts.scene;
+                let terrain = &layouts.ground;
                 let style = &style;
                 s.spawn(move || {
                     gpu.compiling.one(|| {
                         gpu.loading()?;
-                        mirrors::Mirrors::new(gpu, style, scene)
+                        mirrors::Mirrors::new(gpu, style, scene, terrain)
                     })
                 })
             });
@@ -1732,7 +1745,7 @@ impl Renderer {
         }
         let pipelines = compile(gpu, &style, rays, &layouts, self.format)?;
         let mirrors = rays
-            .then(|| mirrors::Mirrors::new(gpu, &style, &layouts.scene))
+            .then(|| mirrors::Mirrors::new(gpu, &style, &layouts.scene, &layouts.ground))
             .transpose()?;
         let prelude = style.actor_prelude(gpu, rays);
         actors.restyle(&Kit {
@@ -2624,7 +2637,8 @@ impl Renderer {
         } else {
             self.history = None;
         }
-        let shades = frame.light.map(|sun| ground.shade(pieces, &sun));
+        let shadows = if style_relief { deep.as_slice() } else { &[] };
+        let shades = frame.light.map(|sun| ground.shade(s.mesh, &sun, shadows));
         let charts = frame.pools.map(|c| {
             ground.see(
                 pieces,
@@ -2753,7 +2767,12 @@ impl Renderer {
             let mut p = pass(cmd, &mut self.meter, label, None, Some(view), true);
             p.set_bind_group(0, group, &[]);
             p.set_pipeline(&look.shadow);
-            ground.draw(&mut p, &shades[cascade]);
+            let [plain, printed] = &shades[cascade];
+            ground.draw(&mut p, plain);
+            if !printed.is_empty() {
+                p.set_pipeline(&look.shadow_printed);
+                ground.draw(&mut p, printed);
+            }
             self.bodies.shadow(&mut p, cascade, &look.bodies, &air);
             actors.shadow(&mut p, cascade);
         }
@@ -3128,6 +3147,7 @@ impl Renderer {
                     &mut self.meter,
                     mirrors::Draw {
                         scene: lit,
+                        terrain: ground.group(),
                         opaque: &screen.opaque,
                         resolved: &screen.resolved,
                         gbuf,
