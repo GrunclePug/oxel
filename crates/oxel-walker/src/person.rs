@@ -182,6 +182,10 @@ pub struct Person {
     pub hands: [Option<Touch>; 2],
     /// Horizontal hand effort exerted on a tool or bench in world `[x, z]`, N.
     pub brace: [f64; 2],
+    /// To lift something in the next tick: how far the hips are to go down, m, and how far
+    /// the straight back bows, rad. Gone after that tick.
+    #[serde(skip)]
+    pub heave: Option<[f64; 2]>,
     /// Shovel held in the hands, relative to the hips, when using one.
     pub shovel: Option<crate::skeleton::Placed>,
     /// Signed [min, max] relative hip yaw while carrying, in radians. Unset for free turning.
@@ -194,6 +198,10 @@ pub struct Person {
 
     /// Smoothly filtered horizontal brace force for torso lean and knee bend, N.
     pub(crate) brace_now: [f64; 2],
+    /// How far they are in the posture of [`Self::heave`], 0 to 1, and its bow, with the rate
+    /// of each.
+    #[serde(skip)]
+    pub(crate) heaves: [[f64; 2]; 2],
     /// How far each hand is on its way to what it holds, 0 to 1, and where that is or was.
     pub(crate) grasps: [(f64, Touch); 2],
     /// All positions are metres from here. It follows the person.
@@ -466,11 +474,13 @@ impl Person {
             air: 1.225,
             hands: [None; 2],
             brace: [0.; 2],
+            heave: None,
             shovel: None,
             hip_turn: None,
             decks: Vec::new(),
             prints: 1000,
             brace_now: [0.; 2],
+            heaves: [[0.; 2]; 2],
             grasps: [(0., Touch::default()); 2],
             origin: at,
             hip: [0., STAND, 0.],
@@ -800,11 +810,12 @@ impl Person {
     /// Lean against a push, in N s, that comes over so many s. What they stand on gets as
     /// much of it as the feet hold, and all that presses down. The answer is the rest.
     pub fn brace(&mut self, push: Vec3, long: f64) -> Vec3 {
-        let most = self.withstands(long);
-        if most <= 0. {
+        let [x, y, z] = push;
+        // What presses them down holds their feet as well.
+        let most = self.withstands(long) + self.hold * (-y).max(0.);
+        if self.withstands(long) <= 0. {
             return push;
         }
-        let [x, y, z] = push;
         let share = (most / x.hypot(z).max(1e-9)).min(1.);
         let held = [x * share, y.min(0.), z * share];
         let down = self.feet.iter().filter(|f| f.down).count();
@@ -880,6 +891,8 @@ impl Person {
 
 /// Height of the hips over the soles of somebody who stands at ease.
 pub(crate) const STAND: f64 = 0.95;
+/// How far down the hips go in a full crouch, m. Whoever squats to lift goes deeper.
+pub(crate) const SQUAT: f64 = 0.34;
 /// Longest distance from hip to ankle, and the ankle over the sole.
 pub(crate) const LEG: f64 = 0.867;
 /// The same with the knee bent as far as people do on a high step.

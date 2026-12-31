@@ -175,8 +175,16 @@ pub trait Craft: Send {
     fn can_mount(&self) -> bool {
         true
     }
+    /// Nobody can get to it or into it where it is, so that [`Self::recover`] has to.
+    fn lost(&self, _world: &Domain) -> bool {
+        false
+    }
     /// A walker can put both hands on a stopped motorcycle.
     fn guide(&mut self, _who: Option<&mut oxel_walker::Person>, _helm: &Helm, _dt: f64) {}
+    /// Why that did not work, for the player.
+    fn says(&self) -> Option<&'static str> {
+        None
+    }
     fn spill(&mut self) -> Option<oxel_walker::motorcycle::Spill> {
         None
     }
@@ -425,6 +433,8 @@ pub struct Shown {
     pub engine: Option<Engine>,
     /// Why the engine is off, in compact and full dashboard sizes.
     pub engine_note: Option<(&'static str, &'static str)>,
+    /// It lies on its side, and has to be picked up before anybody gets on.
+    pub down: bool,
     pub dots: Vec<Dot>,
     /// The experiment that this is.
     pub exhibit: Option<Arc<Seen>>,
@@ -486,6 +496,7 @@ impl Shown {
             gauges: vec![],
             engine: None,
             engine_note: None,
+            down: false,
             dots: vec![],
             exhibit: None,
             exhibit_from: None,

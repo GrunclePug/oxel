@@ -37,6 +37,32 @@ impl Vehicle {
             || (!self.is_level() && (self.chassis_grounded || self.speed() < how.still))
     }
 
+    /// Whether it stands there without anybody: the shoe bears its share, and it moves no more.
+    pub fn rests_on_stand(&self) -> bool {
+        let (Some(s), Some(r)) = (self.stance.as_deref(), &self.build.rider) else {
+            return false;
+        };
+        let how = &r.ways.feet;
+        s.stand.down
+            && s.stand.load > 0.03 * self.mass() * self.gravity
+            && self.creeps() < how.still
+            && self.lean()[1].abs() < how.quiet
+            && !self.chassis_grounded
+    }
+
+    /// Which way to put it down at a place so that it stays on its stand: as it is, or up the
+    /// slope where that is steep. The stand is on the left and holds nothing that leans over
+    /// it downhill.
+    pub fn faces(&self, [x, z]: [f64; 2], yaw: f64, ground: &impl Road) -> f64 {
+        const LEVEL: f64 = 0.05;
+        let [a, _, b] = ground.sample(x, z).normal;
+        if self.stance.is_none() || a.hypot(b) < LEVEL {
+            yaw
+        } else {
+            (-a).atan2(-b)
+        }
+    }
+
     /// How fast the tyres go over the ground, along it or across, m/s. The frame above them
     /// may still tip over to the stand.
     fn creeps(&self) -> f64 {

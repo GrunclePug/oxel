@@ -3,7 +3,7 @@
 mod distant;
 mod marks;
 mod picture;
-const VERSION: u16 = 13;
+const VERSION: u16 = 14;
 use anyhow::{Result, ensure};
 use oxel_ground::{Location, systems::state};
 use oxel_net::transport::local::Link;
@@ -57,6 +57,8 @@ pub enum Action {
     Cut,
     Enter,
     Exit,
+    /// Bring what is lost back to where somebody can get to it.
+    Rescue,
 }
 
 use crate::{Cell, Window};
@@ -188,6 +190,8 @@ pub struct Frame {
     pub guests: Vec<GuestRow>,
     pub dug: [u32; SEATS],
     pub lag_ms: u32,
+    /// Why their motorcycle does not do what they want of it.
+    pub says: Option<oxel_walker::motorcycle::Why>,
     /// Fully merged on the connection worker before a slow renderer can
     /// drop any intervening poses.
     #[serde(skip)]
@@ -320,6 +324,7 @@ impl Frame {
                 || first.guests != page.guests
                 || first.dug != page.dug
                 || first.lag_ms != page.lag_ms
+                || first.says != page.says
                 || page.cells.is_empty()
             {
                 return Err(state::invalid("mixed view pages"));
@@ -473,6 +478,7 @@ fn large_compact_rejoin_crosses_page_boundaries() -> Result<()> {
         dug: [3; SEATS],
         prints: None,
         lag_ms: 0,
+        says: None,
         cells: (0..n).map(|i| ([i as i128, 0], cell)).collect(),
     };
     let received = std::thread::scope(|s| -> Result<_> {

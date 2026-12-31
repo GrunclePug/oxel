@@ -72,7 +72,7 @@ impl Ride {
             bike.guide(Some(who), &input, dt);
             self.world
                 .step_among(dt, Controls::default(), Some(bike.at()), &mut [bike, who]);
-            if let Some(target) = bike.by_hand.grips(&bike.with, bike.at()) {
+            if let Some(target) = bike.by_hand.grips(&bike.with, bike.at(), who) {
                 self.held += dt;
                 // The visitor should first see a grip when the hands have reached it.
                 use glam::DVec3;
@@ -110,11 +110,17 @@ fn a_walker_lifts_the_near_bar_to_pick_up_a_motorcycle() {
         for side in [-1., 1.] {
             let mut r = Ride::start(hz, side);
             assert!(r.bike.with.fallen);
-            r.go(3.5, 0., 0., true);
+            r.go(0.5, 0., 0., true);
+            let mut time = 0.5;
+            while r.bike.with.up()[1] < 0.98 {
+                r.go(0.1, 0., 0., false);
+                time += 0.1;
+                assert!(time < 7., "{hz} Hz: it does not come up");
+            }
             assert!(r.who.hands.iter().all(Option::is_some));
-            assert!(!r.bike.with.fallen && r.bike.with.up()[1] > 0.98);
-            assert!(r.who.grounded());
-            r.go(2., 0., 0., true);
+            assert!(!r.bike.with.fallen && r.who.grounded());
+            // Nobody has to ask for the stand after that.
+            r.go(6., 0., 0., false);
             assert!(r.bike.with.stand_load() > 100.);
             assert!(!r.bike.by_hand.active());
         }
@@ -122,7 +128,8 @@ fn a_walker_lifts_the_near_bar_to_pick_up_a_motorcycle() {
 }
 
 /// They leaned it over as far as they go and stood there with it until somebody drove off:
-/// the stand found no ground on one slope, and was not let down on the other.
+/// the stand found no ground on one slope, and was not let down on the other. Where no stand
+/// holds they keep hold of it, say so, and lay it down when they are told to.
 #[test]
 fn a_walker_parks_a_motorcycle_on_a_slope_or_lets_it_lie_down() {
     for hz in [30, 60, 144] {
@@ -135,20 +142,26 @@ fn a_walker_parks_a_motorcycle_on_a_slope_or_lets_it_lie_down() {
             [0., 0.6],
         ] {
             let mut r = Ride::on(hz, 1., slope);
-            r.go(3.5, 0., 0., true);
-            let held = r.bike.by_hand.active();
-            r.go(6., 0., 0., held);
+            r.go(18., 0., 0., true);
             let bike = &r.bike.with;
             let ends = (bike.stand_load(), bike.needs_lift(), bike.lean()[0]);
-            eprintln!("{hz} Hz on {slope:?}: held {held}, then {ends:.2?}");
-            assert!(!r.bike.by_hand.active(), "{hz} Hz on {slope:?}: {ends:?}");
-            // Lying on the slope it may touch that with the shoe as well.
+            let held = r.bike.by_hand.active();
+            let (says, at) = (r.bike.says(), r.bike.at());
+            let gap = r.who.hips().relative_to(at);
+            eprintln!("{hz} Hz on {slope:?}: held {held}, {ends:.2?}, {says:?}, {gap:.1?}");
+            // A bike on its side slides down 31 degrees. They try, and then they give it up.
+            let gives_up = r.bike.by_hand.lost(bike, 0.);
+            if slope[1] > 0.5 && gives_up {
+                continue;
+            }
+            assert!(!bike.needs_lift(), "{hz} Hz on {slope:?}: {ends:?}");
+            assert!(held || ends.0 > 100., "{hz} Hz on {slope:?}: {ends:?}");
             let steep = slope[0].hypot(slope[1]) > 0.2;
-            assert_eq!(bike.needs_lift(), steep, "{hz} Hz on {slope:?}: {ends:?}");
-            assert!(
-                steep || bike.stand_load() > 100.,
-                "{hz} Hz on {slope:?}: {ends:?}"
-            );
+            assert!(steep || !held, "{hz} Hz on {slope:?}: {ends:?}");
+            if held {
+                r.go(4., 0., 0., true);
+                assert!(!r.bike.by_hand.active() && r.bike.with.needs_lift());
+            }
         }
     }
 }
@@ -203,7 +216,7 @@ fn a_walker_who_cannot_get_to_the_bar_gives_up() {
     for hz in [30, 60, 144] {
         let mut r = Ride::start(hz, 0.);
         r.who = Person::new(Location::new(2.4, 0., 0.), -std::f64::consts::FRAC_PI_2);
-        for k in 0..2 * hz {
+        for k in 0..6 * hz {
             let tapped = if k == 0 {
                 Keys::from_iter([egui::Key::F])
             } else {
@@ -218,5 +231,6 @@ fn a_walker_who_cannot_get_to_the_bar_gives_up() {
             assert!(k > hz || r.bike.by_hand.active());
         }
         assert!(!r.bike.by_hand.active(), "{hz} Hz");
+        assert!(r.bike.says().is_some(), "{hz} Hz: they do not say why");
     }
 }

@@ -222,6 +222,7 @@ impl Game {
             dug: self.dug,
             prints: None,
             lag_ms: self.lag,
+            says: self.guests.says(i as u8),
             cells: self.land.changes(since, area)?,
         })
     }
@@ -1032,6 +1033,7 @@ fn coat_reaches_only_neighbours_once_and_washes_off() -> Result<()> {
         dug: [0; SEATS],
         prints: None,
         lag_ms: 0,
+        says: None,
         cells: vec![],
         area: Window::new(at, [0; 32]),
     };

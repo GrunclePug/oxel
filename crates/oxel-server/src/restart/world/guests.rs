@@ -329,10 +329,21 @@ impl Roster {
 
     pub fn apply(&mut self, world: &mut Domain, seat: u8, input: Input) -> Result<Location> {
         let previous = self.current(seat);
-        let kind = input
+        let mut kind = input
             .craft
             .or_else(|| previous.map(|i| self.entries[i].tag.kind))
             .unwrap_or(Kind::Pickup);
+        if let Some(on) = previous
+            && kind != self.entries[on].tag.kind
+            && self.lies_down(seat, kind)
+        {
+            // It comes out of where nobody can pick it up. Elsewhere they have to, so they
+            // go on as what they are.
+            self.rescue(seat, world);
+            if self.lies_down(seat, kind) {
+                kind = self.entries[on].tag.kind;
+            }
+        }
         if kind == Kind::Motorcycle
             && let Some(id) = previous
             && let Actor::Feet(who) = &self.entries[id].actor
@@ -365,12 +376,6 @@ impl Roster {
             None => self.spawn(world, seat, kind)?,
         };
         if previous != Some(id) {
-            if let Some(on) = previous
-                && let Actor::Rig(target) = &self.entries[id].actor
-                && target.body.needs_lift()
-            {
-                return Ok(self.location(on, world).at);
-            }
             let from_skiff = previous.is_some_and(|i| self.entries[i].tag.kind == Kind::Skiff);
             if let Some(person) = self.person(seat)
                 && self.entries[person]
@@ -450,7 +455,9 @@ impl Roster {
         {
             self.entries[id].finish = self.entries[was].finish.map(crate::Finish::dismounted);
         }
-        if kind == Kind::Person
+        if matches!(input.action, Some(crate::Action::Rescue)) {
+            self.rescue(seat, world);
+        } else if kind == Kind::Person
             && let Some(action) = input.action
         {
             match action {

@@ -3,7 +3,7 @@ use crate::rig::{DT, wheel_surface};
 use anyhow::{Result, ensure};
 use oxel_coat::Base;
 use oxel_ground::{
-    Ground, Location, Worn,
+    Domain, Ground, Location, Worn,
     systems::{Push, ground::Surface, pieces::Pieces, state},
 };
 use oxel_vehicle::{
@@ -34,6 +34,8 @@ pub struct Rig {
     pub body: Vehicle,
     pub coats: Vec<Worn>,
     pub park: Parking,
+    /// Whoever has their hands on it.
+    pub hold: oxel_walker::motorcycle::Hold,
     // The requested solver for this tick. Vehicle carries the one that
     // actually ran, including fallback, across both ticks and saves.
     detail: Detail,
@@ -41,7 +43,8 @@ pub struct Rig {
     pub(super) pending: Push,
     // Rebuilt once from the saved build. The solver recognises its
     // geometry by the identity of the shared piece list.
-    solid: Option<Pieces>,
+    // With somebody in it, and without.
+    solid: [Option<Pieces>; 2],
     #[cfg(test)]
     pub(super) pushes: Vec<Push>,
     // Transient edge since the last handoff to the writer.
@@ -57,6 +60,21 @@ impl Ground for Concrete {
     }
 }
 impl Road for Concrete {}
+
+/// The height and the water of the world from a place, to put something down there.
+struct Dry<'a>(&'a Domain, Location);
+impl Ground for Dry<'_> {
+    fn sample(&self, x: f64, z: f64) -> Surface {
+        let here = self.0.sample(self.1.translated([x, 0., z]));
+        Surface {
+            height: here.height - self.1.local[1],
+            water_depth: here.water,
+            normal: here.normal,
+            ..Surface::default()
+        }
+    }
+}
+impl Road for Dry<'_> {}
 
 impl Rig {
     pub fn new(id: usize) -> Self {
@@ -76,9 +94,10 @@ impl Rig {
             },
             coats: vec![],
             park: Parking::default(),
+            hold: Default::default(),
             detail: Detail::Full,
             pending: Push::default(),
-            solid: None,
+            solid: [None, None],
             #[cfg(test)]
             pushes: vec![],
             left: false,
@@ -106,6 +125,25 @@ impl Rig {
         self.body.side_stand(false);
         self.seat.controls = input;
         Ok(())
+    }
+
+    /// Nobody can pick it up where it lies.
+    pub fn lost(&self, world: &Domain) -> bool {
+        let at = self.seat.origin.translated(self.body.position);
+        self.hold.lost(&self.body, world.sample(at).water)
+    }
+
+    /// Set it upright on dry ground, as near as there is any.
+    pub fn rescue(&mut self, world: &mut Domain) {
+        let origin = self.seat.origin;
+        let [x, z] = self.body.dry(&Dry(world, origin));
+        world.load_ground_at(origin.translated([x, 0., z]));
+        let ground = Dry(world, origin);
+        let yaw = self.body.faces([x, z], self.body.yaw(), &ground);
+        self.body.relocate(x, z, yaw, &Dry(world, origin));
+        self.body.rest_on_stand();
+        self.hold = Default::default();
+        self.park.wake();
     }
 
     pub fn ready_to_leave(&mut self) -> bool {
@@ -229,7 +267,8 @@ impl Rig {
             detail: Detail::Full,
             sleeping: park.asleep(),
             park,
-            solid: None,
+            hold: Default::default(),
+            solid: [None, None],
             #[cfg(test)]
             pushes: vec![],
             left: false,
@@ -349,11 +388,17 @@ impl oxel_bodies::bumps::Mover for Rig {
     fn solid(&mut self) -> Vec<(oxel_ground::systems::Body, Pieces)> {
         let at = oxel_ground::Guest::at(self);
         let body = oxel_bodies::bumps::vehicle_body(&self.body, at, DT);
-        let pieces = self.solid.get_or_insert_with(|| {
+        let alone = self.seat.driver.is_none();
+        let pieces = self.solid[usize::from(alone)].get_or_insert_with(|| {
             // The shell and fixed hubs stand in for the vehicle in body and
             // trunk contacts. Letting them intercept thrown soil feeds the
             // tyres' own spray back into the ruts and pushes the truck again.
-            let full = self.body.build.pieces();
+            let build = &self.body.build;
+            let full = if alone {
+                build.pieces_alone()
+            } else {
+                build.pieces()
+            };
             Pieces::new(full.iter().cloned().map(|mut p| {
                 p.meets.grains = false;
                 p

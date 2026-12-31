@@ -755,9 +755,12 @@ impl Hud {
             _ if d.craft.bench => "Step away".to_owned(),
             _ if !d.craft.is_person() => "Get out and walk".to_owned(),
             Some(card) if card.bench => format!("Work at the {}", card.label.to_lowercase()),
+            Some(card) if d.down => format!("Pick up the {}", card.label.to_lowercase()),
             Some(card) => format!("Get into the {}", card.label.to_lowercase()),
             None => return,
         };
+        let down = d.down && d.craft.is_person();
+        let (name, key) = if down { ("F", Key::F) } else { ("E", Key::E) };
         let r = Rect::from_center_size(at, vec2(214., 32.));
         panel(ui, r, "invitation");
         let p = ui.painter();
@@ -765,9 +768,9 @@ impl Hud {
         if link.hovered() {
             p.rect_filled(r.shrink(2.), 8, MUTED);
         }
-        let key = Rect::from_center_size(r.left_center() + vec2(20., 0.), Vec2::splat(21.));
-        p.rect_filled(key, 4, AMBER);
-        bold(p, key.center(), A::CENTER_CENTER, "E", 12., INK);
+        let cap = Rect::from_center_size(r.left_center() + vec2(20., 0.), Vec2::splat(21.));
+        p.rect_filled(cap, 4, AMBER);
+        bold(p, cap.center(), A::CENTER_CENTER, name, 12., INK);
         text(
             p,
             r.left_center() + vec2(41., 0.),
@@ -777,7 +780,7 @@ impl Hud {
             PAPER,
         );
         if link.clicked() {
-            d.key(Key::E, false);
+            d.press(key, false);
         }
     }
     fn camera(ui: &Ui, d: &mut Desk, right: f32, bottom: f32) {

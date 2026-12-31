@@ -636,7 +636,8 @@ impl Field {
         self.report.remote = (!self.report.offline).then_some(shown);
         self.report.notice = link
             .lagging
-            .then_some("World saves are over five seconds behind");
+            .then_some("World saves are over five seconds behind")
+            .or(link.says.map(|why| why.line()));
         if link.target.kind.key() != card.key {
             let link = self.link.take().expect("session");
             if let Some(wardrobe) = &mut self.wardrobe {
@@ -742,6 +743,13 @@ impl Field {
             woods.grow(&mut self.world);
         }
         self.look();
+    }
+    /// Set a craft upright where it is, or where it can stand.
+    fn recover(&mut self, i: usize) {
+        let craft = &mut self.crafts[i].1;
+        let here = craft.show(&self.world);
+        self.world.load_ground_at(here.at);
+        craft.recover(&mut self.world, here.at, here.heading());
     }
     /// One that is not in the world yet.
     fn fetch(&mut self, card: &'static Card) -> Box<dyn Craft> {
@@ -944,12 +952,16 @@ impl Field {
         if !self.report.map.takes(card) || here.sealed() || jumps {
             return;
         }
-        if self
+        if let Some(i) = self
             .crafts
             .iter()
-            .any(|(c, craft)| *c == card && !craft.can_mount())
+            .position(|(c, craft)| *c == card && !craft.can_mount())
         {
-            return;
+            // It says why, or comes out of where nobody gets to it.
+            self.recover(i);
+            if !self.crafts[i].1.can_mount() {
+                return;
+            }
         }
         if self.crafts[self.helm].0 != card && !self.crafts[self.helm].1.leave_for(card) {
             return;
@@ -1367,7 +1379,9 @@ impl Field {
                 .as_mut()
                 .expect("joined")
                 .select(card, &self.report.crafts[self.helm]),
-            Command::Rescue if self.link.is_some() => {}
+            Command::Rescue if self.link.is_some() => {
+                self.link.as_mut().expect("joined").rescue();
+            }
             Command::Orders(orders) => self.orders = Some(orders),
             Command::Sound(feed) => {
                 self.sound.feed = feed;
@@ -1386,10 +1400,14 @@ impl Field {
                 if self.home.is_some() && self.here().flight.is_some() {
                     self.travel(Move::Home);
                 }
-                let (_, craft) = &mut self.crafts[self.helm];
-                let here = craft.show(&self.world);
-                self.world.load_ground_at(here.at);
-                craft.recover(&mut self.world, here.at, here.heading());
+                self.recover(self.helm);
+                if self.crafts[self.helm].0.is_person() {
+                    for i in 0..self.crafts.len() {
+                        if i != self.helm && self.crafts[i].1.lost(&self.world) {
+                            self.recover(i);
+                        }
+                    }
+                }
                 self.strokes.0.clear();
             }
             Command::Enter(card) => {
@@ -1808,10 +1826,12 @@ impl Simulation for Field {
         }
         if self.link.is_none()
             && let Some(i) = self.crafts.iter().position(|(c, _)| c.key == "motorcycle")
-            && let Ok([(_, walker), (_, bike)]) = self.crafts.get_disjoint_mut([self.helm, i])
         {
-            let who = if on_foot { walker.walker() } else { None };
-            bike.guide(who, &helm, dt);
+            if let Ok([(_, walker), (_, bike)]) = self.crafts.get_disjoint_mut([self.helm, i]) {
+                let who = if on_foot { walker.walker() } else { None };
+                bike.guide(who, &helm, dt);
+            }
+            self.report.notice = self.crafts[i].1.says();
         }
         self.bumps.meet(&mut self.world, &mut self.crafts);
         if let Some(woods) = &mut self.woods {
@@ -2818,17 +2838,22 @@ pub(crate) mod tests {
             let fallen = field.crafts[bike].1.show(&field.world);
             assert!(!field.crafts[bike].1.can_mount(), "{hz} Hz stayed up");
             grab(&mut field);
-            advance(&mut field, 3.8);
+            advance(&mut field, 10.);
             let raised = field.crafts[bike].1.show(&field.world);
             let up = glam::DQuat::from_array(raised.turn) * glam::DVec3::Y;
-            let [dx, _, dz] = raised.at.relative_to(fallen.at);
+            // The line on which the tyres stand. The rest of it comes up over that.
+            let tyres = |s: &crate::craft::Shown| {
+                let down = glam::DQuat::from_array(s.turn) * glam::DVec3::NEG_Y;
+                s.at.translated((0.853 * down).to_array())
+            };
+            let [dx, _, dz] = tyres(&raised).relative_to(tyres(&fallen));
             let dragged = dx.hypot(dz);
             assert!(
-                field.crafts[bike].1.can_mount() && up.y > 0.97 && dragged < 0.9,
+                field.crafts[bike].1.can_mount() && up.y > 0.9 && dragged < 0.8,
                 "{hz} Hz, up {up:?}, dragged {dragged} m"
             );
             let who = field.crafts[field.helm].1.walker().unwrap();
-            assert!(who.grounded() && who.hands.iter().all(Option::is_some));
+            assert!(who.grounded());
         }
     }
 

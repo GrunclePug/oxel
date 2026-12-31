@@ -69,6 +69,7 @@ impl GroundView {
 pub mod menu;
 use crate::craft::{Card, Craft, Helm, Shown, poles};
 use oxel_server::{Action, GuestRow, Kind, Map, Pose as Pickup, SEATS};
+use oxel_walker::motorcycle::Why;
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone)]
@@ -105,6 +106,8 @@ pub struct Game {
     received: Instant,
     interval: f64,
     pub lagging: bool,
+    /// Why the host does not do what they want of their motorcycle.
+    pub says: Option<Why>,
     tick: u64,
     dug: [u32; SEATS],
     prints: Option<Arc<oxel_ground::Imprints>>,
@@ -169,6 +172,7 @@ impl Game {
             received: Instant::now(),
             interval: std::time::Duration::from_millis(50).as_secs_f64(),
             lagging: false,
+            says: view.says,
             tick: view.tick,
             dug: view.dug,
         })
@@ -202,6 +206,11 @@ impl Game {
                 self.input.finish = Some((self.target.kind, crate::craft::coats::finish(own)));
             }
         }
+    }
+
+    /// The host looks for what of theirs is lost.
+    pub fn rescue(&mut self) {
+        self.input.action = Some(Action::Rescue);
     }
 
     pub fn clean(&mut self) {
@@ -413,6 +422,11 @@ impl Game {
                 && self.target.kind == Kind::Motorcycle
                 && self.input.craft == Some(Kind::Motorcycle)
             {
+                self.input.craft = Some(Kind::Person);
+            }
+            // Nobody mounts it where it lies. Once they have picked it up they may not want to.
+            self.says = view.says;
+            if self.says == Some(Why::LiftIt) && mine.kind == Kind::Person {
                 self.input.craft = Some(Kind::Person);
             }
             self.target = mine;

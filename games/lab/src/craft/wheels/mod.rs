@@ -136,10 +136,7 @@ impl Shown {
             stalled: !power.drive.motor.fires,
         });
         self.engine_note = if fallen {
-            Some((
-                "Bike down · E",
-                "Step off with E, then use F beside the bike to lift",
-            ))
+            Some(("Bike down · E", "Step off with E, then pick it up with F"))
         } else if power.draining() {
             Some(("Draining", "Draining · restarts automatically"))
         } else if power.drowned() {
@@ -171,7 +168,8 @@ struct Rolls {
     impact: oxel_walker::motorcycle::Impact,
     leaving: Option<&'static Card>,
     placed: u64,
-    solid: Pieces,
+    /// With somebody in it, and without.
+    solid: [Pieces; 2],
     /// Seconds of the last step.
     dt: f64,
     parking: Parking,
@@ -180,7 +178,7 @@ struct Rolls {
 impl Rolls {
     fn new(kind: &'static Kind, first: usize) -> Self {
         let build = kind.build();
-        let solid = build.pieces();
+        let solid = [build.pieces(), build.pieces_alone()];
         Self {
             kind,
             tuned: Tuned::new(Tuning::of(&build)),
@@ -275,10 +273,12 @@ impl Craft for Rolls {
     fn can_mount(&self) -> bool {
         !self.with.needs_lift()
     }
+    fn lost(&self, world: &Domain) -> bool {
+        self.by_hand.lost(&self.with, world.sample(self.at()).water)
+    }
     fn guide(&mut self, who: Option<&mut oxel_walker::Person>, helm: &Helm, dt: f64) {
         let Some(who) = who else {
-            self.by_hand = Default::default();
-            self.with.lead_bars(None);
+            self.by_hand.rest(&mut self.with, dt);
             return;
         };
         let here = self.at();
@@ -294,6 +294,9 @@ impl Craft for Rolls {
             self.parking.wake();
             self.detail = Detail::Full;
         }
+    }
+    fn says(&self) -> Option<&'static str> {
+        self.by_hand.says().map(|why| why.line())
     }
 
     fn spill(&mut self) -> Option<oxel_walker::motorcycle::Spill> {
@@ -372,13 +375,16 @@ impl Craft for Rolls {
         self.with.power.stop();
     }
     fn recover(&mut self, world: &mut Domain, _: Location, heading: f64) {
-        if self.with.needs_lift() {
+        if self.with.needs_lift() && !self.lost(world) {
+            self.by_hand.refuse();
             return;
         }
-        let [x, z] = self.with.dry(&Lies(world, self.origin));
+        let ground = Lies(world, self.origin);
+        let [x, z] = self.with.dry(&ground);
+        let heading = self.with.faces([x, z], heading, &ground);
         self.place(world, self.origin.translated([x, 0., z]), heading);
     }
-    fn steer(&mut self, helm: Option<&Helm>, _: f64) {
+    fn steer(&mut self, helm: Option<&Helm>, dt: f64) {
         self.detail = Detail::Full;
         self.manned = helm.is_some();
         if self.manned && self.with.stance.is_some() {
@@ -388,7 +394,7 @@ impl Craft for Rolls {
         }
         if self.manned {
             self.parking.wake();
-            self.by_hand = Default::default();
+            self.by_hand.ridden(dt);
             self.with.lead_bars(None);
             self.with.side_stand(self.leaving.is_some());
         }
@@ -479,6 +485,7 @@ impl Craft for Rolls {
                 at,
             ),
             contacts: self.kind.rig().treads(v).collect(),
+            down: v.needs_lift(),
             seated: self
                 .manned
                 .then(|| self.kind.rig().driver(v, at, self.kind.sits))
@@ -533,7 +540,7 @@ impl Mover for Rolls {
     fn solid(&mut self) -> Vec<(Body, Pieces)> {
         vec![(
             oxel_bodies::bumps::vehicle_body(&self.with, self.at(), self.dt),
-            self.solid.clone(),
+            self.solid[usize::from(!self.manned)].clone(),
         )]
     }
     fn shove(&mut self, _: usize, push: Push) {
@@ -682,6 +689,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod beside_tests;
 #[cfg(test)]
 mod handling_tests;
 

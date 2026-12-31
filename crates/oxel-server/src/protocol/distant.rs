@@ -131,6 +131,7 @@ mod tests {
             dug: [0; SEATS],
             prints: None,
             lag_ms: 0,
+            says: None,
             cells: vec![],
             area: Window::new(Location::ZERO, [0; 32]),
         }

@@ -15,14 +15,16 @@ pub(crate) fn part(shape: Shape, above: f64, left: f64) -> Piece {
         grip: 0.4,
     })
 }
+/// Half as wide as somebody is who stands there.
+pub(crate) const GIRTH: f64 = 0.21;
 /// Upright and round, so that nobody catches on an edge. The hips are 0.95 m over the
 /// soles. What is lower than half a metre their feet step onto, so for bodies they begin
 /// there. Nobody can stand on a trunk.
 fn upright(low: f64, top: f64) -> Pieces {
     let from = |bottom| {
         let capsule = Shape::Capsule {
-            radius: 0.21,
-            half: 0.5 * (top - bottom) - 0.21,
+            radius: GIRTH,
+            half: 0.5 * (top - bottom) - GIRTH,
         };
         part(capsule, 0.5 * (top + bottom), 0.)
     };

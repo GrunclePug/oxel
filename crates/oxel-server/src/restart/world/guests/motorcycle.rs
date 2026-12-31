@@ -2,14 +2,13 @@
 //! A dropped connection releases both grips. The hinge and machine keep
 //! whatever physical state they had at that instant.
 use super::*;
-use oxel_walker::motorcycle::Hold;
+use oxel_walker::motorcycle::Why;
 
 #[derive(Clone, Copy)]
 pub(super) struct Lead {
     bike: usize,
     person: usize,
     drive: oxel_vehicle::Controls,
-    hold: Hold,
     tap: bool,
 }
 
@@ -35,13 +34,12 @@ impl Roster {
         };
         let Some(bike)=self.entries.iter().position(|e| {
             e.driver.is_none() && e.tag.owner==Some(seat) && e.tag.kind==Kind::Motorcycle &&
-            matches!(&e.actor,Actor::Rig(r) if glam::DVec3::from(p.hips().relative_to(r.at())).length()<2.8)
+            matches!(&e.actor,Actor::Rig(r) if glam::DVec3::from(p.hips().relative_to(r.at())).length() < p.leads.from + 0.5)
         }) else { return false; };
         *slot = Some(Lead {
             bike,
             person,
             drive: Default::default(),
-            hold: Hold::default(),
             tap: true,
         });
         true
@@ -66,7 +64,54 @@ impl Roster {
         }
     }
 
+    /// Why the motorcycle of this seat does not do what they want of it.
+    pub fn says(&self, seat: u8) -> Option<Why> {
+        self.entries.iter().find_map(|e| match &e.actor {
+            Actor::Rig(r) if e.tag.owner == Some(seat) => r.hold.says(),
+            _ => None,
+        })
+    }
+
+    /// Whether theirs of this kind lies on its side.
+    pub(super) fn lies_down(&self, seat: u8, kind: Kind) -> bool {
+        self.entries.iter().any(|e| {
+            matches!(&e.actor, Actor::Rig(r) if r.body.needs_lift())
+                && e.tag.owner == Some(seat)
+                && e.tag.kind == kind
+        })
+    }
+
+    /// Bring theirs back from where nobody can pick it up. Where somebody can, they are told
+    /// how.
+    pub(super) fn rescue(&mut self, seat: u8, world: &mut Domain) {
+        for e in &mut self.entries {
+            if let Actor::Rig(r) = &mut e.actor
+                && e.tag.owner == Some(seat)
+                && r.body.needs_lift()
+            {
+                if r.lost(world) && e.driver.is_none() {
+                    r.rescue(world);
+                } else {
+                    r.hold.refuse();
+                }
+            }
+        }
+    }
+
     pub(super) fn walk_bikes(&mut self) {
+        let led = self.guides.map(|g| g.map(|g| g.bike));
+        for (i, e) in self.entries.iter_mut().enumerate() {
+            if let Actor::Rig(r) = &mut e.actor
+                && e.tag.kind == Kind::Motorcycle
+                && !led.contains(&Some(i))
+            {
+                if e.driver.is_some() {
+                    r.hold.ridden(DT);
+                } else {
+                    r.hold.rest(&mut r.body, DT);
+                }
+            }
+        }
         for slot in &mut self.guides {
             let Some(handler) = slot.as_mut() else {
                 continue;
@@ -86,7 +131,7 @@ impl Roster {
                 continue;
             }
             let at = r.at();
-            handler.hold.guide(
+            r.hold.guide(
                 p,
                 &mut r.body,
                 at,
@@ -94,7 +139,7 @@ impl Roster {
                 std::mem::take(&mut handler.tap),
                 DT,
             );
-            if handler.hold.active() {
+            if r.hold.active() {
                 r.park.wake();
             } else {
                 *slot = None;
@@ -113,7 +158,8 @@ impl Roster {
         if handler.person == id
             && pose.hubs.is_empty()
             && let Actor::Rig(r) = &self.entries[handler.bike].actor
-            && let Some(hands) = handler.hold.grips(&r.body, r.at())
+            && let Actor::Feet(who) = &self.entries[id].actor
+            && let Some(hands) = r.hold.grips(&r.body, r.at(), who)
         {
             pose.hubs.extend(hands);
         }
@@ -287,5 +333,122 @@ fn the_host_hands_an_ejected_seat_to_the_falling_person_once() -> Result<()> {
         unreachable!()
     };
     assert_eq!(who.hips(), at);
+    Ok(())
+}
+
+/// A bike that lies on its side, and its owner on foot beside it.
+#[cfg(test)]
+fn dropped(
+    ground: fn([f64; 2]) -> oxel_ground::Column,
+    away: f64,
+) -> Result<(Domain, Roster, usize)> {
+    let mut world = Domain::new_empty(ground);
+    let mut guests = Roster::new(Map::Lake, &mut world);
+    guests.attach(&mut world);
+    guests.apply(&mut world, 0, wants(Kind::Motorcycle))?;
+    let bike = guests.current(0).context("no motorcycle")?;
+    for _ in 0..(3. / DT) as u32 {
+        guests.apply(&mut world, 0, wants(Kind::Person))?;
+        guests.step(&mut world);
+    }
+    ensure!(guests.current(0) == guests.person(0), "still in the saddle");
+    let Actor::Rig(rig) = &mut guests.entries[bike].actor else {
+        unreachable!()
+    };
+    rig.body.position[2] += away;
+    let at = rig.at();
+    rig.body.position[1] += world.sample(at).height + 0.6 - at.local[1];
+    let side = glam::DQuat::from_array(rig.body.orientation) * glam::DQuat::from_rotation_z(-1.3);
+    rig.body.orientation = side.to_array();
+    rig.body.side_stand(false);
+    rig.body.sync_wheels();
+    rig.park.wake();
+    for _ in 0..(2. / DT) as u32 {
+        guests.apply(&mut world, 0, wants(Kind::Person))?;
+        guests.step(&mut world);
+    }
+    ensure!(guests.lies_down(0, Kind::Motorcycle), "it stands");
+    Ok((world, guests, bike))
+}
+
+#[cfg(test)]
+fn wants(kind: Kind) -> Input {
+    Input {
+        map: Map::Lake,
+        craft: Some(kind),
+        ..Default::default()
+    }
+}
+
+/// Whoever asks for the saddle of a bike that lies there used to become its rider for the
+/// client alone, and could neither walk nor pick it up from then on.
+#[test]
+fn on_a_host_a_dropped_motorcycle_is_picked_up_after_asking_for_its_saddle() -> Result<()> {
+    let (mut world, mut guests, bike) = dropped(|_| oxel_ground::Column::default(), 0.)?;
+    let person = guests.person(0);
+    guests.apply(&mut world, 0, wants(Kind::Motorcycle))?;
+    assert_eq!(
+        guests.current(0),
+        person,
+        "somebody mounted a bike on its side"
+    );
+    assert_eq!(guests.says(0), Some(Why::LiftIt));
+    let mut grab = wants(Kind::Person);
+    grab.action = Some(crate::Action::Grab);
+    guests.apply(&mut world, 0, grab)?;
+    for _ in 0..(12. / DT) as u32 {
+        guests.step(&mut world);
+        guests.apply(&mut world, 0, wants(Kind::Person))?;
+    }
+    assert!(
+        !guests.lies_down(0, Kind::Motorcycle),
+        "it still lies there"
+    );
+    let Actor::Rig(rig) = &guests.entries[bike].actor else {
+        unreachable!()
+    };
+    assert!(rig.body.up()[1] > 0.9);
+    Ok(())
+}
+
+/// Both ways: the key that puts a vehicle down, and the one that asks for its saddle.
+#[test]
+fn on_a_host_a_motorcycle_comes_out_of_deep_water() -> Result<()> {
+    for saddle in [false, true] {
+        let (mut world, mut guests, bike) = dropped(
+            |[_, z]| oxel_ground::Column {
+                height: (-0.2 * (z - 5.)).clamp(-3., 0.5),
+                water_level: Some(0.),
+                ..Default::default()
+            },
+            32.,
+        )?;
+        let at = guests.location(bike, &world).at;
+        assert!(world.sample(at).water > 2.5, "it is not deep there");
+        let mut input = wants(if saddle {
+            Kind::Motorcycle
+        } else {
+            Kind::Person
+        });
+        if !saddle {
+            input.action = Some(crate::Action::Rescue);
+        }
+        // Who gets on there holds it on the bank.
+        input.drive.brake = saddle;
+        guests.apply(&mut world, 0, input)?;
+        input.action = None;
+        assert_eq!(guests.current(0) == Some(bike), saddle);
+        for _ in 0..(2. / DT) as u32 {
+            guests.step(&mut world);
+            guests.apply(&mut world, 0, input)?;
+        }
+        // Both hubs are clear of it.
+        let water = world.sample(guests.location(bike, &world).at).water;
+        assert!(water < 0.35, "saddle {saddle}: {water} m of water");
+        assert!(
+            !guests.lies_down(0, Kind::Motorcycle),
+            "it lies on the bank"
+        );
+    }
     Ok(())
 }

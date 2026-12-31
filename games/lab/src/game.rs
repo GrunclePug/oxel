@@ -509,6 +509,10 @@ impl Game {
                 .then_with(|| a.1.total_cmp(&b.1))
         });
         d.near = nearest.map(|o| o.0).filter(|_| !here.sealed());
+        d.down = d.near.is_some_and(|near| {
+            let mut all = self.crafts.iter();
+            all.any(|c| c.card == near && c.down)
+        });
         d.sealed = here.sealed() || here.rolls;
     }
     /// Show a moment between two ticks, and let the camera keep up with it. That one is in the
