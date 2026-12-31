@@ -1278,7 +1278,7 @@ fn a_side_dries_by_its_water_its_air_and_its_sun() {
     let noon = Air {
         sun: Sunshine {
             toward: [0.6, 0.8, 0.],
-            beam: 550.,
+            beam: 900.,
         },
         ..shade
     };
@@ -1286,9 +1286,10 @@ fn a_side_dries_by_its_water_its_air_and_its_sun() {
         dries_in(kg, &still, &noon, on_top),
         dries_in(kg, &still, &noon, behind),
     ];
-    // The sun alone brings 440 W/m² on this side, and a kilogram takes 2.46 MJ. Some of the
-    // heat goes into the paint and back into the air.
-    let least = 0.9 * f64::from(kg) * 2.46e6 / 440.;
+    // Paint takes up 430 W/m² of the sun on this side, and a kilogram needs 2.46 MJ. Some of
+    // the heat goes into the paint and back into the air.
+    let takes = 900. * 0.8 * f64::from(Base::PAINT.takes);
+    let least = 0.9 * f64::from(kg) * 2.46e6 / takes;
     assert!(
         (least..5. * least).contains(&sunny) && sunny < 0.25 * calm,
         "{sunny} s in the sun, {least} s by its heat alone, {calm} s in the shade"

@@ -180,9 +180,6 @@ std::thread_local! {
     static WEAR_MANY_RESCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Share of the sunlight that paint, rubber, glass and trim turn into heat, taken together.
-/// White paint takes a quarter and black rubber nearly all.
-const TAKES: f64 = 0.7;
 pub(crate) fn sunshine(toward: [f64; 3], beam: f64) -> Sunshine {
     let long = toward.iter().map(|v| v * v).sum::<f64>().sqrt();
     if beam <= 0. || toward[1] <= 0. || long <= 0. {
@@ -190,7 +187,7 @@ pub(crate) fn sunshine(toward: [f64; 3], beam: f64) -> Sunshine {
     }
     Sunshine {
         toward: toward.map(|v| v / long),
-        beam: (TAKES * beam) as f32,
+        beam: beam as f32,
     }
 }
 
