@@ -1,6 +1,6 @@
 use glam::DVec2;
 
-use crate::grid::{Grid, Kind, Shape, TilePos, TileSet};
+use crate::grid::{Grid, Shape, TilePos, TileSet};
 
 /// Light kept per tile of open space, straight and diagonally.
 const OPEN: [f32; 2] = [0.92, 0.889];
@@ -60,7 +60,7 @@ impl LightMap {
                 Some(cell) => {
                     let def = set.get(cell.front);
                     let solid = def.shape == Shape::Solid;
-                    let open = !solid && cell.back == Kind::AIR;
+                    let open = !solid && set.get(cell.back).shape == Shape::Open;
                     (
                         solid,
                         if open {
@@ -153,8 +153,8 @@ fn brighter(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::grid::Cell;
     use crate::grid::tests::set;
+    use crate::grid::{Cell, Kind};
 
     /// Rock with a wall behind it below row 4, and a tunnel along row 10.
     fn cave() -> Grid {
@@ -175,6 +175,20 @@ mod tests {
 
     fn red(map: &LightMap, x: i32, y: i32) -> f32 {
         map.get(TilePos::new(x, y)).unwrap()[0]
+    }
+
+    #[test]
+    fn the_sky_shows_through_an_open_wall() {
+        let mut grid = Grid::generate(9, 9, |_| Cell::default());
+        for x in 0..9 {
+            grid.set_back(TilePos::new(x, 4), Kind(1));
+            grid.set_back(TilePos::new(x, 6), Kind(3));
+        }
+        let mut map = LightMap::default();
+        map.compute(&grid, &set(), TilePos::new(0, 0), 9, 9, [1.0; 3], &[]);
+        assert!(red(&map, 4, 4) < 1.0, "rock");
+        assert!(red(&map, 4, 6) < 1.0, "a ladder has a shape");
+        assert_eq!(red(&map, 4, 5), 1.0);
     }
 
     #[test]

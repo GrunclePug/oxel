@@ -164,7 +164,7 @@ impl TileSet {
 pub struct Cell {
     /// The tile bodies meet.
     pub front: Kind,
-    /// The wall behind it. Open tiles with no wall see the sky.
+    /// The wall behind it. Open tiles see the sky unless this has a shape too.
     pub back: Kind,
 }
 
@@ -236,6 +236,11 @@ impl Grid {
     /// The cell at `pos`, or `None` outside the world.
     pub fn get(&self, pos: TilePos) -> Option<Cell> {
         self.index(pos).map(|i| self.cells[i])
+    }
+
+    /// What was at `pos` when the world was generated, or `None` outside the world.
+    pub fn made(&self, pos: TilePos) -> Option<Cell> {
+        self.index(pos).map(|i| self.made[i])
     }
 
     /// Changes the tile at `pos`. Returns false outside the world.

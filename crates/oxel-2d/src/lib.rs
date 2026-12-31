@@ -27,7 +27,7 @@ mod worlds;
 pub use art::{Art, ArtError, Sheet, SpriteId, TileLook};
 pub use canvas::Canvas;
 pub use cli::{Cli, Command, HeadlessArgs, PlayArgs, ReplayArgs, Size};
-pub use frame::{Frame, Sprite, View};
+pub use frame::{Frame, Sprite, View, WALL};
 pub use menu::{Saved, Shell};
 pub use options::Options;
 pub use oxel_app::Session;

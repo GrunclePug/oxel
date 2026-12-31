@@ -8,7 +8,11 @@ use oxel_tiles::{Digs, Grid, Kind, Lamp, LightMap, Shape, TilePos, TileSet};
 use crate::art::{Art, Region, SpriteId};
 
 /// How bright a wall is next to the ground it is made of.
-const WALL: f32 = 0.34;
+pub const WALL: f32 = 0.34;
+/// How bright posts and beams are, which stand before the walls.
+const BEAM: f32 = 0.6;
+/// How many tiles away posts and beams look for the wall behind them.
+const BEHIND: i32 = 6;
 
 /// A quad for the shader. Matches `Quad` in `quad.wgsl`.
 #[repr(C)]
@@ -121,6 +125,45 @@ pub struct Frame<'a> {
     pub(crate) art: &'a Art,
     pub(crate) quads: Vec<Quad>,
     pub(crate) light: LightMap,
+}
+
+/// What a post or a beam at some tile meets.
+#[derive(Clone, Copy)]
+struct Joints {
+    up: bool,
+    down: bool,
+    left: bool,
+    right: bool,
+    /// Whether it goes up or down, and is a post.
+    upright: bool,
+}
+
+impl Joints {
+    fn of(art: &Art, grid: &Grid, pos: TilePos) -> Self {
+        let beam = |x, y| {
+            grid.get(pos.offset(x, y))
+                .is_some_and(|cell| art.is_beam(cell.back))
+        };
+        let upright = beam(0, -1) || beam(0, 1);
+        // Two posts side by side stay two.
+        let across = |x| beam(x, 0) && !(upright && (beam(x, -1) || beam(x, 1)));
+        Self {
+            up: beam(0, -1),
+            down: beam(0, 1),
+            left: across(-1),
+            right: across(1),
+            upright,
+        }
+    }
+
+    fn joins(self, dx: i32, dy: i32) -> bool {
+        match (dx, dy) {
+            (0, -1) => self.up,
+            (0, _) => self.down,
+            (-1, _) => self.left,
+            _ => self.right,
+        }
+    }
 }
 
 impl<'a> Frame<'a> {
@@ -243,7 +286,10 @@ impl<'a> Frame<'a> {
                 let open = |dx, dy| bare(pos.offset(dx, dy));
                 let solid = set.get(cell.front).shape == Shape::Solid;
                 let hidden = solid && !(open(0, -1) || open(1, 0) || open(0, 1) || open(-1, 0));
-                if cell.back != Kind::AIR && !hidden {
+                if self.art.is_beam(cell.back) && !hidden {
+                    self.behind(grid, pos);
+                    self.beam(grid, pos, cell.back, [BEAM, BEAM, BEAM, 1.0], 1.0);
+                } else if cell.back != Kind::AIR && !hidden {
                     let wall = (cell.back, Kind::AIR);
                     let regions = self.art.tile_regions(wall, pos, |_, _| false);
                     for region in regions.into_iter().flatten() {
@@ -258,6 +304,41 @@ impl<'a> Frame<'a> {
         }
     }
 
+    /// The wall that goes on behind a post or a beam, as far as there is one beside it.
+    fn behind(&mut self, grid: &Grid, pos: TilePos) {
+        let art = self.art;
+        let back = |pos| grid.get(pos).map_or(Kind::AIR, |cell| cell.back);
+        let wall = |dx: i32, dy: i32| {
+            let kinds = (1..=BEHIND).map(|i| back(pos.offset(dx * i, dy * i)));
+            let mut kinds = kinds.skip_while(|&kind| art.is_beam(kind));
+            kinds.next().filter(|&kind| kind != Kind::AIR)
+        };
+        let joints = Joints::of(art, grid, pos);
+        for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let (beside, above) = (wall(2 * i32::from(x) - 1, 0), wall(0, 2 * i32::from(y) - 1));
+            let kind = match (joints.upright, joints.left || joints.right) {
+                (true, false) => beside,
+                (false, true) => above,
+                _ => beside.and(above),
+            };
+            let Some(kind) = kind else { continue };
+            let regions = art.tile_regions((kind, Kind::AIR), pos, |_, _| false);
+            for region in regions.into_iter().flatten() {
+                self.quarter(pos, region, (x, y));
+            }
+        }
+    }
+
+    /// A post or a beam, which joins others beside it.
+    fn beam(&mut self, grid: &Grid, pos: TilePos, kind: Kind, tint: [f32; 4], lit: f32) {
+        let joints = Joints::of(self.art, grid, pos);
+        let bare = |dx, dy| !joints.joins(dx, dy);
+        let regions = self.art.tile_regions((kind, Kind::AIR), pos, bare);
+        for region in regions.into_iter().flatten() {
+            self.tile(pos, region, tint, lit);
+        }
+    }
+
     /// What a tile of `kind` would look like at `pos`, unlit and multiplied by the
     /// linear colour `tint`, to show where a block in hand goes.
     pub fn preview(
@@ -268,6 +349,9 @@ impl<'a> Frame<'a> {
         kind: Kind,
         tint: [f32; 4],
     ) {
+        if self.art.is_beam(kind) {
+            return self.beam(grid, pos, kind, tint, 0.0);
+        }
         let open = |dx, dy| !grid.solid(set, pos.offset(dx, dy));
         let back = grid.get(pos).map_or(Kind::AIR, |cell| cell.back);
         let regions = self.art.tile_regions((kind, back), pos, open);
@@ -286,6 +370,27 @@ impl<'a> Frame<'a> {
             if seen && let Some(&id) = stages.get(stage.min(stages.len().saturating_sub(1))) {
                 self.sprite(id, pos.center(), Sprite::default());
             }
+        }
+    }
+
+    /// A quarter of a wall's tile, on the right if `x` is 1 and below if `y` is.
+    fn quarter(&mut self, pos: TilePos, region: Region, (x, y): (u8, u8)) {
+        let [u0, v0, u1, v1] = region.uv;
+        let half = |from: f32, to: f32, second: u8| {
+            let middle = (from + to) / 2.0;
+            if second == 1 {
+                [middle, to]
+            } else {
+                [from, middle]
+            }
+        };
+        let ([u0, u1], [v0, v1]) = (half(u0, u1, x), half(v0, v1, y));
+        self.tile(pos, region, [WALL, WALL, WALL, 1.0], 1.0);
+        if let Some(quad) = self.quads.last_mut() {
+            quad.uv = [u0, v0, u1, v1];
+            quad.size = quad.size.map(|side| side / 2.0);
+            quad.mid[0] += quad.size[0] * (f32::from(x) - 0.5);
+            quad.mid[1] += quad.size[1] * (f32::from(y) - 0.5);
         }
     }
 
@@ -339,6 +444,55 @@ mod tests {
         // 80 tiles, the hole's wall, the walls behind its four neighbours and
         // those behind the top row, which is open to the sky.
         assert_eq!(frame.quads.len(), 80 + 1 + 4 + 9);
+    }
+
+    #[test]
+    fn posts_join_up_and_have_the_wall_behind_them() {
+        let kinds = r#"[(name: "air", shape: Open), (name: "dirt"), (name: "gold"),
+            (name: "ladder", shape: Ladder), (name: "ore"), (name: "post", shape: Open)]"#;
+        let set = TileSet::new(ron::from_str(kinds).unwrap()).unwrap();
+        let post = r#"tiles: { "post": Beams(shades: ["003000"], edge: "001000"),"#;
+        let art = Art::from_ron(&SHEET.replace("tiles: {", post), &set).unwrap();
+        // `#` is a wall and `|` a post or a beam.
+        let rows = [
+            "...........",
+            ".|||||.||..",
+            ".|###|.||..",
+            ".|###|.||..",
+            "...........",
+        ];
+        let grid = Grid::generate(11, 5, |p| Cell {
+            front: Kind::AIR,
+            back: match rows[p.y as usize].as_bytes()[p.x as usize] {
+                b'#' => Kind(1),
+                b'|' => Kind(5),
+                _ => Kind::AIR,
+            },
+        });
+        let joints = |x, y| {
+            let joints = Joints::of(&art, &grid, TilePos::new(x, y));
+            [joints.up, joints.right, joints.down, joints.left]
+        };
+        assert_eq!(joints(1, 1), [false, true, true, false], "a corner");
+        assert_eq!(joints(3, 1), [false, true, false, true], "a beam");
+        assert_eq!(joints(5, 2), [true, false, true, false], "a post");
+        assert_eq!(joints(7, 2), [true, false, true, false], "two side by side");
+        let view = View::new((88, 40), DVec2::new(5.5, 2.5), 8);
+        let quads = |x: i32, y: i32| {
+            let mut frame = Frame::new(&art, view, Vec::new(), LightMap::default());
+            frame.tiles(&grid, &set);
+            let from = Vec2::new((8 * x) as f32, (8 * y) as f32);
+            let inside = |quad: &&Quad| {
+                let away = Vec2::from(quad.mid) - from;
+                away.min_element() > 0.0 && away.max_element() < 8.0
+            };
+            let inside = frame.quads.iter().filter(inside);
+            inside.map(|quad| quad.size[0]).collect::<Vec<_>>()
+        };
+        assert_eq!(quads(3, 2), [8.0], "a wall");
+        assert_eq!(quads(1, 2), [4.0, 4.0, 8.0], "half a wall behind the post");
+        assert_eq!(quads(3, 1), [4.0, 4.0, 8.0], "and below the beam");
+        assert_eq!(quads(7, 2), [8.0], "and none in the open");
     }
 
     #[test]

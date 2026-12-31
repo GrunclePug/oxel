@@ -62,6 +62,26 @@ pub enum TileLook {
         /// The tile whose ground they are in where there is none behind them.
         rock: String,
     },
+    /// Courses of bricks, each a little different.
+    Bricks {
+        /// Their colours, dark to light.
+        shades: Vec<String>,
+        /// What is between them.
+        mortar: String,
+    },
+    /// Posts and beams, for the back of the world. They join others with this look: what
+    /// goes up and down is a post with a head and a foot, what goes across is a beam, and
+    /// where they meet is a joint.
+    Beams {
+        /// Their colours, dark to light.
+        shades: Vec<String>,
+        /// Their outline.
+        edge: String,
+        /// Whether they are braces between two rails, which one can see through, and not
+        /// solid.
+        #[serde(default)]
+        braced: bool,
+    },
     /// A sprite, the same everywhere.
     Sprite(String),
 }
@@ -119,6 +139,10 @@ enum TileArt {
         first: usize,
         rock: Kind,
     },
+    /// The first of `PATCH * PATCH` regions, by row and column.
+    Bricks(usize),
+    /// The first of `MASKS` regions, by the sides where nothing joins.
+    Beams(usize),
     Sprite(usize),
 }
 
@@ -229,6 +253,32 @@ impl Art {
                     }
                     TileArt::Ground(first)
                 }
+                Some(TileLook::Bricks { shades, mortar }) => {
+                    let shades = list(shades)?;
+                    if shades.is_empty() {
+                        return Err(ArtError::Shades(def.name.clone()));
+                    }
+                    let first = pictures.len();
+                    let (side, mortar) = (sheet.tile as usize, parse_color(mortar)?);
+                    let patch = bricks(side, &shades, mortar, noise(&def.name));
+                    pictures.extend((0..PATCH * PATCH).map(|place| cut(&patch, side, place)));
+                    TileArt::Bricks(first)
+                }
+                Some(TileLook::Beams {
+                    shades,
+                    edge,
+                    braced,
+                }) => {
+                    let shades = list(shades)?;
+                    if shades.is_empty() {
+                        return Err(ArtError::Shades(def.name.clone()));
+                    }
+                    let (first, edge) = (pictures.len(), parse_color(edge)?);
+                    let side = sheet.tile as usize;
+                    let masks = 0..MASKS;
+                    pictures.extend(masks.map(|mask| beam(side, &shades, edge, *braced, mask)));
+                    TileArt::Beams(first)
+                }
                 Some(TileLook::Ore { lumps, rock }) => {
                     let ground = |rock: &Kind| {
                         let look = sheet.tiles.get(&set.get(*rock).name);
@@ -306,9 +356,15 @@ impl Art {
         [u, v, u, v]
     }
 
+    /// Whether a kind of tile is a post or a beam.
+    pub(crate) fn is_beam(&self, kind: Kind) -> bool {
+        let art = self.tiles.get(usize::from(kind.0));
+        matches!(art, Some(TileArt::Beams(_)))
+    }
+
     /// The pictures for a tile with these neighbours, one over the other. `back` is what
     /// is behind it, and `open` says whether the tile `(dx, dy)` away leaves this side
-    /// bare.
+    /// bare. For a beam that is where nothing joins it.
     pub(crate) fn tile_regions(
         &self,
         (kind, back): (Kind, Kind),
@@ -316,15 +372,16 @@ impl Art {
         open: impl Fn(i32, i32) -> bool,
     ) -> [Option<Region>; 2] {
         let art = |kind: Kind| self.tiles.get(usize::from(kind.0)).copied();
-        let cut = |first: usize| {
-            let mask = [(0, -1, UP), (1, 0, RIGHT), (0, 1, DOWN), (-1, 0, LEFT)]
+        let mask = || {
+            [(0, -1, UP), (1, 0, RIGHT), (0, 1, DOWN), (-1, 0, LEFT)]
                 .into_iter()
                 .filter(|&(dx, dy, _)| open(dx, dy))
-                .fold(0, |mask, (_, _, bit)| mask | bit);
-            // Below PATCH and not negative, so the casts are exact.
-            let part = |i: i32| i.rem_euclid(PATCH as i32) as usize;
-            first + (part(pos.y) * PATCH + part(pos.x)) * MASKS + mask
+                .fold(0, |mask, (_, _, bit)| mask | bit)
         };
+        // Below PATCH and not negative, so the casts are exact.
+        let part = |i: i32| i.rem_euclid(PATCH as i32) as usize;
+        let place = part(pos.y) * PATCH + part(pos.x);
+        let cut = |first: usize| first + place * MASKS + mask();
         let ground = |kind: Kind| match art(kind) {
             Some(TileArt::Ground(first)) => Some(cut(first)),
             _ => None,
@@ -333,6 +390,8 @@ impl Art {
             None | Some(TileArt::Clear) => [None, None],
             Some(TileArt::Sprite(i)) => [Some(i), None],
             Some(TileArt::Ground(first)) => [Some(cut(first)), None],
+            Some(TileArt::Bricks(first)) => [Some(first + place), None],
+            Some(TileArt::Beams(first)) => [Some(first + mask()), None],
             Some(TileArt::Ore { first, rock }) => {
                 [ground(back).or_else(|| ground(rock)), Some(cut(first))]
             }
@@ -539,6 +598,123 @@ fn ore(patch: &[Rgba], side: usize, place: usize, mask: usize) -> Picture {
     }
 }
 
+/// A patch of bricks, whose opposite edges match. Each is as wide as a tile and half as
+/// tall, with the mortar to its right and below, and every other course begins in the
+/// middle of one.
+fn bricks(side: usize, shades: &[Rgba], mortar: Rgba, noise: Noise) -> Vec<Rgba> {
+    let n = side * PATCH;
+    let tall = side / 2;
+    let last = shades.len() - 1;
+    (0..n * n)
+        .map(|i| {
+            let (x, y) = (i % n, i / n);
+            let course = y / tall;
+            let from = x + course % 2 * tall;
+            let (brick, along, down) = (from / side % PATCH, from % side, y % tall);
+            if along + 1 == side || down + 1 == tall {
+                return mortar;
+            }
+            // Below n, so the casts are exact.
+            let tone = noise.unit(brick as i32, course as i32);
+            let grain = noise.fork(1).unit(x as i32, y as i32);
+            let body = last / 2 + usize::from(tone > 0.75 && last > 2);
+            shades[if down == 0 {
+                last
+            } else if along + 2 == side || grain < 0.07 {
+                0
+            } else {
+                body
+            }]
+        })
+        .collect()
+}
+
+/// One tile cut out of a patch as it is.
+fn cut(patch: &[Rgba], side: usize, place: usize) -> Picture {
+    let (left, top) = (place % PATCH * side, place / PATCH * side);
+    let row = |y: usize| {
+        let from = (top + y) * side * PATCH + left;
+        patch[from..from + side].iter().copied()
+    };
+    Picture {
+        width: side,
+        pixels: (0..side).flat_map(row).collect(),
+    }
+}
+
+/// One tile of a post or a beam, where `mask` has the sides that nothing joins. It is
+/// drawn 8 pixels wide and scaled to the tile.
+fn beam(side: usize, shades: &[Rgba], edge: Rgba, braced: bool, mask: usize) -> Picture {
+    let joins = |bit| mask & bit == 0;
+    let upright = joins(UP) || joins(DOWN) || !(joins(LEFT) || joins(RIGHT));
+    let across = joins(LEFT) || joins(RIGHT);
+    // Through a post or a beam from one side to the other: 0 is dark, 2 is light, 3 the
+    // outline and 4 nothing.
+    let shaft = |along: usize, over: usize| match (braced, over) {
+        (false, 0 | 7) => 4,
+        (false, 1 | 6) | (true, 0 | 7) => 3,
+        (false, 2) | (true, 1) => 2,
+        (false, 5) => 0,
+        (true, 6) => 1,
+        (false, _) => 1,
+        // One brace goes over, and the next comes back.
+        (true, over) if over == 2 + along.min(7 - along) => 1,
+        (true, _) => 4,
+    };
+    // Its head and foot, counted from the end.
+    let cap = |end: usize, over: usize| match (end, over) {
+        (0 | 1, 0 | 7) | (2, 1..7) => 3,
+        (2, _) => 4,
+        (_, 6) => 0,
+        (0, 1..4) => 2,
+        (1, 5) => 0,
+        _ => 1,
+    };
+    let tone = |x: usize, y: usize| {
+        if upright && across {
+            // The plate that they meet at. Outside it goes on whatever comes from there.
+            let sides = [
+                (y == 0, UP, x),
+                (y == 7, DOWN, x),
+                (x == 0, LEFT, y),
+                (x == 7, RIGHT, y),
+            ];
+            let mut from = sides
+                .into_iter()
+                .filter(|&(at, bit, _)| at && joins(bit) && !braced);
+            return match (x, y) {
+                (6, 1) | (1, 6) => 1,
+                (1..6, 1) | (1, 1..6) => 2,
+                (2..7, 6) | (6, 2..7) => 0,
+                (1..7, 1..7) => 1,
+                _ => from.next().map_or(3, |(_, _, over)| shaft(0, over)),
+            };
+        }
+        let (along, over, first, second) = if upright {
+            (y, x, joins(UP), joins(DOWN))
+        } else {
+            (x, y, joins(LEFT), joins(RIGHT))
+        };
+        match along {
+            0..3 if !first => cap(along, over),
+            5..8 if !second => cap(7 - along, over),
+            _ => shaft(along, over),
+        }
+    };
+    let last = shades.len() - 1;
+    let pixels = (0..side * side).map(|i| match tone(i % side * 8 / side, i / side * 8 / side) {
+        0 => shades[0],
+        1 => shades[last / 2],
+        2 => shades[last],
+        3 => edge,
+        _ => [0; 4],
+    });
+    Picture {
+        width: side,
+        pixels: pixels.collect(),
+    }
+}
+
 /// The part of `count` that `unit`, from 0 to 1, falls into.
 fn pick(unit: f64, count: usize) -> usize {
     // Small and not negative, so the casts are exact.
@@ -707,6 +883,60 @@ pub(crate) mod tests {
                 }
             }
             assert!((10..200).contains(&lumps), "{lumps}");
+        }
+    }
+
+    /// The sheet with bricks and posts, and what is in their pictures.
+    #[test]
+    fn bricks_and_beams_are_drawn_from_their_colours() {
+        let extra = r#"
+            "wall": Bricks(shades: ["300000", "600000", "900000"], mortar: "100000"),
+            "post": Beams(shades: ["003000", "006000", "009000"], edge: "001000"),
+            "truss": Beams(shades: ["003000", "009000"], edge: "001000", braced: true),
+        },
+    )"#;
+        let sheet = SHEET.replace("        },\n    )", extra);
+        let kinds = r#"[(name: "air", shape: Open), (name: "dirt"), (name: "gold"),
+            (name: "ladder", shape: Ladder), (name: "ore"), (name: "wall"),
+            (name: "post", shape: Open), (name: "truss", shape: Open)]"#;
+        let set = TileSet::new(ron::from_str(kinds).unwrap()).unwrap();
+        let art = Art::from_ron(&sheet, &set).unwrap();
+        let look = |kind: u16, x, bare: &dyn Fn(i32, i32) -> bool| {
+            let kinds = (Kind(kind), Kind::AIR);
+            art.tile_regions(kinds, TilePos::new(x, 0), bare)[0].unwrap()
+        };
+        let rows = |region| {
+            let row = |y| {
+                (0..8)
+                    .map(|x| pixel(&art, region, x, y)[..2].to_vec())
+                    .collect()
+            };
+            (0..8).map(row).collect::<Vec<Vec<_>>>()
+        };
+        // Bricks have no outline, repeat with the patch, and have mortar below each course.
+        let bricks = rows(look(5, 1, &|_, _| true));
+        assert_eq!(bricks, rows(look(5, 1 + PATCH as i32, &|_, _| false)));
+        for y in [3, 7] {
+            assert!(bricks[y].iter().all(|pixel| pixel[0] == 0x10), "{y}");
+        }
+        assert!(bricks[0][..7].iter().all(|pixel| pixel[0] == 0x90));
+        assert!(!art.is_beam(Kind(5)) && art.is_beam(Kind(6)) && art.is_beam(Kind(7)));
+        // A post fits onto the next one, and a beam onto the one beside it.
+        for kind in [6, 7] {
+            let post = rows(look(kind, 0, &|dx, _| dx != 0));
+            assert_eq!(post[0], post[7], "{kind}");
+            let beam = rows(look(kind, 0, &|_, dy| dy != 0));
+            assert!((0..8).all(|y| beam[y][0] == beam[y][7]), "{kind}");
+            assert_eq!(
+                post[0],
+                (0..8).map(|y| beam[y][0].clone()).collect::<Vec<_>>()
+            );
+            // One can see through a truss and past a post, but not through their ends.
+            let clear = |rows: &[Vec<Vec<u8>>]| rows.iter().flatten().filter(|p| p[1] == 0).count();
+            assert!(clear(&post) >= 16, "{kind}");
+            let foot = rows(look(kind, 0, &|dx, dy| dx != 0 || dy == 1));
+            assert_eq!(foot[0], post[0]);
+            assert_eq!(clear(&foot[6..]), 0, "{kind}");
         }
     }
 
