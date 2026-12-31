@@ -659,7 +659,8 @@ impl Vehicle {
         let forward = dot(self.velocity, rotate(self.orientation, Z));
         let mut guides: [Guide<W>; W] = from_fn(|i| {
             let w = &self.wheels[i];
-            let hold = if input.help.abs(&build.aids) {
+            // The valve only lets go of a brake that somebody holds.
+            let hold = if self.braking > 0. && input.help.abs(&build.aids) {
                 release_speed(&build.aids, forward, w)
             } else {
                 0.
