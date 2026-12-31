@@ -15,9 +15,16 @@ fn painted(hit:RayIntersection,at:u32)->vec3f {
 // One face can be metres high, so each point of it finds its own bark as crowd_bark does.
 fn bark_at(hit:RayIntersection,at:u32)->vec3f {
     let b=hit.barycentrics;
-    let highs=vec3f(unpack2x16float(records[at+7]),unpack2x16float(records[at+8]).x);
-    // The bark changes at metres over the ground, and this tree may be taller than its shape.
-    let tall=length(transpose(hit.object_to_world)[1].xyz);
+    let last=unpack2x16float(records[at+8]);
+    let highs=vec3f(unpack2x16float(records[at+7]),last.x);
+    // The bark changes at metres along the trunk, and a tree may be taller than its shape. One
+    // that stands leans by a shear, which leaves the height of its axis as it is. One that
+    // lies has been turned, which leaves its length. A bent one is in its place already, and
+    // its record knows how tall it is.
+    let way=hit.object_to_world;
+    let sides=vec2f(way[0].y,way[2].y);
+    let stands=dot(sides,sides)<=1e-6*dot(way[0],way[0]);
+    let tall=last.y*select(length(way[1]),way[1].y,stands);
     let high=dot(highs,vec3f(1.-b.x-b.y,b.x,b.y))*tall;
     let turns=unpack2x16float(records[at+9]);
     let turned=saturate((high-turns.x)/max(turns.y-turns.x,0.01));

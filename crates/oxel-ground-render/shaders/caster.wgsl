@@ -65,7 +65,9 @@ fn write_record(face:u32, ids:vec3u) {
                     materials[dst+5]=paint(high.rgb,u32(skin.y));
                     materials[dst+6]=pack2x16float(1./max(skin.zw,vec2f(0.001)));
                     materials[dst+7]=pack2x16float(vec2f(p.y,triple(at.y).y));
-                    materials[dst+8]=pack2x16float(vec2f(triple(at.z).y,0.));
+                    // How tall the copy is over its shape, where its instance does not say so.
+                    let tall=bitcast<f32>(pick.colours[0]);
+                    materials[dst+8]=pack2x16float(vec2f(triple(at.z).y,tall));
                     materials[dst+9]=pack2x16float(vec2f(low.w,high.w));
                 } else {
                     // Match crowd_tile's periodic metres. A branch can share

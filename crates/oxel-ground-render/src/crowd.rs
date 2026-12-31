@@ -582,7 +582,7 @@ impl Layer {
                 first: self.first[0],
                 count: self.corners,
             };
-            self.casters = Some(self.shadows(page, casters, gpu, corners, build));
+            self.casters = Some(self.shadows(page, casters, gpu, corners, (build, 1.)));
         }
         self.casters.as_ref()
     }
@@ -593,7 +593,7 @@ impl Layer {
         casters: &mut Casters,
         gpu: &Gpu,
         corners: Corners<'_>,
-        build: Build,
+        (build, tall): (Build, f32),
     ) -> [Option<Caster>; 2] {
         std::array::from_fn(|i| {
             let kept = self.faces[i]
@@ -611,6 +611,7 @@ impl Layer {
                     part: i as u32 + 1,
                     kept,
                     format: 4,
+                    tall,
                 };
                 casters.mesh_caster(gpu, "Level of a crowd", corners, triangles, build)
             })
@@ -1409,7 +1410,9 @@ impl Crowd {
             let page = &self.pages[layer.page].corners;
             let held = &self.joints[held];
             let moves = still.is_none();
-            let mut bent = still.or_else(|| same(&|b| b.of == of)).unwrap_or_else(|| {
+            // The record of a shape for rays knows how tall it is.
+            let alike = |b: &Bent| b.of == of && b.copy.offset[3] == copy.offset[3];
+            let mut bent = still.or_else(|| same(&alike)).unwrap_or_else(|| {
                 let places = gpu.device.create_buffer(&BufferDescriptor {
                     label: Some("Bent copy"),
                     size: 16 * u64::from(layer.corners),
@@ -1427,7 +1430,7 @@ impl Crowd {
                     casters,
                     gpu,
                     corners,
-                    Build::Moving,
+                    (Build::Moving, copy.offset[3]),
                 );
                 Bent {
                     of,
