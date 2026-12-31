@@ -13,11 +13,11 @@ pub fn walk_to_run(weight: f64) -> f64 {
 /// The slowest walk that the fit below holds for, m/s.
 const SLOWEST: f64 = 0.25;
 
-/// Metres from one step to the next of somebody who goes at `pace`.
-pub(crate) fn covers(pace: f64, weight: f64) -> f64 {
+/// Metres from one step to the next of somebody who goes at `pace`, in a hurry or not.
+pub(crate) fn covers(pace: f64, weight: f64, hurry: bool) -> f64 {
     let v = pace.max(SLOWEST);
     let gait = if v > walk_to_run(weight) {
-        Gait::run(v, weight, true)
+        Gait::run(v, weight, hurry)
     } else {
         Gait::walk(v, weight)
     };

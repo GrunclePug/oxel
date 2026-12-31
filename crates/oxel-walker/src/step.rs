@@ -394,19 +394,23 @@ impl Person {
 
     /// What the ground takes belongs to a step, and `way` has it per metre at the pace they chose.
     fn choose_pace(&mut self, wish: [f64; 2]) {
-        let [was, now] = [self.wish, wish].map(|v| covers(v[0].hypot(v[1]), self.way.weight));
+        let [was, now] = [self.wish, wish].map(|v| self.covers(v[0].hypot(v[1])));
         self.way.drag *= was / now;
         self.wish = wish;
+    }
+
+    fn covers(&self, pace: f64) -> f64 {
+        covers(pace, self.way.weight, self.intent.run)
     }
 
     /// The fastest of the paces up to `most` that `fits` still allows for what the last steps
     /// took. Longer steps spread that over more metres.
     fn finds_pace(&self, most: f64, fits: impl Fn(f64, Way) -> f64) -> f64 {
         let chose = self.wish[0].hypot(self.wish[1]);
-        let step = self.way.drag * covers(chose, self.way.weight);
+        let step = self.way.drag * self.covers(chose);
         let mut pace = most;
         for _ in 0..12 {
-            let drag = step / covers(pace, self.way.weight) + self.wading / self.build.mass;
+            let drag = step / self.covers(pace) + self.wading / self.build.mass;
             let next = fits(most, Way { drag, ..self.way });
             if next > pace - 0.005 {
                 break;
@@ -2260,7 +2264,12 @@ impl Person {
             self.books.ground += self.crushed;
             let step = std::mem::take(&mut self.crushed) / std::mem::take(&mut self.gone);
             let chose = self.wish[0].hypot(self.wish[1]);
-            let drag = step / (self.build.mass * covers(chose, self.way.weight));
+            // One step into a hole, or the first after a run, says little about the way.
+            let known = self.way.drag * self.build.mass * self.covers(chose);
+            let [a, b] = self.took.unwrap_or([known; 2]);
+            self.took = Some([b, step]);
+            let step = a.min(b).max(a.max(b).min(step));
+            let drag = step / (self.build.mass * self.covers(chose));
             // Steps on the way to a pace push harder than those that hold it.
             let near = (speed / chose.max(0.3)).min(1.).powi(2);
             self.way.drag += (drag - self.way.drag) * self.effort.tires.learns * near;
@@ -2276,8 +2285,11 @@ impl Person {
         let extra = (wind - 0.5 * self.air * 0.60 * speed_over_ground.powi(2)).max(0.);
         let along = extra - (wade[0] * v[0] + wade[2] * v[2]) / speed_over_ground.max(0.1);
         self.wading += (along.max(0.) - self.wading) * -(-dt / 0.5).exp_m1();
+        // Each step takes as much on the way to that pace and on the way to a stop.
+        let chose = self.wish[0].hypot(self.wish[1]);
+        let step = self.way.drag * self.covers(chose);
         let way = Way {
-            drag: self.way.drag + self.wading / self.build.mass,
+            drag: step / self.covers(speed) + self.wading / self.build.mass,
             ..self.way
         };
         let work = std::mem::take(&mut self.muscle_work);

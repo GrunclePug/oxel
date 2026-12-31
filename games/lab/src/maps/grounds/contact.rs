@@ -1151,7 +1151,7 @@ mod table {
 }
 
 /// Who presses run in mud runs, and keeps running: the wet ground costs speed, but it never
-/// throws them back below a walk and up again.
+/// throws them back below a walk and up again, also when the breath runs out and they walk.
 #[test]
 fn whoever_presses_run_in_mud_runs() {
     use oxel_walker::{Person, effort::Run};
@@ -1164,7 +1164,7 @@ fn whoever_presses_run_in_mud_runs() {
             let mut who = Person::new(origin, 0.);
             who.intent.go = [0., 1.];
             let mut was = 0.;
-            let paces: Vec<f64> = (0..12)
+            let paces: Vec<f64> = (0..40)
                 .map(|_| {
                     for _ in 0..hz {
                         who.request_run(mode);
@@ -1180,11 +1180,12 @@ fn whoever_presses_run_in_mud_runs() {
                 })
                 .collect();
             assert!(
-                paces[2..].iter().all(|&pace| pace > least)
-                    && paces.windows(2).all(|w| w[1] > 0.85 * w[0]),
+                paces[2..12].iter().all(|&pace| pace > least)
+                    && paces[12..].iter().all(|&pace| pace > 1.3)
+                    && paces.windows(2).all(|w| w[1] > 0.8 * w[0]),
                 "{mode:?} at {hz} Hz, metres in each second: {paces:.2?}"
             );
-            was
+            paces[..12].iter().sum::<f64>()
         });
         assert!(
             went[1] > 1.15 * went[0],

@@ -300,6 +300,9 @@ pub struct Person {
     pub(crate) tip: [f64; 2],
     /// Work in J on the ground during the last `gone` steps, and N of drag in water.
     pub(crate) crushed: f64,
+    /// What the ground took of the last two steps, J.
+    #[serde(skip)]
+    pub(crate) took: Option<[f64; 2]>,
     pub(crate) gone: f64,
     pub(crate) wading: f64,
     /// Horizontal N s that the water has to get.
@@ -532,6 +535,7 @@ impl Person {
             leant: 0.,
             tip: [0.; 2],
             crushed: 0.,
+            took: None,
             gone: 0.,
             wading: 0.,
             stirred: [0.; 3],
