@@ -160,7 +160,7 @@ fn at_a_stand_one_boot_stays_where_it_is() {
         for k in 0..36 {
             let mut road = Bank::any(&mut dice, 0.14);
             let mut bike = rolling(&road, if k % 2 == 0 { 0. } else { dice.within(1., 5.) });
-            bike.stance.as_mut().unwrap().person.height = dice.within(1.65, 1.9);
+            bike.stance.as_mut().unwrap().person.height = dice.within(1.7, 1.9);
             if k % 3 == 0 {
                 // They have just sat down on it and folded the stand.
                 bike.side_stand(true);

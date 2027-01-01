@@ -872,11 +872,12 @@ mod tests {
         }
         impl Road for Slope {}
         let kind = &crate::MOTORCYCLE;
-        // The quickest step catches a fall: half a metre from the peg at the most. It starts and
-        // ends gently, so its peak is one and a half times the mean.
+        // The quickest step catches a fall. While the machine still rolls the boot comes down well
+        // ahead of its peg, 0.8 m from it, and the leg is out straight at 0.9 m. It starts and ends
+        // gently, so its peak is one and a half times the mean.
         let build = kind.build();
         let quick = build.rider.expect("a rider").ways.feet.reaches[1];
-        let most = 1.5 * 0.5 / quick;
+        let most = 1.5 * 0.8 / quick;
         for hz in [30, 60, 144] {
             let dt = 1. / f64::from(hz);
             for grade in [-0.12, 0., 0.12] {
@@ -893,7 +894,8 @@ mod tests {
                     [Joint::ToesL, Joint::ToesR]
                         .map(|joint| vec(pose.joints[joint as usize].at) - vec(v.position))
                 };
-                let mut previous = toes(&v);
+                let pegs = toes(&v);
+                let mut previous = pegs;
                 for i in 0..4 * hz {
                     v.step(
                         dt,
@@ -905,8 +907,9 @@ mod tests {
                         &mut road,
                     );
                     let now = toes(&v);
-                    for (a, b) in previous.into_iter().zip(now) {
+                    for ((a, b), peg) in previous.into_iter().zip(now).zip(pegs) {
                         let speed = (a - b).length() / dt;
+                        assert!(peg.distance(b) < 0.9, "{} m from the peg", peg.distance(b));
                         assert!(
                             speed < most,
                             "{hz} Hz, grade {grade}, frame {i}: boot jumped at {speed} m/s"
@@ -1020,7 +1023,10 @@ mod tests {
                 let sole = vec(toe.at) - DQuat::from_array(toe.turn) * DVec3::Y * 0.045;
                 let hands = seat.gaps_in(&pose);
                 let gap = sole.distance(target);
-                if gap > 0.015 || hands.iter().any(|&h| h > 0.015) {
+                // Somebody of 1.5 m leans 21° to stand with the bars turned, and holds the far grip
+                // by its end.
+                let reach = if height < 1.6 { 0.025 } else { 0.015 };
+                if gap > 0.015 || hands.iter().any(|&h| h > reach) {
                     missed.push((height, steer, gap, hands));
                 }
             }

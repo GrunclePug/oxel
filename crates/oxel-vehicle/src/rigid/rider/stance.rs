@@ -320,6 +320,9 @@ impl Stance {
         let ahead = s.lean - s.level + how.feels * s.falling;
         let far = |s: &Self, side: f64| s.reaches_at(r, side, seat);
         let over = how.over * r.tips;
+        // A leg straightens over the last of its way with half of its strength in the mean. The
+        // work brings the machine upright from this lean: K θ²/2 = F s/2.
+        let kicks = (r.leg * FLEX / falls.weight.max(1.)).sqrt();
         if self.stand.down {
             // Push off the right boot before taking the weight on
             // the left. Both can bear until the old boot unloads.
@@ -345,20 +348,20 @@ impl Stance {
                 1.
             };
         } else if self.side * ahead < -over
-            // On the boot that came down to catch it they stay, if the other one is far as well.
+            // On the boot that came down to catch it they stay, if that one cannot push them over.
             || (self.side * ahead < 0.
                 && self.stands_on_other()
-                && far(self, self.side) > how.farthest)
+                && far(self, -self.side) > kicks)
         {
             self.side = -self.side;
         }
-        // From a boot that bears they push off to the other one only if that one is in reach.
+        // From a boot that bears they push off to the other one only if its leg can do that.
         let [here, there] = [self.side, -self.side].map(|side| far(self, side));
         let bears = self.loaded[usize::from(self.side < 0.)] > 0.;
         if near > 0.
             && !self.stand.down
             && here > how.farthest.max(there + how.level)
-            && (!bears || there <= how.farthest)
+            && (!bears || here <= kicks)
         {
             self.side = -self.side;
         }
@@ -440,7 +443,11 @@ impl Stance {
             } else {
                 // Move across from the first call for a catch to the
                 // point at which the other foot takes over completely.
-                let across = (-self.side * tips / r.tips - 1.) / (how.over - 1.).max(0.1);
+                // At a stand the hips stay over the boot that pushes
+                // them off, or its leg would be too short for that.
+                let stands = ease(2. * (1. - speed / r.stands));
+                let fades = ((how.over - 1.) * (1. - stands)).max(0.1);
+                let across = (-self.side * tips / r.tips - 1.) / fades;
                 self.side * (1. - 2. * ease(across))
             };
             to * if to > 0. { left } else { right }
