@@ -3,7 +3,7 @@
 mod distant;
 mod marks;
 mod picture;
-const VERSION: u16 = 15;
+const VERSION: u16 = 16;
 use anyhow::{Result, ensure};
 use oxel_ground::{Location, systems::state};
 use oxel_net::transport::local::Link;

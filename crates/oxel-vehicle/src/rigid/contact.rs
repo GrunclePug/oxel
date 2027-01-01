@@ -172,6 +172,8 @@ struct Patch<const W: usize> {
 // one on. The bare shoe of 65 by 45 mm goes 10 cm into dirt, and the bike falls over it.
 pub(super) const SHOE_LENGTH: f64 = 0.1;
 pub(super) const SHOE_WIDTH: f64 = 0.08;
+/// Soil does not throw out what stands in it. It comes up no faster than this, m/s.
+const REBOUNDS: f64 = 0.3;
 
 impl<const W: usize> Patch<W> {
     fn new(
@@ -465,8 +467,15 @@ impl<const W: usize> Patch<W> {
                 self.rim_limit - h * transverse.min(0.),
             );
         } else {
+            // The spring holds what rests on it, and what sank in too deep comes up slowly.
+            let most = if self.target > REBOUNDS {
+                let spare = (REBOUNDS - self.normal.speed(m)) / self.normal.k;
+                (self.normal.impulse + spare).max(0.)
+            } else {
+                f64::INFINITY
+            };
             self.normal
-                .project(m, self.target, self.compliance, 0., f64::INFINITY);
+                .project(m, self.target, self.compliance, 0., most);
         }
         let j = self.normal.impulse;
         if self.hit.wheel.is_some() && j > 0. {

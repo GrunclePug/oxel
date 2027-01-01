@@ -412,7 +412,7 @@
  147 crates/oxel-vehicle/src/fleet/sedan.rs
  148 crates/oxel-vehicle/src/fleet/sixwheeler.rs
   39 crates/oxel-vehicle/src/rigid/bed.rs
-  17 crates/oxel-vehicle/src/rigid/contact.rs
+  18 crates/oxel-vehicle/src/rigid/contact.rs
    1 crates/oxel-vehicle/src/rigid/dynamics.rs
    8 crates/oxel-vehicle/src/rigid/far.rs
   43 crates/oxel-vehicle/src/rigid/geometry.rs
@@ -451,7 +451,7 @@
   13 crates/oxel-walker/src/footing.rs
   29 crates/oxel-walker/src/gait.rs
   87 crates/oxel-walker/src/limbs.rs
-  80 crates/oxel-walker/src/motorcycle.rs
+  84 crates/oxel-walker/src/motorcycle.rs
   21 crates/oxel-walker/src/person.rs
   63 crates/oxel-walker/src/pose.rs
   15 crates/oxel-walker/src/seat.rs
