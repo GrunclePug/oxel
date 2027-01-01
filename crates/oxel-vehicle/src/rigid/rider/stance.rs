@@ -288,6 +288,16 @@ impl Stance {
         down.clamp(-1., 1.).acos() - width.atan2(height)
     }
 
+    /// Only the boot on the side to which they did not mean to go bears.
+    fn stands_on_other(&self) -> bool {
+        let [left, right] = self.loaded.map(|load| load > 0.);
+        if self.side > 0. {
+            right && !left
+        } else {
+            left && !right
+        }
+    }
+
     /// Pick the foot for a stop or a slow bend, and say how far they lean onto it.
     pub(super) fn lean_on(&mut self, r: &Rider, s: Support, falls: &Topples, seat: Vec3) -> f64 {
         self.level = s.level;
@@ -334,7 +344,7 @@ impl Stance {
             } else {
                 1.
             };
-        } else if self.side * ahead < -over {
+        } else if self.side * ahead < -over || (self.side * ahead < 0. && self.stands_on_other()) {
             self.side = -self.side;
         }
         // A boot that bears does reach the ground, however far they lean to it.
@@ -649,21 +659,6 @@ impl Vehicle {
             stance.shift = stance.across(&r, stance.side) * stance.side;
         }
         self.stance = Some(stance);
-    }
-
-    /// The side to which they still have to go over at a stop, until the foot bears on which they
-    /// mean to stand, and how far, -1 to 1.
-    pub(super) fn goes_over(&self, r: &Rider) -> f64 {
-        let Some(s) = self.stance.as_deref() else {
-            return 0.;
-        };
-        let speed = self.velocity[0].hypot(self.velocity[2]);
-        let stays = (1. - speed / r.ways.feet.stays).max(0.);
-        let bears = s.loaded[usize::from(s.side < 0.)] > 0.;
-        if s.stand.down || s.steps.walks() || bears || self.feels.gas > 0. {
-            return 0.;
-        }
-        stays * s.side * (1. - s.side * (self.tips() - s.level) / r.tips).clamp(0., 1.)
     }
 
     /// From the foot peg to the ground, with no second decision in the artist's rig.

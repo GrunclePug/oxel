@@ -70,9 +70,6 @@ params! {
         pub most: f64 = 0.52, "farthest" [0.0..=1., "", 0.02];
         /// How much the roll counts at a stand.
         pub settles: f64 = 1., "settles at a stand" [0.0..=2., "s", 0.05];
-        /// How hard they throw it over to the foot on which they mean to stand, until that one
-        /// bears.
-        pub goes: f64 = 0.3, "goes over to a foot with" [0.0..=1., "", 0.05];
         /// How much of a hip that slides off the seat moves their middle.
         pub hips: f64 = 0.32, "goes with the hips" [0.0..=1., unit::PERCENT, 0.02];
         /// From the seat to the middle of the upper body.

@@ -133,13 +133,16 @@ impl Ride {
         // lean uphill, while cornering keep the upper body over the pegs.
         let move_by = self.roll * (self.rate - s.rolling) / (own * trunk.high * trunk.quick);
         let stand = 1. - ease(self.speed / r.crawls);
-        // While they walk it, it has to rock over from boot to boot.
-        let rocks = if s.steps.walks() { s.rolling } else { 0. };
-        // Ready to drive off, the legs push. Before that the trunk has all the time to settle it.
-        let settles = trunk.settles + (self.time() - trunk.settles) * ease(v.feels.gas / r.effort);
+        // At rest the trunk has all the time to settle it. Driving off they only go by the fall
+        // ahead, and so they do as they walk it, which has to rock over from boot to boot.
+        let fall = self.time();
+        let (rocks, settles) = if s.steps.walks() {
+            (s.rolling, fall)
+        } else {
+            let leaves = ease(v.feels.gas / r.effort);
+            (0., trunk.settles + (fall - trunk.settles) * leaves)
+        };
         let balance = -trunk.high * (e + self.road.slope + settles * (self.rate - rocks));
-        // And until a boot finds the ground they throw their weight to its side.
-        let balance = balance + trunk.high * trunk.goes * v.goes_over(r);
         // In a slow turn, keep the upper body over the contact line.
         // The arm to the shoulders is the height of the seat plus
         // that of the trunk above it. The spring takes 2/ω to follow
@@ -299,11 +302,11 @@ impl Ride {
             // the catch suffice even if the rear tread still spins.
             ready: (self.speed < r.crawls
                 && (v.feels.gas > r.effort || self.rear.slip > r.ways.feet.spins))
-                || (stop > 0. && fall.abs() > r.tips)
                 || (self.speed > r.ways.feet.stays
-                    && v.feels.aims * moment < 0.
-                    && self.speed < r.dabs
-                    && moment.abs() > r.ways.feet.light * arm),
+                    && ((stop > 0. && fall.abs() > r.tips)
+                        || (v.feels.aims * moment < 0.
+                            && self.speed < r.dabs
+                            && moment.abs() > r.ways.feet.light * arm))),
             ..Leg::default()
         }
     }
