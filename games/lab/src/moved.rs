@@ -64,7 +64,6 @@ pub const MOVED: &[Move] = &[
     gone("motorcycle/rider/how they ride/trunk/into the bend"),
     gone("motorcycle/rider/how they ride/trunk/leans it under them"),
     gone("motorcycle/rider/how they ride/trunk/leans uphill"),
-    gone("motorcycle/rider/how they ride/trunk/settles at a stand"),
     gone("motorcycle/rider/how they ride/trunk/stays upright"),
     gone("motorcycle/rider/how they ride/trunk/weight ahead as the trunk folds"),
     gone("motorcycle/rider/quickness"),

@@ -148,7 +148,9 @@ impl Ride {
             let leaves = ease(v.feels.gas / r.effort);
             (0., trunk.settles + (fall - trunk.settles) * leaves)
         };
-        let balance = -trunk.high * (e + self.road.slope + settles * (self.rate - rocks));
+        // And until a boot finds the ground they throw their weight to its side.
+        let goes = trunk.goes * v.goes_over(r);
+        let balance = trunk.high * (goes - e - self.road.slope - settles * (self.rate - rocks));
         // In a slow turn, keep the upper body over the contact line.
         // The arm to the shoulders is the height of the seat plus
         // that of the trunk above it. The spring takes 2/ω to follow

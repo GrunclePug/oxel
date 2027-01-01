@@ -889,7 +889,9 @@ mod tests {
                 v.sync_wheels();
                 let toes = |v: &Vehicle| {
                     let pose = kind.rig().driver(v, Location::ZERO, kind.sits);
-                    [Joint::ToesL, Joint::ToesR].map(|joint| vec(pose.joints[joint as usize].at))
+                    // Seen from the machine, which brings them along.
+                    [Joint::ToesL, Joint::ToesR]
+                        .map(|joint| vec(pose.joints[joint as usize].at) - vec(v.position))
                 };
                 let mut previous = toes(&v);
                 for i in 0..4 * hz {
